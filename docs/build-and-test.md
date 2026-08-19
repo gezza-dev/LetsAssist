@@ -67,6 +67,7 @@ The suite verifies:
 - local BGRA-to-NV12 H.264 encoding, Annex B SPS/PPS, key-frame metadata, drain, and worker ownership;
 - real Windows screen capture through adaptive resize, Media Foundation encoding, and `LAV1` framing;
 - video wire known vector, fragmented/coalesced parsing, stream state, sequence, and malformed input;
+- inactive remote-input record vectors, round trips, field limits, malformed input, and sequence rejection;
 - local primary-monitor BGRA dimensions, stride, byte count, timestamps, and cleanup;
 - Lazarus GUI startup and clean shutdown;
 - isolated OPAQUE correct/wrong-password behavior, shared keys, single-use state, Rust linting and

@@ -53,6 +53,9 @@ Implemented protocol messages:
 Not implemented in `0.3.2`: audio, remote input, clipboard, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
+An inactive, platform-neutral [remote-input foundation](docs/remote-input-foundation.md) is under test.
+It is not connected to the session and cannot inject mouse or keyboard events.
+
 See [build and test instructions](docs/build-and-test.md), the
 [0.3.2 architecture](docs/architecture-0.3.2.md), the
 [0.3.2 wire protocol](docs/protocol-0.3.2.md), and the

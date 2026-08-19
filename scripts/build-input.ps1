@@ -1,0 +1,27 @@
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$fpc = 'C:\lazarus\fpc\3.2.2\bin\x86_64-win64\fpc.exe'
+$binaryRoot = Join-Path $projectRoot 'artifacts\bin'
+$unitRoot = Join-Path $projectRoot 'artifacts\units'
+
+if (-not (Test-Path -LiteralPath $fpc -PathType Leaf)) {
+    throw "Free Pascal compiler not found: $fpc"
+}
+
+New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\input')" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\InputProtocolTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'InputProtocolTests build failed.'
+}
+
+Write-Host "Remote input protocol artifacts built in $binaryRoot"

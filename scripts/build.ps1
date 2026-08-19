@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 & "$PSScriptRoot\build-network.ps1"
 & "$PSScriptRoot\build-capture.ps1"
 & "$PSScriptRoot\build-video.ps1"
+& "$PSScriptRoot\build-input.ps1"
 & "$PSScriptRoot\build-c-abi.cmd"
 if ($LASTEXITCODE -ne 0) {
     throw 'C ABI build failed.'
