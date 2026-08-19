@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.2.1
+# Build and test LetsAssist 0.2.2
 
 ## Supported development environment
 
@@ -51,7 +51,8 @@ The suite verifies:
 - `HELLO`, `PROTOCOL_VERSION`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
 - OPAQUE authentication over QUIC, including wrong-code rejection;
 - authenticated local-consent grant and denial over QUIC;
-- Lazarus GUI startup and clean shutdown.
+- local primary-monitor BGRA capture dimensions, stride, byte count, timestamps, and cleanup;
+- Lazarus GUI startup and clean shutdown;
 - isolated OPAQUE correct/wrong-password behavior, shared keys, single-use state, Rust linting and
   zeroization paths;
 - the `opaque-ke` `4.0.1` upstream RFC 9807 vectors at the exact pinned source commit.
@@ -63,6 +64,20 @@ The isolated OPAQUE test executable is separate from the application. `LetsAssis
 crypto library through its minimal Pascal facade. The first native build downloads Cargo packages; its
 RFC-vector test clones the exact upstream commit into the ignored `artifacts\deps` directory. See the
 [OPAQUE prototype security notes](security-opaque-prototype.md).
+
+## Local capture probe
+
+Select **Test local capture** while the application is idle, listening, or acting as the receiver in a
+ready session. The command captures one uncompressed frame of the Windows primary monitor, logs only
+its dimensions and byte count, discards the pixel buffer, and releases all GDI resources. It performs
+no network operation and writes no image file.
+
+The automated equivalent is:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-capture.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-capture.ps1
+```
 
 ## Manual test on two LAN computers
 
@@ -97,7 +112,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.2.1 QUIC development' `
+  -DisplayName 'LetsAssist 0.2.2 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -109,7 +124,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.1 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.2 QUIC development'
 ```
 
 ## Current limitations
@@ -119,5 +134,6 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.1 QUIC development'
 - Manual certificate creation and out-of-band fingerprint exchange.
 - Temporary support code and per-connection local consent only; no persistent account, device
   identity, capability-specific consent, or unattended access.
-- No screen, audio, input, clipboard, file, VPN, relay, or rendezvous traffic.
+- No screen, audio, input, clipboard, file, VPN, relay, or rendezvous traffic. The local capture probe
+  never sends pixels.
 - No installer, code signing, release automation, or automatic firewall changes.

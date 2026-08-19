@@ -10,13 +10,15 @@ uses
   Controls,
   ExtCtrls,
   Forms,
+  LetsAssistCaptureIntf,
   LetsAssistCrypto,
   LetsAssistLog,
   LetsAssistProtocol,
   LetsAssistSession,
   MsQuicTransportWindows,
   StdCtrls,
-  SysUtils;
+  SysUtils,
+  WindowsGdiScreenCapture;
 
 type
   TUiEventKind = (
@@ -60,6 +62,7 @@ type
     ButtonReceiveDisconnect: TButton;
     ButtonRejectConsent: TButton;
     ButtonStopListening: TButton;
+    ButtonTestCapture: TButton;
     EditCertificateSha1: TEdit;
     EditExpectedSha256: TEdit;
     EditHost: TEdit;
@@ -87,10 +90,12 @@ type
     procedure ButtonReceiveDisconnectClick(Sender: TObject);
     procedure ButtonRejectConsentClick(Sender: TObject);
     procedure ButtonStopListeningClick(Sender: TObject);
+    procedure ButtonTestCaptureClick(Sender: TObject);
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure TimerUiTimer(Sender: TObject);
   private
+    FCapture: IScreenCapture;
     FConsentExpiryTick: QWord;
     FNextPingTick: QWord;
     FCrypto: TOpaqueCryptoLibrary;
@@ -177,6 +182,7 @@ var
   LocalName: UTF8String;
 begin
   FQueue := TUiEventQueue.Create;
+  FCapture := TWindowsGdiScreenCapture.Create;
   FSessionRole := urNone;
   FSessionState := ssIdle;
   EditHost.Text := '127.0.0.1';
@@ -197,7 +203,8 @@ begin
     FSession := TSessionController.Create(FTransport, Self, LocalName,
       FCrypto);
     FSession.SetObserver(Self);
-    Log(llInfo, 'LetsAssist 0.2.1 ready; MsQuic and OPAQUE loaded');
+    Log(llInfo,
+      'LetsAssist 0.2.2 ready; MsQuic, OPAQUE, and local capture loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -213,6 +220,7 @@ begin
   FSession.Free;
   FTransport.Free;
   FCrypto.Free;
+  FCapture := nil;
   DrainUiEvents;
   FQueue.Free;
 end;
@@ -264,6 +272,29 @@ procedure TLetsAssistMainForm.ButtonReceiveDisconnectClick(Sender: TObject);
 begin
   if Assigned(FSession) then
     FSession.Disconnect('Receiver requested disconnect');
+end;
+
+procedure TLetsAssistMainForm.ButtonTestCaptureClick(Sender: TObject);
+var
+  Frame: TCaptureFrame;
+begin
+  Frame := Default(TCaptureFrame);
+  ClearCaptureFrame(Frame);
+  try
+    if not Assigned(FCapture) then
+      raise Exception.Create('Screen capture is not available');
+    FCapture.Start;
+    if not FCapture.CaptureFrame(Frame) then
+      raise Exception.Create('No screen frame was captured');
+    Log(llInfo, Format('Local capture test: %dx%d BGRA, %d bytes; ' +
+      'frame discarded', [Frame.Width, Frame.Height, Length(Frame.Pixels)]));
+  except
+    on E: Exception do
+      Log(llError, E.Message);
+  end;
+  if Assigned(FCapture) then
+    FCapture.Stop;
+  ClearCaptureFrame(Frame);
 end;
 
 procedure TLetsAssistMainForm.ButtonAcceptConsentClick(Sender: TObject);
@@ -437,6 +468,9 @@ begin
   ButtonListen.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
   ButtonStopListening.Enabled := Available and
     (FSessionRole = urReceiver) and (FSessionState = ssListening);
+  ButtonTestCapture.Enabled := Assigned(FCapture) and
+    (FSessionRole <> urAssistant) and
+    (FSessionState in [ssIdle, ssListening, ssReady]);
   ButtonReceiveDisconnect.Enabled := Available and
     (FSessionRole = urReceiver) and
     (FSessionState in [ssNegotiating, ssAuthenticating, ssAwaitingConsent,

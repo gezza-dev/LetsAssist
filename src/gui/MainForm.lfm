@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 760
-  Caption = 'LetsAssist 0.2.1 - Windows LAN QUIC + local consent prototype'
+  Caption = 'LetsAssist 0.2.2 - Windows LAN QUIC + local capture prototype'
   ClientHeight = 742
   ClientWidth = 760
   OnCreate = FormCreate
@@ -74,6 +74,15 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Caption = 'Disconnect'
       OnClick = ButtonReceiveDisconnectClick
       TabOrder = 4
+    end
+    object ButtonTestCapture: TButton
+      Left = 448
+      Height = 30
+      Top = 84
+      Width = 128
+      Caption = 'Test local capture'
+      OnClick = ButtonTestCaptureClick
+      TabOrder = 8
     end
     object LabelReceiverSupportCode: TLabel
       Left = 16
