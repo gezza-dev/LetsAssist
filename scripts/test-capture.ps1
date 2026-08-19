@@ -5,8 +5,9 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $testExecutable = Join-Path $projectRoot 'artifacts\bin\ScreenCaptureTests.exe'
 $cAbiExecutable = Join-Path $projectRoot 'artifacts\bin\LetsAssistCaptureCAbi.exe'
+$workerTestExecutable = Join-Path $projectRoot 'artifacts\bin\CaptureWorkerTests.exe'
 
-foreach ($requiredFile in @($testExecutable, $cAbiExecutable)) {
+foreach ($requiredFile in @($testExecutable, $cAbiExecutable, $workerTestExecutable)) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Screen capture test executable not found: $requiredFile"
     }
@@ -19,4 +20,8 @@ if ($LASTEXITCODE -ne 0) {
 & $testExecutable
 if ($LASTEXITCODE -ne 0) {
     throw 'Windows screen capture test failed.'
+}
+& $workerTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Capture worker test failed.'
 }

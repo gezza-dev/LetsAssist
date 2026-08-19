@@ -15,7 +15,7 @@ $certificate = New-SelfSignedCertificate `
     -KeyUsage DigitalSignature `
     -HashAlgorithm SHA256 `
     -NotAfter (Get-Date).AddDays($ValidDays) `
-    -FriendlyName 'LetsAssist 0.2.3 development certificate'
+    -FriendlyName 'LetsAssist 0.2.4 development certificate'
 
 $sha256 = [System.Security.Cryptography.SHA256]::Create()
 try {

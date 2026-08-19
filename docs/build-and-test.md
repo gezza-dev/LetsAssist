@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.2.3
+# Build and test LetsAssist 0.2.4
 
 ## Supported development environment
 
@@ -53,6 +53,7 @@ The suite verifies:
 - authenticated local-consent grant and denial over QUIC;
 - independent C and Pascal ABI checks for the D3D11/DXGI structures and COM slots used;
 - Desktop Duplication staging/map capture, GDI capture, and deterministic start/runtime fallback;
+- capture-worker pacing, interruptible stop, transient-error recovery, and real D3D11 thread ownership;
 - local primary-monitor BGRA dimensions, stride, byte count, timestamps, and cleanup;
 - Lazarus GUI startup and clean shutdown;
 - isolated OPAQUE correct/wrong-password behavior, shared keys, single-use state, Rust linting and
@@ -70,10 +71,12 @@ RFC-vector test clones the exact upstream commit into the ignored `artifacts\dep
 ## Local capture probe
 
 Select **Test local capture** while the application is idle, listening, or acting as the receiver in a
-ready session. The command captures one uncompressed frame of the Windows primary monitor using
-Desktop Duplication, copies it to a CPU-readable D3D11 staging texture, and logs only backend,
-dimensions, and byte count. If the preferred backend cannot start or capture, the same abstraction
-switches to GDI. Both paths clear the pixel buffer and release resources. The command performs no
+ready session. The command runs a dedicated worker for two seconds at 15 FPS. The worker captures
+uncompressed frames of the Windows primary monitor using Desktop Duplication, copies each frame to a
+CPU-readable D3D11 staging texture, and logs only aggregate metrics, backend, dimensions, and byte
+count. Select **Stop capture test** to stop it early. If the preferred backend cannot start or capture,
+the same abstraction switches to GDI. The worker owns the backend on its thread, paces acquisition,
+attempts bounded recovery, clears every pixel buffer, and releases resources. The command performs no
 network operation and writes no image file.
 
 The automated equivalent is:
@@ -116,7 +119,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.2.3 QUIC development' `
+  -DisplayName 'LetsAssist 0.2.4 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -128,7 +131,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.3 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.4 QUIC development'
 ```
 
 ## Current limitations

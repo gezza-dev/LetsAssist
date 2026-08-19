@@ -41,7 +41,7 @@ implementation
 const
   DXGI_ERROR_NOT_FOUND_VALUE = $887A0002;
   DXGI_ERROR_WAIT_TIMEOUT_VALUE = $887A0027;
-  FRAME_TIMEOUT_MS = 1000;
+  FRAME_TIMEOUT_MS = 50;
 
 procedure CheckHResult(AResult: HRESULT; const AOperation: string);
 begin

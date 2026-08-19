@@ -1,0 +1,351 @@
+unit LetsAssistCaptureWorker;
+
+{$mode objfpc}{$H+}
+{$interfaces com}
+
+interface
+
+uses
+  Classes,
+  LetsAssistCaptureIntf,
+  SysUtils;
+
+type
+  TCaptureWorkerState = (
+    cwsCreated,
+    cwsStarting,
+    cwsRunning,
+    cwsRecovering,
+    cwsStopping,
+    cwsStopped,
+    cwsFailed
+  );
+
+  TCaptureWorkerStatistics = record
+    State: TCaptureWorkerState;
+    BackendName: string;
+    FramesCaptured: QWord;
+    FramesUnavailable: QWord;
+    CaptureErrors: QWord;
+    RecoveryAttempts: QWord;
+    StartedTimestampMilliseconds: QWord;
+    LastFrameTimestampMilliseconds: QWord;
+    LastError: string;
+  end;
+
+  ICaptureFrameSink = interface
+    ['{0953A1AE-33BE-48C6-B692-99F4F1720D9E}']
+    procedure ConsumeFrame(const AFrame: TCaptureFrame);
+  end;
+
+  ECaptureWorker = class(Exception);
+  ECaptureFrameSink = class(ECaptureWorker);
+
+  TCaptureWorker = class(TThread)
+  private
+    FBackend: IScreenCapture;
+    FFrameIntervalMilliseconds: Cardinal;
+    FFrameSink: ICaptureFrameSink;
+    FHasStarted: Boolean;
+    FLock: TRTLCriticalSection;
+    FLockInitialized: Boolean;
+    FMaxRecoveryAttempts: Cardinal;
+    FStatistics: TCaptureWorkerStatistics;
+    FWakeEvent: PRTLEvent;
+    procedure CaptureOneFrame;
+    procedure DelayUntil(ADeadlineMilliseconds: QWord);
+    procedure IncrementCaptureError(const AMessage: string);
+    procedure IncrementFrameCaptured(ATimestampMilliseconds: QWord);
+    procedure IncrementFrameUnavailable;
+    procedure RecoverBackend;
+    procedure SetBackendName(const AName: string);
+    procedure SetState(AState: TCaptureWorkerState);
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const ABackend: IScreenCapture;
+      const AFrameSink: ICaptureFrameSink; ATargetFramesPerSecond: Cardinal = 15;
+      AMaxRecoveryAttempts: Cardinal = 3);
+    destructor Destroy; override;
+    procedure RequestStop;
+    procedure StartCapture;
+    procedure StopAndWait;
+    function Statistics: TCaptureWorkerStatistics;
+  end;
+
+function CaptureWorkerStateName(AState: TCaptureWorkerState): string;
+
+implementation
+
+function CaptureWorkerStateName(AState: TCaptureWorkerState): string;
+begin
+  case AState of
+    cwsCreated: Result := 'created';
+    cwsStarting: Result := 'starting';
+    cwsRunning: Result := 'running';
+    cwsRecovering: Result := 'recovering';
+    cwsStopping: Result := 'stopping';
+    cwsStopped: Result := 'stopped';
+    cwsFailed: Result := 'failed';
+  else
+    Result := 'unknown';
+  end;
+end;
+
+constructor TCaptureWorker.Create(const ABackend: IScreenCapture;
+  const AFrameSink: ICaptureFrameSink; ATargetFramesPerSecond: Cardinal;
+  AMaxRecoveryAttempts: Cardinal);
+begin
+  inherited Create(True);
+  FreeOnTerminate := False;
+  InitCriticalSection(FLock);
+  FLockInitialized := True;
+  FWakeEvent := RTLEventCreate;
+  if not Assigned(ABackend) then
+    raise EArgumentNilException.Create('Capture backend is required');
+  if not Assigned(AFrameSink) then
+    raise EArgumentNilException.Create('Capture frame sink is required');
+  if (ATargetFramesPerSecond < 1) or (ATargetFramesPerSecond > 60) then
+    raise EArgumentOutOfRangeException.Create(
+      'Target frame rate must be between 1 and 60 FPS');
+  FBackend := ABackend;
+  FFrameSink := AFrameSink;
+  FFrameIntervalMilliseconds :=
+    (1000 + ATargetFramesPerSecond - 1) div ATargetFramesPerSecond;
+  FMaxRecoveryAttempts := AMaxRecoveryAttempts;
+  FStatistics := Default(TCaptureWorkerStatistics);
+  FStatistics.State := cwsCreated;
+  FStatistics.BackendName := ABackend.BackendName;
+end;
+
+destructor TCaptureWorker.Destroy;
+begin
+  StopAndWait;
+  FFrameSink := nil;
+  FBackend := nil;
+  if Assigned(FWakeEvent) then
+    RTLEventDestroy(FWakeEvent);
+  if FLockInitialized then
+    DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+
+procedure TCaptureWorker.SetState(AState: TCaptureWorkerState);
+begin
+  EnterCriticalSection(FLock);
+  try
+    FStatistics.State := AState;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TCaptureWorker.SetBackendName(const AName: string);
+begin
+  EnterCriticalSection(FLock);
+  try
+    FStatistics.BackendName := AName;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TCaptureWorker.IncrementFrameCaptured(
+  ATimestampMilliseconds: QWord);
+begin
+  EnterCriticalSection(FLock);
+  try
+    Inc(FStatistics.FramesCaptured);
+    FStatistics.LastFrameTimestampMilliseconds := ATimestampMilliseconds;
+    FStatistics.LastError := '';
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TCaptureWorker.IncrementFrameUnavailable;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Inc(FStatistics.FramesUnavailable);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TCaptureWorker.IncrementCaptureError(const AMessage: string);
+begin
+  EnterCriticalSection(FLock);
+  try
+    Inc(FStatistics.CaptureErrors);
+    FStatistics.LastError := AMessage;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TCaptureWorker.DelayUntil(ADeadlineMilliseconds: QWord);
+var
+  CurrentTime: QWord;
+  Remaining: QWord;
+begin
+  if Terminated then
+    Exit;
+  CurrentTime := GetTickCount64;
+  if CurrentTime >= ADeadlineMilliseconds then
+    Exit;
+  Remaining := ADeadlineMilliseconds - CurrentTime;
+  if Remaining > QWord(High(LongInt)) then
+    Remaining := QWord(High(LongInt));
+  RTLEventWaitFor(FWakeEvent, LongInt(Remaining));
+  RTLEventResetEvent(FWakeEvent);
+end;
+
+procedure TCaptureWorker.CaptureOneFrame;
+var
+  Captured: Boolean;
+  Frame: TCaptureFrame;
+begin
+  Frame := Default(TCaptureFrame);
+  try
+    Captured := FBackend.CaptureFrame(Frame);
+    if not Captured then
+    begin
+      IncrementFrameUnavailable;
+      Exit;
+    end;
+    try
+      FFrameSink.ConsumeFrame(Frame);
+    except
+      on E: Exception do
+        raise ECaptureFrameSink.CreateFmt('Frame sink failed: %s',
+          [E.Message]);
+    end;
+    IncrementFrameCaptured(Frame.TimestampMilliseconds);
+  finally
+    ClearCaptureFrame(Frame);
+  end;
+end;
+
+procedure TCaptureWorker.RecoverBackend;
+begin
+  SetState(cwsRecovering);
+  try
+    FBackend.Stop;
+  except
+    { Recovery continues with a clean Start attempt. }
+  end;
+  DelayUntil(GetTickCount64 + 100);
+  if Terminated then
+    Exit;
+  FBackend.Start;
+  SetBackendName(FBackend.BackendName);
+  EnterCriticalSection(FLock);
+  try
+    Inc(FStatistics.RecoveryAttempts);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  SetState(cwsRunning);
+end;
+
+procedure TCaptureWorker.Execute;
+var
+  ConsecutiveErrors: Cardinal;
+  Deadline: QWord;
+begin
+  ConsecutiveErrors := 0;
+  try
+    SetState(cwsStarting);
+    FBackend.Start;
+    SetBackendName(FBackend.BackendName);
+    EnterCriticalSection(FLock);
+    try
+      FStatistics.StartedTimestampMilliseconds := GetTickCount64;
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+    SetState(cwsRunning);
+    Deadline := GetTickCount64;
+    while not Terminated do
+    begin
+      Deadline := Deadline + FFrameIntervalMilliseconds;
+      try
+        CaptureOneFrame;
+        ConsecutiveErrors := 0;
+      except
+        on E: ECaptureFrameSink do
+          raise;
+        on E: Exception do
+        begin
+          if Terminated then
+            Break;
+          Inc(ConsecutiveErrors);
+          IncrementCaptureError(E.Message);
+          if ConsecutiveErrors > FMaxRecoveryAttempts then
+            raise ECaptureWorker.CreateFmt(
+              'Capture backend failed after %d recovery attempts: %s',
+              [FMaxRecoveryAttempts, E.Message]);
+          RecoverBackend;
+          Deadline := GetTickCount64 + FFrameIntervalMilliseconds;
+        end;
+      end;
+      DelayUntil(Deadline);
+      if GetTickCount64 > Deadline + FFrameIntervalMilliseconds then
+        Deadline := GetTickCount64;
+    end;
+    SetState(cwsStopping);
+  except
+    on E: Exception do
+    begin
+      IncrementCaptureError(E.Message);
+      SetState(cwsFailed);
+    end;
+  end;
+  try
+    FBackend.Stop;
+  except
+    on E: Exception do
+      IncrementCaptureError(E.Message);
+  end;
+  if Statistics.State <> cwsFailed then
+    SetState(cwsStopped);
+end;
+
+procedure TCaptureWorker.StartCapture;
+begin
+  if Statistics.State <> cwsCreated then
+    raise ECaptureWorker.Create('Capture worker can only be started once');
+  FHasStarted := True;
+  Start;
+end;
+
+procedure TCaptureWorker.RequestStop;
+begin
+  Terminate;
+  if Assigned(FWakeEvent) then
+    RTLEventSetEvent(FWakeEvent);
+end;
+
+procedure TCaptureWorker.StopAndWait;
+begin
+  RequestStop;
+  if not FHasStarted then
+    Exit;
+  if Finished then
+    Exit;
+  if ThreadID <> 0 then
+    WaitFor;
+end;
+
+function TCaptureWorker.Statistics: TCaptureWorkerStatistics;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FStatistics;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+end.

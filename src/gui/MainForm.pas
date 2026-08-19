@@ -11,6 +11,7 @@ uses
   ExtCtrls,
   Forms,
   LetsAssistCaptureIntf,
+  LetsAssistCaptureWorker,
   LetsAssistCrypto,
   LetsAssistLog,
   LetsAssistProtocol,
@@ -51,6 +52,21 @@ type
     destructor Destroy; override;
     procedure Enqueue(AEvent: TUiEvent);
     function Dequeue: TUiEvent;
+  end;
+
+  TLocalCaptureMetricsSink = class(TInterfacedObject, ICaptureFrameSink)
+  private
+    FBytes: QWord;
+    FFrames: QWord;
+    FHeight: Cardinal;
+    FLock: TRTLCriticalSection;
+    FWidth: Cardinal;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure ConsumeFrame(const AFrame: TCaptureFrame);
+    procedure Snapshot(out AFrames, ABytes: QWord; out AWidth,
+      AHeight: Cardinal);
   end;
 
   TLetsAssistMainForm = class(TForm, ILogger, ILetsAssistSessionObserver)
@@ -96,6 +112,10 @@ type
     procedure TimerUiTimer(Sender: TObject);
   private
     FCapture: IScreenCapture;
+    FCaptureMetrics: TLocalCaptureMetricsSink;
+    FCaptureSink: ICaptureFrameSink;
+    FCaptureTestDeadline: QWord;
+    FCaptureWorker: TCaptureWorker;
     FConsentExpiryTick: QWord;
     FNextPingTick: QWord;
     FCrypto: TOpaqueCryptoLibrary;
@@ -107,7 +127,9 @@ type
     FTransport: TMsQuicTransportWindows;
     function ParsePort(const AValue, AFieldName: string): Word;
     procedure DrainUiEvents;
+    procedure FinishLocalCaptureTest;
     procedure SendPing;
+    procedure StartLocalCaptureTest;
     procedure UpdateButtons;
   public
     procedure Log(ALevel: TLogLevel; const AMessage: string);
@@ -125,6 +147,7 @@ implementation
 {$R *.lfm}
 
 const
+  CAPTURE_TEST_DURATION_MS = 2000;
   CONSENT_TIMEOUT_MS = 60 * 1000;
   HEARTBEAT_INTERVAL_MS = 5000;
   SUPPORT_CODE_LIFETIME_MS = 10 * 60 * 1000;
@@ -134,6 +157,45 @@ begin
   inherited Create;
   InitCriticalSection(FLock);
   FItems := TList.Create;
+end;
+
+constructor TLocalCaptureMetricsSink.Create;
+begin
+  inherited Create;
+  InitCriticalSection(FLock);
+end;
+
+destructor TLocalCaptureMetricsSink.Destroy;
+begin
+  DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+
+procedure TLocalCaptureMetricsSink.ConsumeFrame(const AFrame: TCaptureFrame);
+begin
+  EnterCriticalSection(FLock);
+  try
+    Inc(FFrames);
+    Inc(FBytes, Length(AFrame.Pixels));
+    FWidth := AFrame.Width;
+    FHeight := AFrame.Height;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TLocalCaptureMetricsSink.Snapshot(out AFrames, ABytes: QWord;
+  out AWidth, AHeight: Cardinal);
+begin
+  EnterCriticalSection(FLock);
+  try
+    AFrames := FFrames;
+    ABytes := FBytes;
+    AWidth := FWidth;
+    AHeight := FHeight;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
 end;
 
 destructor TUiEventQueue.Destroy;
@@ -204,7 +266,7 @@ begin
       FCrypto);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.2.3 ready; MsQuic, OPAQUE, and Desktop Duplication loaded');
+      'LetsAssist 0.2.4 ready; MsQuic, OPAQUE, and capture worker loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -215,6 +277,7 @@ end;
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
   TimerUi.Enabled := False;
+  FinishLocalCaptureTest;
   if Assigned(FSession) then
     FSession.SetObserver(nil);
   FSession.Free;
@@ -275,27 +338,67 @@ begin
 end;
 
 procedure TLetsAssistMainForm.ButtonTestCaptureClick(Sender: TObject);
-var
-  Frame: TCaptureFrame;
 begin
-  Frame := Default(TCaptureFrame);
-  ClearCaptureFrame(Frame);
+  if Assigned(FCaptureWorker) then
+    FinishLocalCaptureTest
+  else
+    StartLocalCaptureTest;
+end;
+
+procedure TLetsAssistMainForm.StartLocalCaptureTest;
+begin
   try
     if not Assigned(FCapture) then
       raise Exception.Create('Screen capture is not available');
-    FCapture.Start;
-    if not FCapture.CaptureFrame(Frame) then
-      raise Exception.Create('No screen frame was captured');
-    Log(llInfo, Format('Local capture test via %s: %dx%d BGRA, %d bytes; ' +
-      'frame discarded', [FCapture.BackendName, Frame.Width, Frame.Height,
-      Length(Frame.Pixels)]));
+    FCaptureMetrics := TLocalCaptureMetricsSink.Create;
+    FCaptureSink := FCaptureMetrics;
+    FCaptureWorker := TCaptureWorker.Create(FCapture, FCaptureSink, 15, 3);
+    FCaptureTestDeadline := GetTickCount64 + CAPTURE_TEST_DURATION_MS;
+    FCaptureWorker.StartCapture;
+    ButtonTestCapture.Caption := 'Stop capture test';
+    Log(llInfo, 'Local capture worker test started at 15 FPS; frames remain local');
   except
     on E: Exception do
+    begin
       Log(llError, E.Message);
+      FinishLocalCaptureTest;
+    end;
   end;
-  if Assigned(FCapture) then
-    FCapture.Stop;
-  ClearCaptureFrame(Frame);
+  UpdateButtons;
+end;
+
+procedure TLetsAssistMainForm.FinishLocalCaptureTest;
+var
+  Bytes: QWord;
+  Frames: QWord;
+  CaptureHeight: Cardinal;
+  Statistics: TCaptureWorkerStatistics;
+  CaptureWidth: Cardinal;
+begin
+  Frames := 0;
+  Bytes := 0;
+  CaptureWidth := 0;
+  CaptureHeight := 0;
+  if Assigned(FCaptureWorker) then
+  begin
+    FCaptureWorker.StopAndWait;
+    Statistics := FCaptureWorker.Statistics;
+    if Assigned(FCaptureMetrics) then
+      FCaptureMetrics.Snapshot(Frames, Bytes, CaptureWidth, CaptureHeight);
+    if Statistics.State = cwsFailed then
+      Log(llError, 'Local capture worker failed: ' + Statistics.LastError)
+    else
+      Log(llInfo, Format('Local capture test via %s: %d frames, %dx%d BGRA, ' +
+        '%d bytes processed, %d unavailable, %d recoveries; frames discarded',
+        [Statistics.BackendName, Frames, CaptureWidth, CaptureHeight, Bytes,
+        Statistics.FramesUnavailable, Statistics.RecoveryAttempts]));
+  end;
+  FreeAndNil(FCaptureWorker);
+  FCaptureSink := nil;
+  FCaptureMetrics := nil;
+  FCaptureTestDeadline := 0;
+  ButtonTestCapture.Caption := 'Test local capture';
+  UpdateButtons;
 end;
 
 procedure TLetsAssistMainForm.ButtonAcceptConsentClick(Sender: TObject);
@@ -469,9 +572,9 @@ begin
   ButtonListen.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
   ButtonStopListening.Enabled := Available and
     (FSessionRole = urReceiver) and (FSessionState = ssListening);
-  ButtonTestCapture.Enabled := Assigned(FCapture) and
-    (FSessionRole <> urAssistant) and
-    (FSessionState in [ssIdle, ssListening, ssReady]);
+  ButtonTestCapture.Enabled := Assigned(FCaptureWorker) or
+    (Assigned(FCapture) and (FSessionRole <> urAssistant) and
+    (FSessionState in [ssIdle, ssListening, ssReady]));
   ButtonReceiveDisconnect.Enabled := Available and
     (FSessionRole = urReceiver) and
     (FSessionState in [ssNegotiating, ssAuthenticating, ssAwaitingConsent,
@@ -487,8 +590,17 @@ begin
 end;
 
 procedure TLetsAssistMainForm.TimerUiTimer(Sender: TObject);
+var
+  CaptureStatistics: TCaptureWorkerStatistics;
 begin
   DrainUiEvents;
+  if Assigned(FCaptureWorker) then
+  begin
+    CaptureStatistics := FCaptureWorker.Statistics;
+    if (CaptureStatistics.State = cwsFailed) or
+      (GetTickCount64 >= FCaptureTestDeadline) then
+      FinishLocalCaptureTest;
+  end;
   if (FSessionRole = urReceiver) and (FSessionState = ssListening) and
     (FSupportCodeExpiryTick > 0) and
     (GetTickCount64 >= FSupportCodeExpiryTick) then
