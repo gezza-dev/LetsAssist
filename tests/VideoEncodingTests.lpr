@@ -1,0 +1,224 @@
+program VideoEncodingTests;
+
+{$mode objfpc}{$H+}
+{$interfaces com}
+
+uses
+  LetsAssistCaptureIntf,
+  LetsAssistCaptureWorker,
+  LetsAssistVideoEncoderIntf,
+  LetsAssistVideoEncodingPipeline,
+  SysUtils;
+
+type
+  TDeterministicEncoder = class(TInterfacedObject, IVideoEncoder)
+  private
+    FConfiguration: TVideoEncoderConfiguration;
+    FConfigured: Boolean;
+    FFrameNumber: Cardinal;
+  public
+    function EncoderName: string;
+    procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
+    procedure EncodeFrame(const AFrame: TCaptureFrame;
+      const APacketSink: IEncodedVideoPacketSink);
+    procedure Drain(const APacketSink: IEncodedVideoPacketSink);
+    procedure Reset;
+    function IsConfigured: Boolean;
+  end;
+
+  TPacketCollector = class(TInterfacedObject, IEncodedVideoPacketSink)
+  private
+    FBytes: QWord;
+    FCodecConfigurationPackets: Cardinal;
+    FEndPackets: Cardinal;
+    FFramePackets: Cardinal;
+    FKeyFrames: Cardinal;
+  public
+    procedure ConsumePacket(const APacket: TEncodedVideoPacket);
+  end;
+
+function TDeterministicEncoder.EncoderName: string;
+begin
+  Result := 'Deterministic test encoder';
+end;
+
+procedure TDeterministicEncoder.Configure(
+  const AConfiguration: TVideoEncoderConfiguration);
+begin
+  ValidateVideoEncoderConfiguration(AConfiguration);
+  FConfiguration := AConfiguration;
+  FFrameNumber := 0;
+  FConfigured := True;
+end;
+
+procedure TDeterministicEncoder.EncodeFrame(const AFrame: TCaptureFrame;
+  const APacketSink: IEncodedVideoPacketSink);
+var
+  Packet: TEncodedVideoPacket;
+begin
+  if not FConfigured then
+    raise EVideoEncoder.Create('Test encoder is not configured');
+  if (AFrame.Width <> FConfiguration.Width) or
+    (AFrame.Height <> FConfiguration.Height) then
+    raise EVideoEncoder.Create('Test frame dimensions do not match configuration');
+  if not Assigned(APacketSink) then
+    raise EArgumentNilException.Create('Packet sink is required');
+  Packet := Default(TEncodedVideoPacket);
+  try
+    Packet.Codec := vcH264;
+    Packet.TimestampMilliseconds := AFrame.TimestampMilliseconds;
+    Packet.DurationMilliseconds := 40;
+    if FFrameNumber = 0 then
+      Include(Packet.Flags, vpfKeyFrame);
+    SetLength(Packet.Data, 8);
+    Packet.Data[0] := Byte(FFrameNumber and $FF);
+    Packet.Data[1] := Byte(AFrame.Width and $FF);
+    Packet.Data[2] := Byte(AFrame.Height and $FF);
+    Packet.Data[3] := Byte(Length(AFrame.Pixels) and $FF);
+    APacketSink.ConsumePacket(Packet);
+    Inc(FFrameNumber);
+  finally
+    ClearEncodedVideoPacket(Packet);
+  end;
+end;
+
+procedure TDeterministicEncoder.Drain(
+  const APacketSink: IEncodedVideoPacketSink);
+var
+  Packet: TEncodedVideoPacket;
+begin
+  if not FConfigured then
+    Exit;
+  Packet := Default(TEncodedVideoPacket);
+  try
+    Packet.Codec := vcH264;
+    Packet.Flags := [vpfEndOfStream];
+    APacketSink.ConsumePacket(Packet);
+  finally
+    ClearEncodedVideoPacket(Packet);
+  end;
+end;
+
+procedure TDeterministicEncoder.Reset;
+begin
+  FConfigured := False;
+  FConfiguration := Default(TVideoEncoderConfiguration);
+  FFrameNumber := 0;
+end;
+
+function TDeterministicEncoder.IsConfigured: Boolean;
+begin
+  Result := FConfigured;
+end;
+
+procedure TPacketCollector.ConsumePacket(const APacket: TEncodedVideoPacket);
+begin
+  if APacket.Codec <> vcH264 then
+    raise Exception.Create('Collector received an unexpected codec');
+  Inc(FBytes, Length(APacket.Data));
+  if vpfCodecConfiguration in APacket.Flags then
+    Inc(FCodecConfigurationPackets)
+  else if vpfEndOfStream in APacket.Flags then
+    Inc(FEndPackets)
+  else
+    Inc(FFramePackets);
+  if vpfKeyFrame in APacket.Flags then
+    Inc(FKeyFrames);
+end;
+
+procedure Check(ACondition: Boolean; const AMessage: string);
+begin
+  if not ACondition then
+    raise Exception.Create(AMessage);
+end;
+
+function MakeFrame(ATimestamp: QWord): TCaptureFrame;
+begin
+  Result := Default(TCaptureFrame);
+  Result.Width := 4;
+  Result.Height := 2;
+  Result.Stride := 16;
+  Result.PixelFormat := cpfBgra32;
+  Result.TimestampMilliseconds := ATimestamp;
+  SetLength(Result.Pixels, 32);
+end;
+
+procedure TestConfigurationValidation;
+var
+  Configuration: TVideoEncoderConfiguration;
+  Rejected: Boolean;
+begin
+  Configuration := DefaultH264EncoderConfiguration(1920, 1080, 30, 4000000);
+  Check(Configuration.Codec = vcH264, 'Default encoder codec is not H.264');
+  Rejected := False;
+  try
+    DefaultH264EncoderConfiguration(1919, 1080, 30, 4000000);
+  except
+    on E: EVideoEncoder do
+      Rejected := True;
+  end;
+  Check(Rejected, 'Encoder configuration accepted an odd width');
+end;
+
+procedure TestPipeline;
+var
+  Collector: TPacketCollector;
+  CollectorInterface: IEncodedVideoPacketSink;
+  Configuration: TVideoEncoderConfiguration;
+  Encoder: IVideoEncoder;
+  Frame: TCaptureFrame;
+  Pipeline: TVideoEncodingPipeline;
+  PipelineInterface: ICaptureFrameSink;
+  Statistics: TVideoEncodingStatistics;
+begin
+  Configuration := DefaultH264EncoderConfiguration(4, 2, 25, 1000000);
+  Encoder := TDeterministicEncoder.Create;
+  Collector := TPacketCollector.Create;
+  CollectorInterface := Collector;
+  Pipeline := TVideoEncodingPipeline.Create(Encoder, Configuration,
+    CollectorInterface);
+  PipelineInterface := Pipeline;
+  try
+    Frame := MakeFrame(1000);
+    PipelineInterface.ConsumeFrame(Frame);
+    ClearCaptureFrame(Frame);
+    Frame := MakeFrame(1040);
+    PipelineInterface.ConsumeFrame(Frame);
+    ClearCaptureFrame(Frame);
+    Pipeline.Finish;
+    Pipeline.Finish;
+    Statistics := Pipeline.Statistics;
+    Check(Statistics.FramesSubmitted = 2,
+      'Pipeline frame count is invalid');
+    Check(Statistics.PacketsProduced = 3,
+      'Pipeline packet count is invalid');
+    Check(Statistics.BytesProduced = 16,
+      'Pipeline byte count is invalid');
+    Check(Collector.FFramePackets = 2,
+      'Collector frame packet count is invalid');
+    Check(Collector.FEndPackets = 1,
+      'Pipeline drain was not idempotent');
+    Check(Collector.FKeyFrames = 1,
+      'Pipeline did not preserve key-frame metadata');
+  finally
+    ClearCaptureFrame(Frame);
+    PipelineInterface := nil;
+    Pipeline := nil;
+    CollectorInterface := nil;
+    Encoder := nil;
+  end;
+end;
+
+begin
+  try
+    TestConfigurationValidation;
+    TestPipeline;
+    WriteLn('LetsAssist video encoder boundary tests: OK');
+  except
+    on E: Exception do
+    begin
+      WriteLn(StdErr, E.ClassName, ': ', E.Message);
+      Halt(1);
+    end;
+  end;
+end.
