@@ -9,6 +9,10 @@ uses
   LetsAssistProtocol,
   LetsAssistSession,
   LetsAssistTransportIntf,
+  LetsAssistVideoDecoderIntf,
+  LetsAssistVideoEncoderIntf,
+  LetsAssistVideoProtocol,
+  LetsAssistVideoSessionPipeline,
   MsQuicTransportWindows,
   SysUtils,
   Windows;
@@ -43,21 +47,27 @@ type
     procedure WaitIdle(const AName: string);
   end;
 
-  TTestVideoObserver = class(TObject, ILetsAssistVideoTransportObserver)
-  private
-    FClosedEvent: THandle;
-    FData: TBytes;
-    FDataEvent: THandle;
-    FExpected: TBytes;
-    FLock: TRTLCriticalSection;
+  TTestFrameSink = class(TInterfacedObject, IDecodedVideoFrameSink)
   public
-    constructor Create;
+    procedure ConsumeDecodedFrame(const AFrame: TDecodedVideoFrame);
+  end;
+
+  TTestVideoDecoder = class(TInterfacedObject, IVideoDecoder)
+  private
+    FConfiguration: TVideoEncoderConfiguration;
+    FConfigured: Boolean;
+    FDrained: Boolean;
+    FPacket: TEncodedVideoPacket;
+  public
     destructor Destroy; override;
-    procedure Expect(const AData: TBytes);
-    procedure VideoTransportDataReceived(const AData: TBytes);
-    procedure VideoTransportClosed;
-    procedure WaitData;
-    procedure WaitClosed;
+    function DecoderName: string;
+    procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
+    procedure DecodePacket(const APacket: TEncodedVideoPacket;
+      const AFrameSink: IDecodedVideoFrameSink);
+    procedure Drain(const AFrameSink: IDecodedVideoFrameSink);
+    procedure Reset;
+    function IsConfigured: Boolean;
+    procedure Verify(const AExpectedData: TBytes);
   end;
 
 constructor TTestSessionObserver.Create;
@@ -172,79 +182,68 @@ begin
       [AName]);
 end;
 
-constructor TTestVideoObserver.Create;
+procedure TTestFrameSink.ConsumeDecodedFrame(const AFrame: TDecodedVideoFrame);
 begin
-  inherited Create;
-  InitCriticalSection(FLock);
-  FDataEvent := CreateEvent(nil, True, False, nil);
-  FClosedEvent := CreateEvent(nil, True, False, nil);
 end;
 
-destructor TTestVideoObserver.Destroy;
+destructor TTestVideoDecoder.Destroy;
 begin
-  CloseHandle(FClosedEvent);
-  CloseHandle(FDataEvent);
-  DoneCriticalSection(FLock);
+  ClearEncodedVideoPacket(FPacket);
   inherited Destroy;
 end;
 
-procedure TTestVideoObserver.Expect(const AData: TBytes);
+function TTestVideoDecoder.DecoderName: string;
 begin
-  EnterCriticalSection(FLock);
-  try
-    FExpected := Copy(AData);
-    FData := nil;
-    ResetEvent(FDataEvent);
-    ResetEvent(FClosedEvent);
-  finally
-    LeaveCriticalSection(FLock);
-  end;
+  Result := 'integration decoder';
 end;
 
-procedure TTestVideoObserver.VideoTransportDataReceived(const AData: TBytes);
-var
-  Existing: SizeInt;
+procedure TTestVideoDecoder.Configure(
+  const AConfiguration: TVideoEncoderConfiguration);
 begin
-  EnterCriticalSection(FLock);
-  try
-    Existing := Length(FData);
-    SetLength(FData, Existing + Length(AData));
-    if Length(AData) > 0 then
-      Move(AData[0], FData[Existing], Length(AData));
-    if Length(FData) >= Length(FExpected) then
-      SetEvent(FDataEvent);
-  finally
-    LeaveCriticalSection(FLock);
-  end;
+  FConfiguration := AConfiguration;
+  FConfigured := True;
 end;
 
-procedure TTestVideoObserver.VideoTransportClosed;
+procedure TTestVideoDecoder.DecodePacket(const APacket: TEncodedVideoPacket;
+  const AFrameSink: IDecodedVideoFrameSink);
 begin
-  SetEvent(FClosedEvent);
+  if not FConfigured then
+    raise Exception.Create('Integration decoder was not configured');
+  ClearEncodedVideoPacket(FPacket);
+  FPacket := APacket;
+  FPacket.Data := Copy(APacket.Data);
 end;
 
-procedure TTestVideoObserver.WaitData;
-var
-  Matches: Boolean;
+procedure TTestVideoDecoder.Drain(const AFrameSink: IDecodedVideoFrameSink);
 begin
-  if WaitForSingleObject(FDataEvent, TEST_TIMEOUT_MS) <> WAIT_OBJECT_0 then
-    raise Exception.Create('Timeout waiting for dedicated QUIC video data');
-  EnterCriticalSection(FLock);
-  try
-    Matches := (Length(FData) = Length(FExpected)) and
-      ((Length(FData) = 0) or
-      CompareMem(@FData[0], @FExpected[0], Length(FData)));
-  finally
-    LeaveCriticalSection(FLock);
-  end;
-  if not Matches then
-    raise Exception.Create('Dedicated QUIC video data mismatch');
+  FDrained := True;
 end;
 
-procedure TTestVideoObserver.WaitClosed;
+procedure TTestVideoDecoder.Reset;
 begin
-  if WaitForSingleObject(FClosedEvent, TEST_TIMEOUT_MS) <> WAIT_OBJECT_0 then
-    raise Exception.Create('Timeout waiting for dedicated QUIC video FIN');
+  ClearEncodedVideoPacket(FPacket);
+  FConfigured := False;
+  FDrained := False;
+end;
+
+function TTestVideoDecoder.IsConfigured: Boolean;
+begin
+  Result := FConfigured;
+end;
+
+procedure TTestVideoDecoder.Verify(const AExpectedData: TBytes);
+begin
+  if not FConfigured or not FDrained then
+    raise Exception.Create('Framed QUIC video was not configured and drained');
+  if (FConfiguration.Width <> 640) or (FConfiguration.Height <> 360) then
+    raise Exception.Create('Framed QUIC video configuration mismatch');
+  if not (vpfKeyFrame in FPacket.Flags) or
+    (FPacket.TimestampMilliseconds <> 33) or
+    (FPacket.DurationMilliseconds <> 33) then
+    raise Exception.Create('Framed QUIC video metadata mismatch');
+  if (Length(FPacket.Data) <> Length(AExpectedData)) or
+    not CompareMem(@FPacket.Data[0], @AExpectedData[0], Length(AExpectedData)) then
+    raise Exception.Create('Framed QUIC video payload mismatch');
 end;
 
 procedure Run(const ALibraryName, ACertificateSha1,
@@ -258,7 +257,10 @@ var
   ClientObserver: TTestSessionObserver;
   ClientSession: TSessionController;
   ClientTransport: TMsQuicTransportWindows;
-  ClientVideoObserver: TTestVideoObserver;
+  ClientVideoDecoder: TTestVideoDecoder;
+  ClientVideoDecoderIntf: IVideoDecoder;
+  ClientVideoFrameSink: IDecodedVideoFrameSink;
+  ClientVideoPipeline: TSessionVideoReceivePipeline;
   Crypto: TOpaqueCryptoLibrary;
   CryptoLibraryName: string;
   ServerLogger: TConsoleLogger;
@@ -266,7 +268,12 @@ var
   ServerSession: TSessionController;
   ServerTransport: TMsQuicTransportWindows;
   VideoData: TBytes;
+  VideoEndPacket: TEncodedVideoPacket;
+  VideoFramePacket: TEncodedVideoPacket;
+  VideoFramer: IEncodedVideoPacketSink;
+  VideoFramerObject: TVideoPacketFramer;
   VideoIndex: Integer;
+  VideoWireSink: IVideoWireSink;
   WaitStarted: QWord;
 begin
   ServerLogger := TConsoleLogger.Create;
@@ -278,7 +285,11 @@ begin
   Crypto := nil;
   ServerObserver := TTestSessionObserver.Create;
   ClientObserver := TTestSessionObserver.Create;
-  ClientVideoObserver := TTestVideoObserver.Create;
+  ClientVideoDecoder := TTestVideoDecoder.Create;
+  ClientVideoDecoderIntf := ClientVideoDecoder;
+  ClientVideoFrameSink := TTestFrameSink.Create;
+  ClientVideoPipeline := TSessionVideoReceivePipeline.Create(
+    ClientVideoDecoderIntf, ClientVideoFrameSink);
   try
     CryptoLibraryName := IncludeTrailingPathDelimiter(
       ExtractFilePath(ALibraryName)) + 'letsassist_crypto.dll';
@@ -335,11 +346,24 @@ begin
     SetLength(VideoData, 256 * 1024);
     for VideoIndex := 0 to High(VideoData) do
       VideoData[VideoIndex] := Byte((VideoIndex * 31 + 7) and $FF);
-    ClientVideoObserver.Expect(VideoData);
-    ClientSession.SetVideoObserver(ClientVideoObserver);
+    ClientSession.SetVideoObserver(ClientVideoPipeline);
     ServerSession.StartVideoSend;
-    ServerSession.SendVideo(VideoData);
-    ClientVideoObserver.WaitData;
+    VideoWireSink := TSessionVideoWireSink.Create(ServerSession);
+    VideoFramerObject := TVideoPacketFramer.Create(VideoWireSink);
+    VideoFramer := VideoFramerObject;
+    VideoFramerObject.SendConfiguration(
+      DefaultH264EncoderConfiguration(640, 360, 30, 1000000));
+    VideoFramePacket := Default(TEncodedVideoPacket);
+    VideoFramePacket.Codec := vcH264;
+    VideoFramePacket.Flags := [vpfKeyFrame];
+    VideoFramePacket.TimestampMilliseconds := 33;
+    VideoFramePacket.DurationMilliseconds := 33;
+    VideoFramePacket.Data := Copy(VideoData);
+    VideoFramer.ConsumePacket(VideoFramePacket);
+    VideoEndPacket := Default(TEncodedVideoPacket);
+    VideoEndPacket.Codec := vcH264;
+    VideoEndPacket.Flags := [vpfEndOfStream];
+    VideoFramer.ConsumePacket(VideoEndPacket);
     WaitStarted := GetTickCount64;
     while (ServerSession.PendingVideoBytes <> 0) and
       (GetTickCount64 - WaitStarted < TEST_TIMEOUT_MS) do
@@ -347,8 +371,18 @@ begin
     if ServerSession.PendingVideoBytes <> 0 then
       raise Exception.Create('QUIC video pending bytes did not drain');
     ServerSession.FinishVideoSend;
-    ClientVideoObserver.WaitClosed;
-    WriteLn('Consent-gated dedicated QUIC video stream: OK');
+    WaitStarted := GetTickCount64;
+    while not ClientVideoPipeline.Finished and
+      not ClientVideoPipeline.Failed and
+      (GetTickCount64 - WaitStarted < TEST_TIMEOUT_MS) do
+      Sleep(1);
+    if ClientVideoPipeline.Failed then
+      raise Exception.Create('Video receive pipeline failed: ' +
+        ClientVideoPipeline.ErrorDetail);
+    if not ClientVideoPipeline.Finished then
+      raise Exception.Create('Timeout waiting for framed QUIC video FIN');
+    ClientVideoDecoder.Verify(VideoData);
+    WriteLn('Consent-gated framed QUIC video stream: OK');
 
     ClientSession.Ping(TEST_NONCE);
     ClientObserver.WaitPong;
@@ -364,7 +398,14 @@ begin
     ServerSession.Free;
     ClientObserver.Free;
     ServerObserver.Free;
-    ClientVideoObserver.Free;
+    ClientVideoPipeline.Free;
+    ClientVideoFrameSink := nil;
+    ClientVideoDecoderIntf := nil;
+    ClearEncodedVideoPacket(VideoEndPacket);
+    ClearEncodedVideoPacket(VideoFramePacket);
+    VideoFramer := nil;
+    VideoFramerObject := nil;
+    VideoWireSink := nil;
     ClientTransport.Free;
     ServerTransport.Free;
     ClientLogger.Free;

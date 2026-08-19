@@ -12,6 +12,8 @@ $commonUnits = Join-Path $projectRoot 'src\common'
 $protocolUnits = Join-Path $projectRoot 'src\protocol'
 $sessionUnits = Join-Path $projectRoot 'src\session'
 $securityUnits = Join-Path $projectRoot 'src\security'
+$captureUnits = Join-Path $projectRoot 'src\capture'
+$videoUnits = Join-Path $projectRoot 'src\video'
 
 if (-not (Test-Path -LiteralPath $fpc -PathType Leaf)) {
     throw "Free Pascal compiler not found: $fpc"
@@ -19,7 +21,11 @@ if (-not (Test-Path -LiteralPath $fpc -PathType Leaf)) {
 
 New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
 
-foreach ($testName in @('MsQuicAbiTests', 'MsQuicSessionIntegrationTests')) {
+foreach ($testName in @(
+    'MsQuicAbiTests',
+    'VideoSessionPipelineTests',
+    'MsQuicSessionIntegrationTests'
+)) {
     & $fpc `
         '-B' `
         '-Mobjfpc' `
@@ -28,6 +34,8 @@ foreach ($testName in @('MsQuicAbiTests', 'MsQuicSessionIntegrationTests')) {
         "-Fu$protocolUnits" `
         "-Fu$sessionUnits" `
         "-Fu$securityUnits" `
+        "-Fu$captureUnits" `
+        "-Fu$videoUnits" `
         "-Fu$msQuicUnits" `
         "-Fu$windowsUnits" `
         "-FU$unitRoot" `

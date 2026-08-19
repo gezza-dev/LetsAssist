@@ -6,6 +6,7 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $binaryRoot = Join-Path $projectRoot 'artifacts\bin'
 $testExecutable = Join-Path $binaryRoot 'MsQuicAbiTests.exe'
 $integrationExecutable = Join-Path $binaryRoot 'MsQuicSessionIntegrationTests.exe'
+$videoPipelineExecutable = Join-Path $binaryRoot 'VideoSessionPipelineTests.exe'
 $cAbiExecutable = Join-Path $binaryRoot 'LetsAssistMsQuicCAbi.exe'
 $msQuicLibrary = Join-Path $binaryRoot 'msquic.dll'
 $certificate = $null
@@ -14,6 +15,7 @@ $udpReservation = $null
 foreach ($requiredFile in @(
         $testExecutable,
         $integrationExecutable,
+        $videoPipelineExecutable,
         $cAbiExecutable,
         $msQuicLibrary
     )) {
@@ -32,6 +34,11 @@ if ($LASTEXITCODE -ne 0) {
     throw 'MsQuic C ABI/runtime test failed.'
 }
 
+& $videoPipelineExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Video session pipeline test failed.'
+}
+
 try {
     $certificate = New-SelfSignedCertificate `
         -Subject 'CN=localhost' `
@@ -41,7 +48,7 @@ try {
         -KeyLength 2048 `
         -HashAlgorithm SHA256 `
         -NotAfter (Get-Date).AddDays(1) `
-        -FriendlyName 'LetsAssist 0.2.7 temporary integration certificate'
+        -FriendlyName 'LetsAssist 0.2.8 temporary integration certificate'
     $sha256 = [System.Security.Cryptography.SHA256]::Create()
     try {
         $certificateSha256 = ($sha256.ComputeHash($certificate.RawData) |

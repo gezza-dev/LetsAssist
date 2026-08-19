@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.2.7` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.2.8` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, a pinned peer-certificate fingerprint, and the transport-independent LetsAssist application
 protocol. A temporary 80-bit support code authenticates the peers with OPAQUE. The receiving user
@@ -23,7 +23,9 @@ A transport-independent video wire format now frames configuration, H.264 frames
 timestamps, monotonic sequence numbers, and end of stream. Its incremental parser is tested against
 fragmented, coalesced, malformed, oversized, and out-of-order input. A separate reliable QUIC stream
 can now carry video bytes only after authentication and explicit receiver consent. Its automated
-loopback test transfers a fragmented 256 KiB payload while control PING/PONG remains responsive.
+loopback test transfers framed configuration, a fragmented 256 KiB H.264 frame, and end of stream
+while control PING/PONG remains responsive. A transport-neutral receive pipeline validates and maps
+those messages to an isolated decoder interface; no concrete decoder or renderer is connected yet.
 
 Implemented protocol messages:
 
@@ -41,13 +43,13 @@ Implemented protocol messages:
 - `CONSENT_GRANTED`
 - `CONSENT_DENIED`
 
-Not implemented in `0.2.7`: capture-to-network integration, decoding, rendering, production screen
+Not implemented in `0.2.8`: capture-to-network integration, concrete decoding, rendering, production screen
 streaming, audio, remote
 input, clipboard, file transfer, unattended access, NetBird, Tailscale, Cloudflare rendezvous, relay,
 or public releases.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.2.7 architecture](docs/architecture-0.2.7.md), the
+[0.2.8 architecture](docs/architecture-0.2.8.md), the
 [0.2.1 wire protocol](docs/protocol-0.2.1.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
