@@ -8,11 +8,13 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-19 | 0.1 | Passed | Direct Windows LAN connection, PING/PONG, receiver and assistant disconnect |
 | 2026-08-19 | 0.2 | Passed | Correct OPAQUE support code and negative wrong-code rejection |
 | 2026-08-19 | 0.2.1 | Passed | Consent accepted, consent rejected, and automatic 60-second consent timeout |
+| 2026-08-19 | 0.3.2 | Passed | Automatic screen capture, H.264 transport, decode, and assistant preview |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
 selection, unavailable-frame fallback and diagnostics, automatic consent for test mode, and the
 nine-digit support ID. Its peer retry captured and submitted frames but displayed none remotely.
 Baseline `0.3.2` adds actual H.264 packet/QUIC byte telemetry, an encoder-output watchdog, a conservative
-1280x720 aligned profile, and a passing real-screen capture-to-H.264 local gate. Another peer test is
-required.
+1280x720 aligned profile, and a passing real-screen capture-to-H.264 local gate. The subsequent
+two-peer LAN test displayed the receiver screen correctly in the assistant preview without using the
+local capture probe.
