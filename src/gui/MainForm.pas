@@ -52,11 +52,13 @@ type
   end;
 
   TLetsAssistMainForm = class(TForm, ILogger, ILetsAssistSessionObserver)
+    ButtonAcceptConsent: TButton;
     ButtonConnect: TButton;
     ButtonDisconnect: TButton;
     ButtonListen: TButton;
     ButtonPing: TButton;
     ButtonReceiveDisconnect: TButton;
+    ButtonRejectConsent: TButton;
     ButtonStopListening: TButton;
     EditCertificateSha1: TEdit;
     EditExpectedSha256: TEdit;
@@ -77,16 +79,19 @@ type
     LabelSupportCode: TLabel;
     MemoLog: TMemo;
     TimerUi: TTimer;
+    procedure ButtonAcceptConsentClick(Sender: TObject);
     procedure ButtonConnectClick(Sender: TObject);
     procedure ButtonDisconnectClick(Sender: TObject);
     procedure ButtonListenClick(Sender: TObject);
     procedure ButtonPingClick(Sender: TObject);
     procedure ButtonReceiveDisconnectClick(Sender: TObject);
+    procedure ButtonRejectConsentClick(Sender: TObject);
     procedure ButtonStopListeningClick(Sender: TObject);
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure TimerUiTimer(Sender: TObject);
   private
+    FConsentExpiryTick: QWord;
     FNextPingTick: QWord;
     FCrypto: TOpaqueCryptoLibrary;
     FQueue: TUiEventQueue;
@@ -115,6 +120,7 @@ implementation
 {$R *.lfm}
 
 const
+  CONSENT_TIMEOUT_MS = 60 * 1000;
   HEARTBEAT_INTERVAL_MS = 5000;
   SUPPORT_CODE_LIFETIME_MS = 10 * 60 * 1000;
 
@@ -191,7 +197,7 @@ begin
     FSession := TSessionController.Create(FTransport, Self, LocalName,
       FCrypto);
     FSession.SetObserver(Self);
-    Log(llInfo, 'LetsAssist 0.2 ready; MsQuic and OPAQUE loaded');
+    Log(llInfo, 'LetsAssist 0.2.1 ready; MsQuic and OPAQUE loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -258,6 +264,32 @@ procedure TLetsAssistMainForm.ButtonReceiveDisconnectClick(Sender: TObject);
 begin
   if Assigned(FSession) then
     FSession.Disconnect('Receiver requested disconnect');
+end;
+
+procedure TLetsAssistMainForm.ButtonAcceptConsentClick(Sender: TObject);
+begin
+  try
+    if not Assigned(FSession) then
+      raise Exception.Create('Session is not available');
+    FConsentExpiryTick := 0;
+    FSession.GrantConsent;
+  except
+    on E: Exception do
+      Log(llError, E.Message);
+  end;
+end;
+
+procedure TLetsAssistMainForm.ButtonRejectConsentClick(Sender: TObject);
+begin
+  try
+    if not Assigned(FSession) then
+      raise Exception.Create('Session is not available');
+    FConsentExpiryTick := 0;
+    FSession.DenyConsent('Receiver rejected the session');
+  except
+    on E: Exception do
+      Log(llError, E.Message);
+  end;
 end;
 
 procedure TLetsAssistMainForm.ButtonConnectClick(Sender: TObject);
@@ -366,6 +398,7 @@ begin
           if UiEvent.SessionState = ssIdle then
           begin
             FSessionRole := urNone;
+            FConsentExpiryTick := 0;
             EditReceiverSupportCode.Clear;
             EditSupportCode.Clear;
           end;
@@ -375,6 +408,13 @@ begin
           begin
             FNextPingTick := GetTickCount64 + HEARTBEAT_INTERVAL_MS;
             EditReceiverSupportCode.Clear;
+          end;
+          if (UiEvent.SessionState = ssAwaitingConsent) and
+            (FSessionRole = urReceiver) and Assigned(FSession) and
+            FSession.CanGrantConsent then
+          begin
+            EditReceiverSupportCode.Clear;
+            FConsentExpiryTick := GetTickCount64 + CONSENT_TIMEOUT_MS;
           end;
         end;
       uekMessage:
@@ -392,18 +432,23 @@ var
   Available: Boolean;
 begin
   Available := Assigned(FSession);
+  ButtonAcceptConsent.Enabled := Available and
+    (FSessionRole = urReceiver) and FSession.CanGrantConsent;
   ButtonListen.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
   ButtonStopListening.Enabled := Available and
     (FSessionRole = urReceiver) and (FSessionState = ssListening);
   ButtonReceiveDisconnect.Enabled := Available and
     (FSessionRole = urReceiver) and
-    (FSessionState in [ssNegotiating, ssAuthenticating, ssReady]);
+    (FSessionState in [ssNegotiating, ssAuthenticating, ssAwaitingConsent,
+      ssReady]);
+  ButtonRejectConsent.Enabled := Available and
+    (FSessionRole = urReceiver) and FSession.CanGrantConsent;
   ButtonConnect.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
   ButtonPing.Enabled := Available and (FSessionState = ssReady);
   ButtonDisconnect.Enabled := Available and
     (FSessionRole = urAssistant) and
     (FSessionState in [ssConnecting, ssNegotiating, ssAuthenticating,
-      ssReady]);
+      ssAwaitingConsent, ssReady]);
 end;
 
 procedure TLetsAssistMainForm.TimerUiTimer(Sender: TObject);
@@ -418,6 +463,20 @@ begin
     FSupportCodeExpiryTick := 0;
     try
       FSession.StopListening;
+    except
+      on E: Exception do
+        Log(llError, E.Message);
+    end;
+  end;
+  if (FSessionRole = urReceiver) and
+    (FSessionState = ssAwaitingConsent) and Assigned(FSession) and
+    FSession.CanGrantConsent and (FConsentExpiryTick > 0) and
+    (GetTickCount64 >= FConsentExpiryTick) then
+  begin
+    Log(llWarning, 'Local consent timed out; session rejected');
+    FConsentExpiryTick := 0;
+    try
+      FSession.DenyConsent('Local consent timed out');
     except
       on E: Exception do
         Log(llError, E.Message);

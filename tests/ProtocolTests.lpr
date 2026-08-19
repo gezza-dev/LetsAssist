@@ -132,6 +132,24 @@ begin
     Check(Decoder.TryReadFrame(Frame), 'AUTHENTICATION_SUCCESS frame missing');
     Check(Length(DecodeAuthenticationPayload(Frame)) = 0,
       'AUTHENTICATION_SUCCESS payload is not empty');
+
+    Encoded := EncodeConsentMessage(mtConsentRequest);
+    Decoder.Append(Encoded);
+    Check(Decoder.TryReadFrame(Frame), 'CONSENT_REQUEST frame missing');
+    Check(DecodeConsentReason(Frame) = '',
+      'CONSENT_REQUEST payload is not empty');
+
+    Encoded := EncodeConsentMessage(mtConsentGranted);
+    Decoder.Append(Encoded);
+    Check(Decoder.TryReadFrame(Frame), 'CONSENT_GRANTED frame missing');
+    Check(DecodeConsentReason(Frame) = '',
+      'CONSENT_GRANTED payload is not empty');
+
+    Encoded := EncodeConsentMessage(mtConsentDenied, 'test rejection');
+    Decoder.Append(Encoded);
+    Check(Decoder.TryReadFrame(Frame), 'CONSENT_DENIED frame missing');
+    Check(DecodeConsentReason(Frame) = 'test rejection',
+      'CONSENT_DENIED reason mismatch');
   finally
     Decoder.Free;
   end;
@@ -150,10 +168,10 @@ begin
   FillChar(AssistantNonce[0], Length(AssistantNonce), $22);
   ReceiverContext := BuildAuthenticationContext(arReceiver, 'receiver',
     'assistant', ReceiverNonce, AssistantNonce, LETSASSIST_PROTOCOL_MAJOR,
-    LETSASSIST_PROTOCOL_MINOR);
+    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
   AssistantContext := BuildAuthenticationContext(arAssistant, 'assistant',
     'receiver', AssistantNonce, ReceiverNonce, LETSASSIST_PROTOCOL_MAJOR,
-    LETSASSIST_PROTOCOL_MINOR);
+    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
   Check(Length(ReceiverContext) > 64, 'Authentication context is too short');
   Check(Length(ReceiverContext) = Length(AssistantContext),
     'Authentication contexts have different lengths');

@@ -10,6 +10,7 @@ uses
 const
   LETSASSIST_PROTOCOL_MAJOR = 0;
   LETSASSIST_PROTOCOL_MINOR = 2;
+  LETSASSIST_PROTOCOL_PATCH = 1;
   LETSASSIST_FRAME_HEADER_SIZE = 12;
   LETSASSIST_MAX_PAYLOAD_SIZE = 64 * 1024;
   LETSASSIST_AUTH_NONCE_SIZE = 32;
@@ -28,12 +29,16 @@ type
     mtOpaqueCredentialRequest = 7,
     mtOpaqueCredentialResponse = 8,
     mtOpaqueCredentialFinalization = 9,
-    mtAuthenticationSuccess = 10
+    mtAuthenticationSuccess = 10,
+    mtConsentRequest = 11,
+    mtConsentGranted = 12,
+    mtConsentDenied = 13
   );
 
   TProtocolVersion = record
     Major: Byte;
     Minor: Byte;
+    Patch: Byte;
   end;
 
   TProtocolFrame = record
@@ -62,10 +67,13 @@ function EncodeNonceMessage(AMessageType: TMessageType;
   ANonce: QWord): TBytes;
 function EncodeAuthenticationMessage(AMessageType: TMessageType;
   const APayload: TBytes): TBytes;
+function EncodeConsentMessage(AMessageType: TMessageType;
+  const AReason: UTF8String = ''): TBytes;
 function DecodeTextPayload(const AFrame: TProtocolFrame): UTF8String;
 function DecodeProtocolVersion(const AFrame: TProtocolFrame): TProtocolVersion;
 function DecodeNonce(const AFrame: TProtocolFrame): QWord;
 function DecodeAuthenticationPayload(const AFrame: TProtocolFrame): TBytes;
+function DecodeConsentReason(const AFrame: TProtocolFrame): UTF8String;
 function MessageTypeName(AMessageType: TMessageType): string;
 
 implementation
@@ -212,9 +220,10 @@ var
   Payload: TBytes;
 begin
   Result := nil;
-  SetLength(Payload, 2);
+  SetLength(Payload, 3);
   Payload[0] := LETSASSIST_PROTOCOL_MAJOR;
   Payload[1] := LETSASSIST_PROTOCOL_MINOR;
+  Payload[2] := LETSASSIST_PROTOCOL_PATCH;
   Result := EncodeFrame(mtProtocolVersion, Payload);
 end;
 
@@ -244,10 +253,11 @@ function DecodeProtocolVersion(
   const AFrame: TProtocolFrame): TProtocolVersion;
 begin
   if (AFrame.MessageType <> mtProtocolVersion) or
-    (Length(AFrame.Payload) <> 2) then
+    (Length(AFrame.Payload) <> 3) then
     raise EProtocolError.Create('Invalid PROTOCOL_VERSION payload');
   Result.Major := AFrame.Payload[0];
   Result.Minor := AFrame.Payload[1];
+  Result.Patch := AFrame.Payload[2];
 end;
 
 function DecodeNonce(const AFrame: TProtocolFrame): QWord;
@@ -311,6 +321,43 @@ begin
   Result := Copy(AFrame.Payload);
 end;
 
+function EncodeConsentMessage(AMessageType: TMessageType;
+  const AReason: UTF8String): TBytes;
+begin
+  if AMessageType in [mtConsentRequest, mtConsentGranted] then
+  begin
+    if Length(AReason) <> 0 then
+      raise EProtocolError.Create('Consent message payload must be empty');
+    Result := EncodeFrame(AMessageType, nil);
+  end
+  else if AMessageType = mtConsentDenied then
+  begin
+    if Length(AReason) > 256 then
+      raise EProtocolError.Create('Consent denial reason is too long');
+    Result := EncodeTextMessage(AMessageType, AReason);
+  end
+  else
+    raise EProtocolError.Create('Message is not a consent message');
+end;
+
+function DecodeConsentReason(const AFrame: TProtocolFrame): UTF8String;
+begin
+  if AFrame.MessageType in [mtConsentRequest, mtConsentGranted] then
+  begin
+    if Length(AFrame.Payload) <> 0 then
+      raise EProtocolError.Create('Consent message payload must be empty');
+    Result := '';
+  end
+  else if AFrame.MessageType = mtConsentDenied then
+  begin
+    if Length(AFrame.Payload) > 256 then
+      raise EProtocolError.Create('Consent denial reason is too long');
+    Result := DecodeTextPayload(AFrame);
+  end
+  else
+    raise EProtocolError.Create('Frame is not a consent message');
+end;
+
 function MessageTypeName(AMessageType: TMessageType): string;
 begin
   case AMessageType of
@@ -334,6 +381,12 @@ begin
       Result := 'OPAQUE_CREDENTIAL_FINALIZATION';
     mtAuthenticationSuccess:
       Result := 'AUTHENTICATION_SUCCESS';
+    mtConsentRequest:
+      Result := 'CONSENT_REQUEST';
+    mtConsentGranted:
+      Result := 'CONSENT_GRANTED';
+    mtConsentDenied:
+      Result := 'CONSENT_DENIED';
   end;
 end;
 

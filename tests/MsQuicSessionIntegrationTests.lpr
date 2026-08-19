@@ -19,6 +19,7 @@ const
 type
   TTestSessionObserver = class(TObject, ILetsAssistSessionObserver)
   private
+    FConsentRequestEvent: THandle;
     FDisconnectedEvent: THandle;
     FFailed: LongBool;
     FFailureDetail: string;
@@ -33,6 +34,7 @@ type
     procedure SessionMessage(AMessageType: TMessageType;
       const ADetail: string);
     procedure ResetIdle;
+    procedure WaitConsentRequest;
     procedure WaitReady(const AName: string);
     procedure WaitPong;
     procedure WaitDisconnected;
@@ -43,6 +45,7 @@ type
 constructor TTestSessionObserver.Create;
 begin
   inherited Create;
+  FConsentRequestEvent := CreateEvent(nil, True, False, nil);
   FReadyEvent := CreateEvent(nil, True, False, nil);
   FPongEvent := CreateEvent(nil, True, False, nil);
   FDisconnectedEvent := CreateEvent(nil, True, False, nil);
@@ -51,6 +54,7 @@ end;
 
 destructor TTestSessionObserver.Destroy;
 begin
+  CloseHandle(FConsentRequestEvent);
   CloseHandle(FIdleEvent);
   CloseHandle(FDisconnectedEvent);
   CloseHandle(FPongEvent);
@@ -72,6 +76,7 @@ begin
     SetEvent(FReadyEvent);
     SetEvent(FPongEvent);
     SetEvent(FDisconnectedEvent);
+    SetEvent(FConsentRequestEvent);
   end;
 end;
 
@@ -90,8 +95,20 @@ procedure TTestSessionObserver.SessionMessage(AMessageType: TMessageType;
 begin
   if (AMessageType = mtPong) and (ADetail = UIntToStr(TEST_NONCE)) then
     SetEvent(FPongEvent)
-  else if AMessageType = mtDisconnect then
+  else if AMessageType = mtConsentRequest then
+    SetEvent(FConsentRequestEvent)
+  else if AMessageType in [mtDisconnect, mtConsentDenied] then
     SetEvent(FDisconnectedEvent);
+end;
+
+procedure TTestSessionObserver.WaitConsentRequest;
+begin
+  if WaitForSingleObject(FConsentRequestEvent, TEST_TIMEOUT_MS) <>
+    WAIT_OBJECT_0 then
+    raise Exception.Create('Timeout waiting for authenticated consent request');
+  if FFailed then
+    raise Exception.Create('Session failed while waiting for consent: ' +
+      FFailureDetail);
 end;
 
 procedure TTestSessionObserver.ResetIdle;
@@ -139,7 +156,7 @@ end;
 
 procedure Run(const ALibraryName, ACertificateSha1,
   ACertificateSha256: string; APort: Word; AExpectCertificateRejection,
-  AExpectAuthenticationRejection: Boolean);
+  AExpectAuthenticationRejection, AExpectConsentRejection: Boolean);
 const
   CORRECT_SUPPORT_CODE = 'J7KM-4P2Q-X9TR-6VWN';
   WRONG_SUPPORT_CODE = '2345-6789-ABCD-EFGH';
@@ -203,6 +220,16 @@ begin
       WriteLn('Wrong OPAQUE support code rejected: OK');
       Exit;
     end;
+    ServerObserver.WaitConsentRequest;
+    if AExpectConsentRejection then
+    begin
+      ServerSession.DenyConsent('Receiver rejected integration test');
+      ClientObserver.WaitDisconnected;
+      WriteLn('Authenticated local consent rejection: OK');
+      Exit;
+    end;
+    ServerSession.GrantConsent;
+    WriteLn('Authenticated local consent grant: OK');
     ServerObserver.WaitReady('server');
     ClientObserver.WaitReady('client');
     WriteLn('HELLO and PROTOCOL_VERSION: OK');
@@ -230,6 +257,7 @@ begin
 end;
 
 var
+  ExpectConsentRejection: Boolean;
   ExpectRejection: Boolean;
   ExpectAuthenticationRejection: Boolean;
   Port: Integer;
@@ -238,7 +266,8 @@ begin
   begin
     WriteLn(StdErr, 'Usage: MsQuicSessionIntegrationTests <library> ' +
       '<certificate-sha1> <certificate-sha256> <port> ' +
-      '[--expect-certificate-rejection|--expect-auth-rejection]');
+      '[--expect-certificate-rejection|--expect-auth-rejection|' +
+      '--expect-consent-rejection]');
     Halt(2);
   end;
   try
@@ -249,11 +278,13 @@ begin
       SameText(ParamStr(5), '--expect-certificate-rejection');
     ExpectAuthenticationRejection := (ParamCount = 5) and
       SameText(ParamStr(5), '--expect-auth-rejection');
+    ExpectConsentRejection := (ParamCount = 5) and
+      SameText(ParamStr(5), '--expect-consent-rejection');
     if (ParamCount = 5) and not (ExpectRejection or
-      ExpectAuthenticationRejection) then
+      ExpectAuthenticationRejection or ExpectConsentRejection) then
       raise EConvertError.Create('Unknown test option: ' + ParamStr(5));
     Run(ParamStr(1), ParamStr(2), ParamStr(3), Port, ExpectRejection,
-      ExpectAuthenticationRejection);
+      ExpectAuthenticationRejection, ExpectConsentRejection);
     WriteLn('LetsAssist MsQuic session integration tests: OK');
   except
     on E: Exception do

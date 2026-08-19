@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.2
+# Build and test LetsAssist 0.2.1
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.2` message types, and invalid magic;
+- protocol framing, partial input, all `0.2.1` message types, and invalid magic;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
@@ -50,6 +50,7 @@ The suite verifies:
 - certificate SHA-256 pin acceptance and mismatch rejection;
 - `HELLO`, `PROTOCOL_VERSION`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
 - OPAQUE authentication over QUIC, including wrong-code rejection;
+- authenticated local-consent grant and denial over QUIC;
 - Lazarus GUI startup and clean shutdown.
 - isolated OPAQUE correct/wrong-password behavior, shared keys, single-use state, Rust linting and
   zeroization paths;
@@ -58,7 +59,8 @@ The suite verifies:
 The network test creates a one-day certificate in `Cert:\CurrentUser\My` and removes that exact
 certificate in a `finally` block.
 
-The OPAQUE prototype is not used by `LetsAssist.exe`. Its first build downloads Cargo packages; its
+The isolated OPAQUE test executable is separate from the application. `LetsAssist.exe` uses the same
+crypto library through its minimal Pascal facade. The first native build downloads Cargo packages; its
 RFC-vector test clones the exact upstream commit into the ignored `artifacts\deps` directory. See the
 [OPAQUE prototype security notes](security-opaque-prototype.md).
 
@@ -82,17 +84,20 @@ RFC-vector test clones the exact upstream commit into the ignored `artifacts\dep
    listener and return the application to `Idle`.
 5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, expected SHA-256
    fingerprint, and temporary support code, then select **Connect**.
-6. Verify that both instances reach `Ready` only after logging the OPAQUE exchange and
-   `AUTHENTICATION_SUCCESS`, then verify `PING` and `PONG`.
-7. Select **Disconnect** on either computer and verify that the peer logs `DISCONNECT` before both
-   return to `Idle`.
+6. Verify that both instances remain in `Awaiting consent` after the OPAQUE exchange. On the receiving
+   computer select **Accept** and verify that both reach `Ready`, then verify `PING` and `PONG`.
+7. Repeat the connection and select **Reject** on the receiving computer. Verify that the assistant
+   logs `CONSENT_DENIED`, neither peer reaches `Ready`, and both return to `Idle`. An unanswered prompt
+   is rejected automatically after 60 seconds.
+8. Establish and accept another connection, select **Disconnect** on either computer, and verify that
+   the peer logs `DISCONNECT` before both return to `Idle`.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.2 QUIC development' `
+  -DisplayName 'LetsAssist 0.2.1 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -104,7 +109,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.1 QUIC development'
 ```
 
 ## Current limitations
@@ -112,7 +117,7 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2 QUIC development'
 - Windows x64 and IPv4 only.
 - One active connection per process.
 - Manual certificate creation and out-of-band fingerprint exchange.
-- Temporary support code only; no persistent account, device identity, general consent prompt, or
-  unattended access.
+- Temporary support code and per-connection local consent only; no persistent account, device
+  identity, capability-specific consent, or unattended access.
 - No screen, audio, input, clipboard, file, VPN, relay, or rendezvous traffic.
 - No installer, code signing, release automation, or automatic firewall changes.

@@ -187,13 +187,20 @@ begin
     ClientSession.SetObserver(ClientObserver);
     ConnectPair(ServerSession, ClientSession, ServerTransport,
       ClientTransport, SUPPORT_CODE, SUPPORT_CODE);
+    Check(ServerObserver.State = ssAwaitingConsent,
+      'Receiver did not wait for local consent');
+    Check(ClientObserver.State = ssAwaitingConsent,
+      'Assistant did not wait for receiver consent');
+    Check(ServerSession.CanGrantConsent,
+      'Receiver did not expose the authenticated consent request');
+    ServerSession.GrantConsent;
     Check(ServerObserver.State = ssReady,
-      'Receiver did not complete OPAQUE authentication');
+      'Receiver did not become ready after consent');
     Check(ClientObserver.State = ssReady,
-      'Assistant did not complete OPAQUE authentication');
-    Check(Length(ServerTransport.Sent) = 5,
+      'Assistant did not receive consent');
+    Check(Length(ServerTransport.Sent) = 6,
       'Receiver sent an unexpected number of negotiation frames');
-    Check(Length(ClientTransport.Sent) = 5,
+    Check(Length(ClientTransport.Sent) = 6,
       'Assistant sent an unexpected number of negotiation frames');
 
     ClientSession.Ping(84);
@@ -206,6 +213,59 @@ begin
       'Receiver disconnect did not close the transport');
     Check(ClientObserver.State = ssDisconnecting,
       'Peer DISCONNECT did not start graceful shutdown');
+  finally
+    ClientSession.Free;
+    ServerSession.Free;
+    ClientObserver.Free;
+    ServerObserver.Free;
+    ClientTransport.Free;
+    ServerTransport.Free;
+    Logger.Free;
+    Crypto.Free;
+  end;
+end;
+
+procedure TestConsentDenied;
+const
+  SUPPORT_CODE = 'J7KM-4P2Q-X9TR-6VWN';
+var
+  ClientObserver: TMockSessionObserver;
+  ClientSession: TSessionController;
+  ClientTransport: TMockTransport;
+  Crypto: TOpaqueCryptoLibrary;
+  Logger: TNullLogger;
+  ServerObserver: TMockSessionObserver;
+  ServerSession: TSessionController;
+  ServerTransport: TMockTransport;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
+  Logger := TNullLogger.Create;
+  ServerTransport := TMockTransport.Create;
+  ClientTransport := TMockTransport.Create;
+  ServerTransport.SetPeer(ClientTransport);
+  ClientTransport.SetPeer(ServerTransport);
+  ServerObserver := TMockSessionObserver.Create;
+  ClientObserver := TMockSessionObserver.Create;
+  ServerSession := TSessionController.Create(ServerTransport, Logger,
+    'receiver', Crypto);
+  ClientSession := TSessionController.Create(ClientTransport, Logger,
+    'assistant', Crypto);
+  try
+    ServerSession.SetObserver(ServerObserver);
+    ClientSession.SetObserver(ClientObserver);
+    ConnectPair(ServerSession, ClientSession, ServerTransport,
+      ClientTransport, SUPPORT_CODE, SUPPORT_CODE);
+    Check(ServerSession.CanGrantConsent,
+      'Authenticated consent request was not received');
+    ServerSession.DenyConsent('Receiver rejected test');
+    Check(ServerObserver.State = ssDisconnecting,
+      'Receiver did not start disconnecting after denial');
+    Check(ClientObserver.State = ssDisconnecting,
+      'Assistant did not observe consent denial');
+    Check(ClientObserver.LastMessage = mtConsentDenied,
+      'Assistant did not receive CONSENT_DENIED');
+    Check(ServerTransport.Disconnected,
+      'Consent denial did not close receiver transport');
   finally
     ClientSession.Free;
     ServerSession.Free;
@@ -297,6 +357,7 @@ end;
 begin
   try
     TestAuthenticatedNegotiationAndHeartbeat;
+    TestConsentDenied;
     TestWrongSupportCode;
     TestReceiverStopListening;
     WriteLn('LetsAssist authenticated session tests: OK');

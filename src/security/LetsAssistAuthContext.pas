@@ -19,7 +19,8 @@ type
 
 function BuildAuthenticationContext(ARole: TAuthenticationRole;
   const ALocalName, APeerName: UTF8String; const ALocalNonce,
-  APeerNonce: TBytes; AProtocolMajor, AProtocolMinor: Byte): TBytes;
+  APeerNonce: TBytes; AProtocolMajor, AProtocolMinor,
+  AProtocolPatch: Byte): TBytes;
 function OpaqueServerIdentityBytes: TBytes;
 
 implementation
@@ -61,7 +62,8 @@ end;
 
 function BuildAuthenticationContext(ARole: TAuthenticationRole;
   const ALocalName, APeerName: UTF8String; const ALocalNonce,
-  APeerNonce: TBytes; AProtocolMajor, AProtocolMinor: Byte): TBytes;
+  APeerNonce: TBytes; AProtocolMajor, AProtocolMinor,
+  AProtocolPatch: Byte): TBytes;
 var
   AssistantName: UTF8String;
   AssistantNonce: TBytes;
@@ -95,6 +97,7 @@ begin
   AppendByte(Result, 0);
   AppendByte(Result, AProtocolMajor);
   AppendByte(Result, AProtocolMinor);
+  AppendByte(Result, AProtocolPatch);
   AppendByte(Result, Ord(arReceiver));
   AppendText(Result, ReceiverName);
   AppendBytes(Result, ReceiverNonce);

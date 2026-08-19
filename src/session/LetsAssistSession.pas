@@ -20,6 +20,7 @@ type
     ssConnecting,
     ssNegotiating,
     ssAuthenticating,
+    ssAwaitingConsent,
     ssReady,
     ssDisconnecting,
     ssFailed
@@ -37,6 +38,7 @@ type
     FDecoder: TProtocolDecoder;
     FAuthenticationContext: TBytes;
     FClientLogin: TOpaqueClientLogin;
+    FConsentRequestReceived: Boolean;
     FCrypto: TOpaqueCryptoLibrary;
     FLogger: ILogger;
     FLocalNonce: TBytes;
@@ -76,6 +78,9 @@ type
       const AExpectedCertificateSha256, ASupportCode: string);
     procedure Ping(ANonce: QWord);
     procedure Disconnect(const AReason: UTF8String);
+    procedure DenyConsent(const AReason: UTF8String);
+    procedure GrantConsent;
+    function CanGrantConsent: Boolean;
     function State: TSessionState;
     procedure TransportStateChanged(AState: TTransportState;
       const ADetail: string);
@@ -141,6 +146,7 @@ begin
   FPeerVersionReceived := False;
   FPeerNonceReceived := False;
   FPeerName := '';
+  FConsentRequestReceived := False;
 end;
 
 procedure TSessionController.AuthenticationFailed(const ADetail: string);
@@ -236,7 +242,7 @@ begin
     Exit;
   FAuthenticationContext := BuildAuthenticationContext(FRole, FLocalName,
     FPeerName, FLocalNonce, FPeerNonce, LETSASSIST_PROTOCOL_MAJOR,
-    LETSASSIST_PROTOCOL_MINOR);
+    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
   SetState(ssAuthenticating, 'Authenticating the temporary support code');
   if FRole = arAssistant then
   begin
@@ -258,7 +264,8 @@ procedure TSessionController.SetReady;
 begin
   if Length(FSessionKey) <> LETSASSIST_SESSION_KEY_SIZE then
     raise ELetsAssistCrypto.Create('Authenticated session key is unavailable');
-  SetState(ssReady, 'Protocol negotiation and OPAQUE authentication complete');
+  SetState(ssReady,
+    'Protocol negotiation, authentication, and local consent complete');
 end;
 
 procedure TSessionController.Ping(ANonce: QWord);
@@ -271,13 +278,38 @@ end;
 
 procedure TSessionController.Disconnect(const AReason: UTF8String);
 begin
-  if FState in [ssNegotiating, ssAuthenticating, ssReady] then
+  if FState in [ssNegotiating, ssAuthenticating, ssAwaitingConsent,
+    ssReady] then
   begin
     SetState(ssDisconnecting, string(AReason));
     FTransport.SendFinal(EncodeTextMessage(mtDisconnect, AReason));
   end
   else
     FTransport.Disconnect;
+end;
+
+function TSessionController.CanGrantConsent: Boolean;
+begin
+  Result := (FRole = arReceiver) and (FState = ssAwaitingConsent) and
+    FConsentRequestReceived;
+end;
+
+procedure TSessionController.GrantConsent;
+begin
+  if not CanGrantConsent then
+    raise Exception.Create('No authenticated consent request is pending');
+  SetReady;
+  NotifyMessage(mtConsentGranted, 'Local user accepted the session');
+  FTransport.Send(EncodeConsentMessage(mtConsentGranted));
+end;
+
+procedure TSessionController.DenyConsent(const AReason: UTF8String);
+begin
+  if not CanGrantConsent then
+    raise Exception.Create('No authenticated consent request is pending');
+  NotifyMessage(mtConsentDenied, 'Local user rejected the session');
+  SetState(ssDisconnecting, 'Local user rejected the session');
+  FTransport.SendFinal(EncodeConsentMessage(mtConsentDenied, AReason));
 end;
 
 procedure TSessionController.HandleFrame(const AFrame: TProtocolFrame);
@@ -310,12 +342,13 @@ begin
           raise EProtocolError.Create('Duplicate PROTOCOL_VERSION message');
         PeerVersion := DecodeProtocolVersion(AFrame);
         if (PeerVersion.Major <> LETSASSIST_PROTOCOL_MAJOR) or
-          (PeerVersion.Minor <> LETSASSIST_PROTOCOL_MINOR) then
-          raise EProtocolError.CreateFmt('Unsupported peer version %d.%d',
-            [PeerVersion.Major, PeerVersion.Minor]);
+          (PeerVersion.Minor <> LETSASSIST_PROTOCOL_MINOR) or
+          (PeerVersion.Patch <> LETSASSIST_PROTOCOL_PATCH) then
+          raise EProtocolError.CreateFmt('Unsupported peer version %d.%d.%d',
+            [PeerVersion.Major, PeerVersion.Minor, PeerVersion.Patch]);
         FPeerVersionReceived := True;
-        NotifyMessage(mtProtocolVersion, Format('%d.%d',
-          [PeerVersion.Major, PeerVersion.Minor]));
+        NotifyMessage(mtProtocolVersion, Format('%d.%d.%d',
+          [PeerVersion.Major, PeerVersion.Minor, PeerVersion.Patch]));
       end;
     mtPing:
       begin
@@ -395,9 +428,10 @@ begin
             Format('%d-byte authentication message', [Length(AuthPayload)]));
           FServerLogin.Free;
           FServerLogin := nil;
+          SetState(ssAwaitingConsent,
+            'Waiting for an authenticated consent request');
           FTransport.Send(EncodeAuthenticationMessage(
             mtAuthenticationSuccess, nil));
-          SetReady;
         finally
           SecureClearBytes(AuthPayload);
         end;
@@ -411,7 +445,34 @@ begin
         DecodeAuthenticationPayload(AFrame);
         NotifyMessage(mtAuthenticationSuccess,
           'Receiver accepted OPAQUE authentication');
+        SetState(ssAwaitingConsent, 'Waiting for receiver consent');
+        FTransport.Send(EncodeConsentMessage(mtConsentRequest));
+      end;
+    mtConsentRequest:
+      begin
+        if (FRole <> arReceiver) or (FState <> ssAwaitingConsent) or
+          FConsentRequestReceived then
+          raise EProtocolError.Create('Unexpected consent request');
+        DecodeConsentReason(AFrame);
+        FConsentRequestReceived := True;
+        SetState(ssAwaitingConsent, 'Local consent required');
+        NotifyMessage(mtConsentRequest,
+          'Authenticated assistant requested local consent');
+      end;
+    mtConsentGranted:
+      begin
+        if (FRole <> arAssistant) or (FState <> ssAwaitingConsent) then
+          raise EProtocolError.Create('Unexpected consent grant');
+        DecodeConsentReason(AFrame);
+        NotifyMessage(mtConsentGranted, 'Receiver granted local consent');
         SetReady;
+      end;
+    mtConsentDenied:
+      begin
+        if (FRole <> arAssistant) or (FState <> ssAwaitingConsent) then
+          raise EProtocolError.Create('Unexpected consent denial');
+        NotifyMessage(mtConsentDenied, string(DecodeConsentReason(AFrame)));
+        SetState(ssDisconnecting, 'Receiver denied local consent');
       end;
   end;
 
@@ -482,6 +543,8 @@ begin
       Result := 'Negotiating';
     ssAuthenticating:
       Result := 'Authenticating';
+    ssAwaitingConsent:
+      Result := 'Awaiting consent';
     ssReady:
       Result := 'Ready';
     ssDisconnecting:
