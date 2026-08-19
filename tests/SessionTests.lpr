@@ -4,6 +4,7 @@ program SessionTests;
 {$interfaces corba}
 
 uses
+  LetsAssistCrypto,
   LetsAssistLog,
   LetsAssistProtocol,
   LetsAssistSession,
@@ -17,6 +18,7 @@ type
   private
     FDisconnected: Boolean;
     FObserver: ILetsAssistTransportObserver;
+    FPeer: TMockTransport;
     FSent: TByteArrayList;
     FState: TTransportState;
     FStopped: Boolean;
@@ -31,7 +33,7 @@ type
     procedure Stop;
     function State: TTransportState;
     procedure EmitConnected;
-    procedure EmitData(const AData: TBytes);
+    procedure SetPeer(APeer: TMockTransport);
     property Disconnected: Boolean read FDisconnected;
     property Sent: TByteArrayList read FSent;
     property Stopped: Boolean read FStopped;
@@ -82,6 +84,8 @@ begin
   Index := Length(FSent);
   SetLength(FSent, Index + 1);
   FSent[Index] := Copy(AData);
+  if Assigned(FPeer) and Assigned(FPeer.FObserver) then
+    FPeer.FObserver.TransportDataReceived(AData);
 end;
 
 procedure TMockTransport.SendFinal(const AData: TBytes);
@@ -116,9 +120,9 @@ begin
   FObserver.TransportStateChanged(tsConnected, 'mock connected');
 end;
 
-procedure TMockTransport.EmitData(const AData: TBytes);
+procedure TMockTransport.SetPeer(APeer: TMockTransport);
 begin
-  FObserver.TransportDataReceived(AData);
+  FPeer := APeer;
 end;
 
 procedure TMockSessionObserver.SessionStateChanged(AState: TSessionState;
@@ -134,89 +138,149 @@ begin
   FLastMessageDetail := ADetail;
 end;
 
-function DecodeSingle(const AData: TBytes): TProtocolFrame;
-var
-  Decoder: TProtocolDecoder;
+function CryptoLibraryName: string;
 begin
-  Result := Default(TProtocolFrame);
-  Decoder := TProtocolDecoder.Create;
-  try
-    Decoder.Append(AData);
-    Check(Decoder.TryReadFrame(Result), 'Expected one outbound frame');
-    Check(Decoder.BufferedByteCount = 0, 'Unexpected trailing bytes');
-  finally
-    Decoder.Free;
-  end;
+  Result := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
+    'letsassist_crypto.dll';
 end;
 
-procedure TestNegotiationAndHeartbeat;
-var
-  Frame: TProtocolFrame;
-  Logger: TNullLogger;
-  Observer: TMockSessionObserver;
-  Session: TSessionController;
-  Transport: TMockTransport;
+procedure ConnectPair(AServerSession, AClientSession: TSessionController;
+  AServerTransport, AClientTransport: TMockTransport;
+  const AServerCode, AClientCode: string);
 begin
-  Transport := TMockTransport.Create;
+  AServerSession.Listen(45820,
+    '0000000000000000000000000000000000000000', AServerCode);
+  AClientSession.Connect('127.0.0.1', 45820,
+    '0000000000000000000000000000000000000000000000000000000000000000',
+    AClientCode);
+  AServerTransport.EmitConnected;
+  AClientTransport.EmitConnected;
+end;
+
+procedure TestAuthenticatedNegotiationAndHeartbeat;
+const
+  SUPPORT_CODE = 'J7KM-4P2Q-X9TR-6VWN';
+var
+  ClientObserver: TMockSessionObserver;
+  ClientSession: TSessionController;
+  ClientTransport: TMockTransport;
+  Crypto: TOpaqueCryptoLibrary;
+  Logger: TNullLogger;
+  ServerObserver: TMockSessionObserver;
+  ServerSession: TSessionController;
+  ServerTransport: TMockTransport;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
   Logger := TNullLogger.Create;
-  Observer := TMockSessionObserver.Create;
-  Session := TSessionController.Create(Transport, Logger, 'local-peer');
+  ServerTransport := TMockTransport.Create;
+  ClientTransport := TMockTransport.Create;
+  ServerTransport.SetPeer(ClientTransport);
+  ClientTransport.SetPeer(ServerTransport);
+  ServerObserver := TMockSessionObserver.Create;
+  ClientObserver := TMockSessionObserver.Create;
+  ServerSession := TSessionController.Create(ServerTransport, Logger,
+    'receiver', Crypto);
+  ClientSession := TSessionController.Create(ClientTransport, Logger,
+    'assistant', Crypto);
   try
-    Session.SetObserver(Observer);
-    Session.Connect('127.0.0.1', 45820,
-      '0000000000000000000000000000000000000000000000000000000000000000');
-    Check(Observer.State = ssConnecting, 'Session did not start connecting');
+    ServerSession.SetObserver(ServerObserver);
+    ClientSession.SetObserver(ClientObserver);
+    ConnectPair(ServerSession, ClientSession, ServerTransport,
+      ClientTransport, SUPPORT_CODE, SUPPORT_CODE);
+    Check(ServerObserver.State = ssReady,
+      'Receiver did not complete OPAQUE authentication');
+    Check(ClientObserver.State = ssReady,
+      'Assistant did not complete OPAQUE authentication');
+    Check(Length(ServerTransport.Sent) = 5,
+      'Receiver sent an unexpected number of negotiation frames');
+    Check(Length(ClientTransport.Sent) = 5,
+      'Assistant sent an unexpected number of negotiation frames');
 
-    Transport.EmitConnected;
-    Check(Length(Transport.Sent) = 2, 'Negotiation did not send two frames');
-    Frame := DecodeSingle(Transport.Sent[0]);
-    Check(Frame.MessageType = mtHello, 'First frame is not HELLO');
-    Frame := DecodeSingle(Transport.Sent[1]);
-    Check(Frame.MessageType = mtProtocolVersion,
-      'Second frame is not PROTOCOL_VERSION');
+    ClientSession.Ping(84);
+    Check(ClientObserver.LastMessage = mtPong, 'PONG was not observed');
+    Check(ClientObserver.LastMessageDetail = '84',
+      'Observed PONG nonce mismatch');
 
-    Transport.EmitData(EncodeTextMessage(mtHello, 'remote-peer'));
-    Transport.EmitData(EncodeProtocolVersion);
-    Check(Observer.State = ssReady, 'Session did not become ready');
-
-    Transport.EmitData(EncodeNonceMessage(mtPing, 42));
-    Frame := DecodeSingle(Transport.Sent[2]);
-    Check(Frame.MessageType = mtPong, 'PING did not produce PONG');
-    Check(DecodeNonce(Frame) = 42, 'PONG nonce mismatch');
-
-    Session.Ping(84);
-    Frame := DecodeSingle(Transport.Sent[3]);
-    Check(Frame.MessageType = mtPing, 'Session ping was not sent');
-    Transport.EmitData(EncodeNonceMessage(mtPong, 84));
-    Check(Observer.LastMessage = mtPong, 'PONG was not observed');
-    Check(Observer.LastMessageDetail = '84', 'Observed PONG nonce mismatch');
-
-    Transport.EmitData(EncodeTextMessage(mtDisconnect, 'test complete'));
-    Check(Observer.State = ssDisconnecting,
+    ServerSession.Disconnect('Receiver requested disconnect');
+    Check(ServerTransport.Disconnected,
+      'Receiver disconnect did not close the transport');
+    Check(ClientObserver.State = ssDisconnecting,
       'Peer DISCONNECT did not start graceful shutdown');
   finally
-    Session.Free;
-    Observer.Free;
+    ClientSession.Free;
+    ServerSession.Free;
+    ClientObserver.Free;
+    ServerObserver.Free;
+    ClientTransport.Free;
+    ServerTransport.Free;
     Logger.Free;
-    Transport.Free;
+    Crypto.Free;
   end;
 end;
 
-procedure TestReceiverControls;
+procedure TestWrongSupportCode;
 var
-  Frame: TProtocolFrame;
+  ClientObserver: TMockSessionObserver;
+  ClientSession: TSessionController;
+  ClientTransport: TMockTransport;
+  Crypto: TOpaqueCryptoLibrary;
+  Logger: TNullLogger;
+  ServerObserver: TMockSessionObserver;
+  ServerSession: TSessionController;
+  ServerTransport: TMockTransport;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
+  Logger := TNullLogger.Create;
+  ServerTransport := TMockTransport.Create;
+  ClientTransport := TMockTransport.Create;
+  ServerTransport.SetPeer(ClientTransport);
+  ClientTransport.SetPeer(ServerTransport);
+  ServerObserver := TMockSessionObserver.Create;
+  ClientObserver := TMockSessionObserver.Create;
+  ServerSession := TSessionController.Create(ServerTransport, Logger,
+    'receiver', Crypto);
+  ClientSession := TSessionController.Create(ClientTransport, Logger,
+    'assistant', Crypto);
+  try
+    ServerSession.SetObserver(ServerObserver);
+    ClientSession.SetObserver(ClientObserver);
+    ConnectPair(ServerSession, ClientSession, ServerTransport,
+      ClientTransport, 'J7KM-4P2Q-X9TR-6VWN', '2345-6789-ABCD-EFGH');
+    Check(ClientObserver.State = ssFailed,
+      'Wrong temporary support code was not rejected');
+    Check(ClientTransport.Disconnected,
+      'Rejected assistant transport was not disconnected');
+    Check(ServerObserver.State <> ssReady,
+      'Receiver became ready after wrong support code');
+  finally
+    ClientSession.Free;
+    ServerSession.Free;
+    ClientObserver.Free;
+    ServerObserver.Free;
+    ClientTransport.Free;
+    ServerTransport.Free;
+    Logger.Free;
+    Crypto.Free;
+  end;
+end;
+
+procedure TestReceiverStopListening;
+var
+  Crypto: TOpaqueCryptoLibrary;
   Logger: TNullLogger;
   Observer: TMockSessionObserver;
   Session: TSessionController;
   Transport: TMockTransport;
 begin
-  Transport := TMockTransport.Create;
+  Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
   Logger := TNullLogger.Create;
   Observer := TMockSessionObserver.Create;
-  Session := TSessionController.Create(Transport, Logger, 'receiver');
+  Transport := TMockTransport.Create;
+  Session := TSessionController.Create(Transport, Logger, 'receiver', Crypto);
   try
     Session.SetObserver(Observer);
-    Session.Listen(45820, '0000000000000000000000000000000000000000');
+    Session.Listen(45820, '0000000000000000000000000000000000000000',
+      'J7KM-4P2Q-X9TR-6VWN');
     Check(Observer.State = ssListening, 'Receiver did not start listening');
     Session.StopListening;
     Check(Transport.Stopped, 'Stop listening did not stop the transport');
@@ -224,42 +288,18 @@ begin
   finally
     Session.Free;
     Observer.Free;
-    Logger.Free;
     Transport.Free;
-  end;
-
-  Transport := TMockTransport.Create;
-  Logger := TNullLogger.Create;
-  Observer := TMockSessionObserver.Create;
-  Session := TSessionController.Create(Transport, Logger, 'receiver');
-  try
-    Session.SetObserver(Observer);
-    Session.Listen(45820, '0000000000000000000000000000000000000000');
-    Transport.EmitConnected;
-    Transport.EmitData(EncodeTextMessage(mtHello, 'assistant'));
-    Transport.EmitData(EncodeProtocolVersion);
-    Check(Observer.State = ssReady, 'Receiver session did not become ready');
-    Session.Disconnect('Receiver requested disconnect');
-    Check(Transport.Disconnected,
-      'Receiver disconnect did not close the transport');
-    Frame := DecodeSingle(Transport.Sent[2]);
-    Check(Frame.MessageType = mtDisconnect,
-      'Receiver disconnect did not send DISCONNECT');
-    Check(DecodeTextPayload(Frame) = 'Receiver requested disconnect',
-      'Receiver DISCONNECT reason mismatch');
-  finally
-    Session.Free;
-    Observer.Free;
     Logger.Free;
-    Transport.Free;
+    Crypto.Free;
   end;
 end;
 
 begin
   try
-    TestNegotiationAndHeartbeat;
-    TestReceiverControls;
-    WriteLn('LetsAssist session tests: OK');
+    TestAuthenticatedNegotiationAndHeartbeat;
+    TestWrongSupportCode;
+    TestReceiverStopListening;
+    WriteLn('LetsAssist authenticated session tests: OK');
   except
     on E: Exception do
     begin

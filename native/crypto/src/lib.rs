@@ -1,4 +1,5 @@
 use opaque_ke::argon2::Argon2;
+use opaque_ke::rand::RngCore;
 use opaque_ke::rand::rngs::OsRng;
 use opaque_ke::{
     CipherSuite, ClientLogin, ClientLoginFinishParameters, ClientRegistration,
@@ -12,7 +13,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use zeroize::{Zeroize, Zeroizing};
 
-const ABI_VERSION: u32 = 1;
+const ABI_VERSION: u32 = 2;
+const MAX_RANDOM_LENGTH: usize = 1024;
 const MAX_PASSWORD_LENGTH: usize = 1024;
 const MAX_IDENTITY_LENGTH: usize = 4096;
 const MAX_CONTEXT_LENGTH: usize = 65535;
@@ -147,6 +149,24 @@ fn registration(password: &[u8], server_identity: &[u8]) -> Result<ServerContext
 #[unsafe(no_mangle)]
 pub extern "C" fn la_crypto_abi_version() -> u32 {
     ABI_VERSION
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `output` must reference writable buffer storage. The returned buffer must
+/// be released with `la_crypto_buffer_free`.
+pub unsafe extern "C" fn la_crypto_random_bytes(length: usize, output: *mut LaCryptoBuffer) -> i32 {
+    ffi_status(|| unsafe {
+        if length == 0 || length > MAX_RANDOM_LENGTH || reset_output(output).is_err() {
+            return STATUS_INVALID_ARGUMENT;
+        }
+        let mut random = Zeroizing::new(vec![0_u8; length]);
+        OsRng.fill_bytes(&mut random);
+        match write_output(output, &random) {
+            Ok(()) => STATUS_OK,
+            Err(status) => status,
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -528,5 +548,19 @@ mod tests {
         }
         assert!(buffer.data.is_null());
         assert_eq!(buffer.length, 0);
+    }
+
+    #[test]
+    fn operating_system_random_bytes_have_the_requested_length() {
+        let mut buffer = LaCryptoBuffer {
+            data: ptr::null_mut(),
+            length: 0,
+        };
+        unsafe {
+            assert_eq!(la_crypto_random_bytes(32, &mut buffer), STATUS_OK);
+            assert_eq!(buffer.length, 32);
+            assert!(!buffer.data.is_null());
+            la_crypto_buffer_free(&mut buffer);
+        }
     }
 }

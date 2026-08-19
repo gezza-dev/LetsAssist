@@ -4,6 +4,7 @@ program MsQuicSessionIntegrationTests;
 {$interfaces corba}
 
 uses
+  LetsAssistCrypto,
   LetsAssistLog,
   LetsAssistProtocol,
   LetsAssistSession,
@@ -137,12 +138,18 @@ begin
 end;
 
 procedure Run(const ALibraryName, ACertificateSha1,
-  ACertificateSha256: string; APort: Word; AExpectRejection: Boolean);
+  ACertificateSha256: string; APort: Word; AExpectCertificateRejection,
+  AExpectAuthenticationRejection: Boolean);
+const
+  CORRECT_SUPPORT_CODE = 'J7KM-4P2Q-X9TR-6VWN';
+  WRONG_SUPPORT_CODE = '2345-6789-ABCD-EFGH';
 var
   ClientLogger: TConsoleLogger;
   ClientObserver: TTestSessionObserver;
   ClientSession: TSessionController;
   ClientTransport: TMsQuicTransportWindows;
+  Crypto: TOpaqueCryptoLibrary;
+  CryptoLibraryName: string;
   ServerLogger: TConsoleLogger;
   ServerObserver: TTestSessionObserver;
   ServerSession: TSessionController;
@@ -154,31 +161,46 @@ begin
   ClientTransport := nil;
   ServerSession := nil;
   ClientSession := nil;
+  Crypto := nil;
   ServerObserver := TTestSessionObserver.Create;
   ClientObserver := TTestSessionObserver.Create;
   try
+    CryptoLibraryName := IncludeTrailingPathDelimiter(
+      ExtractFilePath(ALibraryName)) + 'letsassist_crypto.dll';
+    Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
     ServerTransport := TMsQuicTransportWindows.Create(ServerLogger,
       ALibraryName);
     ClientTransport := TMsQuicTransportWindows.Create(ClientLogger,
       ALibraryName);
     ServerSession := TSessionController.Create(ServerTransport,
-      ServerLogger, 'integration-server');
+      ServerLogger, 'integration-server', Crypto);
     ClientSession := TSessionController.Create(ClientTransport,
-      ClientLogger, 'integration-client');
+      ClientLogger, 'integration-client', Crypto);
     ServerSession.SetObserver(ServerObserver);
     ClientSession.SetObserver(ClientObserver);
 
-    ServerSession.Listen(APort, ACertificateSha1);
+    ServerSession.Listen(APort, ACertificateSha1, CORRECT_SUPPORT_CODE);
     ServerSession.StopListening;
     ServerObserver.WaitIdle('server');
     WriteLn('Stop listening: OK');
     ServerObserver.ResetIdle;
-    ServerSession.Listen(APort, ACertificateSha1);
-    ClientSession.Connect('localhost', APort, ACertificateSha256);
-    if AExpectRejection then
+    ServerSession.Listen(APort, ACertificateSha1, CORRECT_SUPPORT_CODE);
+    if AExpectAuthenticationRejection then
+      ClientSession.Connect('localhost', APort, ACertificateSha256,
+        WRONG_SUPPORT_CODE)
+    else
+      ClientSession.Connect('localhost', APort, ACertificateSha256,
+        CORRECT_SUPPORT_CODE);
+    if AExpectCertificateRejection then
     begin
       ClientObserver.WaitFailed('client');
       WriteLn('Mismatched certificate fingerprint rejected: OK');
+      Exit;
+    end;
+    if AExpectAuthenticationRejection then
+    begin
+      ClientObserver.WaitFailed('client');
+      WriteLn('Wrong OPAQUE support code rejected: OK');
       Exit;
     end;
     ServerObserver.WaitReady('server');
@@ -203,17 +225,20 @@ begin
     ServerTransport.Free;
     ClientLogger.Free;
     ServerLogger.Free;
+    Crypto.Free;
   end;
 end;
 
 var
   ExpectRejection: Boolean;
+  ExpectAuthenticationRejection: Boolean;
   Port: Integer;
 begin
   if (ParamCount <> 4) and (ParamCount <> 5) then
   begin
     WriteLn(StdErr, 'Usage: MsQuicSessionIntegrationTests <library> ' +
-      '<certificate-sha1> <certificate-sha256> <port> [--expect-rejection]');
+      '<certificate-sha1> <certificate-sha256> <port> ' +
+      '[--expect-certificate-rejection|--expect-auth-rejection]');
     Halt(2);
   end;
   try
@@ -221,8 +246,14 @@ begin
     if (Port < 1) or (Port > 65535) then
       raise EConvertError.Create('Port must be between 1 and 65535');
     ExpectRejection := (ParamCount = 5) and
-      SameText(ParamStr(5), '--expect-rejection');
-    Run(ParamStr(1), ParamStr(2), ParamStr(3), Port, ExpectRejection);
+      SameText(ParamStr(5), '--expect-certificate-rejection');
+    ExpectAuthenticationRejection := (ParamCount = 5) and
+      SameText(ParamStr(5), '--expect-auth-rejection');
+    if (ParamCount = 5) and not (ExpectRejection or
+      ExpectAuthenticationRejection) then
+      raise EConvertError.Create('Unknown test option: ' + ParamStr(5));
+    Run(ParamStr(1), ParamStr(2), ParamStr(3), Port, ExpectRejection,
+      ExpectAuthenticationRejection);
     WriteLn('LetsAssist MsQuic session integration tests: OK');
   except
     on E: Exception do

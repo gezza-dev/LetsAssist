@@ -4,6 +4,7 @@ param()
 $ErrorActionPreference = 'Stop'
 
 & "$PSScriptRoot\fetch-msquic.ps1"
+& "$PSScriptRoot\build-crypto.ps1"
 & "$PSScriptRoot\build-core.ps1"
 & "$PSScriptRoot\build-network.ps1"
 & "$PSScriptRoot\build-c-abi.cmd"
@@ -11,6 +12,5 @@ if ($LASTEXITCODE -ne 0) {
     throw 'C ABI build failed.'
 }
 & "$PSScriptRoot\build-app.ps1"
-& "$PSScriptRoot\build-crypto.ps1"
 
-Write-Host 'LetsAssist 0.1 build: OK'
+Write-Host 'LetsAssist 0.2 build: OK'

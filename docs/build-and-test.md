@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.1
+# Build and test LetsAssist 0.2
 
 ## Supported development environment
 
@@ -42,13 +42,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.1` message types, and invalid magic;
+- protocol framing, partial input, all `0.2` message types, and invalid magic;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
 - a real MsQuic loopback connection using a temporary Schannel certificate;
 - certificate SHA-256 pin acceptance and mismatch rejection;
 - `HELLO`, `PROTOCOL_VERSION`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
+- OPAQUE authentication over QUIC, including wrong-code rejection;
 - Lazarus GUI startup and clean shutdown.
 - isolated OPAQUE correct/wrong-password behavior, shared keys, single-use state, Rust linting and
   zeroization paths;
@@ -63,7 +64,8 @@ RFC-vector test clones the exact upstream commit into the ignored `artifacts\dep
 
 ## Manual test on two LAN computers
 
-1. Build LetsAssist and copy `LetsAssist.exe` and `msquic.dll` together to both Windows 11 x64 systems.
+1. Build LetsAssist and copy `LetsAssist.exe`, `msquic.dll`, and `letsassist_crypto.dll` together to
+   both Windows 11 x64 systems.
 2. On the receiving computer, create a development certificate:
 
    ```powershell
@@ -74,11 +76,14 @@ RFC-vector test clones the exact upstream commit into the ignored `artifacts\dep
 3. Copy the displayed values through a trusted out-of-band channel:
    - paste `Listener SHA-1 thumbprint` into the receiving instance;
    - paste `Client expected SHA-256` into the connecting instance.
-4. On the receiving computer, keep UDP port `45820` and select **Start listening**. Before a peer
-   connects, **Stop listening** must close the listener and return the application to `Idle`.
-5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, and expected SHA-256
-   fingerprint, then select **Connect**.
-6. Verify that both instances reach `Ready` and log `HELLO`, `PROTOCOL_VERSION`, `PING`, and `PONG`.
+4. On the receiving computer, keep UDP port `45820` and select **Start listening**. Communicate the
+   displayed temporary support code to the assistant through the same trusted out-of-band channel.
+   The code expires after ten minutes. Before a peer connects, **Stop listening** must close the
+   listener and return the application to `Idle`.
+5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, expected SHA-256
+   fingerprint, and temporary support code, then select **Connect**.
+6. Verify that both instances reach `Ready` only after logging the OPAQUE exchange and
+   `AUTHENTICATION_SUCCESS`, then verify `PING` and `PONG`.
 7. Select **Disconnect** on either computer and verify that the peer logs `DISCONNECT` before both
    return to `Idle`.
 
@@ -87,7 +92,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.1 QUIC development' `
+  -DisplayName 'LetsAssist 0.2 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -99,7 +104,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.1 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2 QUIC development'
 ```
 
 ## Current limitations
@@ -107,6 +112,7 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.1 QUIC development'
 - Windows x64 and IPv4 only.
 - One active connection per process.
 - Manual certificate creation and out-of-band fingerprint exchange.
-- No user password, consent prompt, device identity, or unattended access.
+- Temporary support code only; no persistent account, device identity, general consent prompt, or
+  unattended access.
 - No screen, audio, input, clipboard, file, VPN, relay, or rendezvous traffic.
 - No installer, code signing, release automation, or automatic firewall changes.

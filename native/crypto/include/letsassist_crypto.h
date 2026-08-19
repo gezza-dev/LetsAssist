@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define LA_CRYPTO_ABI_VERSION 1u
+#define LA_CRYPTO_ABI_VERSION 2u
 #define LA_CRYPTO_SESSION_KEY_SIZE 64u
 
 enum la_crypto_status {
@@ -42,6 +42,10 @@ struct la_crypto_buffer {
  */
 
 LA_CRYPTO_API uint32_t la_crypto_abi_version(void);
+
+LA_CRYPTO_API int32_t la_crypto_random_bytes(
+    size_t length,
+    struct la_crypto_buffer *output);
 
 LA_CRYPTO_API int32_t la_opaque_server_create(
     const uint8_t *password,

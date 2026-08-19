@@ -10,6 +10,7 @@ $unitRoot = Join-Path $artifactRoot 'units'
 $commonUnits = Join-Path $projectRoot 'src\common'
 $protocolUnits = Join-Path $projectRoot 'src\protocol'
 $sessionUnits = Join-Path $projectRoot 'src\session'
+$securityUnits = Join-Path $projectRoot 'src\security'
 
 if (-not (Test-Path -LiteralPath $fpc -PathType Leaf)) {
     throw "Free Pascal compiler not found: $fpc"
@@ -25,6 +26,7 @@ foreach ($testName in @('ProtocolTests', 'SessionTests')) {
         "-Fu$commonUnits" `
         "-Fu$protocolUnits" `
         "-Fu$sessionUnits" `
+        "-Fu$securityUnits" `
         "-FU$unitRoot" `
         "-FE$binaryRoot" `
         (Join-Path $projectRoot "tests\$testName.lpr")

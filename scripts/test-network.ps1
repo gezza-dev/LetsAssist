@@ -41,7 +41,7 @@ try {
         -KeyLength 2048 `
         -HashAlgorithm SHA256 `
         -NotAfter (Get-Date).AddDays(1) `
-        -FriendlyName 'LetsAssist 0.1 temporary integration certificate'
+        -FriendlyName 'LetsAssist 0.2 temporary integration certificate'
     $sha256 = [System.Security.Cryptography.SHA256]::Create()
     try {
         $certificateSha256 = ($sha256.ComputeHash($certificate.RawData) |
@@ -70,9 +70,20 @@ try {
     $udpReservation = $null
     $wrongFingerprint = '0' * 64
     & $integrationExecutable $msQuicLibrary $certificate.Thumbprint `
-        $wrongFingerprint $rejectionPort '--expect-rejection'
+        $wrongFingerprint $rejectionPort '--expect-certificate-rejection'
     if ($LASTEXITCODE -ne 0) {
         throw 'MsQuic certificate rejection test failed.'
+    }
+
+    $udpReservation = [System.Net.Sockets.UdpClient]::new(0)
+    $localEndPoint = [System.Net.IPEndPoint]$udpReservation.Client.LocalEndPoint
+    $authenticationRejectionPort = $localEndPoint.Port
+    $udpReservation.Dispose()
+    $udpReservation = $null
+    & $integrationExecutable $msQuicLibrary $certificate.Thumbprint `
+        $certificateSha256 $authenticationRejectionPort '--expect-auth-rejection'
+    if ($LASTEXITCODE -ne 0) {
+        throw 'MsQuic OPAQUE authentication rejection test failed.'
     }
 }
 finally {

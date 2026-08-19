@@ -18,7 +18,7 @@ var
   LibraryInstance: TMsQuicLibrary;
   Registration: HQUIC;
 begin
-  Check(SizeOf(Pointer) = 8, 'The 0.1 Windows build requires x64');
+  Check(SizeOf(Pointer) = 8, 'The current Windows build requires x64');
   Check(SizeOf(TQuicStatus) = 4, 'TQuicStatus size mismatch');
   Check(SizeOf(TQuicRegistrationConfig) = 16,
     'TQuicRegistrationConfig size mismatch');

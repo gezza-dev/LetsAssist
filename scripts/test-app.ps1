@@ -6,9 +6,10 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $binaryRoot = Join-Path $projectRoot 'artifacts\bin'
 $application = Join-Path $binaryRoot 'LetsAssist.exe'
 $msQuicLibrary = Join-Path $binaryRoot 'msquic.dll'
+$cryptoLibrary = Join-Path $binaryRoot 'letsassist_crypto.dll'
 $process = $null
 
-foreach ($requiredFile in @($application, $msQuicLibrary)) {
+foreach ($requiredFile in @($application, $msQuicLibrary, $cryptoLibrary)) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Required artifact not found: $requiredFile"
     }

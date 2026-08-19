@@ -2,10 +2,9 @@
 
 ## Status and scope
 
-This is an isolated post-`0.1` security prototype. It proves a small C ABI around OPAQUE and is not
-yet called by the Pascal application, the session state machine, or the QUIC transport. Version `0.1`
-therefore retains its certificate-pinning workflow and must not be described as password
-authenticated.
+The OPAQUE wrapper is integrated into the private `0.2` LAN prototype through a small Pascal facade.
+The application retains certificate pinning and additionally requires successful temporary-code
+authentication before the session reaches `Ready`.
 
 The prototype uses `opaque-ke` `4.0.1`, pinned by `native/crypto/Cargo.lock` and
 `dependencies/opaque-ke.lock.json`, with:
@@ -20,15 +19,15 @@ No password, private key, or generated credential is stored in the repository.
 
 ## Boundary
 
-`native/crypto/include/letsassist_crypto.h` is the complete ABI exposed to Pascal in a later
-increment. The header deliberately hides Rust and `opaque-ke` types behind opaque handles. ABI
-version `1` supports an ephemeral receiver credential, client/server login, 64-byte session-key
-export, explicit buffer destruction, and single-use login states.
+`native/crypto/include/letsassist_crypto.h` is the complete ABI exposed to Pascal. The header hides
+Rust and `opaque-ke` types behind opaque handles. ABI version `2` supports operating-system random
+bytes, an ephemeral receiver credential, client/server login, 64-byte session-key export, explicit
+buffer destruction, and single-use login states.
 
 The server identity is included in OPAQUE identifiers. A caller-supplied session context is included
-in the authenticated key exchange on both peers. Future protocol integration must construct that
-context from a canonical transcript that includes the LetsAssist protocol version, role assignment,
-and fresh connection data. It must not reuse a constant test context.
+in the authenticated key exchange on both peers. Protocol `0.2` constructs that context from a
+canonical transcript containing the protocol version, role assignment, peer names, and fresh nonces.
+Tests verify that both roles produce identical bytes and that a mismatch is rejected.
 
 The current `la_opaque_server_create` performs registration locally from a temporary receiver
 password. This is suitable for a supervised one-time support code prototype, not for persistent
@@ -36,7 +35,7 @@ accounts or unattended access.
 
 ## Build and test
 
-Required in addition to the `0.1` toolchain:
+Required in addition to the original `0.1` toolchain:
 
 - Rust `1.85` or later with Cargo and the `x86_64-pc-windows-msvc` target;
 - network access on the first dependency build and on the first RFC-vector source fetch.
@@ -68,10 +67,8 @@ without sensitive output, authenticated session-context mismatch, and rejection 
 server-login state. Rust tests verify the zeroization and returned-buffer reset paths. The upstream
 pinned source test runs the RFC 9807 vectors supplied by the library maintainers.
 
-## Required gates before protocol integration
+## Required gates before expanding authenticated capabilities
 
-- Define the exact protocol messages and canonical transcript used as session context.
-- Define password/support-code generation, entropy, display, expiry, retry, and rate-limit rules.
 - Add Pascal declarations with ABI size tests for both Windows x64 and Windows ARM64.
 - Decide whether authentication success yields only an authorization key or also binds an explicit
   consent decision; OPAQUE alone does not provide user consent.

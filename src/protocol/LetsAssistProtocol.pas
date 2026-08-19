@@ -9,9 +9,11 @@ uses
 
 const
   LETSASSIST_PROTOCOL_MAJOR = 0;
-  LETSASSIST_PROTOCOL_MINOR = 1;
+  LETSASSIST_PROTOCOL_MINOR = 2;
   LETSASSIST_FRAME_HEADER_SIZE = 12;
   LETSASSIST_MAX_PAYLOAD_SIZE = 64 * 1024;
+  LETSASSIST_AUTH_NONCE_SIZE = 32;
+  LETSASSIST_MAX_AUTH_MESSAGE_SIZE = 4096;
 
 type
   EProtocolError = class(Exception);
@@ -21,7 +23,12 @@ type
     mtProtocolVersion = 2,
     mtPing = 3,
     mtPong = 4,
-    mtDisconnect = 5
+    mtDisconnect = 5,
+    mtAuthNonce = 6,
+    mtOpaqueCredentialRequest = 7,
+    mtOpaqueCredentialResponse = 8,
+    mtOpaqueCredentialFinalization = 9,
+    mtAuthenticationSuccess = 10
   );
 
   TProtocolVersion = record
@@ -53,9 +60,12 @@ function EncodeTextMessage(AMessageType: TMessageType;
 function EncodeProtocolVersion: TBytes;
 function EncodeNonceMessage(AMessageType: TMessageType;
   ANonce: QWord): TBytes;
+function EncodeAuthenticationMessage(AMessageType: TMessageType;
+  const APayload: TBytes): TBytes;
 function DecodeTextPayload(const AFrame: TProtocolFrame): UTF8String;
 function DecodeProtocolVersion(const AFrame: TProtocolFrame): TProtocolVersion;
 function DecodeNonce(const AFrame: TProtocolFrame): QWord;
+function DecodeAuthenticationPayload(const AFrame: TProtocolFrame): TBytes;
 function MessageTypeName(AMessageType: TMessageType): string;
 
 implementation
@@ -252,6 +262,55 @@ begin
     Result := (Result shl 8) or AFrame.Payload[Index];
 end;
 
+function EncodeAuthenticationMessage(AMessageType: TMessageType;
+  const APayload: TBytes): TBytes;
+begin
+  if AMessageType = mtAuthNonce then
+  begin
+    if Length(APayload) <> LETSASSIST_AUTH_NONCE_SIZE then
+      raise EProtocolError.Create('Invalid AUTH_NONCE payload');
+  end
+  else if AMessageType in [mtOpaqueCredentialRequest,
+    mtOpaqueCredentialResponse, mtOpaqueCredentialFinalization] then
+  begin
+    if (Length(APayload) = 0) or
+      (Length(APayload) > LETSASSIST_MAX_AUTH_MESSAGE_SIZE) then
+      raise EProtocolError.Create('Invalid OPAQUE message payload');
+  end
+  else if AMessageType = mtAuthenticationSuccess then
+  begin
+    if Length(APayload) <> 0 then
+      raise EProtocolError.Create('Invalid AUTHENTICATION_SUCCESS payload');
+  end
+  else
+    raise EProtocolError.Create('Message is not an authentication message');
+  Result := EncodeFrame(AMessageType, APayload);
+end;
+
+function DecodeAuthenticationPayload(const AFrame: TProtocolFrame): TBytes;
+begin
+  if AFrame.MessageType = mtAuthNonce then
+  begin
+    if Length(AFrame.Payload) <> LETSASSIST_AUTH_NONCE_SIZE then
+      raise EProtocolError.Create('Invalid AUTH_NONCE payload');
+  end
+  else if AFrame.MessageType in [mtOpaqueCredentialRequest,
+    mtOpaqueCredentialResponse, mtOpaqueCredentialFinalization] then
+  begin
+    if (Length(AFrame.Payload) = 0) or
+      (Length(AFrame.Payload) > LETSASSIST_MAX_AUTH_MESSAGE_SIZE) then
+      raise EProtocolError.Create('Invalid OPAQUE message payload');
+  end
+  else if AFrame.MessageType = mtAuthenticationSuccess then
+  begin
+    if Length(AFrame.Payload) <> 0 then
+      raise EProtocolError.Create('Invalid AUTHENTICATION_SUCCESS payload');
+  end
+  else
+    raise EProtocolError.Create('Frame is not an authentication message');
+  Result := Copy(AFrame.Payload);
+end;
+
 function MessageTypeName(AMessageType: TMessageType): string;
 begin
   case AMessageType of
@@ -265,6 +324,16 @@ begin
       Result := 'PONG';
     mtDisconnect:
       Result := 'DISCONNECT';
+    mtAuthNonce:
+      Result := 'AUTH_NONCE';
+    mtOpaqueCredentialRequest:
+      Result := 'OPAQUE_CREDENTIAL_REQUEST';
+    mtOpaqueCredentialResponse:
+      Result := 'OPAQUE_CREDENTIAL_RESPONSE';
+    mtOpaqueCredentialFinalization:
+      Result := 'OPAQUE_CREDENTIAL_FINALIZATION';
+    mtAuthenticationSuccess:
+      Result := 'AUTHENTICATION_SUCCESS';
   end;
 end;
 

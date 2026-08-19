@@ -91,11 +91,20 @@ int main(void)
 {
     static const uint8_t correct_password[] = "J7KM-4P2Q-X9TR";
     static const uint8_t wrong_password[] = "WRONG-PASSWORD";
+    struct la_crypto_buffer random_bytes = {0};
 
     if (la_crypto_abi_version() != LA_CRYPTO_ABI_VERSION) {
         fprintf(stderr, "crypto ABI version mismatch\n");
         return 1;
     }
+    if (la_crypto_random_bytes(32, &random_bytes) != LA_CRYPTO_OK ||
+            random_bytes.length != 32 || random_bytes.data == NULL) {
+        fprintf(stderr, "operating-system random byte generation failed\n");
+        la_crypto_buffer_free(&random_bytes);
+        return 1;
+    }
+    la_crypto_buffer_free(&random_bytes);
+    puts("Operating-system random bytes: OK");
     if (run_login(correct_password, sizeof(correct_password) - 1,
             correct_password, sizeof(correct_password) - 1, 1, 0) != 0) {
         return 1;

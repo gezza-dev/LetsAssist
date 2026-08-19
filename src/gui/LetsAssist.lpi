@@ -44,7 +44,7 @@
     </Target>
     <SearchPaths>
       <IncludeFiles Value="$(ProjOutDir)"/>
-      <OtherUnitFiles Value="..\common;..\protocol;..\session;..\transport\msquic;..\platform\windows"/>
+      <OtherUnitFiles Value="..\common;..\protocol;..\security;..\session;..\transport\msquic;..\platform\windows"/>
       <UnitOutputDirectory Value="..\..\artifacts\units\gui\$(TargetCPU)-$(TargetOS)"/>
     </SearchPaths>
     <CodeGeneration>

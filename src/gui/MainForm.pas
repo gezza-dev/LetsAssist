@@ -10,6 +10,7 @@ uses
   Controls,
   ExtCtrls,
   Forms,
+  LetsAssistCrypto,
   LetsAssistLog,
   LetsAssistProtocol,
   LetsAssistSession,
@@ -62,6 +63,8 @@ type
     EditHost: TEdit;
     EditListenPort: TEdit;
     EditRemotePort: TEdit;
+    EditReceiverSupportCode: TEdit;
+    EditSupportCode: TEdit;
     GroupConnect: TGroupBox;
     GroupReceive: TGroupBox;
     LabelCertificateSha1: TLabel;
@@ -69,7 +72,9 @@ type
     LabelHost: TLabel;
     LabelListenPort: TLabel;
     LabelRemotePort: TLabel;
+    LabelReceiverSupportCode: TLabel;
     LabelStatus: TLabel;
+    LabelSupportCode: TLabel;
     MemoLog: TMemo;
     TimerUi: TTimer;
     procedure ButtonConnectClick(Sender: TObject);
@@ -83,10 +88,12 @@ type
     procedure TimerUiTimer(Sender: TObject);
   private
     FNextPingTick: QWord;
+    FCrypto: TOpaqueCryptoLibrary;
     FQueue: TUiEventQueue;
     FSession: TSessionController;
     FSessionRole: TUiSessionRole;
     FSessionState: TSessionState;
+    FSupportCodeExpiryTick: QWord;
     FTransport: TMsQuicTransportWindows;
     function ParsePort(const AValue, AFieldName: string): Word;
     procedure DrainUiEvents;
@@ -109,6 +116,7 @@ implementation
 
 const
   HEARTBEAT_INTERVAL_MS = 5000;
+  SUPPORT_CODE_LIFETIME_MS = 10 * 60 * 1000;
 
 constructor TUiEventQueue.Create;
 begin
@@ -158,6 +166,7 @@ end;
 
 procedure TLetsAssistMainForm.FormCreate(Sender: TObject);
 var
+  CryptoLibraryName: string;
   LibraryName: string;
   LocalName: UTF8String;
 begin
@@ -171,14 +180,18 @@ begin
   TimerUi.Enabled := True;
   LibraryName := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
     'msquic.dll';
+  CryptoLibraryName := IncludeTrailingPathDelimiter(
+    ExtractFilePath(ParamStr(0))) + 'letsassist_crypto.dll';
   try
+    FCrypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
     FTransport := TMsQuicTransportWindows.Create(Self, LibraryName);
     LocalName := UTF8String(GetEnvironmentVariable('COMPUTERNAME'));
     if LocalName = '' then
       LocalName := 'LetsAssist-Windows';
-    FSession := TSessionController.Create(FTransport, Self, LocalName);
+    FSession := TSessionController.Create(FTransport, Self, LocalName,
+      FCrypto);
     FSession.SetObserver(Self);
-    Log(llInfo, 'LetsAssist 0.1 ready; MsQuic loaded');
+    Log(llInfo, 'LetsAssist 0.2 ready; MsQuic and OPAQUE loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -193,6 +206,7 @@ begin
     FSession.SetObserver(nil);
   FSession.Free;
   FTransport.Free;
+  FCrypto.Free;
   DrainUiEvents;
   FQueue.Free;
 end;
@@ -213,13 +227,16 @@ begin
   try
     if not Assigned(FSession) then
       raise Exception.Create('MsQuic transport is not available');
+    EditReceiverSupportCode.Text := FCrypto.GenerateSupportCode;
+    FSupportCodeExpiryTick := GetTickCount64 + SUPPORT_CODE_LIFETIME_MS;
     FSessionRole := urReceiver;
     FSession.Listen(ParsePort(EditListenPort.Text, 'Listen port'),
-      EditCertificateSha1.Text);
+      EditCertificateSha1.Text, EditReceiverSupportCode.Text);
   except
     on E: Exception do
     begin
       FSessionRole := urNone;
+      EditReceiverSupportCode.Clear;
       Log(llError, E.Message);
     end;
   end;
@@ -253,7 +270,8 @@ begin
     FSessionRole := urAssistant;
     FSession.Connect(Trim(EditHost.Text),
       ParsePort(EditRemotePort.Text, 'Remote port'),
-      EditExpectedSha256.Text);
+      EditExpectedSha256.Text, EditSupportCode.Text);
+    EditSupportCode.Clear;
   except
     on E: Exception do
     begin
@@ -346,11 +364,18 @@ begin
         begin
           FSessionState := UiEvent.SessionState;
           if UiEvent.SessionState = ssIdle then
+          begin
             FSessionRole := urNone;
+            EditReceiverSupportCode.Clear;
+            EditSupportCode.Clear;
+          end;
           LabelStatus.Caption := 'Status: ' +
             SessionStateName(UiEvent.SessionState) + ' - ' + UiEvent.Detail;
           if UiEvent.SessionState = ssReady then
+          begin
             FNextPingTick := GetTickCount64 + HEARTBEAT_INTERVAL_MS;
+            EditReceiverSupportCode.Clear;
+          end;
         end;
       uekMessage:
         MemoLog.Lines.Add(FormatDateTime('hh:nn:ss.zzz', Now) + ' [MESSAGE] ' +
@@ -372,17 +397,32 @@ begin
     (FSessionRole = urReceiver) and (FSessionState = ssListening);
   ButtonReceiveDisconnect.Enabled := Available and
     (FSessionRole = urReceiver) and
-    (FSessionState in [ssNegotiating, ssReady]);
+    (FSessionState in [ssNegotiating, ssAuthenticating, ssReady]);
   ButtonConnect.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
   ButtonPing.Enabled := Available and (FSessionState = ssReady);
   ButtonDisconnect.Enabled := Available and
     (FSessionRole = urAssistant) and
-    (FSessionState in [ssConnecting, ssNegotiating, ssReady]);
+    (FSessionState in [ssConnecting, ssNegotiating, ssAuthenticating,
+      ssReady]);
 end;
 
 procedure TLetsAssistMainForm.TimerUiTimer(Sender: TObject);
 begin
   DrainUiEvents;
+  if (FSessionRole = urReceiver) and (FSessionState = ssListening) and
+    (FSupportCodeExpiryTick > 0) and
+    (GetTickCount64 >= FSupportCodeExpiryTick) then
+  begin
+    Log(llWarning, 'Temporary support code expired; listener stopped');
+    EditReceiverSupportCode.Clear;
+    FSupportCodeExpiryTick := 0;
+    try
+      FSession.StopListening;
+    except
+      on E: Exception do
+        Log(llError, E.Message);
+    end;
+  end;
   if (FSessionState = ssReady) and (GetTickCount64 >= FNextPingTick) then
     SendPing;
 end;
