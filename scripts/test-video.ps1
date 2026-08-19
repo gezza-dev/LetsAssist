@@ -8,11 +8,17 @@ $cAbiExecutable = Join-Path $projectRoot 'artifacts\bin\LetsAssistMediaFoundatio
 $bindingTestExecutable = Join-Path $projectRoot 'artifacts\bin\MediaFoundationBindingTests.exe'
 $h264TestExecutable = Join-Path $projectRoot 'artifacts\bin\MediaFoundationH264Tests.exe'
 $protocolTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoProtocolTests.exe'
+$latestFrameTestExecutable = Join-Path $projectRoot 'artifacts\bin\LatestVideoFrameTests.exe'
 
-foreach ($requiredFile in @($testExecutable, $protocolTestExecutable, $cAbiExecutable, $bindingTestExecutable, $h264TestExecutable)) {
+foreach ($requiredFile in @($testExecutable, $protocolTestExecutable, $latestFrameTestExecutable, $cAbiExecutable, $bindingTestExecutable, $h264TestExecutable)) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Video encoding test executable not found: $requiredFile"
     }
+}
+
+& $latestFrameTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Latest decoded video frame test failed.'
 }
 
 & $cAbiExecutable

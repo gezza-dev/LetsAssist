@@ -10,12 +10,17 @@ uses
   Controls,
   ExtCtrls,
   Forms,
+  GraphType,
+  Graphics,
+  IntfGraphics,
   LetsAssistCaptureIntf,
   LetsAssistCaptureWorker,
   LetsAssistCrypto,
   LetsAssistLog,
   LetsAssistProtocol,
   LetsAssistSession,
+  LetsAssistLatestVideoFrame,
+  LetsAssistVideoDecoderIntf,
   MsQuicTransportWindows,
   StdCtrls,
   SysUtils,
@@ -96,6 +101,9 @@ type
     LabelReceiverSupportCode: TLabel;
     LabelStatus: TLabel;
     LabelSupportCode: TLabel;
+    GroupRemoteScreen: TGroupBox;
+    ImageRemoteScreen: TImage;
+    LabelRemoteScreen: TLabel;
     MemoLog: TMemo;
     TimerUi: TTimer;
     procedure ButtonAcceptConsentClick(Sender: TObject);
@@ -120,6 +128,8 @@ type
     FNextPingTick: QWord;
     FCrypto: TOpaqueCryptoLibrary;
     FQueue: TUiEventQueue;
+    FRemoteFrameBuffer: TLatestDecodedVideoFrame;
+    FRemoteFrameSink: IDecodedVideoFrameSink;
     FSession: TSessionController;
     FSessionRole: TUiSessionRole;
     FSessionState: TSessionState;
@@ -129,6 +139,7 @@ type
     procedure DrainUiEvents;
     procedure FinishLocalCaptureTest;
     procedure SendPing;
+    procedure RenderLatestRemoteFrame;
     procedure StartLocalCaptureTest;
     procedure UpdateButtons;
   public
@@ -244,6 +255,8 @@ var
   LocalName: UTF8String;
 begin
   FQueue := TUiEventQueue.Create;
+  FRemoteFrameBuffer := TLatestDecodedVideoFrame.Create;
+  FRemoteFrameSink := FRemoteFrameBuffer;
   FCapture := CreateWindowsScreenCapture;
   FSessionRole := urNone;
   FSessionState := ssIdle;
@@ -266,7 +279,7 @@ begin
       FCrypto, FTransport);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.2.9 ready; Media Foundation H.264 decoder loaded');
+      'LetsAssist 0.2.10 ready; latest-frame video preview loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -284,6 +297,8 @@ begin
   FTransport.Free;
   FCrypto.Free;
   FCapture := nil;
+  FRemoteFrameSink := nil;
+  FRemoteFrameBuffer := nil;
   DrainUiEvents;
   FQueue.Free;
 end;
@@ -594,6 +609,7 @@ var
   CaptureStatistics: TCaptureWorkerStatistics;
 begin
   DrainUiEvents;
+  RenderLatestRemoteFrame;
   if Assigned(FCaptureWorker) then
   begin
     CaptureStatistics := FCaptureWorker.Statistics;
@@ -631,6 +647,39 @@ begin
   end;
   if (FSessionState = ssReady) and (GetTickCount64 >= FNextPingTick) then
     SendPing;
+end;
+
+procedure TLetsAssistMainForm.RenderLatestRemoteFrame;
+var
+  Bitmap: TBitmap;
+  Frame: TDecodedVideoFrame;
+  Generation: QWord;
+  IntfImage: TLazIntfImage;
+  RawImage: TRawImage;
+begin
+  if not Assigned(FRemoteFrameBuffer) or
+    not FRemoteFrameBuffer.TryTakeLatest(Frame, Generation) then
+    Exit;
+  Bitmap := TBitmap.Create;
+  IntfImage := nil;
+  try
+    RawImage.Init;
+    RawImage.Description.Init_BPP32_B8G8R8A8_BIO_TTB(
+      Frame.Width, Frame.Height);
+    RawImage.Data := @Frame.Pixels[0];
+    RawImage.DataSize := Length(Frame.Pixels);
+    IntfImage := TLazIntfImage.Create(0, 0);
+    IntfImage.SetRawImage(RawImage, False);
+    Bitmap.LoadFromIntfImage(IntfImage);
+    ImageRemoteScreen.Picture.Assign(Bitmap);
+    LabelRemoteScreen.Caption := Format(
+      'Latest decoded frame: %dx%d, generation %d, timestamp %d ms',
+      [Frame.Width, Frame.Height, Generation, Frame.TimestampMilliseconds]);
+  finally
+    IntfImage.Free;
+    Bitmap.Free;
+    ClearDecodedVideoFrame(Frame);
+  end;
 end;
 
 end.

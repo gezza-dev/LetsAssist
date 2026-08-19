@@ -10,6 +10,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-19 | 0.2.1 | Passed | Consent accepted, consent rejected, and automatic 60-second consent timeout |
 
 The local Windows capture worker and Media Foundation H.264 prototype are validated automatically.
-The next manual peer gate will be defined only after a consent-gated video channel and receiver-side
-rendering exist. Baseline `0.2.9` validates framing and H.264 decoding automatically, but the
-application still does not connect capture or encoded frames to that stream.
+The next manual peer gate will be defined after production lifecycle wiring exists. Baseline `0.2.10`
+validates the consent-gated channel, framing, H.264 decoding, latest-frame handoff, and GUI renderer
+startup automatically, but the application still does not connect capture or encoded frames to that
+stream.

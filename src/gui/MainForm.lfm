@@ -2,10 +2,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Left = 360
   Height = 742
   Top = 160
-  Width = 760
-  Caption = 'LetsAssist 0.2.9 - Windows LAN H.264 Decode Foundation'
+  Width = 1184
+  Caption = 'LetsAssist 0.2.10 - Windows LAN Video Preview Foundation'
   ClientHeight = 742
-  ClientWidth = 760
+  ClientWidth = 1184
   OnCreate = FormCreate
   OnDestroy = FormDestroy
   Position = poScreenCenter
@@ -217,7 +217,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
     Left = 16
     Height = 20
     Top = 504
-    Width = 728
+    Width = 1152
     AutoSize = False
     Caption = 'Status: Idle'
   end
@@ -225,18 +225,46 @@ object LetsAssistMainForm: TLetsAssistMainForm
     Left = 16
     Height = 176
     Top = 536
-    Width = 728
+    Width = 1152
     Anchors = [akTop, akLeft, akRight, akBottom]
     ReadOnly = True
     ScrollBars = ssAutoBoth
     TabOrder = 2
     WordWrap = False
   end
+  object GroupRemoteScreen: TGroupBox
+    Left = 760
+    Height = 472
+    Top = 16
+    Width = 408
+    Caption = 'Remote screen preview'
+    ClientHeight = 452
+    ClientWidth = 404
+    TabOrder = 3
+    object ImageRemoteScreen: TImage
+      Left = 8
+      Height = 380
+      Top = 24
+      Width = 388
+      Center = True
+      Proportional = True
+      Stretch = True
+    end
+    object LabelRemoteScreen: TLabel
+      Left = 8
+      Height = 32
+      Top = 412
+      Width = 388
+      AutoSize = False
+      Caption = 'No decoded remote frame'
+      WordWrap = True
+    end
+  end
   object TimerUi: TTimer
     Enabled = False
     Interval = 100
     OnTimer = TimerUiTimer
-    Left = 696
+    Left = 1120
     Top = 496
   end
 end
