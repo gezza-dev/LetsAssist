@@ -7,5 +7,7 @@ addresses, keys, tokens, or other sensitive test data.
 |---|---|---|---|
 | 2026-08-19 | 0.1 | Passed | Direct Windows LAN connection, PING/PONG, receiver and assistant disconnect |
 | 2026-08-19 | 0.2 | Passed | Correct OPAQUE support code and negative wrong-code rejection |
+| 2026-08-19 | 0.2.1 | Passed | Consent accepted, consent rejected, and automatic 60-second consent timeout |
 
-The `0.2.1` local-consent peer test remains pending.
+The next manual peer gate will be defined after the local Windows capture prototype is validated
+automatically.
