@@ -46,6 +46,7 @@ type
     function HandleStreamEvent(AStream: HQUIC;
       AEvent: PQuicStreamEvent): TQuicStatus;
     procedure NotifyData(const AData: TBytes);
+    procedure SendInternal(const AData: TBytes; AFinal: Boolean);
     procedure SetState(AState: TTransportState; const ADetail: string);
   public
     constructor Create(ALogger: ILogger; const ALibraryName: string);
@@ -55,6 +56,7 @@ type
     procedure Connect(const AHost: string; APort: Word;
       const AExpectedCertificateSha256: string);
     procedure Send(const AData: TBytes);
+    procedure SendFinal(const AData: TBytes);
     procedure Disconnect;
     procedure Stop;
     function State: TTransportState;
@@ -453,8 +455,22 @@ begin
         try
           if FPendingSendCount > 0 then
             Dec(FPendingSendCount);
-          RequestShutdown := FDisconnectRequested and
-            (FPendingSendCount = 0) and Assigned(FConnection);
+        finally
+          LeaveCriticalSection(FLock);
+        end;
+      end;
+    QUIC_STREAM_EVENT_PEER_SEND_SHUTDOWN:
+      begin
+        SetState(tsDisconnecting, 'Peer completed the application stream');
+        if Assigned(FConnection) then
+          FApi^.ConnectionShutdown(FConnection,
+            QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
+      end;
+    QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE:
+      begin
+        EnterCriticalSection(FLock);
+        try
+          RequestShutdown := FDisconnectRequested and Assigned(FConnection);
         finally
           LeaveCriticalSection(FLock);
         end;
@@ -468,6 +484,18 @@ begin
 end;
 
 procedure TMsQuicTransportWindows.Send(const AData: TBytes);
+begin
+  SendInternal(AData, False);
+end;
+
+procedure TMsQuicTransportWindows.SendFinal(const AData: TBytes);
+begin
+  SetState(tsDisconnecting, 'Local disconnect requested');
+  SendInternal(AData, True);
+end;
+
+procedure TMsQuicTransportWindows.SendInternal(const AData: TBytes;
+  AFinal: Boolean);
 var
   Flags: cuint32;
   SendContext: PSendContext;
@@ -487,6 +515,11 @@ begin
     begin
       Flags := QUIC_SEND_FLAG_START;
       FStreamStarted := True;
+    end;
+    if AFinal then
+    begin
+      Flags := Flags or QUIC_SEND_FLAG_FIN;
+      FDisconnectRequested := True;
     end;
     Inc(FPendingSendCount);
   finally
@@ -515,21 +548,20 @@ end;
 
 procedure TMsQuicTransportWindows.Disconnect;
 var
-  ShutdownNow: Boolean;
+  Connection: HQUIC;
 begin
-  if Assigned(FConnection) then
+  EnterCriticalSection(FLock);
+  try
+    Connection := FConnection;
+    FDisconnectRequested := Assigned(Connection);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if Assigned(Connection) then
   begin
     SetState(tsDisconnecting, 'Local disconnect requested');
-    EnterCriticalSection(FLock);
-    try
-      FDisconnectRequested := True;
-      ShutdownNow := FPendingSendCount = 0;
-    finally
-      LeaveCriticalSection(FLock);
-    end;
-    if ShutdownNow then
-      FApi^.ConnectionShutdown(FConnection,
-        QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
+    FApi^.ConnectionShutdown(Connection,
+      QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
   end;
 end;
 

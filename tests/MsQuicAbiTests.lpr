@@ -28,6 +28,7 @@ begin
   Check(SizeOf(TQuicCredentialConfig) = 56,
     'TQuicCredentialConfig size mismatch');
   Check(SizeOf(TMsQuicApiTable) = 256, 'TMsQuicApiTable size mismatch');
+  Check(QUIC_SEND_FLAG_FIN = $0004, 'QUIC_SEND_FLAG_FIN value mismatch');
 
   LibraryInstance := TMsQuicLibrary.Create;
   Registration := nil;

@@ -16,6 +16,8 @@ _Static_assert(sizeof(QUIC_API_TABLE) == 256,
     "QUIC_API_TABLE size mismatch");
 _Static_assert(offsetof(QUIC_BUFFER, Buffer) == 8,
     "QUIC_BUFFER.Buffer offset mismatch");
+_Static_assert(QUIC_SEND_FLAG_FIN == 0x0004,
+    "QUIC_SEND_FLAG_FIN value mismatch");
 
 int main(void)
 {

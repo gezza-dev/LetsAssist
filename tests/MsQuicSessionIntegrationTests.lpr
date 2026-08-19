@@ -21,6 +21,7 @@ type
     FDisconnectedEvent: THandle;
     FFailed: LongBool;
     FFailureDetail: string;
+    FIdleEvent: THandle;
     FPongEvent: THandle;
     FReadyEvent: THandle;
   public
@@ -30,10 +31,12 @@ type
       const ADetail: string);
     procedure SessionMessage(AMessageType: TMessageType;
       const ADetail: string);
+    procedure ResetIdle;
     procedure WaitReady(const AName: string);
     procedure WaitPong;
     procedure WaitDisconnected;
     procedure WaitFailed(const AName: string);
+    procedure WaitIdle(const AName: string);
   end;
 
 constructor TTestSessionObserver.Create;
@@ -42,10 +45,12 @@ begin
   FReadyEvent := CreateEvent(nil, True, False, nil);
   FPongEvent := CreateEvent(nil, True, False, nil);
   FDisconnectedEvent := CreateEvent(nil, True, False, nil);
+  FIdleEvent := CreateEvent(nil, True, False, nil);
 end;
 
 destructor TTestSessionObserver.Destroy;
 begin
+  CloseHandle(FIdleEvent);
   CloseHandle(FDisconnectedEvent);
   CloseHandle(FPongEvent);
   CloseHandle(FReadyEvent);
@@ -57,6 +62,8 @@ procedure TTestSessionObserver.SessionStateChanged(AState: TSessionState;
 begin
   if AState = ssReady then
     SetEvent(FReadyEvent)
+  else if AState = ssIdle then
+    SetEvent(FIdleEvent)
   else if AState = ssFailed then
   begin
     FFailureDetail := ADetail;
@@ -67,6 +74,16 @@ begin
   end;
 end;
 
+procedure TTestSessionObserver.WaitIdle(const AName: string);
+begin
+  if WaitForSingleObject(FIdleEvent, TEST_TIMEOUT_MS) <> WAIT_OBJECT_0 then
+    raise Exception.CreateFmt('Timeout waiting for %s session idle state',
+      [AName]);
+  if FFailed then
+    raise Exception.CreateFmt('%s session failed: %s',
+      [AName, FFailureDetail]);
+end;
+
 procedure TTestSessionObserver.SessionMessage(AMessageType: TMessageType;
   const ADetail: string);
 begin
@@ -74,6 +91,11 @@ begin
     SetEvent(FPongEvent)
   else if AMessageType = mtDisconnect then
     SetEvent(FDisconnectedEvent);
+end;
+
+procedure TTestSessionObserver.ResetIdle;
+begin
+  ResetEvent(FIdleEvent);
 end;
 
 procedure TTestSessionObserver.WaitReady(const AName: string);
@@ -147,6 +169,11 @@ begin
     ClientSession.SetObserver(ClientObserver);
 
     ServerSession.Listen(APort, ACertificateSha1);
+    ServerSession.StopListening;
+    ServerObserver.WaitIdle('server');
+    WriteLn('Stop listening: OK');
+    ServerObserver.ResetIdle;
+    ServerSession.Listen(APort, ACertificateSha1);
     ClientSession.Connect('localhost', APort, ACertificateSha256);
     if AExpectRejection then
     begin
@@ -162,9 +189,11 @@ begin
     ClientObserver.WaitPong;
     WriteLn('PING and PONG: OK');
 
-    ClientSession.Disconnect('integration test complete');
-    ServerObserver.WaitDisconnected;
-    WriteLn('DISCONNECT: OK');
+    ServerSession.Disconnect('receiver integration test complete');
+    ClientObserver.WaitDisconnected;
+    ServerObserver.WaitIdle('server');
+    ClientObserver.WaitIdle('client');
+    WriteLn('Receiver-initiated DISCONNECT: OK');
   finally
     ClientSession.Free;
     ServerSession.Free;

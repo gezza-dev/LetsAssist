@@ -30,6 +30,7 @@ type
     procedure Connect(const AHost: string; APort: Word;
       const AExpectedCertificateSha256: string);
     procedure Send(const AData: TBytes);
+    procedure SendFinal(const AData: TBytes);
     procedure Disconnect;
     procedure Stop;
     function State: TTransportState;

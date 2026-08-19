@@ -57,6 +57,24 @@ object LetsAssistMainForm: TLetsAssistMainForm
       OnClick = ButtonListenClick
       TabOrder = 2
     end
+    object ButtonStopListening: TButton
+      Left = 160
+      Height = 30
+      Top = 84
+      Width = 128
+      Caption = 'Stop listening'
+      OnClick = ButtonStopListeningClick
+      TabOrder = 3
+    end
+    object ButtonReceiveDisconnect: TButton
+      Left = 304
+      Height = 30
+      Top = 84
+      Width = 128
+      Caption = 'Disconnect'
+      OnClick = ButtonReceiveDisconnectClick
+      TabOrder = 4
+    end
   end
   object GroupConnect: TGroupBox
     Left = 16

@@ -50,6 +50,7 @@ type
     destructor Destroy; override;
     procedure SetObserver(AObserver: ILetsAssistSessionObserver);
     procedure Listen(APort: Word; const ACertificateSha1: string);
+    procedure StopListening;
     procedure Connect(const AHost: string; APort: Word;
       const AExpectedCertificateSha256: string);
     procedure Ping(ANonce: QWord);
@@ -120,6 +121,13 @@ begin
   FTransport.StartListener(APort, ACertificateSha1);
 end;
 
+procedure TSessionController.StopListening;
+begin
+  if FState <> ssListening then
+    raise Exception.Create('The session is not listening');
+  FTransport.Stop;
+end;
+
 procedure TSessionController.Connect(const AHost: string; APort: Word;
   const AExpectedCertificateSha256: string);
 begin
@@ -150,9 +158,10 @@ begin
   if FState in [ssNegotiating, ssReady] then
   begin
     SetState(ssDisconnecting, string(AReason));
-    FTransport.Send(EncodeTextMessage(mtDisconnect, AReason));
-  end;
-  FTransport.Disconnect;
+    FTransport.SendFinal(EncodeTextMessage(mtDisconnect, AReason));
+  end
+  else
+    FTransport.Disconnect;
 end;
 
 procedure TSessionController.HandleFrame(const AFrame: TProtocolFrame);
@@ -197,7 +206,6 @@ begin
       begin
         NotifyMessage(mtDisconnect, string(DecodeTextPayload(AFrame)));
         SetState(ssDisconnecting, 'Peer requested disconnect');
-        FTransport.Disconnect;
       end;
   end;
 

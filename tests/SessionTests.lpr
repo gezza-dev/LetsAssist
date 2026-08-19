@@ -19,12 +19,14 @@ type
     FObserver: ILetsAssistTransportObserver;
     FSent: TByteArrayList;
     FState: TTransportState;
+    FStopped: Boolean;
   public
     procedure SetObserver(AObserver: ILetsAssistTransportObserver);
     procedure StartListener(APort: Word; const ACertificateSha1: string);
     procedure Connect(const AHost: string; APort: Word;
       const AExpectedCertificateSha256: string);
     procedure Send(const AData: TBytes);
+    procedure SendFinal(const AData: TBytes);
     procedure Disconnect;
     procedure Stop;
     function State: TTransportState;
@@ -32,6 +34,7 @@ type
     procedure EmitData(const AData: TBytes);
     property Disconnected: Boolean read FDisconnected;
     property Sent: TByteArrayList read FSent;
+    property Stopped: Boolean read FStopped;
   end;
 
   TMockSessionObserver = class(TObject, ILetsAssistSessionObserver)
@@ -81,6 +84,13 @@ begin
   FSent[Index] := Copy(AData);
 end;
 
+procedure TMockTransport.SendFinal(const AData: TBytes);
+begin
+  Send(AData);
+  FDisconnected := True;
+  FState := tsDisconnecting;
+end;
+
 procedure TMockTransport.Disconnect;
 begin
   FDisconnected := True;
@@ -89,7 +99,10 @@ end;
 
 procedure TMockTransport.Stop;
 begin
+  FStopped := True;
   FState := tsIdle;
+  if Assigned(FObserver) then
+    FObserver.TransportStateChanged(tsIdle, 'mock stopped');
 end;
 
 function TMockTransport.State: TTransportState;
@@ -179,7 +192,61 @@ begin
     Check(Observer.LastMessageDetail = '84', 'Observed PONG nonce mismatch');
 
     Transport.EmitData(EncodeTextMessage(mtDisconnect, 'test complete'));
-    Check(Transport.Disconnected, 'Peer DISCONNECT did not close transport');
+    Check(Observer.State = ssDisconnecting,
+      'Peer DISCONNECT did not start graceful shutdown');
+  finally
+    Session.Free;
+    Observer.Free;
+    Logger.Free;
+    Transport.Free;
+  end;
+end;
+
+procedure TestReceiverControls;
+var
+  Frame: TProtocolFrame;
+  Logger: TNullLogger;
+  Observer: TMockSessionObserver;
+  Session: TSessionController;
+  Transport: TMockTransport;
+begin
+  Transport := TMockTransport.Create;
+  Logger := TNullLogger.Create;
+  Observer := TMockSessionObserver.Create;
+  Session := TSessionController.Create(Transport, Logger, 'receiver');
+  try
+    Session.SetObserver(Observer);
+    Session.Listen(45820, '0000000000000000000000000000000000000000');
+    Check(Observer.State = ssListening, 'Receiver did not start listening');
+    Session.StopListening;
+    Check(Transport.Stopped, 'Stop listening did not stop the transport');
+    Check(Observer.State = ssIdle, 'Stop listening did not return to idle');
+  finally
+    Session.Free;
+    Observer.Free;
+    Logger.Free;
+    Transport.Free;
+  end;
+
+  Transport := TMockTransport.Create;
+  Logger := TNullLogger.Create;
+  Observer := TMockSessionObserver.Create;
+  Session := TSessionController.Create(Transport, Logger, 'receiver');
+  try
+    Session.SetObserver(Observer);
+    Session.Listen(45820, '0000000000000000000000000000000000000000');
+    Transport.EmitConnected;
+    Transport.EmitData(EncodeTextMessage(mtHello, 'assistant'));
+    Transport.EmitData(EncodeProtocolVersion);
+    Check(Observer.State = ssReady, 'Receiver session did not become ready');
+    Session.Disconnect('Receiver requested disconnect');
+    Check(Transport.Disconnected,
+      'Receiver disconnect did not close the transport');
+    Frame := DecodeSingle(Transport.Sent[2]);
+    Check(Frame.MessageType = mtDisconnect,
+      'Receiver disconnect did not send DISCONNECT');
+    Check(DecodeTextPayload(Frame) = 'Receiver requested disconnect',
+      'Receiver DISCONNECT reason mismatch');
   finally
     Session.Free;
     Observer.Free;
@@ -191,6 +258,7 @@ end;
 begin
   try
     TestNegotiationAndHeartbeat;
+    TestReceiverControls;
     WriteLn('LetsAssist session tests: OK');
   except
     on E: Exception do

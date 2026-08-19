@@ -24,6 +24,12 @@ type
     uekMessage
   );
 
+  TUiSessionRole = (
+    urNone,
+    urReceiver,
+    urAssistant
+  );
+
   TUiEvent = class
   public
     Detail: string;
@@ -49,6 +55,8 @@ type
     ButtonDisconnect: TButton;
     ButtonListen: TButton;
     ButtonPing: TButton;
+    ButtonReceiveDisconnect: TButton;
+    ButtonStopListening: TButton;
     EditCertificateSha1: TEdit;
     EditExpectedSha256: TEdit;
     EditHost: TEdit;
@@ -68,6 +76,8 @@ type
     procedure ButtonDisconnectClick(Sender: TObject);
     procedure ButtonListenClick(Sender: TObject);
     procedure ButtonPingClick(Sender: TObject);
+    procedure ButtonReceiveDisconnectClick(Sender: TObject);
+    procedure ButtonStopListeningClick(Sender: TObject);
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure TimerUiTimer(Sender: TObject);
@@ -75,6 +85,7 @@ type
     FNextPingTick: QWord;
     FQueue: TUiEventQueue;
     FSession: TSessionController;
+    FSessionRole: TUiSessionRole;
     FSessionState: TSessionState;
     FTransport: TMsQuicTransportWindows;
     function ParsePort(const AValue, AFieldName: string): Word;
@@ -151,6 +162,7 @@ var
   LocalName: UTF8String;
 begin
   FQueue := TUiEventQueue.Create;
+  FSessionRole := urNone;
   FSessionState := ssIdle;
   EditHost.Text := '127.0.0.1';
   EditListenPort.Text := '45820';
@@ -201,12 +213,34 @@ begin
   try
     if not Assigned(FSession) then
       raise Exception.Create('MsQuic transport is not available');
+    FSessionRole := urReceiver;
     FSession.Listen(ParsePort(EditListenPort.Text, 'Listen port'),
       EditCertificateSha1.Text);
   except
     on E: Exception do
+    begin
+      FSessionRole := urNone;
+      Log(llError, E.Message);
+    end;
+  end;
+end;
+
+procedure TLetsAssistMainForm.ButtonStopListeningClick(Sender: TObject);
+begin
+  try
+    if not Assigned(FSession) then
+      raise Exception.Create('Session is not available');
+    FSession.StopListening;
+  except
+    on E: Exception do
       Log(llError, E.Message);
   end;
+end;
+
+procedure TLetsAssistMainForm.ButtonReceiveDisconnectClick(Sender: TObject);
+begin
+  if Assigned(FSession) then
+    FSession.Disconnect('Receiver requested disconnect');
 end;
 
 procedure TLetsAssistMainForm.ButtonConnectClick(Sender: TObject);
@@ -216,12 +250,16 @@ begin
       raise Exception.Create('MsQuic transport is not available');
     if Trim(EditHost.Text) = '' then
       raise EConvertError.Create('Remote host is required');
+    FSessionRole := urAssistant;
     FSession.Connect(Trim(EditHost.Text),
       ParsePort(EditRemotePort.Text, 'Remote port'),
       EditExpectedSha256.Text);
   except
     on E: Exception do
+    begin
+      FSessionRole := urNone;
       Log(llError, E.Message);
+    end;
   end;
 end;
 
@@ -307,6 +345,8 @@ begin
       uekState:
         begin
           FSessionState := UiEvent.SessionState;
+          if UiEvent.SessionState = ssIdle then
+            FSessionRole := urNone;
           LabelStatus.Caption := 'Status: ' +
             SessionStateName(UiEvent.SessionState) + ' - ' + UiEvent.Detail;
           if UiEvent.SessionState = ssReady then
@@ -328,10 +368,16 @@ var
 begin
   Available := Assigned(FSession);
   ButtonListen.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
+  ButtonStopListening.Enabled := Available and
+    (FSessionRole = urReceiver) and (FSessionState = ssListening);
+  ButtonReceiveDisconnect.Enabled := Available and
+    (FSessionRole = urReceiver) and
+    (FSessionState in [ssNegotiating, ssReady]);
   ButtonConnect.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
   ButtonPing.Enabled := Available and (FSessionState = ssReady);
   ButtonDisconnect.Enabled := Available and
-    (FSessionState in [ssListening, ssConnecting, ssNegotiating, ssReady]);
+    (FSessionRole = urAssistant) and
+    (FSessionState in [ssConnecting, ssNegotiating, ssReady]);
 end;
 
 procedure TLetsAssistMainForm.TimerUiTimer(Sender: TObject);

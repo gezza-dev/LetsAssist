@@ -64,11 +64,13 @@ certificate in a `finally` block.
 3. Copy the displayed values through a trusted out-of-band channel:
    - paste `Listener SHA-1 thumbprint` into the receiving instance;
    - paste `Client expected SHA-256` into the connecting instance.
-4. On the receiving computer, keep UDP port `45820` and select **Start listening**.
+4. On the receiving computer, keep UDP port `45820` and select **Start listening**. Before a peer
+   connects, **Stop listening** must close the listener and return the application to `Idle`.
 5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, and expected SHA-256
    fingerprint, then select **Connect**.
 6. Verify that both instances reach `Ready` and log `HELLO`, `PROTOCOL_VERSION`, `PING`, and `PONG`.
-7. Select **Disconnect** and verify that the peer logs `DISCONNECT` before returning to `Idle`.
+7. Select **Disconnect** on either computer and verify that the peer logs `DISCONNECT` before both
+   return to `Idle`.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
