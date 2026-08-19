@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.2.10
+# Build and test LetsAssist 0.3.0
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.2.1` message types, and invalid magic;
+- protocol framing, partial input, all `0.3.0` message types, and invalid magic;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
@@ -51,6 +51,7 @@ The suite verifies:
 - `HELLO`, `PROTOCOL_VERSION`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
 - OPAQUE authentication over QUIC, including wrong-code rejection;
 - authenticated local-consent grant and denial over QUIC;
+- explicit assistant `VIDEO_RECEIVE_READY` coordination before the receiver opens video;
 - consent gating, bounded pending bytes, and a dedicated reliable QUIC video stream carrying framed
   configuration, a fragmented 256 KiB H.264 frame, and end of stream without blocking PING/PONG;
 - decoder boundary and receiver pipeline handling valid, malformed, fragmented, and premature-close
@@ -125,10 +126,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    fingerprint, and temporary support code, then select **Connect**.
 6. Verify that both instances remain in `Awaiting consent` after the OPAQUE exchange. On the receiving
    computer select **Accept** and verify that both reach `Ready`, then verify `PING` and `PONG`.
-7. Repeat the connection and select **Reject** on the receiving computer. Verify that the assistant
+7. Verify that the assistant logs `VIDEO_RECEIVE_READY`, the receiver logs that screen video started,
+   and the assistant preview displays the receiver's primary screen. Move a window and verify that the
+   preview updates with correct orientation and proportions while `PING`/`PONG` continues.
+8. Repeat the connection and select **Reject** on the receiving computer. Verify that the assistant
    logs `CONSENT_DENIED`, neither peer reaches `Ready`, and both return to `Idle`. An unanswered prompt
    is rejected automatically after 60 seconds.
-8. Establish and accept another connection, select **Disconnect** on either computer, and verify that
+9. Establish and accept another connection, select **Disconnect** on either computer, and verify that
    the peer logs `DISCONNECT` before both return to `Idle`.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
@@ -136,7 +140,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.2.10 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.0 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -148,7 +152,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.10 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.0 QUIC development'
 ```
 
 ## Current limitations
@@ -158,7 +162,8 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.10 QUIC development'
 - Manual certificate creation and out-of-band fingerprint exchange.
 - Temporary support code and per-connection local consent only; no persistent account, device
   identity, capability-specific consent, or unattended access.
-- The production application does not yet connect capture, encoder, video transport, decoder, or
-  renderer. The local capture probe never sends pixels.
+- Screen video is primary-monitor only, software H.264, capped at 1920x1080 with preserved aspect
+  ratio, and fixed at a 5 FPS target. There is no adaptive quality, monitor selection, or hardware
+  encoder yet. The local capture probe never sends pixels.
 - No audio, input, clipboard, file, VPN, relay, or rendezvous traffic.
 - No installer, code signing, release automation, or automatic firewall changes.

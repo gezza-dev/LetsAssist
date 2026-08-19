@@ -347,7 +347,7 @@ begin
     Worker.StopAndWait;
     Statistics := Worker.Statistics;
     Check(Statistics.State = cwsStopped,
-      'H.264 capture worker did not stop cleanly');
+      'H.264 capture worker did not stop cleanly: ' + Statistics.LastError);
     Check(Statistics.FramesCaptured >= 4,
       'H.264 capture worker encoded too few frames');
     Check(Collector.FFramePackets > 0,
@@ -475,26 +475,26 @@ end;
 procedure RunFramedWorkerPipeline;
 var
   Backend: IScreenCapture;
-  Configuration: TVideoEncoderConfiguration;
+  ConfigurationSink: IVideoEncoderConfigurationSink;
   Encoder: IVideoEncoder;
   Framer: IEncodedVideoPacketSink;
   FramerObject: TVideoPacketFramer;
-  Pipeline: TVideoEncodingPipeline;
+  Pipeline: TAdaptiveVideoEncodingPipeline;
   PipelineInterface: ICaptureFrameSink;
   Statistics: TCaptureWorkerStatistics;
   WireSink: TParsingVideoWireSink;
   WireSinkInterface: IVideoWireSink;
   Worker: TCaptureWorker;
 begin
-  Configuration := DefaultH264EncoderConfiguration(320, 240, 10, 500000);
   Backend := TSyntheticVideoCapture.Create;
   Encoder := TWindowsMediaFoundationH264Encoder.Create;
   WireSink := TParsingVideoWireSink.Create;
   WireSinkInterface := WireSink;
   FramerObject := TVideoPacketFramer.Create(WireSinkInterface);
   Framer := FramerObject;
-  FramerObject.SendConfiguration(Configuration);
-  Pipeline := TVideoEncodingPipeline.Create(Encoder, Configuration, Framer);
+  ConfigurationSink := FramerObject;
+  Pipeline := TAdaptiveVideoEncodingPipeline.Create(Encoder,
+    ConfigurationSink, Framer, 10, 500000);
   PipelineInterface := Pipeline;
   Worker := TCaptureWorker.Create(Backend, PipelineInterface, 10, 3);
   try
@@ -520,6 +520,7 @@ begin
     Worker.Free;
     PipelineInterface := nil;
     Pipeline := nil;
+    ConfigurationSink := nil;
     Framer := nil;
     FramerObject := nil;
     WireSinkInterface := nil;

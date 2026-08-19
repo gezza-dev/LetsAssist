@@ -294,6 +294,9 @@ begin
       'Assistant sent an unexpected number of negotiation frames');
 
     ClientSession.SetVideoObserver(VideoObserver);
+    ClientSession.AnnounceVideoReceiveReady;
+    Check(ServerObserver.LastMessage = mtVideoReceiveReady,
+      'Receiver did not observe assistant video readiness');
     ServerSession.StartVideoSend;
     VideoData := TBytes.Create(1, 2, 3, 4);
     ServerSession.SendVideo(VideoData);

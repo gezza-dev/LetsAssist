@@ -9,8 +9,8 @@ uses
 
 const
   LETSASSIST_PROTOCOL_MAJOR = 0;
-  LETSASSIST_PROTOCOL_MINOR = 2;
-  LETSASSIST_PROTOCOL_PATCH = 1;
+  LETSASSIST_PROTOCOL_MINOR = 3;
+  LETSASSIST_PROTOCOL_PATCH = 0;
   LETSASSIST_FRAME_HEADER_SIZE = 12;
   LETSASSIST_MAX_PAYLOAD_SIZE = 64 * 1024;
   LETSASSIST_AUTH_NONCE_SIZE = 32;
@@ -32,7 +32,8 @@ type
     mtAuthenticationSuccess = 10,
     mtConsentRequest = 11,
     mtConsentGranted = 12,
-    mtConsentDenied = 13
+    mtConsentDenied = 13,
+    mtVideoReceiveReady = 14
   );
 
   TProtocolVersion = record
@@ -74,6 +75,8 @@ function DecodeProtocolVersion(const AFrame: TProtocolFrame): TProtocolVersion;
 function DecodeNonce(const AFrame: TProtocolFrame): QWord;
 function DecodeAuthenticationPayload(const AFrame: TProtocolFrame): TBytes;
 function DecodeConsentReason(const AFrame: TProtocolFrame): UTF8String;
+function EncodeVideoControlMessage(AMessageType: TMessageType): TBytes;
+procedure DecodeVideoControlMessage(const AFrame: TProtocolFrame);
 function MessageTypeName(AMessageType: TMessageType): string;
 
 implementation
@@ -358,6 +361,21 @@ begin
     raise EProtocolError.Create('Frame is not a consent message');
 end;
 
+function EncodeVideoControlMessage(AMessageType: TMessageType): TBytes;
+begin
+  if AMessageType <> mtVideoReceiveReady then
+    raise EProtocolError.Create('Message is not a video control message');
+  Result := EncodeFrame(AMessageType, nil);
+end;
+
+procedure DecodeVideoControlMessage(const AFrame: TProtocolFrame);
+begin
+  if AFrame.MessageType <> mtVideoReceiveReady then
+    raise EProtocolError.Create('Frame is not a video control message');
+  if Length(AFrame.Payload) <> 0 then
+    raise EProtocolError.Create('Video control message payload must be empty');
+end;
+
 function MessageTypeName(AMessageType: TMessageType): string;
 begin
   case AMessageType of
@@ -387,6 +405,8 @@ begin
       Result := 'CONSENT_GRANTED';
     mtConsentDenied:
       Result := 'CONSENT_DENIED';
+    mtVideoReceiveReady:
+      Result := 'VIDEO_RECEIVE_READY';
   end;
 end;
 

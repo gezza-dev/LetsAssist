@@ -43,6 +43,12 @@ type
     procedure ConsumePacket(const APacket: TEncodedVideoPacket);
   end;
 
+  IVideoEncoderConfigurationSink = interface
+    ['{74AF7B8E-6001-48EC-A1A7-301B93EF987B}']
+    procedure SendConfiguration(
+      const AConfiguration: TVideoEncoderConfiguration);
+  end;
+
   IVideoEncoder = interface
     ['{3A351B28-D8A3-451B-9A4F-2DA366EFF69E}']
     function EncoderName: string;

@@ -31,6 +31,7 @@ type
     FIdleEvent: THandle;
     FPongEvent: THandle;
     FReadyEvent: THandle;
+    FVideoReadyEvent: THandle;
   public
     constructor Create;
     destructor Destroy; override;
@@ -41,6 +42,7 @@ type
     procedure ResetIdle;
     procedure WaitConsentRequest;
     procedure WaitReady(const AName: string);
+    procedure WaitVideoReady;
     procedure WaitPong;
     procedure WaitDisconnected;
     procedure WaitFailed(const AName: string);
@@ -75,6 +77,7 @@ begin
   inherited Create;
   FConsentRequestEvent := CreateEvent(nil, True, False, nil);
   FReadyEvent := CreateEvent(nil, True, False, nil);
+  FVideoReadyEvent := CreateEvent(nil, True, False, nil);
   FPongEvent := CreateEvent(nil, True, False, nil);
   FDisconnectedEvent := CreateEvent(nil, True, False, nil);
   FIdleEvent := CreateEvent(nil, True, False, nil);
@@ -87,6 +90,7 @@ begin
   CloseHandle(FDisconnectedEvent);
   CloseHandle(FPongEvent);
   CloseHandle(FReadyEvent);
+  CloseHandle(FVideoReadyEvent);
   inherited Destroy;
 end;
 
@@ -125,8 +129,20 @@ begin
     SetEvent(FPongEvent)
   else if AMessageType = mtConsentRequest then
     SetEvent(FConsentRequestEvent)
+  else if AMessageType = mtVideoReceiveReady then
+    SetEvent(FVideoReadyEvent)
   else if AMessageType in [mtDisconnect, mtConsentDenied] then
     SetEvent(FDisconnectedEvent);
+end;
+
+procedure TTestSessionObserver.WaitVideoReady;
+begin
+  if WaitForSingleObject(FVideoReadyEvent, TEST_TIMEOUT_MS) <>
+    WAIT_OBJECT_0 then
+    raise Exception.Create('Timeout waiting for video receiver readiness');
+  if FFailed then
+    raise Exception.Create('Session failed while waiting for video readiness: ' +
+      FFailureDetail);
 end;
 
 procedure TTestSessionObserver.WaitConsentRequest;
@@ -221,9 +237,7 @@ end;
 
 procedure TTestVideoDecoder.Reset;
 begin
-  ClearEncodedVideoPacket(FPacket);
   FConfigured := False;
-  FDrained := False;
 end;
 
 function TTestVideoDecoder.IsConfigured: Boolean;
@@ -233,7 +247,7 @@ end;
 
 procedure TTestVideoDecoder.Verify(const AExpectedData: TBytes);
 begin
-  if not FConfigured or not FDrained then
+  if FConfigured or not FDrained then
     raise Exception.Create('Framed QUIC video was not configured and drained');
   if (FConfiguration.Width <> 640) or (FConfiguration.Height <> 360) then
     raise Exception.Create('Framed QUIC video configuration mismatch');
@@ -347,6 +361,8 @@ begin
     for VideoIndex := 0 to High(VideoData) do
       VideoData[VideoIndex] := Byte((VideoIndex * 31 + 7) and $FF);
     ClientSession.SetVideoObserver(ClientVideoPipeline);
+    ClientSession.AnnounceVideoReceiveReady;
+    ServerObserver.WaitVideoReady;
     ServerSession.StartVideoSend;
     VideoWireSink := TSessionVideoWireSink.Create(ServerSession);
     VideoFramerObject := TVideoPacketFramer.Create(VideoWireSink);

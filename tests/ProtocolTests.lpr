@@ -150,6 +150,11 @@ begin
     Check(Decoder.TryReadFrame(Frame), 'CONSENT_DENIED frame missing');
     Check(DecodeConsentReason(Frame) = 'test rejection',
       'CONSENT_DENIED reason mismatch');
+
+    Encoded := EncodeVideoControlMessage(mtVideoReceiveReady);
+    Decoder.Append(Encoded);
+    Check(Decoder.TryReadFrame(Frame), 'VIDEO_RECEIVE_READY frame missing');
+    DecodeVideoControlMessage(Frame);
   finally
     Decoder.Free;
   end;

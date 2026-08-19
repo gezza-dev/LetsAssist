@@ -82,6 +82,7 @@ type
     procedure Disconnect(const AReason: UTF8String);
     procedure DenyConsent(const AReason: UTF8String);
     procedure GrantConsent;
+    procedure AnnounceVideoReceiveReady;
     procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
     procedure StartVideoSend;
     procedure SendVideo(const AData: TBytes);
@@ -377,6 +378,15 @@ begin
   FTransport.SendFinal(EncodeConsentMessage(mtConsentDenied, AReason));
 end;
 
+procedure TSessionController.AnnounceVideoReceiveReady;
+begin
+  if (FState <> ssReady) or (FRole <> arAssistant) then
+    raise Exception.Create(
+      'Video receive readiness requires a ready assistant session');
+  NotifyMessage(mtVideoReceiveReady, 'Local video decoder is ready');
+  FTransport.Send(EncodeVideoControlMessage(mtVideoReceiveReady));
+end;
+
 procedure TSessionController.HandleFrame(const AFrame: TProtocolFrame);
 var
   AuthPayload: TBytes;
@@ -538,6 +548,14 @@ begin
           raise EProtocolError.Create('Unexpected consent denial');
         NotifyMessage(mtConsentDenied, string(DecodeConsentReason(AFrame)));
         SetState(ssDisconnecting, 'Receiver denied local consent');
+      end;
+    mtVideoReceiveReady:
+      begin
+        if (FRole <> arReceiver) or (FState <> ssReady) then
+          raise EProtocolError.Create('Unexpected video receive readiness');
+        DecodeVideoControlMessage(AFrame);
+        NotifyMessage(mtVideoReceiveReady,
+          'Assistant video decoder is ready');
       end;
   end;
 

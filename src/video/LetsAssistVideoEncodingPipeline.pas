@@ -23,6 +23,8 @@ type
   TVideoEncodingPipeline = class(TInterfacedObject, ICaptureFrameSink,
     ICaptureFrameSinkLifecycle, IEncodedVideoPacketSink)
   private
+    FConfiguration: TVideoEncoderConfiguration;
+    FConfigured: Boolean;
     FEncoder: IVideoEncoder;
     FFinished: Boolean;
     FLock: TRTLCriticalSection;
@@ -41,21 +43,113 @@ type
     function Statistics: TVideoEncodingStatistics;
   end;
 
+  TAdaptiveVideoEncodingPipeline = class(TInterfacedObject,
+    ICaptureFrameSink, ICaptureFrameSinkLifecycle, IEncodedVideoPacketSink)
+  private
+    FConfigurationOutput: IVideoEncoderConfigurationSink;
+    FConfigured: Boolean;
+    FEncoder: IVideoEncoder;
+    FFinished: Boolean;
+    FFramesPerSecond: Cardinal;
+    FLock: TRTLCriticalSection;
+    FOutput: IEncodedVideoPacketSink;
+    FStatistics: TVideoEncodingStatistics;
+    FTargetBitrateBitsPerSecond: Cardinal;
+  public
+    constructor Create(const AEncoder: IVideoEncoder;
+      const AConfigurationOutput: IVideoEncoderConfigurationSink;
+      const AOutput: IEncodedVideoPacketSink; AFramesPerSecond,
+      ATargetBitrateBitsPerSecond: Cardinal);
+    destructor Destroy; override;
+    procedure ConsumeFrame(const AFrame: TCaptureFrame);
+    procedure ConsumePacket(const APacket: TEncodedVideoPacket);
+    procedure CaptureStarted;
+    procedure CaptureStopping;
+    procedure Finish;
+    function IsConfigured: Boolean;
+    function Statistics: TVideoEncodingStatistics;
+  end;
+
 implementation
+
+const
+  MAX_VIDEO_WIDTH = 1920;
+  MAX_VIDEO_HEIGHT = 1080;
+
+procedure PrepareEncoderFrame(const ASource: TCaptureFrame;
+  out ADestination: TCaptureFrame; out AUsesDestination: Boolean);
+var
+  DestinationOffset: QWord;
+  SourceOffset: QWord;
+  SourceX: Cardinal;
+  SourceY: Cardinal;
+  TargetHeight: Cardinal;
+  TargetWidth: Cardinal;
+  X: Cardinal;
+  Y: Cardinal;
+begin
+  if (ASource.Width = 0) or (ASource.Height = 0) or
+    (ASource.Stride < ASource.Width * 4) or
+    (Length(ASource.Pixels) < QWord(ASource.Stride) * ASource.Height) then
+    raise EVideoEncoder.Create('Captured BGRA frame geometry is invalid');
+  TargetWidth := ASource.Width;
+  TargetHeight := ASource.Height;
+  if TargetWidth > MAX_VIDEO_WIDTH then
+  begin
+    TargetHeight := Cardinal((QWord(TargetHeight) * MAX_VIDEO_WIDTH) div
+      TargetWidth);
+    TargetWidth := MAX_VIDEO_WIDTH;
+  end;
+  if TargetHeight > MAX_VIDEO_HEIGHT then
+  begin
+    TargetWidth := Cardinal((QWord(TargetWidth) * MAX_VIDEO_HEIGHT) div
+      TargetHeight);
+    TargetHeight := MAX_VIDEO_HEIGHT;
+  end;
+  TargetWidth := TargetWidth and not Cardinal(1);
+  TargetHeight := TargetHeight and not Cardinal(1);
+  if (TargetWidth < 2) or (TargetHeight < 2) then
+    raise EVideoEncoder.Create('Captured frame is too small for H.264');
+  AUsesDestination := (TargetWidth <> ASource.Width) or
+    (TargetHeight <> ASource.Height);
+  if not AUsesDestination then
+    Exit;
+  ADestination := Default(TCaptureFrame);
+  ADestination.Width := TargetWidth;
+  ADestination.Height := TargetHeight;
+  ADestination.Stride := TargetWidth * 4;
+  ADestination.PixelFormat := ASource.PixelFormat;
+  ADestination.TimestampMilliseconds := ASource.TimestampMilliseconds;
+  SetLength(ADestination.Pixels,
+    QWord(ADestination.Stride) * ADestination.Height);
+  for Y := 0 to TargetHeight - 1 do
+  begin
+    SourceY := Cardinal((QWord(Y) * ASource.Height) div TargetHeight);
+    for X := 0 to TargetWidth - 1 do
+    begin
+      SourceX := Cardinal((QWord(X) * ASource.Width) div TargetWidth);
+      SourceOffset := QWord(SourceY) * ASource.Stride + QWord(SourceX) * 4;
+      DestinationOffset := QWord(Y) * ADestination.Stride + QWord(X) * 4;
+      Move(ASource.Pixels[SourceOffset],
+        ADestination.Pixels[DestinationOffset], 4);
+    end;
+  end;
+end;
 
 constructor TVideoEncodingPipeline.Create(const AEncoder: IVideoEncoder;
   const AConfiguration: TVideoEncoderConfiguration;
   const AOutput: IEncodedVideoPacketSink);
 begin
   inherited Create;
-  InitCriticalSection(FLock);
   if not Assigned(AEncoder) then
     raise EArgumentNilException.Create('Video encoder is required');
   if not Assigned(AOutput) then
     raise EArgumentNilException.Create('Encoded video output is required');
+  ValidateVideoEncoderConfiguration(AConfiguration);
+  InitCriticalSection(FLock);
   FEncoder := AEncoder;
   FOutput := AOutput;
-  FEncoder.Configure(AConfiguration);
+  FConfiguration := AConfiguration;
 end;
 
 destructor TVideoEncodingPipeline.Destroy;
@@ -80,6 +174,11 @@ var
 begin
   if FFinished then
     raise EVideoEncoder.Create('Video encoding pipeline is already finished');
+  if not FConfigured then
+  begin
+    FEncoder.Configure(FConfiguration);
+    FConfigured := True;
+  end;
   EnterCriticalSection(FLock);
   try
     Inc(FStatistics.FramesSubmitted);
@@ -126,7 +225,8 @@ begin
     Exit;
   PacketSink := Self;
   try
-    FEncoder.Drain(PacketSink);
+    if FConfigured then
+      FEncoder.Drain(PacketSink);
   finally
     try
       FEncoder.Reset;
@@ -137,6 +237,160 @@ begin
 end;
 
 function TVideoEncodingPipeline.Statistics: TVideoEncodingStatistics;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FStatistics;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+constructor TAdaptiveVideoEncodingPipeline.Create(
+  const AEncoder: IVideoEncoder;
+  const AConfigurationOutput: IVideoEncoderConfigurationSink;
+  const AOutput: IEncodedVideoPacketSink; AFramesPerSecond,
+  ATargetBitrateBitsPerSecond: Cardinal);
+begin
+  inherited Create;
+  if not Assigned(AEncoder) then
+    raise EArgumentNilException.Create('Video encoder is required');
+  if not Assigned(AConfigurationOutput) then
+    raise EArgumentNilException.Create('Video configuration output is required');
+  if not Assigned(AOutput) then
+    raise EArgumentNilException.Create('Encoded video output is required');
+  if (AFramesPerSecond < 1) or (AFramesPerSecond > 60) then
+    raise EArgumentOutOfRangeException.Create(
+      'Video frame rate must be between 1 and 60 FPS');
+  if ATargetBitrateBitsPerSecond = 0 then
+    raise EArgumentOutOfRangeException.Create(
+      'Video target bitrate must be non-zero');
+  InitCriticalSection(FLock);
+  FEncoder := AEncoder;
+  FConfigurationOutput := AConfigurationOutput;
+  FOutput := AOutput;
+  FFramesPerSecond := AFramesPerSecond;
+  FTargetBitrateBitsPerSecond := ATargetBitrateBitsPerSecond;
+end;
+
+destructor TAdaptiveVideoEncodingPipeline.Destroy;
+begin
+  FOutput := nil;
+  FConfigurationOutput := nil;
+  if Assigned(FEncoder) then
+  begin
+    try
+      FEncoder.Reset;
+    except
+      { Destruction must not propagate an encoder reset failure. }
+    end;
+  end;
+  FEncoder := nil;
+  DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+
+procedure TAdaptiveVideoEncodingPipeline.ConsumeFrame(
+  const AFrame: TCaptureFrame);
+var
+  Configuration: TVideoEncoderConfiguration;
+  EncoderFrame: TCaptureFrame;
+  PacketSink: IEncodedVideoPacketSink;
+  UsesPreparedFrame: Boolean;
+begin
+  if FFinished then
+    raise EVideoEncoder.Create('Video encoding pipeline is already finished');
+  EncoderFrame := Default(TCaptureFrame);
+  PrepareEncoderFrame(AFrame, EncoderFrame, UsesPreparedFrame);
+  try
+    if not FConfigured then
+    begin
+      if UsesPreparedFrame then
+        Configuration := DefaultH264EncoderConfiguration(EncoderFrame.Width,
+          EncoderFrame.Height, FFramesPerSecond,
+          FTargetBitrateBitsPerSecond)
+      else
+        Configuration := DefaultH264EncoderConfiguration(AFrame.Width,
+          AFrame.Height, FFramesPerSecond, FTargetBitrateBitsPerSecond);
+      try
+        FEncoder.Configure(Configuration);
+        FConfigurationOutput.SendConfiguration(Configuration);
+        FConfigured := True;
+      except
+        FEncoder.Reset;
+        raise;
+      end;
+    end;
+    EnterCriticalSection(FLock);
+    try
+      Inc(FStatistics.FramesSubmitted);
+      FStatistics.LastFrameTimestampMilliseconds :=
+        AFrame.TimestampMilliseconds;
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+    PacketSink := Self;
+    if UsesPreparedFrame then
+      FEncoder.EncodeFrame(EncoderFrame, PacketSink)
+    else
+      FEncoder.EncodeFrame(AFrame, PacketSink);
+  finally
+    ClearCaptureFrame(EncoderFrame);
+  end;
+end;
+
+procedure TAdaptiveVideoEncodingPipeline.ConsumePacket(
+  const APacket: TEncodedVideoPacket);
+begin
+  EnterCriticalSection(FLock);
+  try
+    Inc(FStatistics.PacketsProduced);
+    Inc(FStatistics.BytesProduced, Length(APacket.Data));
+    FStatistics.LastPacketTimestampMilliseconds :=
+      APacket.TimestampMilliseconds;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  FOutput.ConsumePacket(APacket);
+end;
+
+procedure TAdaptiveVideoEncodingPipeline.CaptureStarted;
+begin
+  if FFinished then
+    raise EVideoEncoder.Create('Finished video pipeline cannot be restarted');
+end;
+
+procedure TAdaptiveVideoEncodingPipeline.CaptureStopping;
+begin
+  Finish;
+end;
+
+procedure TAdaptiveVideoEncodingPipeline.Finish;
+var
+  PacketSink: IEncodedVideoPacketSink;
+begin
+  if FFinished then
+    Exit;
+  PacketSink := Self;
+  try
+    if FConfigured then
+      FEncoder.Drain(PacketSink);
+  finally
+    try
+      FEncoder.Reset;
+    finally
+      FFinished := True;
+    end;
+  end;
+end;
+
+function TAdaptiveVideoEncodingPipeline.IsConfigured: Boolean;
+begin
+  Result := FConfigured;
+end;
+
+function TAdaptiveVideoEncodingPipeline.Statistics:
+  TVideoEncodingStatistics;
 begin
   EnterCriticalSection(FLock);
   try

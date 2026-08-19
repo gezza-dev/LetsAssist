@@ -144,7 +144,14 @@ begin
         end;
     except
       on E: Exception do
+      begin
         Fail(E.ClassName + ': ' + E.Message);
+        try
+          FDecoder.Reset;
+        except
+          { Preserve the first receive failure. }
+        end;
+      end;
     end;
   finally
     LeaveCriticalSection(FLock);
@@ -155,14 +162,19 @@ procedure TSessionVideoReceivePipeline.VideoTransportClosed;
 begin
   EnterCriticalSection(FLock);
   try
-    if FErrorDetail <> '' then
-      Exit;
-    if FParser.BufferedByteCount <> 0 then
-      Fail('Video transport closed with an incomplete wire message')
-    else if not FValidator.IsFinished then
-      Fail('Video transport closed before end of stream')
-    else
-      FTransportClosed := True;
+    try
+      if FErrorDetail = '' then
+      begin
+        if FParser.BufferedByteCount <> 0 then
+          Fail('Video transport closed with an incomplete wire message')
+        else if not FValidator.IsFinished then
+          Fail('Video transport closed before end of stream')
+        else
+          FTransportClosed := True;
+      end;
+    finally
+      FDecoder.Reset;
+    end;
   finally
     LeaveCriticalSection(FLock);
   end;

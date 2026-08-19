@@ -27,6 +27,7 @@ type
     Configured: Boolean;
     Drained: Boolean;
     PacketCount: Cardinal;
+    ResetCount: Cardinal;
     function DecoderName: string;
     procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
     procedure DecodePacket(const APacket: TEncodedVideoPacket;
@@ -82,6 +83,7 @@ end;
 
 procedure TMockDecoder.Reset;
 begin
+  Inc(ResetCount);
   Configured := False;
 end;
 
@@ -135,8 +137,9 @@ begin
     Pipeline.VideoTransportClosed;
     Check(Pipeline.Finished and not Pipeline.Failed,
       'Valid fragmented video session did not finish');
-    Check(Decoder.Configured and Decoder.Drained and
-      (Decoder.PacketCount = 1), 'Video decoder calls are invalid');
+    Check((not Decoder.Configured) and Decoder.Drained and
+      (Decoder.PacketCount = 1) and (Decoder.ResetCount = 1),
+      'Video decoder calls are invalid');
   finally
     Pipeline.Free;
     FrameSink := nil;

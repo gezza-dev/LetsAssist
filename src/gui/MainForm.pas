@@ -21,9 +21,15 @@ uses
   LetsAssistSession,
   LetsAssistLatestVideoFrame,
   LetsAssistVideoDecoderIntf,
+  LetsAssistVideoEncoderIntf,
+  LetsAssistVideoEncodingPipeline,
+  LetsAssistVideoProtocol,
+  LetsAssistVideoSessionPipeline,
   MsQuicTransportWindows,
   StdCtrls,
   SysUtils,
+  WindowsMediaFoundationH264Decoder,
+  WindowsMediaFoundationH264Encoder,
   WindowsScreenCaptureFactory;
 
 type
@@ -135,12 +141,25 @@ type
     FSessionState: TSessionState;
     FSupportCodeExpiryTick: QWord;
     FTransport: TMsQuicTransportWindows;
+    FVideoCaptureSink: ICaptureFrameSink;
+    FVideoCaptureWorker: TCaptureWorker;
+    FVideoConfigurationSink: IVideoEncoderConfigurationSink;
+    FVideoDecoder: IVideoDecoder;
+    FVideoEncoder: IVideoEncoder;
+    FVideoEncodingPipeline: TAdaptiveVideoEncodingPipeline;
+    FVideoFramer: IEncodedVideoPacketSink;
+    FVideoFramerObject: TVideoPacketFramer;
+    FVideoReceivePipeline: TSessionVideoReceivePipeline;
+    FVideoWireSink: IVideoWireSink;
     function ParsePort(const AValue, AFieldName: string): Word;
     procedure DrainUiEvents;
     procedure FinishLocalCaptureTest;
     procedure SendPing;
     procedure RenderLatestRemoteFrame;
     procedure StartLocalCaptureTest;
+    procedure StartVideoReceive;
+    procedure StartVideoSend;
+    procedure StopVideoSession(AGraceful: Boolean);
     procedure UpdateButtons;
   public
     procedure Log(ALevel: TLogLevel; const AMessage: string);
@@ -161,6 +180,8 @@ const
   CAPTURE_TEST_DURATION_MS = 2000;
   CONSENT_TIMEOUT_MS = 60 * 1000;
   HEARTBEAT_INTERVAL_MS = 5000;
+  REMOTE_VIDEO_BITRATE_BITS_PER_SECOND = 6 * 1000 * 1000;
+  REMOTE_VIDEO_FRAMES_PER_SECOND = 5;
   SUPPORT_CODE_LIFETIME_MS = 10 * 60 * 1000;
 
 constructor TUiEventQueue.Create;
@@ -279,7 +300,7 @@ begin
       FCrypto, FTransport);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.2.10 ready; latest-frame video preview loaded');
+      'LetsAssist 0.3.0 ready; consent-gated LAN video loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -291,6 +312,7 @@ procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
   TimerUi.Enabled := False;
   FinishLocalCaptureTest;
+  StopVideoSession(False);
   if Assigned(FSession) then
     FSession.SetObserver(nil);
   FSession.Free;
@@ -349,7 +371,10 @@ end;
 procedure TLetsAssistMainForm.ButtonReceiveDisconnectClick(Sender: TObject);
 begin
   if Assigned(FSession) then
+  begin
+    StopVideoSession(True);
     FSession.Disconnect('Receiver requested disconnect');
+  end;
 end;
 
 procedure TLetsAssistMainForm.ButtonTestCaptureClick(Sender: TObject);
@@ -484,7 +509,127 @@ end;
 procedure TLetsAssistMainForm.ButtonDisconnectClick(Sender: TObject);
 begin
   if Assigned(FSession) then
+  begin
+    StopVideoSession(True);
     FSession.Disconnect('User requested disconnect');
+  end;
+end;
+
+procedure TLetsAssistMainForm.StartVideoReceive;
+begin
+  if Assigned(FVideoReceivePipeline) then
+    Exit;
+  try
+    FVideoDecoder := TWindowsMediaFoundationH264Decoder.Create;
+    FVideoReceivePipeline := TSessionVideoReceivePipeline.Create(
+      FVideoDecoder, FRemoteFrameSink);
+    FSession.SetVideoObserver(FVideoReceivePipeline);
+    LabelRemoteScreen.Caption := 'Waiting for the receiver video stream...';
+    FSession.AnnounceVideoReceiveReady;
+    Log(llInfo, 'Remote H.264 video receiver ready');
+  except
+    on E: Exception do
+    begin
+      if Assigned(FSession) then
+        FSession.SetVideoObserver(nil);
+      FreeAndNil(FVideoReceivePipeline);
+      FVideoDecoder := nil;
+      Log(llError, 'Cannot start remote video receiver: ' + E.Message);
+    end;
+  end;
+end;
+
+procedure TLetsAssistMainForm.StartVideoSend;
+begin
+  if Assigned(FVideoCaptureWorker) then
+    Exit;
+  try
+    if Assigned(FCaptureWorker) then
+      FinishLocalCaptureTest;
+    FSession.StartVideoSend;
+    FVideoWireSink := TSessionVideoWireSink.Create(FSession);
+    FVideoFramerObject := TVideoPacketFramer.Create(FVideoWireSink);
+    FVideoFramer := FVideoFramerObject;
+    FVideoConfigurationSink := FVideoFramerObject;
+    FVideoEncoder := TWindowsMediaFoundationH264Encoder.Create;
+    FVideoEncodingPipeline := TAdaptiveVideoEncodingPipeline.Create(
+      FVideoEncoder, FVideoConfigurationSink, FVideoFramer,
+      REMOTE_VIDEO_FRAMES_PER_SECOND,
+      REMOTE_VIDEO_BITRATE_BITS_PER_SECOND);
+    FVideoCaptureSink := FVideoEncodingPipeline;
+    FVideoCaptureWorker := TCaptureWorker.Create(FCapture,
+      FVideoCaptureSink, REMOTE_VIDEO_FRAMES_PER_SECOND, 3);
+    FVideoCaptureWorker.StartCapture;
+    Log(llInfo, Format('Screen video started at %d FPS (target %d bit/s)',
+      [REMOTE_VIDEO_FRAMES_PER_SECOND,
+      REMOTE_VIDEO_BITRATE_BITS_PER_SECOND]));
+  except
+    on E: Exception do
+    begin
+      Log(llError, 'Cannot start screen video: ' + E.Message);
+      StopVideoSession(False);
+      if Assigned(FSession) and (FSessionState = ssReady) then
+        FSession.Disconnect('Screen video startup failed');
+    end;
+  end;
+  UpdateButtons;
+end;
+
+procedure TLetsAssistMainForm.StopVideoSession(AGraceful: Boolean);
+var
+  Configured: Boolean;
+  Deadline: QWord;
+  Statistics: TCaptureWorkerStatistics;
+begin
+  Configured := False;
+  if Assigned(FVideoCaptureWorker) then
+  begin
+    FVideoCaptureWorker.StopAndWait;
+    Statistics := FVideoCaptureWorker.Statistics;
+    if Assigned(FVideoEncodingPipeline) then
+      Configured := FVideoEncodingPipeline.IsConfigured;
+    if Statistics.State = cwsFailed then
+      Log(llError, 'Screen video worker failed: ' + Statistics.LastError)
+    else
+      Log(llInfo, Format('Screen video stopped after %d captured frames',
+        [Statistics.FramesCaptured]));
+    FreeAndNil(FVideoCaptureWorker);
+  end;
+  if AGraceful and Configured and Assigned(FSession) and
+    (FSessionState = ssReady) then
+  begin
+    Deadline := GetTickCount64 + 2000;
+    while (FSession.PendingVideoBytes > 0) and
+      (GetTickCount64 < Deadline) do
+      Sleep(5);
+    try
+      FSession.FinishVideoSend;
+    except
+      on E: Exception do
+        Log(llWarning, 'Graceful video shutdown failed: ' + E.Message);
+    end;
+  end
+  else if Assigned(FTransport) then
+    FTransport.ResetVideo;
+  FVideoCaptureSink := nil;
+  FVideoEncodingPipeline := nil;
+  FVideoConfigurationSink := nil;
+  FVideoFramer := nil;
+  FVideoFramerObject := nil;
+  FVideoWireSink := nil;
+  FVideoEncoder := nil;
+  if Assigned(FVideoReceivePipeline) then
+  begin
+    if Assigned(FSession) then
+      FSession.SetVideoObserver(nil);
+    FreeAndNil(FVideoReceivePipeline);
+  end;
+  FVideoDecoder := nil;
+  if Assigned(FRemoteFrameBuffer) then
+    FRemoteFrameBuffer.Clear;
+  ImageRemoteScreen.Picture.Clear;
+  LabelRemoteScreen.Caption := 'No remote video';
+  UpdateButtons;
 end;
 
 procedure TLetsAssistMainForm.Log(ALevel: TLogLevel;
@@ -532,6 +677,7 @@ const
   );
 var
   UiEvent: TUiEvent;
+  WasReady: Boolean;
 begin
   if not Assigned(FQueue) then
     Exit;
@@ -544,6 +690,9 @@ begin
           LOG_LEVEL_NAMES[UiEvent.LogLevel] + '] ' + UiEvent.Detail);
       uekState:
         begin
+          WasReady := FSessionState = ssReady;
+          if WasReady and (UiEvent.SessionState <> ssReady) then
+            StopVideoSession(False);
           FSessionState := UiEvent.SessionState;
           if UiEvent.SessionState = ssIdle then
           begin
@@ -558,6 +707,8 @@ begin
           begin
             FNextPingTick := GetTickCount64 + HEARTBEAT_INTERVAL_MS;
             EditReceiverSupportCode.Clear;
+            if FSessionRole = urAssistant then
+              StartVideoReceive;
           end;
           if (UiEvent.SessionState = ssAwaitingConsent) and
             (FSessionRole = urReceiver) and Assigned(FSession) and
@@ -568,8 +719,14 @@ begin
           end;
         end;
       uekMessage:
-        MemoLog.Lines.Add(FormatDateTime('hh:nn:ss.zzz', Now) + ' [MESSAGE] ' +
-          MessageTypeName(UiEvent.MessageType) + ': ' + UiEvent.Detail);
+        begin
+          MemoLog.Lines.Add(FormatDateTime('hh:nn:ss.zzz', Now) +
+            ' [MESSAGE] ' + MessageTypeName(UiEvent.MessageType) + ': ' +
+            UiEvent.Detail);
+          if (UiEvent.MessageType = mtVideoReceiveReady) and
+            (FSessionRole = urReceiver) and (FSessionState = ssReady) then
+            StartVideoSend;
+        end;
     end;
     UiEvent.Free;
     UiEvent := FQueue.Dequeue;
@@ -588,7 +745,8 @@ begin
   ButtonStopListening.Enabled := Available and
     (FSessionRole = urReceiver) and (FSessionState = ssListening);
   ButtonTestCapture.Enabled := Assigned(FCaptureWorker) or
-    (Assigned(FCapture) and (FSessionRole <> urAssistant) and
+    (not Assigned(FVideoCaptureWorker) and Assigned(FCapture) and
+    (FSessionRole <> urAssistant) and
     (FSessionState in [ssIdle, ssListening, ssReady]));
   ButtonReceiveDisconnect.Enabled := Available and
     (FSessionRole = urReceiver) and
@@ -607,6 +765,7 @@ end;
 procedure TLetsAssistMainForm.TimerUiTimer(Sender: TObject);
 var
   CaptureStatistics: TCaptureWorkerStatistics;
+  VideoStatistics: TCaptureWorkerStatistics;
 begin
   DrainUiEvents;
   RenderLatestRemoteFrame;
@@ -616,6 +775,25 @@ begin
     if (CaptureStatistics.State = cwsFailed) or
       (GetTickCount64 >= FCaptureTestDeadline) then
       FinishLocalCaptureTest;
+  end;
+  if Assigned(FVideoCaptureWorker) then
+  begin
+    VideoStatistics := FVideoCaptureWorker.Statistics;
+    if VideoStatistics.State = cwsFailed then
+    begin
+      Log(llError, 'Screen video failed: ' + VideoStatistics.LastError);
+      StopVideoSession(False);
+      if Assigned(FSession) and (FSessionState = ssReady) then
+        FSession.Disconnect('Screen video failed');
+    end;
+  end;
+  if Assigned(FVideoReceivePipeline) and FVideoReceivePipeline.Failed then
+  begin
+    Log(llError, 'Remote video failed: ' +
+      FVideoReceivePipeline.ErrorDetail);
+    StopVideoSession(False);
+    if Assigned(FSession) and (FSessionState = ssReady) then
+      FSession.Disconnect('Remote video failed');
   end;
   if (FSessionRole = urReceiver) and (FSessionState = ssListening) and
     (FSupportCodeExpiryTick > 0) and

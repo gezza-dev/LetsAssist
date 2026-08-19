@@ -39,6 +39,8 @@ type
     FStreamStarted: Boolean;
     FWaitingForPeerStream: Boolean;
     FVideoObserver: ILetsAssistVideoTransportObserver;
+    FVideoCallbackCount: Integer;
+    FVideoCallbacksIdleEvent: THandle;
     FVideoReceiveAllowed: Boolean;
     FVideoStream: HQUIC;
     FVideoStreamStarted: Boolean;
@@ -86,7 +88,7 @@ uses
   WindowsCertificate;
 
 const
-  ALPN_VALUE = 'letsassist-0.2.1';
+  ALPN_VALUE = 'letsassist-0.3.0';
   HANDSHAKE_TIMEOUT_MS = 10000;
   IDLE_TIMEOUT_MS = 30000;
   SHUTDOWN_WAIT_MS = 5000;
@@ -143,6 +145,13 @@ begin
   FShutdownEvent := CreateEvent(nil, True, False, nil);
   if FShutdownEvent = 0 then
     RaiseLastOSError;
+  FVideoCallbacksIdleEvent := CreateEvent(nil, True, True, nil);
+  if FVideoCallbacksIdleEvent = 0 then
+  begin
+    CloseHandle(FShutdownEvent);
+    FShutdownEvent := 0;
+    RaiseLastOSError;
+  end;
   FLogger := ALogger;
   FLibrary := TMsQuicLibrary.Create;
   try
@@ -155,6 +164,8 @@ begin
     FLibrary := nil;
     CloseHandle(FShutdownEvent);
     FShutdownEvent := 0;
+    CloseHandle(FVideoCallbacksIdleEvent);
+    FVideoCallbacksIdleEvent := 0;
     DoneCriticalSection(FLock);
     raise;
   end;
@@ -163,7 +174,7 @@ end;
 destructor TMsQuicTransportWindows.Destroy;
 begin
   FObserver := nil;
-  FVideoObserver := nil;
+  SetVideoObserver(nil);
   Stop;
   if Assigned(FLibrary) then
   begin
@@ -172,6 +183,8 @@ begin
   end;
   if FShutdownEvent <> 0 then
     CloseHandle(FShutdownEvent);
+  if FVideoCallbacksIdleEvent <> 0 then
+    CloseHandle(FVideoCallbacksIdleEvent);
   DoneCriticalSection(FLock);
   inherited Destroy;
 end;
@@ -233,11 +246,28 @@ begin
   EnterCriticalSection(FLock);
   try
     Observer := FVideoObserver;
+    if Assigned(Observer) then
+    begin
+      if FVideoCallbackCount = 0 then
+        ResetEvent(FVideoCallbacksIdleEvent);
+      Inc(FVideoCallbackCount);
+    end;
   finally
     LeaveCriticalSection(FLock);
   end;
   if Assigned(Observer) then
-    Observer.VideoTransportDataReceived(AData);
+    try
+      Observer.VideoTransportDataReceived(AData);
+    finally
+      EnterCriticalSection(FLock);
+      try
+        Dec(FVideoCallbackCount);
+        if FVideoCallbackCount = 0 then
+          SetEvent(FVideoCallbacksIdleEvent);
+      finally
+        LeaveCriticalSection(FLock);
+      end;
+    end;
 end;
 
 procedure TMsQuicTransportWindows.NotifyVideoClosed;
@@ -247,11 +277,28 @@ begin
   EnterCriticalSection(FLock);
   try
     Observer := FVideoObserver;
+    if Assigned(Observer) then
+    begin
+      if FVideoCallbackCount = 0 then
+        ResetEvent(FVideoCallbacksIdleEvent);
+      Inc(FVideoCallbackCount);
+    end;
   finally
     LeaveCriticalSection(FLock);
   end;
   if Assigned(Observer) then
-    Observer.VideoTransportClosed;
+    try
+      Observer.VideoTransportClosed;
+    finally
+      EnterCriticalSection(FLock);
+      try
+        Dec(FVideoCallbackCount);
+        if FVideoCallbackCount = 0 then
+          SetEvent(FVideoCallbacksIdleEvent);
+      finally
+        LeaveCriticalSection(FLock);
+      end;
+    end;
 end;
 
 procedure TMsQuicTransportWindows.ConfigureCommon(
@@ -593,14 +640,20 @@ end;
 
 procedure TMsQuicTransportWindows.SetVideoObserver(
   AObserver: ILetsAssistVideoTransportObserver);
+var
+  WaitForCallbacks: Boolean;
 begin
   EnterCriticalSection(FLock);
   try
     FVideoObserver := AObserver;
     FVideoReceiveAllowed := Assigned(AObserver);
+    WaitForCallbacks := not Assigned(AObserver) and
+      (FVideoCallbackCount > 0);
   finally
     LeaveCriticalSection(FLock);
   end;
+  if WaitForCallbacks then
+    WaitForSingleObject(FVideoCallbacksIdleEvent, INFINITE);
 end;
 
 procedure TMsQuicTransportWindows.OpenVideoSend;
@@ -703,11 +756,10 @@ procedure TMsQuicTransportWindows.ResetVideo;
 var
   Stream: HQUIC;
 begin
+  SetVideoObserver(nil);
   EnterCriticalSection(FLock);
   try
     Stream := FVideoStream;
-    FVideoObserver := nil;
-    FVideoReceiveAllowed := False;
   finally
     LeaveCriticalSection(FLock);
   end;

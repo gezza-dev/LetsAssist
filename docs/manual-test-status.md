@@ -9,8 +9,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-19 | 0.2 | Passed | Correct OPAQUE support code and negative wrong-code rejection |
 | 2026-08-19 | 0.2.1 | Passed | Consent accepted, consent rejected, and automatic 60-second consent timeout |
 
-The local Windows capture worker and Media Foundation H.264 prototype are validated automatically.
-The next manual peer gate will be defined after production lifecycle wiring exists. Baseline `0.2.10`
-validates the consent-gated channel, framing, H.264 decoding, latest-frame handoff, and GUI renderer
-startup automatically, but the application still does not connect capture or encoded frames to that
-stream.
+Baseline `0.3.0` passes the automated capture, H.264 encode/decode, video framing, QUIC stream,
+latest-frame handoff, and GUI startup gates. Its production lifecycle is now connected end to end.
+The next required peer gate is manual confirmation that live primary-screen video appears and updates
+correctly after consent, while heartbeat and disconnect remain functional.

@@ -3,17 +3,16 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.2.10` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.0` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, a pinned peer-certificate fingerprint, and the transport-independent LetsAssist application
 protocol. A temporary 80-bit support code authenticates the peers with OPAQUE. The receiving user
 must then explicitly accept the authenticated request before either peer becomes ready.
 
-The application also contains an isolated, local-only primary-monitor capture worker. It prefers the
+The application contains a primary-monitor capture worker. It prefers the
 Windows Desktop Duplication API through a minimal Pascal D3D11/DXGI binding and falls back to GDI if
-initialization or capture fails. **Test local capture** runs it for two seconds at a paced 15 FPS,
-reports local metrics, and explicitly zeroes every BGRA frame. Pixels are not logged, saved, compressed,
-or transmitted.
+initialization or capture fails. **Test local capture** runs an isolated two-second probe at a paced
+15 FPS, reports local metrics, and explicitly zeroes every BGRA frame.
 
 The automated local video prototype feeds synthetic BGRA frames through the platform-neutral encoder
 boundary into the Windows Media Foundation software H.264 encoder. It verifies NV12 conversion,
@@ -27,9 +26,10 @@ loopback test transfers framed configuration, a fragmented 256 KiB H.264 frame, 
 while control PING/PONG remains responsive. A transport-neutral receive pipeline validates and maps
 those messages to an isolated decoder interface. The Windows implementation uses the Media Foundation
 software H.264 decoder and converts its NV12 output to validated BGRA32 frames. Decoded output can be
-handed across threads through a bounded latest-frame slot and rendered by the
-Lazarus GUI in a proportional remote-screen preview. The production session lifecycle is not connected
-to that preview yet.
+handed across threads through a bounded latest-frame slot and rendered by the Lazarus GUI in a
+proportional remote-screen preview. After authenticated local consent, the assistant announces video
+readiness and the receiver automatically captures, encodes, frames, and sends its primary screen at a
+5 FPS target. Pixels and encoded payloads are never logged or saved.
 
 Implemented protocol messages:
 
@@ -46,15 +46,14 @@ Implemented protocol messages:
 - `CONSENT_REQUEST`
 - `CONSENT_GRANTED`
 - `CONSENT_DENIED`
+- `VIDEO_RECEIVE_READY`
 
-Not implemented in `0.2.10`: capture-to-network lifecycle wiring, production screen
-streaming, audio, remote
-input, clipboard, file transfer, unattended access, NetBird, Tailscale, Cloudflare rendezvous, relay,
-or public releases.
+Not implemented in `0.3.0`: audio, remote input, clipboard, file transfer, unattended access,
+NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.2.10 architecture](docs/architecture-0.2.10.md), the
-[0.2.1 wire protocol](docs/protocol-0.2.1.md), and the
+[0.3.0 architecture](docs/architecture-0.3.0.md), the
+[0.3.0 wire protocol](docs/protocol-0.3.0.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

@@ -66,7 +66,8 @@ type
     function IsFinished: Boolean;
   end;
 
-  TVideoPacketFramer = class(TInterfacedObject, IEncodedVideoPacketSink)
+  TVideoPacketFramer = class(TInterfacedObject, IEncodedVideoPacketSink,
+    IVideoEncoderConfigurationSink)
   private
     FConfigurationSent: Boolean;
     FFinished: Boolean;

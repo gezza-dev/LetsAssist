@@ -37,6 +37,15 @@ type
     procedure ConsumePacket(const APacket: TEncodedVideoPacket);
   end;
 
+  TConfigurationCollector = class(TInterfacedObject,
+    IVideoEncoderConfigurationSink)
+  public
+    Configuration: TVideoEncoderConfiguration;
+    Count: Cardinal;
+    procedure SendConfiguration(
+      const AConfiguration: TVideoEncoderConfiguration);
+  end;
+
 function TDeterministicEncoder.EncoderName: string;
 begin
   Result := 'Deterministic test encoder';
@@ -126,6 +135,13 @@ begin
     Inc(FKeyFrames);
 end;
 
+procedure TConfigurationCollector.SendConfiguration(
+  const AConfiguration: TVideoEncoderConfiguration);
+begin
+  Configuration := AConfiguration;
+  Inc(Count);
+end;
+
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
   if not ACondition then
@@ -209,10 +225,59 @@ begin
   end;
 end;
 
+procedure TestAdaptiveDownscale;
+var
+  Collector: TPacketCollector;
+  CollectorInterface: IEncodedVideoPacketSink;
+  ConfigurationCollector: TConfigurationCollector;
+  ConfigurationSink: IVideoEncoderConfigurationSink;
+  Encoder: IVideoEncoder;
+  Frame: TCaptureFrame;
+  Pipeline: TAdaptiveVideoEncodingPipeline;
+  PipelineInterface: ICaptureFrameSink;
+begin
+  Encoder := TDeterministicEncoder.Create;
+  Collector := TPacketCollector.Create;
+  CollectorInterface := Collector;
+  ConfigurationCollector := TConfigurationCollector.Create;
+  ConfigurationSink := ConfigurationCollector;
+  Pipeline := TAdaptiveVideoEncodingPipeline.Create(Encoder,
+    ConfigurationSink, CollectorInterface, 5, 6000000);
+  PipelineInterface := Pipeline;
+  Frame := Default(TCaptureFrame);
+  try
+    Frame.Width := 2000;
+    Frame.Height := 1200;
+    Frame.Stride := Frame.Width * 4;
+    Frame.PixelFormat := cpfBgra32;
+    Frame.TimestampMilliseconds := 500;
+    SetLength(Frame.Pixels, QWord(Frame.Stride) * Frame.Height);
+    PipelineInterface.ConsumeFrame(Frame);
+    Pipeline.Finish;
+    Check(ConfigurationCollector.Count = 1,
+      'Adaptive pipeline did not send one configuration');
+    Check((ConfigurationCollector.Configuration.Width = 1800) and
+      (ConfigurationCollector.Configuration.Height = 1080),
+      'Adaptive pipeline did not preserve aspect ratio within 1920x1080');
+    Check(Collector.FFramePackets = 1,
+      'Adaptive pipeline did not encode the scaled frame');
+    Check(Collector.FEndPackets = 1,
+      'Adaptive pipeline did not drain after scaling');
+  finally
+    ClearCaptureFrame(Frame);
+    PipelineInterface := nil;
+    Pipeline := nil;
+    ConfigurationSink := nil;
+    CollectorInterface := nil;
+    Encoder := nil;
+  end;
+end;
+
 begin
   try
     TestConfigurationValidation;
     TestPipeline;
+    TestAdaptiveDownscale;
     WriteLn('LetsAssist video encoder boundary tests: OK');
   except
     on E: Exception do
