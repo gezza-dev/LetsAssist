@@ -11,4 +11,4 @@ addresses, keys, tokens, or other sensitive test data.
 
 The local Windows capture worker and Media Foundation H.264 prototype are validated automatically.
 The next manual peer gate will be defined only after a consent-gated video channel and receiver-side
-rendering exist; baseline `0.2.5` still sends no pixels or encoded video.
+rendering exist; baseline `0.2.6` still sends no pixels or encoded video.

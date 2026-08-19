@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.2.5
+# Build and test LetsAssist 0.2.6
 
 ## Supported development environment
 
@@ -56,6 +56,7 @@ The suite verifies:
 - capture-worker pacing, interruptible stop, transient-error recovery, and real D3D11 thread ownership;
 - platform-neutral encoder/pipeline contracts and Windows Media Foundation C/Pascal ABI checks;
 - local BGRA-to-NV12 H.264 encoding, Annex B SPS/PPS, key-frame metadata, drain, and worker ownership;
+- video wire known vector, fragmented/coalesced parsing, stream state, sequence, and malformed input;
 - local primary-monitor BGRA dimensions, stride, byte count, timestamps, and cleanup;
 - Lazarus GUI startup and clean shutdown;
 - isolated OPAQUE correct/wrong-password behavior, shared keys, single-use state, Rust linting and
@@ -128,7 +129,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.2.5 QUIC development' `
+  -DisplayName 'LetsAssist 0.2.6 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -140,7 +141,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.5 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.6 QUIC development'
 ```
 
 ## Current limitations

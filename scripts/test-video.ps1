@@ -7,8 +7,9 @@ $testExecutable = Join-Path $projectRoot 'artifacts\bin\VideoEncodingTests.exe'
 $cAbiExecutable = Join-Path $projectRoot 'artifacts\bin\LetsAssistMediaFoundationCAbi.exe'
 $bindingTestExecutable = Join-Path $projectRoot 'artifacts\bin\MediaFoundationBindingTests.exe'
 $h264TestExecutable = Join-Path $projectRoot 'artifacts\bin\MediaFoundationH264Tests.exe'
+$protocolTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoProtocolTests.exe'
 
-foreach ($requiredFile in @($testExecutable, $cAbiExecutable, $bindingTestExecutable, $h264TestExecutable)) {
+foreach ($requiredFile in @($testExecutable, $protocolTestExecutable, $cAbiExecutable, $bindingTestExecutable, $h264TestExecutable)) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Video encoding test executable not found: $requiredFile"
     }
@@ -27,6 +28,11 @@ if ($LASTEXITCODE -ne 0) {
 & $h264TestExecutable
 if ($LASTEXITCODE -ne 0) {
     throw 'Media Foundation H.264 encoding test failed.'
+}
+
+& $protocolTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Video wire protocol test failed.'
 }
 
 & $testExecutable

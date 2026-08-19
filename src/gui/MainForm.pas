@@ -266,7 +266,7 @@ begin
       FCrypto);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.2.5 ready; MsQuic, OPAQUE, and capture worker loaded');
+      'LetsAssist 0.2.6 ready; MsQuic, OPAQUE, and capture worker loaded');
   except
     on E: Exception do
       Log(llError, E.Message);

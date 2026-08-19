@@ -32,6 +32,18 @@ if ($LASTEXITCODE -ne 0) {
     '-B' `
     '-Mobjfpc' `
     '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\capture')" `
+    "-Fu$(Join-Path $projectRoot 'src\video')" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\VideoProtocolTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'VideoProtocolTests build failed.'
+}
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
     "-FU$unitRoot" `
     "-FE$binaryRoot" `

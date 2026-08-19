@@ -1,0 +1,205 @@
+program VideoProtocolTests;
+
+{$mode objfpc}{$H+}
+{$interfaces com}
+
+uses
+  LetsAssistVideoEncoderIntf,
+  LetsAssistVideoProtocol,
+  SysUtils;
+
+type
+  TWireCollector = class(TInterfacedObject, IVideoWireSink)
+  public
+    Data: TBytes;
+    procedure ConsumeVideoWireData(const AData: TBytes);
+  end;
+
+procedure TWireCollector.ConsumeVideoWireData(const AData: TBytes);
+var
+  Existing: SizeInt;
+begin
+  Existing := Length(Data);
+  SetLength(Data, Existing + Length(AData));
+  if Length(AData) > 0 then
+    Move(AData[0], Data[Existing], Length(AData));
+end;
+
+procedure Check(ACondition: Boolean; const AMessage: string);
+begin
+  if not ACondition then
+    raise Exception.Create(AMessage);
+end;
+
+procedure TestConfigurationVector;
+const
+  EXPECTED_HEX =
+    '4C41563101010000010203040506070800000000000000000000000000000014' +
+    '00000780000004380000001E00000001003D0900';
+var
+  Configuration: TVideoEncoderConfiguration;
+  Data: TBytes;
+  Hex: string;
+  Index: Integer;
+begin
+  Configuration := DefaultH264EncoderConfiguration(1920, 1080, 30, 4000000);
+  Data := EncodeVideoConfiguration(Configuration, $0102030405060708);
+  Hex := '';
+  for Index := 0 to High(Data) do
+    Hex := Hex + IntToHex(Data[Index], 2);
+  Check(Hex = EXPECTED_HEX, 'Video configuration wire vector mismatch');
+end;
+
+procedure TestFragmentationAndCoalescing;
+var
+  Collector: TWireCollector;
+  CollectorInterface: IVideoWireSink;
+  Configuration: TVideoEncoderConfiguration;
+  EndPacket: TEncodedVideoPacket;
+  FramePacket: TEncodedVideoPacket;
+  Framer: IEncodedVideoPacketSink;
+  FramerObject: TVideoPacketFramer;
+  Index: Integer;
+  Message: TVideoWireMessage;
+  OneByte: TBytes;
+  Parser: TVideoStreamParser;
+  Validator: TVideoStreamStateValidator;
+begin
+  Collector := TWireCollector.Create;
+  CollectorInterface := Collector;
+  FramerObject := TVideoPacketFramer.Create(CollectorInterface);
+  Framer := FramerObject;
+  Configuration := DefaultH264EncoderConfiguration(320, 240, 30, 500000);
+  FramerObject.SendConfiguration(Configuration);
+  FramePacket := Default(TEncodedVideoPacket);
+  FramePacket.Codec := vcH264;
+  FramePacket.Flags := [vpfKeyFrame];
+  FramePacket.TimestampMilliseconds := 33;
+  FramePacket.DurationMilliseconds := 33;
+  FramePacket.Data := TBytes.Create(0, 0, 0, 1, $67, $42, 0, $1E);
+  Framer.ConsumePacket(FramePacket);
+  EndPacket := Default(TEncodedVideoPacket);
+  EndPacket.Codec := vcH264;
+  EndPacket.Flags := [vpfEndOfStream];
+  Framer.ConsumePacket(EndPacket);
+  Check(FramerObject.NextSequence = 3, 'Video framer sequence is invalid');
+
+  Parser := TVideoStreamParser.Create;
+  Validator := TVideoStreamStateValidator.Create;
+  try
+    SetLength(OneByte, 1);
+    for Index := 0 to High(Collector.Data) do
+    begin
+      OneByte[0] := Collector.Data[Index];
+      Parser.Append(OneByte);
+    end;
+    Check(Parser.TryRead(Message), 'Fragmented configuration was not parsed');
+    try
+      Check(Message.Sequence = 0, 'Configuration sequence mismatch');
+      Configuration := DecodeVideoConfiguration(Message);
+      Check((Configuration.Width = 320) and (Configuration.Height = 240),
+        'Decoded video configuration mismatch');
+      Validator.Accept(Message);
+    finally
+      ClearVideoWireMessage(Message);
+    end;
+    Check(Parser.TryRead(Message), 'Coalesced frame was not parsed');
+    try
+      Check(Message.MessageType = vwmtFrame, 'Parsed message is not a frame');
+      Check(vwfKeyFrame in Message.Flags, 'Frame key flag was lost');
+      Check((Message.Sequence = 1) and (Message.TimestampMilliseconds = 33),
+        'Frame metadata mismatch');
+      Check(Length(Message.Payload) = 8, 'Frame payload size mismatch');
+      Validator.Accept(Message);
+    finally
+      ClearVideoWireMessage(Message);
+    end;
+    Check(Parser.TryRead(Message), 'End of stream was not parsed');
+    try
+      Check((Message.MessageType = vwmtEndOfStream) and
+        (Message.Sequence = 2), 'End-of-stream metadata mismatch');
+      Validator.Accept(Message);
+    finally
+      ClearVideoWireMessage(Message);
+    end;
+    Check(not Parser.TryRead(Message), 'Parser produced an extra message');
+    Check(Parser.BufferedByteCount = 0, 'Parser retained consumed bytes');
+    Check(Validator.IsFinished and (Validator.ExpectedSequence = 3),
+      'Video stream state validation did not finish correctly');
+  finally
+    Validator.Free;
+    Parser.Free;
+    ClearEncodedVideoPacket(EndPacket);
+    ClearEncodedVideoPacket(FramePacket);
+    Framer := nil;
+    FramerObject := nil;
+    CollectorInterface := nil;
+  end;
+end;
+
+procedure TestStateRejection;
+var
+  Message: TVideoWireMessage;
+  Rejected: Boolean;
+  Validator: TVideoStreamStateValidator;
+begin
+  Validator := TVideoStreamStateValidator.Create;
+  Message := Default(TVideoWireMessage);
+  try
+    Message.MessageType := vwmtFrame;
+    Message.Codec := vcH264;
+    SetLength(Message.Payload, 1);
+    Rejected := False;
+    try
+      Validator.Accept(Message);
+    except
+      on E: EVideoWireProtocol do
+        Rejected := True;
+    end;
+    Check(Rejected, 'Video state accepted a frame before configuration');
+  finally
+    ClearVideoWireMessage(Message);
+    Validator.Free;
+  end;
+end;
+
+procedure TestMalformedHeader;
+var
+  Data: TBytes;
+  Message: TVideoWireMessage;
+  Parser: TVideoStreamParser;
+  Rejected: Boolean;
+begin
+  SetLength(Data, VIDEO_WIRE_HEADER_SIZE);
+  Data[0] := Ord('B');
+  Parser := TVideoStreamParser.Create;
+  try
+    Parser.Append(Data);
+    Rejected := False;
+    try
+      Parser.TryRead(Message);
+    except
+      on E: EVideoWireProtocol do
+        Rejected := True;
+    end;
+    Check(Rejected, 'Video parser accepted invalid magic');
+  finally
+    Parser.Free;
+  end;
+end;
+
+begin
+  try
+    TestConfigurationVector;
+    TestFragmentationAndCoalescing;
+    TestMalformedHeader;
+    TestStateRejection;
+    WriteLn('LetsAssist video wire protocol tests: OK');
+  except
+    on E: Exception do
+    begin
+      WriteLn(StdErr, E.ClassName, ': ', E.Message);
+      Halt(1);
+    end;
+  end;
+end.

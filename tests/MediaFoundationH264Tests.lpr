@@ -8,6 +8,7 @@ uses
   LetsAssistCaptureWorker,
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoEncodingPipeline,
+  LetsAssistVideoProtocol,
   SysUtils,
   WindowsMediaFoundationH264Encoder;
 
@@ -34,6 +35,21 @@ type
     FKeyFrames: Cardinal;
   public
     procedure ConsumePacket(const APacket: TEncodedVideoPacket);
+  end;
+
+  TParsingVideoWireSink = class(TInterfacedObject, IVideoWireSink)
+  private
+    FBytes: QWord;
+    FConfigurations: Cardinal;
+    FEndMessages: Cardinal;
+    FFrames: Cardinal;
+    FKeyFrames: Cardinal;
+    FParser: TVideoStreamParser;
+    FValidator: TVideoStreamStateValidator;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure ConsumeVideoWireData(const AData: TBytes);
   end;
 
 function CreateTestFrame(AFrameNumber: Cardinal): TCaptureFrame; forward;
@@ -105,6 +121,48 @@ begin
   end;
   if vpfKeyFrame in APacket.Flags then
     Inc(FKeyFrames);
+end;
+
+constructor TParsingVideoWireSink.Create;
+begin
+  inherited Create;
+  FParser := TVideoStreamParser.Create;
+  FValidator := TVideoStreamStateValidator.Create;
+end;
+
+destructor TParsingVideoWireSink.Destroy;
+begin
+  FValidator.Free;
+  FParser.Free;
+  inherited Destroy;
+end;
+
+procedure TParsingVideoWireSink.ConsumeVideoWireData(const AData: TBytes);
+var
+  Message: TVideoWireMessage;
+begin
+  FParser.Append(AData);
+  while FParser.TryRead(Message) do
+  begin
+    try
+      FValidator.Accept(Message);
+      case Message.MessageType of
+        vwmtConfiguration:
+          Inc(FConfigurations);
+        vwmtFrame:
+          begin
+            Inc(FFrames);
+            Inc(FBytes, Length(Message.Payload));
+            if vwfKeyFrame in Message.Flags then
+              Inc(FKeyFrames);
+          end;
+        vwmtEndOfStream:
+          Inc(FEndMessages);
+      end;
+    finally
+      ClearVideoWireMessage(Message);
+    end;
+  end;
 end;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
@@ -239,10 +297,67 @@ begin
   end;
 end;
 
+procedure RunFramedWorkerPipeline;
+var
+  Backend: IScreenCapture;
+  Configuration: TVideoEncoderConfiguration;
+  Encoder: IVideoEncoder;
+  Framer: IEncodedVideoPacketSink;
+  FramerObject: TVideoPacketFramer;
+  Pipeline: TVideoEncodingPipeline;
+  PipelineInterface: ICaptureFrameSink;
+  Statistics: TCaptureWorkerStatistics;
+  WireSink: TParsingVideoWireSink;
+  WireSinkInterface: IVideoWireSink;
+  Worker: TCaptureWorker;
+begin
+  Configuration := DefaultH264EncoderConfiguration(320, 240, 10, 500000);
+  Backend := TSyntheticVideoCapture.Create;
+  Encoder := TWindowsMediaFoundationH264Encoder.Create;
+  WireSink := TParsingVideoWireSink.Create;
+  WireSinkInterface := WireSink;
+  FramerObject := TVideoPacketFramer.Create(WireSinkInterface);
+  Framer := FramerObject;
+  FramerObject.SendConfiguration(Configuration);
+  Pipeline := TVideoEncodingPipeline.Create(Encoder, Configuration, Framer);
+  PipelineInterface := Pipeline;
+  Worker := TCaptureWorker.Create(Backend, PipelineInterface, 10, 3);
+  try
+    Worker.StartCapture;
+    Sleep(550);
+    Worker.StopAndWait;
+    Statistics := Worker.Statistics;
+    Check(Statistics.State = cwsStopped,
+      'Framed H.264 capture worker did not stop cleanly');
+    Check(WireSink.FConfigurations = 1,
+      'Framed H.264 pipeline did not deliver one configuration');
+    Check(WireSink.FFrames > 0,
+      'Framed H.264 pipeline delivered no frames');
+    Check(WireSink.FBytes > 0,
+      'Framed H.264 pipeline delivered no payload bytes');
+    Check(WireSink.FKeyFrames > 0,
+      'Framed H.264 pipeline delivered no key frame');
+    Check(WireSink.FEndMessages = 1,
+      'Framed H.264 pipeline did not deliver end of stream');
+    WriteLn(Format('LetsAssist framed capture-to-H.264 pipeline: OK ' +
+      '(%d wire frames, %d bytes)', [WireSink.FFrames, WireSink.FBytes]));
+  finally
+    Worker.Free;
+    PipelineInterface := nil;
+    Pipeline := nil;
+    Framer := nil;
+    FramerObject := nil;
+    WireSinkInterface := nil;
+    Encoder := nil;
+    Backend := nil;
+  end;
+end;
+
 begin
   try
     Run;
     RunWorkerPipeline;
+    RunFramedWorkerPipeline;
   except
     on E: Exception do
     begin
