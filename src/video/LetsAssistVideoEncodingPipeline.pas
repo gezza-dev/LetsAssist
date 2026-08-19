@@ -13,6 +13,8 @@ uses
 
 type
   TVideoEncodingStatistics = record
+    ConfiguredHeight: Cardinal;
+    ConfiguredWidth: Cardinal;
     FramesSubmitted: QWord;
     PacketsProduced: QWord;
     BytesProduced: QWord;
@@ -73,8 +75,9 @@ type
 implementation
 
 const
-  MAX_VIDEO_WIDTH = 1920;
-  MAX_VIDEO_HEIGHT = 1080;
+  MAX_VIDEO_WIDTH = 1280;
+  MAX_VIDEO_HEIGHT = 720;
+  VIDEO_DIMENSION_ALIGNMENT = 16;
 
 procedure PrepareEncoderFrame(const ASource: TCaptureFrame;
   out ADestination: TCaptureFrame; out AUsesDestination: Boolean);
@@ -106,9 +109,10 @@ begin
       TargetHeight);
     TargetHeight := MAX_VIDEO_HEIGHT;
   end;
-  TargetWidth := TargetWidth and not Cardinal(1);
-  TargetHeight := TargetHeight and not Cardinal(1);
-  if (TargetWidth < 2) or (TargetHeight < 2) then
+  TargetWidth := TargetWidth and not Cardinal(VIDEO_DIMENSION_ALIGNMENT - 1);
+  TargetHeight := TargetHeight and not Cardinal(VIDEO_DIMENSION_ALIGNMENT - 1);
+  if (TargetWidth < VIDEO_DIMENSION_ALIGNMENT) or
+    (TargetHeight < VIDEO_DIMENSION_ALIGNMENT) then
     raise EVideoEncoder.Create('Captured frame is too small for H.264');
   AUsesDestination := (TargetWidth <> ASource.Width) or
     (TargetHeight <> ASource.Height);
@@ -315,6 +319,13 @@ begin
       try
         FEncoder.Configure(Configuration);
         FConfigurationOutput.SendConfiguration(Configuration);
+        EnterCriticalSection(FLock);
+        try
+          FStatistics.ConfiguredWidth := Configuration.Width;
+          FStatistics.ConfiguredHeight := Configuration.Height;
+        finally
+          LeaveCriticalSection(FLock);
+        end;
         FConfigured := True;
       except
         FEncoder.Reset;

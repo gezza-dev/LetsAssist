@@ -12,4 +12,7 @@ addresses, keys, tokens, or other sensitive test data.
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
 selection, unavailable-frame fallback and diagnostics, automatic consent for test mode, and the
-nine-digit support ID. A repeat two-peer visual test is required.
+nine-digit support ID. Its peer retry captured and submitted frames but displayed none remotely.
+Baseline `0.3.2` adds actual H.264 packet/QUIC byte telemetry, an encoder-output watchdog, a conservative
+1280x720 aligned profile, and a passing real-screen capture-to-H.264 local gate. Another peer test is
+required.

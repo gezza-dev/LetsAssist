@@ -256,9 +256,9 @@ begin
     Pipeline.Finish;
     Check(ConfigurationCollector.Count = 1,
       'Adaptive pipeline did not send one configuration');
-    Check((ConfigurationCollector.Configuration.Width = 1800) and
-      (ConfigurationCollector.Configuration.Height = 1080),
-      'Adaptive pipeline did not preserve aspect ratio within 1920x1080');
+    Check((ConfigurationCollector.Configuration.Width = 1200) and
+      (ConfigurationCollector.Configuration.Height = 720),
+      'Adaptive pipeline did not preserve aspect ratio within 1280x720');
     Check(Collector.FFramePackets = 1,
       'Adaptive pipeline did not encode the scaled frame');
     Check(Collector.FEndPackets = 1,

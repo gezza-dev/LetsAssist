@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.1` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.2` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, a pinned peer-certificate fingerprint, and the transport-independent LetsAssist application
 protocol. A temporary nine-digit support ID authenticates the peers with OPAQUE. During development,
@@ -50,12 +50,12 @@ Implemented protocol messages:
 - `CONSENT_DENIED`
 - `VIDEO_RECEIVE_READY`
 
-Not implemented in `0.3.1`: audio, remote input, clipboard, file transfer, unattended access,
+Not implemented in `0.3.2`: audio, remote input, clipboard, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.1 architecture](docs/architecture-0.3.1.md), the
-[0.3.1 wire protocol](docs/protocol-0.3.1.md), and the
+[0.3.2 architecture](docs/architecture-0.3.2.md), the
+[0.3.2 wire protocol](docs/protocol-0.3.2.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

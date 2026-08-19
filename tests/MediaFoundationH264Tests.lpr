@@ -13,7 +13,8 @@ uses
   LetsAssistVideoSessionPipeline,
   SysUtils,
   WindowsMediaFoundationH264Decoder,
-  WindowsMediaFoundationH264Encoder;
+  WindowsMediaFoundationH264Encoder,
+  WindowsScreenCaptureFactory;
 
 type
   TSyntheticVideoCapture = class(TInterfacedObject, IScreenCapture)
@@ -529,6 +530,63 @@ begin
   end;
 end;
 
+procedure RunRealScreenWorkerPipeline;
+var
+  Backend: IScreenCapture;
+  ConfigurationSink: IVideoEncoderConfigurationSink;
+  Encoder: IVideoEncoder;
+  Framer: IEncodedVideoPacketSink;
+  FramerObject: TVideoPacketFramer;
+  Pipeline: TAdaptiveVideoEncodingPipeline;
+  PipelineInterface: ICaptureFrameSink;
+  Statistics: TCaptureWorkerStatistics;
+  WireSink: TParsingVideoWireSink;
+  WireSinkInterface: IVideoWireSink;
+  Worker: TCaptureWorker;
+begin
+  Backend := CreateWindowsScreenCapture;
+  Encoder := TWindowsMediaFoundationH264Encoder.Create;
+  WireSink := TParsingVideoWireSink.Create;
+  WireSinkInterface := WireSink;
+  FramerObject := TVideoPacketFramer.Create(WireSinkInterface);
+  Framer := FramerObject;
+  ConfigurationSink := FramerObject;
+  Pipeline := TAdaptiveVideoEncodingPipeline.Create(Encoder,
+    ConfigurationSink, Framer, 5, 2000000);
+  PipelineInterface := Pipeline;
+  Worker := TCaptureWorker.Create(Backend, PipelineInterface, 5, 3);
+  try
+    Worker.StartCapture;
+    Sleep(1500);
+    Worker.StopAndWait;
+    Statistics := Worker.Statistics;
+    Check(Statistics.State = cwsStopped,
+      'Real-screen H.264 worker did not stop cleanly: ' +
+      Statistics.LastError);
+    Check(Statistics.FramesCaptured >= 2,
+      'Real-screen H.264 worker captured too few frames');
+    Check(WireSink.FConfigurations = 1,
+      'Real-screen H.264 pipeline sent no configuration');
+    Check(WireSink.FFrames > 0,
+      'Real-screen Media Foundation encoder produced no H.264 frames');
+    Check(WireSink.FEndMessages = 1,
+      'Real-screen H.264 pipeline sent no end of stream');
+    WriteLn(Format('LetsAssist real-screen capture-to-H.264 pipeline: OK ' +
+      '(%s, %d captured, %d wire frames)', [Statistics.BackendName,
+      Statistics.FramesCaptured, WireSink.FFrames]));
+  finally
+    Worker.Free;
+    PipelineInterface := nil;
+    Pipeline := nil;
+    ConfigurationSink := nil;
+    Framer := nil;
+    FramerObject := nil;
+    WireSinkInterface := nil;
+    Encoder := nil;
+    Backend := nil;
+  end;
+end;
+
 begin
   try
     Run;
@@ -536,6 +594,7 @@ begin
     RunFramedEncodeDecode;
     RunWorkerPipeline;
     RunFramedWorkerPipeline;
+    RunRealScreenWorkerPipeline;
   except
     on E: Exception do
     begin

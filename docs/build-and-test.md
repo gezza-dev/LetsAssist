@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.1
+# Build and test LetsAssist 0.3.2
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.1` message types, and invalid magic;
+- protocol framing, partial input, all `0.3.2` message types, and invalid magic;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
@@ -65,6 +65,7 @@ The suite verifies:
 - capture-worker pacing, interruptible stop, transient-error recovery, and real D3D11 thread ownership;
 - platform-neutral encoder/pipeline contracts and Windows Media Foundation C/Pascal ABI checks;
 - local BGRA-to-NV12 H.264 encoding, Annex B SPS/PPS, key-frame metadata, drain, and worker ownership;
+- real Windows screen capture through adaptive resize, Media Foundation encoding, and `LAV1` framing;
 - video wire known vector, fragmented/coalesced parsing, stream state, sequence, and malformed input;
 - local primary-monitor BGRA dimensions, stride, byte count, timestamps, and cleanup;
 - Lazarus GUI startup and clean shutdown;
@@ -142,7 +143,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.1 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.2 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -154,7 +155,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.1 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.2 QUIC development'
 ```
 
 ## Current limitations
@@ -165,7 +166,7 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.1 QUIC development'
 - The nine-digit test support ID has about 30 bits of entropy, substantially less than the earlier
   80-bit code. Test mode also accepts authenticated connections automatically. Neither setting is
   suitable for a public release or an Internet-exposed listener.
-- Screen video is primary-monitor only, software H.264, capped at 1920x1080 with preserved aspect
+- Screen video is primary-monitor only, software H.264, capped at 1280x720 with preserved aspect
   ratio, and fixed at a 5 FPS target. There is no adaptive quality, monitor selection, or hardware
   encoder yet. The local capture probe never sends pixels.
 - No audio, input, clipboard, file, VPN, relay, or rendezvous traffic.

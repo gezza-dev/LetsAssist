@@ -41,9 +41,11 @@ type
     FVideoObserver: ILetsAssistVideoTransportObserver;
     FVideoCallbackCount: Integer;
     FVideoCallbacksIdleEvent: THandle;
+    FVideoReceiveChunkCount: QWord;
     FVideoReceiveAllowed: Boolean;
     FVideoStream: HQUIC;
     FVideoStreamStarted: Boolean;
+    FVideoSendChunkCount: QWord;
     procedure CheckStatus(const AOperation: string; AStatus: TQuicStatus);
     procedure CloseSessionHandles;
     procedure ConfigureCommon(out ASettings: TQuicSettings);
@@ -88,7 +90,7 @@ uses
   WindowsCertificate;
 
 const
-  ALPN_VALUE = 'letsassist-0.3.1';
+  ALPN_VALUE = 'letsassist-0.3.2';
   HANDSHAKE_TIMEOUT_MS = 10000;
   IDLE_TIMEOUT_MS = 30000;
   SHUTDOWN_WAIT_MS = 5000;
@@ -241,11 +243,14 @@ end;
 
 procedure TMsQuicTransportWindows.NotifyVideoData(const AData: TBytes);
 var
+  ChunkNumber: QWord;
   Observer: ILetsAssistVideoTransportObserver;
 begin
   EnterCriticalSection(FLock);
   try
     Observer := FVideoObserver;
+    Inc(FVideoReceiveChunkCount);
+    ChunkNumber := FVideoReceiveChunkCount;
     if Assigned(Observer) then
     begin
       if FVideoCallbackCount = 0 then
@@ -255,6 +260,9 @@ begin
   finally
     LeaveCriticalSection(FLock);
   end;
+  if Assigned(FLogger) and (ChunkNumber <= 3) then
+    FLogger.Log(llInfo, Format('QUIC video receive chunk %d: %d bytes',
+      [ChunkNumber, Length(AData)]));
   if Assigned(Observer) then
     try
       Observer.VideoTransportDataReceived(AData);
@@ -647,6 +655,8 @@ begin
   try
     FVideoObserver := AObserver;
     FVideoReceiveAllowed := Assigned(AObserver);
+    if Assigned(AObserver) then
+      FVideoReceiveChunkCount := 0;
     WaitForCallbacks := not Assigned(AObserver) and
       (FVideoCallbackCount > 0);
   finally
@@ -680,6 +690,7 @@ begin
   try
     FVideoStream := VideoStream;
     FVideoStreamStarted := False;
+    FVideoSendChunkCount := 0;
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -687,6 +698,7 @@ end;
 
 procedure TMsQuicTransportWindows.SendVideo(const AData: TBytes);
 var
+  ChunkNumber: QWord;
   Flags: cuint32;
   SendContext: PVideoSendContext;
   Status: TQuicStatus;
@@ -733,6 +745,16 @@ begin
     Dispose(SendContext);
     raise EMsQuic.CreateFmt('Video StreamSend failed: 0x%.8x', [Status]);
   end;
+  EnterCriticalSection(FLock);
+  try
+    Inc(FVideoSendChunkCount);
+    ChunkNumber := FVideoSendChunkCount;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if Assigned(FLogger) and (ChunkNumber <= 3) then
+    FLogger.Log(llInfo, Format('QUIC video send chunk %d: %d bytes',
+      [ChunkNumber, Length(AData)]));
 end;
 
 procedure TMsQuicTransportWindows.FinishVideoSend;

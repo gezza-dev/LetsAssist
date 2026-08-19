@@ -154,6 +154,7 @@ type
     FVideoFirstFrameLogged: Boolean;
     FVideoReceivePipeline: TSessionVideoReceivePipeline;
     FVideoStartTick: QWord;
+    FVideoSubmissionLogged: Boolean;
     FVideoWireSink: IVideoWireSink;
     function ParsePort(const AValue, AFieldName: string): Word;
     procedure DrainUiEvents;
@@ -184,7 +185,7 @@ const
   CAPTURE_TEST_DURATION_MS = 2000;
   CONSENT_TIMEOUT_MS = 60 * 1000;
   HEARTBEAT_INTERVAL_MS = 5000;
-  REMOTE_VIDEO_BITRATE_BITS_PER_SECOND = 6 * 1000 * 1000;
+  REMOTE_VIDEO_BITRATE_BITS_PER_SECOND = 2 * 1000 * 1000;
   REMOTE_VIDEO_FRAMES_PER_SECOND = 5;
   SUPPORT_CODE_LIFETIME_MS = 10 * 60 * 1000;
 
@@ -304,7 +305,7 @@ begin
       FCrypto, FTransport);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.3.1 ready; RDP-safe LAN video test mode loaded');
+      'LetsAssist 0.3.2 ready; diagnostic LAN video test mode loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -566,6 +567,7 @@ begin
     FVideoCaptureWorker.StartCapture;
     FVideoStartTick := GetTickCount64;
     FVideoFirstFrameLogged := False;
+    FVideoSubmissionLogged := False;
     Log(llInfo, Format('Screen video started at %d FPS (target %d bit/s)',
       [REMOTE_VIDEO_FRAMES_PER_SECOND,
       REMOTE_VIDEO_BITRATE_BITS_PER_SECOND]));
@@ -633,6 +635,7 @@ begin
   FVideoDecoder := nil;
   FVideoStartTick := 0;
   FVideoFirstFrameLogged := False;
+  FVideoSubmissionLogged := False;
   FRemoteFirstFrameLogged := False;
   if Assigned(FRemoteFrameBuffer) then
     FRemoteFrameBuffer.Clear;
@@ -792,6 +795,7 @@ end;
 procedure TLetsAssistMainForm.TimerUiTimer(Sender: TObject);
 var
   CaptureStatistics: TCaptureWorkerStatistics;
+  EncodingStatistics: TVideoEncodingStatistics;
   VideoStatistics: TCaptureWorkerStatistics;
 begin
   DrainUiEvents;
@@ -806,6 +810,10 @@ begin
   if Assigned(FVideoCaptureWorker) then
   begin
     VideoStatistics := FVideoCaptureWorker.Statistics;
+    if Assigned(FVideoEncodingPipeline) then
+      EncodingStatistics := FVideoEncodingPipeline.Statistics
+    else
+      EncodingStatistics := Default(TVideoEncodingStatistics);
     if VideoStatistics.State = cwsFailed then
     begin
       Log(llError, 'Screen video failed: ' + VideoStatistics.LastError);
@@ -815,11 +823,33 @@ begin
     end;
     if Assigned(FVideoCaptureWorker) and
       (VideoStatistics.FramesCaptured > 0) and
+      not FVideoSubmissionLogged then
+    begin
+      FVideoSubmissionLogged := True;
+      Log(llInfo, Format('First screen frame submitted via %s',
+        [VideoStatistics.BackendName]));
+    end;
+    if Assigned(FVideoCaptureWorker) and
+      (EncodingStatistics.PacketsProduced > 0) and
       not FVideoFirstFrameLogged then
     begin
       FVideoFirstFrameLogged := True;
-      Log(llInfo, Format('First screen frame encoded via %s',
-        [VideoStatistics.BackendName]));
+      Log(llInfo, Format('First H.264 packet produced: %dx%d, %d bytes',
+        [EncodingStatistics.ConfiguredWidth,
+        EncodingStatistics.ConfiguredHeight,
+        EncodingStatistics.BytesProduced]));
+    end;
+    if Assigned(FVideoCaptureWorker) and
+      (EncodingStatistics.FramesSubmitted >= 10) and
+      (EncodingStatistics.PacketsProduced = 0) then
+    begin
+      Log(llError, Format('H.264 encoder produced no packets after %d frames ' +
+        'at %dx%d', [EncodingStatistics.FramesSubmitted,
+        EncodingStatistics.ConfiguredWidth,
+        EncodingStatistics.ConfiguredHeight]));
+      StopVideoSession(False);
+      if Assigned(FSession) and (FSessionState = ssReady) then
+        FSession.Disconnect('H.264 encoder produced no packets');
     end;
     if Assigned(FVideoCaptureWorker) and
       (VideoStatistics.FramesCaptured = 0) and (FVideoStartTick > 0) and
