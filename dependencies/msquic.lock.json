@@ -1,0 +1,8 @@
+{
+  "version": "2.5.8",
+  "tag": "v2.5.8",
+  "commit": "bf10e4a60dd03c471343623eccd35b4ea671937f",
+  "apiVersion": 2,
+  "windowsNuGetPackage": "Microsoft.Native.Quic.MsQuic.Schannel",
+  "windowsNuGetSha256": "A3397BB1DD15130E258DE989916CD78D70BFC9939907858ED4B5FAF30AF083B9"
+}

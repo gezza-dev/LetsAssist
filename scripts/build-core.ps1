@@ -1,0 +1,36 @@
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$fpc = 'C:\lazarus\fpc\3.2.2\bin\x86_64-win64\fpc.exe'
+$artifactRoot = Join-Path $projectRoot 'artifacts'
+$binaryRoot = Join-Path $artifactRoot 'bin'
+$unitRoot = Join-Path $artifactRoot 'units'
+$commonUnits = Join-Path $projectRoot 'src\common'
+$protocolUnits = Join-Path $projectRoot 'src\protocol'
+$sessionUnits = Join-Path $projectRoot 'src\session'
+
+if (-not (Test-Path -LiteralPath $fpc -PathType Leaf)) {
+    throw "Free Pascal compiler not found: $fpc"
+}
+
+New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
+
+foreach ($testName in @('ProtocolTests', 'SessionTests')) {
+    & $fpc `
+        '-B' `
+        '-Mobjfpc' `
+        '-Sh' `
+        "-Fu$commonUnits" `
+        "-Fu$protocolUnits" `
+        "-Fu$sessionUnits" `
+        "-FU$unitRoot" `
+        "-FE$binaryRoot" `
+        (Join-Path $projectRoot "tests\$testName.lpr")
+    if ($LASTEXITCODE -ne 0) {
+        throw "$testName build failed."
+    }
+}
+
+Write-Host "Core artifacts built in $binaryRoot"

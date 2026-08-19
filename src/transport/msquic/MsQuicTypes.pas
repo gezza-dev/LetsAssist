@@ -1,0 +1,215 @@
+unit MsQuicTypes;
+
+{$mode objfpc}{$H+}
+{$packrecords c}
+
+interface
+
+uses
+  ctypes;
+
+const
+  QUIC_API_VERSION_2 = 2;
+  QUIC_STATUS_SUCCESS = 0;
+  QUIC_STATUS_PENDING = $000703E5;
+
+  QUIC_EXECUTION_PROFILE_LOW_LATENCY = 0;
+
+  QUIC_ADDRESS_FAMILY_UNSPEC = 0;
+  QUIC_ADDRESS_FAMILY_INET = 2;
+  QUIC_ADDRESS_FAMILY_INET6 = 23;
+
+  QUIC_CREDENTIAL_TYPE_NONE = 0;
+  QUIC_CREDENTIAL_TYPE_CERTIFICATE_HASH = 1;
+  QUIC_CREDENTIAL_FLAG_NONE = $00000000;
+  QUIC_CREDENTIAL_FLAG_CLIENT = $00000001;
+  QUIC_CREDENTIAL_FLAG_INDICATE_CERTIFICATE_RECEIVED = $00000010;
+  QUIC_CREDENTIAL_FLAG_DEFER_CERTIFICATE_VALIDATION = $00000020;
+
+  QUIC_SETTINGS_IS_SET_HANDSHAKE_IDLE_TIMEOUT = QWord(1) shl 1;
+  QUIC_SETTINGS_IS_SET_IDLE_TIMEOUT = QWord(1) shl 2;
+  QUIC_SETTINGS_IS_SET_PEER_BIDI_STREAM_COUNT = QWord(1) shl 18;
+
+  QUIC_PARAM_LISTENER_LOCAL_ADDRESS = $04000000;
+
+  QUIC_LISTENER_EVENT_NEW_CONNECTION = 0;
+  QUIC_LISTENER_EVENT_STOP_COMPLETE = 1;
+
+  QUIC_CONNECTION_EVENT_CONNECTED = 0;
+  QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT = 1;
+  QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_PEER = 2;
+  QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE = 3;
+  QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED = 6;
+  QUIC_CONNECTION_EVENT_PEER_CERTIFICATE_RECEIVED = 15;
+
+  QUIC_STREAM_EVENT_START_COMPLETE = 0;
+  QUIC_STREAM_EVENT_RECEIVE = 1;
+  QUIC_STREAM_EVENT_SEND_COMPLETE = 2;
+  QUIC_STREAM_EVENT_PEER_SEND_SHUTDOWN = 3;
+  QUIC_STREAM_EVENT_PEER_SEND_ABORTED = 4;
+  QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE = 7;
+
+  QUIC_STREAM_OPEN_FLAG_NONE = $0000;
+  QUIC_SEND_FLAG_NONE = $0000;
+  QUIC_SEND_FLAG_START = $0002;
+
+  QUIC_CONNECTION_SHUTDOWN_FLAG_NONE = $0000;
+  QUIC_TLS_ALERT_CODE_SUCCESS = $FFFF;
+  QUIC_TLS_ALERT_CODE_BAD_CERTIFICATE = 42;
+
+type
+  TQuicStatus = cuint32;
+  PQuicStatus = ^TQuicStatus;
+  TQuicExecutionProfile = cint32;
+  HQUIC = Pointer;
+  PHQUIC = ^HQUIC;
+
+  PQuicRegistrationConfig = ^TQuicRegistrationConfig;
+  TQuicRegistrationConfig = record
+    AppName: PAnsiChar;
+    ExecutionProfile: TQuicExecutionProfile;
+  end;
+
+  PQuicBuffer = ^TQuicBuffer;
+  TQuicBuffer = record
+    Length: cuint32;
+    Buffer: Pcuint8;
+  end;
+
+  PQuicAddr = ^TQuicAddr;
+  TQuicAddr = record
+    Family: cuint16;
+    Data: array[0..25] of Byte;
+  end;
+
+  PQuicCertificateHash = ^TQuicCertificateHash;
+  TQuicCertificateHash = record
+    ShaHash: array[0..19] of Byte;
+  end;
+
+  PQuicCredentialConfig = ^TQuicCredentialConfig;
+  TQuicCredentialConfig = record
+    CredentialType: cint32;
+    Flags: cuint32;
+    Certificate: Pointer;
+    Principal: PAnsiChar;
+    Reserved: Pointer;
+    AsyncHandler: Pointer;
+    AllowedCipherSuites: cuint32;
+    CaCertificateFile: PAnsiChar;
+  end;
+
+  PQuicSettings = ^TQuicSettings;
+  TQuicSettings = record
+    IsSetFlags: QWord;
+    MaxBytesPerKey: QWord;
+    HandshakeIdleTimeoutMs: QWord;
+    IdleTimeoutMs: QWord;
+    MtuDiscoverySearchCompleteTimeoutUs: QWord;
+    TlsClientMaxSendBuffer: cuint32;
+    TlsServerMaxSendBuffer: cuint32;
+    StreamRecvWindowDefault: cuint32;
+    StreamRecvBufferDefault: cuint32;
+    ConnFlowControlWindow: cuint32;
+    MaxWorkerQueueDelayUs: cuint32;
+    MaxStatelessOperations: cuint32;
+    InitialWindowPackets: cuint32;
+    SendIdleTimeoutMs: cuint32;
+    InitialRttMs: cuint32;
+    MaxAckDelayMs: cuint32;
+    DisconnectTimeoutMs: cuint32;
+    KeepAliveIntervalMs: cuint32;
+    CongestionControlAlgorithm: cuint16;
+    PeerBidiStreamCount: cuint16;
+    PeerUnidiStreamCount: cuint16;
+    MaxBindingStatelessOperations: cuint16;
+    StatelessOperationExpirationMs: cuint16;
+    MinimumMtu: cuint16;
+    MaximumMtu: cuint16;
+    BooleanFlags: Byte;
+    MaxOperationsPerDrain: Byte;
+    MtuDiscoveryMissingProbeCount: Byte;
+    DestCidUpdateIdleTimeoutMs: cuint32;
+    ExtendedFlags: QWord;
+    StreamRecvWindowBidiLocalDefault: cuint32;
+    StreamRecvWindowBidiRemoteDefault: cuint32;
+    StreamRecvWindowUnidiDefault: cuint32;
+  end;
+
+  PQuicListenerEvent = ^TQuicListenerEvent;
+  TQuicListenerEvent = record
+    EventType: cint32;
+    Padding: cuint32;
+    Info: Pointer;
+    Connection: HQUIC;
+  end;
+
+  PQuicConnectionEvent = ^TQuicConnectionEvent;
+  TQuicConnectionEvent = record
+    EventType: cint32;
+    Padding: cuint32;
+    case Integer of
+      0: (
+        Data: array[0..47] of Byte
+      );
+      1: (
+        EventPointer: Pointer;
+        EventFlags: cuint32
+      );
+  end;
+
+  PQuicStreamReceiveData = ^TQuicStreamReceiveData;
+  TQuicStreamReceiveData = record
+    AbsoluteOffset: QWord;
+    TotalBufferLength: QWord;
+    Buffers: PQuicBuffer;
+    BufferCount: cuint32;
+    Flags: cuint32;
+  end;
+
+  PQuicStreamEvent = ^TQuicStreamEvent;
+  TQuicStreamEvent = record
+    EventType: cint32;
+    Padding: cuint32;
+    case Integer of
+      0: (
+        Data: array[0..31] of Byte
+      );
+      1: (
+        ReceiveData: TQuicStreamReceiveData
+      );
+  end;
+
+function QuicAddrGetPort(const AAddress: TQuicAddr): Word;
+procedure QuicAddrSetPort(var AAddress: TQuicAddr; APort: Word);
+function QuicSucceeded(AStatus: TQuicStatus): Boolean;
+function QuicFailed(AStatus: TQuicStatus): Boolean;
+
+implementation
+
+function QuicAddrGetPort(const AAddress: TQuicAddr): Word;
+begin
+  Result := (Word(AAddress.Data[0]) shl 8) or AAddress.Data[1];
+end;
+
+procedure QuicAddrSetPort(var AAddress: TQuicAddr; APort: Word);
+begin
+  AAddress.Data[0] := Byte(APort shr 8);
+  AAddress.Data[1] := Byte(APort);
+end;
+
+function QuicSucceeded(AStatus: TQuicStatus): Boolean;
+begin
+  {$ifdef windows}
+  Result := cint32(AStatus) >= 0;
+  {$else}
+  Result := cint32(AStatus) <= 0;
+  {$endif}
+end;
+
+function QuicFailed(AStatus: TQuicStatus): Boolean;
+begin
+  Result := not QuicSucceeded(AStatus);
+end;
+
+end.

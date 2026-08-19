@@ -1,0 +1,271 @@
+unit LetsAssistProtocol;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  SysUtils;
+
+const
+  LETSASSIST_PROTOCOL_MAJOR = 0;
+  LETSASSIST_PROTOCOL_MINOR = 1;
+  LETSASSIST_FRAME_HEADER_SIZE = 12;
+  LETSASSIST_MAX_PAYLOAD_SIZE = 64 * 1024;
+
+type
+  EProtocolError = class(Exception);
+
+  TMessageType = (
+    mtHello = 1,
+    mtProtocolVersion = 2,
+    mtPing = 3,
+    mtPong = 4,
+    mtDisconnect = 5
+  );
+
+  TProtocolVersion = record
+    Major: Byte;
+    Minor: Byte;
+  end;
+
+  TProtocolFrame = record
+    Version: TProtocolVersion;
+    MessageType: TMessageType;
+    Payload: TBytes;
+  end;
+
+  TProtocolDecoder = class
+  private
+    FBuffer: TBytes;
+    procedure RemovePrefix(ACount: SizeInt);
+  public
+    procedure Append(const AData: TBytes);
+    procedure Clear;
+    function BufferedByteCount: SizeInt;
+    function TryReadFrame(out AFrame: TProtocolFrame): Boolean;
+  end;
+
+function EncodeFrame(AMessageType: TMessageType;
+  const APayload: TBytes): TBytes;
+function EncodeTextMessage(AMessageType: TMessageType;
+  const AText: UTF8String): TBytes;
+function EncodeProtocolVersion: TBytes;
+function EncodeNonceMessage(AMessageType: TMessageType;
+  ANonce: QWord): TBytes;
+function DecodeTextPayload(const AFrame: TProtocolFrame): UTF8String;
+function DecodeProtocolVersion(const AFrame: TProtocolFrame): TProtocolVersion;
+function DecodeNonce(const AFrame: TProtocolFrame): QWord;
+function MessageTypeName(AMessageType: TMessageType): string;
+
+implementation
+
+const
+  FRAME_MAGIC: array[0..3] of Byte = ($4C, $41, $53, $31);
+
+function ReadUInt16BE(const AData: TBytes; AOffset: SizeInt): Word;
+begin
+  Result := (Word(AData[AOffset]) shl 8) or AData[AOffset + 1];
+end;
+
+function ReadUInt32BE(const AData: TBytes; AOffset: SizeInt): Cardinal;
+begin
+  Result := (Cardinal(AData[AOffset]) shl 24) or
+    (Cardinal(AData[AOffset + 1]) shl 16) or
+    (Cardinal(AData[AOffset + 2]) shl 8) or AData[AOffset + 3];
+end;
+
+procedure WriteUInt16BE(var AData: TBytes; AOffset: SizeInt; AValue: Word);
+begin
+  AData[AOffset] := Byte(AValue shr 8);
+  AData[AOffset + 1] := Byte(AValue);
+end;
+
+procedure WriteUInt32BE(var AData: TBytes; AOffset: SizeInt;
+  AValue: Cardinal);
+begin
+  AData[AOffset] := Byte(AValue shr 24);
+  AData[AOffset + 1] := Byte(AValue shr 16);
+  AData[AOffset + 2] := Byte(AValue shr 8);
+  AData[AOffset + 3] := Byte(AValue);
+end;
+
+function IsKnownMessageType(AValue: Word): Boolean;
+begin
+  Result := (AValue >= Ord(Low(TMessageType))) and
+    (AValue <= Ord(High(TMessageType)));
+end;
+
+procedure TProtocolDecoder.RemovePrefix(ACount: SizeInt);
+var
+  Remaining: SizeInt;
+begin
+  Remaining := Length(FBuffer) - ACount;
+  if Remaining > 0 then
+    Move(FBuffer[ACount], FBuffer[0], Remaining);
+  SetLength(FBuffer, Remaining);
+end;
+
+procedure TProtocolDecoder.Append(const AData: TBytes);
+var
+  PreviousLength: SizeInt;
+begin
+  if Length(AData) = 0 then
+    Exit;
+  if Length(FBuffer) + Length(AData) >
+    LETSASSIST_FRAME_HEADER_SIZE + LETSASSIST_MAX_PAYLOAD_SIZE then
+    raise EProtocolError.Create('Protocol receive buffer limit exceeded');
+  PreviousLength := Length(FBuffer);
+  SetLength(FBuffer, PreviousLength + Length(AData));
+  Move(AData[0], FBuffer[PreviousLength], Length(AData));
+end;
+
+procedure TProtocolDecoder.Clear;
+begin
+  SetLength(FBuffer, 0);
+end;
+
+function TProtocolDecoder.BufferedByteCount: SizeInt;
+begin
+  Result := Length(FBuffer);
+end;
+
+function TProtocolDecoder.TryReadFrame(out AFrame: TProtocolFrame): Boolean;
+var
+  MessageValue: Word;
+  PayloadLength: Cardinal;
+  TotalLength: QWord;
+begin
+  Result := False;
+  AFrame := Default(TProtocolFrame);
+  if Length(FBuffer) < LETSASSIST_FRAME_HEADER_SIZE then
+    Exit;
+
+  if not CompareMem(@FBuffer[0], @FRAME_MAGIC[0], Length(FRAME_MAGIC)) then
+    raise EProtocolError.Create('Invalid LetsAssist frame magic');
+
+  MessageValue := ReadUInt16BE(FBuffer, 6);
+  if not IsKnownMessageType(MessageValue) then
+    raise EProtocolError.CreateFmt('Unknown message type: %d', [MessageValue]);
+
+  PayloadLength := ReadUInt32BE(FBuffer, 8);
+  if PayloadLength > LETSASSIST_MAX_PAYLOAD_SIZE then
+    raise EProtocolError.CreateFmt('Payload exceeds %d bytes',
+      [LETSASSIST_MAX_PAYLOAD_SIZE]);
+  TotalLength := QWord(LETSASSIST_FRAME_HEADER_SIZE) + PayloadLength;
+  if QWord(Length(FBuffer)) < TotalLength then
+    Exit;
+
+  AFrame.Version.Major := FBuffer[4];
+  AFrame.Version.Minor := FBuffer[5];
+  AFrame.MessageType := TMessageType(MessageValue);
+  SetLength(AFrame.Payload, PayloadLength);
+  if PayloadLength > 0 then
+    Move(FBuffer[LETSASSIST_FRAME_HEADER_SIZE], AFrame.Payload[0],
+      PayloadLength);
+  RemovePrefix(TotalLength);
+  Result := True;
+end;
+
+function EncodeFrame(AMessageType: TMessageType;
+  const APayload: TBytes): TBytes;
+begin
+  Result := nil;
+  if Length(APayload) > LETSASSIST_MAX_PAYLOAD_SIZE then
+    raise EProtocolError.CreateFmt('Payload exceeds %d bytes',
+      [LETSASSIST_MAX_PAYLOAD_SIZE]);
+  SetLength(Result, LETSASSIST_FRAME_HEADER_SIZE + Length(APayload));
+  Move(FRAME_MAGIC[0], Result[0], Length(FRAME_MAGIC));
+  Result[4] := LETSASSIST_PROTOCOL_MAJOR;
+  Result[5] := LETSASSIST_PROTOCOL_MINOR;
+  WriteUInt16BE(Result, 6, Ord(AMessageType));
+  WriteUInt32BE(Result, 8, Length(APayload));
+  if Length(APayload) > 0 then
+    Move(APayload[0], Result[LETSASSIST_FRAME_HEADER_SIZE],
+      Length(APayload));
+end;
+
+function EncodeTextMessage(AMessageType: TMessageType;
+  const AText: UTF8String): TBytes;
+var
+  Payload: TBytes;
+begin
+  Result := nil;
+  SetLength(Payload, Length(AText));
+  if Length(AText) > 0 then
+    Move(AText[1], Payload[0], Length(AText));
+  Result := EncodeFrame(AMessageType, Payload);
+end;
+
+function EncodeProtocolVersion: TBytes;
+var
+  Payload: TBytes;
+begin
+  Result := nil;
+  SetLength(Payload, 2);
+  Payload[0] := LETSASSIST_PROTOCOL_MAJOR;
+  Payload[1] := LETSASSIST_PROTOCOL_MINOR;
+  Result := EncodeFrame(mtProtocolVersion, Payload);
+end;
+
+function EncodeNonceMessage(AMessageType: TMessageType;
+  ANonce: QWord): TBytes;
+var
+  Index: Integer;
+  Payload: TBytes;
+begin
+  Result := nil;
+  if not (AMessageType in [mtPing, mtPong]) then
+    raise EProtocolError.Create('Nonce payload is valid only for PING/PONG');
+  SetLength(Payload, SizeOf(ANonce));
+  for Index := 0 to 7 do
+    Payload[Index] := Byte(ANonce shr ((7 - Index) * 8));
+  Result := EncodeFrame(AMessageType, Payload);
+end;
+
+function DecodeTextPayload(const AFrame: TProtocolFrame): UTF8String;
+begin
+  SetLength(Result, Length(AFrame.Payload));
+  if Length(Result) > 0 then
+    Move(AFrame.Payload[0], Result[1], Length(Result));
+end;
+
+function DecodeProtocolVersion(
+  const AFrame: TProtocolFrame): TProtocolVersion;
+begin
+  if (AFrame.MessageType <> mtProtocolVersion) or
+    (Length(AFrame.Payload) <> 2) then
+    raise EProtocolError.Create('Invalid PROTOCOL_VERSION payload');
+  Result.Major := AFrame.Payload[0];
+  Result.Minor := AFrame.Payload[1];
+end;
+
+function DecodeNonce(const AFrame: TProtocolFrame): QWord;
+var
+  Index: Integer;
+begin
+  if not (AFrame.MessageType in [mtPing, mtPong]) or
+    (Length(AFrame.Payload) <> SizeOf(QWord)) then
+    raise EProtocolError.Create('Invalid PING/PONG payload');
+  Result := 0;
+  for Index := 0 to 7 do
+    Result := (Result shl 8) or AFrame.Payload[Index];
+end;
+
+function MessageTypeName(AMessageType: TMessageType): string;
+begin
+  case AMessageType of
+    mtHello:
+      Result := 'HELLO';
+    mtProtocolVersion:
+      Result := 'PROTOCOL_VERSION';
+    mtPing:
+      Result := 'PING';
+    mtPong:
+      Result := 'PONG';
+    mtDisconnect:
+      Result := 'DISCONNECT';
+  end;
+end;
+
+end.

@@ -1,0 +1,344 @@
+unit MainForm;
+
+{$mode objfpc}{$H+}
+{$interfaces corba}
+
+interface
+
+uses
+  Classes,
+  Controls,
+  ExtCtrls,
+  Forms,
+  LetsAssistLog,
+  LetsAssistProtocol,
+  LetsAssistSession,
+  MsQuicTransportWindows,
+  StdCtrls,
+  SysUtils;
+
+type
+  TUiEventKind = (
+    uekLog,
+    uekState,
+    uekMessage
+  );
+
+  TUiEvent = class
+  public
+    Detail: string;
+    EventKind: TUiEventKind;
+    LogLevel: TLogLevel;
+    MessageType: TMessageType;
+    SessionState: TSessionState;
+  end;
+
+  TUiEventQueue = class
+  private
+    FItems: TList;
+    FLock: TRTLCriticalSection;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure Enqueue(AEvent: TUiEvent);
+    function Dequeue: TUiEvent;
+  end;
+
+  TLetsAssistMainForm = class(TForm, ILogger, ILetsAssistSessionObserver)
+    ButtonConnect: TButton;
+    ButtonDisconnect: TButton;
+    ButtonListen: TButton;
+    ButtonPing: TButton;
+    EditCertificateSha1: TEdit;
+    EditExpectedSha256: TEdit;
+    EditHost: TEdit;
+    EditListenPort: TEdit;
+    EditRemotePort: TEdit;
+    GroupConnect: TGroupBox;
+    GroupReceive: TGroupBox;
+    LabelCertificateSha1: TLabel;
+    LabelExpectedSha256: TLabel;
+    LabelHost: TLabel;
+    LabelListenPort: TLabel;
+    LabelRemotePort: TLabel;
+    LabelStatus: TLabel;
+    MemoLog: TMemo;
+    TimerUi: TTimer;
+    procedure ButtonConnectClick(Sender: TObject);
+    procedure ButtonDisconnectClick(Sender: TObject);
+    procedure ButtonListenClick(Sender: TObject);
+    procedure ButtonPingClick(Sender: TObject);
+    procedure FormCreate(Sender: TObject);
+    procedure FormDestroy(Sender: TObject);
+    procedure TimerUiTimer(Sender: TObject);
+  private
+    FNextPingTick: QWord;
+    FQueue: TUiEventQueue;
+    FSession: TSessionController;
+    FSessionState: TSessionState;
+    FTransport: TMsQuicTransportWindows;
+    function ParsePort(const AValue, AFieldName: string): Word;
+    procedure DrainUiEvents;
+    procedure SendPing;
+    procedure UpdateButtons;
+  public
+    procedure Log(ALevel: TLogLevel; const AMessage: string);
+    procedure SessionStateChanged(AState: TSessionState;
+      const ADetail: string);
+    procedure SessionMessage(AMessageType: TMessageType;
+      const ADetail: string);
+  end;
+
+var
+  LetsAssistMainForm: TLetsAssistMainForm;
+
+implementation
+
+{$R *.lfm}
+
+const
+  HEARTBEAT_INTERVAL_MS = 5000;
+
+constructor TUiEventQueue.Create;
+begin
+  inherited Create;
+  InitCriticalSection(FLock);
+  FItems := TList.Create;
+end;
+
+destructor TUiEventQueue.Destroy;
+var
+  Index: Integer;
+begin
+  EnterCriticalSection(FLock);
+  try
+    for Index := 0 to FItems.Count - 1 do
+      TObject(FItems[Index]).Free;
+    FItems.Free;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+
+procedure TUiEventQueue.Enqueue(AEvent: TUiEvent);
+begin
+  EnterCriticalSection(FLock);
+  try
+    FItems.Add(AEvent);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+function TUiEventQueue.Dequeue: TUiEvent;
+begin
+  EnterCriticalSection(FLock);
+  try
+    if FItems.Count = 0 then
+      Exit(nil);
+    Result := TUiEvent(FItems[0]);
+    FItems.Delete(0);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TLetsAssistMainForm.FormCreate(Sender: TObject);
+var
+  LibraryName: string;
+  LocalName: UTF8String;
+begin
+  FQueue := TUiEventQueue.Create;
+  FSessionState := ssIdle;
+  EditHost.Text := '127.0.0.1';
+  EditListenPort.Text := '45820';
+  EditRemotePort.Text := '45820';
+  MemoLog.Clear;
+  TimerUi.Enabled := True;
+  LibraryName := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
+    'msquic.dll';
+  try
+    FTransport := TMsQuicTransportWindows.Create(Self, LibraryName);
+    LocalName := UTF8String(GetEnvironmentVariable('COMPUTERNAME'));
+    if LocalName = '' then
+      LocalName := 'LetsAssist-Windows';
+    FSession := TSessionController.Create(FTransport, Self, LocalName);
+    FSession.SetObserver(Self);
+    Log(llInfo, 'LetsAssist 0.1 ready; MsQuic loaded');
+  except
+    on E: Exception do
+      Log(llError, E.Message);
+  end;
+  UpdateButtons;
+end;
+
+procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
+begin
+  TimerUi.Enabled := False;
+  if Assigned(FSession) then
+    FSession.SetObserver(nil);
+  FSession.Free;
+  FTransport.Free;
+  DrainUiEvents;
+  FQueue.Free;
+end;
+
+function TLetsAssistMainForm.ParsePort(const AValue,
+  AFieldName: string): Word;
+var
+  Parsed: Integer;
+begin
+  Parsed := StrToInt(Trim(AValue));
+  if (Parsed < 1) or (Parsed > 65535) then
+    raise EConvertError.Create(AFieldName + ' must be between 1 and 65535');
+  Result := Parsed;
+end;
+
+procedure TLetsAssistMainForm.ButtonListenClick(Sender: TObject);
+begin
+  try
+    if not Assigned(FSession) then
+      raise Exception.Create('MsQuic transport is not available');
+    FSession.Listen(ParsePort(EditListenPort.Text, 'Listen port'),
+      EditCertificateSha1.Text);
+  except
+    on E: Exception do
+      Log(llError, E.Message);
+  end;
+end;
+
+procedure TLetsAssistMainForm.ButtonConnectClick(Sender: TObject);
+begin
+  try
+    if not Assigned(FSession) then
+      raise Exception.Create('MsQuic transport is not available');
+    if Trim(EditHost.Text) = '' then
+      raise EConvertError.Create('Remote host is required');
+    FSession.Connect(Trim(EditHost.Text),
+      ParsePort(EditRemotePort.Text, 'Remote port'),
+      EditExpectedSha256.Text);
+  except
+    on E: Exception do
+      Log(llError, E.Message);
+  end;
+end;
+
+procedure TLetsAssistMainForm.ButtonPingClick(Sender: TObject);
+begin
+  SendPing;
+end;
+
+procedure TLetsAssistMainForm.SendPing;
+begin
+  try
+    if not Assigned(FSession) then
+      raise Exception.Create('Session is not available');
+    FSession.Ping(GetTickCount64);
+    FNextPingTick := GetTickCount64 + HEARTBEAT_INTERVAL_MS;
+  except
+    on E: Exception do
+      Log(llError, E.Message);
+  end;
+end;
+
+procedure TLetsAssistMainForm.ButtonDisconnectClick(Sender: TObject);
+begin
+  if Assigned(FSession) then
+    FSession.Disconnect('User requested disconnect');
+end;
+
+procedure TLetsAssistMainForm.Log(ALevel: TLogLevel;
+  const AMessage: string);
+var
+  UiEvent: TUiEvent;
+begin
+  if not Assigned(FQueue) then
+    Exit;
+  UiEvent := TUiEvent.Create;
+  UiEvent.EventKind := uekLog;
+  UiEvent.LogLevel := ALevel;
+  UiEvent.Detail := AMessage;
+  FQueue.Enqueue(UiEvent);
+end;
+
+procedure TLetsAssistMainForm.SessionStateChanged(AState: TSessionState;
+  const ADetail: string);
+var
+  UiEvent: TUiEvent;
+begin
+  UiEvent := TUiEvent.Create;
+  UiEvent.EventKind := uekState;
+  UiEvent.SessionState := AState;
+  UiEvent.Detail := ADetail;
+  FQueue.Enqueue(UiEvent);
+end;
+
+procedure TLetsAssistMainForm.SessionMessage(AMessageType: TMessageType;
+  const ADetail: string);
+var
+  UiEvent: TUiEvent;
+begin
+  UiEvent := TUiEvent.Create;
+  UiEvent.EventKind := uekMessage;
+  UiEvent.MessageType := AMessageType;
+  UiEvent.Detail := ADetail;
+  FQueue.Enqueue(UiEvent);
+end;
+
+procedure TLetsAssistMainForm.DrainUiEvents;
+const
+  LOG_LEVEL_NAMES: array[TLogLevel] of string = (
+    'DEBUG', 'INFO', 'WARN', 'ERROR'
+  );
+var
+  UiEvent: TUiEvent;
+begin
+  if not Assigned(FQueue) then
+    Exit;
+  UiEvent := FQueue.Dequeue;
+  while Assigned(UiEvent) do
+  begin
+    case UiEvent.EventKind of
+      uekLog:
+        MemoLog.Lines.Add(FormatDateTime('hh:nn:ss.zzz', Now) + ' [' +
+          LOG_LEVEL_NAMES[UiEvent.LogLevel] + '] ' + UiEvent.Detail);
+      uekState:
+        begin
+          FSessionState := UiEvent.SessionState;
+          LabelStatus.Caption := 'Status: ' +
+            SessionStateName(UiEvent.SessionState) + ' - ' + UiEvent.Detail;
+          if UiEvent.SessionState = ssReady then
+            FNextPingTick := GetTickCount64 + HEARTBEAT_INTERVAL_MS;
+        end;
+      uekMessage:
+        MemoLog.Lines.Add(FormatDateTime('hh:nn:ss.zzz', Now) + ' [MESSAGE] ' +
+          MessageTypeName(UiEvent.MessageType) + ': ' + UiEvent.Detail);
+    end;
+    UiEvent.Free;
+    UiEvent := FQueue.Dequeue;
+  end;
+  UpdateButtons;
+end;
+
+procedure TLetsAssistMainForm.UpdateButtons;
+var
+  Available: Boolean;
+begin
+  Available := Assigned(FSession);
+  ButtonListen.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
+  ButtonConnect.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
+  ButtonPing.Enabled := Available and (FSessionState = ssReady);
+  ButtonDisconnect.Enabled := Available and
+    (FSessionState in [ssListening, ssConnecting, ssNegotiating, ssReady]);
+end;
+
+procedure TLetsAssistMainForm.TimerUiTimer(Sender: TObject);
+begin
+  DrainUiEvents;
+  if (FSessionState = ssReady) and (GetTickCount64 >= FNextPingTick) then
+    SendPing;
+end;
+
+end.

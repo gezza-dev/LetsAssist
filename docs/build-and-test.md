@@ -1,0 +1,100 @@
+# Build and test LetsAssist 0.1
+
+## Supported development environment
+
+- Windows 11 x64
+- Lazarus 4.8 in `C:\lazarus`
+- Free Pascal 3.2.2
+- Git for Windows
+- Visual Studio Build Tools 2022 with MSVC x64 and Windows SDK
+- PowerShell 5.1 or later
+
+MsQuic `2.5.8` is downloaded from the official NuGet feed. The package version and SHA-256 checksum are
+fixed in `dependencies/msquic.lock.json`. Dependency archives, native binaries, compiled units, and
+certificates are excluded from Git.
+
+## Complete build
+
+From the repository root:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
+```
+
+The command verifies and stages MsQuic, builds the Pascal unit tests and integration test, builds the
+independent C ABI oracle, and compiles the Lazarus application.
+
+Expected runtime files:
+
+```text
+artifacts\bin\LetsAssist.exe
+artifacts\bin\msquic.dll
+```
+
+## Complete automated test
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
+```
+
+The suite verifies:
+
+- protocol framing, partial input, all `0.1` message types, and invalid magic;
+- session negotiation and heartbeat with a mock transport;
+- Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
+- independent C ABI assertions against the official `msquic.h`;
+- a real MsQuic loopback connection using a temporary Schannel certificate;
+- certificate SHA-256 pin acceptance and mismatch rejection;
+- `HELLO`, `PROTOCOL_VERSION`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
+- Lazarus GUI startup and clean shutdown.
+
+The network test creates a one-day certificate in `Cert:\CurrentUser\My` and removes that exact
+certificate in a `finally` block.
+
+## Manual test on two LAN computers
+
+1. Build LetsAssist and copy `LetsAssist.exe` and `msquic.dll` together to both Windows 11 x64 systems.
+2. On the receiving computer, create a development certificate:
+
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass `
+     -File .\scripts\new-development-certificate.ps1
+   ```
+
+3. Copy the displayed values through a trusted out-of-band channel:
+   - paste `Listener SHA-1 thumbprint` into the receiving instance;
+   - paste `Client expected SHA-256` into the connecting instance.
+4. On the receiving computer, keep UDP port `45820` and select **Start listening**.
+5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, and expected SHA-256
+   fingerprint, then select **Connect**.
+6. Verify that both instances reach `Ready` and log `HELLO`, `PROTOCOL_VERSION`, `PING`, and `PONG`.
+7. Select **Disconnect** and verify that the peer logs `DISCONNECT` before returning to `Idle`.
+
+If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
+private networks. The application does not change firewall policy automatically:
+
+```powershell
+New-NetFirewallRule `
+  -DisplayName 'LetsAssist 0.1 QUIC development' `
+  -Direction Inbound `
+  -Action Allow `
+  -Protocol UDP `
+  -LocalPort 45820 `
+  -Profile Private `
+  -Program 'C:\full\path\to\LetsAssist.exe'
+```
+
+Remove that development rule when it is no longer needed:
+
+```powershell
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.1 QUIC development'
+```
+
+## Current limitations
+
+- Windows x64 and IPv4 only.
+- One active connection per process.
+- Manual certificate creation and out-of-band fingerprint exchange.
+- No user password, consent prompt, device identity, or unattended access.
+- No screen, audio, input, clipboard, file, VPN, relay, or rendezvous traffic.
+- No installer, code signing, release automation, or automatic firewall changes.

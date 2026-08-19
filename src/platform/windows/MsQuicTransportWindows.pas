@@ -1,0 +1,602 @@
+unit MsQuicTransportWindows;
+
+{$mode objfpc}{$H+}
+{$interfaces corba}
+
+interface
+
+uses
+  LetsAssistLog,
+  LetsAssistTransportIntf,
+  MsQuicApi,
+  MsQuicTypes,
+  SysUtils,
+  Windows;
+
+type
+  TMsQuicTransportWindows = class(TObject, ILetsAssistTransport)
+  private
+    FAlpn: TQuicBuffer;
+    FAlpnText: AnsiString;
+    FApi: PMsQuicApiTable;
+    FConfiguration: HQUIC;
+    FConnection: HQUIC;
+    FDisconnectRequested: Boolean;
+    FExpectedCertificateSha256: string;
+    FLibrary: TMsQuicLibrary;
+    FListener: HQUIC;
+    FLock: TRTLCriticalSection;
+    FLogger: ILogger;
+    FObserver: ILetsAssistTransportObserver;
+    FPendingSendCount: Integer;
+    FRegistration: HQUIC;
+    FShutdownEvent: THandle;
+    FState: TTransportState;
+    FStream: HQUIC;
+    FStreamStarted: Boolean;
+    FWaitingForPeerStream: Boolean;
+    procedure CheckStatus(const AOperation: string; AStatus: TQuicStatus);
+    procedure CloseSessionHandles;
+    procedure ConfigureCommon(out ASettings: TQuicSettings);
+    function HandleCertificateEvent(AConnection: HQUIC;
+      AEvent: PQuicConnectionEvent): TQuicStatus;
+    function HandleConnectionEvent(AConnection: HQUIC;
+      AEvent: PQuicConnectionEvent): TQuicStatus;
+    function HandleListenerEvent(AEvent: PQuicListenerEvent): TQuicStatus;
+    function HandleStreamEvent(AStream: HQUIC;
+      AEvent: PQuicStreamEvent): TQuicStatus;
+    procedure NotifyData(const AData: TBytes);
+    procedure SetState(AState: TTransportState; const ADetail: string);
+  public
+    constructor Create(ALogger: ILogger; const ALibraryName: string);
+    destructor Destroy; override;
+    procedure SetObserver(AObserver: ILetsAssistTransportObserver);
+    procedure StartListener(APort: Word; const ACertificateSha1: string);
+    procedure Connect(const AHost: string; APort: Word;
+      const AExpectedCertificateSha256: string);
+    procedure Send(const AData: TBytes);
+    procedure Disconnect;
+    procedure Stop;
+    function State: TTransportState;
+  end;
+
+implementation
+
+uses
+  ctypes,
+  WindowsCertificate;
+
+const
+  ALPN_VALUE = 'letsassist-0.1';
+  HANDSHAKE_TIMEOUT_MS = 10000;
+  IDLE_TIMEOUT_MS = 30000;
+  SHUTDOWN_WAIT_MS = 5000;
+
+type
+  PSendContext = ^TSendContext;
+  TSendContext = record
+    Buffer: TQuicBuffer;
+    Data: TBytes;
+  end;
+
+function ListenerCallback(AListener: HQUIC; AContext: Pointer;
+  AEvent: Pointer): TQuicStatus; cdecl;
+begin
+  Result := TMsQuicTransportWindows(AContext).HandleListenerEvent(
+    PQuicListenerEvent(AEvent));
+end;
+
+function ConnectionCallback(AConnection: HQUIC; AContext: Pointer;
+  AEvent: Pointer): TQuicStatus; cdecl;
+begin
+  Result := TMsQuicTransportWindows(AContext).HandleConnectionEvent(
+    AConnection, PQuicConnectionEvent(AEvent));
+end;
+
+function StreamCallback(AStream: HQUIC; AContext: Pointer;
+  AEvent: Pointer): TQuicStatus; cdecl;
+begin
+  Result := TMsQuicTransportWindows(AContext).HandleStreamEvent(AStream,
+    PQuicStreamEvent(AEvent));
+end;
+
+constructor TMsQuicTransportWindows.Create(ALogger: ILogger;
+  const ALibraryName: string);
+begin
+  inherited Create;
+  InitCriticalSection(FLock);
+  FShutdownEvent := CreateEvent(nil, True, False, nil);
+  if FShutdownEvent = 0 then
+    RaiseLastOSError;
+  FLogger := ALogger;
+  FLibrary := TMsQuicLibrary.Create;
+  try
+    FLibrary.Load(ALibraryName);
+    FApi := FLibrary.ApiTable;
+    FRegistration := FLibrary.OpenRegistration('LetsAssist');
+    FState := tsIdle;
+  except
+    FLibrary.Free;
+    FLibrary := nil;
+    CloseHandle(FShutdownEvent);
+    FShutdownEvent := 0;
+    DoneCriticalSection(FLock);
+    raise;
+  end;
+end;
+
+destructor TMsQuicTransportWindows.Destroy;
+begin
+  FObserver := nil;
+  Stop;
+  if Assigned(FLibrary) then
+  begin
+    FLibrary.CloseRegistration(FRegistration);
+    FLibrary.Free;
+  end;
+  if FShutdownEvent <> 0 then
+    CloseHandle(FShutdownEvent);
+  DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+
+procedure TMsQuicTransportWindows.CheckStatus(const AOperation: string;
+  AStatus: TQuicStatus);
+begin
+  if QuicFailed(AStatus) then
+    raise EMsQuic.CreateFmt('%s failed: 0x%.8x', [AOperation, AStatus]);
+end;
+
+procedure TMsQuicTransportWindows.SetObserver(
+  AObserver: ILetsAssistTransportObserver);
+begin
+  EnterCriticalSection(FLock);
+  try
+    FObserver := AObserver;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TMsQuicTransportWindows.SetState(AState: TTransportState;
+  const ADetail: string);
+var
+  Observer: ILetsAssistTransportObserver;
+begin
+  EnterCriticalSection(FLock);
+  try
+    FState := AState;
+    Observer := FObserver;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if Assigned(FLogger) then
+    FLogger.Log(llInfo, TransportStateName(AState) + ': ' + ADetail);
+  if Assigned(Observer) then
+    Observer.TransportStateChanged(AState, ADetail);
+end;
+
+procedure TMsQuicTransportWindows.NotifyData(const AData: TBytes);
+var
+  Observer: ILetsAssistTransportObserver;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Observer := FObserver;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if Assigned(Observer) then
+    Observer.TransportDataReceived(AData);
+end;
+
+procedure TMsQuicTransportWindows.ConfigureCommon(
+  out ASettings: TQuicSettings);
+begin
+  FAlpnText := ALPN_VALUE;
+  FAlpn.Length := Length(FAlpnText);
+  FAlpn.Buffer := @FAlpnText[1];
+  ASettings := Default(TQuicSettings);
+  ASettings.IsSetFlags := QUIC_SETTINGS_IS_SET_HANDSHAKE_IDLE_TIMEOUT or
+    QUIC_SETTINGS_IS_SET_IDLE_TIMEOUT or
+    QUIC_SETTINGS_IS_SET_PEER_BIDI_STREAM_COUNT;
+  ASettings.HandshakeIdleTimeoutMs := HANDSHAKE_TIMEOUT_MS;
+  ASettings.IdleTimeoutMs := IDLE_TIMEOUT_MS;
+  ASettings.PeerBidiStreamCount := 1;
+end;
+
+procedure ParseSha1(const AValue: string; out AHash: TQuicCertificateHash);
+var
+  Index: Integer;
+  Normalized: string;
+begin
+  Normalized := NormalizeCertificateFingerprint(AValue, SizeOf(AHash.ShaHash));
+  for Index := Low(AHash.ShaHash) to High(AHash.ShaHash) do
+    AHash.ShaHash[Index] := StrToInt('$' + Copy(Normalized,
+      Index * 2 + 1, 2));
+end;
+
+procedure TMsQuicTransportWindows.StartListener(APort: Word;
+  const ACertificateSha1: string);
+var
+  AddressLength: cuint32;
+  CertificateHash: TQuicCertificateHash;
+  Credentials: TQuicCredentialConfig;
+  LocalAddress: TQuicAddr;
+  Settings: TQuicSettings;
+begin
+  Stop;
+  try
+    ConfigureCommon(Settings);
+    CheckStatus('ConfigurationOpen', FApi^.ConfigurationOpen(FRegistration,
+      @FAlpn, 1, @Settings, SizeOf(Settings), nil, FConfiguration));
+
+    ParseSha1(ACertificateSha1, CertificateHash);
+    Credentials := Default(TQuicCredentialConfig);
+    Credentials.CredentialType := QUIC_CREDENTIAL_TYPE_CERTIFICATE_HASH;
+    Credentials.Flags := QUIC_CREDENTIAL_FLAG_NONE;
+    Credentials.Certificate := @CertificateHash;
+    CheckStatus('ConfigurationLoadCredential',
+      FApi^.ConfigurationLoadCredential(FConfiguration, @Credentials));
+
+    CheckStatus('ListenerOpen', FApi^.ListenerOpen(FRegistration,
+      Pointer(@ListenerCallback), Self, FListener));
+    LocalAddress := Default(TQuicAddr);
+    LocalAddress.Family := QUIC_ADDRESS_FAMILY_INET;
+    QuicAddrSetPort(LocalAddress, APort);
+    CheckStatus('ListenerStart', FApi^.ListenerStart(FListener, @FAlpn, 1,
+      @LocalAddress));
+
+    AddressLength := SizeOf(LocalAddress);
+    CheckStatus('Get listener address', FApi^.GetParam(FListener,
+      QUIC_PARAM_LISTENER_LOCAL_ADDRESS, AddressLength, @LocalAddress));
+    SetState(tsListening, Format('UDP port %d',
+      [QuicAddrGetPort(LocalAddress)]));
+  except
+    on E: Exception do
+    begin
+      CloseSessionHandles;
+      SetState(tsFailed, E.Message);
+      raise;
+    end;
+  end;
+end;
+
+procedure TMsQuicTransportWindows.Connect(const AHost: string; APort: Word;
+  const AExpectedCertificateSha256: string);
+var
+  Credentials: TQuicCredentialConfig;
+  HostUtf8: UTF8String;
+  Settings: TQuicSettings;
+begin
+  Stop;
+  try
+    FExpectedCertificateSha256 := NormalizeCertificateFingerprint(
+      AExpectedCertificateSha256, 32);
+    ConfigureCommon(Settings);
+    CheckStatus('ConfigurationOpen', FApi^.ConfigurationOpen(FRegistration,
+      @FAlpn, 1, @Settings, SizeOf(Settings), nil, FConfiguration));
+
+    Credentials := Default(TQuicCredentialConfig);
+    Credentials.CredentialType := QUIC_CREDENTIAL_TYPE_NONE;
+    Credentials.Flags := QUIC_CREDENTIAL_FLAG_CLIENT or
+      QUIC_CREDENTIAL_FLAG_INDICATE_CERTIFICATE_RECEIVED or
+      QUIC_CREDENTIAL_FLAG_DEFER_CERTIFICATE_VALIDATION;
+    CheckStatus('ConfigurationLoadCredential',
+      FApi^.ConfigurationLoadCredential(FConfiguration, @Credentials));
+    CheckStatus('ConnectionOpen', FApi^.ConnectionOpen(FRegistration,
+      Pointer(@ConnectionCallback), Self, FConnection));
+    ResetEvent(FShutdownEvent);
+    HostUtf8 := UTF8String(AHost);
+    SetState(tsConnecting, Format('%s:%d', [AHost, APort]));
+    CheckStatus('ConnectionStart', FApi^.ConnectionStart(FConnection,
+      FConfiguration, QUIC_ADDRESS_FAMILY_INET, PAnsiChar(HostUtf8), APort));
+  except
+    on E: Exception do
+    begin
+      CloseSessionHandles;
+      SetState(tsFailed, E.Message);
+      raise;
+    end;
+  end;
+end;
+
+function TMsQuicTransportWindows.HandleListenerEvent(
+  AEvent: PQuicListenerEvent): TQuicStatus;
+begin
+  Result := QUIC_STATUS_SUCCESS;
+  if AEvent^.EventType <> QUIC_LISTENER_EVENT_NEW_CONNECTION then
+    Exit;
+  if Assigned(FConnection) then
+  begin
+    FApi^.ConnectionShutdown(AEvent^.Connection,
+      QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 1);
+    Exit;
+  end;
+  FConnection := AEvent^.Connection;
+  FWaitingForPeerStream := True;
+  ResetEvent(FShutdownEvent);
+  FApi^.SetCallbackHandler(FConnection, Pointer(@ConnectionCallback), Self);
+  Result := FApi^.ConnectionSetConfiguration(FConnection, FConfiguration);
+  if QuicFailed(Result) then
+    SetState(tsFailed, Format('ConnectionSetConfiguration failed: 0x%.8x',
+      [Result]));
+end;
+
+function TMsQuicTransportWindows.HandleCertificateEvent(AConnection: HQUIC;
+  AEvent: PQuicConnectionEvent): TQuicStatus;
+var
+  ActualFingerprint: string;
+  Accepted: Boolean;
+  CompletionStatus: TQuicStatus;
+begin
+  try
+    ActualFingerprint := CertificateSha256Hex(AEvent^.EventPointer);
+    Accepted := SameText(ActualFingerprint, FExpectedCertificateSha256);
+    if Assigned(FLogger) then
+      if Accepted then
+        FLogger.Log(llDebug, 'Peer certificate fingerprint accepted')
+      else
+        FLogger.Log(llWarning, 'Peer certificate fingerprint rejected');
+  except
+    on E: Exception do
+    begin
+      Accepted := False;
+      if Assigned(FLogger) then
+        FLogger.Log(llError, 'Certificate validation failed: ' + E.Message);
+    end;
+  end;
+  if Accepted then
+    CompletionStatus := FApi^.ConnectionCertificateValidationComplete(
+      AConnection, 1, QUIC_TLS_ALERT_CODE_SUCCESS)
+  else
+    CompletionStatus := FApi^.ConnectionCertificateValidationComplete(
+      AConnection, 0, QUIC_TLS_ALERT_CODE_BAD_CERTIFICATE);
+  if QuicFailed(CompletionStatus) then
+    SetState(tsFailed, Format('Certificate validation completion failed: 0x%.8x',
+      [CompletionStatus]));
+  if not Accepted then
+    SetState(tsFailed, 'Peer certificate fingerprint mismatch');
+  Result := QUIC_STATUS_PENDING;
+end;
+
+function TMsQuicTransportWindows.HandleConnectionEvent(AConnection: HQUIC;
+  AEvent: PQuicConnectionEvent): TQuicStatus;
+var
+  ShutdownStatus: TQuicStatus;
+begin
+  Result := QUIC_STATUS_SUCCESS;
+  if Assigned(FLogger) then
+    FLogger.Log(llDebug, Format('MsQuic connection event %d',
+      [AEvent^.EventType]));
+  case AEvent^.EventType of
+    QUIC_CONNECTION_EVENT_CONNECTED:
+      if not FWaitingForPeerStream then
+      begin
+        Result := FApi^.StreamOpen(AConnection, QUIC_STREAM_OPEN_FLAG_NONE,
+          Pointer(@StreamCallback), Self, FStream);
+        if QuicFailed(Result) then
+          SetState(tsFailed, Format('StreamOpen failed: 0x%.8x', [Result]))
+        else
+        begin
+          FStreamStarted := False;
+          SetState(tsConnected, 'QUIC/TLS connected; certificate pinned');
+        end;
+      end;
+    QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT:
+      begin
+        ShutdownStatus := PQuicStatus(PByte(AEvent) + 8)^;
+        SetState(tsDisconnecting, Format(
+          'Transport initiated shutdown: 0x%.8x', [ShutdownStatus]));
+      end;
+    QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_PEER:
+      SetState(tsDisconnecting, 'Peer initiated shutdown');
+    QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE:
+      begin
+        SetEvent(FShutdownEvent);
+        SetState(tsIdle, 'Connection closed');
+      end;
+    QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED:
+      if FWaitingForPeerStream then
+      begin
+        FStream := HQUIC(AEvent^.EventPointer);
+        FStreamStarted := True;
+        FWaitingForPeerStream := False;
+        FApi^.SetCallbackHandler(FStream, Pointer(@StreamCallback), Self);
+        SetState(tsConnected, 'QUIC/TLS peer connected');
+      end;
+    QUIC_CONNECTION_EVENT_PEER_CERTIFICATE_RECEIVED:
+      Result := HandleCertificateEvent(AConnection, AEvent);
+  end;
+end;
+
+function TMsQuicTransportWindows.HandleStreamEvent(AStream: HQUIC;
+  AEvent: PQuicStreamEvent): TQuicStatus;
+var
+  Buffer: PQuicBuffer;
+  BufferIndex: cuint32;
+  Data: TBytes;
+  Offset: SizeInt;
+  RequestShutdown: Boolean;
+  SendContext: PSendContext;
+begin
+  Result := QUIC_STATUS_SUCCESS;
+  case AEvent^.EventType of
+    QUIC_STREAM_EVENT_RECEIVE:
+      begin
+        if AEvent^.ReceiveData.TotalBufferLength > High(SizeInt) then
+        begin
+          SetState(tsFailed, 'Received QUIC segment is too large');
+          Exit;
+        end;
+        SetLength(Data, AEvent^.ReceiveData.TotalBufferLength);
+        Buffer := AEvent^.ReceiveData.Buffers;
+        Offset := 0;
+        for BufferIndex := 0 to AEvent^.ReceiveData.BufferCount - 1 do
+        begin
+          if Buffer^.Length > 0 then
+          begin
+            Move(Buffer^.Buffer^, Data[Offset], Buffer^.Length);
+            Inc(Offset, Buffer^.Length);
+          end;
+          Inc(Buffer);
+        end;
+        NotifyData(Data);
+      end;
+    QUIC_STREAM_EVENT_SEND_COMPLETE:
+      begin
+        SendContext := PSendContext(PPointer(PByte(AEvent) + 16)^);
+        if Assigned(SendContext) then
+          Dispose(SendContext);
+        RequestShutdown := False;
+        EnterCriticalSection(FLock);
+        try
+          if FPendingSendCount > 0 then
+            Dec(FPendingSendCount);
+          RequestShutdown := FDisconnectRequested and
+            (FPendingSendCount = 0) and Assigned(FConnection);
+        finally
+          LeaveCriticalSection(FLock);
+        end;
+        if RequestShutdown then
+          FApi^.ConnectionShutdown(FConnection,
+            QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
+      end;
+    QUIC_STREAM_EVENT_PEER_SEND_ABORTED:
+      SetState(tsDisconnecting, 'Peer aborted the application stream');
+  end;
+end;
+
+procedure TMsQuicTransportWindows.Send(const AData: TBytes);
+var
+  Flags: cuint32;
+  SendContext: PSendContext;
+  Status: TQuicStatus;
+  Stream: HQUIC;
+begin
+  if Length(AData) = 0 then
+    Exit;
+  EnterCriticalSection(FLock);
+  try
+    Stream := FStream;
+    if not Assigned(Stream) then
+      raise EMsQuic.Create('The QUIC stream is not ready');
+    if FStreamStarted then
+      Flags := QUIC_SEND_FLAG_NONE
+    else
+    begin
+      Flags := QUIC_SEND_FLAG_START;
+      FStreamStarted := True;
+    end;
+    Inc(FPendingSendCount);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+
+  New(SendContext);
+  SendContext^.Data := Copy(AData);
+  SendContext^.Buffer.Length := Length(SendContext^.Data);
+  SendContext^.Buffer.Buffer := @SendContext^.Data[0];
+  Status := FApi^.StreamSend(Stream, @SendContext^.Buffer, 1, Flags,
+    SendContext);
+  if QuicFailed(Status) then
+  begin
+    EnterCriticalSection(FLock);
+    try
+      Dec(FPendingSendCount);
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+    Dispose(SendContext);
+    SetState(tsFailed, Format('StreamSend failed: 0x%.8x', [Status]));
+    raise EMsQuic.CreateFmt('StreamSend failed: 0x%.8x', [Status]);
+  end;
+end;
+
+procedure TMsQuicTransportWindows.Disconnect;
+var
+  ShutdownNow: Boolean;
+begin
+  if Assigned(FConnection) then
+  begin
+    SetState(tsDisconnecting, 'Local disconnect requested');
+    EnterCriticalSection(FLock);
+    try
+      FDisconnectRequested := True;
+      ShutdownNow := FPendingSendCount = 0;
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+    if ShutdownNow then
+      FApi^.ConnectionShutdown(FConnection,
+        QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
+  end;
+end;
+
+procedure TMsQuicTransportWindows.CloseSessionHandles;
+begin
+  if Assigned(FListener) then
+  begin
+    FApi^.ListenerStop(FListener);
+    FApi^.ListenerClose(FListener);
+    FListener := nil;
+  end;
+  if Assigned(FStream) then
+  begin
+    FApi^.StreamClose(FStream);
+    FStream := nil;
+  end;
+  if Assigned(FConnection) then
+  begin
+    FApi^.ConnectionClose(FConnection);
+    FConnection := nil;
+  end;
+  if Assigned(FConfiguration) then
+  begin
+    FApi^.ConfigurationClose(FConfiguration);
+    FConfiguration := nil;
+  end;
+  FStreamStarted := False;
+  FWaitingForPeerStream := False;
+  FDisconnectRequested := False;
+  FPendingSendCount := 0;
+  FExpectedCertificateSha256 := '';
+  FAlpn.Buffer := nil;
+  FAlpn.Length := 0;
+  FAlpnText := '';
+end;
+
+procedure TMsQuicTransportWindows.Stop;
+var
+  Connection: HQUIC;
+  CurrentState: TTransportState;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Connection := FConnection;
+    CurrentState := FState;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if Assigned(Connection) and not (CurrentState in [tsIdle, tsFailed]) then
+  begin
+    FApi^.ConnectionShutdown(Connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE,
+      0);
+    WaitForSingleObject(FShutdownEvent, SHUTDOWN_WAIT_MS);
+  end;
+  CloseSessionHandles;
+  if FState <> tsIdle then
+    SetState(tsIdle, 'Transport stopped');
+end;
+
+function TMsQuicTransportWindows.State: TTransportState;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FState;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+end.

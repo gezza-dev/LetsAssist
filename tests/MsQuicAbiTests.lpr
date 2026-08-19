@@ -1,0 +1,68 @@
+program MsQuicAbiTests;
+
+{$mode objfpc}{$H+}
+
+uses
+  MsQuicApi,
+  MsQuicTypes,
+  SysUtils;
+
+procedure Check(ACondition: Boolean; const AMessage: string);
+begin
+  if not ACondition then
+    raise Exception.Create(AMessage);
+end;
+
+procedure Run(const ALibraryName: string);
+var
+  LibraryInstance: TMsQuicLibrary;
+  Registration: HQUIC;
+begin
+  Check(SizeOf(Pointer) = 8, 'The 0.1 Windows build requires x64');
+  Check(SizeOf(TQuicStatus) = 4, 'TQuicStatus size mismatch');
+  Check(SizeOf(TQuicRegistrationConfig) = 16,
+    'TQuicRegistrationConfig size mismatch');
+  Check(SizeOf(TQuicBuffer) = 16, 'TQuicBuffer size mismatch');
+  Check(SizeOf(TQuicCertificateHash) = 20,
+    'TQuicCertificateHash size mismatch');
+  Check(SizeOf(TQuicCredentialConfig) = 56,
+    'TQuicCredentialConfig size mismatch');
+  Check(SizeOf(TMsQuicApiTable) = 256, 'TMsQuicApiTable size mismatch');
+
+  LibraryInstance := TMsQuicLibrary.Create;
+  Registration := nil;
+  try
+    LibraryInstance.Load(ALibraryName);
+    Check(Assigned(LibraryInstance.ApiTable), 'MsQuic API table is nil');
+    Registration := LibraryInstance.OpenRegistration('LetsAssistAbiTest');
+    Check(Assigned(Registration), 'MsQuic registration is nil');
+    LibraryInstance.CloseRegistration(Registration);
+  finally
+    if Assigned(Registration) then
+      LibraryInstance.CloseRegistration(Registration);
+    LibraryInstance.Free;
+  end;
+
+  WriteLn('Pointer size: ', SizeOf(Pointer));
+  WriteLn('API table size: ', SizeOf(TMsQuicApiTable));
+  WriteLn('MsQuic API v2: OK');
+  WriteLn('Registration open/close: OK');
+  WriteLn('LetsAssist MsQuic Pascal ABI checks: OK');
+end;
+
+begin
+  if ParamCount <> 1 then
+  begin
+    WriteLn(StdErr, 'Usage: MsQuicAbiTests <msquic-library>');
+    Halt(2);
+  end;
+  try
+    Run(ParamStr(1));
+  except
+    on E: Exception do
+    begin
+      WriteLn(StdErr, E.ClassName, ': ', E.Message);
+      Halt(1);
+    end;
+  end;
+end.

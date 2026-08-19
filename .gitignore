@@ -1,0 +1,40 @@
+# Lazarus and Free Pascal build products
+*.a
+*.compiled
+*.dbg
+*.exe
+*.log
+*.o
+*.obj
+*.or
+*.pdb
+*.ppu
+*.res
+*.rst
+*.s
+*.bak
+*.lps
+*.lpi.bak
+*.pas.bak
+lib/
+
+# Local build and dependency artifacts
+artifacts/
+build/
+
+# Local certificates and credentials
+*.cer
+*.crt
+*.key
+*.p12
+*.pfx
+*.pem
+*.secret
+.env
+.env.*
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

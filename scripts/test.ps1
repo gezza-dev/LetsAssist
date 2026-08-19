@@ -1,0 +1,10 @@
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+
+& "$PSScriptRoot\test-core.ps1"
+& "$PSScriptRoot\test-network.ps1"
+& "$PSScriptRoot\test-app.ps1"
+
+Write-Host 'LetsAssist 0.1 tests: OK'
