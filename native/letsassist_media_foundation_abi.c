@@ -48,6 +48,7 @@ _Static_assert(SLOT(IMFSampleVtbl, AddBuffer) == 42,
 
 int main(void) {
     HRESULT status;
+    IMFTransform *decoder = NULL;
     IMFTransform *transform = NULL;
 
     status = CoInitializeEx(NULL, COINIT_MULTITHREADED);
@@ -58,6 +59,16 @@ int main(void) {
     status = MFStartup(MF_VERSION, MFSTARTUP_FULL);
     if (FAILED(status)) {
         fprintf(stderr, "MFStartup failed: 0x%08lX\n", (unsigned long)status);
+        CoUninitialize();
+        return 1;
+    }
+    status = CoCreateInstance(&CLSID_CMSH264DecoderMFT, NULL,
+        CLSCTX_INPROC_SERVER, &IID_IMFTransform, (void **)&decoder);
+    if (FAILED(status)) {
+        fprintf(stderr, "H.264 decoder activation failed: 0x%08lX\n",
+            (unsigned long)status);
+        IMFTransform_Release(transform);
+        MFShutdown();
         CoUninitialize();
         return 1;
     }
@@ -80,6 +91,7 @@ int main(void) {
         SLOT(IMFTransformVtbl, ProcessInput),
         SLOT(IMFTransformVtbl, ProcessOutput));
     print_guid("CLSID_CMSH264EncoderMFT", &CLSID_CMSH264EncoderMFT);
+    print_guid("CLSID_CMSH264DecoderMFT", &CLSID_CMSH264DecoderMFT);
     print_guid("MFMediaType_Video", &MFMediaType_Video);
     print_guid("MFVideoFormat_NV12", &MFVideoFormat_NV12);
     print_guid("MFVideoFormat_H264", &MFVideoFormat_H264);
@@ -93,6 +105,7 @@ int main(void) {
     print_guid("MF_MT_DEFAULT_STRIDE", &MF_MT_DEFAULT_STRIDE);
     print_guid("MFSampleExtension_CleanPoint", &MFSampleExtension_CleanPoint);
 
+    IMFTransform_Release(decoder);
     IMFTransform_Release(transform);
     MFShutdown();
     CoUninitialize();

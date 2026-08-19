@@ -266,7 +266,7 @@ begin
       FCrypto, FTransport);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.2.8 ready; framed QUIC video pipeline loaded');
+      'LetsAssist 0.2.9 ready; Media Foundation H.264 decoder loaded');
   except
     on E: Exception do
       Log(llError, E.Message);

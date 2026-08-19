@@ -53,6 +53,14 @@ begin
       'IMFTransform.GetStreamCount');
     Check((InputStreams = 1) and (OutputStreams = 1),
       'H.264 encoder stream count is not 1 input / 1 output');
+    Transform := nil;
+    CheckHResult(CoCreateInstance(CLSID_CMSH264DecoderMFT, nil,
+      CLSCTX_INPROC_SERVER, IMFTransform, Transform),
+      'CoCreateInstance(CMSH264DecoderMFT)');
+    CheckHResult(Transform.GetStreamCount(InputStreams, OutputStreams),
+      'Decoder IMFTransform.GetStreamCount');
+    Check((InputStreams = 1) and (OutputStreams = 1),
+      'H.264 decoder stream count is not 1 input / 1 output');
     WriteLn('LetsAssist Media Foundation Pascal binding: OK');
   finally
     Transform := nil;

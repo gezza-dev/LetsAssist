@@ -6,6 +6,10 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $fpc = 'C:\lazarus\fpc\3.2.2\bin\x86_64-win64\fpc.exe'
 $binaryRoot = Join-Path $projectRoot 'artifacts\bin'
 $unitRoot = Join-Path $projectRoot 'artifacts\units'
+$commonUnits = Join-Path $projectRoot 'src\common'
+$protocolUnits = Join-Path $projectRoot 'src\protocol'
+$securityUnits = Join-Path $projectRoot 'src\security'
+$sessionUnits = Join-Path $projectRoot 'src\session'
 
 if (-not (Test-Path -LiteralPath $fpc -PathType Leaf)) {
     throw "Free Pascal compiler not found: $fpc"
@@ -22,6 +26,10 @@ if ($LASTEXITCODE -ne 0) {
     '-Sh' `
     "-Fu$(Join-Path $projectRoot 'src\capture')" `
     "-Fu$(Join-Path $projectRoot 'src\video')" `
+    "-Fu$commonUnits" `
+    "-Fu$protocolUnits" `
+    "-Fu$securityUnits" `
+    "-Fu$sessionUnits" `
     "-FU$unitRoot" `
     "-FE$binaryRoot" `
     (Join-Path $projectRoot 'tests\VideoEncodingTests.lpr')
@@ -58,6 +66,10 @@ if ($LASTEXITCODE -ne 0) {
     "-Fu$(Join-Path $projectRoot 'src\capture')" `
     "-Fu$(Join-Path $projectRoot 'src\video')" `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-Fu$commonUnits" `
+    "-Fu$protocolUnits" `
+    "-Fu$securityUnits" `
+    "-Fu$sessionUnits" `
     "-FU$unitRoot" `
     "-FE$binaryRoot" `
     (Join-Path $projectRoot 'tests\MediaFoundationH264Tests.lpr')

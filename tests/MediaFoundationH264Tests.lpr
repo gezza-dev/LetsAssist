@@ -6,10 +6,13 @@ program MediaFoundationH264Tests;
 uses
   LetsAssistCaptureIntf,
   LetsAssistCaptureWorker,
+  LetsAssistVideoDecoderIntf,
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoEncodingPipeline,
   LetsAssistVideoProtocol,
+  LetsAssistVideoSessionPipeline,
   SysUtils,
+  WindowsMediaFoundationH264Decoder,
   WindowsMediaFoundationH264Encoder;
 
 type
@@ -35,6 +38,32 @@ type
     FKeyFrames: Cardinal;
   public
     procedure ConsumePacket(const APacket: TEncodedVideoPacket);
+  end;
+
+  TDecodedFrameCollector = class(TInterfacedObject, IDecodedVideoFrameSink)
+  public
+    Bytes: QWord;
+    Frames: Cardinal;
+    LastTimestamp: QWord;
+    procedure ConsumeDecodedFrame(const AFrame: TDecodedVideoFrame);
+  end;
+
+  TDecodePacketSink = class(TInterfacedObject, IEncodedVideoPacketSink)
+  private
+    FDecoder: IVideoDecoder;
+    FFrameSink: IDecodedVideoFrameSink;
+  public
+    constructor Create(const ADecoder: IVideoDecoder;
+      const AFrameSink: IDecodedVideoFrameSink);
+    procedure ConsumePacket(const APacket: TEncodedVideoPacket);
+  end;
+
+  TDirectReceiveWireSink = class(TInterfacedObject, IVideoWireSink)
+  private
+    FPipeline: TSessionVideoReceivePipeline;
+  public
+    constructor Create(APipeline: TSessionVideoReceivePipeline);
+    procedure ConsumeVideoWireData(const AData: TBytes);
   end;
 
   TParsingVideoWireSink = class(TInterfacedObject, IVideoWireSink)
@@ -121,6 +150,49 @@ begin
   end;
   if vpfKeyFrame in APacket.Flags then
     Inc(FKeyFrames);
+end;
+
+procedure TDecodedFrameCollector.ConsumeDecodedFrame(
+  const AFrame: TDecodedVideoFrame);
+begin
+  ValidateDecodedVideoFrame(AFrame);
+  if (AFrame.Width <> 320) or (AFrame.Height <> 240) or
+    (AFrame.Stride <> 1280) then
+    raise Exception.Create('Media Foundation decoded frame geometry mismatch');
+  if AFrame.Pixels[3] <> $FF then
+    raise Exception.Create('Media Foundation decoded BGRA alpha is invalid');
+  Inc(Frames);
+  Inc(Bytes, Length(AFrame.Pixels));
+  LastTimestamp := AFrame.TimestampMilliseconds;
+end;
+
+constructor TDecodePacketSink.Create(const ADecoder: IVideoDecoder;
+  const AFrameSink: IDecodedVideoFrameSink);
+begin
+  inherited Create;
+  FDecoder := ADecoder;
+  FFrameSink := AFrameSink;
+end;
+
+procedure TDecodePacketSink.ConsumePacket(
+  const APacket: TEncodedVideoPacket);
+begin
+  if vpfEndOfStream in APacket.Flags then
+    FDecoder.Drain(FFrameSink)
+  else
+    FDecoder.DecodePacket(APacket, FFrameSink);
+end;
+
+constructor TDirectReceiveWireSink.Create(
+  APipeline: TSessionVideoReceivePipeline);
+begin
+  inherited Create;
+  FPipeline := APipeline;
+end;
+
+procedure TDirectReceiveWireSink.ConsumeVideoWireData(const AData: TBytes);
+begin
+  FPipeline.VideoTransportDataReceived(AData);
 end;
 
 constructor TParsingVideoWireSink.Create;
@@ -297,6 +369,109 @@ begin
   end;
 end;
 
+procedure RunEncodeDecode;
+var
+  Configuration: TVideoEncoderConfiguration;
+  Decoder: IVideoDecoder;
+  Encoder: IVideoEncoder;
+  Frame: TCaptureFrame;
+  FrameCollector: TDecodedFrameCollector;
+  FrameNumber: Cardinal;
+  FrameSink: IDecodedVideoFrameSink;
+  PacketSink: IEncodedVideoPacketSink;
+begin
+  Configuration := DefaultH264EncoderConfiguration(320, 240, 30, 500000);
+  Encoder := TWindowsMediaFoundationH264Encoder.Create;
+  Decoder := TWindowsMediaFoundationH264Decoder.Create;
+  FrameCollector := TDecodedFrameCollector.Create;
+  FrameSink := FrameCollector;
+  PacketSink := TDecodePacketSink.Create(Decoder, FrameSink);
+  try
+    Encoder.Configure(Configuration);
+    Decoder.Configure(Configuration);
+    for FrameNumber := 0 to 11 do
+    begin
+      Frame := CreateTestFrame(FrameNumber);
+      try
+        Encoder.EncodeFrame(Frame, PacketSink);
+      finally
+        ClearCaptureFrame(Frame);
+      end;
+    end;
+    Encoder.Drain(PacketSink);
+    Check(FrameCollector.Frames > 0,
+      'Media Foundation decoder produced no BGRA frames');
+    Check(FrameCollector.Bytes = QWord(FrameCollector.Frames) * 320 * 240 * 4,
+      'Media Foundation decoder produced an invalid byte count');
+    WriteLn(Format('LetsAssist Media Foundation H.264 decode: OK ' +
+      '(%d BGRA frames, %d bytes)', [FrameCollector.Frames,
+      FrameCollector.Bytes]));
+    Encoder.Reset;
+    Decoder.Reset;
+    Check(not Decoder.IsConfigured,
+      'Media Foundation decoder did not reset');
+  finally
+    PacketSink := nil;
+    FrameSink := nil;
+    Decoder := nil;
+    Encoder := nil;
+  end;
+end;
+
+procedure RunFramedEncodeDecode;
+var
+  Configuration: TVideoEncoderConfiguration;
+  Decoder: IVideoDecoder;
+  Encoder: IVideoEncoder;
+  Frame: TCaptureFrame;
+  FrameCollector: TDecodedFrameCollector;
+  FrameNumber: Cardinal;
+  FrameSink: IDecodedVideoFrameSink;
+  Framer: IEncodedVideoPacketSink;
+  FramerObject: TVideoPacketFramer;
+  Pipeline: TSessionVideoReceivePipeline;
+  WireSink: IVideoWireSink;
+begin
+  Configuration := DefaultH264EncoderConfiguration(320, 240, 30, 500000);
+  Encoder := TWindowsMediaFoundationH264Encoder.Create;
+  Decoder := TWindowsMediaFoundationH264Decoder.Create;
+  FrameCollector := TDecodedFrameCollector.Create;
+  FrameSink := FrameCollector;
+  Pipeline := TSessionVideoReceivePipeline.Create(Decoder, FrameSink);
+  WireSink := TDirectReceiveWireSink.Create(Pipeline);
+  FramerObject := TVideoPacketFramer.Create(WireSink);
+  Framer := FramerObject;
+  try
+    FramerObject.SendConfiguration(Configuration);
+    Encoder.Configure(Configuration);
+    for FrameNumber := 0 to 11 do
+    begin
+      Frame := CreateTestFrame(FrameNumber);
+      try
+        Encoder.EncodeFrame(Frame, Framer);
+      finally
+        ClearCaptureFrame(Frame);
+      end;
+    end;
+    Encoder.Drain(Framer);
+    Pipeline.VideoTransportClosed;
+    Check(Pipeline.Finished and not Pipeline.Failed,
+      'Framed Media Foundation decode pipeline did not finish');
+    Check(FrameCollector.Frames = 12,
+      'Framed Media Foundation decode pipeline lost frames');
+    WriteLn(Format('LetsAssist framed H.264 decode pipeline: OK ' +
+      '(%d BGRA frames)', [FrameCollector.Frames]));
+  finally
+    Framer := nil;
+    FramerObject := nil;
+    WireSink := nil;
+    Pipeline.Free;
+    FrameSink := nil;
+    Decoder := nil;
+    Encoder := nil;
+  end;
+end;
+
 procedure RunFramedWorkerPipeline;
 var
   Backend: IScreenCapture;
@@ -356,6 +531,8 @@ end;
 begin
   try
     Run;
+    RunEncodeDecode;
+    RunFramedEncodeDecode;
     RunWorkerPipeline;
     RunFramedWorkerPipeline;
   except

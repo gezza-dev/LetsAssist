@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.2.8
+# Build and test LetsAssist 0.2.9
 
 ## Supported development environment
 
@@ -55,6 +55,8 @@ The suite verifies:
   configuration, a fragmented 256 KiB H.264 frame, and end of stream without blocking PING/PONG;
 - decoder boundary and receiver pipeline handling valid, malformed, fragmented, and premature-close
   video streams without propagating exceptions through MsQuic callbacks;
+- Windows Media Foundation software H.264 decoding, NV12-to-BGRA32 conversion, frame validation, and
+  a local encode/framing/parse/decode end-to-end pipeline;
 - independent C and Pascal ABI checks for the D3D11/DXGI structures and COM slots used;
 - Desktop Duplication staging/map capture, GDI capture, and deterministic start/runtime fallback;
 - capture-worker pacing, interruptible stop, transient-error recovery, and real D3D11 thread ownership;
@@ -133,7 +135,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.2.8 QUIC development' `
+  -DisplayName 'LetsAssist 0.2.9 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -145,7 +147,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.8 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.9 QUIC development'
 ```
 
 ## Current limitations
