@@ -14,7 +14,8 @@ uses
   Windows;
 
 type
-  TMsQuicTransportWindows = class(TObject, ILetsAssistTransport)
+  TMsQuicTransportWindows = class(TObject, ILetsAssistTransport,
+    ILetsAssistVideoTransport)
   private
     FAlpn: TQuicBuffer;
     FAlpnText: AnsiString;
@@ -29,12 +30,18 @@ type
     FLogger: ILogger;
     FObserver: ILetsAssistTransportObserver;
     FPendingSendCount: Integer;
+    FPendingVideoBytes: QWord;
+    FPendingVideoSendCount: Integer;
     FRegistration: HQUIC;
     FShutdownEvent: THandle;
     FState: TTransportState;
     FStream: HQUIC;
     FStreamStarted: Boolean;
     FWaitingForPeerStream: Boolean;
+    FVideoObserver: ILetsAssistVideoTransportObserver;
+    FVideoReceiveAllowed: Boolean;
+    FVideoStream: HQUIC;
+    FVideoStreamStarted: Boolean;
     procedure CheckStatus(const AOperation: string; AStatus: TQuicStatus);
     procedure CloseSessionHandles;
     procedure ConfigureCommon(out ASettings: TQuicSettings);
@@ -45,7 +52,11 @@ type
     function HandleListenerEvent(AEvent: PQuicListenerEvent): TQuicStatus;
     function HandleStreamEvent(AStream: HQUIC;
       AEvent: PQuicStreamEvent): TQuicStatus;
+    function HandleVideoStreamEvent(AStream: HQUIC;
+      AEvent: PQuicStreamEvent): TQuicStatus;
     procedure NotifyData(const AData: TBytes);
+    procedure NotifyVideoClosed;
+    procedure NotifyVideoData(const AData: TBytes);
     procedure SendInternal(const AData: TBytes; AFinal: Boolean);
     procedure SetState(AState: TTransportState; const ADetail: string);
   public
@@ -57,6 +68,12 @@ type
       const AExpectedCertificateSha256: string);
     procedure Send(const AData: TBytes);
     procedure SendFinal(const AData: TBytes);
+    procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
+    procedure OpenVideoSend;
+    procedure SendVideo(const AData: TBytes);
+    procedure FinishVideoSend;
+    procedure ResetVideo;
+    function PendingVideoBytes: QWord;
     procedure Disconnect;
     procedure Stop;
     function State: TTransportState;
@@ -73,12 +90,21 @@ const
   HANDSHAKE_TIMEOUT_MS = 10000;
   IDLE_TIMEOUT_MS = 30000;
   SHUTDOWN_WAIT_MS = 5000;
+  MAX_PENDING_VIDEO_BYTES = 16 * 1024 * 1024;
+  MAX_PENDING_VIDEO_SENDS = 8;
 
 type
   PSendContext = ^TSendContext;
   TSendContext = record
     Buffer: TQuicBuffer;
     Data: TBytes;
+  end;
+
+  PVideoSendContext = ^TVideoSendContext;
+  TVideoSendContext = record
+    Buffer: TQuicBuffer;
+    Data: TBytes;
+    ByteCount: Cardinal;
   end;
 
 function ListenerCallback(AListener: HQUIC; AContext: Pointer;
@@ -99,6 +125,13 @@ function StreamCallback(AStream: HQUIC; AContext: Pointer;
   AEvent: Pointer): TQuicStatus; cdecl;
 begin
   Result := TMsQuicTransportWindows(AContext).HandleStreamEvent(AStream,
+    PQuicStreamEvent(AEvent));
+end;
+
+function VideoStreamCallback(AStream: HQUIC; AContext: Pointer;
+  AEvent: Pointer): TQuicStatus; cdecl;
+begin
+  Result := TMsQuicTransportWindows(AContext).HandleVideoStreamEvent(AStream,
     PQuicStreamEvent(AEvent));
 end;
 
@@ -130,6 +163,7 @@ end;
 destructor TMsQuicTransportWindows.Destroy;
 begin
   FObserver := nil;
+  FVideoObserver := nil;
   Stop;
   if Assigned(FLibrary) then
   begin
@@ -192,6 +226,34 @@ begin
     Observer.TransportDataReceived(AData);
 end;
 
+procedure TMsQuicTransportWindows.NotifyVideoData(const AData: TBytes);
+var
+  Observer: ILetsAssistVideoTransportObserver;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Observer := FVideoObserver;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if Assigned(Observer) then
+    Observer.VideoTransportDataReceived(AData);
+end;
+
+procedure TMsQuicTransportWindows.NotifyVideoClosed;
+var
+  Observer: ILetsAssistVideoTransportObserver;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Observer := FVideoObserver;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if Assigned(Observer) then
+    Observer.VideoTransportClosed;
+end;
+
 procedure TMsQuicTransportWindows.ConfigureCommon(
   out ASettings: TQuicSettings);
 begin
@@ -204,7 +266,7 @@ begin
     QUIC_SETTINGS_IS_SET_PEER_BIDI_STREAM_COUNT;
   ASettings.HandshakeIdleTimeoutMs := HANDSHAKE_TIMEOUT_MS;
   ASettings.IdleTimeoutMs := IDLE_TIMEOUT_MS;
-  ASettings.PeerBidiStreamCount := 1;
+  ASettings.PeerBidiStreamCount := 2;
 end;
 
 procedure ParseSha1(const AValue: string; out AHash: TQuicCertificateHash);
@@ -365,6 +427,8 @@ end;
 function TMsQuicTransportWindows.HandleConnectionEvent(AConnection: HQUIC;
   AEvent: PQuicConnectionEvent): TQuicStatus;
 var
+  AcceptVideoStream: Boolean;
+  PeerStream: HQUIC;
   ShutdownStatus: TQuicStatus;
 begin
   Result := QUIC_STATUS_SUCCESS;
@@ -406,9 +470,260 @@ begin
         FWaitingForPeerStream := False;
         FApi^.SetCallbackHandler(FStream, Pointer(@StreamCallback), Self);
         SetState(tsConnected, 'QUIC/TLS peer connected');
+      end
+      else
+      begin
+        PeerStream := HQUIC(AEvent^.EventPointer);
+        AcceptVideoStream := False;
+        EnterCriticalSection(FLock);
+        try
+          if FVideoReceiveAllowed and not Assigned(FVideoStream) then
+          begin
+            FVideoStream := PeerStream;
+            FVideoStreamStarted := True;
+            AcceptVideoStream := True;
+          end
+        finally
+          LeaveCriticalSection(FLock);
+        end;
+        FApi^.SetCallbackHandler(PeerStream,
+          Pointer(@VideoStreamCallback), Self);
+        if not AcceptVideoStream then
+        begin
+          FApi^.StreamShutdown(PeerStream,
+            QUIC_STREAM_SHUTDOWN_FLAG_ABORT_SEND or
+            QUIC_STREAM_SHUTDOWN_FLAG_ABORT_RECEIVE, 1);
+        end;
       end;
     QUIC_CONNECTION_EVENT_PEER_CERTIFICATE_RECEIVED:
       Result := HandleCertificateEvent(AConnection, AEvent);
+  end;
+end;
+
+function TMsQuicTransportWindows.HandleVideoStreamEvent(AStream: HQUIC;
+  AEvent: PQuicStreamEvent): TQuicStatus;
+var
+  Buffer: PQuicBuffer;
+  BufferIndex: cuint32;
+  ByteCount: Cardinal;
+  Data: TBytes;
+  Offset: SizeInt;
+  SendContext: PVideoSendContext;
+begin
+  Result := QUIC_STATUS_SUCCESS;
+  Data := nil;
+  case AEvent^.EventType of
+    QUIC_STREAM_EVENT_RECEIVE:
+      begin
+        if AEvent^.ReceiveData.TotalBufferLength > High(SizeInt) then
+        begin
+          FApi^.StreamShutdown(AStream,
+            QUIC_STREAM_SHUTDOWN_FLAG_ABORT_RECEIVE, 2);
+          Exit;
+        end;
+        SetLength(Data, AEvent^.ReceiveData.TotalBufferLength);
+        Buffer := AEvent^.ReceiveData.Buffers;
+        Offset := 0;
+        if AEvent^.ReceiveData.BufferCount > 0 then
+          for BufferIndex := 0 to AEvent^.ReceiveData.BufferCount - 1 do
+          begin
+            if (Buffer^.Length > AEvent^.ReceiveData.TotalBufferLength -
+              QWord(Offset)) or
+              ((Buffer^.Length > 0) and not Assigned(Buffer^.Buffer)) then
+            begin
+              FApi^.StreamShutdown(AStream,
+                QUIC_STREAM_SHUTDOWN_FLAG_ABORT_RECEIVE, 3);
+              Exit;
+            end;
+            if Buffer^.Length > 0 then
+            begin
+              Move(Buffer^.Buffer^, Data[Offset], Buffer^.Length);
+              Inc(Offset, Buffer^.Length);
+            end;
+            Inc(Buffer);
+          end;
+        if Offset <> Length(Data) then
+        begin
+          FApi^.StreamShutdown(AStream,
+            QUIC_STREAM_SHUTDOWN_FLAG_ABORT_RECEIVE, 4);
+          Exit;
+        end;
+        if Length(Data) > 0 then
+          NotifyVideoData(Data);
+      end;
+    QUIC_STREAM_EVENT_SEND_COMPLETE:
+      begin
+        SendContext := PVideoSendContext(PPointer(PByte(AEvent) + 16)^);
+        ByteCount := 0;
+        if Assigned(SendContext) then
+        begin
+          ByteCount := SendContext^.ByteCount;
+          Dispose(SendContext);
+        end;
+        EnterCriticalSection(FLock);
+        try
+          if FPendingVideoSendCount > 0 then
+            Dec(FPendingVideoSendCount);
+          if FPendingVideoBytes >= ByteCount then
+            Dec(FPendingVideoBytes, ByteCount)
+          else
+            FPendingVideoBytes := 0;
+        finally
+          LeaveCriticalSection(FLock);
+        end;
+      end;
+    QUIC_STREAM_EVENT_PEER_SEND_SHUTDOWN:
+      NotifyVideoClosed;
+    QUIC_STREAM_EVENT_PEER_SEND_ABORTED:
+      NotifyVideoClosed;
+    QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE:
+      begin
+        EnterCriticalSection(FLock);
+        try
+          if FVideoStream = AStream then
+            FVideoStream := nil;
+          FVideoStreamStarted := False;
+        finally
+          LeaveCriticalSection(FLock);
+        end;
+        FApi^.StreamClose(AStream);
+      end;
+  end;
+end;
+
+procedure TMsQuicTransportWindows.SetVideoObserver(
+  AObserver: ILetsAssistVideoTransportObserver);
+begin
+  EnterCriticalSection(FLock);
+  try
+    FVideoObserver := AObserver;
+    FVideoReceiveAllowed := Assigned(AObserver);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TMsQuicTransportWindows.OpenVideoSend;
+var
+  Connection: HQUIC;
+  Status: TQuicStatus;
+  VideoStream: HQUIC;
+begin
+  EnterCriticalSection(FLock);
+  try
+    if FState <> tsConnected then
+      raise EMsQuic.Create('QUIC connection is not ready for video');
+    if Assigned(FVideoStream) then
+      raise EMsQuic.Create('QUIC video stream is already open');
+    Connection := FConnection;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  VideoStream := nil;
+  Status := FApi^.StreamOpen(Connection, QUIC_STREAM_OPEN_FLAG_NONE,
+    Pointer(@VideoStreamCallback), Self, VideoStream);
+  CheckStatus('Video StreamOpen', Status);
+  EnterCriticalSection(FLock);
+  try
+    FVideoStream := VideoStream;
+    FVideoStreamStarted := False;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TMsQuicTransportWindows.SendVideo(const AData: TBytes);
+var
+  Flags: cuint32;
+  SendContext: PVideoSendContext;
+  Status: TQuicStatus;
+  Stream: HQUIC;
+begin
+  if Length(AData) = 0 then
+    Exit;
+  EnterCriticalSection(FLock);
+  try
+    Stream := FVideoStream;
+    if not Assigned(Stream) then
+      raise EMsQuic.Create('QUIC video stream is not open');
+    if (FPendingVideoSendCount >= MAX_PENDING_VIDEO_SENDS) or
+      (FPendingVideoBytes + QWord(Length(AData)) > MAX_PENDING_VIDEO_BYTES) then
+      raise EMsQuic.Create('QUIC video backpressure limit reached');
+    if FVideoStreamStarted then
+      Flags := QUIC_SEND_FLAG_NONE
+    else
+    begin
+      Flags := QUIC_SEND_FLAG_START;
+      FVideoStreamStarted := True;
+    end;
+    Inc(FPendingVideoSendCount);
+    Inc(FPendingVideoBytes, Length(AData));
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  New(SendContext);
+  SendContext^.Data := Copy(AData);
+  SendContext^.ByteCount := Length(SendContext^.Data);
+  SendContext^.Buffer.Length := SendContext^.ByteCount;
+  SendContext^.Buffer.Buffer := @SendContext^.Data[0];
+  Status := FApi^.StreamSend(Stream, @SendContext^.Buffer, 1, Flags,
+    SendContext);
+  if QuicFailed(Status) then
+  begin
+    EnterCriticalSection(FLock);
+    try
+      Dec(FPendingVideoSendCount);
+      Dec(FPendingVideoBytes, SendContext^.ByteCount);
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+    Dispose(SendContext);
+    raise EMsQuic.CreateFmt('Video StreamSend failed: 0x%.8x', [Status]);
+  end;
+end;
+
+procedure TMsQuicTransportWindows.FinishVideoSend;
+var
+  Status: TQuicStatus;
+  Stream: HQUIC;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Stream := FVideoStream;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if not Assigned(Stream) then
+    Exit;
+  Status := FApi^.StreamShutdown(Stream, QUIC_STREAM_SHUTDOWN_FLAG_GRACEFUL, 0);
+  CheckStatus('Video StreamShutdown', Status);
+end;
+
+procedure TMsQuicTransportWindows.ResetVideo;
+var
+  Stream: HQUIC;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Stream := FVideoStream;
+    FVideoObserver := nil;
+    FVideoReceiveAllowed := False;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if Assigned(Stream) then
+    FApi^.StreamShutdown(Stream,
+      QUIC_STREAM_SHUTDOWN_FLAG_ABORT_SEND or
+      QUIC_STREAM_SHUTDOWN_FLAG_ABORT_RECEIVE, 0);
+end;
+
+function TMsQuicTransportWindows.PendingVideoBytes: QWord;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FPendingVideoBytes;
+  finally
+    LeaveCriticalSection(FLock);
   end;
 end;
 
@@ -423,6 +738,7 @@ var
   SendContext: PSendContext;
 begin
   Result := QUIC_STATUS_SUCCESS;
+  Data := nil;
   case AEvent^.EventType of
     QUIC_STREAM_EVENT_RECEIVE:
       begin
@@ -434,16 +750,30 @@ begin
         SetLength(Data, AEvent^.ReceiveData.TotalBufferLength);
         Buffer := AEvent^.ReceiveData.Buffers;
         Offset := 0;
-        for BufferIndex := 0 to AEvent^.ReceiveData.BufferCount - 1 do
-        begin
-          if Buffer^.Length > 0 then
+        if AEvent^.ReceiveData.BufferCount > 0 then
+          for BufferIndex := 0 to AEvent^.ReceiveData.BufferCount - 1 do
           begin
-            Move(Buffer^.Buffer^, Data[Offset], Buffer^.Length);
-            Inc(Offset, Buffer^.Length);
+            if (Buffer^.Length > AEvent^.ReceiveData.TotalBufferLength -
+              QWord(Offset)) or
+              ((Buffer^.Length > 0) and not Assigned(Buffer^.Buffer)) then
+            begin
+              SetState(tsFailed, 'Invalid QUIC receive buffer layout');
+              Exit;
+            end;
+            if Buffer^.Length > 0 then
+            begin
+              Move(Buffer^.Buffer^, Data[Offset], Buffer^.Length);
+              Inc(Offset, Buffer^.Length);
+            end;
+            Inc(Buffer);
           end;
-          Inc(Buffer);
+        if Offset <> Length(Data) then
+        begin
+          SetState(tsFailed, 'Incomplete QUIC receive buffer layout');
+          Exit;
         end;
-        NotifyData(Data);
+        if Length(Data) > 0 then
+          NotifyData(Data);
       end;
     QUIC_STREAM_EVENT_SEND_COMPLETE:
       begin
@@ -578,6 +908,11 @@ begin
     FApi^.StreamClose(FStream);
     FStream := nil;
   end;
+  if Assigned(FVideoStream) then
+  begin
+    FApi^.StreamClose(FVideoStream);
+    FVideoStream := nil;
+  end;
   if Assigned(FConnection) then
   begin
     FApi^.ConnectionClose(FConnection);
@@ -592,6 +927,11 @@ begin
   FWaitingForPeerStream := False;
   FDisconnectRequested := False;
   FPendingSendCount := 0;
+  FPendingVideoBytes := 0;
+  FPendingVideoSendCount := 0;
+  FVideoObserver := nil;
+  FVideoReceiveAllowed := False;
+  FVideoStreamStarted := False;
   FExpectedCertificateSha256 := '';
   FAlpn.Buffer := nil;
   FAlpn.Length := 0;

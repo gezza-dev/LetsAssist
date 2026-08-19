@@ -36,6 +36,20 @@ type
     function State: TTransportState;
   end;
 
+  ILetsAssistVideoTransportObserver = interface
+    procedure VideoTransportDataReceived(const AData: TBytes);
+    procedure VideoTransportClosed;
+  end;
+
+  ILetsAssistVideoTransport = interface
+    procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
+    procedure OpenVideoSend;
+    procedure SendVideo(const AData: TBytes);
+    procedure FinishVideoSend;
+    procedure ResetVideo;
+    function PendingVideoBytes: QWord;
+  end;
+
 function TransportStateName(AState: TTransportState): string;
 
 implementation

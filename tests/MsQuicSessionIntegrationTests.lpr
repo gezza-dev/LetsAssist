@@ -8,6 +8,7 @@ uses
   LetsAssistLog,
   LetsAssistProtocol,
   LetsAssistSession,
+  LetsAssistTransportIntf,
   MsQuicTransportWindows,
   SysUtils,
   Windows;
@@ -40,6 +41,23 @@ type
     procedure WaitDisconnected;
     procedure WaitFailed(const AName: string);
     procedure WaitIdle(const AName: string);
+  end;
+
+  TTestVideoObserver = class(TObject, ILetsAssistVideoTransportObserver)
+  private
+    FClosedEvent: THandle;
+    FData: TBytes;
+    FDataEvent: THandle;
+    FExpected: TBytes;
+    FLock: TRTLCriticalSection;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure Expect(const AData: TBytes);
+    procedure VideoTransportDataReceived(const AData: TBytes);
+    procedure VideoTransportClosed;
+    procedure WaitData;
+    procedure WaitClosed;
   end;
 
 constructor TTestSessionObserver.Create;
@@ -154,6 +172,81 @@ begin
       [AName]);
 end;
 
+constructor TTestVideoObserver.Create;
+begin
+  inherited Create;
+  InitCriticalSection(FLock);
+  FDataEvent := CreateEvent(nil, True, False, nil);
+  FClosedEvent := CreateEvent(nil, True, False, nil);
+end;
+
+destructor TTestVideoObserver.Destroy;
+begin
+  CloseHandle(FClosedEvent);
+  CloseHandle(FDataEvent);
+  DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+
+procedure TTestVideoObserver.Expect(const AData: TBytes);
+begin
+  EnterCriticalSection(FLock);
+  try
+    FExpected := Copy(AData);
+    FData := nil;
+    ResetEvent(FDataEvent);
+    ResetEvent(FClosedEvent);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TTestVideoObserver.VideoTransportDataReceived(const AData: TBytes);
+var
+  Existing: SizeInt;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Existing := Length(FData);
+    SetLength(FData, Existing + Length(AData));
+    if Length(AData) > 0 then
+      Move(AData[0], FData[Existing], Length(AData));
+    if Length(FData) >= Length(FExpected) then
+      SetEvent(FDataEvent);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TTestVideoObserver.VideoTransportClosed;
+begin
+  SetEvent(FClosedEvent);
+end;
+
+procedure TTestVideoObserver.WaitData;
+var
+  Matches: Boolean;
+begin
+  if WaitForSingleObject(FDataEvent, TEST_TIMEOUT_MS) <> WAIT_OBJECT_0 then
+    raise Exception.Create('Timeout waiting for dedicated QUIC video data');
+  EnterCriticalSection(FLock);
+  try
+    Matches := (Length(FData) = Length(FExpected)) and
+      ((Length(FData) = 0) or
+      CompareMem(@FData[0], @FExpected[0], Length(FData)));
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if not Matches then
+    raise Exception.Create('Dedicated QUIC video data mismatch');
+end;
+
+procedure TTestVideoObserver.WaitClosed;
+begin
+  if WaitForSingleObject(FClosedEvent, TEST_TIMEOUT_MS) <> WAIT_OBJECT_0 then
+    raise Exception.Create('Timeout waiting for dedicated QUIC video FIN');
+end;
+
 procedure Run(const ALibraryName, ACertificateSha1,
   ACertificateSha256: string; APort: Word; AExpectCertificateRejection,
   AExpectAuthenticationRejection, AExpectConsentRejection: Boolean);
@@ -165,12 +258,16 @@ var
   ClientObserver: TTestSessionObserver;
   ClientSession: TSessionController;
   ClientTransport: TMsQuicTransportWindows;
+  ClientVideoObserver: TTestVideoObserver;
   Crypto: TOpaqueCryptoLibrary;
   CryptoLibraryName: string;
   ServerLogger: TConsoleLogger;
   ServerObserver: TTestSessionObserver;
   ServerSession: TSessionController;
   ServerTransport: TMsQuicTransportWindows;
+  VideoData: TBytes;
+  VideoIndex: Integer;
+  WaitStarted: QWord;
 begin
   ServerLogger := TConsoleLogger.Create;
   ClientLogger := TConsoleLogger.Create;
@@ -181,6 +278,7 @@ begin
   Crypto := nil;
   ServerObserver := TTestSessionObserver.Create;
   ClientObserver := TTestSessionObserver.Create;
+  ClientVideoObserver := TTestVideoObserver.Create;
   try
     CryptoLibraryName := IncludeTrailingPathDelimiter(
       ExtractFilePath(ALibraryName)) + 'letsassist_crypto.dll';
@@ -190,9 +288,9 @@ begin
     ClientTransport := TMsQuicTransportWindows.Create(ClientLogger,
       ALibraryName);
     ServerSession := TSessionController.Create(ServerTransport,
-      ServerLogger, 'integration-server', Crypto);
+      ServerLogger, 'integration-server', Crypto, ServerTransport);
     ClientSession := TSessionController.Create(ClientTransport,
-      ClientLogger, 'integration-client', Crypto);
+      ClientLogger, 'integration-client', Crypto, ClientTransport);
     ServerSession.SetObserver(ServerObserver);
     ClientSession.SetObserver(ClientObserver);
 
@@ -234,6 +332,24 @@ begin
     ClientObserver.WaitReady('client');
     WriteLn('HELLO and PROTOCOL_VERSION: OK');
 
+    SetLength(VideoData, 256 * 1024);
+    for VideoIndex := 0 to High(VideoData) do
+      VideoData[VideoIndex] := Byte((VideoIndex * 31 + 7) and $FF);
+    ClientVideoObserver.Expect(VideoData);
+    ClientSession.SetVideoObserver(ClientVideoObserver);
+    ServerSession.StartVideoSend;
+    ServerSession.SendVideo(VideoData);
+    ClientVideoObserver.WaitData;
+    WaitStarted := GetTickCount64;
+    while (ServerSession.PendingVideoBytes <> 0) and
+      (GetTickCount64 - WaitStarted < TEST_TIMEOUT_MS) do
+      Sleep(1);
+    if ServerSession.PendingVideoBytes <> 0 then
+      raise Exception.Create('QUIC video pending bytes did not drain');
+    ServerSession.FinishVideoSend;
+    ClientVideoObserver.WaitClosed;
+    WriteLn('Consent-gated dedicated QUIC video stream: OK');
+
     ClientSession.Ping(TEST_NONCE);
     ClientObserver.WaitPong;
     WriteLn('PING and PONG: OK');
@@ -248,6 +364,7 @@ begin
     ServerSession.Free;
     ClientObserver.Free;
     ServerObserver.Free;
+    ClientVideoObserver.Free;
     ClientTransport.Free;
     ServerTransport.Free;
     ClientLogger.Free;

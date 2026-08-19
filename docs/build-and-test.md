@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.2.6
+# Build and test LetsAssist 0.2.7
 
 ## Supported development environment
 
@@ -51,6 +51,8 @@ The suite verifies:
 - `HELLO`, `PROTOCOL_VERSION`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
 - OPAQUE authentication over QUIC, including wrong-code rejection;
 - authenticated local-consent grant and denial over QUIC;
+- consent gating, bounded pending bytes, and a dedicated reliable QUIC video stream carrying a
+  fragmented 256 KiB payload without blocking control PING/PONG;
 - independent C and Pascal ABI checks for the D3D11/DXGI structures and COM slots used;
 - Desktop Duplication staging/map capture, GDI capture, and deterministic start/runtime fallback;
 - capture-worker pacing, interruptible stop, transient-error recovery, and real D3D11 thread ownership;
@@ -129,7 +131,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.2.6 QUIC development' `
+  -DisplayName 'LetsAssist 0.2.7 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -141,7 +143,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.6 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.7 QUIC development'
 ```
 
 ## Current limitations
@@ -151,6 +153,7 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.6 QUIC development'
 - Manual certificate creation and out-of-band fingerprint exchange.
 - Temporary support code and per-connection local consent only; no persistent account, device
   identity, capability-specific consent, or unattended access.
-- No screen, audio, input, clipboard, file, VPN, relay, or rendezvous traffic. The local capture probe
-  never sends pixels.
+- The production application does not yet connect capture, encoder, video transport, decoder, or
+  renderer. The local capture probe never sends pixels.
+- No audio, input, clipboard, file, VPN, relay, or rendezvous traffic.
 - No installer, code signing, release automation, or automatic firewall changes.

@@ -54,6 +54,27 @@ type
     property State: TSessionState read FState;
   end;
 
+  TMockVideoObserver = class(TObject, ILetsAssistVideoTransportObserver)
+  public
+    procedure VideoTransportDataReceived(const AData: TBytes);
+    procedure VideoTransportClosed;
+  end;
+
+  TMockVideoTransport = class(TObject, ILetsAssistVideoTransport)
+  public
+    Finished: Boolean;
+    Observer: ILetsAssistVideoTransportObserver;
+    Opened: Boolean;
+    ResetCount: Cardinal;
+    SentBytes: QWord;
+    procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
+    procedure OpenVideoSend;
+    procedure SendVideo(const AData: TBytes);
+    procedure FinishVideoSend;
+    procedure ResetVideo;
+    function PendingVideoBytes: QWord;
+  end;
+
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
   if not ACondition then
@@ -138,6 +159,49 @@ begin
   FLastMessageDetail := ADetail;
 end;
 
+procedure TMockVideoObserver.VideoTransportDataReceived(const AData: TBytes);
+begin
+end;
+
+procedure TMockVideoObserver.VideoTransportClosed;
+begin
+end;
+
+procedure TMockVideoTransport.SetVideoObserver(
+  AObserver: ILetsAssistVideoTransportObserver);
+begin
+  Observer := AObserver;
+end;
+
+procedure TMockVideoTransport.OpenVideoSend;
+begin
+  Opened := True;
+end;
+
+procedure TMockVideoTransport.SendVideo(const AData: TBytes);
+begin
+  Inc(SentBytes, Length(AData));
+end;
+
+procedure TMockVideoTransport.FinishVideoSend;
+begin
+  Finished := True;
+end;
+
+procedure TMockVideoTransport.ResetVideo;
+begin
+  Inc(ResetCount);
+  Observer := nil;
+  Opened := False;
+  Finished := False;
+  SentBytes := 0;
+end;
+
+function TMockVideoTransport.PendingVideoBytes: QWord;
+begin
+  Result := SentBytes;
+end;
+
 function CryptoLibraryName: string;
 begin
   Result := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
@@ -164,24 +228,32 @@ var
   ClientObserver: TMockSessionObserver;
   ClientSession: TSessionController;
   ClientTransport: TMockTransport;
+  ClientVideo: TMockVideoTransport;
   Crypto: TOpaqueCryptoLibrary;
   Logger: TNullLogger;
   ServerObserver: TMockSessionObserver;
   ServerSession: TSessionController;
   ServerTransport: TMockTransport;
+  ServerVideo: TMockVideoTransport;
+  VideoData: TBytes;
+  VideoObserver: TMockVideoObserver;
+  VideoRejectedBeforeConsent: Boolean;
 begin
   Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
   Logger := TNullLogger.Create;
   ServerTransport := TMockTransport.Create;
   ClientTransport := TMockTransport.Create;
+  ServerVideo := TMockVideoTransport.Create;
+  ClientVideo := TMockVideoTransport.Create;
   ServerTransport.SetPeer(ClientTransport);
   ClientTransport.SetPeer(ServerTransport);
   ServerObserver := TMockSessionObserver.Create;
   ClientObserver := TMockSessionObserver.Create;
+  VideoObserver := TMockVideoObserver.Create;
   ServerSession := TSessionController.Create(ServerTransport, Logger,
-    'receiver', Crypto);
+    'receiver', Crypto, ServerVideo);
   ClientSession := TSessionController.Create(ClientTransport, Logger,
-    'assistant', Crypto);
+    'assistant', Crypto, ClientVideo);
   try
     ServerSession.SetObserver(ServerObserver);
     ClientSession.SetObserver(ClientObserver);
@@ -193,6 +265,24 @@ begin
       'Assistant did not wait for receiver consent');
     Check(ServerSession.CanGrantConsent,
       'Receiver did not expose the authenticated consent request');
+    VideoRejectedBeforeConsent := False;
+    try
+      ServerSession.StartVideoSend;
+    except
+      on E: Exception do
+        VideoRejectedBeforeConsent := True;
+    end;
+    Check(VideoRejectedBeforeConsent,
+      'Receiver video send was enabled before local consent');
+    VideoRejectedBeforeConsent := False;
+    try
+      ClientSession.SetVideoObserver(VideoObserver);
+    except
+      on E: Exception do
+        VideoRejectedBeforeConsent := True;
+    end;
+    Check(VideoRejectedBeforeConsent,
+      'Assistant video receive was enabled before local consent');
     ServerSession.GrantConsent;
     Check(ServerObserver.State = ssReady,
       'Receiver did not become ready after consent');
@@ -202,6 +292,19 @@ begin
       'Receiver sent an unexpected number of negotiation frames');
     Check(Length(ClientTransport.Sent) = 6,
       'Assistant sent an unexpected number of negotiation frames');
+
+    ClientSession.SetVideoObserver(VideoObserver);
+    ServerSession.StartVideoSend;
+    VideoData := TBytes.Create(1, 2, 3, 4);
+    ServerSession.SendVideo(VideoData);
+    Check(ServerSession.PendingVideoBytes = 4,
+      'Session did not expose pending video bytes');
+    ServerSession.FinishVideoSend;
+    Check(ServerVideo.Opened and ServerVideo.Finished and
+      (ServerVideo.SentBytes = 4),
+      'Ready receiver did not use the video transport');
+    Check(Assigned(ClientVideo.Observer),
+      'Ready assistant did not enable video receive');
 
     ClientSession.Ping(84);
     Check(ClientObserver.LastMessage = mtPong, 'PONG was not observed');
@@ -218,8 +321,11 @@ begin
     ServerSession.Free;
     ClientObserver.Free;
     ServerObserver.Free;
+    VideoObserver.Free;
     ClientTransport.Free;
     ServerTransport.Free;
+    ClientVideo.Free;
+    ServerVideo.Free;
     Logger.Free;
     Crypto.Free;
   end;

@@ -56,6 +56,7 @@ type
     FState: TSessionState;
     FSupportCode: TBytes;
     FTransport: ILetsAssistTransport;
+    FVideoTransport: ILetsAssistVideoTransport;
     procedure AuthenticationFailed(const ADetail: string);
     function CodeBytes(const ACode: string): TBytes;
     procedure HandleFrame(const AFrame: TProtocolFrame);
@@ -68,7 +69,8 @@ type
     procedure TryStartAuthentication;
   public
     constructor Create(ATransport: ILetsAssistTransport; ALogger: ILogger;
-      const ALocalName: UTF8String; ACrypto: TOpaqueCryptoLibrary);
+      const ALocalName: UTF8String; ACrypto: TOpaqueCryptoLibrary;
+      AVideoTransport: ILetsAssistVideoTransport = nil);
     destructor Destroy; override;
     procedure SetObserver(AObserver: ILetsAssistSessionObserver);
     procedure Listen(APort: Word; const ACertificateSha1,
@@ -80,6 +82,11 @@ type
     procedure Disconnect(const AReason: UTF8String);
     procedure DenyConsent(const AReason: UTF8String);
     procedure GrantConsent;
+    procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
+    procedure StartVideoSend;
+    procedure SendVideo(const AData: TBytes);
+    procedure FinishVideoSend;
+    function PendingVideoBytes: QWord;
     function CanGrantConsent: Boolean;
     function State: TSessionState;
     procedure TransportStateChanged(AState: TTransportState;
@@ -93,12 +100,13 @@ implementation
 
 constructor TSessionController.Create(ATransport: ILetsAssistTransport;
   ALogger: ILogger; const ALocalName: UTF8String;
-  ACrypto: TOpaqueCryptoLibrary);
+  ACrypto: TOpaqueCryptoLibrary; AVideoTransport: ILetsAssistVideoTransport);
 begin
   inherited Create;
   if not Assigned(ATransport) then
     raise EArgumentNilException.Create('Transport is required');
   FTransport := ATransport;
+  FVideoTransport := AVideoTransport;
   if not Assigned(ACrypto) then
     raise EArgumentNilException.Create('OPAQUE crypto provider is required');
   FCrypto := ACrypto;
@@ -111,6 +119,8 @@ end;
 
 destructor TSessionController.Destroy;
 begin
+  if Assigned(FVideoTransport) then
+    FVideoTransport.ResetVideo;
   FTransport.SetObserver(nil);
   FTransport.Stop;
   ResetAuthentication;
@@ -131,6 +141,8 @@ end;
 
 procedure TSessionController.ResetAuthentication;
 begin
+  if Assigned(FVideoTransport) then
+    FVideoTransport.ResetVideo;
   FClientLogin.Free;
   FClientLogin := nil;
   FServerLogin.Free;
@@ -147,6 +159,59 @@ begin
   FPeerNonceReceived := False;
   FPeerName := '';
   FConsentRequestReceived := False;
+end;
+
+procedure TSessionController.SetVideoObserver(
+  AObserver: ILetsAssistVideoTransportObserver);
+begin
+  if not Assigned(FVideoTransport) then
+    raise Exception.Create('Video transport is not available');
+  if not Assigned(AObserver) then
+  begin
+    FVideoTransport.SetVideoObserver(nil);
+    Exit;
+  end;
+  if (FState <> ssReady) or (FRole <> arAssistant) then
+    raise Exception.Create(
+      'Video receive can only be enabled for a ready assistant session');
+  FVideoTransport.SetVideoObserver(AObserver);
+end;
+
+procedure TSessionController.StartVideoSend;
+begin
+  if not Assigned(FVideoTransport) then
+    raise Exception.Create('Video transport is not available');
+  if (FState <> ssReady) or (FRole <> arReceiver) then
+    raise Exception.Create(
+      'Video send requires authenticated local consent on the receiver');
+  FVideoTransport.OpenVideoSend;
+end;
+
+procedure TSessionController.SendVideo(const AData: TBytes);
+begin
+  if not Assigned(FVideoTransport) then
+    raise Exception.Create('Video transport is not available');
+  if (FState <> ssReady) or (FRole <> arReceiver) then
+    raise Exception.Create(
+      'Video send requires authenticated local consent on the receiver');
+  FVideoTransport.SendVideo(AData);
+end;
+
+procedure TSessionController.FinishVideoSend;
+begin
+  if not Assigned(FVideoTransport) then
+    raise Exception.Create('Video transport is not available');
+  if (FState <> ssReady) or (FRole <> arReceiver) then
+    raise Exception.Create(
+      'Video send requires authenticated local consent on the receiver');
+  FVideoTransport.FinishVideoSend;
+end;
+
+function TSessionController.PendingVideoBytes: QWord;
+begin
+  if not Assigned(FVideoTransport) then
+    Exit(0);
+  Result := FVideoTransport.PendingVideoBytes;
 end;
 
 procedure TSessionController.AuthenticationFailed(const ADetail: string);

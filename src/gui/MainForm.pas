@@ -263,10 +263,10 @@ begin
     if LocalName = '' then
       LocalName := 'LetsAssist-Windows';
     FSession := TSessionController.Create(FTransport, Self, LocalName,
-      FCrypto);
+      FCrypto, FTransport);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.2.6 ready; MsQuic, OPAQUE, and capture worker loaded');
+      'LetsAssist 0.2.7 ready; consent-gated QUIC video transport loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
