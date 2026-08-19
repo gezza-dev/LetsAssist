@@ -27,6 +27,7 @@ type
     procedure EnsureSurface;
   public
     destructor Destroy; override;
+    function BackendName: string;
     procedure Start;
     procedure Stop;
     function CaptureFrame(out AFrame: TCaptureFrame): Boolean;
@@ -37,6 +38,11 @@ implementation
 
 const
   CAPTUREBLT_ROP = DWORD($40000000);
+
+function TWindowsGdiScreenCapture.BackendName: string;
+begin
+  Result := 'Windows GDI fallback';
+end;
 
 procedure TWindowsGdiScreenCapture.DestroySurface;
 begin

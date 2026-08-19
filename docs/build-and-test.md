@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.2.2
+# Build and test LetsAssist 0.2.3
 
 ## Supported development environment
 
@@ -51,7 +51,9 @@ The suite verifies:
 - `HELLO`, `PROTOCOL_VERSION`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
 - OPAQUE authentication over QUIC, including wrong-code rejection;
 - authenticated local-consent grant and denial over QUIC;
-- local primary-monitor BGRA capture dimensions, stride, byte count, timestamps, and cleanup;
+- independent C and Pascal ABI checks for the D3D11/DXGI structures and COM slots used;
+- Desktop Duplication staging/map capture, GDI capture, and deterministic start/runtime fallback;
+- local primary-monitor BGRA dimensions, stride, byte count, timestamps, and cleanup;
 - Lazarus GUI startup and clean shutdown;
 - isolated OPAQUE correct/wrong-password behavior, shared keys, single-use state, Rust linting and
   zeroization paths;
@@ -68,9 +70,11 @@ RFC-vector test clones the exact upstream commit into the ignored `artifacts\dep
 ## Local capture probe
 
 Select **Test local capture** while the application is idle, listening, or acting as the receiver in a
-ready session. The command captures one uncompressed frame of the Windows primary monitor, logs only
-its dimensions and byte count, discards the pixel buffer, and releases all GDI resources. It performs
-no network operation and writes no image file.
+ready session. The command captures one uncompressed frame of the Windows primary monitor using
+Desktop Duplication, copies it to a CPU-readable D3D11 staging texture, and logs only backend,
+dimensions, and byte count. If the preferred backend cannot start or capture, the same abstraction
+switches to GDI. Both paths clear the pixel buffer and release resources. The command performs no
+network operation and writes no image file.
 
 The automated equivalent is:
 
@@ -112,7 +116,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.2.2 QUIC development' `
+  -DisplayName 'LetsAssist 0.2.3 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -124,7 +128,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.2 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.3 QUIC development'
 ```
 
 ## Current limitations

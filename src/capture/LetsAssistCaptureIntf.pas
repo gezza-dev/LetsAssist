@@ -24,6 +24,7 @@ type
 
   IScreenCapture = interface
     ['{C7F20419-1DD0-44A8-9B72-B71C78EEA4DA}']
+    function BackendName: string;
     procedure Start;
     procedure Stop;
     function CaptureFrame(out AFrame: TCaptureFrame): Boolean;

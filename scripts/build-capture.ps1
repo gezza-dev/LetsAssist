@@ -12,6 +12,10 @@ if (-not (Test-Path -LiteralPath $fpc -PathType Leaf)) {
 }
 
 New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
+& "$PSScriptRoot\build-capture-abi.cmd"
+if ($LASTEXITCODE -ne 0) {
+    throw 'Capture C ABI build failed.'
+}
 & $fpc `
     '-B' `
     '-Mobjfpc' `

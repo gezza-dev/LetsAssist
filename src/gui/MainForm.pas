@@ -18,7 +18,7 @@ uses
   MsQuicTransportWindows,
   StdCtrls,
   SysUtils,
-  WindowsGdiScreenCapture;
+  WindowsScreenCaptureFactory;
 
 type
   TUiEventKind = (
@@ -182,7 +182,7 @@ var
   LocalName: UTF8String;
 begin
   FQueue := TUiEventQueue.Create;
-  FCapture := TWindowsGdiScreenCapture.Create;
+  FCapture := CreateWindowsScreenCapture;
   FSessionRole := urNone;
   FSessionState := ssIdle;
   EditHost.Text := '127.0.0.1';
@@ -204,7 +204,7 @@ begin
       FCrypto);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.2.2 ready; MsQuic, OPAQUE, and local capture loaded');
+      'LetsAssist 0.2.3 ready; MsQuic, OPAQUE, and Desktop Duplication loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -286,8 +286,9 @@ begin
     FCapture.Start;
     if not FCapture.CaptureFrame(Frame) then
       raise Exception.Create('No screen frame was captured');
-    Log(llInfo, Format('Local capture test: %dx%d BGRA, %d bytes; ' +
-      'frame discarded', [Frame.Width, Frame.Height, Length(Frame.Pixels)]));
+    Log(llInfo, Format('Local capture test via %s: %dx%d BGRA, %d bytes; ' +
+      'frame discarded', [FCapture.BackendName, Frame.Width, Frame.Height,
+      Length(Frame.Pixels)]));
   except
     on E: Exception do
       Log(llError, E.Message);

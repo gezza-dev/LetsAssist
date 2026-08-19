@@ -41,7 +41,7 @@ try {
         -KeyLength 2048 `
         -HashAlgorithm SHA256 `
         -NotAfter (Get-Date).AddDays(1) `
-        -FriendlyName 'LetsAssist 0.2.2 temporary integration certificate'
+        -FriendlyName 'LetsAssist 0.2.3 temporary integration certificate'
     $sha256 = [System.Security.Cryptography.SHA256]::Create()
     try {
         $certificateSha256 = ($sha256.ComputeHash($certificate.RawData) |
