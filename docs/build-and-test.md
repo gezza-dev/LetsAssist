@@ -7,6 +7,7 @@
 - Free Pascal 3.2.2
 - Git for Windows
 - Visual Studio Build Tools 2022 with MSVC x64 and Windows SDK
+- Rust 1.85 or later with Cargo and the `x86_64-pc-windows-msvc` target
 - PowerShell 5.1 or later
 
 MsQuic `2.5.8` is downloaded from the official NuGet feed. The package version and SHA-256 checksum are
@@ -22,13 +23,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 ```
 
 The command verifies and stages MsQuic, builds the Pascal unit tests and integration test, builds the
-independent C ABI oracle, and compiles the Lazarus application.
+independent C ABI oracle, compiles the Lazarus application, and builds the isolated OPAQUE prototype.
 
 Expected runtime files:
 
 ```text
 artifacts\bin\LetsAssist.exe
 artifacts\bin\msquic.dll
+artifacts\bin\letsassist_crypto.dll
+artifacts\bin\LetsAssistCryptoCAbiTest.exe
 ```
 
 ## Complete automated test
@@ -47,9 +50,16 @@ The suite verifies:
 - certificate SHA-256 pin acceptance and mismatch rejection;
 - `HELLO`, `PROTOCOL_VERSION`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
 - Lazarus GUI startup and clean shutdown.
+- isolated OPAQUE correct/wrong-password behavior, shared keys, single-use state, Rust linting and
+  zeroization paths;
+- the `opaque-ke` `4.0.1` upstream RFC 9807 vectors at the exact pinned source commit.
 
 The network test creates a one-day certificate in `Cert:\CurrentUser\My` and removes that exact
 certificate in a `finally` block.
+
+The OPAQUE prototype is not used by `LetsAssist.exe`. Its first build downloads Cargo packages; its
+RFC-vector test clones the exact upstream commit into the ignored `artifacts\deps` directory. See the
+[OPAQUE prototype security notes](security-opaque-prototype.md).
 
 ## Manual test on two LAN computers
 

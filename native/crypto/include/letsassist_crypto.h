@@ -1,0 +1,97 @@
+#ifndef LETSASSIST_CRYPTO_H
+#define LETSASSIST_CRYPTO_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#if defined(_WIN32) && defined(LETSASSIST_CRYPTO_EXPORTS)
+#define LA_CRYPTO_API __declspec(dllexport)
+#elif defined(_WIN32)
+#define LA_CRYPTO_API __declspec(dllimport)
+#else
+#define LA_CRYPTO_API __attribute__((visibility("default")))
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define LA_CRYPTO_ABI_VERSION 1u
+#define LA_CRYPTO_SESSION_KEY_SIZE 64u
+
+enum la_crypto_status {
+    LA_CRYPTO_OK = 0,
+    LA_CRYPTO_INVALID_ARGUMENT = 1,
+    LA_CRYPTO_INVALID_MESSAGE = 2,
+    LA_CRYPTO_AUTH_FAILED = 3,
+    LA_CRYPTO_INVALID_STATE = 4,
+    LA_CRYPTO_ERROR = 5,
+    LA_CRYPTO_PANIC = 6
+};
+
+struct la_crypto_buffer {
+    uint8_t *data;
+    size_t length;
+};
+
+/*
+ * Handles and buffers are owned by the caller after a successful return.
+ * Release every handle with its matching free function and every returned
+ * buffer with la_crypto_buffer_free. Login handles are single-use after finish.
+ * A handle must not be used concurrently by multiple threads.
+ */
+
+LA_CRYPTO_API uint32_t la_crypto_abi_version(void);
+
+LA_CRYPTO_API int32_t la_opaque_server_create(
+    const uint8_t *password,
+    size_t password_length,
+    const uint8_t *server_identity,
+    size_t server_identity_length,
+    void **server_context);
+
+LA_CRYPTO_API void la_opaque_server_free(void *server_context);
+
+LA_CRYPTO_API int32_t la_opaque_client_login_start(
+    const uint8_t *password,
+    size_t password_length,
+    const uint8_t *server_identity,
+    size_t server_identity_length,
+    const uint8_t *session_context,
+    size_t session_context_length,
+    void **client_login_context,
+    struct la_crypto_buffer *credential_request);
+
+LA_CRYPTO_API void la_opaque_client_login_free(void *client_login_context);
+
+LA_CRYPTO_API int32_t la_opaque_server_login_start(
+    void *server_context,
+    const uint8_t *credential_request,
+    size_t credential_request_length,
+    const uint8_t *session_context,
+    size_t session_context_length,
+    void **server_login_context,
+    struct la_crypto_buffer *credential_response);
+
+LA_CRYPTO_API void la_opaque_server_login_free(void *server_login_context);
+
+LA_CRYPTO_API int32_t la_opaque_client_login_finish(
+    void *client_login_context,
+    const uint8_t *credential_response,
+    size_t credential_response_length,
+    struct la_crypto_buffer *credential_finalization,
+    struct la_crypto_buffer *session_key);
+
+LA_CRYPTO_API int32_t la_opaque_server_login_finish(
+    void *server_login_context,
+    const uint8_t *credential_finalization,
+    size_t credential_finalization_length,
+    struct la_crypto_buffer *session_key);
+
+LA_CRYPTO_API void la_crypto_buffer_free(struct la_crypto_buffer *buffer);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

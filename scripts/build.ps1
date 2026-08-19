@@ -11,5 +11,6 @@ if ($LASTEXITCODE -ne 0) {
     throw 'C ABI build failed.'
 }
 & "$PSScriptRoot\build-app.ps1"
+& "$PSScriptRoot\build-crypto.ps1"
 
 Write-Host 'LetsAssist 0.1 build: OK'

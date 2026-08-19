@@ -21,6 +21,7 @@ lib/
 # Local build and dependency artifacts
 artifacts/
 build/
+target/
 
 # Local certificates and credentials
 *.cer

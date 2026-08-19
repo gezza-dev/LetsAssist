@@ -23,5 +23,8 @@ See [build and test instructions](docs/build-and-test.md), the
 [0.1 architecture](docs/architecture-0.1.md), and the
 [wire protocol](docs/protocol-0.1.md).
 
+An isolated, post-`0.1` [OPAQUE security prototype](docs/security-opaque-prototype.md) is also present.
+It is intentionally not connected to the Pascal application or the QUIC protocol yet.
+
 No final project license has been selected yet. The repository must remain private until at least
 version `1.0` unless the project owner decides otherwise.
