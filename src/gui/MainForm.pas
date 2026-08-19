@@ -90,6 +90,7 @@ type
     ButtonRejectConsent: TButton;
     ButtonStopListening: TButton;
     ButtonTestCapture: TButton;
+    CheckAutoAcceptConsent: TCheckBox;
     EditCertificateSha1: TEdit;
     EditExpectedSha256: TEdit;
     EditHost: TEdit;
@@ -135,6 +136,7 @@ type
     FCrypto: TOpaqueCryptoLibrary;
     FQueue: TUiEventQueue;
     FRemoteFrameBuffer: TLatestDecodedVideoFrame;
+    FRemoteFirstFrameLogged: Boolean;
     FRemoteFrameSink: IDecodedVideoFrameSink;
     FSession: TSessionController;
     FSessionRole: TUiSessionRole;
@@ -149,7 +151,9 @@ type
     FVideoEncodingPipeline: TAdaptiveVideoEncodingPipeline;
     FVideoFramer: IEncodedVideoPacketSink;
     FVideoFramerObject: TVideoPacketFramer;
+    FVideoFirstFrameLogged: Boolean;
     FVideoReceivePipeline: TSessionVideoReceivePipeline;
+    FVideoStartTick: QWord;
     FVideoWireSink: IVideoWireSink;
     function ParsePort(const AValue, AFieldName: string): Word;
     procedure DrainUiEvents;
@@ -300,7 +304,7 @@ begin
       FCrypto, FTransport);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.3.0 ready; consent-gated LAN video loaded');
+      'LetsAssist 0.3.1 ready; RDP-safe LAN video test mode loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -560,6 +564,8 @@ begin
     FVideoCaptureWorker := TCaptureWorker.Create(FCapture,
       FVideoCaptureSink, REMOTE_VIDEO_FRAMES_PER_SECOND, 3);
     FVideoCaptureWorker.StartCapture;
+    FVideoStartTick := GetTickCount64;
+    FVideoFirstFrameLogged := False;
     Log(llInfo, Format('Screen video started at %d FPS (target %d bit/s)',
       [REMOTE_VIDEO_FRAMES_PER_SECOND,
       REMOTE_VIDEO_BITRATE_BITS_PER_SECOND]));
@@ -625,6 +631,9 @@ begin
     FreeAndNil(FVideoReceivePipeline);
   end;
   FVideoDecoder := nil;
+  FVideoStartTick := 0;
+  FVideoFirstFrameLogged := False;
+  FRemoteFirstFrameLogged := False;
   if Assigned(FRemoteFrameBuffer) then
     FRemoteFrameBuffer.Clear;
   ImageRemoteScreen.Picture.Clear;
@@ -708,7 +717,10 @@ begin
             FNextPingTick := GetTickCount64 + HEARTBEAT_INTERVAL_MS;
             EditReceiverSupportCode.Clear;
             if FSessionRole = urAssistant then
-              StartVideoReceive;
+              StartVideoReceive
+            else if (FSessionRole = urReceiver) and
+              Assigned(FSession) and FSession.CanStartVideoSend then
+              StartVideoSend;
           end;
           if (UiEvent.SessionState = ssAwaitingConsent) and
             (FSessionRole = urReceiver) and Assigned(FSession) and
@@ -716,6 +728,18 @@ begin
           begin
             EditReceiverSupportCode.Clear;
             FConsentExpiryTick := GetTickCount64 + CONSENT_TIMEOUT_MS;
+            if CheckAutoAcceptConsent.Checked then
+            begin
+              Log(llWarning,
+                'TEST MODE: authenticated connection accepted automatically');
+              FConsentExpiryTick := 0;
+              try
+                FSession.GrantConsent;
+              except
+                on E: Exception do
+                  Log(llError, 'Automatic consent failed: ' + E.Message);
+              end;
+            end;
           end;
         end;
       uekMessage:
@@ -724,7 +748,8 @@ begin
             ' [MESSAGE] ' + MessageTypeName(UiEvent.MessageType) + ': ' +
             UiEvent.Detail);
           if (UiEvent.MessageType = mtVideoReceiveReady) and
-            (FSessionRole = urReceiver) and (FSessionState = ssReady) then
+            (FSessionRole = urReceiver) and Assigned(FSession) and
+            FSession.CanStartVideoSend then
             StartVideoSend;
         end;
     end;
@@ -740,7 +765,8 @@ var
 begin
   Available := Assigned(FSession);
   ButtonAcceptConsent.Enabled := Available and
-    (FSessionRole = urReceiver) and FSession.CanGrantConsent;
+    not CheckAutoAcceptConsent.Checked and (FSessionRole = urReceiver) and
+    FSession.CanGrantConsent;
   ButtonListen.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
   ButtonStopListening.Enabled := Available and
     (FSessionRole = urReceiver) and (FSessionState = ssListening);
@@ -753,7 +779,8 @@ begin
     (FSessionState in [ssNegotiating, ssAuthenticating, ssAwaitingConsent,
       ssReady]);
   ButtonRejectConsent.Enabled := Available and
-    (FSessionRole = urReceiver) and FSession.CanGrantConsent;
+    not CheckAutoAcceptConsent.Checked and (FSessionRole = urReceiver) and
+    FSession.CanGrantConsent;
   ButtonConnect.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
   ButtonPing.Enabled := Available and (FSessionState = ssReady);
   ButtonDisconnect.Enabled := Available and
@@ -786,6 +813,25 @@ begin
       if Assigned(FSession) and (FSessionState = ssReady) then
         FSession.Disconnect('Screen video failed');
     end;
+    if Assigned(FVideoCaptureWorker) and
+      (VideoStatistics.FramesCaptured > 0) and
+      not FVideoFirstFrameLogged then
+    begin
+      FVideoFirstFrameLogged := True;
+      Log(llInfo, Format('First screen frame encoded via %s',
+        [VideoStatistics.BackendName]));
+    end;
+    if Assigned(FVideoCaptureWorker) and
+      (VideoStatistics.FramesCaptured = 0) and (FVideoStartTick > 0) and
+      (GetTickCount64 >= FVideoStartTick + 10000) then
+    begin
+      Log(llError, Format('Screen capture produced no frames in 10 seconds ' +
+        'via %s (%d unavailable)', [VideoStatistics.BackendName,
+        VideoStatistics.FramesUnavailable]));
+      StopVideoSession(False);
+      if Assigned(FSession) and (FSessionState = ssReady) then
+        FSession.Disconnect('Screen capture produced no frames');
+    end;
   end;
   if Assigned(FVideoReceivePipeline) and FVideoReceivePipeline.Failed then
   begin
@@ -799,7 +845,7 @@ begin
     (FSupportCodeExpiryTick > 0) and
     (GetTickCount64 >= FSupportCodeExpiryTick) then
   begin
-    Log(llWarning, 'Temporary support code expired; listener stopped');
+    Log(llWarning, 'Temporary support ID expired; listener stopped');
     EditReceiverSupportCode.Clear;
     FSupportCodeExpiryTick := 0;
     try
@@ -850,6 +896,12 @@ begin
     IntfImage.SetRawImage(RawImage, False);
     Bitmap.LoadFromIntfImage(IntfImage);
     ImageRemoteScreen.Picture.Assign(Bitmap);
+    if not FRemoteFirstFrameLogged then
+    begin
+      FRemoteFirstFrameLogged := True;
+      Log(llInfo, Format('First remote video frame displayed: %dx%d',
+        [Frame.Width, Frame.Height]));
+    end;
     LabelRemoteScreen.Caption := Format(
       'Latest decoded frame: %dx%d, generation %d, timestamp %d ms',
       [Frame.Width, Frame.Height, Generation, Frame.TimestampMilliseconds]);

@@ -119,7 +119,8 @@ implementation
 const
   LA_CRYPTO_OK = 0;
   LA_CRYPTO_AUTH_FAILED = 3;
-  SUPPORT_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  SUPPORT_ID_RANGE = 1000000000;
+  SUPPORT_ID_REJECTION_LIMIT = 4000000000;
 
 function BytesPointer(const AValue: TBytes): PByte;
 begin
@@ -144,17 +145,19 @@ begin
   Result := '';
   for Index := 1 to Length(AValue) do
   begin
-    Character := UpCase(AValue[Index]);
+    Character := AValue[Index];
     if Character in ['-', ' '] then
       Continue;
-    if Pos(Character, SUPPORT_CODE_ALPHABET) = 0 then
-      raise ELetsAssistCrypto.Create('Support code contains an invalid character');
+    if not (Character in ['0'..'9']) then
+      raise ELetsAssistCrypto.Create(
+        'Temporary support ID contains an invalid character');
     Result := Result + Character;
   end;
-  if Length(Result) <> 16 then
-    raise ELetsAssistCrypto.Create('Support code must contain 16 characters');
-  Result := Copy(Result, 1, 4) + '-' + Copy(Result, 5, 4) + '-' +
-    Copy(Result, 9, 4) + '-' + Copy(Result, 13, 4);
+  if Length(Result) <> 9 then
+    raise ELetsAssistCrypto.Create(
+      'Temporary support ID must contain 9 digits');
+  Result := Copy(Result, 1, 3) + ' ' + Copy(Result, 4, 3) + ' ' +
+    Copy(Result, 7, 3);
 end;
 
 constructor TOpaqueClientLogin.Create(ALibrary: TOpaqueCryptoLibrary;
@@ -330,34 +333,21 @@ end;
 
 function TOpaqueCryptoLibrary.GenerateSupportCode: string;
 var
-  BitBuffer: Cardinal;
-  BitCount: Integer;
-  CharacterIndex: Integer;
-  Index: SizeInt;
   Random: TBytes;
+  Value: Cardinal;
 begin
-  Result := '';
-  Random := RandomBytes(10);
-  try
-    BitBuffer := 0;
-    BitCount := 0;
-    for Index := 0 to High(Random) do
-    begin
-      BitBuffer := (BitBuffer shl 8) or Random[Index];
-      Inc(BitCount, 8);
-      while BitCount >= 5 do
-      begin
-        Dec(BitCount, 5);
-        CharacterIndex := (BitBuffer shr BitCount) and $1F;
-        Result := Result + SUPPORT_CODE_ALPHABET[CharacterIndex + 1];
-        if (Length(Result) in [4, 9, 14]) then
-          Result := Result + '-';
-      end;
+  Value := 0;
+  repeat
+    Random := RandomBytes(SizeOf(Value));
+    try
+      Move(Random[0], Value, SizeOf(Value));
+    finally
+      SecureClearBytes(Random);
     end;
-  finally
-    SecureClearBytes(Random);
-  end;
-  Result := NormalizeSupportCode(Result);
+  until QWord(Value) < QWord(SUPPORT_ID_REJECTION_LIMIT);
+  Value := Value mod SUPPORT_ID_RANGE;
+  Result := Format('%.3d %.3d %.3d', [Value div 1000000,
+    (Value div 1000) mod 1000, Value mod 1000]);
 end;
 
 destructor TOpaqueCryptoLibrary.Destroy;

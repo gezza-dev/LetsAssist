@@ -16,6 +16,7 @@ implementation
 
 uses
   SysUtils,
+  Windows,
   WindowsDesktopDuplicationCapture,
   WindowsGdiScreenCapture;
 
@@ -24,6 +25,7 @@ type
     IScreenCapture)
   private
     FActive: IScreenCapture;
+    FConsecutiveUnavailable: Cardinal;
     FDesktopDuplication: IScreenCapture;
     FGdiFallback: IScreenCapture;
     FUsingFallback: Boolean;
@@ -37,6 +39,9 @@ type
     function CaptureFrame(out AFrame: TCaptureFrame): Boolean;
     function IsActive: Boolean;
   end;
+
+const
+  DESKTOP_DUPLICATION_UNAVAILABLE_LIMIT = 3;
 
 constructor TWindowsScreenCaptureWithFallback.Create(const APreferred,
   AFallback: IScreenCapture);
@@ -72,6 +77,7 @@ begin
     FDesktopDuplication.Start;
     FActive := FDesktopDuplication;
     FUsingFallback := False;
+    FConsecutiveUnavailable := 0;
   except
     on E: Exception do
     begin
@@ -86,6 +92,7 @@ begin
   FGdiFallback.Start;
   FActive := FGdiFallback;
   FUsingFallback := True;
+  FConsecutiveUnavailable := 0;
 end;
 
 procedure TWindowsScreenCaptureWithFallback.Stop;
@@ -94,6 +101,7 @@ begin
     FActive.Stop;
   FActive := nil;
   FUsingFallback := False;
+  FConsecutiveUnavailable := 0;
 end;
 
 function TWindowsScreenCaptureWithFallback.CaptureFrame(
@@ -103,6 +111,19 @@ begin
     raise Exception.Create('Windows screen capture is not active');
   try
     Result := FActive.CaptureFrame(AFrame);
+    if Result then
+      FConsecutiveUnavailable := 0
+    else if not FUsingFallback then
+    begin
+      Inc(FConsecutiveUnavailable);
+      if FConsecutiveUnavailable >=
+        DESKTOP_DUPLICATION_UNAVAILABLE_LIMIT then
+      begin
+        FDesktopDuplication.Stop;
+        StartFallback;
+        Result := FActive.CaptureFrame(AFrame);
+      end;
+    end;
   except
     on E: Exception do
     begin
@@ -123,9 +144,12 @@ end;
 
 function CreateWindowsScreenCapture: IScreenCapture;
 begin
-  Result := CreateWindowsScreenCaptureWithFallback(
-    TWindowsDesktopDuplicationCapture.Create,
-    TWindowsGdiScreenCapture.Create);
+  if GetSystemMetrics(SM_REMOTESESSION) <> 0 then
+    Result := TWindowsGdiScreenCapture.Create
+  else
+    Result := CreateWindowsScreenCaptureWithFallback(
+      TWindowsDesktopDuplicationCapture.Create,
+      TWindowsGdiScreenCapture.Create);
 end;
 
 function CreateWindowsScreenCaptureWithFallback(const APreferred,

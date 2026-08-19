@@ -102,14 +102,16 @@ begin
     Check(SizeOf(TLaCryptoBuffer) = 16, 'Unexpected crypto buffer ABI size');
     FirstCode := Crypto.GenerateSupportCode;
     SecondCode := Crypto.GenerateSupportCode;
-    Check(Length(FirstCode) = 19, 'Generated support code format is invalid');
-    Check(NormalizeSupportCode(LowerCase(FirstCode)) = FirstCode,
-      'Support code normalization failed');
-    Check(FirstCode <> SecondCode, 'Generated support codes unexpectedly match');
-    WriteLn('Pascal 80-bit temporary support code generation: OK');
-    RunLogin(Crypto, 'J7KM-4P2Q-X9TR', 'J7KM-4P2Q-X9TR', True);
+    Check(Length(FirstCode) = 11, 'Generated support ID format is invalid');
+    Check((FirstCode[4] = ' ') and (FirstCode[8] = ' '),
+      'Generated support ID separators are invalid');
+    Check(NormalizeSupportCode(StringReplace(FirstCode, ' ', '-',
+      [rfReplaceAll])) = FirstCode, 'Support ID normalization failed');
+    Check(FirstCode <> SecondCode, 'Generated support IDs unexpectedly match');
+    WriteLn('Pascal 9-digit temporary support ID generation: OK');
+    RunLogin(Crypto, '123 456 789', '123 456 789', True);
     WriteLn('Pascal OPAQUE correct password and shared key: OK');
-    RunLogin(Crypto, 'J7KM-4P2Q-X9TR', 'WRONG-PASSWORD', False);
+    RunLogin(Crypto, '123 456 789', '987 654 321', False);
     WriteLn('Pascal OPAQUE wrong password rejection: OK');
     WriteLn('LetsAssist Pascal crypto binding tests: OK');
   except

@@ -9,7 +9,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-19 | 0.2 | Passed | Correct OPAQUE support code and negative wrong-code rejection |
 | 2026-08-19 | 0.2.1 | Passed | Consent accepted, consent rejected, and automatic 60-second consent timeout |
 
-Baseline `0.3.0` passes the automated capture, H.264 encode/decode, video framing, QUIC stream,
-latest-frame handoff, and GUI startup gates. Its production lifecycle is now connected end to end.
-The next required peer gate is manual confirmation that live primary-screen video appears and updates
-correctly after consent, while heartbeat and disconnect remain functional.
+The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
+receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
+selection, unavailable-frame fallback and diagnostics, automatic consent for test mode, and the
+nine-digit support ID. A repeat two-peer visual test is required.

@@ -49,6 +49,7 @@ type
     FPeerNonce: TBytes;
     FPeerNonceReceived: Boolean;
     FPeerVersionReceived: Boolean;
+    FPeerVideoReceiveReady: Boolean;
     FRole: TAuthenticationRole;
     FServer: TOpaqueServer;
     FServerLogin: TOpaqueServerLogin;
@@ -88,6 +89,7 @@ type
     procedure SendVideo(const AData: TBytes);
     procedure FinishVideoSend;
     function PendingVideoBytes: QWord;
+    function CanStartVideoSend: Boolean;
     function CanGrantConsent: Boolean;
     function State: TSessionState;
     procedure TransportStateChanged(AState: TTransportState;
@@ -158,6 +160,7 @@ begin
   FPeerHelloReceived := False;
   FPeerVersionReceived := False;
   FPeerNonceReceived := False;
+  FPeerVideoReceiveReady := False;
   FPeerName := '';
   FConsentRequestReceived := False;
 end;
@@ -185,6 +188,8 @@ begin
   if (FState <> ssReady) or (FRole <> arReceiver) then
     raise Exception.Create(
       'Video send requires authenticated local consent on the receiver');
+  if not FPeerVideoReceiveReady then
+    raise Exception.Create('Assistant video receiver is not ready');
   FVideoTransport.OpenVideoSend;
 end;
 
@@ -213,6 +218,12 @@ begin
   if not Assigned(FVideoTransport) then
     Exit(0);
   Result := FVideoTransport.PendingVideoBytes;
+end;
+
+function TSessionController.CanStartVideoSend: Boolean;
+begin
+  Result := (FState = ssReady) and (FRole = arReceiver) and
+    FPeerVideoReceiveReady;
 end;
 
 procedure TSessionController.AuthenticationFailed(const ADetail: string);
@@ -309,7 +320,7 @@ begin
   FAuthenticationContext := BuildAuthenticationContext(FRole, FLocalName,
     FPeerName, FLocalNonce, FPeerNonce, LETSASSIST_PROTOCOL_MAJOR,
     LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
-  SetState(ssAuthenticating, 'Authenticating the temporary support code');
+  SetState(ssAuthenticating, 'Authenticating the temporary support ID');
   if FRole = arAssistant then
   begin
     ServerIdentity := OpaqueServerIdentityBytes;
@@ -554,6 +565,7 @@ begin
         if (FRole <> arReceiver) or (FState <> ssReady) then
           raise EProtocolError.Create('Unexpected video receive readiness');
         DecodeVideoControlMessage(AFrame);
+        FPeerVideoReceiveReady := True;
         NotifyMessage(mtVideoReceiveReady,
           'Assistant video decoder is ready');
       end;
@@ -595,7 +607,7 @@ begin
       HandleFrame(Frame);
   except
     on E: EOpaqueAuthenticationFailed do
-      AuthenticationFailed('Temporary support code was rejected');
+      AuthenticationFailed('Temporary support ID was rejected');
     on E: ELetsAssistCrypto do
       AuthenticationFailed('Authentication subsystem failed: ' + E.Message);
     on E: EProtocolError do

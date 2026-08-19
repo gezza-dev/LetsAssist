@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.0
+# Build and test LetsAssist 0.3.1
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.0` message types, and invalid magic;
+- protocol framing, partial input, all `0.3.1` message types, and invalid magic;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
@@ -60,7 +60,8 @@ The suite verifies:
   a local encode/framing/parse/decode end-to-end pipeline;
 - bounded latest-decoded-frame replacement/take semantics and Lazarus preview startup;
 - independent C and Pascal ABI checks for the D3D11/DXGI structures and COM slots used;
-- Desktop Duplication staging/map capture, GDI capture, and deterministic start/runtime fallback;
+- Desktop Duplication staging/map capture, RDP-safe GDI capture, and deterministic fallback after
+  startup failure, runtime failure, or three consecutive unavailable frames;
 - capture-worker pacing, interruptible stop, transient-error recovery, and real D3D11 thread ownership;
 - platform-neutral encoder/pipeline contracts and Windows Media Foundation C/Pascal ABI checks;
 - local BGRA-to-NV12 H.264 encoding, Annex B SPS/PPS, key-frame metadata, drain, and worker ownership;
@@ -119,13 +120,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    - paste `Listener SHA-1 thumbprint` into the receiving instance;
    - paste `Client expected SHA-256` into the connecting instance.
 4. On the receiving computer, keep UDP port `45820` and select **Start listening**. Communicate the
-   displayed temporary support code to the assistant through the same trusted out-of-band channel.
-   The code expires after ten minutes. Before a peer connects, **Stop listening** must close the
+   displayed temporary support ID (`123 456 789` format) to the assistant through the same trusted
+   out-of-band channel. The ID expires after ten minutes. Before a peer connects, **Stop listening** must close the
    listener and return the application to `Idle`.
 5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, expected SHA-256
-   fingerprint, and temporary support code, then select **Connect**.
-6. Verify that both instances remain in `Awaiting consent` after the OPAQUE exchange. On the receiving
-   computer select **Accept** and verify that both reach `Ready`, then verify `PING` and `PONG`.
+   fingerprint, and temporary support ID, then select **Connect**.
+6. Leave **Test mode: automatically accept authenticated connections** selected. Verify the warning
+   `TEST MODE` and that both peers reach `Ready` without pressing **Accept**. Clear the option only when
+   manually testing Accept/Reject behavior.
 7. Verify that the assistant logs `VIDEO_RECEIVE_READY`, the receiver logs that screen video started,
    and the assistant preview displays the receiver's primary screen. Move a window and verify that the
    preview updates with correct orientation and proportions while `PING`/`PONG` continues.
@@ -140,7 +142,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.0 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.1 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -152,7 +154,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.0 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.1 QUIC development'
 ```
 
 ## Current limitations
@@ -160,8 +162,9 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.0 QUIC development'
 - Windows x64 and IPv4 only.
 - One active connection per process.
 - Manual certificate creation and out-of-band fingerprint exchange.
-- Temporary support code and per-connection local consent only; no persistent account, device
-  identity, capability-specific consent, or unattended access.
+- The nine-digit test support ID has about 30 bits of entropy, substantially less than the earlier
+  80-bit code. Test mode also accepts authenticated connections automatically. Neither setting is
+  suitable for a public release or an Internet-exposed listener.
 - Screen video is primary-monitor only, software H.264, capped at 1920x1080 with preserved aspect
   ratio, and fixed at a 5 FPS target. There is no adaptive quality, monitor selection, or hardware
   encoder yet. The local capture probe never sends pixels.

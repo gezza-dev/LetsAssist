@@ -6,6 +6,12 @@ The OPAQUE wrapper is integrated into the private `0.2` LAN prototype through a 
 The application retains certificate pinning and additionally requires successful temporary-code
 authentication before the session reaches `Ready`.
 
+The private `0.3.1` test baseline uses a nine-digit identifier (about 30 bits of entropy) for faster
+manual testing and enables a visible automatic-consent option by default. OPAQUE still prevents the
+identifier from being transmitted directly, but it does not compensate for the smaller search space
+or automatic authorization. Before any public or Internet-facing build, restore a high-entropy code,
+add online attempt throttling, and require explicit local consent.
+
 The prototype uses `opaque-ke` `4.0.1`, pinned by `native/crypto/Cargo.lock` and
 `dependencies/opaque-ke.lock.json`, with:
 

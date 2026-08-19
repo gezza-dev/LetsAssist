@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist 0.3.0 - Windows LAN Screen Video'
+  Caption = 'LetsAssist 0.3.1 - Windows LAN Screen Video Test'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate
@@ -89,7 +89,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Height = 15
       Top = 132
       Width = 240
-      Caption = 'Temporary support code (valid for 10 minutes)'
+      Caption = 'Temporary support ID (valid for 10 minutes)'
     end
     object EditReceiverSupportCode: TEdit
       Left = 304
@@ -116,6 +116,16 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Caption = 'Reject'
       OnClick = ButtonRejectConsentClick
       TabOrder = 7
+    end
+    object CheckAutoAcceptConsent: TCheckBox
+      Left = 304
+      Height = 23
+      Top = 164
+      Width = 400
+      Caption = 'Test mode: automatically accept authenticated connections'
+      Checked = True
+      State = cbChecked
+      TabOrder = 9
     end
   end
   object GroupConnect: TGroupBox
@@ -203,7 +213,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Height = 15
       Top = 136
       Width = 132
-      Caption = 'Temporary support code'
+      Caption = 'Temporary support ID'
     end
     object EditSupportCode: TEdit
       Left = 176

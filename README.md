@@ -3,15 +3,17 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.0` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.1` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, a pinned peer-certificate fingerprint, and the transport-independent LetsAssist application
-protocol. A temporary 80-bit support code authenticates the peers with OPAQUE. The receiving user
-must then explicitly accept the authenticated request before either peer becomes ready.
+protocol. A temporary nine-digit support ID authenticates the peers with OPAQUE. During development,
+the visible test-mode option automatically accepts a successfully authenticated request; clearing it
+restores the explicit Accept/Reject step.
 
 The application contains a primary-monitor capture worker. It prefers the
 Windows Desktop Duplication API through a minimal Pascal D3D11/DXGI binding and falls back to GDI if
-initialization or capture fails. **Test local capture** runs an isolated two-second probe at a paced
+initialization fails or frames remain unavailable. Remote Desktop sessions use GDI directly to avoid
+DXGI/RDP display-driver interactions. **Test local capture** runs an isolated two-second probe at a paced
 15 FPS, reports local metrics, and explicitly zeroes every BGRA frame.
 
 The automated local video prototype feeds synthetic BGRA frames through the platform-neutral encoder
@@ -48,12 +50,12 @@ Implemented protocol messages:
 - `CONSENT_DENIED`
 - `VIDEO_RECEIVE_READY`
 
-Not implemented in `0.3.0`: audio, remote input, clipboard, file transfer, unattended access,
+Not implemented in `0.3.1`: audio, remote input, clipboard, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.0 architecture](docs/architecture-0.3.0.md), the
-[0.3.0 wire protocol](docs/protocol-0.3.0.md), and the
+[0.3.1 architecture](docs/architecture-0.3.1.md), the
+[0.3.1 wire protocol](docs/protocol-0.3.1.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

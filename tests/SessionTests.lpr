@@ -223,7 +223,7 @@ end;
 
 procedure TestAuthenticatedNegotiationAndHeartbeat;
 const
-  SUPPORT_CODE = 'J7KM-4P2Q-X9TR-6VWN';
+  SUPPORT_CODE = '123 456 789';
 var
   ClientObserver: TMockSessionObserver;
   ClientSession: TSessionController;
@@ -293,6 +293,16 @@ begin
     Check(Length(ClientTransport.Sent) = 6,
       'Assistant sent an unexpected number of negotiation frames');
 
+    VideoRejectedBeforeConsent := False;
+    try
+      ServerSession.StartVideoSend;
+    except
+      on E: Exception do
+        VideoRejectedBeforeConsent := True;
+    end;
+    Check(VideoRejectedBeforeConsent,
+      'Receiver video send was enabled before assistant readiness');
+
     ClientSession.SetVideoObserver(VideoObserver);
     ClientSession.AnnounceVideoReceiveReady;
     Check(ServerObserver.LastMessage = mtVideoReceiveReady,
@@ -336,7 +346,7 @@ end;
 
 procedure TestConsentDenied;
 const
-  SUPPORT_CODE = 'J7KM-4P2Q-X9TR-6VWN';
+  SUPPORT_CODE = '123 456 789';
 var
   ClientObserver: TMockSessionObserver;
   ClientSession: TSessionController;
@@ -414,13 +424,13 @@ begin
     ServerSession.SetObserver(ServerObserver);
     ClientSession.SetObserver(ClientObserver);
     ConnectPair(ServerSession, ClientSession, ServerTransport,
-      ClientTransport, 'J7KM-4P2Q-X9TR-6VWN', '2345-6789-ABCD-EFGH');
+      ClientTransport, '123 456 789', '987 654 321');
     Check(ClientObserver.State = ssFailed,
-      'Wrong temporary support code was not rejected');
+      'Wrong temporary support ID was not rejected');
     Check(ClientTransport.Disconnected,
       'Rejected assistant transport was not disconnected');
     Check(ServerObserver.State <> ssReady,
-      'Receiver became ready after wrong support code');
+      'Receiver became ready after wrong support ID');
   finally
     ClientSession.Free;
     ServerSession.Free;
@@ -449,7 +459,7 @@ begin
   try
     Session.SetObserver(Observer);
     Session.Listen(45820, '0000000000000000000000000000000000000000',
-      'J7KM-4P2Q-X9TR-6VWN');
+      '123 456 789');
     Check(Observer.State = ssListening, 'Receiver did not start listening');
     Session.StopListening;
     Check(Transport.Stopped, 'Stop listening did not stop the transport');

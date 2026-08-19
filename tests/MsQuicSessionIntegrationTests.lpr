@@ -264,8 +264,8 @@ procedure Run(const ALibraryName, ACertificateSha1,
   ACertificateSha256: string; APort: Word; AExpectCertificateRejection,
   AExpectAuthenticationRejection, AExpectConsentRejection: Boolean);
 const
-  CORRECT_SUPPORT_CODE = 'J7KM-4P2Q-X9TR-6VWN';
-  WRONG_SUPPORT_CODE = '2345-6789-ABCD-EFGH';
+  CORRECT_SUPPORT_CODE = '123 456 789';
+  WRONG_SUPPORT_CODE = '987 654 321';
 var
   ClientLogger: TConsoleLogger;
   ClientObserver: TTestSessionObserver;
@@ -340,7 +340,7 @@ begin
     if AExpectAuthenticationRejection then
     begin
       ClientObserver.WaitFailed('client');
-      WriteLn('Wrong OPAQUE support code rejected: OK');
+      WriteLn('Wrong OPAQUE support ID rejected: OK');
       Exit;
     end;
     ServerObserver.WaitConsentRequest;

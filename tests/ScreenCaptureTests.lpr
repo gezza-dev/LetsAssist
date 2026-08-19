@@ -25,6 +25,44 @@ type
     function IsActive: Boolean;
   end;
 
+  TUnavailableScreenCapture = class(TInterfacedObject, IScreenCapture)
+  private
+    FActive: Boolean;
+  public
+    function BackendName: string;
+    procedure Start;
+    procedure Stop;
+    function CaptureFrame(out AFrame: TCaptureFrame): Boolean;
+    function IsActive: Boolean;
+  end;
+
+function TUnavailableScreenCapture.BackendName: string;
+begin
+  Result := 'Intentional unavailable test backend';
+end;
+
+procedure TUnavailableScreenCapture.Start;
+begin
+  FActive := True;
+end;
+
+procedure TUnavailableScreenCapture.Stop;
+begin
+  FActive := False;
+end;
+
+function TUnavailableScreenCapture.CaptureFrame(
+  out AFrame: TCaptureFrame): Boolean;
+begin
+  AFrame := Default(TCaptureFrame);
+  Result := False;
+end;
+
+function TUnavailableScreenCapture.IsActive: Boolean;
+begin
+  Result := FActive;
+end;
+
 constructor TFailingScreenCapture.Create(AFailOnStart: Boolean);
 begin
   inherited Create;
@@ -159,6 +197,8 @@ begin
       TFailingScreenCapture.Create(True), TWindowsGdiScreenCapture.Create));
     TestCaptureBackend(CreateWindowsScreenCaptureWithFallback(
       TFailingScreenCapture.Create(False), TWindowsGdiScreenCapture.Create));
+    TestCaptureBackend(CreateWindowsScreenCaptureWithFallback(
+      TUnavailableScreenCapture.Create, TWindowsGdiScreenCapture.Create));
     WriteLn('LetsAssist Windows screen capture tests: OK');
   except
     on E: Exception do
