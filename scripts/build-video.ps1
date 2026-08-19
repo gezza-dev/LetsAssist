@@ -12,6 +12,10 @@ if (-not (Test-Path -LiteralPath $fpc -PathType Leaf)) {
 }
 
 New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
+& "$PSScriptRoot\build-video-abi.cmd"
+if ($LASTEXITCODE -ne 0) {
+    throw 'Media Foundation C ABI build failed.'
+}
 & $fpc `
     '-B' `
     '-Mobjfpc' `
@@ -23,6 +27,30 @@ New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
     (Join-Path $projectRoot 'tests\VideoEncodingTests.lpr')
 if ($LASTEXITCODE -ne 0) {
     throw 'VideoEncodingTests build failed.'
+}
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\MediaFoundationBindingTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'MediaFoundationBindingTests build failed.'
+}
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\capture')" `
+    "-Fu$(Join-Path $projectRoot 'src\video')" `
+    "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\MediaFoundationH264Tests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'MediaFoundationH264Tests build failed.'
 }
 
 Write-Host "Video encoding artifacts built in $binaryRoot"

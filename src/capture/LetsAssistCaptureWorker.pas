@@ -38,6 +38,12 @@ type
     procedure ConsumeFrame(const AFrame: TCaptureFrame);
   end;
 
+  ICaptureFrameSinkLifecycle = interface
+    ['{18DAE502-F003-4743-A637-01BD2673C7B4}']
+    procedure CaptureStarted;
+    procedure CaptureStopping;
+  end;
+
   ECaptureWorker = class(Exception);
   ECaptureFrameSink = class(ECaptureWorker);
 
@@ -253,12 +259,15 @@ procedure TCaptureWorker.Execute;
 var
   ConsecutiveErrors: Cardinal;
   Deadline: QWord;
+  Lifecycle: ICaptureFrameSinkLifecycle;
 begin
   ConsecutiveErrors := 0;
   try
     SetState(cwsStarting);
     FBackend.Start;
     SetBackendName(FBackend.BackendName);
+    if Supports(FFrameSink, ICaptureFrameSinkLifecycle, Lifecycle) then
+      Lifecycle.CaptureStarted;
     EnterCriticalSection(FLock);
     try
       FStatistics.StartedTimestampMilliseconds := GetTickCount64;
@@ -300,6 +309,18 @@ begin
     begin
       IncrementCaptureError(E.Message);
       SetState(cwsFailed);
+    end;
+  end;
+  if Supports(FFrameSink, ICaptureFrameSinkLifecycle, Lifecycle) then
+  begin
+    try
+      Lifecycle.CaptureStopping;
+    except
+      on E: Exception do
+      begin
+        IncrementCaptureError('Frame sink shutdown failed: ' + E.Message);
+        SetState(cwsFailed);
+      end;
     end;
   end;
   try

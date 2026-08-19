@@ -21,7 +21,7 @@ type
   end;
 
   TVideoEncodingPipeline = class(TInterfacedObject, ICaptureFrameSink,
-    IEncodedVideoPacketSink)
+    ICaptureFrameSinkLifecycle, IEncodedVideoPacketSink)
   private
     FEncoder: IVideoEncoder;
     FFinished: Boolean;
@@ -35,6 +35,8 @@ type
     destructor Destroy; override;
     procedure ConsumeFrame(const AFrame: TCaptureFrame);
     procedure ConsumePacket(const APacket: TEncodedVideoPacket);
+    procedure CaptureStarted;
+    procedure CaptureStopping;
     procedure Finish;
     function Statistics: TVideoEncodingStatistics;
   end;
@@ -90,6 +92,17 @@ begin
   FEncoder.EncodeFrame(AFrame, PacketSink);
 end;
 
+procedure TVideoEncodingPipeline.CaptureStarted;
+begin
+  if FFinished then
+    raise EVideoEncoder.Create('Finished video pipeline cannot be restarted');
+end;
+
+procedure TVideoEncodingPipeline.CaptureStopping;
+begin
+  Finish;
+end;
+
 procedure TVideoEncodingPipeline.ConsumePacket(
   const APacket: TEncodedVideoPacket);
 begin
@@ -112,8 +125,15 @@ begin
   if FFinished then
     Exit;
   PacketSink := Self;
-  FEncoder.Drain(PacketSink);
-  FFinished := True;
+  try
+    FEncoder.Drain(PacketSink);
+  finally
+    try
+      FEncoder.Reset;
+    finally
+      FFinished := True;
+    end;
+  end;
 end;
 
 function TVideoEncodingPipeline.Statistics: TVideoEncodingStatistics;

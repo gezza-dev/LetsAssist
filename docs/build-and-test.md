@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.2.4
+# Build and test LetsAssist 0.2.5
 
 ## Supported development environment
 
@@ -54,6 +54,8 @@ The suite verifies:
 - independent C and Pascal ABI checks for the D3D11/DXGI structures and COM slots used;
 - Desktop Duplication staging/map capture, GDI capture, and deterministic start/runtime fallback;
 - capture-worker pacing, interruptible stop, transient-error recovery, and real D3D11 thread ownership;
+- platform-neutral encoder/pipeline contracts and Windows Media Foundation C/Pascal ABI checks;
+- local BGRA-to-NV12 H.264 encoding, Annex B SPS/PPS, key-frame metadata, drain, and worker ownership;
 - local primary-monitor BGRA dimensions, stride, byte count, timestamps, and cleanup;
 - Lazarus GUI startup and clean shutdown;
 - isolated OPAQUE correct/wrong-password behavior, shared keys, single-use state, Rust linting and
@@ -84,6 +86,13 @@ The automated equivalent is:
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-capture.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-capture.ps1
+```
+
+The isolated video tests do not send or retain encoded data:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-video.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
 ```
 
 ## Manual test on two LAN computers
@@ -119,7 +128,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.2.4 QUIC development' `
+  -DisplayName 'LetsAssist 0.2.5 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -131,7 +140,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.4 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.2.5 QUIC development'
 ```
 
 ## Current limitations

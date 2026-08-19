@@ -1,0 +1,76 @@
+program MediaFoundationBindingTests;
+
+{$mode objfpc}{$H+}
+{$interfaces com}
+
+uses
+  ActiveX,
+  MediaFoundationMinimal,
+  SysUtils,
+  Windows;
+
+procedure Check(ACondition: Boolean; const AMessage: string);
+begin
+  if not ACondition then
+    raise Exception.Create(AMessage);
+end;
+
+procedure CheckHResult(AResult: HRESULT; const AOperation: string);
+begin
+  if AResult < 0 then
+    raise Exception.CreateFmt('%s failed: 0x%.8x',
+      [AOperation, Cardinal(AResult)]);
+end;
+
+procedure Run;
+var
+  ComStatus: HRESULT;
+  InputStreams: DWORD;
+  MediaFoundationStarted: Boolean;
+  OutputStreams: DWORD;
+  Transform: IMFTransform;
+begin
+  Check(SizeOf(TMftInputStreamInfo) = 24,
+    'Pascal MFT_INPUT_STREAM_INFO size mismatch');
+  Check(SizeOf(TMftOutputStreamInfo) = 12,
+    'Pascal MFT_OUTPUT_STREAM_INFO size mismatch');
+  Check(SizeOf(TMftOutputDataBuffer) = 32,
+    'Pascal MFT_OUTPUT_DATA_BUFFER size mismatch');
+  Check(PackRatio(1920, 1080) = $0000078000000438,
+    'Media Foundation packed ratio is invalid');
+
+  MediaFoundationStarted := False;
+  ComStatus := CoInitializeEx(nil, COINIT_MULTITHREADED);
+  Check((ComStatus >= 0) or (Cardinal(ComStatus) = Cardinal(RPC_E_CHANGED_MODE)),
+    'CoInitializeEx failed');
+  try
+    CheckHResult(MFStartup(MF_VERSION, MFSTARTUP_FULL), 'MFStartup');
+    MediaFoundationStarted := True;
+    CheckHResult(CoCreateInstance(CLSID_CMSH264EncoderMFT, nil,
+      CLSCTX_INPROC_SERVER, IMFTransform, Transform),
+      'CoCreateInstance(CMSH264EncoderMFT)');
+    CheckHResult(Transform.GetStreamCount(InputStreams, OutputStreams),
+      'IMFTransform.GetStreamCount');
+    Check((InputStreams = 1) and (OutputStreams = 1),
+      'H.264 encoder stream count is not 1 input / 1 output');
+    WriteLn('LetsAssist Media Foundation Pascal binding: OK');
+  finally
+    Transform := nil;
+    if MediaFoundationStarted then
+      CheckHResult(MFShutdown, 'MFShutdown');
+    if ComStatus >= 0 then
+      CoUninitialize;
+  end;
+end;
+
+begin
+  try
+    Run;
+  except
+    on E: Exception do
+    begin
+      WriteLn(StdErr, E.ClassName, ': ', E.Message);
+      Halt(1);
+    end;
+  end;
+end.

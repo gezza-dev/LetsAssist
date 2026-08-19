@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.2.4` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.2.5` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, a pinned peer-certificate fingerprint, and the transport-independent LetsAssist application
 protocol. A temporary 80-bit support code authenticates the peers with OPAQUE. The receiving user
@@ -14,6 +14,11 @@ Windows Desktop Duplication API through a minimal Pascal D3D11/DXGI binding and 
 initialization or capture fails. **Test local capture** runs it for two seconds at a paced 15 FPS,
 reports local metrics, and explicitly zeroes every BGRA frame. Pixels are not logged, saved, compressed,
 or transmitted.
+
+The automated local video prototype feeds synthetic BGRA frames through the platform-neutral encoder
+boundary into the Windows Media Foundation software H.264 encoder. It verifies NV12 conversion,
+timestamped frame packets, a key frame, and Annex B SPS/PPS data. Encoded bytes are discarded locally;
+the application protocol and QUIC transport do not carry video yet.
 
 Implemented protocol messages:
 
@@ -31,12 +36,12 @@ Implemented protocol messages:
 - `CONSENT_GRANTED`
 - `CONSENT_DENIED`
 
-Not implemented in `0.2.4`: remote screen streaming, video compression, audio, remote
+Not implemented in `0.2.5`: production or remote screen streaming, audio, remote
 input, clipboard, file transfer, unattended access, NetBird, Tailscale, Cloudflare rendezvous, relay,
 or public releases.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.2.4 architecture](docs/architecture-0.2.4.md), the
+[0.2.5 architecture](docs/architecture-0.2.5.md), the
 [0.2.1 wire protocol](docs/protocol-0.2.1.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 

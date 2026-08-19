@@ -4,9 +4,29 @@ param()
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $testExecutable = Join-Path $projectRoot 'artifacts\bin\VideoEncodingTests.exe'
+$cAbiExecutable = Join-Path $projectRoot 'artifacts\bin\LetsAssistMediaFoundationCAbi.exe'
+$bindingTestExecutable = Join-Path $projectRoot 'artifacts\bin\MediaFoundationBindingTests.exe'
+$h264TestExecutable = Join-Path $projectRoot 'artifacts\bin\MediaFoundationH264Tests.exe'
 
-if (-not (Test-Path -LiteralPath $testExecutable -PathType Leaf)) {
-    throw "Video encoding test executable not found: $testExecutable"
+foreach ($requiredFile in @($testExecutable, $cAbiExecutable, $bindingTestExecutable, $h264TestExecutable)) {
+    if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
+        throw "Video encoding test executable not found: $requiredFile"
+    }
+}
+
+& $cAbiExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Media Foundation C ABI/runtime test failed.'
+}
+
+& $bindingTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Media Foundation Pascal binding test failed.'
+}
+
+& $h264TestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Media Foundation H.264 encoding test failed.'
 }
 
 & $testExecutable
