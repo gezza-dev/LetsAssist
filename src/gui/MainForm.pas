@@ -39,6 +39,7 @@ uses
   SysUtils,
   WindowsMediaFoundationH264Decoder,
   WindowsMediaFoundationH264Encoder,
+  WindowsCertificate,
   WindowsRemoteInputInjector,
   WindowsScreenCaptureFactory;
 
@@ -165,6 +166,7 @@ type
     FCaptureSink: ICaptureFrameSink;
     FCaptureTestDeadline: QWord;
     FCaptureWorker: TCaptureWorker;
+    FCertificateSha1: string;
     FConsentExpiryTick: QWord;
     FDeviceId: string;
     FEmergencyHotkeyRegistered: Boolean;
@@ -348,6 +350,7 @@ var
   InputSender: IWindowsInputSender;
   LibraryName: string;
   LocalName: UTF8String;
+  ManagedCertificate: TManagedCertificate;
 begin
   FQueue := TUiEventQueue.Create;
   FRemoteFrameBuffer := TLatestDecodedVideoFrame.Create;
@@ -384,6 +387,9 @@ begin
     FTemporaryPassword := FCrypto.GenerateTemporaryPassword;
     EditReceiverDeviceId.Text := FDeviceId;
     EditReceiverPassword.Text := FTemporaryPassword;
+    ManagedCertificate := EnsureLetsAssistCertificate(FDeviceId);
+    FCertificateSha1 := ManagedCertificate.Sha1;
+    EditCertificateSha1.Text := ManagedCertificate.Sha256;
     FTransport := TMsQuicTransportWindows.Create(Self, LibraryName);
     InputSender := TWindowsSendInputSender.Create;
     FInputInjector := TWindowsRemoteInputInjector.Create(InputSender);
@@ -402,9 +408,13 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.10 ready; LAN collaboration test mode loaded');
+      'LetsAssist 0.3.11 ready; LAN collaboration test mode loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
+    if ManagedCertificate.Created then
+      Log(llInfo, 'Persistent Windows TLS certificate created automatically')
+    else
+      Log(llInfo, 'Persistent Windows TLS certificate loaded automatically');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -736,7 +746,7 @@ begin
       raise Exception.Create('Temporary password is not available');
     FSessionRole := urReceiver;
     FSession.Listen(ParsePort(EditListenPort.Text, 'Listen port'),
-      EditCertificateSha1.Text, FTemporaryPassword);
+      FCertificateSha1, FTemporaryPassword);
   except
     on E: Exception do
     begin

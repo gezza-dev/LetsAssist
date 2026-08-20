@@ -90,7 +90,7 @@ uses
   WindowsCertificate;
 
 const
-  ALPN_VALUE = 'letsassist-0.3.10';
+  ALPN_VALUE = 'letsassist-0.3.11';
   HANDSHAKE_TIMEOUT_MS = 10000;
   IDLE_TIMEOUT_MS = 30000;
   SHUTDOWN_WAIT_MS = 5000;
@@ -326,22 +326,11 @@ begin
   ASettings.BooleanFlags := ASettings.BooleanFlags and not Byte(1);
 end;
 
-procedure ParseSha1(const AValue: string; out AHash: TQuicCertificateHash);
-var
-  Index: Integer;
-  Normalized: string;
-begin
-  Normalized := NormalizeCertificateFingerprint(AValue, SizeOf(AHash.ShaHash));
-  for Index := Low(AHash.ShaHash) to High(AHash.ShaHash) do
-    AHash.ShaHash[Index] := StrToInt('$' + Copy(Normalized,
-      Index * 2 + 1, 2));
-end;
-
 procedure TMsQuicTransportWindows.StartListener(APort: Word;
   const ACertificateSha1: string);
 var
   AddressLength: cuint32;
-  CertificateHash: TQuicCertificateHash;
+  CertificateContext: Pointer;
   Credentials: TQuicCredentialConfig;
   LocalAddress: TQuicAddr;
   Settings: TQuicSettings;
@@ -352,13 +341,17 @@ begin
     CheckStatus('ConfigurationOpen', FApi^.ConfigurationOpen(FRegistration,
       @FAlpn, 1, @Settings, SizeOf(Settings), nil, FConfiguration));
 
-    ParseSha1(ACertificateSha1, CertificateHash);
+    CertificateContext := FindCertificateContextBySha1(ACertificateSha1);
     Credentials := Default(TQuicCredentialConfig);
-    Credentials.CredentialType := QUIC_CREDENTIAL_TYPE_CERTIFICATE_HASH;
+    Credentials.CredentialType := QUIC_CREDENTIAL_TYPE_CERTIFICATE_CONTEXT;
     Credentials.Flags := QUIC_CREDENTIAL_FLAG_NONE;
-    Credentials.Certificate := @CertificateHash;
-    CheckStatus('ConfigurationLoadCredential',
-      FApi^.ConfigurationLoadCredential(FConfiguration, @Credentials));
+    Credentials.Certificate := CertificateContext;
+    try
+      CheckStatus('ConfigurationLoadCredential',
+        FApi^.ConfigurationLoadCredential(FConfiguration, @Credentials));
+    finally
+      ReleaseCertificateContext(CertificateContext);
+    end;
 
     CheckStatus('ListenerOpen', FApi^.ListenerOpen(FRegistration,
       Pointer(@ListenerCallback), Self, FListener));

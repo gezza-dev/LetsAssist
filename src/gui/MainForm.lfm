@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist 0.3.10 - Windows LAN Collaboration Test'
+  Caption = 'LetsAssist 0.3.11 - Windows LAN Collaboration Test'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate
@@ -41,14 +41,15 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Left = 136
       Height = 15
       Top = 24
-      Width = 238
-      Caption = 'Local certificate SHA-1 thumbprint (40 hex)'
+      Width = 307
+      Caption = 'Certificate fingerprint to share (SHA-256, 64 hex)'
     end
     object EditCertificateSha1: TEdit
       Left = 136
       Height = 23
       Top = 44
       Width = 568
+      ReadOnly = True
       TabOrder = 1
     end
     object ButtonListen: TButton

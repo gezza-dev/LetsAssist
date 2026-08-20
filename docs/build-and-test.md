@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.10
+# Build and test LetsAssist 0.3.11
 
 ## Supported development environment
 
@@ -42,12 +42,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.10` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.11` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
-- a real MsQuic loopback connection using a temporary Schannel certificate;
+- automatic RSA certificate creation, persistent reuse, and a real MsQuic/Schannel loopback connection
+  using that application-managed certificate;
 - certificate SHA-256 pin acceptance and mismatch rejection;
 - `HELLO`, `PROTOCOL_VERSION`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
 - OPAQUE authentication over QUIC, including wrong-password rejection;
@@ -83,8 +84,8 @@ The suite verifies:
   zeroization paths;
 - the `opaque-ke` `4.0.1` upstream RFC 9807 vectors at the exact pinned source commit.
 
-The network test creates a one-day certificate in `Cert:\CurrentUser\My` and removes that exact
-certificate in a `finally` block.
+The GUI startup test creates the same persistent certificate used by the application and verifies that
+a second start reuses it. The network test then exercises that certificate through MsQuic/Schannel.
 
 The isolated OPAQUE test executable is separate from the application. `LetsAssist.exe` uses the same
 crypto library through its minimal Pascal facade. The first native build downloads Cargo packages; its
@@ -120,24 +121,19 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
 
 1. Build LetsAssist and copy `LetsAssist.exe`, `msquic.dll`, and `letsassist_crypto.dll` together to
    both Windows 11 x64 systems.
-2. On the receiving computer, create a development certificate:
-
-   ```powershell
-   powershell.exe -NoProfile -ExecutionPolicy Bypass `
-     -File .\scripts\new-development-certificate.ps1
-   ```
-
-3. Copy the displayed values through a trusted out-of-band channel:
-   - paste `Listener SHA-1 thumbprint` into the receiving instance;
-   - paste `Client expected SHA-256` into the connecting instance.
-4. Start LetsAssist on the receiving computer and note **Your ID** and **Temporary password**. Close
+2. Start LetsAssist on the receiving computer. On first start it automatically creates its local TLS
+   certificate and private key in the current Windows user's certificate store. No PowerShell command,
+   administrator access, or certificate file is required.
+3. Note **Your ID**, **Temporary password**, and **Certificate fingerprint to share**. Communicate the
+   password and SHA-256 fingerprint through a trusted out-of-band channel. Do not share a private key.
+4. Close
    and reopen the application once: verify that the nine-digit ID remains unchanged and the
    eight-character lowercase alphanumeric password changes. The ID is currently display-only; do not
    enter it on the assistant. Keep UDP port `45820`, select **Start listening**, and communicate the
    temporary password through the trusted out-of-band channel. Before a peer connects,
    **Stop listening** must close the listener and return the application to `Idle` without changing
    either displayed value.
-5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, expected SHA-256
+5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, the displayed SHA-256
    fingerprint, and temporary password, then select **Connect**.
 6. Leave **Test mode: automatically accept authenticated connections** selected. Verify the warning
    `TEST MODE` and that both peers reach `Ready` without pressing **Accept**. Clear the option only when
@@ -175,7 +171,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.10 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.11 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -187,14 +183,16 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.10 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.11 QUIC development'
 ```
 
 ## Current limitations
 
 - Windows x64 and IPv4 only.
 - One active connection per process.
-- Manual certificate creation and out-of-band fingerprint exchange.
+- The certificate and non-exportable private key are generated automatically and scoped to the current
+  Windows user. SHA-256 fingerprint exchange is still manual until rendezvous and authenticated
+  identity binding are implemented.
 - The nine-digit device ID is locally generated and persistent, but not yet globally claimed or
   routable. A rare collision must be resolved by the future rendezvous. The eight-character base-36
   password has about 41 bits of search space. Internet exposure requires strict attempt throttling and

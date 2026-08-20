@@ -9,6 +9,7 @@ $integrationExecutable = Join-Path $binaryRoot 'MsQuicSessionIntegrationTests.ex
 $videoPipelineExecutable = Join-Path $binaryRoot 'VideoSessionPipelineTests.exe'
 $cAbiExecutable = Join-Path $binaryRoot 'LetsAssistMsQuicCAbi.exe'
 $msQuicLibrary = Join-Path $binaryRoot 'msquic.dll'
+$identityFile = Join-Path $env:LOCALAPPDATA 'LetsAssist\identity-v1.txt'
 $certificate = $null
 $udpReservation = $null
 
@@ -40,15 +41,20 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 try {
-    $certificate = New-SelfSignedCertificate `
-        -Subject 'CN=localhost' `
-        -DnsName 'localhost' `
-        -CertStoreLocation 'Cert:\CurrentUser\My' `
-        -KeyAlgorithm RSA `
-        -KeyLength 2048 `
-        -HashAlgorithm SHA256 `
-        -NotAfter (Get-Date).AddDays(1) `
-        -FriendlyName 'LetsAssist 0.3.10 temporary integration certificate'
+    if (-not (Test-Path -LiteralPath $identityFile -PathType Leaf)) {
+        throw 'Managed identity is missing; run test-app.ps1 before test-network.ps1.'
+    }
+    $identityLines = @(Get-Content -LiteralPath $identityFile)
+    if ($identityLines.Count -lt 2 -or
+        $identityLines[1] -notmatch '^\d{3} \d{3} \d{3}$') {
+        throw 'Managed identity is invalid; run test-app.ps1 before test-network.ps1.'
+    }
+    $certificate = @(Get-ChildItem Cert:\CurrentUser\My |
+        Where-Object Subject -eq "CN=LetsAssist $($identityLines[1])") |
+        Select-Object -First 1
+    if (-not $certificate -or -not $certificate.HasPrivateKey) {
+        throw 'Managed TLS certificate is missing; run test-app.ps1 before test-network.ps1.'
+    }
     $sha256 = [System.Security.Cryptography.SHA256]::Create()
     try {
         $certificateSha256 = ($sha256.ComputeHash($certificate.RawData) |
@@ -107,11 +113,5 @@ try {
 finally {
     if ($udpReservation) {
         $udpReservation.Dispose()
-    }
-    if ($certificate) {
-        $certificatePath = "Cert:\CurrentUser\My\$($certificate.Thumbprint)"
-        if (Test-Path -LiteralPath $certificatePath) {
-            Remove-Item -LiteralPath $certificatePath -Force
-        }
     }
 }

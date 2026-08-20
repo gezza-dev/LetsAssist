@@ -7,6 +7,7 @@ $binaryRoot = Join-Path $projectRoot 'artifacts\bin'
 $application = Join-Path $binaryRoot 'LetsAssist.exe'
 $msQuicLibrary = Join-Path $binaryRoot 'msquic.dll'
 $cryptoLibrary = Join-Path $binaryRoot 'letsassist_crypto.dll'
+$identityFile = Join-Path $env:LOCALAPPDATA 'LetsAssist\identity-v1.txt'
 $process = $null
 
 foreach ($requiredFile in @($application, $msQuicLibrary, $cryptoLibrary)) {
@@ -14,24 +15,64 @@ foreach ($requiredFile in @($application, $msQuicLibrary, $cryptoLibrary)) {
         throw "Required artifact not found: $requiredFile"
     }
 }
+function Invoke-ApplicationStartup {
+    $startedProcess = $null
+    try {
+        $startedProcess = Start-Process `
+            -FilePath $application `
+            -WorkingDirectory $binaryRoot `
+            -WindowStyle Hidden `
+            -PassThru
+        Start-Sleep -Seconds 2
+        $startedProcess.Refresh()
+        if ($startedProcess.HasExited) {
+            throw "LetsAssist exited during startup with code $($startedProcess.ExitCode)"
+        }
+        if (-not $startedProcess.CloseMainWindow()) {
+            throw 'LetsAssist main window could not be closed normally.'
+        }
+        if (-not $startedProcess.WaitForExit(5000)) {
+            throw 'LetsAssist did not exit within five seconds.'
+        }
+        return $startedProcess
+    }
+    catch {
+        if ($startedProcess -and -not $startedProcess.HasExited) {
+            Stop-Process -Id $startedProcess.Id -Force
+        }
+        throw
+    }
+}
+
 try {
-    $process = Start-Process `
-        -FilePath $application `
-        -WorkingDirectory $binaryRoot `
-        -WindowStyle Hidden `
-        -PassThru
-    Start-Sleep -Seconds 2
-    $process.Refresh()
-    if ($process.HasExited) {
-        throw "LetsAssist exited during startup with code $($process.ExitCode)"
+    $process = Invoke-ApplicationStartup
+    if (-not (Test-Path -LiteralPath $identityFile -PathType Leaf)) {
+        throw 'LetsAssist did not create its persistent identity file.'
     }
-    if (-not $process.CloseMainWindow()) {
-        throw 'LetsAssist main window could not be closed normally.'
+    $identityLines = @(Get-Content -LiteralPath $identityFile)
+    if ($identityLines.Count -lt 2) {
+        throw 'LetsAssist identity file is incomplete.'
     }
-    if (-not $process.WaitForExit(5000)) {
-        throw 'LetsAssist did not exit within five seconds.'
+    $deviceId = $identityLines[1]
+    if ($deviceId -notmatch '^\d{3} \d{3} \d{3}$') {
+        throw 'LetsAssist identity file contains an invalid device ID.'
     }
-    Write-Host 'LetsAssist GUI startup and clean shutdown: OK'
+    $subject = "CN=LetsAssist $deviceId"
+    $certificates = @(Get-ChildItem Cert:\CurrentUser\My |
+        Where-Object Subject -eq $subject)
+    if ($certificates.Count -ne 1 -or -not $certificates[0].HasPrivateKey) {
+        throw 'LetsAssist did not create exactly one usable managed TLS certificate.'
+    }
+    $firstThumbprint = $certificates[0].Thumbprint
+
+    $process = Invoke-ApplicationStartup
+    $certificates = @(Get-ChildItem Cert:\CurrentUser\My |
+        Where-Object Subject -eq $subject)
+    if ($certificates.Count -ne 1 -or
+        $certificates[0].Thumbprint -ne $firstThumbprint) {
+        throw 'LetsAssist did not reuse its managed TLS certificate.'
+    }
+    Write-Host 'LetsAssist GUI startup, managed certificate reuse, and clean shutdown: OK'
 }
 finally {
     if ($process -and -not $process.HasExited) {

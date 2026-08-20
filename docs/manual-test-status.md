@@ -17,6 +17,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-20 | 0.3.7 | Passed | Caps Lock press, toggle state, letter case, video, and remote control |
 | 2026-08-20 | 0.3.8 | Passed | Bidirectional Unicode clipboard text and content-free diagnostics |
 | 2026-08-20 | 0.3.9 | Passed | Global emergency hotkey from both peers, control revocation while backgrounded, and uninterrupted session |
+| 2026-08-20 | 0.3.10 | Passed | Persistent nine-digit device ID, rotating eight-character temporary password, authentication, video, input, clipboard, emergency stop, and disconnect |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -72,3 +73,8 @@ Baseline `0.3.9` adds the process-global **Ctrl+Alt+Shift+F12** emergency contro
 test confirmed revocation from either endpoint even while LetsAssist was behind another ordinary
 application. Remote input stopped immediately while video, clipboard availability, heartbeat, and the
 QUIC session remained active.
+
+Baseline `0.3.10` separates stable public identity from temporary authentication. The two-peer test
+confirmed that the formatted device ID survives application restarts, the eight-character lowercase
+alphanumeric password rotates at each process start, and the complete authenticated assistance path
+continues to work.

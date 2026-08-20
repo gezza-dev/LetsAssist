@@ -1,13 +1,22 @@
 unit WindowsCertificate;
 
 {$mode objfpc}{$H+}
-{$packrecords c}
 
 interface
 
 uses
   SysUtils;
 
+type
+  TManagedCertificate = record
+    Created: Boolean;
+    Sha1: string;
+    Sha256: string;
+  end;
+
+function EnsureLetsAssistCertificate(const ADeviceId: string): TManagedCertificate;
+function FindCertificateContextBySha1(const ASha1: string): Pointer;
+procedure ReleaseCertificateContext(ACertificateContext: Pointer);
 function CertificateSha256Hex(ACertificateContext: Pointer): string;
 function NormalizeCertificateFingerprint(const AValue: string;
   AExpectedBytes: Integer): string;
@@ -15,22 +24,339 @@ function NormalizeCertificateFingerprint(const AValue: string;
 implementation
 
 uses
+  JwaWinCrypt,
   Windows;
 
+const
+  CERTIFICATE_VALID_YEARS = 5;
+  MS_KEY_STORAGE_PROVIDER: PWideChar =
+    'Microsoft Software Key Storage Provider';
+  NCRYPT_LENGTH_PROPERTY: PWideChar = 'Length';
+  NCRYPT_KEY_USAGE_PROPERTY: PWideChar = 'Key Usage';
+  NCRYPT_ALLOW_ALL_USAGES = $00FFFFFF;
+  NCRYPT_RSA_ALGORITHM: PWideChar = 'RSA';
+  SHA1_NAME: PWideChar = 'SHA1';
+  SHA256_NAME: PWideChar = 'SHA256';
+  BASIC_CONSTRAINTS_OID: PAnsiChar = '2.5.29.19';
+  ENHANCED_KEY_USAGE_OID: PAnsiChar = '2.5.29.37';
+  KEY_USAGE_OID: PAnsiChar = '2.5.29.15';
+  SHA256_RSA_OID: PAnsiChar = '1.2.840.113549.1.1.11';
+
 type
-  PCertContext = ^TCertContext;
-  TCertContext = record
-    EncodingType: DWORD;
-    EncodedCertificate: PByte;
-    EncodedCertificateSize: DWORD;
-    CertificateInfo: Pointer;
-    CertificateStore: THandle;
-  end;
+  TCertificateExtensionArray = array[0..2] of CERT_EXTENSION;
+  TNcryptHandle = NativeUInt;
+  TNcryptStatus = LongInt;
+
+function NCryptOpenStorageProvider(out AProvider: TNcryptHandle;
+  AProviderName: PWideChar; AFlags: DWORD): TNcryptStatus; stdcall;
+  external 'ncrypt.dll';
+function NCryptOpenKey(AProvider: TNcryptHandle; out AKey: TNcryptHandle;
+  AKeyName: PWideChar; ALegacyKeySpec, AFlags: DWORD): TNcryptStatus; stdcall;
+  external 'ncrypt.dll';
+function NCryptCreatePersistedKey(AProvider: TNcryptHandle;
+  out AKey: TNcryptHandle; AAlgorithm, AKeyName: PWideChar;
+  ALegacyKeySpec, AFlags: DWORD): TNcryptStatus; stdcall;
+  external 'ncrypt.dll';
+function NCryptSetProperty(AObject: TNcryptHandle; AProperty: PWideChar;
+  AInput: PByte; AInputSize, AFlags: DWORD): TNcryptStatus; stdcall;
+  external 'ncrypt.dll';
+function NCryptFinalizeKey(AKey: TNcryptHandle;
+  AFlags: DWORD): TNcryptStatus; stdcall; external 'ncrypt.dll';
+function NCryptFreeObject(AObject: TNcryptHandle): TNcryptStatus; stdcall;
+  external 'ncrypt.dll';
 
 function CryptHashCertificate2(AHashAlgorithm: PWideChar; AFlags: DWORD;
   AReserved: Pointer; AEncodedCertificate: PByte;
   AEncodedCertificateSize: DWORD; AHash: PByte;
   var AHashSize: DWORD): BOOL; stdcall; external 'crypt32.dll';
+
+procedure CheckNcrypt(AStatus: TNcryptStatus; const AOperation: string);
+begin
+  if AStatus <> 0 then
+    raise Exception.CreateFmt('%s failed with status 0x%.8x',
+      [AOperation, Cardinal(AStatus)]);
+end;
+
+procedure ReleaseCertificateContext(ACertificateContext: Pointer);
+begin
+  if Assigned(ACertificateContext) then
+    CertFreeCertificateContext(PCCERT_CONTEXT(ACertificateContext));
+end;
+
+function FindCertificateContextBySha1(const ASha1: string): Pointer;
+var
+  Hash: array[0..19] of Byte;
+  HashBlob: CRYPT_HASH_BLOB;
+  Index: Integer;
+  Normalized: string;
+  Store: HCERTSTORE;
+  StoreName: UnicodeString;
+begin
+  Result := nil;
+  Normalized := NormalizeCertificateFingerprint(ASha1, SizeOf(Hash));
+  for Index := Low(Hash) to High(Hash) do
+    Hash[Index] := StrToInt('$' + Copy(Normalized, Index * 2 + 1, 2));
+  HashBlob.cbData := SizeOf(Hash);
+  HashBlob.pbData := @Hash[0];
+  StoreName := 'MY';
+  Store := CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0,
+    CERT_SYSTEM_STORE_CURRENT_USER, PWideChar(StoreName));
+  if not Assigned(Store) then
+    RaiseLastOSError;
+  try
+    Result := CertFindCertificateInStore(Store,
+      X509_ASN_ENCODING or PKCS_7_ASN_ENCODING, 0, CERT_FIND_HASH,
+      @HashBlob, nil);
+  finally
+    FillChar(Hash, SizeOf(Hash), 0);
+    CertCloseStore(Store, 0);
+  end;
+  if not Assigned(Result) then
+    raise Exception.Create('Managed TLS certificate was not found');
+end;
+
+function DeviceIdDigits(const ADeviceId: string): string;
+var
+  Character: Char;
+begin
+  Result := '';
+  for Character in ADeviceId do
+    if Character in ['0'..'9'] then
+      Result := Result + Character
+    else if Character <> ' ' then
+      raise EConvertError.Create('Device ID contains an invalid character');
+  if Length(Result) <> 9 then
+    raise EConvertError.Create('Device ID must contain 9 digits');
+end;
+
+function CertificateHashHex(ACertificate: PCCERT_CONTEXT;
+  AAlgorithm: PWideChar; ASize: DWORD): string;
+var
+  Hash: TBytes;
+  HashSize: DWORD;
+  Index: Integer;
+begin
+  Hash := nil;
+  if not Assigned(ACertificate) then
+    raise Exception.Create('Certificate context is missing');
+  SetLength(Hash, ASize);
+  try
+    HashSize := ASize;
+    if not CryptHashCertificate2(AAlgorithm, 0, nil,
+      ACertificate^.pbCertEncoded, ACertificate^.cbCertEncoded,
+      @Hash[0], HashSize) then
+      RaiseLastOSError;
+    if HashSize <> ASize then
+      raise Exception.CreateFmt('Unexpected certificate hash size: %d',
+        [HashSize]);
+    Result := '';
+    for Index := 0 to High(Hash) do
+      Result := Result + IntToHex(Hash[Index], 2);
+  finally
+    if Length(Hash) > 0 then
+      FillChar(Hash[0], Length(Hash), 0);
+  end;
+end;
+
+function FindManagedCertificate(const AKeyName: UnicodeString;
+  out ACertificate: PCCERT_CONTEXT): Boolean;
+var
+  KeyProviderInfo: PCRYPT_KEY_PROV_INFO;
+  PropertyBuffer: TBytes;
+  PropertySize: DWORD;
+  Store: HCERTSTORE;
+  StoreName: UnicodeString;
+begin
+  Result := False;
+  ACertificate := nil;
+  PropertyBuffer := nil;
+  StoreName := 'MY';
+  Store := CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0,
+    CERT_SYSTEM_STORE_CURRENT_USER, PWideChar(StoreName));
+  if not Assigned(Store) then
+    RaiseLastOSError;
+  try
+    repeat
+      ACertificate := CertEnumCertificatesInStore(Store, ACertificate);
+      if not Assigned(ACertificate) then
+        Exit(False);
+      PropertySize := 0;
+      if CertGetCertificateContextProperty(ACertificate,
+        CERT_KEY_PROV_INFO_PROP_ID, nil, PropertySize) then
+      begin
+        SetLength(PropertyBuffer, PropertySize);
+        if not CertGetCertificateContextProperty(ACertificate,
+          CERT_KEY_PROV_INFO_PROP_ID, @PropertyBuffer[0], PropertySize) then
+          RaiseLastOSError;
+        KeyProviderInfo := PCRYPT_KEY_PROV_INFO(@PropertyBuffer[0]);
+        if Assigned(KeyProviderInfo^.pwszContainerName) and
+          (UnicodeString(KeyProviderInfo^.pwszContainerName) = AKeyName) and
+          (CertVerifyTimeValidity(nil, ACertificate^.pCertInfo) = 0) then
+        begin
+          Result := True;
+          Exit;
+        end;
+      end;
+    until False;
+  finally
+    CertCloseStore(Store, 0);
+  end;
+end;
+
+function CreateManagedCertificate(const AKeyName,
+  ASubject: UnicodeString): PCCERT_CONTEXT;
+var
+  BasicConstraintsDer: array[0..1] of Byte;
+  Blob: CERT_NAME_BLOB;
+  CertificateExtensions: CERT_EXTENSIONS;
+  EncodedSubject: TBytes;
+  EndTime: SYSTEMTIME;
+  EnhancedKeyUsageDer: array[0..11] of Byte;
+  Extensions: TCertificateExtensionArray;
+  Key: TNcryptHandle;
+  KeyLength: DWORD;
+  KeyUsage: DWORD;
+  KeyUsageDer: array[0..3] of Byte;
+  KeyProviderInfo: CRYPT_KEY_PROV_INFO;
+  Provider: TNcryptHandle;
+  SignatureAlgorithm: CRYPT_ALGORITHM_IDENTIFIER;
+  Status: TNcryptStatus;
+  Store: HCERTSTORE;
+  StoreName: UnicodeString;
+  SubjectSize: DWORD;
+begin
+  Result := nil;
+  CertificateExtensions := Default(CERT_EXTENSIONS);
+  EncodedSubject := nil;
+  EndTime := Default(SYSTEMTIME);
+  Extensions := Default(TCertificateExtensionArray);
+  Provider := 0;
+  Key := 0;
+  CheckNcrypt(NCryptOpenStorageProvider(Provider,
+    MS_KEY_STORAGE_PROVIDER, 0), 'Opening the Windows key storage provider');
+  try
+    try
+      Status := NCryptOpenKey(Provider, Key, PWideChar(AKeyName), 0, 0);
+      if Status <> 0 then
+      begin
+        CheckNcrypt(NCryptCreatePersistedKey(Provider, Key,
+          NCRYPT_RSA_ALGORITHM, PWideChar(AKeyName), 0, 0),
+          'Creating the persistent TLS key');
+        KeyLength := 2048;
+        CheckNcrypt(NCryptSetProperty(Key, NCRYPT_LENGTH_PROPERTY,
+          @KeyLength, SizeOf(KeyLength), 0), 'Setting the TLS key length');
+        KeyUsage := NCRYPT_ALLOW_ALL_USAGES;
+        CheckNcrypt(NCryptSetProperty(Key, NCRYPT_KEY_USAGE_PROPERTY,
+          @KeyUsage, SizeOf(KeyUsage), 0), 'Setting the TLS key usage');
+        CheckNcrypt(NCryptFinalizeKey(Key, 0), 'Finalizing the TLS key');
+      end;
+      SubjectSize := 0;
+      if not CertStrToNameW(X509_ASN_ENCODING, PWideChar(ASubject),
+        CERT_X500_NAME_STR, nil, nil, SubjectSize, nil) then
+        RaiseLastOSError;
+      SetLength(EncodedSubject, SubjectSize);
+      if not CertStrToNameW(X509_ASN_ENCODING, PWideChar(ASubject),
+        CERT_X500_NAME_STR, nil, @EncodedSubject[0], SubjectSize, nil) then
+        RaiseLastOSError;
+      Blob.cbData := SubjectSize;
+      Blob.pbData := @EncodedSubject[0];
+      KeyProviderInfo := Default(CRYPT_KEY_PROV_INFO);
+      KeyProviderInfo.pwszContainerName := PWideChar(AKeyName);
+      KeyProviderInfo.pwszProvName := MS_KEY_STORAGE_PROVIDER;
+      KeyProviderInfo.dwKeySpec := 0;
+      SignatureAlgorithm := Default(CRYPT_ALGORITHM_IDENTIFIER);
+      SignatureAlgorithm.pszObjId := SHA256_RSA_OID;
+      BasicConstraintsDer[0] := $30;
+      BasicConstraintsDer[1] := $00;
+      KeyUsageDer[0] := $03;
+      KeyUsageDer[1] := $02;
+      KeyUsageDer[2] := $05;
+      KeyUsageDer[3] := $A0;
+      EnhancedKeyUsageDer[0] := $30;
+      EnhancedKeyUsageDer[1] := $0A;
+      EnhancedKeyUsageDer[2] := $06;
+      EnhancedKeyUsageDer[3] := $08;
+      EnhancedKeyUsageDer[4] := $2B;
+      EnhancedKeyUsageDer[5] := $06;
+      EnhancedKeyUsageDer[6] := $01;
+      EnhancedKeyUsageDer[7] := $05;
+      EnhancedKeyUsageDer[8] := $05;
+      EnhancedKeyUsageDer[9] := $07;
+      EnhancedKeyUsageDer[10] := $03;
+      EnhancedKeyUsageDer[11] := $01;
+      Extensions[0].pszObjId := BASIC_CONSTRAINTS_OID;
+      Extensions[0].fCritical := True;
+      Extensions[0].Value.cbData := SizeOf(BasicConstraintsDer);
+      Extensions[0].Value.pbData := @BasicConstraintsDer[0];
+      Extensions[1].pszObjId := KEY_USAGE_OID;
+      Extensions[1].fCritical := True;
+      Extensions[1].Value.cbData := SizeOf(KeyUsageDer);
+      Extensions[1].Value.pbData := @KeyUsageDer[0];
+      Extensions[2].pszObjId := ENHANCED_KEY_USAGE_OID;
+      Extensions[2].Value.cbData := SizeOf(EnhancedKeyUsageDer);
+      Extensions[2].Value.pbData := @EnhancedKeyUsageDer[0];
+      CertificateExtensions.cExtension := Length(Extensions);
+      CertificateExtensions.rgExtension := @Extensions[0];
+      GetSystemTime(EndTime);
+      Inc(EndTime.wYear, CERTIFICATE_VALID_YEARS);
+      if (EndTime.wMonth = 2) and (EndTime.wDay = 29) then
+        EndTime.wDay := 28;
+      Result := CertCreateSelfSignCertificate(Key, @Blob, 0,
+        @KeyProviderInfo, @SignatureAlgorithm, nil, @EndTime,
+        @CertificateExtensions);
+      if not Assigned(Result) then
+        RaiseLastOSError;
+      StoreName := 'MY';
+      Store := CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0,
+        CERT_SYSTEM_STORE_CURRENT_USER, PWideChar(StoreName));
+      if not Assigned(Store) then
+        RaiseLastOSError;
+      try
+        if not CertAddCertificateContextToStore(Store, Result,
+          CERT_STORE_ADD_NEW, nil) then
+          RaiseLastOSError;
+      finally
+        CertCloseStore(Store, 0);
+      end;
+    except
+      if Assigned(Result) then
+        CertFreeCertificateContext(Result);
+      Result := nil;
+      raise;
+    end;
+  finally
+    if Key <> 0 then
+      NCryptFreeObject(Key);
+    if Provider <> 0 then
+      NCryptFreeObject(Provider);
+  end;
+end;
+
+function EnsureLetsAssistCertificate(
+  const ADeviceId: string): TManagedCertificate;
+var
+  Certificate: PCCERT_CONTEXT;
+  Digits: string;
+  KeyName: UnicodeString;
+  Subject: UnicodeString;
+begin
+  Result := Default(TManagedCertificate);
+  Digits := DeviceIdDigits(ADeviceId);
+  KeyName := UnicodeString('LetsAssist-' + Digits + '-TLS');
+  Subject := UnicodeString('CN=LetsAssist ' + ADeviceId);
+  Certificate := nil;
+  if not FindManagedCertificate(KeyName, Certificate) then
+  begin
+    Certificate := CreateManagedCertificate(KeyName, Subject);
+    Result.Created := True;
+  end;
+  try
+    Result.Sha1 := CertificateHashHex(Certificate, SHA1_NAME, 20);
+    Result.Sha256 := CertificateHashHex(Certificate, SHA256_NAME, 32);
+  finally
+    CertFreeCertificateContext(Certificate);
+  end;
+end;
 
 function NormalizeCertificateFingerprint(const AValue: string;
   AExpectedBytes: Integer): string;
@@ -42,34 +368,18 @@ begin
     if Character in ['0'..'9', 'A'..'F'] then
       Result := Result + Character
     else if not (Character in [':', '-', ' ']) then
-      raise EConvertError.Create('Certificate fingerprint contains invalid characters');
+      raise EConvertError.Create(
+        'Certificate fingerprint contains invalid characters');
   if Length(Result) <> AExpectedBytes * 2 then
-    raise EConvertError.CreateFmt('Certificate fingerprint must contain %d hexadecimal characters',
+    raise EConvertError.CreateFmt(
+      'Certificate fingerprint must contain %d hexadecimal characters',
       [AExpectedBytes * 2]);
 end;
 
 function CertificateSha256Hex(ACertificateContext: Pointer): string;
-const
-  SHA256_NAME: PWideChar = 'SHA256';
-var
-  Certificate: PCertContext;
-  Hash: array[0..31] of Byte;
-  HashSize: DWORD;
-  Index: Integer;
 begin
-  if not Assigned(ACertificateContext) then
-    raise Exception.Create('Peer certificate context is missing');
-  Certificate := PCertContext(ACertificateContext);
-  HashSize := SizeOf(Hash);
-  if not CryptHashCertificate2(SHA256_NAME, 0, nil,
-    Certificate^.EncodedCertificate, Certificate^.EncodedCertificateSize,
-    @Hash[0], HashSize) then
-    RaiseLastOSError;
-  if HashSize <> SizeOf(Hash) then
-    raise Exception.CreateFmt('Unexpected SHA-256 size: %d', [HashSize]);
-  Result := '';
-  for Index := Low(Hash) to High(Hash) do
-    Result := Result + IntToHex(Hash[Index], 2);
+  Result := CertificateHashHex(PCCERT_CONTEXT(ACertificateContext),
+    SHA256_NAME, 32);
 end;
 
 end.
