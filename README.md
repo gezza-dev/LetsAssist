@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.15` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.16` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, an automatically managed local certificate, password-authenticated TLS channel binding, and
 the transport-independent LetsAssist application protocol. A persistent nine-digit local device ID is
@@ -17,6 +17,11 @@ The receiver applies a process-local progressive delay after an authentication h
 OPAQUE verification completes. Consecutive incomplete attempts delay listener restart by 2, 5, 15,
 30, and at most 60 seconds. A completed authentication resets the counter. The GUI displays the
 remaining delay without blocking its event loop.
+
+While the session is idle, the receiver can select **New password** to replace the temporary password
+without restarting LetsAssist. The replacement is guaranteed to differ from the displayed value; the
+old value is invalid immediately and application-owned secret strings are cleared on a best-effort
+basis. Rotation does not reset an active authentication delay.
 
 The application contains a primary-monitor capture worker. It prefers the
 Windows Desktop Duplication API through a minimal Pascal D3D11/DXGI binding and falls back to GDI if
@@ -65,13 +70,13 @@ Implemented protocol messages:
 - `CLIPBOARD_TEXT`
 - `SESSION_CAPABILITIES`
 
-Not implemented in `0.3.15`: audio, file transfer, unattended access,
+Not implemented in `0.3.16`: audio, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized primary-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.15` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
+The `0.3.16` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
 installation identity, and per-run password paths. On first start it also creates a five-year RSA TLS
 certificate and non-exportable private key in the current Windows user's certificate store. Later
 runs reuse the same certificate. Both peers include the receiver certificate's SHA-256 fingerprint in
@@ -83,8 +88,8 @@ Each peer now advertises directional screen and remote-input capabilities plus c
 The capability exchange is included in the OPAQUE transcript, preventing unauthenticated downgrade.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.15 architecture](docs/architecture-0.3.15.md), the
-[0.3.15 wire protocol](docs/protocol-0.3.15.md), and the
+[0.3.16 architecture](docs/architecture-0.3.16.md), the
+[0.3.16 wire protocol](docs/protocol-0.3.16.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

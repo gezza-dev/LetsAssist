@@ -99,6 +99,7 @@ type
     ButtonConnect: TButton;
     ButtonDisconnect: TButton;
     ButtonListen: TButton;
+    ButtonNewPassword: TButton;
     ButtonPing: TButton;
     ButtonReceiveDisconnect: TButton;
     ButtonReceiverControl: TButton;
@@ -133,6 +134,7 @@ type
     procedure ButtonConnectClick(Sender: TObject);
     procedure ButtonDisconnectClick(Sender: TObject);
     procedure ButtonListenClick(Sender: TObject);
+    procedure ButtonNewPasswordClick(Sender: TObject);
     procedure ButtonPingClick(Sender: TObject);
     procedure ButtonReceiveDisconnectClick(Sender: TObject);
     procedure ButtonReceiverControlClick(Sender: TObject);
@@ -404,7 +406,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.15 ready; receiver authentication retry throttle loaded');
+      'LetsAssist 0.3.16 ready; explicit temporary-password rotation loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -436,12 +438,7 @@ begin
   FreeAndNil(FCrypto);
   EditReceiverPassword.Clear;
   EditTemporaryPassword.Clear;
-  if FTemporaryPassword <> '' then
-  begin
-    UniqueString(FTemporaryPassword);
-    FillChar(FTemporaryPassword[1], Length(FTemporaryPassword) * SizeOf(Char), 0);
-    FTemporaryPassword := '';
-  end;
+  SecureClearString(FTemporaryPassword);
   FCapture := nil;
   FRemoteFrameSink := nil;
   FRemoteFrameBuffer := nil;
@@ -750,6 +747,34 @@ begin
       Log(llError, E.Message);
     end;
   end;
+end;
+
+procedure TLetsAssistMainForm.ButtonNewPasswordClick(Sender: TObject);
+var
+  NewPassword: string;
+begin
+  NewPassword := '';
+  try
+    if not Assigned(FCrypto) or not Assigned(FSession) then
+      raise Exception.Create('Password generation is not available');
+    if FSessionState <> ssIdle then
+      raise Exception.Create(
+        'The temporary password can change only while the session is idle');
+    NewPassword := FCrypto.GenerateReplacementTemporaryPassword(
+      FTemporaryPassword);
+    EditReceiverPassword.Clear;
+    SecureClearString(FTemporaryPassword);
+    FTemporaryPassword := NewPassword;
+    NewPassword := '';
+    EditReceiverPassword.Text := FTemporaryPassword;
+    Log(llInfo,
+      'Temporary password regenerated; the previous value is invalid');
+  except
+    on E: Exception do
+      Log(llError, 'Temporary password was not regenerated: ' + E.Message);
+  end;
+  SecureClearString(NewPassword);
+  UpdateButtons;
 end;
 
 procedure TLetsAssistMainForm.ButtonStopListeningClick(Sender: TObject);
@@ -1216,6 +1241,7 @@ begin
     FSession.CanGrantConsent;
   ButtonListen.Enabled := Available and (RetryDelayMs = 0) and
     (FSessionState in [ssIdle, ssFailed]);
+  ButtonNewPassword.Enabled := Available and (FSessionState = ssIdle);
   if RetryDelayMs > 0 then
     ButtonListen.Caption := Format('Retry in %d s',
       [(RetryDelayMs + 999) div 1000])

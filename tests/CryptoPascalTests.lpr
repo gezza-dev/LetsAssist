@@ -95,7 +95,9 @@ var
   Index: SizeInt;
   InvalidPasswordRejected: Boolean;
   LibraryName: string;
+  PreviousPassword: string;
   Sample: Integer;
+  SensitiveText: string;
 begin
   Crypto := nil;
   try
@@ -144,6 +146,23 @@ begin
     Check(InvalidPasswordRejected,
       'Ambiguous lowercase l was accepted in a temporary password');
     WriteLn('Pascal 8-character password generation without lowercase l: OK');
+    SensitiveText := 'temporary-sensitive-value';
+    SecureClearString(SensitiveText);
+    Check(SensitiveText = '', 'Sensitive string was not cleared');
+    for Sample := 1 to 256 do
+    begin
+      PreviousPassword := FirstPassword;
+      FirstPassword := Crypto.GenerateReplacementTemporaryPassword(
+        PreviousPassword);
+      Check(FirstPassword <> PreviousPassword,
+        'Replacement temporary password repeated the previous value');
+      Check(Length(FirstPassword) = 8,
+        'Replacement temporary password length is invalid');
+      Check(Pos('l', FirstPassword) = 0,
+        'Replacement temporary password contains lowercase l');
+      SecureClearString(PreviousPassword);
+    end;
+    WriteLn('Pascal distinct temporary-password rotation: OK');
     RunLogin(Crypto, 'a1b2c3d4', 'a1b2c3d4', True);
     WriteLn('Pascal OPAQUE correct password and shared key: OK');
     RunLogin(Crypto, 'a1b2c3d4', 'z9y8x7w6', False);

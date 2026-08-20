@@ -106,6 +106,8 @@ type
     function CreateServer(const APassword,
       AServerIdentity: TBytes): TOpaqueServer;
     function GenerateDeviceId: string;
+    function GenerateReplacementTemporaryPassword(
+      const ACurrentPassword: string): string;
     function GenerateTemporaryPassword: string;
     function RandomBytes(ACount: SizeInt): TBytes;
     function StartClientLogin(const APassword, AServerIdentity,
@@ -113,6 +115,7 @@ type
   end;
 
 procedure SecureClearBytes(var AValue: TBytes);
+procedure SecureClearString(var AValue: string);
 function NormalizeDeviceId(const AValue: string): string;
 function NormalizeTemporaryPassword(const AValue: string): string;
 
@@ -140,6 +143,16 @@ begin
   if Length(AValue) > 0 then
     FillChar(AValue[0], Length(AValue), 0);
   SetLength(AValue, 0);
+end;
+
+procedure SecureClearString(var AValue: string);
+begin
+  if Length(AValue) > 0 then
+  begin
+    UniqueString(AValue);
+    FillChar(AValue[1], Length(AValue) * SizeOf(Char), 0);
+  end;
+  AValue := '';
 end;
 
 function NormalizeDeviceId(const AValue: string): string;
@@ -380,6 +393,25 @@ begin
       SecureClearBytes(Random);
     end;
   end;
+end;
+
+function TOpaqueCryptoLibrary.GenerateReplacementTemporaryPassword(
+  const ACurrentPassword: string): string;
+const
+  MAXIMUM_GENERATION_ATTEMPTS = 16;
+var
+  Attempt: Integer;
+begin
+  Result := '';
+  for Attempt := 1 to MAXIMUM_GENERATION_ATTEMPTS do
+  begin
+    Result := GenerateTemporaryPassword;
+    if Result <> ACurrentPassword then
+      Exit;
+    SecureClearString(Result);
+  end;
+  raise ELetsAssistCrypto.Create(
+    'Could not generate a distinct temporary password');
 end;
 
 function NormalizeTemporaryPassword(const AValue: string): string;

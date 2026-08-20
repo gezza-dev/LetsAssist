@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.15
+# Build and test LetsAssist 0.3.16
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.15` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.16` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
@@ -59,6 +59,7 @@ The suite verifies:
 - random nine-digit device-ID and eight-character temporary-password generation, validation, and
   persistent identity-file reload/rejection behavior, including exclusion of lowercase `l` from 2,048
   generated password samples;
+- 256 distinct temporary-password rotations and best-effort sensitive-string clearing;
 - authenticated local-consent grant and denial over QUIC;
 - bidirectional consent-gated clipboard text over the real QUIC control stream without content in
   diagnostics;
@@ -132,17 +133,18 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
 3. Note **Your ID** and **Temporary password**. Communicate the temporary password through a trusted
    out-of-band channel. No certificate value or private key must be copied.
 4. Close and reopen the application once: verify that the nine-digit ID remains unchanged and the
-   eight-character lowercase alphanumeric password changes and never contains lowercase `l`. The ID is
-   currently display-only; do not enter it on the assistant. Keep UDP port `45820`, select
-   **Start listening**, and communicate the
-   temporary password through the trusted out-of-band channel. Before a peer connects,
+   eight-character lowercase alphanumeric password changes and never contains lowercase `l`. Note this
+   password as the old value, select **New password**, and verify that the displayed value changes
+   immediately. The ID is currently display-only; do not enter it on the assistant. Keep UDP port
+   `45820`, select **Start listening**, and verify that **New password** is disabled. Communicate the
+   new temporary password through the trusted out-of-band channel. Before a peer connects,
    **Stop listening** must close the listener and return the application to `Idle` without changing
    either displayed value.
-5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, and a valid-format but
-   incorrect password such as `z9y8x7w6`, then select **Connect**. Verify that the assistant rejects the
-   password and the receiver's **Start listening** button displays a two-second retry countdown. After
-   the countdown, start listening and repeat the incorrect attempt; verify that the second countdown is
-   five seconds. The UI must remain responsive throughout and neither peer may reach `Ready`.
+5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, and the old password
+   noted before rotation, then select **Connect**. Verify that the assistant rejects it and the
+   receiver's **Start listening** button displays a two-second retry countdown. After the countdown,
+   start listening and repeat the old password; verify that the second countdown is five seconds. The
+   UI must remain responsive throughout and neither peer may reach `Ready`.
 6. Start listening again after the countdown. On the connecting computer, enter the receiver's IPv4
    address, port `45820`, and actual temporary password, then select **Connect**. Verify that no
    certificate fingerprint field is present.
@@ -186,7 +188,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.15 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.16 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -198,7 +200,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.15 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.16 QUIC development'
 ```
 
 ## Current limitations

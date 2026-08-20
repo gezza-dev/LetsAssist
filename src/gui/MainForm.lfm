@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist 0.3.15 - Windows LAN Collaboration Test'
+  Caption = 'LetsAssist 0.3.16 - Windows LAN Collaboration Test'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate
@@ -111,6 +111,15 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Width = 176
       ReadOnly = True
       TabOrder = 6
+    end
+    object ButtonNewPassword: TButton
+      Left = 472
+      Height = 30
+      Top = 40
+      Width = 112
+      Caption = 'New password'
+      OnClick = ButtonNewPasswordClick
+      TabOrder = 13
     end
     object ButtonAcceptConsent: TButton
       Left = 544
