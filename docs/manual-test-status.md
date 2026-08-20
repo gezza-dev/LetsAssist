@@ -9,6 +9,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-19 | 0.2 | Passed | Correct OPAQUE support code and negative wrong-code rejection |
 | 2026-08-19 | 0.2.1 | Passed | Consent accepted, consent rejected, and automatic 60-second consent timeout |
 | 2026-08-19 | 0.3.2 | Passed | Automatic screen capture, H.264 transport, decode, and assistant preview |
+| 2026-08-20 | 0.3.3 | Failed | Control granted, but the assistant preview emitted no mouse or keyboard input |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -20,5 +21,7 @@ two-peer LAN test displayed the receiver screen correctly in the assistant previ
 local capture probe.
 
 Baseline `0.3.3` adds permission-gated mouse/keyboard control through the remote preview. Automated
-protocol, session, Windows mapping, coordinate, and real MsQuic integration tests pass. A two-peer
-manual input and immediate-revocation test is required.
+protocol, session, Windows mapping, coordinate, and real MsQuic integration tests pass. The first
+manual attempt exposed an inverted first-click GUI gate that prevented input capture from ever being
+activated. The gate is corrected and now logs its activation; a two-peer input and immediate-revocation
+retest is required.

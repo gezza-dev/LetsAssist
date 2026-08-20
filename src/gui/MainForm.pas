@@ -513,11 +513,12 @@ var
   NormalizedX: Word;
   NormalizedY: Word;
 begin
-  if not FRemoteInputCapture or not Assigned(FSession) or
-    not FSession.CanSendRemoteInput then
+  if not Assigned(FSession) or not FSession.CanSendRemoteInput then
     Exit;
   if not NormalizeRemotePoint(X, Y, NormalizedX, NormalizedY) then
     Exit;
+  if not FRemoteInputCapture then
+    Log(llInfo, 'Remote input capture activated inside the preview');
   FRemoteInputCapture := True;
   FLastPointerTick := 0;
   ImageRemoteScreenMouseMove(Sender, Shift, X, Y);
