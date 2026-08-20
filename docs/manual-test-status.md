@@ -11,6 +11,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-19 | 0.3.2 | Passed | Automatic screen capture, H.264 transport, decode, and assistant preview |
 | 2026-08-20 | 0.3.3 | Failed | Control granted, but the assistant preview emitted no mouse or keyboard input |
 | 2026-08-20 | 0.3.3 | Passed | Mouse, keyboard, control grant, preview activation, revocation, and disconnect |
+| 2026-08-20 | 0.3.4 | Passed | Responsive low-latency video, input control, revocation, and clean disconnect |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -30,5 +31,9 @@ non-graceful video-drain error after disconnect; the capture worker now skips si
 session has already closed.
 
 Baseline `0.3.4` enables Media Foundation low-latency mode, acknowledgment-aware QUIC sends, bounded
-pre-encode capture dropping, and periodic latency telemetry. Automated gates pass before the baseline
-is offered for a two-peer LAN latency comparison; a manual result is still required.
+pre-encode capture dropping, and periodic latency telemetry. The two-peer LAN comparison confirmed a
+clear improvement in perceived responsiveness. Sender encoding was normally 15-32 ms with a 47 ms
+maximum; the receiver display queue was normally 0-94 ms with a 125 ms maximum. No stale captures
+were dropped, no decoded frames were replaced, and decoded/displayed counts remained equal at every
+reported sample. Input control, revocation, heartbeat traffic, and disconnect also completed cleanly,
+without the earlier non-graceful video-drain warning.
