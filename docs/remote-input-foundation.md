@@ -1,8 +1,7 @@
 # Remote input foundation
 
-The first remote-input increment is platform-neutral and deliberately inactive. It defines event and
-injector interfaces plus a fixed-size `LAI1` wire record, but it is not connected to the session or to
-any operating-system input API.
+The first remote-input increment is platform-neutral at its protocol boundary. It defines event and
+injector interfaces plus a fixed-size `LAI1` wire record carried by the authenticated control stream.
 
 Each 32-byte record contains a monotonically increasing sequence number and exactly one of:
 
@@ -21,5 +20,6 @@ The isolated Windows backend maps normalized pointer events and a bounded HID ke
 `SendInput`. It starts disabled and releases every tracked button and key when disabled. Automated
 tests replace the native sender with a command collector, so they never move the local pointer or type.
 
-The remaining gate is transport and GUI wiring. Until that is implemented, no `LAI1` record reaches
-the Windows backend in the application.
+The Lazarus GUI captures input only from the decoded preview after an explicit request/grant. Preview
+coordinates preserve aspect ratio and reject unused margins. Either endpoint can revoke control; the
+receiver injector is disabled and releases held input before revocation completes.

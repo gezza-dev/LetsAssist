@@ -22,6 +22,7 @@ type
   public
     procedure Accept(const AEvent: TRemoteInputEvent);
     function ExpectedSequence: QWord;
+    procedure Reset;
   end;
 
 procedure ValidateRemoteInputEvent(const AEvent: TRemoteInputEvent);
@@ -210,6 +211,11 @@ end;
 function TInputSequenceValidator.ExpectedSequence: QWord;
 begin
   Result := FExpectedSequence;
+end;
+
+procedure TInputSequenceValidator.Reset;
+begin
+  FExpectedSequence := 0;
 end;
 
 end.

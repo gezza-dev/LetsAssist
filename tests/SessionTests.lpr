@@ -5,6 +5,7 @@ program SessionTests;
 
 uses
   LetsAssistCrypto,
+  LetsAssistRemoteInputIntf,
   LetsAssistLog,
   LetsAssistProtocol,
   LetsAssistSession,
@@ -73,6 +74,16 @@ type
     procedure FinishVideoSend;
     procedure ResetVideo;
     function PendingVideoBytes: QWord;
+  end;
+
+  TMockInputInjector = class(TInterfacedObject, IRemoteInputInjector)
+  public
+    Enabled: Boolean;
+    InjectedCount: Cardinal;
+    LastEvent: TRemoteInputEvent;
+    procedure SetEnabled(AEnabled: Boolean);
+    function IsEnabled: Boolean;
+    procedure Inject(const AEvent: TRemoteInputEvent);
   end;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
@@ -202,6 +213,24 @@ begin
   Result := SentBytes;
 end;
 
+procedure TMockInputInjector.SetEnabled(AEnabled: Boolean);
+begin
+  Enabled := AEnabled;
+end;
+
+function TMockInputInjector.IsEnabled: Boolean;
+begin
+  Result := Enabled;
+end;
+
+procedure TMockInputInjector.Inject(const AEvent: TRemoteInputEvent);
+begin
+  if not Enabled then
+    raise Exception.Create('Mock input injector is disabled');
+  Inc(InjectedCount);
+  LastEvent := AEvent;
+end;
+
 function CryptoLibraryName: string;
 begin
   Result := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
@@ -231,6 +260,9 @@ var
   ClientVideo: TMockVideoTransport;
   Crypto: TOpaqueCryptoLibrary;
   Logger: TNullLogger;
+  InputEvent: TRemoteInputEvent;
+  InputInjector: TMockInputInjector;
+  InputInjectorInterface: IRemoteInputInjector;
   ServerObserver: TMockSessionObserver;
   ServerSession: TSessionController;
   ServerTransport: TMockTransport;
@@ -250,8 +282,10 @@ begin
   ServerObserver := TMockSessionObserver.Create;
   ClientObserver := TMockSessionObserver.Create;
   VideoObserver := TMockVideoObserver.Create;
+  InputInjector := TMockInputInjector.Create;
+  InputInjectorInterface := InputInjector;
   ServerSession := TSessionController.Create(ServerTransport, Logger,
-    'receiver', Crypto, ServerVideo);
+    'receiver', Crypto, ServerVideo, InputInjectorInterface);
   ClientSession := TSessionController.Create(ClientTransport, Logger,
     'assistant', Crypto, ClientVideo);
   try
@@ -322,6 +356,16 @@ begin
     Check(not ClientSession.CanSendRemoteInput and
       not ServerSession.CanReceiveRemoteInput,
       'Remote input was enabled without a permission request');
+    InputEvent := Default(TRemoteInputEvent);
+    InputEvent.Kind := riekPointerMove;
+    VideoRejectedBeforeConsent := False;
+    try
+      ClientSession.SendRemoteInput(InputEvent);
+    except
+      on E: Exception do VideoRejectedBeforeConsent := True;
+    end;
+    Check(VideoRejectedBeforeConsent,
+      'Assistant sent remote input without permission');
     ClientSession.RequestControl;
     Check(ServerSession.CanGrantControl,
       'Receiver did not expose the authenticated control request');
@@ -329,10 +373,22 @@ begin
     Check(ClientSession.CanSendRemoteInput and
       ServerSession.CanReceiveRemoteInput,
       'Control grant did not enable both session endpoints');
+    InputEvent := Default(TRemoteInputEvent);
+    InputEvent.Kind := riekPointerMove;
+    InputEvent.NormalizedX := 1234;
+    InputEvent.NormalizedY := 5678;
+    ClientSession.SendRemoteInput(InputEvent);
+    Check((InputInjector.InjectedCount = 1) and
+      (InputInjector.LastEvent.Sequence = 0) and
+      (InputInjector.LastEvent.NormalizedX = 1234) and
+      (InputInjector.LastEvent.NormalizedY = 5678),
+      'Permission-gated remote input was not delivered');
     ClientSession.RevokeControl('Assistant stopped control');
     Check(not ClientSession.CanSendRemoteInput and
       not ServerSession.CanReceiveRemoteInput,
       'Assistant control revocation did not disable both endpoints');
+    Check(not InputInjector.Enabled,
+      'Assistant control revocation left the receiver injector enabled');
     ClientSession.RequestControl;
     Check(ServerSession.CanGrantControl,
       'Second control request was not exposed');
@@ -361,6 +417,7 @@ begin
     ServerTransport.Free;
     ClientVideo.Free;
     ServerVideo.Free;
+    InputInjectorInterface := nil;
     Logger.Free;
     Crypto.Free;
   end;

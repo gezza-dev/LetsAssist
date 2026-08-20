@@ -18,3 +18,7 @@ Baseline `0.3.2` adds actual H.264 packet/QUIC byte telemetry, an encoder-output
 1280x720 aligned profile, and a passing real-screen capture-to-H.264 local gate. The subsequent
 two-peer LAN test displayed the receiver screen correctly in the assistant preview without using the
 local capture probe.
+
+Baseline `0.3.3` adds permission-gated mouse/keyboard control through the remote preview. Automated
+protocol, session, Windows mapping, coordinate, and real MsQuic integration tests pass. A two-peer
+manual input and immediate-revocation test is required.

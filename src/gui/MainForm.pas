@@ -13,9 +13,13 @@ uses
   GraphType,
   Graphics,
   IntfGraphics,
+  LCLType,
   LetsAssistCaptureIntf,
   LetsAssistCaptureWorker,
   LetsAssistCrypto,
+  LetsAssistInputProtocol,
+  LetsAssistRemoteInputCoordinates,
+  LetsAssistRemoteInputIntf,
   LetsAssistLog,
   LetsAssistProtocol,
   LetsAssistSession,
@@ -26,10 +30,12 @@ uses
   LetsAssistVideoProtocol,
   LetsAssistVideoSessionPipeline,
   MsQuicTransportWindows,
+  Math,
   StdCtrls,
   SysUtils,
   WindowsMediaFoundationH264Decoder,
   WindowsMediaFoundationH264Encoder,
+  WindowsRemoteInputInjector,
   WindowsScreenCaptureFactory;
 
 type
@@ -87,9 +93,12 @@ type
     ButtonListen: TButton;
     ButtonPing: TButton;
     ButtonReceiveDisconnect: TButton;
+    ButtonReceiverControl: TButton;
+    ButtonReceiverDenyControl: TButton;
     ButtonRejectConsent: TButton;
     ButtonStopListening: TButton;
     ButtonTestCapture: TButton;
+    ButtonAssistantControl: TButton;
     CheckAutoAcceptConsent: TCheckBox;
     EditCertificateSha1: TEdit;
     EditExpectedSha256: TEdit;
@@ -119,11 +128,25 @@ type
     procedure ButtonListenClick(Sender: TObject);
     procedure ButtonPingClick(Sender: TObject);
     procedure ButtonReceiveDisconnectClick(Sender: TObject);
+    procedure ButtonReceiverControlClick(Sender: TObject);
+    procedure ButtonReceiverDenyControlClick(Sender: TObject);
     procedure ButtonRejectConsentClick(Sender: TObject);
     procedure ButtonStopListeningClick(Sender: TObject);
     procedure ButtonTestCaptureClick(Sender: TObject);
+    procedure ButtonAssistantControlClick(Sender: TObject);
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
+    procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure FormKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure ImageRemoteScreenMouseDown(Sender: TObject;
+      Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure ImageRemoteScreenMouseMove(Sender: TObject;
+      Shift: TShiftState; X, Y: Integer);
+    procedure ImageRemoteScreenMouseUp(Sender: TObject;
+      Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure ImageRemoteScreenMouseWheel(Sender: TObject;
+      Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint;
+      var Handled: Boolean);
     procedure TimerUiTimer(Sender: TObject);
   private
     FCapture: IScreenCapture;
@@ -133,11 +156,14 @@ type
     FCaptureWorker: TCaptureWorker;
     FConsentExpiryTick: QWord;
     FNextPingTick: QWord;
+    FInputInjector: IRemoteInputInjector;
+    FLastPointerTick: QWord;
     FCrypto: TOpaqueCryptoLibrary;
     FQueue: TUiEventQueue;
     FRemoteFrameBuffer: TLatestDecodedVideoFrame;
     FRemoteFirstFrameLogged: Boolean;
     FRemoteFrameSink: IDecodedVideoFrameSink;
+    FRemoteInputCapture: Boolean;
     FSession: TSessionController;
     FSessionRole: TUiSessionRole;
     FSessionState: TSessionState;
@@ -159,6 +185,11 @@ type
     function ParsePort(const AValue, AFieldName: string): Word;
     procedure DrainUiEvents;
     procedure FinishLocalCaptureTest;
+    function MapVirtualKeyToHid(AKey: Word; out AUsageId: Word): Boolean;
+    function NormalizeRemotePoint(X, Y: Integer; out ANormalizedX,
+      ANormalizedY: Word): Boolean;
+    procedure SendPointerButton(AButton: TMouseButton;
+      AAction: TRemoteInputAction);
     procedure SendPing;
     procedure RenderLatestRemoteFrame;
     procedure StartLocalCaptureTest;
@@ -277,6 +308,7 @@ end;
 procedure TLetsAssistMainForm.FormCreate(Sender: TObject);
 var
   CryptoLibraryName: string;
+  InputSender: IWindowsInputSender;
   LibraryName: string;
   LocalName: UTF8String;
 begin
@@ -298,14 +330,16 @@ begin
   try
     FCrypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
     FTransport := TMsQuicTransportWindows.Create(Self, LibraryName);
+    InputSender := TWindowsSendInputSender.Create;
+    FInputInjector := TWindowsRemoteInputInjector.Create(InputSender);
     LocalName := UTF8String(GetEnvironmentVariable('COMPUTERNAME'));
     if LocalName = '' then
       LocalName := 'LetsAssist-Windows';
     FSession := TSessionController.Create(FTransport, Self, LocalName,
-      FCrypto, FTransport);
+      FCrypto, FTransport, FInputInjector);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.3.3 ready; control-permission foundation loaded');
+      'LetsAssist 0.3.3 ready; LAN screen and input test mode loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -321,6 +355,7 @@ begin
   if Assigned(FSession) then
     FSession.SetObserver(nil);
   FSession.Free;
+  FInputInjector := nil;
   FTransport.Free;
   FCrypto.Free;
   FCapture := nil;
@@ -328,6 +363,251 @@ begin
   FRemoteFrameBuffer := nil;
   DrainUiEvents;
   FQueue.Free;
+end;
+
+procedure TLetsAssistMainForm.ButtonAssistantControlClick(Sender: TObject);
+begin
+  try
+    if FSession.CanSendRemoteInput then
+    begin
+      FRemoteInputCapture := False;
+      FSession.RevokeControl('Assistant stopped remote control');
+    end
+    else
+      FSession.RequestControl;
+  except
+    on E: Exception do Log(llError, E.Message);
+  end;
+  UpdateButtons;
+end;
+
+procedure TLetsAssistMainForm.ButtonReceiverControlClick(Sender: TObject);
+begin
+  try
+    if FSession.CanReceiveRemoteInput then
+      FSession.RevokeControl('Receiver disabled remote control')
+    else
+      FSession.GrantControl;
+  except
+    on E: Exception do Log(llError, E.Message);
+  end;
+  UpdateButtons;
+end;
+
+procedure TLetsAssistMainForm.ButtonReceiverDenyControlClick(Sender: TObject);
+begin
+  try
+    FSession.DenyControl('Receiver denied remote control');
+  except
+    on E: Exception do Log(llError, E.Message);
+  end;
+  UpdateButtons;
+end;
+
+function TLetsAssistMainForm.MapVirtualKeyToHid(AKey: Word;
+  out AUsageId: Word): Boolean;
+begin
+  AUsageId := 0;
+  if (AKey >= Ord('A')) and (AKey <= Ord('Z')) then
+    AUsageId := 4 + AKey - Ord('A')
+  else if (AKey >= Ord('1')) and (AKey <= Ord('9')) then
+    AUsageId := 30 + AKey - Ord('1')
+  else if AKey = Ord('0') then
+    AUsageId := 39
+  else
+    case AKey of
+      VK_RETURN: AUsageId := 40;
+      VK_ESCAPE: AUsageId := 41;
+      VK_BACK: AUsageId := 42;
+      VK_TAB: AUsageId := 43;
+      VK_SPACE: AUsageId := 44;
+      VK_F1..VK_F10: AUsageId := 58 + AKey - VK_F1;
+      VK_F11: AUsageId := 68;
+      VK_F12: AUsageId := 69;
+      VK_INSERT: AUsageId := 73;
+      VK_HOME: AUsageId := 74;
+      VK_PRIOR: AUsageId := 75;
+      VK_DELETE: AUsageId := 76;
+      VK_END: AUsageId := 77;
+      VK_NEXT: AUsageId := 78;
+      VK_RIGHT: AUsageId := 79;
+      VK_LEFT: AUsageId := 80;
+      VK_DOWN: AUsageId := 81;
+      VK_UP: AUsageId := 82;
+      VK_CONTROL: AUsageId := 224;
+      VK_SHIFT: AUsageId := 225;
+      VK_MENU: AUsageId := 226;
+      VK_LWIN: AUsageId := 227;
+    else
+      Exit(False);
+    end;
+  Result := True;
+end;
+
+function TLetsAssistMainForm.NormalizeRemotePoint(X, Y: Integer;
+  out ANormalizedX, ANormalizedY: Word): Boolean;
+begin
+  Result := NormalizePreviewPoint(ImageRemoteScreen.Width,
+    ImageRemoteScreen.Height, ImageRemoteScreen.Picture.Width,
+    ImageRemoteScreen.Picture.Height, X, Y, ANormalizedX, ANormalizedY);
+end;
+
+procedure TLetsAssistMainForm.ImageRemoteScreenMouseMove(Sender: TObject;
+  Shift: TShiftState; X, Y: Integer);
+var
+  Event: TRemoteInputEvent;
+  NormalizedX: Word;
+  NormalizedY: Word;
+  Tick: QWord;
+begin
+  if not FRemoteInputCapture or not Assigned(FSession) or
+    not FSession.CanSendRemoteInput then
+    Exit;
+  Tick := GetTickCount64;
+  if Tick < FLastPointerTick + 16 then
+    Exit;
+  if not NormalizeRemotePoint(X, Y, NormalizedX, NormalizedY) then
+    Exit;
+  Event := Default(TRemoteInputEvent);
+  Event.Kind := riekPointerMove;
+  Event.NormalizedX := NormalizedX;
+  Event.NormalizedY := NormalizedY;
+  try
+    FSession.SendRemoteInput(Event);
+    FLastPointerTick := Tick;
+  except
+    on E: Exception do
+    begin
+      FRemoteInputCapture := False;
+      Log(llError, 'Remote pointer send failed: ' + E.Message);
+    end;
+  end;
+end;
+
+procedure TLetsAssistMainForm.SendPointerButton(AButton: TMouseButton;
+  AAction: TRemoteInputAction);
+var
+  Event: TRemoteInputEvent;
+begin
+  if not FRemoteInputCapture or not Assigned(FSession) or
+    not FSession.CanSendRemoteInput then
+    Exit;
+  Event := Default(TRemoteInputEvent);
+  Event.Kind := riekPointerButton;
+  Event.Action := AAction;
+  case AButton of
+    mbLeft: Event.Button := rpbLeft;
+    mbRight: Event.Button := rpbRight;
+    mbMiddle: Event.Button := rpbMiddle;
+    mbExtra1: Event.Button := rpbBack;
+    mbExtra2: Event.Button := rpbForward;
+  else
+    Exit;
+  end;
+  FSession.SendRemoteInput(Event);
+end;
+
+procedure TLetsAssistMainForm.ImageRemoteScreenMouseDown(Sender: TObject;
+  Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+var
+  NormalizedX: Word;
+  NormalizedY: Word;
+begin
+  if not FRemoteInputCapture or not Assigned(FSession) or
+    not FSession.CanSendRemoteInput then
+    Exit;
+  if not NormalizeRemotePoint(X, Y, NormalizedX, NormalizedY) then
+    Exit;
+  FRemoteInputCapture := True;
+  FLastPointerTick := 0;
+  ImageRemoteScreenMouseMove(Sender, Shift, X, Y);
+  try
+    SendPointerButton(Button, riaPress);
+  except
+    on E: Exception do Log(llError, 'Remote mouse press failed: ' + E.Message);
+  end;
+end;
+
+procedure TLetsAssistMainForm.ImageRemoteScreenMouseUp(Sender: TObject;
+  Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  if not FRemoteInputCapture or not Assigned(FSession) or
+    not FSession.CanSendRemoteInput then
+    Exit;
+  ImageRemoteScreenMouseMove(Sender, Shift, X, Y);
+  try
+    SendPointerButton(Button, riaRelease);
+  except
+    on E: Exception do Log(llError, 'Remote mouse release failed: ' + E.Message);
+  end;
+end;
+
+procedure TLetsAssistMainForm.ImageRemoteScreenMouseWheel(Sender: TObject;
+  Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint;
+  var Handled: Boolean);
+var
+  Event: TRemoteInputEvent;
+begin
+  Handled := False;
+  if not FRemoteInputCapture or not Assigned(FSession) or
+    not FSession.CanSendRemoteInput then
+    Exit;
+  Event := Default(TRemoteInputEvent);
+  Event.Kind := riekPointerWheel;
+  Event.WheelDelta := EnsureRange(WheelDelta, -INPUT_WHEEL_DELTA_LIMIT,
+    INPUT_WHEEL_DELTA_LIMIT);
+  if Event.WheelDelta = 0 then
+    Exit;
+  try
+    FSession.SendRemoteInput(Event);
+    Handled := True;
+  except
+    on E: Exception do Log(llError, 'Remote wheel send failed: ' + E.Message);
+  end;
+end;
+
+procedure TLetsAssistMainForm.FormKeyDown(Sender: TObject; var Key: Word;
+  Shift: TShiftState);
+var
+  Event: TRemoteInputEvent;
+  UsageId: Word;
+begin
+  if not FRemoteInputCapture or not Assigned(FSession) or
+    not FSession.CanSendRemoteInput or not MapVirtualKeyToHid(Key, UsageId) then
+    Exit;
+  Event := Default(TRemoteInputEvent);
+  Event.Kind := riekKey;
+  Event.Action := riaPress;
+  Event.HidUsagePage := 7;
+  Event.HidUsageId := UsageId;
+  try
+    FSession.SendRemoteInput(Event);
+    Key := 0;
+  except
+    on E: Exception do Log(llError, 'Remote key press failed: ' + E.Message);
+  end;
+end;
+
+procedure TLetsAssistMainForm.FormKeyUp(Sender: TObject; var Key: Word;
+  Shift: TShiftState);
+var
+  Event: TRemoteInputEvent;
+  UsageId: Word;
+begin
+  if not FRemoteInputCapture or not Assigned(FSession) or
+    not FSession.CanSendRemoteInput or not MapVirtualKeyToHid(Key, UsageId) then
+    Exit;
+  Event := Default(TRemoteInputEvent);
+  Event.Kind := riekKey;
+  Event.Action := riaRelease;
+  Event.HidUsagePage := 7;
+  Event.HidUsageId := UsageId;
+  try
+    FSession.SendRemoteInput(Event);
+    Key := 0;
+  except
+    on E: Exception do Log(llError, 'Remote key release failed: ' + E.Message);
+  end;
 end;
 
 function TLetsAssistMainForm.ParsePort(const AValue,
@@ -704,7 +984,10 @@ begin
         begin
           WasReady := FSessionState = ssReady;
           if WasReady and (UiEvent.SessionState <> ssReady) then
+          begin
+            FRemoteInputCapture := False;
             StopVideoSession(False);
+          end;
           FSessionState := UiEvent.SessionState;
           if UiEvent.SessionState = ssIdle then
           begin
@@ -754,6 +1037,21 @@ begin
             (FSessionRole = urReceiver) and Assigned(FSession) and
             FSession.CanStartVideoSend then
             StartVideoSend;
+          if (UiEvent.MessageType = mtControlRequest) and
+            (FSessionRole = urReceiver) and Assigned(FSession) and
+            FSession.CanGrantControl and CheckAutoAcceptConsent.Checked then
+          begin
+            Log(llWarning,
+              'TEST MODE: authenticated remote-control request accepted automatically');
+            try
+              FSession.GrantControl;
+            except
+              on E: Exception do
+                Log(llError, 'Automatic control grant failed: ' + E.Message);
+            end;
+          end;
+          if UiEvent.MessageType in [mtControlDenied, mtControlRevoked] then
+            FRemoteInputCapture := False;
         end;
     end;
     UiEvent.Free;
@@ -790,6 +1088,25 @@ begin
     (FSessionRole = urAssistant) and
     (FSessionState in [ssConnecting, ssNegotiating, ssAuthenticating,
       ssAwaitingConsent, ssReady]);
+  ButtonReceiverControl.Enabled := Available and
+    (FSessionRole = urReceiver) and
+    (FSession.CanGrantControl or FSession.CanReceiveRemoteInput);
+  if Available and FSession.CanReceiveRemoteInput then
+    ButtonReceiverControl.Caption := 'Disable control'
+  else
+    ButtonReceiverControl.Caption := 'Enable control';
+  ButtonReceiverDenyControl.Enabled := Available and
+    not CheckAutoAcceptConsent.Checked and (FSessionRole = urReceiver) and
+    FSession.CanGrantControl;
+  ButtonAssistantControl.Enabled := Available and
+    (FSessionRole = urAssistant) and
+    (FSession.CanRequestControl or FSession.CanSendRemoteInput);
+  if Available and FSession.CanSendRemoteInput then
+    ButtonAssistantControl.Caption := 'Stop control'
+  else if Available and FSession.IsControlRequestPending then
+    ButtonAssistantControl.Caption := 'Control pending'
+  else
+    ButtonAssistantControl.Caption := 'Request control';
 end;
 
 procedure TLetsAssistMainForm.TimerUiTimer(Sender: TObject);

@@ -9,6 +9,7 @@ $unitRoot = Join-Path $projectRoot 'artifacts\units'
 $msQuicUnits = Join-Path $projectRoot 'src\transport\msquic'
 $windowsUnits = Join-Path $projectRoot 'src\platform\windows'
 $commonUnits = Join-Path $projectRoot 'src\common'
+$inputUnits = Join-Path $projectRoot 'src\input'
 $protocolUnits = Join-Path $projectRoot 'src\protocol'
 $sessionUnits = Join-Path $projectRoot 'src\session'
 $securityUnits = Join-Path $projectRoot 'src\security'
@@ -31,6 +32,7 @@ foreach ($testName in @(
         '-Mobjfpc' `
         '-Sh' `
         "-Fu$commonUnits" `
+        "-Fu$inputUnits" `
         "-Fu$protocolUnits" `
         "-Fu$sessionUnits" `
         "-Fu$securityUnits" `

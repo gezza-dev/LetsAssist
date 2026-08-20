@@ -1,0 +1,43 @@
+program RemoteInputCoordinatesTests;
+
+{$mode objfpc}{$H+}
+
+uses
+  LetsAssistRemoteInputCoordinates,
+  SysUtils;
+
+procedure Check(ACondition: Boolean; const AMessage: string);
+begin
+  if not ACondition then
+    raise Exception.Create(AMessage);
+end;
+
+procedure Run;
+var
+  X: Word;
+  Y: Word;
+begin
+  Check(NormalizePreviewPoint(400, 400, 1600, 800, 0, 100, X, Y) and
+    (X = 0) and (Y = 0), 'Letterbox top-left mapping failed');
+  Check(NormalizePreviewPoint(400, 400, 1600, 800, 399, 299, X, Y) and
+    (X = 65535) and (Y = 65535), 'Letterbox bottom-right mapping failed');
+  Check(not NormalizePreviewPoint(400, 400, 1600, 800, 200, 99, X, Y),
+    'Letterbox margin accepted pointer input');
+  Check(NormalizePreviewPoint(400, 200, 800, 1600, 150, 0, X, Y) and
+    (X = 0) and (Y = 0), 'Pillarbox top-left mapping failed');
+  Check(not NormalizePreviewPoint(400, 200, 800, 1600, 149, 100, X, Y),
+    'Pillarbox margin accepted pointer input');
+end;
+
+begin
+  try
+    Run;
+    WriteLn('LetsAssist remote preview coordinate tests: OK');
+  except
+    on E: Exception do
+    begin
+      WriteLn(StdErr, E.ClassName, ': ', E.Message);
+      Halt(1);
+    end;
+  end;
+end.

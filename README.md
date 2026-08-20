@@ -50,11 +50,11 @@ Implemented protocol messages:
 - `CONSENT_DENIED`
 - `VIDEO_RECEIVE_READY`
 
-Not implemented in `0.3.3`: live remote-input transport/injection, audio, clipboard, file transfer, unattended access,
+Not implemented in `0.3.3`: audio, clipboard, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
-An inactive, platform-neutral [remote-input foundation](docs/remote-input-foundation.md) is under test.
-It is not connected to the session and cannot inject mouse or keyboard events.
+The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
+remote preview, normalized primary-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
 See [build and test instructions](docs/build-and-test.md), the
 [0.3.3 architecture](docs/architecture-0.3.3.md), the

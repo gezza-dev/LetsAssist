@@ -8,8 +8,10 @@ interface
 uses
   LetsAssistAuthContext,
   LetsAssistCrypto,
+  LetsAssistInputProtocol,
   LetsAssistLog,
   LetsAssistProtocol,
+  LetsAssistRemoteInputIntf,
   LetsAssistTransportIntf,
   SysUtils;
 
@@ -44,8 +46,11 @@ type
     FControlRequestSent: Boolean;
     FCrypto: TOpaqueCryptoLibrary;
     FLogger: ILogger;
+    FInputInjector: IRemoteInputInjector;
+    FInputSequenceValidator: TInputSequenceValidator;
     FLocalNonce: TBytes;
     FLocalName: UTF8String;
+    FNextInputSequence: QWord;
     FObserver: ILetsAssistSessionObserver;
     FPeerHelloReceived: Boolean;
     FPeerName: UTF8String;
@@ -63,6 +68,7 @@ type
     FVideoTransport: ILetsAssistVideoTransport;
     procedure AuthenticationFailed(const ADetail: string);
     function CodeBytes(const ACode: string): TBytes;
+    procedure DisableInputInjector;
     procedure HandleFrame(const AFrame: TProtocolFrame);
     procedure NotifyMessage(AMessageType: TMessageType;
       const ADetail: string);
@@ -74,7 +80,8 @@ type
   public
     constructor Create(ATransport: ILetsAssistTransport; ALogger: ILogger;
       const ALocalName: UTF8String; ACrypto: TOpaqueCryptoLibrary;
-      AVideoTransport: ILetsAssistVideoTransport = nil);
+      AVideoTransport: ILetsAssistVideoTransport = nil;
+      AInputInjector: IRemoteInputInjector = nil);
     destructor Destroy; override;
     procedure SetObserver(AObserver: ILetsAssistSessionObserver);
     procedure Listen(APort: Word; const ACertificateSha1,
@@ -90,6 +97,7 @@ type
     procedure GrantControl;
     procedure DenyControl(const AReason: UTF8String);
     procedure RevokeControl(const AReason: UTF8String);
+    procedure SendRemoteInput(const AEvent: TRemoteInputEvent);
     procedure AnnounceVideoReceiveReady;
     procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
     procedure StartVideoSend;
@@ -99,8 +107,10 @@ type
     function CanStartVideoSend: Boolean;
     function CanGrantConsent: Boolean;
     function CanGrantControl: Boolean;
+    function CanRequestControl: Boolean;
     function CanReceiveRemoteInput: Boolean;
     function CanSendRemoteInput: Boolean;
+    function IsControlRequestPending: Boolean;
     function State: TSessionState;
     procedure TransportStateChanged(AState: TTransportState;
       const ADetail: string);
@@ -113,19 +123,22 @@ implementation
 
 constructor TSessionController.Create(ATransport: ILetsAssistTransport;
   ALogger: ILogger; const ALocalName: UTF8String;
-  ACrypto: TOpaqueCryptoLibrary; AVideoTransport: ILetsAssistVideoTransport);
+  ACrypto: TOpaqueCryptoLibrary; AVideoTransport: ILetsAssistVideoTransport;
+  AInputInjector: IRemoteInputInjector);
 begin
   inherited Create;
   if not Assigned(ATransport) then
     raise EArgumentNilException.Create('Transport is required');
   FTransport := ATransport;
   FVideoTransport := AVideoTransport;
+  FInputInjector := AInputInjector;
   if not Assigned(ACrypto) then
     raise EArgumentNilException.Create('OPAQUE crypto provider is required');
   FCrypto := ACrypto;
   FLogger := ALogger;
   FLocalName := ALocalName;
   FDecoder := TProtocolDecoder.Create;
+  FInputSequenceValidator := TInputSequenceValidator.Create;
   FState := ssIdle;
   FTransport.SetObserver(Self);
 end;
@@ -137,6 +150,7 @@ begin
   FTransport.SetObserver(nil);
   FTransport.Stop;
   ResetAuthentication;
+  FInputSequenceValidator.Free;
   FDecoder.Free;
   inherited Destroy;
 end;
@@ -154,6 +168,9 @@ end;
 
 procedure TSessionController.ResetAuthentication;
 begin
+  DisableInputInjector;
+  FInputSequenceValidator.Reset;
+  FNextInputSequence := 0;
   if Assigned(FVideoTransport) then
     FVideoTransport.ResetVideo;
   FClientLogin.Free;
@@ -176,6 +193,19 @@ begin
   FControlGranted := False;
   FControlRequestReceived := False;
   FControlRequestSent := False;
+end;
+
+procedure TSessionController.DisableInputInjector;
+begin
+  if not Assigned(FInputInjector) then
+    Exit;
+  try
+    FInputInjector.SetEnabled(False);
+  except
+    on E: Exception do
+      if Assigned(FLogger) then
+        FLogger.Log(llError, 'Remote input disable failed');
+  end;
 end;
 
 procedure TSessionController.SetVideoObserver(
@@ -255,6 +285,13 @@ end;
 procedure TSessionController.SetState(AState: TSessionState;
   const ADetail: string);
 begin
+  if (FState = ssReady) and (AState <> ssReady) then
+  begin
+    FControlGranted := False;
+    FControlRequestReceived := False;
+    FControlRequestSent := False;
+    DisableInputInjector;
+  end;
   FState := AState;
   if Assigned(FLogger) then
     FLogger.Log(llInfo, SessionStateName(AState) + ': ' + ADetail);
@@ -419,10 +456,27 @@ begin
     FControlRequestReceived and not FControlGranted;
 end;
 
+function TSessionController.CanRequestControl: Boolean;
+begin
+  Result := (FRole = arAssistant) and (FState = ssReady) and
+    not FControlGranted and not FControlRequestSent;
+end;
+
+function TSessionController.IsControlRequestPending: Boolean;
+begin
+  if FRole = arReceiver then
+    Result := FControlRequestReceived
+  else
+    Result := FControlRequestSent;
+end;
+
 procedure TSessionController.GrantControl;
 begin
   if not CanGrantControl then
     raise Exception.Create('No authenticated control request is pending');
+  if not Assigned(FInputInjector) then
+    raise Exception.Create('Remote input injector is not available');
+  FInputInjector.SetEnabled(True);
   FControlRequestReceived := False;
   FControlGranted := True;
   NotifyMessage(mtControlGranted, 'Local user enabled remote control');
@@ -445,8 +499,23 @@ begin
   FControlGranted := False;
   FControlRequestReceived := False;
   FControlRequestSent := False;
+  DisableInputInjector;
   NotifyMessage(mtControlRevoked, 'Local endpoint disabled remote control');
   FTransport.Send(EncodeControlPermissionMessage(mtControlRevoked, AReason));
+end;
+
+procedure TSessionController.SendRemoteInput(const AEvent: TRemoteInputEvent);
+var
+  Data: TBytes;
+  Event: TRemoteInputEvent;
+begin
+  if not CanSendRemoteInput then
+    raise Exception.Create('Remote control permission is not active');
+  Event := AEvent;
+  Event.Sequence := FNextInputSequence;
+  Data := EncodeRemoteInputEvent(Event);
+  FTransport.Send(EncodeFrame(mtRemoteInputEvent, Data));
+  Inc(FNextInputSequence);
 end;
 
 function TSessionController.CanReceiveRemoteInput: Boolean;
@@ -472,6 +541,7 @@ procedure TSessionController.HandleFrame(const AFrame: TProtocolFrame);
 var
   AuthPayload: TBytes;
   CredentialFinalization: TBytes;
+  InputEvent: TRemoteInputEvent;
   Nonce: QWord;
   PeerVersion: TProtocolVersion;
   Response: TBytes;
@@ -677,8 +747,32 @@ begin
         FControlGranted := False;
         FControlRequestReceived := False;
         FControlRequestSent := False;
+        DisableInputInjector;
         NotifyMessage(mtControlRevoked,
           'Peer disabled remote control');
+      end;
+    mtRemoteInputEvent:
+      begin
+        if not CanReceiveRemoteInput or not Assigned(FInputInjector) then
+          raise EProtocolError.Create(
+            'Remote input received without active permission');
+        if Length(AFrame.Payload) <> INPUT_WIRE_MESSAGE_SIZE then
+          raise EProtocolError.Create('Remote input payload has an invalid size');
+        try
+          AuthPayload := Copy(AFrame.Payload);
+          try
+            InputEvent := DecodeRemoteInputEvent(AuthPayload);
+            FInputSequenceValidator.Accept(InputEvent);
+            FInputInjector.Inject(InputEvent);
+          finally
+            AuthPayload := nil;
+          end;
+        except
+          on E: EInputWireProtocol do
+            raise EProtocolError.Create('Invalid remote input event: ' + E.Message);
+          on E: Exception do
+            raise EProtocolError.Create('Remote input injection failed');
+        end;
       end;
   end;
 

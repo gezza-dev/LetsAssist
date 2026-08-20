@@ -67,8 +67,9 @@ The suite verifies:
 - local BGRA-to-NV12 H.264 encoding, Annex B SPS/PPS, key-frame metadata, drain, and worker ownership;
 - real Windows screen capture through adaptive resize, Media Foundation encoding, and `LAV1` framing;
 - video wire known vector, fragmented/coalesced parsing, stream state, sequence, and malformed input;
-- inactive remote-input record vectors, round trips, field limits, malformed input, and sequence rejection;
+- remote-input record vectors, round trips, field limits, malformed input, and sequence rejection;
 - Windows pointer/HID-to-`SendInput` mapping and held-input release through a non-injecting mock sender;
+- preview letterbox/pillarbox coordinate conversion and authenticated QUIC input delivery/revocation;
 - local primary-monitor BGRA dimensions, stride, byte count, timestamps, and cleanup;
 - Lazarus GUI startup and clean shutdown;
 - isolated OPAQUE correct/wrong-password behavior, shared keys, single-use state, Rust linting and
@@ -134,10 +135,16 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
 7. Verify that the assistant logs `VIDEO_RECEIVE_READY`, the receiver logs that screen video started,
    and the assistant preview displays the receiver's primary screen. Move a window and verify that the
    preview updates with correct orientation and proportions while `PING`/`PONG` continues.
-8. Repeat the connection and select **Reject** on the receiving computer. Verify that the assistant
+8. Open Notepad on the receiver. On the assistant select **Request control**. In test mode the receiver
+   grants the authenticated request automatically. Move and click inside the remote preview, then type
+   a short harmless test string. Verify pointer, buttons, wheel, and supported keys on the receiver.
+   Select **Disable control** on the receiver and verify immediately that preview input has no effect.
+9. Request control again, then select **Stop control** on the assistant and verify the same immediate
+   revocation. Input is captured only after clicking inside the displayed preview image.
+10. Repeat the connection and select **Reject** on the receiving computer. Verify that the assistant
    logs `CONSENT_DENIED`, neither peer reaches `Ready`, and both return to `Idle`. An unanswered prompt
    is rejected automatically after 60 seconds.
-9. Establish and accept another connection, select **Disconnect** on either computer, and verify that
+11. Establish and accept another connection, select **Disconnect** on either computer, and verify that
    the peer logs `DISCONNECT` before both return to `Idle`.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
@@ -171,5 +178,8 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.3 QUIC development'
 - Screen video is primary-monitor only, software H.264, capped at 1280x720 with preserved aspect
   ratio, and fixed at a 5 FPS target. There is no adaptive quality, monitor selection, or hardware
   encoder yet. The local capture probe never sends pixels.
-- No audio, input, clipboard, file, VPN, relay, or rendezvous traffic.
+- Remote input currently uses the reliable ordered control stream, targets the primary monitor, and
+  supports a bounded HID keyboard subset. UAC/secure desktop, layouts, multi-monitor input, horizontal
+  wheel, and an emergency hotkey remain future work.
+- No audio, clipboard, file, VPN, relay, or rendezvous traffic.
 - No installer, code signing, release automation, or automatic firewall changes.

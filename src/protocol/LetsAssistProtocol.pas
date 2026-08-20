@@ -37,7 +37,8 @@ type
     mtControlRequest = 15,
     mtControlGranted = 16,
     mtControlDenied = 17,
-    mtControlRevoked = 18
+    mtControlRevoked = 18,
+    mtRemoteInputEvent = 19
   );
 
   TProtocolVersion = record
@@ -462,6 +463,8 @@ begin
       Result := 'CONTROL_DENIED';
     mtControlRevoked:
       Result := 'CONTROL_REVOKED';
+    mtRemoteInputEvent:
+      Result := 'REMOTE_INPUT_EVENT';
   end;
 end;
 

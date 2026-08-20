@@ -3,11 +3,14 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist 0.3.3 - Windows LAN Screen Video Test'
+  Caption = 'LetsAssist 0.3.3 - Windows LAN Screen and Input Test'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate
   OnDestroy = FormDestroy
+  OnKeyDown = FormKeyDown
+  OnKeyUp = FormKeyUp
+  KeyPreview = True
   Position = poScreenCenter
   LCLVersion = '4.8.0.0'
   object GroupReceive: TGroupBox
@@ -84,6 +87,15 @@ object LetsAssistMainForm: TLetsAssistMainForm
       OnClick = ButtonTestCaptureClick
       TabOrder = 8
     end
+    object ButtonReceiverControl: TButton
+      Left = 592
+      Height = 30
+      Top = 84
+      Width = 112
+      Caption = 'Enable control'
+      OnClick = ButtonReceiverControlClick
+      TabOrder = 10
+    end
     object LabelReceiverSupportCode: TLabel
       Left = 16
       Height = 15
@@ -121,11 +133,20 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Left = 304
       Height = 23
       Top = 164
-      Width = 400
+      Width = 264
       Caption = 'Test mode: automatically accept authenticated connections'
       Checked = True
       State = cbChecked
       TabOrder = 9
+    end
+    object ButtonReceiverDenyControl: TButton
+      Left = 576
+      Height = 30
+      Top = 160
+      Width = 128
+      Caption = 'Deny control'
+      OnClick = ButtonReceiverDenyControlClick
+      TabOrder = 11
     end
   end
   object GroupConnect: TGroupBox
@@ -208,6 +229,15 @@ object LetsAssistMainForm: TLetsAssistMainForm
       OnClick = ButtonDisconnectClick
       TabOrder = 6
     end
+    object ButtonAssistantControl: TButton
+      Left = 400
+      Height = 30
+      Top = 172
+      Width = 136
+      Caption = 'Request control'
+      OnClick = ButtonAssistantControlClick
+      TabOrder = 7
+    end
     object LabelSupportCode: TLabel
       Left = 16
       Height = 15
@@ -259,6 +289,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Center = True
       Proportional = True
       Stretch = True
+      OnMouseDown = ImageRemoteScreenMouseDown
+      OnMouseMove = ImageRemoteScreenMouseMove
+      OnMouseUp = ImageRemoteScreenMouseUp
+      OnMouseWheel = ImageRemoteScreenMouseWheel
     end
     object LabelRemoteScreen: TLabel
       Left = 8

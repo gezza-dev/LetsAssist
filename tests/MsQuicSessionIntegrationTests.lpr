@@ -5,6 +5,7 @@ program MsQuicSessionIntegrationTests;
 
 uses
   LetsAssistCrypto,
+  LetsAssistRemoteInputIntf,
   LetsAssistLog,
   LetsAssistProtocol,
   LetsAssistSession,
@@ -25,6 +26,8 @@ type
   TTestSessionObserver = class(TObject, ILetsAssistSessionObserver)
   private
     FConsentRequestEvent: THandle;
+    FControlGrantedEvent: THandle;
+    FControlRequestEvent: THandle;
     FDisconnectedEvent: THandle;
     FFailed: LongBool;
     FFailureDetail: string;
@@ -41,12 +44,28 @@ type
       const ADetail: string);
     procedure ResetIdle;
     procedure WaitConsentRequest;
+    procedure WaitControlGranted;
+    procedure WaitControlRequest;
     procedure WaitReady(const AName: string);
     procedure WaitVideoReady;
     procedure WaitPong;
     procedure WaitDisconnected;
     procedure WaitFailed(const AName: string);
     procedure WaitIdle(const AName: string);
+  end;
+
+  TTestInputInjector = class(TInterfacedObject, IRemoteInputInjector)
+  private
+    FEnabled: Boolean;
+    FEvent: THandle;
+  public
+    LastEvent: TRemoteInputEvent;
+    constructor Create;
+    destructor Destroy; override;
+    procedure SetEnabled(AEnabled: Boolean);
+    function IsEnabled: Boolean;
+    procedure Inject(const AEvent: TRemoteInputEvent);
+    procedure WaitInput;
   end;
 
   TTestFrameSink = class(TInterfacedObject, IDecodedVideoFrameSink)
@@ -76,6 +95,8 @@ constructor TTestSessionObserver.Create;
 begin
   inherited Create;
   FConsentRequestEvent := CreateEvent(nil, True, False, nil);
+  FControlRequestEvent := CreateEvent(nil, True, False, nil);
+  FControlGrantedEvent := CreateEvent(nil, True, False, nil);
   FReadyEvent := CreateEvent(nil, True, False, nil);
   FVideoReadyEvent := CreateEvent(nil, True, False, nil);
   FPongEvent := CreateEvent(nil, True, False, nil);
@@ -86,6 +107,8 @@ end;
 destructor TTestSessionObserver.Destroy;
 begin
   CloseHandle(FConsentRequestEvent);
+  CloseHandle(FControlGrantedEvent);
+  CloseHandle(FControlRequestEvent);
   CloseHandle(FIdleEvent);
   CloseHandle(FDisconnectedEvent);
   CloseHandle(FPongEvent);
@@ -129,10 +152,64 @@ begin
     SetEvent(FPongEvent)
   else if AMessageType = mtConsentRequest then
     SetEvent(FConsentRequestEvent)
+  else if AMessageType = mtControlRequest then
+    SetEvent(FControlRequestEvent)
+  else if AMessageType = mtControlGranted then
+    SetEvent(FControlGrantedEvent)
   else if AMessageType = mtVideoReceiveReady then
     SetEvent(FVideoReadyEvent)
   else if AMessageType in [mtDisconnect, mtConsentDenied] then
     SetEvent(FDisconnectedEvent);
+end;
+
+procedure TTestSessionObserver.WaitControlRequest;
+begin
+  if WaitForSingleObject(FControlRequestEvent, TEST_TIMEOUT_MS) <>
+    WAIT_OBJECT_0 then
+    raise Exception.Create('Timeout waiting for control request');
+end;
+
+procedure TTestSessionObserver.WaitControlGranted;
+begin
+  if WaitForSingleObject(FControlGrantedEvent, TEST_TIMEOUT_MS) <>
+    WAIT_OBJECT_0 then
+    raise Exception.Create('Timeout waiting for control grant');
+end;
+
+constructor TTestInputInjector.Create;
+begin
+  inherited Create;
+  FEvent := CreateEvent(nil, True, False, nil);
+end;
+
+destructor TTestInputInjector.Destroy;
+begin
+  CloseHandle(FEvent);
+  inherited Destroy;
+end;
+
+procedure TTestInputInjector.SetEnabled(AEnabled: Boolean);
+begin
+  FEnabled := AEnabled;
+end;
+
+function TTestInputInjector.IsEnabled: Boolean;
+begin
+  Result := FEnabled;
+end;
+
+procedure TTestInputInjector.Inject(const AEvent: TRemoteInputEvent);
+begin
+  if not FEnabled then
+    raise Exception.Create('Test input injector is disabled');
+  LastEvent := AEvent;
+  SetEvent(FEvent);
+end;
+
+procedure TTestInputInjector.WaitInput;
+begin
+  if WaitForSingleObject(FEvent, TEST_TIMEOUT_MS) <> WAIT_OBJECT_0 then
+    raise Exception.Create('Timeout waiting for remote input event');
 end;
 
 procedure TTestSessionObserver.WaitVideoReady;
@@ -277,6 +354,9 @@ var
   ClientVideoPipeline: TSessionVideoReceivePipeline;
   Crypto: TOpaqueCryptoLibrary;
   CryptoLibraryName: string;
+  InputEvent: TRemoteInputEvent;
+  InputInjector: TTestInputInjector;
+  InputInjectorInterface: IRemoteInputInjector;
   ServerLogger: TConsoleLogger;
   ServerObserver: TTestSessionObserver;
   ServerSession: TSessionController;
@@ -304,6 +384,8 @@ begin
   ClientVideoFrameSink := TTestFrameSink.Create;
   ClientVideoPipeline := TSessionVideoReceivePipeline.Create(
     ClientVideoDecoderIntf, ClientVideoFrameSink);
+  InputInjector := TTestInputInjector.Create;
+  InputInjectorInterface := InputInjector;
   try
     CryptoLibraryName := IncludeTrailingPathDelimiter(
       ExtractFilePath(ALibraryName)) + 'letsassist_crypto.dll';
@@ -313,7 +395,8 @@ begin
     ClientTransport := TMsQuicTransportWindows.Create(ClientLogger,
       ALibraryName);
     ServerSession := TSessionController.Create(ServerTransport,
-      ServerLogger, 'integration-server', Crypto, ServerTransport);
+      ServerLogger, 'integration-server', Crypto, ServerTransport,
+      InputInjectorInterface);
     ClientSession := TSessionController.Create(ClientTransport,
       ClientLogger, 'integration-client', Crypto, ClientTransport);
     ServerSession.SetObserver(ServerObserver);
@@ -356,6 +439,25 @@ begin
     ServerObserver.WaitReady('server');
     ClientObserver.WaitReady('client');
     WriteLn('HELLO and PROTOCOL_VERSION: OK');
+
+    ClientSession.RequestControl;
+    ServerObserver.WaitControlRequest;
+    ServerSession.GrantControl;
+    ClientObserver.WaitControlGranted;
+    InputEvent := Default(TRemoteInputEvent);
+    InputEvent.Kind := riekPointerMove;
+    InputEvent.NormalizedX := 12345;
+    InputEvent.NormalizedY := 54321;
+    ClientSession.SendRemoteInput(InputEvent);
+    InputInjector.WaitInput;
+    if (InputInjector.LastEvent.Sequence <> 0) or
+      (InputInjector.LastEvent.NormalizedX <> 12345) or
+      (InputInjector.LastEvent.NormalizedY <> 54321) then
+      raise Exception.Create('Authenticated QUIC remote input mismatch');
+    ServerSession.RevokeControl('Integration input complete');
+    if InputInjector.IsEnabled then
+      raise Exception.Create('QUIC control revocation left input enabled');
+    WriteLn('Permission-gated QUIC remote input: OK');
 
     SetLength(VideoData, 256 * 1024);
     for VideoIndex := 0 to High(VideoData) do
@@ -416,6 +518,7 @@ begin
     ServerObserver.Free;
     ClientVideoPipeline.Free;
     ClientVideoFrameSink := nil;
+    InputInjectorInterface := nil;
     ClientVideoDecoderIntf := nil;
     ClearEncodedVideoPacket(VideoEndPacket);
     ClearEncodedVideoPacket(VideoFramePacket);

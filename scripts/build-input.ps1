@@ -28,6 +28,17 @@ if ($LASTEXITCODE -ne 0) {
     '-Mobjfpc' `
     '-Sh' `
     "-Fu$(Join-Path $projectRoot 'src\input')" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\RemoteInputCoordinatesTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'RemoteInputCoordinatesTests build failed.'
+}
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\input')" `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
     "-FU$unitRoot" `
     "-FE$binaryRoot" `

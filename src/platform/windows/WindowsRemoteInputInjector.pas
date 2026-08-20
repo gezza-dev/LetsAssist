@@ -7,8 +7,7 @@ interface
 
 uses
   LetsAssistRemoteInputIntf,
-  SysUtils,
-  Windows;
+  SysUtils;
 
 const
   WINDOWS_INPUT_MOUSE = 0;
@@ -68,6 +67,7 @@ type
     FEnabled: Boolean;
     FHeldButtons: set of TRemotePointerButton;
     FHeldKeys: array of THeldKey;
+    FLock: TRTLCriticalSection;
     FSender: IWindowsInputSender;
     procedure ReleaseHeldInput;
   public
@@ -202,8 +202,12 @@ constructor TWindowsRemoteInputInjector.Create(
   const ASender: IWindowsInputSender);
 begin
   inherited Create;
+  InitCriticalSection(FLock);
   if not Assigned(ASender) then
+  begin
+    DoneCriticalSection(FLock);
     raise EArgumentNilException.Create('Windows input sender is required');
+  end;
   FSender := ASender;
 end;
 
@@ -211,19 +215,34 @@ destructor TWindowsRemoteInputInjector.Destroy;
 begin
   SetEnabled(False);
   FSender := nil;
+  DoneCriticalSection(FLock);
   inherited Destroy;
 end;
 
 procedure TWindowsRemoteInputInjector.SetEnabled(AEnabled: Boolean);
 begin
-  if FEnabled and not AEnabled then
-    ReleaseHeldInput;
-  FEnabled := AEnabled;
+  EnterCriticalSection(FLock);
+  try
+    if FEnabled and not AEnabled then
+    begin
+      FEnabled := False;
+      ReleaseHeldInput;
+    end
+    else
+      FEnabled := AEnabled;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
 end;
 
 function TWindowsRemoteInputInjector.IsEnabled: Boolean;
 begin
-  Result := FEnabled;
+  EnterCriticalSection(FLock);
+  try
+    Result := FEnabled;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
 end;
 
 procedure TWindowsRemoteInputInjector.ReleaseHeldInput;
@@ -271,10 +290,12 @@ var
   ScanCode: Word;
 begin
   ValidateRemoteInputEvent(AEvent);
-  if not FEnabled then
-    raise EWindowsRemoteInput.Create('Windows remote input is disabled');
-  Command := Default(TWindowsInputCommand);
-  case AEvent.Kind of
+  EnterCriticalSection(FLock);
+  try
+    if not FEnabled then
+      raise EWindowsRemoteInput.Create('Windows remote input is disabled');
+    Command := Default(TWindowsInputCommand);
+    case AEvent.Kind of
     riekPointerMove:
       begin
         Command.Kind := wickMouse;
@@ -330,12 +351,19 @@ begin
           Command.Flags := Command.Flags or WINDOWS_KEYEVENTF_KEYUP;
         if AEvent.Action = riaPress then
         begin
-          Index := Length(FHeldKeys);
-          SetLength(FHeldKeys, Index + 1);
-          FHeldKeys[Index].UsagePage := AEvent.HidUsagePage;
-          FHeldKeys[Index].UsageId := AEvent.HidUsageId;
-          FHeldKeys[Index].ScanCode := ScanCode;
-          FHeldKeys[Index].Extended := Extended;
+          for Index := 0 to High(FHeldKeys) do
+            if (FHeldKeys[Index].UsagePage = AEvent.HidUsagePage) and
+              (FHeldKeys[Index].UsageId = AEvent.HidUsageId) then
+              Break;
+          if Index > High(FHeldKeys) then
+          begin
+            Index := Length(FHeldKeys);
+            SetLength(FHeldKeys, Index + 1);
+            FHeldKeys[Index].UsagePage := AEvent.HidUsagePage;
+            FHeldKeys[Index].UsageId := AEvent.HidUsageId;
+            FHeldKeys[Index].ScanCode := ScanCode;
+            FHeldKeys[Index].Extended := Extended;
+          end;
         end
         else
           for Index := High(FHeldKeys) downto 0 do
@@ -349,8 +377,11 @@ begin
               Break;
             end;
       end;
+    end;
+    FSender.SendCommand(Command);
+  finally
+    LeaveCriticalSection(FLock);
   end;
-  FSender.SendCommand(Command);
 end;
 
 end.
