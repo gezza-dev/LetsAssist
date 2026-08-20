@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.4
+# Build and test LetsAssist 0.3.5
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.4` message types, and invalid magic;
+- protocol framing, partial input, all `0.3.5` message types, and invalid magic;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
@@ -134,11 +134,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
 6. Leave **Test mode: automatically accept authenticated connections** selected. Verify the warning
    `TEST MODE` and that both peers reach `Ready` without pressing **Accept**. Clear the option only when
    manually testing Accept/Reject behavior.
-7. Verify that the assistant logs `VIDEO_RECEIVE_READY`, the receiver logs that screen video started,
-   and the assistant preview displays the receiver's primary screen. Move a window and verify that the
-   preview updates with correct orientation and proportions while `PING`/`PONG` continues. Let the
-   session run for at least 20 seconds and retain the periodic `Video latency` and `Video display queue`
-   lines for comparison. Verify that delay does not grow continuously.
+7. Verify that the assistant logs `VIDEO_RECEIVE_READY`, the receiver logs `Screen video started at
+   10 FPS`, and the assistant preview displays the receiver's primary screen. Move and scroll a window
+   continuously and verify that the preview remains readable, responsive, correctly oriented, and
+   proportional while `PING`/`PONG` continues. Let the session run for at least 60 seconds and retain
+   the periodic `Video latency` and `Video display queue` lines. Verify that delay does not grow
+   continuously, stale-frame counters do not grow steadily, and QUIC pending bytes return toward zero.
 8. Open Notepad on the receiver. On the assistant select **Request control**. In test mode the receiver
    grants the authenticated request automatically. Move and click inside the remote preview, then type
    a short harmless test string. Verify pointer, buttons, wheel, and supported keys on the receiver.
@@ -156,7 +157,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.4 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.5 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -168,7 +169,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.4 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.5 QUIC development'
 ```
 
 ## Current limitations
@@ -180,7 +181,7 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.4 QUIC development'
   80-bit code. Test mode also accepts authenticated connections automatically. Neither setting is
   suitable for a public release or an Internet-exposed listener.
 - Screen video is primary-monitor only, software H.264, capped at 1280x720 with preserved aspect
-  ratio, and fixed at a 5 FPS target. There is no adaptive quality, monitor selection, or hardware
+  ratio, and fixed at a 10 FPS target. There is no adaptive quality, monitor selection, or hardware
   encoder yet. The local capture probe never sends pixels.
 - Remote input currently uses the reliable ordered control stream, targets the primary monitor, and
   supports a bounded HID keyboard subset. UAC/secure desktop, layouts, multi-monitor input, horizontal

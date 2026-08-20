@@ -219,7 +219,7 @@ const
   CONSENT_TIMEOUT_MS = 60 * 1000;
   HEARTBEAT_INTERVAL_MS = 5000;
   REMOTE_VIDEO_BITRATE_BITS_PER_SECOND = 2 * 1000 * 1000;
-  REMOTE_VIDEO_FRAMES_PER_SECOND = 5;
+  REMOTE_VIDEO_FRAMES_PER_SECOND = 10;
   REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES = 128 * 1024;
   VIDEO_TELEMETRY_INTERVAL_MS = 5000;
   SUPPORT_CODE_LIFETIME_MS = 10 * 60 * 1000;
@@ -343,7 +343,7 @@ begin
       FCrypto, FTransport, FInputInjector);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.3.4 ready; LAN low-latency test mode loaded');
+      'LetsAssist 0.3.5 ready; LAN 10 FPS latency test mode loaded');
   except
     on E: Exception do
       Log(llError, E.Message);

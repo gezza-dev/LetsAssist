@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.4` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.5` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, a pinned peer-certificate fingerprint, and the transport-independent LetsAssist application
 protocol. A temporary nine-digit support ID authenticates the peers with OPAQUE. During development,
@@ -31,7 +31,7 @@ software H.264 decoder and converts its NV12 output to validated BGRA32 frames. 
 handed across threads through a bounded latest-frame slot and rendered by the Lazarus GUI in a
 proportional remote-screen preview. After authenticated local consent, the assistant announces video
 readiness and the receiver automatically captures, encodes, frames, and sends its primary screen at a
-5 FPS target. Pixels and encoded payloads are never logged or saved.
+10 FPS target. Pixels and encoded payloads are never logged or saved.
 
 Implemented protocol messages:
 
@@ -50,18 +50,19 @@ Implemented protocol messages:
 - `CONSENT_DENIED`
 - `VIDEO_RECEIVE_READY`
 
-Not implemented in `0.3.4`: audio, clipboard, file transfer, unattended access,
+Not implemented in `0.3.5`: audio, clipboard, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized primary-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.4` video path enables Media Foundation low-latency mode, uses acknowledgment-aware MsQuic
-backpressure, discards stale captures before encoding, and reports latency telemetry every five seconds.
+The `0.3.5` video path retains Media Foundation low-latency mode, acknowledgment-aware MsQuic
+backpressure, stale-capture discarding, and five-second latency telemetry. It raises the measured LAN
+target from 5 to 10 FPS while retaining the 2 Mbit/s and 1280x720 bounds.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.4 architecture](docs/architecture-0.3.4.md), the
-[0.3.4 wire protocol](docs/protocol-0.3.4.md), and the
+[0.3.5 architecture](docs/architecture-0.3.5.md), the
+[0.3.5 wire protocol](docs/protocol-0.3.5.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

@@ -552,9 +552,9 @@ begin
   Framer := FramerObject;
   ConfigurationSink := FramerObject;
   Pipeline := TAdaptiveVideoEncodingPipeline.Create(Encoder,
-    ConfigurationSink, Framer, 5, 2000000);
+    ConfigurationSink, Framer, 10, 2000000);
   PipelineInterface := Pipeline;
-  Worker := TCaptureWorker.Create(Backend, PipelineInterface, 5, 3);
+  Worker := TCaptureWorker.Create(Backend, PipelineInterface, 10, 3);
   try
     Worker.StartCapture;
     Sleep(1500);
@@ -563,7 +563,7 @@ begin
     Check(Statistics.State = cwsStopped,
       'Real-screen H.264 worker did not stop cleanly: ' +
       Statistics.LastError);
-    Check(Statistics.FramesCaptured >= 2,
+    Check(Statistics.FramesCaptured >= 8,
       'Real-screen H.264 worker captured too few frames');
     Check(WireSink.FConfigurations = 1,
       'Real-screen H.264 pipeline sent no configuration');
