@@ -104,6 +104,7 @@ int main(void) {
     print_guid("MF_MT_PIXEL_ASPECT_RATIO", &MF_MT_PIXEL_ASPECT_RATIO);
     print_guid("MF_MT_DEFAULT_STRIDE", &MF_MT_DEFAULT_STRIDE);
     print_guid("MFSampleExtension_CleanPoint", &MFSampleExtension_CleanPoint);
+    print_guid("MF_LOW_LATENCY", &MF_LOW_LATENCY);
 
     IMFTransform_Release(decoder);
     IMFTransform_Release(transform);

@@ -46,6 +46,18 @@ type
       const AConfiguration: TVideoEncoderConfiguration);
   end;
 
+  TCountingCaptureSink = class(TInterfacedObject, ICaptureFrameSink)
+  public
+    Count: Cardinal;
+    procedure ConsumeFrame(const AFrame: TCaptureFrame);
+  end;
+
+  TPendingBytesSource = class
+  public
+    Value: QWord;
+    function PendingBytes: QWord;
+  end;
+
 function TDeterministicEncoder.EncoderName: string;
 begin
   Result := 'Deterministic test encoder';
@@ -140,6 +152,19 @@ procedure TConfigurationCollector.SendConfiguration(
 begin
   Configuration := AConfiguration;
   Inc(Count);
+end;
+
+procedure TCountingCaptureSink.ConsumeFrame(const AFrame: TCaptureFrame);
+begin
+  if (AFrame.Width = 0) or (AFrame.Height = 0) or
+    (Length(AFrame.Pixels) = 0) then
+    raise Exception.Create('Counting sink received an invalid frame');
+  Inc(Count);
+end;
+
+function TPendingBytesSource.PendingBytes: QWord;
+begin
+  Result := Value;
 end;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
@@ -273,11 +298,48 @@ begin
   end;
 end;
 
+procedure TestBackpressureLatestCapture;
+var
+  Backpressure: TBackpressureVideoFrameSink;
+  BackpressureInterface: ICaptureFrameSink;
+  Frame: TCaptureFrame;
+  Output: TCountingCaptureSink;
+  OutputInterface: ICaptureFrameSink;
+  Pending: TPendingBytesSource;
+  Statistics: TVideoBackpressureStatistics;
+begin
+  Pending := TPendingBytesSource.Create;
+  Output := TCountingCaptureSink.Create;
+  OutputInterface := Output;
+  Backpressure := TBackpressureVideoFrameSink.Create(OutputInterface,
+    @Pending.PendingBytes, 100);
+  BackpressureInterface := Backpressure;
+  Frame := MakeFrame(GetTickCount64);
+  try
+    Pending.Value := 0;
+    BackpressureInterface.ConsumeFrame(Frame);
+    Pending.Value := 101;
+    BackpressureInterface.ConsumeFrame(Frame);
+    Statistics := Backpressure.Statistics;
+    Check((Output.Count = 1) and (Statistics.FramesForwarded = 1) and
+      (Statistics.FramesDropped = 1) and
+      (Statistics.MaximumPendingBytes = 101),
+      'Video backpressure did not preserve only an admissible capture');
+  finally
+    ClearCaptureFrame(Frame);
+    BackpressureInterface := nil;
+    Backpressure := nil;
+    OutputInterface := nil;
+    Pending.Free;
+  end;
+end;
+
 begin
   try
     TestConfigurationValidation;
     TestPipeline;
     TestAdaptiveDownscale;
+    TestBackpressureLatestCapture;
     WriteLn('LetsAssist video encoder boundary tests: OK');
   except
     on E: Exception do

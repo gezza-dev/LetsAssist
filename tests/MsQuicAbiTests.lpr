@@ -27,6 +27,9 @@ begin
     'TQuicCertificateHash size mismatch');
   Check(SizeOf(TQuicCredentialConfig) = 56,
     'TQuicCredentialConfig size mismatch');
+  Check(SizeOf(TQuicSettings) = 144, 'TQuicSettings size mismatch');
+  Check(QUIC_SETTINGS_IS_SET_SEND_BUFFERING_ENABLED = QWord(1) shl 24,
+    'SendBufferingEnabled settings bit mismatch');
   Check(SizeOf(TMsQuicApiTable) = 256, 'TMsQuicApiTable size mismatch');
   Check(QUIC_SEND_FLAG_FIN = $0004, 'QUIC_SEND_FLAG_FIN value mismatch');
 

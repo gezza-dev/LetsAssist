@@ -90,7 +90,7 @@ uses
   WindowsCertificate;
 
 const
-  ALPN_VALUE = 'letsassist-0.3.3';
+  ALPN_VALUE = 'letsassist-0.3.4';
   HANDSHAKE_TIMEOUT_MS = 10000;
   IDLE_TIMEOUT_MS = 30000;
   SHUTDOWN_WAIT_MS = 5000;
@@ -318,10 +318,12 @@ begin
   ASettings := Default(TQuicSettings);
   ASettings.IsSetFlags := QUIC_SETTINGS_IS_SET_HANDSHAKE_IDLE_TIMEOUT or
     QUIC_SETTINGS_IS_SET_IDLE_TIMEOUT or
-    QUIC_SETTINGS_IS_SET_PEER_BIDI_STREAM_COUNT;
+    QUIC_SETTINGS_IS_SET_PEER_BIDI_STREAM_COUNT or
+    QUIC_SETTINGS_IS_SET_SEND_BUFFERING_ENABLED;
   ASettings.HandshakeIdleTimeoutMs := HANDSHAKE_TIMEOUT_MS;
   ASettings.IdleTimeoutMs := IDLE_TIMEOUT_MS;
   ASettings.PeerBidiStreamCount := 2;
+  ASettings.BooleanFlags := ASettings.BooleanFlags and not Byte(1);
 end;
 
 procedure ParseSha1(const AValue: string; out AHash: TQuicCertificateHash);

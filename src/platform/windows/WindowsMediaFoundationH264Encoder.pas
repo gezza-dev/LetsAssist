@@ -155,6 +155,7 @@ end;
 procedure TWindowsMediaFoundationH264Encoder.EnsureInitialized;
 var
   ComStatus: HRESULT;
+  TransformAttributes: IMFAttributes;
 begin
   if Assigned(FTransform) then
     Exit;
@@ -171,6 +172,10 @@ begin
     CheckHResult(CoCreateInstance(CLSID_CMSH264EncoderMFT, nil,
       CLSCTX_INPROC_SERVER, IMFTransform, FTransform),
       'CoCreateInstance(CMSH264EncoderMFT)');
+    CheckHResult(FTransform.GetAttributes(TransformAttributes),
+      'Encoder IMFTransform.GetAttributes');
+    CheckHResult(TransformAttributes.SetUINT32(MF_LOW_LATENCY, 1),
+      'Encoder SetUINT32(MF_LOW_LATENCY)');
     InitializeMediaTypes;
     FOutputInfo := Default(TMftOutputStreamInfo);
     CheckHResult(FTransform.GetOutputStreamInfo(0, FOutputInfo),

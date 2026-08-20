@@ -142,6 +142,7 @@ end;
 procedure TWindowsMediaFoundationH264Decoder.EnsureInitialized;
 var
   ComStatus: HRESULT;
+  TransformAttributes: IMFAttributes;
 begin
   if Assigned(FTransform) then
     Exit;
@@ -158,6 +159,10 @@ begin
     CheckHResult(CoCreateInstance(CLSID_CMSH264DecoderMFT, nil,
       CLSCTX_INPROC_SERVER, IMFTransform, FTransform),
       'CoCreateInstance(CMSH264DecoderMFT)');
+    CheckHResult(FTransform.GetAttributes(TransformAttributes),
+      'Decoder IMFTransform.GetAttributes');
+    CheckHResult(TransformAttributes.SetUINT32(MF_LOW_LATENCY, 1),
+      'Decoder SetUINT32(MF_LOW_LATENCY)');
     InitializeMediaTypes;
     FOutputInfo := Default(TMftOutputStreamInfo);
     CheckHResult(FTransform.GetOutputStreamInfo(0, FOutputInfo),

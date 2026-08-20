@@ -25,7 +25,9 @@ end;
 procedure Run;
 var
   ComStatus: HRESULT;
+  Attributes: IMFAttributes;
   InputStreams: DWORD;
+  LowLatency: DWORD;
   MediaFoundationStarted: Boolean;
   OutputStreams: DWORD;
   Transform: IMFTransform;
@@ -53,6 +55,14 @@ begin
       'IMFTransform.GetStreamCount');
     Check((InputStreams = 1) and (OutputStreams = 1),
       'H.264 encoder stream count is not 1 input / 1 output');
+    CheckHResult(Transform.GetAttributes(Attributes),
+      'Encoder IMFTransform.GetAttributes');
+    CheckHResult(Attributes.SetUINT32(MF_LOW_LATENCY, 1),
+      'Encoder SetUINT32(MF_LOW_LATENCY)');
+    CheckHResult(Attributes.GetUINT32(MF_LOW_LATENCY, LowLatency),
+      'Encoder GetUINT32(MF_LOW_LATENCY)');
+    Check(LowLatency = 1, 'Encoder low-latency attribute was not retained');
+    Attributes := nil;
     Transform := nil;
     CheckHResult(CoCreateInstance(CLSID_CMSH264DecoderMFT, nil,
       CLSCTX_INPROC_SERVER, IMFTransform, Transform),
@@ -61,6 +71,14 @@ begin
       'Decoder IMFTransform.GetStreamCount');
     Check((InputStreams = 1) and (OutputStreams = 1),
       'H.264 decoder stream count is not 1 input / 1 output');
+    CheckHResult(Transform.GetAttributes(Attributes),
+      'Decoder IMFTransform.GetAttributes');
+    CheckHResult(Attributes.SetUINT32(MF_LOW_LATENCY, 1),
+      'Decoder SetUINT32(MF_LOW_LATENCY)');
+    CheckHResult(Attributes.GetUINT32(MF_LOW_LATENCY, LowLatency),
+      'Decoder GetUINT32(MF_LOW_LATENCY)');
+    Check(LowLatency = 1, 'Decoder low-latency attribute was not retained');
+    Attributes := nil;
     WriteLn('LetsAssist Media Foundation Pascal binding: OK');
   finally
     Transform := nil;

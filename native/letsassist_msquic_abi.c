@@ -12,6 +12,8 @@ _Static_assert(sizeof(QUIC_CERTIFICATE_HASH) == 20,
     "QUIC_CERTIFICATE_HASH size mismatch");
 _Static_assert(sizeof(QUIC_CREDENTIAL_CONFIG) == 56,
     "QUIC_CREDENTIAL_CONFIG size mismatch");
+_Static_assert(sizeof(QUIC_SETTINGS) == 144,
+    "QUIC_SETTINGS size mismatch");
 _Static_assert(sizeof(QUIC_API_TABLE) == 256,
     "QUIC_API_TABLE size mismatch");
 _Static_assert(offsetof(QUIC_BUFFER, Buffer) == 8,

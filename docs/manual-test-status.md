@@ -28,3 +28,7 @@ activated. After correcting the gate, the two-peer retest confirmed working mous
 control revocation, continued heartbeat traffic, and disconnect. The same logs exposed a harmless
 non-graceful video-drain error after disconnect; the capture worker now skips sink draining after the
 session has already closed.
+
+Baseline `0.3.4` enables Media Foundation low-latency mode, acknowledgment-aware QUIC sends, bounded
+pre-encode capture dropping, and periodic latency telemetry. Automated gates pass before the baseline
+is offered for a two-peer LAN latency comparison; a manual result is still required.

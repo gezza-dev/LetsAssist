@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist 0.3.3 - Windows LAN Screen and Input Test'
+  Caption = 'LetsAssist 0.3.4 - Windows LAN Low-Latency Test'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate

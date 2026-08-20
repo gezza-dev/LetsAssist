@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.3
+# Build and test LetsAssist 0.3.4
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.3` message types, and invalid magic;
+- protocol framing, partial input, all `0.3.4` message types, and invalid magic;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
@@ -70,6 +70,8 @@ The suite verifies:
 - remote-input record vectors, round trips, field limits, malformed input, and sequence rejection;
 - Windows pointer/HID-to-`SendInput` mapping and held-input release through a non-injecting mock sender;
 - preview letterbox/pillarbox coordinate conversion and authenticated QUIC input delivery/revocation;
+- Media Foundation low-latency attributes, acknowledgment-aware MsQuic buffering, raw-capture
+  backpressure, and latest-decoded-frame replacement;
 - local primary-monitor BGRA dimensions, stride, byte count, timestamps, and cleanup;
 - Lazarus GUI startup and clean shutdown;
 - isolated OPAQUE correct/wrong-password behavior, shared keys, single-use state, Rust linting and
@@ -134,7 +136,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    manually testing Accept/Reject behavior.
 7. Verify that the assistant logs `VIDEO_RECEIVE_READY`, the receiver logs that screen video started,
    and the assistant preview displays the receiver's primary screen. Move a window and verify that the
-   preview updates with correct orientation and proportions while `PING`/`PONG` continues.
+   preview updates with correct orientation and proportions while `PING`/`PONG` continues. Let the
+   session run for at least 20 seconds and retain the periodic `Video latency` and `Video display queue`
+   lines for comparison. Verify that delay does not grow continuously.
 8. Open Notepad on the receiver. On the assistant select **Request control**. In test mode the receiver
    grants the authenticated request automatically. Move and click inside the remote preview, then type
    a short harmless test string. Verify pointer, buttons, wheel, and supported keys on the receiver.
@@ -152,7 +156,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.3 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.4 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -164,7 +168,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.3 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.4 QUIC development'
 ```
 
 ## Current limitations

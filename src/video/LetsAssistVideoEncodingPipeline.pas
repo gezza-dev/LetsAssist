@@ -12,6 +12,14 @@ uses
   SysUtils;
 
 type
+  TVideoPendingBytesFunction = function: QWord of object;
+
+  TVideoBackpressureStatistics = record
+    FramesForwarded: QWord;
+    FramesDropped: QWord;
+    MaximumPendingBytes: QWord;
+  end;
+
   TVideoEncodingStatistics = record
     ConfiguredHeight: Cardinal;
     ConfiguredWidth: Cardinal;
@@ -20,6 +28,26 @@ type
     BytesProduced: QWord;
     LastFrameTimestampMilliseconds: QWord;
     LastPacketTimestampMilliseconds: QWord;
+    LastEncodeLatencyMilliseconds: QWord;
+    MaximumEncodeLatencyMilliseconds: QWord;
+  end;
+
+  TBackpressureVideoFrameSink = class(TInterfacedObject,
+    ICaptureFrameSink, ICaptureFrameSinkLifecycle)
+  private
+    FLock: TRTLCriticalSection;
+    FMaximumPendingBytes: QWord;
+    FOutput: ICaptureFrameSink;
+    FPendingBytes: TVideoPendingBytesFunction;
+    FStatistics: TVideoBackpressureStatistics;
+  public
+    constructor Create(const AOutput: ICaptureFrameSink;
+      APendingBytes: TVideoPendingBytesFunction; AMaximumPendingBytes: QWord);
+    destructor Destroy; override;
+    procedure CaptureStarted;
+    procedure CaptureStopping;
+    procedure ConsumeFrame(const AFrame: TCaptureFrame);
+    function Statistics: TVideoBackpressureStatistics;
   end;
 
   TVideoEncodingPipeline = class(TInterfacedObject, ICaptureFrameSink,
@@ -78,6 +106,81 @@ const
   MAX_VIDEO_WIDTH = 1280;
   MAX_VIDEO_HEIGHT = 720;
   VIDEO_DIMENSION_ALIGNMENT = 16;
+
+constructor TBackpressureVideoFrameSink.Create(
+  const AOutput: ICaptureFrameSink; APendingBytes: TVideoPendingBytesFunction;
+  AMaximumPendingBytes: QWord);
+begin
+  inherited Create;
+  if not Assigned(AOutput) then
+    raise EArgumentNilException.Create('Video frame output is required');
+  if not Assigned(APendingBytes) then
+    raise EArgumentNilException.Create('Pending-video byte source is required');
+  if AMaximumPendingBytes = 0 then
+    raise EArgumentOutOfRangeException.Create(
+      'Maximum pending-video bytes must be non-zero');
+  InitCriticalSection(FLock);
+  FOutput := AOutput;
+  FPendingBytes := APendingBytes;
+  FMaximumPendingBytes := AMaximumPendingBytes;
+end;
+
+destructor TBackpressureVideoFrameSink.Destroy;
+begin
+  FOutput := nil;
+  FPendingBytes := nil;
+  DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+
+procedure TBackpressureVideoFrameSink.CaptureStarted;
+var
+  Lifecycle: ICaptureFrameSinkLifecycle;
+begin
+  if Supports(FOutput, ICaptureFrameSinkLifecycle, Lifecycle) then
+    Lifecycle.CaptureStarted;
+end;
+
+procedure TBackpressureVideoFrameSink.CaptureStopping;
+var
+  Lifecycle: ICaptureFrameSinkLifecycle;
+begin
+  if Supports(FOutput, ICaptureFrameSinkLifecycle, Lifecycle) then
+    Lifecycle.CaptureStopping;
+end;
+
+procedure TBackpressureVideoFrameSink.ConsumeFrame(
+  const AFrame: TCaptureFrame);
+var
+  PendingBytes: QWord;
+begin
+  PendingBytes := FPendingBytes();
+  EnterCriticalSection(FLock);
+  try
+    if PendingBytes > FStatistics.MaximumPendingBytes then
+      FStatistics.MaximumPendingBytes := PendingBytes;
+    if PendingBytes > FMaximumPendingBytes then
+    begin
+      Inc(FStatistics.FramesDropped);
+      Exit;
+    end;
+    Inc(FStatistics.FramesForwarded);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  FOutput.ConsumeFrame(AFrame);
+end;
+
+function TBackpressureVideoFrameSink.Statistics:
+  TVideoBackpressureStatistics;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FStatistics;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
 
 procedure PrepareEncoderFrame(const ASource: TCaptureFrame;
   out ADestination: TCaptureFrame; out AUsesDestination: Boolean);
@@ -208,13 +311,23 @@ end;
 
 procedure TVideoEncodingPipeline.ConsumePacket(
   const APacket: TEncodedVideoPacket);
+var
+  EncodeLatency: QWord;
 begin
+  EncodeLatency := 0;
+  if not (vpfEndOfStream in APacket.Flags) and
+    (APacket.TimestampMilliseconds > 0) and
+    (APacket.TimestampMilliseconds <= GetTickCount64) then
+    EncodeLatency := GetTickCount64 - APacket.TimestampMilliseconds;
   EnterCriticalSection(FLock);
   try
     Inc(FStatistics.PacketsProduced);
     Inc(FStatistics.BytesProduced, Length(APacket.Data));
     FStatistics.LastPacketTimestampMilliseconds :=
       APacket.TimestampMilliseconds;
+    FStatistics.LastEncodeLatencyMilliseconds := EncodeLatency;
+    if EncodeLatency > FStatistics.MaximumEncodeLatencyMilliseconds then
+      FStatistics.MaximumEncodeLatencyMilliseconds := EncodeLatency;
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -352,13 +465,23 @@ end;
 
 procedure TAdaptiveVideoEncodingPipeline.ConsumePacket(
   const APacket: TEncodedVideoPacket);
+var
+  EncodeLatency: QWord;
 begin
+  EncodeLatency := 0;
+  if not (vpfEndOfStream in APacket.Flags) and
+    (APacket.TimestampMilliseconds > 0) and
+    (APacket.TimestampMilliseconds <= GetTickCount64) then
+    EncodeLatency := GetTickCount64 - APacket.TimestampMilliseconds;
   EnterCriticalSection(FLock);
   try
     Inc(FStatistics.PacketsProduced);
     Inc(FStatistics.BytesProduced, Length(APacket.Data));
     FStatistics.LastPacketTimestampMilliseconds :=
       APacket.TimestampMilliseconds;
+    FStatistics.LastEncodeLatencyMilliseconds := EncodeLatency;
+    if EncodeLatency > FStatistics.MaximumEncodeLatencyMilliseconds then
+      FStatistics.MaximumEncodeLatencyMilliseconds := EncodeLatency;
   finally
     LeaveCriticalSection(FLock);
   end;

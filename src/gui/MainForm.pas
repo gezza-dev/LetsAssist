@@ -171,6 +171,7 @@ type
     FTransport: TMsQuicTransportWindows;
     FVideoCaptureSink: ICaptureFrameSink;
     FVideoCaptureWorker: TCaptureWorker;
+    FVideoBackpressureSink: TBackpressureVideoFrameSink;
     FVideoConfigurationSink: IVideoEncoderConfigurationSink;
     FVideoDecoder: IVideoDecoder;
     FVideoEncoder: IVideoEncoder;
@@ -180,6 +181,7 @@ type
     FVideoFirstFrameLogged: Boolean;
     FVideoReceivePipeline: TSessionVideoReceivePipeline;
     FVideoStartTick: QWord;
+    FNextVideoTelemetryTick: QWord;
     FVideoSubmissionLogged: Boolean;
     FVideoWireSink: IVideoWireSink;
     function ParsePort(const AValue, AFieldName: string): Word;
@@ -218,6 +220,8 @@ const
   HEARTBEAT_INTERVAL_MS = 5000;
   REMOTE_VIDEO_BITRATE_BITS_PER_SECOND = 2 * 1000 * 1000;
   REMOTE_VIDEO_FRAMES_PER_SECOND = 5;
+  REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES = 128 * 1024;
+  VIDEO_TELEMETRY_INTERVAL_MS = 5000;
   SUPPORT_CODE_LIFETIME_MS = 10 * 60 * 1000;
 
 constructor TUiEventQueue.Create;
@@ -339,7 +343,7 @@ begin
       FCrypto, FTransport, FInputInjector);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.3.3 ready; LAN screen and input test mode loaded');
+      'LetsAssist 0.3.4 ready; LAN low-latency test mode loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -812,6 +816,7 @@ begin
     FSession.SetVideoObserver(FVideoReceivePipeline);
     LabelRemoteScreen.Caption := 'Waiting for the receiver video stream...';
     FSession.AnnounceVideoReceiveReady;
+    FNextVideoTelemetryTick := GetTickCount64 + VIDEO_TELEMETRY_INTERVAL_MS;
     Log(llInfo, 'Remote H.264 video receiver ready');
   except
     on E: Exception do
@@ -842,11 +847,15 @@ begin
       FVideoEncoder, FVideoConfigurationSink, FVideoFramer,
       REMOTE_VIDEO_FRAMES_PER_SECOND,
       REMOTE_VIDEO_BITRATE_BITS_PER_SECOND);
-    FVideoCaptureSink := FVideoEncodingPipeline;
+    FVideoBackpressureSink := TBackpressureVideoFrameSink.Create(
+      FVideoEncodingPipeline, @FSession.PendingVideoBytes,
+      REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES);
+    FVideoCaptureSink := FVideoBackpressureSink;
     FVideoCaptureWorker := TCaptureWorker.Create(FCapture,
       FVideoCaptureSink, REMOTE_VIDEO_FRAMES_PER_SECOND, 3);
     FVideoCaptureWorker.StartCapture;
     FVideoStartTick := GetTickCount64;
+    FNextVideoTelemetryTick := GetTickCount64 + VIDEO_TELEMETRY_INTERVAL_MS;
     FVideoFirstFrameLogged := False;
     FVideoSubmissionLogged := False;
     Log(llInfo, Format('Screen video started at %d FPS (target %d bit/s)',
@@ -901,6 +910,7 @@ begin
   else if Assigned(FTransport) then
     FTransport.ResetVideo;
   FVideoCaptureSink := nil;
+  FVideoBackpressureSink := nil;
   FVideoEncodingPipeline := nil;
   FVideoConfigurationSink := nil;
   FVideoFramer := nil;
@@ -915,6 +925,7 @@ begin
   end;
   FVideoDecoder := nil;
   FVideoStartTick := 0;
+  FNextVideoTelemetryTick := 0;
   FVideoFirstFrameLogged := False;
   FVideoSubmissionLogged := False;
   FRemoteFirstFrameLogged := False;
@@ -1112,12 +1123,16 @@ end;
 
 procedure TLetsAssistMainForm.TimerUiTimer(Sender: TObject);
 var
+  BackpressureStatistics: TVideoBackpressureStatistics;
   CaptureStatistics: TCaptureWorkerStatistics;
   EncodingStatistics: TVideoEncodingStatistics;
+  LatestFrameStatistics: TLatestVideoFrameStatistics;
+  NowTick: QWord;
   VideoStatistics: TCaptureWorkerStatistics;
 begin
   DrainUiEvents;
   RenderLatestRemoteFrame;
+  NowTick := GetTickCount64;
   if Assigned(FCaptureWorker) then
   begin
     CaptureStatistics := FCaptureWorker.Statistics;
@@ -1188,6 +1203,35 @@ begin
     StopVideoSession(False);
     if Assigned(FSession) and (FSessionState = ssReady) then
       FSession.Disconnect('Remote video failed');
+  end;
+  if (FSessionState = ssReady) and (FNextVideoTelemetryTick > 0) and
+    (NowTick >= FNextVideoTelemetryTick) then
+  begin
+    if (FSessionRole = urReceiver) and
+      Assigned(FVideoEncodingPipeline) and
+      Assigned(FVideoBackpressureSink) and Assigned(FSession) then
+    begin
+      EncodingStatistics := FVideoEncodingPipeline.Statistics;
+      BackpressureStatistics := FVideoBackpressureSink.Statistics;
+      Log(llInfo, Format('Video latency: encode %d ms (max %d), ' +
+        'QUIC unacknowledged %d bytes, stale captures dropped %d',
+        [EncodingStatistics.LastEncodeLatencyMilliseconds,
+        EncodingStatistics.MaximumEncodeLatencyMilliseconds,
+        FSession.PendingVideoBytes, BackpressureStatistics.FramesDropped]));
+    end
+    else if (FSessionRole = urAssistant) and
+      Assigned(FRemoteFrameBuffer) then
+    begin
+      LatestFrameStatistics := FRemoteFrameBuffer.Statistics;
+      Log(llInfo, Format('Video display queue: %d ms (max %d), ' +
+        'decoded %d, displayed %d, stale decoded frames replaced %d',
+        [LatestFrameStatistics.LastDisplayQueueLatencyMilliseconds,
+        LatestFrameStatistics.MaximumDisplayQueueLatencyMilliseconds,
+        LatestFrameStatistics.FramesReceived,
+        LatestFrameStatistics.FramesDisplayed,
+        LatestFrameStatistics.FramesReplaced]));
+    end;
+    FNextVideoTelemetryTick := NowTick + VIDEO_TELEMETRY_INTERVAL_MS;
   end;
   if (FSessionRole = urReceiver) and (FSessionState = ssListening) and
     (FSupportCodeExpiryTick > 0) and
