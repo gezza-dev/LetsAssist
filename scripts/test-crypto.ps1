@@ -6,6 +6,7 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $manifest = Join-Path $projectRoot 'native\crypto\Cargo.toml'
 $abiTest = Join-Path $projectRoot 'artifacts\bin\LetsAssistCryptoCAbiTest.exe'
 $pascalTest = Join-Path $projectRoot 'artifacts\bin\CryptoPascalTests.exe'
+$securityAuditTest = Join-Path $projectRoot 'artifacts\bin\SecurityAuditTests.exe'
 
 & cargo fmt --manifest-path $manifest -- --check
 if ($LASTEXITCODE -ne 0) {
@@ -28,6 +29,10 @@ if ($LASTEXITCODE -ne 0) {
 & $pascalTest
 if ($LASTEXITCODE -ne 0) {
     throw 'LetsAssist Pascal crypto binding tests failed.'
+}
+& $securityAuditTest
+if ($LASTEXITCODE -ne 0) {
+    throw 'LetsAssist local security audit tests failed.'
 }
 & (Join-Path $PSScriptRoot 'test-opaque-rfc.ps1')
 

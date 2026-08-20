@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.16
+# Build and test LetsAssist 0.3.17
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.16` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.17` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
@@ -60,6 +60,7 @@ The suite verifies:
   persistent identity-file reload/rejection behavior, including exclusion of lowercase `l` from 2,048
   generated password samples;
 - 256 distinct temporary-password rotations and best-effort sensitive-string clearing;
+- fixed-vocabulary local security audit entries and bounded current/previous file rotation;
 - authenticated local-consent grant and denial over QUIC;
 - bidirectional consent-gated clipboard text over the real QUIC control stream without content in
   diagnostics;
@@ -182,13 +183,18 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
 16. Start listening once more and make one final incorrect-password attempt. Verify that the countdown
    is back to two seconds, confirming that the earlier successful authentication reset the receiver's
    failure counter.
+17. Close both applications and inspect
+   `%LOCALAPPDATA%\LetsAssist\security-events-v1.log` on each computer. Verify fixed event names for
+   application start/stop, authentication, session readiness, and closure. The receiver must also
+   contain listener, password-rotation, and incomplete-authentication events. Confirm that the file
+   contains no password, IP address, computer name, clipboard text, or other session content.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.16 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.17 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -200,7 +206,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.16 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.17 QUIC development'
 ```
 
 ## Current limitations
@@ -226,5 +232,7 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.16 QUIC development'
   permission remains active and ordinary input resumes after leaving the elevated window.
 - Clipboard transfer is explicit, text-only UTF-8, limited to 16 KiB, and uses the reliable ordered
   control stream. There is no automatic synchronization, image/custom format support, or history.
+- The local security audit retains at most one 256 KiB previous file. It records fixed event names and
+  local timestamps only; there is no viewer, export workflow, signing, or tamper protection yet.
 - No audio, file, VPN, relay, or rendezvous traffic.
 - No installer, code signing, release automation, or automatic firewall changes.

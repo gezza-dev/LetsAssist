@@ -23,6 +23,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-20 | 0.3.13 | Passed | Authenticated directional capability negotiation, video, remote input, clipboard, heartbeat, disconnect, and wrong-password rejection |
 | 2026-08-20 | 0.3.14 | Passed | Unambiguous 35-symbol temporary-password generation, local rejection of lowercase l, and complete collaboration regression |
 | 2026-08-20 | 0.3.15 | Passed | Progressive receiver authentication delay, bounded attempt count, successful-authentication reset, and complete collaboration regression |
+| 2026-08-20 | 0.3.16 | Passed | Explicit idle-only password rotation, immediate invalidation of the previous password, preserved authentication throttle, and complete collaboration regression |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -103,3 +104,7 @@ of an invalid password containing `l`, and the complete collaboration path.
 Baseline `0.3.15` adds process-local receiver throttling for authentication handshakes that do not
 complete. The two-peer test confirmed the 2- and 5-second progressive countdowns, responsive GUI,
 successful collaboration, and reset to the initial delay after valid authentication.
+
+Baseline `0.3.16` adds explicit temporary-password rotation while idle. The two-peer test confirmed
+that the previous password was rejected immediately, the replacement password authenticated the
+complete collaboration path, and rotation did not bypass the progressive receiver delay.

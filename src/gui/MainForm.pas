@@ -26,6 +26,7 @@ uses
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
   LetsAssistProtocol,
+  LetsAssistSecurityAudit,
   LetsAssistSession,
   LetsAssistLatestVideoFrame,
   LetsAssistVideoDecoderIntf,
@@ -170,6 +171,7 @@ type
     FEmergencyHotkeyRegistered: Boolean;
     FNextPingTick: QWord;
     FInputInjector: IRemoteInputInjector;
+    FLastAuthenticationFailureCount: Cardinal;
     FLastPointerTick: QWord;
     FCrypto: TOpaqueCryptoLibrary;
     FQueue: TUiEventQueue;
@@ -180,6 +182,7 @@ type
     FSession: TSessionController;
     FSessionRole: TUiSessionRole;
     FSessionState: TSessionState;
+    FSecurityAudit: TFileSecurityAuditLog;
     FTemporaryPassword: string;
     FTransport: TMsQuicTransportWindows;
     FVideoCaptureSink: ICaptureFrameSink;
@@ -205,6 +208,7 @@ type
     function NormalizeRemotePoint(X, Y: Integer; out ANormalizedX,
       ANormalizedY: Word): Boolean;
     procedure LogRemoteInputPrivilegeBoundary;
+    procedure RecordSecurityEvent(AEvent: TSecurityAuditEvent);
     procedure SendPointerButton(AButton: TMouseButton;
       AAction: TRemoteInputAction);
     procedure SendPing;
@@ -236,6 +240,7 @@ const
   CAPTURE_TEST_DURATION_MS = 2000;
   CONSENT_TIMEOUT_MS = 60 * 1000;
   HEARTBEAT_INTERVAL_MS = 5000;
+  SECURITY_AUDIT_MAXIMUM_BYTES = 256 * 1024;
   REMOTE_VIDEO_BITRATE_BITS_PER_SECOND = 2 * 1000 * 1000;
   REMOTE_VIDEO_FRAMES_PER_SECOND = 10;
   REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES = 128 * 1024;
@@ -382,6 +387,19 @@ begin
     finally
       IdentityStore.Free;
     end;
+    try
+      FSecurityAudit := TFileSecurityAuditLog.Create(
+        IncludeTrailingPathDelimiter(IdentityDirectory) + 'LetsAssist' +
+        DirectorySeparator + 'security-events-v1.log',
+        SECURITY_AUDIT_MAXIMUM_BYTES);
+      RecordSecurityEvent(saeApplicationStarted);
+    except
+      on E: Exception do
+      begin
+        FreeAndNil(FSecurityAudit);
+        Log(llWarning, 'Local security audit is unavailable: ' + E.Message);
+      end;
+    end;
     FTemporaryPassword := FCrypto.GenerateTemporaryPassword;
     EditReceiverDeviceId.Text := FDeviceId;
     EditReceiverPassword.Text := FTemporaryPassword;
@@ -406,7 +424,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.16 ready; explicit temporary-password rotation loaded');
+      'LetsAssist 0.3.17 ready; bounded local security audit loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -423,6 +441,10 @@ end;
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
   TimerUi.Enabled := False;
+  if FSessionState = ssReady then
+    RecordSecurityEvent(saeSessionClosed);
+  RecordSecurityEvent(saeApplicationStopped);
+  FreeAndNil(FSecurityAudit);
   if FEmergencyHotkeyRegistered then
   begin
     UnregisterHotKey(Handle, EMERGENCY_HOTKEY_ID);
@@ -466,6 +488,22 @@ begin
       Log(llError, 'Emergency control stop failed: ' + E.Message);
   end;
   UpdateButtons;
+end;
+
+procedure TLetsAssistMainForm.RecordSecurityEvent(
+  AEvent: TSecurityAuditEvent);
+begin
+  if not Assigned(FSecurityAudit) then
+    Exit;
+  try
+    FSecurityAudit.RecordEvent(AEvent);
+  except
+    on E: Exception do
+    begin
+      FreeAndNil(FSecurityAudit);
+      Log(llWarning, 'Local security audit was disabled: ' + E.Message);
+    end;
+  end;
 end;
 
 procedure TLetsAssistMainForm.WndProc(var TheMessage: TLMessage);
@@ -769,6 +807,7 @@ begin
     EditReceiverPassword.Text := FTemporaryPassword;
     Log(llInfo,
       'Temporary password regenerated; the previous value is invalid');
+    RecordSecurityEvent(saePasswordRotated);
   except
     on E: Exception do
       Log(llError, 'Temporary password was not regenerated: ' + E.Message);
@@ -1122,6 +1161,8 @@ const
     'DEBUG', 'INFO', 'WARN', 'ERROR'
   );
 var
+  AuthenticationFailureCount: Cardinal;
+  PreviousState: TSessionState;
   UiEvent: TUiEvent;
   WasReady: Boolean;
 begin
@@ -1136,13 +1177,35 @@ begin
           LOG_LEVEL_NAMES[UiEvent.LogLevel] + '] ' + UiEvent.Detail);
       uekState:
         begin
-          WasReady := FSessionState = ssReady;
+          PreviousState := FSessionState;
+          WasReady := PreviousState = ssReady;
+          if Assigned(FSession) and (FSessionRole = urReceiver) then
+          begin
+            AuthenticationFailureCount := FSession.AuthenticationFailureCount;
+            if AuthenticationFailureCount >
+              FLastAuthenticationFailureCount then
+              RecordSecurityEvent(saeReceiverAuthenticationIncomplete);
+            FLastAuthenticationFailureCount := AuthenticationFailureCount;
+          end;
           if WasReady and (UiEvent.SessionState <> ssReady) then
           begin
+            RecordSecurityEvent(saeSessionClosed);
             FRemoteInputCapture := False;
             StopVideoSession(False);
           end;
           FSessionState := UiEvent.SessionState;
+          if (UiEvent.SessionState = ssListening) and
+            (PreviousState <> ssListening) and
+            (FSessionRole = urReceiver) then
+            RecordSecurityEvent(saeReceiverListening);
+          if (UiEvent.SessionState = ssAwaitingConsent) and
+            (PreviousState <> ssAwaitingConsent) then
+          begin
+            if FSessionRole = urReceiver then
+              RecordSecurityEvent(saeReceiverAuthenticated)
+            else if FSessionRole = urAssistant then
+              RecordSecurityEvent(saeAssistantAuthenticated);
+          end;
           if UiEvent.SessionState = ssIdle then
           begin
             FSessionRole := urNone;
@@ -1151,8 +1214,13 @@ begin
           end;
           LabelStatus.Caption := 'Status: ' +
             SessionStateName(UiEvent.SessionState) + ' - ' + UiEvent.Detail;
-          if UiEvent.SessionState = ssReady then
+          if (UiEvent.SessionState = ssReady) and
+            (PreviousState <> ssReady) then
           begin
+            if FSessionRole = urReceiver then
+              RecordSecurityEvent(saeReceiverSessionReady)
+            else if FSessionRole = urAssistant then
+              RecordSecurityEvent(saeAssistantSessionReady);
             FNextPingTick := GetTickCount64 + HEARTBEAT_INTERVAL_MS;
             if FSessionRole = urAssistant then
               StartVideoReceive

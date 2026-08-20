@@ -45,4 +45,10 @@ if ($LASTEXITCODE -ne 0) {
     throw 'LetsAssist Pascal crypto binding test build failed.'
 }
 
+& $fpc '-B' '-Mobjfpc' '-Sh' "-Fu$securityUnits" "-FU$unitRoot" `
+    "-FE$binaryRoot" (Join-Path $projectRoot 'tests\SecurityAuditTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'LetsAssist security audit test build failed.'
+}
+
 Write-Host "LetsAssist crypto artifacts built in $binaryRoot"
