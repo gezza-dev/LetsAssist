@@ -7,6 +7,7 @@ interface
 
 uses
   Classes,
+  Windows,
   Clipbrd,
   Controls,
   ExtCtrls,
@@ -14,6 +15,7 @@ uses
   GraphType,
   Graphics,
   IntfGraphics,
+  LMessages,
   LCLType,
   LetsAssistCaptureIntf,
   LetsAssistCaptureWorker,
@@ -161,6 +163,7 @@ type
     FCaptureTestDeadline: QWord;
     FCaptureWorker: TCaptureWorker;
     FConsentExpiryTick: QWord;
+    FEmergencyHotkeyRegistered: Boolean;
     FNextPingTick: QWord;
     FInputInjector: IRemoteInputInjector;
     FLastPointerTick: QWord;
@@ -192,6 +195,7 @@ type
     FVideoWireSink: IVideoWireSink;
     function ParsePort(const AValue, AFieldName: string): Word;
     procedure DrainUiEvents;
+    procedure EmergencyStopControl;
     procedure FinishLocalCaptureTest;
     function MapVirtualKeyToHid(AKey: Word; out AUsageId: Word): Boolean;
     function NormalizeRemotePoint(X, Y: Integer; out ANormalizedX,
@@ -206,6 +210,8 @@ type
     procedure StartVideoSend;
     procedure StopVideoSession(AGraceful: Boolean);
     procedure UpdateButtons;
+  protected
+    procedure WndProc(var TheMessage: TLMessage); override;
   public
     procedure Log(ALevel: TLogLevel; const AMessage: string);
     procedure SessionStateChanged(AState: TSessionState;
@@ -231,6 +237,9 @@ const
   REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES = 128 * 1024;
   VIDEO_TELEMETRY_INTERVAL_MS = 5000;
   SUPPORT_CODE_LIFETIME_MS = 10 * 60 * 1000;
+  EMERGENCY_HOTKEY_ID = $4C41;
+  EMERGENCY_HOTKEY_MODIFIERS = $0001 or $0002 or $0004 or $4000;
+  EMERGENCY_HOTKEY_VIRTUAL_KEY = $7B;
 
 destructor TUiEvent.Destroy;
 begin
@@ -361,8 +370,16 @@ begin
     FSession := TSessionController.Create(FTransport, Self, LocalName,
       FCrypto, FTransport, FInputInjector);
     FSession.SetObserver(Self);
+    FEmergencyHotkeyRegistered := RegisterHotKey(Handle,
+      EMERGENCY_HOTKEY_ID, EMERGENCY_HOTKEY_MODIFIERS,
+      EMERGENCY_HOTKEY_VIRTUAL_KEY);
+    if FEmergencyHotkeyRegistered then
+      Log(llInfo, 'Emergency control hotkey registered: Ctrl+Alt+Shift+F12')
+    else
+      Log(llWarning,
+        'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.8 ready; LAN collaboration test mode loaded');
+      'LetsAssist 0.3.9 ready; LAN collaboration test mode loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -373,6 +390,11 @@ end;
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
   TimerUi.Enabled := False;
+  if FEmergencyHotkeyRegistered then
+  begin
+    UnregisterHotKey(Handle, EMERGENCY_HOTKEY_ID);
+    FEmergencyHotkeyRegistered := False;
+  end;
   FinishLocalCaptureTest;
   StopVideoSession(False);
   if Assigned(FSession) then
@@ -386,6 +408,40 @@ begin
   FRemoteFrameBuffer := nil;
   DrainUiEvents;
   FQueue.Free;
+end;
+
+procedure TLetsAssistMainForm.EmergencyStopControl;
+begin
+  if not Assigned(FSession) then
+    Exit;
+  try
+    if FSession.CanSendRemoteInput or FSession.CanReceiveRemoteInput then
+    begin
+      FRemoteInputCapture := False;
+      FSession.RevokeControl('Emergency hotkey activated');
+      Log(llWarning,
+        'Emergency hotkey activated: remote control disabled');
+    end
+    else
+      Log(llInfo,
+        'Emergency hotkey activated: remote control was already disabled');
+  except
+    on E: Exception do
+      Log(llError, 'Emergency control stop failed: ' + E.Message);
+  end;
+  UpdateButtons;
+end;
+
+procedure TLetsAssistMainForm.WndProc(var TheMessage: TLMessage);
+begin
+  if (TheMessage.Msg = $0312) and
+    (TheMessage.WParam = EMERGENCY_HOTKEY_ID) then
+  begin
+    EmergencyStopControl;
+    TheMessage.Result := 0;
+    Exit;
+  end;
+  inherited WndProc(TheMessage);
 end;
 
 procedure TLetsAssistMainForm.ButtonAssistantControlClick(Sender: TObject);

@@ -15,6 +15,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-20 | 0.3.5 | Passed | Responsive 10 FPS video, ordinary input control, revocation, and heartbeat |
 | 2026-08-20 | 0.3.6 | Passed | Lossless 20 Hz preview sampling, UIPI behavior, and clean peer disconnect |
 | 2026-08-20 | 0.3.7 | Passed | Caps Lock press, toggle state, letter case, video, and remote control |
+| 2026-08-20 | 0.3.8 | Passed | Bidirectional Unicode clipboard text and content-free diagnostics |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -61,3 +62,7 @@ another control request. Caps Lock remained unrecognized and was the next isolat
 Baseline `0.3.7` completes the Windows virtual-key to HID to scan-code path for Caps Lock. The
 two-peer test confirmed that Caps Lock toggles the receiver state and affects subsequent letter case
 while the established video and remote-control paths continue to work.
+
+Baseline `0.3.8` adds explicit bidirectional UTF-8 clipboard text after authentication and consent.
+The two-peer test confirmed exact transfer in both directions, including Unicode and multiline text,
+without exposing clipboard content in diagnostics.
