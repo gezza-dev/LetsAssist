@@ -13,6 +13,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-20 | 0.3.3 | Passed | Mouse, keyboard, control grant, preview activation, revocation, and disconnect |
 | 2026-08-20 | 0.3.4 | Passed | Responsive low-latency video, input control, revocation, and clean disconnect |
 | 2026-08-20 | 0.3.5 | Passed | Responsive 10 FPS video, ordinary input control, revocation, and heartbeat |
+| 2026-08-20 | 0.3.6 | Passed | Lossless 20 Hz preview sampling, UIPI behavior, and clean peer disconnect |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -47,3 +48,11 @@ frames. Ordinary remote input and revocation passed. Input to focused Task Manag
 blocked by the expected Windows UIPI privilege boundary and resumed when that elevated window closed;
 the protocol never revoked control. Peer disconnect also exposed a race that could still attempt to
 drain the encoder after the video stream had closed.
+
+Baseline `0.3.6` samples the latest decoded frame at 20 Hz and ignores late encoder output once the
+session leaves `Ready`. The two-peer test captured 1674 frames in about 168 seconds. Display latency
+remained bounded at 79 ms, all 1654 frames reported at the final telemetry sample were displayed, and
+no stale decoded frame was replaced. Peer disconnect stopped the capture worker cleanly after 1674
+frames without a frame-sink error. Task Manager testing confirmed that UIPI blocks remote input only
+while the elevated window has focus; focusing an ordinary window immediately restores input without
+another control request. Caps Lock remained unrecognized and is the next isolated input correction.

@@ -38,12 +38,19 @@ var
   Event: TRemoteInputEvent;
   Injector: IRemoteInputInjector;
   InjectorObject: TWindowsRemoteInputInjector;
+  Extended: Boolean;
   Rejected: Boolean;
+  ScanCode: Word;
   Sender: TMockWindowsInputSender;
   SenderInterface: IWindowsInputSender;
 begin
   Check(WindowsNativeInputSize = 40,
     'Windows INPUT ABI size is not 40 bytes on x64');
+  Check(MapHidKeyboardUsage(7, 57, ScanCode, Extended) and
+    (ScanCode = $3A) and not Extended,
+    'HID Caps Lock mapping failed');
+  Check(MapWindowsVirtualKeyToHid($14, ScanCode) and (ScanCode = 57),
+    'Windows Caps Lock virtual-key mapping failed');
   Sender := TMockWindowsInputSender.Create;
   SenderInterface := Sender;
   InjectorObject := TWindowsRemoteInputInjector.Create(SenderInterface);

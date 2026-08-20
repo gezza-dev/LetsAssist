@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.6
+# Build and test LetsAssist 0.3.7
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.6` message types, and invalid magic;
+- protocol framing, partial input, all `0.3.7` message types, and invalid magic;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
@@ -142,7 +142,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    continuously, stale-frame counters do not grow steadily, and QUIC pending bytes return toward zero.
 8. Open Notepad on the receiver. On the assistant select **Request control**. In test mode the receiver
    grants the authenticated request automatically. Move and click inside the remote preview, then type
-   a short harmless test string. Verify pointer, buttons, wheel, and supported keys on the receiver.
+   a short harmless test string. Verify pointer, buttons, wheel, Shift, and Caps Lock on the receiver.
    Select **Disable control** on the receiver and verify immediately that preview input has no effect.
 9. Request control again and open Task Manager on the receiver. Verify the receiver logs the Windows
    privilege-boundary warning. Input may be blocked while the elevated window has focus; close Task
@@ -161,7 +161,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.6 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.7 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -173,7 +173,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.6 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.7 QUIC development'
 ```
 
 ## Current limitations

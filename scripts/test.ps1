@@ -11,4 +11,4 @@ $ErrorActionPreference = 'Stop'
 & "$PSScriptRoot\test-app.ps1"
 & "$PSScriptRoot\test-crypto.ps1"
 
-Write-Host 'LetsAssist 0.3.6 tests: OK'
+Write-Host 'LetsAssist 0.3.7 tests: OK'

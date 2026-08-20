@@ -80,6 +80,7 @@ type
 
 function MapHidKeyboardUsage(AUsagePage, AUsageId: Word;
   out AScanCode: Word; out AExtended: Boolean): Boolean;
+function MapWindowsVirtualKeyToHid(AKey: Word; out AUsageId: Word): Boolean;
 function WindowsNativeInputSize: SizeInt;
 
 implementation
@@ -116,6 +117,71 @@ type
 function NativeSendInput(AInputCount: Cardinal; AInputs: Pointer;
   AInputSize: Integer): Cardinal; stdcall; external 'user32.dll' name 'SendInput';
 
+function MapWindowsVirtualKeyToHid(AKey: Word; out AUsageId: Word): Boolean;
+const
+  WVK_BACK = $08;
+  WVK_TAB = $09;
+  WVK_RETURN = $0D;
+  WVK_SHIFT = $10;
+  WVK_CONTROL = $11;
+  WVK_MENU = $12;
+  WVK_CAPITAL = $14;
+  WVK_ESCAPE = $1B;
+  WVK_SPACE = $20;
+  WVK_PRIOR = $21;
+  WVK_NEXT = $22;
+  WVK_END = $23;
+  WVK_HOME = $24;
+  WVK_LEFT = $25;
+  WVK_UP = $26;
+  WVK_RIGHT = $27;
+  WVK_DOWN = $28;
+  WVK_INSERT = $2D;
+  WVK_DELETE = $2E;
+  WVK_LWIN = $5B;
+  WVK_F1 = $70;
+  WVK_F10 = $79;
+  WVK_F11 = $7A;
+  WVK_F12 = $7B;
+begin
+  AUsageId := 0;
+  if (AKey >= Ord('A')) and (AKey <= Ord('Z')) then
+    AUsageId := 4 + AKey - Ord('A')
+  else if (AKey >= Ord('1')) and (AKey <= Ord('9')) then
+    AUsageId := 30 + AKey - Ord('1')
+  else if AKey = Ord('0') then
+    AUsageId := 39
+  else
+    case AKey of
+      WVK_RETURN: AUsageId := 40;
+      WVK_ESCAPE: AUsageId := 41;
+      WVK_BACK: AUsageId := 42;
+      WVK_TAB: AUsageId := 43;
+      WVK_SPACE: AUsageId := 44;
+      WVK_CAPITAL: AUsageId := 57;
+      WVK_F1..WVK_F10: AUsageId := 58 + AKey - WVK_F1;
+      WVK_F11: AUsageId := 68;
+      WVK_F12: AUsageId := 69;
+      WVK_INSERT: AUsageId := 73;
+      WVK_HOME: AUsageId := 74;
+      WVK_PRIOR: AUsageId := 75;
+      WVK_DELETE: AUsageId := 76;
+      WVK_END: AUsageId := 77;
+      WVK_NEXT: AUsageId := 78;
+      WVK_RIGHT: AUsageId := 79;
+      WVK_LEFT: AUsageId := 80;
+      WVK_DOWN: AUsageId := 81;
+      WVK_UP: AUsageId := 82;
+      WVK_CONTROL: AUsageId := 224;
+      WVK_SHIFT: AUsageId := 225;
+      WVK_MENU: AUsageId := 226;
+      WVK_LWIN: AUsageId := 227;
+    else
+      Exit(False);
+    end;
+  Result := True;
+end;
+
 function MapHidKeyboardUsage(AUsagePage, AUsageId: Word;
   out AScanCode: Word; out AExtended: Boolean): Boolean;
 const
@@ -140,6 +206,7 @@ begin
       42: AScanCode := $0E;
       43: AScanCode := $0F;
       44: AScanCode := $39;
+      57: AScanCode := $3A;
       58..67: AScanCode := $3B + (AUsageId - 58);
       68: AScanCode := $57;
       69: AScanCode := $58;

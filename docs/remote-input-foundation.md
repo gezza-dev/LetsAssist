@@ -24,6 +24,10 @@ The Lazarus GUI captures input only from the decoded preview after an explicit r
 coordinates preserve aspect ratio and reject unused margins. Either endpoint can revoke control; the
 receiver injector is disabled and releases held input before revocation completes.
 
+Windows virtual keys are mapped to transport-neutral HID usages before transmission. The receiver
+maps those usages to scan codes for `SendInput`; Caps Lock follows virtual key `$14`, HID usage 57,
+and scan code `$3A`. Both halves of this mapping are covered by non-injecting automated tests.
+
 The current process runs at the user's normal integrity level. Windows UIPI permits `SendInput` only
 toward applications at an equal or lower integrity level, so an elevated application, a UAC prompt,
 or the secure desktop can temporarily ignore remote input even though LetsAssist control permission

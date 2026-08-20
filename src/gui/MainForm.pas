@@ -344,7 +344,7 @@ begin
       FCrypto, FTransport, FInputInjector);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.3.6 ready; LAN 10 FPS test mode loaded');
+      'LetsAssist 0.3.7 ready; LAN input test mode loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -421,41 +421,7 @@ end;
 function TLetsAssistMainForm.MapVirtualKeyToHid(AKey: Word;
   out AUsageId: Word): Boolean;
 begin
-  AUsageId := 0;
-  if (AKey >= Ord('A')) and (AKey <= Ord('Z')) then
-    AUsageId := 4 + AKey - Ord('A')
-  else if (AKey >= Ord('1')) and (AKey <= Ord('9')) then
-    AUsageId := 30 + AKey - Ord('1')
-  else if AKey = Ord('0') then
-    AUsageId := 39
-  else
-    case AKey of
-      VK_RETURN: AUsageId := 40;
-      VK_ESCAPE: AUsageId := 41;
-      VK_BACK: AUsageId := 42;
-      VK_TAB: AUsageId := 43;
-      VK_SPACE: AUsageId := 44;
-      VK_F1..VK_F10: AUsageId := 58 + AKey - VK_F1;
-      VK_F11: AUsageId := 68;
-      VK_F12: AUsageId := 69;
-      VK_INSERT: AUsageId := 73;
-      VK_HOME: AUsageId := 74;
-      VK_PRIOR: AUsageId := 75;
-      VK_DELETE: AUsageId := 76;
-      VK_END: AUsageId := 77;
-      VK_NEXT: AUsageId := 78;
-      VK_RIGHT: AUsageId := 79;
-      VK_LEFT: AUsageId := 80;
-      VK_DOWN: AUsageId := 81;
-      VK_UP: AUsageId := 82;
-      VK_CONTROL: AUsageId := 224;
-      VK_SHIFT: AUsageId := 225;
-      VK_MENU: AUsageId := 226;
-      VK_LWIN: AUsageId := 227;
-    else
-      Exit(False);
-    end;
-  Result := True;
+  Result := MapWindowsVirtualKeyToHid(AKey, AUsageId);
 end;
 
 function TLetsAssistMainForm.NormalizeRemotePoint(X, Y: Integer;
