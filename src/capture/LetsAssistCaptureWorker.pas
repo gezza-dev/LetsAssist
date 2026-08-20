@@ -56,6 +56,7 @@ type
     FLock: TRTLCriticalSection;
     FLockInitialized: Boolean;
     FMaxRecoveryAttempts: Cardinal;
+    FNotifySinkOnStop: Boolean;
     FStatistics: TCaptureWorkerStatistics;
     FWakeEvent: PRTLEvent;
     procedure CaptureOneFrame;
@@ -75,7 +76,7 @@ type
     destructor Destroy; override;
     procedure RequestStop;
     procedure StartCapture;
-    procedure StopAndWait;
+    procedure StopAndWait(ANotifySinkOnStop: Boolean = True);
     function Statistics: TCaptureWorkerStatistics;
   end;
 
@@ -119,6 +120,7 @@ begin
   FFrameIntervalMilliseconds :=
     (1000 + ATargetFramesPerSecond - 1) div ATargetFramesPerSecond;
   FMaxRecoveryAttempts := AMaxRecoveryAttempts;
+  FNotifySinkOnStop := True;
   FStatistics := Default(TCaptureWorkerStatistics);
   FStatistics.State := cwsCreated;
   FStatistics.BackendName := ABackend.BackendName;
@@ -260,6 +262,7 @@ var
   ConsecutiveErrors: Cardinal;
   Deadline: QWord;
   Lifecycle: ICaptureFrameSinkLifecycle;
+  NotifySinkOnStop: Boolean;
 begin
   ConsecutiveErrors := 0;
   try
@@ -311,7 +314,14 @@ begin
       SetState(cwsFailed);
     end;
   end;
-  if Supports(FFrameSink, ICaptureFrameSinkLifecycle, Lifecycle) then
+  EnterCriticalSection(FLock);
+  try
+    NotifySinkOnStop := FNotifySinkOnStop;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if NotifySinkOnStop and
+    Supports(FFrameSink, ICaptureFrameSinkLifecycle, Lifecycle) then
   begin
     try
       Lifecycle.CaptureStopping;
@@ -348,8 +358,14 @@ begin
     RTLEventSetEvent(FWakeEvent);
 end;
 
-procedure TCaptureWorker.StopAndWait;
+procedure TCaptureWorker.StopAndWait(ANotifySinkOnStop: Boolean);
 begin
+  EnterCriticalSection(FLock);
+  try
+    FNotifySinkOnStop := ANotifySinkOnStop;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
   RequestStop;
   if not FHasStarted then
     Exit;

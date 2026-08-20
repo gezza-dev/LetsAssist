@@ -25,16 +25,23 @@ type
     function IsActive: Boolean;
   end;
 
-  TCountingFrameSink = class(TInterfacedObject, ICaptureFrameSink)
+  TCountingFrameSink = class(TInterfacedObject, ICaptureFrameSink,
+    ICaptureFrameSinkLifecycle)
   private
     FAcceptAnyDimensions: Boolean;
     FCount: QWord;
     FLock: TRTLCriticalSection;
+    FStartedCount: Cardinal;
+    FStoppingCount: Cardinal;
   public
     constructor Create(AAcceptAnyDimensions: Boolean = False);
     destructor Destroy; override;
+    procedure CaptureStarted;
+    procedure CaptureStopping;
     procedure ConsumeFrame(const AFrame: TCaptureFrame);
     function Count: QWord;
+    function StartedCount: Cardinal;
+    function StoppingCount: Cardinal;
   end;
 
 constructor TSyntheticCapture.Create(AFailFirstCapture: Boolean);
@@ -118,6 +125,26 @@ begin
   end;
 end;
 
+procedure TCountingFrameSink.CaptureStarted;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Inc(FStartedCount);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TCountingFrameSink.CaptureStopping;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Inc(FStoppingCount);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
 procedure Check(ACondition: Boolean; const AMessage: string); forward;
 
 procedure RunWindowsWorkerTest;
@@ -163,6 +190,26 @@ begin
   end;
 end;
 
+function TCountingFrameSink.StartedCount: Cardinal;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FStartedCount;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+function TCountingFrameSink.StoppingCount: Cardinal;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FStoppingCount;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
   if not ACondition then
@@ -197,6 +244,8 @@ begin
     Check(Sink.Count <= 10, 'Capture worker did not enforce frame pacing');
     Check(Statistics.FramesCaptured = Sink.Count,
       'Capture worker frame statistics do not match the sink');
+    Check((Sink.StartedCount = 1) and (Sink.StoppingCount = 1),
+      'Graceful capture worker lifecycle notifications are incomplete');
     Check(Statistics.BackendName = 'Synthetic BGRA capture',
       'Capture worker did not report its active backend');
     if AFailFirstCapture then
@@ -213,6 +262,36 @@ begin
       Check(Statistics.RecoveryAttempts = 0,
         'Capture worker performed an unexpected recovery');
     end;
+  finally
+    Worker.Free;
+    SinkInterface := nil;
+    Backend := nil;
+  end;
+end;
+
+procedure RunNonGracefulWorkerStopTest;
+var
+  Backend: IScreenCapture;
+  Sink: TCountingFrameSink;
+  SinkInterface: ICaptureFrameSink;
+  Statistics: TCaptureWorkerStatistics;
+  Worker: TCaptureWorker;
+begin
+  Backend := TSyntheticCapture.Create;
+  Sink := TCountingFrameSink.Create;
+  SinkInterface := Sink;
+  Worker := TCaptureWorker.Create(Backend, SinkInterface, 20, 3);
+  try
+    Worker.StartCapture;
+    Sleep(120);
+    Worker.StopAndWait(False);
+    Statistics := Worker.Statistics;
+    Check(Statistics.State = cwsStopped,
+      'Non-graceful capture worker stop did not reach stopped state');
+    Check(Sink.StartedCount = 1,
+      'Non-graceful capture worker did not notify sink startup');
+    Check(Sink.StoppingCount = 0,
+      'Non-graceful capture worker incorrectly notified sink shutdown');
   finally
     Worker.Free;
     SinkInterface := nil;
@@ -251,6 +330,7 @@ begin
     TestInvalidFrameRate;
     RunWorkerTest(False);
     RunWorkerTest(True);
+    RunNonGracefulWorkerStopTest;
     RunWindowsWorkerTest;
     WriteLn('LetsAssist capture worker tests: OK');
   except

@@ -873,7 +873,7 @@ begin
   Configured := False;
   if Assigned(FVideoCaptureWorker) then
   begin
-    FVideoCaptureWorker.StopAndWait;
+    FVideoCaptureWorker.StopAndWait(AGraceful);
     Statistics := FVideoCaptureWorker.Statistics;
     if Assigned(FVideoEncodingPipeline) then
       Configured := FVideoEncodingPipeline.IsConfigured;
