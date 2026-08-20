@@ -12,6 +12,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-20 | 0.3.3 | Failed | Control granted, but the assistant preview emitted no mouse or keyboard input |
 | 2026-08-20 | 0.3.3 | Passed | Mouse, keyboard, control grant, preview activation, revocation, and disconnect |
 | 2026-08-20 | 0.3.4 | Passed | Responsive low-latency video, input control, revocation, and clean disconnect |
+| 2026-08-20 | 0.3.5 | Passed | Responsive 10 FPS video, ordinary input control, revocation, and heartbeat |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -37,3 +38,12 @@ maximum; the receiver display queue was normally 0-94 ms with a 125 ms maximum. 
 were dropped, no decoded frames were replaced, and decoded/displayed counts remained equal at every
 reported sample. Input control, revocation, heartbeat traffic, and disconnect also completed cleanly,
 without the earlier non-graceful video-drain warning.
+
+Baseline `0.3.5` raises the video target to 10 FPS while retaining 2 Mbit/s and 1280x720. The two-peer
+test remained responsive: encoding was normally 16-32 ms with one 125 ms maximum, unacknowledged QUIC
+data stayed below the 128 KiB backpressure limit and returned to zero, and no captures were dropped.
+The display queue stayed bounded at 110 ms, although the 10 Hz GUI timer replaced 174 of 1664 decoded
+frames. Ordinary remote input and revocation passed. Input to focused Task Manager was temporarily
+blocked by the expected Windows UIPI privilege boundary and resumed when that elevated window closed;
+the protocol never revoked control. Peer disconnect also exposed a race that could still attempt to
+drain the encoder after the video stream had closed.

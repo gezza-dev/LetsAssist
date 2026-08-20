@@ -190,6 +190,7 @@ type
     function MapVirtualKeyToHid(AKey: Word; out AUsageId: Word): Boolean;
     function NormalizeRemotePoint(X, Y: Integer; out ANormalizedX,
       ANormalizedY: Word): Boolean;
+    procedure LogRemoteInputPrivilegeBoundary;
     procedure SendPointerButton(AButton: TMouseButton;
       AAction: TRemoteInputAction);
     procedure SendPing;
@@ -343,7 +344,7 @@ begin
       FCrypto, FTransport, FInputInjector);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.3.5 ready; LAN 10 FPS latency test mode loaded');
+      'LetsAssist 0.3.6 ready; LAN 10 FPS test mode loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -391,11 +392,20 @@ begin
     if FSession.CanReceiveRemoteInput then
       FSession.RevokeControl('Receiver disabled remote control')
     else
+    begin
       FSession.GrantControl;
+      LogRemoteInputPrivilegeBoundary;
+    end;
   except
     on E: Exception do Log(llError, E.Message);
   end;
   UpdateButtons;
+end;
+
+procedure TLetsAssistMainForm.LogRemoteInputPrivilegeBoundary;
+begin
+  Log(llWarning, 'Windows may block remote input to elevated applications, ' +
+    'UAC prompts, and the secure desktop; control remains granted');
 end;
 
 procedure TLetsAssistMainForm.ButtonReceiverDenyControlClick(Sender: TObject);
@@ -1057,6 +1067,7 @@ begin
               'TEST MODE: authenticated remote-control request accepted automatically');
             try
               FSession.GrantControl;
+              LogRemoteInputPrivilegeBoundary;
             except
               on E: Exception do
                 Log(llError, 'Automatic control grant failed: ' + E.Message);

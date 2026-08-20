@@ -104,6 +104,7 @@ type
     procedure SendVideo(const AData: TBytes);
     procedure FinishVideoSend;
     function PendingVideoBytes: QWord;
+    function CanSendVideo: Boolean;
     function CanStartVideoSend: Boolean;
     function CanGrantConsent: Boolean;
     function CanGrantControl: Boolean;
@@ -263,10 +264,15 @@ begin
   Result := FVideoTransport.PendingVideoBytes;
 end;
 
+function TSessionController.CanSendVideo: Boolean;
+begin
+  Result := Assigned(FVideoTransport) and (FState = ssReady) and
+    (FRole = arReceiver) and FPeerVideoReceiveReady;
+end;
+
 function TSessionController.CanStartVideoSend: Boolean;
 begin
-  Result := (FState = ssReady) and (FRole = arReceiver) and
-    FPeerVideoReceiveReady;
+  Result := CanSendVideo;
 end;
 
 procedure TSessionController.AuthenticationFailed(const ADetail: string);

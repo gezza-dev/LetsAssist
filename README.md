@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.5` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.6` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, a pinned peer-certificate fingerprint, and the transport-independent LetsAssist application
 protocol. A temporary nine-digit support ID authenticates the peers with OPAQUE. During development,
@@ -50,19 +50,19 @@ Implemented protocol messages:
 - `CONSENT_DENIED`
 - `VIDEO_RECEIVE_READY`
 
-Not implemented in `0.3.5`: audio, clipboard, file transfer, unattended access,
+Not implemented in `0.3.6`: audio, clipboard, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized primary-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.5` video path retains Media Foundation low-latency mode, acknowledgment-aware MsQuic
-backpressure, stale-capture discarding, and five-second latency telemetry. It raises the measured LAN
-target from 5 to 10 FPS while retaining the 2 Mbit/s and 1280x720 bounds.
+The `0.3.6` video path retains the 10 FPS, 2 Mbit/s low-latency baseline, samples the latest decoded
+frame at 20 Hz, and safely ignores encoder output after the session has already left `Ready`. The GUI
+also explains the Windows privilege boundary when remote control is granted.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.5 architecture](docs/architecture-0.3.5.md), the
-[0.3.5 wire protocol](docs/protocol-0.3.5.md), and the
+[0.3.6 architecture](docs/architecture-0.3.6.md), the
+[0.3.6 wire protocol](docs/protocol-0.3.6.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

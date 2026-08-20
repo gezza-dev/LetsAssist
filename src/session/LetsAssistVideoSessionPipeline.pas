@@ -57,7 +57,8 @@ end;
 
 procedure TSessionVideoWireSink.ConsumeVideoWireData(const AData: TBytes);
 begin
-  FSession.SendVideo(AData);
+  if FSession.CanSendVideo then
+    FSession.SendVideo(AData);
 end;
 
 constructor TSessionVideoReceivePipeline.Create(const ADecoder: IVideoDecoder;

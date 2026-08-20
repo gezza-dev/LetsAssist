@@ -23,3 +23,10 @@ tests replace the native sender with a command collector, so they never move the
 The Lazarus GUI captures input only from the decoded preview after an explicit request/grant. Preview
 coordinates preserve aspect ratio and reject unused margins. Either endpoint can revoke control; the
 receiver injector is disabled and releases held input before revocation completes.
+
+The current process runs at the user's normal integrity level. Windows UIPI permits `SendInput` only
+toward applications at an equal or lower integrity level, so an elevated application, a UAC prompt,
+or the secure desktop can temporarily ignore remote input even though LetsAssist control permission
+remains granted. Windows does not reliably identify UIPI as the cause of a failed `SendInput` call.
+The GUI therefore records this boundary when control is granted. Supporting elevated and secure
+desktops requires a separately designed privileged broker or service and is outside this prototype.

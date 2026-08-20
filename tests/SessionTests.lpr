@@ -342,6 +342,8 @@ begin
     Check(ServerObserver.LastMessage = mtVideoReceiveReady,
       'Receiver did not observe assistant video readiness');
     ServerSession.StartVideoSend;
+    Check(ServerSession.CanSendVideo,
+      'Ready receiver did not expose active video send state');
     VideoData := TBytes.Create(1, 2, 3, 4);
     ServerSession.SendVideo(VideoData);
     Check(ServerSession.PendingVideoBytes = 4,
@@ -403,6 +405,8 @@ begin
       'Observed PONG nonce mismatch');
 
     ServerSession.Disconnect('Receiver requested disconnect');
+    Check(not ServerSession.CanSendVideo,
+      'Disconnecting receiver still exposed active video send state');
     Check(ServerTransport.Disconnected,
       'Receiver disconnect did not close the transport');
     Check(ClientObserver.State = ssDisconnecting,

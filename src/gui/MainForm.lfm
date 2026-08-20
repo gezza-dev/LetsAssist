@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist 0.3.5 - Windows LAN 10 FPS Test'
+  Caption = 'LetsAssist 0.3.6 - Windows LAN 10 FPS Test'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate
@@ -306,7 +306,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   end
   object TimerUi: TTimer
     Enabled = False
-    Interval = 100
+    Interval = 50
     OnTimer = TimerUiTimer
     Left = 1120
     Top = 496

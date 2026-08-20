@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.5
+# Build and test LetsAssist 0.3.6
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.5` message types, and invalid magic;
+- protocol framing, partial input, all `0.3.6` message types, and invalid magic;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
@@ -144,20 +144,24 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    grants the authenticated request automatically. Move and click inside the remote preview, then type
    a short harmless test string. Verify pointer, buttons, wheel, and supported keys on the receiver.
    Select **Disable control** on the receiver and verify immediately that preview input has no effect.
-9. Request control again, then select **Stop control** on the assistant and verify the same immediate
+9. Request control again and open Task Manager on the receiver. Verify the receiver logs the Windows
+   privilege-boundary warning. Input may be blocked while the elevated window has focus; close Task
+   Manager locally and verify that ordinary remote input resumes without another control request.
+10. Select **Stop control** on the assistant and verify the same immediate
    revocation. Input is captured only after clicking inside the displayed preview image.
-10. Repeat the connection and select **Reject** on the receiving computer. Verify that the assistant
+11. Repeat the connection and select **Reject** on the receiving computer. Verify that the assistant
    logs `CONSENT_DENIED`, neither peer reaches `Ready`, and both return to `Idle`. An unanswered prompt
    is rejected automatically after 60 seconds.
-11. Establish and accept another connection, select **Disconnect** on either computer, and verify that
-   the peer logs `DISCONNECT` before both return to `Idle`.
+12. Establish and accept another connection, select **Disconnect** on the assistant, and verify that
+   the peer logs `DISCONNECT` before both return to `Idle`. The receiver must not report a frame-sink
+   shutdown failure.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.5 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.6 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -169,7 +173,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.5 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.6 QUIC development'
 ```
 
 ## Current limitations
@@ -185,6 +189,8 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.5 QUIC development'
   encoder yet. The local capture probe never sends pixels.
 - Remote input currently uses the reliable ordered control stream, targets the primary monitor, and
   supports a bounded HID keyboard subset. UAC/secure desktop, layouts, multi-monitor input, horizontal
-  wheel, and an emergency hotkey remain future work.
+  wheel, and an emergency hotkey remain future work. Because the test executable is not elevated,
+  Windows UIPI can block its input while an elevated application such as Task Manager has focus; the
+  permission remains active and ordinary input resumes after leaving the elevated window.
 - No audio, clipboard, file, VPN, relay, or rendezvous traffic.
 - No installer, code signing, release automation, or automatic firewall changes.
