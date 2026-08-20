@@ -20,6 +20,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-20 | 0.3.10 | Passed | Persistent nine-digit device ID, rotating eight-character temporary password, authentication, video, input, clipboard, emergency stop, and disconnect |
 | 2026-08-20 | 0.3.11 | Passed | Automatic certificate creation and reuse, stable fingerprint, QUIC/TLS connection, complete collaboration regression, and fingerprint-mismatch rejection |
 | 2026-08-20 | 0.3.12 | Passed | Password-authenticated TLS channel binding, fingerprint-free GUI workflow, complete collaboration regression, and wrong-password rejection |
+| 2026-08-20 | 0.3.13 | Passed | Authenticated directional capability negotiation, video, remote input, clipboard, heartbeat, disconnect, and wrong-password rejection |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -88,3 +89,7 @@ collaboration, and rejection of a deliberately incorrect pinned fingerprint.
 Baseline `0.3.12` removes manual fingerprint entry and binds the receiver TLS certificate to the OPAQUE
 transcript. The two-peer test confirmed the simplified IP, port, and temporary-password workflow, the
 complete collaboration path, and rejection of a deliberately incorrect password.
+
+Baseline `0.3.13` authenticates directional screen, remote-input, and clipboard capabilities in the
+OPAQUE transcript. The two-peer test confirmed the expected receiver and assistant capability sets,
+the complete gated collaboration path, and wrong-password rejection.

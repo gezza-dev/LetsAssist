@@ -404,7 +404,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.13 ready; authenticated capability negotiation loaded');
+      'LetsAssist 0.3.14 ready; unambiguous temporary-password alphabet loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then

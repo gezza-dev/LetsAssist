@@ -123,9 +123,9 @@ const
   LA_CRYPTO_AUTH_FAILED = 3;
   SUPPORT_ID_RANGE = 1000000000;
   SUPPORT_ID_REJECTION_LIMIT = 4000000000;
-  TEMPORARY_PASSWORD_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  TEMPORARY_PASSWORD_ALPHABET = 'abcdefghijkmnopqrstuvwxyz0123456789';
   TEMPORARY_PASSWORD_LENGTH = 8;
-  TEMPORARY_PASSWORD_REJECTION_LIMIT = 252;
+  TEMPORARY_PASSWORD_REJECTION_LIMIT = 245;
 
 function BytesPointer(const AValue: TBytes): PByte;
 begin
@@ -394,9 +394,9 @@ begin
   for Index := 1 to Length(Result) do
   begin
     Character := Result[Index];
-    if not (Character in ['a'..'z', '0'..'9']) then
+    if Pos(Character, TEMPORARY_PASSWORD_ALPHABET) = 0 then
       raise ELetsAssistCrypto.Create(
-        'Temporary password may contain only lowercase letters and digits');
+        'Temporary password may contain only lowercase letters and digits, excluding l');
   end;
 end;
 

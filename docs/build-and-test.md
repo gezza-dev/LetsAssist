@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.13
+# Build and test LetsAssist 0.3.14
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.13` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.14` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
@@ -55,7 +55,8 @@ The suite verifies:
 - `HELLO`, `PROTOCOL_VERSION`, `SESSION_CAPABILITIES`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
 - OPAQUE authentication over QUIC, including wrong-password rejection;
 - random nine-digit device-ID and eight-character temporary-password generation, validation, and
-  persistent identity-file reload/rejection behavior;
+  persistent identity-file reload/rejection behavior, including exclusion of lowercase `l` from 2,048
+  generated password samples;
 - authenticated local-consent grant and denial over QUIC;
 - bidirectional consent-gated clipboard text over the real QUIC control stream without content in
   diagnostics;
@@ -130,8 +131,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    out-of-band channel. No certificate value or private key must be copied.
 4. Close
    and reopen the application once: verify that the nine-digit ID remains unchanged and the
-   eight-character lowercase alphanumeric password changes. The ID is currently display-only; do not
-   enter it on the assistant. Keep UDP port `45820`, select **Start listening**, and communicate the
+   eight-character lowercase alphanumeric password changes and never contains lowercase `l`. The ID is
+   currently display-only; do not enter it on the assistant. Keep UDP port `45820`, select
+   **Start listening**, and communicate the
    temporary password through the trusted out-of-band channel. Before a peer connects,
    **Stop listening** must close the listener and return the application to `Idle` without changing
    either displayed value.
@@ -174,7 +176,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.13 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.14 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -186,7 +188,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.13 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.14 QUIC development'
 ```
 
 ## Current limitations
@@ -197,7 +199,7 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.13 QUIC development'
   Windows user. Its SHA-256 fingerprint is bound to OPAQUE authentication instead of being entered by
   the user. Globally claimed identity and rendezvous binding are not implemented yet.
 - The nine-digit device ID is locally generated and persistent, but not yet globally claimed or
-  routable. A rare collision must be resolved by the future rendezvous. The eight-character base-36
+  routable. A rare collision must be resolved by the future rendezvous. The eight-character 35-symbol
   password has about 41 bits of search space. Internet exposure requires strict attempt throttling and
   abuse controls. Test mode also accepts authenticated connections automatically, so this baseline is
   not suitable for a public release or an Internet-exposed listener.

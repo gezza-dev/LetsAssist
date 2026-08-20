@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist 0.3.13 - Windows LAN Collaboration Test'
+  Caption = 'LetsAssist 0.3.14 - Windows LAN Collaboration Test'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate
@@ -101,8 +101,8 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Left = 280
       Height = 15
       Top = 24
-      Width = 119
-      Caption = 'Temporary password'
+      Width = 211
+      Caption = 'Temporary password (no lowercase l)'
     end
     object EditReceiverPassword: TEdit
       Left = 280
@@ -229,8 +229,8 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Left = 16
       Height = 15
       Top = 80
-      Width = 282
-      Caption = 'Temporary password (8 lowercase letters/digits)'
+      Width = 269
+      Caption = 'Temporary password (8 letters/digits, no lowercase l)'
     end
     object EditTemporaryPassword: TEdit
       Left = 304

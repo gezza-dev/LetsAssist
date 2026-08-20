@@ -95,6 +95,7 @@ var
   Index: SizeInt;
   InvalidPasswordRejected: Boolean;
   LibraryName: string;
+  Sample: Integer;
 begin
   Crypto := nil;
   try
@@ -109,12 +110,19 @@ begin
     Check(NormalizeDeviceId(StringReplace(FirstDeviceId, ' ', '-',
       [rfReplaceAll])) = FirstDeviceId, 'Device ID normalization failed');
     WriteLn('Pascal 9-digit device ID generation: OK');
-    FirstPassword := Crypto.GenerateTemporaryPassword;
-    Check(Length(FirstPassword) = 8,
-      'Generated temporary password length is invalid');
-    for Index := 1 to Length(FirstPassword) do
-      Check(FirstPassword[Index] in ['a'..'z', '0'..'9'],
-        'Generated temporary password contains an invalid character');
+    for Sample := 1 to 2048 do
+    begin
+      FirstPassword := Crypto.GenerateTemporaryPassword;
+      Check(Length(FirstPassword) = 8,
+        'Generated temporary password length is invalid');
+      for Index := 1 to Length(FirstPassword) do
+      begin
+        Check(FirstPassword[Index] in ['a'..'z', '0'..'9'],
+          'Generated temporary password contains an invalid character');
+        Check(FirstPassword[Index] <> 'l',
+          'Generated temporary password contains ambiguous lowercase l');
+      end;
+    end;
     Check(NormalizeTemporaryPassword(FirstPassword) = FirstPassword,
       'Temporary password normalization failed');
     InvalidPasswordRejected := False;
@@ -126,7 +134,16 @@ begin
     end;
     Check(InvalidPasswordRejected,
       'Invalid temporary password alphabet was accepted');
-    WriteLn('Pascal 8-character temporary password generation: OK');
+    InvalidPasswordRejected := False;
+    try
+      NormalizeTemporaryPassword('abc1l234');
+    except
+      on E: ELetsAssistCrypto do
+        InvalidPasswordRejected := True;
+    end;
+    Check(InvalidPasswordRejected,
+      'Ambiguous lowercase l was accepted in a temporary password');
+    WriteLn('Pascal 8-character password generation without lowercase l: OK');
     RunLogin(Crypto, 'a1b2c3d4', 'a1b2c3d4', True);
     WriteLn('Pascal OPAQUE correct password and shared key: OK');
     RunLogin(Crypto, 'a1b2c3d4', 'z9y8x7w6', False);
