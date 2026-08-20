@@ -83,5 +83,6 @@ pinned source test runs the RFC 9807 vectors supplied by the library maintainers
 - Keep certificate validation and TLS channel binding decisions explicit; do not silently replace
   the current trust model.
 
-Persistent credentials, device identity, unattended access, rendezvous, relay, screen, audio, input,
-clipboard, and file transfer remain out of scope.
+Persistent credentials, device identity, unattended access, rendezvous, relay, audio, and file
+transfer remain out of scope. Clipboard text is available only after successful
+authentication and consent, and its content is excluded from diagnostics.

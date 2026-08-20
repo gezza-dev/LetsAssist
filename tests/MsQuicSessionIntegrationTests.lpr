@@ -25,6 +25,8 @@ const
 type
   TTestSessionObserver = class(TObject, ILetsAssistSessionObserver)
   private
+    FClipboardEvent: THandle;
+    FClipboardText: UTF8String;
     FConsentRequestEvent: THandle;
     FControlGrantedEvent: THandle;
     FControlRequestEvent: THandle;
@@ -42,10 +44,12 @@ type
       const ADetail: string);
     procedure SessionMessage(AMessageType: TMessageType;
       const ADetail: string);
+    procedure SessionClipboardTextReceived(const AText: UTF8String);
     procedure ResetIdle;
     procedure WaitConsentRequest;
     procedure WaitControlGranted;
     procedure WaitControlRequest;
+    procedure WaitClipboardText(const AExpectedText: UTF8String);
     procedure WaitReady(const AName: string);
     procedure WaitVideoReady;
     procedure WaitPong;
@@ -94,6 +98,7 @@ type
 constructor TTestSessionObserver.Create;
 begin
   inherited Create;
+  FClipboardEvent := CreateEvent(nil, True, False, nil);
   FConsentRequestEvent := CreateEvent(nil, True, False, nil);
   FControlRequestEvent := CreateEvent(nil, True, False, nil);
   FControlGrantedEvent := CreateEvent(nil, True, False, nil);
@@ -106,6 +111,7 @@ end;
 
 destructor TTestSessionObserver.Destroy;
 begin
+  CloseHandle(FClipboardEvent);
   CloseHandle(FConsentRequestEvent);
   CloseHandle(FControlGrantedEvent);
   CloseHandle(FControlRequestEvent);
@@ -115,6 +121,27 @@ begin
   CloseHandle(FReadyEvent);
   CloseHandle(FVideoReadyEvent);
   inherited Destroy;
+end;
+
+procedure TTestSessionObserver.SessionClipboardTextReceived(
+  const AText: UTF8String);
+begin
+  FClipboardText := AText;
+  SetEvent(FClipboardEvent);
+end;
+
+procedure TTestSessionObserver.WaitClipboardText(
+  const AExpectedText: UTF8String);
+begin
+  if WaitForSingleObject(FClipboardEvent, TEST_TIMEOUT_MS) <>
+    WAIT_OBJECT_0 then
+    raise Exception.Create('Timeout waiting for clipboard text');
+  if FFailed then
+    raise Exception.Create('Session failed while waiting for clipboard text: ' +
+      FFailureDetail);
+  if FClipboardText <> AExpectedText then
+    raise Exception.Create('Authenticated QUIC clipboard text mismatch');
+  ResetEvent(FClipboardEvent);
 end;
 
 procedure TTestSessionObserver.SessionStateChanged(AState: TSessionState;
@@ -439,6 +466,12 @@ begin
     ServerObserver.WaitReady('server');
     ClientObserver.WaitReady('client');
     WriteLn('HELLO and PROTOCOL_VERSION: OK');
+
+    ClientSession.SendClipboardText('client clipboard'#13#10'line two');
+    ServerObserver.WaitClipboardText('client clipboard'#13#10'line two');
+    ServerSession.SendClipboardText('server clipboard');
+    ClientObserver.WaitClipboardText('server clipboard');
+    WriteLn('Bidirectional consent-gated clipboard text: OK');
 
     ClientSession.RequestControl;
     ServerObserver.WaitControlRequest;

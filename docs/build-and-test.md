@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.7
+# Build and test LetsAssist 0.3.8
 
 ## Supported development environment
 
@@ -42,7 +42,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.7` message types, and invalid magic;
+- protocol framing, partial input, all `0.3.8` message types, invalid magic, and bounded UTF-8
+  clipboard validation;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
@@ -51,6 +52,8 @@ The suite verifies:
 - `HELLO`, `PROTOCOL_VERSION`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
 - OPAQUE authentication over QUIC, including wrong-code rejection;
 - authenticated local-consent grant and denial over QUIC;
+- bidirectional consent-gated clipboard text over the real QUIC control stream without content in
+  diagnostics;
 - explicit assistant `VIDEO_RECEIVE_READY` coordination before the receiver opens video;
 - consent gating, bounded pending bytes, and a dedicated reliable QUIC video stream carrying framed
   configuration, a fragmented 256 KiB H.264 frame, and end of stream without blocking PING/PONG;
@@ -149,10 +152,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    Manager locally and verify that ordinary remote input resumes without another control request.
 10. Select **Stop control** on the assistant and verify the same immediate
    revocation. Input is captured only after clicking inside the displayed preview image.
-11. Repeat the connection and select **Reject** on the receiving computer. Verify that the assistant
+11. Put a short text containing an accented character and a line break in the assistant clipboard,
+   select **Send clipboard text**, and paste on the receiver to verify an exact match. Repeat from
+   receiver to assistant. Verify that logs contain byte counts only and never the transferred text.
+12. Repeat the connection and select **Reject** on the receiving computer. Verify that the assistant
    logs `CONSENT_DENIED`, neither peer reaches `Ready`, and both return to `Idle`. An unanswered prompt
    is rejected automatically after 60 seconds.
-12. Establish and accept another connection, select **Disconnect** on the assistant, and verify that
+13. Establish and accept another connection, select **Disconnect** on the assistant, and verify that
    the peer logs `DISCONNECT` before both return to `Idle`. The receiver must not report a frame-sink
    shutdown failure.
 
@@ -161,7 +167,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.7 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.8 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -173,7 +179,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.7 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.8 QUIC development'
 ```
 
 ## Current limitations
@@ -192,5 +198,7 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.7 QUIC development'
   wheel, and an emergency hotkey remain future work. Because the test executable is not elevated,
   Windows UIPI can block its input while an elevated application such as Task Manager has focus; the
   permission remains active and ordinary input resumes after leaving the elevated window.
-- No audio, clipboard, file, VPN, relay, or rendezvous traffic.
+- Clipboard transfer is explicit, text-only UTF-8, limited to 16 KiB, and uses the reliable ordered
+  control stream. There is no automatic synchronization, image/custom format support, or history.
+- No audio, file, VPN, relay, or rendezvous traffic.
 - No installer, code signing, release automation, or automatic firewall changes.

@@ -179,9 +179,52 @@ begin
     Check(Decoder.TryReadFrame(Frame), 'CONTROL_REVOKED frame missing');
     Check(DecodeControlPermissionReason(Frame) = 'test stop',
       'CONTROL_REVOKED reason mismatch');
+
+    Encoded := EncodeClipboardText('line one'#13#10'line two');
+    Decoder.Append(Encoded);
+    Check(Decoder.TryReadFrame(Frame), 'CLIPBOARD_TEXT frame missing');
+    Check(DecodeClipboardText(Frame) = 'line one'#13#10'line two',
+      'CLIPBOARD_TEXT payload mismatch');
   finally
     Decoder.Free;
   end;
+end;
+
+procedure TestClipboardValidation;
+var
+  FailedAsExpected: Boolean;
+  InvalidText: UTF8String;
+  OversizedText: UTF8String;
+begin
+  Check(Length(EncodeClipboardText('')) = LETSASSIST_FRAME_HEADER_SIZE,
+    'Empty clipboard text was not encoded');
+
+  SetLength(InvalidText, 2);
+  InvalidText[1] := AnsiChar($C0);
+  InvalidText[2] := AnsiChar($AF);
+  FailedAsExpected := False;
+  try
+    EncodeClipboardText(InvalidText);
+  except
+    on EProtocolError do FailedAsExpected := True;
+  end;
+  Check(FailedAsExpected, 'Malformed UTF-8 clipboard text was accepted');
+
+  SetLength(OversizedText, LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE);
+  FillChar(OversizedText[1], Length(OversizedText), Ord('A'));
+  Check(Length(EncodeClipboardText(OversizedText)) =
+    LETSASSIST_FRAME_HEADER_SIZE + LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE,
+    'Maximum-size clipboard text was rejected');
+
+  SetLength(OversizedText, LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE + 1);
+  FillChar(OversizedText[1], Length(OversizedText), Ord('A'));
+  FailedAsExpected := False;
+  try
+    EncodeClipboardText(OversizedText);
+  except
+    on EProtocolError do FailedAsExpected := True;
+  end;
+  Check(FailedAsExpected, 'Oversized clipboard text was accepted');
 end;
 
 procedure TestCanonicalAuthenticationContext;
@@ -214,6 +257,7 @@ begin
     TestMultipleFrames;
     TestInvalidMagic;
     TestAllMessages;
+    TestClipboardValidation;
     TestCanonicalAuthenticationContext;
     WriteLn('LetsAssist protocol tests: OK');
   except

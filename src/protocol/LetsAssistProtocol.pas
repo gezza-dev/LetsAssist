@@ -10,11 +10,12 @@ uses
 const
   LETSASSIST_PROTOCOL_MAJOR = 0;
   LETSASSIST_PROTOCOL_MINOR = 3;
-  LETSASSIST_PROTOCOL_PATCH = 7;
+  LETSASSIST_PROTOCOL_PATCH = 8;
   LETSASSIST_FRAME_HEADER_SIZE = 12;
   LETSASSIST_MAX_PAYLOAD_SIZE = 64 * 1024;
   LETSASSIST_AUTH_NONCE_SIZE = 32;
   LETSASSIST_MAX_AUTH_MESSAGE_SIZE = 4096;
+  LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE = 16 * 1024;
 
 type
   EProtocolError = class(Exception);
@@ -38,7 +39,8 @@ type
     mtControlGranted = 16,
     mtControlDenied = 17,
     mtControlRevoked = 18,
-    mtRemoteInputEvent = 19
+    mtRemoteInputEvent = 19,
+    mtClipboardText = 20
   );
 
   TProtocolVersion = record
@@ -85,6 +87,8 @@ procedure DecodeVideoControlMessage(const AFrame: TProtocolFrame);
 function EncodeControlPermissionMessage(AMessageType: TMessageType;
   const AReason: UTF8String = ''): TBytes;
 function DecodeControlPermissionReason(const AFrame: TProtocolFrame): UTF8String;
+function EncodeClipboardText(const AText: UTF8String): TBytes;
+function DecodeClipboardText(const AFrame: TProtocolFrame): UTF8String;
 function MessageTypeName(AMessageType: TMessageType): string;
 
 implementation
@@ -224,6 +228,80 @@ begin
   if Length(AText) > 0 then
     Move(AText[1], Payload[0], Length(AText));
   Result := EncodeFrame(AMessageType, Payload);
+end;
+
+procedure ValidateClipboardUtf8(const AText: UTF8String);
+var
+  ByteValue: Byte;
+  CodePoint: Cardinal;
+  ContinuationCount: Integer;
+  Index: SizeInt;
+  MinimumCodePoint: Cardinal;
+begin
+  if Length(AText) > LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE then
+    raise EProtocolError.CreateFmt('Clipboard text exceeds %d UTF-8 bytes',
+      [LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE]);
+  Index := 1;
+  while Index <= Length(AText) do
+  begin
+    ByteValue := Byte(AText[Index]);
+    if ByteValue = 0 then
+      raise EProtocolError.Create('Clipboard text contains a NUL character');
+    if ByteValue < $80 then
+    begin
+      Inc(Index);
+      Continue;
+    end;
+    if (ByteValue >= $C2) and (ByteValue <= $DF) then
+    begin
+      ContinuationCount := 1;
+      CodePoint := ByteValue and $1F;
+      MinimumCodePoint := $80;
+    end
+    else if (ByteValue >= $E0) and (ByteValue <= $EF) then
+    begin
+      ContinuationCount := 2;
+      CodePoint := ByteValue and $0F;
+      MinimumCodePoint := $800;
+    end
+    else if (ByteValue >= $F0) and (ByteValue <= $F4) then
+    begin
+      ContinuationCount := 3;
+      CodePoint := ByteValue and $07;
+      MinimumCodePoint := $10000;
+    end
+    else
+      raise EProtocolError.Create('Clipboard text is not valid UTF-8');
+    if Index + ContinuationCount > Length(AText) then
+      raise EProtocolError.Create('Clipboard text is not valid UTF-8');
+    while ContinuationCount > 0 do
+    begin
+      Inc(Index);
+      ByteValue := Byte(AText[Index]);
+      if (ByteValue and $C0) <> $80 then
+        raise EProtocolError.Create('Clipboard text is not valid UTF-8');
+      CodePoint := (CodePoint shl 6) or (ByteValue and $3F);
+      Dec(ContinuationCount);
+    end;
+    if (CodePoint < MinimumCodePoint) or (CodePoint > $10FFFF) or
+      ((CodePoint >= $D800) and (CodePoint <= $DFFF)) then
+      raise EProtocolError.Create('Clipboard text is not valid UTF-8');
+    Inc(Index);
+  end;
+end;
+
+function EncodeClipboardText(const AText: UTF8String): TBytes;
+begin
+  ValidateClipboardUtf8(AText);
+  Result := EncodeTextMessage(mtClipboardText, AText);
+end;
+
+function DecodeClipboardText(const AFrame: TProtocolFrame): UTF8String;
+begin
+  if AFrame.MessageType <> mtClipboardText then
+    raise EProtocolError.Create('Frame is not a clipboard text message');
+  Result := DecodeTextPayload(AFrame);
+  ValidateClipboardUtf8(Result);
 end;
 
 function EncodeProtocolVersion: TBytes;
@@ -465,6 +543,8 @@ begin
       Result := 'CONTROL_REVOKED';
     mtRemoteInputEvent:
       Result := 'REMOTE_INPUT_EVENT';
+    mtClipboardText:
+      Result := 'CLIPBOARD_TEXT';
   end;
 end;
 

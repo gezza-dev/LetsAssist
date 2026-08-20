@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.7` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.8` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, a pinned peer-certificate fingerprint, and the transport-independent LetsAssist application
 protocol. A temporary nine-digit support ID authenticates the peers with OPAQUE. During development,
@@ -49,19 +49,25 @@ Implemented protocol messages:
 - `CONSENT_GRANTED`
 - `CONSENT_DENIED`
 - `VIDEO_RECEIVE_READY`
+- `CONTROL_REQUEST`
+- `CONTROL_GRANTED`
+- `CONTROL_DENIED`
+- `CONTROL_REVOKED`
+- `REMOTE_INPUT_EVENT`
+- `CLIPBOARD_TEXT`
 
-Not implemented in `0.3.7`: audio, clipboard, file transfer, unattended access,
+Not implemented in `0.3.8`: audio, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized primary-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.7` baseline retains the verified 10 FPS, 2 Mbit/s low-latency video path and adds the complete
-Windows virtual-key to HID to scan-code mapping for Caps Lock.
+The `0.3.8` baseline retains the verified video and remote-input path and adds explicit bidirectional
+UTF-8 clipboard text transfer after authentication and consent. Clipboard content is never logged.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.7 architecture](docs/architecture-0.3.7.md), the
-[0.3.7 wire protocol](docs/protocol-0.3.7.md), and the
+[0.3.8 architecture](docs/architecture-0.3.8.md), the
+[0.3.8 wire protocol](docs/protocol-0.3.8.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

@@ -33,6 +33,7 @@ type
       const ADetail: string);
     procedure SessionMessage(AMessageType: TMessageType;
       const ADetail: string);
+    procedure SessionClipboardTextReceived(const AText: UTF8String);
   end;
 
   TSessionController = class(TObject, ILetsAssistTransportObserver)
@@ -98,6 +99,7 @@ type
     procedure DenyControl(const AReason: UTF8String);
     procedure RevokeControl(const AReason: UTF8String);
     procedure SendRemoteInput(const AEvent: TRemoteInputEvent);
+    procedure SendClipboardText(const AText: UTF8String);
     procedure AnnounceVideoReceiveReady;
     procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
     procedure StartVideoSend;
@@ -524,6 +526,18 @@ begin
   Inc(FNextInputSequence);
 end;
 
+procedure TSessionController.SendClipboardText(const AText: UTF8String);
+var
+  Data: TBytes;
+begin
+  if FState <> ssReady then
+    raise Exception.Create('Clipboard text requires a ready session');
+  Data := EncodeClipboardText(AText);
+  FTransport.Send(Data);
+  NotifyMessage(mtClipboardText, Format(
+    'Local clipboard text sent (%d UTF-8 bytes)', [Length(AText)]));
+end;
+
 function TSessionController.CanReceiveRemoteInput: Boolean;
 begin
   Result := (FRole = arReceiver) and (FState = ssReady) and FControlGranted;
@@ -546,6 +560,7 @@ end;
 procedure TSessionController.HandleFrame(const AFrame: TProtocolFrame);
 var
   AuthPayload: TBytes;
+  ClipboardText: UTF8String;
   CredentialFinalization: TBytes;
   InputEvent: TRemoteInputEvent;
   Nonce: QWord;
@@ -779,6 +794,19 @@ begin
           on E: Exception do
             raise EProtocolError.Create('Remote input injection failed');
         end;
+      end;
+    mtClipboardText:
+      begin
+        if FState <> ssReady then
+          raise EProtocolError.Create(
+            'Clipboard text received before authentication and consent');
+        ClipboardText := DecodeClipboardText(AFrame);
+        if Assigned(FObserver) then
+          FObserver.SessionClipboardTextReceived(ClipboardText);
+        NotifyMessage(mtClipboardText, Format(
+          'Remote clipboard text received (%d UTF-8 bytes)',
+          [Length(ClipboardText)]));
+        ClipboardText := '';
       end;
   end;
 

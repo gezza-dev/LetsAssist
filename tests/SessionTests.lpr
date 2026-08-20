@@ -42,6 +42,7 @@ type
 
   TMockSessionObserver = class(TObject, ILetsAssistSessionObserver)
   private
+    FClipboardText: UTF8String;
     FLastMessage: TMessageType;
     FLastMessageDetail: string;
     FState: TSessionState;
@@ -50,6 +51,8 @@ type
       const ADetail: string);
     procedure SessionMessage(AMessageType: TMessageType;
       const ADetail: string);
+    procedure SessionClipboardTextReceived(const AText: UTF8String);
+    property ClipboardText: UTF8String read FClipboardText;
     property LastMessage: TMessageType read FLastMessage;
     property LastMessageDetail: string read FLastMessageDetail;
     property State: TSessionState read FState;
@@ -170,6 +173,12 @@ begin
   FLastMessageDetail := ADetail;
 end;
 
+procedure TMockSessionObserver.SessionClipboardTextReceived(
+  const AText: UTF8String);
+begin
+  FClipboardText := AText;
+end;
+
 procedure TMockVideoObserver.VideoTransportDataReceived(const AData: TBytes);
 begin
 end;
@@ -270,6 +279,8 @@ var
   VideoData: TBytes;
   VideoObserver: TMockVideoObserver;
   VideoRejectedBeforeConsent: Boolean;
+  ClipboardRejectedBeforeConsent: Boolean;
+  ClipboardSample: UTF8String;
 begin
   Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
   Logger := TNullLogger.Create;
@@ -299,6 +310,14 @@ begin
       'Assistant did not wait for receiver consent');
     Check(ServerSession.CanGrantConsent,
       'Receiver did not expose the authenticated consent request');
+    ClipboardRejectedBeforeConsent := False;
+    try
+      ClientSession.SendClipboardText('must not arrive');
+    except
+      on E: Exception do ClipboardRejectedBeforeConsent := True;
+    end;
+    Check(ClipboardRejectedBeforeConsent,
+      'Clipboard text was sent before consent');
     VideoRejectedBeforeConsent := False;
     try
       ServerSession.StartVideoSend;
@@ -326,6 +345,19 @@ begin
       'Receiver sent an unexpected number of negotiation frames');
     Check(Length(ClientTransport.Sent) = 6,
       'Assistant sent an unexpected number of negotiation frames');
+
+    ClipboardSample := 'assistant clipboard'#13#10 +
+      UTF8String(AnsiChar($C3)) + UTF8String(AnsiChar($A8));
+    ClientSession.SendClipboardText(ClipboardSample);
+    Check(ServerObserver.ClipboardText = ClipboardSample,
+      'Assistant clipboard text was not delivered to receiver');
+    Check(Pos(string(ClipboardSample), ServerObserver.LastMessageDetail) = 0,
+      'Clipboard content leaked into the receiver diagnostic message');
+    ServerSession.SendClipboardText('receiver clipboard');
+    Check(ClientObserver.ClipboardText = 'receiver clipboard',
+      'Receiver clipboard text was not delivered to assistant');
+    Check(Pos('receiver clipboard', ClientObserver.LastMessageDetail) = 0,
+      'Clipboard content leaked into the assistant diagnostic message');
 
     VideoRejectedBeforeConsent := False;
     try

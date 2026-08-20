@@ -7,6 +7,7 @@ interface
 
 uses
   Classes,
+  Clipbrd,
   Controls,
   ExtCtrls,
   Forms,
@@ -42,7 +43,8 @@ type
   TUiEventKind = (
     uekLog,
     uekState,
-    uekMessage
+    uekMessage,
+    uekClipboard
   );
 
   TUiSessionRole = (
@@ -53,11 +55,13 @@ type
 
   TUiEvent = class
   public
+    ClipboardText: UTF8String;
     Detail: string;
     EventKind: TUiEventKind;
     LogLevel: TLogLevel;
     MessageType: TMessageType;
     SessionState: TSessionState;
+    destructor Destroy; override;
   end;
 
   TUiEventQueue = class
@@ -99,6 +103,7 @@ type
     ButtonStopListening: TButton;
     ButtonTestCapture: TButton;
     ButtonAssistantControl: TButton;
+    ButtonSendClipboard: TButton;
     CheckAutoAcceptConsent: TCheckBox;
     EditCertificateSha1: TEdit;
     EditExpectedSha256: TEdit;
@@ -134,6 +139,7 @@ type
     procedure ButtonStopListeningClick(Sender: TObject);
     procedure ButtonTestCaptureClick(Sender: TObject);
     procedure ButtonAssistantControlClick(Sender: TObject);
+    procedure ButtonSendClipboardClick(Sender: TObject);
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -206,6 +212,7 @@ type
       const ADetail: string);
     procedure SessionMessage(AMessageType: TMessageType;
       const ADetail: string);
+    procedure SessionClipboardTextReceived(const AText: UTF8String);
   end;
 
 var
@@ -224,6 +231,17 @@ const
   REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES = 128 * 1024;
   VIDEO_TELEMETRY_INTERVAL_MS = 5000;
   SUPPORT_CODE_LIFETIME_MS = 10 * 60 * 1000;
+
+destructor TUiEvent.Destroy;
+begin
+  if Length(ClipboardText) > 0 then
+  begin
+    UniqueString(ClipboardText);
+    FillChar(ClipboardText[1], Length(ClipboardText), 0);
+    ClipboardText := '';
+  end;
+  inherited Destroy;
+end;
 
 constructor TUiEventQueue.Create;
 begin
@@ -344,7 +362,7 @@ begin
       FCrypto, FTransport, FInputInjector);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.3.7 ready; LAN input test mode loaded');
+      'LetsAssist 0.3.8 ready; LAN collaboration test mode loaded');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -384,6 +402,24 @@ begin
     on E: Exception do Log(llError, E.Message);
   end;
   UpdateButtons;
+end;
+
+procedure TLetsAssistMainForm.ButtonSendClipboardClick(Sender: TObject);
+var
+  ClipboardText: UTF8String;
+begin
+  try
+    ClipboardText := UTF8String(Clipboard.AsText);
+    FSession.SendClipboardText(ClipboardText);
+  except
+    on E: Exception do
+      Log(llError, 'Clipboard text was not sent: ' + E.Message);
+  end;
+  if Length(ClipboardText) > 0 then
+  begin
+    UniqueString(ClipboardText);
+    FillChar(ClipboardText[1], Length(ClipboardText), 0);
+  end;
 end;
 
 procedure TLetsAssistMainForm.ButtonReceiverControlClick(Sender: TObject);
@@ -950,6 +986,17 @@ begin
   FQueue.Enqueue(UiEvent);
 end;
 
+procedure TLetsAssistMainForm.SessionClipboardTextReceived(
+  const AText: UTF8String);
+var
+  UiEvent: TUiEvent;
+begin
+  UiEvent := TUiEvent.Create;
+  UiEvent.EventKind := uekClipboard;
+  UiEvent.ClipboardText := AText;
+  FQueue.Enqueue(UiEvent);
+end;
+
 procedure TLetsAssistMainForm.DrainUiEvents;
 const
   LOG_LEVEL_NAMES: array[TLogLevel] of string = (
@@ -1042,6 +1089,20 @@ begin
           if UiEvent.MessageType in [mtControlDenied, mtControlRevoked] then
             FRemoteInputCapture := False;
         end;
+      uekClipboard:
+        begin
+          try
+            Clipboard.AsText := string(UiEvent.ClipboardText);
+            MemoLog.Lines.Add(FormatDateTime('hh:nn:ss.zzz', Now) +
+              Format(' [INFO] Remote clipboard text applied (%d UTF-8 bytes)',
+              [Length(UiEvent.ClipboardText)]));
+          except
+            on E: Exception do
+              MemoLog.Lines.Add(FormatDateTime('hh:nn:ss.zzz', Now) +
+                ' [ERROR] Remote clipboard text could not be applied: ' +
+                E.Message);
+          end;
+        end;
     end;
     UiEvent.Free;
     UiEvent := FQueue.Dequeue;
@@ -1073,6 +1134,7 @@ begin
     FSession.CanGrantConsent;
   ButtonConnect.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
   ButtonPing.Enabled := Available and (FSessionState = ssReady);
+  ButtonSendClipboard.Enabled := Available and (FSessionState = ssReady);
   ButtonDisconnect.Enabled := Available and
     (FSessionRole = urAssistant) and
     (FSessionState in [ssConnecting, ssNegotiating, ssAuthenticating,
