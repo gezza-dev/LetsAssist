@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.17
+# Build and test LetsAssist 0.3.18
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.17` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.18` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
@@ -61,6 +61,7 @@ The suite verifies:
   generated password samples;
 - 256 distinct temporary-password rotations and best-effort sensitive-string clearing;
 - fixed-vocabulary local security audit entries and bounded current/previous file rotation;
+- sensitive-clipboard expiry selection, including preservation of newer user clipboard content;
 - authenticated local-consent grant and denial over QUIC;
 - bidirectional consent-gated clipboard text over the real QUIC control stream without content in
   diagnostics;
@@ -188,13 +189,19 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    application start/stop, authentication, session readiness, and closure. The receiver must also
    contain listener, password-rotation, and incomplete-authentication events. Confirm that the file
    contains no password, IP address, computer name, clipboard text, or other session content.
+18. Restart the receiver and select **Copy ID**; paste into Notepad and verify the formatted nine-digit
+   ID. Select **Copy password** and paste once to verify the eight-character value. Wait 60 seconds
+   without changing the clipboard and verify that paste produces no password. Copy the password
+   again, then copy harmless text from Notepad before 60 seconds elapse; verify after the deadline that
+   the harmless text remains. Finally copy the password and select **New password**; verify that the
+   old copied password is cleared immediately.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.17 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.18 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -206,7 +213,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.17 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.18 QUIC development'
 ```
 
 ## Current limitations
@@ -234,5 +241,8 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.17 QUIC development'
   control stream. There is no automatic synchronization, image/custom format support, or history.
 - The local security audit retains at most one 256 KiB previous file. It records fixed event names and
   local timestamps only; there is no viewer, export workflow, signing, or tamper protection yet.
+- Copied passwords are cleared from the active clipboard after 60 seconds only if unchanged. Windows
+  clipboard history, cloud synchronization, and copies retained by other applications remain outside
+  LetsAssist's control; users should share passwords through a trusted channel.
 - No audio, file, VPN, relay, or rendezvous traffic.
 - No installer, code signing, release automation, or automatic firewall changes.

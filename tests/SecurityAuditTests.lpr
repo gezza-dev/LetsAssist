@@ -73,6 +73,7 @@ begin
     Audit := TFileSecurityAuditLog.Create(FileName, 256);
     try
       Audit.RecordEvent(saeApplicationStarted);
+      Audit.RecordEvent(saePasswordCopied);
       Audit.RecordEvent(saePasswordRotated);
       Audit.RecordEvent(saeReceiverListening);
     finally
@@ -81,14 +82,16 @@ begin
     Lines := TStringList.Create;
     try
       Lines.LoadFromFile(FileName);
-      Check((Lines.Count = 4) and
+      Check((Lines.Count = 5) and
         (Lines[0] = 'LETSASSIST-SECURITY-AUDIT-1'),
         'Security audit header is invalid');
       Check(EndsWith(Lines[1], '|application_started'),
         'Application start was not recorded');
-      Check(EndsWith(Lines[2], '|temporary_password_rotated'),
+      Check(EndsWith(Lines[2], '|temporary_password_copied'),
+        'Password copy was not recorded');
+      Check(EndsWith(Lines[3], '|temporary_password_rotated'),
         'Password rotation was not recorded');
-      Check(EndsWith(Lines[3], '|receiver_listening'),
+      Check(EndsWith(Lines[4], '|receiver_listening'),
         'Listener start was not recorded');
     finally
       Lines.Free;

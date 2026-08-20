@@ -14,6 +14,7 @@ type
   TSecurityAuditEvent = (
     saeApplicationStarted,
     saeApplicationStopped,
+    saePasswordCopied,
     saePasswordRotated,
     saeReceiverListening,
     saeReceiverAuthenticationIncomplete,
@@ -51,6 +52,8 @@ begin
       Result := 'application_started';
     saeApplicationStopped:
       Result := 'application_stopped';
+    saePasswordCopied:
+      Result := 'temporary_password_copied';
     saePasswordRotated:
       Result := 'temporary_password_rotated';
     saeReceiverListening:

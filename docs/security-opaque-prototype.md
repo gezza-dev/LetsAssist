@@ -2,11 +2,11 @@
 
 ## Status and scope
 
-The OPAQUE wrapper is integrated into the private `0.3.17` LAN prototype through a small Pascal facade.
+The OPAQUE wrapper is integrated into the private `0.3.18` LAN prototype through a small Pascal facade.
 The receiver certificate fingerprint is part of the authenticated OPAQUE transcript, and successful
 temporary-password authentication is required before the session reaches `Ready`.
 
-The private `0.3.17` baseline uses an eight-character password from `a-k`, `m-z`, and `0-9` (about 41
+The private `0.3.18` baseline uses an eight-character password from `a-k`, `m-z`, and `0-9` (about 41
 bits of search space). The ambiguous lowercase `l` is neither generated nor accepted. The baseline
 enables a visible automatic-consent option by default. OPAQUE prevents the password from being
 transmitted directly. The receiver now limits consecutive authentication handshakes that end before
@@ -19,6 +19,11 @@ The local user can rotate the password only while the session is idle. Generatio
 attempts and returns a value different from the previous password. The previous application-owned
 string is cleared before replacement. UI control storage and operating-system memory copies remain
 outside that best-effort guarantee. Rotation does not reset the receiver authentication throttle.
+
+Copying the password is an explicit local action. LetsAssist schedules clipboard clearing after 60
+seconds and performs it only while the clipboard still equals the current password. Password rotation
+and normal shutdown perform the same equality-guarded clearing immediately. Copy events, but never
+clipboard values, are included in the fixed-vocabulary local security audit.
 
 The prototype uses `opaque-ke` `4.0.1`, pinned by `native/crypto/Cargo.lock` and
 `dependencies/opaque-ke.lock.json`, with:
@@ -39,7 +44,7 @@ bytes, an ephemeral receiver credential, client/server login, 64-byte session-ke
 buffer destruction, and single-use login states.
 
 The server identity is included in OPAQUE identifiers. A caller-supplied session context is included
-in the authenticated key exchange on both peers. Protocol `0.3.17` constructs that context from a
+in the authenticated key exchange on both peers. Protocol `0.3.18` constructs that context from a
 canonical transcript containing the protocol version, receiver certificate SHA-256, role assignment,
 peer names, fresh nonces, and both directional capability sets. Tests verify that both roles produce
 identical bytes and that certificate, capability, or other transcript mismatches are rejected.

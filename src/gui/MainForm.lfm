@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist 0.3.17 - Windows LAN Collaboration Test'
+  Caption = 'LetsAssist 0.3.18 - Windows LAN Collaboration Test'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate
@@ -93,33 +93,51 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Left = 136
       Height = 23
       Top = 44
-      Width = 128
+      Width = 112
       ReadOnly = True
       TabOrder = 5
     end
+    object ButtonCopyDeviceId: TButton
+      Left = 256
+      Height = 30
+      Top = 40
+      Width = 72
+      Caption = 'Copy ID'
+      OnClick = ButtonCopyDeviceIdClick
+      TabOrder = 13
+    end
     object LabelReceiverPassword: TLabel
-      Left = 280
+      Left = 344
       Height = 15
       Top = 24
       Width = 211
       Caption = 'Temporary password (no lowercase l)'
     end
     object EditReceiverPassword: TEdit
-      Left = 280
+      Left = 344
       Height = 23
       Top = 44
-      Width = 176
+      Width = 120
       ReadOnly = True
       TabOrder = 6
     end
-    object ButtonNewPassword: TButton
+    object ButtonCopyPassword: TButton
       Left = 472
       Height = 30
       Top = 40
-      Width = 112
+      Width = 104
+      Caption = 'Copy password'
+      OnClick = ButtonCopyPasswordClick
+      TabOrder = 14
+    end
+    object ButtonNewPassword: TButton
+      Left = 584
+      Height = 30
+      Top = 40
+      Width = 120
       Caption = 'New password'
       OnClick = ButtonNewPasswordClick
-      TabOrder = 13
+      TabOrder = 15
     end
     object ButtonAcceptConsent: TButton
       Left = 544

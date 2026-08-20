@@ -19,6 +19,7 @@ uses
   LCLType,
   LetsAssistCaptureIntf,
   LetsAssistCaptureWorker,
+  LetsAssistClipboardSecurity,
   LetsAssistCrypto,
   LetsAssistIdentityStore,
   LetsAssistInputProtocol,
@@ -98,6 +99,8 @@ type
   TLetsAssistMainForm = class(TForm, ILogger, ILetsAssistSessionObserver)
     ButtonAcceptConsent: TButton;
     ButtonConnect: TButton;
+    ButtonCopyDeviceId: TButton;
+    ButtonCopyPassword: TButton;
     ButtonDisconnect: TButton;
     ButtonListen: TButton;
     ButtonNewPassword: TButton;
@@ -133,6 +136,8 @@ type
     TimerUi: TTimer;
     procedure ButtonAcceptConsentClick(Sender: TObject);
     procedure ButtonConnectClick(Sender: TObject);
+    procedure ButtonCopyDeviceIdClick(Sender: TObject);
+    procedure ButtonCopyPasswordClick(Sender: TObject);
     procedure ButtonDisconnectClick(Sender: TObject);
     procedure ButtonListenClick(Sender: TObject);
     procedure ButtonNewPasswordClick(Sender: TObject);
@@ -173,6 +178,7 @@ type
     FInputInjector: IRemoteInputInjector;
     FLastAuthenticationFailureCount: Cardinal;
     FLastPointerTick: QWord;
+    FPasswordClipboardClearTick: QWord;
     FCrypto: TOpaqueCryptoLibrary;
     FQueue: TUiEventQueue;
     FRemoteFrameBuffer: TLatestDecodedVideoFrame;
@@ -201,6 +207,7 @@ type
     FVideoSubmissionLogged: Boolean;
     FVideoWireSink: IVideoWireSink;
     function ParsePort(const AValue, AFieldName: string): Word;
+    procedure ClearCopiedPassword(AOnlyIfExpired: Boolean);
     procedure DrainUiEvents;
     procedure EmergencyStopControl;
     procedure FinishLocalCaptureTest;
@@ -240,6 +247,8 @@ const
   CAPTURE_TEST_DURATION_MS = 2000;
   CONSENT_TIMEOUT_MS = 60 * 1000;
   HEARTBEAT_INTERVAL_MS = 5000;
+  PASSWORD_CLIPBOARD_LIFETIME_MS = 60 * 1000;
+  PASSWORD_CLIPBOARD_RETRY_MS = 5 * 1000;
   SECURITY_AUDIT_MAXIMUM_BYTES = 256 * 1024;
   REMOTE_VIDEO_BITRATE_BITS_PER_SECOND = 2 * 1000 * 1000;
   REMOTE_VIDEO_FRAMES_PER_SECOND = 10;
@@ -424,7 +433,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.17 ready; bounded local security audit loaded');
+      'LetsAssist 0.3.18 ready; guarded access-data clipboard actions loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -441,6 +450,7 @@ end;
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
   TimerUi.Enabled := False;
+  ClearCopiedPassword(False);
   if FSessionState = ssReady then
     RecordSecurityEvent(saeSessionClosed);
   RecordSecurityEvent(saeApplicationStopped);
@@ -466,6 +476,43 @@ begin
   FRemoteFrameBuffer := nil;
   DrainUiEvents;
   FQueue.Free;
+end;
+
+procedure TLetsAssistMainForm.ClearCopiedPassword(AOnlyIfExpired: Boolean);
+var
+  AttemptCompleted: Boolean;
+  ClipboardText: string;
+  ShouldClear: Boolean;
+begin
+  if FPasswordClipboardClearTick = 0 then
+    Exit;
+  AttemptCompleted := False;
+  ClipboardText := '';
+  try
+    ClipboardText := Clipboard.AsText;
+    ShouldClear := ShouldClearSensitiveClipboard(ClipboardText,
+      FTemporaryPassword, FPasswordClipboardClearTick, GetTickCount64);
+    if not AOnlyIfExpired then
+      ShouldClear := (FTemporaryPassword <> '') and
+        (ClipboardText = FTemporaryPassword);
+    if ShouldClear then
+    begin
+      Clipboard.Clear;
+      Log(llInfo, 'Copied temporary password cleared from the clipboard');
+    end;
+    AttemptCompleted := True;
+  except
+    on E: Exception do
+    begin
+      FPasswordClipboardClearTick := GetTickCount64 +
+        PASSWORD_CLIPBOARD_RETRY_MS;
+      Log(llWarning, 'Copied temporary password could not be cleared: ' +
+        E.Message);
+    end;
+  end;
+  SecureClearString(ClipboardText);
+  if AttemptCompleted then
+    FPasswordClipboardClearTick := 0;
 end;
 
 procedure TLetsAssistMainForm.EmergencyStopControl;
@@ -532,6 +579,37 @@ begin
     on E: Exception do Log(llError, E.Message);
   end;
   UpdateButtons;
+end;
+
+procedure TLetsAssistMainForm.ButtonCopyDeviceIdClick(Sender: TObject);
+begin
+  try
+    if FDeviceId = '' then
+      raise Exception.Create('Local device ID is not available');
+    Clipboard.AsText := FDeviceId;
+    FPasswordClipboardClearTick := 0;
+    Log(llInfo, 'Local device ID copied to the clipboard');
+  except
+    on E: Exception do
+      Log(llError, 'Local device ID was not copied: ' + E.Message);
+  end;
+end;
+
+procedure TLetsAssistMainForm.ButtonCopyPasswordClick(Sender: TObject);
+begin
+  try
+    if FTemporaryPassword = '' then
+      raise Exception.Create('Temporary password is not available');
+    Clipboard.AsText := FTemporaryPassword;
+    FPasswordClipboardClearTick := GetTickCount64 +
+      PASSWORD_CLIPBOARD_LIFETIME_MS;
+    RecordSecurityEvent(saePasswordCopied);
+    Log(llInfo,
+      'Temporary password copied; clipboard clears in 60 seconds if unchanged');
+  except
+    on E: Exception do
+      Log(llError, 'Temporary password was not copied: ' + E.Message);
+  end;
 end;
 
 procedure TLetsAssistMainForm.ButtonSendClipboardClick(Sender: TObject);
@@ -800,6 +878,7 @@ begin
         'The temporary password can change only while the session is idle');
     NewPassword := FCrypto.GenerateReplacementTemporaryPassword(
       FTemporaryPassword);
+    ClearCopiedPassword(False);
     EditReceiverPassword.Clear;
     SecureClearString(FTemporaryPassword);
     FTemporaryPassword := NewPassword;
@@ -1309,6 +1388,10 @@ begin
     FSession.CanGrantConsent;
   ButtonListen.Enabled := Available and (RetryDelayMs = 0) and
     (FSessionState in [ssIdle, ssFailed]);
+  ButtonCopyDeviceId.Enabled := FDeviceId <> '';
+  ButtonCopyPassword.Enabled := Available and
+    (FTemporaryPassword <> '') and
+    (FSessionState in [ssIdle, ssListening, ssFailed]);
   ButtonNewPassword.Enabled := Available and (FSessionState = ssIdle);
   if RetryDelayMs > 0 then
     ButtonListen.Caption := Format('Retry in %d s',
@@ -1368,6 +1451,9 @@ begin
   DrainUiEvents;
   RenderLatestRemoteFrame;
   NowTick := GetTickCount64;
+  if (FPasswordClipboardClearTick > 0) and
+    (NowTick >= FPasswordClipboardClearTick) then
+    ClearCopiedPassword(True);
   if Assigned(FCaptureWorker) then
   begin
     CaptureStatistics := FCaptureWorker.Statistics;

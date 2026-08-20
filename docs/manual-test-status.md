@@ -24,6 +24,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-20 | 0.3.14 | Passed | Unambiguous 35-symbol temporary-password generation, local rejection of lowercase l, and complete collaboration regression |
 | 2026-08-20 | 0.3.15 | Passed | Progressive receiver authentication delay, bounded attempt count, successful-authentication reset, and complete collaboration regression |
 | 2026-08-20 | 0.3.16 | Passed | Explicit idle-only password rotation, immediate invalidation of the previous password, preserved authentication throttle, and complete collaboration regression |
+| 2026-08-20 | 0.3.17 | Passed | Bounded fixed-vocabulary local security audit, expected receiver/assistant lifecycle events, and absence of passwords, addresses, peer names, and shared content |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -108,3 +109,7 @@ successful collaboration, and reset to the initial delay after valid authenticat
 Baseline `0.3.16` adds explicit temporary-password rotation while idle. The two-peer test confirmed
 that the previous password was rejected immediately, the replacement password authenticated the
 complete collaboration path, and rotation did not bypass the progressive receiver delay.
+
+Baseline `0.3.17` adds a bounded local security audit with fixed event names. The two-peer test
+confirmed the expected role-specific authentication and session lifecycle events and verified that no
+password, address, peer name, clipboard text, or other session content was retained.

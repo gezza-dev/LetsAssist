@@ -3,7 +3,12 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
-foreach ($testName in @('ProtocolTests', 'SessionTests', 'IdentityStoreTests')) {
+foreach ($testName in @(
+    'ProtocolTests',
+    'SessionTests',
+    'IdentityStoreTests',
+    'ClipboardSecurityTests'
+)) {
     $testExecutable = Join-Path $projectRoot "artifacts\bin\$testName.exe"
     if (-not (Test-Path -LiteralPath $testExecutable -PathType Leaf)) {
         throw "Test executable not found: $testExecutable"
