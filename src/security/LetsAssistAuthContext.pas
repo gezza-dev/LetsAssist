@@ -9,6 +9,7 @@ uses
 
 const
   LETSASSIST_AUTH_CONTEXT_NONCE_SIZE = 32;
+  LETSASSIST_AUTH_CHANNEL_BINDING_SIZE = 32;
   LETSASSIST_OPAQUE_SERVER_IDENTITY = 'LetsAssist OPAQUE receiver v1';
 
 type
@@ -19,14 +20,15 @@ type
 
 function BuildAuthenticationContext(ARole: TAuthenticationRole;
   const ALocalName, APeerName: UTF8String; const ALocalNonce,
-  APeerNonce: TBytes; AProtocolMajor, AProtocolMinor,
+  APeerNonce, AChannelBinding: TBytes;
+  AProtocolMajor, AProtocolMinor,
   AProtocolPatch: Byte): TBytes;
 function OpaqueServerIdentityBytes: TBytes;
 
 implementation
 
 const
-  AUTH_CONTEXT_PREFIX: UTF8String = 'LetsAssist OPAQUE transcript v1';
+  AUTH_CONTEXT_PREFIX: UTF8String = 'LetsAssist OPAQUE transcript v2';
 
 procedure AppendByte(var AResult: TBytes; AValue: Byte);
 var
@@ -62,7 +64,8 @@ end;
 
 function BuildAuthenticationContext(ARole: TAuthenticationRole;
   const ALocalName, APeerName: UTF8String; const ALocalNonce,
-  APeerNonce: TBytes; AProtocolMajor, AProtocolMinor,
+  APeerNonce, AChannelBinding: TBytes;
+  AProtocolMajor, AProtocolMinor,
   AProtocolPatch: Byte): TBytes;
 var
   AssistantName: UTF8String;
@@ -75,6 +78,9 @@ begin
   if (Length(ALocalNonce) <> LETSASSIST_AUTH_CONTEXT_NONCE_SIZE) or
     (Length(APeerNonce) <> LETSASSIST_AUTH_CONTEXT_NONCE_SIZE) then
     raise EArgumentException.Create('Authentication nonce length is invalid');
+  if Length(AChannelBinding) <> LETSASSIST_AUTH_CHANNEL_BINDING_SIZE then
+    raise EArgumentException.Create(
+      'Authentication channel binding length is invalid');
 
   if ARole = arReceiver then
   begin
@@ -98,6 +104,7 @@ begin
   AppendByte(Result, AProtocolMajor);
   AppendByte(Result, AProtocolMinor);
   AppendByte(Result, AProtocolPatch);
+  AppendBytes(Result, AChannelBinding);
   AppendByte(Result, Ord(arReceiver));
   AppendText(Result, ReceiverName);
   AppendBytes(Result, ReceiverNonce);

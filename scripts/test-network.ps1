@@ -55,37 +55,15 @@ try {
     if (-not $certificate -or -not $certificate.HasPrivateKey) {
         throw 'Managed TLS certificate is missing; run test-app.ps1 before test-network.ps1.'
     }
-    $sha256 = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $certificateSha256 = ($sha256.ComputeHash($certificate.RawData) |
-            ForEach-Object { $_.ToString('X2') }) -join ''
-    }
-    finally {
-        $sha256.Dispose()
-    }
-
     $udpReservation = [System.Net.Sockets.UdpClient]::new(0)
     $localEndPoint = [System.Net.IPEndPoint]$udpReservation.Client.LocalEndPoint
     $port = $localEndPoint.Port
     $udpReservation.Dispose()
     $udpReservation = $null
 
-    & $integrationExecutable $msQuicLibrary $certificate.Thumbprint `
-        $certificateSha256 $port
+    & $integrationExecutable $msQuicLibrary $certificate.Thumbprint $port
     if ($LASTEXITCODE -ne 0) {
         throw 'MsQuic session integration test failed.'
-    }
-
-    $udpReservation = [System.Net.Sockets.UdpClient]::new(0)
-    $localEndPoint = [System.Net.IPEndPoint]$udpReservation.Client.LocalEndPoint
-    $rejectionPort = $localEndPoint.Port
-    $udpReservation.Dispose()
-    $udpReservation = $null
-    $wrongFingerprint = '0' * 64
-    & $integrationExecutable $msQuicLibrary $certificate.Thumbprint `
-        $wrongFingerprint $rejectionPort '--expect-certificate-rejection'
-    if ($LASTEXITCODE -ne 0) {
-        throw 'MsQuic certificate rejection test failed.'
     }
 
     $udpReservation = [System.Net.Sockets.UdpClient]::new(0)
@@ -94,7 +72,7 @@ try {
     $udpReservation.Dispose()
     $udpReservation = $null
     & $integrationExecutable $msQuicLibrary $certificate.Thumbprint `
-        $certificateSha256 $authenticationRejectionPort '--expect-auth-rejection'
+        $authenticationRejectionPort '--expect-auth-rejection'
     if ($LASTEXITCODE -ne 0) {
         throw 'MsQuic OPAQUE authentication rejection test failed.'
     }
@@ -105,7 +83,7 @@ try {
     $udpReservation.Dispose()
     $udpReservation = $null
     & $integrationExecutable $msQuicLibrary $certificate.Thumbprint `
-        $certificateSha256 $consentRejectionPort '--expect-consent-rejection'
+        $consentRejectionPort '--expect-consent-rejection'
     if ($LASTEXITCODE -ne 0) {
         throw 'MsQuic local consent rejection test failed.'
     }

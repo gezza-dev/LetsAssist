@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist 0.3.11 - Windows LAN Collaboration Test'
+  Caption = 'LetsAssist 0.3.12 - Windows LAN Collaboration Test'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate
@@ -36,21 +36,6 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Width = 104
       TabOrder = 0
       Text = '45820'
-    end
-    object LabelCertificateSha1: TLabel
-      Left = 136
-      Height = 15
-      Top = 24
-      Width = 307
-      Caption = 'Certificate fingerprint to share (SHA-256, 64 hex)'
-    end
-    object EditCertificateSha1: TEdit
-      Left = 136
-      Height = 23
-      Top = 44
-      Width = 568
-      ReadOnly = True
-      TabOrder = 1
     end
     object ButtonListen: TButton
       Left = 16
@@ -98,31 +83,31 @@ object LetsAssistMainForm: TLetsAssistMainForm
       TabOrder = 11
     end
     object LabelReceiverDeviceId: TLabel
-      Left = 16
+      Left = 136
       Height = 15
-      Top = 132
+      Top = 24
       Width = 43
       Caption = 'Your ID'
     end
     object EditReceiverDeviceId: TEdit
-      Left = 72
+      Left = 136
       Height = 23
-      Top = 128
+      Top = 44
       Width = 128
       ReadOnly = True
       TabOrder = 5
     end
     object LabelReceiverPassword: TLabel
-      Left = 216
+      Left = 280
       Height = 15
-      Top = 132
+      Top = 24
       Width = 119
       Caption = 'Temporary password'
     end
     object EditReceiverPassword: TEdit
-      Left = 352
+      Left = 280
       Height = 23
-      Top = 128
+      Top = 44
       Width = 176
       ReadOnly = True
       TabOrder = 6
@@ -167,11 +152,11 @@ object LetsAssistMainForm: TLetsAssistMainForm
   end
   object GroupConnect: TGroupBox
     Left = 16
-    Height = 240
+    Height = 176
     Top = 248
     Width = 728
     Caption = 'Connect to'
-    ClientHeight = 220
+    ClientHeight = 156
     ClientWidth = 724
     TabOrder = 1
     object LabelHost: TLabel
@@ -204,69 +189,55 @@ object LetsAssistMainForm: TLetsAssistMainForm
       TabOrder = 1
       Text = '45820'
     end
-    object LabelExpectedSha256: TLabel
-      Left = 16
-      Height = 15
-      Top = 80
-      Width = 299
-      Caption = 'Expected server certificate SHA-256 fingerprint (64 hex)'
-    end
-    object EditExpectedSha256: TEdit
-      Left = 16
-      Height = 23
-      Top = 100
-      Width = 688
-      TabOrder = 2
-    end
     object ButtonConnect: TButton
       Left = 16
       Height = 30
-      Top = 172
+      Top = 116
       Width = 112
       Caption = 'Connect'
       OnClick = ButtonConnectClick
-      TabOrder = 4
+      TabOrder = 3
     end
     object ButtonPing: TButton
       Left = 144
       Height = 30
-      Top = 172
+      Top = 116
       Width = 112
       Caption = 'Send PING'
       OnClick = ButtonPingClick
-      TabOrder = 5
+      TabOrder = 4
     end
     object ButtonDisconnect: TButton
       Left = 272
       Height = 30
-      Top = 172
+      Top = 116
       Width = 112
       Caption = 'Disconnect'
       OnClick = ButtonDisconnectClick
-      TabOrder = 6
+      TabOrder = 5
     end
     object ButtonAssistantControl: TButton
       Left = 400
       Height = 30
-      Top = 172
+      Top = 116
       Width = 136
       Caption = 'Request control'
       OnClick = ButtonAssistantControlClick
-      TabOrder = 7
+      TabOrder = 6
     end
     object LabelTemporaryPassword: TLabel
       Left = 16
       Height = 15
-      Top = 136
+      Top = 80
       Width = 282
       Caption = 'Temporary password (8 lowercase letters/digits)'
     end
     object EditTemporaryPassword: TEdit
       Left = 304
       Height = 23
-      Top = 132
+      Top = 76
       Width = 224
-      TabOrder = 3
+      TabOrder = 2
     end
   end
   object LabelStatus: TLabel

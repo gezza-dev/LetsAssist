@@ -3,10 +3,11 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.11` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.12` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
-Schannel, an automatically managed local certificate, a pinned peer-certificate fingerprint, and the
-transport-independent LetsAssist application protocol. A persistent nine-digit local device ID is displayed separately from an eight-character
+Schannel, an automatically managed local certificate, password-authenticated TLS channel binding, and
+the transport-independent LetsAssist application protocol. A persistent nine-digit local device ID is
+displayed separately from an eight-character
 temporary password; only the password authenticates the peers with OPAQUE. During development,
 the visible test-mode option automatically accepts a successfully authenticated request; clearing it
 restores the explicit Accept/Reject step.
@@ -57,22 +58,24 @@ Implemented protocol messages:
 - `REMOTE_INPUT_EVENT`
 - `CLIPBOARD_TEXT`
 
-Not implemented in `0.3.11`: audio, file transfer, unattended access,
+Not implemented in `0.3.12`: audio, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized primary-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.11` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
+The `0.3.12` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
 installation identity, and per-run password paths. On first start it also creates a five-year RSA TLS
 certificate and non-exportable private key in the current Windows user's certificate store. Later
-runs reuse the same certificate. The receiver displays only the SHA-256 fingerprint that must currently
-be communicated to the assistant out of band; no certificate command or administrator access is needed.
+runs reuse the same certificate. Both peers include the receiver certificate's SHA-256 fingerprint in
+the OPAQUE transcript, so the assistant no longer needs a manually copied fingerprint. A certificate
+substitution therefore causes password authentication to fail before consent or session capabilities
+are enabled. No certificate command or administrator access is needed.
 The device ID is not yet a rendezvous address and is never used as an authentication secret.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.11 architecture](docs/architecture-0.3.11.md), the
-[0.3.11 wire protocol](docs/protocol-0.3.11.md), and the
+[0.3.12 architecture](docs/architecture-0.3.12.md), the
+[0.3.12 wire protocol](docs/protocol-0.3.12.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

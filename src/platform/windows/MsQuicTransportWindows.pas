@@ -23,7 +23,8 @@ type
     FConfiguration: HQUIC;
     FConnection: HQUIC;
     FDisconnectRequested: Boolean;
-    FExpectedCertificateSha256: string;
+    FAuthenticationChannelBinding: TBytes;
+    FLocalCertificateSha1: string;
     FLibrary: TMsQuicLibrary;
     FListener: HQUIC;
     FLock: TRTLCriticalSection;
@@ -64,12 +65,12 @@ type
     procedure SendInternal(const AData: TBytes; AFinal: Boolean);
     procedure SetState(AState: TTransportState; const ADetail: string);
   public
-    constructor Create(ALogger: ILogger; const ALibraryName: string);
+    constructor Create(ALogger: ILogger; const ALibraryName: string;
+      const ALocalCertificateSha1: string = '');
     destructor Destroy; override;
     procedure SetObserver(AObserver: ILetsAssistTransportObserver);
-    procedure StartListener(APort: Word; const ACertificateSha1: string);
-    procedure Connect(const AHost: string; APort: Word;
-      const AExpectedCertificateSha256: string);
+    procedure StartListener(APort: Word);
+    procedure Connect(const AHost: string; APort: Word);
     procedure Send(const AData: TBytes);
     procedure SendFinal(const AData: TBytes);
     procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
@@ -81,6 +82,7 @@ type
     procedure Disconnect;
     procedure Stop;
     function State: TTransportState;
+    function AuthenticationChannelBinding: TBytes;
   end;
 
 implementation
@@ -90,7 +92,7 @@ uses
   WindowsCertificate;
 
 const
-  ALPN_VALUE = 'letsassist-0.3.11';
+  ALPN_VALUE = 'letsassist-0.3.12';
   HANDSHAKE_TIMEOUT_MS = 10000;
   IDLE_TIMEOUT_MS = 30000;
   SHUTDOWN_WAIT_MS = 5000;
@@ -104,6 +106,20 @@ type
     Data: TBytes;
   end;
 
+function FingerprintBytes(const AFingerprint: string): TBytes;
+var
+  ByteIndex: Integer;
+  Normalized: string;
+begin
+  Result := nil;
+  Normalized := NormalizeCertificateFingerprint(AFingerprint, 32);
+  SetLength(Result, 32);
+  for ByteIndex := 0 to High(Result) do
+    Result[ByteIndex] := StrToInt('$' + Copy(Normalized,
+      ByteIndex * 2 + 1, 2));
+end;
+
+type
   PVideoSendContext = ^TVideoSendContext;
   TVideoSendContext = record
     Buffer: TQuicBuffer;
@@ -140,7 +156,7 @@ begin
 end;
 
 constructor TMsQuicTransportWindows.Create(ALogger: ILogger;
-  const ALibraryName: string);
+  const ALibraryName: string; const ALocalCertificateSha1: string);
 begin
   inherited Create;
   InitCriticalSection(FLock);
@@ -155,6 +171,11 @@ begin
     RaiseLastOSError;
   end;
   FLogger := ALogger;
+  if Trim(ALocalCertificateSha1) = '' then
+    FLocalCertificateSha1 := ''
+  else
+    FLocalCertificateSha1 := NormalizeCertificateFingerprint(
+      ALocalCertificateSha1, 20);
   FLibrary := TMsQuicLibrary.Create;
   try
     FLibrary.Load(ALibraryName);
@@ -326,8 +347,7 @@ begin
   ASettings.BooleanFlags := ASettings.BooleanFlags and not Byte(1);
 end;
 
-procedure TMsQuicTransportWindows.StartListener(APort: Word;
-  const ACertificateSha1: string);
+procedure TMsQuicTransportWindows.StartListener(APort: Word);
 var
   AddressLength: cuint32;
   CertificateContext: Pointer;
@@ -337,11 +357,16 @@ var
 begin
   Stop;
   try
+    if FLocalCertificateSha1 = '' then
+      raise Exception.Create('Local TLS certificate is not configured');
     ConfigureCommon(Settings);
     CheckStatus('ConfigurationOpen', FApi^.ConfigurationOpen(FRegistration,
       @FAlpn, 1, @Settings, SizeOf(Settings), nil, FConfiguration));
 
-    CertificateContext := FindCertificateContextBySha1(ACertificateSha1);
+    CertificateContext := FindCertificateContextBySha1(
+      FLocalCertificateSha1);
+    FAuthenticationChannelBinding := FingerprintBytes(
+      CertificateSha256Hex(CertificateContext));
     Credentials := Default(TQuicCredentialConfig);
     Credentials.CredentialType := QUIC_CREDENTIAL_TYPE_CERTIFICATE_CONTEXT;
     Credentials.Flags := QUIC_CREDENTIAL_FLAG_NONE;
@@ -376,8 +401,7 @@ begin
   end;
 end;
 
-procedure TMsQuicTransportWindows.Connect(const AHost: string; APort: Word;
-  const AExpectedCertificateSha256: string);
+procedure TMsQuicTransportWindows.Connect(const AHost: string; APort: Word);
 var
   Credentials: TQuicCredentialConfig;
   HostUtf8: UTF8String;
@@ -385,8 +409,6 @@ var
 begin
   Stop;
   try
-    FExpectedCertificateSha256 := NormalizeCertificateFingerprint(
-      AExpectedCertificateSha256, 32);
     ConfigureCommon(Settings);
     CheckStatus('ConfigurationOpen', FApi^.ConfigurationOpen(FRegistration,
       @FAlpn, 1, @Settings, SizeOf(Settings), nil, FConfiguration));
@@ -441,26 +463,30 @@ function TMsQuicTransportWindows.HandleCertificateEvent(AConnection: HQUIC;
   AEvent: PQuicConnectionEvent): TQuicStatus;
 var
   ActualFingerprint: string;
-  Accepted: Boolean;
+  BindingAvailable: Boolean;
   CompletionStatus: TQuicStatus;
 begin
+  BindingAvailable := False;
   try
     ActualFingerprint := CertificateSha256Hex(AEvent^.EventPointer);
-    Accepted := SameText(ActualFingerprint, FExpectedCertificateSha256);
+    EnterCriticalSection(FLock);
+    try
+      FAuthenticationChannelBinding := FingerprintBytes(ActualFingerprint);
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+    BindingAvailable := True;
     if Assigned(FLogger) then
-      if Accepted then
-        FLogger.Log(llDebug, 'Peer certificate fingerprint accepted')
-      else
-        FLogger.Log(llWarning, 'Peer certificate fingerprint rejected');
+      FLogger.Log(llDebug,
+        'Peer certificate deferred to OPAQUE channel binding');
   except
     on E: Exception do
     begin
-      Accepted := False;
       if Assigned(FLogger) then
         FLogger.Log(llError, 'Certificate validation failed: ' + E.Message);
     end;
   end;
-  if Accepted then
+  if BindingAvailable then
     CompletionStatus := FApi^.ConnectionCertificateValidationComplete(
       AConnection, 1, QUIC_TLS_ALERT_CODE_SUCCESS)
   else
@@ -469,8 +495,8 @@ begin
   if QuicFailed(CompletionStatus) then
     SetState(tsFailed, Format('Certificate validation completion failed: 0x%.8x',
       [CompletionStatus]));
-  if not Accepted then
-    SetState(tsFailed, 'Peer certificate fingerprint mismatch');
+  if not BindingAvailable then
+    SetState(tsFailed, 'TLS authentication channel binding is unavailable');
   Result := QUIC_STATUS_PENDING;
 end;
 
@@ -496,7 +522,8 @@ begin
         else
         begin
           FStreamStarted := False;
-          SetState(tsConnected, 'QUIC/TLS connected; certificate pinned');
+          SetState(tsConnected,
+            'QUIC/TLS connected; certificate awaiting OPAQUE binding');
         end;
       end;
     QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT:
@@ -1001,7 +1028,10 @@ begin
   FVideoObserver := nil;
   FVideoReceiveAllowed := False;
   FVideoStreamStarted := False;
-  FExpectedCertificateSha256 := '';
+  if Length(FAuthenticationChannelBinding) > 0 then
+    FillChar(FAuthenticationChannelBinding[0],
+      Length(FAuthenticationChannelBinding), 0);
+  FAuthenticationChannelBinding := nil;
   FAlpn.Buffer := nil;
   FAlpn.Length := 0;
   FAlpnText := '';
@@ -1035,6 +1065,16 @@ begin
   EnterCriticalSection(FLock);
   try
     Result := FState;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+function TMsQuicTransportWindows.AuthenticationChannelBinding: TBytes;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := Copy(FAuthenticationChannelBinding);
   finally
     LeaveCriticalSection(FLock);
   end;

@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.11
+# Build and test LetsAssist 0.3.12
 
 ## Supported development environment
 
@@ -42,14 +42,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.11` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.12` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
 - automatic RSA certificate creation, persistent reuse, and a real MsQuic/Schannel loopback connection
   using that application-managed certificate;
-- certificate SHA-256 pin acceptance and mismatch rejection;
+- password-authenticated certificate channel binding and transcript mismatch rejection;
 - `HELLO`, `PROTOCOL_VERSION`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
 - OPAQUE authentication over QUIC, including wrong-password rejection;
 - random nine-digit device-ID and eight-character temporary-password generation, validation, and
@@ -124,8 +124,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
 2. Start LetsAssist on the receiving computer. On first start it automatically creates its local TLS
    certificate and private key in the current Windows user's certificate store. No PowerShell command,
    administrator access, or certificate file is required.
-3. Note **Your ID**, **Temporary password**, and **Certificate fingerprint to share**. Communicate the
-   password and SHA-256 fingerprint through a trusted out-of-band channel. Do not share a private key.
+3. Note **Your ID** and **Temporary password**. Communicate the temporary password through a trusted
+   out-of-band channel. No certificate value or private key must be copied.
 4. Close
    and reopen the application once: verify that the nine-digit ID remains unchanged and the
    eight-character lowercase alphanumeric password changes. The ID is currently display-only; do not
@@ -133,8 +133,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    temporary password through the trusted out-of-band channel. Before a peer connects,
    **Stop listening** must close the listener and return the application to `Idle` without changing
    either displayed value.
-5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, the displayed SHA-256
-   fingerprint, and temporary password, then select **Connect**.
+5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, and temporary password,
+   then select **Connect**. Verify that no certificate fingerprint field is present.
 6. Leave **Test mode: automatically accept authenticated connections** selected. Verify the warning
    `TEST MODE` and that both peers reach `Ready` without pressing **Accept**. Clear the option only when
    manually testing Accept/Reject behavior.
@@ -171,7 +171,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.11 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.12 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -183,7 +183,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.11 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.12 QUIC development'
 ```
 
 ## Current limitations
@@ -191,8 +191,8 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.11 QUIC development'
 - Windows x64 and IPv4 only.
 - One active connection per process.
 - The certificate and non-exportable private key are generated automatically and scoped to the current
-  Windows user. SHA-256 fingerprint exchange is still manual until rendezvous and authenticated
-  identity binding are implemented.
+  Windows user. Its SHA-256 fingerprint is bound to OPAQUE authentication instead of being entered by
+  the user. Globally claimed identity and rendezvous binding are not implemented yet.
 - The nine-digit device ID is locally generated and persistent, but not yet globally claimed or
   routable. A rare collision must be resolved by the future rendezvous. The eight-character base-36
   password has about 41 bits of search space. Internet exposure requires strict attempt throttling and

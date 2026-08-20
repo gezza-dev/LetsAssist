@@ -26,14 +26,14 @@ type
 
   ILetsAssistTransport = interface
     procedure SetObserver(AObserver: ILetsAssistTransportObserver);
-    procedure StartListener(APort: Word; const ACertificateSha1: string);
-    procedure Connect(const AHost: string; APort: Word;
-      const AExpectedCertificateSha256: string);
+    procedure StartListener(APort: Word);
+    procedure Connect(const AHost: string; APort: Word);
     procedure Send(const AData: TBytes);
     procedure SendFinal(const AData: TBytes);
     procedure Disconnect;
     procedure Stop;
     function State: TTransportState;
+    function AuthenticationChannelBinding: TBytes;
   end;
 
   ILetsAssistVideoTransportObserver = interface

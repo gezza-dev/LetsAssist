@@ -364,8 +364,7 @@ begin
     raise Exception.Create('Framed QUIC video payload mismatch');
 end;
 
-procedure Run(const ALibraryName, ACertificateSha1,
-  ACertificateSha256: string; APort: Word; AExpectCertificateRejection,
+procedure Run(const ALibraryName, ACertificateSha1: string; APort: Word;
   AExpectAuthenticationRejection, AExpectConsentRejection: Boolean);
 const
   CORRECT_TEMPORARY_PASSWORD = 'a1b2c3d4';
@@ -418,7 +417,7 @@ begin
       ExtractFilePath(ALibraryName)) + 'letsassist_crypto.dll';
     Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
     ServerTransport := TMsQuicTransportWindows.Create(ServerLogger,
-      ALibraryName);
+      ALibraryName, ACertificateSha1);
     ClientTransport := TMsQuicTransportWindows.Create(ClientLogger,
       ALibraryName);
     ServerSession := TSessionController.Create(ServerTransport,
@@ -429,24 +428,16 @@ begin
     ServerSession.SetObserver(ServerObserver);
     ClientSession.SetObserver(ClientObserver);
 
-    ServerSession.Listen(APort, ACertificateSha1, CORRECT_TEMPORARY_PASSWORD);
+    ServerSession.Listen(APort, CORRECT_TEMPORARY_PASSWORD);
     ServerSession.StopListening;
     ServerObserver.WaitIdle('server');
     WriteLn('Stop listening: OK');
     ServerObserver.ResetIdle;
-    ServerSession.Listen(APort, ACertificateSha1, CORRECT_TEMPORARY_PASSWORD);
+    ServerSession.Listen(APort, CORRECT_TEMPORARY_PASSWORD);
     if AExpectAuthenticationRejection then
-      ClientSession.Connect('localhost', APort, ACertificateSha256,
-        WRONG_TEMPORARY_PASSWORD)
+      ClientSession.Connect('localhost', APort, WRONG_TEMPORARY_PASSWORD)
     else
-      ClientSession.Connect('localhost', APort, ACertificateSha256,
-        CORRECT_TEMPORARY_PASSWORD);
-    if AExpectCertificateRejection then
-    begin
-      ClientObserver.WaitFailed('client');
-      WriteLn('Mismatched certificate fingerprint rejected: OK');
-      Exit;
-    end;
+      ClientSession.Connect('localhost', APort, CORRECT_TEMPORARY_PASSWORD);
     if AExpectAuthenticationRejection then
     begin
       ClientObserver.WaitFailed('client');
@@ -466,6 +457,7 @@ begin
     ServerObserver.WaitReady('server');
     ClientObserver.WaitReady('client');
     WriteLn('HELLO and PROTOCOL_VERSION: OK');
+    WriteLn('Password-authenticated TLS certificate channel binding: OK');
 
     ClientSession.SendClipboardText('client clipboard'#13#10'line two');
     ServerObserver.WaitClipboardText('client clipboard'#13#10'line two');
@@ -568,33 +560,29 @@ end;
 
 var
   ExpectConsentRejection: Boolean;
-  ExpectRejection: Boolean;
   ExpectAuthenticationRejection: Boolean;
   Port: Integer;
 begin
-  if (ParamCount <> 4) and (ParamCount <> 5) then
+  if (ParamCount <> 3) and (ParamCount <> 4) then
   begin
     WriteLn(StdErr, 'Usage: MsQuicSessionIntegrationTests <library> ' +
-      '<certificate-sha1> <certificate-sha256> <port> ' +
-      '[--expect-certificate-rejection|--expect-auth-rejection|' +
-      '--expect-consent-rejection]');
+      '<certificate-sha1> <port> ' +
+      '[--expect-auth-rejection|--expect-consent-rejection]');
     Halt(2);
   end;
   try
-    Port := StrToInt(ParamStr(4));
+    Port := StrToInt(ParamStr(3));
     if (Port < 1) or (Port > 65535) then
       raise EConvertError.Create('Port must be between 1 and 65535');
-    ExpectRejection := (ParamCount = 5) and
-      SameText(ParamStr(5), '--expect-certificate-rejection');
-    ExpectAuthenticationRejection := (ParamCount = 5) and
-      SameText(ParamStr(5), '--expect-auth-rejection');
-    ExpectConsentRejection := (ParamCount = 5) and
-      SameText(ParamStr(5), '--expect-consent-rejection');
-    if (ParamCount = 5) and not (ExpectRejection or
-      ExpectAuthenticationRejection or ExpectConsentRejection) then
-      raise EConvertError.Create('Unknown test option: ' + ParamStr(5));
-    Run(ParamStr(1), ParamStr(2), ParamStr(3), Port, ExpectRejection,
-      ExpectAuthenticationRejection, ExpectConsentRejection);
+    ExpectAuthenticationRejection := (ParamCount = 4) and
+      SameText(ParamStr(4), '--expect-auth-rejection');
+    ExpectConsentRejection := (ParamCount = 4) and
+      SameText(ParamStr(4), '--expect-consent-rejection');
+    if (ParamCount = 4) and not (ExpectAuthenticationRejection or
+      ExpectConsentRejection) then
+      raise EConvertError.Create('Unknown test option: ' + ParamStr(4));
+    Run(ParamStr(1), ParamStr(2), Port, ExpectAuthenticationRejection,
+      ExpectConsentRejection);
     WriteLn('LetsAssist MsQuic session integration tests: OK');
   except
     on E: Exception do

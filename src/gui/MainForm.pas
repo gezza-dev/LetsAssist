@@ -109,8 +109,6 @@ type
     ButtonAssistantControl: TButton;
     ButtonSendClipboard: TButton;
     CheckAutoAcceptConsent: TCheckBox;
-    EditCertificateSha1: TEdit;
-    EditExpectedSha256: TEdit;
     EditHost: TEdit;
     EditListenPort: TEdit;
     EditRemotePort: TEdit;
@@ -119,8 +117,6 @@ type
     EditTemporaryPassword: TEdit;
     GroupConnect: TGroupBox;
     GroupReceive: TGroupBox;
-    LabelCertificateSha1: TLabel;
-    LabelExpectedSha256: TLabel;
     LabelHost: TLabel;
     LabelListenPort: TLabel;
     LabelRemotePort: TLabel;
@@ -389,8 +385,8 @@ begin
     EditReceiverPassword.Text := FTemporaryPassword;
     ManagedCertificate := EnsureLetsAssistCertificate(FDeviceId);
     FCertificateSha1 := ManagedCertificate.Sha1;
-    EditCertificateSha1.Text := ManagedCertificate.Sha256;
-    FTransport := TMsQuicTransportWindows.Create(Self, LibraryName);
+    FTransport := TMsQuicTransportWindows.Create(Self, LibraryName,
+      FCertificateSha1);
     InputSender := TWindowsSendInputSender.Create;
     FInputInjector := TWindowsRemoteInputInjector.Create(InputSender);
     LocalName := UTF8String(GetEnvironmentVariable('COMPUTERNAME'));
@@ -408,7 +404,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.11 ready; LAN collaboration test mode loaded');
+      'LetsAssist 0.3.12 ready; TLS-OPAQUE channel binding loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -746,7 +742,7 @@ begin
       raise Exception.Create('Temporary password is not available');
     FSessionRole := urReceiver;
     FSession.Listen(ParsePort(EditListenPort.Text, 'Listen port'),
-      FCertificateSha1, FTemporaryPassword);
+      FTemporaryPassword);
   except
     on E: Exception do
     begin
@@ -877,7 +873,7 @@ begin
     FSessionRole := urAssistant;
     FSession.Connect(Trim(EditHost.Text),
       ParsePort(EditRemotePort.Text, 'Remote port'),
-      EditExpectedSha256.Text, EditTemporaryPassword.Text);
+      EditTemporaryPassword.Text);
     EditTemporaryPassword.Clear;
   except
     on E: Exception do

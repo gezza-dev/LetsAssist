@@ -231,6 +231,7 @@ procedure TestCanonicalAuthenticationContext;
 var
   AssistantContext: TBytes;
   AssistantNonce: TBytes;
+  CertificateFingerprint: TBytes;
   ReceiverContext: TBytes;
   ReceiverNonce: TBytes;
 begin
@@ -238,17 +239,49 @@ begin
   SetLength(AssistantNonce, LETSASSIST_AUTH_NONCE_SIZE);
   FillChar(ReceiverNonce[0], Length(ReceiverNonce), $11);
   FillChar(AssistantNonce[0], Length(AssistantNonce), $22);
+  SetLength(CertificateFingerprint,
+    LETSASSIST_AUTH_CHANNEL_BINDING_SIZE);
+  FillChar(CertificateFingerprint[0], Length(CertificateFingerprint), $33);
   ReceiverContext := BuildAuthenticationContext(arReceiver, 'receiver',
-    'assistant', ReceiverNonce, AssistantNonce, LETSASSIST_PROTOCOL_MAJOR,
-    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
+    'assistant', ReceiverNonce, AssistantNonce, CertificateFingerprint,
+    LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
+    LETSASSIST_PROTOCOL_PATCH);
   AssistantContext := BuildAuthenticationContext(arAssistant, 'assistant',
-    'receiver', AssistantNonce, ReceiverNonce, LETSASSIST_PROTOCOL_MAJOR,
-    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
+    'receiver', AssistantNonce, ReceiverNonce, CertificateFingerprint,
+    LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
+    LETSASSIST_PROTOCOL_PATCH);
   Check(Length(ReceiverContext) > 64, 'Authentication context is too short');
   Check(Length(ReceiverContext) = Length(AssistantContext),
     'Authentication contexts have different lengths');
   Check(CompareMem(@ReceiverContext[0], @AssistantContext[0],
     Length(ReceiverContext)), 'Authentication context is not canonical');
+end;
+
+procedure TestCertificateChannelBinding;
+var
+  BindingA: TBytes;
+  BindingB: TBytes;
+  ContextA: TBytes;
+  ContextB: TBytes;
+  LocalNonce: TBytes;
+  PeerNonce: TBytes;
+begin
+  SetLength(BindingA, LETSASSIST_AUTH_CHANNEL_BINDING_SIZE);
+  SetLength(BindingB, LETSASSIST_AUTH_CHANNEL_BINDING_SIZE);
+  FillChar(BindingA[0], Length(BindingA), $AA);
+  FillChar(BindingB[0], Length(BindingB), $BB);
+  SetLength(LocalNonce, LETSASSIST_AUTH_CONTEXT_NONCE_SIZE);
+  SetLength(PeerNonce, LETSASSIST_AUTH_CONTEXT_NONCE_SIZE);
+  FillChar(LocalNonce[0], Length(LocalNonce), $11);
+  FillChar(PeerNonce[0], Length(PeerNonce), $22);
+  ContextA := BuildAuthenticationContext(arReceiver, 'receiver', 'assistant',
+    LocalNonce, PeerNonce, BindingA, LETSASSIST_PROTOCOL_MAJOR,
+    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
+  ContextB := BuildAuthenticationContext(arReceiver, 'receiver', 'assistant',
+    LocalNonce, PeerNonce, BindingB, LETSASSIST_PROTOCOL_MAJOR,
+    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
+  Check(not CompareMem(@ContextA[0], @ContextB[0], Length(ContextA)),
+    'Certificate fingerprint did not change the authentication transcript');
 end;
 
 begin
@@ -259,6 +292,7 @@ begin
     TestAllMessages;
     TestClipboardValidation;
     TestCanonicalAuthenticationContext;
+    TestCertificateChannelBinding;
     WriteLn('LetsAssist protocol tests: OK');
   except
     on E: Exception do

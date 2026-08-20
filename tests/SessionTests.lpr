@@ -4,6 +4,7 @@ program SessionTests;
 {$interfaces corba}
 
 uses
+  LetsAssistAuthContext,
   LetsAssistCrypto,
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
@@ -17,6 +18,7 @@ type
 
   TMockTransport = class(TObject, ILetsAssistTransport)
   private
+    FChannelBindingByte: Byte;
     FDisconnected: Boolean;
     FObserver: ILetsAssistTransportObserver;
     FPeer: TMockTransport;
@@ -25,17 +27,19 @@ type
     FStopped: Boolean;
   public
     procedure SetObserver(AObserver: ILetsAssistTransportObserver);
-    procedure StartListener(APort: Word; const ACertificateSha1: string);
-    procedure Connect(const AHost: string; APort: Word;
-      const AExpectedCertificateSha256: string);
+    procedure StartListener(APort: Word);
+    procedure Connect(const AHost: string; APort: Word);
     procedure Send(const AData: TBytes);
     procedure SendFinal(const AData: TBytes);
     procedure Disconnect;
     procedure Stop;
     function State: TTransportState;
+    function AuthenticationChannelBinding: TBytes;
     procedure EmitConnected;
     procedure SetPeer(APeer: TMockTransport);
     property Disconnected: Boolean read FDisconnected;
+    property ChannelBindingByte: Byte read FChannelBindingByte
+      write FChannelBindingByte;
     property Sent: TByteArrayList read FSent;
     property Stopped: Boolean read FStopped;
   end;
@@ -100,14 +104,12 @@ begin
   FObserver := AObserver;
 end;
 
-procedure TMockTransport.StartListener(APort: Word;
-  const ACertificateSha1: string);
+procedure TMockTransport.StartListener(APort: Word);
 begin
   FState := tsListening;
 end;
 
-procedure TMockTransport.Connect(const AHost: string; APort: Word;
-  const AExpectedCertificateSha256: string);
+procedure TMockTransport.Connect(const AHost: string; APort: Word);
 begin
   FState := tsConnecting;
 end;
@@ -147,6 +149,19 @@ end;
 function TMockTransport.State: TTransportState;
 begin
   Result := FState;
+end;
+
+function TMockTransport.AuthenticationChannelBinding: TBytes;
+var
+  ByteValue: Byte;
+begin
+  Result := nil;
+  if FChannelBindingByte = 0 then
+    ByteValue := $11
+  else
+    ByteValue := FChannelBindingByte;
+  SetLength(Result, LETSASSIST_AUTH_CHANNEL_BINDING_SIZE);
+  FillChar(Result[0], Length(Result), ByteValue);
 end;
 
 procedure TMockTransport.EmitConnected;
@@ -250,11 +265,8 @@ procedure ConnectPair(AServerSession, AClientSession: TSessionController;
   AServerTransport, AClientTransport: TMockTransport;
   const AServerCode, AClientCode: string);
 begin
-  AServerSession.Listen(45820,
-    '0000000000000000000000000000000000000000', AServerCode);
-  AClientSession.Connect('127.0.0.1', 45820,
-    '0000000000000000000000000000000000000000000000000000000000000000',
-    AClientCode);
+  AServerSession.Listen(45820, AServerCode);
+  AClientSession.Connect('127.0.0.1', 45820, AClientCode);
   AServerTransport.EmitConnected;
   AClientTransport.EmitConnected;
 end;
@@ -558,6 +570,56 @@ begin
   end;
 end;
 
+procedure TestMismatchedTlsChannelBinding;
+const
+  TEMPORARY_PASSWORD = 'a1b2c3d4';
+var
+  ClientObserver: TMockSessionObserver;
+  ClientSession: TSessionController;
+  ClientTransport: TMockTransport;
+  Crypto: TOpaqueCryptoLibrary;
+  Logger: TNullLogger;
+  ServerObserver: TMockSessionObserver;
+  ServerSession: TSessionController;
+  ServerTransport: TMockTransport;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
+  Logger := TNullLogger.Create;
+  ServerTransport := TMockTransport.Create;
+  ClientTransport := TMockTransport.Create;
+  ServerTransport.ChannelBindingByte := $11;
+  ClientTransport.ChannelBindingByte := $22;
+  ServerTransport.SetPeer(ClientTransport);
+  ClientTransport.SetPeer(ServerTransport);
+  ServerObserver := TMockSessionObserver.Create;
+  ClientObserver := TMockSessionObserver.Create;
+  ServerSession := TSessionController.Create(ServerTransport, Logger,
+    'receiver', Crypto);
+  ClientSession := TSessionController.Create(ClientTransport, Logger,
+    'assistant', Crypto);
+  try
+    ServerSession.SetObserver(ServerObserver);
+    ClientSession.SetObserver(ClientObserver);
+    ConnectPair(ServerSession, ClientSession, ServerTransport,
+      ClientTransport, TEMPORARY_PASSWORD, TEMPORARY_PASSWORD);
+    Check(ClientObserver.State = ssFailed,
+      'Mismatched TLS channel binding was not rejected');
+    Check(ClientTransport.Disconnected,
+      'TLS channel-binding rejection did not disconnect the assistant');
+    Check(ServerObserver.State <> ssReady,
+      'Receiver became ready after TLS channel-binding mismatch');
+  finally
+    ClientSession.Free;
+    ServerSession.Free;
+    ClientObserver.Free;
+    ServerObserver.Free;
+    ClientTransport.Free;
+    ServerTransport.Free;
+    Logger.Free;
+    Crypto.Free;
+  end;
+end;
+
 procedure TestReceiverStopListening;
 var
   Crypto: TOpaqueCryptoLibrary;
@@ -573,8 +635,7 @@ begin
   Session := TSessionController.Create(Transport, Logger, 'receiver', Crypto);
   try
     Session.SetObserver(Observer);
-    Session.Listen(45820, '0000000000000000000000000000000000000000',
-      'a1b2c3d4');
+    Session.Listen(45820, 'a1b2c3d4');
     Check(Observer.State = ssListening, 'Receiver did not start listening');
     Session.StopListening;
     Check(Transport.Stopped, 'Stop listening did not stop the transport');
@@ -593,6 +654,7 @@ begin
     TestAuthenticatedNegotiationAndHeartbeat;
     TestConsentDenied;
     TestWrongTemporaryPassword;
+    TestMismatchedTlsChannelBinding;
     TestReceiverStopListening;
     WriteLn('LetsAssist authenticated session tests: OK');
   except

@@ -85,11 +85,10 @@ type
       AInputInjector: IRemoteInputInjector = nil);
     destructor Destroy; override;
     procedure SetObserver(AObserver: ILetsAssistSessionObserver);
-    procedure Listen(APort: Word; const ACertificateSha1,
-      ATemporaryPassword: string);
+    procedure Listen(APort: Word; const ATemporaryPassword: string);
     procedure StopListening;
     procedure Connect(const AHost: string; APort: Word;
-      const AExpectedCertificateSha256, ATemporaryPassword: string);
+      const ATemporaryPassword: string);
     procedure Ping(ANonce: QWord);
     procedure Disconnect(const AReason: UTF8String);
     procedure DenyConsent(const AReason: UTF8String);
@@ -317,7 +316,7 @@ begin
 end;
 
 procedure TSessionController.Listen(APort: Word;
-  const ACertificateSha1, ATemporaryPassword: string);
+  const ATemporaryPassword: string);
 var
   Identity: TBytes;
 begin
@@ -334,7 +333,7 @@ begin
     SecureClearBytes(FTemporaryPassword);
   end;
   SetState(ssListening, Format('UDP port %d', [APort]));
-  FTransport.StartListener(APort, ACertificateSha1);
+  FTransport.StartListener(APort);
 end;
 
 procedure TSessionController.StopListening;
@@ -345,7 +344,7 @@ begin
 end;
 
 procedure TSessionController.Connect(const AHost: string; APort: Word;
-  const AExpectedCertificateSha256, ATemporaryPassword: string);
+  const ATemporaryPassword: string);
 begin
   ResetAuthentication;
   FDecoder.Clear;
@@ -353,7 +352,7 @@ begin
   FTemporaryPassword := CodeBytes(ATemporaryPassword);
   FLocalNonce := FCrypto.RandomBytes(LETSASSIST_AUTH_NONCE_SIZE);
   SetState(ssConnecting, Format('%s:%d', [AHost, APort]));
-  FTransport.Connect(AHost, APort, AExpectedCertificateSha256);
+  FTransport.Connect(AHost, APort);
 end;
 
 procedure TSessionController.StartNegotiation;
@@ -367,6 +366,7 @@ end;
 
 procedure TSessionController.TryStartAuthentication;
 var
+  CertificateBinding: TBytes;
   Request: TBytes;
   ServerIdentity: TBytes;
 begin
@@ -375,9 +375,15 @@ begin
     Exit;
   if Length(FAuthenticationContext) > 0 then
     Exit;
-  FAuthenticationContext := BuildAuthenticationContext(FRole, FLocalName,
-    FPeerName, FLocalNonce, FPeerNonce, LETSASSIST_PROTOCOL_MAJOR,
-    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
+  CertificateBinding := FTransport.AuthenticationChannelBinding;
+  try
+    FAuthenticationContext := BuildAuthenticationContext(FRole, FLocalName,
+      FPeerName, FLocalNonce, FPeerNonce, CertificateBinding,
+      LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
+      LETSASSIST_PROTOCOL_PATCH);
+  finally
+    SecureClearBytes(CertificateBinding);
+  end;
   SetState(ssAuthenticating, 'Authenticating the temporary password');
   if FRole = arAssistant then
   begin
