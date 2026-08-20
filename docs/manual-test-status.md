@@ -21,6 +21,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-20 | 0.3.11 | Passed | Automatic certificate creation and reuse, stable fingerprint, QUIC/TLS connection, complete collaboration regression, and fingerprint-mismatch rejection |
 | 2026-08-20 | 0.3.12 | Passed | Password-authenticated TLS channel binding, fingerprint-free GUI workflow, complete collaboration regression, and wrong-password rejection |
 | 2026-08-20 | 0.3.13 | Passed | Authenticated directional capability negotiation, video, remote input, clipboard, heartbeat, disconnect, and wrong-password rejection |
+| 2026-08-20 | 0.3.14 | Passed | Unambiguous 35-symbol temporary-password generation, local rejection of lowercase l, and complete collaboration regression |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -93,3 +94,7 @@ complete collaboration path, and rejection of a deliberately incorrect password.
 Baseline `0.3.13` authenticates directional screen, remote-input, and clipboard capabilities in the
 OPAQUE transcript. The two-peer test confirmed the expected receiver and assistant capability sets,
 the complete gated collaboration path, and wrong-password rejection.
+
+Baseline `0.3.14` removes lowercase `l` from temporary-password generation and validation. The
+two-peer test confirmed changing per-run passwords without that ambiguous character, local rejection
+of an invalid password containing `l`, and the complete collaboration path.

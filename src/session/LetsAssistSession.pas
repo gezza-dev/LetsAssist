@@ -7,6 +7,7 @@ interface
 
 uses
   LetsAssistAuthContext,
+  LetsAssistAuthenticationThrottle,
   LetsAssistCrypto,
   LetsAssistInputProtocol,
   LetsAssistLog,
@@ -40,6 +41,7 @@ type
   private
     FDecoder: TProtocolDecoder;
     FAuthenticationContext: TBytes;
+    FAuthenticationThrottle: TAuthenticationThrottle;
     FClientLogin: TOpaqueClientLogin;
     FConsentRequestReceived: Boolean;
     FControlGranted: Boolean;
@@ -63,6 +65,8 @@ type
     FPeerVersionReceived: Boolean;
     FPeerVideoReceiveReady: Boolean;
     FRole: TAuthenticationRole;
+    FReceiverAuthenticationCompleted: Boolean;
+    FReceiverAttemptRecorded: Boolean;
     FServer: TOpaqueServer;
     FServerLogin: TOpaqueServerLogin;
     FSessionKey: TBytes;
@@ -77,6 +81,7 @@ type
     procedure HandleFrame(const AFrame: TProtocolFrame);
     procedure NotifyMessage(AMessageType: TMessageType;
       const ADetail: string);
+    procedure RecordIncompleteReceiverAuthentication;
     procedure ResetAuthentication;
     procedure SetReady;
     procedure SetState(AState: TSessionState; const ADetail: string);
@@ -116,6 +121,8 @@ type
     function CanRequestControl: Boolean;
     function CanReceiveRemoteInput: Boolean;
     function CanSendRemoteInput: Boolean;
+    function AuthenticationFailureCount: Cardinal;
+    function AuthenticationRetryDelayMs: QWord;
     function IsControlRequestPending: Boolean;
     function LocalCapabilities: TSessionCapabilities;
     function PeerCapabilities: TSessionCapabilities;
@@ -143,6 +150,7 @@ begin
   if not Assigned(ACrypto) then
     raise EArgumentNilException.Create('OPAQUE crypto provider is required');
   FCrypto := ACrypto;
+  FAuthenticationThrottle := TAuthenticationThrottle.Create;
   FLogger := ALogger;
   FLocalName := ALocalName;
   FDecoder := TProtocolDecoder.Create;
@@ -158,6 +166,7 @@ begin
   FTransport.SetObserver(nil);
   FTransport.Stop;
   ResetAuthentication;
+  FAuthenticationThrottle.Free;
   FInputSequenceValidator.Free;
   FDecoder.Free;
   inherited Destroy;
@@ -222,6 +231,24 @@ begin
   FControlGranted := False;
   FControlRequestReceived := False;
   FControlRequestSent := False;
+  FReceiverAuthenticationCompleted := False;
+  FReceiverAttemptRecorded := False;
+end;
+
+procedure TSessionController.RecordIncompleteReceiverAuthentication;
+var
+  RetryDelayMs: QWord;
+begin
+  if (FRole <> arReceiver) or FReceiverAuthenticationCompleted or
+    FReceiverAttemptRecorded then
+    Exit;
+  FAuthenticationThrottle.RecordFailure(GetTickCount64);
+  FReceiverAttemptRecorded := True;
+  RetryDelayMs := FAuthenticationThrottle.RemainingDelayMs(GetTickCount64);
+  if Assigned(FLogger) then
+    FLogger.Log(llWarning, Format(
+      'Incomplete authentication attempt; receiver retry delayed by %d ms',
+      [RetryDelayMs]));
 end;
 
 procedure TSessionController.DisableInputInjector;
@@ -301,6 +328,7 @@ end;
 
 procedure TSessionController.AuthenticationFailed(const ADetail: string);
 begin
+  RecordIncompleteReceiverAuthentication;
   SecureClearBytes(FTemporaryPassword);
   SecureClearBytes(FSessionKey);
   SetState(ssFailed, ADetail);
@@ -342,7 +370,13 @@ procedure TSessionController.Listen(APort: Word;
   const ATemporaryPassword: string);
 var
   Identity: TBytes;
+  RetryDelayMs: QWord;
 begin
+  RetryDelayMs := AuthenticationRetryDelayMs;
+  if RetryDelayMs > 0 then
+    raise EAuthenticationThrottled.CreateFmt(
+      'Authentication retry delayed for %d more second(s)',
+      [(RetryDelayMs + 999) div 1000]);
   ResetAuthentication;
   FDecoder.Clear;
   FRole := arReceiver;
@@ -738,6 +772,8 @@ begin
         AuthPayload := DecodeAuthenticationPayload(AFrame);
         try
           FSessionKey := FServerLogin.Finish(AuthPayload);
+          FReceiverAuthenticationCompleted := True;
+          FAuthenticationThrottle.RecordSuccess;
           NotifyMessage(mtOpaqueCredentialFinalization,
             Format('%d-byte authentication message', [Length(AuthPayload)]));
           FServerLogin.Free;
@@ -894,6 +930,9 @@ begin
   case AState of
     tsIdle:
       begin
+        if FState in [ssNegotiating, ssAuthenticating, ssDisconnecting,
+          ssFailed] then
+          RecordIncompleteReceiverAuthentication;
         ResetAuthentication;
         SetState(ssIdle, ADetail);
       end;
@@ -936,6 +975,16 @@ end;
 function TSessionController.State: TSessionState;
 begin
   Result := FState;
+end;
+
+function TSessionController.AuthenticationFailureCount: Cardinal;
+begin
+  Result := FAuthenticationThrottle.FailureCount;
+end;
+
+function TSessionController.AuthenticationRetryDelayMs: QWord;
+begin
+  Result := FAuthenticationThrottle.RemainingDelayMs(GetTickCount64);
 end;
 
 function SessionStateName(AState: TSessionState): string;

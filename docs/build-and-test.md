@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.14
+# Build and test LetsAssist 0.3.15
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.14` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.15` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
@@ -54,6 +54,8 @@ The suite verifies:
   and feature gates for unavailable peer functions;
 - `HELLO`, `PROTOCOL_VERSION`, `SESSION_CAPABILITIES`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
 - OPAQUE authentication over QUIC, including wrong-password rejection;
+- deterministic progressive authentication delays, bounded failure counts, successful-authentication
+  reset, and rejection of immediate receiver relisten over the real QUIC integration;
 - random nine-digit device-ID and eight-character temporary-password generation, validation, and
   persistent identity-file reload/rejection behavior, including exclusion of lowercase `l` from 2,048
   generated password samples;
@@ -129,54 +131,62 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    administrator access, or certificate file is required.
 3. Note **Your ID** and **Temporary password**. Communicate the temporary password through a trusted
    out-of-band channel. No certificate value or private key must be copied.
-4. Close
-   and reopen the application once: verify that the nine-digit ID remains unchanged and the
+4. Close and reopen the application once: verify that the nine-digit ID remains unchanged and the
    eight-character lowercase alphanumeric password changes and never contains lowercase `l`. The ID is
    currently display-only; do not enter it on the assistant. Keep UDP port `45820`, select
    **Start listening**, and communicate the
    temporary password through the trusted out-of-band channel. Before a peer connects,
    **Stop listening** must close the listener and return the application to `Idle` without changing
    either displayed value.
-5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, and temporary password,
-   then select **Connect**. Verify that no certificate fingerprint field is present.
+5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, and a valid-format but
+   incorrect password such as `z9y8x7w6`, then select **Connect**. Verify that the assistant rejects the
+   password and the receiver's **Start listening** button displays a two-second retry countdown. After
+   the countdown, start listening and repeat the incorrect attempt; verify that the second countdown is
+   five seconds. The UI must remain responsive throughout and neither peer may reach `Ready`.
+6. Start listening again after the countdown. On the connecting computer, enter the receiver's IPv4
+   address, port `45820`, and actual temporary password, then select **Connect**. Verify that no
+   certificate fingerprint field is present.
    Both logs must contain `SESSION_CAPABILITIES` before OPAQUE authentication succeeds.
-6. Leave **Test mode: automatically accept authenticated connections** selected. Verify the warning
+7. Leave **Test mode: automatically accept authenticated connections** selected. Verify the warning
    `TEST MODE` and that both peers reach `Ready` without pressing **Accept**. Clear the option only when
    manually testing Accept/Reject behavior.
-7. Verify that the assistant logs `VIDEO_RECEIVE_READY`, the receiver logs `Screen video started at
+8. Verify that the assistant logs `VIDEO_RECEIVE_READY`, the receiver logs `Screen video started at
    10 FPS`, and the assistant preview displays the receiver's primary screen. Move and scroll a window
    continuously and verify that the preview remains readable, responsive, correctly oriented, and
    proportional while `PING`/`PONG` continues. Let the session run for at least 60 seconds and retain
    the periodic `Video latency` and `Video display queue` lines. Verify that delay does not grow
    continuously, stale-frame counters do not grow steadily, and QUIC pending bytes return toward zero.
-8. Open Notepad on the receiver. On the assistant select **Request control**. In test mode the receiver
+9. Open Notepad on the receiver. On the assistant select **Request control**. In test mode the receiver
    grants the authenticated request automatically. Move and click inside the remote preview, then type
    a short harmless test string. Verify pointer, buttons, wheel, Shift, and Caps Lock on the receiver.
    Select **Disable control** on the receiver and verify immediately that preview input has no effect.
-9. Request control again and open Task Manager on the receiver. Verify the receiver logs the Windows
+10. Request control again and open Task Manager on the receiver. Verify the receiver logs the Windows
    privilege-boundary warning. Input may be blocked while the elevated window has focus; close Task
    Manager locally and verify that ordinary remote input resumes without another control request.
-10. Select **Stop control** on the assistant and verify the same immediate
+11. Select **Stop control** on the assistant and verify the same immediate
    revocation. Input is captured only after clicking inside the displayed preview image.
-11. Request control again, put LetsAssist behind another ordinary application on either peer, and
+12. Request control again, put LetsAssist behind another ordinary application on either peer, and
    press **Ctrl+Alt+Shift+F12** on that peer. Verify that both peers report `CONTROL_REVOKED`, remote
    input stops immediately, and video, clipboard, and `PING`/`PONG` continue without disconnecting.
-12. Put a short text containing an accented character and a line break in the assistant clipboard,
+13. Put a short text containing an accented character and a line break in the assistant clipboard,
    select **Send clipboard text**, and paste on the receiver to verify an exact match. Repeat from
    receiver to assistant. Verify that logs contain byte counts only and never the transferred text.
-13. Repeat the connection and select **Reject** on the receiving computer. Verify that the assistant
+14. Repeat the connection and select **Reject** on the receiving computer. Verify that the assistant
    logs `CONSENT_DENIED`, neither peer reaches `Ready`, and both return to `Idle`. An unanswered prompt
    is rejected automatically after 60 seconds.
-14. Establish and accept another connection, select **Disconnect** on the assistant, and verify that
+15. Establish and accept another connection, select **Disconnect** on the assistant, and verify that
    the peer logs `DISCONNECT` before both return to `Idle`. The receiver must not report a frame-sink
    shutdown failure.
+16. Start listening once more and make one final incorrect-password attempt. Verify that the countdown
+   is back to two seconds, confirming that the earlier successful authentication reset the receiver's
+   failure counter.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.14 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.15 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -188,7 +198,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.14 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.15 QUIC development'
 ```
 
 ## Current limitations

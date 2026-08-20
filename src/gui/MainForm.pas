@@ -404,7 +404,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.14 ready; unambiguous temporary-password alphabet loaded');
+      'LetsAssist 0.3.15 ready; receiver authentication retry throttle loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -430,10 +430,10 @@ begin
   StopVideoSession(False);
   if Assigned(FSession) then
     FSession.SetObserver(nil);
-  FSession.Free;
+  FreeAndNil(FSession);
   FInputInjector := nil;
-  FTransport.Free;
-  FCrypto.Free;
+  FreeAndNil(FTransport);
+  FreeAndNil(FCrypto);
   EditReceiverPassword.Clear;
   EditTemporaryPassword.Clear;
   if FTemporaryPassword <> '' then
@@ -1204,12 +1204,23 @@ end;
 procedure TLetsAssistMainForm.UpdateButtons;
 var
   Available: Boolean;
+  RetryDelayMs: QWord;
 begin
   Available := Assigned(FSession);
+  if Available then
+    RetryDelayMs := FSession.AuthenticationRetryDelayMs
+  else
+    RetryDelayMs := 0;
   ButtonAcceptConsent.Enabled := Available and
     not CheckAutoAcceptConsent.Checked and (FSessionRole = urReceiver) and
     FSession.CanGrantConsent;
-  ButtonListen.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
+  ButtonListen.Enabled := Available and (RetryDelayMs = 0) and
+    (FSessionState in [ssIdle, ssFailed]);
+  if RetryDelayMs > 0 then
+    ButtonListen.Caption := Format('Retry in %d s',
+      [(RetryDelayMs + 999) div 1000])
+  else
+    ButtonListen.Caption := 'Start listening';
   ButtonStopListening.Enabled := Available and
     (FSessionRole = urReceiver) and (FSessionState = ssListening);
   ButtonTestCapture.Enabled := Assigned(FCaptureWorker) or

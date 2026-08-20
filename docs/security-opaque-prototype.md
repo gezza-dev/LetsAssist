@@ -2,17 +2,18 @@
 
 ## Status and scope
 
-The OPAQUE wrapper is integrated into the private `0.3.14` LAN prototype through a small Pascal facade.
+The OPAQUE wrapper is integrated into the private `0.3.15` LAN prototype through a small Pascal facade.
 The receiver certificate fingerprint is part of the authenticated OPAQUE transcript, and successful
 temporary-password authentication is required before the session reaches `Ready`.
 
-The private `0.3.14` baseline uses an eight-character password from `a-k`, `m-z`, and `0-9` (about 41
+The private `0.3.15` baseline uses an eight-character password from `a-k`, `m-z`, and `0-9` (about 41
 bits of search space). The ambiguous lowercase `l` is neither generated nor accepted. The baseline
 enables a visible automatic-consent option by default. OPAQUE prevents the password from being
-transmitted directly, but it does not replace online attempt throttling or local consent. Before any
-public or Internet-facing build, add bounded attempts, per-ID and per-source throttling, abuse
-monitoring, and require explicit local consent. The separate nine-digit device ID is public local
-metadata and never enters OPAQUE.
+transmitted directly. The receiver now limits consecutive authentication handshakes that end before
+OPAQUE verification completes, using process-local progressive delays of 2, 5, 15, 30, and at most
+60 seconds. A completed authentication resets the counter. Before any public or Internet-facing build,
+add durable per-ID and per-source throttling, abuse monitoring, and require explicit local consent.
+The separate nine-digit device ID is public local metadata and never enters OPAQUE.
 
 The prototype uses `opaque-ke` `4.0.1`, pinned by `native/crypto/Cargo.lock` and
 `dependencies/opaque-ke.lock.json`, with:
@@ -33,7 +34,7 @@ bytes, an ephemeral receiver credential, client/server login, 64-byte session-ke
 buffer destruction, and single-use login states.
 
 The server identity is included in OPAQUE identifiers. A caller-supplied session context is included
-in the authenticated key exchange on both peers. Protocol `0.3.14` constructs that context from a
+in the authenticated key exchange on both peers. Protocol `0.3.15` constructs that context from a
 canonical transcript containing the protocol version, receiver certificate SHA-256, role assignment,
 peer names, fresh nonces, and both directional capability sets. Tests verify that both roles produce
 identical bytes and that certificate, capability, or other transcript mismatches are rejected.

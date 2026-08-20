@@ -5,6 +5,7 @@ program SessionTests;
 
 uses
   LetsAssistAuthContext,
+  LetsAssistAuthenticationThrottle,
   LetsAssistCrypto,
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
@@ -100,6 +101,45 @@ procedure Check(ACondition: Boolean; const AMessage: string);
 begin
   if not ACondition then
     raise Exception.Create(AMessage);
+end;
+
+procedure TestAuthenticationThrottle;
+const
+  EXPECTED_DELAYS_MS: array[1..AUTHENTICATION_FAILURE_LIMIT] of QWord =
+    (2000, 5000, 15000, 30000, 60000);
+var
+  Failure: Cardinal;
+  Throttle: TAuthenticationThrottle;
+begin
+  Throttle := TAuthenticationThrottle.Create;
+  try
+    Check(Throttle.CanAttempt(1000),
+      'New authentication throttle rejected an attempt');
+    for Failure := 1 to AUTHENTICATION_FAILURE_LIMIT do
+    begin
+      Throttle.RecordFailure(1000);
+      Check(Throttle.FailureCount = Failure,
+        'Authentication failure count mismatch');
+      Check(not Throttle.CanAttempt(1000),
+        'Authentication throttle did not block a repeated attempt');
+      Check(Throttle.RemainingDelayMs(1000) = EXPECTED_DELAYS_MS[Failure],
+        'Authentication throttle progressive delay mismatch');
+    end;
+    Check(Throttle.RemainingDelayMs(1000) = 60000,
+      'Authentication throttle maximum delay mismatch');
+    Throttle.RecordFailure(1000);
+    Check(Throttle.FailureCount = AUTHENTICATION_FAILURE_LIMIT,
+      'Authentication failure count exceeded its bound');
+    Check(Throttle.RemainingDelayMs(1000) = 60000,
+      'Authentication throttle did not retain its maximum delay');
+    Check(Throttle.CanAttempt(61000),
+      'Authentication throttle did not expire its maximum delay');
+    Throttle.RecordSuccess;
+    Check((Throttle.FailureCount = 0) and Throttle.CanAttempt(1000),
+      'Authentication success did not reset the throttle');
+  finally
+    Throttle.Free;
+  end;
 end;
 
 procedure TMockTransport.SetObserver(AObserver: ILetsAssistTransportObserver);
@@ -479,6 +519,10 @@ begin
       'Receiver disconnect did not close the transport');
     Check(ClientObserver.State = ssDisconnecting,
       'Peer DISCONNECT did not start graceful shutdown');
+    ServerSession.TransportStateChanged(tsIdle,
+      'mock authenticated session closed');
+    Check(ServerSession.AuthenticationFailureCount = 0,
+      'Completed authentication was counted as a failed attempt');
   finally
     ClientSession.Free;
     ServerSession.Free;
@@ -558,6 +602,7 @@ var
   ServerObserver: TMockSessionObserver;
   ServerSession: TSessionController;
   ServerTransport: TMockTransport;
+  Throttled: Boolean;
 begin
   Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
   Logger := TNullLogger.Create;
@@ -582,6 +627,21 @@ begin
       'Rejected assistant transport was not disconnected');
     Check(ServerObserver.State <> ssReady,
       'Receiver became ready after wrong temporary password');
+    ServerSession.TransportStateChanged(tsIdle,
+      'mock peer closed before authentication');
+    Check(ServerSession.AuthenticationFailureCount = 1,
+      'Receiver did not count an incomplete authentication attempt');
+    Check(ServerSession.AuthenticationRetryDelayMs > 0,
+      'Receiver did not apply an authentication retry delay');
+    Throttled := False;
+    try
+      ServerSession.Listen(45820, 'a1b2c3d4');
+    except
+      on E: EAuthenticationThrottled do
+        Throttled := True;
+    end;
+    Check(Throttled,
+      'Receiver accepted an immediate authentication retry');
   finally
     ClientSession.Free;
     ServerSession.Free;
@@ -788,6 +848,8 @@ end;
 
 begin
   try
+    TestAuthenticationThrottle;
+    WriteLn('LetsAssist authentication throttle tests: OK');
     TestAuthenticatedNegotiationAndHeartbeat;
     TestConsentDenied;
     TestWrongTemporaryPassword;

@@ -4,6 +4,7 @@ program MsQuicSessionIntegrationTests;
 {$interfaces corba}
 
 uses
+  LetsAssistAuthenticationThrottle,
   LetsAssistCrypto,
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
@@ -395,6 +396,7 @@ var
   VideoIndex: Integer;
   VideoWireSink: IVideoWireSink;
   WaitStarted: QWord;
+  Throttled: Boolean;
 begin
   ServerLogger := TConsoleLogger.Create;
   ClientLogger := TConsoleLogger.Create;
@@ -442,6 +444,24 @@ begin
     begin
       ClientObserver.WaitFailed('client');
       WriteLn('Wrong OPAQUE temporary password rejected: OK');
+      ServerObserver.WaitIdle('server');
+      if ServerSession.AuthenticationFailureCount <> 1 then
+        raise Exception.Create(
+          'Receiver did not count the incomplete authentication attempt');
+      if ServerSession.AuthenticationRetryDelayMs = 0 then
+        raise Exception.Create(
+          'Receiver did not delay the authentication retry');
+      Throttled := False;
+      try
+        ServerSession.Listen(APort, CORRECT_TEMPORARY_PASSWORD);
+      except
+        on E: EAuthenticationThrottled do
+          Throttled := True;
+      end;
+      if not Throttled then
+        raise Exception.Create(
+          'Receiver accepted an immediate authentication retry');
+      WriteLn('Receiver authentication retry throttle: OK');
       Exit;
     end;
     ServerObserver.WaitConsentRequest;
