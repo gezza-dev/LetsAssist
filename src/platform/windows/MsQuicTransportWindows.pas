@@ -90,7 +90,7 @@ uses
   WindowsCertificate;
 
 const
-  ALPN_VALUE = 'letsassist-0.3.2';
+  ALPN_VALUE = 'letsassist-0.3.3';
   HANDSHAKE_TIMEOUT_MS = 10000;
   IDLE_TIMEOUT_MS = 30000;
   SHUTDOWN_WAIT_MS = 5000;

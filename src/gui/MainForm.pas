@@ -305,7 +305,7 @@ begin
       FCrypto, FTransport);
     FSession.SetObserver(Self);
     Log(llInfo,
-      'LetsAssist 0.3.2 ready; diagnostic LAN video test mode loaded');
+      'LetsAssist 0.3.3 ready; control-permission foundation loaded');
   except
     on E: Exception do
       Log(llError, E.Message);

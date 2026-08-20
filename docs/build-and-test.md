@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.2
+# Build and test LetsAssist 0.3.3
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.2` message types, and invalid magic;
+- protocol framing, partial input, all `0.3.3` message types, and invalid magic;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
@@ -68,6 +68,7 @@ The suite verifies:
 - real Windows screen capture through adaptive resize, Media Foundation encoding, and `LAV1` framing;
 - video wire known vector, fragmented/coalesced parsing, stream state, sequence, and malformed input;
 - inactive remote-input record vectors, round trips, field limits, malformed input, and sequence rejection;
+- Windows pointer/HID-to-`SendInput` mapping and held-input release through a non-injecting mock sender;
 - local primary-monitor BGRA dimensions, stride, byte count, timestamps, and cleanup;
 - Lazarus GUI startup and clean shutdown;
 - isolated OPAQUE correct/wrong-password behavior, shared keys, single-use state, Rust linting and
@@ -144,7 +145,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.2 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.3 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -156,7 +157,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.2 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.3 QUIC development'
 ```
 
 ## Current limitations

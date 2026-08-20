@@ -319,6 +319,28 @@ begin
     Check(Assigned(ClientVideo.Observer),
       'Ready assistant did not enable video receive');
 
+    Check(not ClientSession.CanSendRemoteInput and
+      not ServerSession.CanReceiveRemoteInput,
+      'Remote input was enabled without a permission request');
+    ClientSession.RequestControl;
+    Check(ServerSession.CanGrantControl,
+      'Receiver did not expose the authenticated control request');
+    ServerSession.GrantControl;
+    Check(ClientSession.CanSendRemoteInput and
+      ServerSession.CanReceiveRemoteInput,
+      'Control grant did not enable both session endpoints');
+    ClientSession.RevokeControl('Assistant stopped control');
+    Check(not ClientSession.CanSendRemoteInput and
+      not ServerSession.CanReceiveRemoteInput,
+      'Assistant control revocation did not disable both endpoints');
+    ClientSession.RequestControl;
+    Check(ServerSession.CanGrantControl,
+      'Second control request was not exposed');
+    ServerSession.DenyControl('Receiver denied control');
+    Check(not ClientSession.CanSendRemoteInput and
+      not ServerSession.CanReceiveRemoteInput,
+      'Control denial enabled remote input');
+
     ClientSession.Ping(84);
     Check(ClientObserver.LastMessage = mtPong, 'PONG was not observed');
     Check(ClientObserver.LastMessageDetail = '84',

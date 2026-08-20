@@ -10,7 +10,7 @@ uses
 const
   LETSASSIST_PROTOCOL_MAJOR = 0;
   LETSASSIST_PROTOCOL_MINOR = 3;
-  LETSASSIST_PROTOCOL_PATCH = 2;
+  LETSASSIST_PROTOCOL_PATCH = 3;
   LETSASSIST_FRAME_HEADER_SIZE = 12;
   LETSASSIST_MAX_PAYLOAD_SIZE = 64 * 1024;
   LETSASSIST_AUTH_NONCE_SIZE = 32;
@@ -33,7 +33,11 @@ type
     mtConsentRequest = 11,
     mtConsentGranted = 12,
     mtConsentDenied = 13,
-    mtVideoReceiveReady = 14
+    mtVideoReceiveReady = 14,
+    mtControlRequest = 15,
+    mtControlGranted = 16,
+    mtControlDenied = 17,
+    mtControlRevoked = 18
   );
 
   TProtocolVersion = record
@@ -77,6 +81,9 @@ function DecodeAuthenticationPayload(const AFrame: TProtocolFrame): TBytes;
 function DecodeConsentReason(const AFrame: TProtocolFrame): UTF8String;
 function EncodeVideoControlMessage(AMessageType: TMessageType): TBytes;
 procedure DecodeVideoControlMessage(const AFrame: TProtocolFrame);
+function EncodeControlPermissionMessage(AMessageType: TMessageType;
+  const AReason: UTF8String = ''): TBytes;
+function DecodeControlPermissionReason(const AFrame: TProtocolFrame): UTF8String;
 function MessageTypeName(AMessageType: TMessageType): string;
 
 implementation
@@ -376,6 +383,46 @@ begin
     raise EProtocolError.Create('Video control message payload must be empty');
 end;
 
+function EncodeControlPermissionMessage(AMessageType: TMessageType;
+  const AReason: UTF8String): TBytes;
+begin
+  if AMessageType in [mtControlRequest, mtControlGranted] then
+  begin
+    if Length(AReason) <> 0 then
+      raise EProtocolError.Create(
+        'Control request/grant payload must be empty');
+    Result := EncodeFrame(AMessageType, nil);
+  end
+  else if AMessageType in [mtControlDenied, mtControlRevoked] then
+  begin
+    if Length(AReason) > 256 then
+      raise EProtocolError.Create('Control permission reason is too long');
+    Result := EncodeTextMessage(AMessageType, AReason);
+  end
+  else
+    raise EProtocolError.Create('Message is not a control permission message');
+end;
+
+function DecodeControlPermissionReason(
+  const AFrame: TProtocolFrame): UTF8String;
+begin
+  if AFrame.MessageType in [mtControlRequest, mtControlGranted] then
+  begin
+    if Length(AFrame.Payload) <> 0 then
+      raise EProtocolError.Create(
+        'Control request/grant payload must be empty');
+    Result := '';
+  end
+  else if AFrame.MessageType in [mtControlDenied, mtControlRevoked] then
+  begin
+    if Length(AFrame.Payload) > 256 then
+      raise EProtocolError.Create('Control permission reason is too long');
+    Result := DecodeTextPayload(AFrame);
+  end
+  else
+    raise EProtocolError.Create('Frame is not a control permission message');
+end;
+
 function MessageTypeName(AMessageType: TMessageType): string;
 begin
   case AMessageType of
@@ -407,6 +454,14 @@ begin
       Result := 'CONSENT_DENIED';
     mtVideoReceiveReady:
       Result := 'VIDEO_RECEIVE_READY';
+    mtControlRequest:
+      Result := 'CONTROL_REQUEST';
+    mtControlGranted:
+      Result := 'CONTROL_GRANTED';
+    mtControlDenied:
+      Result := 'CONTROL_DENIED';
+    mtControlRevoked:
+      Result := 'CONTROL_REVOKED';
   end;
 end;
 

@@ -155,6 +155,30 @@ begin
     Decoder.Append(Encoded);
     Check(Decoder.TryReadFrame(Frame), 'VIDEO_RECEIVE_READY frame missing');
     DecodeVideoControlMessage(Frame);
+
+    Encoded := EncodeControlPermissionMessage(mtControlRequest);
+    Decoder.Append(Encoded);
+    Check(Decoder.TryReadFrame(Frame), 'CONTROL_REQUEST frame missing');
+    Check(DecodeControlPermissionReason(Frame) = '',
+      'CONTROL_REQUEST payload is not empty');
+
+    Encoded := EncodeControlPermissionMessage(mtControlGranted);
+    Decoder.Append(Encoded);
+    Check(Decoder.TryReadFrame(Frame), 'CONTROL_GRANTED frame missing');
+    Check(DecodeControlPermissionReason(Frame) = '',
+      'CONTROL_GRANTED payload is not empty');
+
+    Encoded := EncodeControlPermissionMessage(mtControlDenied, 'test denial');
+    Decoder.Append(Encoded);
+    Check(Decoder.TryReadFrame(Frame), 'CONTROL_DENIED frame missing');
+    Check(DecodeControlPermissionReason(Frame) = 'test denial',
+      'CONTROL_DENIED reason mismatch');
+
+    Encoded := EncodeControlPermissionMessage(mtControlRevoked, 'test stop');
+    Decoder.Append(Encoded);
+    Check(Decoder.TryReadFrame(Frame), 'CONTROL_REVOKED frame missing');
+    Check(DecodeControlPermissionReason(Frame) = 'test stop',
+      'CONTROL_REVOKED reason mismatch');
   finally
     Decoder.Free;
   end;

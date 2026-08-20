@@ -23,5 +23,17 @@ New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
 if ($LASTEXITCODE -ne 0) {
     throw 'InputProtocolTests build failed.'
 }
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\input')" `
+    "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\WindowsRemoteInputTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'WindowsRemoteInputTests build failed.'
+}
 
 Write-Host "Remote input protocol artifacts built in $binaryRoot"

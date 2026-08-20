@@ -16,7 +16,10 @@ types, actions, buttons, invalid field combinations, zero or excessive wheel del
 usages, and records whose size is not exactly 32 bytes. A separate state validator rejects gaps,
 duplicates, and reordering.
 
-Before this protocol can carry live events, the session layer must add explicit authenticated control
-permission and revocation messages. The receiver-side injector must start disabled, release any held
-buttons or keys when disabled or disconnected, and keep all Windows-specific conversion and
-`SendInput` calls outside common units.
+The authenticated session layer now provides explicit request, grant, denial, and immediate revocation.
+The isolated Windows backend maps normalized pointer events and a bounded HID keyboard subset to
+`SendInput`. It starts disabled and releases every tracked button and key when disabled. Automated
+tests replace the native sender with a command collector, so they never move the local pointer or type.
+
+The remaining gate is transport and GUI wiring. Until that is implemented, no `LAI1` record reaches
+the Windows backend in the application.

@@ -39,6 +39,9 @@ type
     FAuthenticationContext: TBytes;
     FClientLogin: TOpaqueClientLogin;
     FConsentRequestReceived: Boolean;
+    FControlGranted: Boolean;
+    FControlRequestReceived: Boolean;
+    FControlRequestSent: Boolean;
     FCrypto: TOpaqueCryptoLibrary;
     FLogger: ILogger;
     FLocalNonce: TBytes;
@@ -83,6 +86,10 @@ type
     procedure Disconnect(const AReason: UTF8String);
     procedure DenyConsent(const AReason: UTF8String);
     procedure GrantConsent;
+    procedure RequestControl;
+    procedure GrantControl;
+    procedure DenyControl(const AReason: UTF8String);
+    procedure RevokeControl(const AReason: UTF8String);
     procedure AnnounceVideoReceiveReady;
     procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
     procedure StartVideoSend;
@@ -91,6 +98,9 @@ type
     function PendingVideoBytes: QWord;
     function CanStartVideoSend: Boolean;
     function CanGrantConsent: Boolean;
+    function CanGrantControl: Boolean;
+    function CanReceiveRemoteInput: Boolean;
+    function CanSendRemoteInput: Boolean;
     function State: TSessionState;
     procedure TransportStateChanged(AState: TTransportState;
       const ADetail: string);
@@ -163,6 +173,9 @@ begin
   FPeerVideoReceiveReady := False;
   FPeerName := '';
   FConsentRequestReceived := False;
+  FControlGranted := False;
+  FControlRequestReceived := False;
+  FControlRequestSent := False;
 end;
 
 procedure TSessionController.SetVideoObserver(
@@ -389,6 +402,63 @@ begin
   FTransport.SendFinal(EncodeConsentMessage(mtConsentDenied, AReason));
 end;
 
+procedure TSessionController.RequestControl;
+begin
+  if (FRole <> arAssistant) or (FState <> ssReady) then
+    raise Exception.Create('Control can only be requested by a ready assistant');
+  if FControlGranted or FControlRequestSent then
+    raise Exception.Create('Control permission is already granted or pending');
+  FControlRequestSent := True;
+  NotifyMessage(mtControlRequest, 'Local assistant requested remote control');
+  FTransport.Send(EncodeControlPermissionMessage(mtControlRequest));
+end;
+
+function TSessionController.CanGrantControl: Boolean;
+begin
+  Result := (FRole = arReceiver) and (FState = ssReady) and
+    FControlRequestReceived and not FControlGranted;
+end;
+
+procedure TSessionController.GrantControl;
+begin
+  if not CanGrantControl then
+    raise Exception.Create('No authenticated control request is pending');
+  FControlRequestReceived := False;
+  FControlGranted := True;
+  NotifyMessage(mtControlGranted, 'Local user enabled remote control');
+  FTransport.Send(EncodeControlPermissionMessage(mtControlGranted));
+end;
+
+procedure TSessionController.DenyControl(const AReason: UTF8String);
+begin
+  if not CanGrantControl then
+    raise Exception.Create('No authenticated control request is pending');
+  FControlRequestReceived := False;
+  NotifyMessage(mtControlDenied, 'Local user denied remote control');
+  FTransport.Send(EncodeControlPermissionMessage(mtControlDenied, AReason));
+end;
+
+procedure TSessionController.RevokeControl(const AReason: UTF8String);
+begin
+  if (FState <> ssReady) or not FControlGranted then
+    raise Exception.Create('Remote control is not enabled');
+  FControlGranted := False;
+  FControlRequestReceived := False;
+  FControlRequestSent := False;
+  NotifyMessage(mtControlRevoked, 'Local endpoint disabled remote control');
+  FTransport.Send(EncodeControlPermissionMessage(mtControlRevoked, AReason));
+end;
+
+function TSessionController.CanReceiveRemoteInput: Boolean;
+begin
+  Result := (FRole = arReceiver) and (FState = ssReady) and FControlGranted;
+end;
+
+function TSessionController.CanSendRemoteInput: Boolean;
+begin
+  Result := (FRole = arAssistant) and (FState = ssReady) and FControlGranted;
+end;
+
 procedure TSessionController.AnnounceVideoReceiveReady;
 begin
   if (FState <> ssReady) or (FRole <> arAssistant) then
@@ -568,6 +638,47 @@ begin
         FPeerVideoReceiveReady := True;
         NotifyMessage(mtVideoReceiveReady,
           'Assistant video decoder is ready');
+      end;
+    mtControlRequest:
+      begin
+        if (FRole <> arReceiver) or (FState <> ssReady) or
+          FControlRequestReceived or FControlGranted then
+          raise EProtocolError.Create('Unexpected control request');
+        DecodeControlPermissionReason(AFrame);
+        FControlRequestReceived := True;
+        NotifyMessage(mtControlRequest,
+          'Authenticated assistant requested remote control');
+      end;
+    mtControlGranted:
+      begin
+        if (FRole <> arAssistant) or (FState <> ssReady) or
+          not FControlRequestSent or FControlGranted then
+          raise EProtocolError.Create('Unexpected control grant');
+        DecodeControlPermissionReason(AFrame);
+        FControlRequestSent := False;
+        FControlGranted := True;
+        NotifyMessage(mtControlGranted,
+          'Receiver enabled remote control');
+      end;
+    mtControlDenied:
+      begin
+        if (FRole <> arAssistant) or (FState <> ssReady) or
+          not FControlRequestSent or FControlGranted then
+          raise EProtocolError.Create('Unexpected control denial');
+        FControlRequestSent := False;
+        NotifyMessage(mtControlDenied,
+          string(DecodeControlPermissionReason(AFrame)));
+      end;
+    mtControlRevoked:
+      begin
+        if (FState <> ssReady) or not FControlGranted then
+          raise EProtocolError.Create('Unexpected control revocation');
+        DecodeControlPermissionReason(AFrame);
+        FControlGranted := False;
+        FControlRequestReceived := False;
+        FControlRequestSent := False;
+        NotifyMessage(mtControlRevoked,
+          'Peer disabled remote control');
       end;
   end;
 
