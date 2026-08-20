@@ -2,11 +2,11 @@
 
 ## Status and scope
 
-The OPAQUE wrapper is integrated into the private `0.3.12` LAN prototype through a small Pascal facade.
+The OPAQUE wrapper is integrated into the private `0.3.13` LAN prototype through a small Pascal facade.
 The receiver certificate fingerprint is part of the authenticated OPAQUE transcript, and successful
 temporary-password authentication is required before the session reaches `Ready`.
 
-The private `0.3.12` baseline uses an eight-character `a-z0-9` password (about 41 bits of search space)
+The private `0.3.13` baseline uses an eight-character `a-z0-9` password (about 41 bits of search space)
 and enables a visible automatic-consent option by default. OPAQUE prevents the password from being
 transmitted directly, but it does not replace online attempt throttling or local consent. Before any
 public or Internet-facing build, add bounded attempts, per-ID and per-source throttling, abuse
@@ -32,10 +32,10 @@ bytes, an ephemeral receiver credential, client/server login, 64-byte session-ke
 buffer destruction, and single-use login states.
 
 The server identity is included in OPAQUE identifiers. A caller-supplied session context is included
-in the authenticated key exchange on both peers. Protocol `0.3.12` constructs that context from a
+in the authenticated key exchange on both peers. Protocol `0.3.13` constructs that context from a
 canonical transcript containing the protocol version, receiver certificate SHA-256, role assignment,
-peer names, and fresh nonces. Tests verify that both roles produce identical bytes and that certificate
-or other transcript mismatches are rejected.
+peer names, fresh nonces, and both directional capability sets. Tests verify that both roles produce
+identical bytes and that certificate, capability, or other transcript mismatches are rejected.
 
 The current `la_opaque_server_create` performs registration locally from a temporary receiver
 password. This is suitable for a supervised temporary-password prototype, not for persistent

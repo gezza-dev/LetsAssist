@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.12
+# Build and test LetsAssist 0.3.13
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.12` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.13` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
@@ -50,7 +50,9 @@ The suite verifies:
 - automatic RSA certificate creation, persistent reuse, and a real MsQuic/Schannel loopback connection
   using that application-managed certificate;
 - password-authenticated certificate channel binding and transcript mismatch rejection;
-- `HELLO`, `PROTOCOL_VERSION`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
+- authenticated directional capability negotiation, malformed payload rejection, downgrade rejection,
+  and feature gates for unavailable peer functions;
+- `HELLO`, `PROTOCOL_VERSION`, `SESSION_CAPABILITIES`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
 - OPAQUE authentication over QUIC, including wrong-password rejection;
 - random nine-digit device-ID and eight-character temporary-password generation, validation, and
   persistent identity-file reload/rejection behavior;
@@ -135,6 +137,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    either displayed value.
 5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, and temporary password,
    then select **Connect**. Verify that no certificate fingerprint field is present.
+   Both logs must contain `SESSION_CAPABILITIES` before OPAQUE authentication succeeds.
 6. Leave **Test mode: automatically accept authenticated connections** selected. Verify the warning
    `TEST MODE` and that both peers reach `Ready` without pressing **Accept**. Clear the option only when
    manually testing Accept/Reject behavior.
@@ -171,7 +174,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.12 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.13 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -183,7 +186,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.12 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.13 QUIC development'
 ```
 
 ## Current limitations

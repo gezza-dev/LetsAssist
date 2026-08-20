@@ -97,6 +97,7 @@ procedure TestAllMessages;
 var
   Decoder: TProtocolDecoder;
   Encoded: TBytes;
+  FailedAsExpected: Boolean;
   Frame: TProtocolFrame;
 begin
   Decoder := TProtocolDecoder.Create;
@@ -185,6 +186,30 @@ begin
     Check(Decoder.TryReadFrame(Frame), 'CLIPBOARD_TEXT frame missing');
     Check(DecodeClipboardText(Frame) = 'line one'#13#10'line two',
       'CLIPBOARD_TEXT payload mismatch');
+
+    Encoded := EncodeSessionCapabilities(LETSASSIST_KNOWN_CAPABILITIES or
+      (QWord(1) shl 63));
+    Decoder.Append(Encoded);
+    Check(Decoder.TryReadFrame(Frame), 'SESSION_CAPABILITIES frame missing');
+    Check(DecodeSessionCapabilities(Frame) =
+      (LETSASSIST_KNOWN_CAPABILITIES or (QWord(1) shl 63)),
+      'SESSION_CAPABILITIES payload mismatch');
+    Check(Pos('unknown=0x', SessionCapabilitiesDescription(
+      DecodeSessionCapabilities(Frame))) > 0,
+      'Unknown capability was not preserved for diagnostics');
+
+    Encoded := EncodeFrame(mtSessionCapabilities, TBytes.Create($01));
+    Decoder.Append(Encoded);
+    Check(Decoder.TryReadFrame(Frame),
+      'Malformed SESSION_CAPABILITIES frame missing');
+    FailedAsExpected := False;
+    try
+      DecodeSessionCapabilities(Frame);
+    except
+      on EProtocolError do FailedAsExpected := True;
+    end;
+    Check(FailedAsExpected,
+      'Malformed SESSION_CAPABILITIES payload was accepted');
   finally
     Decoder.Free;
   end;
@@ -244,10 +269,22 @@ begin
   FillChar(CertificateFingerprint[0], Length(CertificateFingerprint), $33);
   ReceiverContext := BuildAuthenticationContext(arReceiver, 'receiver',
     'assistant', ReceiverNonce, AssistantNonce, CertificateFingerprint,
+    LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
+    LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE or
+    LETSASSIST_CAPABILITY_CLIPBOARD_TEXT,
+    LETSASSIST_CAPABILITY_SCREEN_VIEW or
+    LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
+    LETSASSIST_CAPABILITY_CLIPBOARD_TEXT,
     LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
     LETSASSIST_PROTOCOL_PATCH);
   AssistantContext := BuildAuthenticationContext(arAssistant, 'assistant',
     'receiver', AssistantNonce, ReceiverNonce, CertificateFingerprint,
+    LETSASSIST_CAPABILITY_SCREEN_VIEW or
+    LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
+    LETSASSIST_CAPABILITY_CLIPBOARD_TEXT,
+    LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
+    LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE or
+    LETSASSIST_CAPABILITY_CLIPBOARD_TEXT,
     LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
     LETSASSIST_PROTOCOL_PATCH);
   Check(Length(ReceiverContext) > 64, 'Authentication context is too short');
@@ -275,13 +312,42 @@ begin
   FillChar(LocalNonce[0], Length(LocalNonce), $11);
   FillChar(PeerNonce[0], Length(PeerNonce), $22);
   ContextA := BuildAuthenticationContext(arReceiver, 'receiver', 'assistant',
-    LocalNonce, PeerNonce, BindingA, LETSASSIST_PROTOCOL_MAJOR,
+    LocalNonce, PeerNonce, BindingA, LETSASSIST_KNOWN_CAPABILITIES,
+    LETSASSIST_KNOWN_CAPABILITIES, LETSASSIST_PROTOCOL_MAJOR,
     LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
   ContextB := BuildAuthenticationContext(arReceiver, 'receiver', 'assistant',
-    LocalNonce, PeerNonce, BindingB, LETSASSIST_PROTOCOL_MAJOR,
+    LocalNonce, PeerNonce, BindingB, LETSASSIST_KNOWN_CAPABILITIES,
+    LETSASSIST_KNOWN_CAPABILITIES, LETSASSIST_PROTOCOL_MAJOR,
     LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
   Check(not CompareMem(@ContextA[0], @ContextB[0], Length(ContextA)),
     'Certificate fingerprint did not change the authentication transcript');
+end;
+
+procedure TestCapabilityAuthenticationBinding;
+var
+  Binding: TBytes;
+  ContextA: TBytes;
+  ContextB: TBytes;
+  LocalNonce: TBytes;
+  PeerNonce: TBytes;
+begin
+  SetLength(Binding, LETSASSIST_AUTH_CHANNEL_BINDING_SIZE);
+  FillChar(Binding[0], Length(Binding), $AA);
+  SetLength(LocalNonce, LETSASSIST_AUTH_CONTEXT_NONCE_SIZE);
+  SetLength(PeerNonce, LETSASSIST_AUTH_CONTEXT_NONCE_SIZE);
+  FillChar(LocalNonce[0], Length(LocalNonce), $11);
+  FillChar(PeerNonce[0], Length(PeerNonce), $22);
+  ContextA := BuildAuthenticationContext(arReceiver, 'receiver', 'assistant',
+    LocalNonce, PeerNonce, Binding, LETSASSIST_KNOWN_CAPABILITIES,
+    LETSASSIST_KNOWN_CAPABILITIES, LETSASSIST_PROTOCOL_MAJOR,
+    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
+  ContextB := BuildAuthenticationContext(arReceiver, 'receiver', 'assistant',
+    LocalNonce, PeerNonce, Binding, LETSASSIST_KNOWN_CAPABILITIES,
+    LETSASSIST_KNOWN_CAPABILITIES xor
+    LETSASSIST_CAPABILITY_CLIPBOARD_TEXT, LETSASSIST_PROTOCOL_MAJOR,
+    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
+  Check(not CompareMem(@ContextA[0], @ContextB[0], Length(ContextA)),
+    'Capabilities did not change the authentication transcript');
 end;
 
 begin
@@ -293,6 +359,7 @@ begin
     TestClipboardValidation;
     TestCanonicalAuthenticationContext;
     TestCertificateChannelBinding;
+    TestCapabilityAuthenticationBinding;
     WriteLn('LetsAssist protocol tests: OK');
   except
     on E: Exception do

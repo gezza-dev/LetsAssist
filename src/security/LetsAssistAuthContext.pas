@@ -21,6 +21,7 @@ type
 function BuildAuthenticationContext(ARole: TAuthenticationRole;
   const ALocalName, APeerName: UTF8String; const ALocalNonce,
   APeerNonce, AChannelBinding: TBytes;
+  ALocalCapabilities, APeerCapabilities: QWord;
   AProtocolMajor, AProtocolMinor,
   AProtocolPatch: Byte): TBytes;
 function OpaqueServerIdentityBytes: TBytes;
@@ -28,7 +29,7 @@ function OpaqueServerIdentityBytes: TBytes;
 implementation
 
 const
-  AUTH_CONTEXT_PREFIX: UTF8String = 'LetsAssist OPAQUE transcript v2';
+  AUTH_CONTEXT_PREFIX: UTF8String = 'LetsAssist OPAQUE transcript v3';
 
 procedure AppendByte(var AResult: TBytes; AValue: Byte);
 var
@@ -37,6 +38,14 @@ begin
   Offset := Length(AResult);
   SetLength(AResult, Offset + 1);
   AResult[Offset] := AValue;
+end;
+
+procedure AppendUInt64(var AResult: TBytes; AValue: QWord);
+var
+  Index: Integer;
+begin
+  for Index := 7 downto 0 do
+    AppendByte(AResult, Byte(AValue shr (Index * 8)));
 end;
 
 procedure AppendBytes(var AResult: TBytes; const AValue: TBytes);
@@ -65,14 +74,17 @@ end;
 function BuildAuthenticationContext(ARole: TAuthenticationRole;
   const ALocalName, APeerName: UTF8String; const ALocalNonce,
   APeerNonce, AChannelBinding: TBytes;
+  ALocalCapabilities, APeerCapabilities: QWord;
   AProtocolMajor, AProtocolMinor,
   AProtocolPatch: Byte): TBytes;
 var
   AssistantName: UTF8String;
   AssistantNonce: TBytes;
+  AssistantCapabilities: QWord;
   Prefix: TBytes;
   ReceiverName: UTF8String;
   ReceiverNonce: TBytes;
+  ReceiverCapabilities: QWord;
 begin
   Result := nil;
   if (Length(ALocalNonce) <> LETSASSIST_AUTH_CONTEXT_NONCE_SIZE) or
@@ -86,15 +98,19 @@ begin
   begin
     ReceiverName := ALocalName;
     ReceiverNonce := ALocalNonce;
+    ReceiverCapabilities := ALocalCapabilities;
     AssistantName := APeerName;
     AssistantNonce := APeerNonce;
+    AssistantCapabilities := APeerCapabilities;
   end
   else
   begin
     ReceiverName := APeerName;
     ReceiverNonce := APeerNonce;
+    ReceiverCapabilities := APeerCapabilities;
     AssistantName := ALocalName;
     AssistantNonce := ALocalNonce;
+    AssistantCapabilities := ALocalCapabilities;
   end;
 
   SetLength(Prefix, Length(AUTH_CONTEXT_PREFIX));
@@ -108,9 +124,11 @@ begin
   AppendByte(Result, Ord(arReceiver));
   AppendText(Result, ReceiverName);
   AppendBytes(Result, ReceiverNonce);
+  AppendUInt64(Result, ReceiverCapabilities);
   AppendByte(Result, Ord(arAssistant));
   AppendText(Result, AssistantName);
   AppendBytes(Result, AssistantNonce);
+  AppendUInt64(Result, AssistantCapabilities);
 end;
 
 function OpaqueServerIdentityBytes: TBytes;

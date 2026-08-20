@@ -19,6 +19,7 @@ type
   TMockTransport = class(TObject, ILetsAssistTransport)
   private
     FChannelBindingByte: Byte;
+    FCapabilityXorMask: Byte;
     FDisconnected: Boolean;
     FObserver: ILetsAssistTransportObserver;
     FPeer: TMockTransport;
@@ -40,6 +41,8 @@ type
     property Disconnected: Boolean read FDisconnected;
     property ChannelBindingByte: Byte read FChannelBindingByte
       write FChannelBindingByte;
+    property CapabilityXorMask: Byte read FCapabilityXorMask
+      write FCapabilityXorMask;
     property Sent: TByteArrayList read FSent;
     property Stopped: Boolean read FStopped;
   end;
@@ -116,13 +119,24 @@ end;
 
 procedure TMockTransport.Send(const AData: TBytes);
 var
+  ForwardData: TBytes;
   Index: SizeInt;
 begin
   Index := Length(FSent);
   SetLength(FSent, Index + 1);
   FSent[Index] := Copy(AData);
   if Assigned(FPeer) and Assigned(FPeer.FObserver) then
-    FPeer.FObserver.TransportDataReceived(AData);
+  begin
+    ForwardData := Copy(AData);
+    if (FCapabilityXorMask <> 0) and
+      (Length(ForwardData) = LETSASSIST_FRAME_HEADER_SIZE +
+      SizeOf(TSessionCapabilities)) and
+      (ForwardData[6] = 0) and
+      (ForwardData[7] = Ord(mtSessionCapabilities)) then
+      ForwardData[High(ForwardData)] :=
+        ForwardData[High(ForwardData)] xor FCapabilityXorMask;
+    FPeer.FObserver.TransportDataReceived(ForwardData);
+  end;
 end;
 
 procedure TMockTransport.SendFinal(const AData: TBytes);
@@ -353,9 +367,19 @@ begin
       'Receiver did not become ready after consent');
     Check(ClientObserver.State = ssReady,
       'Assistant did not receive consent');
-    Check(Length(ServerTransport.Sent) = 6,
+    Check(ServerSession.LocalCapabilities =
+      (LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
+      LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE or
+      LETSASSIST_CAPABILITY_CLIPBOARD_TEXT),
+      'Receiver advertised unexpected local capabilities');
+    Check(ServerSession.PeerCapabilities =
+      (LETSASSIST_CAPABILITY_SCREEN_VIEW or
+      LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
+      LETSASSIST_CAPABILITY_CLIPBOARD_TEXT),
+      'Receiver observed unexpected assistant capabilities');
+    Check(Length(ServerTransport.Sent) = 7,
       'Receiver sent an unexpected number of negotiation frames');
-    Check(Length(ClientTransport.Sent) = 6,
+    Check(Length(ClientTransport.Sent) = 7,
       'Assistant sent an unexpected number of negotiation frames');
 
     ClipboardSample := 'assistant clipboard'#13#10 +
@@ -620,6 +644,119 @@ begin
   end;
 end;
 
+procedure TestCapabilityDowngradeRejected;
+const
+  TEMPORARY_PASSWORD = 'a1b2c3d4';
+var
+  ClientObserver: TMockSessionObserver;
+  ClientSession: TSessionController;
+  ClientTransport: TMockTransport;
+  Crypto: TOpaqueCryptoLibrary;
+  Logger: TNullLogger;
+  ServerObserver: TMockSessionObserver;
+  ServerSession: TSessionController;
+  ServerTransport: TMockTransport;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
+  Logger := TNullLogger.Create;
+  ServerTransport := TMockTransport.Create;
+  ClientTransport := TMockTransport.Create;
+  ClientTransport.CapabilityXorMask :=
+    Byte(LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND);
+  ServerTransport.SetPeer(ClientTransport);
+  ClientTransport.SetPeer(ServerTransport);
+  ServerObserver := TMockSessionObserver.Create;
+  ClientObserver := TMockSessionObserver.Create;
+  ServerSession := TSessionController.Create(ServerTransport, Logger,
+    'receiver', Crypto);
+  ClientSession := TSessionController.Create(ClientTransport, Logger,
+    'assistant', Crypto);
+  try
+    ServerSession.SetObserver(ServerObserver);
+    ClientSession.SetObserver(ClientObserver);
+    ConnectPair(ServerSession, ClientSession, ServerTransport,
+      ClientTransport, TEMPORARY_PASSWORD, TEMPORARY_PASSWORD);
+    Check(ClientObserver.State = ssFailed,
+      'Tampered SESSION_CAPABILITIES was not rejected');
+    Check(ClientTransport.Disconnected,
+      'Capability downgrade rejection did not disconnect the assistant');
+    Check(ServerObserver.State <> ssReady,
+      'Receiver became ready after a capability downgrade');
+  finally
+    ClientSession.Free;
+    ServerSession.Free;
+    ClientObserver.Free;
+    ServerObserver.Free;
+    ClientTransport.Free;
+    ServerTransport.Free;
+    Logger.Free;
+    Crypto.Free;
+  end;
+end;
+
+procedure TestUnavailableCapabilityGates;
+const
+  TEMPORARY_PASSWORD = 'a1b2c3d4';
+var
+  ClientObserver: TMockSessionObserver;
+  ClientSession: TSessionController;
+  ClientTransport: TMockTransport;
+  Crypto: TOpaqueCryptoLibrary;
+  FailedAsExpected: Boolean;
+  Logger: TNullLogger;
+  ServerObserver: TMockSessionObserver;
+  ServerSession: TSessionController;
+  ServerTransport: TMockTransport;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
+  Logger := TNullLogger.Create;
+  ServerTransport := TMockTransport.Create;
+  ClientTransport := TMockTransport.Create;
+  ServerTransport.SetPeer(ClientTransport);
+  ClientTransport.SetPeer(ServerTransport);
+  ServerObserver := TMockSessionObserver.Create;
+  ClientObserver := TMockSessionObserver.Create;
+  ServerSession := TSessionController.Create(ServerTransport, Logger,
+    'receiver', Crypto);
+  ClientSession := TSessionController.Create(ClientTransport, Logger,
+    'assistant', Crypto);
+  try
+    ServerSession.SetObserver(ServerObserver);
+    ClientSession.SetObserver(ClientObserver);
+    ConnectPair(ServerSession, ClientSession, ServerTransport,
+      ClientTransport, TEMPORARY_PASSWORD, TEMPORARY_PASSWORD);
+    ServerSession.GrantConsent;
+    Check((ServerSession.LocalCapabilities and
+      LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE) = 0,
+      'Receiver without an injector advertised remote-input receive');
+    Check((ClientSession.LocalCapabilities and
+      LETSASSIST_CAPABILITY_SCREEN_VIEW) = 0,
+      'Assistant without video transport advertised screen view');
+    Check(not ClientSession.CanRequestControl,
+      'Remote control was enabled without receiver support');
+    FailedAsExpected := False;
+    try
+      ClientSession.AnnounceVideoReceiveReady;
+    except
+      on E: Exception do FailedAsExpected := True;
+    end;
+    Check(FailedAsExpected,
+      'Video readiness was accepted without negotiated support');
+    ClientSession.SendClipboardText('capability test');
+    Check(ServerObserver.ClipboardText = 'capability test',
+      'Negotiated clipboard capability did not remain available');
+  finally
+    ClientSession.Free;
+    ServerSession.Free;
+    ClientObserver.Free;
+    ServerObserver.Free;
+    ClientTransport.Free;
+    ServerTransport.Free;
+    Logger.Free;
+    Crypto.Free;
+  end;
+end;
+
 procedure TestReceiverStopListening;
 var
   Crypto: TOpaqueCryptoLibrary;
@@ -655,6 +792,8 @@ begin
     TestConsentDenied;
     TestWrongTemporaryPassword;
     TestMismatchedTlsChannelBinding;
+    TestCapabilityDowngradeRejected;
+    TestUnavailableCapabilityGates;
     TestReceiverStopListening;
     WriteLn('LetsAssist authenticated session tests: OK');
   except

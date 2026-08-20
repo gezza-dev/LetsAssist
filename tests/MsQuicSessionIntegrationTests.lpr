@@ -457,6 +457,20 @@ begin
     ServerObserver.WaitReady('server');
     ClientObserver.WaitReady('client');
     WriteLn('HELLO and PROTOCOL_VERSION: OK');
+    if ServerSession.LocalCapabilities <>
+      (LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
+      LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE or
+      LETSASSIST_CAPABILITY_CLIPBOARD_TEXT) then
+      raise Exception.Create('Server capability advertisement mismatch');
+    if ClientSession.LocalCapabilities <>
+      (LETSASSIST_CAPABILITY_SCREEN_VIEW or
+      LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
+      LETSASSIST_CAPABILITY_CLIPBOARD_TEXT) then
+      raise Exception.Create('Client capability advertisement mismatch');
+    if (ServerSession.PeerCapabilities <> ClientSession.LocalCapabilities) or
+      (ClientSession.PeerCapabilities <> ServerSession.LocalCapabilities) then
+      raise Exception.Create('Peer capability negotiation mismatch');
+    WriteLn('Authenticated SESSION_CAPABILITIES negotiation: OK');
     WriteLn('Password-authenticated TLS certificate channel binding: OK');
 
     ClientSession.SendClipboardText('client clipboard'#13#10'line two');

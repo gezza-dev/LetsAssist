@@ -10,12 +10,23 @@ uses
 const
   LETSASSIST_PROTOCOL_MAJOR = 0;
   LETSASSIST_PROTOCOL_MINOR = 3;
-  LETSASSIST_PROTOCOL_PATCH = 12;
+  LETSASSIST_PROTOCOL_PATCH = 13;
   LETSASSIST_FRAME_HEADER_SIZE = 12;
   LETSASSIST_MAX_PAYLOAD_SIZE = 64 * 1024;
   LETSASSIST_AUTH_NONCE_SIZE = 32;
   LETSASSIST_MAX_AUTH_MESSAGE_SIZE = 4096;
   LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE = 16 * 1024;
+
+type
+  TSessionCapabilities = QWord;
+
+const
+  LETSASSIST_CAPABILITY_SCREEN_CAPTURE: TSessionCapabilities = $01;
+  LETSASSIST_CAPABILITY_SCREEN_VIEW: TSessionCapabilities = $02;
+  LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND: TSessionCapabilities = $04;
+  LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE: TSessionCapabilities = $08;
+  LETSASSIST_CAPABILITY_CLIPBOARD_TEXT: TSessionCapabilities = $10;
+  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $1F;
 
 type
   EProtocolError = class(Exception);
@@ -40,7 +51,8 @@ type
     mtControlDenied = 17,
     mtControlRevoked = 18,
     mtRemoteInputEvent = 19,
-    mtClipboardText = 20
+    mtClipboardText = 20,
+    mtSessionCapabilities = 21
   );
 
   TProtocolVersion = record
@@ -71,6 +83,8 @@ function EncodeFrame(AMessageType: TMessageType;
 function EncodeTextMessage(AMessageType: TMessageType;
   const AText: UTF8String): TBytes;
 function EncodeProtocolVersion: TBytes;
+function EncodeSessionCapabilities(
+  ACapabilities: TSessionCapabilities): TBytes;
 function EncodeNonceMessage(AMessageType: TMessageType;
   ANonce: QWord): TBytes;
 function EncodeAuthenticationMessage(AMessageType: TMessageType;
@@ -79,6 +93,8 @@ function EncodeConsentMessage(AMessageType: TMessageType;
   const AReason: UTF8String = ''): TBytes;
 function DecodeTextPayload(const AFrame: TProtocolFrame): UTF8String;
 function DecodeProtocolVersion(const AFrame: TProtocolFrame): TProtocolVersion;
+function DecodeSessionCapabilities(
+  const AFrame: TProtocolFrame): TSessionCapabilities;
 function DecodeNonce(const AFrame: TProtocolFrame): QWord;
 function DecodeAuthenticationPayload(const AFrame: TProtocolFrame): TBytes;
 function DecodeConsentReason(const AFrame: TProtocolFrame): UTF8String;
@@ -90,6 +106,8 @@ function DecodeControlPermissionReason(const AFrame: TProtocolFrame): UTF8String
 function EncodeClipboardText(const AText: UTF8String): TBytes;
 function DecodeClipboardText(const AFrame: TProtocolFrame): UTF8String;
 function MessageTypeName(AMessageType: TMessageType): string;
+function SessionCapabilitiesDescription(
+  ACapabilities: TSessionCapabilities): string;
 
 implementation
 
@@ -316,6 +334,19 @@ begin
   Result := EncodeFrame(mtProtocolVersion, Payload);
 end;
 
+function EncodeSessionCapabilities(
+  ACapabilities: TSessionCapabilities): TBytes;
+var
+  Index: Integer;
+  Payload: TBytes;
+begin
+  Result := nil;
+  SetLength(Payload, SizeOf(TSessionCapabilities));
+  for Index := 0 to High(Payload) do
+    Payload[Index] := Byte(ACapabilities shr ((High(Payload) - Index) * 8));
+  Result := EncodeFrame(mtSessionCapabilities, Payload);
+end;
+
 function EncodeNonceMessage(AMessageType: TMessageType;
   ANonce: QWord): TBytes;
 var
@@ -347,6 +378,19 @@ begin
   Result.Major := AFrame.Payload[0];
   Result.Minor := AFrame.Payload[1];
   Result.Patch := AFrame.Payload[2];
+end;
+
+function DecodeSessionCapabilities(
+  const AFrame: TProtocolFrame): TSessionCapabilities;
+var
+  Index: Integer;
+begin
+  if (AFrame.MessageType <> mtSessionCapabilities) or
+    (Length(AFrame.Payload) <> SizeOf(TSessionCapabilities)) then
+    raise EProtocolError.Create('Invalid SESSION_CAPABILITIES payload');
+  Result := 0;
+  for Index := 0 to High(AFrame.Payload) do
+    Result := (Result shl 8) or AFrame.Payload[Index];
 end;
 
 function DecodeNonce(const AFrame: TProtocolFrame): QWord;
@@ -545,7 +589,40 @@ begin
       Result := 'REMOTE_INPUT_EVENT';
     mtClipboardText:
       Result := 'CLIPBOARD_TEXT';
+    mtSessionCapabilities:
+      Result := 'SESSION_CAPABILITIES';
   end;
+end;
+
+function SessionCapabilitiesDescription(
+  ACapabilities: TSessionCapabilities): string;
+var
+  UnknownCapabilities: TSessionCapabilities;
+
+  procedure AppendCapability(const AName: string);
+  begin
+    if Result <> '' then
+      Result := Result + ', ';
+    Result := Result + AName;
+  end;
+
+begin
+  Result := '';
+  if (ACapabilities and LETSASSIST_CAPABILITY_SCREEN_CAPTURE) <> 0 then
+    AppendCapability('screen-capture');
+  if (ACapabilities and LETSASSIST_CAPABILITY_SCREEN_VIEW) <> 0 then
+    AppendCapability('screen-view');
+  if (ACapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND) <> 0 then
+    AppendCapability('remote-input-send');
+  if (ACapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE) <> 0 then
+    AppendCapability('remote-input-receive');
+  if (ACapabilities and LETSASSIST_CAPABILITY_CLIPBOARD_TEXT) <> 0 then
+    AppendCapability('clipboard-text');
+  UnknownCapabilities := ACapabilities and not LETSASSIST_KNOWN_CAPABILITIES;
+  if UnknownCapabilities <> 0 then
+    AppendCapability('unknown=0x' + IntToHex(UnknownCapabilities, 16));
+  if Result = '' then
+    Result := 'none';
 end;
 
 end.

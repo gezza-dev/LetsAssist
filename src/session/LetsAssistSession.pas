@@ -49,10 +49,13 @@ type
     FLogger: ILogger;
     FInputInjector: IRemoteInputInjector;
     FInputSequenceValidator: TInputSequenceValidator;
+    FLocalCapabilities: TSessionCapabilities;
     FLocalNonce: TBytes;
     FLocalName: UTF8String;
     FNextInputSequence: QWord;
     FObserver: ILetsAssistSessionObserver;
+    FPeerCapabilities: TSessionCapabilities;
+    FPeerCapabilitiesReceived: Boolean;
     FPeerHelloReceived: Boolean;
     FPeerName: UTF8String;
     FPeerNonce: TBytes;
@@ -69,6 +72,7 @@ type
     FVideoTransport: ILetsAssistVideoTransport;
     procedure AuthenticationFailed(const ADetail: string);
     function CodeBytes(const ACode: string): TBytes;
+    function DetermineLocalCapabilities: TSessionCapabilities;
     procedure DisableInputInjector;
     procedure HandleFrame(const AFrame: TProtocolFrame);
     procedure NotifyMessage(AMessageType: TMessageType;
@@ -113,6 +117,8 @@ type
     function CanReceiveRemoteInput: Boolean;
     function CanSendRemoteInput: Boolean;
     function IsControlRequestPending: Boolean;
+    function LocalCapabilities: TSessionCapabilities;
+    function PeerCapabilities: TSessionCapabilities;
     function State: TSessionState;
     procedure TransportStateChanged(AState: TTransportState;
       const ADetail: string);
@@ -168,6 +174,24 @@ begin
     Move(Normalized[1], Result[0], Length(Normalized));
 end;
 
+function TSessionController.DetermineLocalCapabilities: TSessionCapabilities;
+begin
+  Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT;
+  if FRole = arReceiver then
+  begin
+    if Assigned(FVideoTransport) then
+      Result := Result or LETSASSIST_CAPABILITY_SCREEN_CAPTURE;
+    if Assigned(FInputInjector) then
+      Result := Result or LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE;
+  end
+  else
+  begin
+    if Assigned(FVideoTransport) then
+      Result := Result or LETSASSIST_CAPABILITY_SCREEN_VIEW;
+    Result := Result or LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND;
+  end;
+end;
+
 procedure TSessionController.ResetAuthentication;
 begin
   DisableInputInjector;
@@ -186,6 +210,9 @@ begin
   SecureClearBytes(FAuthenticationContext);
   SecureClearBytes(FLocalNonce);
   SecureClearBytes(FPeerNonce);
+  FLocalCapabilities := 0;
+  FPeerCapabilities := 0;
+  FPeerCapabilitiesReceived := False;
   FPeerHelloReceived := False;
   FPeerVersionReceived := False;
   FPeerNonceReceived := False;
@@ -220,41 +247,35 @@ begin
     FVideoTransport.SetVideoObserver(nil);
     Exit;
   end;
-  if (FState <> ssReady) or (FRole <> arAssistant) then
+  if (FState <> ssReady) or (FRole <> arAssistant) or
+    ((FLocalCapabilities and LETSASSIST_CAPABILITY_SCREEN_VIEW) = 0) or
+    ((FPeerCapabilities and LETSASSIST_CAPABILITY_SCREEN_CAPTURE) = 0) then
     raise Exception.Create(
-      'Video receive can only be enabled for a ready assistant session');
+      'Video receive requires negotiated support and a ready assistant session');
   FVideoTransport.SetVideoObserver(AObserver);
 end;
 
 procedure TSessionController.StartVideoSend;
 begin
-  if not Assigned(FVideoTransport) then
-    raise Exception.Create('Video transport is not available');
-  if (FState <> ssReady) or (FRole <> arReceiver) then
+  if not CanSendVideo then
     raise Exception.Create(
-      'Video send requires authenticated local consent on the receiver');
-  if not FPeerVideoReceiveReady then
-    raise Exception.Create('Assistant video receiver is not ready');
+      'Video send requires negotiated support and receiver readiness');
   FVideoTransport.OpenVideoSend;
 end;
 
 procedure TSessionController.SendVideo(const AData: TBytes);
 begin
-  if not Assigned(FVideoTransport) then
-    raise Exception.Create('Video transport is not available');
-  if (FState <> ssReady) or (FRole <> arReceiver) then
+  if not CanSendVideo then
     raise Exception.Create(
-      'Video send requires authenticated local consent on the receiver');
+      'Video send requires negotiated support and receiver readiness');
   FVideoTransport.SendVideo(AData);
 end;
 
 procedure TSessionController.FinishVideoSend;
 begin
-  if not Assigned(FVideoTransport) then
-    raise Exception.Create('Video transport is not available');
-  if (FState <> ssReady) or (FRole <> arReceiver) then
+  if not CanSendVideo then
     raise Exception.Create(
-      'Video send requires authenticated local consent on the receiver');
+      'Video send requires negotiated support and receiver readiness');
   FVideoTransport.FinishVideoSend;
 end;
 
@@ -268,7 +289,9 @@ end;
 function TSessionController.CanSendVideo: Boolean;
 begin
   Result := Assigned(FVideoTransport) and (FState = ssReady) and
-    (FRole = arReceiver) and FPeerVideoReceiveReady;
+    (FRole = arReceiver) and FPeerVideoReceiveReady and
+    ((FLocalCapabilities and LETSASSIST_CAPABILITY_SCREEN_CAPTURE) <> 0) and
+    ((FPeerCapabilities and LETSASSIST_CAPABILITY_SCREEN_VIEW) <> 0);
 end;
 
 function TSessionController.CanStartVideoSend: Boolean;
@@ -323,6 +346,7 @@ begin
   ResetAuthentication;
   FDecoder.Clear;
   FRole := arReceiver;
+  FLocalCapabilities := DetermineLocalCapabilities;
   FTemporaryPassword := CodeBytes(ATemporaryPassword);
   FLocalNonce := FCrypto.RandomBytes(LETSASSIST_AUTH_NONCE_SIZE);
   Identity := OpaqueServerIdentityBytes;
@@ -349,6 +373,7 @@ begin
   ResetAuthentication;
   FDecoder.Clear;
   FRole := arAssistant;
+  FLocalCapabilities := DetermineLocalCapabilities;
   FTemporaryPassword := CodeBytes(ATemporaryPassword);
   FLocalNonce := FCrypto.RandomBytes(LETSASSIST_AUTH_NONCE_SIZE);
   SetState(ssConnecting, Format('%s:%d', [AHost, APort]));
@@ -357,9 +382,11 @@ end;
 
 procedure TSessionController.StartNegotiation;
 begin
-  SetState(ssNegotiating, 'Exchanging protocol identity and authentication nonce');
+  SetState(ssNegotiating,
+    'Exchanging protocol identity, capabilities, and authentication nonce');
   FTransport.Send(EncodeTextMessage(mtHello, FLocalName));
   FTransport.Send(EncodeProtocolVersion);
+  FTransport.Send(EncodeSessionCapabilities(FLocalCapabilities));
   FTransport.Send(EncodeAuthenticationMessage(mtAuthNonce, FLocalNonce));
   TryStartAuthentication;
 end;
@@ -371,7 +398,7 @@ var
   ServerIdentity: TBytes;
 begin
   if not (FPeerHelloReceived and FPeerVersionReceived and
-    FPeerNonceReceived) then
+    FPeerCapabilitiesReceived and FPeerNonceReceived) then
     Exit;
   if Length(FAuthenticationContext) > 0 then
     Exit;
@@ -379,6 +406,7 @@ begin
   try
     FAuthenticationContext := BuildAuthenticationContext(FRole, FLocalName,
       FPeerName, FLocalNonce, FPeerNonce, CertificateBinding,
+      FLocalCapabilities, FPeerCapabilities,
       LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
       LETSASSIST_PROTOCOL_PATCH);
   finally
@@ -455,10 +483,9 @@ end;
 
 procedure TSessionController.RequestControl;
 begin
-  if (FRole <> arAssistant) or (FState <> ssReady) then
-    raise Exception.Create('Control can only be requested by a ready assistant');
-  if FControlGranted or FControlRequestSent then
-    raise Exception.Create('Control permission is already granted or pending');
+  if not CanRequestControl then
+    raise Exception.Create(
+      'Remote control is unavailable, already granted, or pending');
   FControlRequestSent := True;
   NotifyMessage(mtControlRequest, 'Local assistant requested remote control');
   FTransport.Send(EncodeControlPermissionMessage(mtControlRequest));
@@ -467,13 +494,27 @@ end;
 function TSessionController.CanGrantControl: Boolean;
 begin
   Result := (FRole = arReceiver) and (FState = ssReady) and
-    FControlRequestReceived and not FControlGranted;
+    FControlRequestReceived and not FControlGranted and
+    ((FLocalCapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE) <> 0) and
+    ((FPeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND) <> 0);
 end;
 
 function TSessionController.CanRequestControl: Boolean;
 begin
   Result := (FRole = arAssistant) and (FState = ssReady) and
-    not FControlGranted and not FControlRequestSent;
+    not FControlGranted and not FControlRequestSent and
+    ((FLocalCapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND) <> 0) and
+    ((FPeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE) <> 0);
+end;
+
+function TSessionController.LocalCapabilities: TSessionCapabilities;
+begin
+  Result := FLocalCapabilities;
+end;
+
+function TSessionController.PeerCapabilities: TSessionCapabilities;
+begin
+  Result := FPeerCapabilities;
 end;
 
 function TSessionController.IsControlRequestPending: Boolean;
@@ -536,8 +577,11 @@ procedure TSessionController.SendClipboardText(const AText: UTF8String);
 var
   Data: TBytes;
 begin
-  if FState <> ssReady then
-    raise Exception.Create('Clipboard text requires a ready session');
+  if (FState <> ssReady) or
+    ((FLocalCapabilities and LETSASSIST_CAPABILITY_CLIPBOARD_TEXT) = 0) or
+    ((FPeerCapabilities and LETSASSIST_CAPABILITY_CLIPBOARD_TEXT) = 0) then
+    raise Exception.Create(
+      'Clipboard text requires negotiated support and a ready session');
   Data := EncodeClipboardText(AText);
   FTransport.Send(Data);
   NotifyMessage(mtClipboardText, Format(
@@ -546,19 +590,25 @@ end;
 
 function TSessionController.CanReceiveRemoteInput: Boolean;
 begin
-  Result := (FRole = arReceiver) and (FState = ssReady) and FControlGranted;
+  Result := (FRole = arReceiver) and (FState = ssReady) and FControlGranted and
+    ((FLocalCapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE) <> 0) and
+    ((FPeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND) <> 0);
 end;
 
 function TSessionController.CanSendRemoteInput: Boolean;
 begin
-  Result := (FRole = arAssistant) and (FState = ssReady) and FControlGranted;
+  Result := (FRole = arAssistant) and (FState = ssReady) and FControlGranted and
+    ((FLocalCapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND) <> 0) and
+    ((FPeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE) <> 0);
 end;
 
 procedure TSessionController.AnnounceVideoReceiveReady;
 begin
-  if (FState <> ssReady) or (FRole <> arAssistant) then
+  if (FState <> ssReady) or (FRole <> arAssistant) or
+    ((FLocalCapabilities and LETSASSIST_CAPABILITY_SCREEN_VIEW) = 0) or
+    ((FPeerCapabilities and LETSASSIST_CAPABILITY_SCREEN_CAPTURE) = 0) then
     raise Exception.Create(
-      'Video receive readiness requires a ready assistant session');
+      'Video receive requires negotiated support and a ready assistant session');
   NotifyMessage(mtVideoReceiveReady, 'Local video decoder is ready');
   FTransport.Send(EncodeVideoControlMessage(mtVideoReceiveReady));
 end;
@@ -602,6 +652,17 @@ begin
         FPeerVersionReceived := True;
         NotifyMessage(mtProtocolVersion, Format('%d.%d.%d',
           [PeerVersion.Major, PeerVersion.Minor, PeerVersion.Patch]));
+      end;
+    mtSessionCapabilities:
+      begin
+        if not (FState in [ssListening, ssConnecting, ssNegotiating]) or
+          FPeerCapabilitiesReceived then
+          raise EProtocolError.Create('Unexpected SESSION_CAPABILITIES message');
+        FPeerCapabilities := DecodeSessionCapabilities(AFrame);
+        FPeerCapabilitiesReceived := True;
+        NotifyMessage(mtSessionCapabilities,
+          '0x' + IntToHex(FPeerCapabilities, 16) + ' (' +
+          SessionCapabilitiesDescription(FPeerCapabilities) + ')');
       end;
     mtPing:
       begin
@@ -729,7 +790,9 @@ begin
       end;
     mtVideoReceiveReady:
       begin
-        if (FRole <> arReceiver) or (FState <> ssReady) then
+        if (FRole <> arReceiver) or (FState <> ssReady) or
+          ((FLocalCapabilities and LETSASSIST_CAPABILITY_SCREEN_CAPTURE) = 0) or
+          ((FPeerCapabilities and LETSASSIST_CAPABILITY_SCREEN_VIEW) = 0) then
           raise EProtocolError.Create('Unexpected video receive readiness');
         DecodeVideoControlMessage(AFrame);
         FPeerVideoReceiveReady := True;
@@ -739,7 +802,10 @@ begin
     mtControlRequest:
       begin
         if (FRole <> arReceiver) or (FState <> ssReady) or
-          FControlRequestReceived or FControlGranted then
+          FControlRequestReceived or FControlGranted or
+          ((FLocalCapabilities and
+          LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE) = 0) or
+          ((FPeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND) = 0) then
           raise EProtocolError.Create('Unexpected control request');
         DecodeControlPermissionReason(AFrame);
         FControlRequestReceived := True;
@@ -803,9 +869,11 @@ begin
       end;
     mtClipboardText:
       begin
-        if FState <> ssReady then
+        if (FState <> ssReady) or
+          ((FLocalCapabilities and LETSASSIST_CAPABILITY_CLIPBOARD_TEXT) = 0) or
+          ((FPeerCapabilities and LETSASSIST_CAPABILITY_CLIPBOARD_TEXT) = 0) then
           raise EProtocolError.Create(
-            'Clipboard text received before authentication and consent');
+            'Clipboard text received without negotiated support');
         ClipboardText := DecodeClipboardText(AFrame);
         if Assigned(FObserver) then
           FObserver.SessionClipboardTextReceived(ClipboardText);
