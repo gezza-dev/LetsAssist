@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.9
+# Build and test LetsAssist 0.3.10
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.9` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.10` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
@@ -50,7 +50,9 @@ The suite verifies:
 - a real MsQuic loopback connection using a temporary Schannel certificate;
 - certificate SHA-256 pin acceptance and mismatch rejection;
 - `HELLO`, `PROTOCOL_VERSION`, `PING`, `PONG`, and `DISCONNECT` over QUIC;
-- OPAQUE authentication over QUIC, including wrong-code rejection;
+- OPAQUE authentication over QUIC, including wrong-password rejection;
+- random nine-digit device-ID and eight-character temporary-password generation, validation, and
+  persistent identity-file reload/rejection behavior;
 - authenticated local-consent grant and denial over QUIC;
 - bidirectional consent-gated clipboard text over the real QUIC control stream without content in
   diagnostics;
@@ -128,12 +130,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
 3. Copy the displayed values through a trusted out-of-band channel:
    - paste `Listener SHA-1 thumbprint` into the receiving instance;
    - paste `Client expected SHA-256` into the connecting instance.
-4. On the receiving computer, keep UDP port `45820` and select **Start listening**. Communicate the
-   displayed temporary support ID (`123 456 789` format) to the assistant through the same trusted
-   out-of-band channel. The ID expires after ten minutes. Before a peer connects, **Stop listening** must close the
-   listener and return the application to `Idle`.
+4. Start LetsAssist on the receiving computer and note **Your ID** and **Temporary password**. Close
+   and reopen the application once: verify that the nine-digit ID remains unchanged and the
+   eight-character lowercase alphanumeric password changes. The ID is currently display-only; do not
+   enter it on the assistant. Keep UDP port `45820`, select **Start listening**, and communicate the
+   temporary password through the trusted out-of-band channel. Before a peer connects,
+   **Stop listening** must close the listener and return the application to `Idle` without changing
+   either displayed value.
 5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, expected SHA-256
-   fingerprint, and temporary support ID, then select **Connect**.
+   fingerprint, and temporary password, then select **Connect**.
 6. Leave **Test mode: automatically accept authenticated connections** selected. Verify the warning
    `TEST MODE` and that both peers reach `Ready` without pressing **Accept**. Clear the option only when
    manually testing Accept/Reject behavior.
@@ -170,7 +175,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.9 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.10 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -182,7 +187,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.9 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.10 QUIC development'
 ```
 
 ## Current limitations
@@ -190,9 +195,11 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.9 QUIC development'
 - Windows x64 and IPv4 only.
 - One active connection per process.
 - Manual certificate creation and out-of-band fingerprint exchange.
-- The nine-digit test support ID has about 30 bits of entropy, substantially less than the earlier
-  80-bit code. Test mode also accepts authenticated connections automatically. Neither setting is
-  suitable for a public release or an Internet-exposed listener.
+- The nine-digit device ID is locally generated and persistent, but not yet globally claimed or
+  routable. A rare collision must be resolved by the future rendezvous. The eight-character base-36
+  password has about 41 bits of search space. Internet exposure requires strict attempt throttling and
+  abuse controls. Test mode also accepts authenticated connections automatically, so this baseline is
+  not suitable for a public release or an Internet-exposed listener.
 - Screen video is primary-monitor only, software H.264, capped at 1280x720 with preserved aspect
   ratio, and fixed at a 10 FPS target. There is no adaptive quality, monitor selection, or hardware
   encoder yet. The local capture probe never sends pixels.

@@ -19,7 +19,7 @@ if (-not (Test-Path -LiteralPath $fpc -PathType Leaf)) {
 
 New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
 
-foreach ($testName in @('ProtocolTests', 'SessionTests')) {
+foreach ($testName in @('ProtocolTests', 'SessionTests', 'IdentityStoreTests')) {
     & $fpc `
         '-B' `
         '-Mobjfpc' `

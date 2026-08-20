@@ -2,15 +2,16 @@
 
 ## Status and scope
 
-The OPAQUE wrapper is integrated into the private `0.2` LAN prototype through a small Pascal facade.
-The application retains certificate pinning and additionally requires successful temporary-code
+The OPAQUE wrapper is integrated into the private `0.3.10` LAN prototype through a small Pascal facade.
+The application retains certificate pinning and additionally requires successful temporary-password
 authentication before the session reaches `Ready`.
 
-The private `0.3.1` test baseline uses a nine-digit identifier (about 30 bits of entropy) for faster
-manual testing and enables a visible automatic-consent option by default. OPAQUE still prevents the
-identifier from being transmitted directly, but it does not compensate for the smaller search space
-or automatic authorization. Before any public or Internet-facing build, restore a high-entropy code,
-add online attempt throttling, and require explicit local consent.
+The private `0.3.10` baseline uses an eight-character `a-z0-9` password (about 41 bits of search space)
+and enables a visible automatic-consent option by default. OPAQUE prevents the password from being
+transmitted directly, but it does not replace online attempt throttling or local consent. Before any
+public or Internet-facing build, add bounded attempts, per-ID and per-source throttling, abuse
+monitoring, and require explicit local consent. The separate nine-digit device ID is public local
+metadata and never enters OPAQUE.
 
 The prototype uses `opaque-ke` `4.0.1`, pinned by `native/crypto/Cargo.lock` and
 `dependencies/opaque-ke.lock.json`, with:
@@ -36,7 +37,7 @@ canonical transcript containing the protocol version, role assignment, peer name
 Tests verify that both roles produce identical bytes and that a mismatch is rejected.
 
 The current `la_opaque_server_create` performs registration locally from a temporary receiver
-password. This is suitable for a supervised one-time support code prototype, not for persistent
+password. This is suitable for a supervised temporary-password prototype, not for persistent
 accounts or unattended access.
 
 ## Build and test
@@ -83,6 +84,7 @@ pinned source test runs the RFC 9807 vectors supplied by the library maintainers
 - Keep certificate validation and TLS channel binding decisions explicit; do not silently replace
   the current trust model.
 
-Persistent credentials, device identity, unattended access, rendezvous, relay, audio, and file
-transfer remain out of scope. Clipboard text is available only after successful
+Persistent authentication credentials, globally claimed device identity, unattended access,
+rendezvous, relay, audio, and file transfer remain out of scope. The current device ID is only a
+locally persisted provisional identifier. Clipboard text is available only after successful
 authentication and consent, and its content is excluded from diagnostics.

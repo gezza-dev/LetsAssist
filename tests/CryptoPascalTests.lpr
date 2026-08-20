@@ -89,10 +89,12 @@ begin
 end;
 
 var
-  FirstCode: string;
   Crypto: TOpaqueCryptoLibrary;
+  FirstDeviceId: string;
+  FirstPassword: string;
+  Index: SizeInt;
+  InvalidPasswordRejected: Boolean;
   LibraryName: string;
-  SecondCode: string;
 begin
   Crypto := nil;
   try
@@ -100,18 +102,34 @@ begin
       'letsassist_crypto.dll';
     Crypto := TOpaqueCryptoLibrary.Create(LibraryName);
     Check(SizeOf(TLaCryptoBuffer) = 16, 'Unexpected crypto buffer ABI size');
-    FirstCode := Crypto.GenerateSupportCode;
-    SecondCode := Crypto.GenerateSupportCode;
-    Check(Length(FirstCode) = 11, 'Generated support ID format is invalid');
-    Check((FirstCode[4] = ' ') and (FirstCode[8] = ' '),
-      'Generated support ID separators are invalid');
-    Check(NormalizeSupportCode(StringReplace(FirstCode, ' ', '-',
-      [rfReplaceAll])) = FirstCode, 'Support ID normalization failed');
-    Check(FirstCode <> SecondCode, 'Generated support IDs unexpectedly match');
-    WriteLn('Pascal 9-digit temporary support ID generation: OK');
-    RunLogin(Crypto, '123 456 789', '123 456 789', True);
+    FirstDeviceId := Crypto.GenerateDeviceId;
+    Check(Length(FirstDeviceId) = 11, 'Generated device ID format is invalid');
+    Check((FirstDeviceId[4] = ' ') and (FirstDeviceId[8] = ' '),
+      'Generated device ID separators are invalid');
+    Check(NormalizeDeviceId(StringReplace(FirstDeviceId, ' ', '-',
+      [rfReplaceAll])) = FirstDeviceId, 'Device ID normalization failed');
+    WriteLn('Pascal 9-digit device ID generation: OK');
+    FirstPassword := Crypto.GenerateTemporaryPassword;
+    Check(Length(FirstPassword) = 8,
+      'Generated temporary password length is invalid');
+    for Index := 1 to Length(FirstPassword) do
+      Check(FirstPassword[Index] in ['a'..'z', '0'..'9'],
+        'Generated temporary password contains an invalid character');
+    Check(NormalizeTemporaryPassword(FirstPassword) = FirstPassword,
+      'Temporary password normalization failed');
+    InvalidPasswordRejected := False;
+    try
+      NormalizeTemporaryPassword('ABC12345');
+    except
+      on E: ELetsAssistCrypto do
+        InvalidPasswordRejected := True;
+    end;
+    Check(InvalidPasswordRejected,
+      'Invalid temporary password alphabet was accepted');
+    WriteLn('Pascal 8-character temporary password generation: OK');
+    RunLogin(Crypto, 'a1b2c3d4', 'a1b2c3d4', True);
     WriteLn('Pascal OPAQUE correct password and shared key: OK');
-    RunLogin(Crypto, '123 456 789', '987 654 321', False);
+    RunLogin(Crypto, 'a1b2c3d4', 'z9y8x7w6', False);
     WriteLn('Pascal OPAQUE wrong password rejection: OK');
     WriteLn('LetsAssist Pascal crypto binding tests: OK');
   except

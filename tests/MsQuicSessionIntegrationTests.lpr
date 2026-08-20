@@ -368,8 +368,8 @@ procedure Run(const ALibraryName, ACertificateSha1,
   ACertificateSha256: string; APort: Word; AExpectCertificateRejection,
   AExpectAuthenticationRejection, AExpectConsentRejection: Boolean);
 const
-  CORRECT_SUPPORT_CODE = '123 456 789';
-  WRONG_SUPPORT_CODE = '987 654 321';
+  CORRECT_TEMPORARY_PASSWORD = 'a1b2c3d4';
+  WRONG_TEMPORARY_PASSWORD = 'z9y8x7w6';
 var
   ClientLogger: TConsoleLogger;
   ClientObserver: TTestSessionObserver;
@@ -429,18 +429,18 @@ begin
     ServerSession.SetObserver(ServerObserver);
     ClientSession.SetObserver(ClientObserver);
 
-    ServerSession.Listen(APort, ACertificateSha1, CORRECT_SUPPORT_CODE);
+    ServerSession.Listen(APort, ACertificateSha1, CORRECT_TEMPORARY_PASSWORD);
     ServerSession.StopListening;
     ServerObserver.WaitIdle('server');
     WriteLn('Stop listening: OK');
     ServerObserver.ResetIdle;
-    ServerSession.Listen(APort, ACertificateSha1, CORRECT_SUPPORT_CODE);
+    ServerSession.Listen(APort, ACertificateSha1, CORRECT_TEMPORARY_PASSWORD);
     if AExpectAuthenticationRejection then
       ClientSession.Connect('localhost', APort, ACertificateSha256,
-        WRONG_SUPPORT_CODE)
+        WRONG_TEMPORARY_PASSWORD)
     else
       ClientSession.Connect('localhost', APort, ACertificateSha256,
-        CORRECT_SUPPORT_CODE);
+        CORRECT_TEMPORARY_PASSWORD);
     if AExpectCertificateRejection then
     begin
       ClientObserver.WaitFailed('client');
@@ -450,7 +450,7 @@ begin
     if AExpectAuthenticationRejection then
     begin
       ClientObserver.WaitFailed('client');
-      WriteLn('Wrong OPAQUE support ID rejected: OK');
+      WriteLn('Wrong OPAQUE temporary password rejected: OK');
       Exit;
     end;
     ServerObserver.WaitConsentRequest;

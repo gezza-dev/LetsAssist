@@ -64,7 +64,7 @@ type
     FServerLogin: TOpaqueServerLogin;
     FSessionKey: TBytes;
     FState: TSessionState;
-    FSupportCode: TBytes;
+    FTemporaryPassword: TBytes;
     FTransport: ILetsAssistTransport;
     FVideoTransport: ILetsAssistVideoTransport;
     procedure AuthenticationFailed(const ADetail: string);
@@ -86,10 +86,10 @@ type
     destructor Destroy; override;
     procedure SetObserver(AObserver: ILetsAssistSessionObserver);
     procedure Listen(APort: Word; const ACertificateSha1,
-      ASupportCode: string);
+      ATemporaryPassword: string);
     procedure StopListening;
     procedure Connect(const AHost: string; APort: Word;
-      const AExpectedCertificateSha256, ASupportCode: string);
+      const AExpectedCertificateSha256, ATemporaryPassword: string);
     procedure Ping(ANonce: QWord);
     procedure Disconnect(const AReason: UTF8String);
     procedure DenyConsent(const AReason: UTF8String);
@@ -163,7 +163,7 @@ var
   Normalized: UTF8String;
 begin
   Result := nil;
-  Normalized := UTF8String(NormalizeSupportCode(ACode));
+  Normalized := UTF8String(NormalizeTemporaryPassword(ACode));
   SetLength(Result, Length(Normalized));
   if Length(Normalized) > 0 then
     Move(Normalized[1], Result[0], Length(Normalized));
@@ -182,7 +182,7 @@ begin
   FServerLogin := nil;
   FServer.Free;
   FServer := nil;
-  SecureClearBytes(FSupportCode);
+  SecureClearBytes(FTemporaryPassword);
   SecureClearBytes(FSessionKey);
   SecureClearBytes(FAuthenticationContext);
   SecureClearBytes(FLocalNonce);
@@ -279,7 +279,7 @@ end;
 
 procedure TSessionController.AuthenticationFailed(const ADetail: string);
 begin
-  SecureClearBytes(FSupportCode);
+  SecureClearBytes(FTemporaryPassword);
   SecureClearBytes(FSessionKey);
   SetState(ssFailed, ADetail);
   FTransport.Disconnect;
@@ -317,21 +317,21 @@ begin
 end;
 
 procedure TSessionController.Listen(APort: Word;
-  const ACertificateSha1, ASupportCode: string);
+  const ACertificateSha1, ATemporaryPassword: string);
 var
   Identity: TBytes;
 begin
   ResetAuthentication;
   FDecoder.Clear;
   FRole := arReceiver;
-  FSupportCode := CodeBytes(ASupportCode);
+  FTemporaryPassword := CodeBytes(ATemporaryPassword);
   FLocalNonce := FCrypto.RandomBytes(LETSASSIST_AUTH_NONCE_SIZE);
   Identity := OpaqueServerIdentityBytes;
   try
-    FServer := FCrypto.CreateServer(FSupportCode, Identity);
+    FServer := FCrypto.CreateServer(FTemporaryPassword, Identity);
   finally
     SecureClearBytes(Identity);
-    SecureClearBytes(FSupportCode);
+    SecureClearBytes(FTemporaryPassword);
   end;
   SetState(ssListening, Format('UDP port %d', [APort]));
   FTransport.StartListener(APort, ACertificateSha1);
@@ -345,12 +345,12 @@ begin
 end;
 
 procedure TSessionController.Connect(const AHost: string; APort: Word;
-  const AExpectedCertificateSha256, ASupportCode: string);
+  const AExpectedCertificateSha256, ATemporaryPassword: string);
 begin
   ResetAuthentication;
   FDecoder.Clear;
   FRole := arAssistant;
-  FSupportCode := CodeBytes(ASupportCode);
+  FTemporaryPassword := CodeBytes(ATemporaryPassword);
   FLocalNonce := FCrypto.RandomBytes(LETSASSIST_AUTH_NONCE_SIZE);
   SetState(ssConnecting, Format('%s:%d', [AHost, APort]));
   FTransport.Connect(AHost, APort, AExpectedCertificateSha256);
@@ -378,14 +378,14 @@ begin
   FAuthenticationContext := BuildAuthenticationContext(FRole, FLocalName,
     FPeerName, FLocalNonce, FPeerNonce, LETSASSIST_PROTOCOL_MAJOR,
     LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
-  SetState(ssAuthenticating, 'Authenticating the temporary support ID');
+  SetState(ssAuthenticating, 'Authenticating the temporary password');
   if FRole = arAssistant then
   begin
     ServerIdentity := OpaqueServerIdentityBytes;
     try
-      FClientLogin := FCrypto.StartClientLogin(FSupportCode, ServerIdentity,
+      FClientLogin := FCrypto.StartClientLogin(FTemporaryPassword, ServerIdentity,
         FAuthenticationContext, Request);
-      SecureClearBytes(FSupportCode);
+      SecureClearBytes(FTemporaryPassword);
       FTransport.Send(EncodeAuthenticationMessage(
         mtOpaqueCredentialRequest, Request));
       SecureClearBytes(Request);
@@ -846,7 +846,7 @@ begin
       HandleFrame(Frame);
   except
     on E: EOpaqueAuthenticationFailed do
-      AuthenticationFailed('Temporary support ID was rejected');
+      AuthenticationFailed('Temporary password was rejected');
     on E: ELetsAssistCrypto do
       AuthenticationFailed('Authentication subsystem failed: ' + E.Message);
     on E: EProtocolError do

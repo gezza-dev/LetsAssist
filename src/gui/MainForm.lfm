@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist 0.3.9 - Windows LAN Collaboration Test'
+  Caption = 'LetsAssist 0.3.10 - Windows LAN Collaboration Test'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate
@@ -85,7 +85,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Width = 128
       Caption = 'Test local capture'
       OnClick = ButtonTestCaptureClick
-      TabOrder = 8
+      TabOrder = 10
     end
     object ButtonReceiverControl: TButton
       Left = 592
@@ -94,22 +94,37 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Width = 112
       Caption = 'Enable control'
       OnClick = ButtonReceiverControlClick
-      TabOrder = 10
+      TabOrder = 11
     end
-    object LabelReceiverSupportCode: TLabel
+    object LabelReceiverDeviceId: TLabel
       Left = 16
       Height = 15
       Top = 132
-      Width = 240
-      Caption = 'Temporary support ID (valid for 10 minutes)'
+      Width = 43
+      Caption = 'Your ID'
     end
-    object EditReceiverSupportCode: TEdit
-      Left = 304
+    object EditReceiverDeviceId: TEdit
+      Left = 72
       Height = 23
       Top = 128
-      Width = 224
+      Width = 128
       ReadOnly = True
       TabOrder = 5
+    end
+    object LabelReceiverPassword: TLabel
+      Left = 216
+      Height = 15
+      Top = 132
+      Width = 119
+      Caption = 'Temporary password'
+    end
+    object EditReceiverPassword: TEdit
+      Left = 352
+      Height = 23
+      Top = 128
+      Width = 176
+      ReadOnly = True
+      TabOrder = 6
     end
     object ButtonAcceptConsent: TButton
       Left = 544
@@ -118,7 +133,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Width = 72
       Caption = 'Accept'
       OnClick = ButtonAcceptConsentClick
-      TabOrder = 6
+      TabOrder = 7
     end
     object ButtonRejectConsent: TButton
       Left = 632
@@ -127,10 +142,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Width = 72
       Caption = 'Reject'
       OnClick = ButtonRejectConsentClick
-      TabOrder = 7
+      TabOrder = 8
     end
     object CheckAutoAcceptConsent: TCheckBox
-      Left = 304
+      Left = 16
       Height = 23
       Top = 164
       Width = 264
@@ -146,7 +161,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Width = 128
       Caption = 'Deny control'
       OnClick = ButtonReceiverDenyControlClick
-      TabOrder = 11
+      TabOrder = 12
     end
   end
   object GroupConnect: TGroupBox
@@ -238,15 +253,15 @@ object LetsAssistMainForm: TLetsAssistMainForm
       OnClick = ButtonAssistantControlClick
       TabOrder = 7
     end
-    object LabelSupportCode: TLabel
+    object LabelTemporaryPassword: TLabel
       Left = 16
       Height = 15
       Top = 136
-      Width = 132
-      Caption = 'Temporary support ID'
+      Width = 282
+      Caption = 'Temporary password (8 lowercase letters/digits)'
     end
-    object EditSupportCode: TEdit
-      Left = 176
+    object EditTemporaryPassword: TEdit
+      Left = 304
       Height = 23
       Top = 132
       Width = 224

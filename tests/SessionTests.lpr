@@ -261,7 +261,7 @@ end;
 
 procedure TestAuthenticatedNegotiationAndHeartbeat;
 const
-  SUPPORT_CODE = '123 456 789';
+  TEMPORARY_PASSWORD = 'a1b2c3d4';
 var
   ClientObserver: TMockSessionObserver;
   ClientSession: TSessionController;
@@ -303,7 +303,7 @@ begin
     ServerSession.SetObserver(ServerObserver);
     ClientSession.SetObserver(ClientObserver);
     ConnectPair(ServerSession, ClientSession, ServerTransport,
-      ClientTransport, SUPPORT_CODE, SUPPORT_CODE);
+      ClientTransport, TEMPORARY_PASSWORD, TEMPORARY_PASSWORD);
     Check(ServerObserver.State = ssAwaitingConsent,
       'Receiver did not wait for local consent');
     Check(ClientObserver.State = ssAwaitingConsent,
@@ -461,7 +461,7 @@ end;
 
 procedure TestConsentDenied;
 const
-  SUPPORT_CODE = '123 456 789';
+  TEMPORARY_PASSWORD = 'a1b2c3d4';
 var
   ClientObserver: TMockSessionObserver;
   ClientSession: TSessionController;
@@ -488,7 +488,7 @@ begin
     ServerSession.SetObserver(ServerObserver);
     ClientSession.SetObserver(ClientObserver);
     ConnectPair(ServerSession, ClientSession, ServerTransport,
-      ClientTransport, SUPPORT_CODE, SUPPORT_CODE);
+      ClientTransport, TEMPORARY_PASSWORD, TEMPORARY_PASSWORD);
     Check(ServerSession.CanGrantConsent,
       'Authenticated consent request was not received');
     ServerSession.DenyConsent('Receiver rejected test');
@@ -512,7 +512,7 @@ begin
   end;
 end;
 
-procedure TestWrongSupportCode;
+procedure TestWrongTemporaryPassword;
 var
   ClientObserver: TMockSessionObserver;
   ClientSession: TSessionController;
@@ -539,13 +539,13 @@ begin
     ServerSession.SetObserver(ServerObserver);
     ClientSession.SetObserver(ClientObserver);
     ConnectPair(ServerSession, ClientSession, ServerTransport,
-      ClientTransport, '123 456 789', '987 654 321');
+      ClientTransport, 'a1b2c3d4', 'z9y8x7w6');
     Check(ClientObserver.State = ssFailed,
-      'Wrong temporary support ID was not rejected');
+      'Wrong temporary password was not rejected');
     Check(ClientTransport.Disconnected,
       'Rejected assistant transport was not disconnected');
     Check(ServerObserver.State <> ssReady,
-      'Receiver became ready after wrong support ID');
+      'Receiver became ready after wrong temporary password');
   finally
     ClientSession.Free;
     ServerSession.Free;
@@ -574,7 +574,7 @@ begin
   try
     Session.SetObserver(Observer);
     Session.Listen(45820, '0000000000000000000000000000000000000000',
-      '123 456 789');
+      'a1b2c3d4');
     Check(Observer.State = ssListening, 'Receiver did not start listening');
     Session.StopListening;
     Check(Transport.Stopped, 'Stop listening did not stop the transport');
@@ -592,7 +592,7 @@ begin
   try
     TestAuthenticatedNegotiationAndHeartbeat;
     TestConsentDenied;
-    TestWrongSupportCode;
+    TestWrongTemporaryPassword;
     TestReceiverStopListening;
     WriteLn('LetsAssist authenticated session tests: OK');
   except

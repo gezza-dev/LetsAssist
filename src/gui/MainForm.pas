@@ -20,6 +20,7 @@ uses
   LetsAssistCaptureIntf,
   LetsAssistCaptureWorker,
   LetsAssistCrypto,
+  LetsAssistIdentityStore,
   LetsAssistInputProtocol,
   LetsAssistRemoteInputCoordinates,
   LetsAssistRemoteInputIntf,
@@ -112,8 +113,9 @@ type
     EditHost: TEdit;
     EditListenPort: TEdit;
     EditRemotePort: TEdit;
-    EditReceiverSupportCode: TEdit;
-    EditSupportCode: TEdit;
+    EditReceiverDeviceId: TEdit;
+    EditReceiverPassword: TEdit;
+    EditTemporaryPassword: TEdit;
     GroupConnect: TGroupBox;
     GroupReceive: TGroupBox;
     LabelCertificateSha1: TLabel;
@@ -121,9 +123,10 @@ type
     LabelHost: TLabel;
     LabelListenPort: TLabel;
     LabelRemotePort: TLabel;
-    LabelReceiverSupportCode: TLabel;
+    LabelReceiverDeviceId: TLabel;
+    LabelReceiverPassword: TLabel;
     LabelStatus: TLabel;
-    LabelSupportCode: TLabel;
+    LabelTemporaryPassword: TLabel;
     GroupRemoteScreen: TGroupBox;
     ImageRemoteScreen: TImage;
     LabelRemoteScreen: TLabel;
@@ -163,6 +166,7 @@ type
     FCaptureTestDeadline: QWord;
     FCaptureWorker: TCaptureWorker;
     FConsentExpiryTick: QWord;
+    FDeviceId: string;
     FEmergencyHotkeyRegistered: Boolean;
     FNextPingTick: QWord;
     FInputInjector: IRemoteInputInjector;
@@ -176,7 +180,7 @@ type
     FSession: TSessionController;
     FSessionRole: TUiSessionRole;
     FSessionState: TSessionState;
-    FSupportCodeExpiryTick: QWord;
+    FTemporaryPassword: string;
     FTransport: TMsQuicTransportWindows;
     FVideoCaptureSink: ICaptureFrameSink;
     FVideoCaptureWorker: TCaptureWorker;
@@ -236,7 +240,6 @@ const
   REMOTE_VIDEO_FRAMES_PER_SECOND = 10;
   REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES = 128 * 1024;
   VIDEO_TELEMETRY_INTERVAL_MS = 5000;
-  SUPPORT_CODE_LIFETIME_MS = 10 * 60 * 1000;
   EMERGENCY_HOTKEY_ID = $4C41;
   EMERGENCY_HOTKEY_MODIFIERS = $0001 or $0002 or $0004 or $4000;
   EMERGENCY_HOTKEY_VIRTUAL_KEY = $7B;
@@ -340,6 +343,8 @@ end;
 procedure TLetsAssistMainForm.FormCreate(Sender: TObject);
 var
   CryptoLibraryName: string;
+  IdentityDirectory: string;
+  IdentityStore: TFileDeviceIdentityStore;
   InputSender: IWindowsInputSender;
   LibraryName: string;
   LocalName: UTF8String;
@@ -361,6 +366,24 @@ begin
     ExtractFilePath(ParamStr(0))) + 'letsassist_crypto.dll';
   try
     FCrypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
+    IdentityDirectory := GetEnvironmentVariable('LOCALAPPDATA');
+    if IdentityDirectory = '' then
+      IdentityDirectory := GetAppConfigDir(False);
+    IdentityStore := TFileDeviceIdentityStore.Create(
+      IncludeTrailingPathDelimiter(IdentityDirectory) + 'LetsAssist' +
+      DirectorySeparator + 'identity-v1.txt');
+    try
+      if not IdentityStore.Load(FDeviceId) then
+      begin
+        FDeviceId := FCrypto.GenerateDeviceId;
+        IdentityStore.Save(FDeviceId);
+      end;
+    finally
+      IdentityStore.Free;
+    end;
+    FTemporaryPassword := FCrypto.GenerateTemporaryPassword;
+    EditReceiverDeviceId.Text := FDeviceId;
+    EditReceiverPassword.Text := FTemporaryPassword;
     FTransport := TMsQuicTransportWindows.Create(Self, LibraryName);
     InputSender := TWindowsSendInputSender.Create;
     FInputInjector := TWindowsRemoteInputInjector.Create(InputSender);
@@ -379,7 +402,9 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.9 ready; LAN collaboration test mode loaded');
+      'LetsAssist 0.3.10 ready; LAN collaboration test mode loaded');
+    Log(llInfo,
+      'Persistent local device ID loaded; temporary password generated for this run');
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -403,6 +428,14 @@ begin
   FInputInjector := nil;
   FTransport.Free;
   FCrypto.Free;
+  EditReceiverPassword.Clear;
+  EditTemporaryPassword.Clear;
+  if FTemporaryPassword <> '' then
+  begin
+    UniqueString(FTemporaryPassword);
+    FillChar(FTemporaryPassword[1], Length(FTemporaryPassword) * SizeOf(Char), 0);
+    FTemporaryPassword := '';
+  end;
   FCapture := nil;
   FRemoteFrameSink := nil;
   FRemoteFrameBuffer := nil;
@@ -699,16 +732,15 @@ begin
   try
     if not Assigned(FSession) then
       raise Exception.Create('MsQuic transport is not available');
-    EditReceiverSupportCode.Text := FCrypto.GenerateSupportCode;
-    FSupportCodeExpiryTick := GetTickCount64 + SUPPORT_CODE_LIFETIME_MS;
+    if FTemporaryPassword = '' then
+      raise Exception.Create('Temporary password is not available');
     FSessionRole := urReceiver;
     FSession.Listen(ParsePort(EditListenPort.Text, 'Listen port'),
-      EditCertificateSha1.Text, EditReceiverSupportCode.Text);
+      EditCertificateSha1.Text, FTemporaryPassword);
   except
     on E: Exception do
     begin
       FSessionRole := urNone;
-      EditReceiverSupportCode.Clear;
       Log(llError, E.Message);
     end;
   end;
@@ -835,8 +867,8 @@ begin
     FSessionRole := urAssistant;
     FSession.Connect(Trim(EditHost.Text),
       ParsePort(EditRemotePort.Text, 'Remote port'),
-      EditExpectedSha256.Text, EditSupportCode.Text);
-    EditSupportCode.Clear;
+      EditExpectedSha256.Text, EditTemporaryPassword.Text);
+    EditTemporaryPassword.Clear;
   except
     on E: Exception do
     begin
@@ -1084,15 +1116,13 @@ begin
           begin
             FSessionRole := urNone;
             FConsentExpiryTick := 0;
-            EditReceiverSupportCode.Clear;
-            EditSupportCode.Clear;
+            EditTemporaryPassword.Clear;
           end;
           LabelStatus.Caption := 'Status: ' +
             SessionStateName(UiEvent.SessionState) + ' - ' + UiEvent.Detail;
           if UiEvent.SessionState = ssReady then
           begin
             FNextPingTick := GetTickCount64 + HEARTBEAT_INTERVAL_MS;
-            EditReceiverSupportCode.Clear;
             if FSessionRole = urAssistant then
               StartVideoReceive
             else if (FSessionRole = urReceiver) and
@@ -1103,7 +1133,6 @@ begin
             (FSessionRole = urReceiver) and Assigned(FSession) and
             FSession.CanGrantConsent then
           begin
-            EditReceiverSupportCode.Clear;
             FConsentExpiryTick := GetTickCount64 + CONSENT_TIMEOUT_MS;
             if CheckAutoAcceptConsent.Checked then
             begin
@@ -1327,20 +1356,6 @@ begin
         LatestFrameStatistics.FramesReplaced]));
     end;
     FNextVideoTelemetryTick := NowTick + VIDEO_TELEMETRY_INTERVAL_MS;
-  end;
-  if (FSessionRole = urReceiver) and (FSessionState = ssListening) and
-    (FSupportCodeExpiryTick > 0) and
-    (GetTickCount64 >= FSupportCodeExpiryTick) then
-  begin
-    Log(llWarning, 'Temporary support ID expired; listener stopped');
-    EditReceiverSupportCode.Clear;
-    FSupportCodeExpiryTick := 0;
-    try
-      FSession.StopListening;
-    except
-      on E: Exception do
-        Log(llError, E.Message);
-    end;
   end;
   if (FSessionRole = urReceiver) and
     (FSessionState = ssAwaitingConsent) and Assigned(FSession) and

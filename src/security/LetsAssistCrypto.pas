@@ -105,14 +105,16 @@ type
     destructor Destroy; override;
     function CreateServer(const APassword,
       AServerIdentity: TBytes): TOpaqueServer;
-    function GenerateSupportCode: string;
+    function GenerateDeviceId: string;
+    function GenerateTemporaryPassword: string;
     function RandomBytes(ACount: SizeInt): TBytes;
     function StartClientLogin(const APassword, AServerIdentity,
       ASessionContext: TBytes; out ARequest: TBytes): TOpaqueClientLogin;
   end;
 
 procedure SecureClearBytes(var AValue: TBytes);
-function NormalizeSupportCode(const AValue: string): string;
+function NormalizeDeviceId(const AValue: string): string;
+function NormalizeTemporaryPassword(const AValue: string): string;
 
 implementation
 
@@ -121,6 +123,9 @@ const
   LA_CRYPTO_AUTH_FAILED = 3;
   SUPPORT_ID_RANGE = 1000000000;
   SUPPORT_ID_REJECTION_LIMIT = 4000000000;
+  TEMPORARY_PASSWORD_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  TEMPORARY_PASSWORD_LENGTH = 8;
+  TEMPORARY_PASSWORD_REJECTION_LIMIT = 252;
 
 function BytesPointer(const AValue: TBytes): PByte;
 begin
@@ -137,7 +142,7 @@ begin
   SetLength(AValue, 0);
 end;
 
-function NormalizeSupportCode(const AValue: string): string;
+function NormalizeDeviceId(const AValue: string): string;
 var
   Character: Char;
   Index: SizeInt;
@@ -150,12 +155,12 @@ begin
       Continue;
     if not (Character in ['0'..'9']) then
       raise ELetsAssistCrypto.Create(
-        'Temporary support ID contains an invalid character');
+        'Device ID contains an invalid character');
     Result := Result + Character;
   end;
   if Length(Result) <> 9 then
     raise ELetsAssistCrypto.Create(
-      'Temporary support ID must contain 9 digits');
+      'Device ID must contain 9 digits');
   Result := Copy(Result, 1, 3) + ' ' + Copy(Result, 4, 3) + ' ' +
     Copy(Result, 7, 3);
 end;
@@ -331,7 +336,7 @@ begin
   end;
 end;
 
-function TOpaqueCryptoLibrary.GenerateSupportCode: string;
+function TOpaqueCryptoLibrary.GenerateDeviceId: string;
 var
   Random: TBytes;
   Value: Cardinal;
@@ -348,6 +353,51 @@ begin
   Value := Value mod SUPPORT_ID_RANGE;
   Result := Format('%.3d %.3d %.3d', [Value div 1000000,
     (Value div 1000) mod 1000, Value mod 1000]);
+end;
+
+function TOpaqueCryptoLibrary.GenerateTemporaryPassword: string;
+var
+  Candidate: Byte;
+  Index: SizeInt;
+  Random: TBytes;
+begin
+  Result := '';
+  while Length(Result) < TEMPORARY_PASSWORD_LENGTH do
+  begin
+    Random := RandomBytes(TEMPORARY_PASSWORD_LENGTH);
+    try
+      for Index := 0 to High(Random) do
+      begin
+        Candidate := Random[Index];
+        if Candidate >= TEMPORARY_PASSWORD_REJECTION_LIMIT then
+          Continue;
+        Result := Result + TEMPORARY_PASSWORD_ALPHABET[
+          (Candidate mod Length(TEMPORARY_PASSWORD_ALPHABET)) + 1];
+        if Length(Result) = TEMPORARY_PASSWORD_LENGTH then
+          Break;
+      end;
+    finally
+      SecureClearBytes(Random);
+    end;
+  end;
+end;
+
+function NormalizeTemporaryPassword(const AValue: string): string;
+var
+  Character: Char;
+  Index: SizeInt;
+begin
+  Result := Trim(AValue);
+  if Length(Result) <> TEMPORARY_PASSWORD_LENGTH then
+    raise ELetsAssistCrypto.Create(
+      'Temporary password must contain exactly 8 characters');
+  for Index := 1 to Length(Result) do
+  begin
+    Character := Result[Index];
+    if not (Character in ['a'..'z', '0'..'9']) then
+      raise ELetsAssistCrypto.Create(
+        'Temporary password may contain only lowercase letters and digits');
+  end;
 end;
 
 destructor TOpaqueCryptoLibrary.Destroy;
