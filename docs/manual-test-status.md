@@ -25,6 +25,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-20 | 0.3.15 | Passed | Progressive receiver authentication delay, bounded attempt count, successful-authentication reset, and complete collaboration regression |
 | 2026-08-20 | 0.3.16 | Passed | Explicit idle-only password rotation, immediate invalidation of the previous password, preserved authentication throttle, and complete collaboration regression |
 | 2026-08-20 | 0.3.17 | Passed | Bounded fixed-vocabulary local security audit, expected receiver/assistant lifecycle events, and absence of passwords, addresses, peer names, and shared content |
+| 2026-08-21 | 0.3.18 | Failed | LCL cache clear did not remove the copied password from the active Windows clipboard after timeout, rotation, or shutdown |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -113,3 +114,8 @@ complete collaboration path, and rotation did not bypass the progressive receive
 Baseline `0.3.17` adds a bounded local security audit with fixed event names. The two-peer test
 confirmed the expected role-specific authentication and session lifecycle events and verified that no
 password, address, peer name, clipboard text, or other session content was retained.
+
+Baseline `0.3.18` added guarded access-data copy actions, but its manual test failed all three password
+clear paths because Lazarus `TClipboard.Clear` cleared only the LCL object cache and not the active
+Windows clipboard. Baseline `0.3.19` replaces that operation with an isolated WinAPI adapter and adds
+clipboard-sequence ownership checks. Its focused manual clipboard retest remains pending.

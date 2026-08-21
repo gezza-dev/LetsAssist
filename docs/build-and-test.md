@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.18
+# Build and test LetsAssist 0.3.19
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.18` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.19` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation and heartbeat with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
@@ -193,15 +193,16 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    ID. Select **Copy password** and paste once to verify the eight-character value. Wait 60 seconds
    without changing the clipboard and verify that paste produces no password. Copy the password
    again, then copy harmless text from Notepad before 60 seconds elapse; verify after the deadline that
-   the harmless text remains. Finally copy the password and select **New password**; verify that the
-   old copied password is cleared immediately.
+   the harmless text remains. Copy the password again and select **New password**; verify that the old
+   copied password is cleared immediately. Finally copy the replacement password, close LetsAssist,
+   and verify that paste produces no password.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.18 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.19 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -213,7 +214,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.18 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.19 QUIC development'
 ```
 
 ## Current limitations

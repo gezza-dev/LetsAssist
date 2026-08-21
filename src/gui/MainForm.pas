@@ -42,6 +42,7 @@ uses
   WindowsMediaFoundationH264Decoder,
   WindowsMediaFoundationH264Encoder,
   WindowsCertificate,
+  WindowsClipboardSecurity,
   WindowsRemoteInputInjector,
   WindowsScreenCaptureFactory;
 
@@ -179,6 +180,7 @@ type
     FLastAuthenticationFailureCount: Cardinal;
     FLastPointerTick: QWord;
     FPasswordClipboardClearTick: QWord;
+    FPasswordClipboardSequence: Cardinal;
     FCrypto: TOpaqueCryptoLibrary;
     FQueue: TUiEventQueue;
     FRemoteFrameBuffer: TLatestDecodedVideoFrame;
@@ -433,7 +435,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.18 ready; guarded access-data clipboard actions loaded');
+      'LetsAssist 0.3.19 ready; native guarded clipboard clearing loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -481,25 +483,19 @@ end;
 procedure TLetsAssistMainForm.ClearCopiedPassword(AOnlyIfExpired: Boolean);
 var
   AttemptCompleted: Boolean;
-  ClipboardText: string;
   ShouldClear: Boolean;
 begin
   if FPasswordClipboardClearTick = 0 then
     Exit;
+  if AOnlyIfExpired and not SensitiveClipboardLeaseExpired(
+    FPasswordClipboardClearTick, GetTickCount64) then
+    Exit;
   AttemptCompleted := False;
-  ClipboardText := '';
   try
-    ClipboardText := Clipboard.AsText;
-    ShouldClear := ShouldClearSensitiveClipboard(ClipboardText,
-      FTemporaryPassword, FPasswordClipboardClearTick, GetTickCount64);
-    if not AOnlyIfExpired then
-      ShouldClear := (FTemporaryPassword <> '') and
-        (ClipboardText = FTemporaryPassword);
+    ShouldClear := ClearWindowsClipboardTextIfUnchanged(
+      UnicodeString(FTemporaryPassword), FPasswordClipboardSequence);
     if ShouldClear then
-    begin
-      Clipboard.Clear;
       Log(llInfo, 'Copied temporary password cleared from the clipboard');
-    end;
     AttemptCompleted := True;
   except
     on E: Exception do
@@ -510,9 +506,11 @@ begin
         E.Message);
     end;
   end;
-  SecureClearString(ClipboardText);
   if AttemptCompleted then
+  begin
     FPasswordClipboardClearTick := 0;
+    FPasswordClipboardSequence := 0;
+  end;
 end;
 
 procedure TLetsAssistMainForm.EmergencyStopControl;
@@ -586,8 +584,9 @@ begin
   try
     if FDeviceId = '' then
       raise Exception.Create('Local device ID is not available');
-    Clipboard.AsText := FDeviceId;
+    SetWindowsClipboardText(UnicodeString(FDeviceId));
     FPasswordClipboardClearTick := 0;
+    FPasswordClipboardSequence := 0;
     Log(llInfo, 'Local device ID copied to the clipboard');
   except
     on E: Exception do
@@ -600,7 +599,8 @@ begin
   try
     if FTemporaryPassword = '' then
       raise Exception.Create('Temporary password is not available');
-    Clipboard.AsText := FTemporaryPassword;
+    FPasswordClipboardSequence := SetWindowsClipboardText(
+      UnicodeString(FTemporaryPassword));
     FPasswordClipboardClearTick := GetTickCount64 +
       PASSWORD_CLIPBOARD_LIFETIME_MS;
     RecordSecurityEvent(saePasswordCopied);

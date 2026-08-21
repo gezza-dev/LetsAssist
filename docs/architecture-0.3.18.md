@@ -1,5 +1,9 @@
 # LetsAssist 0.3.18 architecture
 
+> Manual validation failed: `TClipboard.Clear` did not empty the active Windows clipboard. The defect
+> is corrected in [0.3.19](architecture-0.3.19.md); this document otherwise records the original
+> 0.3.18 design intent.
+
 Version `0.3.18` retains the bounded local security audit from
 [0.3.17](architecture-0.3.17.md) and adds explicit access-data clipboard actions to the Lazarus GUI.
 

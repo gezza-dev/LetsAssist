@@ -4,16 +4,27 @@ unit LetsAssistClipboardSecurity;
 
 interface
 
-function ShouldClearSensitiveClipboard(const AClipboardText,
-  AExpectedSecret: string; ADeadlineTick, ANowTick: QWord): Boolean;
+function SensitiveClipboardLeaseExpired(ADeadlineTick,
+  ANowTick: QWord): Boolean;
+function SensitiveClipboardContentIsUnchanged(const AClipboardText,
+  AExpectedSecret: UnicodeString; AClipboardSequence,
+  AExpectedSequence: Cardinal): Boolean;
 
 implementation
 
-function ShouldClearSensitiveClipboard(const AClipboardText,
-  AExpectedSecret: string; ADeadlineTick, ANowTick: QWord): Boolean;
+function SensitiveClipboardLeaseExpired(ADeadlineTick,
+  ANowTick: QWord): Boolean;
 begin
-  Result := (ADeadlineTick > 0) and (ANowTick >= ADeadlineTick) and
-    (AExpectedSecret <> '') and (AClipboardText = AExpectedSecret);
+  Result := (ADeadlineTick > 0) and (ANowTick >= ADeadlineTick);
+end;
+
+function SensitiveClipboardContentIsUnchanged(const AClipboardText,
+  AExpectedSecret: UnicodeString; AClipboardSequence,
+  AExpectedSequence: Cardinal): Boolean;
+begin
+  Result := (AExpectedSecret <> '') and
+    (AClipboardSequence = AExpectedSequence) and
+    (AClipboardText = AExpectedSecret);
 end;
 
 end.

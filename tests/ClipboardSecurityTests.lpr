@@ -13,17 +13,22 @@ begin
 end;
 
 begin
-  Check(not ShouldClearSensitiveClipboard('a1b2c3d4', 'a1b2c3d4',
-    2000, 1999), 'Password clipboard lease expired too early');
-  Check(ShouldClearSensitiveClipboard('a1b2c3d4', 'a1b2c3d4',
-    2000, 2000), 'Unchanged copied password was not selected for clearing');
-  Check(not ShouldClearSensitiveClipboard('new clipboard text', 'a1b2c3d4',
-    2000, 2001), 'Newer user clipboard content was selected for clearing');
-  Check(not ShouldClearSensitiveClipboard('', 'a1b2c3d4', 2000, 2001),
+  Check(not SensitiveClipboardLeaseExpired(2000, 1999),
+    'Password clipboard lease expired too early');
+  Check(SensitiveClipboardLeaseExpired(2000, 2000),
+    'Password clipboard lease did not expire at its deadline');
+  Check(not SensitiveClipboardLeaseExpired(0, 2001),
+    'Inactive password clipboard lease expired');
+  Check(SensitiveClipboardContentIsUnchanged('a1b2c3d4', 'a1b2c3d4',
+    42, 42), 'Unchanged copied password was not selected for clearing');
+  Check(not SensitiveClipboardContentIsUnchanged('new clipboard text',
+    'a1b2c3d4', 42, 42),
+    'Newer user clipboard content was selected for clearing');
+  Check(not SensitiveClipboardContentIsUnchanged('a1b2c3d4', 'a1b2c3d4',
+    43, 42), 'A changed clipboard sequence was ignored');
+  Check(not SensitiveClipboardContentIsUnchanged('', 'a1b2c3d4', 42, 42),
     'Empty clipboard was selected for clearing');
-  Check(not ShouldClearSensitiveClipboard('a1b2c3d4', '', 2000, 2001),
+  Check(not SensitiveClipboardContentIsUnchanged('a1b2c3d4', '', 42, 42),
     'Empty expected secret was accepted');
-  Check(not ShouldClearSensitiveClipboard('a1b2c3d4', 'a1b2c3d4', 0, 2001),
-    'Inactive password clipboard lease was selected for clearing');
   WriteLn('Sensitive clipboard expiry policy: OK');
 end.
