@@ -14,6 +14,12 @@ uses
 type
   TVideoPendingBytesFunction = function: QWord of object;
 
+  TVideoCongestionLevel = (
+    vclClear,
+    vclElevated,
+    vclSevere
+  );
+
   TVideoRateSnapshot = record
     TimestampMilliseconds: QWord;
     InputFrames: QWord;
@@ -41,6 +47,9 @@ type
     PacingTransitions: QWord;
     IdlePacingActive: Boolean;
     RecommendedFrameIntervalMilliseconds: Cardinal;
+    CongestionLevel: TVideoCongestionLevel;
+    CongestionTransitions: QWord;
+    MaximumPendingBytes: QWord;
   end;
 
   TDesktopChangeVideoFrameSink = class(TInterfacedObject,
@@ -56,6 +65,11 @@ type
     FLock: TRTLCriticalSection;
     FMaximumSilenceMilliseconds: Cardinal;
     FOutput: ICaptureFrameSink;
+    FPendingBytes: TVideoPendingBytesFunction;
+    FCongestionLevel: TVideoCongestionLevel;
+    FCongestionClearPendingBytes: QWord;
+    FCongestionElevatedPendingBytes: QWord;
+    FCongestionSeverePendingBytes: QWord;
     FPreviousHeight: Cardinal;
     FPreviousPixelFormat: TCapturePixelFormat;
     FPreviousPixels: TBytes;
@@ -69,7 +83,11 @@ type
       AMaximumSilenceMilliseconds: Cardinal;
       AActiveFramesPerSecond: Cardinal = 10;
       AIdleFramesPerSecond: Cardinal = 2;
-      AIdleAfterMilliseconds: Cardinal = 1000);
+      AIdleAfterMilliseconds: Cardinal = 1000;
+      APendingBytes: TVideoPendingBytesFunction = nil;
+      ACongestionClearPendingBytes: QWord = 32768;
+      ACongestionElevatedPendingBytes: QWord = 65536;
+      ACongestionSeverePendingBytes: QWord = 114688);
     destructor Destroy; override;
     procedure CaptureStarted;
     procedure CaptureStopping;
@@ -160,6 +178,7 @@ type
 
 function CalculateVideoRateStatistics(const APrevious, ACurrent:
   TVideoRateSnapshot; out AStatistics: TVideoRateStatistics): Boolean;
+function VideoCongestionLevelName(ALevel: TVideoCongestionLevel): string;
 
 implementation
 
@@ -205,10 +224,24 @@ begin
     AStatistics.IntervalMilliseconds);
 end;
 
+function VideoCongestionLevelName(ALevel: TVideoCongestionLevel): string;
+begin
+  case ALevel of
+    vclClear: Result := 'clear';
+    vclElevated: Result := 'elevated';
+    vclSevere: Result := 'severe';
+  else
+    Result := 'unknown';
+  end;
+end;
+
 constructor TDesktopChangeVideoFrameSink.Create(
   const AOutput: ICaptureFrameSink; AMaximumSilenceMilliseconds: Cardinal;
   AActiveFramesPerSecond: Cardinal; AIdleFramesPerSecond: Cardinal;
-  AIdleAfterMilliseconds: Cardinal);
+  AIdleAfterMilliseconds: Cardinal; APendingBytes: TVideoPendingBytesFunction;
+  ACongestionClearPendingBytes: QWord;
+  ACongestionElevatedPendingBytes: QWord;
+  ACongestionSeverePendingBytes: QWord);
 begin
   inherited Create;
   if not Assigned(AOutput) then
@@ -224,6 +257,11 @@ begin
   if AIdleAfterMilliseconds = 0 then
     raise EArgumentOutOfRangeException.Create(
       'Video idle pacing delay must be non-zero');
+  if Assigned(APendingBytes) and
+    ((ACongestionClearPendingBytes >= ACongestionElevatedPendingBytes) or
+    (ACongestionElevatedPendingBytes >= ACongestionSeverePendingBytes)) then
+    raise EArgumentOutOfRangeException.Create(
+      'Video congestion pacing thresholds are invalid');
   InitCriticalSection(FLock);
   FOutput := AOutput;
   FMaximumSilenceMilliseconds := AMaximumSilenceMilliseconds;
@@ -232,6 +270,10 @@ begin
   FIdleFrameIntervalMilliseconds :=
     (1000 + AIdleFramesPerSecond - 1) div AIdleFramesPerSecond;
   FIdleAfterMilliseconds := AIdleAfterMilliseconds;
+  FPendingBytes := APendingBytes;
+  FCongestionClearPendingBytes := ACongestionClearPendingBytes;
+  FCongestionElevatedPendingBytes := ACongestionElevatedPendingBytes;
+  FCongestionSeverePendingBytes := ACongestionSeverePendingBytes;
   FStatistics.RecommendedFrameIntervalMilliseconds :=
     FActiveFrameIntervalMilliseconds;
 end;
@@ -331,10 +373,17 @@ end;
 function TDesktopChangeVideoFrameSink.RecommendedFrameIntervalMilliseconds:
   Cardinal;
 var
+  CongestionInterval: Cardinal;
   Idle: Boolean;
   NowTick: QWord;
+  PendingBytes: QWord;
+  PreviousCongestionLevel: TVideoCongestionLevel;
 begin
   NowTick := GetTickCount64;
+  if Assigned(FPendingBytes) then
+    PendingBytes := FPendingBytes()
+  else
+    PendingBytes := 0;
   EnterCriticalSection(FLock);
   try
     Idle := (FLastChangedTick > 0) and (NowTick >= FLastChangedTick) and
@@ -349,6 +398,38 @@ begin
       Result := FIdleFrameIntervalMilliseconds
     else
       Result := FActiveFrameIntervalMilliseconds;
+    PreviousCongestionLevel := FCongestionLevel;
+    case FCongestionLevel of
+      vclClear:
+        if PendingBytes >= FCongestionSeverePendingBytes then
+          FCongestionLevel := vclSevere
+        else if PendingBytes >= FCongestionElevatedPendingBytes then
+          FCongestionLevel := vclElevated;
+      vclElevated:
+        if PendingBytes >= FCongestionSeverePendingBytes then
+          FCongestionLevel := vclSevere
+        else if PendingBytes < FCongestionClearPendingBytes then
+          FCongestionLevel := vclClear;
+      vclSevere:
+        if PendingBytes < FCongestionClearPendingBytes then
+          FCongestionLevel := vclClear
+        else if PendingBytes < FCongestionElevatedPendingBytes then
+          FCongestionLevel := vclElevated;
+    end;
+    if FCongestionLevel <> PreviousCongestionLevel then
+      Inc(FStatistics.CongestionTransitions);
+    case FCongestionLevel of
+      vclClear: CongestionInterval := 0;
+      vclElevated: CongestionInterval := 200;
+      vclSevere: CongestionInterval := 500;
+    else
+      CongestionInterval := 0;
+    end;
+    if CongestionInterval > Result then
+      Result := CongestionInterval;
+    if PendingBytes > FStatistics.MaximumPendingBytes then
+      FStatistics.MaximumPendingBytes := PendingBytes;
+    FStatistics.CongestionLevel := FCongestionLevel;
     FStatistics.RecommendedFrameIntervalMilliseconds := Result;
   finally
     LeaveCriticalSection(FLock);

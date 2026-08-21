@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.29
+# Build and test LetsAssist 0.3.30
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.29` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.30` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -82,6 +82,7 @@ The suite verifies:
 - platform-neutral encoder/pipeline contracts and Windows Media Foundation C/Pascal ABI checks;
 - monotonic video-rate sampling for input/output FPS and payload bitrate, including invalid-sample
   rejection;
+- congestion pacing transitions and hysteresis below the hard QUIC backpressure limit;
 - local BGRA-to-NV12 H.264 encoding, Annex B SPS/PPS, key-frame metadata, drain, and worker ownership;
 - real Windows screen capture through adaptive resize, Media Foundation encoding, and `LAV1` framing;
 - video wire known vector, fragmented/coalesced parsing, stream state, sequence, and malformed input;
@@ -244,13 +245,19 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    reports decoded and displayed FPS. Compare a static interval with continuous window movement: the
    static capture/encoded rates and payload bitrate should be lower, while active motion should raise
    them without an ever-growing display queue or QUIC backlog. No screen content may appear in logs.
+27. Repeat active motion for at least 30 seconds. On an uncongested LAN, receiver telemetry should
+   report `network pacing clear`, approximately 9-10 capture/encoded FPS, and normally return to zero
+   unacknowledged QUIC bytes. Confirm that video remains responsive and no new backpressure drops are
+   reported. The elevated/severe transitions are covered deterministically by the automated tests;
+   do not intentionally disrupt the LAN or firewall merely to force them. Finish by checking remote
+   input, heartbeat, and clean disconnect.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.29 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.30 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -262,7 +269,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.29 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.30 QUIC development'
 ```
 
 ## Current limitations

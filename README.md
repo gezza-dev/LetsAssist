@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.29` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.30` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, an automatically managed local certificate, password-authenticated TLS channel binding, and
 the transport-independent LetsAssist application protocol. A persistent nine-digit local device ID is
@@ -100,6 +100,11 @@ Five-second monotonic samples also report capture and encoded frame rates plus t
 payload bitrate. The assistant reports decoded and displayed frame rates from the same bounded sample
 model. These content-free statistics provide the measurement basis for later bitrate adaptation.
 
+Capture pacing also reacts to the current unacknowledged QUIC video bytes before the existing hard
+backpressure limit is reached. With active content it retains 10 FPS while the queue is clear, reduces
+to 5 FPS at 64 KiB, and to 2 FPS at 112 KiB. Separate lower recovery thresholds prevent rapid
+oscillation. Idle pacing remains capped at 2 FPS.
+
 The receiver publishes normalized Windows cursor position, visibility, and common system shape over
 the authenticated control stream. The assistant composites that state over its latest decoded frame,
 so cursor motion remains independent from H.264 frame rate and unchanged-desktop filtering. Custom
@@ -111,13 +116,13 @@ The receiver also displays a small capture-excluded, input-transparent banner at
 primary monitor for the complete ready-session lifetime. Its text distinguishes an active assistance
 session from active remote control, and it remains visible even when the main window is covered.
 
-Not implemented in `0.3.29`: audio, file transfer, unattended access,
+Not implemented in `0.3.30`: audio, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized primary-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.29` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
+The `0.3.30` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
 installation identity, and per-run password paths. On first start it also creates a five-year RSA TLS
 certificate and non-exportable private key in the current Windows user's certificate store. Later
 runs reuse the same certificate. Both peers include the receiver certificate's SHA-256 fingerprint in
@@ -129,8 +134,8 @@ Each peer now advertises directional screen and remote-input capabilities plus c
 The capability exchange is included in the OPAQUE transcript, preventing unauthenticated downgrade.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.29 architecture](docs/architecture-0.3.29.md), the
-[0.3.29 wire protocol](docs/protocol-0.3.29.md), and the
+[0.3.30 architecture](docs/architecture-0.3.30.md), the
+[0.3.30 wire protocol](docs/protocol-0.3.30.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

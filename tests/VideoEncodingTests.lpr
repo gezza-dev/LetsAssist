@@ -441,6 +441,50 @@ begin
   end;
 end;
 
+procedure TestCongestionCapturePacing;
+var
+  ChangeFilter: TDesktopChangeVideoFrameSink;
+  ChangeFilterInterface: ICaptureFrameSink;
+  Output: TCountingCaptureSink;
+  OutputInterface: ICaptureFrameSink;
+  Pending: TPendingBytesSource;
+  Statistics: TVideoChangeStatistics;
+begin
+  Pending := TPendingBytesSource.Create;
+  Output := TCountingCaptureSink.Create;
+  OutputInterface := Output;
+  ChangeFilter := TDesktopChangeVideoFrameSink.Create(OutputInterface, 2000,
+    10, 2, 1000, @Pending.PendingBytes, 25, 50, 90);
+  ChangeFilterInterface := ChangeFilter;
+  try
+    ChangeFilter.CaptureStarted;
+    Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 100,
+      'Congestion pacing did not start clear');
+    Pending.Value := 60;
+    Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 200,
+      'Congestion pacing did not enter the elevated level');
+    Pending.Value := 100;
+    Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 500,
+      'Congestion pacing did not enter the severe level');
+    Pending.Value := 40;
+    Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 200,
+      'Congestion pacing did not retain hysteresis while recovering');
+    Pending.Value := 20;
+    Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 100,
+      'Congestion pacing did not return to the clear level');
+    Statistics := ChangeFilter.Statistics;
+    Check((Statistics.CongestionLevel = vclClear) and
+      (Statistics.CongestionTransitions = 4) and
+      (Statistics.MaximumPendingBytes = 100),
+      'Congestion pacing statistics are invalid');
+  finally
+    ChangeFilterInterface := nil;
+    ChangeFilter := nil;
+    OutputInterface := nil;
+    Pending.Free;
+  end;
+end;
+
 begin
   try
     TestConfigurationValidation;
@@ -450,6 +494,7 @@ begin
     TestBackpressureLatestCapture;
     TestDesktopChangeFiltering;
     TestActivityCapturePacing;
+    TestCongestionCapturePacing;
     WriteLn('LetsAssist video encoder boundary tests: OK');
   except
     on E: Exception do

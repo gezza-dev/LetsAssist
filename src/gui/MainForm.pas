@@ -468,7 +468,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.29 ready; measured video rates loaded');
+      'LetsAssist 0.3.30 ready; congestion-aware capture pacing loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -1141,7 +1141,9 @@ begin
       FVideoEncodingPipeline, @FSession.PendingVideoBytes,
       REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES);
     FVideoChangeSink := TDesktopChangeVideoFrameSink.Create(
-      FVideoBackpressureSink, REMOTE_VIDEO_MAXIMUM_UNCHANGED_SILENCE_MS);
+      FVideoBackpressureSink, REMOTE_VIDEO_MAXIMUM_UNCHANGED_SILENCE_MS,
+      REMOTE_VIDEO_FRAMES_PER_SECOND, 2, 1000,
+      @FSession.PendingVideoBytes);
     FVideoCaptureSink := FVideoChangeSink;
     FVideoCaptureWorker := TCaptureWorker.Create(FCapture,
       FVideoCaptureSink, REMOTE_VIDEO_FRAMES_PER_SECOND, 3);
@@ -1623,12 +1625,13 @@ begin
         PacingState := 'active';
       Log(llInfo, Format('Video latency: encode %d ms (max %d), ' +
         'QUIC unacknowledged %d bytes, capture pacing %d ms (%s), ' +
-        'duplicate/stale captures dropped %d/%d',
+        'network pacing %s, duplicate/stale captures dropped %d/%d',
         [EncodingStatistics.LastEncodeLatencyMilliseconds,
         EncodingStatistics.MaximumEncodeLatencyMilliseconds,
         FSession.PendingVideoBytes,
         VideoStatistics.CurrentFrameIntervalMilliseconds,
         PacingState,
+        VideoCongestionLevelName(ChangeStatistics.CongestionLevel),
         ChangeStatistics.DuplicateFramesDropped,
         BackpressureStatistics.FramesDropped]));
       RateSnapshot := Default(TVideoRateSnapshot);
