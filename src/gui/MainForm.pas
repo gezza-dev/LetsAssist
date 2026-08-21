@@ -217,6 +217,8 @@ type
     FVideoCaptureSink: ICaptureFrameSink;
     FVideoCaptureWorker: TCaptureWorker;
     FVideoBackpressureSink: TBackpressureVideoFrameSink;
+    FVideoBitrateController: TVideoBitrateAdaptationController;
+    FVideoLastBackpressureDropped: QWord;
     FVideoChangeSink: TDesktopChangeVideoFrameSink;
     FVideoConfigurationSink: IVideoEncoderConfigurationSink;
     FVideoDecoder: IVideoDecoder;
@@ -479,7 +481,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.32 ready; process resource telemetry loaded');
+      'LetsAssist 0.3.33 ready; adaptive video bitrate loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -1176,6 +1178,10 @@ begin
       FVideoEncoder, FVideoConfigurationSink, FVideoFramer,
       Profile.FramesPerSecond, Profile.TargetBitrateBitsPerSecond,
       Profile.MaxWidth, Profile.MaxHeight);
+    FVideoBitrateController := TVideoBitrateAdaptationController.Create(
+      Profile.TargetBitrateBitsPerSecond,
+      Max(300000, Profile.TargetBitrateBitsPerSecond div 4));
+    FVideoLastBackpressureDropped := 0;
     FVideoBackpressureSink := TBackpressureVideoFrameSink.Create(
       FVideoEncodingPipeline, @FSession.PendingVideoBytes,
       REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES);
@@ -1251,6 +1257,8 @@ begin
   FVideoCaptureSink := nil;
   FVideoChangeSink := nil;
   FVideoBackpressureSink := nil;
+  FreeAndNil(FVideoBitrateController);
+  FVideoLastBackpressureDropped := 0;
   FVideoEncodingPipeline := nil;
   FVideoConfigurationSink := nil;
   FVideoFramer := nil;
@@ -1562,11 +1570,14 @@ end;
 
 procedure TLetsAssistMainForm.TimerUiTimer(Sender: TObject);
 var
+  AdaptationStatistics: TVideoBitrateAdaptationStatistics;
   BackpressureStatistics: TVideoBackpressureStatistics;
   CaptureStatistics: TCaptureWorkerStatistics;
   ChangeStatistics: TVideoChangeStatistics;
   EncodingStatistics: TVideoEncodingStatistics;
   LatestFrameStatistics: TLatestVideoFrameStatistics;
+  DroppedFramesSinceLastSample: QWord;
+  NewTargetBitrate: Cardinal;
   NowTick: QWord;
   PacingState: string;
   ProcessResourceSnapshot: TProcessResourceSnapshot;
@@ -1672,16 +1683,44 @@ begin
       else
         PacingState := 'active';
       Log(llInfo, Format('Video latency: encode %d ms (max %d), ' +
-        'QUIC unacknowledged %d bytes, capture pacing %d ms (%s), ' +
+        'QUIC unacknowledged %d bytes, target %d bit/s (%d changes), ' +
+        'capture pacing %d ms (%s), ' +
         'network pacing %s, duplicate/stale captures dropped %d/%d',
         [EncodingStatistics.LastEncodeLatencyMilliseconds,
         EncodingStatistics.MaximumEncodeLatencyMilliseconds,
         FSession.PendingVideoBytes,
+        EncodingStatistics.TargetBitrateBitsPerSecond,
+        EncodingStatistics.BitrateReconfigurations,
         VideoStatistics.CurrentFrameIntervalMilliseconds,
         PacingState,
         VideoCongestionLevelName(ChangeStatistics.CongestionLevel),
         ChangeStatistics.DuplicateFramesDropped,
         BackpressureStatistics.FramesDropped]));
+      if Assigned(FVideoBitrateController) then
+      begin
+        if BackpressureStatistics.FramesDropped >=
+          FVideoLastBackpressureDropped then
+          DroppedFramesSinceLastSample :=
+            BackpressureStatistics.FramesDropped -
+            FVideoLastBackpressureDropped
+        else
+          DroppedFramesSinceLastSample := 0;
+        AdaptationStatistics := FVideoBitrateController.Statistics;
+        if FVideoBitrateController.Observe(
+          ChangeStatistics.CongestionLevel,
+          DroppedFramesSinceLastSample, NewTargetBitrate) then
+        begin
+          FVideoEncodingPipeline.RequestTargetBitrate(NewTargetBitrate);
+          Log(llInfo, Format('Video bitrate adapted: %d -> %d bit/s ' +
+            '(network %s, dropped %d)',
+            [AdaptationStatistics.CurrentBitrateBitsPerSecond,
+            NewTargetBitrate,
+            VideoCongestionLevelName(ChangeStatistics.CongestionLevel),
+            DroppedFramesSinceLastSample]));
+        end;
+        FVideoLastBackpressureDropped :=
+          BackpressureStatistics.FramesDropped;
+      end;
       RateSnapshot := Default(TVideoRateSnapshot);
       RateSnapshot.TimestampMilliseconds := NowTick;
       RateSnapshot.InputFrames := VideoStatistics.FramesCaptured;

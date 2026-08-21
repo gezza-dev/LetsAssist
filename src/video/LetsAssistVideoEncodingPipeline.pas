@@ -65,6 +65,32 @@ type
     MaximumPendingBytes: QWord;
   end;
 
+  TVideoBitrateAdaptationStatistics = record
+    CurrentBitrateBitsPerSecond: Cardinal;
+    MinimumBitrateBitsPerSecond: Cardinal;
+    MaximumBitrateBitsPerSecond: Cardinal;
+    Reductions: QWord;
+    Recoveries: QWord;
+  end;
+
+  TVideoBitrateAdaptationController = class
+  private
+    FClearSamples: Cardinal;
+    FCurrentBitrateBitsPerSecond: Cardinal;
+    FElevatedSamples: Cardinal;
+    FMinimumBitrateBitsPerSecond: Cardinal;
+    FMaximumBitrateBitsPerSecond: Cardinal;
+    FReductions: QWord;
+    FRecoveries: QWord;
+  public
+    constructor Create(AMaximumBitrateBitsPerSecond: Cardinal;
+      AMinimumBitrateBitsPerSecond: Cardinal = 0);
+    function Observe(ALevel: TVideoCongestionLevel;
+      ADroppedFramesSinceLastSample: QWord; out ANewBitrateBitsPerSecond:
+      Cardinal): Boolean;
+    function Statistics: TVideoBitrateAdaptationStatistics;
+  end;
+
   TDesktopChangeVideoFrameSink = class(TInterfacedObject,
     ICaptureFrameSink, ICaptureFrameSinkLifecycle, ICapturePacingPolicy)
   private
@@ -119,6 +145,8 @@ type
     LastPacketTimestampMilliseconds: QWord;
     LastEncodeLatencyMilliseconds: QWord;
     MaximumEncodeLatencyMilliseconds: QWord;
+    TargetBitrateBitsPerSecond: Cardinal;
+    BitrateReconfigurations: QWord;
   end;
 
   TBackpressureVideoFrameSink = class(TInterfacedObject,
@@ -176,6 +204,7 @@ type
     FOutput: IEncodedVideoPacketSink;
     FStatistics: TVideoEncodingStatistics;
     FTargetBitrateBitsPerSecond: Cardinal;
+    FRequestedTargetBitrateBitsPerSecond: Cardinal;
   public
     constructor Create(const AEncoder: IVideoEncoder;
       const AConfigurationOutput: IVideoEncoderConfigurationSink;
@@ -189,6 +218,7 @@ type
     procedure CaptureStopping;
     procedure Finish;
     function IsConfigured: Boolean;
+    procedure RequestTargetBitrate(ATargetBitrateBitsPerSecond: Cardinal);
     function Statistics: TVideoEncodingStatistics;
   end;
 
@@ -288,6 +318,99 @@ begin
     Result.FramesPerSecond := 10;
     Result.TargetBitrateBitsPerSecond := 2000000;
   end;
+end;
+
+constructor TVideoBitrateAdaptationController.Create(
+  AMaximumBitrateBitsPerSecond: Cardinal;
+  AMinimumBitrateBitsPerSecond: Cardinal);
+begin
+  inherited Create;
+  if AMaximumBitrateBitsPerSecond = 0 then
+    raise EArgumentOutOfRangeException.Create(
+      'Maximum adaptive video bitrate must be non-zero');
+  if AMinimumBitrateBitsPerSecond = 0 then
+    AMinimumBitrateBitsPerSecond := AMaximumBitrateBitsPerSecond div 4;
+  if (AMinimumBitrateBitsPerSecond = 0) or
+    (AMinimumBitrateBitsPerSecond > AMaximumBitrateBitsPerSecond) then
+    raise EArgumentOutOfRangeException.Create(
+      'Minimum adaptive video bitrate is invalid');
+  FMaximumBitrateBitsPerSecond := AMaximumBitrateBitsPerSecond;
+  FMinimumBitrateBitsPerSecond := AMinimumBitrateBitsPerSecond;
+  FCurrentBitrateBitsPerSecond := AMaximumBitrateBitsPerSecond;
+end;
+
+function TVideoBitrateAdaptationController.Observe(
+  ALevel: TVideoCongestionLevel; ADroppedFramesSinceLastSample: QWord;
+  out ANewBitrateBitsPerSecond: Cardinal): Boolean;
+var
+  Candidate: Cardinal;
+  Previous: Cardinal;
+  ReduceNow: Boolean;
+begin
+  Previous := FCurrentBitrateBitsPerSecond;
+  ANewBitrateBitsPerSecond := FCurrentBitrateBitsPerSecond;
+  ReduceNow := False;
+  case ALevel of
+    vclClear:
+      begin
+        FElevatedSamples := 0;
+        Inc(FClearSamples);
+        if (FClearSamples >= 3) and
+          (FCurrentBitrateBitsPerSecond < FMaximumBitrateBitsPerSecond) then
+        begin
+          Candidate := FCurrentBitrateBitsPerSecond +
+            FMaximumBitrateBitsPerSecond div 10;
+          if (Candidate < FCurrentBitrateBitsPerSecond) or
+            (Candidate > FMaximumBitrateBitsPerSecond) then
+            Candidate := FMaximumBitrateBitsPerSecond;
+          FCurrentBitrateBitsPerSecond := Candidate;
+          FClearSamples := 0;
+          Inc(FRecoveries);
+        end;
+      end;
+    vclElevated:
+      begin
+        FClearSamples := 0;
+        Inc(FElevatedSamples);
+        ReduceNow := FElevatedSamples >= 2;
+      end;
+    vclSevere:
+      begin
+        FClearSamples := 0;
+        FElevatedSamples := 0;
+        ReduceNow := True;
+      end;
+  end;
+  if ADroppedFramesSinceLastSample > 0 then
+  begin
+    FClearSamples := 0;
+    FElevatedSamples := 0;
+    ReduceNow := True;
+  end;
+  if ReduceNow and
+    (FCurrentBitrateBitsPerSecond > FMinimumBitrateBitsPerSecond) then
+  begin
+    Candidate := FCurrentBitrateBitsPerSecond -
+      FCurrentBitrateBitsPerSecond div 4;
+    if Candidate < FMinimumBitrateBitsPerSecond then
+      Candidate := FMinimumBitrateBitsPerSecond;
+    FCurrentBitrateBitsPerSecond := Candidate;
+    FElevatedSamples := 0;
+    Inc(FReductions);
+  end;
+  ANewBitrateBitsPerSecond := FCurrentBitrateBitsPerSecond;
+  Result := ANewBitrateBitsPerSecond <> Previous;
+end;
+
+function TVideoBitrateAdaptationController.Statistics:
+  TVideoBitrateAdaptationStatistics;
+begin
+  Result := Default(TVideoBitrateAdaptationStatistics);
+  Result.CurrentBitrateBitsPerSecond := FCurrentBitrateBitsPerSecond;
+  Result.MinimumBitrateBitsPerSecond := FMinimumBitrateBitsPerSecond;
+  Result.MaximumBitrateBitsPerSecond := FMaximumBitrateBitsPerSecond;
+  Result.Reductions := FReductions;
+  Result.Recoveries := FRecoveries;
 end;
 
 constructor TDesktopChangeVideoFrameSink.Create(
@@ -790,6 +913,7 @@ begin
   FOutput := AOutput;
   FFramesPerSecond := AFramesPerSecond;
   FTargetBitrateBitsPerSecond := ATargetBitrateBitsPerSecond;
+  FRequestedTargetBitrateBitsPerSecond := ATargetBitrateBitsPerSecond;
   FMaximumWidth := AMaximumWidth;
   FMaximumHeight := AMaximumHeight;
 end;
@@ -817,6 +941,8 @@ var
   Configuration: TVideoEncoderConfiguration;
   EncoderFrame: TCaptureFrame;
   PacketSink: IEncodedVideoPacketSink;
+  RequestedTargetBitrate: Cardinal;
+  WasReconfiguration: Boolean;
   UsesPreparedFrame: Boolean;
 begin
   if FFinished then
@@ -825,6 +951,20 @@ begin
   PrepareEncoderFrame(AFrame, FMaximumWidth, FMaximumHeight, EncoderFrame,
     UsesPreparedFrame);
   try
+    EnterCriticalSection(FLock);
+    try
+      RequestedTargetBitrate := FRequestedTargetBitrateBitsPerSecond;
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+    WasReconfiguration := FConfigured and
+      (RequestedTargetBitrate <> FTargetBitrateBitsPerSecond);
+    if WasReconfiguration then
+    begin
+      FEncoder.Reset;
+      FConfigured := False;
+    end;
+    FTargetBitrateBitsPerSecond := RequestedTargetBitrate;
     if not FConfigured then
     begin
       if UsesPreparedFrame then
@@ -841,6 +981,10 @@ begin
         try
           FStatistics.ConfiguredWidth := Configuration.Width;
           FStatistics.ConfiguredHeight := Configuration.Height;
+          FStatistics.TargetBitrateBitsPerSecond :=
+            Configuration.TargetBitrateBitsPerSecond;
+          if WasReconfiguration then
+            Inc(FStatistics.BitrateReconfigurations);
         finally
           LeaveCriticalSection(FLock);
         end;
@@ -926,6 +1070,23 @@ end;
 function TAdaptiveVideoEncodingPipeline.IsConfigured: Boolean;
 begin
   Result := FConfigured;
+end;
+
+procedure TAdaptiveVideoEncodingPipeline.RequestTargetBitrate(
+  ATargetBitrateBitsPerSecond: Cardinal);
+begin
+  if ATargetBitrateBitsPerSecond = 0 then
+    raise EArgumentOutOfRangeException.Create(
+      'Requested video target bitrate must be non-zero');
+  EnterCriticalSection(FLock);
+  try
+    if FFinished then
+      raise EVideoEncoder.Create(
+        'Finished video pipeline cannot be reconfigured');
+    FRequestedTargetBitrateBitsPerSecond := ATargetBitrateBitsPerSecond;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
 end;
 
 function TAdaptiveVideoEncodingPipeline.Statistics:

@@ -203,8 +203,6 @@ begin
   case AMessage.MessageType of
     vwmtConfiguration:
       begin
-        if FConfigured then
-          raise EVideoWireProtocol.Create('Duplicate video configuration');
         DecodeVideoConfiguration(AMessage);
         FConfigured := True;
       end;
@@ -384,8 +382,6 @@ procedure TVideoPacketFramer.SendConfiguration(
 var
   Data: TBytes;
 begin
-  if FConfigurationSent then
-    raise EVideoWireProtocol.Create('Video configuration was already sent');
   if FFinished then
     raise EVideoWireProtocol.Create('Video stream is already finished');
   Data := EncodeVideoConfiguration(AConfiguration, FNextSequence);

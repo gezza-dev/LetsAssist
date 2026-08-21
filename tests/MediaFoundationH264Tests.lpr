@@ -445,7 +445,20 @@ begin
   try
     FramerObject.SendConfiguration(Configuration);
     Encoder.Configure(Configuration);
-    for FrameNumber := 0 to 11 do
+    for FrameNumber := 0 to 5 do
+    begin
+      Frame := CreateTestFrame(FrameNumber);
+      try
+        Encoder.EncodeFrame(Frame, Framer);
+      finally
+        ClearCaptureFrame(Frame);
+      end;
+    end;
+    Encoder.Reset;
+    Configuration.TargetBitrateBitsPerSecond := 350000;
+    FramerObject.SendConfiguration(Configuration);
+    Encoder.Configure(Configuration);
+    for FrameNumber := 6 to 11 do
     begin
       Frame := CreateTestFrame(FrameNumber);
       try
@@ -458,9 +471,12 @@ begin
     Pipeline.VideoTransportClosed;
     Check(Pipeline.Finished and not Pipeline.Failed,
       'Framed Media Foundation decode pipeline did not finish');
-    Check(FrameCollector.Frames = 12,
-      'Framed Media Foundation decode pipeline lost frames');
-    WriteLn(Format('LetsAssist framed H.264 decode pipeline: OK ' +
+    Check((FrameCollector.Frames = 12) and
+      (FrameCollector.LastTimestamp >= 198), Format(
+      'Framed Media Foundation decode pipeline did not resume after ' +
+      'bitrate reconfiguration (%d frames, timestamp %d)',
+      [FrameCollector.Frames, FrameCollector.LastTimestamp]));
+    WriteLn(Format('LetsAssist framed H.264 decode/reconfigure pipeline: OK ' +
       '(%d BGRA frames)', [FrameCollector.Frames]));
   finally
     Framer := nil;

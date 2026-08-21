@@ -257,6 +257,44 @@ begin
     'Video rate calculation accepted a counter regression');
 end;
 
+procedure TestBitrateAdaptation;
+var
+  Bitrate: Cardinal;
+  Controller: TVideoBitrateAdaptationController;
+  Statistics: TVideoBitrateAdaptationStatistics;
+begin
+  Controller := TVideoBitrateAdaptationController.Create(2000000, 500000);
+  try
+    Check(not Controller.Observe(vclElevated, 0, Bitrate) and
+      (Bitrate = 2000000),
+      'Adaptive bitrate reacted to one elevated sample');
+    Check(Controller.Observe(vclElevated, 0, Bitrate) and
+      (Bitrate = 1500000),
+      'Adaptive bitrate did not reduce after sustained congestion');
+    Check(Controller.Observe(vclClear, 1, Bitrate) and
+      (Bitrate = 1125000),
+      'Adaptive bitrate did not react to a dropped frame');
+    Check(not Controller.Observe(vclClear, 0, Bitrate),
+      'Adaptive bitrate recovered before three clear samples');
+    Check(not Controller.Observe(vclClear, 0, Bitrate),
+      'Adaptive bitrate recovered after only two clear samples');
+    Check(Controller.Observe(vclClear, 0, Bitrate) and
+      (Bitrate = 1325000),
+      'Adaptive bitrate recovery step is invalid');
+    Check(Controller.Observe(vclSevere, 0, Bitrate) and
+      (Bitrate = 993750),
+      'Adaptive bitrate did not react immediately to severe congestion');
+    Statistics := Controller.Statistics;
+    Check((Statistics.Reductions = 3) and (Statistics.Recoveries = 1) and
+      (Statistics.CurrentBitrateBitsPerSecond = 993750) and
+      (Statistics.MinimumBitrateBitsPerSecond = 500000) and
+      (Statistics.MaximumBitrateBitsPerSecond = 2000000),
+      'Adaptive bitrate statistics are invalid');
+  finally
+    Controller.Free;
+  end;
+end;
+
 procedure TestPipeline;
 var
   Collector: TPacketCollector;
@@ -393,6 +431,57 @@ begin
       'Data-saver pipeline configuration is invalid');
     Check((Collector.FFramePackets = 1) and (Collector.FEndPackets = 1),
       'Data-saver pipeline did not encode and drain the scaled frame');
+  finally
+    ClearCaptureFrame(Frame);
+    PipelineInterface := nil;
+    Pipeline := nil;
+    ConfigurationSink := nil;
+    CollectorInterface := nil;
+    Encoder := nil;
+  end;
+end;
+
+procedure TestAdaptiveBitrateReconfiguration;
+var
+  Collector: TPacketCollector;
+  CollectorInterface: IEncodedVideoPacketSink;
+  ConfigurationCollector: TConfigurationCollector;
+  ConfigurationSink: IVideoEncoderConfigurationSink;
+  Encoder: IVideoEncoder;
+  Frame: TCaptureFrame;
+  Pipeline: TAdaptiveVideoEncodingPipeline;
+  PipelineInterface: ICaptureFrameSink;
+  Statistics: TVideoEncodingStatistics;
+begin
+  Encoder := TDeterministicEncoder.Create;
+  Collector := TPacketCollector.Create;
+  CollectorInterface := Collector;
+  ConfigurationCollector := TConfigurationCollector.Create;
+  ConfigurationSink := ConfigurationCollector;
+  Pipeline := TAdaptiveVideoEncodingPipeline.Create(Encoder,
+    ConfigurationSink, CollectorInterface, 10, 2000000, 1280, 720);
+  PipelineInterface := Pipeline;
+  Frame := Default(TCaptureFrame);
+  try
+    Frame.Width := 16;
+    Frame.Height := 16;
+    Frame.Stride := 64;
+    Frame.PixelFormat := cpfBgra32;
+    Frame.TimestampMilliseconds := 1000;
+    SetLength(Frame.Pixels, 1024);
+    PipelineInterface.ConsumeFrame(Frame);
+    Pipeline.RequestTargetBitrate(1500000);
+    Frame.TimestampMilliseconds := 1100;
+    PipelineInterface.ConsumeFrame(Frame);
+    Statistics := Pipeline.Statistics;
+    Check((ConfigurationCollector.Count = 2) and
+      (ConfigurationCollector.Configuration.TargetBitrateBitsPerSecond =
+        1500000),
+      'Adaptive pipeline did not send the revised bitrate configuration');
+    Check((Statistics.TargetBitrateBitsPerSecond = 1500000) and
+      (Statistics.BitrateReconfigurations = 1) and
+      (Collector.FFramePackets = 2),
+      'Adaptive pipeline bitrate reconfiguration statistics are invalid');
   finally
     ClearCaptureFrame(Frame);
     PipelineInterface := nil;
@@ -563,9 +652,11 @@ begin
     TestConfigurationValidation;
     TestVideoQualityProfiles;
     TestVideoRateStatistics;
+    TestBitrateAdaptation;
     TestPipeline;
     TestAdaptiveDownscale;
     TestDataSaverDownscale;
+    TestAdaptiveBitrateReconfiguration;
     TestBackpressureLatestCapture;
     TestDesktopChangeFiltering;
     TestActivityCapturePacing;

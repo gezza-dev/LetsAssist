@@ -24,6 +24,7 @@ type
 
   TMockDecoder = class(TInterfacedObject, IVideoDecoder)
   public
+    ConfigureCount: Cardinal;
     Configured: Boolean;
     Drained: Boolean;
     PacketCount: Cardinal;
@@ -65,6 +66,9 @@ end;
 procedure TMockDecoder.Configure(
   const AConfiguration: TVideoEncoderConfiguration);
 begin
+  if Configured then
+    Reset;
+  Inc(ConfigureCount);
   Configured := True;
 end;
 
@@ -113,6 +117,8 @@ begin
   Framer := FramerObject;
   FramerObject.SendConfiguration(
     DefaultH264EncoderConfiguration(320, 240, 30, 500000));
+  FramerObject.SendConfiguration(
+    DefaultH264EncoderConfiguration(320, 240, 30, 400000));
   FramePacket := Default(TEncodedVideoPacket);
   FramePacket.Codec := vcH264;
   FramePacket.Flags := [vpfKeyFrame];
@@ -138,7 +144,8 @@ begin
     Check(Pipeline.Finished and not Pipeline.Failed,
       'Valid fragmented video session did not finish');
     Check((not Decoder.Configured) and Decoder.Drained and
-      (Decoder.PacketCount = 1) and (Decoder.ResetCount = 1),
+      (Decoder.ConfigureCount = 2) and (Decoder.PacketCount = 1) and
+      (Decoder.ResetCount = 2),
       'Video decoder calls are invalid');
   finally
     Pipeline.Free;

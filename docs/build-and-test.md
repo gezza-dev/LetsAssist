@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.32
+# Build and test LetsAssist 0.3.33
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.32` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.33` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -84,6 +84,8 @@ The suite verifies:
   rejection;
 - normalized process CPU and memory calculation plus live Windows process-counter capture;
 - congestion pacing transitions and hysteresis below the hard QUIC backpressure limit;
+- adaptive-bitrate reduction/recovery hysteresis, repeatable video configuration framing, and real
+  Media Foundation encode/decode continuation after an in-stream bitrate change;
 - local BGRA-to-NV12 H.264 encoding, Annex B SPS/PPS, key-frame metadata, drain, and worker ownership;
 - real Windows screen capture through adaptive resize, Media Foundation encoding, and `LAV1` framing;
 - video wire known vector, fragmented/coalesced parsing, stream state, sequence, and malformed input;
@@ -266,13 +268,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    interval with continuous window movement; CPU may vary by machine, but memory must remain bounded
    rather than growing continuously. Complete the established remote-control, heartbeat, and clean
    disconnect checks.
+30. Establish another **Balanced** session for at least 45 seconds and alternate static and active
+   desktop periods. On an uncongested LAN, verify that receiver `Video latency` lines keep target
+   `2000000 bit/s (0 changes)` and that no spurious `Video bitrate adapted` line appears. If ordinary
+   network conditions do cause an adaptation, verify that the log reports only old/new numeric
+   targets, congestion level, and dropped-frame count, and that the preview resumes immediately
+   without disconnecting. Confirm video, control, cursor, clipboard, heartbeat, and clean disconnect.
+   Forced congestion, reduction/recovery hysteresis, repeated configuration framing, and the real
+   Media Foundation decoder transition are covered by automated tests; do not disrupt the LAN or
+   firewall solely to force a bitrate change.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.32 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.33 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -284,7 +295,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.32 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.33 QUIC development'
 ```
 
 ## Current limitations
@@ -301,9 +312,10 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.32 QUIC development'
   not suitable for a public release or an Internet-exposed listener.
 - Screen video is primary-monitor only and uses software H.264 with preserved aspect ratio. The
   receiver can select fixed Quality, Balanced, or Data-saver resolution/FPS/bitrate targets before
-  listening; activity and congestion can reduce the active capture rate down to 2 FPS. There is no
-  automatic bitrate/quality adaptation, monitor selection, or hardware encoder yet. The local capture
-  probe never sends pixels.
+  listening; activity and congestion can reduce the active capture rate down to 2 FPS. Sustained
+  congestion also reduces the selected target bitrate with bounded recovery; resolution adaptation,
+  monitor selection, and a hardware encoder remain future work. The local capture probe never sends
+  pixels.
 - Remote input currently uses the reliable ordered control stream, targets the primary monitor, and
   supports a bounded HID keyboard subset. UAC/secure desktop, layouts, multi-monitor input, horizontal
   wheel remain future work. **Ctrl+Alt+Shift+F12** is a process-global emergency control stop while

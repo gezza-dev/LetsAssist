@@ -163,6 +163,71 @@ begin
   end;
 end;
 
+procedure TestMidstreamReconfiguration;
+var
+  Collector: TWireCollector;
+  CollectorInterface: IVideoWireSink;
+  Configuration: TVideoEncoderConfiguration;
+  EndPacket: TEncodedVideoPacket;
+  Framer: IEncodedVideoPacketSink;
+  FramerObject: TVideoPacketFramer;
+  Message: TVideoWireMessage;
+  Parser: TVideoStreamParser;
+  Validator: TVideoStreamStateValidator;
+begin
+  Collector := TWireCollector.Create;
+  CollectorInterface := Collector;
+  FramerObject := TVideoPacketFramer.Create(CollectorInterface);
+  Framer := FramerObject;
+  Parser := TVideoStreamParser.Create;
+  Validator := TVideoStreamStateValidator.Create;
+  EndPacket := Default(TEncodedVideoPacket);
+  try
+    Configuration := DefaultH264EncoderConfiguration(320, 240, 10, 2000000);
+    FramerObject.SendConfiguration(Configuration);
+    Configuration.TargetBitrateBitsPerSecond := 1500000;
+    FramerObject.SendConfiguration(Configuration);
+    EndPacket.Codec := vcH264;
+    EndPacket.Flags := [vpfEndOfStream];
+    Framer.ConsumePacket(EndPacket);
+    Check(FramerObject.NextSequence = 3,
+      'Video reconfiguration sequence is invalid');
+    Parser.Append(Collector.Data);
+    Check(Parser.TryRead(Message),
+      'Initial video configuration was not parsed');
+    try
+      Validator.Accept(Message);
+    finally
+      ClearVideoWireMessage(Message);
+    end;
+    Check(Parser.TryRead(Message), 'Video reconfiguration was not parsed');
+    try
+      Validator.Accept(Message);
+      Configuration := DecodeVideoConfiguration(Message);
+      Check(Configuration.TargetBitrateBitsPerSecond = 1500000,
+        'Reconfigured video bitrate was not preserved');
+    finally
+      ClearVideoWireMessage(Message);
+    end;
+    Check(Parser.TryRead(Message),
+      'Reconfigured video end of stream was not parsed');
+    try
+      Validator.Accept(Message);
+    finally
+      ClearVideoWireMessage(Message);
+    end;
+    Check(Validator.IsFinished and (Validator.ExpectedSequence = 3),
+      'Reconfigured video stream state did not finish correctly');
+  finally
+    ClearEncodedVideoPacket(EndPacket);
+    Validator.Free;
+    Parser.Free;
+    Framer := nil;
+    FramerObject := nil;
+    CollectorInterface := nil;
+  end;
+end;
+
 procedure TestMalformedHeader;
 var
   Data: TBytes;
@@ -192,6 +257,7 @@ begin
   try
     TestConfigurationVector;
     TestFragmentationAndCoalescing;
+    TestMidstreamReconfiguration;
     TestMalformedHeader;
     TestStateRejection;
     WriteLn('LetsAssist video wire protocol tests: OK');
