@@ -30,6 +30,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-21 | 0.3.20 | Passed | Abrupt peer termination detection, heartbeat or transport timeout cleanup, control and video shutdown, return to Idle, and successful reconnection |
 | 2026-08-21 | 0.3.21 | Passed | Direct cross-machine IPv6 LAN connection and complete dual-stack collaboration regression |
 | 2026-08-21 | 0.3.23 | Passed | Inline destination port, static-frame filtering, immediate motion recovery, and complete collaboration regression |
+| 2026-08-21 | 0.3.26 | Passed | Receiver cursor overlay, assistant preview cursor, input transparency, control revocation, and complete collaboration regression |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -138,3 +139,12 @@ duplicate desktop captures before encoding. The two-peer test confirmed inline-p
 stable static preview, immediate updates when content resumed changing, and the established
 collaboration path. The remote pointer was not yet visible because cursor metadata was not part of
 the video or control path.
+
+Baseline `0.3.24` added an authenticated cursor-state channel and assistant-side compositing. Its
+manual test confirmed the pointer in the preview but showed that synthetically injected movement did
+not make the Windows cursor visible on the assisted monitor. Baseline `0.3.25` attempted to correct
+the Windows display counter, but the manual test proved that changing the LetsAssist GUI thread's
+counter did not affect the cursor owned by the foreground application's input queue. Baseline
+`0.3.26` replaced that attempt with a capture-excluded, input-transparent local overlay. The focused
+two-peer test confirmed that the pointer is visible on both the assisted monitor and assistant
+preview, does not block remote input, and disappears when control ends.
