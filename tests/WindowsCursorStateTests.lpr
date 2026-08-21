@@ -1,39 +1,13 @@
 program WindowsCursorStateTests;
 
 {$mode objfpc}{$H+}
-{$interfaces com}
 
 uses
   LetsAssistCursorProtocol,
   SysUtils,
   Windows,
-  WindowsCursorState;
-
-type
-  TMockCursorVisibilityApi = class(TInterfacedObject,
-    IWindowsCursorVisibilityApi)
-  public
-    DisplayCount: Integer;
-    SetCalls: Integer;
-    function IsCursorVisible: Boolean;
-    function SetCursorVisible(AVisible: Boolean): Integer;
-  end;
-
-function TMockCursorVisibilityApi.IsCursorVisible: Boolean;
-begin
-  Result := DisplayCount >= 0;
-end;
-
-function TMockCursorVisibilityApi.SetCursorVisible(
-  AVisible: Boolean): Integer;
-begin
-  Inc(SetCalls);
-  if AVisible then
-    Inc(DisplayCount)
-  else
-    Dec(DisplayCount);
-  Result := DisplayCount;
-end;
+  WindowsCursorState,
+  WindowsRemoteCursorOverlay;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
@@ -42,13 +16,13 @@ begin
 end;
 
 var
-  Api: TMockCursorVisibilityApi;
-  ApiInterface: IWindowsCursorVisibilityApi;
   CursorHandle: HCURSOR;
   HotspotX: Integer;
   HotspotY: Integer;
-  Lease: TWindowsCursorVisibilityLease;
+  PositionX: Integer;
+  PositionY: Integer;
   Shape: TRemoteCursorShape;
+  State: TRemoteCursorState;
 begin
   for Shape := Low(TRemoteCursorShape) to High(TRemoteCursorShape) do
   begin
@@ -59,25 +33,18 @@ begin
     Check((HotspotX >= 0) and (HotspotY >= 0),
       'Windows system cursor hotspot is invalid');
   end;
-  Api := TMockCursorVisibilityApi.Create;
-  Api.DisplayCount := -2;
-  ApiInterface := Api;
-  Lease := TWindowsCursorVisibilityLease.Create(ApiInterface);
-  try
-    Check(Lease.Acquire and Lease.Active and (Lease.Adjustments = 2) and
-      (Api.DisplayCount = 0), 'Hidden cursor was not made visible');
-    Check(Lease.Acquire and (Api.SetCalls = 2),
-      'Repeated cursor visibility acquire was not idempotent');
-    Lease.Release;
-    Check(not Lease.Active and (Lease.Adjustments = 0) and
-      (Api.DisplayCount = -2) and (Api.SetCalls = 4),
-      'Cursor display count was not restored');
-    Lease.Release;
-    Check(Api.SetCalls = 4,
-      'Repeated cursor visibility release was not idempotent');
-  finally
-    Lease.Free;
-    ApiInterface := nil;
-  end;
+  State := Default(TRemoteCursorState);
+  State.NormalizedX := High(Word);
+  State.NormalizedY := High(Word);
+  CalculateRemoteCursorOverlayPosition(State, 1920, 1080, 3, 5,
+    PositionX, PositionY);
+  Check((PositionX = 1916) and (PositionY = 1074),
+    'Remote cursor overlay bottom-right mapping failed');
+  State.NormalizedX := 0;
+  State.NormalizedY := 0;
+  CalculateRemoteCursorOverlayPosition(State, 1920, 1080, 3, 5,
+    PositionX, PositionY);
+  Check((PositionX = -3) and (PositionY = -5),
+    'Remote cursor overlay top-left hotspot mapping failed');
   WriteLn('LetsAssist Windows remote cursor mapping tests: OK');
 end.

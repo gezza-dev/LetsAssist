@@ -47,6 +47,7 @@ uses
   WindowsCertificate,
   WindowsClipboardSecurity,
   WindowsCursorState,
+  WindowsRemoteCursorOverlay,
   WindowsRemoteInputInjector,
   WindowsScreenCaptureFactory;
 
@@ -196,7 +197,7 @@ type
     FRemoteBaseBitmap: TBitmap;
     FRemoteCursorAvailable: Boolean;
     FRemoteCursorState: TRemoteCursorState;
-    FRemoteCursorVisibility: TWindowsCursorVisibilityLease;
+    FRemoteCursorOverlay: TWindowsRemoteCursorOverlay;
     FRemoteFrameSink: IDecodedVideoFrameSink;
     FRemoteInputCapture: Boolean;
     FSession: TSessionController;
@@ -237,7 +238,7 @@ type
     procedure RenderLatestRemoteFrame;
     procedure RenderRemotePicture;
     procedure SendLocalCursorState;
-    procedure UpdateRemoteControlCursorVisibility;
+    procedure UpdateRemoteControlCursorOverlay;
     procedure StartLocalCaptureTest;
     procedure StartVideoReceive;
     procedure StartVideoSend;
@@ -388,8 +389,7 @@ begin
   FRemoteFrameBuffer := TLatestDecodedVideoFrame.Create;
   FRemoteFrameSink := FRemoteFrameBuffer;
   FRemoteBaseBitmap := TBitmap.Create;
-  FRemoteCursorVisibility := TWindowsCursorVisibilityLease.Create(
-    CreateWindowsCursorVisibilityApi);
+  FRemoteCursorOverlay := TWindowsRemoteCursorOverlay.Create;
   FCapture := CreateWindowsScreenCapture;
   FSessionRole := urNone;
   FSessionState := ssIdle;
@@ -397,6 +397,9 @@ begin
   EditListenPort.Text := '45820';
   EditRemotePort.Text := '45820';
   MemoLog.Clear;
+  if not FRemoteCursorOverlay.CaptureExcluded then
+    Log(llWarning,
+      'Assisted-screen cursor overlay could not be excluded from capture');
   TimerUi.Enabled := True;
   LibraryName := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
     'msquic.dll';
@@ -456,7 +459,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.25 ready; visible remote-control cursor loaded');
+      'LetsAssist 0.3.26 ready; assisted-screen cursor overlay loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -473,7 +476,7 @@ end;
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
   TimerUi.Enabled := False;
-  FreeAndNil(FRemoteCursorVisibility);
+  FreeAndNil(FRemoteCursorOverlay);
   ClearCopiedPassword(False);
   if FSessionState = ssReady then
     RecordSecurityEvent(saeSessionClosed);
@@ -1504,7 +1507,7 @@ begin
   DrainUiEvents;
   RenderLatestRemoteFrame;
   NowTick := GetTickCount64;
-  UpdateRemoteControlCursorVisibility;
+  UpdateRemoteControlCursorOverlay;
   if (FSessionState = ssReady) and (FSessionRole = urReceiver) then
     SendLocalCursorState;
   if (FPasswordClipboardClearTick > 0) and
@@ -1657,19 +1660,17 @@ begin
   end;
 end;
 
-procedure TLetsAssistMainForm.UpdateRemoteControlCursorVisibility;
+procedure TLetsAssistMainForm.UpdateRemoteControlCursorOverlay;
+var
+  CursorState: TRemoteCursorState;
 begin
-  if not Assigned(FRemoteCursorVisibility) then
+  if not Assigned(FRemoteCursorOverlay) then
     Exit;
-  if Assigned(FSession) and FSession.CanReceiveRemoteInput then
-  begin
-    if not FRemoteCursorVisibility.Active and
-      not FRemoteCursorVisibility.Acquire then
-      Log(llWarning,
-        'Windows did not make the remote-control cursor visible');
-  end
+  if Assigned(FSession) and FSession.CanReceiveRemoteInput and
+    ReadWindowsCursorState(CursorState) then
+    FRemoteCursorOverlay.Show(CursorState)
   else
-    FRemoteCursorVisibility.Release;
+    FRemoteCursorOverlay.Hide;
 end;
 
 procedure TLetsAssistMainForm.RenderRemotePicture;
