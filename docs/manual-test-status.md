@@ -29,6 +29,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-21 | 0.3.19 | Passed | Native guarded active-clipboard clearing after timeout, password rotation, and normal shutdown, with preservation of newer clipboard content |
 | 2026-08-21 | 0.3.20 | Passed | Abrupt peer termination detection, heartbeat or transport timeout cleanup, control and video shutdown, return to Idle, and successful reconnection |
 | 2026-08-21 | 0.3.21 | Passed | Direct cross-machine IPv6 LAN connection and complete dual-stack collaboration regression |
+| 2026-08-21 | 0.3.23 | Passed | Inline destination port, static-frame filtering, immediate motion recovery, and complete collaboration regression |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -131,3 +132,9 @@ successful subsequent connection.
 Baseline `0.3.21` removes the IPv4-only MsQuic address-family restriction and accepts bare or
 bracketed IPv6 destinations. The two-peer LAN test confirmed a successful direct IPv6 connection and
 the established authenticated collaboration path.
+
+Baseline `0.3.23` retains the flexible destination parser introduced in `0.3.22` and filters exact
+duplicate desktop captures before encoding. The two-peer test confirmed inline-port connection,
+stable static preview, immediate updates when content resumed changing, and the established
+collaboration path. The remote pointer was not yet visible because cursor metadata was not part of
+the video or control path.
