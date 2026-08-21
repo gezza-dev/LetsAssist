@@ -11,6 +11,7 @@ $cAbiExecutable = Join-Path $binaryRoot 'LetsAssistMsQuicCAbi.exe'
 $msQuicLibrary = Join-Path $binaryRoot 'msquic.dll'
 $identityFile = Join-Path $env:LOCALAPPDATA 'LetsAssist\identity-v1.txt'
 $certificate = $null
+$ipv6Reservation = $null
 $udpReservation = $null
 
 foreach ($requiredFile in @(
@@ -61,9 +62,22 @@ try {
     $udpReservation.Dispose()
     $udpReservation = $null
 
-    & $integrationExecutable $msQuicLibrary $certificate.Thumbprint $port
+    & $integrationExecutable $msQuicLibrary $certificate.Thumbprint $port '127.0.0.1'
     if ($LASTEXITCODE -ne 0) {
-        throw 'MsQuic session integration test failed.'
+        throw 'MsQuic IPv4 session integration test failed.'
+    }
+
+    $ipv6Reservation = [System.Net.Sockets.UdpClient]::new(
+        [System.Net.Sockets.AddressFamily]::InterNetworkV6)
+    $ipv6Reservation.Client.Bind(
+        [System.Net.IPEndPoint]::new([System.Net.IPAddress]::IPv6Loopback, 0))
+    $ipv6EndPoint = [System.Net.IPEndPoint]$ipv6Reservation.Client.LocalEndPoint
+    $ipv6Port = $ipv6EndPoint.Port
+    $ipv6Reservation.Dispose()
+    $ipv6Reservation = $null
+    & $integrationExecutable $msQuicLibrary $certificate.Thumbprint $ipv6Port '::1'
+    if ($LASTEXITCODE -ne 0) {
+        throw 'MsQuic IPv6 session integration test failed.'
     }
 
     $udpReservation = [System.Net.Sockets.UdpClient]::new(0)
@@ -72,7 +86,7 @@ try {
     $udpReservation.Dispose()
     $udpReservation = $null
     & $integrationExecutable $msQuicLibrary $certificate.Thumbprint `
-        $authenticationRejectionPort '--expect-auth-rejection'
+        $authenticationRejectionPort 'localhost' '--expect-auth-rejection'
     if ($LASTEXITCODE -ne 0) {
         throw 'MsQuic OPAQUE authentication rejection test failed.'
     }
@@ -83,12 +97,15 @@ try {
     $udpReservation.Dispose()
     $udpReservation = $null
     & $integrationExecutable $msQuicLibrary $certificate.Thumbprint `
-        $consentRejectionPort '--expect-consent-rejection'
+        $consentRejectionPort '127.0.0.1' '--expect-consent-rejection'
     if ($LASTEXITCODE -ne 0) {
         throw 'MsQuic local consent rejection test failed.'
     }
 }
 finally {
+    if ($ipv6Reservation) {
+        $ipv6Reservation.Dispose()
+    }
     if ($udpReservation) {
         $udpReservation.Dispose()
     }

@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.20
+# Build and test LetsAssist 0.3.21
 
 ## Supported development environment
 
@@ -42,9 +42,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.20` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.21` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
+- endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
 - automatic RSA certificate creation, persistent reuse, and a real MsQuic/Schannel loopback connection
@@ -142,12 +143,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    new temporary password through the trusted out-of-band channel. Before a peer connects,
    **Stop listening** must close the listener and return the application to `Idle` without changing
    either displayed value.
-5. On the connecting computer, enter the receiver's IPv4 address, port `45820`, and the old password
+5. On the connecting computer, enter the receiver's LAN address, port `45820`, and the old password
    noted before rotation, then select **Connect**. Verify that the assistant rejects it and the
    receiver's **Start listening** button displays a two-second retry countdown. After the countdown,
    start listening and repeat the old password; verify that the second countdown is five seconds. The
    UI must remain responsive throughout and neither peer may reach `Ready`.
-6. Start listening again after the countdown. On the connecting computer, enter the receiver's IPv4
+6. Start listening again after the countdown. On the connecting computer, enter the receiver's LAN
    address, port `45820`, and actual temporary password, then select **Connect**. Verify that no
    certificate fingerprint field is present.
    Both logs must contain `SESSION_CAPABILITIES` before OPAQUE authentication succeeds.
@@ -200,13 +201,18 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    only `LetsAssist.exe` (for example from Task Manager). Verify that the surviving peer reports a
    heartbeat or transport disconnection, disables remote control and video, and returns to `Idle`
    within approximately 20 seconds. Verify that it can then listen or connect again normally.
+20. If both LAN peers have IPv6 enabled, establish a session using the receiver's IPv6 address in the
+   destination field, either bare or enclosed in square brackets, with port `45820` in the separate
+   port field. Verify authentication, video, input, heartbeat, and disconnect. Repeat using a hostname
+   if the LAN provides working name resolution. The established address family should be visible in
+   the connection log without exposing credentials.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.20 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.21 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -218,12 +224,12 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.20 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.21 QUIC development'
 ```
 
 ## Current limitations
 
-- Windows x64 and IPv4 only.
+- Windows x64 only; IPv4, IPv6, and hostname resolution are supported by the LAN transport.
 - One active connection per process.
 - The certificate and non-exportable private key are generated automatically and scoped to the current
   Windows user. Its SHA-256 fingerprint is bound to OPAQUE authentication instead of being entered by

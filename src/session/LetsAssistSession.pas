@@ -9,6 +9,7 @@ uses
   LetsAssistAuthContext,
   LetsAssistAuthenticationThrottle,
   LetsAssistCrypto,
+  LetsAssistEndpoint,
   LetsAssistHeartbeat,
   LetsAssistInputProtocol,
   LetsAssistLog,
@@ -417,7 +418,7 @@ begin
   FLocalCapabilities := DetermineLocalCapabilities;
   FTemporaryPassword := CodeBytes(ATemporaryPassword);
   FLocalNonce := FCrypto.RandomBytes(LETSASSIST_AUTH_NONCE_SIZE);
-  SetState(ssConnecting, Format('%s:%d', [AHost, APort]));
+  SetState(ssConnecting, FormatRemoteEndpoint(AHost, APort));
   FTransport.Connect(AHost, APort);
 end;
 

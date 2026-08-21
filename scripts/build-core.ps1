@@ -23,6 +23,7 @@ foreach ($testName in @(
     'ProtocolTests',
     'SessionTests',
     'HeartbeatTests',
+    'EndpointTests',
     'IdentityStoreTests',
     'ClipboardSecurityTests'
 )) {

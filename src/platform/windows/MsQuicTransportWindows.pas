@@ -7,6 +7,7 @@ interface
 
 uses
   LetsAssistLog,
+  LetsAssistEndpoint,
   LetsAssistTransportIntf,
   MsQuicApi,
   MsQuicTypes,
@@ -92,7 +93,7 @@ uses
   WindowsCertificate;
 
 const
-  ALPN_VALUE = 'letsassist-0.3.20';
+  ALPN_VALUE = 'letsassist-0.3.21';
   HANDSHAKE_TIMEOUT_MS = 10000;
   IDLE_TIMEOUT_MS = 30000;
   SHUTDOWN_WAIT_MS = 5000;
@@ -381,7 +382,7 @@ begin
     CheckStatus('ListenerOpen', FApi^.ListenerOpen(FRegistration,
       Pointer(@ListenerCallback), Self, FListener));
     LocalAddress := Default(TQuicAddr);
-    LocalAddress.Family := QUIC_ADDRESS_FAMILY_INET;
+    LocalAddress.Family := QUIC_ADDRESS_FAMILY_UNSPEC;
     QuicAddrSetPort(LocalAddress, APort);
     CheckStatus('ListenerStart', FApi^.ListenerStart(FListener, @FAlpn, 1,
       @LocalAddress));
@@ -424,9 +425,9 @@ begin
       Pointer(@ConnectionCallback), Self, FConnection));
     ResetEvent(FShutdownEvent);
     HostUtf8 := UTF8String(AHost);
-    SetState(tsConnecting, Format('%s:%d', [AHost, APort]));
+    SetState(tsConnecting, FormatRemoteEndpoint(AHost, APort));
     CheckStatus('ConnectionStart', FApi^.ConnectionStart(FConnection,
-      FConfiguration, QUIC_ADDRESS_FAMILY_INET, PAnsiChar(HostUtf8), APort));
+      FConfiguration, QUIC_ADDRESS_FAMILY_UNSPEC, PAnsiChar(HostUtf8), APort));
   except
     on E: Exception do
     begin

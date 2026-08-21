@@ -23,6 +23,7 @@ uses
   LetsAssistCrypto,
   LetsAssistIdentityStore,
   LetsAssistInputProtocol,
+  LetsAssistEndpoint,
   LetsAssistHeartbeat,
   LetsAssistRemoteInputCoordinates,
   LetsAssistRemoteInputIntf,
@@ -435,7 +436,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.20 ready; heartbeat timeout watchdog loaded');
+      'LetsAssist 0.3.21 ready; dual-stack LAN transport loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -1007,14 +1008,15 @@ begin
 end;
 
 procedure TLetsAssistMainForm.ButtonConnectClick(Sender: TObject);
+var
+  RemoteHost: string;
 begin
   try
     if not Assigned(FSession) then
       raise Exception.Create('MsQuic transport is not available');
-    if Trim(EditHost.Text) = '' then
-      raise EConvertError.Create('Remote host is required');
+    RemoteHost := NormalizeRemoteHost(EditHost.Text);
     FSessionRole := urAssistant;
-    FSession.Connect(Trim(EditHost.Text),
+    FSession.Connect(RemoteHost,
       ParsePort(EditRemotePort.Text, 'Remote port'),
       EditTemporaryPassword.Text);
     EditTemporaryPassword.Clear;

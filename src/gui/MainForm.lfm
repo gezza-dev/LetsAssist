@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist 0.3.20 - Windows LAN Collaboration Test'
+  Caption = 'LetsAssist 0.3.21 - Windows LAN Collaboration Test'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate
@@ -191,7 +191,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Height = 15
       Top = 24
       Width = 81
-      Caption = 'IPv4 or hostname'
+      Caption = 'IPv4, IPv6, or hostname'
     end
     object EditHost: TEdit
       Left = 16
