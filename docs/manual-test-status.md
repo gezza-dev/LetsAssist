@@ -34,6 +34,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-21 | 0.3.27 | Passed | Always-visible receiver session/control banner, input transparency, capture exclusion, and disconnect cleanup |
 | 2026-08-21 | 0.3.28 | Passed | Adaptive 10/2 FPS capture pacing, active/idle telemetry, prompt motion recovery, and complete collaboration regression |
 | 2026-08-21 | 0.3.29 | Passed | Measured capture/encode/decode/display rates, active/idle H.264 payload bitrate, bounded queues, heartbeat, control, and disconnect |
+| 2026-08-21 | 0.3.30 | Passed | Congestion pacing remained clear on LAN, 9.2 FPS encode, 1.894 Mbit/s payload, negligible QUIC backlog, aligned display, and clean disconnect |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -166,3 +167,8 @@ Baseline `0.3.29` adds monotonic five-second video-rate samples. The reviewed tw
 up to 9.4 capture/encode FPS, closely matched decode/display rates, active payload bitrate up to about
 1.9 Mbit/s, idle payload rates commonly in the single-digit or low tens of kbit/s, a 79 ms maximum
 display queue, a 27,861-byte maximum QUIC backlog, no backpressure drops, and clean disconnect.
+
+Baseline `0.3.30` adds congestion-aware capture pacing. The reviewed two-peer logs confirmed all 23
+samples remained correctly clear on the uncongested LAN, capture and encoding reached 9.2 FPS, active
+H.264 payload reached 1.894 Mbit/s, QUIC backlog peaked at only 487 bytes, no backpressure or decoded
+frame replacement occurred, all 509 decoded frames were displayed, and disconnect was clean.
