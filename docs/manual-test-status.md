@@ -32,6 +32,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-21 | 0.3.23 | Passed | Inline destination port, static-frame filtering, immediate motion recovery, and complete collaboration regression |
 | 2026-08-21 | 0.3.26 | Passed | Receiver cursor overlay, assistant preview cursor, input transparency, control revocation, and complete collaboration regression |
 | 2026-08-21 | 0.3.27 | Passed | Always-visible receiver session/control banner, input transparency, capture exclusion, and disconnect cleanup |
+| 2026-08-21 | 0.3.28 | Passed | Adaptive 10/2 FPS capture pacing, active/idle telemetry, prompt motion recovery, and complete collaboration regression |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -154,3 +155,8 @@ Baseline `0.3.27` added a capture-excluded, input-transparent top-center receive
 two-peer test confirmed the session and remote-control text transitions, visibility while the main
 window was covered, unobstructed input beneath the banner, absence from the assistant preview, and
 cleanup on disconnect.
+
+Baseline `0.3.28` adds activity-based capture pacing. The two-peer test confirmed the transition from
+100 ms active capture to 500 ms idle capture, prompt return to the active rate when desktop content
+changed, no accumulated preview delay, and the established video, input, cursor, indicator,
+heartbeat, and disconnect paths.
