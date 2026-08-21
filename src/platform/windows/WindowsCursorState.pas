@@ -1,16 +1,41 @@
 unit WindowsCursorState;
 
 {$mode objfpc}{$H+}
+{$interfaces com}
 
 interface
 
 uses
   LetsAssistCursorProtocol,
+  SysUtils,
   Windows;
 
 function ReadWindowsCursorState(out AState: TRemoteCursorState): Boolean;
 function WindowsCursorHandle(AShape: TRemoteCursorShape): HCURSOR;
 function WindowsCursorHotspot(ACursor: HCURSOR; out AX, AY: Integer): Boolean;
+
+type
+  IWindowsCursorVisibilityApi = interface
+    ['{269C1757-702C-4A05-90CA-36D8295CD59C}']
+    function IsCursorVisible: Boolean;
+    function SetCursorVisible(AVisible: Boolean): Integer;
+  end;
+
+  TWindowsCursorVisibilityLease = class
+  private
+    FActive: Boolean;
+    FAdjustments: Cardinal;
+    FApi: IWindowsCursorVisibilityApi;
+  public
+    constructor Create(const AApi: IWindowsCursorVisibilityApi);
+    destructor Destroy; override;
+    function Acquire: Boolean;
+    procedure Release;
+    property Active: Boolean read FActive;
+    property Adjustments: Cardinal read FAdjustments;
+  end;
+
+function CreateWindowsCursorVisibilityApi: IWindowsCursorVisibilityApi;
 
 implementation
 
@@ -29,6 +54,81 @@ const
   CURSOR_ID_HAND = 32649;
   CURSOR_ID_APPSTARTING = 32650;
   CURSOR_SHOWING_FLAG = 1;
+  MAXIMUM_CURSOR_VISIBILITY_ADJUSTMENTS = 32;
+
+type
+  TWindowsCursorVisibilityApi = class(TInterfacedObject,
+    IWindowsCursorVisibilityApi)
+  public
+    function IsCursorVisible: Boolean;
+    function SetCursorVisible(AVisible: Boolean): Integer;
+  end;
+
+function TWindowsCursorVisibilityApi.IsCursorVisible: Boolean;
+var
+  CursorInfo: TCursorInfo;
+begin
+  CursorInfo := Default(TCursorInfo);
+  CursorInfo.cbSize := SizeOf(CursorInfo);
+  Result := GetCursorInfo(CursorInfo) and
+    ((CursorInfo.flags and CURSOR_SHOWING_FLAG) <> 0);
+end;
+
+function TWindowsCursorVisibilityApi.SetCursorVisible(
+  AVisible: Boolean): Integer;
+begin
+  Result := ShowCursor(AVisible);
+end;
+
+function CreateWindowsCursorVisibilityApi: IWindowsCursorVisibilityApi;
+begin
+  Result := TWindowsCursorVisibilityApi.Create;
+end;
+
+constructor TWindowsCursorVisibilityLease.Create(
+  const AApi: IWindowsCursorVisibilityApi);
+begin
+  inherited Create;
+  if not Assigned(AApi) then
+    raise EArgumentNilException.Create('Windows cursor visibility API is required');
+  FApi := AApi;
+end;
+
+destructor TWindowsCursorVisibilityLease.Destroy;
+begin
+  Release;
+  FApi := nil;
+  inherited Destroy;
+end;
+
+function TWindowsCursorVisibilityLease.Acquire: Boolean;
+var
+  DisplayCount: Integer;
+begin
+  if FActive then
+    Exit(FApi.IsCursorVisible);
+  FActive := True;
+  if FApi.IsCursorVisible then
+    Exit(True);
+  repeat
+    DisplayCount := FApi.SetCursorVisible(True);
+    Inc(FAdjustments);
+  until (DisplayCount >= 0) or
+    (FAdjustments >= MAXIMUM_CURSOR_VISIBILITY_ADJUSTMENTS);
+  Result := FApi.IsCursorVisible;
+end;
+
+procedure TWindowsCursorVisibilityLease.Release;
+begin
+  if not FActive then
+    Exit;
+  while FAdjustments > 0 do
+  begin
+    FApi.SetCursorVisible(False);
+    Dec(FAdjustments);
+  end;
+  FActive := False;
+end;
 
 function LoadSystemCursor(AIdentifier: PtrUInt): HCURSOR;
 begin

@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.24
+# Build and test LetsAssist 0.3.25
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.24` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.25` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -84,6 +84,7 @@ The suite verifies:
 - video wire known vector, fragmented/coalesced parsing, stream state, sequence, and malformed input;
 - remote-input record vectors, round trips, field limits, malformed input, and sequence rejection;
 - Windows pointer/HID-to-`SendInput` mapping and held-input release through a non-injecting mock sender;
+- balanced, bounded, and idempotent assisted-screen cursor visibility acquire/release;
 - preview letterbox/pillarbox coordinate conversion and authenticated QUIC input delivery/revocation;
 - Media Foundation low-latency attributes, acknowledgment-aware MsQuic buffering, raw-capture
   backpressure, and latest-decoded-frame replacement;
@@ -219,14 +220,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    preview even while the desktop image is otherwise static. Hover over editable text, a hyperlink,
    a window border, and a prohibited target to exercise common I-beam, hand, resize, and no-entry
    shapes. Then request control and move the pointer from the assistant; the same remote cursor must
-   follow without disrupting the assistant's own local pointer, video, heartbeat, or disconnect.
+   follow in the preview and the Windows pointer must also remain visible on the receiver's physical
+   screen. Select **Stop control**, request control again, and repeat to verify visibility state is
+   acquired and restored cleanly without disrupting the assistant's own local pointer, video,
+   heartbeat, or disconnect.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.24 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.25 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -238,7 +242,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.24 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.25 QUIC development'
 ```
 
 ## Current limitations

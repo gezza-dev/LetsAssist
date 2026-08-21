@@ -196,6 +196,7 @@ type
     FRemoteBaseBitmap: TBitmap;
     FRemoteCursorAvailable: Boolean;
     FRemoteCursorState: TRemoteCursorState;
+    FRemoteCursorVisibility: TWindowsCursorVisibilityLease;
     FRemoteFrameSink: IDecodedVideoFrameSink;
     FRemoteInputCapture: Boolean;
     FSession: TSessionController;
@@ -236,6 +237,7 @@ type
     procedure RenderLatestRemoteFrame;
     procedure RenderRemotePicture;
     procedure SendLocalCursorState;
+    procedure UpdateRemoteControlCursorVisibility;
     procedure StartLocalCaptureTest;
     procedure StartVideoReceive;
     procedure StartVideoSend;
@@ -386,6 +388,8 @@ begin
   FRemoteFrameBuffer := TLatestDecodedVideoFrame.Create;
   FRemoteFrameSink := FRemoteFrameBuffer;
   FRemoteBaseBitmap := TBitmap.Create;
+  FRemoteCursorVisibility := TWindowsCursorVisibilityLease.Create(
+    CreateWindowsCursorVisibilityApi);
   FCapture := CreateWindowsScreenCapture;
   FSessionRole := urNone;
   FSessionState := ssIdle;
@@ -452,7 +456,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.24 ready; independent remote cursor loaded');
+      'LetsAssist 0.3.25 ready; visible remote-control cursor loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -469,6 +473,7 @@ end;
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
   TimerUi.Enabled := False;
+  FreeAndNil(FRemoteCursorVisibility);
   ClearCopiedPassword(False);
   if FSessionState = ssReady then
     RecordSecurityEvent(saeSessionClosed);
@@ -1499,6 +1504,7 @@ begin
   DrainUiEvents;
   RenderLatestRemoteFrame;
   NowTick := GetTickCount64;
+  UpdateRemoteControlCursorVisibility;
   if (FSessionState = ssReady) and (FSessionRole = urReceiver) then
     SendLocalCursorState;
   if (FPasswordClipboardClearTick > 0) and
@@ -1649,6 +1655,21 @@ begin
     on E: Exception do
       Log(llWarning, 'Remote cursor state was not sent: ' + E.Message);
   end;
+end;
+
+procedure TLetsAssistMainForm.UpdateRemoteControlCursorVisibility;
+begin
+  if not Assigned(FRemoteCursorVisibility) then
+    Exit;
+  if Assigned(FSession) and FSession.CanReceiveRemoteInput then
+  begin
+    if not FRemoteCursorVisibility.Active and
+      not FRemoteCursorVisibility.Acquire then
+      Log(llWarning,
+        'Windows did not make the remote-control cursor visible');
+  end
+  else
+    FRemoteCursorVisibility.Release;
 end;
 
 procedure TLetsAssistMainForm.RenderRemotePicture;
