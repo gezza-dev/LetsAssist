@@ -33,6 +33,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-21 | 0.3.26 | Passed | Receiver cursor overlay, assistant preview cursor, input transparency, control revocation, and complete collaboration regression |
 | 2026-08-21 | 0.3.27 | Passed | Always-visible receiver session/control banner, input transparency, capture exclusion, and disconnect cleanup |
 | 2026-08-21 | 0.3.28 | Passed | Adaptive 10/2 FPS capture pacing, active/idle telemetry, prompt motion recovery, and complete collaboration regression |
+| 2026-08-21 | 0.3.29 | Passed | Measured capture/encode/decode/display rates, active/idle H.264 payload bitrate, bounded queues, heartbeat, control, and disconnect |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -160,3 +161,8 @@ Baseline `0.3.28` adds activity-based capture pacing. The two-peer test confirme
 100 ms active capture to 500 ms idle capture, prompt return to the active rate when desktop content
 changed, no accumulated preview delay, and the established video, input, cursor, indicator,
 heartbeat, and disconnect paths.
+
+Baseline `0.3.29` adds monotonic five-second video-rate samples. The reviewed two-peer logs confirmed
+up to 9.4 capture/encode FPS, closely matched decode/display rates, active payload bitrate up to about
+1.9 Mbit/s, idle payload rates commonly in the single-digit or low tens of kbit/s, a 79 ms maximum
+display queue, a 27,861-byte maximum QUIC backlog, no backpressure drops, and clean disconnect.
