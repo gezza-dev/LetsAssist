@@ -7,7 +7,8 @@ uses
   SysUtils,
   Windows,
   WindowsCursorState,
-  WindowsRemoteCursorOverlay;
+  WindowsRemoteCursorOverlay,
+  WindowsSessionIndicator;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
@@ -46,5 +47,8 @@ begin
     PositionX, PositionY);
   Check((PositionX = -3) and (PositionY = -5),
     'Remote cursor overlay top-left hotspot mapping failed');
+  CalculateSessionIndicatorPosition(1920, 360, 8, PositionX, PositionY);
+  Check((PositionX = 780) and (PositionY = 8),
+    'Session indicator centering failed');
   WriteLn('LetsAssist Windows remote cursor mapping tests: OK');
 end.

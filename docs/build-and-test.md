@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.26
+# Build and test LetsAssist 0.3.27
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.26` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.27` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -85,6 +85,7 @@ The suite verifies:
 - remote-input record vectors, round trips, field limits, malformed input, and sequence rejection;
 - Windows pointer/HID-to-`SendInput` mapping and held-input release through a non-injecting mock sender;
 - assisted-screen cursor-overlay coordinate mapping and clean GUI lifetime;
+- primary-monitor session-indicator centering and clean GUI lifetime;
 - preview letterbox/pillarbox coordinate conversion and authenticated QUIC input delivery/revocation;
 - Media Foundation low-latency attributes, acknowledgment-aware MsQuic buffering, raw-capture
   backpressure, and latest-decoded-frame replacement;
@@ -224,13 +225,18 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    screen. Select **Stop control**, request control again, and repeat to verify visibility state is
    acquired and restored cleanly without disrupting the assistant's own local pointer, video,
    heartbeat, or disconnect.
+24. While the receiver is ready, cover or minimize its main LetsAssist window. Verify that a small
+   top-center banner remains visible on the receiver and reads `LetsAssist session active`. Request
+   control and verify that it changes to `LetsAssist remote control active` without blocking clicks
+   underneath. Stop control and verify the session text returns. Disconnect and verify that the
+   banner disappears. It must never be visible inside the assistant video preview.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.26 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.27 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -242,7 +248,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.26 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.27 QUIC development'
 ```
 
 ## Current limitations

@@ -49,7 +49,8 @@ uses
   WindowsCursorState,
   WindowsRemoteCursorOverlay,
   WindowsRemoteInputInjector,
-  WindowsScreenCaptureFactory;
+  WindowsScreenCaptureFactory,
+  WindowsSessionIndicator;
 
 type
   TUiEventKind = (
@@ -204,6 +205,7 @@ type
     FSessionRole: TUiSessionRole;
     FSessionState: TSessionState;
     FSecurityAudit: TFileSecurityAuditLog;
+    FSessionIndicator: TWindowsSessionIndicator;
     FTemporaryPassword: string;
     FTransport: TMsQuicTransportWindows;
     FVideoCaptureSink: ICaptureFrameSink;
@@ -239,6 +241,7 @@ type
     procedure RenderRemotePicture;
     procedure SendLocalCursorState;
     procedure UpdateRemoteControlCursorOverlay;
+    procedure UpdateSessionIndicator;
     procedure StartLocalCaptureTest;
     procedure StartVideoReceive;
     procedure StartVideoSend;
@@ -390,6 +393,7 @@ begin
   FRemoteFrameSink := FRemoteFrameBuffer;
   FRemoteBaseBitmap := TBitmap.Create;
   FRemoteCursorOverlay := TWindowsRemoteCursorOverlay.Create;
+  FSessionIndicator := TWindowsSessionIndicator.Create;
   FCapture := CreateWindowsScreenCapture;
   FSessionRole := urNone;
   FSessionState := ssIdle;
@@ -400,6 +404,9 @@ begin
   if not FRemoteCursorOverlay.CaptureExcluded then
     Log(llWarning,
       'Assisted-screen cursor overlay could not be excluded from capture');
+  if not FSessionIndicator.CaptureExcluded then
+    Log(llWarning,
+      'Session indicator could not be excluded from capture');
   TimerUi.Enabled := True;
   LibraryName := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
     'msquic.dll';
@@ -459,7 +466,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.26 ready; assisted-screen cursor overlay loaded');
+      'LetsAssist 0.3.27 ready; visible session indicator loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -477,6 +484,7 @@ procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
   TimerUi.Enabled := False;
   FreeAndNil(FRemoteCursorOverlay);
+  FreeAndNil(FSessionIndicator);
   ClearCopiedPassword(False);
   if FSessionState = ssReady then
     RecordSecurityEvent(saeSessionClosed);
@@ -1508,6 +1516,7 @@ begin
   RenderLatestRemoteFrame;
   NowTick := GetTickCount64;
   UpdateRemoteControlCursorOverlay;
+  UpdateSessionIndicator;
   if (FSessionState = ssReady) and (FSessionRole = urReceiver) then
     SendLocalCursorState;
   if (FPasswordClipboardClearTick > 0) and
@@ -1671,6 +1680,17 @@ begin
     FRemoteCursorOverlay.Show(CursorState)
   else
     FRemoteCursorOverlay.Hide;
+end;
+
+procedure TLetsAssistMainForm.UpdateSessionIndicator;
+begin
+  if not Assigned(FSessionIndicator) then
+    Exit;
+  if Assigned(FSession) and (FSessionRole = urReceiver) and
+    (FSessionState = ssReady) then
+    FSessionIndicator.Show(FSession.CanReceiveRemoteInput)
+  else
+    FSessionIndicator.Hide;
 end;
 
 procedure TLetsAssistMainForm.RenderRemotePicture;
