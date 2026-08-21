@@ -27,6 +27,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-20 | 0.3.17 | Passed | Bounded fixed-vocabulary local security audit, expected receiver/assistant lifecycle events, and absence of passwords, addresses, peer names, and shared content |
 | 2026-08-21 | 0.3.18 | Failed | LCL cache clear did not remove the copied password from the active Windows clipboard after timeout, rotation, or shutdown |
 | 2026-08-21 | 0.3.19 | Passed | Native guarded active-clipboard clearing after timeout, password rotation, and normal shutdown, with preservation of newer clipboard content |
+| 2026-08-21 | 0.3.20 | Passed | Abrupt peer termination detection, heartbeat or transport timeout cleanup, control and video shutdown, return to Idle, and successful reconnection |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -121,3 +122,7 @@ clear paths because Lazarus `TClipboard.Clear` cleared only the LCL object cache
 Windows clipboard. Baseline `0.3.19` replaces that operation with an isolated WinAPI adapter and adds
 clipboard-sequence ownership checks. The focused manual retest confirmed timeout, rotation, shutdown,
 and newer-content preservation behavior.
+
+Baseline `0.3.20` adds an exact-nonce, single-outstanding heartbeat watchdog. The abrupt peer
+termination test confirmed bounded cleanup of video and remote control, return to `Idle`, and a
+successful subsequent connection.
