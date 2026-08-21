@@ -31,6 +31,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-21 | 0.3.21 | Passed | Direct cross-machine IPv6 LAN connection and complete dual-stack collaboration regression |
 | 2026-08-21 | 0.3.23 | Passed | Inline destination port, static-frame filtering, immediate motion recovery, and complete collaboration regression |
 | 2026-08-21 | 0.3.26 | Passed | Receiver cursor overlay, assistant preview cursor, input transparency, control revocation, and complete collaboration regression |
+| 2026-08-21 | 0.3.27 | Passed | Always-visible receiver session/control banner, input transparency, capture exclusion, and disconnect cleanup |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -148,3 +149,8 @@ counter did not affect the cursor owned by the foreground application's input qu
 `0.3.26` replaced that attempt with a capture-excluded, input-transparent local overlay. The focused
 two-peer test confirmed that the pointer is visible on both the assisted monitor and assistant
 preview, does not block remote input, and disappears when control ends.
+
+Baseline `0.3.27` added a capture-excluded, input-transparent top-center receiver banner. The focused
+two-peer test confirmed the session and remote-control text transitions, visibility while the main
+window was covered, unobstructed input beneath the banner, absence from the assistant preview, and
+cleanup on disconnect.
