@@ -14,6 +14,19 @@ uses
 type
   TVideoPendingBytesFunction = function: QWord of object;
 
+  TVideoQualityProfile = (
+    vqpQuality,
+    vqpBalanced,
+    vqpDataSaver
+  );
+
+  TVideoProfileConfiguration = record
+    MaxWidth: Cardinal;
+    MaxHeight: Cardinal;
+    FramesPerSecond: Cardinal;
+    TargetBitrateBitsPerSecond: Cardinal;
+  end;
+
   TVideoCongestionLevel = (
     vclClear,
     vclElevated,
@@ -158,6 +171,8 @@ type
     FFinished: Boolean;
     FFramesPerSecond: Cardinal;
     FLock: TRTLCriticalSection;
+    FMaximumHeight: Cardinal;
+    FMaximumWidth: Cardinal;
     FOutput: IEncodedVideoPacketSink;
     FStatistics: TVideoEncodingStatistics;
     FTargetBitrateBitsPerSecond: Cardinal;
@@ -165,7 +180,8 @@ type
     constructor Create(const AEncoder: IVideoEncoder;
       const AConfigurationOutput: IVideoEncoderConfigurationSink;
       const AOutput: IEncodedVideoPacketSink; AFramesPerSecond,
-      ATargetBitrateBitsPerSecond: Cardinal);
+      ATargetBitrateBitsPerSecond: Cardinal; AMaximumWidth: Cardinal = 1280;
+      AMaximumHeight: Cardinal = 720);
     destructor Destroy; override;
     procedure ConsumeFrame(const AFrame: TCaptureFrame);
     procedure ConsumePacket(const APacket: TEncodedVideoPacket);
@@ -179,12 +195,13 @@ type
 function CalculateVideoRateStatistics(const APrevious, ACurrent:
   TVideoRateSnapshot; out AStatistics: TVideoRateStatistics): Boolean;
 function VideoCongestionLevelName(ALevel: TVideoCongestionLevel): string;
+function VideoQualityProfileName(AProfile: TVideoQualityProfile): string;
+function VideoQualityProfileConfiguration(AProfile: TVideoQualityProfile):
+  TVideoProfileConfiguration;
 
 implementation
 
 const
-  MAX_VIDEO_WIDTH = 1280;
-  MAX_VIDEO_HEIGHT = 720;
   VIDEO_DIMENSION_ALIGNMENT = 16;
 
 function ScaledRate(AValue, AScale, AIntervalMilliseconds: QWord): QWord;
@@ -232,6 +249,44 @@ begin
     vclSevere: Result := 'severe';
   else
     Result := 'unknown';
+  end;
+end;
+
+function VideoQualityProfileName(AProfile: TVideoQualityProfile): string;
+begin
+  case AProfile of
+    vqpQuality: Result := 'Quality';
+    vqpBalanced: Result := 'Balanced';
+    vqpDataSaver: Result := 'Data saver';
+  else
+    Result := 'Balanced';
+  end;
+end;
+
+function VideoQualityProfileConfiguration(AProfile: TVideoQualityProfile):
+  TVideoProfileConfiguration;
+begin
+  Result := Default(TVideoProfileConfiguration);
+  case AProfile of
+    vqpQuality:
+      begin
+        Result.MaxWidth := 1280;
+        Result.MaxHeight := 720;
+        Result.FramesPerSecond := 10;
+        Result.TargetBitrateBitsPerSecond := 3000000;
+      end;
+    vqpDataSaver:
+      begin
+        Result.MaxWidth := 1024;
+        Result.MaxHeight := 576;
+        Result.FramesPerSecond := 5;
+        Result.TargetBitrateBitsPerSecond := 750000;
+      end;
+  else
+    Result.MaxWidth := 1280;
+    Result.MaxHeight := 720;
+    Result.FramesPerSecond := 10;
+    Result.TargetBitrateBitsPerSecond := 2000000;
   end;
 end;
 
@@ -522,7 +577,8 @@ begin
 end;
 
 procedure PrepareEncoderFrame(const ASource: TCaptureFrame;
-  out ADestination: TCaptureFrame; out AUsesDestination: Boolean);
+  AMaximumWidth, AMaximumHeight: Cardinal; out ADestination: TCaptureFrame;
+  out AUsesDestination: Boolean);
 var
   DestinationOffset: QWord;
   SourceOffset: QWord;
@@ -539,17 +595,17 @@ begin
     raise EVideoEncoder.Create('Captured BGRA frame geometry is invalid');
   TargetWidth := ASource.Width;
   TargetHeight := ASource.Height;
-  if TargetWidth > MAX_VIDEO_WIDTH then
+  if TargetWidth > AMaximumWidth then
   begin
-    TargetHeight := Cardinal((QWord(TargetHeight) * MAX_VIDEO_WIDTH) div
+    TargetHeight := Cardinal((QWord(TargetHeight) * AMaximumWidth) div
       TargetWidth);
-    TargetWidth := MAX_VIDEO_WIDTH;
+    TargetWidth := AMaximumWidth;
   end;
-  if TargetHeight > MAX_VIDEO_HEIGHT then
+  if TargetHeight > AMaximumHeight then
   begin
-    TargetWidth := Cardinal((QWord(TargetWidth) * MAX_VIDEO_HEIGHT) div
+    TargetWidth := Cardinal((QWord(TargetWidth) * AMaximumHeight) div
       TargetHeight);
-    TargetHeight := MAX_VIDEO_HEIGHT;
+    TargetHeight := AMaximumHeight;
   end;
   TargetWidth := TargetWidth and not Cardinal(VIDEO_DIMENSION_ALIGNMENT - 1);
   TargetHeight := TargetHeight and not Cardinal(VIDEO_DIMENSION_ALIGNMENT - 1);
@@ -706,7 +762,8 @@ constructor TAdaptiveVideoEncodingPipeline.Create(
   const AEncoder: IVideoEncoder;
   const AConfigurationOutput: IVideoEncoderConfigurationSink;
   const AOutput: IEncodedVideoPacketSink; AFramesPerSecond,
-  ATargetBitrateBitsPerSecond: Cardinal);
+  ATargetBitrateBitsPerSecond: Cardinal; AMaximumWidth: Cardinal;
+  AMaximumHeight: Cardinal);
 begin
   inherited Create;
   if not Assigned(AEncoder) then
@@ -721,12 +778,20 @@ begin
   if ATargetBitrateBitsPerSecond = 0 then
     raise EArgumentOutOfRangeException.Create(
       'Video target bitrate must be non-zero');
+  if (AMaximumWidth < VIDEO_DIMENSION_ALIGNMENT) or
+    (AMaximumHeight < VIDEO_DIMENSION_ALIGNMENT) or
+    ((AMaximumWidth mod VIDEO_DIMENSION_ALIGNMENT) <> 0) or
+    ((AMaximumHeight mod VIDEO_DIMENSION_ALIGNMENT) <> 0) then
+    raise EArgumentOutOfRangeException.Create(
+      'Maximum video dimensions must be positive multiples of 16');
   InitCriticalSection(FLock);
   FEncoder := AEncoder;
   FConfigurationOutput := AConfigurationOutput;
   FOutput := AOutput;
   FFramesPerSecond := AFramesPerSecond;
   FTargetBitrateBitsPerSecond := ATargetBitrateBitsPerSecond;
+  FMaximumWidth := AMaximumWidth;
+  FMaximumHeight := AMaximumHeight;
 end;
 
 destructor TAdaptiveVideoEncodingPipeline.Destroy;
@@ -757,7 +822,8 @@ begin
   if FFinished then
     raise EVideoEncoder.Create('Video encoding pipeline is already finished');
   EncoderFrame := Default(TCaptureFrame);
-  PrepareEncoderFrame(AFrame, EncoderFrame, UsesPreparedFrame);
+  PrepareEncoderFrame(AFrame, FMaximumWidth, FMaximumHeight, EncoderFrame,
+    UsesPreparedFrame);
   try
     if not FConfigured then
     begin

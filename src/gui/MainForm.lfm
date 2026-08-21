@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist 0.3.30 - Windows LAN Collaboration Test'
+  Caption = 'LetsAssist 0.3.31 - Windows LAN Collaboration Test'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate
@@ -166,6 +166,21 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Checked = True
       State = cbChecked
       TabOrder = 9
+    end
+    object LabelVideoProfile: TLabel
+      Left = 304
+      Height = 15
+      Top = 168
+      Width = 70
+      Caption = 'Video profile'
+    end
+    object ComboVideoProfile: TComboBox
+      Left = 392
+      Height = 23
+      Top = 164
+      Width = 168
+      Style = csDropDownList
+      TabOrder = 16
     end
     object ButtonReceiverDenyControl: TButton
       Left = 576

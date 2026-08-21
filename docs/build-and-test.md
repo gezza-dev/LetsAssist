@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.30
+# Build and test LetsAssist 0.3.31
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.30` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.31` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -251,13 +251,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    reported. The elevated/severe transitions are covered deterministically by the automated tests;
    do not intentionally disrupt the LAN or firewall merely to force them. Finish by checking remote
    input, heartbeat, and clean disconnect.
+28. Before listening, select each receiver **Video profile** in a separate session. For **Data saver**,
+   verify the startup log reports 5 FPS, 750000 bit/s, and a 1024x576 maximum; active telemetry should
+   remain near 5 FPS and the announced frame must not exceed that maximum. Repeat with **Balanced**
+   (10 FPS, 2000000 bit/s, 1280x720 maximum) and **Quality** (10 FPS, 3000000 bit/s, 1280x720 maximum).
+   Compare responsiveness and visible detail during continuous window movement. Actual H.264 bitrate
+   may remain below each target. Confirm that profile selection is disabled during the session and
+   that preview, remote input, cursor, heartbeat, and disconnect remain correct for all three runs.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.30 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.31 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -269,7 +276,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.30 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.31 QUIC development'
 ```
 
 ## Current limitations
@@ -284,10 +291,11 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.30 QUIC development'
   password has about 41 bits of search space. Internet exposure requires strict attempt throttling and
   abuse controls. Test mode also accepts authenticated connections automatically, so this baseline is
   not suitable for a public release or an Internet-exposed listener.
-- Screen video is primary-monitor only, software H.264, capped at 1280x720 with preserved aspect
-  ratio, and uses activity-based capture pacing between 10 FPS and 2 FPS. There is no adaptive
-  bitrate/quality, monitor selection, or hardware encoder yet. The local capture probe never sends
-  pixels.
+- Screen video is primary-monitor only and uses software H.264 with preserved aspect ratio. The
+  receiver can select fixed Quality, Balanced, or Data-saver resolution/FPS/bitrate targets before
+  listening; activity and congestion can reduce the active capture rate down to 2 FPS. There is no
+  automatic bitrate/quality adaptation, monitor selection, or hardware encoder yet. The local capture
+  probe never sends pixels.
 - Remote input currently uses the reliable ordered control stream, targets the primary monitor, and
   supports a bounded HID keyboard subset. UAC/secure desktop, layouts, multi-monitor input, horizontal
   wheel remain future work. **Ctrl+Alt+Shift+F12** is a process-global emergency control stop while

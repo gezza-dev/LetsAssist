@@ -123,6 +123,7 @@ type
     ButtonAssistantControl: TButton;
     ButtonSendClipboard: TButton;
     CheckAutoAcceptConsent: TCheckBox;
+    ComboVideoProfile: TComboBox;
     EditHost: TEdit;
     EditListenPort: TEdit;
     EditRemotePort: TEdit;
@@ -138,6 +139,7 @@ type
     LabelReceiverPassword: TLabel;
     LabelStatus: TLabel;
     LabelTemporaryPassword: TLabel;
+    LabelVideoProfile: TLabel;
     GroupRemoteScreen: TGroupBox;
     ImageRemoteScreen: TImage;
     LabelRemoteScreen: TLabel;
@@ -227,6 +229,7 @@ type
     FVideoSubmissionLogged: Boolean;
     FVideoWireSink: IVideoWireSink;
     function ParsePort(const AValue, AFieldName: string): Word;
+    function SelectedVideoProfileConfiguration: TVideoProfileConfiguration;
     procedure ClearCopiedPassword(AOnlyIfExpired: Boolean);
     procedure DrainUiEvents;
     procedure EmergencyStopControl;
@@ -275,8 +278,6 @@ const
   PASSWORD_CLIPBOARD_LIFETIME_MS = 60 * 1000;
   PASSWORD_CLIPBOARD_RETRY_MS = 5 * 1000;
   SECURITY_AUDIT_MAXIMUM_BYTES = 256 * 1024;
-  REMOTE_VIDEO_BITRATE_BITS_PER_SECOND = 2 * 1000 * 1000;
-  REMOTE_VIDEO_FRAMES_PER_SECOND = 10;
   REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES = 128 * 1024;
   REMOTE_VIDEO_MAXIMUM_UNCHANGED_SILENCE_MS = 2000;
   VIDEO_TELEMETRY_INTERVAL_MS = 5000;
@@ -402,6 +403,11 @@ begin
   EditHost.Text := '127.0.0.1';
   EditListenPort.Text := '45820';
   EditRemotePort.Text := '45820';
+  ComboVideoProfile.Items.Clear;
+  ComboVideoProfile.Items.Add(VideoQualityProfileName(vqpQuality));
+  ComboVideoProfile.Items.Add(VideoQualityProfileName(vqpBalanced));
+  ComboVideoProfile.Items.Add(VideoQualityProfileName(vqpDataSaver));
+  ComboVideoProfile.ItemIndex := Ord(vqpBalanced);
   MemoLog.Clear;
   if not FRemoteCursorOverlay.CaptureExcluded then
     Log(llWarning,
@@ -468,7 +474,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.30 ready; congestion-aware capture pacing loaded');
+      'LetsAssist 0.3.31 ready; selectable video profiles loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -882,6 +888,19 @@ begin
   Result := Parsed;
 end;
 
+function TLetsAssistMainForm.SelectedVideoProfileConfiguration:
+  TVideoProfileConfiguration;
+var
+  Profile: TVideoQualityProfile;
+begin
+  if (ComboVideoProfile.ItemIndex < Ord(Low(TVideoQualityProfile))) or
+    (ComboVideoProfile.ItemIndex > Ord(High(TVideoQualityProfile))) then
+    Profile := vqpBalanced
+  else
+    Profile := TVideoQualityProfile(ComboVideoProfile.ItemIndex);
+  Result := VideoQualityProfileConfiguration(Profile);
+end;
+
 procedure TLetsAssistMainForm.ButtonListenClick(Sender: TObject);
 begin
   try
@@ -1121,12 +1140,19 @@ begin
 end;
 
 procedure TLetsAssistMainForm.StartVideoSend;
+var
+  Profile: TVideoProfileConfiguration;
+  ProfileName: string;
 begin
   if Assigned(FVideoCaptureWorker) then
     Exit;
   try
     if Assigned(FCaptureWorker) then
       FinishLocalCaptureTest;
+    Profile := SelectedVideoProfileConfiguration;
+    ProfileName := ComboVideoProfile.Text;
+    if ProfileName = '' then
+      ProfileName := VideoQualityProfileName(vqpBalanced);
     FSession.StartVideoSend;
     FVideoWireSink := TSessionVideoWireSink.Create(FSession);
     FVideoFramerObject := TVideoPacketFramer.Create(FVideoWireSink);
@@ -1135,18 +1161,18 @@ begin
     FVideoEncoder := TWindowsMediaFoundationH264Encoder.Create;
     FVideoEncodingPipeline := TAdaptiveVideoEncodingPipeline.Create(
       FVideoEncoder, FVideoConfigurationSink, FVideoFramer,
-      REMOTE_VIDEO_FRAMES_PER_SECOND,
-      REMOTE_VIDEO_BITRATE_BITS_PER_SECOND);
+      Profile.FramesPerSecond, Profile.TargetBitrateBitsPerSecond,
+      Profile.MaxWidth, Profile.MaxHeight);
     FVideoBackpressureSink := TBackpressureVideoFrameSink.Create(
       FVideoEncodingPipeline, @FSession.PendingVideoBytes,
       REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES);
     FVideoChangeSink := TDesktopChangeVideoFrameSink.Create(
       FVideoBackpressureSink, REMOTE_VIDEO_MAXIMUM_UNCHANGED_SILENCE_MS,
-      REMOTE_VIDEO_FRAMES_PER_SECOND, 2, 1000,
+      Profile.FramesPerSecond, 2, 1000,
       @FSession.PendingVideoBytes);
     FVideoCaptureSink := FVideoChangeSink;
     FVideoCaptureWorker := TCaptureWorker.Create(FCapture,
-      FVideoCaptureSink, REMOTE_VIDEO_FRAMES_PER_SECOND, 3);
+      FVideoCaptureSink, Profile.FramesPerSecond, 3);
     FVideoCaptureWorker.StartCapture;
     FVideoStartTick := GetTickCount64;
     FVideoRateSnapshot := Default(TVideoRateSnapshot);
@@ -1155,9 +1181,11 @@ begin
     FNextVideoTelemetryTick := GetTickCount64 + VIDEO_TELEMETRY_INTERVAL_MS;
     FVideoFirstFrameLogged := False;
     FVideoSubmissionLogged := False;
-    Log(llInfo, Format('Screen video started at %d FPS (target %d bit/s)',
-      [REMOTE_VIDEO_FRAMES_PER_SECOND,
-      REMOTE_VIDEO_BITRATE_BITS_PER_SECOND]));
+    Log(llInfo, Format(
+      'Screen video profile %s started at %d FPS (target %d bit/s, maximum %dx%d)',
+      [ProfileName, Profile.FramesPerSecond,
+      Profile.TargetBitrateBitsPerSecond, Profile.MaxWidth,
+      Profile.MaxHeight]));
   except
     on E: Exception do
     begin
@@ -1468,6 +1496,10 @@ begin
     (FTemporaryPassword <> '') and
     (FSessionState in [ssIdle, ssListening, ssFailed]);
   ButtonNewPassword.Enabled := Available and (FSessionState = ssIdle);
+  ComboVideoProfile.Enabled := Available and
+    not Assigned(FVideoCaptureWorker) and
+    (FSessionRole <> urAssistant) and
+    (FSessionState in [ssIdle, ssListening, ssFailed]);
   if RetryDelayMs > 0 then
     ButtonListen.Caption := Format('Retry in %d s',
       [(RetryDelayMs + 999) div 1000])
