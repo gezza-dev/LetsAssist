@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.22
+# Build and test LetsAssist 0.3.23
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.22` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.23` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -210,13 +210,18 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    `hostname:45820` in the destination field. When using IPv6 with an inline port, enter
    `[IPv6-address]:45820`. The inline port must replace the value in the separate UDP-port field and
    the complete collaboration path must behave identically.
+22. Leave the receiver desktop visually unchanged for at least ten seconds, then move and resize an
+   ordinary window continuously. Verify that the preview remains current and becomes responsive as
+   soon as content changes. The receiver telemetry reports duplicate and backpressure drops
+   separately. With the GDI backend the duplicate count should increase while static; Desktop
+   Duplication can instead report no capture at all, so a zero duplicate count is valid there.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.22 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.23 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -228,7 +233,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.22 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.23 QUIC development'
 ```
 
 ## Current limitations

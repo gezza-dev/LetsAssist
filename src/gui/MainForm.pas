@@ -198,6 +198,7 @@ type
     FVideoCaptureSink: ICaptureFrameSink;
     FVideoCaptureWorker: TCaptureWorker;
     FVideoBackpressureSink: TBackpressureVideoFrameSink;
+    FVideoChangeSink: TDesktopChangeVideoFrameSink;
     FVideoConfigurationSink: IVideoEncoderConfigurationSink;
     FVideoDecoder: IVideoDecoder;
     FVideoEncoder: IVideoEncoder;
@@ -256,6 +257,7 @@ const
   REMOTE_VIDEO_BITRATE_BITS_PER_SECOND = 2 * 1000 * 1000;
   REMOTE_VIDEO_FRAMES_PER_SECOND = 10;
   REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES = 128 * 1024;
+  REMOTE_VIDEO_MAXIMUM_UNCHANGED_SILENCE_MS = 2000;
   VIDEO_TELEMETRY_INTERVAL_MS = 5000;
   EMERGENCY_HOTKEY_ID = $4C41;
   EMERGENCY_HOTKEY_MODIFIERS = $0001 or $0002 or $0004 or $4000;
@@ -436,7 +438,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.22 ready; flexible LAN destination loaded');
+      'LetsAssist 0.3.23 ready; desktop change filtering loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -1102,7 +1104,9 @@ begin
     FVideoBackpressureSink := TBackpressureVideoFrameSink.Create(
       FVideoEncodingPipeline, @FSession.PendingVideoBytes,
       REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES);
-    FVideoCaptureSink := FVideoBackpressureSink;
+    FVideoChangeSink := TDesktopChangeVideoFrameSink.Create(
+      FVideoBackpressureSink, REMOTE_VIDEO_MAXIMUM_UNCHANGED_SILENCE_MS);
+    FVideoCaptureSink := FVideoChangeSink;
     FVideoCaptureWorker := TCaptureWorker.Create(FCapture,
       FVideoCaptureSink, REMOTE_VIDEO_FRAMES_PER_SECOND, 3);
     FVideoCaptureWorker.StartCapture;
@@ -1162,6 +1166,7 @@ begin
   else if Assigned(FTransport) then
     FTransport.ResetVideo;
   FVideoCaptureSink := nil;
+  FVideoChangeSink := nil;
   FVideoBackpressureSink := nil;
   FVideoEncodingPipeline := nil;
   FVideoConfigurationSink := nil;
@@ -1447,6 +1452,7 @@ procedure TLetsAssistMainForm.TimerUiTimer(Sender: TObject);
 var
   BackpressureStatistics: TVideoBackpressureStatistics;
   CaptureStatistics: TCaptureWorkerStatistics;
+  ChangeStatistics: TVideoChangeStatistics;
   EncodingStatistics: TVideoEncodingStatistics;
   LatestFrameStatistics: TLatestVideoFrameStatistics;
   NowTick: QWord;
@@ -1534,15 +1540,18 @@ begin
   begin
     if (FSessionRole = urReceiver) and
       Assigned(FVideoEncodingPipeline) and
-      Assigned(FVideoBackpressureSink) and Assigned(FSession) then
+      Assigned(FVideoBackpressureSink) and Assigned(FVideoChangeSink) and
+      Assigned(FSession) then
     begin
       EncodingStatistics := FVideoEncodingPipeline.Statistics;
       BackpressureStatistics := FVideoBackpressureSink.Statistics;
+      ChangeStatistics := FVideoChangeSink.Statistics;
       Log(llInfo, Format('Video latency: encode %d ms (max %d), ' +
-        'QUIC unacknowledged %d bytes, stale captures dropped %d',
+        'QUIC unacknowledged %d bytes, duplicate/stale captures dropped %d/%d',
         [EncodingStatistics.LastEncodeLatencyMilliseconds,
         EncodingStatistics.MaximumEncodeLatencyMilliseconds,
-        FSession.PendingVideoBytes, BackpressureStatistics.FramesDropped]));
+        FSession.PendingVideoBytes, ChangeStatistics.DuplicateFramesDropped,
+        BackpressureStatistics.FramesDropped]));
     end
     else if (FSessionRole = urAssistant) and
       Assigned(FRemoteFrameBuffer) then

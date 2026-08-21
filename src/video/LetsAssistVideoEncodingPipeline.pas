@@ -20,6 +20,38 @@ type
     MaximumPendingBytes: QWord;
   end;
 
+  TVideoChangeStatistics = record
+    FramesForwarded: QWord;
+    DuplicateFramesDropped: QWord;
+    PeriodicRefreshFrames: QWord;
+  end;
+
+  TDesktopChangeVideoFrameSink = class(TInterfacedObject,
+    ICaptureFrameSink, ICaptureFrameSinkLifecycle)
+  private
+    FHasPreviousFrame: Boolean;
+    FLastForwardedTimestampMilliseconds: QWord;
+    FLock: TRTLCriticalSection;
+    FMaximumSilenceMilliseconds: Cardinal;
+    FOutput: ICaptureFrameSink;
+    FPreviousHeight: Cardinal;
+    FPreviousPixelFormat: TCapturePixelFormat;
+    FPreviousPixels: TBytes;
+    FPreviousStride: Cardinal;
+    FPreviousWidth: Cardinal;
+    FStatistics: TVideoChangeStatistics;
+    function FrameMatchesPrevious(const AFrame: TCaptureFrame): Boolean;
+    procedure RememberFrame(const AFrame: TCaptureFrame);
+  public
+    constructor Create(const AOutput: ICaptureFrameSink;
+      AMaximumSilenceMilliseconds: Cardinal);
+    destructor Destroy; override;
+    procedure CaptureStarted;
+    procedure CaptureStopping;
+    procedure ConsumeFrame(const AFrame: TCaptureFrame);
+    function Statistics: TVideoChangeStatistics;
+  end;
+
   TVideoEncodingStatistics = record
     ConfiguredHeight: Cardinal;
     ConfiguredWidth: Cardinal;
@@ -106,6 +138,109 @@ const
   MAX_VIDEO_WIDTH = 1280;
   MAX_VIDEO_HEIGHT = 720;
   VIDEO_DIMENSION_ALIGNMENT = 16;
+
+constructor TDesktopChangeVideoFrameSink.Create(
+  const AOutput: ICaptureFrameSink; AMaximumSilenceMilliseconds: Cardinal);
+begin
+  inherited Create;
+  if not Assigned(AOutput) then
+    raise EArgumentNilException.Create('Video frame output is required');
+  if AMaximumSilenceMilliseconds = 0 then
+    raise EArgumentOutOfRangeException.Create(
+      'Maximum unchanged-frame silence must be non-zero');
+  InitCriticalSection(FLock);
+  FOutput := AOutput;
+  FMaximumSilenceMilliseconds := AMaximumSilenceMilliseconds;
+end;
+
+destructor TDesktopChangeVideoFrameSink.Destroy;
+begin
+  FOutput := nil;
+  FPreviousPixels := nil;
+  DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+
+function TDesktopChangeVideoFrameSink.FrameMatchesPrevious(
+  const AFrame: TCaptureFrame): Boolean;
+begin
+  Result := FHasPreviousFrame and
+    (AFrame.Width = FPreviousWidth) and
+    (AFrame.Height = FPreviousHeight) and
+    (AFrame.Stride = FPreviousStride) and
+    (AFrame.PixelFormat = FPreviousPixelFormat) and
+    (Length(AFrame.Pixels) = Length(FPreviousPixels));
+  if Result and (Length(AFrame.Pixels) > 0) then
+    Result := CompareByte(AFrame.Pixels[0], FPreviousPixels[0],
+      Length(AFrame.Pixels)) = 0;
+end;
+
+procedure TDesktopChangeVideoFrameSink.RememberFrame(
+  const AFrame: TCaptureFrame);
+begin
+  FPreviousWidth := AFrame.Width;
+  FPreviousHeight := AFrame.Height;
+  FPreviousStride := AFrame.Stride;
+  FPreviousPixelFormat := AFrame.PixelFormat;
+  FPreviousPixels := Copy(AFrame.Pixels);
+  FHasPreviousFrame := True;
+end;
+
+procedure TDesktopChangeVideoFrameSink.CaptureStarted;
+var
+  Lifecycle: ICaptureFrameSinkLifecycle;
+begin
+  if Supports(FOutput, ICaptureFrameSinkLifecycle, Lifecycle) then
+    Lifecycle.CaptureStarted;
+end;
+
+procedure TDesktopChangeVideoFrameSink.CaptureStopping;
+var
+  Lifecycle: ICaptureFrameSinkLifecycle;
+begin
+  if Supports(FOutput, ICaptureFrameSinkLifecycle, Lifecycle) then
+    Lifecycle.CaptureStopping;
+end;
+
+procedure TDesktopChangeVideoFrameSink.ConsumeFrame(
+  const AFrame: TCaptureFrame);
+var
+  IsDuplicate: Boolean;
+  IsPeriodicRefresh: Boolean;
+begin
+  EnterCriticalSection(FLock);
+  try
+    IsDuplicate := FrameMatchesPrevious(AFrame);
+    IsPeriodicRefresh := IsDuplicate and
+      (AFrame.TimestampMilliseconds >= FLastForwardedTimestampMilliseconds) and
+      (AFrame.TimestampMilliseconds - FLastForwardedTimestampMilliseconds >=
+        FMaximumSilenceMilliseconds);
+    if IsDuplicate and not IsPeriodicRefresh then
+    begin
+      Inc(FStatistics.DuplicateFramesDropped);
+      Exit;
+    end;
+    if not IsDuplicate then
+      RememberFrame(AFrame)
+    else
+      Inc(FStatistics.PeriodicRefreshFrames);
+    FLastForwardedTimestampMilliseconds := AFrame.TimestampMilliseconds;
+    Inc(FStatistics.FramesForwarded);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  FOutput.ConsumeFrame(AFrame);
+end;
+
+function TDesktopChangeVideoFrameSink.Statistics: TVideoChangeStatistics;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FStatistics;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
 
 constructor TBackpressureVideoFrameSink.Create(
   const AOutput: ICaptureFrameSink; APendingBytes: TVideoPendingBytesFunction;

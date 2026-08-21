@@ -334,12 +334,50 @@ begin
   end;
 end;
 
+procedure TestDesktopChangeFiltering;
+var
+  ChangeFilter: TDesktopChangeVideoFrameSink;
+  ChangeFilterInterface: ICaptureFrameSink;
+  Frame: TCaptureFrame;
+  Output: TCountingCaptureSink;
+  OutputInterface: ICaptureFrameSink;
+  Statistics: TVideoChangeStatistics;
+begin
+  Output := TCountingCaptureSink.Create;
+  OutputInterface := Output;
+  ChangeFilter := TDesktopChangeVideoFrameSink.Create(OutputInterface, 2000);
+  ChangeFilterInterface := ChangeFilter;
+  Frame := Default(TCaptureFrame);
+  try
+    Frame := MakeFrame(1000);
+    ChangeFilterInterface.ConsumeFrame(Frame);
+    Frame.TimestampMilliseconds := 1100;
+    ChangeFilterInterface.ConsumeFrame(Frame);
+    Frame.TimestampMilliseconds := 3000;
+    ChangeFilterInterface.ConsumeFrame(Frame);
+    Frame.Pixels[10] := 1;
+    Frame.TimestampMilliseconds := 3100;
+    ChangeFilterInterface.ConsumeFrame(Frame);
+    Statistics := ChangeFilter.Statistics;
+    Check((Output.Count = 3) and (Statistics.FramesForwarded = 3) and
+      (Statistics.DuplicateFramesDropped = 1) and
+      (Statistics.PeriodicRefreshFrames = 1),
+      'Desktop change filter did not drop duplicates with periodic refresh');
+  finally
+    ClearCaptureFrame(Frame);
+    ChangeFilterInterface := nil;
+    ChangeFilter := nil;
+    OutputInterface := nil;
+  end;
+end;
+
 begin
   try
     TestConfigurationValidation;
     TestPipeline;
     TestAdaptiveDownscale;
     TestBackpressureLatestCapture;
+    TestDesktopChangeFiltering;
     WriteLn('LetsAssist video encoder boundary tests: OK');
   except
     on E: Exception do
