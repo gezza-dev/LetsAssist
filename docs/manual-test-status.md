@@ -35,6 +35,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-21 | 0.3.28 | Passed | Adaptive 10/2 FPS capture pacing, active/idle telemetry, prompt motion recovery, and complete collaboration regression |
 | 2026-08-21 | 0.3.29 | Passed | Measured capture/encode/decode/display rates, active/idle H.264 payload bitrate, bounded queues, heartbeat, control, and disconnect |
 | 2026-08-21 | 0.3.30 | Passed | Congestion pacing remained clear on LAN, 9.2 FPS encode, 1.894 Mbit/s payload, negligible QUIC backlog, aligned display, and clean disconnect |
+| 2026-08-21 | 0.3.31 | Passed | Data saver, Balanced, and Quality profiles applied their configured limits; video, control, heartbeat, bounded display queues, and disconnect remained correct |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -172,3 +173,10 @@ Baseline `0.3.30` adds congestion-aware capture pacing. The reviewed two-peer lo
 samples remained correctly clear on the uncongested LAN, capture and encoding reached 9.2 FPS, active
 H.264 payload reached 1.894 Mbit/s, QUIC backlog peaked at only 487 bytes, no backpressure or decoded
 frame replacement occurred, all 509 decoded frames were displayed, and disconnect was clean.
+
+Baseline `0.3.31` adds selectable Data saver, Balanced, and Quality video profiles. The reviewed
+three-session logs confirmed the expected 5/10/10 FPS and 0.75/2/3 Mbit/s targets, maximum encoded
+dimensions of 560x576, 704x720, and 704x720 for the tested source aspect ratio, payload peaks of 687,
+1690, and 2170 kbit/s, display queues bounded to 63, 79, and 93 ms, no stale decoded-frame replacement,
+working remote control and heartbeat, and three clean disconnects. One brief Balanced congestion
+transition recovered to clear at the next sample without backpressure.
