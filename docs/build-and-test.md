@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.19
+# Build and test LetsAssist 0.3.20
 
 ## Supported development environment
 
@@ -42,9 +42,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.19` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.20` message types, invalid magic, and bounded UTF-8
   clipboard validation;
-- session negotiation and heartbeat with a mock transport;
+- session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
 - automatic RSA certificate creation, persistent reuse, and a real MsQuic/Schannel loopback connection
@@ -196,13 +196,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    the harmless text remains. Copy the password again and select **New password**; verify that the old
    copied password is cleared immediately. Finally copy the replacement password, close LetsAssist,
    and verify that paste produces no password.
+19. Establish one final session and wait for normal `PING`/`PONG` traffic. On one peer, force-terminate
+   only `LetsAssist.exe` (for example from Task Manager). Verify that the surviving peer reports a
+   heartbeat or transport disconnection, disables remote control and video, and returns to `Idle`
+   within approximately 20 seconds. Verify that it can then listen or connect again normally.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.19 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.20 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -214,7 +218,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.19 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.20 QUIC development'
 ```
 
 ## Current limitations

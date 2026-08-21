@@ -6,6 +6,7 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 foreach ($testName in @(
     'ProtocolTests',
     'SessionTests',
+    'HeartbeatTests',
     'IdentityStoreTests',
     'ClipboardSecurityTests'
 )) {

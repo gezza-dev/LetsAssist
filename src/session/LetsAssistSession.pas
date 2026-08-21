@@ -9,6 +9,7 @@ uses
   LetsAssistAuthContext,
   LetsAssistAuthenticationThrottle,
   LetsAssistCrypto,
+  LetsAssistHeartbeat,
   LetsAssistInputProtocol,
   LetsAssistLog,
   LetsAssistProtocol,
@@ -51,6 +52,7 @@ type
     FLogger: ILogger;
     FInputInjector: IRemoteInputInjector;
     FInputSequenceValidator: TInputSequenceValidator;
+    FHeartbeat: THeartbeatTracker;
     FLocalCapabilities: TSessionCapabilities;
     FLocalNonce: TBytes;
     FLocalName: UTF8String;
@@ -99,6 +101,7 @@ type
     procedure Connect(const AHost: string; APort: Word;
       const ATemporaryPassword: string);
     procedure Ping(ANonce: QWord);
+    function CheckHeartbeatTimeout(ANowTick: QWord): Boolean;
     procedure Disconnect(const AReason: UTF8String);
     procedure DenyConsent(const AReason: UTF8String);
     procedure GrantConsent;
@@ -151,6 +154,7 @@ begin
     raise EArgumentNilException.Create('OPAQUE crypto provider is required');
   FCrypto := ACrypto;
   FAuthenticationThrottle := TAuthenticationThrottle.Create;
+  FHeartbeat := THeartbeatTracker.Create;
   FLogger := ALogger;
   FLocalName := ALocalName;
   FDecoder := TProtocolDecoder.Create;
@@ -166,6 +170,7 @@ begin
   FTransport.SetObserver(nil);
   FTransport.Stop;
   ResetAuthentication;
+  FHeartbeat.Free;
   FAuthenticationThrottle.Free;
   FInputSequenceValidator.Free;
   FDecoder.Free;
@@ -203,6 +208,7 @@ end;
 
 procedure TSessionController.ResetAuthentication;
 begin
+  FHeartbeat.Reset;
   DisableInputInjector;
   FInputSequenceValidator.Reset;
   FNextInputSequence := 0;
@@ -345,6 +351,7 @@ procedure TSessionController.SetState(AState: TSessionState;
 begin
   if (FState = ssReady) and (AState <> ssReady) then
   begin
+    FHeartbeat.Reset;
     FControlGranted := False;
     FControlRequestReceived := False;
     FControlRequestSent := False;
@@ -467,6 +474,7 @@ procedure TSessionController.SetReady;
 begin
   if Length(FSessionKey) <> LETSASSIST_SESSION_KEY_SIZE then
     raise ELetsAssistCrypto.Create('Authenticated session key is unavailable');
+  FHeartbeat.Reset;
   SetState(ssReady,
     'Protocol negotiation, authentication, and local consent complete');
 end;
@@ -475,8 +483,19 @@ procedure TSessionController.Ping(ANonce: QWord);
 begin
   if FState <> ssReady then
     raise Exception.Create('The session is not ready');
+  if not FHeartbeat.StartPing(ANonce, GetTickCount64) then
+    Exit;
   NotifyMessage(mtPing, UIntToStr(ANonce));
   FTransport.Send(EncodeNonceMessage(mtPing, ANonce));
+end;
+
+function TSessionController.CheckHeartbeatTimeout(ANowTick: QWord): Boolean;
+begin
+  Result := (FState = ssReady) and FHeartbeat.HasTimedOut(ANowTick);
+  if not Result then
+    Exit;
+  SetState(ssDisconnecting, 'Heartbeat timeout: peer did not respond');
+  FTransport.Disconnect;
 end;
 
 procedure TSessionController.Disconnect(const AReason: UTF8String);
@@ -711,6 +730,8 @@ begin
         if FState <> ssReady then
           raise EProtocolError.Create('PONG received before authentication');
         Nonce := DecodeNonce(AFrame);
+        if not FHeartbeat.AcceptPong(Nonce) then
+          raise EProtocolError.Create('Unexpected PONG nonce');
         NotifyMessage(mtPong, UIntToStr(Nonce));
       end;
     mtDisconnect:

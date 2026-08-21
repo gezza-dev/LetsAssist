@@ -7,6 +7,7 @@ uses
   LetsAssistAuthContext,
   LetsAssistAuthenticationThrottle,
   LetsAssistCrypto,
+  LetsAssistHeartbeat,
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
   LetsAssistProtocol,
@@ -22,6 +23,7 @@ type
     FChannelBindingByte: Byte;
     FCapabilityXorMask: Byte;
     FDisconnected: Boolean;
+    FDropPong: Boolean;
     FObserver: ILetsAssistTransportObserver;
     FPeer: TMockTransport;
     FSent: TByteArrayList;
@@ -40,6 +42,7 @@ type
     procedure EmitConnected;
     procedure SetPeer(APeer: TMockTransport);
     property Disconnected: Boolean read FDisconnected;
+    property DropPong: Boolean read FDropPong write FDropPong;
     property ChannelBindingByte: Byte read FChannelBindingByte
       write FChannelBindingByte;
     property CapabilityXorMask: Byte read FCapabilityXorMask
@@ -165,6 +168,10 @@ begin
   Index := Length(FSent);
   SetLength(FSent, Index + 1);
   FSent[Index] := Copy(AData);
+  if FDropPong and
+    (Length(AData) >= LETSASSIST_FRAME_HEADER_SIZE) and
+    (AData[6] = 0) and (AData[7] = Ord(mtPong)) then
+    Exit;
   if Assigned(FPeer) and Assigned(FPeer.FObserver) then
   begin
     ForwardData := Copy(AData);
@@ -511,6 +518,15 @@ begin
     Check(ClientObserver.LastMessage = mtPong, 'PONG was not observed');
     Check(ClientObserver.LastMessageDetail = '84',
       'Observed PONG nonce mismatch');
+
+    ServerTransport.DropPong := True;
+    ClientSession.Ping(85);
+    Check(ClientSession.CheckHeartbeatTimeout(High(QWord)),
+      'Missing PONG did not trigger the heartbeat timeout');
+    Check(ClientTransport.Disconnected,
+      'Heartbeat timeout did not disconnect the transport');
+    Check(ClientObserver.State = ssDisconnecting,
+      'Heartbeat timeout did not leave the session disconnecting');
 
     ServerSession.Disconnect('Receiver requested disconnect');
     Check(not ServerSession.CanSendVideo,

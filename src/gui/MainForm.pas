@@ -23,6 +23,7 @@ uses
   LetsAssistCrypto,
   LetsAssistIdentityStore,
   LetsAssistInputProtocol,
+  LetsAssistHeartbeat,
   LetsAssistRemoteInputCoordinates,
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
@@ -248,7 +249,6 @@ implementation
 const
   CAPTURE_TEST_DURATION_MS = 2000;
   CONSENT_TIMEOUT_MS = 60 * 1000;
-  HEARTBEAT_INTERVAL_MS = 5000;
   PASSWORD_CLIPBOARD_LIFETIME_MS = 60 * 1000;
   PASSWORD_CLIPBOARD_RETRY_MS = 5 * 1000;
   SECURITY_AUDIT_MAXIMUM_BYTES = 256 * 1024;
@@ -435,7 +435,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.19 ready; native guarded clipboard clearing loaded');
+      'LetsAssist 0.3.20 ready; heartbeat timeout watchdog loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -1038,7 +1038,7 @@ begin
     if not Assigned(FSession) then
       raise Exception.Create('Session is not available');
     FSession.Ping(GetTickCount64);
-    FNextPingTick := GetTickCount64 + HEARTBEAT_INTERVAL_MS;
+    FNextPingTick := GetTickCount64 + LETSASSIST_HEARTBEAT_INTERVAL_MS;
   except
     on E: Exception do
       Log(llError, E.Message);
@@ -1300,7 +1300,8 @@ begin
               RecordSecurityEvent(saeReceiverSessionReady)
             else if FSessionRole = urAssistant then
               RecordSecurityEvent(saeAssistantSessionReady);
-            FNextPingTick := GetTickCount64 + HEARTBEAT_INTERVAL_MS;
+            FNextPingTick := GetTickCount64 +
+              LETSASSIST_HEARTBEAT_INTERVAL_MS;
             if FSessionRole = urAssistant then
               StartVideoReceive
             else if (FSessionRole = urReceiver) and
@@ -1569,7 +1570,14 @@ begin
     end;
   end;
   if (FSessionState = ssReady) and (GetTickCount64 >= FNextPingTick) then
+  begin
+    if FSession.CheckHeartbeatTimeout(NowTick) then
+    begin
+      Log(llWarning, 'Heartbeat timeout: unresponsive peer disconnected');
+      Exit;
+    end;
     SendPing;
+  end;
 end;
 
 procedure TLetsAssistMainForm.RenderLatestRemoteFrame;
