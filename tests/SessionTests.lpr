@@ -7,6 +7,7 @@ uses
   LetsAssistAuthContext,
   LetsAssistAuthenticationThrottle,
   LetsAssistCrypto,
+  LetsAssistCursorProtocol,
   LetsAssistHeartbeat,
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
@@ -54,6 +55,8 @@ type
   TMockSessionObserver = class(TObject, ILetsAssistSessionObserver)
   private
     FClipboardText: UTF8String;
+    FCursorCount: Cardinal;
+    FCursorState: TRemoteCursorState;
     FLastMessage: TMessageType;
     FLastMessageDetail: string;
     FState: TSessionState;
@@ -63,7 +66,11 @@ type
     procedure SessionMessage(AMessageType: TMessageType;
       const ADetail: string);
     procedure SessionClipboardTextReceived(const AText: UTF8String);
+    procedure SessionRemoteCursorStateReceived(
+      const AState: TRemoteCursorState);
     property ClipboardText: UTF8String read FClipboardText;
+    property CursorCount: Cardinal read FCursorCount;
+    property CursorState: TRemoteCursorState read FCursorState;
     property LastMessage: TMessageType read FLastMessage;
     property LastMessageDetail: string read FLastMessageDetail;
     property State: TSessionState read FState;
@@ -255,6 +262,13 @@ begin
   FClipboardText := AText;
 end;
 
+procedure TMockSessionObserver.SessionRemoteCursorStateReceived(
+  const AState: TRemoteCursorState);
+begin
+  FCursorState := AState;
+  Inc(FCursorCount);
+end;
+
 procedure TMockVideoObserver.VideoTransportDataReceived(const AData: TBytes);
 begin
 end;
@@ -354,6 +368,7 @@ var
   VideoRejectedBeforeConsent: Boolean;
   ClipboardRejectedBeforeConsent: Boolean;
   ClipboardSample: UTF8String;
+  CursorState: TRemoteCursorState;
 begin
   Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
   Logger := TNullLogger.Create;
@@ -417,12 +432,14 @@ begin
     Check(ServerSession.LocalCapabilities =
       (LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
       LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE or
-      LETSASSIST_CAPABILITY_CLIPBOARD_TEXT),
+      LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
+      LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND),
       'Receiver advertised unexpected local capabilities');
     Check(ServerSession.PeerCapabilities =
       (LETSASSIST_CAPABILITY_SCREEN_VIEW or
       LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
-      LETSASSIST_CAPABILITY_CLIPBOARD_TEXT),
+      LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
+      LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE),
       'Receiver observed unexpected assistant capabilities');
     Check(Length(ServerTransport.Sent) = 7,
       'Receiver sent an unexpected number of negotiation frames');
@@ -441,6 +458,16 @@ begin
       'Receiver clipboard text was not delivered to assistant');
     Check(Pos('receiver clipboard', ClientObserver.LastMessageDetail) = 0,
       'Clipboard content leaked into the assistant diagnostic message');
+
+    CursorState := Default(TRemoteCursorState);
+    CursorState.Visible := True;
+    CursorState.NormalizedX := 12000;
+    CursorState.NormalizedY := 34000;
+    CursorState.Shape := rcsHand;
+    ServerSession.SendRemoteCursorState(CursorState);
+    Check((ClientObserver.CursorCount = 1) and
+      RemoteCursorStatesEqual(ClientObserver.CursorState, CursorState),
+      'Receiver cursor state was not delivered to the assistant');
 
     VideoRejectedBeforeConsent := False;
     try

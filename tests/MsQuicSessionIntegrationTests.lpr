@@ -6,6 +6,7 @@ program MsQuicSessionIntegrationTests;
 uses
   LetsAssistAuthenticationThrottle,
   LetsAssistCrypto,
+  LetsAssistCursorProtocol,
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
   LetsAssistProtocol,
@@ -46,6 +47,8 @@ type
     procedure SessionMessage(AMessageType: TMessageType;
       const ADetail: string);
     procedure SessionClipboardTextReceived(const AText: UTF8String);
+    procedure SessionRemoteCursorStateReceived(
+      const AState: TRemoteCursorState);
     procedure ResetIdle;
     procedure WaitConsentRequest;
     procedure WaitControlGranted;
@@ -129,6 +132,12 @@ procedure TTestSessionObserver.SessionClipboardTextReceived(
 begin
   FClipboardText := AText;
   SetEvent(FClipboardEvent);
+end;
+
+procedure TTestSessionObserver.SessionRemoteCursorStateReceived(
+  const AState: TRemoteCursorState);
+begin
+  { The focused cursor path is covered by session tests. }
 end;
 
 procedure TTestSessionObserver.WaitClipboardText(
@@ -480,12 +489,14 @@ begin
     if ServerSession.LocalCapabilities <>
       (LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
       LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE or
-      LETSASSIST_CAPABILITY_CLIPBOARD_TEXT) then
+      LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
+      LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND) then
       raise Exception.Create('Server capability advertisement mismatch');
     if ClientSession.LocalCapabilities <>
       (LETSASSIST_CAPABILITY_SCREEN_VIEW or
       LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
-      LETSASSIST_CAPABILITY_CLIPBOARD_TEXT) then
+      LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
+      LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE) then
       raise Exception.Create('Client capability advertisement mismatch');
     if (ServerSession.PeerCapabilities <> ClientSession.LocalCapabilities) or
       (ClientSession.PeerCapabilities <> ServerSession.LocalCapabilities) then

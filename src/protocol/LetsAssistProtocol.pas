@@ -10,7 +10,7 @@ uses
 const
   LETSASSIST_PROTOCOL_MAJOR = 0;
   LETSASSIST_PROTOCOL_MINOR = 3;
-  LETSASSIST_PROTOCOL_PATCH = 23;
+  LETSASSIST_PROTOCOL_PATCH = 24;
   LETSASSIST_FRAME_HEADER_SIZE = 12;
   LETSASSIST_MAX_PAYLOAD_SIZE = 64 * 1024;
   LETSASSIST_AUTH_NONCE_SIZE = 32;
@@ -26,7 +26,9 @@ const
   LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND: TSessionCapabilities = $04;
   LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE: TSessionCapabilities = $08;
   LETSASSIST_CAPABILITY_CLIPBOARD_TEXT: TSessionCapabilities = $10;
-  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $1F;
+  LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND: TSessionCapabilities = $20;
+  LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE: TSessionCapabilities = $40;
+  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $7F;
 
 type
   EProtocolError = class(Exception);
@@ -52,7 +54,8 @@ type
     mtControlRevoked = 18,
     mtRemoteInputEvent = 19,
     mtClipboardText = 20,
-    mtSessionCapabilities = 21
+    mtSessionCapabilities = 21,
+    mtRemoteCursorState = 22
   );
 
   TProtocolVersion = record
@@ -591,6 +594,8 @@ begin
       Result := 'CLIPBOARD_TEXT';
     mtSessionCapabilities:
       Result := 'SESSION_CAPABILITIES';
+    mtRemoteCursorState:
+      Result := 'REMOTE_CURSOR_STATE';
   end;
 end;
 
@@ -618,6 +623,10 @@ begin
     AppendCapability('remote-input-receive');
   if (ACapabilities and LETSASSIST_CAPABILITY_CLIPBOARD_TEXT) <> 0 then
     AppendCapability('clipboard-text');
+  if (ACapabilities and LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND) <> 0 then
+    AppendCapability('remote-cursor-send');
+  if (ACapabilities and LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE) <> 0 then
+    AppendCapability('remote-cursor-receive');
   UnknownCapabilities := ACapabilities and not LETSASSIST_KNOWN_CAPABILITIES;
   if UnknownCapabilities <> 0 then
     AppendCapability('unknown=0x' + IntToHex(UnknownCapabilities, 16));

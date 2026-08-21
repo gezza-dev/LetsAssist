@@ -19,6 +19,17 @@ New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
     "-Fu$(Join-Path $projectRoot 'src\input')" `
     "-FU$unitRoot" `
     "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\CursorProtocolTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'CursorProtocolTests build failed.'
+}
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\input')" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
     (Join-Path $projectRoot 'tests\InputProtocolTests.lpr')
 if ($LASTEXITCODE -ne 0) {
     throw 'InputProtocolTests build failed.'
@@ -45,6 +56,18 @@ if ($LASTEXITCODE -ne 0) {
     (Join-Path $projectRoot 'tests\WindowsRemoteInputTests.lpr')
 if ($LASTEXITCODE -ne 0) {
     throw 'WindowsRemoteInputTests build failed.'
+}
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\input')" `
+    "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\WindowsCursorStateTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'WindowsCursorStateTests build failed.'
 }
 
 Write-Host "Remote input protocol artifacts built in $binaryRoot"

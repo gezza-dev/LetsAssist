@@ -21,6 +21,7 @@ uses
   LetsAssistCaptureWorker,
   LetsAssistClipboardSecurity,
   LetsAssistCrypto,
+  LetsAssistCursorProtocol,
   LetsAssistIdentityStore,
   LetsAssistInputProtocol,
   LetsAssistEndpoint,
@@ -45,6 +46,7 @@ uses
   WindowsMediaFoundationH264Encoder,
   WindowsCertificate,
   WindowsClipboardSecurity,
+  WindowsCursorState,
   WindowsRemoteInputInjector,
   WindowsScreenCaptureFactory;
 
@@ -53,7 +55,8 @@ type
     uekLog,
     uekState,
     uekMessage,
-    uekClipboard
+    uekClipboard,
+    uekRemoteCursor
   );
 
   TUiSessionRole = (
@@ -65,6 +68,7 @@ type
   TUiEvent = class
   public
     ClipboardText: UTF8String;
+    CursorState: TRemoteCursorState;
     Detail: string;
     EventKind: TUiEventKind;
     LogLevel: TLogLevel;
@@ -181,12 +185,17 @@ type
     FInputInjector: IRemoteInputInjector;
     FLastAuthenticationFailureCount: Cardinal;
     FLastPointerTick: QWord;
+    FLastLocalCursorState: TRemoteCursorState;
+    FLocalCursorInitialized: Boolean;
     FPasswordClipboardClearTick: QWord;
     FPasswordClipboardSequence: Cardinal;
     FCrypto: TOpaqueCryptoLibrary;
     FQueue: TUiEventQueue;
     FRemoteFrameBuffer: TLatestDecodedVideoFrame;
     FRemoteFirstFrameLogged: Boolean;
+    FRemoteBaseBitmap: TBitmap;
+    FRemoteCursorAvailable: Boolean;
+    FRemoteCursorState: TRemoteCursorState;
     FRemoteFrameSink: IDecodedVideoFrameSink;
     FRemoteInputCapture: Boolean;
     FSession: TSessionController;
@@ -225,6 +234,8 @@ type
       AAction: TRemoteInputAction);
     procedure SendPing;
     procedure RenderLatestRemoteFrame;
+    procedure RenderRemotePicture;
+    procedure SendLocalCursorState;
     procedure StartLocalCaptureTest;
     procedure StartVideoReceive;
     procedure StartVideoSend;
@@ -239,6 +250,8 @@ type
     procedure SessionMessage(AMessageType: TMessageType;
       const ADetail: string);
     procedure SessionClipboardTextReceived(const AText: UTF8String);
+    procedure SessionRemoteCursorStateReceived(
+      const AState: TRemoteCursorState);
   end;
 
 var
@@ -372,6 +385,7 @@ begin
   FQueue := TUiEventQueue.Create;
   FRemoteFrameBuffer := TLatestDecodedVideoFrame.Create;
   FRemoteFrameSink := FRemoteFrameBuffer;
+  FRemoteBaseBitmap := TBitmap.Create;
   FCapture := CreateWindowsScreenCapture;
   FSessionRole := urNone;
   FSessionState := ssIdle;
@@ -438,7 +452,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.23 ready; desktop change filtering loaded');
+      'LetsAssist 0.3.24 ready; independent remote cursor loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -479,6 +493,7 @@ begin
   FCapture := nil;
   FRemoteFrameSink := nil;
   FRemoteFrameBuffer := nil;
+  FreeAndNil(FRemoteBaseBitmap);
   DrainUiEvents;
   FQueue.Free;
 end;
@@ -1188,6 +1203,10 @@ begin
   FRemoteFirstFrameLogged := False;
   if Assigned(FRemoteFrameBuffer) then
     FRemoteFrameBuffer.Clear;
+  if Assigned(FRemoteBaseBitmap) then
+    FRemoteBaseBitmap.SetSize(0, 0);
+  FRemoteCursorAvailable := False;
+  FLocalCursorInitialized := False;
   ImageRemoteScreen.Picture.Clear;
   LabelRemoteScreen.Caption := 'No remote video';
   UpdateButtons;
@@ -1242,6 +1261,17 @@ begin
   FQueue.Enqueue(UiEvent);
 end;
 
+procedure TLetsAssistMainForm.SessionRemoteCursorStateReceived(
+  const AState: TRemoteCursorState);
+var
+  UiEvent: TUiEvent;
+begin
+  UiEvent := TUiEvent.Create;
+  UiEvent.EventKind := uekRemoteCursor;
+  UiEvent.CursorState := AState;
+  FQueue.Enqueue(UiEvent);
+end;
+
 procedure TLetsAssistMainForm.DrainUiEvents;
 const
   LOG_LEVEL_NAMES: array[TLogLevel] of string = (
@@ -1279,6 +1309,8 @@ begin
             RecordSecurityEvent(saeSessionClosed);
             FRemoteInputCapture := False;
             StopVideoSession(False);
+            FLocalCursorInitialized := False;
+            FRemoteCursorAvailable := False;
           end;
           FSessionState := UiEvent.SessionState;
           if (UiEvent.SessionState = ssListening) and
@@ -1375,6 +1407,12 @@ begin
                 E.Message);
           end;
         end;
+      uekRemoteCursor:
+        begin
+          FRemoteCursorState := UiEvent.CursorState;
+          FRemoteCursorAvailable := True;
+          RenderRemotePicture;
+        end;
     end;
     UiEvent.Free;
     UiEvent := FQueue.Dequeue;
@@ -1461,6 +1499,8 @@ begin
   DrainUiEvents;
   RenderLatestRemoteFrame;
   NowTick := GetTickCount64;
+  if (FSessionState = ssReady) and (FSessionRole = urReceiver) then
+    SendLocalCursorState;
   if (FPasswordClipboardClearTick > 0) and
     (NowTick >= FPasswordClipboardClearTick) then
     ClearCopiedPassword(True);
@@ -1592,6 +1632,61 @@ begin
   end;
 end;
 
+procedure TLetsAssistMainForm.SendLocalCursorState;
+var
+  CursorState: TRemoteCursorState;
+begin
+  if not Assigned(FSession) or
+    not ReadWindowsCursorState(CursorState) or
+    (FLocalCursorInitialized and
+    RemoteCursorStatesEqual(CursorState, FLastLocalCursorState)) then
+    Exit;
+  try
+    FSession.SendRemoteCursorState(CursorState);
+    FLastLocalCursorState := CursorState;
+    FLocalCursorInitialized := True;
+  except
+    on E: Exception do
+      Log(llWarning, 'Remote cursor state was not sent: ' + E.Message);
+  end;
+end;
+
+procedure TLetsAssistMainForm.RenderRemotePicture;
+var
+  Composite: TBitmap;
+  CursorHandle: HCURSOR;
+  CursorX: Integer;
+  CursorY: Integer;
+  HotspotX: Integer;
+  HotspotY: Integer;
+begin
+  if not Assigned(FRemoteBaseBitmap) or
+    (FRemoteBaseBitmap.Width <= 0) or (FRemoteBaseBitmap.Height <= 0) then
+    Exit;
+  Composite := TBitmap.Create;
+  try
+    Composite.Assign(FRemoteBaseBitmap);
+    if FRemoteCursorAvailable and FRemoteCursorState.Visible then
+    begin
+      CursorHandle := WindowsCursorHandle(FRemoteCursorState.Shape);
+      CursorX := MulDiv(FRemoteCursorState.NormalizedX,
+        Composite.Width - 1, High(Word));
+      CursorY := MulDiv(FRemoteCursorState.NormalizedY,
+        Composite.Height - 1, High(Word));
+      if not WindowsCursorHotspot(CursorHandle, HotspotX, HotspotY) then
+      begin
+        HotspotX := 0;
+        HotspotY := 0;
+      end;
+      DrawIconEx(Composite.Canvas.Handle, CursorX - HotspotX,
+        CursorY - HotspotY, CursorHandle, 0, 0, 0, 0, DI_NORMAL);
+    end;
+    ImageRemoteScreen.Picture.Assign(Composite);
+  finally
+    Composite.Free;
+  end;
+end;
+
 procedure TLetsAssistMainForm.RenderLatestRemoteFrame;
 var
   Bitmap: TBitmap;
@@ -1614,7 +1709,8 @@ begin
     IntfImage := TLazIntfImage.Create(0, 0);
     IntfImage.SetRawImage(RawImage, False);
     Bitmap.LoadFromIntfImage(IntfImage);
-    ImageRemoteScreen.Picture.Assign(Bitmap);
+    FRemoteBaseBitmap.Assign(Bitmap);
+    RenderRemotePicture;
     if not FRemoteFirstFrameLogged then
     begin
       FRemoteFirstFrameLogged := True;

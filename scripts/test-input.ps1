@@ -6,6 +6,8 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $testExecutable = Join-Path $projectRoot 'artifacts\bin\InputProtocolTests.exe'
 $windowsTestExecutable = Join-Path $projectRoot 'artifacts\bin\WindowsRemoteInputTests.exe'
 $coordinateTestExecutable = Join-Path $projectRoot 'artifacts\bin\RemoteInputCoordinatesTests.exe'
+$cursorTestExecutable = Join-Path $projectRoot 'artifacts\bin\CursorProtocolTests.exe'
+$windowsCursorTestExecutable = Join-Path $projectRoot 'artifacts\bin\WindowsCursorStateTests.exe'
 
 if (-not (Test-Path -LiteralPath $testExecutable -PathType Leaf)) {
     throw "Remote input protocol test executable not found: $testExecutable"
@@ -16,6 +18,17 @@ if (-not (Test-Path -LiteralPath $windowsTestExecutable -PathType Leaf)) {
 if (-not (Test-Path -LiteralPath $coordinateTestExecutable -PathType Leaf)) {
     throw "Remote input coordinate test executable not found: $coordinateTestExecutable"
 }
+if (-not (Test-Path -LiteralPath $cursorTestExecutable -PathType Leaf)) {
+    throw "Remote cursor protocol test executable not found: $cursorTestExecutable"
+}
+if (-not (Test-Path -LiteralPath $windowsCursorTestExecutable -PathType Leaf)) {
+    throw "Windows remote cursor test executable not found: $windowsCursorTestExecutable"
+}
+
+& $cursorTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Remote cursor protocol tests failed.'
+}
 
 & $testExecutable
 if ($LASTEXITCODE -ne 0) {
@@ -25,6 +38,11 @@ if ($LASTEXITCODE -ne 0) {
 & $windowsTestExecutable
 if ($LASTEXITCODE -ne 0) {
     throw 'Windows remote input mapping tests failed.'
+}
+
+& $windowsCursorTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Windows remote cursor mapping tests failed.'
 }
 
 & $coordinateTestExecutable

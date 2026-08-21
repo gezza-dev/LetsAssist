@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.23` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.24` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, an automatically managed local certificate, password-authenticated TLS channel binding, and
 the transport-independent LetsAssist application protocol. A persistent nine-digit local device ID is
@@ -88,19 +88,25 @@ Implemented protocol messages:
 - `REMOTE_INPUT_EVENT`
 - `CLIPBOARD_TEXT`
 - `SESSION_CAPABILITIES`
+- `REMOTE_CURSOR_STATE`
 
 Static desktop frames are filtered before encoding and QUIC backpressure. A byte-exact comparison
 avoids spending bandwidth on unchanged GDI captures, while a periodic two-second refresh preserves a
 bounded recovery opportunity. Desktop Duplication can already report an unchanged desktop as no
 frame, so its duplicate counter may remain zero.
 
-Not implemented in `0.3.23`: audio, file transfer, unattended access,
+The receiver publishes normalized Windows cursor position, visibility, and common system shape over
+the authenticated control stream. The assistant composites that state over its latest decoded frame,
+so cursor motion remains independent from H.264 frame rate and unchanged-desktop filtering. Custom
+application cursors currently fall back to the standard arrow.
+
+Not implemented in `0.3.24`: audio, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized primary-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.23` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
+The `0.3.24` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
 installation identity, and per-run password paths. On first start it also creates a five-year RSA TLS
 certificate and non-exportable private key in the current Windows user's certificate store. Later
 runs reuse the same certificate. Both peers include the receiver certificate's SHA-256 fingerprint in
@@ -112,8 +118,8 @@ Each peer now advertises directional screen and remote-input capabilities plus c
 The capability exchange is included in the OPAQUE transcript, preventing unauthenticated downgrade.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.23 architecture](docs/architecture-0.3.23.md), the
-[0.3.23 wire protocol](docs/protocol-0.3.23.md), and the
+[0.3.24 architecture](docs/architecture-0.3.24.md), the
+[0.3.24 wire protocol](docs/protocol-0.3.24.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

@@ -9,6 +9,7 @@ uses
   LetsAssistAuthContext,
   LetsAssistAuthenticationThrottle,
   LetsAssistCrypto,
+  LetsAssistCursorProtocol,
   LetsAssistEndpoint,
   LetsAssistHeartbeat,
   LetsAssistInputProtocol,
@@ -37,6 +38,8 @@ type
     procedure SessionMessage(AMessageType: TMessageType;
       const ADetail: string);
     procedure SessionClipboardTextReceived(const AText: UTF8String);
+    procedure SessionRemoteCursorStateReceived(
+      const AState: TRemoteCursorState);
   end;
 
   TSessionController = class(TObject, ILetsAssistTransportObserver)
@@ -112,6 +115,7 @@ type
     procedure RevokeControl(const AReason: UTF8String);
     procedure SendRemoteInput(const AEvent: TRemoteInputEvent);
     procedure SendClipboardText(const AText: UTF8String);
+    procedure SendRemoteCursorState(const AState: TRemoteCursorState);
     procedure AnnounceVideoReceiveReady;
     procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
     procedure StartVideoSend;
@@ -195,14 +199,16 @@ begin
   if FRole = arReceiver then
   begin
     if Assigned(FVideoTransport) then
-      Result := Result or LETSASSIST_CAPABILITY_SCREEN_CAPTURE;
+      Result := Result or LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
+        LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND;
     if Assigned(FInputInjector) then
       Result := Result or LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE;
   end
   else
   begin
     if Assigned(FVideoTransport) then
-      Result := Result or LETSASSIST_CAPABILITY_SCREEN_VIEW;
+      Result := Result or LETSASSIST_CAPABILITY_SCREEN_VIEW or
+        LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE;
     Result := Result or LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND;
   end;
 end;
@@ -642,6 +648,20 @@ begin
     'Local clipboard text sent (%d UTF-8 bytes)', [Length(AText)]));
 end;
 
+procedure TSessionController.SendRemoteCursorState(
+  const AState: TRemoteCursorState);
+var
+  Payload: TBytes;
+begin
+  if (FRole <> arReceiver) or (FState <> ssReady) or
+    ((FLocalCapabilities and LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND) = 0) or
+    ((FPeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE) = 0) then
+    raise Exception.Create(
+      'Remote cursor state requires negotiated support and a ready receiver');
+  Payload := EncodeRemoteCursorState(AState);
+  FTransport.Send(EncodeFrame(mtRemoteCursorState, Payload));
+end;
+
 function TSessionController.CanReceiveRemoteInput: Boolean;
 begin
   Result := (FRole = arReceiver) and (FState = ssReady) and FControlGranted and
@@ -939,6 +959,27 @@ begin
           'Remote clipboard text received (%d UTF-8 bytes)',
           [Length(ClipboardText)]));
         ClipboardText := '';
+      end;
+    mtRemoteCursorState:
+      begin
+        if (FRole <> arAssistant) or (FState <> ssReady) or
+          ((FLocalCapabilities and
+          LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE) = 0) or
+          ((FPeerCapabilities and
+          LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND) = 0) then
+          raise EProtocolError.Create(
+            'Remote cursor state received without negotiated support');
+        try
+          AuthPayload := Copy(AFrame.Payload);
+          if Assigned(FObserver) then
+            FObserver.SessionRemoteCursorStateReceived(
+              DecodeRemoteCursorState(AuthPayload));
+        except
+          on E: ERemoteCursorProtocol do
+            raise EProtocolError.Create(
+              'Invalid remote cursor state: ' + E.Message);
+        end;
+        AuthPayload := nil;
       end;
   end;
 
