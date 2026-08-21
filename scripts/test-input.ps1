@@ -8,6 +8,7 @@ $windowsTestExecutable = Join-Path $projectRoot 'artifacts\bin\WindowsRemoteInpu
 $coordinateTestExecutable = Join-Path $projectRoot 'artifacts\bin\RemoteInputCoordinatesTests.exe'
 $cursorTestExecutable = Join-Path $projectRoot 'artifacts\bin\CursorProtocolTests.exe'
 $windowsCursorTestExecutable = Join-Path $projectRoot 'artifacts\bin\WindowsCursorStateTests.exe'
+$windowsProcessMetricsTestExecutable = Join-Path $projectRoot 'artifacts\bin\WindowsProcessMetricsTests.exe'
 
 if (-not (Test-Path -LiteralPath $testExecutable -PathType Leaf)) {
     throw "Remote input protocol test executable not found: $testExecutable"
@@ -23,6 +24,9 @@ if (-not (Test-Path -LiteralPath $cursorTestExecutable -PathType Leaf)) {
 }
 if (-not (Test-Path -LiteralPath $windowsCursorTestExecutable -PathType Leaf)) {
     throw "Windows remote cursor test executable not found: $windowsCursorTestExecutable"
+}
+if (-not (Test-Path -LiteralPath $windowsProcessMetricsTestExecutable -PathType Leaf)) {
+    throw "Windows process metric test executable not found: $windowsProcessMetricsTestExecutable"
 }
 
 & $cursorTestExecutable
@@ -48,4 +52,9 @@ if ($LASTEXITCODE -ne 0) {
 & $coordinateTestExecutable
 if ($LASTEXITCODE -ne 0) {
     throw 'Remote input coordinate tests failed.'
+}
+
+& $windowsProcessMetricsTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Windows process resource metric tests failed.'
 }

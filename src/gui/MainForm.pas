@@ -30,6 +30,7 @@ uses
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
   LetsAssistProtocol,
+  LetsAssistProcessMetrics,
   LetsAssistSecurityAudit,
   LetsAssistSession,
   LetsAssistLatestVideoFrame,
@@ -44,6 +45,7 @@ uses
   SysUtils,
   WindowsMediaFoundationH264Decoder,
   WindowsMediaFoundationH264Encoder,
+  WindowsProcessMetrics,
   WindowsCertificate,
   WindowsClipboardSecurity,
   WindowsCursorState,
@@ -193,6 +195,8 @@ type
     FLocalCursorInitialized: Boolean;
     FPasswordClipboardClearTick: QWord;
     FPasswordClipboardSequence: Cardinal;
+    FProcessResourceSnapshot: TProcessResourceSnapshot;
+    FProcessResourceSnapshotValid: Boolean;
     FCrypto: TOpaqueCryptoLibrary;
     FQueue: TUiEventQueue;
     FRemoteFrameBuffer: TLatestDecodedVideoFrame;
@@ -239,6 +243,7 @@ type
       ANormalizedY: Word): Boolean;
     procedure LogRemoteInputPrivilegeBoundary;
     procedure RecordSecurityEvent(AEvent: TSecurityAuditEvent);
+    procedure ResetProcessResourceTelemetry;
     procedure SendPointerButton(AButton: TMouseButton;
       AAction: TRemoteInputAction);
     procedure SendPing;
@@ -474,7 +479,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.31 ready; selectable video profiles loaded');
+      'LetsAssist 0.3.32 ready; process resource telemetry loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -520,6 +525,13 @@ begin
   FreeAndNil(FRemoteBaseBitmap);
   DrainUiEvents;
   FQueue.Free;
+end;
+
+procedure TLetsAssistMainForm.ResetProcessResourceTelemetry;
+begin
+  FProcessResourceSnapshot := Default(TProcessResourceSnapshot);
+  FProcessResourceSnapshotValid := CaptureCurrentProcessResourceSnapshot(
+    FProcessResourceSnapshot);
 end;
 
 procedure TLetsAssistMainForm.ClearCopiedPassword(AOnlyIfExpired: Boolean);
@@ -1126,6 +1138,7 @@ begin
     FVideoRateSnapshot.TimestampMilliseconds := GetTickCount64;
     FVideoRateSnapshotValid := True;
     FNextVideoTelemetryTick := GetTickCount64 + VIDEO_TELEMETRY_INTERVAL_MS;
+    ResetProcessResourceTelemetry;
     Log(llInfo, 'Remote H.264 video receiver ready');
   except
     on E: Exception do
@@ -1179,6 +1192,7 @@ begin
     FVideoRateSnapshot.TimestampMilliseconds := FVideoStartTick;
     FVideoRateSnapshotValid := True;
     FNextVideoTelemetryTick := GetTickCount64 + VIDEO_TELEMETRY_INTERVAL_MS;
+    ResetProcessResourceTelemetry;
     FVideoFirstFrameLogged := False;
     FVideoSubmissionLogged := False;
     Log(llInfo, Format(
@@ -1555,6 +1569,8 @@ var
   LatestFrameStatistics: TLatestVideoFrameStatistics;
   NowTick: QWord;
   PacingState: string;
+  ProcessResourceSnapshot: TProcessResourceSnapshot;
+  ProcessResourceStatistics: TProcessResourceStatistics;
   RateSnapshot: TVideoRateSnapshot;
   RateStatistics: TVideoRateStatistics;
   VideoStatistics: TCaptureWorkerStatistics;
@@ -1708,6 +1724,20 @@ begin
           RateStatistics.OutputFramesPerSecondTenths mod 10]));
       FVideoRateSnapshot := RateSnapshot;
       FVideoRateSnapshotValid := True;
+    end;
+    if CaptureCurrentProcessResourceSnapshot(ProcessResourceSnapshot) then
+    begin
+      if FProcessResourceSnapshotValid and
+        CalculateProcessResourceStatistics(FProcessResourceSnapshot,
+        ProcessResourceSnapshot, ProcessResourceStatistics) then
+        Log(llInfo, Format('Process resources: CPU %d.%d%%, working set ' +
+          '%d KiB, private %d KiB',
+          [ProcessResourceStatistics.CpuPercentTenths div 10,
+          ProcessResourceStatistics.CpuPercentTenths mod 10,
+          ProcessResourceStatistics.WorkingSetBytes div 1024,
+          ProcessResourceStatistics.PrivateBytes div 1024]));
+      FProcessResourceSnapshot := ProcessResourceSnapshot;
+      FProcessResourceSnapshotValid := True;
     end;
     FNextVideoTelemetryTick := NowTick + VIDEO_TELEMETRY_INTERVAL_MS;
   end;

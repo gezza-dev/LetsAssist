@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.31
+# Build and test LetsAssist 0.3.32
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.31` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.32` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -82,6 +82,7 @@ The suite verifies:
 - platform-neutral encoder/pipeline contracts and Windows Media Foundation C/Pascal ABI checks;
 - monotonic video-rate sampling for input/output FPS and payload bitrate, including invalid-sample
   rejection;
+- normalized process CPU and memory calculation plus live Windows process-counter capture;
 - congestion pacing transitions and hysteresis below the hard QUIC backpressure limit;
 - local BGRA-to-NV12 H.264 encoding, Annex B SPS/PPS, key-frame metadata, drain, and worker ownership;
 - real Windows screen capture through adaptive resize, Media Foundation encoding, and `LAV1` framing;
@@ -258,13 +259,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    Compare responsiveness and visible detail during continuous window movement. Actual H.264 bitrate
    may remain below each target. Confirm that profile selection is disabled during the session and
    that preview, remote input, cursor, heartbeat, and disconnect remain correct for all three runs.
+29. Establish one **Balanced** session and keep the receiver desktop active for at least 30 seconds.
+   On both peers, verify that every five-second telemetry group contains `Process resources: CPU`,
+   `working set`, and `private`, with non-negative CPU and non-zero memory values. Confirm that the
+   lines contain no screen, input, clipboard, credential, peer-name, or address data. Compare a static
+   interval with continuous window movement; CPU may vary by machine, but memory must remain bounded
+   rather than growing continuously. Complete the established remote-control, heartbeat, and clean
+   disconnect checks.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.31 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.32 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -276,7 +284,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.31 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.32 QUIC development'
 ```
 
 ## Current limitations

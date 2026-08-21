@@ -69,5 +69,17 @@ if ($LASTEXITCODE -ne 0) {
 if ($LASTEXITCODE -ne 0) {
     throw 'WindowsCursorStateTests build failed.'
 }
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\common')" `
+    "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\WindowsProcessMetricsTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'WindowsProcessMetricsTests build failed.'
+}
 
 Write-Host "Remote input protocol artifacts built in $binaryRoot"
