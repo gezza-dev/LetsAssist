@@ -220,6 +220,8 @@ type
     FVideoFramerObject: TVideoPacketFramer;
     FVideoFirstFrameLogged: Boolean;
     FVideoReceivePipeline: TSessionVideoReceivePipeline;
+    FVideoRateSnapshot: TVideoRateSnapshot;
+    FVideoRateSnapshotValid: Boolean;
     FVideoStartTick: QWord;
     FNextVideoTelemetryTick: QWord;
     FVideoSubmissionLogged: Boolean;
@@ -466,7 +468,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.28 ready; adaptive capture pacing loaded');
+      'LetsAssist 0.3.29 ready; measured video rates loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -1101,6 +1103,9 @@ begin
     FSession.SetVideoObserver(FVideoReceivePipeline);
     LabelRemoteScreen.Caption := 'Waiting for the receiver video stream...';
     FSession.AnnounceVideoReceiveReady;
+    FVideoRateSnapshot := Default(TVideoRateSnapshot);
+    FVideoRateSnapshot.TimestampMilliseconds := GetTickCount64;
+    FVideoRateSnapshotValid := True;
     FNextVideoTelemetryTick := GetTickCount64 + VIDEO_TELEMETRY_INTERVAL_MS;
     Log(llInfo, 'Remote H.264 video receiver ready');
   except
@@ -1142,6 +1147,9 @@ begin
       FVideoCaptureSink, REMOTE_VIDEO_FRAMES_PER_SECOND, 3);
     FVideoCaptureWorker.StartCapture;
     FVideoStartTick := GetTickCount64;
+    FVideoRateSnapshot := Default(TVideoRateSnapshot);
+    FVideoRateSnapshot.TimestampMilliseconds := FVideoStartTick;
+    FVideoRateSnapshotValid := True;
     FNextVideoTelemetryTick := GetTickCount64 + VIDEO_TELEMETRY_INTERVAL_MS;
     FVideoFirstFrameLogged := False;
     FVideoSubmissionLogged := False;
@@ -1213,6 +1221,8 @@ begin
   end;
   FVideoDecoder := nil;
   FVideoStartTick := 0;
+  FVideoRateSnapshot := Default(TVideoRateSnapshot);
+  FVideoRateSnapshotValid := False;
   FNextVideoTelemetryTick := 0;
   FVideoFirstFrameLogged := False;
   FVideoSubmissionLogged := False;
@@ -1511,6 +1521,8 @@ var
   LatestFrameStatistics: TLatestVideoFrameStatistics;
   NowTick: QWord;
   PacingState: string;
+  RateSnapshot: TVideoRateSnapshot;
+  RateStatistics: TVideoRateStatistics;
   VideoStatistics: TCaptureWorkerStatistics;
 begin
   DrainUiEvents;
@@ -1619,6 +1631,22 @@ begin
         PacingState,
         ChangeStatistics.DuplicateFramesDropped,
         BackpressureStatistics.FramesDropped]));
+      RateSnapshot := Default(TVideoRateSnapshot);
+      RateSnapshot.TimestampMilliseconds := NowTick;
+      RateSnapshot.InputFrames := VideoStatistics.FramesCaptured;
+      RateSnapshot.OutputFrames := EncodingStatistics.FramesSubmitted;
+      RateSnapshot.PayloadBytes := EncodingStatistics.BytesProduced;
+      if FVideoRateSnapshotValid and CalculateVideoRateStatistics(
+        FVideoRateSnapshot, RateSnapshot, RateStatistics) then
+        Log(llInfo, Format('Video rate: capture %d.%d FPS, encoded ' +
+          '%d.%d FPS, H.264 payload %d kbit/s',
+          [RateStatistics.InputFramesPerSecondTenths div 10,
+          RateStatistics.InputFramesPerSecondTenths mod 10,
+          RateStatistics.OutputFramesPerSecondTenths div 10,
+          RateStatistics.OutputFramesPerSecondTenths mod 10,
+          RateStatistics.PayloadBitrateBitsPerSecond div 1000]));
+      FVideoRateSnapshot := RateSnapshot;
+      FVideoRateSnapshotValid := True;
     end
     else if (FSessionRole = urAssistant) and
       Assigned(FRemoteFrameBuffer) then
@@ -1631,6 +1659,20 @@ begin
         LatestFrameStatistics.FramesReceived,
         LatestFrameStatistics.FramesDisplayed,
         LatestFrameStatistics.FramesReplaced]));
+      RateSnapshot := Default(TVideoRateSnapshot);
+      RateSnapshot.TimestampMilliseconds := NowTick;
+      RateSnapshot.InputFrames := LatestFrameStatistics.FramesReceived;
+      RateSnapshot.OutputFrames := LatestFrameStatistics.FramesDisplayed;
+      if FVideoRateSnapshotValid and CalculateVideoRateStatistics(
+        FVideoRateSnapshot, RateSnapshot, RateStatistics) then
+        Log(llInfo, Format('Video rate: decoded %d.%d FPS, displayed ' +
+          '%d.%d FPS',
+          [RateStatistics.InputFramesPerSecondTenths div 10,
+          RateStatistics.InputFramesPerSecondTenths mod 10,
+          RateStatistics.OutputFramesPerSecondTenths div 10,
+          RateStatistics.OutputFramesPerSecondTenths mod 10]));
+      FVideoRateSnapshot := RateSnapshot;
+      FVideoRateSnapshotValid := True;
     end;
     FNextVideoTelemetryTick := NowTick + VIDEO_TELEMETRY_INTERVAL_MS;
   end;

@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.28
+# Build and test LetsAssist 0.3.29
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.28` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.29` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -80,6 +80,8 @@ The suite verifies:
 - capture-worker fixed/adaptive pacing, interruptible stop, transient-error recovery, and real D3D11
   thread ownership;
 - platform-neutral encoder/pipeline contracts and Windows Media Foundation C/Pascal ABI checks;
+- monotonic video-rate sampling for input/output FPS and payload bitrate, including invalid-sample
+  rejection;
 - local BGRA-to-NV12 H.264 encoding, Annex B SPS/PPS, key-frame metadata, drain, and worker ownership;
 - real Windows screen capture through adaptive resize, Media Foundation encoding, and `LAV1` framing;
 - video wire known vector, fragmented/coalesced parsing, stream state, sequence, and malformed input;
@@ -237,13 +239,18 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    within approximately 500 ms of the first activity and must not accumulate delay. Stop activity and
    verify that telemetry returns to the 500 ms idle state. Video, remote input, cursor overlays,
    session indicator, heartbeat, and disconnect must continue to behave as in the preceding tests.
+26. Keep the session open for at least three five-second telemetry periods. On the receiver, verify
+   `Video rate` reports capture FPS, encoded FPS, and H.264 payload kbit/s. On the assistant, verify it
+   reports decoded and displayed FPS. Compare a static interval with continuous window movement: the
+   static capture/encoded rates and payload bitrate should be lower, while active motion should raise
+   them without an ever-growing display queue or QUIC backlog. No screen content may appear in logs.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.28 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.29 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -255,7 +262,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.28 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.29 QUIC development'
 ```
 
 ## Current limitations

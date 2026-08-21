@@ -201,6 +201,38 @@ begin
   Check(Rejected, 'Encoder configuration accepted an odd width');
 end;
 
+procedure TestVideoRateStatistics;
+var
+  Current: TVideoRateSnapshot;
+  Previous: TVideoRateSnapshot;
+  Statistics: TVideoRateStatistics;
+begin
+  Previous := Default(TVideoRateSnapshot);
+  Previous.TimestampMilliseconds := 1000;
+  Previous.InputFrames := 10;
+  Previous.OutputFrames := 8;
+  Previous.PayloadBytes := 100000;
+  Current := Previous;
+  Current.TimestampMilliseconds := 6000;
+  Current.InputFrames := 60;
+  Current.OutputFrames := 48;
+  Current.PayloadBytes := 1100000;
+  Check(CalculateVideoRateStatistics(Previous, Current, Statistics),
+    'Video rate calculation rejected a valid monotonic sample');
+  Check((Statistics.IntervalMilliseconds = 5000) and
+    (Statistics.InputFramesPerSecondTenths = 100) and
+    (Statistics.OutputFramesPerSecondTenths = 80) and
+    (Statistics.PayloadBitrateBitsPerSecond = 1600000),
+    'Video rate calculation produced invalid rates');
+  Current.TimestampMilliseconds := Previous.TimestampMilliseconds;
+  Check(not CalculateVideoRateStatistics(Previous, Current, Statistics),
+    'Video rate calculation accepted an empty interval');
+  Current.TimestampMilliseconds := 6000;
+  Current.InputFrames := Previous.InputFrames - 1;
+  Check(not CalculateVideoRateStatistics(Previous, Current, Statistics),
+    'Video rate calculation accepted a counter regression');
+end;
+
 procedure TestPipeline;
 var
   Collector: TPacketCollector;
@@ -412,6 +444,7 @@ end;
 begin
   try
     TestConfigurationValidation;
+    TestVideoRateStatistics;
     TestPipeline;
     TestAdaptiveDownscale;
     TestBackpressureLatestCapture;

@@ -14,6 +14,20 @@ uses
 type
   TVideoPendingBytesFunction = function: QWord of object;
 
+  TVideoRateSnapshot = record
+    TimestampMilliseconds: QWord;
+    InputFrames: QWord;
+    OutputFrames: QWord;
+    PayloadBytes: QWord;
+  end;
+
+  TVideoRateStatistics = record
+    IntervalMilliseconds: QWord;
+    InputFramesPerSecondTenths: QWord;
+    OutputFramesPerSecondTenths: QWord;
+    PayloadBitrateBitsPerSecond: QWord;
+  end;
+
   TVideoBackpressureStatistics = record
     FramesForwarded: QWord;
     FramesDropped: QWord;
@@ -144,12 +158,52 @@ type
     function Statistics: TVideoEncodingStatistics;
   end;
 
+function CalculateVideoRateStatistics(const APrevious, ACurrent:
+  TVideoRateSnapshot; out AStatistics: TVideoRateStatistics): Boolean;
+
 implementation
 
 const
   MAX_VIDEO_WIDTH = 1280;
   MAX_VIDEO_HEIGHT = 720;
   VIDEO_DIMENSION_ALIGNMENT = 16;
+
+function ScaledRate(AValue, AScale, AIntervalMilliseconds: QWord): QWord;
+begin
+  if (AValue = 0) or (AIntervalMilliseconds = 0) then
+    Exit(0);
+  if AValue > High(QWord) div AScale then
+    Exit(High(QWord));
+  Result := (AValue * AScale) div AIntervalMilliseconds;
+end;
+
+function CalculateVideoRateStatistics(const APrevious, ACurrent:
+  TVideoRateSnapshot; out AStatistics: TVideoRateStatistics): Boolean;
+var
+  InputDelta: QWord;
+  OutputDelta: QWord;
+  PayloadDelta: QWord;
+begin
+  AStatistics := Default(TVideoRateStatistics);
+  Result := (ACurrent.TimestampMilliseconds >
+    APrevious.TimestampMilliseconds) and
+    (ACurrent.InputFrames >= APrevious.InputFrames) and
+    (ACurrent.OutputFrames >= APrevious.OutputFrames) and
+    (ACurrent.PayloadBytes >= APrevious.PayloadBytes);
+  if not Result then
+    Exit;
+  AStatistics.IntervalMilliseconds := ACurrent.TimestampMilliseconds -
+    APrevious.TimestampMilliseconds;
+  InputDelta := ACurrent.InputFrames - APrevious.InputFrames;
+  OutputDelta := ACurrent.OutputFrames - APrevious.OutputFrames;
+  PayloadDelta := ACurrent.PayloadBytes - APrevious.PayloadBytes;
+  AStatistics.InputFramesPerSecondTenths := ScaledRate(InputDelta, 10000,
+    AStatistics.IntervalMilliseconds);
+  AStatistics.OutputFramesPerSecondTenths := ScaledRate(OutputDelta, 10000,
+    AStatistics.IntervalMilliseconds);
+  AStatistics.PayloadBitrateBitsPerSecond := ScaledRate(PayloadDelta, 8000,
+    AStatistics.IntervalMilliseconds);
+end;
 
 constructor TDesktopChangeVideoFrameSink.Create(
   const AOutput: ICaptureFrameSink; AMaximumSilenceMilliseconds: Cardinal;
