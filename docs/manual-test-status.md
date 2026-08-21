@@ -28,6 +28,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-21 | 0.3.18 | Failed | LCL cache clear did not remove the copied password from the active Windows clipboard after timeout, rotation, or shutdown |
 | 2026-08-21 | 0.3.19 | Passed | Native guarded active-clipboard clearing after timeout, password rotation, and normal shutdown, with preservation of newer clipboard content |
 | 2026-08-21 | 0.3.20 | Passed | Abrupt peer termination detection, heartbeat or transport timeout cleanup, control and video shutdown, return to Idle, and successful reconnection |
+| 2026-08-21 | 0.3.21 | Passed | Direct cross-machine IPv6 LAN connection and complete dual-stack collaboration regression |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -126,3 +127,7 @@ and newer-content preservation behavior.
 Baseline `0.3.20` adds an exact-nonce, single-outstanding heartbeat watchdog. The abrupt peer
 termination test confirmed bounded cleanup of video and remote control, return to `Idle`, and a
 successful subsequent connection.
+
+Baseline `0.3.21` removes the IPv4-only MsQuic address-family restriction and accepts bare or
+bracketed IPv6 destinations. The two-peer LAN test confirmed a successful direct IPv6 connection and
+the established authenticated collaboration path.
