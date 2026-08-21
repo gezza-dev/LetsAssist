@@ -436,7 +436,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.21 ready; dual-stack LAN transport loaded');
+      'LetsAssist 0.3.22 ready; flexible LAN destination loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -1009,15 +1009,16 @@ end;
 
 procedure TLetsAssistMainForm.ButtonConnectClick(Sender: TObject);
 var
-  RemoteHost: string;
+  RemoteEndpoint: TRemoteEndpoint;
 begin
   try
     if not Assigned(FSession) then
       raise Exception.Create('MsQuic transport is not available');
-    RemoteHost := NormalizeRemoteHost(EditHost.Text);
+    RemoteEndpoint := ParseRemoteEndpoint(EditHost.Text,
+      ParsePort(EditRemotePort.Text, 'Remote port'));
+    EditRemotePort.Text := IntToStr(RemoteEndpoint.Port);
     FSessionRole := urAssistant;
-    FSession.Connect(RemoteHost,
-      ParsePort(EditRemotePort.Text, 'Remote port'),
+    FSession.Connect(RemoteEndpoint.Host, RemoteEndpoint.Port,
       EditTemporaryPassword.Text);
     EditTemporaryPassword.Clear;
   except

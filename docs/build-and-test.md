@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.21
+# Build and test LetsAssist 0.3.22
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.21` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.22` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -206,13 +206,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    port field. Verify authentication, video, input, heartbeat, and disconnect. Repeat using a hostname
    if the LAN provides working name resolution. The established address family should be visible in
    the connection log without exposing credentials.
+21. Verify the flexible destination syntax by connecting once with `IPv4:45820` or
+   `hostname:45820` in the destination field. When using IPv6 with an inline port, enter
+   `[IPv6-address]:45820`. The inline port must replace the value in the separate UDP-port field and
+   the complete collaboration path must behave identically.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.21 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.22 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -224,7 +228,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.21 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.22 QUIC development'
 ```
 
 ## Current limitations
