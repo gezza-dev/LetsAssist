@@ -466,7 +466,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.27 ready; visible session indicator loaded');
+      'LetsAssist 0.3.28 ready; adaptive capture pacing loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -1510,6 +1510,7 @@ var
   EncodingStatistics: TVideoEncodingStatistics;
   LatestFrameStatistics: TLatestVideoFrameStatistics;
   NowTick: QWord;
+  PacingState: string;
   VideoStatistics: TCaptureWorkerStatistics;
 begin
   DrainUiEvents;
@@ -1604,11 +1605,19 @@ begin
       EncodingStatistics := FVideoEncodingPipeline.Statistics;
       BackpressureStatistics := FVideoBackpressureSink.Statistics;
       ChangeStatistics := FVideoChangeSink.Statistics;
+      if ChangeStatistics.IdlePacingActive then
+        PacingState := 'idle'
+      else
+        PacingState := 'active';
       Log(llInfo, Format('Video latency: encode %d ms (max %d), ' +
-        'QUIC unacknowledged %d bytes, duplicate/stale captures dropped %d/%d',
+        'QUIC unacknowledged %d bytes, capture pacing %d ms (%s), ' +
+        'duplicate/stale captures dropped %d/%d',
         [EncodingStatistics.LastEncodeLatencyMilliseconds,
         EncodingStatistics.MaximumEncodeLatencyMilliseconds,
-        FSession.PendingVideoBytes, ChangeStatistics.DuplicateFramesDropped,
+        FSession.PendingVideoBytes,
+        VideoStatistics.CurrentFrameIntervalMilliseconds,
+        PacingState,
+        ChangeStatistics.DuplicateFramesDropped,
         BackpressureStatistics.FramesDropped]));
     end
     else if (FSessionRole = urAssistant) and

@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.27
+# Build and test LetsAssist 0.3.28
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.27` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.28` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -77,7 +77,8 @@ The suite verifies:
 - independent C and Pascal ABI checks for the D3D11/DXGI structures and COM slots used;
 - Desktop Duplication staging/map capture, RDP-safe GDI capture, and deterministic fallback after
   startup failure, runtime failure, or three consecutive unavailable frames;
-- capture-worker pacing, interruptible stop, transient-error recovery, and real D3D11 thread ownership;
+- capture-worker fixed/adaptive pacing, interruptible stop, transient-error recovery, and real D3D11
+  thread ownership;
 - platform-neutral encoder/pipeline contracts and Windows Media Foundation C/Pascal ABI checks;
 - local BGRA-to-NV12 H.264 encoding, Annex B SPS/PPS, key-frame metadata, drain, and worker ownership;
 - real Windows screen capture through adaptive resize, Media Foundation encoding, and `LAV1` framing;
@@ -230,13 +231,19 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    control and verify that it changes to `LetsAssist remote control active` without blocking clicks
    underneath. Stop control and verify the session text returns. Disconnect and verify that the
    banner disappears. It must never be visible inside the assistant video preview.
+25. Leave the receiver desktop unchanged. After at least one second, verify that receiver telemetry
+   reports `capture pacing 500 ms (idle)`. Move or resize an ordinary window continuously and verify
+   that the next telemetry reports `capture pacing 100 ms (active)`. The preview should begin updating
+   within approximately 500 ms of the first activity and must not accumulate delay. Stop activity and
+   verify that telemetry returns to the 500 ms idle state. Video, remote input, cursor overlays,
+   session indicator, heartbeat, and disconnect must continue to behave as in the preceding tests.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.27 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.28 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -248,7 +255,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.27 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.28 QUIC development'
 ```
 
 ## Current limitations
@@ -264,8 +271,9 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.27 QUIC development'
   abuse controls. Test mode also accepts authenticated connections automatically, so this baseline is
   not suitable for a public release or an Internet-exposed listener.
 - Screen video is primary-monitor only, software H.264, capped at 1280x720 with preserved aspect
-  ratio, and fixed at a 10 FPS target. There is no adaptive quality, monitor selection, or hardware
-  encoder yet. The local capture probe never sends pixels.
+  ratio, and uses activity-based capture pacing between 10 FPS and 2 FPS. There is no adaptive
+  bitrate/quality, monitor selection, or hardware encoder yet. The local capture probe never sends
+  pixels.
 - Remote input currently uses the reliable ordered control stream, targets the primary monitor, and
   supports a bounded HID keyboard subset. UAC/secure desktop, layouts, multi-monitor input, horizontal
   wheel remain future work. **Ctrl+Alt+Shift+F12** is a process-global emergency control stop while

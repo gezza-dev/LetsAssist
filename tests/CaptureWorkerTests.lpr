@@ -44,6 +44,12 @@ type
     function StoppingCount: Cardinal;
   end;
 
+  TFixedPacingFrameSink = class(TCountingFrameSink, ICapturePacingPolicy)
+  public
+    IntervalMilliseconds: Cardinal;
+    function RecommendedFrameIntervalMilliseconds: Cardinal;
+  end;
+
 constructor TSyntheticCapture.Create(AFailFirstCapture: Boolean);
 begin
   inherited Create;
@@ -210,6 +216,11 @@ begin
   end;
 end;
 
+function TFixedPacingFrameSink.RecommendedFrameIntervalMilliseconds: Cardinal;
+begin
+  Result := IntervalMilliseconds;
+end;
+
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
   if not ACondition then
@@ -299,6 +310,36 @@ begin
   end;
 end;
 
+procedure RunPacingPolicyTest;
+var
+  Backend: IScreenCapture;
+  Sink: TFixedPacingFrameSink;
+  SinkInterface: ICaptureFrameSink;
+  Statistics: TCaptureWorkerStatistics;
+  Worker: TCaptureWorker;
+begin
+  Backend := TSyntheticCapture.Create;
+  Sink := TFixedPacingFrameSink.Create;
+  Sink.IntervalMilliseconds := 200;
+  SinkInterface := Sink;
+  Worker := TCaptureWorker.Create(Backend, SinkInterface, 20, 3);
+  try
+    Worker.StartCapture;
+    Sleep(450);
+    Worker.StopAndWait;
+    Statistics := Worker.Statistics;
+    Check((Sink.Count >= 2) and (Sink.Count <= 4),
+      'Capture worker did not honor the sink pacing policy');
+    Check((Statistics.CurrentFrameIntervalMilliseconds = 200) and
+      (Statistics.PacingChanges = 1),
+      'Capture worker did not expose its pacing transition');
+  finally
+    Worker.Free;
+    SinkInterface := nil;
+    Backend := nil;
+  end;
+end;
+
 procedure TestInvalidFrameRate;
 var
   Backend: IScreenCapture;
@@ -331,6 +372,7 @@ begin
     RunWorkerTest(False);
     RunWorkerTest(True);
     RunNonGracefulWorkerStopTest;
+    RunPacingPolicyTest;
     RunWindowsWorkerTest;
     WriteLn('LetsAssist capture worker tests: OK');
   except

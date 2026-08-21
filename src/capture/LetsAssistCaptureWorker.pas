@@ -28,6 +28,8 @@ type
     FramesUnavailable: QWord;
     CaptureErrors: QWord;
     RecoveryAttempts: QWord;
+    PacingChanges: QWord;
+    CurrentFrameIntervalMilliseconds: Cardinal;
     StartedTimestampMilliseconds: QWord;
     LastFrameTimestampMilliseconds: QWord;
     LastError: string;
@@ -42,6 +44,11 @@ type
     ['{18DAE502-F003-4743-A637-01BD2673C7B4}']
     procedure CaptureStarted;
     procedure CaptureStopping;
+  end;
+
+  ICapturePacingPolicy = interface
+    ['{E84EEA3F-5860-4BF0-B432-E5765213C512}']
+    function RecommendedFrameIntervalMilliseconds: Cardinal;
   end;
 
   ECaptureWorker = class(Exception);
@@ -64,6 +71,7 @@ type
     procedure IncrementCaptureError(const AMessage: string);
     procedure IncrementFrameCaptured(ATimestampMilliseconds: QWord);
     procedure IncrementFrameUnavailable;
+    function RecommendedFrameIntervalMilliseconds: Cardinal;
     procedure RecoverBackend;
     procedure SetBackendName(const AName: string);
     procedure SetState(AState: TCaptureWorkerState);
@@ -124,6 +132,8 @@ begin
   FStatistics := Default(TCaptureWorkerStatistics);
   FStatistics.State := cwsCreated;
   FStatistics.BackendName := ABackend.BackendName;
+  FStatistics.CurrentFrameIntervalMilliseconds :=
+    FFrameIntervalMilliseconds;
 end;
 
 destructor TCaptureWorker.Destroy;
@@ -190,6 +200,32 @@ begin
   finally
     LeaveCriticalSection(FLock);
   end;
+end;
+
+function TCaptureWorker.RecommendedFrameIntervalMilliseconds: Cardinal;
+var
+  Interval: Cardinal;
+  Policy: ICapturePacingPolicy;
+begin
+  Interval := FFrameIntervalMilliseconds;
+  if Supports(FFrameSink, ICapturePacingPolicy, Policy) then
+  begin
+    Interval := Policy.RecommendedFrameIntervalMilliseconds;
+    if (Interval < 16) or (Interval > 10000) then
+      raise ECaptureFrameSink.Create(
+        'Capture pacing policy returned an invalid interval');
+  end;
+  EnterCriticalSection(FLock);
+  try
+    if FStatistics.CurrentFrameIntervalMilliseconds <> Interval then
+    begin
+      FStatistics.CurrentFrameIntervalMilliseconds := Interval;
+      Inc(FStatistics.PacingChanges);
+    end;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  Result := Interval;
 end;
 
 procedure TCaptureWorker.DelayUntil(ADeadlineMilliseconds: QWord);
@@ -261,6 +297,8 @@ procedure TCaptureWorker.Execute;
 var
   ConsecutiveErrors: Cardinal;
   Deadline: QWord;
+  FrameIntervalMilliseconds: Cardinal;
+  IterationStarted: QWord;
   Lifecycle: ICaptureFrameSinkLifecycle;
   NotifySinkOnStop: Boolean;
 begin
@@ -278,10 +316,9 @@ begin
       LeaveCriticalSection(FLock);
     end;
     SetState(cwsRunning);
-    Deadline := GetTickCount64;
     while not Terminated do
     begin
-      Deadline := Deadline + FFrameIntervalMilliseconds;
+      IterationStarted := GetTickCount64;
       try
         CaptureOneFrame;
         ConsecutiveErrors := 0;
@@ -299,12 +336,11 @@ begin
               'Capture backend failed after %d recovery attempts: %s',
               [FMaxRecoveryAttempts, E.Message]);
           RecoverBackend;
-          Deadline := GetTickCount64 + FFrameIntervalMilliseconds;
         end;
       end;
+      FrameIntervalMilliseconds := RecommendedFrameIntervalMilliseconds;
+      Deadline := IterationStarted + FrameIntervalMilliseconds;
       DelayUntil(Deadline);
-      if GetTickCount64 > Deadline + FFrameIntervalMilliseconds then
-        Deadline := GetTickCount64;
     end;
     SetState(cwsStopping);
   except

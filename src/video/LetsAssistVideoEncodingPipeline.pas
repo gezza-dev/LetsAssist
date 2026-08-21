@@ -24,12 +24,20 @@ type
     FramesForwarded: QWord;
     DuplicateFramesDropped: QWord;
     PeriodicRefreshFrames: QWord;
+    PacingTransitions: QWord;
+    IdlePacingActive: Boolean;
+    RecommendedFrameIntervalMilliseconds: Cardinal;
   end;
 
   TDesktopChangeVideoFrameSink = class(TInterfacedObject,
-    ICaptureFrameSink, ICaptureFrameSinkLifecycle)
+    ICaptureFrameSink, ICaptureFrameSinkLifecycle, ICapturePacingPolicy)
   private
+    FActiveFrameIntervalMilliseconds: Cardinal;
     FHasPreviousFrame: Boolean;
+    FIdleAfterMilliseconds: Cardinal;
+    FIdleFrameIntervalMilliseconds: Cardinal;
+    FIdlePacingActive: Boolean;
+    FLastChangedTick: QWord;
     FLastForwardedTimestampMilliseconds: QWord;
     FLock: TRTLCriticalSection;
     FMaximumSilenceMilliseconds: Cardinal;
@@ -44,11 +52,15 @@ type
     procedure RememberFrame(const AFrame: TCaptureFrame);
   public
     constructor Create(const AOutput: ICaptureFrameSink;
-      AMaximumSilenceMilliseconds: Cardinal);
+      AMaximumSilenceMilliseconds: Cardinal;
+      AActiveFramesPerSecond: Cardinal = 10;
+      AIdleFramesPerSecond: Cardinal = 2;
+      AIdleAfterMilliseconds: Cardinal = 1000);
     destructor Destroy; override;
     procedure CaptureStarted;
     procedure CaptureStopping;
     procedure ConsumeFrame(const AFrame: TCaptureFrame);
+    function RecommendedFrameIntervalMilliseconds: Cardinal;
     function Statistics: TVideoChangeStatistics;
   end;
 
@@ -140,7 +152,9 @@ const
   VIDEO_DIMENSION_ALIGNMENT = 16;
 
 constructor TDesktopChangeVideoFrameSink.Create(
-  const AOutput: ICaptureFrameSink; AMaximumSilenceMilliseconds: Cardinal);
+  const AOutput: ICaptureFrameSink; AMaximumSilenceMilliseconds: Cardinal;
+  AActiveFramesPerSecond: Cardinal; AIdleFramesPerSecond: Cardinal;
+  AIdleAfterMilliseconds: Cardinal);
 begin
   inherited Create;
   if not Assigned(AOutput) then
@@ -148,9 +162,24 @@ begin
   if AMaximumSilenceMilliseconds = 0 then
     raise EArgumentOutOfRangeException.Create(
       'Maximum unchanged-frame silence must be non-zero');
+  if (AActiveFramesPerSecond < 1) or (AActiveFramesPerSecond > 60) or
+    (AIdleFramesPerSecond < 1) or
+    (AIdleFramesPerSecond > AActiveFramesPerSecond) then
+    raise EArgumentOutOfRangeException.Create(
+      'Video activity frame rates are invalid');
+  if AIdleAfterMilliseconds = 0 then
+    raise EArgumentOutOfRangeException.Create(
+      'Video idle pacing delay must be non-zero');
   InitCriticalSection(FLock);
   FOutput := AOutput;
   FMaximumSilenceMilliseconds := AMaximumSilenceMilliseconds;
+  FActiveFrameIntervalMilliseconds :=
+    (1000 + AActiveFramesPerSecond - 1) div AActiveFramesPerSecond;
+  FIdleFrameIntervalMilliseconds :=
+    (1000 + AIdleFramesPerSecond - 1) div AIdleFramesPerSecond;
+  FIdleAfterMilliseconds := AIdleAfterMilliseconds;
+  FStatistics.RecommendedFrameIntervalMilliseconds :=
+    FActiveFrameIntervalMilliseconds;
 end;
 
 destructor TDesktopChangeVideoFrameSink.Destroy;
@@ -190,6 +219,16 @@ procedure TDesktopChangeVideoFrameSink.CaptureStarted;
 var
   Lifecycle: ICaptureFrameSinkLifecycle;
 begin
+  EnterCriticalSection(FLock);
+  try
+    FLastChangedTick := GetTickCount64;
+    FIdlePacingActive := False;
+    FStatistics.IdlePacingActive := False;
+    FStatistics.RecommendedFrameIntervalMilliseconds :=
+      FActiveFrameIntervalMilliseconds;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
   if Supports(FOutput, ICaptureFrameSinkLifecycle, Lifecycle) then
     Lifecycle.CaptureStarted;
 end;
@@ -221,7 +260,10 @@ begin
       Exit;
     end;
     if not IsDuplicate then
-      RememberFrame(AFrame)
+    begin
+      RememberFrame(AFrame);
+      FLastChangedTick := GetTickCount64;
+    end
     else
       Inc(FStatistics.PeriodicRefreshFrames);
     FLastForwardedTimestampMilliseconds := AFrame.TimestampMilliseconds;
@@ -230,6 +272,33 @@ begin
     LeaveCriticalSection(FLock);
   end;
   FOutput.ConsumeFrame(AFrame);
+end;
+
+function TDesktopChangeVideoFrameSink.RecommendedFrameIntervalMilliseconds:
+  Cardinal;
+var
+  Idle: Boolean;
+  NowTick: QWord;
+begin
+  NowTick := GetTickCount64;
+  EnterCriticalSection(FLock);
+  try
+    Idle := (FLastChangedTick > 0) and (NowTick >= FLastChangedTick) and
+      (NowTick - FLastChangedTick >= FIdleAfterMilliseconds);
+    if Idle <> FIdlePacingActive then
+    begin
+      FIdlePacingActive := Idle;
+      Inc(FStatistics.PacingTransitions);
+    end;
+    FStatistics.IdlePacingActive := Idle;
+    if Idle then
+      Result := FIdleFrameIntervalMilliseconds
+    else
+      Result := FActiveFrameIntervalMilliseconds;
+    FStatistics.RecommendedFrameIntervalMilliseconds := Result;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
 end;
 
 function TDesktopChangeVideoFrameSink.Statistics: TVideoChangeStatistics;

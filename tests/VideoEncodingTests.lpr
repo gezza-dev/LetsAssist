@@ -371,6 +371,44 @@ begin
   end;
 end;
 
+procedure TestActivityCapturePacing;
+var
+  ChangeFilter: TDesktopChangeVideoFrameSink;
+  ChangeFilterInterface: ICaptureFrameSink;
+  Frame: TCaptureFrame;
+  Output: TCountingCaptureSink;
+  OutputInterface: ICaptureFrameSink;
+  Statistics: TVideoChangeStatistics;
+begin
+  Output := TCountingCaptureSink.Create;
+  OutputInterface := Output;
+  ChangeFilter := TDesktopChangeVideoFrameSink.Create(OutputInterface, 2000,
+    10, 2, 20);
+  ChangeFilterInterface := ChangeFilter;
+  Frame := Default(TCaptureFrame);
+  try
+    ChangeFilter.CaptureStarted;
+    Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 100,
+      'Desktop activity pacing did not start at the active rate');
+    Sleep(30);
+    Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 500,
+      'Desktop activity pacing did not enter the idle rate');
+    Frame := MakeFrame(GetTickCount64);
+    ChangeFilterInterface.ConsumeFrame(Frame);
+    Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 100,
+      'Desktop activity pacing did not resume the active rate');
+    Statistics := ChangeFilter.Statistics;
+    Check((not Statistics.IdlePacingActive) and
+      (Statistics.PacingTransitions = 2),
+      'Desktop activity pacing transition statistics are invalid');
+  finally
+    ClearCaptureFrame(Frame);
+    ChangeFilterInterface := nil;
+    ChangeFilter := nil;
+    OutputInterface := nil;
+  end;
+end;
+
 begin
   try
     TestConfigurationValidation;
@@ -378,6 +416,7 @@ begin
     TestAdaptiveDownscale;
     TestBackpressureLatestCapture;
     TestDesktopChangeFiltering;
+    TestActivityCapturePacing;
     WriteLn('LetsAssist video encoder boundary tests: OK');
   except
     on E: Exception do
