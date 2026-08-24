@@ -481,7 +481,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.34 ready; video session summaries loaded');
+      'LetsAssist 0.3.35 ready; corrected video session summaries loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -1126,6 +1126,8 @@ begin
 end;
 
 procedure TLetsAssistMainForm.StartVideoReceive;
+var
+  StartTick: QWord;
 begin
   if Assigned(FVideoReceivePipeline) then
     Exit;
@@ -1136,10 +1138,12 @@ begin
     FSession.SetVideoObserver(FVideoReceivePipeline);
     LabelRemoteScreen.Caption := 'Waiting for the receiver video stream...';
     FSession.AnnounceVideoReceiveReady;
+    StartTick := GetTickCount64;
+    FVideoStartTick := StartTick;
     FVideoRateSnapshot := Default(TVideoRateSnapshot);
-    FVideoRateSnapshot.TimestampMilliseconds := GetTickCount64;
+    FVideoRateSnapshot.TimestampMilliseconds := StartTick;
     FVideoRateSnapshotValid := True;
-    FNextVideoTelemetryTick := GetTickCount64 + VIDEO_TELEMETRY_INTERVAL_MS;
+    FNextVideoTelemetryTick := StartTick + VIDEO_TELEMETRY_INTERVAL_MS;
     ResetProcessResourceTelemetry;
     Log(llInfo, 'Remote H.264 video receiver ready');
   except
@@ -1264,7 +1268,8 @@ begin
     end;
     FreeAndNil(FVideoCaptureWorker);
   end;
-  if (FSessionRole = urAssistant) and Assigned(FRemoteFrameBuffer) then
+  if (FVideoStartTick > 0) and (FSessionRole = urAssistant) and
+    Assigned(FRemoteFrameBuffer) then
   begin
     LatestFrameStatistics := FRemoteFrameBuffer.Statistics;
     Log(llInfo, Format('Video session summary: duration %d ms, decoded %d, '

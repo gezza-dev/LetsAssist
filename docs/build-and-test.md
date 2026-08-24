@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.34
+# Build and test LetsAssist 0.3.35
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.34` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.35` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -278,18 +278,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    Forced congestion, reduction/recovery hysteresis, repeated configuration framing, and the real
    Media Foundation decoder transition are covered by automated tests; do not disrupt the LAN or
    firewall solely to force a bitrate change.
-31. Disconnect normally after at least one video interval. Verify that the receiver log contains one
-   `Video session summary` with duration, captured/encoded counts, payload, latency, queue, drops, and
-   bitrate changes, while the assistant log contains one summary with duration, decoded/displayed
-   counts, display queue, and stale replacements. Confirm that both summaries contain diagnostics only
-   and no address, password, peer name, screen, input, or clipboard data.
+31. Disconnect normally after at least ten seconds of video. Verify that each peer log contains
+   exactly one `Video session summary` and that both durations are nonzero and reasonably aligned.
+   The receiver summary must include captured/encoded counts, payload, latency, queue, drops, and
+   bitrate changes; the assistant summary must include decoded/displayed counts, display queue, and
+   stale replacements. Confirm that no second all-zero summary appears after `Idle`, and that both
+   summaries contain diagnostics only with no address, password, peer name, screen, input, or
+   clipboard data.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.34 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.35 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -301,7 +303,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.34 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.35 QUIC development'
 ```
 
 ## Current limitations

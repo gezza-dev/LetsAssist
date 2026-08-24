@@ -38,6 +38,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-21 | 0.3.31 | Passed | Data saver, Balanced, and Quality profiles applied their configured limits; video, control, heartbeat, bounded display queues, and disconnect remained correct |
 | 2026-08-21 | 0.3.32 | Passed | Process CPU and memory telemetry on both peers, stable memory use, responsive Balanced video, bounded queues, control, heartbeat, and clean disconnect |
 | 2026-08-24 | 0.3.33 | Passed | Automatic bitrate adaptation remained stable on LAN, video/control/cursor/clipboard/heartbeat remained responsive, and both peers disconnected cleanly |
+| 2026-08-24 | 0.3.34 | Passed with diagnostic issue | Functional session summaries were present, but the assistant duration was zero and cleanup emitted a second empty summary |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -190,3 +191,11 @@ encoded FPS and 1.820 Mbit/s H.264 payload, while the assistant decoded and disp
 with a 79 ms maximum display queue and no stale replacement. QUIC backlog remained bounded, one brief
 elevated pacing sample recovered to clear, remote control and heartbeat remained correct, and both
 peers returned cleanly to Idle.
+
+Baseline `0.3.33` adds bounded automatic bitrate adaptation. Its manual test confirmed stable LAN
+operation with no unnecessary bitrate changes and preserved video, control, cursor, clipboard,
+heartbeat, and disconnect behavior. Baseline `0.3.34` added local video-session summaries. The peer
+session was functionally successful and the receiver summary was correct, but log review found that
+the assistant clock was never started and that a repeated cleanup call emitted a second empty
+summary. Baseline `0.3.35` starts the assistant clock with its receive pipeline and emits a summary
+only while a video session clock is active.
