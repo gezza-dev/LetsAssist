@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.33` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.34` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, an automatically managed local certificate, password-authenticated TLS channel binding, and
 the transport-independent LetsAssist application protocol. A persistent nine-digit local device ID is
@@ -125,13 +125,13 @@ The receiver also displays a small capture-excluded, input-transparent banner at
 primary monitor for the complete ready-session lifetime. Its text distinguishes an active assistance
 session from active remote control, and it remains visible even when the main window is covered.
 
-Not implemented in `0.3.33`: audio, file transfer, unattended access,
+Not implemented in `0.3.34`: audio, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized primary-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.33` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
+The `0.3.34` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
 installation identity, and per-run password paths. On first start it also creates a five-year RSA TLS
 certificate and non-exportable private key in the current Windows user's certificate store. Later
 runs reuse the same certificate. Both peers include the receiver certificate's SHA-256 fingerprint in
@@ -142,9 +142,13 @@ The device ID is not yet a rendezvous address and is never used as an authentica
 Each peer now advertises directional screen and remote-input capabilities plus clipboard support.
 The capability exchange is included in the OPAQUE transcript, preventing unauthenticated downgrade.
 
+During video shutdown, both peers now write one content-free session summary with duration, frame
+counts, payload size, peak latency/queue values, drops, and bitrate reconfiguration count. These
+values remain local diagnostics and are not sent to the peer.
+
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.33 architecture](docs/architecture-0.3.33.md), the
-[0.3.33 wire protocol](docs/protocol-0.3.33.md), and the
+[0.3.34 architecture](docs/architecture-0.3.34.md), the
+[0.3.34 wire protocol](docs/protocol-0.3.34.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

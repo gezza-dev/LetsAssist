@@ -481,7 +481,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.33 ready; adaptive video bitrate loaded');
+      'LetsAssist 0.3.34 ready; video session summaries loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -1220,11 +1220,19 @@ end;
 
 procedure TLetsAssistMainForm.StopVideoSession(AGraceful: Boolean);
 var
+  BackpressureStatistics: TVideoBackpressureStatistics;
   Configured: Boolean;
+  ChangeStatistics: TVideoChangeStatistics;
   Deadline: QWord;
+  DurationMilliseconds: QWord;
+  EncodingStatistics: TVideoEncodingStatistics;
+  LatestFrameStatistics: TLatestVideoFrameStatistics;
   Statistics: TCaptureWorkerStatistics;
 begin
   Configured := False;
+  DurationMilliseconds := 0;
+  if FVideoStartTick > 0 then
+    DurationMilliseconds := GetTickCount64 - FVideoStartTick;
   if Assigned(FVideoCaptureWorker) then
   begin
     FVideoCaptureWorker.StopAndWait(AGraceful);
@@ -1236,7 +1244,35 @@ begin
     else
       Log(llInfo, Format('Screen video stopped after %d captured frames',
         [Statistics.FramesCaptured]));
+    if Assigned(FVideoEncodingPipeline) and Assigned(FVideoChangeSink) and
+      Assigned(FVideoBackpressureSink) then
+    begin
+      EncodingStatistics := FVideoEncodingPipeline.Statistics;
+      ChangeStatistics := FVideoChangeSink.Statistics;
+      BackpressureStatistics := FVideoBackpressureSink.Statistics;
+      Log(llInfo, Format('Video session summary: duration %d ms, captured %d, '
+        + 'encoded %d, payload %d KiB, max encode %d ms, max QUIC pending %d '
+        + 'bytes, duplicate/backpressure drops %d/%d, bitrate changes %d',
+        [DurationMilliseconds, Statistics.FramesCaptured,
+        EncodingStatistics.FramesSubmitted,
+        EncodingStatistics.BytesProduced div 1024,
+        EncodingStatistics.MaximumEncodeLatencyMilliseconds,
+        ChangeStatistics.MaximumPendingBytes,
+        ChangeStatistics.DuplicateFramesDropped,
+        BackpressureStatistics.FramesDropped,
+        EncodingStatistics.BitrateReconfigurations]));
+    end;
     FreeAndNil(FVideoCaptureWorker);
+  end;
+  if (FSessionRole = urAssistant) and Assigned(FRemoteFrameBuffer) then
+  begin
+    LatestFrameStatistics := FRemoteFrameBuffer.Statistics;
+    Log(llInfo, Format('Video session summary: duration %d ms, decoded %d, '
+      + 'displayed %d, max display queue %d ms, stale replacements %d',
+      [DurationMilliseconds, LatestFrameStatistics.FramesReceived,
+      LatestFrameStatistics.FramesDisplayed,
+      LatestFrameStatistics.MaximumDisplayQueueLatencyMilliseconds,
+      LatestFrameStatistics.FramesReplaced]));
   end;
   if AGraceful and Configured and Assigned(FSession) and
     (FSessionState = ssReady) then

@@ -37,6 +37,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-21 | 0.3.30 | Passed | Congestion pacing remained clear on LAN, 9.2 FPS encode, 1.894 Mbit/s payload, negligible QUIC backlog, aligned display, and clean disconnect |
 | 2026-08-21 | 0.3.31 | Passed | Data saver, Balanced, and Quality profiles applied their configured limits; video, control, heartbeat, bounded display queues, and disconnect remained correct |
 | 2026-08-21 | 0.3.32 | Passed | Process CPU and memory telemetry on both peers, stable memory use, responsive Balanced video, bounded queues, control, heartbeat, and clean disconnect |
+| 2026-08-24 | 0.3.33 | Passed | Automatic bitrate adaptation remained stable on LAN, video/control/cursor/clipboard/heartbeat remained responsive, and both peers disconnected cleanly |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
