@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.39` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.40` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, an automatically managed local certificate, password-authenticated TLS channel binding, and
 the transport-independent LetsAssist application protocol. A persistent nine-digit local device ID is
@@ -50,6 +50,10 @@ Windows Desktop Duplication API through a minimal Pascal D3D11/DXGI binding and 
 initialization fails or frames remain unavailable. Remote Desktop sessions use GDI directly to avoid
 DXGI/RDP display-driver interactions. **Test local capture** runs an isolated two-second probe at a paced
 15 FPS, reports local metrics, and explicitly zeroes every BGRA frame.
+
+The Windows executable embeds a Per-Monitor V2 DPI-awareness manifest. Lazarus therefore receives
+physical monitor geometry consistently with DXGI, GDI, cursor APIs, and `SendInput`, while the LCL
+continues to scale the GUI for the monitor on which its window is displayed.
 
 The automated local video prototype feeds synthetic BGRA frames through the platform-neutral encoder
 boundary into the Windows Media Foundation software H.264 encoder. It verifies NV12 conversion,
@@ -138,13 +142,13 @@ The receiver also displays a small capture-excluded, input-transparent banner at
 primary monitor for the complete ready-session lifetime. Its text distinguishes an active assistance
 session from active remote control, and it remains visible even when the main window is covered.
 
-Not implemented in `0.3.39`: audio, file transfer, unattended access,
+Not implemented in `0.3.40`: audio, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized selected-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.39` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
+The `0.3.40` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
 installation identity, and per-run password paths. On first start it also creates a five-year RSA TLS
 certificate and non-exportable private key in the current Windows user's certificate store. Later
 runs reuse the same certificate. Both peers include the receiver certificate's SHA-256 fingerprint in
@@ -161,8 +165,8 @@ assistant start independent monotonic session clocks, and repeated cleanup calls
 empty summary. These values remain local diagnostics and are not sent to the peer.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.39 architecture](docs/architecture-0.3.39.md), the
-[0.3.39 wire protocol](docs/protocol-0.3.39.md), and the
+[0.3.40 architecture](docs/architecture-0.3.40.md), the
+[0.3.40 wire protocol](docs/protocol-0.3.40.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

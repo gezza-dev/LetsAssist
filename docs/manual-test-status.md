@@ -43,6 +43,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-25 | 0.3.36 | Passed | Authenticated manual key-frame request, forced static-desktop refresh, uninterrupted collaboration, and matched request/refresh statistics |
 | 2026-08-25 | 0.3.37 | Passed | Two automatic recoveries after receiver network interruptions, 2/2 request/refresh counts, resumed video/control/heartbeat, and clean disconnect |
 | 2026-08-25 | 0.3.38 | Passed | Stable Balanced 704x720 adaptation, 113/113 decoded/displayed frames, bounded queues, control, heartbeat, and clean disconnect |
+| 2026-08-25 | 0.3.39 | Passed (primary monitor) | Selected primary-monitor video, input, cursor, collaboration regressions, and clean disconnect; no second monitor was available |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -223,3 +224,8 @@ or resolution change. All 113 decoded frames were displayed without stale replac
 elevated queue sample recovered to clear without backpressure, the 71.610/71.594-second summaries were
 aligned, remote control and heartbeat remained correct, and disconnect was clean. Clipboard transfer
 and the manual key-frame button were not repeated in this focused resolution-adaptation test.
+
+Baseline `0.3.39` added receiver-side monitor selection and aligned capture, cursor, overlay, and remote
+input coordinates. Its manual test found no anomaly on the selected primary monitor. Neither peer had
+a second attached monitor, so negative-coordinate mapping remains covered only by deterministic tests
+and actual secondary-monitor capture/control remains an explicit unexercised hardware branch.

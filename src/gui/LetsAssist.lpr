@@ -7,6 +7,8 @@ uses
   Forms,
   MainForm;
 
+{$R *.res}
+
 begin
   RequireDerivedFormResource := True;
   Application.Scaled := True;

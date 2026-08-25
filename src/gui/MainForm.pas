@@ -502,7 +502,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.39 ready; selectable monitor capture loaded');
+      'LetsAssist 0.3.40 ready; per-monitor V2 DPI awareness loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then

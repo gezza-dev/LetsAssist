@@ -15,6 +15,11 @@ foreach ($requiredFile in @($application, $msQuicLibrary, $cryptoLibrary)) {
         throw "Required artifact not found: $requiredFile"
     }
 }
+$applicationBytes = [System.IO.File]::ReadAllBytes($application)
+$applicationText = [System.Text.Encoding]::UTF8.GetString($applicationBytes)
+if (-not $applicationText.Contains('<dpiAwareness>PerMonitorV2, PerMonitor</dpiAwareness>')) {
+    throw 'LetsAssist.exe does not contain the required per-monitor V2 DPI manifest.'
+}
 function Invoke-ApplicationStartup {
     $startedProcess = $null
     try {
@@ -72,7 +77,7 @@ try {
         $certificates[0].Thumbprint -ne $firstThumbprint) {
         throw 'LetsAssist did not reuse its managed TLS certificate.'
     }
-    Write-Host 'LetsAssist GUI startup, managed certificate reuse, and clean shutdown: OK'
+    Write-Host 'LetsAssist per-monitor V2 manifest, GUI startup, managed certificate reuse, and clean shutdown: OK'
 }
 finally {
     if ($process -and -not $process.HasExited) {

@@ -7,6 +7,11 @@
         <MainUnitHasUsesSectionForAllUnits Value="False"/>
       </Flags>
       <Title Value="LetsAssist"/>
+      <Scaled Value="True"/>
+      <UseXPManifest Value="True"/>
+      <XPManifest>
+        <DpiAware Value="True/PM_V2"/>
+      </XPManifest>
       <UseAppBundle Value="False"/>
     </General>
     <BuildModes Active="Release">
