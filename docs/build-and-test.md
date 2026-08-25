@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.46
+# Build and test LetsAssist 0.3.47
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.46` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.47` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -76,7 +76,8 @@ The suite verifies:
 - Windows Media Foundation hardware H.264 encoder enumeration and activation by output type, including
   `IMFActivate` ABI, asynchronous-attribute inspection/unlock, shutdown, activation-object release,
   `IMFMediaEventGenerator` discovery, a nonblocking event-queue probe, and a zero-device-safe software
-  fallback;
+  fallback; the isolated stream-readiness gate configures 1280x720 NV12/H.264 and requires `NeedInput`
+  from every enumerated hardware transform;
 - opaque 24-bit Windows cursor composition for every advertised cursor shape on white and black
   backgrounds, preventing monochrome mask operations from corrupting preview alpha;
 - durable assisted-screen cursor-overlay painting for every advertised system cursor, including the
@@ -368,7 +369,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.46 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.47 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -380,7 +381,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.46 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.47 QUIC development'
 ```
 
 ## Current limitations

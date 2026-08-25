@@ -31,6 +31,7 @@ var
   HardwareEncoderActivatedCount: DWORD;
   HardwareEncoderAsyncCount: DWORD;
   HardwareEncoderEventDrivenCount: DWORD;
+  HardwareEncoderStreamingCount: DWORD;
   Attributes: IMFAttributes;
   InputStreams: DWORD;
   LowLatency: DWORD;
@@ -66,6 +67,13 @@ begin
     HardwareEncoderActivatedCount, '/', HardwareEncoderCount,
     ' activated, ', HardwareEncoderAsyncCount, ' asynchronous, ',
     HardwareEncoderEventDrivenCount, ' event-driven');
+  Check(TryProbeHardwareH264EncoderStreaming(HardwareEncoderCount,
+    HardwareEncoderStreamingCount, DiscoveryError), DiscoveryError);
+  Check(HardwareEncoderStreamingCount = HardwareEncoderCount,
+    'A hardware H.264 encoder did not enter its NeedInput streaming state');
+  WriteLn('Hardware H.264 encoder streaming readiness: ',
+    HardwareEncoderStreamingCount, '/', HardwareEncoderCount,
+    ' reached NeedInput');
 
   MediaFoundationStarted := False;
   ComStatus := CoInitializeEx(nil, COINIT_MULTITHREADED);

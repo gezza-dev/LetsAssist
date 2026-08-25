@@ -13,6 +13,8 @@ function TryDiscoverHardwareH264Encoders(out ACount: DWORD;
 function TryProbeHardwareH264Encoders(out AEnumeratedCount,
   AActivatedCount, AAsyncCount, AEventDrivenCount: DWORD;
   out AError: string): Boolean;
+function TryProbeHardwareH264EncoderStreaming(out AEnumeratedCount,
+  AStreamingCount: DWORD; out AError: string): Boolean;
 
 implementation
 
@@ -20,6 +22,77 @@ uses
   ActiveX,
   MediaFoundationMinimal,
   SysUtils;
+
+const
+  PROBE_WIDTH = 1280;
+  PROBE_HEIGHT = 720;
+  PROBE_FRAME_RATE = 30;
+  PROBE_BITRATE = 2000000;
+  MFVideoInterlace_Progressive = 2;
+
+function ConfigureProbeMediaTypes(const ATransform: IMFTransform;
+  out AError: string): Boolean;
+var
+  InputType: IMFMediaType;
+  OutputType: IMFMediaType;
+  Status: HRESULT;
+begin
+  Result := False;
+  Status := MFCreateMediaType(OutputType);
+  if Status >= 0 then
+    Status := OutputType.SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+  if Status >= 0 then
+    Status := OutputType.SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
+  if Status >= 0 then
+    Status := OutputType.SetUINT32(MF_MT_AVG_BITRATE, PROBE_BITRATE);
+  if Status >= 0 then
+    Status := OutputType.SetUINT32(MF_MT_INTERLACE_MODE,
+      MFVideoInterlace_Progressive);
+  if Status >= 0 then
+    Status := OutputType.SetUINT64(MF_MT_FRAME_SIZE,
+      PackRatio(PROBE_WIDTH, PROBE_HEIGHT));
+  if Status >= 0 then
+    Status := OutputType.SetUINT64(MF_MT_FRAME_RATE,
+      PackRatio(PROBE_FRAME_RATE, 1));
+  if Status >= 0 then
+    Status := OutputType.SetUINT64(MF_MT_PIXEL_ASPECT_RATIO, PackRatio(1, 1));
+  if Status >= 0 then
+    Status := ATransform.SetOutputType(0, OutputType, 0);
+  if Status < 0 then
+  begin
+    AError := Format('hardware H.264 output-type configuration failed: 0x%.8x',
+      [Cardinal(Status)]);
+    Exit;
+  end;
+
+  Status := MFCreateMediaType(InputType);
+  if Status >= 0 then
+    Status := InputType.SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+  if Status >= 0 then
+    Status := InputType.SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+  if Status >= 0 then
+    Status := InputType.SetUINT32(MF_MT_INTERLACE_MODE,
+      MFVideoInterlace_Progressive);
+  if Status >= 0 then
+    Status := InputType.SetUINT64(MF_MT_FRAME_SIZE,
+      PackRatio(PROBE_WIDTH, PROBE_HEIGHT));
+  if Status >= 0 then
+    Status := InputType.SetUINT64(MF_MT_FRAME_RATE,
+      PackRatio(PROBE_FRAME_RATE, 1));
+  if Status >= 0 then
+    Status := InputType.SetUINT64(MF_MT_PIXEL_ASPECT_RATIO, PackRatio(1, 1));
+  if Status >= 0 then
+    Status := InputType.SetUINT32(MF_MT_DEFAULT_STRIDE, PROBE_WIDTH);
+  if Status >= 0 then
+    Status := ATransform.SetInputType(0, InputType, 0);
+  if Status < 0 then
+  begin
+    AError := Format('hardware NV12 input-type configuration failed: 0x%.8x',
+      [Cardinal(Status)]);
+    Exit;
+  end;
+  Result := True;
+end;
 
 procedure ReleaseActivateArray(AArray: Pointer; ACount: DWORD);
 var
@@ -229,6 +302,176 @@ begin
             Inc(AEventDrivenCount);
           end;
         finally
+          MediaEvent := nil;
+          EventGenerator := nil;
+          Attributes := nil;
+          Transform := nil;
+          Activate.ShutdownObject;
+          Activate := nil;
+        end;
+      end;
+    Result := True;
+  finally
+    ReleaseActivateArray(ActivateArray, AEnumeratedCount);
+    if MediaFoundationStarted then
+      MFShutdown;
+    if ComInitialized then
+      CoUninitialize;
+  end;
+end;
+
+function TryProbeHardwareH264EncoderStreaming(out AEnumeratedCount,
+  AStreamingCount: DWORD; out AError: string): Boolean;
+var
+  Activate: IMFActivate;
+  ActivateArray: Pointer;
+  ActivatePointer: Pointer;
+  Attributes: IMFAttributes;
+  ComInitialized: Boolean;
+  ComStatus: HRESULT;
+  Deadline: QWord;
+  EncoderIndex: DWORD;
+  EventGenerator: IMFMediaEventGenerator;
+  EventType: DWORD;
+  MediaEvent: IMFMediaEvent;
+  MediaFoundationStarted: Boolean;
+  OutputType: TMftRegisterTypeInfo;
+  Status: HRESULT;
+  Transform: IMFTransform;
+  TransformPointer: Pointer;
+begin
+  Result := False;
+  AEnumeratedCount := 0;
+  AStreamingCount := 0;
+  AError := '';
+  ActivateArray := nil;
+  ComInitialized := False;
+  MediaFoundationStarted := False;
+  ComStatus := CoInitializeEx(nil, COINIT_MULTITHREADED);
+  if ComStatus >= 0 then
+    ComInitialized := True
+  else if Cardinal(ComStatus) <> Cardinal(RPC_E_CHANGED_MODE) then
+  begin
+    AError := Format('COM initialization failed: 0x%.8x',
+      [Cardinal(ComStatus)]);
+    Exit;
+  end;
+  try
+    Status := MFStartup(MF_VERSION, MFSTARTUP_FULL);
+    if Status < 0 then
+    begin
+      AError := Format('Media Foundation startup failed: 0x%.8x',
+        [Cardinal(Status)]);
+      Exit;
+    end;
+    MediaFoundationStarted := True;
+    OutputType.MajorType := MFMediaType_Video;
+    OutputType.Subtype := MFVideoFormat_H264;
+    Status := MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
+      MFT_ENUM_FLAG_HARDWARE or MFT_ENUM_FLAG_SORTANDFILTER,
+      nil, @OutputType, ActivateArray, AEnumeratedCount);
+    if Status < 0 then
+    begin
+      AError := Format('Hardware H.264 encoder enumeration failed: 0x%.8x',
+        [Cardinal(Status)]);
+      Exit;
+    end;
+    if AEnumeratedCount > 0 then
+      for EncoderIndex := 0 to AEnumeratedCount - 1 do
+      begin
+        ActivatePointer := PPointer(PtrUInt(ActivateArray) +
+          (PtrUInt(EncoderIndex) * SizeOf(Pointer)))^;
+        if ActivatePointer = nil then
+        begin
+          AError := Format('Hardware H.264 activation object %d is nil',
+            [EncoderIndex]);
+          Exit;
+        end;
+        Pointer(Activate) := ActivatePointer;
+        Activate._AddRef;
+        TransformPointer := nil;
+        Attributes := nil;
+        EventGenerator := nil;
+        MediaEvent := nil;
+        Transform := nil;
+        try
+          Status := Activate.ActivateObject(IMFTransform, TransformPointer);
+          if Status < 0 then
+          begin
+            AError := Format('Hardware H.264 encoder %d activation failed: 0x%.8x',
+              [EncoderIndex, Cardinal(Status)]);
+            Exit;
+          end;
+          Pointer(Transform) := TransformPointer;
+          Status := Transform.GetAttributes(Attributes);
+          if Status >= 0 then
+            Status := Attributes.SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, 1);
+          if Status >= 0 then
+            Status := Attributes.SetUINT32(MF_LOW_LATENCY, 1);
+          if Status < 0 then
+          begin
+            AError := Format('Hardware H.264 encoder %d setup failed: 0x%.8x',
+              [EncoderIndex, Cardinal(Status)]);
+            Exit;
+          end;
+          if not ConfigureProbeMediaTypes(Transform, AError) then
+          begin
+            AError := Format('Hardware H.264 encoder %d %s',
+              [EncoderIndex, AError]);
+            Exit;
+          end;
+          Status := Transform.QueryInterface(IMFMediaEventGenerator,
+            EventGenerator);
+          if Status >= 0 then
+            Status := Transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+          if Status >= 0 then
+            Status := Transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+          if Status < 0 then
+          begin
+            AError := Format('Hardware H.264 encoder %d stream start failed: 0x%.8x',
+              [EncoderIndex, Cardinal(Status)]);
+            Exit;
+          end;
+          Deadline := GetTickCount64 + 2000;
+          repeat
+            Status := EventGenerator.GetEvent(MF_EVENT_FLAG_NO_WAIT, MediaEvent);
+            if Status >= 0 then
+            begin
+              EventType := ME_TRANSFORM_UNKNOWN;
+              Status := MediaEvent.GetType(EventType);
+              MediaEvent := nil;
+              if Status < 0 then
+                Break;
+              if EventType = ME_TRANSFORM_NEED_INPUT then
+              begin
+                Inc(AStreamingCount);
+                Break;
+              end;
+            end
+            else if not IsMediaFoundationResult(Status,
+              MF_E_NO_EVENTS_AVAILABLE_VALUE) then
+              Break
+            else
+              Sleep(1);
+          until GetTickCount64 >= Deadline;
+          if AStreamingCount <> EncoderIndex + 1 then
+          begin
+            if IsMediaFoundationResult(Status, MF_E_NO_EVENTS_AVAILABLE_VALUE) then
+              AError := Format(
+                'Hardware H.264 encoder %d produced no NeedInput event within 2000 ms',
+                [EncoderIndex])
+            else
+              AError := Format(
+                'Hardware H.264 encoder %d event wait failed: 0x%.8x',
+                [EncoderIndex, Cardinal(Status)]);
+            Exit;
+          end;
+        finally
+          if Assigned(Transform) then
+          begin
+            Transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            Transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+          end;
           MediaEvent := nil;
           EventGenerator := nil;
           Attributes := nil;
