@@ -296,6 +296,44 @@ begin
   end;
 end;
 
+procedure TestResolutionAdaptation;
+var
+  Controller: TVideoResolutionAdaptationController;
+  Height: Cardinal;
+  Statistics: TVideoResolutionAdaptationStatistics;
+  Width: Cardinal;
+begin
+  Controller := TVideoResolutionAdaptationController.Create(
+    1280, 720, 2000000);
+  try
+    Check(not Controller.Observe(1500000, Width, Height) and
+      (Width = 1280) and (Height = 720),
+      'Adaptive resolution reduced above its threshold');
+    Check(Controller.Observe(1200000, Width, Height) and
+      (Width = 960) and (Height = 528),
+      'Adaptive resolution did not enter its reduced tier');
+    Check(not Controller.Observe(1500000, Width, Height),
+      'Adaptive resolution recovered without hysteresis');
+    Check(Controller.Observe(1800000, Width, Height) and
+      (Width = 1280) and (Height = 720),
+      'Adaptive resolution did not recover its full tier');
+    Check(Controller.Observe(700000, Width, Height) and
+      (Width = 640) and (Height = 352),
+      'Adaptive resolution did not enter its minimum tier');
+    Check(Controller.Observe(1200000, Width, Height) and
+      (Width = 960) and (Height = 528),
+      'Adaptive resolution did not recover one tier at a time');
+    Statistics := Controller.Statistics;
+    Check((Statistics.CurrentLevel = vralReduced) and
+      (Statistics.Reductions = 2) and (Statistics.Recoveries = 2) and
+      (Statistics.CurrentMaximumWidth = 960) and
+      (Statistics.CurrentMaximumHeight = 528),
+      'Adaptive resolution statistics are invalid');
+  finally
+    Controller.Free;
+  end;
+end;
+
 procedure TestPipeline;
 var
   Collector: TPacketCollector;
@@ -483,6 +521,62 @@ begin
       (Statistics.BitrateReconfigurations = 1) and
       (Collector.FFramePackets = 2),
       'Adaptive pipeline bitrate reconfiguration statistics are invalid');
+  finally
+    ClearCaptureFrame(Frame);
+    PipelineInterface := nil;
+    Pipeline := nil;
+    ConfigurationSink := nil;
+    CollectorInterface := nil;
+    Encoder := nil;
+  end;
+end;
+
+procedure TestAdaptiveResolutionReconfiguration;
+var
+  Collector: TPacketCollector;
+  CollectorInterface: IEncodedVideoPacketSink;
+  ConfigurationCollector: TConfigurationCollector;
+  ConfigurationSink: IVideoEncoderConfigurationSink;
+  Encoder: IVideoEncoder;
+  Frame: TCaptureFrame;
+  Pipeline: TAdaptiveVideoEncodingPipeline;
+  PipelineInterface: ICaptureFrameSink;
+  Statistics: TVideoEncodingStatistics;
+begin
+  Encoder := TDeterministicEncoder.Create;
+  Collector := TPacketCollector.Create;
+  CollectorInterface := Collector;
+  ConfigurationCollector := TConfigurationCollector.Create;
+  ConfigurationSink := ConfigurationCollector;
+  Pipeline := TAdaptiveVideoEncodingPipeline.Create(Encoder,
+    ConfigurationSink, CollectorInterface, 10, 2000000, 1280, 720);
+  PipelineInterface := Pipeline;
+  Frame := Default(TCaptureFrame);
+  try
+    Frame.Width := 1920;
+    Frame.Height := 1080;
+    Frame.Stride := Frame.Width * 4;
+    Frame.PixelFormat := cpfBgra32;
+    Frame.TimestampMilliseconds := 1000;
+    SetLength(Frame.Pixels, QWord(Frame.Stride) * Frame.Height);
+    PipelineInterface.ConsumeFrame(Frame);
+    Check((ConfigurationCollector.Configuration.Width = 1280) and
+      (ConfigurationCollector.Configuration.Height = 720),
+      'Adaptive pipeline initial resolution is invalid');
+    Pipeline.RequestMaximumDimensions(960, 528);
+    Frame.TimestampMilliseconds := 1100;
+    PipelineInterface.ConsumeFrame(Frame);
+    Statistics := Pipeline.Statistics;
+    Check((ConfigurationCollector.Count = 2) and
+      (ConfigurationCollector.Configuration.Width = 928) and
+      (ConfigurationCollector.Configuration.Height = 528),
+      'Adaptive pipeline did not send its reduced configuration');
+    Check((Statistics.ConfiguredWidth = 928) and
+      (Statistics.ConfiguredHeight = 528) and
+      (Statistics.ResolutionReconfigurations = 1) and
+      (Statistics.BitrateReconfigurations = 0) and
+      (Collector.FFramePackets = 2) and (Collector.FKeyFrames = 2),
+      'Adaptive pipeline resolution reconfiguration is invalid');
   finally
     ClearCaptureFrame(Frame);
     PipelineInterface := nil;
@@ -762,10 +856,12 @@ begin
     TestVideoQualityProfiles;
     TestVideoRateStatistics;
     TestBitrateAdaptation;
+    TestResolutionAdaptation;
     TestPipeline;
     TestAdaptiveDownscale;
     TestDataSaverDownscale;
     TestAdaptiveBitrateReconfiguration;
+    TestAdaptiveResolutionReconfiguration;
     TestAdaptiveKeyFrameRequest;
     TestAutomaticVideoRecovery;
     TestBackpressureLatestCapture;

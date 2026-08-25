@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.37
+# Build and test LetsAssist 0.3.38
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.37` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.38` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -86,6 +86,8 @@ The suite verifies:
 - congestion pacing transitions and hysteresis below the hard QUIC backpressure limit;
 - adaptive-bitrate reduction/recovery hysteresis, repeatable video configuration framing, and real
   Media Foundation encode/decode continuation after an in-stream bitrate change;
+- adaptive-resolution full/reduced/minimum tiers, hysteresis, aligned aspect-preserving scaling,
+  configuration sequencing, and recovery key frames;
 - content-free video session summaries on sender and receiver shutdown;
 - authenticated key-frame request gating, forced unchanged-frame refresh, and encoder restart with
   preserved configuration;
@@ -301,13 +303,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    summary must report at least one automatic request and the receiver request/refresh counts must
    match. If the network adapter cannot be interrupted safely, retain both peer logs and report that
    this recovery branch was not manually exercised.
+34. Start a Balanced session and exercise static and moving desktop content for at least 30 seconds.
+   On an uncongested LAN, receiver telemetry should remain at the source-limited profile resolution
+   with `0 changes`; no `Video resolution limit adapted` entry is expected. Confirm readable preview,
+   correct aspect ratio, remote input coordinates, cursor, clipboard, heartbeat, manual key-frame
+   request, and clean disconnect. The sender summary must include `resolution changes 0`. Forced tier
+   transitions, hysteresis, and configuration ordering are covered by automated tests; do not disrupt
+   the LAN solely to force a resolution reduction.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.37 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.38 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -319,7 +328,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.37 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.38 QUIC development'
 ```
 
 ## Current limitations
@@ -337,8 +346,8 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.37 QUIC development'
 - Screen video is primary-monitor only and uses software H.264 with preserved aspect ratio. The
   receiver can select fixed Quality, Balanced, or Data-saver resolution/FPS/bitrate targets before
   listening; activity and congestion can reduce the active capture rate down to 2 FPS. Sustained
-  congestion also reduces the selected target bitrate with bounded recovery; resolution adaptation,
-  monitor selection, and a hardware encoder remain future work. The local capture probe never sends
+  congestion also reduces the selected target bitrate and resolution with bounded recovery; monitor
+  selection and a hardware encoder remain future work. The local capture probe never sends
   pixels.
 - Remote input currently uses the reliable ordered control stream, targets the primary monitor, and
   supports a bounded HID keyboard subset. UAC/secure desktop, layouts, multi-monitor input, horizontal

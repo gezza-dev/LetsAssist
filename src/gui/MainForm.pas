@@ -232,6 +232,7 @@ type
     FVideoFirstFrameLogged: Boolean;
     FVideoReceivePipeline: TSessionVideoReceivePipeline;
     FVideoRecoveryController: TVideoRecoveryController;
+    FVideoResolutionController: TVideoResolutionAdaptationController;
     FVideoRateSnapshot: TVideoRateSnapshot;
     FVideoRateSnapshotValid: Boolean;
     FVideoStartTick: QWord;
@@ -488,7 +489,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.37 ready; automatic video recovery loaded');
+      'LetsAssist 0.3.38 ready; adaptive video resolution loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -1208,6 +1209,9 @@ begin
     FVideoBitrateController := TVideoBitrateAdaptationController.Create(
       Profile.TargetBitrateBitsPerSecond,
       Max(300000, Profile.TargetBitrateBitsPerSecond div 4));
+    FVideoResolutionController := TVideoResolutionAdaptationController.Create(
+      Profile.MaxWidth, Profile.MaxHeight,
+      Profile.TargetBitrateBitsPerSecond);
     FVideoLastBackpressureDropped := 0;
     FVideoBackpressureSink := TBackpressureVideoFrameSink.Create(
       FVideoEncodingPipeline, @FSession.PendingVideoBytes,
@@ -1281,7 +1285,7 @@ begin
       Log(llInfo, Format('Video session summary: duration %d ms, captured %d, '
         + 'encoded %d, payload %d KiB, max encode %d ms, max QUIC pending %d '
         + 'bytes, duplicate/backpressure drops %d/%d, bitrate changes %d, '
-        + 'key-frame requests/refreshes %d/%d',
+        + 'resolution changes %d, key-frame requests/refreshes %d/%d',
         [DurationMilliseconds, Statistics.FramesCaptured,
         EncodingStatistics.FramesSubmitted,
         EncodingStatistics.BytesProduced div 1024,
@@ -1290,6 +1294,7 @@ begin
         ChangeStatistics.DuplicateFramesDropped,
         BackpressureStatistics.FramesDropped,
         EncodingStatistics.BitrateReconfigurations,
+        EncodingStatistics.ResolutionReconfigurations,
         EncodingStatistics.KeyFrameRequests,
         EncodingStatistics.KeyFrameReconfigurations]));
     end;
@@ -1331,6 +1336,7 @@ begin
   FVideoChangeSink := nil;
   FVideoBackpressureSink := nil;
   FreeAndNil(FVideoBitrateController);
+  FreeAndNil(FVideoResolutionController);
   FVideoLastBackpressureDropped := 0;
   FVideoEncodingPipeline := nil;
   FVideoConfigurationSink := nil;
@@ -1669,12 +1675,15 @@ var
   LatestFrameStatistics: TLatestVideoFrameStatistics;
   DroppedFramesSinceLastSample: QWord;
   NewTargetBitrate: Cardinal;
+  NewMaximumHeight: Cardinal;
+  NewMaximumWidth: Cardinal;
   NowTick: QWord;
   PacingState: string;
   ProcessResourceSnapshot: TProcessResourceSnapshot;
   ProcessResourceStatistics: TProcessResourceStatistics;
   RateSnapshot: TVideoRateSnapshot;
   RateStatistics: TVideoRateStatistics;
+  ResolutionStatistics: TVideoResolutionAdaptationStatistics;
   VideoStatistics: TCaptureWorkerStatistics;
 begin
   DrainUiEvents;
@@ -1794,13 +1803,16 @@ begin
         PacingState := 'active';
       Log(llInfo, Format('Video latency: encode %d ms (max %d), ' +
         'QUIC unacknowledged %d bytes, target %d bit/s (%d changes), ' +
-        'capture pacing %d ms (%s), ' +
+        'resolution %dx%d (%d changes), capture pacing %d ms (%s), ' +
         'network pacing %s, duplicate/stale captures dropped %d/%d',
         [EncodingStatistics.LastEncodeLatencyMilliseconds,
         EncodingStatistics.MaximumEncodeLatencyMilliseconds,
         FSession.PendingVideoBytes,
         EncodingStatistics.TargetBitrateBitsPerSecond,
         EncodingStatistics.BitrateReconfigurations,
+        EncodingStatistics.ConfiguredWidth,
+        EncodingStatistics.ConfiguredHeight,
+        EncodingStatistics.ResolutionReconfigurations,
         VideoStatistics.CurrentFrameIntervalMilliseconds,
         PacingState,
         VideoCongestionLevelName(ChangeStatistics.CongestionLevel),
@@ -1827,6 +1839,23 @@ begin
             NewTargetBitrate,
             VideoCongestionLevelName(ChangeStatistics.CongestionLevel),
             DroppedFramesSinceLastSample]));
+          if Assigned(FVideoResolutionController) then
+          begin
+            ResolutionStatistics := FVideoResolutionController.Statistics;
+            if FVideoResolutionController.Observe(NewTargetBitrate,
+              NewMaximumWidth, NewMaximumHeight) then
+            begin
+              FVideoEncodingPipeline.RequestMaximumDimensions(
+                NewMaximumWidth, NewMaximumHeight);
+              Log(llInfo, Format('Video resolution limit adapted: %dx%d -> '
+                + '%dx%d (%s)',
+                [ResolutionStatistics.CurrentMaximumWidth,
+                ResolutionStatistics.CurrentMaximumHeight,
+                NewMaximumWidth, NewMaximumHeight,
+                VideoResolutionAdaptationLevelName(
+                FVideoResolutionController.Statistics.CurrentLevel)]));
+            end;
+          end;
         end;
         FVideoLastBackpressureDropped :=
           BackpressureStatistics.FramesDropped;

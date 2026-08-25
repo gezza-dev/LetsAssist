@@ -92,6 +92,38 @@ type
     function Statistics: TVideoBitrateAdaptationStatistics;
   end;
 
+  TVideoResolutionAdaptationLevel = (
+    vralFull,
+    vralReduced,
+    vralMinimum
+  );
+
+  TVideoResolutionAdaptationStatistics = record
+    CurrentLevel: TVideoResolutionAdaptationLevel;
+    CurrentMaximumWidth: Cardinal;
+    CurrentMaximumHeight: Cardinal;
+    Reductions: QWord;
+    Recoveries: QWord;
+  end;
+
+  TVideoResolutionAdaptationController = class
+  private
+    FCurrentLevel: TVideoResolutionAdaptationLevel;
+    FMaximumBitrateBitsPerSecond: Cardinal;
+    FMaximumHeight: Cardinal;
+    FMaximumWidth: Cardinal;
+    FRecoveries: QWord;
+    FReductions: QWord;
+    procedure DimensionsForLevel(ALevel: TVideoResolutionAdaptationLevel;
+      out AMaximumWidth, AMaximumHeight: Cardinal);
+  public
+    constructor Create(AMaximumWidth, AMaximumHeight,
+      AMaximumBitrateBitsPerSecond: Cardinal);
+    function Observe(ACurrentBitrateBitsPerSecond: Cardinal;
+      out AMaximumWidth, AMaximumHeight: Cardinal): Boolean;
+    function Statistics: TVideoResolutionAdaptationStatistics;
+  end;
+
   TDesktopChangeVideoFrameSink = class(TInterfacedObject,
     ICaptureFrameSink, ICaptureFrameSinkLifecycle, ICapturePacingPolicy)
   private
@@ -152,6 +184,7 @@ type
     BitrateReconfigurations: QWord;
     KeyFrameRequests: QWord;
     KeyFrameReconfigurations: QWord;
+    ResolutionReconfigurations: QWord;
   end;
 
   TBackpressureVideoFrameSink = class(TInterfacedObject,
@@ -206,6 +239,8 @@ type
     FLock: TRTLCriticalSection;
     FMaximumHeight: Cardinal;
     FMaximumWidth: Cardinal;
+    FRequestedMaximumHeight: Cardinal;
+    FRequestedMaximumWidth: Cardinal;
     FOutput: IEncodedVideoPacketSink;
     FStatistics: TVideoEncodingStatistics;
     FTargetBitrateBitsPerSecond: Cardinal;
@@ -225,6 +260,8 @@ type
     procedure Finish;
     function IsConfigured: Boolean;
     procedure RequestKeyFrame;
+    procedure RequestMaximumDimensions(AMaximumWidth,
+      AMaximumHeight: Cardinal);
     procedure RequestTargetBitrate(ATargetBitrateBitsPerSecond: Cardinal);
     function Statistics: TVideoEncodingStatistics;
   end;
@@ -232,6 +269,8 @@ type
 function CalculateVideoRateStatistics(const APrevious, ACurrent:
   TVideoRateSnapshot; out AStatistics: TVideoRateStatistics): Boolean;
 function VideoCongestionLevelName(ALevel: TVideoCongestionLevel): string;
+function VideoResolutionAdaptationLevelName(
+  ALevel: TVideoResolutionAdaptationLevel): string;
 function VideoQualityProfileName(AProfile: TVideoQualityProfile): string;
 function VideoQualityProfileConfiguration(AProfile: TVideoQualityProfile):
   TVideoProfileConfiguration;
@@ -284,6 +323,18 @@ begin
     vclClear: Result := 'clear';
     vclElevated: Result := 'elevated';
     vclSevere: Result := 'severe';
+  else
+    Result := 'unknown';
+  end;
+end;
+
+function VideoResolutionAdaptationLevelName(
+  ALevel: TVideoResolutionAdaptationLevel): string;
+begin
+  case ALevel of
+    vralFull: Result := 'full';
+    vralReduced: Result := 'reduced';
+    vralMinimum: Result := 'minimum';
   else
     Result := 'unknown';
   end;
@@ -416,6 +467,97 @@ begin
   Result.CurrentBitrateBitsPerSecond := FCurrentBitrateBitsPerSecond;
   Result.MinimumBitrateBitsPerSecond := FMinimumBitrateBitsPerSecond;
   Result.MaximumBitrateBitsPerSecond := FMaximumBitrateBitsPerSecond;
+  Result.Reductions := FReductions;
+  Result.Recoveries := FRecoveries;
+end;
+
+constructor TVideoResolutionAdaptationController.Create(AMaximumWidth,
+  AMaximumHeight, AMaximumBitrateBitsPerSecond: Cardinal);
+begin
+  inherited Create;
+  if (AMaximumWidth < VIDEO_DIMENSION_ALIGNMENT) or
+    (AMaximumHeight < VIDEO_DIMENSION_ALIGNMENT) or
+    ((AMaximumWidth mod VIDEO_DIMENSION_ALIGNMENT) <> 0) or
+    ((AMaximumHeight mod VIDEO_DIMENSION_ALIGNMENT) <> 0) then
+    raise EArgumentOutOfRangeException.Create(
+      'Adaptive resolution dimensions must be positive multiples of 16');
+  if AMaximumBitrateBitsPerSecond = 0 then
+    raise EArgumentOutOfRangeException.Create(
+      'Adaptive resolution maximum bitrate must be non-zero');
+  FMaximumWidth := AMaximumWidth;
+  FMaximumHeight := AMaximumHeight;
+  FMaximumBitrateBitsPerSecond := AMaximumBitrateBitsPerSecond;
+  FCurrentLevel := vralFull;
+end;
+
+procedure TVideoResolutionAdaptationController.DimensionsForLevel(
+  ALevel: TVideoResolutionAdaptationLevel; out AMaximumWidth,
+  AMaximumHeight: Cardinal);
+var
+  ScalePercent: Cardinal;
+begin
+  case ALevel of
+    vralReduced: ScalePercent := 75;
+    vralMinimum: ScalePercent := 50;
+  else
+    ScalePercent := 100;
+  end;
+  AMaximumWidth := Cardinal((QWord(FMaximumWidth) * ScalePercent) div 100);
+  AMaximumHeight := Cardinal((QWord(FMaximumHeight) * ScalePercent) div 100);
+  AMaximumWidth := AMaximumWidth and
+    not Cardinal(VIDEO_DIMENSION_ALIGNMENT - 1);
+  AMaximumHeight := AMaximumHeight and
+    not Cardinal(VIDEO_DIMENSION_ALIGNMENT - 1);
+  if AMaximumWidth < VIDEO_DIMENSION_ALIGNMENT then
+    AMaximumWidth := VIDEO_DIMENSION_ALIGNMENT;
+  if AMaximumHeight < VIDEO_DIMENSION_ALIGNMENT then
+    AMaximumHeight := VIDEO_DIMENSION_ALIGNMENT;
+end;
+
+function TVideoResolutionAdaptationController.Observe(
+  ACurrentBitrateBitsPerSecond: Cardinal; out AMaximumWidth,
+  AMaximumHeight: Cardinal): Boolean;
+var
+  NewLevel: TVideoResolutionAdaptationLevel;
+  RatioPercent: QWord;
+begin
+  RatioPercent := (QWord(ACurrentBitrateBitsPerSecond) * 100) div
+    FMaximumBitrateBitsPerSecond;
+  NewLevel := FCurrentLevel;
+  case FCurrentLevel of
+    vralFull:
+      if RatioPercent <= 35 then
+        NewLevel := vralMinimum
+      else if RatioPercent <= 60 then
+        NewLevel := vralReduced;
+    vralReduced:
+      if RatioPercent <= 35 then
+        NewLevel := vralMinimum
+      else if RatioPercent >= 85 then
+        NewLevel := vralFull;
+    vralMinimum:
+      if RatioPercent >= 55 then
+        NewLevel := vralReduced;
+  end;
+  Result := NewLevel <> FCurrentLevel;
+  if Result then
+  begin
+    if NewLevel > FCurrentLevel then
+      Inc(FReductions)
+    else
+      Inc(FRecoveries);
+    FCurrentLevel := NewLevel;
+  end;
+  DimensionsForLevel(FCurrentLevel, AMaximumWidth, AMaximumHeight);
+end;
+
+function TVideoResolutionAdaptationController.Statistics:
+  TVideoResolutionAdaptationStatistics;
+begin
+  Result := Default(TVideoResolutionAdaptationStatistics);
+  Result.CurrentLevel := FCurrentLevel;
+  DimensionsForLevel(FCurrentLevel, Result.CurrentMaximumWidth,
+    Result.CurrentMaximumHeight);
   Result.Reductions := FReductions;
   Result.Recoveries := FRecoveries;
 end;
@@ -938,6 +1080,8 @@ begin
   FRequestedTargetBitrateBitsPerSecond := ATargetBitrateBitsPerSecond;
   FMaximumWidth := AMaximumWidth;
   FMaximumHeight := AMaximumHeight;
+  FRequestedMaximumWidth := AMaximumWidth;
+  FRequestedMaximumHeight := AMaximumHeight;
 end;
 
 destructor TAdaptiveVideoEncodingPipeline.Destroy;
@@ -963,35 +1107,46 @@ var
   Configuration: TVideoEncoderConfiguration;
   EncoderFrame: TCaptureFrame;
   KeyFrameRequested: Boolean;
+  RequestedMaximumHeight: Cardinal;
+  RequestedMaximumWidth: Cardinal;
   PacketSink: IEncodedVideoPacketSink;
   RequestedTargetBitrate: Cardinal;
   WasBitrateReconfiguration: Boolean;
   WasKeyFrameReconfiguration: Boolean;
+  WasResolutionReconfiguration: Boolean;
   UsesPreparedFrame: Boolean;
 begin
   if FFinished then
     raise EVideoEncoder.Create('Video encoding pipeline is already finished');
   EncoderFrame := Default(TCaptureFrame);
-  PrepareEncoderFrame(AFrame, FMaximumWidth, FMaximumHeight, EncoderFrame,
-    UsesPreparedFrame);
+  EnterCriticalSection(FLock);
   try
-    EnterCriticalSection(FLock);
-    try
-      RequestedTargetBitrate := FRequestedTargetBitrateBitsPerSecond;
-      KeyFrameRequested := FKeyFrameRequestPending;
-      FKeyFrameRequestPending := False;
-    finally
-      LeaveCriticalSection(FLock);
-    end;
+    RequestedTargetBitrate := FRequestedTargetBitrateBitsPerSecond;
+    RequestedMaximumWidth := FRequestedMaximumWidth;
+    RequestedMaximumHeight := FRequestedMaximumHeight;
+    KeyFrameRequested := FKeyFrameRequestPending;
+    FKeyFrameRequestPending := False;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  PrepareEncoderFrame(AFrame, RequestedMaximumWidth,
+    RequestedMaximumHeight, EncoderFrame, UsesPreparedFrame);
+  try
     WasBitrateReconfiguration := FConfigured and
       (RequestedTargetBitrate <> FTargetBitrateBitsPerSecond);
     WasKeyFrameReconfiguration := FConfigured and KeyFrameRequested;
-    if WasBitrateReconfiguration or WasKeyFrameReconfiguration then
+    WasResolutionReconfiguration := FConfigured and
+      ((RequestedMaximumWidth <> FMaximumWidth) or
+      (RequestedMaximumHeight <> FMaximumHeight));
+    if WasBitrateReconfiguration or WasKeyFrameReconfiguration or
+      WasResolutionReconfiguration then
     begin
       FEncoder.Reset;
       FConfigured := False;
     end;
     FTargetBitrateBitsPerSecond := RequestedTargetBitrate;
+    FMaximumWidth := RequestedMaximumWidth;
+    FMaximumHeight := RequestedMaximumHeight;
     if not FConfigured then
     begin
       if UsesPreparedFrame then
@@ -1014,6 +1169,8 @@ begin
             Inc(FStatistics.BitrateReconfigurations);
           if WasKeyFrameReconfiguration then
             Inc(FStatistics.KeyFrameReconfigurations);
+          if WasResolutionReconfiguration then
+            Inc(FStatistics.ResolutionReconfigurations);
         finally
           LeaveCriticalSection(FLock);
         end;
@@ -1110,6 +1267,27 @@ begin
         'Finished video pipeline cannot request a key frame');
     Inc(FStatistics.KeyFrameRequests);
     FKeyFrameRequestPending := True;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TAdaptiveVideoEncodingPipeline.RequestMaximumDimensions(
+  AMaximumWidth, AMaximumHeight: Cardinal);
+begin
+  if (AMaximumWidth < VIDEO_DIMENSION_ALIGNMENT) or
+    (AMaximumHeight < VIDEO_DIMENSION_ALIGNMENT) or
+    ((AMaximumWidth mod VIDEO_DIMENSION_ALIGNMENT) <> 0) or
+    ((AMaximumHeight mod VIDEO_DIMENSION_ALIGNMENT) <> 0) then
+    raise EArgumentOutOfRangeException.Create(
+      'Requested video dimensions must be positive multiples of 16');
+  EnterCriticalSection(FLock);
+  try
+    if FFinished then
+      raise EVideoEncoder.Create(
+        'Finished video pipeline cannot be reconfigured');
+    FRequestedMaximumWidth := AMaximumWidth;
+    FRequestedMaximumHeight := AMaximumHeight;
   finally
     LeaveCriticalSection(FLock);
   end;
