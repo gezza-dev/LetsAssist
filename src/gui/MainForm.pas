@@ -1317,10 +1317,10 @@ begin
     FVideoFirstFrameLogged := False;
     FVideoSubmissionLogged := False;
     Log(llInfo, Format(
-      'Screen video profile %s started at %d FPS (target %d bit/s, maximum %dx%d)',
+      'Screen video profile %s started at %d FPS (target %d bit/s, maximum %dx%d) using %s',
       [ProfileName, Profile.FramesPerSecond,
       Profile.TargetBitrateBitsPerSecond, Profile.MaxWidth,
-      Profile.MaxHeight]));
+      Profile.MaxHeight, FVideoEncoder.EncoderName]));
   except
     on E: Exception do
     begin

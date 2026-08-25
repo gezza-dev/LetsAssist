@@ -23,6 +23,9 @@ if (-not $applicationText.Contains('<dpiAwareness>PerMonitorV2, PerMonitor</dpiA
 if (-not $applicationText.Contains('Media Foundation hardware H.264 capability:')) {
     throw 'LetsAssist.exe does not contain the hardware H.264 capability diagnostic.'
 }
+if (-not $applicationText.Contains('Windows Media Foundation H.264 software encoder')) {
+    throw 'LetsAssist.exe does not contain the selected software encoder diagnostic.'
+}
 function Invoke-ApplicationStartup {
     $startedProcess = $null
     try {
