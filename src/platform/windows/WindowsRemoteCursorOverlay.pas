@@ -17,6 +17,7 @@ type
   private
     FCaptureExcluded: Boolean;
     FCursorHandle: HCURSOR;
+    FCursorShape: TRemoteCursorShape;
     FHandle: HWND;
     FVisible: Boolean;
     FTargetRegion: TCaptureRegion;
@@ -35,7 +36,8 @@ procedure CalculateRemoteCursorOverlayPosition(const AState: TRemoteCursorState;
   AScreenWidth, AScreenHeight, AHotspotX, AHotspotY: Integer;
   out AX, AY: Integer);
 function PaintRemoteCursorOverlaySurface(ADC: HDC; AWidth,
-  AHeight: Integer; ACursor: HCURSOR): Boolean;
+  AHeight: Integer; ACursor: HCURSOR;
+  AShape: TRemoteCursorShape): Boolean;
 function RemoteCursorOverlayColorKey: COLORREF;
 
 implementation
@@ -66,8 +68,41 @@ begin
   Result := OVERLAY_COLOR_KEY;
 end;
 
+procedure MakeIBeamHighContrast(ADC: HDC; AWidth, AHeight: Integer);
+var
+  CursorPixels: array of Boolean;
+  DeltaX: Integer;
+  DeltaY: Integer;
+  PixelIndex: Integer;
+  X: Integer;
+  Y: Integer;
+begin
+  SetLength(CursorPixels, AWidth * AHeight);
+  for Y := 0 to AHeight - 1 do
+    for X := 0 to AWidth - 1 do
+    begin
+      PixelIndex := (Y * AWidth) + X;
+      CursorPixels[PixelIndex] :=
+        GetPixel(ADC, X, Y) <> OVERLAY_COLOR_KEY;
+    end;
+  for Y := 0 to AHeight - 1 do
+    for X := 0 to AWidth - 1 do
+      if CursorPixels[(Y * AWidth) + X] then
+        for DeltaY := -1 to 1 do
+          for DeltaX := -1 to 1 do
+            if (X + DeltaX >= 0) and (X + DeltaX < AWidth) and
+              (Y + DeltaY >= 0) and (Y + DeltaY < AHeight) and
+              not CursorPixels[((Y + DeltaY) * AWidth) + X + DeltaX] then
+              SetPixel(ADC, X + DeltaX, Y + DeltaY, RGB(255, 255, 255));
+  for Y := 0 to AHeight - 1 do
+    for X := 0 to AWidth - 1 do
+      if CursorPixels[(Y * AWidth) + X] then
+        SetPixel(ADC, X, Y, RGB(0, 0, 0));
+end;
+
 function PaintRemoteCursorOverlaySurface(ADC: HDC; AWidth,
-  AHeight: Integer; ACursor: HCURSOR): Boolean;
+  AHeight: Integer; ACursor: HCURSOR;
+  AShape: TRemoteCursorShape): Boolean;
 var
   Brush: HBRUSH;
   WindowRect: TRect;
@@ -86,6 +121,8 @@ begin
     if FillRect(ADC, WindowRect, Brush) = 0 then
       Exit;
     Result := DrawIconEx(ADC, 0, 0, ACursor, 0, 0, 0, 0, DI_NORMAL);
+    if Result and (AShape = rcsIBeam) then
+      MakeIBeamHighContrast(ADC, AWidth, AHeight);
   finally
     DeleteObject(Brush);
   end;
@@ -210,7 +247,7 @@ begin
   if (ADC = 0) or not GetClientRect(FHandle, WindowRect) then
     Exit;
   PaintRemoteCursorOverlaySurface(ADC, WindowRect.Right - WindowRect.Left,
-    WindowRect.Bottom - WindowRect.Top, FCursorHandle);
+    WindowRect.Bottom - WindowRect.Top, FCursorHandle, FCursorShape);
 end;
 
 procedure TWindowsRemoteCursorOverlay.SetTargetRegion(
@@ -227,6 +264,7 @@ var
   Height: Integer;
   HotspotX: Integer;
   HotspotY: Integer;
+  NeedsRedraw: Boolean;
   PositionX: Integer;
   PositionY: Integer;
   ScreenHeight: Integer;
@@ -261,11 +299,15 @@ begin
     HotspotX, HotspotY, PositionX, PositionY);
   Inc(PositionX, FTargetRegion.Left);
   Inc(PositionY, FTargetRegion.Top);
+  NeedsRedraw := not FVisible or (FCursorHandle <> CursorHandle) or
+    (FCursorShape <> AState.Shape);
   FCursorHandle := CursorHandle;
+  FCursorShape := AState.Shape;
   SetWindowPos(FHandle, HWND_TOPMOST, PositionX, PositionY, Width, Height,
     SWP_NOACTIVATE or SWP_SHOWWINDOW);
-  RedrawWindow(FHandle, nil, 0, RDW_INVALIDATE or RDW_UPDATENOW or
-    RDW_NOERASE);
+  if NeedsRedraw then
+    RedrawWindow(FHandle, nil, 0, RDW_INVALIDATE or RDW_UPDATENOW or
+      RDW_NOERASE);
   FVisible := True;
 end;
 

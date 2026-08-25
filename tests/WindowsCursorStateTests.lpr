@@ -22,6 +22,7 @@ var
   Background: COLORREF;
   Bitmap: HBITMAP;
   ChangedPixels: Integer;
+  BlackPixels: Integer;
   MemoryDc: HDC;
   OldBitmap: HGDIOBJ;
   ScreenDc: HDC;
@@ -29,6 +30,7 @@ var
   Height: Integer;
   X: Integer;
   Y: Integer;
+  WhitePixels: Integer;
 begin
   Width := GetSystemMetrics(SM_CXCURSOR);
   Height := GetSystemMetrics(SM_CYCURSOR);
@@ -45,18 +47,33 @@ begin
       OldBitmap := SelectObject(MemoryDc, Bitmap);
       try
         Check(PaintRemoteCursorOverlaySurface(MemoryDc, Width, Height,
-          WindowsCursorHandle(AShape)),
+          WindowsCursorHandle(AShape), AShape),
           'Windows cursor overlay surface could not be painted');
         Background := RemoteCursorOverlayColorKey;
         ChangedPixels := 0;
+        BlackPixels := 0;
+        WhitePixels := 0;
         for Y := 0 to Height - 1 do
           for X := 0 to Width - 1 do
+          begin
             if GetPixel(MemoryDc, X, Y) <> Background then
               Inc(ChangedPixels);
+            if GetPixel(MemoryDc, X, Y) = RGB(0, 0, 0) then
+              Inc(BlackPixels);
+            if GetPixel(MemoryDc, X, Y) = RGB(255, 255, 255) then
+              Inc(WhitePixels);
+          end;
         Check(ChangedPixels > 0,
           'Windows cursor overlay surface contains no visible cursor pixels');
         Check(ChangedPixels < (Width * Height * 3) div 4,
           'Windows cursor overlay surface contains an opaque cursor rectangle');
+        if AShape = rcsIBeam then
+        begin
+          Check(BlackPixels > 0,
+            'Assisted-screen I-beam has no dark pixels for light backgrounds');
+          Check(WhitePixels > 0,
+            'Assisted-screen I-beam has no light outline for dark backgrounds');
+        end;
       finally
         SelectObject(MemoryDc, OldBitmap);
         DeleteObject(Bitmap);

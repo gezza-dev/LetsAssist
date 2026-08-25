@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.43
+# Build and test LetsAssist 0.3.44
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.43` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.44` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -79,6 +79,8 @@ The suite verifies:
   backgrounds, preventing monochrome mask operations from corrupting preview alpha;
 - durable assisted-screen cursor-overlay painting for every advertised system cursor, including the
   monochrome I-beam, over the transparent color-key surface;
+- assisted-screen I-beam contrast, requiring dark cursor pixels for light backgrounds and a light
+  outline for dark backgrounds;
 - bounded latest-decoded-frame replacement/take semantics and Lazarus preview startup;
 - independent C and Pascal ABI checks for the D3D11/DXGI structures and COM slots used;
 - Desktop Duplication staging/map capture, RDP-safe GDI capture, and deterministic fallback after
@@ -352,13 +354,19 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    disappears immediately, then confirm keyboard, clipboard, heartbeat, manual key-frame refresh,
    and clean disconnect. Retain both logs and a photo or screenshot of the assisted monitor with the
    I-beam visible.
+40. Start `0.3.44` and repeat the I-beam test in both a light text editor such as Notepad and a dark
+   text surface. On the assisted monitor, confirm that the cursor has a dark center on the light
+   surface and a thin light outline on the dark surface, remains visible while stationary, and does
+   not create a rectangle in the assistant preview. Confirm arrow, hand, input, clipboard, heartbeat,
+   manual key-frame refresh, control revocation, and clean disconnect. Retain both logs and one image
+   showing the assisted-screen I-beam over Notepad.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.43 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.44 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -370,7 +378,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.43 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.44 QUIC development'
 ```
 
 ## Current limitations
