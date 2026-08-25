@@ -57,6 +57,7 @@ type
     FramesForwarded: QWord;
     DuplicateFramesDropped: QWord;
     PeriodicRefreshFrames: QWord;
+    ForcedRefreshFrames: QWord;
     PacingTransitions: QWord;
     IdlePacingActive: Boolean;
     RecommendedFrameIntervalMilliseconds: Cardinal;
@@ -95,6 +96,7 @@ type
     ICaptureFrameSink, ICaptureFrameSinkLifecycle, ICapturePacingPolicy)
   private
     FActiveFrameIntervalMilliseconds: Cardinal;
+    FForceNextFrame: Boolean;
     FHasPreviousFrame: Boolean;
     FIdleAfterMilliseconds: Cardinal;
     FIdleFrameIntervalMilliseconds: Cardinal;
@@ -131,6 +133,7 @@ type
     procedure CaptureStarted;
     procedure CaptureStopping;
     procedure ConsumeFrame(const AFrame: TCaptureFrame);
+    procedure RequestRefreshFrame;
     function RecommendedFrameIntervalMilliseconds: Cardinal;
     function Statistics: TVideoChangeStatistics;
   end;
@@ -147,6 +150,8 @@ type
     MaximumEncodeLatencyMilliseconds: QWord;
     TargetBitrateBitsPerSecond: Cardinal;
     BitrateReconfigurations: QWord;
+    KeyFrameRequests: QWord;
+    KeyFrameReconfigurations: QWord;
   end;
 
   TBackpressureVideoFrameSink = class(TInterfacedObject,
@@ -205,6 +210,7 @@ type
     FStatistics: TVideoEncodingStatistics;
     FTargetBitrateBitsPerSecond: Cardinal;
     FRequestedTargetBitrateBitsPerSecond: Cardinal;
+    FKeyFrameRequestPending: Boolean;
   public
     constructor Create(const AEncoder: IVideoEncoder;
       const AConfigurationOutput: IVideoEncoderConfigurationSink;
@@ -218,6 +224,7 @@ type
     procedure CaptureStopping;
     procedure Finish;
     function IsConfigured: Boolean;
+    procedure RequestKeyFrame;
     procedure RequestTargetBitrate(ATargetBitrateBitsPerSecond: Cardinal);
     function Statistics: TVideoEncodingStatistics;
   end;
@@ -518,17 +525,20 @@ end;
 procedure TDesktopChangeVideoFrameSink.ConsumeFrame(
   const AFrame: TCaptureFrame);
 var
+  ForceFrame: Boolean;
   IsDuplicate: Boolean;
   IsPeriodicRefresh: Boolean;
 begin
   EnterCriticalSection(FLock);
   try
+    ForceFrame := FForceNextFrame;
+    FForceNextFrame := False;
     IsDuplicate := FrameMatchesPrevious(AFrame);
     IsPeriodicRefresh := IsDuplicate and
       (AFrame.TimestampMilliseconds >= FLastForwardedTimestampMilliseconds) and
       (AFrame.TimestampMilliseconds - FLastForwardedTimestampMilliseconds >=
         FMaximumSilenceMilliseconds);
-    if IsDuplicate and not IsPeriodicRefresh then
+    if IsDuplicate and not IsPeriodicRefresh and not ForceFrame then
     begin
       Inc(FStatistics.DuplicateFramesDropped);
       Exit;
@@ -538,6 +548,8 @@ begin
       RememberFrame(AFrame);
       FLastChangedTick := GetTickCount64;
     end
+    else if ForceFrame then
+      Inc(FStatistics.ForcedRefreshFrames)
     else
       Inc(FStatistics.PeriodicRefreshFrames);
     FLastForwardedTimestampMilliseconds := AFrame.TimestampMilliseconds;
@@ -546,6 +558,16 @@ begin
     LeaveCriticalSection(FLock);
   end;
   FOutput.ConsumeFrame(AFrame);
+end;
+
+procedure TDesktopChangeVideoFrameSink.RequestRefreshFrame;
+begin
+  EnterCriticalSection(FLock);
+  try
+    FForceNextFrame := True;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
 end;
 
 function TDesktopChangeVideoFrameSink.RecommendedFrameIntervalMilliseconds:
@@ -940,9 +962,11 @@ procedure TAdaptiveVideoEncodingPipeline.ConsumeFrame(
 var
   Configuration: TVideoEncoderConfiguration;
   EncoderFrame: TCaptureFrame;
+  KeyFrameRequested: Boolean;
   PacketSink: IEncodedVideoPacketSink;
   RequestedTargetBitrate: Cardinal;
-  WasReconfiguration: Boolean;
+  WasBitrateReconfiguration: Boolean;
+  WasKeyFrameReconfiguration: Boolean;
   UsesPreparedFrame: Boolean;
 begin
   if FFinished then
@@ -954,12 +978,15 @@ begin
     EnterCriticalSection(FLock);
     try
       RequestedTargetBitrate := FRequestedTargetBitrateBitsPerSecond;
+      KeyFrameRequested := FKeyFrameRequestPending;
+      FKeyFrameRequestPending := False;
     finally
       LeaveCriticalSection(FLock);
     end;
-    WasReconfiguration := FConfigured and
+    WasBitrateReconfiguration := FConfigured and
       (RequestedTargetBitrate <> FTargetBitrateBitsPerSecond);
-    if WasReconfiguration then
+    WasKeyFrameReconfiguration := FConfigured and KeyFrameRequested;
+    if WasBitrateReconfiguration or WasKeyFrameReconfiguration then
     begin
       FEncoder.Reset;
       FConfigured := False;
@@ -983,8 +1010,10 @@ begin
           FStatistics.ConfiguredHeight := Configuration.Height;
           FStatistics.TargetBitrateBitsPerSecond :=
             Configuration.TargetBitrateBitsPerSecond;
-          if WasReconfiguration then
+          if WasBitrateReconfiguration then
             Inc(FStatistics.BitrateReconfigurations);
+          if WasKeyFrameReconfiguration then
+            Inc(FStatistics.KeyFrameReconfigurations);
         finally
           LeaveCriticalSection(FLock);
         end;
@@ -1070,6 +1099,20 @@ end;
 function TAdaptiveVideoEncodingPipeline.IsConfigured: Boolean;
 begin
   Result := FConfigured;
+end;
+
+procedure TAdaptiveVideoEncodingPipeline.RequestKeyFrame;
+begin
+  EnterCriticalSection(FLock);
+  try
+    if FFinished then
+      raise EVideoEncoder.Create(
+        'Finished video pipeline cannot request a key frame');
+    Inc(FStatistics.KeyFrameRequests);
+    FKeyFrameRequestPending := True;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
 end;
 
 procedure TAdaptiveVideoEncodingPipeline.RequestTargetBitrate(

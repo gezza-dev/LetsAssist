@@ -58,6 +58,7 @@ type
     FInputSequenceValidator: TInputSequenceValidator;
     FHeartbeat: THeartbeatTracker;
     FLocalCapabilities: TSessionCapabilities;
+    FLocalVideoReceiveReady: Boolean;
     FLocalNonce: TBytes;
     FLocalName: UTF8String;
     FNextInputSequence: QWord;
@@ -117,6 +118,7 @@ type
     procedure SendClipboardText(const AText: UTF8String);
     procedure SendRemoteCursorState(const AState: TRemoteCursorState);
     procedure AnnounceVideoReceiveReady;
+    procedure RequestVideoKeyFrame;
     procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
     procedure StartVideoSend;
     procedure SendVideo(const AData: TBytes);
@@ -233,6 +235,7 @@ begin
   SecureClearBytes(FLocalNonce);
   SecureClearBytes(FPeerNonce);
   FLocalCapabilities := 0;
+  FLocalVideoReceiveReady := False;
   FPeerCapabilities := 0;
   FPeerCapabilitiesReceived := False;
   FPeerHelloReceived := False;
@@ -683,8 +686,24 @@ begin
     ((FPeerCapabilities and LETSASSIST_CAPABILITY_SCREEN_CAPTURE) = 0) then
     raise Exception.Create(
       'Video receive requires negotiated support and a ready assistant session');
+  if FLocalVideoReceiveReady then
+    raise Exception.Create('Video receive readiness was already announced');
+  FLocalVideoReceiveReady := True;
   NotifyMessage(mtVideoReceiveReady, 'Local video decoder is ready');
   FTransport.Send(EncodeVideoControlMessage(mtVideoReceiveReady));
+end;
+
+procedure TSessionController.RequestVideoKeyFrame;
+begin
+  if (FState <> ssReady) or (FRole <> arAssistant) or
+    not FLocalVideoReceiveReady or
+    ((FLocalCapabilities and LETSASSIST_CAPABILITY_SCREEN_VIEW) = 0) or
+    ((FPeerCapabilities and LETSASSIST_CAPABILITY_SCREEN_CAPTURE) = 0) then
+    raise Exception.Create(
+      'Video key-frame request requires an active assistant video receiver');
+  NotifyMessage(mtVideoKeyFrameRequest,
+    'Local assistant requested a fresh video key frame');
+  FTransport.Send(EncodeVideoControlMessage(mtVideoKeyFrameRequest));
 end;
 
 procedure TSessionController.HandleFrame(const AFrame: TProtocolFrame);
@@ -876,6 +895,17 @@ begin
         FPeerVideoReceiveReady := True;
         NotifyMessage(mtVideoReceiveReady,
           'Assistant video decoder is ready');
+      end;
+    mtVideoKeyFrameRequest:
+      begin
+        if (FRole <> arReceiver) or (FState <> ssReady) or
+          not FPeerVideoReceiveReady or
+          ((FLocalCapabilities and LETSASSIST_CAPABILITY_SCREEN_CAPTURE) = 0) or
+          ((FPeerCapabilities and LETSASSIST_CAPABILITY_SCREEN_VIEW) = 0) then
+          raise EProtocolError.Create('Unexpected video key-frame request');
+        DecodeVideoControlMessage(AFrame);
+        NotifyMessage(mtVideoKeyFrameRequest,
+          'Assistant requested a fresh video key frame');
       end;
     mtControlRequest:
       begin

@@ -39,6 +39,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-21 | 0.3.32 | Passed | Process CPU and memory telemetry on both peers, stable memory use, responsive Balanced video, bounded queues, control, heartbeat, and clean disconnect |
 | 2026-08-24 | 0.3.33 | Passed | Automatic bitrate adaptation remained stable on LAN, video/control/cursor/clipboard/heartbeat remained responsive, and both peers disconnected cleanly |
 | 2026-08-24 | 0.3.34 | Passed with diagnostic issue | Functional session summaries were present, but the assistant duration was zero and cleanup emitted a second empty summary |
+| 2026-08-24 | 0.3.35 | Passed | Exactly one summary per peer, aligned nonzero durations, 98/98 decoded/displayed frames, no stale replacement, and clean disconnect |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -199,3 +200,7 @@ session was functionally successful and the receiver summary was correct, but lo
 the assistant clock was never started and that a repeated cleanup call emitted a second empty
 summary. Baseline `0.3.35` starts the assistant clock with its receive pipeline and emits a summary
 only while a video session clock is active.
+
+The reviewed `0.3.35` peer logs confirmed exactly one content-free summary on each peer, aligned
+durations of 31.141 and 31.140 seconds, 98 encoded frames received and displayed without stale
+replacement, no backpressure drops or unnecessary bitrate changes, and a clean disconnect.

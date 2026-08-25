@@ -36,6 +36,7 @@ type
     FFailed: LongBool;
     FFailureDetail: string;
     FIdleEvent: THandle;
+    FKeyFrameRequestEvent: THandle;
     FPongEvent: THandle;
     FReadyEvent: THandle;
     FVideoReadyEvent: THandle;
@@ -60,6 +61,7 @@ type
     procedure WaitDisconnected;
     procedure WaitFailed(const AName: string);
     procedure WaitIdle(const AName: string);
+    procedure WaitKeyFrameRequest;
   end;
 
   TTestInputInjector = class(TInterfacedObject, IRemoteInputInjector)
@@ -111,6 +113,7 @@ begin
   FPongEvent := CreateEvent(nil, True, False, nil);
   FDisconnectedEvent := CreateEvent(nil, True, False, nil);
   FIdleEvent := CreateEvent(nil, True, False, nil);
+  FKeyFrameRequestEvent := CreateEvent(nil, True, False, nil);
 end;
 
 destructor TTestSessionObserver.Destroy;
@@ -120,6 +123,7 @@ begin
   CloseHandle(FControlGrantedEvent);
   CloseHandle(FControlRequestEvent);
   CloseHandle(FIdleEvent);
+  CloseHandle(FKeyFrameRequestEvent);
   CloseHandle(FDisconnectedEvent);
   CloseHandle(FPongEvent);
   CloseHandle(FReadyEvent);
@@ -195,6 +199,8 @@ begin
     SetEvent(FControlGrantedEvent)
   else if AMessageType = mtVideoReceiveReady then
     SetEvent(FVideoReadyEvent)
+  else if AMessageType = mtVideoKeyFrameRequest then
+    SetEvent(FKeyFrameRequestEvent)
   else if AMessageType in [mtDisconnect, mtConsentDenied] then
     SetEvent(FDisconnectedEvent);
 end;
@@ -256,6 +262,16 @@ begin
     raise Exception.Create('Timeout waiting for video receiver readiness');
   if FFailed then
     raise Exception.Create('Session failed while waiting for video readiness: ' +
+      FFailureDetail);
+end;
+
+procedure TTestSessionObserver.WaitKeyFrameRequest;
+begin
+  if WaitForSingleObject(FKeyFrameRequestEvent, TEST_TIMEOUT_MS) <>
+    WAIT_OBJECT_0 then
+    raise Exception.Create('Timeout waiting for video key-frame request');
+  if FFailed then
+    raise Exception.Create('Session failed while waiting for key-frame request: ' +
       FFailureDetail);
 end;
 
@@ -535,6 +551,9 @@ begin
     ClientSession.SetVideoObserver(ClientVideoPipeline);
     ClientSession.AnnounceVideoReceiveReady;
     ServerObserver.WaitVideoReady;
+    ClientSession.RequestVideoKeyFrame;
+    ServerObserver.WaitKeyFrameRequest;
+    WriteLn('Authenticated video key-frame request: OK');
     ServerSession.StartVideoSend;
     VideoWireSink := TSessionVideoWireSink.Create(ServerSession);
     VideoFramerObject := TVideoPacketFramer.Create(VideoWireSink);

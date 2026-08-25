@@ -119,6 +119,7 @@ type
     ButtonReceiveDisconnect: TButton;
     ButtonReceiverControl: TButton;
     ButtonReceiverDenyControl: TButton;
+    ButtonRequestKeyFrame: TButton;
     ButtonRejectConsent: TButton;
     ButtonStopListening: TButton;
     ButtonTestCapture: TButton;
@@ -158,6 +159,7 @@ type
     procedure ButtonReceiveDisconnectClick(Sender: TObject);
     procedure ButtonReceiverControlClick(Sender: TObject);
     procedure ButtonReceiverDenyControlClick(Sender: TObject);
+    procedure ButtonRequestKeyFrameClick(Sender: TObject);
     procedure ButtonRejectConsentClick(Sender: TObject);
     procedure ButtonStopListeningClick(Sender: TObject);
     procedure ButtonTestCaptureClick(Sender: TObject);
@@ -481,7 +483,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.35 ready; corrected video session summaries loaded');
+      'LetsAssist 0.3.36 ready; authenticated key-frame recovery loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -716,6 +718,18 @@ begin
     on E: Exception do Log(llError, E.Message);
   end;
   UpdateButtons;
+end;
+
+procedure TLetsAssistMainForm.ButtonRequestKeyFrameClick(Sender: TObject);
+begin
+  if not Assigned(FSession) then
+    Exit;
+  try
+    FSession.RequestVideoKeyFrame;
+  except
+    on E: Exception do
+      Log(llError, 'Cannot request a video key frame: ' + E.Message);
+  end;
 end;
 
 function TLetsAssistMainForm.MapVirtualKeyToHid(AKey: Word;
@@ -1256,7 +1270,8 @@ begin
       BackpressureStatistics := FVideoBackpressureSink.Statistics;
       Log(llInfo, Format('Video session summary: duration %d ms, captured %d, '
         + 'encoded %d, payload %d KiB, max encode %d ms, max QUIC pending %d '
-        + 'bytes, duplicate/backpressure drops %d/%d, bitrate changes %d',
+        + 'bytes, duplicate/backpressure drops %d/%d, bitrate changes %d, '
+        + 'key-frame requests/refreshes %d/%d',
         [DurationMilliseconds, Statistics.FramesCaptured,
         EncodingStatistics.FramesSubmitted,
         EncodingStatistics.BytesProduced div 1024,
@@ -1264,7 +1279,9 @@ begin
         ChangeStatistics.MaximumPendingBytes,
         ChangeStatistics.DuplicateFramesDropped,
         BackpressureStatistics.FramesDropped,
-        EncodingStatistics.BitrateReconfigurations]));
+        EncodingStatistics.BitrateReconfigurations,
+        EncodingStatistics.KeyFrameRequests,
+        EncodingStatistics.KeyFrameReconfigurations]));
     end;
     FreeAndNil(FVideoCaptureWorker);
   end;
@@ -1495,6 +1512,20 @@ begin
             (FSessionRole = urReceiver) and Assigned(FSession) and
             FSession.CanStartVideoSend then
             StartVideoSend;
+          if (UiEvent.MessageType = mtVideoKeyFrameRequest) and
+            (FSessionRole = urReceiver) and
+            Assigned(FVideoEncodingPipeline) and Assigned(FVideoChangeSink) then
+          begin
+            try
+              FVideoEncodingPipeline.RequestKeyFrame;
+              FVideoChangeSink.RequestRefreshFrame;
+              Log(llInfo,
+                'Fresh H.264 key frame scheduled for the next capture');
+            except
+              on E: Exception do
+                Log(llError, 'Cannot schedule a video key frame: ' + E.Message);
+            end;
+          end;
           if (UiEvent.MessageType = mtControlRequest) and
             (FSessionRole = urReceiver) and Assigned(FSession) and
             FSession.CanGrantControl and CheckAutoAcceptConsent.Checked then
@@ -1583,6 +1614,9 @@ begin
     FSession.CanGrantConsent;
   ButtonConnect.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
   ButtonPing.Enabled := Available and (FSessionState = ssReady);
+  ButtonRequestKeyFrame.Enabled := Available and
+    (FSessionRole = urAssistant) and (FSessionState = ssReady) and
+    Assigned(FVideoReceivePipeline);
   ButtonSendClipboard.Enabled := Available and (FSessionState = ssReady);
   ButtonDisconnect.Enabled := Available and
     (FSessionRole = urAssistant) and

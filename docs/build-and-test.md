@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.35
+# Build and test LetsAssist 0.3.36
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.35` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.36` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -87,6 +87,8 @@ The suite verifies:
 - adaptive-bitrate reduction/recovery hysteresis, repeatable video configuration framing, and real
   Media Foundation encode/decode continuation after an in-stream bitrate change;
 - content-free video session summaries on sender and receiver shutdown;
+- authenticated key-frame request gating, forced unchanged-frame refresh, and encoder restart with
+  preserved configuration;
 - local BGRA-to-NV12 H.264 encoding, Annex B SPS/PPS, key-frame metadata, drain, and worker ownership;
 - real Windows screen capture through adaptive resize, Media Foundation encoding, and `LAV1` framing;
 - video wire known vector, fragmented/coalesced parsing, stream state, sequence, and malformed input;
@@ -285,13 +287,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    stale replacements. Confirm that no second all-zero summary appears after `Idle`, and that both
    summaries contain diagnostics only with no address, password, peer name, screen, input, or
    clipboard data.
+32. During a second session with a static desktop, select **Request key frame** on the assistant.
+   Confirm `VIDEO_KEYFRAME_REQUEST` on both peers, `Fresh H.264 key frame scheduled` on the receiver,
+   uninterrupted preview, input, and heartbeat, then disconnect. The receiver summary must report
+   at least `key-frame requests/refreshes 1/1`.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.35 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.36 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -303,7 +309,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.35 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.36 QUIC development'
 ```
 
 ## Current limitations

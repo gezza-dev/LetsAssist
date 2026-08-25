@@ -157,6 +157,12 @@ begin
     Check(Decoder.TryReadFrame(Frame), 'VIDEO_RECEIVE_READY frame missing');
     DecodeVideoControlMessage(Frame);
 
+    Encoded := EncodeVideoControlMessage(mtVideoKeyFrameRequest);
+    Decoder.Append(Encoded);
+    Check(Decoder.TryReadFrame(Frame),
+      'VIDEO_KEYFRAME_REQUEST frame missing');
+    DecodeVideoControlMessage(Frame);
+
     Encoded := EncodeControlPermissionMessage(mtControlRequest);
     Decoder.Append(Encoded);
     Check(Decoder.TryReadFrame(Frame), 'CONTROL_REQUEST frame missing');

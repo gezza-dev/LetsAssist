@@ -492,6 +492,58 @@ begin
   end;
 end;
 
+procedure TestAdaptiveKeyFrameRequest;
+var
+  Collector: TPacketCollector;
+  CollectorInterface: IEncodedVideoPacketSink;
+  ConfigurationCollector: TConfigurationCollector;
+  ConfigurationSink: IVideoEncoderConfigurationSink;
+  Encoder: IVideoEncoder;
+  Frame: TCaptureFrame;
+  Pipeline: TAdaptiveVideoEncodingPipeline;
+  PipelineInterface: ICaptureFrameSink;
+  Statistics: TVideoEncodingStatistics;
+begin
+  Encoder := TDeterministicEncoder.Create;
+  Collector := TPacketCollector.Create;
+  CollectorInterface := Collector;
+  ConfigurationCollector := TConfigurationCollector.Create;
+  ConfigurationSink := ConfigurationCollector;
+  Pipeline := TAdaptiveVideoEncodingPipeline.Create(Encoder,
+    ConfigurationSink, CollectorInterface, 10, 2000000, 1280, 720);
+  PipelineInterface := Pipeline;
+  Frame := Default(TCaptureFrame);
+  try
+    Frame.Width := 16;
+    Frame.Height := 16;
+    Frame.Stride := 64;
+    Frame.PixelFormat := cpfBgra32;
+    Frame.TimestampMilliseconds := 1000;
+    SetLength(Frame.Pixels, 1024);
+    PipelineInterface.ConsumeFrame(Frame);
+    Frame.TimestampMilliseconds := 1100;
+    PipelineInterface.ConsumeFrame(Frame);
+    Pipeline.RequestKeyFrame;
+    Frame.TimestampMilliseconds := 1200;
+    PipelineInterface.ConsumeFrame(Frame);
+    Statistics := Pipeline.Statistics;
+    Check((ConfigurationCollector.Count = 2) and
+      (Collector.FFramePackets = 3) and (Collector.FKeyFrames = 2),
+      'Adaptive pipeline did not produce a fresh key frame');
+    Check((Statistics.KeyFrameRequests = 1) and
+      (Statistics.KeyFrameReconfigurations = 1) and
+      (Statistics.BitrateReconfigurations = 0),
+      'Adaptive pipeline key-frame statistics are invalid');
+  finally
+    ClearCaptureFrame(Frame);
+    PipelineInterface := nil;
+    Pipeline := nil;
+    ConfigurationSink := nil;
+    CollectorInterface := nil;
+    Encoder := nil;
+  end;
+end;
+
 procedure TestBackpressureLatestCapture;
 var
   Backpressure: TBackpressureVideoFrameSink;
@@ -547,16 +599,20 @@ begin
     ChangeFilterInterface.ConsumeFrame(Frame);
     Frame.TimestampMilliseconds := 1100;
     ChangeFilterInterface.ConsumeFrame(Frame);
-    Frame.TimestampMilliseconds := 3000;
+    ChangeFilter.RequestRefreshFrame;
+    Frame.TimestampMilliseconds := 1200;
+    ChangeFilterInterface.ConsumeFrame(Frame);
+    Frame.TimestampMilliseconds := 3200;
     ChangeFilterInterface.ConsumeFrame(Frame);
     Frame.Pixels[10] := 1;
-    Frame.TimestampMilliseconds := 3100;
+    Frame.TimestampMilliseconds := 3300;
     ChangeFilterInterface.ConsumeFrame(Frame);
     Statistics := ChangeFilter.Statistics;
-    Check((Output.Count = 3) and (Statistics.FramesForwarded = 3) and
+    Check((Output.Count = 4) and (Statistics.FramesForwarded = 4) and
       (Statistics.DuplicateFramesDropped = 1) and
-      (Statistics.PeriodicRefreshFrames = 1),
-      'Desktop change filter did not drop duplicates with periodic refresh');
+      (Statistics.PeriodicRefreshFrames = 1) and
+      (Statistics.ForcedRefreshFrames = 1),
+      'Desktop change filter did not force and pace duplicate refreshes');
   finally
     ClearCaptureFrame(Frame);
     ChangeFilterInterface := nil;
@@ -657,6 +713,7 @@ begin
     TestAdaptiveDownscale;
     TestDataSaverDownscale;
     TestAdaptiveBitrateReconfiguration;
+    TestAdaptiveKeyFrameRequest;
     TestBackpressureLatestCapture;
     TestDesktopChangeFiltering;
     TestActivityCapturePacing;

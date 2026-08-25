@@ -10,7 +10,7 @@ uses
 const
   LETSASSIST_PROTOCOL_MAJOR = 0;
   LETSASSIST_PROTOCOL_MINOR = 3;
-  LETSASSIST_PROTOCOL_PATCH = 35;
+  LETSASSIST_PROTOCOL_PATCH = 36;
   LETSASSIST_FRAME_HEADER_SIZE = 12;
   LETSASSIST_MAX_PAYLOAD_SIZE = 64 * 1024;
   LETSASSIST_AUTH_NONCE_SIZE = 32;
@@ -55,7 +55,8 @@ type
     mtRemoteInputEvent = 19,
     mtClipboardText = 20,
     mtSessionCapabilities = 21,
-    mtRemoteCursorState = 22
+    mtRemoteCursorState = 22,
+    mtVideoKeyFrameRequest = 23
   );
 
   TProtocolVersion = record
@@ -496,14 +497,16 @@ end;
 
 function EncodeVideoControlMessage(AMessageType: TMessageType): TBytes;
 begin
-  if AMessageType <> mtVideoReceiveReady then
+  if not (AMessageType in [mtVideoReceiveReady,
+    mtVideoKeyFrameRequest]) then
     raise EProtocolError.Create('Message is not a video control message');
   Result := EncodeFrame(AMessageType, nil);
 end;
 
 procedure DecodeVideoControlMessage(const AFrame: TProtocolFrame);
 begin
-  if AFrame.MessageType <> mtVideoReceiveReady then
+  if not (AFrame.MessageType in [mtVideoReceiveReady,
+    mtVideoKeyFrameRequest]) then
     raise EProtocolError.Create('Frame is not a video control message');
   if Length(AFrame.Payload) <> 0 then
     raise EProtocolError.Create('Video control message payload must be empty');
@@ -596,6 +599,8 @@ begin
       Result := 'SESSION_CAPABILITIES';
     mtRemoteCursorState:
       Result := 'REMOTE_CURSOR_STATE';
+    mtVideoKeyFrameRequest:
+      Result := 'VIDEO_KEYFRAME_REQUEST';
   end;
 end;
 

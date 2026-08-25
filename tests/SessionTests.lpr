@@ -479,10 +479,23 @@ begin
     Check(VideoRejectedBeforeConsent,
       'Receiver video send was enabled before assistant readiness');
 
+    VideoRejectedBeforeConsent := False;
+    try
+      ClientSession.RequestVideoKeyFrame;
+    except
+      on E: Exception do
+        VideoRejectedBeforeConsent := True;
+    end;
+    Check(VideoRejectedBeforeConsent,
+      'Assistant requested a key frame before video readiness');
+
     ClientSession.SetVideoObserver(VideoObserver);
     ClientSession.AnnounceVideoReceiveReady;
     Check(ServerObserver.LastMessage = mtVideoReceiveReady,
       'Receiver did not observe assistant video readiness');
+    ClientSession.RequestVideoKeyFrame;
+    Check(ServerObserver.LastMessage = mtVideoKeyFrameRequest,
+      'Receiver did not observe the authenticated key-frame request');
     ServerSession.StartVideoSend;
     Check(ServerSession.CanSendVideo,
       'Ready receiver did not expose active video send state');
