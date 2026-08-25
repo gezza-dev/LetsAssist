@@ -48,6 +48,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-25 | 0.3.41 | Passed with visual defect | Hardware H.264 discovery/fallback, software encode, 366/366 frames, collaboration regression, and clean disconnect; I-beam preview rectangle assigned to 0.3.42 |
 | 2026-08-25 | 0.3.42 | Passed with local-overlay defect | Opaque preview cursor composition removed the I-beam gray rectangle; assistant preview showed arrow, hand, and I-beam, but the assisted-screen overlay did not retain the I-beam |
 | 2026-08-25 | 0.3.43 | Failed | Durable repaint retained the assisted-screen I-beam, but its XOR-derived white color made it invisible over Notepad's white background; arrow and hand remained visible |
+| 2026-08-25 | 0.3.44 | Passed | High-contrast I-beam remained visible on both peers with light and dark themes; arrow, hand, and all other exercised cursor shapes remained correct |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -263,3 +264,8 @@ appeared white because the monochrome XOR mask was evaluated against the nearly 
 color key. It therefore blended into Notepad's white background while arrow and hand cursors remained
 visible. Baseline `0.3.44` converts only the local I-beam glyph to a black core with a one-pixel white
 outline and tests for both colors, preserving visibility over light and dark content.
+
+The manual `0.3.44` peer test passed. The I-beam was visible on both the assistant preview and the
+assisted monitor over light and dark themes, and every other exercised cursor shape remained visible
+and correctly replicated on both peers. This closes the preview alpha, durable repaint, and local
+I-beam contrast corrections introduced across `0.3.42` through `0.3.44`.
