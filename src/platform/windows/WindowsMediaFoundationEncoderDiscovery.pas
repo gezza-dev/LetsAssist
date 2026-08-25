@@ -11,7 +11,8 @@ uses
 function TryDiscoverHardwareH264Encoders(out ACount: DWORD;
   out AError: string): Boolean;
 function TryProbeHardwareH264Encoders(out AEnumeratedCount,
-  AActivatedCount, AAsyncCount: DWORD; out AError: string): Boolean;
+  AActivatedCount, AAsyncCount, AEventDrivenCount: DWORD;
+  out AError: string): Boolean;
 
 implementation
 
@@ -97,7 +98,8 @@ begin
 end;
 
 function TryProbeHardwareH264Encoders(out AEnumeratedCount,
-  AActivatedCount, AAsyncCount: DWORD; out AError: string): Boolean;
+  AActivatedCount, AAsyncCount, AEventDrivenCount: DWORD;
+  out AError: string): Boolean;
 var
   Activate: IMFActivate;
   ActivateArray: Pointer;
@@ -108,6 +110,8 @@ var
   ComStatus: HRESULT;
   EncoderIndex: DWORD;
   EnumStatus: HRESULT;
+  EventGenerator: IMFMediaEventGenerator;
+  MediaEvent: IMFMediaEvent;
   MediaFoundationStarted: Boolean;
   OutputType: TMftRegisterTypeInfo;
   Status: HRESULT;
@@ -118,6 +122,7 @@ begin
   AEnumeratedCount := 0;
   AActivatedCount := 0;
   AAsyncCount := 0;
+  AEventDrivenCount := 0;
   AError := '';
   ActivateArray := nil;
   ComInitialized := False;
@@ -166,6 +171,8 @@ begin
         Activate._AddRef;
         TransformPointer := nil;
         Attributes := nil;
+        EventGenerator := nil;
+        MediaEvent := nil;
         Transform := nil;
         try
           Status := Activate.ActivateObject(IMFTransform, TransformPointer);
@@ -199,8 +206,31 @@ begin
                 [EncoderIndex, Cardinal(Status)]);
               Exit;
             end;
+            Status := Transform.QueryInterface(IMFMediaEventGenerator,
+              EventGenerator);
+            if Status < 0 then
+            begin
+              AError := Format(
+                'Hardware H.264 encoder %d event interface failed: 0x%.8x',
+                [EncoderIndex, Cardinal(Status)]);
+              Exit;
+            end;
+            Status := EventGenerator.GetEvent(MF_EVENT_FLAG_NO_WAIT,
+              MediaEvent);
+            if (Status < 0) and not IsMediaFoundationResult(Status,
+              MF_E_NO_EVENTS_AVAILABLE_VALUE) then
+            begin
+              AError := Format(
+                'Hardware H.264 encoder %d nonblocking event probe failed: 0x%.8x',
+                [EncoderIndex, Cardinal(Status)]);
+              Exit;
+            end;
+            MediaEvent := nil;
+            Inc(AEventDrivenCount);
           end;
         finally
+          MediaEvent := nil;
+          EventGenerator := nil;
           Attributes := nil;
           Transform := nil;
           Activate.ShutdownObject;

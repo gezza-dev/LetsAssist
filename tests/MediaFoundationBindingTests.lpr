@@ -30,6 +30,7 @@ var
   HardwareEncoderCount: DWORD;
   HardwareEncoderActivatedCount: DWORD;
   HardwareEncoderAsyncCount: DWORD;
+  HardwareEncoderEventDrivenCount: DWORD;
   Attributes: IMFAttributes;
   InputStreams: DWORD;
   LowLatency: DWORD;
@@ -53,14 +54,18 @@ begin
   WriteLn('Hardware H.264 encoders detected: ', HardwareEncoderCount);
   Check(TryProbeHardwareH264Encoders(HardwareEncoderCount,
     HardwareEncoderActivatedCount, HardwareEncoderAsyncCount,
+    HardwareEncoderEventDrivenCount,
     DiscoveryError), DiscoveryError);
   Check(HardwareEncoderActivatedCount = HardwareEncoderCount,
     'Not every enumerated hardware H.264 encoder could be activated');
   Check(HardwareEncoderAsyncCount = HardwareEncoderCount,
     'An activated hardware H.264 encoder did not declare asynchronous processing');
+  Check(HardwareEncoderEventDrivenCount = HardwareEncoderCount,
+    'An asynchronous hardware H.264 encoder did not expose its event generator');
   WriteLn('Hardware H.264 encoder activation: ',
     HardwareEncoderActivatedCount, '/', HardwareEncoderCount,
-    ' activated, ', HardwareEncoderAsyncCount, ' asynchronous');
+    ' activated, ', HardwareEncoderAsyncCount, ' asynchronous, ',
+    HardwareEncoderEventDrivenCount, ' event-driven');
 
   MediaFoundationStarted := False;
   ComStatus := CoInitializeEx(nil, COINIT_MULTITHREADED);

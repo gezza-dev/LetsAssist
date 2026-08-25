@@ -45,6 +45,25 @@ _Static_assert(SLOT(IMFSampleVtbl, SetSampleTime) == 36,
     "IMFSample SetSampleTime slot changed");
 _Static_assert(SLOT(IMFSampleVtbl, AddBuffer) == 42,
     "IMFSample AddBuffer slot changed");
+_Static_assert(SLOT(IMFActivateVtbl, ActivateObject) == 33,
+    "IMFActivate ActivateObject slot changed");
+_Static_assert(SLOT(IMFActivateVtbl, ShutdownObject) == 34,
+    "IMFActivate ShutdownObject slot changed");
+_Static_assert(SLOT(IMFMediaEventVtbl, GetType) == 33,
+    "IMFMediaEvent GetType slot changed");
+_Static_assert(SLOT(IMFMediaEventGeneratorVtbl, GetEvent) == 3,
+    "IMFMediaEventGenerator GetEvent slot changed");
+_Static_assert(SLOT(IMFMediaEventGeneratorVtbl, BeginGetEvent) == 4,
+    "IMFMediaEventGenerator BeginGetEvent slot changed");
+_Static_assert(SLOT(IMFMediaEventGeneratorVtbl, EndGetEvent) == 5,
+    "IMFMediaEventGenerator EndGetEvent slot changed");
+_Static_assert(SLOT(IMFMediaEventGeneratorVtbl, QueueEvent) == 6,
+    "IMFMediaEventGenerator QueueEvent slot changed");
+_Static_assert(MF_EVENT_FLAG_NO_WAIT == 1,
+    "MF_EVENT_FLAG_NO_WAIT value changed");
+_Static_assert(METransformNeedInput == 601 && METransformHaveOutput == 602 &&
+    METransformDrainComplete == 603,
+    "Asynchronous transform event values changed");
 
 int main(void) {
     HRESULT status;
@@ -90,6 +109,15 @@ int main(void) {
         SLOT(IMFTransformVtbl, ProcessMessage),
         SLOT(IMFTransformVtbl, ProcessInput),
         SLOT(IMFTransformVtbl, ProcessOutput));
+    printf("IMFActivate slots: ActivateObject=%zu ShutdownObject=%zu\n",
+        SLOT(IMFActivateVtbl, ActivateObject),
+        SLOT(IMFActivateVtbl, ShutdownObject));
+    printf("IMFMediaEventGenerator slots: GetEvent=%zu BeginGetEvent=%zu "
+           "EndGetEvent=%zu QueueEvent=%zu\n",
+        SLOT(IMFMediaEventGeneratorVtbl, GetEvent),
+        SLOT(IMFMediaEventGeneratorVtbl, BeginGetEvent),
+        SLOT(IMFMediaEventGeneratorVtbl, EndGetEvent),
+        SLOT(IMFMediaEventGeneratorVtbl, QueueEvent));
     print_guid("CLSID_CMSH264EncoderMFT", &CLSID_CMSH264EncoderMFT);
     print_guid("CLSID_CMSH264DecoderMFT", &CLSID_CMSH264DecoderMFT);
     print_guid("MFMediaType_Video", &MFMediaType_Video);

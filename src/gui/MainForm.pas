@@ -420,6 +420,7 @@ var
   HardwareEncoderCount: DWORD;
   HardwareEncoderActivatedCount: DWORD;
   HardwareEncoderAsyncCount: DWORD;
+  HardwareEncoderEventDrivenCount: DWORD;
   HardwareEncoderError: string;
 begin
   FQueue := TUiEventQueue.Create;
@@ -508,16 +509,17 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.45 ready; per-monitor V2 DPI awareness loaded');
+      'LetsAssist 0.3.46 ready; per-monitor V2 DPI awareness loaded');
     if TryProbeHardwareH264Encoders(HardwareEncoderCount,
       HardwareEncoderActivatedCount, HardwareEncoderAsyncCount,
+      HardwareEncoderEventDrivenCount,
       HardwareEncoderError) then
     begin
       if HardwareEncoderCount > 0 then
         Log(llInfo, Format(
-          'Media Foundation hardware H.264 capability: %d detected, %d activated, %d asynchronous; software encoder remains selected',
+          'Media Foundation hardware H.264 capability: %d detected, %d activated, %d asynchronous, %d event-driven; software encoder remains selected',
           [HardwareEncoderCount, HardwareEncoderActivatedCount,
-          HardwareEncoderAsyncCount]))
+          HardwareEncoderAsyncCount, HardwareEncoderEventDrivenCount]))
       else
         Log(llInfo,
           'Media Foundation hardware H.264 capability: none detected; software encoder fallback selected');

@@ -169,6 +169,23 @@ type
     function DetachObject: HRESULT; stdcall;
   end;
 
+  IMFMediaEvent = interface(IMFAttributes)
+    ['{DF598932-F10C-4E39-BBA2-C308F101DAA3}']
+    function GetType(out AType: DWORD): HRESULT; stdcall;
+    function GetExtendedType(out AExtendedType: TGUID): HRESULT; stdcall;
+    function GetStatus(out AStatus: HRESULT): HRESULT; stdcall;
+    function GetValue(AValue: Pointer): HRESULT; stdcall;
+  end;
+
+  IMFMediaEventGenerator = interface(IUnknown)
+    ['{2CD0BD52-BCD5-4B89-B62C-EADC0C031E7D}']
+    function GetEvent(AFlags: DWORD; out AEvent: IMFMediaEvent): HRESULT; stdcall;
+    function BeginGetEvent(ACallback: Pointer; AState: IUnknown): HRESULT; stdcall;
+    function EndGetEvent(AResult: Pointer; out AEvent: IMFMediaEvent): HRESULT; stdcall;
+    function QueueEvent(AType: DWORD; constref AExtendedType: TGUID;
+      AStatus: HRESULT; AValue: Pointer): HRESULT; stdcall;
+  end;
+
 const
   MF_VERSION = $00020070;
   MFSTARTUP_FULL = 0;
@@ -186,7 +203,15 @@ const
   MFT_MESSAGE_NOTIFY_END_OF_STREAM = $10000002;
   MFT_MESSAGE_NOTIFY_START_OF_STREAM = $10000003;
 
+  MF_EVENT_FLAG_NO_WAIT = $00000001;
+  ME_TRANSFORM_UNKNOWN = 600;
+  ME_TRANSFORM_NEED_INPUT = 601;
+  ME_TRANSFORM_HAVE_OUTPUT = 602;
+  ME_TRANSFORM_DRAIN_COMPLETE = 603;
+  ME_TRANSFORM_MARKER = 604;
+
   MF_E_NOTACCEPTING_VALUE = $C00D36B5;
+  MF_E_NO_EVENTS_AVAILABLE_VALUE = $C00D3E80;
   MF_E_TRANSFORM_STREAM_CHANGE_VALUE = $C00D6D61;
   MF_E_TRANSFORM_NEED_MORE_INPUT_VALUE = $C00D6D72;
 
