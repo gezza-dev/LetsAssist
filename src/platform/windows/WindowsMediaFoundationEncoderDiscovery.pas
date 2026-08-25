@@ -2,6 +2,7 @@ unit WindowsMediaFoundationEncoderDiscovery;
 
 {$mode objfpc}{$H+}
 {$interfaces com}
+{$pointermath on}
 
 interface
 
@@ -14,7 +15,8 @@ function TryProbeHardwareH264Encoders(out AEnumeratedCount,
   AActivatedCount, AAsyncCount, AEventDrivenCount: DWORD;
   out AError: string): Boolean;
 function TryProbeHardwareH264EncoderStreaming(out AEnumeratedCount,
-  AStreamingCount: DWORD; out AError: string): Boolean;
+  AStreamingCount, AOutputCount, ADrainCount: DWORD;
+  out AError: string): Boolean;
 
 implementation
 
@@ -89,6 +91,150 @@ begin
   begin
     AError := Format('hardware NV12 input-type configuration failed: 0x%.8x',
       [Cardinal(Status)]);
+    Exit;
+  end;
+  Result := True;
+end;
+
+function CreateProbeInputSample(out ASample: IMFSample;
+  out AError: string): Boolean;
+var
+  Buffer: IMFMediaBuffer;
+  BufferData: PByte;
+  BufferSize: DWORD;
+  LumaSize: DWORD;
+  MaximumLength: DWORD;
+  Status: HRESULT;
+begin
+  Result := False;
+  AError := '';
+  BufferSize := PROBE_WIDTH * PROBE_HEIGHT * 3 div 2;
+  LumaSize := PROBE_WIDTH * PROBE_HEIGHT;
+  Status := MFCreateMemoryBuffer(BufferSize, Buffer);
+  if Status >= 0 then
+  begin
+    BufferData := nil;
+    MaximumLength := 0;
+    Status := Buffer.Lock(BufferData, @MaximumLength, nil);
+  end;
+  if Status >= 0 then
+  begin
+    if MaximumLength < BufferSize then
+    begin
+      Buffer.Unlock;
+      Status := E_FAIL;
+    end
+    else
+    begin
+      FillChar(BufferData^, LumaSize, 96);
+      FillChar(BufferData[LumaSize], BufferSize - LumaSize, 128);
+      Status := Buffer.Unlock;
+    end;
+  end;
+  if Status >= 0 then
+    Status := Buffer.SetCurrentLength(BufferSize);
+  if Status >= 0 then
+    Status := MFCreateSample(ASample);
+  if Status >= 0 then
+    Status := ASample.AddBuffer(Buffer);
+  if Status >= 0 then
+    Status := ASample.SetSampleTime(0);
+  if Status >= 0 then
+    Status := ASample.SetSampleDuration(10000000 div PROBE_FRAME_RATE);
+  if Status < 0 then
+  begin
+    AError := Format('synthetic NV12 sample creation failed: 0x%.8x',
+      [Cardinal(Status)]);
+    Exit;
+  end;
+  Result := True;
+end;
+
+function ConsumeProbeOutput(const ATransform: IMFTransform;
+  out AByteCount: DWORD; out AError: string): Boolean;
+var
+  Buffer: IMFMediaBuffer;
+  BufferSize: DWORD;
+  OutputData: TMftOutputDataBuffer;
+  OutputInfo: TMftOutputStreamInfo;
+  RevisedOutputType: IMFMediaType;
+  OutputSample: IMFSample;
+  Status: DWORD;
+  TransformStatus: HRESULT;
+  TransformProvidesSample: Boolean;
+begin
+  Result := False;
+  AByteCount := 0;
+  AError := '';
+  OutputData := Default(TMftOutputDataBuffer);
+  OutputInfo := Default(TMftOutputStreamInfo);
+  TransformStatus := ATransform.GetOutputStreamInfo(0, OutputInfo);
+  if TransformStatus < 0 then
+  begin
+    AError := Format('output stream info failed: 0x%.8x',
+      [Cardinal(TransformStatus)]);
+    Exit;
+  end;
+  TransformProvidesSample :=
+    (OutputInfo.Flags and MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) <> 0;
+  if not TransformProvidesSample then
+  begin
+    BufferSize := OutputInfo.Size;
+    if BufferSize = 0 then
+      BufferSize := PROBE_WIDTH * PROBE_HEIGHT * 4;
+    TransformStatus := MFCreateMemoryBuffer(BufferSize, Buffer);
+    if TransformStatus >= 0 then
+      TransformStatus := MFCreateSample(OutputSample);
+    if TransformStatus >= 0 then
+      TransformStatus := OutputSample.AddBuffer(Buffer);
+    if TransformStatus >= 0 then
+      OutputData.Sample := Pointer(OutputSample);
+  end;
+  if TransformStatus >= 0 then
+  begin
+    Status := 0;
+    TransformStatus := ATransform.ProcessOutput(0, 1, OutputData, Status);
+  end;
+  if IsMediaFoundationResult(TransformStatus,
+    MF_E_TRANSFORM_STREAM_CHANGE_VALUE) then
+  begin
+    RevisedOutputType := nil;
+    TransformStatus := ATransform.GetOutputAvailableType(0, 0,
+      RevisedOutputType);
+    if TransformStatus >= 0 then
+      TransformStatus := ATransform.SetOutputType(0, RevisedOutputType, 0);
+    if TransformStatus < 0 then
+    begin
+      AError := Format('output stream-change negotiation failed: 0x%.8x',
+        [Cardinal(TransformStatus)]);
+      Exit;
+    end;
+    AByteCount := 0;
+    Exit(True);
+  end;
+  if TransformStatus < 0 then
+  begin
+    AError := Format('ProcessOutput failed: 0x%.8x',
+      [Cardinal(TransformStatus)]);
+    Exit;
+  end;
+  if TransformProvidesSample then
+  begin
+    if OutputData.Sample = nil then
+    begin
+      AError := 'ProcessOutput returned no sample';
+      Exit;
+    end;
+    Pointer(OutputSample) := OutputData.Sample;
+    OutputData.Sample := nil;
+  end;
+  TransformStatus := OutputSample.ConvertToContiguousBuffer(Buffer);
+  if TransformStatus >= 0 then
+    TransformStatus := Buffer.GetCurrentLength(AByteCount);
+  if (TransformStatus < 0) or (AByteCount = 0) then
+  begin
+    AError := Format('encoded H.264 output is empty or unreadable: 0x%.8x',
+      [Cardinal(TransformStatus)]);
     Exit;
   end;
   Result := True;
@@ -321,7 +467,8 @@ begin
 end;
 
 function TryProbeHardwareH264EncoderStreaming(out AEnumeratedCount,
-  AStreamingCount: DWORD; out AError: string): Boolean;
+  AStreamingCount, AOutputCount, ADrainCount: DWORD;
+  out AError: string): Boolean;
 var
   Activate: IMFActivate;
   ActivateArray: Pointer;
@@ -330,19 +477,25 @@ var
   ComInitialized: Boolean;
   ComStatus: HRESULT;
   Deadline: QWord;
+  Drained: Boolean;
   EncoderIndex: DWORD;
   EventGenerator: IMFMediaEventGenerator;
   EventType: DWORD;
   MediaEvent: IMFMediaEvent;
   MediaFoundationStarted: Boolean;
+  OutputByteCount: DWORD;
+  OutputReceived: Boolean;
   OutputType: TMftRegisterTypeInfo;
   Status: HRESULT;
+  SyntheticSample: IMFSample;
   Transform: IMFTransform;
   TransformPointer: Pointer;
 begin
   Result := False;
   AEnumeratedCount := 0;
   AStreamingCount := 0;
+  AOutputCount := 0;
+  ADrainCount := 0;
   AError := '';
   ActivateArray := nil;
   ComInitialized := False;
@@ -393,6 +546,7 @@ begin
         Attributes := nil;
         EventGenerator := nil;
         MediaEvent := nil;
+        SyntheticSample := nil;
         Transform := nil;
         try
           Status := Activate.ActivateObject(IMFTransform, TransformPointer);
@@ -466,6 +620,78 @@ begin
                 [EncoderIndex, Cardinal(Status)]);
             Exit;
           end;
+          if not CreateProbeInputSample(SyntheticSample, AError) then
+          begin
+            AError := Format('Hardware H.264 encoder %d %s',
+              [EncoderIndex, AError]);
+            Exit;
+          end;
+          Status := Transform.ProcessInput(0, SyntheticSample, 0);
+          SyntheticSample := nil;
+          if Status >= 0 then
+            Status := Transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+          if Status >= 0 then
+            Status := Transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+          if Status < 0 then
+          begin
+            AError := Format(
+              'Hardware H.264 encoder %d input/drain submission failed: 0x%.8x',
+              [EncoderIndex, Cardinal(Status)]);
+            Exit;
+          end;
+          Drained := False;
+          OutputReceived := False;
+          Deadline := GetTickCount64 + 5000;
+          repeat
+            Status := EventGenerator.GetEvent(MF_EVENT_FLAG_NO_WAIT, MediaEvent);
+            if Status >= 0 then
+            begin
+              EventType := ME_TRANSFORM_UNKNOWN;
+              Status := MediaEvent.GetType(EventType);
+              MediaEvent := nil;
+              if Status < 0 then
+                Break;
+              if EventType = ME_TRANSFORM_HAVE_OUTPUT then
+              begin
+                if not ConsumeProbeOutput(Transform, OutputByteCount,
+                  AError) then
+                begin
+                  AError := Format('Hardware H.264 encoder %d %s',
+                    [EncoderIndex, AError]);
+                  Exit;
+                end;
+                if (OutputByteCount > 0) and not OutputReceived then
+                begin
+                  OutputReceived := True;
+                  Inc(AOutputCount);
+                end;
+              end
+              else if EventType = ME_TRANSFORM_DRAIN_COMPLETE then
+              begin
+                Drained := True;
+                Inc(ADrainCount);
+              end;
+            end
+            else if not IsMediaFoundationResult(Status,
+              MF_E_NO_EVENTS_AVAILABLE_VALUE) then
+              Break
+            else
+              Sleep(1);
+          until (OutputReceived and Drained) or (GetTickCount64 >= Deadline);
+          if not OutputReceived then
+          begin
+            AError := Format(
+              'Hardware H.264 encoder %d produced no H.264 output within 5000 ms',
+              [EncoderIndex]);
+            Exit;
+          end;
+          if not Drained then
+          begin
+            AError := Format(
+              'Hardware H.264 encoder %d produced no DrainComplete event within 5000 ms',
+              [EncoderIndex]);
+            Exit;
+          end;
         finally
           if Assigned(Transform) then
           begin
@@ -473,6 +699,7 @@ begin
             Transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
           end;
           MediaEvent := nil;
+          SyntheticSample := nil;
           EventGenerator := nil;
           Attributes := nil;
           Transform := nil;

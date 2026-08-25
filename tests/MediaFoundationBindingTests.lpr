@@ -32,6 +32,8 @@ var
   HardwareEncoderAsyncCount: DWORD;
   HardwareEncoderEventDrivenCount: DWORD;
   HardwareEncoderStreamingCount: DWORD;
+  HardwareEncoderOutputCount: DWORD;
+  HardwareEncoderDrainCount: DWORD;
   Attributes: IMFAttributes;
   InputStreams: DWORD;
   LowLatency: DWORD;
@@ -68,12 +70,20 @@ begin
     ' activated, ', HardwareEncoderAsyncCount, ' asynchronous, ',
     HardwareEncoderEventDrivenCount, ' event-driven');
   Check(TryProbeHardwareH264EncoderStreaming(HardwareEncoderCount,
-    HardwareEncoderStreamingCount, DiscoveryError), DiscoveryError);
+    HardwareEncoderStreamingCount, HardwareEncoderOutputCount,
+    HardwareEncoderDrainCount, DiscoveryError), DiscoveryError);
   Check(HardwareEncoderStreamingCount = HardwareEncoderCount,
     'A hardware H.264 encoder did not enter its NeedInput streaming state');
   WriteLn('Hardware H.264 encoder streaming readiness: ',
     HardwareEncoderStreamingCount, '/', HardwareEncoderCount,
     ' reached NeedInput');
+  Check(HardwareEncoderOutputCount = HardwareEncoderCount,
+    'A hardware H.264 encoder produced no synthetic-frame output');
+  Check(HardwareEncoderDrainCount = HardwareEncoderCount,
+    'A hardware H.264 encoder did not complete its drain contract');
+  WriteLn('Hardware H.264 synthetic frame: ', HardwareEncoderOutputCount,
+    '/', HardwareEncoderCount, ' produced output, ',
+    HardwareEncoderDrainCount, ' drained');
 
   MediaFoundationStarted := False;
   ComStatus := CoInitializeEx(nil, COINIT_MULTITHREADED);
