@@ -23,6 +23,9 @@ if (-not $applicationText.Contains('<dpiAwareness>PerMonitorV2, PerMonitor</dpiA
 if (-not $applicationText.Contains('Media Foundation hardware H.264 capability:')) {
     throw 'LetsAssist.exe does not contain the hardware H.264 capability diagnostic.'
 }
+if (-not $applicationText.Contains('activated, %d asynchronous')) {
+    throw 'LetsAssist.exe does not contain the hardware H.264 activation diagnostic.'
+}
 if (-not $applicationText.Contains('Windows Media Foundation H.264 software encoder')) {
     throw 'LetsAssist.exe does not contain the selected software encoder diagnostic.'
 }
@@ -89,7 +92,7 @@ try {
         $certificates[0].Thumbprint -ne $firstThumbprint) {
         throw 'LetsAssist did not reuse its managed TLS certificate.'
     }
-    Write-Host 'LetsAssist durable local cursor overlay, opaque preview cursor renderer, hardware H.264 discovery, per-monitor V2 manifest, GUI startup, managed certificate reuse, and clean shutdown: OK'
+    Write-Host 'LetsAssist hardware H.264 activation probe, durable local cursor overlay, opaque preview cursor renderer, per-monitor V2 manifest, GUI startup, managed certificate reuse, and clean shutdown: OK'
 }
 finally {
     if ($process -and -not $process.HasExited) {

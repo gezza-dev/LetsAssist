@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.44
+# Build and test LetsAssist 0.3.45
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.44` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.45` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -73,8 +73,9 @@ The suite verifies:
   video streams without propagating exceptions through MsQuic callbacks;
 - Windows Media Foundation software H.264 decoding, NV12-to-BGRA32 conversion, frame validation, and
   a local encode/framing/parse/decode end-to-end pipeline;
-- Windows Media Foundation hardware H.264 encoder enumeration by output type, including ABI size,
-  activation-object release, and a zero-device-safe software fallback;
+- Windows Media Foundation hardware H.264 encoder enumeration and activation by output type, including
+  `IMFActivate` ABI, asynchronous-attribute inspection/unlock, shutdown, activation-object release,
+  and a zero-device-safe software fallback;
 - opaque 24-bit Windows cursor composition for every advertised cursor shape on white and black
   backgrounds, preventing monochrome mask operations from corrupting preview alpha;
 - durable assisted-screen cursor-overlay painting for every advertised system cursor, including the
@@ -366,7 +367,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.44 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.45 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -378,7 +379,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.44 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.45 QUIC development'
 ```
 
 ## Current limitations
@@ -394,8 +395,9 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.44 QUIC development'
   abuse controls. Test mode also accepts authenticated connections automatically, so this baseline is
   not suitable for a public release or an Internet-exposed listener.
 - Screen video captures one receiver-selected monitor and uses software H.264 with preserved aspect ratio. Hardware
-  H.264 encoders are enumerated for diagnostics but are not activated yet because the hardware Media Foundation
-  path requires a separate asynchronous adapter. The
+  H.264 encoders are enumerated, activated, inspected, unlocked, and shut down for diagnostics, but
+  are not fed session frames yet because the hardware Media Foundation path requires a separate
+  event-driven adapter. The
   receiver can select fixed Quality, Balanced, or Data-saver resolution/FPS/bitrate targets before
   listening; activity and congestion can reduce the active capture rate down to 2 FPS. Sustained
   congestion also reduces the selected target bitrate and resolution with bounded recovery; simultaneous

@@ -162,6 +162,13 @@ type
       out AStatus: DWORD): HRESULT; stdcall;
   end;
 
+  IMFActivate = interface(IMFAttributes)
+    ['{7FEE9E9A-4A89-47A6-899C-B6A53A70FB67}']
+    function ActivateObject(constref AIID: TGUID; out AObject): HRESULT; stdcall;
+    function ShutdownObject: HRESULT; stdcall;
+    function DetachObject: HRESULT; stdcall;
+  end;
+
 const
   MF_VERSION = $00020070;
   MFSTARTUP_FULL = 0;
@@ -199,6 +206,8 @@ const
   MF_MT_DEFAULT_STRIDE: TGUID = '{644B4E48-1E02-4516-B0EB-C01CA9D49AC6}';
   MFSampleExtension_CleanPoint: TGUID = '{9CDF01D8-A0F0-43BA-B077-EAA06CBD728A}';
   MF_LOW_LATENCY: TGUID = '{9C27891A-ED7A-40E1-88E8-B22727A024EE}';
+  MF_TRANSFORM_ASYNC: TGUID = '{F81A699A-649A-497D-8C73-29F8FED6AD7A}';
+  MF_TRANSFORM_ASYNC_UNLOCK: TGUID = '{E5666D6B-3422-4EB6-A421-DA7DB1F8E207}';
 
 function MFStartup(AVersion: ULONG; AFlags: DWORD): HRESULT; stdcall;
   external 'mfplat.dll';
