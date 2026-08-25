@@ -42,6 +42,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-24 | 0.3.35 | Passed | Exactly one summary per peer, aligned nonzero durations, 98/98 decoded/displayed frames, no stale replacement, and clean disconnect |
 | 2026-08-25 | 0.3.36 | Passed | Authenticated manual key-frame request, forced static-desktop refresh, uninterrupted collaboration, and matched request/refresh statistics |
 | 2026-08-25 | 0.3.37 | Passed | Two automatic recoveries after receiver network interruptions, 2/2 request/refresh counts, resumed video/control/heartbeat, and clean disconnect |
+| 2026-08-25 | 0.3.38 | Passed | Stable Balanced 704x720 adaptation, 113/113 decoded/displayed frames, bounded queues, control, heartbeat, and clean disconnect |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -216,3 +217,9 @@ two bounded automatic requests, both reached the receiver after connectivity ret
 completed two fresh key frames. Video, remote control, and heartbeat resumed without reconnecting.
 The 76.156/76.171-second summaries were aligned, request/refresh counts were 2/2, no backpressure frame
 was dropped, and the final disconnect was clean.
+
+The reviewed `0.3.38` logs confirmed stable Balanced operation at 704x720 with no unnecessary bitrate
+or resolution change. All 113 decoded frames were displayed without stale replacement. One brief
+elevated queue sample recovered to clear without backpressure, the 71.610/71.594-second summaries were
+aligned, remote control and heartbeat remained correct, and disconnect was clean. Clipboard transfer
+and the manual key-frame button were not repeated in this focused resolution-adaptation test.

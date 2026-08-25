@@ -24,10 +24,13 @@ type
     FDuplication: IDXGIOutputDuplication;
     FStaging: ID3D11Texture2D;
     FStagingDesc: TD3D11Texture2DDesc;
+    FRegion: TCaptureRegion;
     procedure CreateDuplication;
     procedure EnsureStaging(const ASourceDesc: TD3D11Texture2DDesc);
     procedure ReleaseResources;
   public
+    constructor Create; overload;
+    constructor Create(const ARegion: TCaptureRegion); overload;
     destructor Destroy; override;
     function BackendName: string;
     procedure Start;
@@ -42,6 +45,20 @@ const
   DXGI_ERROR_NOT_FOUND_VALUE = $887A0002;
   DXGI_ERROR_WAIT_TIMEOUT_VALUE = $887A0027;
   FRAME_TIMEOUT_MS = 50;
+
+constructor TWindowsDesktopDuplicationCapture.Create;
+begin
+  Create(CreateCaptureRegion(0, 0, GetSystemMetrics(SM_CXSCREEN),
+    GetSystemMetrics(SM_CYSCREEN)));
+end;
+
+constructor TWindowsDesktopDuplicationCapture.Create(
+  const ARegion: TCaptureRegion);
+begin
+  inherited Create;
+  ValidateCaptureRegion(ARegion);
+  FRegion := ARegion;
+end;
 
 procedure CheckHResult(AResult: HRESULT; const AOperation: string);
 begin
@@ -87,14 +104,14 @@ begin
     Desc := Default(TDXGIOutputDesc);
     CheckHResult(Output.GetDesc(Desc), 'IDXGIOutput.GetDesc');
     if Desc.AttachedToDesktop and
-      (Desc.DesktopCoordinates.Left <= 0) and
-      (Desc.DesktopCoordinates.Top <= 0) and
-      (Desc.DesktopCoordinates.Right > 0) and
-      (Desc.DesktopCoordinates.Bottom > 0) then
+      (Desc.DesktopCoordinates.Left = FRegion.Left) and
+      (Desc.DesktopCoordinates.Top = FRegion.Top) and
+      (Desc.DesktopCoordinates.Right = FRegion.Left + Integer(FRegion.Width)) and
+      (Desc.DesktopCoordinates.Bottom = FRegion.Top + Integer(FRegion.Height)) then
     begin
       if not Supports(Output, IDXGIOutput1, Output1) then
         raise EDesktopDuplicationCapture.Create(
-          'Primary output does not expose IDXGIOutput1');
+          'Selected output does not expose IDXGIOutput1');
       CheckHResult(Output1.DuplicateOutput(FDevice, FDuplication),
         'IDXGIOutput1.DuplicateOutput');
       Found := True;
@@ -105,7 +122,7 @@ begin
 
   if not Found then
     raise EDesktopDuplicationCapture.Create(
-      'No attached primary output was found on the D3D11 adapter');
+      'No attached output matches the selected monitor');
 end;
 
 procedure TWindowsDesktopDuplicationCapture.EnsureStaging(

@@ -19,6 +19,7 @@ type
     FBitmap: HBITMAP;
     FBits: Pointer;
     FHeight: Integer;
+    FRegion: TCaptureRegion;
     FMemoryDC: HDC;
     FPreviousObject: HGDIOBJ;
     FScreenDC: HDC;
@@ -26,6 +27,8 @@ type
     procedure DestroySurface;
     procedure EnsureSurface;
   public
+    constructor Create; overload;
+    constructor Create(const ARegion: TCaptureRegion); overload;
     destructor Destroy; override;
     function BackendName: string;
     procedure Start;
@@ -38,6 +41,19 @@ implementation
 
 const
   CAPTUREBLT_ROP = DWORD($40000000);
+
+constructor TWindowsGdiScreenCapture.Create;
+begin
+  Create(CreateCaptureRegion(0, 0, GetSystemMetrics(SM_CXSCREEN),
+    GetSystemMetrics(SM_CYSCREEN)));
+end;
+
+constructor TWindowsGdiScreenCapture.Create(const ARegion: TCaptureRegion);
+begin
+  inherited Create;
+  ValidateCaptureRegion(ARegion);
+  FRegion := ARegion;
+end;
 
 function TWindowsGdiScreenCapture.BackendName: string;
 begin
@@ -69,10 +85,10 @@ var
   CurrentHeight: Integer;
   CurrentWidth: Integer;
 begin
-  CurrentWidth := GetSystemMetrics(SM_CXSCREEN);
-  CurrentHeight := GetSystemMetrics(SM_CYSCREEN);
+  CurrentWidth := FRegion.Width;
+  CurrentHeight := FRegion.Height;
   if (CurrentWidth <= 0) or (CurrentHeight <= 0) then
-    raise EWindowsScreenCapture.Create('Primary monitor dimensions are unavailable');
+    raise EWindowsScreenCapture.Create('Selected monitor dimensions are unavailable');
   if (FBitmap <> 0) and (CurrentWidth = FWidth) and
     (CurrentHeight = FHeight) then
     Exit;
@@ -146,7 +162,8 @@ begin
   if not FActive then
     raise EWindowsScreenCapture.Create('Screen capture is not active');
   EnsureSurface;
-  if not BitBlt(FMemoryDC, 0, 0, FWidth, FHeight, FScreenDC, 0, 0,
+  if not BitBlt(FMemoryDC, 0, 0, FWidth, FHeight, FScreenDC,
+    FRegion.Left, FRegion.Top,
     SRCCOPY or CAPTUREBLT_ROP) then
     raise EWindowsScreenCapture.Create('Desktop capture failed');
 

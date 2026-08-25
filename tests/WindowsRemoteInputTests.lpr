@@ -4,8 +4,10 @@ program WindowsRemoteInputTests;
 {$interfaces com}
 
 uses
+  LetsAssistCaptureIntf,
   LetsAssistRemoteInputIntf,
   SysUtils,
+  Windows,
   WindowsRemoteInputInjector;
 
 type
@@ -43,6 +45,10 @@ var
   ScanCode: Word;
   Sender: TMockWindowsInputSender;
   SenderInterface: IWindowsInputSender;
+  TargetRegion: TCaptureRegion;
+  VirtualRegion: TCaptureRegion;
+  ExpectedX: LongInt;
+  ExpectedY: LongInt;
 begin
   Check(WindowsNativeInputSize = 40,
     'Windows INPUT ABI size is not 40 bytes on x64');
@@ -55,11 +61,26 @@ begin
   SenderInterface := Sender;
   InjectorObject := TWindowsRemoteInputInjector.Create(SenderInterface);
   Injector := InjectorObject;
+  VirtualRegion := CreateCaptureRegion(-1920, 0, 3840, 1080);
+  TargetRegion := CreateCaptureRegion(0, 0, 1920, 1080);
+  MapNormalizedPointToVirtualDesktop(TargetRegion, VirtualRegion, 0, 0,
+    ExpectedX, ExpectedY);
+  Check((ExpectedX = 32776) and (ExpectedY = 0),
+    'Secondary-monitor virtual-desktop origin mapping failed');
+  MapNormalizedPointToVirtualDesktop(TargetRegion, VirtualRegion,
+    High(Word), High(Word), ExpectedX, ExpectedY);
+  Check((ExpectedX = High(Word)) and (ExpectedY = High(Word)),
+    'Secondary-monitor virtual-desktop bottom-right mapping failed');
+  TargetRegion := CreateCaptureRegion(GetSystemMetrics(SM_XVIRTUALSCREEN),
+    GetSystemMetrics(SM_YVIRTUALSCREEN),
+    GetSystemMetrics(SM_CXVIRTUALSCREEN),
+    GetSystemMetrics(SM_CYVIRTUALSCREEN));
+  InjectorObject.SetTargetRegion(TargetRegion);
 
   Event := Default(TRemoteInputEvent);
   Event.Kind := riekPointerMove;
-  Event.NormalizedX := 12345;
-  Event.NormalizedY := 54321;
+  Event.NormalizedX := High(Word);
+  Event.NormalizedY := High(Word);
   Rejected := False;
   try
     Injector.Inject(Event);
@@ -71,9 +92,11 @@ begin
   Injector.SetEnabled(True);
   Injector.Inject(Event);
   Check((Length(Sender.Commands) = 1) and
-    (Sender.Commands[0].X = 12345) and (Sender.Commands[0].Y = 54321) and
+    (Sender.Commands[0].X = High(Word)) and
+    (Sender.Commands[0].Y = High(Word)) and
     (Sender.Commands[0].Flags = WINDOWS_MOUSEEVENTF_MOVE or
-      WINDOWS_MOUSEEVENTF_ABSOLUTE), 'Absolute pointer mapping failed');
+      WINDOWS_MOUSEEVENTF_ABSOLUTE or WINDOWS_MOUSEEVENTF_VIRTUALDESK),
+    'Virtual-desktop absolute pointer mapping failed');
 
   Event := Default(TRemoteInputEvent);
   Event.Kind := riekPointerButton;

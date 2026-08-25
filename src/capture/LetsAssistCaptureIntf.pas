@@ -9,6 +9,13 @@ uses
   SysUtils;
 
 type
+  TCaptureRegion = record
+    Left: Integer;
+    Top: Integer;
+    Width: Cardinal;
+    Height: Cardinal;
+  end;
+
   TCapturePixelFormat = (
     cpfBgra32
   );
@@ -33,6 +40,9 @@ type
 
 procedure ClearCaptureFrame(var AFrame: TCaptureFrame);
 function CaptureFrameByteCount(const AFrame: TCaptureFrame): QWord;
+function CreateCaptureRegion(ALeft, ATop: Integer; AWidth,
+  AHeight: Cardinal): TCaptureRegion;
+procedure ValidateCaptureRegion(const ARegion: TCaptureRegion);
 
 implementation
 
@@ -51,6 +61,26 @@ end;
 function CaptureFrameByteCount(const AFrame: TCaptureFrame): QWord;
 begin
   Result := QWord(AFrame.Stride) * QWord(AFrame.Height);
+end;
+
+function CreateCaptureRegion(ALeft, ATop: Integer; AWidth,
+  AHeight: Cardinal): TCaptureRegion;
+begin
+  Result.Left := ALeft;
+  Result.Top := ATop;
+  Result.Width := AWidth;
+  Result.Height := AHeight;
+  ValidateCaptureRegion(Result);
+end;
+
+procedure ValidateCaptureRegion(const ARegion: TCaptureRegion);
+begin
+  if (ARegion.Width = 0) or (ARegion.Height = 0) then
+    raise EArgumentOutOfRangeException.Create(
+      'Capture region dimensions must be positive');
+  if (Int64(ARegion.Left) + ARegion.Width > High(Integer)) or
+    (Int64(ARegion.Top) + ARegion.Height > High(Integer)) then
+    raise EArgumentOutOfRangeException.Create('Capture region is out of range');
 end;
 
 end.

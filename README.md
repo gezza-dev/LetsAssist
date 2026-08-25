@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.38` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.39` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, an automatically managed local certificate, password-authenticated TLS channel binding, and
 the transport-independent LetsAssist application protocol. A persistent nine-digit local device ID is
@@ -42,7 +42,10 @@ rotation, listener start, authentication outcome, session readiness, and session
 accepts arbitrary session details. The current and previous files are limited to 256 KiB each under
 `%LOCALAPPDATA%\LetsAssist` and contain no passwords, peer addresses, names, or shared content.
 
-The application contains a primary-monitor capture worker. It prefers the
+The application contains a selectable-monitor capture worker. Before listening, the receiver chooses
+one attached monitor; capture, cursor coordinates, the local remote-pointer overlay, and absolute
+remote mouse input remain aligned to that display, including monitors with negative desktop
+coordinates. It prefers the
 Windows Desktop Duplication API through a minimal Pascal D3D11/DXGI binding and falls back to GDI if
 initialization fails or frames remain unavailable. Remote Desktop sessions use GDI directly to avoid
 DXGI/RDP display-driver interactions. **Test local capture** runs an isolated two-second probe at a paced
@@ -62,7 +65,7 @@ those messages to an isolated decoder interface. The Windows implementation uses
 software H.264 decoder and converts its NV12 output to validated BGRA32 frames. Decoded output can be
 handed across threads through a bounded latest-frame slot and rendered by the Lazarus GUI in a
 proportional remote-screen preview. After authenticated local consent, the assistant announces video
-readiness and the receiver automatically captures, encodes, frames, and sends its primary screen.
+readiness and the receiver automatically captures, encodes, frames, and sends its selected screen.
 Before listening, the receiver can select Quality (1280x720 maximum, 10 FPS, 3 Mbit/s target), Balanced
 (1280x720 maximum, 10 FPS, 2 Mbit/s target), or Data saver (1024x576 maximum, 5 FPS, 750 kbit/s target).
 Balanced is the default. After one second without a desktop change, capture falls to 2 FPS and returns
@@ -135,13 +138,13 @@ The receiver also displays a small capture-excluded, input-transparent banner at
 primary monitor for the complete ready-session lifetime. Its text distinguishes an active assistance
 session from active remote control, and it remains visible even when the main window is covered.
 
-Not implemented in `0.3.38`: audio, file transfer, unattended access,
+Not implemented in `0.3.39`: audio, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
-remote preview, normalized primary-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
+remote preview, normalized selected-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.38` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
+The `0.3.39` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
 installation identity, and per-run password paths. On first start it also creates a five-year RSA TLS
 certificate and non-exportable private key in the current Windows user's certificate store. Later
 runs reuse the same certificate. Both peers include the receiver certificate's SHA-256 fingerprint in
@@ -158,8 +161,8 @@ assistant start independent monotonic session clocks, and repeated cleanup calls
 empty summary. These values remain local diagnostics and are not sent to the peer.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.38 architecture](docs/architecture-0.3.38.md), the
-[0.3.38 wire protocol](docs/protocol-0.3.38.md), and the
+[0.3.39 architecture](docs/architecture-0.3.39.md), the
+[0.3.39 wire protocol](docs/protocol-0.3.39.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

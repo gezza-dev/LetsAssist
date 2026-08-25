@@ -3,6 +3,7 @@ program WindowsCursorStateTests;
 {$mode objfpc}{$H+}
 
 uses
+  LetsAssistCaptureIntf,
   LetsAssistCursorProtocol,
   SysUtils,
   Windows,
@@ -22,8 +23,12 @@ var
   HotspotY: Integer;
   PositionX: Integer;
   PositionY: Integer;
+  CursorPosition: TPoint;
+  Visible: Boolean;
   Shape: TRemoteCursorShape;
   State: TRemoteCursorState;
+  NormalizedX: Word;
+  NormalizedY: Word;
 begin
   for Shape := Low(TRemoteCursorShape) to High(TRemoteCursorShape) do
   begin
@@ -47,6 +52,19 @@ begin
     PositionX, PositionY);
   Check((PositionX = -3) and (PositionY = -5),
     'Remote cursor overlay top-left hotspot mapping failed');
+  CursorPosition.X := -1;
+  CursorPosition.Y := 1079;
+  NormalizeCursorPositionForRegion(CursorPosition,
+    CreateCaptureRegion(-1920, 0, 1920, 1080), Visible,
+    NormalizedX, NormalizedY);
+  Check(Visible and (NormalizedX = High(Word)) and
+    (NormalizedY = High(Word)),
+    'Negative-coordinate monitor cursor mapping failed');
+  CursorPosition.X := 0;
+  NormalizeCursorPositionForRegion(CursorPosition,
+    CreateCaptureRegion(-1920, 0, 1920, 1080), Visible,
+    NormalizedX, NormalizedY);
+  Check(not Visible, 'Cursor outside selected monitor was reported visible');
   CalculateSessionIndicatorPosition(1920, 360, 8, PositionX, PositionY);
   Check((PositionX = 780) and (PositionY = 8),
     'Session indicator centering failed');

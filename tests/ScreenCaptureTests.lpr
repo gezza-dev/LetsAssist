@@ -187,9 +187,27 @@ begin
   WriteLn('LetsAssist D3D11/DXGI Pascal ABI sizes: OK');
 end;
 
+procedure TestCaptureRegion;
+var
+  Region: TCaptureRegion;
+  Rejected: Boolean;
+begin
+  Region := CreateCaptureRegion(-1920, 0, 1920, 1080);
+  Check((Region.Left = -1920) and (Region.Width = 1920),
+    'Negative-coordinate capture region failed');
+  Rejected := False;
+  try
+    CreateCaptureRegion(0, 0, 0, 1080);
+  except
+    on E: EArgumentOutOfRangeException do Rejected := True;
+  end;
+  Check(Rejected, 'Zero-width capture region was accepted');
+end;
+
 begin
   try
     TestPascalAbi;
+    TestCaptureRegion;
     TestCaptureBackend(TWindowsDesktopDuplicationCapture.Create);
     TestCaptureBackend(TWindowsGdiScreenCapture.Create);
     TestCaptureBackend(CreateWindowsScreenCapture);

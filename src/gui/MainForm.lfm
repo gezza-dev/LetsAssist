@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist 0.3.38 - Windows LAN Collaboration Test'
+  Caption = 'LetsAssist 0.3.39 - Windows LAN Collaboration Test'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate
@@ -147,6 +147,21 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Caption = 'Accept'
       OnClick = ButtonAcceptConsentClick
       TabOrder = 7
+    end
+    object LabelMonitor: TLabel
+      Left = 16
+      Height = 15
+      Top = 132
+      Width = 43
+      Caption = 'Monitor'
+    end
+    object ComboMonitor: TComboBox
+      Left = 80
+      Height = 23
+      Top = 128
+      Width = 440
+      Style = csDropDownList
+      TabOrder = 17
     end
     object ButtonRejectConsent: TButton
       Left = 632

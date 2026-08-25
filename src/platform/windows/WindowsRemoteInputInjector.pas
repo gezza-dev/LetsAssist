@@ -6,6 +6,7 @@ unit WindowsRemoteInputInjector;
 interface
 
 uses
+  LetsAssistCaptureIntf,
   LetsAssistRemoteInputIntf,
   SysUtils;
 
@@ -22,6 +23,7 @@ const
   WINDOWS_MOUSEEVENTF_XDOWN = $0080;
   WINDOWS_MOUSEEVENTF_XUP = $0100;
   WINDOWS_MOUSEEVENTF_WHEEL = $0800;
+  WINDOWS_MOUSEEVENTF_VIRTUALDESK = $4000;
   WINDOWS_MOUSEEVENTF_ABSOLUTE = $8000;
   WINDOWS_KEYEVENTF_EXTENDEDKEY = $0001;
   WINDOWS_KEYEVENTF_KEYUP = $0002;
@@ -69,12 +71,14 @@ type
     FHeldKeys: array of THeldKey;
     FLock: TRTLCriticalSection;
     FSender: IWindowsInputSender;
+    FTargetRegion: TCaptureRegion;
     procedure ReleaseHeldInput;
   public
     constructor Create(const ASender: IWindowsInputSender);
     destructor Destroy; override;
     procedure SetEnabled(AEnabled: Boolean);
     function IsEnabled: Boolean;
+    procedure SetTargetRegion(const ARegion: TCaptureRegion);
     procedure Inject(const AEvent: TRemoteInputEvent);
   end;
 
@@ -82,11 +86,15 @@ function MapHidKeyboardUsage(AUsagePage, AUsageId: Word;
   out AScanCode: Word; out AExtended: Boolean): Boolean;
 function MapWindowsVirtualKeyToHid(AKey: Word; out AUsageId: Word): Boolean;
 function WindowsNativeInputSize: SizeInt;
+procedure MapNormalizedPointToVirtualDesktop(const ATargetRegion,
+  AVirtualDesktop: TCaptureRegion; ANormalizedX, ANormalizedY: Word;
+  out AX, AY: LongInt);
 
 implementation
 
 uses
-  LetsAssistInputProtocol;
+  LetsAssistInputProtocol,
+  Windows;
 
 type
   TNativeMouseInput = record
@@ -265,6 +273,31 @@ begin
   Result := SizeOf(TNativeInput);
 end;
 
+procedure MapNormalizedPointToVirtualDesktop(const ATargetRegion,
+  AVirtualDesktop: TCaptureRegion; ANormalizedX, ANormalizedY: Word;
+  out AX, AY: LongInt);
+var
+  PixelX: Int64;
+  PixelY: Int64;
+begin
+  ValidateCaptureRegion(ATargetRegion);
+  ValidateCaptureRegion(AVirtualDesktop);
+  PixelX := ATargetRegion.Left +
+    (Int64(ANormalizedX) * (ATargetRegion.Width - 1) div High(Word));
+  PixelY := ATargetRegion.Top +
+    (Int64(ANormalizedY) * (ATargetRegion.Height - 1) div High(Word));
+  if AVirtualDesktop.Width > 1 then
+    AX := (PixelX - AVirtualDesktop.Left) * High(Word) div
+      (AVirtualDesktop.Width - 1)
+  else
+    AX := 0;
+  if AVirtualDesktop.Height > 1 then
+    AY := (PixelY - AVirtualDesktop.Top) * High(Word) div
+      (AVirtualDesktop.Height - 1)
+  else
+    AY := 0;
+end;
+
 constructor TWindowsRemoteInputInjector.Create(
   const ASender: IWindowsInputSender);
 begin
@@ -276,6 +309,8 @@ begin
     raise EArgumentNilException.Create('Windows input sender is required');
   end;
   FSender := ASender;
+  FTargetRegion := CreateCaptureRegion(0, 0,
+    GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
 end;
 
 destructor TWindowsRemoteInputInjector.Destroy;
@@ -307,6 +342,21 @@ begin
   EnterCriticalSection(FLock);
   try
     Result := FEnabled;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TWindowsRemoteInputInjector.SetTargetRegion(
+  const ARegion: TCaptureRegion);
+begin
+  ValidateCaptureRegion(ARegion);
+  EnterCriticalSection(FLock);
+  try
+    if FEnabled then
+      raise EWindowsRemoteInput.Create(
+        'Cannot change the target monitor while remote input is enabled');
+    FTargetRegion := ARegion;
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -366,9 +416,14 @@ begin
     riekPointerMove:
       begin
         Command.Kind := wickMouse;
-        Command.X := AEvent.NormalizedX;
-        Command.Y := AEvent.NormalizedY;
-        Command.Flags := WINDOWS_MOUSEEVENTF_MOVE or WINDOWS_MOUSEEVENTF_ABSOLUTE;
+        MapNormalizedPointToVirtualDesktop(FTargetRegion,
+          CreateCaptureRegion(GetSystemMetrics(SM_XVIRTUALSCREEN),
+          GetSystemMetrics(SM_YVIRTUALSCREEN),
+          GetSystemMetrics(SM_CXVIRTUALSCREEN),
+          GetSystemMetrics(SM_CYVIRTUALSCREEN)), AEvent.NormalizedX,
+          AEvent.NormalizedY, Command.X, Command.Y);
+        Command.Flags := WINDOWS_MOUSEEVENTF_MOVE or
+          WINDOWS_MOUSEEVENTF_ABSOLUTE or WINDOWS_MOUSEEVENTF_VIRTUALDESK;
       end;
     riekPointerButton:
       begin

@@ -9,6 +9,8 @@ uses
   LetsAssistCaptureIntf;
 
 function CreateWindowsScreenCapture: IScreenCapture;
+function CreateWindowsScreenCaptureForRegion(
+  const ARegion: TCaptureRegion): IScreenCapture;
 function CreateWindowsScreenCaptureWithFallback(const APreferred,
   AFallback: IScreenCapture): IScreenCapture;
 
@@ -144,12 +146,20 @@ end;
 
 function CreateWindowsScreenCapture: IScreenCapture;
 begin
+  Result := CreateWindowsScreenCaptureForRegion(CreateCaptureRegion(0, 0,
+    GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)));
+end;
+
+function CreateWindowsScreenCaptureForRegion(
+  const ARegion: TCaptureRegion): IScreenCapture;
+begin
+  ValidateCaptureRegion(ARegion);
   if GetSystemMetrics(SM_REMOTESESSION) <> 0 then
-    Result := TWindowsGdiScreenCapture.Create
+    Result := TWindowsGdiScreenCapture.Create(ARegion)
   else
     Result := CreateWindowsScreenCaptureWithFallback(
-      TWindowsDesktopDuplicationCapture.Create,
-      TWindowsGdiScreenCapture.Create);
+      TWindowsDesktopDuplicationCapture.Create(ARegion),
+      TWindowsGdiScreenCapture.Create(ARegion));
 end;
 
 function CreateWindowsScreenCaptureWithFallback(const APreferred,

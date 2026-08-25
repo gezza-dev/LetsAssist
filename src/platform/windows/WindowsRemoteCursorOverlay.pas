@@ -5,6 +5,7 @@ unit WindowsRemoteCursorOverlay;
 interface
 
 uses
+  LetsAssistCaptureIntf,
   LetsAssistCursorProtocol,
   SysUtils,
   Windows;
@@ -17,11 +18,13 @@ type
     FCaptureExcluded: Boolean;
     FHandle: HWND;
     FVisible: Boolean;
+    FTargetRegion: TCaptureRegion;
   public
     constructor Create;
     destructor Destroy; override;
     procedure Hide;
     procedure Show(const AState: TRemoteCursorState);
+    procedure SetTargetRegion(const ARegion: TCaptureRegion);
     property CaptureExcluded: Boolean read FCaptureExcluded;
     property Visible: Boolean read FVisible;
   end;
@@ -86,6 +89,8 @@ begin
   end;
   FCaptureExcluded := NativeSetWindowDisplayAffinity(FHandle,
     WINDOWS_WDA_EXCLUDEFROMCAPTURE);
+  FTargetRegion := CreateCaptureRegion(0, 0, GetSystemMetrics(SM_CXSCREEN),
+    GetSystemMetrics(SM_CYSCREEN));
 end;
 
 destructor TWindowsRemoteCursorOverlay.Destroy;
@@ -106,6 +111,14 @@ begin
   FVisible := False;
 end;
 
+procedure TWindowsRemoteCursorOverlay.SetTargetRegion(
+  const ARegion: TCaptureRegion);
+begin
+  ValidateCaptureRegion(ARegion);
+  FTargetRegion := ARegion;
+  Hide;
+end;
+
 procedure TWindowsRemoteCursorOverlay.Show(const AState: TRemoteCursorState);
 var
   Brush: HBRUSH;
@@ -123,20 +136,27 @@ var
 begin
   if FHandle = 0 then
     Exit;
+  if not AState.Visible then
+  begin
+    Hide;
+    Exit;
+  end;
   CursorHandle := WindowsCursorHandle(AState.Shape);
   if not WindowsCursorHotspot(CursorHandle, HotspotX, HotspotY) then
   begin
     HotspotX := 0;
     HotspotY := 0;
   end;
-  ScreenWidth := GetSystemMetrics(SM_CXSCREEN);
-  ScreenHeight := GetSystemMetrics(SM_CYSCREEN);
+  ScreenWidth := FTargetRegion.Width;
+  ScreenHeight := FTargetRegion.Height;
   Width := GetSystemMetrics(SM_CXCURSOR);
   Height := GetSystemMetrics(SM_CYCURSOR);
   if Width < 32 then Width := 32;
   if Height < 32 then Height := 32;
   CalculateRemoteCursorOverlayPosition(AState, ScreenWidth, ScreenHeight,
     HotspotX, HotspotY, PositionX, PositionY);
+  Inc(PositionX, FTargetRegion.Left);
+  Inc(PositionY, FTargetRegion.Top);
   SetWindowPos(FHandle, HWND_TOPMOST, PositionX, PositionY, Width, Height,
     SWP_NOACTIVATE or SWP_SHOWWINDOW);
   WindowDc := GetDC(FHandle);

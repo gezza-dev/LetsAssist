@@ -5,10 +5,16 @@ unit WindowsCursorState;
 interface
 
 uses
+  LetsAssistCaptureIntf,
   LetsAssistCursorProtocol,
   Windows;
 
 function ReadWindowsCursorState(out AState: TRemoteCursorState): Boolean;
+function ReadWindowsCursorStateForRegion(const ARegion: TCaptureRegion;
+  out AState: TRemoteCursorState): Boolean;
+procedure NormalizeCursorPositionForRegion(const APosition: TPoint;
+  const ARegion: TCaptureRegion; out AVisible: Boolean;
+  out ANormalizedX, ANormalizedY: Word);
 function WindowsCursorHandle(AShape: TRemoteCursorShape): HCURSOR;
 function WindowsCursorHotspot(ACursor: HCURSOR; out AX, AY: Integer): Boolean;
 
@@ -69,10 +75,36 @@ begin
 end;
 
 function ReadWindowsCursorState(out AState: TRemoteCursorState): Boolean;
+begin
+  Result := ReadWindowsCursorStateForRegion(CreateCaptureRegion(0, 0,
+    GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)), AState);
+end;
+
+procedure NormalizeCursorPositionForRegion(const APosition: TPoint;
+  const ARegion: TCaptureRegion; out AVisible: Boolean;
+  out ANormalizedX, ANormalizedY: Word);
+begin
+  ValidateCaptureRegion(ARegion);
+  AVisible := (APosition.X >= ARegion.Left) and
+    (APosition.X < ARegion.Left + Integer(ARegion.Width)) and
+    (APosition.Y >= ARegion.Top) and
+    (APosition.Y < ARegion.Top + Integer(ARegion.Height));
+  ANormalizedX := 0;
+  ANormalizedY := 0;
+  if (ARegion.Width > 1) and (ARegion.Height > 1) then
+  begin
+    ANormalizedX := Word(MulDiv(APosition.X - ARegion.Left,
+      High(Word), ARegion.Width - 1));
+    ANormalizedY := Word(MulDiv(APosition.Y - ARegion.Top,
+      High(Word), ARegion.Height - 1));
+  end;
+end;
+
+function ReadWindowsCursorStateForRegion(const ARegion: TCaptureRegion;
+  out AState: TRemoteCursorState): Boolean;
 var
   CursorInfo: TCursorInfo;
-  Height: Integer;
-  Width: Integer;
+  InRegion: Boolean;
 begin
   AState := Default(TRemoteCursorState);
   CursorInfo := Default(TCursorInfo);
@@ -80,18 +112,9 @@ begin
   Result := GetCursorInfo(CursorInfo);
   if not Result then
     Exit;
-  Width := GetSystemMetrics(SM_CXSCREEN);
-  Height := GetSystemMetrics(SM_CYSCREEN);
-  AState.Visible := ((CursorInfo.flags and CURSOR_SHOWING_FLAG) <> 0) and
-    (CursorInfo.ptScreenPos.X >= 0) and (CursorInfo.ptScreenPos.X < Width) and
-    (CursorInfo.ptScreenPos.Y >= 0) and (CursorInfo.ptScreenPos.Y < Height);
-  if (Width > 1) and (Height > 1) then
-  begin
-    AState.NormalizedX := Word(MulDiv(CursorInfo.ptScreenPos.X,
-      High(Word), Width - 1));
-    AState.NormalizedY := Word(MulDiv(CursorInfo.ptScreenPos.Y,
-      High(Word), Height - 1));
-  end;
+  NormalizeCursorPositionForRegion(CursorInfo.ptScreenPos, ARegion,
+    InRegion, AState.NormalizedX, AState.NormalizedY);
+  AState.Visible := ((CursorInfo.flags and CURSOR_SHOWING_FLAG) <> 0) and InRegion;
   AState.Shape := DetectCursorShape(CursorInfo.hCursor);
 end;
 

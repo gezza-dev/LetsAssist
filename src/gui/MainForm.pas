@@ -56,6 +56,8 @@ uses
   WindowsSessionIndicator;
 
 type
+  TCaptureRegionArray = array of TCaptureRegion;
+
   TUiEventKind = (
     uekLog,
     uekState,
@@ -127,6 +129,7 @@ type
     ButtonAssistantControl: TButton;
     ButtonSendClipboard: TButton;
     CheckAutoAcceptConsent: TCheckBox;
+    ComboMonitor: TComboBox;
     ComboVideoProfile: TComboBox;
     EditHost: TEdit;
     EditListenPort: TEdit;
@@ -143,6 +146,7 @@ type
     LabelReceiverPassword: TLabel;
     LabelStatus: TLabel;
     LabelTemporaryPassword: TLabel;
+    LabelMonitor: TLabel;
     LabelVideoProfile: TLabel;
     GroupRemoteScreen: TGroupBox;
     ImageRemoteScreen: TImage;
@@ -192,6 +196,7 @@ type
     FEmergencyHotkeyRegistered: Boolean;
     FNextPingTick: QWord;
     FInputInjector: IRemoteInputInjector;
+    FWindowsInputInjector: TWindowsRemoteInputInjector;
     FLastAuthenticationFailureCount: Cardinal;
     FLastPointerTick: QWord;
     FLastLocalCursorState: TRemoteCursorState;
@@ -213,6 +218,8 @@ type
     FSession: TSessionController;
     FSessionRole: TUiSessionRole;
     FSessionState: TSessionState;
+    FMonitorRegions: TCaptureRegionArray;
+    FSelectedCaptureRegion: TCaptureRegion;
     FSecurityAudit: TFileSecurityAuditLog;
     FSessionIndicator: TWindowsSessionIndicator;
     FTemporaryPassword: string;
@@ -241,6 +248,9 @@ type
     FVideoWireSink: IVideoWireSink;
     function ParsePort(const AValue, AFieldName: string): Word;
     function SelectedVideoProfileConfiguration: TVideoProfileConfiguration;
+    function SelectedMonitorRegion: TCaptureRegion;
+    procedure ConfigureSelectedMonitor;
+    procedure PopulateMonitorList;
     procedure ClearCopiedPassword(AOnlyIfExpired: Boolean);
     procedure DrainUiEvents;
     procedure EmergencyStopControl;
@@ -412,7 +422,6 @@ begin
   FRemoteBaseBitmap := TBitmap.Create;
   FRemoteCursorOverlay := TWindowsRemoteCursorOverlay.Create;
   FSessionIndicator := TWindowsSessionIndicator.Create;
-  FCapture := CreateWindowsScreenCapture;
   FSessionRole := urNone;
   FSessionState := ssIdle;
   EditHost.Text := '127.0.0.1';
@@ -423,6 +432,8 @@ begin
   ComboVideoProfile.Items.Add(VideoQualityProfileName(vqpBalanced));
   ComboVideoProfile.Items.Add(VideoQualityProfileName(vqpDataSaver));
   ComboVideoProfile.ItemIndex := Ord(vqpBalanced);
+  PopulateMonitorList;
+  ConfigureSelectedMonitor;
   MemoLog.Clear;
   if not FRemoteCursorOverlay.CaptureExcluded then
     Log(llWarning,
@@ -473,7 +484,9 @@ begin
     FTransport := TMsQuicTransportWindows.Create(Self, LibraryName,
       FCertificateSha1);
     InputSender := TWindowsSendInputSender.Create;
-    FInputInjector := TWindowsRemoteInputInjector.Create(InputSender);
+    FWindowsInputInjector := TWindowsRemoteInputInjector.Create(InputSender);
+    FInputInjector := FWindowsInputInjector;
+    FWindowsInputInjector.SetTargetRegion(FSelectedCaptureRegion);
     LocalName := UTF8String(GetEnvironmentVariable('COMPUTERNAME'));
     if LocalName = '' then
       LocalName := 'LetsAssist-Windows';
@@ -489,7 +502,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.38 ready; adaptive video resolution loaded');
+      'LetsAssist 0.3.39 ready; selectable monitor capture loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -524,6 +537,7 @@ begin
     FSession.SetObserver(nil);
   FreeAndNil(FSession);
   FInputInjector := nil;
+  FWindowsInputInjector := nil;
   FreeAndNil(FTransport);
   FreeAndNil(FCrypto);
   EditReceiverPassword.Clear;
@@ -535,6 +549,53 @@ begin
   FreeAndNil(FRemoteBaseBitmap);
   DrainUiEvents;
   FQueue.Free;
+end;
+
+procedure TLetsAssistMainForm.PopulateMonitorList;
+var
+  Bounds: TRect;
+  Index: Integer;
+  PrimarySuffix: string;
+begin
+  ComboMonitor.Items.Clear;
+  SetLength(FMonitorRegions, Screen.MonitorCount);
+  for Index := 0 to Screen.MonitorCount - 1 do
+  begin
+    Bounds := Screen.Monitors[Index].BoundsRect;
+    FMonitorRegions[Index] := CreateCaptureRegion(Bounds.Left, Bounds.Top,
+      Bounds.Right - Bounds.Left, Bounds.Bottom - Bounds.Top);
+    if Screen.Monitors[Index].Primary then
+      PrimarySuffix := ' (primary)'
+    else
+      PrimarySuffix := '';
+    ComboMonitor.Items.Add(Format('Monitor %d - %dx%d%s', [Index + 1,
+      FMonitorRegions[Index].Width, FMonitorRegions[Index].Height,
+      PrimarySuffix]));
+    if Screen.Monitors[Index].Primary then
+      ComboMonitor.ItemIndex := Index;
+  end;
+  if (ComboMonitor.ItemIndex < 0) and (ComboMonitor.Items.Count > 0) then
+    ComboMonitor.ItemIndex := 0;
+end;
+
+function TLetsAssistMainForm.SelectedMonitorRegion: TCaptureRegion;
+begin
+  if (ComboMonitor.ItemIndex < 0) or
+    (ComboMonitor.ItemIndex >= Length(FMonitorRegions)) then
+    raise Exception.Create('No capture monitor is available');
+  Result := FMonitorRegions[ComboMonitor.ItemIndex];
+end;
+
+procedure TLetsAssistMainForm.ConfigureSelectedMonitor;
+begin
+  if Assigned(FCaptureWorker) or Assigned(FVideoCaptureWorker) then
+    raise Exception.Create('Cannot change monitor while capture is active');
+  FSelectedCaptureRegion := SelectedMonitorRegion;
+  FCapture := CreateWindowsScreenCaptureForRegion(FSelectedCaptureRegion);
+  if Assigned(FWindowsInputInjector) then
+    FWindowsInputInjector.SetTargetRegion(FSelectedCaptureRegion);
+  if Assigned(FRemoteCursorOverlay) then
+    FRemoteCursorOverlay.SetTargetRegion(FSelectedCaptureRegion);
 end;
 
 procedure TLetsAssistMainForm.ResetProcessResourceTelemetry;
@@ -942,6 +1003,10 @@ begin
       raise Exception.Create('MsQuic transport is not available');
     if FTemporaryPassword = '' then
       raise Exception.Create('Temporary password is not available');
+    ConfigureSelectedMonitor;
+    Log(llInfo, Format('Selected capture monitor: %dx%d at %d,%d',
+      [FSelectedCaptureRegion.Width, FSelectedCaptureRegion.Height,
+      FSelectedCaptureRegion.Left, FSelectedCaptureRegion.Top]));
     FSessionRole := urReceiver;
     FSession.Listen(ParsePort(EditListenPort.Text, 'Listen port'),
       FTemporaryPassword);
@@ -1016,6 +1081,7 @@ end;
 procedure TLetsAssistMainForm.StartLocalCaptureTest;
 begin
   try
+    ConfigureSelectedMonitor;
     if not Assigned(FCapture) then
       raise Exception.Create('Screen capture is not available');
     FCaptureMetrics := TLocalCaptureMetricsSink.Create;
@@ -1616,6 +1682,9 @@ begin
     not Assigned(FVideoCaptureWorker) and
     (FSessionRole <> urAssistant) and
     (FSessionState in [ssIdle, ssListening, ssFailed]);
+  ComboMonitor.Enabled := not Assigned(FCaptureWorker) and
+    not Assigned(FVideoCaptureWorker) and
+    (FSessionState in [ssIdle, ssFailed]);
   if RetryDelayMs > 0 then
     ButtonListen.Caption := Format('Retry in %d s',
       [(RetryDelayMs + 999) div 1000])
@@ -1949,7 +2018,7 @@ var
   CursorState: TRemoteCursorState;
 begin
   if not Assigned(FSession) or
-    not ReadWindowsCursorState(CursorState) or
+    not ReadWindowsCursorStateForRegion(FSelectedCaptureRegion, CursorState) or
     (FLocalCursorInitialized and
     RemoteCursorStatesEqual(CursorState, FLastLocalCursorState)) then
     Exit;
@@ -1970,7 +2039,7 @@ begin
   if not Assigned(FRemoteCursorOverlay) then
     Exit;
   if Assigned(FSession) and FSession.CanReceiveRemoteInput and
-    ReadWindowsCursorState(CursorState) then
+    ReadWindowsCursorStateForRegion(FSelectedCaptureRegion, CursorState) then
     FRemoteCursorOverlay.Show(CursorState)
   else
     FRemoteCursorOverlay.Hide;

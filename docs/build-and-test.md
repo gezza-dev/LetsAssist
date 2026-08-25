@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.38
+# Build and test LetsAssist 0.3.39
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.38` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.39` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -310,13 +310,21 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    request, and clean disconnect. The sender summary must include `resolution changes 0`. Forced tier
    transitions, hysteresis, and configuration ordering are covered by automated tests; do not disrupt
    the LAN solely to force a resolution reduction.
+35. On the receiver, select the primary monitor before **Start listening** and establish a Balanced
+   session. Confirm the assistant preview, pointer position, clicks, wheel, keyboard, cursor overlay,
+   clipboard, heartbeat, and clean disconnect. If the receiver has a second attached display, repeat
+   with that monitor, preferably including one positioned left of or above the primary display.
+   Confirm that only the selected display is shown and that moving and clicking across all four
+   preview edges targets the corresponding display edges. The monitor selector must remain disabled
+   while listening and during the session. Retain both peer logs; they must identify the selected
+   dimensions and coordinates without containing shared content.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.38 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.39 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -328,7 +336,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.38 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.39 QUIC development'
 ```
 
 ## Current limitations
@@ -343,14 +351,14 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.38 QUIC development'
   password has about 41 bits of search space. Internet exposure requires strict attempt throttling and
   abuse controls. Test mode also accepts authenticated connections automatically, so this baseline is
   not suitable for a public release or an Internet-exposed listener.
-- Screen video is primary-monitor only and uses software H.264 with preserved aspect ratio. The
+- Screen video captures one receiver-selected monitor and uses software H.264 with preserved aspect ratio. The
   receiver can select fixed Quality, Balanced, or Data-saver resolution/FPS/bitrate targets before
   listening; activity and congestion can reduce the active capture rate down to 2 FPS. Sustained
-  congestion also reduces the selected target bitrate and resolution with bounded recovery; monitor
-  selection and a hardware encoder remain future work. The local capture probe never sends
+  congestion also reduces the selected target bitrate and resolution with bounded recovery; simultaneous
+  multi-monitor composition, switching during a session, and a hardware encoder remain future work. The local capture probe never sends
   pixels.
-- Remote input currently uses the reliable ordered control stream, targets the primary monitor, and
-  supports a bounded HID keyboard subset. UAC/secure desktop, layouts, multi-monitor input, horizontal
+- Remote input currently uses the reliable ordered control stream, targets the selected monitor, and
+  supports a bounded HID keyboard subset. UAC/secure desktop, layouts, simultaneous multi-monitor input, horizontal
   wheel remain future work. **Ctrl+Alt+Shift+F12** is a process-global emergency control stop while
   LetsAssist is running. Because the test executable is not elevated,
   Windows UIPI can block its input while an elevated application such as Task Manager has focus; the
