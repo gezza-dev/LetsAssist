@@ -8,6 +8,7 @@ $windowsTestExecutable = Join-Path $projectRoot 'artifacts\bin\WindowsRemoteInpu
 $coordinateTestExecutable = Join-Path $projectRoot 'artifacts\bin\RemoteInputCoordinatesTests.exe'
 $cursorTestExecutable = Join-Path $projectRoot 'artifacts\bin\CursorProtocolTests.exe'
 $windowsCursorTestExecutable = Join-Path $projectRoot 'artifacts\bin\WindowsCursorStateTests.exe'
+$windowsCursorRenderingTestExecutable = Join-Path $projectRoot 'artifacts\bin\WindowsCursorRenderingTests.exe'
 $windowsProcessMetricsTestExecutable = Join-Path $projectRoot 'artifacts\bin\WindowsProcessMetricsTests.exe'
 
 if (-not (Test-Path -LiteralPath $testExecutable -PathType Leaf)) {
@@ -24,6 +25,9 @@ if (-not (Test-Path -LiteralPath $cursorTestExecutable -PathType Leaf)) {
 }
 if (-not (Test-Path -LiteralPath $windowsCursorTestExecutable -PathType Leaf)) {
     throw "Windows remote cursor test executable not found: $windowsCursorTestExecutable"
+}
+if (-not (Test-Path -LiteralPath $windowsCursorRenderingTestExecutable -PathType Leaf)) {
+    throw "Windows cursor rendering test executable not found: $windowsCursorRenderingTestExecutable"
 }
 if (-not (Test-Path -LiteralPath $windowsProcessMetricsTestExecutable -PathType Leaf)) {
     throw "Windows process metric test executable not found: $windowsProcessMetricsTestExecutable"
@@ -47,6 +51,11 @@ if ($LASTEXITCODE -ne 0) {
 & $windowsCursorTestExecutable
 if ($LASTEXITCODE -ne 0) {
     throw 'Windows remote cursor mapping tests failed.'
+}
+
+& $windowsCursorRenderingTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Windows cursor rendering tests failed.'
 }
 
 & $coordinateTestExecutable

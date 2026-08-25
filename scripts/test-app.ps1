@@ -26,6 +26,9 @@ if (-not $applicationText.Contains('Media Foundation hardware H.264 capability:'
 if (-not $applicationText.Contains('Windows Media Foundation H.264 software encoder')) {
     throw 'LetsAssist.exe does not contain the selected software encoder diagnostic.'
 }
+if (-not $applicationText.Contains('Cursor target bitmap must be a nonempty opaque 24-bit bitmap')) {
+    throw 'LetsAssist.exe does not contain the opaque cursor renderer.'
+}
 function Invoke-ApplicationStartup {
     $startedProcess = $null
     try {
@@ -83,7 +86,7 @@ try {
         $certificates[0].Thumbprint -ne $firstThumbprint) {
         throw 'LetsAssist did not reuse its managed TLS certificate.'
     }
-    Write-Host 'LetsAssist hardware H.264 discovery, per-monitor V2 manifest, GUI startup, managed certificate reuse, and clean shutdown: OK'
+    Write-Host 'LetsAssist opaque cursor renderer, hardware H.264 discovery, per-monitor V2 manifest, GUI startup, managed certificate reuse, and clean shutdown: OK'
 }
 finally {
     if ($process -and -not $process.HasExited) {

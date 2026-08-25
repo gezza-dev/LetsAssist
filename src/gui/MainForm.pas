@@ -50,6 +50,7 @@ uses
   WindowsProcessMetrics,
   WindowsCertificate,
   WindowsClipboardSecurity,
+  WindowsCursorBitmapRenderer,
   WindowsCursorState,
   WindowsRemoteCursorOverlay,
   WindowsRemoteInputInjector,
@@ -505,7 +506,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.41 ready; per-monitor V2 DPI awareness loaded');
+      'LetsAssist 0.3.42 ready; per-monitor V2 DPI awareness loaded');
     if TryDiscoverHardwareH264Encoders(HardwareEncoderCount,
       HardwareEncoderError) then
     begin
@@ -2077,33 +2078,15 @@ end;
 procedure TLetsAssistMainForm.RenderRemotePicture;
 var
   Composite: TBitmap;
-  CursorHandle: HCURSOR;
-  CursorX: Integer;
-  CursorY: Integer;
-  HotspotX: Integer;
-  HotspotY: Integer;
 begin
   if not Assigned(FRemoteBaseBitmap) or
     (FRemoteBaseBitmap.Width <= 0) or (FRemoteBaseBitmap.Height <= 0) then
     Exit;
   Composite := TBitmap.Create;
   try
-    Composite.Assign(FRemoteBaseBitmap);
+    CopyBitmapToOpaqueCursorTarget(FRemoteBaseBitmap, Composite);
     if FRemoteCursorAvailable and FRemoteCursorState.Visible then
-    begin
-      CursorHandle := WindowsCursorHandle(FRemoteCursorState.Shape);
-      CursorX := MulDiv(FRemoteCursorState.NormalizedX,
-        Composite.Width - 1, High(Word));
-      CursorY := MulDiv(FRemoteCursorState.NormalizedY,
-        Composite.Height - 1, High(Word));
-      if not WindowsCursorHotspot(CursorHandle, HotspotX, HotspotY) then
-      begin
-        HotspotX := 0;
-        HotspotY := 0;
-      end;
-      DrawIconEx(Composite.Canvas.Handle, CursorX - HotspotX,
-        CursorY - HotspotY, CursorHandle, 0, 0, 0, 0, DI_NORMAL);
-    end;
+      DrawRemoteCursorOnBitmap(Composite, FRemoteCursorState);
     ImageRemoteScreen.Picture.Assign(Composite);
   finally
     Composite.Free;

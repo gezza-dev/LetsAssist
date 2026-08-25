@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.41
+# Build and test LetsAssist 0.3.42
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.41` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.42` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -75,6 +75,8 @@ The suite verifies:
   a local encode/framing/parse/decode end-to-end pipeline;
 - Windows Media Foundation hardware H.264 encoder enumeration by output type, including ABI size,
   activation-object release, and a zero-device-safe software fallback;
+- opaque 24-bit Windows cursor composition for every advertised cursor shape on white and black
+  backgrounds, preventing monochrome mask operations from corrupting preview alpha;
 - bounded latest-decoded-frame replacement/take semantics and Lazarus preview startup;
 - independent C and Pascal ABI checks for the D3D11/DXGI structures and COM slots used;
 - Desktop Duplication staging/map capture, RDP-safe GDI capture, and deterministic fallback after
@@ -333,13 +335,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    disconnect. The receiver must still log the Media Foundation **software** H.264 encoder. Retain
    both logs. This test validates capability discovery and regression safety; hardware encoding is
    deliberately not activated in this increment.
+38. Start `0.3.42`, establish a Balanced session, and enable remote control. Move the pointer between
+   an empty desktop area, ordinary window chrome, links, resize borders, and the text areas of Notepad,
+   Explorer, and the LetsAssist log. Confirm that the arrow, hand, resize cursors, and especially the
+   I-beam remain visible in the assistant preview without any gray or solid bounding rectangle. Stop
+   control and move the physical receiver mouse over the same text area; the I-beam must remain clean.
+   Confirm preview, input, heartbeat, clipboard, manual key-frame refresh, and clean disconnect, then
+   retain both logs and one screenshot showing the I-beam over a light text area.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.41 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.42 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -351,7 +360,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.41 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.42 QUIC development'
 ```
 
 ## Current limitations

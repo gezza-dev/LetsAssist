@@ -45,6 +45,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-25 | 0.3.38 | Passed | Stable Balanced 704x720 adaptation, 113/113 decoded/displayed frames, bounded queues, control, heartbeat, and clean disconnect |
 | 2026-08-25 | 0.3.39 | Passed (primary monitor) | Selected primary-monitor video, input, cursor, collaboration regressions, and clean disconnect; no second monitor was available |
 | 2026-08-25 | 0.3.40 | Passed | Per-Monitor V2 operation at 300% receiver scaling, aligned video/input/cursor, adaptive bitrate recovery, heartbeat, and clean disconnect |
+| 2026-08-25 | 0.3.41 | Passed with visual defect | Hardware H.264 discovery/fallback, software encode, 366/366 frames, collaboration regression, and clean disconnect; I-beam preview rectangle assigned to 0.3.42 |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -238,3 +239,12 @@ inspection passed. The 98.734/98.735-second session completed one manual key-fra
 or backpressure drop. A temporary severe congestion sample reduced bitrate from 2 to 1.5 Mbit/s and
 then recovered it in bounded steps to 2 Mbit/s. The assistant's scale was unavailable because it was
 running through Remote Desktop. Clipboard transfer was not evidenced in the supplied logs.
+
+The reviewed `0.3.41` logs confirmed hardware H.264 capability discovery on both peers: none on the
+receiver and two transforms on the assistant, with the verified software encoder selected. The
+179.938/179.937-second session encoded, decoded, and displayed all 366 frames without stale replacement
+or backpressure drop. Bitrate recovered in bounded steps after one severe sample, the manual key-frame
+request completed 1/1, clipboard and heartbeat succeeded, and disconnect was clean. A focused visual
+test found a gray cursor-sized rectangle only for the I-beam over text areas. Repeating the test after
+remote control was stopped reproduced it, excluding the receiver overlay and isolating the defect to
+masked cursor rendering in the assistant preview.

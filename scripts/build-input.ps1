@@ -73,6 +73,24 @@ if ($LASTEXITCODE -ne 0) {
     '-B' `
     '-Mobjfpc' `
     '-Sh' `
+    '-dLCL' `
+    '-dLCLwin32' `
+    "-Fu$(Join-Path $projectRoot 'src\input')" `
+    "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    '-FuC:\lazarus\lcl\units\x86_64-win64\win32' `
+    '-FuC:\lazarus\lcl\units\x86_64-win64' `
+    '-FuC:\lazarus\components\lazutils\lib\x86_64-win64' `
+    '-FuC:\lazarus\packager\units\x86_64-win64' `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\WindowsCursorRenderingTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'WindowsCursorRenderingTests build failed.'
+}
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
     "-Fu$(Join-Path $projectRoot 'src\common')" `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
     "-FU$unitRoot" `
