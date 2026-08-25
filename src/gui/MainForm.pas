@@ -38,6 +38,7 @@ uses
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoEncodingPipeline,
   LetsAssistVideoProtocol,
+  LetsAssistVideoRecovery,
   LetsAssistVideoSessionPipeline,
   MsQuicTransportWindows,
   Math,
@@ -230,6 +231,7 @@ type
     FVideoFramerObject: TVideoPacketFramer;
     FVideoFirstFrameLogged: Boolean;
     FVideoReceivePipeline: TSessionVideoReceivePipeline;
+    FVideoRecoveryController: TVideoRecoveryController;
     FVideoRateSnapshot: TVideoRateSnapshot;
     FVideoRateSnapshotValid: Boolean;
     FVideoStartTick: QWord;
@@ -290,6 +292,9 @@ const
   REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES = 128 * 1024;
   REMOTE_VIDEO_MAXIMUM_UNCHANGED_SILENCE_MS = 2000;
   VIDEO_TELEMETRY_INTERVAL_MS = 5000;
+  VIDEO_RECOVERY_STALL_TIMEOUT_MS = 6000;
+  VIDEO_RECOVERY_COOLDOWN_MS = 10000;
+  VIDEO_RECOVERY_MAXIMUM_CONSECUTIVE_REQUESTS = 3;
   EMERGENCY_HOTKEY_ID = $4C41;
   EMERGENCY_HOTKEY_MODIFIERS = $0001 or $0002 or $0004 or $4000;
   EMERGENCY_HOTKEY_VIRTUAL_KEY = $7B;
@@ -483,7 +488,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.36 ready; authenticated key-frame recovery loaded');
+      'LetsAssist 0.3.37 ready; automatic video recovery loaded');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then
@@ -1149,6 +1154,9 @@ begin
     FVideoDecoder := TWindowsMediaFoundationH264Decoder.Create;
     FVideoReceivePipeline := TSessionVideoReceivePipeline.Create(
       FVideoDecoder, FRemoteFrameSink);
+    FVideoRecoveryController := TVideoRecoveryController.Create(
+      VIDEO_RECOVERY_STALL_TIMEOUT_MS, VIDEO_RECOVERY_COOLDOWN_MS,
+      VIDEO_RECOVERY_MAXIMUM_CONSECUTIVE_REQUESTS);
     FSession.SetVideoObserver(FVideoReceivePipeline);
     LabelRemoteScreen.Caption := 'Waiting for the receiver video stream...';
     FSession.AnnounceVideoReceiveReady;
@@ -1166,6 +1174,7 @@ begin
       if Assigned(FSession) then
         FSession.SetVideoObserver(nil);
       FreeAndNil(FVideoReceivePipeline);
+      FreeAndNil(FVideoRecoveryController);
       FVideoDecoder := nil;
       Log(llError, 'Cannot start remote video receiver: ' + E.Message);
     end;
@@ -1245,6 +1254,7 @@ var
   DurationMilliseconds: QWord;
   EncodingStatistics: TVideoEncodingStatistics;
   LatestFrameStatistics: TLatestVideoFrameStatistics;
+  RecoveryStatistics: TVideoRecoveryStatistics;
   Statistics: TCaptureWorkerStatistics;
 begin
   Configured := False;
@@ -1289,12 +1299,17 @@ begin
     Assigned(FRemoteFrameBuffer) then
   begin
     LatestFrameStatistics := FRemoteFrameBuffer.Statistics;
+    RecoveryStatistics := Default(TVideoRecoveryStatistics);
+    if Assigned(FVideoRecoveryController) then
+      RecoveryStatistics := FVideoRecoveryController.Statistics;
     Log(llInfo, Format('Video session summary: duration %d ms, decoded %d, '
-      + 'displayed %d, max display queue %d ms, stale replacements %d',
+      + 'displayed %d, max display queue %d ms, stale replacements %d, '
+      + 'automatic key-frame requests %d',
       [DurationMilliseconds, LatestFrameStatistics.FramesReceived,
       LatestFrameStatistics.FramesDisplayed,
       LatestFrameStatistics.MaximumDisplayQueueLatencyMilliseconds,
-      LatestFrameStatistics.FramesReplaced]));
+      LatestFrameStatistics.FramesReplaced,
+      RecoveryStatistics.AutomaticRequestsIssued]));
   end;
   if AGraceful and Configured and Assigned(FSession) and
     (FSessionState = ssReady) then
@@ -1329,6 +1344,7 @@ begin
       FSession.SetVideoObserver(nil);
     FreeAndNil(FVideoReceivePipeline);
   end;
+  FreeAndNil(FVideoRecoveryController);
   FVideoDecoder := nil;
   FVideoStartTick := 0;
   FVideoRateSnapshot := Default(TVideoRateSnapshot);
@@ -1741,6 +1757,25 @@ begin
     StopVideoSession(False);
     if Assigned(FSession) and (FSessionState = ssReady) then
       FSession.Disconnect('Remote video failed');
+  end;
+  if (FSessionState = ssReady) and (FSessionRole = urAssistant) and
+    Assigned(FSession) and Assigned(FVideoReceivePipeline) and
+    Assigned(FVideoRecoveryController) and Assigned(FRemoteFrameBuffer) then
+  begin
+    LatestFrameStatistics := FRemoteFrameBuffer.Statistics;
+    if FVideoRecoveryController.Observe(NowTick,
+      LatestFrameStatistics.FramesReceived) then
+    begin
+      try
+        FSession.RequestVideoKeyFrame;
+        Log(llWarning, Format('Automatic video recovery requested after %d '
+          + 'seconds without a decoded frame',
+          [VIDEO_RECOVERY_STALL_TIMEOUT_MS div 1000]));
+      except
+        on E: Exception do
+          Log(llError, 'Automatic video recovery request failed: ' + E.Message);
+      end;
+    end;
   end;
   if (FSessionState = ssReady) and (FNextVideoTelemetryTick > 0) and
     (NowTick >= FNextVideoTelemetryTick) then

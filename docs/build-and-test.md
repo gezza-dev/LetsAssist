@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.36
+# Build and test LetsAssist 0.3.37
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.36` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.37` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -89,6 +89,7 @@ The suite verifies:
 - content-free video session summaries on sender and receiver shutdown;
 - authenticated key-frame request gating, forced unchanged-frame refresh, and encoder restart with
   preserved configuration;
+- automatic decoded-frame stall recovery timeout, cooldown, bounded retries, and progress re-arming;
 - local BGRA-to-NV12 H.264 encoding, Annex B SPS/PPS, key-frame metadata, drain, and worker ownership;
 - real Windows screen capture through adaptive resize, Media Foundation encoding, and `LAV1` framing;
 - video wire known vector, fragmented/coalesced parsing, stream state, sequence, and malformed input;
@@ -291,13 +292,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    Confirm `VIDEO_KEYFRAME_REQUEST` on both peers, `Fresh H.264 key frame scheduled` on the receiver,
    uninterrupted preview, input, and heartbeat, then disconnect. The receiver summary must report
    at least `key-frame requests/refreshes 1/1`.
+33. Start a fresh session and leave the receiver desktop static for at least 15 seconds. The regular
+   two-second refresh must keep the watchdog satisfied, so neither peer should log an automatic
+   recovery request. Then interrupt the active network path for approximately 7-8 seconds and restore
+   it before the 15-second heartbeat timeout. Confirm that the assistant logs `Automatic video
+   recovery requested`, both peers log `VIDEO_KEYFRAME_REQUEST`, the receiver schedules a fresh key
+   frame, and preview/input/heartbeat recover without reconnecting. Disconnect normally; the assistant
+   summary must report at least one automatic request and the receiver request/refresh counts must
+   match. If the network adapter cannot be interrupted safely, retain both peer logs and report that
+   this recovery branch was not manually exercised.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.36 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.37 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -309,7 +319,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.36 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.37 QUIC development'
 ```
 
 ## Current limitations

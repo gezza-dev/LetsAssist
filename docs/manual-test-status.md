@@ -40,6 +40,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-24 | 0.3.33 | Passed | Automatic bitrate adaptation remained stable on LAN, video/control/cursor/clipboard/heartbeat remained responsive, and both peers disconnected cleanly |
 | 2026-08-24 | 0.3.34 | Passed with diagnostic issue | Functional session summaries were present, but the assistant duration was zero and cleanup emitted a second empty summary |
 | 2026-08-24 | 0.3.35 | Passed | Exactly one summary per peer, aligned nonzero durations, 98/98 decoded/displayed frames, no stale replacement, and clean disconnect |
+| 2026-08-25 | 0.3.36 | Passed | Authenticated manual key-frame request, forced static-desktop refresh, uninterrupted collaboration, and matched request/refresh statistics |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -204,3 +205,7 @@ only while a video session clock is active.
 The reviewed `0.3.35` peer logs confirmed exactly one content-free summary on each peer, aligned
 durations of 31.141 and 31.140 seconds, 98 encoded frames received and displayed without stale
 replacement, no backpressure drops or unnecessary bitrate changes, and a clean disconnect.
+
+Baseline `0.3.36` adds an authenticated assistant-to-receiver key-frame request. Its manual peer test
+confirmed that a static desktop can be refreshed explicitly without interrupting preview, input, or
+heartbeat, and that the receiver reports matching request and completed-refresh counts.

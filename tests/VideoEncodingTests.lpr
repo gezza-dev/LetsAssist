@@ -8,6 +8,7 @@ uses
   LetsAssistCaptureWorker,
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoEncodingPipeline,
+  LetsAssistVideoRecovery,
   SysUtils;
 
 type
@@ -544,6 +545,58 @@ begin
   end;
 end;
 
+procedure TestAutomaticVideoRecovery;
+var
+  Controller: TVideoRecoveryController;
+  Statistics: TVideoRecoveryStatistics;
+begin
+  Controller := TVideoRecoveryController.Create(6000, 10000, 3);
+  try
+    Check(not Controller.Observe(1000, 0),
+      'Video recovery requested during initial observation');
+    Check(not Controller.Observe(6999, 0),
+      'Video recovery requested before the stall timeout');
+    Check(Controller.Observe(7000, 0),
+      'Video recovery did not request after a stalled startup');
+    Check(not Controller.Observe(16999, 0),
+      'Video recovery ignored its request cooldown');
+    Check(Controller.Observe(17000, 0),
+      'Video recovery did not retry after its cooldown');
+    Check(Controller.Observe(27000, 0),
+      'Video recovery did not issue its final bounded retry');
+    Check(not Controller.Observe(37000, 0),
+      'Video recovery exceeded its consecutive request limit');
+    Statistics := Controller.Statistics;
+    Check((Statistics.AutomaticRequestsIssued = 3) and
+      (Statistics.ConsecutiveRequests = 3),
+      'Video recovery bounded-retry statistics are invalid');
+    Check(not Controller.Observe(37100, 1),
+      'Video recovery requested while decoded frames resumed');
+    Check(not Controller.Observe(43099, 1),
+      'Video recovery requested too soon after resumed progress');
+    Check(Controller.Observe(43100, 1),
+      'Video recovery did not re-arm after decoded progress');
+    Controller.Reset;
+    Check(not Controller.Observe(50000, 5),
+      'Reset video recovery requested on its first observation');
+    Check(Controller.Observe(56000, 5),
+      'Reset video recovery did not detect a stall');
+    Check(not Controller.Observe(56100, 6),
+      'Video recovery requested while progress resumed');
+    Check(not Controller.Observe(62100, 6),
+      'Decoded progress bypassed the global request cooldown');
+    Check(Controller.Observe(66000, 6),
+      'Video recovery did not re-arm after progress and cooldown');
+    Statistics := Controller.Statistics;
+    Check((Statistics.AutomaticRequestsIssued = 2) and
+      (Statistics.ConsecutiveRequests = 1) and
+      (Statistics.LastDecodedFrames = 6),
+      'Video recovery statistics are invalid');
+  finally
+    Controller.Free;
+  end;
+end;
+
 procedure TestBackpressureLatestCapture;
 var
   Backpressure: TBackpressureVideoFrameSink;
@@ -714,6 +767,7 @@ begin
     TestDataSaverDownscale;
     TestAdaptiveBitrateReconfiguration;
     TestAdaptiveKeyFrameRequest;
+    TestAutomaticVideoRecovery;
     TestBackpressureLatestCapture;
     TestDesktopChangeFiltering;
     TestActivityCapturePacing;
