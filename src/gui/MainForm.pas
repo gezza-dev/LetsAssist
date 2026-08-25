@@ -46,6 +46,7 @@ uses
   SysUtils,
   WindowsMediaFoundationH264Decoder,
   WindowsMediaFoundationH264Encoder,
+  WindowsMediaFoundationEncoderDiscovery,
   WindowsProcessMetrics,
   WindowsCertificate,
   WindowsClipboardSecurity,
@@ -415,6 +416,8 @@ var
   LibraryName: string;
   LocalName: UTF8String;
   ManagedCertificate: TManagedCertificate;
+  HardwareEncoderCount: DWORD;
+  HardwareEncoderError: string;
 begin
   FQueue := TUiEventQueue.Create;
   FRemoteFrameBuffer := TLatestDecodedVideoFrame.Create;
@@ -502,7 +505,22 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.40 ready; per-monitor V2 DPI awareness loaded');
+      'LetsAssist 0.3.41 ready; per-monitor V2 DPI awareness loaded');
+    if TryDiscoverHardwareH264Encoders(HardwareEncoderCount,
+      HardwareEncoderError) then
+    begin
+      if HardwareEncoderCount > 0 then
+        Log(llInfo, Format(
+          'Media Foundation hardware H.264 capability: %d encoder(s) detected; software encoder selected for the synchronous path',
+          [HardwareEncoderCount]))
+      else
+        Log(llInfo,
+          'Media Foundation hardware H.264 capability: none detected; software encoder fallback selected');
+    end
+    else
+      Log(llWarning,
+        'Media Foundation hardware H.264 capability: discovery unavailable (' +
+        HardwareEncoderError + '); software encoder fallback selected');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
     if ManagedCertificate.Created then

@@ -10,6 +10,11 @@ uses
   Windows;
 
 type
+  TMftRegisterTypeInfo = record
+    MajorType: TGUID;
+    Subtype: TGUID;
+  end;
+
   IMFAttributes = interface(IUnknown)
     ['{2CD2D921-C447-44A7-A13C-4ADABFC247E3}']
     function GetItem(constref AKey: TGUID; AValue: Pointer): HRESULT; stdcall;
@@ -164,6 +169,9 @@ const
   MFT_OUTPUT_STREAM_PROVIDES_SAMPLES = $00000100;
   MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES = $00000200;
 
+  MFT_ENUM_FLAG_HARDWARE = $00000004;
+  MFT_ENUM_FLAG_SORTANDFILTER = $00000040;
+
   MFT_MESSAGE_COMMAND_FLUSH = 0;
   MFT_MESSAGE_COMMAND_DRAIN = 1;
   MFT_MESSAGE_NOTIFY_BEGIN_STREAMING = $10000000;
@@ -177,6 +185,7 @@ const
 
   CLSID_CMSH264DecoderMFT: TGUID = '{62CE7E72-4C71-4D20-B15D-452831A87D9D}';
   CLSID_CMSH264EncoderMFT: TGUID = '{6CA50344-051A-4DED-9779-A43305165E35}';
+  MFT_CATEGORY_VIDEO_ENCODER: TGUID = '{F79EAC7D-E545-4387-BDEE-D647D7BDE42A}';
   MFMediaType_Video: TGUID = '{73646976-0000-0010-8000-00AA00389B71}';
   MFVideoFormat_NV12: TGUID = '{3231564E-0000-0010-8000-00AA00389B71}';
   MFVideoFormat_H264: TGUID = '{34363248-0000-0010-8000-00AA00389B71}';
@@ -200,6 +209,9 @@ function MFCreateMemoryBuffer(AMaximumLength: DWORD;
   out ABuffer: IMFMediaBuffer): HRESULT; stdcall; external 'mfplat.dll';
 function MFCreateSample(out ASample: IMFSample): HRESULT; stdcall;
   external 'mfplat.dll';
+function MFTEnumEx(ACategory: TGUID; AFlags: DWORD;
+  AInputType, AOutputType: Pointer; out AActivateArray: Pointer;
+  out AActivateCount: DWORD): HRESULT; stdcall; external 'mfplat.dll';
 
 function IsMediaFoundationResult(AResult: HRESULT; AValue: Cardinal): Boolean;
 function PackRatio(ANumerator, ADenominator: Cardinal): QWord;

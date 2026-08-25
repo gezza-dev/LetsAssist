@@ -44,6 +44,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-25 | 0.3.37 | Passed | Two automatic recoveries after receiver network interruptions, 2/2 request/refresh counts, resumed video/control/heartbeat, and clean disconnect |
 | 2026-08-25 | 0.3.38 | Passed | Stable Balanced 704x720 adaptation, 113/113 decoded/displayed frames, bounded queues, control, heartbeat, and clean disconnect |
 | 2026-08-25 | 0.3.39 | Passed (primary monitor) | Selected primary-monitor video, input, cursor, collaboration regressions, and clean disconnect; no second monitor was available |
+| 2026-08-25 | 0.3.40 | Passed | Per-Monitor V2 operation at 300% receiver scaling, aligned video/input/cursor, adaptive bitrate recovery, heartbeat, and clean disconnect |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -229,3 +230,11 @@ Baseline `0.3.39` added receiver-side monitor selection and aligned capture, cur
 input coordinates. Its manual test found no anomaly on the selected primary monitor. Neither peer had
 a second attached monitor, so negative-coordinate mapping remains covered only by deterministic tests
 and actual secondary-monitor capture/control remains an explicit unexercised hardware branch.
+
+The reviewed `0.3.40` logs contained two error-free sessions with Per-Monitor V2 loaded and the selected
+2528x2584 receiver monitor at 300% Windows scaling. Video, input, cursor alignment, and visual GUI
+inspection passed. The 98.734/98.735-second session completed one manual key-frame refresh; the
+214.718/214.703-second session encoded, decoded, and displayed all 561 frames without stale replacement
+or backpressure drop. A temporary severe congestion sample reduced bitrate from 2 to 1.5 Mbit/s and
+then recovered it in bounded steps to 2 Mbit/s. The assistant's scale was unavailable because it was
+running through Remote Desktop. Clipboard transfer was not evidenced in the supplied logs.

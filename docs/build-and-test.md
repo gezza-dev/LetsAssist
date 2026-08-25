@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.40
+# Build and test LetsAssist 0.3.41
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.40` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.41` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -73,6 +73,8 @@ The suite verifies:
   video streams without propagating exceptions through MsQuic callbacks;
 - Windows Media Foundation software H.264 decoding, NV12-to-BGRA32 conversion, frame validation, and
   a local encode/framing/parse/decode end-to-end pipeline;
+- Windows Media Foundation hardware H.264 encoder enumeration by output type, including ABI size,
+  activation-object release, and a zero-device-safe software fallback;
 - bounded latest-decoded-frame replacement/take semantics and Lazarus preview startup;
 - independent C and Pascal ABI checks for the D3D11/DXGI structures and COM slots used;
 - Desktop Duplication staging/map capture, RDP-safe GDI capture, and deterministic fallback after
@@ -324,13 +326,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    targeting, clicks, cursor alignment, correct preview aspect ratio, keyboard, clipboard, heartbeat,
    and clean disconnect. If changing scale would disrupt an active Remote Desktop setup, do not change
    it solely for this test: record the existing scale and exercise the complete regression there.
+37. Start `0.3.41` on both peers and inspect the first diagnostic lines. Each process must report
+   `Media Foundation hardware H.264 capability` followed by a nonzero encoder count, `none detected`,
+   or an explicit discovery error; it must then state that the software path/fallback is selected. Establish
+   a Balanced session, confirm preview, input, cursor, heartbeat, manual key-frame refresh, and clean
+   disconnect. The receiver must still log the Media Foundation **software** H.264 encoder. Retain
+   both logs. This test validates capability discovery and regression safety; hardware encoding is
+   deliberately not activated in this increment.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.40 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.41 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -342,7 +351,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.40 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.41 QUIC development'
 ```
 
 ## Current limitations
@@ -357,11 +366,13 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.40 QUIC development'
   password has about 41 bits of search space. Internet exposure requires strict attempt throttling and
   abuse controls. Test mode also accepts authenticated connections automatically, so this baseline is
   not suitable for a public release or an Internet-exposed listener.
-- Screen video captures one receiver-selected monitor and uses software H.264 with preserved aspect ratio. The
+- Screen video captures one receiver-selected monitor and uses software H.264 with preserved aspect ratio. Hardware
+  H.264 encoders are enumerated for diagnostics but are not activated yet because the hardware Media Foundation
+  path requires a separate asynchronous adapter. The
   receiver can select fixed Quality, Balanced, or Data-saver resolution/FPS/bitrate targets before
   listening; activity and congestion can reduce the active capture rate down to 2 FPS. Sustained
   congestion also reduces the selected target bitrate and resolution with bounded recovery; simultaneous
-  multi-monitor composition, switching during a session, and a hardware encoder remain future work. The local capture probe never sends
+  multi-monitor composition, switching during a session, and active hardware encoding remain future work. The local capture probe never sends
   pixels.
 - Remote input currently uses the reliable ordered control stream, targets the selected monitor, and
   supports a bounded HID keyboard subset. UAC/secure desktop, layouts, simultaneous multi-monitor input, horizontal

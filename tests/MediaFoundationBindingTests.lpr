@@ -7,6 +7,7 @@ uses
   ActiveX,
   MediaFoundationMinimal,
   SysUtils,
+  WindowsMediaFoundationEncoderDiscovery,
   Windows;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
@@ -25,6 +26,8 @@ end;
 procedure Run;
 var
   ComStatus: HRESULT;
+  DiscoveryError: string;
+  HardwareEncoderCount: DWORD;
   Attributes: IMFAttributes;
   InputStreams: DWORD;
   LowLatency: DWORD;
@@ -32,6 +35,8 @@ var
   OutputStreams: DWORD;
   Transform: IMFTransform;
 begin
+  Check(SizeOf(TMftRegisterTypeInfo) = 32,
+    'Pascal MFT_REGISTER_TYPE_INFO size mismatch');
   Check(SizeOf(TMftInputStreamInfo) = 24,
     'Pascal MFT_INPUT_STREAM_INFO size mismatch');
   Check(SizeOf(TMftOutputStreamInfo) = 12,
@@ -40,6 +45,10 @@ begin
     'Pascal MFT_OUTPUT_DATA_BUFFER size mismatch');
   Check(PackRatio(1920, 1080) = $0000078000000438,
     'Media Foundation packed ratio is invalid');
+
+  Check(TryDiscoverHardwareH264Encoders(HardwareEncoderCount,
+    DiscoveryError), DiscoveryError);
+  WriteLn('Hardware H.264 encoders detected: ', HardwareEncoderCount);
 
   MediaFoundationStarted := False;
   ComStatus := CoInitializeEx(nil, COINIT_MULTITHREADED);
