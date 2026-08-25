@@ -17,6 +17,58 @@ begin
     raise Exception.Create(AMessage);
 end;
 
+procedure CheckOverlaySurface(AShape: TRemoteCursorShape);
+var
+  Background: COLORREF;
+  Bitmap: HBITMAP;
+  ChangedPixels: Integer;
+  MemoryDc: HDC;
+  OldBitmap: HGDIOBJ;
+  ScreenDc: HDC;
+  Width: Integer;
+  Height: Integer;
+  X: Integer;
+  Y: Integer;
+begin
+  Width := GetSystemMetrics(SM_CXCURSOR);
+  Height := GetSystemMetrics(SM_CYCURSOR);
+  if Width < 32 then Width := 32;
+  if Height < 32 then Height := 32;
+  ScreenDc := GetDC(0);
+  Check(ScreenDc <> 0, 'Screen device context could not be acquired');
+  try
+    MemoryDc := CreateCompatibleDC(ScreenDc);
+    Check(MemoryDc <> 0, 'Cursor surface device context could not be created');
+    try
+      Bitmap := CreateCompatibleBitmap(ScreenDc, Width, Height);
+      Check(Bitmap <> 0, 'Cursor surface bitmap could not be created');
+      OldBitmap := SelectObject(MemoryDc, Bitmap);
+      try
+        Check(PaintRemoteCursorOverlaySurface(MemoryDc, Width, Height,
+          WindowsCursorHandle(AShape)),
+          'Windows cursor overlay surface could not be painted');
+        Background := RemoteCursorOverlayColorKey;
+        ChangedPixels := 0;
+        for Y := 0 to Height - 1 do
+          for X := 0 to Width - 1 do
+            if GetPixel(MemoryDc, X, Y) <> Background then
+              Inc(ChangedPixels);
+        Check(ChangedPixels > 0,
+          'Windows cursor overlay surface contains no visible cursor pixels');
+        Check(ChangedPixels < (Width * Height * 3) div 4,
+          'Windows cursor overlay surface contains an opaque cursor rectangle');
+      finally
+        SelectObject(MemoryDc, OldBitmap);
+        DeleteObject(Bitmap);
+      end;
+    finally
+      DeleteDC(MemoryDc);
+    end;
+  finally
+    ReleaseDC(0, ScreenDc);
+  end;
+end;
+
 var
   CursorHandle: HCURSOR;
   HotspotX: Integer;
@@ -38,6 +90,7 @@ begin
       'Windows system cursor hotspot could not be read');
     Check((HotspotX >= 0) and (HotspotY >= 0),
       'Windows system cursor hotspot is invalid');
+    CheckOverlaySurface(Shape);
   end;
   State := Default(TRemoteCursorState);
   State.NormalizedX := High(Word);

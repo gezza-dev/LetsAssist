@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.42
+# Build and test LetsAssist 0.3.43
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.42` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.43` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -77,6 +77,8 @@ The suite verifies:
   activation-object release, and a zero-device-safe software fallback;
 - opaque 24-bit Windows cursor composition for every advertised cursor shape on white and black
   backgrounds, preventing monochrome mask operations from corrupting preview alpha;
+- durable assisted-screen cursor-overlay painting for every advertised system cursor, including the
+  monochrome I-beam, over the transparent color-key surface;
 - bounded latest-decoded-frame replacement/take semantics and Lazarus preview startup;
 - independent C and Pascal ABI checks for the D3D11/DXGI structures and COM slots used;
 - Desktop Duplication staging/map capture, RDP-safe GDI capture, and deterministic fallback after
@@ -342,13 +344,21 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    control and move the physical receiver mouse over the same text area; the I-beam must remain clean.
    Confirm preview, input, heartbeat, clipboard, manual key-frame refresh, and clean disconnect, then
    retain both logs and one screenshot showing the I-beam over a light text area.
+39. Start `0.3.43`, establish a Balanced session, and enable remote control. From the assistant,
+   move the pointer between an empty desktop area, a browser link, and editable text in Notepad. On
+   the assisted monitor, confirm that the arrow, hand, and especially the vertical I-beam all remain
+   visible while moving and while stationary. Confirm that the assistant preview still shows the
+   same shapes without a gray rectangle. Stop control and verify that the assisted-screen overlay
+   disappears immediately, then confirm keyboard, clipboard, heartbeat, manual key-frame refresh,
+   and clean disconnect. Retain both logs and a photo or screenshot of the assisted monitor with the
+   I-beam visible.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.42 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.43 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -360,7 +370,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.42 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.43 QUIC development'
 ```
 
 ## Current limitations

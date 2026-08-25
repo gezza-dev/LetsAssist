@@ -46,6 +46,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-25 | 0.3.39 | Passed (primary monitor) | Selected primary-monitor video, input, cursor, collaboration regressions, and clean disconnect; no second monitor was available |
 | 2026-08-25 | 0.3.40 | Passed | Per-Monitor V2 operation at 300% receiver scaling, aligned video/input/cursor, adaptive bitrate recovery, heartbeat, and clean disconnect |
 | 2026-08-25 | 0.3.41 | Passed with visual defect | Hardware H.264 discovery/fallback, software encode, 366/366 frames, collaboration regression, and clean disconnect; I-beam preview rectangle assigned to 0.3.42 |
+| 2026-08-25 | 0.3.42 | Passed with local-overlay defect | Opaque preview cursor composition removed the I-beam gray rectangle; assistant preview showed arrow, hand, and I-beam, but the assisted-screen overlay did not retain the I-beam |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -248,3 +249,10 @@ request completed 1/1, clipboard and heartbeat succeeded, and disconnect was cle
 test found a gray cursor-sized rectangle only for the I-beam over text areas. Repeating the test after
 remote control was stopped reproduced it, excluding the receiver overlay and isolating the defect to
 masked cursor rendering in the assistant preview.
+
+The focused `0.3.42` visual retest confirmed that opaque preview composition removed the gray I-beam
+rectangle. Cursor shape transport remained correct because the assistant preview displayed the I-beam,
+arrow, and hand. The assisted monitor displayed the arrow and hand but not the I-beam while controlled
+from the assistant, isolating the remaining defect to the receiver's local layered-window repaint path.
+Baseline `0.3.43` assigns that overlay a custom durable paint procedure and adds color-key surface
+coverage for every advertised Windows cursor shape.

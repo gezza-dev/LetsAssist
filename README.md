@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.42` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.43` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, an automatically managed local certificate, password-authenticated TLS channel binding, and
 the transport-independent LetsAssist application protocol. A persistent nine-digit local device ID is
@@ -142,7 +142,7 @@ The receiver also displays a small capture-excluded, input-transparent banner at
 primary monitor for the complete ready-session lifetime. Its text distinguishes an active assistance
 session from active remote control, and it remains visible even when the main window is covered.
 
-Version `0.3.42` also enumerates installed Media Foundation hardware H.264 encoders at startup and
+Version `0.3.43` also enumerates installed Media Foundation hardware H.264 encoders at startup and
 records only their count. The active video path remains the verified synchronous software encoder;
 hardware MFT activation awaits an isolated asynchronous adapter and always has a safe software
 fallback.
@@ -151,13 +151,17 @@ Remote cursor composition uses an opaque 24-bit target separate from the decoded
 preserves the mask semantics of monochrome Windows cursors, including the I-beam, without exposing an
 alpha-corrupted rectangle in the assistant preview.
 
-Not implemented in `0.3.42`: audio, file transfer, unattended access,
+The assisted-screen cursor overlay owns a custom paintable Windows surface. Windows can therefore
+repaint the I-beam and other monochrome cursors without the default static-window procedure erasing
+the thin glyph; the overlay remains non-activating, input-transparent, and excluded from capture.
+
+Not implemented in `0.3.43`: audio, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized selected-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.42` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
+The `0.3.43` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
 installation identity, and per-run password paths. On first start it also creates a five-year RSA TLS
 certificate and non-exportable private key in the current Windows user's certificate store. Later
 runs reuse the same certificate. Both peers include the receiver certificate's SHA-256 fingerprint in
@@ -174,8 +178,8 @@ assistant start independent monotonic session clocks, and repeated cleanup calls
 empty summary. These values remain local diagnostics and are not sent to the peer.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.42 architecture](docs/architecture-0.3.42.md), the
-[0.3.42 wire protocol](docs/protocol-0.3.42.md), and the
+[0.3.43 architecture](docs/architecture-0.3.43.md), the
+[0.3.43 wire protocol](docs/protocol-0.3.43.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

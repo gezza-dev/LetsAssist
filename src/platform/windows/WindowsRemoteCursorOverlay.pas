@@ -16,9 +16,11 @@ type
   TWindowsRemoteCursorOverlay = class
   private
     FCaptureExcluded: Boolean;
+    FCursorHandle: HCURSOR;
     FHandle: HWND;
     FVisible: Boolean;
     FTargetRegion: TCaptureRegion;
+    procedure PaintWindow(ADC: HDC);
   public
     constructor Create;
     destructor Destroy; override;
@@ -32,6 +34,9 @@ type
 procedure CalculateRemoteCursorOverlayPosition(const AState: TRemoteCursorState;
   AScreenWidth, AScreenHeight, AHotspotX, AHotspotY: Integer;
   out AX, AY: Integer);
+function PaintRemoteCursorOverlaySurface(ADC: HDC; AWidth,
+  AHeight: Integer; ACursor: HCURSOR): Boolean;
+function RemoteCursorOverlayColorKey: COLORREF;
 
 implementation
 
@@ -40,6 +45,7 @@ uses
 
 const
   OVERLAY_COLOR_KEY: COLORREF = $00030201;
+  OVERLAY_WINDOW_CLASS = 'LetsAssistRemoteCursorOverlay';
   WINDOWS_LWA_COLORKEY = $00000001;
   WINDOWS_WDA_EXCLUDEFROMCAPTURE = $00000011;
   WINDOWS_WS_EX_LAYERED = $00080000;
@@ -54,6 +60,91 @@ function NativeSetLayeredWindowAttributes(AWindow: HWND; AColorKey: COLORREF;
 function NativeSetWindowDisplayAffinity(AWindow: HWND;
   AAffinity: DWORD): BOOL; stdcall;
   external 'user32.dll' name 'SetWindowDisplayAffinity';
+
+function RemoteCursorOverlayColorKey: COLORREF;
+begin
+  Result := OVERLAY_COLOR_KEY;
+end;
+
+function PaintRemoteCursorOverlaySurface(ADC: HDC; AWidth,
+  AHeight: Integer; ACursor: HCURSOR): Boolean;
+var
+  Brush: HBRUSH;
+  WindowRect: TRect;
+begin
+  Result := False;
+  if (ADC = 0) or (AWidth <= 0) or (AHeight <= 0) or (ACursor = 0) then
+    Exit;
+  Brush := CreateSolidBrush(OVERLAY_COLOR_KEY);
+  if Brush = 0 then
+    Exit;
+  try
+    WindowRect.Left := 0;
+    WindowRect.Top := 0;
+    WindowRect.Right := AWidth;
+    WindowRect.Bottom := AHeight;
+    if FillRect(ADC, WindowRect, Brush) = 0 then
+      Exit;
+    Result := DrawIconEx(ADC, 0, 0, ACursor, 0, 0, 0, 0, DI_NORMAL);
+  finally
+    DeleteObject(Brush);
+  end;
+end;
+
+function RemoteCursorOverlayWindowProc(AWindow: HWND; AMessage: UINT;
+  AWParam: WPARAM; ALParam: LPARAM): LRESULT; stdcall;
+var
+  CreateInfo: PCreateStruct;
+  Overlay: TWindowsRemoteCursorOverlay;
+  PaintInfo: TPaintStruct;
+  WindowDc: HDC;
+begin
+  if AMessage = WM_NCCREATE then
+  begin
+    CreateInfo := PCreateStruct(Pointer(ALParam));
+    SetWindowLongPtr(AWindow, GWLP_USERDATA,
+      LONG_PTR(CreateInfo^.lpCreateParams));
+  end;
+  Overlay := TWindowsRemoteCursorOverlay(
+    Pointer(GetWindowLongPtr(AWindow, GWLP_USERDATA)));
+  case AMessage of
+    WM_ERASEBKGND:
+      Exit(1);
+    WM_PAINT:
+      begin
+        WindowDc := BeginPaint(AWindow, PaintInfo);
+        try
+          if Assigned(Overlay) then
+            Overlay.PaintWindow(WindowDc);
+        finally
+          EndPaint(AWindow, PaintInfo);
+        end;
+        Exit(0);
+      end;
+    WM_NCDESTROY:
+      SetWindowLongPtr(AWindow, GWLP_USERDATA, 0);
+  end;
+  Result := DefWindowProc(AWindow, AMessage, AWParam, ALParam);
+end;
+
+procedure RegisterRemoteCursorOverlayWindowClass;
+var
+  ErrorCode: DWORD;
+  WindowClass: TWndClassEx;
+begin
+  WindowClass := Default(TWndClassEx);
+  WindowClass.cbSize := SizeOf(WindowClass);
+  WindowClass.lpfnWndProc := @RemoteCursorOverlayWindowProc;
+  WindowClass.hInstance := HInstance;
+  WindowClass.lpszClassName := OVERLAY_WINDOW_CLASS;
+  if RegisterClassEx(WindowClass) <> 0 then
+    Exit;
+  ErrorCode := GetLastError;
+  if ErrorCode <> ERROR_CLASS_ALREADY_EXISTS then
+    raise EWindowsRemoteCursorOverlay.CreateFmt(
+      'Remote cursor overlay class registration failed: %s',
+      [SysErrorMessage(ErrorCode)]);
+end;
 
 procedure CalculateRemoteCursorOverlayPosition(const AState: TRemoteCursorState;
   AScreenWidth, AScreenHeight, AHotspotX, AHotspotY: Integer;
@@ -70,11 +161,12 @@ var
   ExtendedStyle: DWORD;
 begin
   inherited Create;
+  RegisterRemoteCursorOverlayWindowClass;
   ExtendedStyle := WINDOWS_WS_EX_LAYERED or WINDOWS_WS_EX_NOACTIVATE or
     WINDOWS_WS_EX_TOOLWINDOW or WINDOWS_WS_EX_TOPMOST or
     WINDOWS_WS_EX_TRANSPARENT;
-  FHandle := CreateWindowEx(ExtendedStyle, 'STATIC', nil, WS_POPUP,
-    0, 0, 1, 1, 0, 0, HInstance, nil);
+  FHandle := CreateWindowEx(ExtendedStyle, OVERLAY_WINDOW_CLASS, nil, WS_POPUP,
+    0, 0, 1, 1, 0, 0, HInstance, Self);
   if FHandle = 0 then
     raise EWindowsRemoteCursorOverlay.CreateFmt(
       'Remote cursor overlay creation failed: %s', [SysErrorMessage(GetLastError)]);
@@ -111,6 +203,16 @@ begin
   FVisible := False;
 end;
 
+procedure TWindowsRemoteCursorOverlay.PaintWindow(ADC: HDC);
+var
+  WindowRect: TRect;
+begin
+  if (ADC = 0) or not GetClientRect(FHandle, WindowRect) then
+    Exit;
+  PaintRemoteCursorOverlaySurface(ADC, WindowRect.Right - WindowRect.Left,
+    WindowRect.Bottom - WindowRect.Top, FCursorHandle);
+end;
+
 procedure TWindowsRemoteCursorOverlay.SetTargetRegion(
   const ARegion: TCaptureRegion);
 begin
@@ -121,7 +223,6 @@ end;
 
 procedure TWindowsRemoteCursorOverlay.Show(const AState: TRemoteCursorState);
 var
-  Brush: HBRUSH;
   CursorHandle: HCURSOR;
   Height: Integer;
   HotspotX: Integer;
@@ -130,8 +231,6 @@ var
   PositionY: Integer;
   ScreenHeight: Integer;
   ScreenWidth: Integer;
-  WindowDc: HDC;
-  WindowRect: TRect;
   Width: Integer;
 begin
   if FHandle = 0 then
@@ -142,6 +241,11 @@ begin
     Exit;
   end;
   CursorHandle := WindowsCursorHandle(AState.Shape);
+  if CursorHandle = 0 then
+  begin
+    Hide;
+    Exit;
+  end;
   if not WindowsCursorHotspot(CursorHandle, HotspotX, HotspotY) then
   begin
     HotspotX := 0;
@@ -157,24 +261,11 @@ begin
     HotspotX, HotspotY, PositionX, PositionY);
   Inc(PositionX, FTargetRegion.Left);
   Inc(PositionY, FTargetRegion.Top);
+  FCursorHandle := CursorHandle;
   SetWindowPos(FHandle, HWND_TOPMOST, PositionX, PositionY, Width, Height,
     SWP_NOACTIVATE or SWP_SHOWWINDOW);
-  WindowDc := GetDC(FHandle);
-  if WindowDc <> 0 then
-  begin
-    Brush := CreateSolidBrush(OVERLAY_COLOR_KEY);
-    try
-      WindowRect.Left := 0;
-      WindowRect.Top := 0;
-      WindowRect.Right := Width;
-      WindowRect.Bottom := Height;
-      FillRect(WindowDc, WindowRect, Brush);
-      DrawIconEx(WindowDc, 0, 0, CursorHandle, 0, 0, 0, 0, DI_NORMAL);
-    finally
-      DeleteObject(Brush);
-      ReleaseDC(FHandle, WindowDc);
-    end;
-  end;
+  RedrawWindow(FHandle, nil, 0, RDW_INVALIDATE or RDW_UPDATENOW or
+    RDW_NOERASE);
   FVisible := True;
 end;
 
