@@ -71,7 +71,7 @@ begin
     HardwareEncoderEventDrivenCount, ' event-driven');
   Check(TryProbeHardwareH264EncoderStreaming(HardwareEncoderCount,
     HardwareEncoderStreamingCount, HardwareEncoderOutputCount,
-    HardwareEncoderDrainCount, DiscoveryError), DiscoveryError);
+    HardwareEncoderDrainCount, nil, DiscoveryError), DiscoveryError);
   Check(HardwareEncoderStreamingCount = HardwareEncoderCount,
     'A hardware H.264 encoder did not enter its NeedInput streaming state');
   WriteLn('Hardware H.264 encoder streaming readiness: ',

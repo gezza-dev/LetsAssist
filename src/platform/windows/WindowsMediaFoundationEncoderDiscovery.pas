@@ -7,7 +7,15 @@ unit WindowsMediaFoundationEncoderDiscovery;
 interface
 
 uses
+  SysUtils,
   Windows;
+
+type
+  IHardwareH264ProbeOutputSink = interface
+    ['{0F6EAB30-4422-4D7C-87CE-AAC85BC989DD}']
+    procedure ConsumeHardwareH264Output(AEncoderIndex: DWORD;
+      const AData: TBytes);
+  end;
 
 function TryDiscoverHardwareH264Encoders(out ACount: DWORD;
   out AError: string): Boolean;
@@ -16,14 +24,14 @@ function TryProbeHardwareH264Encoders(out AEnumeratedCount,
   out AError: string): Boolean;
 function TryProbeHardwareH264EncoderStreaming(out AEnumeratedCount,
   AStreamingCount, AOutputCount, ADrainCount: DWORD;
+  const AOutputSink: IHardwareH264ProbeOutputSink;
   out AError: string): Boolean;
 
 implementation
 
 uses
   ActiveX,
-  MediaFoundationMinimal,
-  SysUtils;
+  MediaFoundationMinimal;
 
 const
   PROBE_WIDTH = 1280;
@@ -151,9 +159,10 @@ begin
 end;
 
 function ConsumeProbeOutput(const ATransform: IMFTransform;
-  out AByteCount: DWORD; out AError: string): Boolean;
+  out AData: TBytes; out AError: string): Boolean;
 var
   Buffer: IMFMediaBuffer;
+  BufferData: PByte;
   BufferSize: DWORD;
   OutputData: TMftOutputDataBuffer;
   OutputInfo: TMftOutputStreamInfo;
@@ -164,7 +173,7 @@ var
   TransformProvidesSample: Boolean;
 begin
   Result := False;
-  AByteCount := 0;
+  SetLength(AData, 0);
   AError := '';
   OutputData := Default(TMftOutputDataBuffer);
   OutputInfo := Default(TMftOutputStreamInfo);
@@ -209,7 +218,7 @@ begin
         [Cardinal(TransformStatus)]);
       Exit;
     end;
-    AByteCount := 0;
+    SetLength(AData, 0);
     Exit(True);
   end;
   if TransformStatus < 0 then
@@ -230,12 +239,26 @@ begin
   end;
   TransformStatus := OutputSample.ConvertToContiguousBuffer(Buffer);
   if TransformStatus >= 0 then
-    TransformStatus := Buffer.GetCurrentLength(AByteCount);
-  if (TransformStatus < 0) or (AByteCount = 0) then
+    TransformStatus := Buffer.GetCurrentLength(BufferSize);
+  if (TransformStatus < 0) or (BufferSize = 0) then
   begin
     AError := Format('encoded H.264 output is empty or unreadable: 0x%.8x',
       [Cardinal(TransformStatus)]);
     Exit;
+  end;
+  BufferData := nil;
+  TransformStatus := Buffer.Lock(BufferData, nil, nil);
+  if TransformStatus < 0 then
+  begin
+    AError := Format('encoded H.264 output lock failed: 0x%.8x',
+      [Cardinal(TransformStatus)]);
+    Exit;
+  end;
+  try
+    SetLength(AData, BufferSize);
+    Move(BufferData^, AData[0], BufferSize);
+  finally
+    Buffer.Unlock;
   end;
   Result := True;
 end;
@@ -468,6 +491,7 @@ end;
 
 function TryProbeHardwareH264EncoderStreaming(out AEnumeratedCount,
   AStreamingCount, AOutputCount, ADrainCount: DWORD;
+  const AOutputSink: IHardwareH264ProbeOutputSink;
   out AError: string): Boolean;
 var
   Activate: IMFActivate;
@@ -483,7 +507,7 @@ var
   EventType: DWORD;
   MediaEvent: IMFMediaEvent;
   MediaFoundationStarted: Boolean;
-  OutputByteCount: DWORD;
+  OutputData: TBytes;
   OutputReceived: Boolean;
   OutputType: TMftRegisterTypeInfo;
   Status: HRESULT;
@@ -653,18 +677,22 @@ begin
                 Break;
               if EventType = ME_TRANSFORM_HAVE_OUTPUT then
               begin
-                if not ConsumeProbeOutput(Transform, OutputByteCount,
+                if not ConsumeProbeOutput(Transform, OutputData,
                   AError) then
                 begin
                   AError := Format('Hardware H.264 encoder %d %s',
                     [EncoderIndex, AError]);
                   Exit;
                 end;
-                if (OutputByteCount > 0) and not OutputReceived then
+                if (Length(OutputData) > 0) and not OutputReceived then
                 begin
+                  if Assigned(AOutputSink) then
+                    AOutputSink.ConsumeHardwareH264Output(EncoderIndex,
+                      OutputData);
                   OutputReceived := True;
                   Inc(AOutputCount);
                 end;
+                SetLength(OutputData, 0);
               end
               else if EventType = ME_TRANSFORM_DRAIN_COMPLETE then
               begin
@@ -700,6 +728,7 @@ begin
           end;
           MediaEvent := nil;
           SyntheticSample := nil;
+          SetLength(OutputData, 0);
           EventGenerator := nil;
           Attributes := nil;
           Transform := nil;

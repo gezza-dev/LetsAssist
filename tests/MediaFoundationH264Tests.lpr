@@ -12,8 +12,10 @@ uses
   LetsAssistVideoProtocol,
   LetsAssistVideoSessionPipeline,
   SysUtils,
+  Windows,
   WindowsMediaFoundationH264Decoder,
   WindowsMediaFoundationH264Encoder,
+  WindowsMediaFoundationEncoderDiscovery,
   WindowsScreenCaptureFactory;
 
 type
@@ -47,6 +49,21 @@ type
     Frames: Cardinal;
     LastTimestamp: QWord;
     procedure ConsumeDecodedFrame(const AFrame: TDecodedVideoFrame);
+  end;
+
+  THardwareDecodedFrameCollector = class(TInterfacedObject,
+    IDecodedVideoFrameSink)
+  public
+    Frames: Cardinal;
+    procedure ConsumeDecodedFrame(const AFrame: TDecodedVideoFrame);
+  end;
+
+  THardwareOutputDecodeSink = class(TInterfacedObject,
+    IHardwareH264ProbeOutputSink)
+  public
+    DecodedEncoders: Cardinal;
+    procedure ConsumeHardwareH264Output(AEncoderIndex: DWORD;
+      const AData: TBytes);
   end;
 
   TDecodePacketSink = class(TInterfacedObject, IEncodedVideoPacketSink)
@@ -83,6 +100,7 @@ type
   end;
 
 function CreateTestFrame(AFrameNumber: Cardinal): TCaptureFrame; forward;
+procedure Check(ACondition: Boolean; const AMessage: string); forward;
 
 function TSyntheticVideoCapture.BackendName: string;
 begin
@@ -165,6 +183,71 @@ begin
   Inc(Frames);
   Inc(Bytes, Length(AFrame.Pixels));
   LastTimestamp := AFrame.TimestampMilliseconds;
+end;
+
+procedure THardwareDecodedFrameCollector.ConsumeDecodedFrame(
+  const AFrame: TDecodedVideoFrame);
+begin
+  ValidateDecodedVideoFrame(AFrame);
+  if (AFrame.Width <> 1280) or (AFrame.Height <> 720) or
+    (AFrame.Stride <> 5120) then
+    raise Exception.Create('Hardware H.264 decoded frame geometry mismatch');
+  Inc(Frames);
+end;
+
+procedure THardwareOutputDecodeSink.ConsumeHardwareH264Output(
+  AEncoderIndex: DWORD; const AData: TBytes);
+var
+  Configuration: TVideoEncoderConfiguration;
+  Decoder: IVideoDecoder;
+  FrameCollector: THardwareDecodedFrameCollector;
+  FrameSink: IDecodedVideoFrameSink;
+  Packet: TEncodedVideoPacket;
+begin
+  Configuration := DefaultH264EncoderConfiguration(1280, 720, 30, 2000000);
+  Decoder := TWindowsMediaFoundationH264Decoder.Create;
+  FrameCollector := THardwareDecodedFrameCollector.Create;
+  FrameSink := FrameCollector;
+  Packet := Default(TEncodedVideoPacket);
+  try
+    Decoder.Configure(Configuration);
+    Packet.Codec := vcH264;
+    Packet.Flags := [vpfKeyFrame];
+    Packet.DurationMilliseconds := 33;
+    Packet.Data := Copy(AData, 0, Length(AData));
+    Decoder.DecodePacket(Packet, FrameSink);
+    Decoder.Drain(FrameSink);
+    if FrameCollector.Frames = 0 then
+      raise Exception.CreateFmt(
+        'Hardware H.264 encoder %d output was not decodable', [AEncoderIndex]);
+    Inc(DecodedEncoders);
+    Decoder.Reset;
+  finally
+    ClearEncodedVideoPacket(Packet);
+    FrameSink := nil;
+    Decoder := nil;
+  end;
+end;
+
+procedure RunHardwareEncodeDecodeProbe;
+var
+  Drained: DWORD;
+  Encoders: DWORD;
+  ErrorText: string;
+  Output: DWORD;
+  Ready: DWORD;
+  Sink: THardwareOutputDecodeSink;
+  SinkInterface: IHardwareH264ProbeOutputSink;
+begin
+  Sink := THardwareOutputDecodeSink.Create;
+  SinkInterface := Sink;
+  Check(TryProbeHardwareH264EncoderStreaming(Encoders, Ready, Output,
+    Drained, SinkInterface, ErrorText), ErrorText);
+  Check(Sink.DecodedEncoders = Encoders,
+    'Not every hardware H.264 synthetic output decoded successfully');
+  WriteLn(Format('LetsAssist hardware H.264 encode/decode probe: OK ' +
+    '(%d/%d encoders decoded)', [Sink.DecodedEncoders, Encoders]));
+  SinkInterface := nil;
 end;
 
 constructor TDecodePacketSink.Create(const ADecoder: IVideoDecoder;
@@ -605,6 +688,7 @@ end;
 
 begin
   try
+    RunHardwareEncodeDecodeProbe;
     Run;
     RunEncodeDecode;
     RunFramedEncodeDecode;
