@@ -21,5 +21,6 @@ for Schannel and OpenSSL. The fingerprint remains bound to the OPAQUE transcript
 path preserves the existing password-authenticated TLS certificate substitution protection.
 
 Automated tests validate build-to-backend selection, both MsQuic ABI variants, Schannel certificate
-context loading, OpenSSL in-memory PKCS#12 loading, portable-certificate hashing, OPAQUE channel
-binding, control traffic, clipboard, video streaming, and disconnect over loopback.
+context loading, OpenSSL in-memory PKCS#12 loading, portable-certificate hashing, and both cross-backend
+directions. OPAQUE channel binding, control traffic, clipboard, video streaming, and disconnect are
+exercised over loopback.

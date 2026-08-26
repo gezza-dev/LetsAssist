@@ -88,9 +88,32 @@ try {
     $udpReservation.Dispose()
     $udpReservation = $null
     & $integrationExecutable $msQuicOpenSslLibrary $deviceId $openSslPort `
-        '127.0.0.1' '--openssl'
+        '127.0.0.1'
     if ($LASTEXITCODE -ne 0) {
-        throw 'MsQuic OpenSSL PKCS#12 session integration test failed.'
+      throw 'MsQuic OpenSSL PKCS#12 session integration test failed.'
+    }
+
+    $udpReservation = [System.Net.Sockets.UdpClient]::new(0)
+    $localEndPoint = [System.Net.IPEndPoint]$udpReservation.Client.LocalEndPoint
+    $schannelToOpenSslPort = $localEndPoint.Port
+    $udpReservation.Dispose()
+    $udpReservation = $null
+    & $integrationExecutable $msQuicLibrary $certificate.Thumbprint `
+        $schannelToOpenSslPort '127.0.0.1' '--client-library' `
+        $msQuicOpenSslLibrary
+    if ($LASTEXITCODE -ne 0) {
+        throw 'MsQuic Schannel server to OpenSSL client test failed.'
+    }
+
+    $udpReservation = [System.Net.Sockets.UdpClient]::new(0)
+    $localEndPoint = [System.Net.IPEndPoint]$udpReservation.Client.LocalEndPoint
+    $openSslToSchannelPort = $localEndPoint.Port
+    $udpReservation.Dispose()
+    $udpReservation = $null
+    & $integrationExecutable $msQuicOpenSslLibrary $deviceId `
+        $openSslToSchannelPort '127.0.0.1' '--client-library' $msQuicLibrary
+    if ($LASTEXITCODE -ne 0) {
+        throw 'MsQuic OpenSSL server to Schannel client test failed.'
     }
 
     $ipv6Reservation = [System.Net.Sockets.UdpClient]::new(

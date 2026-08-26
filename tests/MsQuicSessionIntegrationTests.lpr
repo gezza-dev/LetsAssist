@@ -391,7 +391,8 @@ begin
     raise Exception.Create('Framed QUIC video payload mismatch');
 end;
 
-procedure Run(const ALibraryName, ACertificateSha1, AHost: string; APort: Word;
+procedure Run(const AServerLibraryName, AClientLibraryName,
+  ACertificateSha1, AHost: string; APort: Word;
   AExpectAuthenticationRejection, AExpectConsentRejection: Boolean);
 const
   CORRECT_TEMPORARY_PASSWORD = 'a1b2c3d4';
@@ -442,12 +443,12 @@ begin
   InputInjectorInterface := InputInjector;
   try
     CryptoLibraryName := IncludeTrailingPathDelimiter(
-      ExtractFilePath(ALibraryName)) + 'letsassist_crypto.dll';
+      ExtractFilePath(AServerLibraryName)) + 'letsassist_crypto.dll';
     Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
     ServerTransport := TMsQuicTransportWindows.Create(ServerLogger,
-      ALibraryName, ACertificateSha1);
+      AServerLibraryName, ACertificateSha1);
     ClientTransport := TMsQuicTransportWindows.Create(ClientLogger,
-      ALibraryName);
+      AClientLibraryName);
     ServerSession := TSessionController.Create(ServerTransport,
       ServerLogger, 'integration-server', Crypto, ServerTransport,
       InputInjectorInterface);
@@ -625,17 +626,18 @@ end;
 
 var
   CertificateSha1: string;
+  ClientLibraryName: string;
   ExpectConsentRejection: Boolean;
   ExpectAuthenticationRejection: Boolean;
   ManagedCertificate: TManagedCertificate;
-  OpenSslCredential: Boolean;
   Port: Integer;
 begin
-  if (ParamCount <> 4) and (ParamCount <> 5) then
+  if (ParamCount <> 4) and (ParamCount <> 5) and (ParamCount <> 6) then
   begin
     WriteLn(StdErr, 'Usage: MsQuicSessionIntegrationTests <library> ' +
       '<certificate-sha1> <port> <host> ' +
-      '[--expect-auth-rejection|--expect-consent-rejection|--openssl]');
+      '[--expect-auth-rejection|--expect-consent-rejection|' +
+      '--client-library <library>]');
     Halt(2);
   end;
   try
@@ -646,19 +648,25 @@ begin
       SameText(ParamStr(5), '--expect-auth-rejection');
     ExpectConsentRejection := (ParamCount = 5) and
       SameText(ParamStr(5), '--expect-consent-rejection');
-    OpenSslCredential := (ParamCount = 5) and
-      SameText(ParamStr(5), '--openssl');
     if (ParamCount = 5) and not (ExpectAuthenticationRejection or
-      ExpectConsentRejection or OpenSslCredential) then
+      ExpectConsentRejection) then
       raise EConvertError.Create('Unknown test option: ' + ParamStr(5));
-    if OpenSslCredential then
+    if (ParamCount = 6) and not SameText(ParamStr(5),
+      '--client-library') then
+      raise EConvertError.Create('Unknown test option: ' + ParamStr(5));
+    if Pos('openssl', LowerCase(ParamStr(1))) > 0 then
     begin
       ManagedCertificate := EnsureLetsAssistCertificate(ParamStr(2), True);
       CertificateSha1 := ManagedCertificate.Sha1;
     end
     else
       CertificateSha1 := ParamStr(2);
-    Run(ParamStr(1), CertificateSha1, ParamStr(4), Port, ExpectAuthenticationRejection,
+    if ParamCount = 6 then
+      ClientLibraryName := ParamStr(6)
+    else
+      ClientLibraryName := ParamStr(1);
+    Run(ParamStr(1), ClientLibraryName, CertificateSha1, ParamStr(4), Port,
+      ExpectAuthenticationRejection,
       ExpectConsentRejection);
     WriteLn('LetsAssist MsQuic session integration tests: OK');
   except

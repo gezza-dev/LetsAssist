@@ -51,7 +51,7 @@ The suite verifies:
 - independent C ABI assertions against the official `msquic.h`;
 - automatic platform-specific RSA certificate creation and persistent reuse, real MsQuic/Schannel and
   MsQuic/OpenSSL loopback connections, in-memory PKCS#12 credential loading, and automatic Windows
-  build/backend selection;
+  build/backend selection, including Schannel-to-OpenSSL and OpenSSL-to-Schannel sessions;
 - password-authenticated certificate channel binding and transcript mismatch rejection;
 - authenticated directional capability negotiation, malformed payload rejection, downgrade rejection,
   and feature gates for unavailable peer functions;
