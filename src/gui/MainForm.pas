@@ -25,6 +25,7 @@ uses
   LetsAssistIdentityStore,
   LetsAssistInputProtocol,
   LetsAssistEndpoint,
+  LetsAssistFallbackVideoEncoder,
   LetsAssistHeartbeat,
   LetsAssistRemoteInputCoordinates,
   LetsAssistRemoteInputIntf,
@@ -47,6 +48,7 @@ uses
   WindowsMediaFoundationH264Decoder,
   WindowsMediaFoundationH264Encoder,
   WindowsMediaFoundationEncoderDiscovery,
+  WindowsMediaFoundationHardwareH264Encoder,
   WindowsProcessMetrics,
   WindowsCertificate,
   WindowsClipboardSecurity,
@@ -235,6 +237,7 @@ type
     FVideoConfigurationSink: IVideoEncoderConfigurationSink;
     FVideoDecoder: IVideoDecoder;
     FVideoEncoder: IVideoEncoder;
+    FVideoEncoderNameLogged: string;
     FVideoEncodingPipeline: TAdaptiveVideoEncodingPipeline;
     FVideoFramer: IEncodedVideoPacketSink;
     FVideoFramerObject: TVideoPacketFramer;
@@ -509,7 +512,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.49 ready; per-monitor V2 DPI awareness loaded');
+      'LetsAssist 0.3.50 ready; per-monitor V2 DPI awareness loaded');
     if TryProbeHardwareH264Encoders(HardwareEncoderCount,
       HardwareEncoderActivatedCount, HardwareEncoderAsyncCount,
       HardwareEncoderEventDrivenCount,
@@ -517,7 +520,7 @@ begin
     begin
       if HardwareEncoderCount > 0 then
         Log(llInfo, Format(
-          'Media Foundation hardware H.264 capability: %d detected, %d activated, %d asynchronous, %d event-driven; software encoder remains selected',
+          'Media Foundation hardware H.264 capability: %d detected, %d activated, %d asynchronous, %d event-driven; hardware preferred with automatic software fallback',
           [HardwareEncoderCount, HardwareEncoderActivatedCount,
           HardwareEncoderAsyncCount, HardwareEncoderEventDrivenCount]))
       else
@@ -1292,7 +1295,9 @@ begin
     FVideoFramerObject := TVideoPacketFramer.Create(FVideoWireSink);
     FVideoFramer := FVideoFramerObject;
     FVideoConfigurationSink := FVideoFramerObject;
-    FVideoEncoder := TWindowsMediaFoundationH264Encoder.Create;
+    FVideoEncoder := TFallbackVideoEncoder.Create(
+      TWindowsMediaFoundationHardwareH264Encoder.Create,
+      TWindowsMediaFoundationH264Encoder.Create);
     FVideoEncodingPipeline := TAdaptiveVideoEncodingPipeline.Create(
       FVideoEncoder, FVideoConfigurationSink, FVideoFramer,
       Profile.FramesPerSecond, Profile.TargetBitrateBitsPerSecond,
@@ -1323,11 +1328,12 @@ begin
     ResetProcessResourceTelemetry;
     FVideoFirstFrameLogged := False;
     FVideoSubmissionLogged := False;
+    FVideoEncoderNameLogged := FVideoEncoder.EncoderName;
     Log(llInfo, Format(
       'Screen video profile %s started at %d FPS (target %d bit/s, maximum %dx%d) using %s',
       [ProfileName, Profile.FramesPerSecond,
       Profile.TargetBitrateBitsPerSecond, Profile.MaxWidth,
-      Profile.MaxHeight, FVideoEncoder.EncoderName]));
+      Profile.MaxHeight, FVideoEncoderNameLogged]));
   except
     on E: Exception do
     begin
@@ -1435,6 +1441,7 @@ begin
   FVideoFramerObject := nil;
   FVideoWireSink := nil;
   FVideoEncoder := nil;
+  FVideoEncoderNameLogged := '';
   if Assigned(FVideoReceivePipeline) then
   begin
     if Assigned(FSession) then
@@ -1766,6 +1773,7 @@ var
   CaptureStatistics: TCaptureWorkerStatistics;
   ChangeStatistics: TVideoChangeStatistics;
   EncodingStatistics: TVideoEncodingStatistics;
+  CurrentEncoderName: string;
   LatestFrameStatistics: TLatestVideoFrameStatistics;
   DroppedFramesSinceLastSample: QWord;
   NewTargetBitrate: Cardinal;
@@ -1888,6 +1896,12 @@ begin
       Assigned(FVideoBackpressureSink) and Assigned(FVideoChangeSink) and
       Assigned(FSession) then
     begin
+      CurrentEncoderName := FVideoEncoder.EncoderName;
+      if CurrentEncoderName <> FVideoEncoderNameLogged then
+      begin
+        Log(llWarning, 'Video encoder changed: ' + CurrentEncoderName);
+        FVideoEncoderNameLogged := CurrentEncoderName;
+      end;
       EncodingStatistics := FVideoEncodingPipeline.Statistics;
       BackpressureStatistics := FVideoBackpressureSink.Statistics;
       ChangeStatistics := FVideoChangeSink.Statistics;

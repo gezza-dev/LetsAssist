@@ -6,6 +6,7 @@ program MediaFoundationH264Tests;
 uses
   LetsAssistCaptureIntf,
   LetsAssistCaptureWorker,
+  LetsAssistFallbackVideoEncoder,
   LetsAssistVideoDecoderIntf,
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoEncodingPipeline,
@@ -16,10 +17,23 @@ uses
   WindowsMediaFoundationH264Decoder,
   WindowsMediaFoundationH264Encoder,
   WindowsMediaFoundationEncoderDiscovery,
+  WindowsMediaFoundationHardwareH264Encoder,
   WindowsScreenCaptureFactory;
 
 type
   TSyntheticVideoCapture = class(TInterfacedObject, IScreenCapture)
+  private
+    FActive: Boolean;
+    FFrameNumber: Cardinal;
+  public
+    function BackendName: string;
+    procedure Start;
+    procedure Stop;
+    function CaptureFrame(out AFrame: TCaptureFrame): Boolean;
+    function IsActive: Boolean;
+  end;
+
+  THardwareSyntheticVideoCapture = class(TInterfacedObject, IScreenCapture)
   private
     FActive: Boolean;
     FFrameNumber: Cardinal;
@@ -66,6 +80,19 @@ type
       const AData: TBytes);
   end;
 
+  TFailingVideoEncoder = class(TInterfacedObject, IVideoEncoder)
+  private
+    FConfigured: Boolean;
+  public
+    function EncoderName: string;
+    procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
+    procedure EncodeFrame(const AFrame: TCaptureFrame;
+      const APacketSink: IEncodedVideoPacketSink);
+    procedure Drain(const APacketSink: IEncodedVideoPacketSink);
+    procedure Reset;
+    function IsConfigured: Boolean;
+  end;
+
   TDecodePacketSink = class(TInterfacedObject, IEncodedVideoPacketSink)
   private
     FDecoder: IVideoDecoder;
@@ -100,6 +127,7 @@ type
   end;
 
 function CreateTestFrame(AFrameNumber: Cardinal): TCaptureFrame; forward;
+function CreateHardwareTestFrame(AFrameNumber: Cardinal): TCaptureFrame; forward;
 procedure Check(ACondition: Boolean; const AMessage: string); forward;
 
 function TSyntheticVideoCapture.BackendName: string;
@@ -129,6 +157,37 @@ begin
 end;
 
 function TSyntheticVideoCapture.IsActive: Boolean;
+begin
+  Result := FActive;
+end;
+
+function THardwareSyntheticVideoCapture.BackendName: string;
+begin
+  Result := 'Synthetic 1280x720 BGRA hardware video';
+end;
+
+procedure THardwareSyntheticVideoCapture.Start;
+begin
+  FFrameNumber := 0;
+  FActive := True;
+end;
+
+procedure THardwareSyntheticVideoCapture.Stop;
+begin
+  FActive := False;
+end;
+
+function THardwareSyntheticVideoCapture.CaptureFrame(
+  out AFrame: TCaptureFrame): Boolean;
+begin
+  if not FActive then
+    raise Exception.Create('Hardware synthetic video capture is not active');
+  AFrame := CreateHardwareTestFrame(FFrameNumber);
+  Inc(FFrameNumber);
+  Result := True;
+end;
+
+function THardwareSyntheticVideoCapture.IsActive: Boolean;
 begin
   Result := FActive;
 end;
@@ -229,6 +288,40 @@ begin
   end;
 end;
 
+function TFailingVideoEncoder.EncoderName: string;
+begin
+  Result := 'deterministic failing hardware encoder';
+end;
+
+procedure TFailingVideoEncoder.Configure(
+  const AConfiguration: TVideoEncoderConfiguration);
+begin
+  ValidateVideoEncoderConfiguration(AConfiguration);
+  FConfigured := True;
+end;
+
+procedure TFailingVideoEncoder.EncodeFrame(const AFrame: TCaptureFrame;
+  const APacketSink: IEncodedVideoPacketSink);
+begin
+  raise EVideoEncoder.Create('deterministic primary encoder failure');
+end;
+
+procedure TFailingVideoEncoder.Drain(
+  const APacketSink: IEncodedVideoPacketSink);
+begin
+  raise EVideoEncoder.Create('deterministic primary encoder drain failure');
+end;
+
+procedure TFailingVideoEncoder.Reset;
+begin
+  FConfigured := False;
+end;
+
+function TFailingVideoEncoder.IsConfigured: Boolean;
+begin
+  Result := FConfigured;
+end;
+
 procedure RunHardwareEncodeDecodeProbe;
 var
   Drained: DWORD;
@@ -248,6 +341,134 @@ begin
   WriteLn(Format('LetsAssist hardware H.264 encode/decode probe: OK ' +
     '(%d/%d encoders decoded)', [Sink.DecodedEncoders, Encoders]));
   SinkInterface := nil;
+end;
+
+procedure RunHardwareAdapterEncodeDecode;
+var
+  Configuration: TVideoEncoderConfiguration;
+  Decoder: IVideoDecoder;
+  Encoder: IVideoEncoder;
+  Frame: TCaptureFrame;
+  FrameCollector: THardwareDecodedFrameCollector;
+  FrameNumber: Cardinal;
+  FrameSink: IDecodedVideoFrameSink;
+  PacketSink: IEncodedVideoPacketSink;
+begin
+  Configuration := DefaultH264EncoderConfiguration(1280, 720, 30, 2000000);
+  Encoder := TWindowsMediaFoundationHardwareH264Encoder.Create;
+  Decoder := TWindowsMediaFoundationH264Decoder.Create;
+  FrameCollector := THardwareDecodedFrameCollector.Create;
+  FrameSink := FrameCollector;
+  PacketSink := TDecodePacketSink.Create(Decoder, FrameSink);
+  try
+    Encoder.Configure(Configuration);
+    Decoder.Configure(Configuration);
+    for FrameNumber := 0 to 5 do
+    begin
+      Frame := CreateHardwareTestFrame(FrameNumber);
+      try
+        Encoder.EncodeFrame(Frame, PacketSink);
+      finally
+        ClearCaptureFrame(Frame);
+      end;
+    end;
+    Encoder.Drain(PacketSink);
+    Check(FrameCollector.Frames = 6, Format(
+      'Hardware adapter decoded %d of 6 frames', [FrameCollector.Frames]));
+    Encoder.Reset;
+    Decoder.Reset;
+    WriteLn('LetsAssist hardware H.264 multi-frame adapter: OK (6/6 decoded)');
+  finally
+    PacketSink := nil;
+    FrameSink := nil;
+    Decoder := nil;
+    Encoder := nil;
+  end;
+end;
+
+procedure RunAutomaticSoftwareFallback;
+var
+  Collector: TH264PacketCollector;
+  CollectorInterface: IEncodedVideoPacketSink;
+  Configuration: TVideoEncoderConfiguration;
+  Encoder: IVideoEncoder;
+  FallbackEncoder: TFallbackVideoEncoder;
+  Frame: TCaptureFrame;
+  Primary: IVideoEncoder;
+  Software: IVideoEncoder;
+begin
+  Configuration := DefaultH264EncoderConfiguration(320, 240, 30, 500000);
+  Primary := TFailingVideoEncoder.Create;
+  Software := TWindowsMediaFoundationH264Encoder.Create;
+  FallbackEncoder := TFallbackVideoEncoder.Create(Primary, Software);
+  Encoder := FallbackEncoder;
+  Collector := TH264PacketCollector.Create;
+  CollectorInterface := Collector;
+  try
+    Encoder.Configure(Configuration);
+    Frame := CreateTestFrame(0);
+    try
+      Encoder.EncodeFrame(Frame, CollectorInterface);
+    finally
+      ClearCaptureFrame(Frame);
+    end;
+    Encoder.Drain(CollectorInterface);
+    Check(FallbackEncoder.UsingFallback,
+      'Automatic video encoder did not select its software fallback');
+    Check((Collector.FFramePackets > 0) and (Collector.FEndPackets = 1),
+      'Automatic software fallback did not produce a complete H.264 stream');
+    WriteLn('LetsAssist H.264 automatic software fallback: OK');
+  finally
+    CollectorInterface := nil;
+    Encoder := nil;
+    Software := nil;
+    Primary := nil;
+  end;
+end;
+
+procedure RunHardwareWorkerPipeline;
+var
+  Backend: IScreenCapture;
+  Collector: TH264PacketCollector;
+  CollectorInterface: IEncodedVideoPacketSink;
+  Configuration: TVideoEncoderConfiguration;
+  Encoder: IVideoEncoder;
+  Pipeline: TVideoEncodingPipeline;
+  PipelineInterface: ICaptureFrameSink;
+  Statistics: TCaptureWorkerStatistics;
+  Worker: TCaptureWorker;
+begin
+  Configuration := DefaultH264EncoderConfiguration(1280, 720, 10, 2000000);
+  Backend := THardwareSyntheticVideoCapture.Create;
+  Encoder := TWindowsMediaFoundationHardwareH264Encoder.Create;
+  Collector := TH264PacketCollector.Create;
+  CollectorInterface := Collector;
+  Pipeline := TVideoEncodingPipeline.Create(Encoder, Configuration,
+    CollectorInterface);
+  PipelineInterface := Pipeline;
+  Worker := TCaptureWorker.Create(Backend, PipelineInterface, 10, 3);
+  try
+    Worker.StartCapture;
+    Sleep(750);
+    Worker.StopAndWait;
+    Statistics := Worker.Statistics;
+    Check(Statistics.State = cwsStopped,
+      'Hardware H.264 worker did not stop cleanly: ' + Statistics.LastError);
+    Check(Statistics.FramesCaptured >= 4,
+      'Hardware H.264 worker captured too few frames');
+    Check((Collector.FFramePackets > 0) and (Collector.FEndPackets = 1),
+      'Hardware H.264 worker produced no complete encoded stream');
+    WriteLn(Format('LetsAssist hardware H.264 worker: OK ' +
+      '(%d captured, %d packets)', [Statistics.FramesCaptured,
+      Collector.FFramePackets]));
+  finally
+    Worker.Free;
+    PipelineInterface := nil;
+    Pipeline := nil;
+    CollectorInterface := nil;
+    Encoder := nil;
+    Backend := nil;
+  end;
 end;
 
 constructor TDecodePacketSink.Create(const ADecoder: IVideoDecoder;
@@ -350,6 +571,34 @@ begin
       Result.Pixels[Offset] := Byte((X + AFrameNumber * 3) and $FF);
       Result.Pixels[Offset + 1] := Byte((Y + AFrameNumber * 5) and $FF);
       Result.Pixels[Offset + 2] := Byte((X + Y + AFrameNumber * 7) and $FF);
+      Result.Pixels[Offset + 3] := $FF;
+    end;
+end;
+
+function CreateHardwareTestFrame(AFrameNumber: Cardinal): TCaptureFrame;
+const
+  WIDTH = 1280;
+  HEIGHT = 720;
+var
+  Offset: QWord;
+  X: Cardinal;
+  Y: Cardinal;
+begin
+  Result := Default(TCaptureFrame);
+  Result.Width := WIDTH;
+  Result.Height := HEIGHT;
+  Result.Stride := WIDTH * 4;
+  Result.PixelFormat := cpfBgra32;
+  Result.TimestampMilliseconds := QWord(AFrameNumber) * 33;
+  SetLength(Result.Pixels, Result.Stride * Result.Height);
+  for Y := 0 to HEIGHT - 1 do
+    for X := 0 to WIDTH - 1 do
+    begin
+      Offset := QWord(Y) * Result.Stride + QWord(X) * 4;
+      Result.Pixels[Offset] := Byte((X div 4 + AFrameNumber * 3) and $FF);
+      Result.Pixels[Offset + 1] := Byte((Y div 3 + AFrameNumber * 5) and $FF);
+      Result.Pixels[Offset + 2] := Byte((X div 8 + Y div 8 +
+        AFrameNumber * 7) and $FF);
       Result.Pixels[Offset + 3] := $FF;
     end;
 end;
@@ -631,6 +880,7 @@ end;
 
 procedure RunRealScreenWorkerPipeline;
 var
+  AutomaticEncoder: TFallbackVideoEncoder;
   Backend: IScreenCapture;
   ConfigurationSink: IVideoEncoderConfigurationSink;
   Encoder: IVideoEncoder;
@@ -644,7 +894,10 @@ var
   Worker: TCaptureWorker;
 begin
   Backend := CreateWindowsScreenCapture;
-  Encoder := TWindowsMediaFoundationH264Encoder.Create;
+  AutomaticEncoder := TFallbackVideoEncoder.Create(
+    TWindowsMediaFoundationHardwareH264Encoder.Create,
+    TWindowsMediaFoundationH264Encoder.Create);
+  Encoder := AutomaticEncoder;
   WireSink := TParsingVideoWireSink.Create;
   WireSinkInterface := WireSink;
   FramerObject := TVideoPacketFramer.Create(WireSinkInterface);
@@ -671,8 +924,8 @@ begin
     Check(WireSink.FEndMessages = 1,
       'Real-screen H.264 pipeline sent no end of stream');
     WriteLn(Format('LetsAssist real-screen capture-to-H.264 pipeline: OK ' +
-      '(%s, %d captured, %d wire frames)', [Statistics.BackendName,
-      Statistics.FramesCaptured, WireSink.FFrames]));
+      '(%s, %d captured, %d wire frames, %s)', [Statistics.BackendName,
+      Statistics.FramesCaptured, WireSink.FFrames, Encoder.EncoderName]));
   finally
     Worker.Free;
     PipelineInterface := nil;
@@ -689,6 +942,9 @@ end;
 begin
   try
     RunHardwareEncodeDecodeProbe;
+    RunHardwareAdapterEncodeDecode;
+    RunAutomaticSoftwareFallback;
+    RunHardwareWorkerPipeline;
     Run;
     RunEncodeDecode;
     RunFramedEncodeDecode;

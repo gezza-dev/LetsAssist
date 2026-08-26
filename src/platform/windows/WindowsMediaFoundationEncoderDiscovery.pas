@@ -7,6 +7,7 @@ unit WindowsMediaFoundationEncoderDiscovery;
 interface
 
 uses
+  MediaFoundationMinimal,
   SysUtils,
   Windows;
 
@@ -26,12 +27,13 @@ function TryProbeHardwareH264EncoderStreaming(out AEnumeratedCount,
   AStreamingCount, AOutputCount, ADrainCount: DWORD;
   const AOutputSink: IHardwareH264ProbeOutputSink;
   out AError: string): Boolean;
+function TryActivateFirstHardwareH264Encoder(out AActivate: IMFActivate;
+  out ATransform: IMFTransform; out AError: string): Boolean;
 
 implementation
 
 uses
-  ActiveX,
-  MediaFoundationMinimal;
+  ActiveX;
 
 const
   PROBE_WIDTH = 1280;
@@ -282,6 +284,63 @@ begin
       IUnknown(ActivatePointer)._Release;
   end;
   CoTaskMemFree(AArray);
+end;
+
+function TryActivateFirstHardwareH264Encoder(out AActivate: IMFActivate;
+  out ATransform: IMFTransform; out AError: string): Boolean;
+var
+  ActivateArray: Pointer;
+  ActivatePointer: Pointer;
+  Count: DWORD;
+  OutputType: TMftRegisterTypeInfo;
+  Status: HRESULT;
+  TransformPointer: Pointer;
+begin
+  Result := False;
+  AActivate := nil;
+  ATransform := nil;
+  AError := '';
+  ActivateArray := nil;
+  Count := 0;
+  OutputType.MajorType := MFMediaType_Video;
+  OutputType.Subtype := MFVideoFormat_H264;
+  Status := MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
+    MFT_ENUM_FLAG_HARDWARE or MFT_ENUM_FLAG_SORTANDFILTER,
+    nil, @OutputType, ActivateArray, Count);
+  if Status < 0 then
+  begin
+    AError := Format('Hardware H.264 encoder enumeration failed: 0x%.8x',
+      [Cardinal(Status)]);
+    Exit;
+  end;
+  try
+    if Count = 0 then
+    begin
+      AError := 'No Media Foundation hardware H.264 encoder is available';
+      Exit;
+    end;
+    ActivatePointer := PPointer(ActivateArray)^;
+    if ActivatePointer = nil then
+    begin
+      AError := 'First hardware H.264 activation object is nil';
+      Exit;
+    end;
+    Pointer(AActivate) := ActivatePointer;
+    AActivate._AddRef;
+    TransformPointer := nil;
+    Status := AActivate.ActivateObject(IMFTransform, TransformPointer);
+    if Status < 0 then
+    begin
+      AError := Format('First hardware H.264 encoder activation failed: 0x%.8x',
+        [Cardinal(Status)]);
+      AActivate := nil;
+      Exit;
+    end;
+    Pointer(ATransform) := TransformPointer;
+    Result := True;
+  finally
+    ReleaseActivateArray(ActivateArray, Count);
+  end;
 end;
 
 function TryDiscoverHardwareH264Encoders(out ACount: DWORD;

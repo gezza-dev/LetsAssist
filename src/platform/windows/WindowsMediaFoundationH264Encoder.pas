@@ -17,7 +17,7 @@ type
   EWindowsMediaFoundationEncoder = class(EVideoEncoder);
 
   TWindowsMediaFoundationH264Encoder = class(TInterfacedObject, IVideoEncoder)
-  private
+  protected
     FComInitialized: Boolean;
     FConfiguration: TVideoEncoderConfiguration;
     FConfigured: Boolean;
@@ -28,19 +28,19 @@ type
     procedure ConvertBgraToNv12(const AFrame: TCaptureFrame;
       ADestination: PByte);
     function CreateInputSample(const AFrame: TCaptureFrame): IMFSample;
-    procedure EnsureInitialized;
+    procedure EnsureInitialized; virtual;
     procedure InitializeMediaTypes;
-    function PullOutput(const APacketSink: IEncodedVideoPacketSink): Boolean;
+    function PullOutput(const APacketSink: IEncodedVideoPacketSink): Boolean; virtual;
     procedure SendPacket(ASample: IMFSample;
       const APacketSink: IEncodedVideoPacketSink);
   public
     destructor Destroy; override;
-    function EncoderName: string;
+    function EncoderName: string; virtual;
     procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
     procedure EncodeFrame(const AFrame: TCaptureFrame;
-      const APacketSink: IEncodedVideoPacketSink);
-    procedure Drain(const APacketSink: IEncodedVideoPacketSink);
-    procedure Reset;
+      const APacketSink: IEncodedVideoPacketSink); virtual;
+    procedure Drain(const APacketSink: IEncodedVideoPacketSink); virtual;
+    procedure Reset; virtual;
     function IsConfigured: Boolean;
   end;
 

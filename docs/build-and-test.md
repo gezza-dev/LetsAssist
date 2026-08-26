@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.49
+# Build and test LetsAssist 0.3.50
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.49` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.50` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -81,6 +81,8 @@ The suite verifies:
   change, and requires nonempty H.264 output plus `DrainComplete`;
 - decoder validation of every hardware probe output as a 1280x720 BGRA frame through the production
   Media Foundation decoder;
+- reusable event-driven hardware H.264 multi-frame encoding on the capture worker, plus deterministic
+  automatic fallback to the software encoder after a primary encoder failure;
 - opaque 24-bit Windows cursor composition for every advertised cursor shape on white and black
   backgrounds, preventing monochrome mask operations from corrupting preview alpha;
 - durable assisted-screen cursor-overlay painting for every advertised system cursor, including the
@@ -372,7 +374,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.49 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.50 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -384,7 +386,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.49 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.50 QUIC development'
 ```
 
 ## Current limitations
