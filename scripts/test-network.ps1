@@ -9,6 +9,8 @@ $integrationExecutable = Join-Path $binaryRoot 'MsQuicSessionIntegrationTests.ex
 $videoPipelineExecutable = Join-Path $binaryRoot 'VideoSessionPipelineTests.exe'
 $cAbiExecutable = Join-Path $binaryRoot 'LetsAssistMsQuicCAbi.exe'
 $msQuicLibrary = Join-Path $binaryRoot 'msquic.dll'
+$msQuicOpenSslLibrary = Join-Path $binaryRoot 'msquic-openssl.dll'
+$platformCompatibilityExecutable = Join-Path $binaryRoot 'WindowsPlatformCompatibilityTests.exe'
 $identityFile = Join-Path $env:LOCALAPPDATA 'LetsAssist\identity-v1.txt'
 $certificate = $null
 $ipv6Reservation = $null
@@ -19,7 +21,9 @@ foreach ($requiredFile in @(
         $integrationExecutable,
         $videoPipelineExecutable,
         $cAbiExecutable,
-        $msQuicLibrary
+        $msQuicLibrary,
+        $msQuicOpenSslLibrary,
+        $platformCompatibilityExecutable
     )) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Required artifact not found: $requiredFile"
@@ -29,6 +33,16 @@ foreach ($requiredFile in @(
 & $testExecutable $msQuicLibrary
 if ($LASTEXITCODE -ne 0) {
     throw 'MsQuic ABI/runtime test failed.'
+}
+
+& $testExecutable $msQuicOpenSslLibrary
+if ($LASTEXITCODE -ne 0) {
+    throw 'MsQuic OpenSSL ABI/runtime test failed.'
+}
+
+& $platformCompatibilityExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Windows platform compatibility test failed.'
 }
 
 & $cAbiExecutable
@@ -56,6 +70,7 @@ try {
     if (-not $certificate -or -not $certificate.HasPrivateKey) {
         throw 'Managed TLS certificate is missing; run test-app.ps1 before test-network.ps1.'
     }
+    $deviceId = $identityLines[1]
     $udpReservation = [System.Net.Sockets.UdpClient]::new(0)
     $localEndPoint = [System.Net.IPEndPoint]$udpReservation.Client.LocalEndPoint
     $port = $localEndPoint.Port
@@ -65,6 +80,17 @@ try {
     & $integrationExecutable $msQuicLibrary $certificate.Thumbprint $port '127.0.0.1'
     if ($LASTEXITCODE -ne 0) {
         throw 'MsQuic IPv4 session integration test failed.'
+    }
+
+    $udpReservation = [System.Net.Sockets.UdpClient]::new(0)
+    $localEndPoint = [System.Net.IPEndPoint]$udpReservation.Client.LocalEndPoint
+    $openSslPort = $localEndPoint.Port
+    $udpReservation.Dispose()
+    $udpReservation = $null
+    & $integrationExecutable $msQuicOpenSslLibrary $deviceId $openSslPort `
+        '127.0.0.1' '--openssl'
+    if ($LASTEXITCODE -ne 0) {
+        throw 'MsQuic OpenSSL PKCS#12 session integration test failed.'
     }
 
     $ipv6Reservation = [System.Net.Sockets.UdpClient]::new(

@@ -14,10 +14,22 @@ type
     Sha256: string;
   end;
 
-function EnsureLetsAssistCertificate(const ADeviceId: string): TManagedCertificate;
+  TProtectedCertificateBlob = record
+    Data: TBytes;
+    Password: UTF8String;
+  end;
+
+function EnsureLetsAssistCertificate(const ADeviceId: string;
+  AExportablePrivateKey: Boolean = False): TManagedCertificate;
+function ExportCertificatePkcs12BySha1(
+  const ASha1: string): TProtectedCertificateBlob;
+procedure ClearProtectedCertificateBlob(
+  var ABlob: TProtectedCertificateBlob);
 function FindCertificateContextBySha1(const ASha1: string): Pointer;
 procedure ReleaseCertificateContext(ACertificateContext: Pointer);
 function CertificateSha256Hex(ACertificateContext: Pointer): string;
+function EncodedCertificateSha256Hex(AData: PByte;
+  ADataLength: DWORD): string;
 function NormalizeCertificateFingerprint(const AValue: string;
   AExpectedBytes: Integer): string;
 
@@ -33,7 +45,9 @@ const
     'Microsoft Software Key Storage Provider';
   NCRYPT_LENGTH_PROPERTY: PWideChar = 'Length';
   NCRYPT_KEY_USAGE_PROPERTY: PWideChar = 'Key Usage';
+  NCRYPT_EXPORT_POLICY_PROPERTY: PWideChar = 'Export Policy';
   NCRYPT_ALLOW_ALL_USAGES = $00FFFFFF;
+  NCRYPT_ALLOW_EXPORT_FLAG = $00000001;
   NCRYPT_RSA_ALGORITHM: PWideChar = 'RSA';
   SHA1_NAME: PWideChar = 'SHA1';
   SHA256_NAME: PWideChar = 'SHA256';
@@ -41,6 +55,9 @@ const
   ENHANCED_KEY_USAGE_OID: PAnsiChar = '2.5.29.37';
   KEY_USAGE_OID: PAnsiChar = '2.5.29.15';
   SHA256_RSA_OID: PAnsiChar = '1.2.840.113549.1.1.11';
+  EXPORT_PRIVATE_KEYS = $00000004;
+  REPORT_NO_PRIVATE_KEY = $00000001;
+  REPORT_NOT_ABLE_TO_EXPORT_PRIVATE_KEY = $00000002;
 
 type
   TCertificateExtensionArray = array[0..2] of CERT_EXTENSION;
@@ -69,6 +86,11 @@ function CryptHashCertificate2(AHashAlgorithm: PWideChar; AFlags: DWORD;
   AReserved: Pointer; AEncodedCertificate: PByte;
   AEncodedCertificateSize: DWORD; AHash: PByte;
   var AHashSize: DWORD): BOOL; stdcall; external 'crypt32.dll';
+function PFXExportCertStoreEx(AStore: HCERTSTORE; APfx: PCRYPT_DATA_BLOB;
+  APassword: PWideChar; AReserved: Pointer; AFlags: DWORD): BOOL; stdcall;
+  external 'crypt32.dll';
+function SystemFunction036(ABuffer: Pointer; ALength: ULONG): BOOL; stdcall;
+  external 'advapi32.dll' name 'SystemFunction036';
 
 procedure CheckNcrypt(AStatus: TNcryptStatus; const AOperation: string);
 begin
@@ -204,7 +226,7 @@ begin
 end;
 
 function CreateManagedCertificate(const AKeyName,
-  ASubject: UnicodeString): PCCERT_CONTEXT;
+  ASubject: UnicodeString; AExportablePrivateKey: Boolean): PCCERT_CONTEXT;
 var
   BasicConstraintsDer: array[0..1] of Byte;
   Blob: CERT_NAME_BLOB;
@@ -215,6 +237,7 @@ var
   Extensions: TCertificateExtensionArray;
   Key: TNcryptHandle;
   KeyLength: DWORD;
+  ExportPolicy: DWORD;
   KeyUsage: DWORD;
   KeyUsageDer: array[0..3] of Byte;
   KeyProviderInfo: CRYPT_KEY_PROV_INFO;
@@ -248,6 +271,13 @@ begin
         KeyUsage := NCRYPT_ALLOW_ALL_USAGES;
         CheckNcrypt(NCryptSetProperty(Key, NCRYPT_KEY_USAGE_PROPERTY,
           @KeyUsage, SizeOf(KeyUsage), 0), 'Setting the TLS key usage');
+        if AExportablePrivateKey then
+        begin
+          ExportPolicy := NCRYPT_ALLOW_EXPORT_FLAG;
+          CheckNcrypt(NCryptSetProperty(Key, NCRYPT_EXPORT_POLICY_PROPERTY,
+            @ExportPolicy, SizeOf(ExportPolicy), 0),
+            'Setting the TLS key export policy');
+        end;
         CheckNcrypt(NCryptFinalizeKey(Key, 0), 'Finalizing the TLS key');
       end;
       SubjectSize := 0;
@@ -332,8 +362,8 @@ begin
   end;
 end;
 
-function EnsureLetsAssistCertificate(
-  const ADeviceId: string): TManagedCertificate;
+function EnsureLetsAssistCertificate(const ADeviceId: string;
+  AExportablePrivateKey: Boolean): TManagedCertificate;
 var
   Certificate: PCCERT_CONTEXT;
   Digits: string;
@@ -342,12 +372,21 @@ var
 begin
   Result := Default(TManagedCertificate);
   Digits := DeviceIdDigits(ADeviceId);
-  KeyName := UnicodeString('LetsAssist-' + Digits + '-TLS');
-  Subject := UnicodeString('CN=LetsAssist ' + ADeviceId);
+  if AExportablePrivateKey then
+  begin
+    KeyName := UnicodeString('LetsAssist-' + Digits + '-TLS-OpenSSL');
+    Subject := UnicodeString('CN=LetsAssist OpenSSL ' + ADeviceId);
+  end
+  else
+  begin
+    KeyName := UnicodeString('LetsAssist-' + Digits + '-TLS');
+    Subject := UnicodeString('CN=LetsAssist ' + ADeviceId);
+  end;
   Certificate := nil;
   if not FindManagedCertificate(KeyName, Certificate) then
   begin
-    Certificate := CreateManagedCertificate(KeyName, Subject);
+    Certificate := CreateManagedCertificate(KeyName, Subject,
+      AExportablePrivateKey);
     Result.Created := True;
   end;
   try
@@ -356,6 +395,72 @@ begin
   finally
     CertFreeCertificateContext(Certificate);
   end;
+end;
+
+function ExportCertificatePkcs12BySha1(
+  const ASha1: string): TProtectedCertificateBlob;
+var
+  Certificate: PCCERT_CONTEXT;
+  DataBlob: CRYPT_DATA_BLOB;
+  Index: Integer;
+  MemoryStore: HCERTSTORE;
+  PasswordBytes: array[0..31] of Byte;
+  WidePassword: UnicodeString;
+begin
+  Result := Default(TProtectedCertificateBlob);
+  try
+    FillChar(PasswordBytes, SizeOf(PasswordBytes), 0);
+    if not SystemFunction036(@PasswordBytes[0], SizeOf(PasswordBytes)) then
+      RaiseLastOSError;
+    for Index := Low(PasswordBytes) to High(PasswordBytes) do
+      Result.Password := Result.Password + UTF8String(IntToHex(
+        PasswordBytes[Index], 2));
+    FillChar(PasswordBytes, SizeOf(PasswordBytes), 0);
+    WidePassword := UnicodeString(Result.Password);
+    Certificate := PCCERT_CONTEXT(FindCertificateContextBySha1(ASha1));
+    MemoryStore := CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0,
+      CERT_STORE_CREATE_NEW_FLAG, nil);
+    if not Assigned(MemoryStore) then
+    begin
+      CertFreeCertificateContext(Certificate);
+      RaiseLastOSError;
+    end;
+    try
+      if not CertAddCertificateContextToStore(MemoryStore, Certificate,
+        CERT_STORE_ADD_ALWAYS, nil) then
+        RaiseLastOSError;
+      DataBlob := Default(CRYPT_DATA_BLOB);
+      if not PFXExportCertStoreEx(MemoryStore, @DataBlob,
+        PWideChar(WidePassword), nil, EXPORT_PRIVATE_KEYS or
+        REPORT_NO_PRIVATE_KEY or REPORT_NOT_ABLE_TO_EXPORT_PRIVATE_KEY) then
+        RaiseLastOSError;
+      SetLength(Result.Data, DataBlob.cbData);
+      DataBlob.pbData := @Result.Data[0];
+      if not PFXExportCertStoreEx(MemoryStore, @DataBlob,
+        PWideChar(WidePassword), nil, EXPORT_PRIVATE_KEYS or
+        REPORT_NO_PRIVATE_KEY or REPORT_NOT_ABLE_TO_EXPORT_PRIVATE_KEY) then
+        RaiseLastOSError;
+    finally
+      CertCloseStore(MemoryStore, 0);
+      CertFreeCertificateContext(Certificate);
+      if Length(WidePassword) > 0 then
+        FillChar(WidePassword[1], Length(WidePassword) * SizeOf(WideChar), 0);
+    end;
+  except
+    ClearProtectedCertificateBlob(Result);
+    raise;
+  end;
+end;
+
+procedure ClearProtectedCertificateBlob(
+  var ABlob: TProtectedCertificateBlob);
+begin
+  if Length(ABlob.Data) > 0 then
+    FillChar(ABlob.Data[0], Length(ABlob.Data), 0);
+  if Length(ABlob.Password) > 0 then
+    FillChar(ABlob.Password[1], Length(ABlob.Password), 0);
+  ABlob.Data := nil;
+  ABlob.Password := '';
 end;
 
 function NormalizeCertificateFingerprint(const AValue: string;
@@ -380,6 +485,28 @@ function CertificateSha256Hex(ACertificateContext: Pointer): string;
 begin
   Result := CertificateHashHex(PCCERT_CONTEXT(ACertificateContext),
     SHA256_NAME, 32);
+end;
+
+function EncodedCertificateSha256Hex(AData: PByte;
+  ADataLength: DWORD): string;
+var
+  Hash: array[0..31] of Byte;
+  HashSize: DWORD;
+  Index: Integer;
+begin
+  if (not Assigned(AData)) or (ADataLength = 0) then
+    raise Exception.Create('Encoded certificate is missing');
+  HashSize := SizeOf(Hash);
+  if not CryptHashCertificate2(SHA256_NAME, 0, nil, AData, ADataLength,
+    @Hash[0], HashSize) then
+    RaiseLastOSError;
+  if HashSize <> SizeOf(Hash) then
+    raise Exception.CreateFmt('Unexpected certificate hash size: %d',
+      [HashSize]);
+  Result := '';
+  for Index := Low(Hash) to High(Hash) do
+    Result := Result + IntToHex(Hash[Index], 2);
+  FillChar(Hash, SizeOf(Hash), 0);
 end;
 
 end.

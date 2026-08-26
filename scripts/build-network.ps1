@@ -24,6 +24,7 @@ New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
 
 foreach ($testName in @(
     'MsQuicAbiTests',
+    'WindowsPlatformCompatibilityTests',
     'VideoSessionPipelineTests',
     'MsQuicSessionIntegrationTests'
 )) {

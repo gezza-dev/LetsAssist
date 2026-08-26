@@ -18,7 +18,8 @@ uses
   LetsAssistVideoSessionPipeline,
   MsQuicTransportWindows,
   SysUtils,
-  Windows;
+  Windows,
+  WindowsCertificate;
 
 const
   TEST_TIMEOUT_MS = 15000;
@@ -623,15 +624,18 @@ begin
 end;
 
 var
+  CertificateSha1: string;
   ExpectConsentRejection: Boolean;
   ExpectAuthenticationRejection: Boolean;
+  ManagedCertificate: TManagedCertificate;
+  OpenSslCredential: Boolean;
   Port: Integer;
 begin
   if (ParamCount <> 4) and (ParamCount <> 5) then
   begin
     WriteLn(StdErr, 'Usage: MsQuicSessionIntegrationTests <library> ' +
       '<certificate-sha1> <port> <host> ' +
-      '[--expect-auth-rejection|--expect-consent-rejection]');
+      '[--expect-auth-rejection|--expect-consent-rejection|--openssl]');
     Halt(2);
   end;
   try
@@ -642,10 +646,19 @@ begin
       SameText(ParamStr(5), '--expect-auth-rejection');
     ExpectConsentRejection := (ParamCount = 5) and
       SameText(ParamStr(5), '--expect-consent-rejection');
+    OpenSslCredential := (ParamCount = 5) and
+      SameText(ParamStr(5), '--openssl');
     if (ParamCount = 5) and not (ExpectAuthenticationRejection or
-      ExpectConsentRejection) then
+      ExpectConsentRejection or OpenSslCredential) then
       raise EConvertError.Create('Unknown test option: ' + ParamStr(5));
-    Run(ParamStr(1), ParamStr(2), ParamStr(4), Port, ExpectAuthenticationRejection,
+    if OpenSslCredential then
+    begin
+      ManagedCertificate := EnsureLetsAssistCertificate(ParamStr(2), True);
+      CertificateSha1 := ManagedCertificate.Sha1;
+    end
+    else
+      CertificateSha1 := ParamStr(2);
+    Run(ParamStr(1), CertificateSha1, ParamStr(4), Port, ExpectAuthenticationRejection,
       ExpectConsentRejection);
     WriteLn('LetsAssist MsQuic session integration tests: OK');
   except

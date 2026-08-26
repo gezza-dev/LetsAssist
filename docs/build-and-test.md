@@ -1,8 +1,8 @@
-# Build and test LetsAssist 0.3.51
+# Build and test LetsAssist 0.3.52
 
 ## Supported development environment
 
-- Windows 11 x64
+- Windows 11 x64 or Windows 10 22H2 build 19045 x64
 - Lazarus 4.8 in `C:\lazarus`
 - Free Pascal 3.2.2
 - Git for Windows
@@ -10,9 +10,9 @@
 - Rust 1.85 or later with Cargo and the `x86_64-pc-windows-msvc` target
 - PowerShell 5.1 or later
 
-MsQuic `2.5.8` is downloaded from the official NuGet feed. The package version and SHA-256 checksum are
-fixed in `dependencies/msquic.lock.json`. Dependency archives, native binaries, compiled units, and
-certificates are excluded from Git.
+MsQuic `2.5.8` Schannel and OpenSSL packages are downloaded from the official NuGet feed. Their
+versions and SHA-256 checksums are fixed in `dependencies/msquic.lock.json`. Dependency archives,
+native binaries, compiled units, certificates, and private keys are excluded from Git.
 
 ## Complete build
 
@@ -30,6 +30,7 @@ Expected runtime files:
 ```text
 artifacts\bin\LetsAssist.exe
 artifacts\bin\msquic.dll
+artifacts\bin\msquic-openssl.dll
 artifacts\bin\letsassist_crypto.dll
 artifacts\bin\LetsAssistCryptoCAbiTest.exe
 ```
@@ -42,14 +43,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.51` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.52` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
 - Pascal ABI sizes, MsQuic API v2 loading, and registration lifetime;
 - independent C ABI assertions against the official `msquic.h`;
-- automatic RSA certificate creation, persistent reuse, and a real MsQuic/Schannel loopback connection
-  using that application-managed certificate;
+- automatic platform-specific RSA certificate creation and persistent reuse, real MsQuic/Schannel and
+  MsQuic/OpenSSL loopback connections, in-memory PKCS#12 credential loading, and automatic Windows
+  build/backend selection;
 - password-authenticated certificate channel binding and transcript mismatch rejection;
 - authenticated directional capability negotiation, malformed payload rejection, downgrade rejection,
   and feature gates for unavailable peer functions;
@@ -159,8 +161,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
 
 ## Manual test on two LAN computers
 
-1. Build LetsAssist and copy `LetsAssist.exe`, `msquic.dll`, and `letsassist_crypto.dll` together to
-   both Windows 11 x64 systems.
+1. Build LetsAssist and copy `LetsAssist.exe`, `msquic.dll`, `msquic-openssl.dll`, and
+   `letsassist_crypto.dll` together to both x64 systems. Windows 10 must be 22H2 build 19045 or later;
+   Windows 11 uses the same four-file package.
 2. Start LetsAssist on the receiving computer. On first start it automatically creates its local TLS
    certificate and private key in the current Windows user's certificate store. No PowerShell command,
    administrator access, or certificate file is required.
@@ -368,7 +371,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    not create a rectangle in the assistant preview. Confirm arrow, hand, input, clipboard, heartbeat,
    manual key-frame refresh, control revocation, and clean disconnect. Retain both logs and one image
    showing the assisted-screen I-beam over Notepad.
-41. Start `0.3.51` with the physical x64 PC as the assisted sender and the Windows ARM VM as the
+41. Start `0.3.52` with the physical x64 PC as the assisted sender and the Windows ARM VM as the
    assistant. Establish a Balanced session, request control, move windows and type for at least two
    minutes, request one manual key frame, revoke control, and disconnect. The sender log must report
    `ICodecAPI low-latency applied`; it may report real-time or B-frame properties as either applied or
@@ -382,7 +385,7 @@ private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.51 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.52 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -394,7 +397,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.51 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.52 QUIC development'
 ```
 
 ## Current limitations

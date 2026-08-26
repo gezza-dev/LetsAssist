@@ -3,10 +3,11 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.51` development baseline is intentionally limited to Windows x64 and direct LAN
-communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
-Schannel, an automatically managed local certificate, password-authenticated TLS channel binding, and
-the transport-independent LetsAssist application protocol. A persistent nine-digit local device ID is
+The current private `0.3.52` development baseline supports Windows 10 22H2 build 19045 x64 and
+Windows 11 x64 over direct LAN communication. The same `LetsAssist.exe` can listen for or initiate a
+connection. It selects the pinned MsQuic/OpenSSL backend on Windows 10 and MsQuic/Schannel on Windows
+11, while retaining automatic local certificates, password-authenticated TLS channel binding, and the
+transport-independent LetsAssist application protocol. A persistent nine-digit local device ID is
 displayed separately from an eight-character temporary password generated from lowercase letters and
 digits without the ambiguous lowercase `l`; only the password authenticates the peers with OPAQUE.
 During development, the visible test-mode option automatically accepts a successfully authenticated
@@ -142,7 +143,8 @@ The receiver also displays a small capture-excluded, input-transparent banner at
 primary monitor for the complete ready-session lifetime. Its text distinguishes an active assistance
 session from active remote control, and it remains visible even when the main window is covered.
 
-Version `0.3.51` enumerates installed Media Foundation hardware H.264 encoders at startup, activates
+Version `0.3.52` retains the hardware H.264 behavior introduced in `0.3.51`. It enumerates installed
+Media Foundation hardware H.264 encoders at startup, activates
 each returned `IMFActivate`, verifies its asynchronous attribute, applies the required asynchronous
 unlock, verifies `IMFMediaEventGenerator`, performs a nonblocking event-queue probe, and shuts the
 transform down immediately. Its isolated test also configures every hardware transform for 1280x720 NV12/H.264,
@@ -169,16 +171,19 @@ the thin glyph; the overlay remains non-activating, input-transparent, and exclu
 The local I-beam is normalized to a black core with a one-pixel white outline so it remains visible
 over both light text editors and dark application surfaces instead of inheriting an XOR-derived color.
 
-Not implemented in `0.3.51`: audio, file transfer, unattended access,
+Not implemented in `0.3.52`: audio, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized selected-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.51` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
-installation identity, and per-run password paths. On first start it also creates a five-year RSA TLS
-certificate and non-exportable private key in the current Windows user's certificate store. Later
-runs reuse the same certificate. Both peers include the receiver certificate's SHA-256 fingerprint in
+The `0.3.52` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
+installation identity, and per-run password paths. On Windows 11, first start creates a five-year RSA
+TLS certificate with a non-exportable private key in the current user's certificate store. Windows 10
+uses a separate exportable CNG key because MsQuic/OpenSSL requires PKCS#12 credentials; its password
+and PKCS#12 representation exist only in process memory and are cleared immediately after MsQuic loads
+them. No certificate or private-key file is written beside the executable. Later runs reuse the
+platform-specific certificate. Both peers include the receiver certificate's SHA-256 fingerprint in
 the OPAQUE transcript, so the assistant no longer needs a manually copied fingerprint. A certificate
 substitution therefore causes password authentication to fail before consent or session capabilities
 are enabled. No certificate command or administrator access is needed.
@@ -192,8 +197,8 @@ assistant start independent monotonic session clocks, and repeated cleanup calls
 empty summary. These values remain local diagnostics and are not sent to the peer.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.51 architecture](docs/architecture-0.3.51.md), the
-[0.3.51 wire protocol](docs/protocol-0.3.51.md), and the
+[0.3.52 architecture](docs/architecture-0.3.52.md), the
+[0.3.52 wire protocol](docs/protocol-0.3.52.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

@@ -22,10 +22,12 @@ const
   QUIC_CREDENTIAL_TYPE_NONE = 0;
   QUIC_CREDENTIAL_TYPE_CERTIFICATE_HASH = 1;
   QUIC_CREDENTIAL_TYPE_CERTIFICATE_CONTEXT = 3;
+  QUIC_CREDENTIAL_TYPE_CERTIFICATE_PKCS12 = 6;
   QUIC_CREDENTIAL_FLAG_NONE = $00000000;
   QUIC_CREDENTIAL_FLAG_CLIENT = $00000001;
   QUIC_CREDENTIAL_FLAG_INDICATE_CERTIFICATE_RECEIVED = $00000010;
   QUIC_CREDENTIAL_FLAG_DEFER_CERTIFICATE_VALIDATION = $00000020;
+  QUIC_CREDENTIAL_FLAG_USE_PORTABLE_CERTIFICATES = $00004000;
 
   QUIC_SETTINGS_IS_SET_HANDSHAKE_IDLE_TIMEOUT = QWord(1) shl 1;
   QUIC_SETTINGS_IS_SET_IDLE_TIMEOUT = QWord(1) shl 2;
@@ -91,6 +93,13 @@ type
   PQuicCertificateHash = ^TQuicCertificateHash;
   TQuicCertificateHash = record
     ShaHash: array[0..19] of Byte;
+  end;
+
+  PQuicCertificatePkcs12 = ^TQuicCertificatePkcs12;
+  TQuicCertificatePkcs12 = record
+    Asn1Blob: Pcuint8;
+    Asn1BlobLength: cuint32;
+    PrivateKeyPassword: PAnsiChar;
   end;
 
   PQuicCredentialConfig = ^TQuicCredentialConfig;

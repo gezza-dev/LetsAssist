@@ -3,6 +3,8 @@
   "tag": "v2.5.8",
   "commit": "bf10e4a60dd03c471343623eccd35b4ea671937f",
   "apiVersion": 2,
-  "windowsNuGetPackage": "Microsoft.Native.Quic.MsQuic.Schannel",
-  "windowsNuGetSha256": "A3397BB1DD15130E258DE989916CD78D70BFC9939907858ED4B5FAF30AF083B9"
+  "windowsSchannelNuGetPackage": "Microsoft.Native.Quic.MsQuic.Schannel",
+  "windowsSchannelNuGetSha256": "A3397BB1DD15130E258DE989916CD78D70BFC9939907858ED4B5FAF30AF083B9",
+  "windowsOpenSslNuGetPackage": "Microsoft.Native.Quic.MsQuic.OpenSSL",
+  "windowsOpenSslNuGetSha256": "58FB5234D587BA5793624917112EC991C05BB3AF0D716779173CAE4C1BBA833A"
 }

@@ -49,6 +49,7 @@ uses
   WindowsMediaFoundationH264Encoder,
   WindowsMediaFoundationEncoderDiscovery,
   WindowsMediaFoundationHardwareH264Encoder,
+  WindowsPlatformCompatibility,
   WindowsProcessMetrics,
   WindowsCertificate,
   WindowsClipboardSecurity,
@@ -420,6 +421,7 @@ var
   LibraryName: string;
   LocalName: UTF8String;
   ManagedCertificate: TManagedCertificate;
+  PlatformCompatibility: TWindowsCompatibility;
   HardwareEncoderCount: DWORD;
   HardwareEncoderActivatedCount: DWORD;
   HardwareEncoderAsyncCount: DWORD;
@@ -452,11 +454,13 @@ begin
     Log(llWarning,
       'Session indicator could not be excluded from capture');
   TimerUi.Enabled := True;
-  LibraryName := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
-    'msquic.dll';
   CryptoLibraryName := IncludeTrailingPathDelimiter(
     ExtractFilePath(ParamStr(0))) + 'letsassist_crypto.dll';
   try
+    PlatformCompatibility := CurrentWindowsCompatibility;
+    LibraryName := IncludeTrailingPathDelimiter(
+      ExtractFilePath(ParamStr(0))) + WindowsMsQuicLibraryName(
+      PlatformCompatibility.MsQuicBackend);
     FCrypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
     IdentityDirectory := GetEnvironmentVariable('LOCALAPPDATA');
     if IdentityDirectory = '' then
@@ -489,7 +493,8 @@ begin
     FTemporaryPassword := FCrypto.GenerateTemporaryPassword;
     EditReceiverDeviceId.Text := FDeviceId;
     EditReceiverPassword.Text := FTemporaryPassword;
-    ManagedCertificate := EnsureLetsAssistCertificate(FDeviceId);
+    ManagedCertificate := EnsureLetsAssistCertificate(FDeviceId,
+      PlatformCompatibility.MsQuicBackend = wqbOpenSsl);
     FCertificateSha1 := ManagedCertificate.Sha1;
     FTransport := TMsQuicTransportWindows.Create(Self, LibraryName,
       FCertificateSha1);
@@ -512,7 +517,10 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.51 ready; per-monitor V2 DPI awareness loaded');
+      'LetsAssist 0.3.52 ready; Windows 10/11 compatibility loaded');
+    Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
+      [PlatformCompatibility.BuildNumber, WindowsMsQuicBackendName(
+      PlatformCompatibility.MsQuicBackend)]));
     if TryProbeHardwareH264Encoders(HardwareEncoderCount,
       HardwareEncoderActivatedCount, HardwareEncoderAsyncCount,
       HardwareEncoderEventDrivenCount,

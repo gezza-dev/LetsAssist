@@ -1,7 +1,16 @@
 # Third-party notices
 
 LetsAssist has no final project license yet. The following notices apply only to third-party
-dependencies used by the isolated crypto prototype.
+dependencies used by the application and isolated crypto prototype.
+
+## MsQuic 2.5.8
+
+- Source: <https://github.com/microsoft/msquic>
+- License: MIT
+- Use: QUIC/TLS transport through the Schannel and OpenSSL Windows packages
+
+The OpenSSL package includes OpenSSL under the Apache License 2.0. Its complete upstream notices are
+distributed in the pinned NuGet package and must accompany any future distributable release package.
 
 ## opaque-ke 4.0.1
 

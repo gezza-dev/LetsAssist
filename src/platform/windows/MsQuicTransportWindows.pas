@@ -26,6 +26,7 @@ type
     FDisconnectRequested: Boolean;
     FAuthenticationChannelBinding: TBytes;
     FLocalCertificateSha1: string;
+    FUsePkcs12Credential: Boolean;
     FLibrary: TMsQuicLibrary;
     FListener: HQUIC;
     FLock: TRTLCriticalSection;
@@ -93,7 +94,7 @@ uses
   WindowsCertificate;
 
 const
-  ALPN_VALUE = 'letsassist-0.3.51';
+  ALPN_VALUE = 'letsassist-0.3.52';
   HANDSHAKE_TIMEOUT_MS = 10000;
   IDLE_TIMEOUT_MS = 30000;
   SHUTDOWN_WAIT_MS = 5000;
@@ -177,6 +178,7 @@ begin
   else
     FLocalCertificateSha1 := NormalizeCertificateFingerprint(
       ALocalCertificateSha1, 20);
+  FUsePkcs12Credential := Pos('openssl', LowerCase(ALibraryName)) > 0;
   FLibrary := TMsQuicLibrary.Create;
   try
     FLibrary.Load(ALibraryName);
@@ -351,7 +353,9 @@ end;
 procedure TMsQuicTransportWindows.StartListener(APort: Word);
 var
   AddressLength: cuint32;
+  CertificateBlob: TProtectedCertificateBlob;
   CertificateContext: Pointer;
+  CertificatePkcs12: TQuicCertificatePkcs12;
   Credentials: TQuicCredentialConfig;
   LocalAddress: TQuicAddr;
   Settings: TQuicSettings;
@@ -369,14 +373,31 @@ begin
     FAuthenticationChannelBinding := FingerprintBytes(
       CertificateSha256Hex(CertificateContext));
     Credentials := Default(TQuicCredentialConfig);
-    Credentials.CredentialType := QUIC_CREDENTIAL_TYPE_CERTIFICATE_CONTEXT;
     Credentials.Flags := QUIC_CREDENTIAL_FLAG_NONE;
-    Credentials.Certificate := CertificateContext;
+    CertificateBlob := Default(TProtectedCertificateBlob);
+    CertificatePkcs12 := Default(TQuicCertificatePkcs12);
+    if FUsePkcs12Credential then
+    begin
+      CertificateBlob := ExportCertificatePkcs12BySha1(
+        FLocalCertificateSha1);
+      CertificatePkcs12.Asn1Blob := @CertificateBlob.Data[0];
+      CertificatePkcs12.Asn1BlobLength := Length(CertificateBlob.Data);
+      CertificatePkcs12.PrivateKeyPassword :=
+        PAnsiChar(CertificateBlob.Password);
+      Credentials.CredentialType := QUIC_CREDENTIAL_TYPE_CERTIFICATE_PKCS12;
+      Credentials.Certificate := @CertificatePkcs12;
+    end
+    else
+    begin
+      Credentials.CredentialType := QUIC_CREDENTIAL_TYPE_CERTIFICATE_CONTEXT;
+      Credentials.Certificate := CertificateContext;
+    end;
     try
       CheckStatus('ConfigurationLoadCredential',
         FApi^.ConfigurationLoadCredential(FConfiguration, @Credentials));
     finally
       ReleaseCertificateContext(CertificateContext);
+      ClearProtectedCertificateBlob(CertificateBlob);
     end;
 
     CheckStatus('ListenerOpen', FApi^.ListenerOpen(FRegistration,
@@ -418,7 +439,8 @@ begin
     Credentials.CredentialType := QUIC_CREDENTIAL_TYPE_NONE;
     Credentials.Flags := QUIC_CREDENTIAL_FLAG_CLIENT or
       QUIC_CREDENTIAL_FLAG_INDICATE_CERTIFICATE_RECEIVED or
-      QUIC_CREDENTIAL_FLAG_DEFER_CERTIFICATE_VALIDATION;
+      QUIC_CREDENTIAL_FLAG_DEFER_CERTIFICATE_VALIDATION or
+      QUIC_CREDENTIAL_FLAG_USE_PORTABLE_CERTIFICATES;
     CheckStatus('ConfigurationLoadCredential',
       FApi^.ConfigurationLoadCredential(FConfiguration, @Credentials));
     CheckStatus('ConnectionOpen', FApi^.ConnectionOpen(FRegistration,
@@ -466,10 +488,15 @@ var
   ActualFingerprint: string;
   BindingAvailable: Boolean;
   CompletionStatus: TQuicStatus;
+  PortableCertificate: PQuicBuffer;
 begin
   BindingAvailable := False;
   try
-    ActualFingerprint := CertificateSha256Hex(AEvent^.EventPointer);
+    PortableCertificate := PQuicBuffer(AEvent^.EventPointer);
+    if not Assigned(PortableCertificate) then
+      raise Exception.Create('Peer certificate is missing');
+    ActualFingerprint := EncodedCertificateSha256Hex(
+      PortableCertificate^.Buffer, PortableCertificate^.Length);
     EnterCriticalSection(FLock);
     try
       FAuthenticationChannelBinding := FingerprintBytes(ActualFingerprint);

@@ -23,6 +23,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $binaryRoot 'LetsAssist.exe'))) {
 if (-not (Test-Path -LiteralPath (Join-Path $binaryRoot 'msquic.dll'))) {
     throw 'msquic.dll is missing; run scripts\fetch-msquic.ps1 first.'
 }
+if (-not (Test-Path -LiteralPath (Join-Path $binaryRoot 'msquic-openssl.dll'))) {
+    throw 'msquic-openssl.dll is missing; run scripts\fetch-msquic.ps1 first.'
+}
 if (-not (Test-Path -LiteralPath (Join-Path $binaryRoot 'letsassist_crypto.dll'))) {
     throw 'letsassist_crypto.dll is missing; run scripts\build-crypto.ps1 first.'
 }
