@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.50
+# Build and test LetsAssist 0.3.51
 
 ## Supported development environment
 
@@ -42,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.50` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.51` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -368,13 +368,21 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    not create a rectangle in the assistant preview. Confirm arrow, hand, input, clipboard, heartbeat,
    manual key-frame refresh, control revocation, and clean disconnect. Retain both logs and one image
    showing the assisted-screen I-beam over Notepad.
+41. Start `0.3.51` with the physical x64 PC as the assisted sender and the Windows ARM VM as the
+   assistant. Establish a Balanced session, request control, move windows and type for at least two
+   minutes, request one manual key frame, revoke control, and disconnect. The sender log must report
+   `ICodecAPI low-latency applied`; it may report real-time or B-frame properties as either applied or
+   unsupported. If two consecutive hardware encode calls exceed 750 ms, it must clearly report the
+   automatic software fallback. Retain both logs. When hardware remains active, the sender summary
+   should no longer contain repeated encode latencies around two seconds and the preview should remain
+   interactively responsive.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.50 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.51 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -386,7 +394,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.50 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.51 QUIC development'
 ```
 
 ## Current limitations
@@ -401,14 +409,13 @@ Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.50 QUIC development'
   password has about 41 bits of search space. Internet exposure requires strict attempt throttling and
   abuse controls. Test mode also accepts authenticated connections automatically, so this baseline is
   not suitable for a public release or an Internet-exposed listener.
-- Screen video captures one receiver-selected monitor and uses software H.264 with preserved aspect ratio. Hardware
-  H.264 encoders are enumerated, activated, inspected, unlocked, and shut down for diagnostics, but
-  are not fed session frames yet because the hardware Media Foundation path requires a separate
-  event-driven adapter. The
+- Screen video captures one receiver-selected monitor and uses hardware-preferred H.264 with preserved
+  aspect ratio. Hardware encoders must accept explicit low-latency configuration and remain subject to
+  automatic failure and latency fallback to the software encoder. The
   receiver can select fixed Quality, Balanced, or Data-saver resolution/FPS/bitrate targets before
   listening; activity and congestion can reduce the active capture rate down to 2 FPS. Sustained
   congestion also reduces the selected target bitrate and resolution with bounded recovery; simultaneous
-  multi-monitor composition, switching during a session, and active hardware encoding remain future work. The local capture probe never sends
+  multi-monitor composition and switching during a session remain future work. The local capture probe never sends
   pixels.
 - Remote input currently uses the reliable ordered control stream, targets the selected monitor, and
   supports a bounded HID keyboard subset. UAC/secure desktop, layouts, simultaneous multi-monitor input, horizontal

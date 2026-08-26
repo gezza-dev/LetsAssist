@@ -7,6 +7,7 @@ uses
   ActiveX,
   MediaFoundationMinimal,
   SysUtils,
+  WindowsMediaFoundationCodecApi,
   WindowsMediaFoundationEncoderDiscovery,
   Windows;
 
@@ -35,6 +36,8 @@ var
   HardwareEncoderOutputCount: DWORD;
   HardwareEncoderDrainCount: DWORD;
   Attributes: IMFAttributes;
+  CodecConfiguration: TH264RealtimeCodecConfiguration;
+  HardwareActivate: IMFActivate;
   InputStreams: DWORD;
   LowLatency: DWORD;
   MediaFoundationStarted: Boolean;
@@ -92,6 +95,27 @@ begin
   try
     CheckHResult(MFStartup(MF_VERSION, MFSTARTUP_FULL), 'MFStartup');
     MediaFoundationStarted := True;
+    if HardwareEncoderCount > 0 then
+    begin
+      Check(TryActivateFirstHardwareH264Encoder(HardwareActivate, Transform,
+        DiscoveryError), DiscoveryError);
+      try
+        Check(ConfigureH264EncoderForRealtime(Transform, CodecConfiguration),
+          'Hardware encoder low-latency ICodecAPI configuration failed: ' +
+          DescribeH264RealtimeCodecConfiguration(CodecConfiguration));
+        Check(CodecConfiguration.CodecApiAvailable,
+          'Hardware encoder did not expose ICodecAPI');
+        Check(CodecConfiguration.LowLatencySupported and
+          CodecConfiguration.LowLatencyApplied,
+          'Hardware encoder did not retain low-latency mode');
+        WriteLn('Hardware H.264 real-time configuration: ',
+          DescribeH264RealtimeCodecConfiguration(CodecConfiguration));
+      finally
+        Transform := nil;
+        HardwareActivate.ShutdownObject;
+        HardwareActivate := nil;
+      end;
+    end;
     CheckHResult(CoCreateInstance(CLSID_CMSH264EncoderMFT, nil,
       CLSCTX_INPROC_SERVER, IMFTransform, Transform),
       'CoCreateInstance(CMSH264EncoderMFT)');

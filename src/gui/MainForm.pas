@@ -512,7 +512,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.50 ready; per-monitor V2 DPI awareness loaded');
+      'LetsAssist 0.3.51 ready; per-monitor V2 DPI awareness loaded');
     if TryProbeHardwareH264Encoders(HardwareEncoderCount,
       HardwareEncoderActivatedCount, HardwareEncoderAsyncCount,
       HardwareEncoderEventDrivenCount,

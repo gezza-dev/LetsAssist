@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.50` development baseline is intentionally limited to Windows x64 and direct LAN
+The current private `0.3.51` development baseline is intentionally limited to Windows x64 and direct LAN
 communication. The same `LetsAssist.exe` can listen for or initiate a connection. It uses MsQuic with
 Schannel, an automatically managed local certificate, password-authenticated TLS channel binding, and
 the transport-independent LetsAssist application protocol. A persistent nine-digit local device ID is
@@ -142,21 +142,22 @@ The receiver also displays a small capture-excluded, input-transparent banner at
 primary monitor for the complete ready-session lifetime. Its text distinguishes an active assistance
 session from active remote control, and it remains visible even when the main window is covered.
 
-Version `0.3.50` enumerates installed Media Foundation hardware H.264 encoders at startup, activates
+Version `0.3.51` enumerates installed Media Foundation hardware H.264 encoders at startup, activates
 each returned `IMFActivate`, verifies its asynchronous attribute, applies the required asynchronous
 unlock, verifies `IMFMediaEventGenerator`, performs a nonblocking event-queue probe, and shuts the
-transform down immediately. The active video path remains the verified synchronous software encoder
-while the complete event-driven adapter is developed, so activation or driver failures retain a safe
-software fallback. Its isolated test also configures every hardware transform for 1280x720 NV12/H.264,
+transform down immediately. Its isolated test also configures every hardware transform for 1280x720 NV12/H.264,
 starts streaming, submits one synthetic NV12 frame, handles an initial output stream change, requires
 nonempty H.264 output, and waits for `DrainComplete` before clean shutdown.
 Every hardware encoder's synthetic H.264 output is then passed through the existing Media Foundation
 decoder and must produce a valid 1280x720 BGRA frame.
 
 The production Windows sender now prefers the first Media Foundation hardware H.264 encoder through
-a bounded event-driven multi-frame adapter. If hardware initialization or encoding raises an encoder
-failure, the same frame is retried with the established software encoder. The active encoder and any
-automatic fallback transition are logged without device-identifying data.
+a bounded event-driven multi-frame adapter. Before media types are selected, the adapter requires
+`ICodecAPI` low-latency mode, requests real-time operation when supported, and disables B-frames when
+supported. If hardware initialization or encoding raises an encoder failure, the same frame is retried
+with the established software encoder. Two consecutive encode calls above 750 ms also move subsequent
+frames to software. The active encoder, applied content-free capabilities, and any automatic fallback
+transition are logged without device-identifying data.
 
 Remote cursor composition uses an opaque 24-bit target separate from the decoded BGRA frame. This
 preserves the mask semantics of monochrome Windows cursors, including the I-beam, without exposing an
@@ -168,13 +169,13 @@ the thin glyph; the overlay remains non-activating, input-transparent, and exclu
 The local I-beam is normalized to a black core with a one-pixel white outline so it remains visible
 over both light text editors and dark application surfaces instead of inheriting an XOR-derived color.
 
-Not implemented in `0.3.50`: audio, file transfer, unattended access,
+Not implemented in `0.3.51`: audio, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized selected-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.50` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
+The `0.3.51` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
 installation identity, and per-run password paths. On first start it also creates a five-year RSA TLS
 certificate and non-exportable private key in the current Windows user's certificate store. Later
 runs reuse the same certificate. Both peers include the receiver certificate's SHA-256 fingerprint in
@@ -191,8 +192,8 @@ assistant start independent monotonic session clocks, and repeated cleanup calls
 empty summary. These values remain local diagnostics and are not sent to the peer.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.50 architecture](docs/architecture-0.3.50.md), the
-[0.3.50 wire protocol](docs/protocol-0.3.50.md), and the
+[0.3.51 architecture](docs/architecture-0.3.51.md), the
+[0.3.51 wire protocol](docs/protocol-0.3.51.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

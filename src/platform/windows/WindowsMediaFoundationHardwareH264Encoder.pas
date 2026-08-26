@@ -9,6 +9,7 @@ uses
   LetsAssistCaptureIntf,
   LetsAssistVideoEncoderIntf,
   MediaFoundationMinimal,
+  WindowsMediaFoundationCodecApi,
   WindowsMediaFoundationH264Encoder,
   Windows;
 
@@ -17,6 +18,8 @@ type
     TWindowsMediaFoundationH264Encoder)
   private
     FActivate: IMFActivate;
+    FCodecConfiguration: TH264RealtimeCodecConfiguration;
+    FCodecConfigurationSummary: string;
     FDrainComplete: Boolean;
     FEventGenerator: IMFMediaEventGenerator;
     FNeedInputCredits: Cardinal;
@@ -66,6 +69,8 @@ end;
 function TWindowsMediaFoundationHardwareH264Encoder.EncoderName: string;
 begin
   Result := 'Windows Media Foundation H.264 hardware encoder';
+  if FCodecConfigurationSummary <> '' then
+    Result := Result + ' (' + FCodecConfigurationSummary + ')';
 end;
 
 procedure TWindowsMediaFoundationHardwareH264Encoder.EnsureInitialized;
@@ -103,6 +108,13 @@ begin
       'Hardware encoder SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK)');
     CheckHardwareHResult(TransformAttributes.SetUINT32(MF_LOW_LATENCY, 1),
       'Hardware encoder SetUINT32(MF_LOW_LATENCY)');
+    if not ConfigureH264EncoderForRealtime(FTransform,
+      FCodecConfiguration) then
+      raise EWindowsMediaFoundationEncoder.Create(
+        'Hardware H.264 encoder cannot guarantee low latency: ' +
+        DescribeH264RealtimeCodecConfiguration(FCodecConfiguration));
+    FCodecConfigurationSummary := DescribeH264RealtimeCodecConfiguration(
+      FCodecConfiguration);
     InitializeMediaTypes;
     FOutputInfo := Default(TMftOutputStreamInfo);
     CheckHardwareHResult(FTransform.GetOutputStreamInfo(0, FOutputInfo),
@@ -326,6 +338,8 @@ begin
   FDrained := False;
   FDrainComplete := False;
   FNeedInputCredits := 0;
+  FCodecConfiguration := Default(TH264RealtimeCodecConfiguration);
+  FCodecConfigurationSummary := '';
 end;
 
 end.

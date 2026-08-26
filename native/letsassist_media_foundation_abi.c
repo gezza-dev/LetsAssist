@@ -7,8 +7,19 @@
 #include <mfidl.h>
 #include <mftransform.h>
 #include <wmcodecdsp.h>
+#include <codecapi.h>
 
 #define SLOT(type, member) (offsetof(type, member) / sizeof(void *))
+
+static const GUID kCodecApiLowLatencyMode = {
+    STATIC_CODECAPI_AVLowLatencyMode
+};
+static const GUID kCodecApiRealTime = {
+    STATIC_CODECAPI_AVEncCommonRealTime
+};
+static const GUID kCodecApiBPictureCount = {
+    STATIC_CODECAPI_AVEncMPVDefaultBPictureCount
+};
 
 static void print_guid(const char *name, const GUID *value) {
     printf("%s={%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}\n",
@@ -59,6 +70,12 @@ _Static_assert(SLOT(IMFMediaEventGeneratorVtbl, EndGetEvent) == 5,
     "IMFMediaEventGenerator EndGetEvent slot changed");
 _Static_assert(SLOT(IMFMediaEventGeneratorVtbl, QueueEvent) == 6,
     "IMFMediaEventGenerator QueueEvent slot changed");
+_Static_assert(SLOT(ICodecAPIVtbl, IsSupported) == 3,
+    "ICodecAPI IsSupported slot changed");
+_Static_assert(SLOT(ICodecAPIVtbl, GetValue) == 8,
+    "ICodecAPI GetValue slot changed");
+_Static_assert(SLOT(ICodecAPIVtbl, SetValue) == 9,
+    "ICodecAPI SetValue slot changed");
 _Static_assert(MF_EVENT_FLAG_NO_WAIT == 1,
     "MF_EVENT_FLAG_NO_WAIT value changed");
 _Static_assert(METransformNeedInput == 601 && METransformHaveOutput == 602 &&
@@ -118,6 +135,9 @@ int main(void) {
         SLOT(IMFMediaEventGeneratorVtbl, BeginGetEvent),
         SLOT(IMFMediaEventGeneratorVtbl, EndGetEvent),
         SLOT(IMFMediaEventGeneratorVtbl, QueueEvent));
+    printf("ICodecAPI slots: IsSupported=%zu GetValue=%zu SetValue=%zu\n",
+        SLOT(ICodecAPIVtbl, IsSupported), SLOT(ICodecAPIVtbl, GetValue),
+        SLOT(ICodecAPIVtbl, SetValue));
     print_guid("CLSID_CMSH264EncoderMFT", &CLSID_CMSH264EncoderMFT);
     print_guid("CLSID_CMSH264DecoderMFT", &CLSID_CMSH264DecoderMFT);
     print_guid("MFMediaType_Video", &MFMediaType_Video);
@@ -133,6 +153,10 @@ int main(void) {
     print_guid("MF_MT_DEFAULT_STRIDE", &MF_MT_DEFAULT_STRIDE);
     print_guid("MFSampleExtension_CleanPoint", &MFSampleExtension_CleanPoint);
     print_guid("MF_LOW_LATENCY", &MF_LOW_LATENCY);
+    print_guid("CODECAPI_AVLowLatencyMode", &kCodecApiLowLatencyMode);
+    print_guid("CODECAPI_AVEncCommonRealTime", &kCodecApiRealTime);
+    print_guid("CODECAPI_AVEncMPVDefaultBPictureCount",
+        &kCodecApiBPictureCount);
 
     IMFTransform_Release(decoder);
     IMFTransform_Release(transform);

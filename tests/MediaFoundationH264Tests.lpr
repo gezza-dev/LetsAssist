@@ -93,6 +93,22 @@ type
     function IsConfigured: Boolean;
   end;
 
+  TDelayedVideoEncoder = class(TInterfacedObject, IVideoEncoder)
+  private
+    FDelayMilliseconds: Cardinal;
+    FEncoder: IVideoEncoder;
+  public
+    constructor Create(const AEncoder: IVideoEncoder;
+      ADelayMilliseconds: Cardinal);
+    function EncoderName: string;
+    procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
+    procedure EncodeFrame(const AFrame: TCaptureFrame;
+      const APacketSink: IEncodedVideoPacketSink);
+    procedure Drain(const APacketSink: IEncodedVideoPacketSink);
+    procedure Reset;
+    function IsConfigured: Boolean;
+  end;
+
   TDecodePacketSink = class(TInterfacedObject, IEncodedVideoPacketSink)
   private
     FDecoder: IVideoDecoder;
@@ -322,6 +338,50 @@ begin
   Result := FConfigured;
 end;
 
+constructor TDelayedVideoEncoder.Create(const AEncoder: IVideoEncoder;
+  ADelayMilliseconds: Cardinal);
+begin
+  inherited Create;
+  if not Assigned(AEncoder) then
+    raise EArgumentNilException.Create('Delayed video encoder is required');
+  FEncoder := AEncoder;
+  FDelayMilliseconds := ADelayMilliseconds;
+end;
+
+function TDelayedVideoEncoder.EncoderName: string;
+begin
+  Result := 'delayed ' + FEncoder.EncoderName;
+end;
+
+procedure TDelayedVideoEncoder.Configure(
+  const AConfiguration: TVideoEncoderConfiguration);
+begin
+  FEncoder.Configure(AConfiguration);
+end;
+
+procedure TDelayedVideoEncoder.EncodeFrame(const AFrame: TCaptureFrame;
+  const APacketSink: IEncodedVideoPacketSink);
+begin
+  Sleep(FDelayMilliseconds);
+  FEncoder.EncodeFrame(AFrame, APacketSink);
+end;
+
+procedure TDelayedVideoEncoder.Drain(
+  const APacketSink: IEncodedVideoPacketSink);
+begin
+  FEncoder.Drain(APacketSink);
+end;
+
+procedure TDelayedVideoEncoder.Reset;
+begin
+  FEncoder.Reset;
+end;
+
+function TDelayedVideoEncoder.IsConfigured: Boolean;
+begin
+  Result := FEncoder.IsConfigured;
+end;
+
 procedure RunHardwareEncodeDecodeProbe;
 var
   Drained: DWORD;
@@ -423,6 +483,46 @@ begin
     Encoder := nil;
     Software := nil;
     Primary := nil;
+  end;
+end;
+
+procedure RunSlowPrimarySoftwareFallback;
+var
+  Collector: TH264PacketCollector;
+  CollectorInterface: IEncodedVideoPacketSink;
+  Configuration: TVideoEncoderConfiguration;
+  Encoder: IVideoEncoder;
+  FallbackEncoder: TFallbackVideoEncoder;
+  Frame: TCaptureFrame;
+  FrameNumber: Cardinal;
+begin
+  Configuration := DefaultH264EncoderConfiguration(320, 240, 30, 500000);
+  FallbackEncoder := TFallbackVideoEncoder.Create(
+    TDelayedVideoEncoder.Create(TWindowsMediaFoundationH264Encoder.Create, 30),
+    TWindowsMediaFoundationH264Encoder.Create, 5, 2);
+  Encoder := FallbackEncoder;
+  Collector := TH264PacketCollector.Create;
+  CollectorInterface := Collector;
+  try
+    Encoder.Configure(Configuration);
+    for FrameNumber := 0 to 2 do
+    begin
+      Frame := CreateTestFrame(FrameNumber);
+      try
+        Encoder.EncodeFrame(Frame, CollectorInterface);
+      finally
+        ClearCaptureFrame(Frame);
+      end;
+    end;
+    Encoder.Drain(CollectorInterface);
+    Check(FallbackEncoder.UsingFallback,
+      'Slow primary encoder did not select its software fallback');
+    Check((Collector.FFramePackets >= 3) and (Collector.FEndPackets = 1),
+      'Latency-triggered fallback did not preserve a complete H.264 stream');
+    WriteLn('LetsAssist H.264 slow-primary fallback: OK');
+  finally
+    CollectorInterface := nil;
+    Encoder := nil;
   end;
 end;
 
@@ -944,6 +1044,7 @@ begin
     RunHardwareEncodeDecodeProbe;
     RunHardwareAdapterEncodeDecode;
     RunAutomaticSoftwareFallback;
+    RunSlowPrimarySoftwareFallback;
     RunHardwareWorkerPipeline;
     Run;
     RunEncodeDecode;
