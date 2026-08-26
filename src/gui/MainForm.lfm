@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist 0.3.52 - Windows LAN Collaboration Test'
+  Caption = 'LetsAssist 0.3.53 - Windows LAN Collaboration Test'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate
@@ -351,6 +351,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Center = True
       Proportional = True
       Stretch = True
+      OnDblClick = ImageRemoteScreenDblClick
       OnMouseDown = ImageRemoteScreenMouseDown
       OnMouseMove = ImageRemoteScreenMouseMove
       OnMouseUp = ImageRemoteScreenMouseUp

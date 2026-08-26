@@ -43,6 +43,7 @@ uses
   LetsAssistVideoSessionPipeline,
   MsQuicTransportWindows,
   Math,
+  RemoteSessionForm,
   StdCtrls,
   SysUtils,
   WindowsMediaFoundationH264Decoder,
@@ -181,6 +182,7 @@ type
     procedure FormKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure ImageRemoteScreenMouseDown(Sender: TObject;
       Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure ImageRemoteScreenDblClick(Sender: TObject);
     procedure ImageRemoteScreenMouseMove(Sender: TObject;
       Shift: TShiftState; X, Y: Integer);
     procedure ImageRemoteScreenMouseUp(Sender: TObject;
@@ -220,6 +222,7 @@ type
     FRemoteCursorOverlay: TWindowsRemoteCursorOverlay;
     FRemoteFrameSink: IDecodedVideoFrameSink;
     FRemoteInputCapture: Boolean;
+    FRemoteSessionForm: TRemoteSessionForm;
     FSession: TSessionController;
     FSessionRole: TUiSessionRole;
     FSessionState: TSessionState;
@@ -262,10 +265,11 @@ type
     procedure EmergencyStopControl;
     procedure FinishLocalCaptureTest;
     function MapVirtualKeyToHid(AKey: Word; out AUsageId: Word): Boolean;
-    function NormalizeRemotePoint(X, Y: Integer; out ANormalizedX,
-      ANormalizedY: Word): Boolean;
+    function NormalizeRemotePoint(Sender: TObject; X, Y: Integer;
+      out ANormalizedX, ANormalizedY: Word): Boolean;
     procedure LogRemoteInputPrivilegeBoundary;
     procedure RecordSecurityEvent(AEvent: TSecurityAuditEvent);
+    procedure RemoteSessionInputCaptureLost(Sender: TObject);
     procedure ResetProcessResourceTelemetry;
     procedure SendPointerButton(AButton: TMouseButton;
       AAction: TRemoteInputAction);
@@ -434,6 +438,18 @@ begin
   FRemoteBaseBitmap := TBitmap.Create;
   FRemoteCursorOverlay := TWindowsRemoteCursorOverlay.Create;
   FSessionIndicator := TWindowsSessionIndicator.Create;
+  FRemoteSessionForm := TRemoteSessionForm.Create(Self);
+  FRemoteSessionForm.OnInputCaptureLost := @RemoteSessionInputCaptureLost;
+  FRemoteSessionForm.OnRemoteKeyDown := @FormKeyDown;
+  FRemoteSessionForm.OnRemoteKeyUp := @FormKeyUp;
+  FRemoteSessionForm.OnRemoteMouseDown := @ImageRemoteScreenMouseDown;
+  FRemoteSessionForm.OnRemoteMouseMove := @ImageRemoteScreenMouseMove;
+  FRemoteSessionForm.OnRemoteMouseUp := @ImageRemoteScreenMouseUp;
+  FRemoteSessionForm.OnRemoteMouseWheel := @ImageRemoteScreenMouseWheel;
+  FRemoteSessionForm.ButtonStopControl.OnClick :=
+    @ButtonAssistantControlClick;
+  FRemoteSessionForm.ButtonRequestKeyFrame.OnClick :=
+    @ButtonRequestKeyFrameClick;
   FSessionRole := urNone;
   FSessionState := ssIdle;
   EditHost.Text := '127.0.0.1';
@@ -517,7 +533,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.52 ready; Windows 10/11 compatibility loaded');
+      'LetsAssist 0.3.53 ready; dedicated remote assistance window loaded');
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
       [PlatformCompatibility.BuildNumber, WindowsMsQuicBackendName(
       PlatformCompatibility.MsQuicBackend)]));
@@ -555,6 +571,7 @@ end;
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
   TimerUi.Enabled := False;
+  FreeAndNil(FRemoteSessionForm);
   FreeAndNil(FRemoteCursorOverlay);
   FreeAndNil(FSessionIndicator);
   ClearCopiedPassword(False);
@@ -841,12 +858,18 @@ begin
   Result := MapWindowsVirtualKeyToHid(AKey, AUsageId);
 end;
 
-function TLetsAssistMainForm.NormalizeRemotePoint(X, Y: Integer;
-  out ANormalizedX, ANormalizedY: Word): Boolean;
+function TLetsAssistMainForm.NormalizeRemotePoint(Sender: TObject;
+  X, Y: Integer; out ANormalizedX, ANormalizedY: Word): Boolean;
+var
+  RemoteImage: TImage;
 begin
-  Result := NormalizePreviewPoint(ImageRemoteScreen.Width,
-    ImageRemoteScreen.Height, ImageRemoteScreen.Picture.Width,
-    ImageRemoteScreen.Picture.Height, X, Y, ANormalizedX, ANormalizedY);
+  if Sender is TImage then
+    RemoteImage := TImage(Sender)
+  else
+    RemoteImage := ImageRemoteScreen;
+  Result := NormalizePreviewPoint(RemoteImage.Width, RemoteImage.Height,
+    RemoteImage.Picture.Width, RemoteImage.Picture.Height, X, Y,
+    ANormalizedX, ANormalizedY);
 end;
 
 procedure TLetsAssistMainForm.ImageRemoteScreenMouseMove(Sender: TObject;
@@ -857,13 +880,21 @@ var
   NormalizedY: Word;
   Tick: QWord;
 begin
+  if Sender is TImage then
+    if ShouldHideLocalPreviewCursor(Assigned(FSession) and
+      FSession.CanSendRemoteInput, TImage(Sender).Width,
+      TImage(Sender).Height, TImage(Sender).Picture.Width,
+      TImage(Sender).Picture.Height, X, Y) then
+      TImage(Sender).Cursor := crNone
+    else
+      TImage(Sender).Cursor := crDefault;
   if not FRemoteInputCapture or not Assigned(FSession) or
     not FSession.CanSendRemoteInput then
     Exit;
   Tick := GetTickCount64;
   if Tick < FLastPointerTick + 16 then
     Exit;
-  if not NormalizeRemotePoint(X, Y, NormalizedX, NormalizedY) then
+  if not NormalizeRemotePoint(Sender, X, Y, NormalizedX, NormalizedY) then
     Exit;
   Event := Default(TRemoteInputEvent);
   Event.Kind := riekPointerMove;
@@ -879,6 +910,13 @@ begin
       Log(llError, 'Remote pointer send failed: ' + E.Message);
     end;
   end;
+end;
+
+procedure TLetsAssistMainForm.ImageRemoteScreenDblClick(Sender: TObject);
+begin
+  if Assigned(FRemoteSessionForm) and Assigned(FRemoteBaseBitmap) and
+    (FRemoteBaseBitmap.Width > 0) and (FRemoteBaseBitmap.Height > 0) then
+    FRemoteSessionForm.ShowRemoteWindow;
 end;
 
 procedure TLetsAssistMainForm.SendPointerButton(AButton: TMouseButton;
@@ -912,7 +950,7 @@ var
 begin
   if not Assigned(FSession) or not FSession.CanSendRemoteInput then
     Exit;
-  if not NormalizeRemotePoint(X, Y, NormalizedX, NormalizedY) then
+  if not NormalizeRemotePoint(Sender, X, Y, NormalizedX, NormalizedY) then
     Exit;
   if not FRemoteInputCapture then
     Log(llInfo, 'Remote input capture activated inside the preview');
@@ -924,6 +962,11 @@ begin
   except
     on E: Exception do Log(llError, 'Remote mouse press failed: ' + E.Message);
   end;
+end;
+
+procedure TLetsAssistMainForm.RemoteSessionInputCaptureLost(Sender: TObject);
+begin
+  FRemoteInputCapture := False;
 end;
 
 procedure TLetsAssistMainForm.ImageRemoteScreenMouseUp(Sender: TObject;
@@ -1472,7 +1515,10 @@ begin
   FRemoteCursorAvailable := False;
   FLocalCursorInitialized := False;
   ImageRemoteScreen.Picture.Clear;
+  ImageRemoteScreen.Cursor := crDefault;
   LabelRemoteScreen.Caption := 'No remote video';
+  if Assigned(FRemoteSessionForm) then
+    FRemoteSessionForm.ClearVideo(True);
   UpdateButtons;
 end;
 
@@ -1701,9 +1747,13 @@ end;
 procedure TLetsAssistMainForm.UpdateButtons;
 var
   Available: Boolean;
+  CanSendRemoteInput: Boolean;
   RetryDelayMs: QWord;
 begin
   Available := Assigned(FSession);
+  CanSendRemoteInput := False;
+  if Available then
+    CanSendRemoteInput := FSession.CanSendRemoteInput;
   if Available then
     RetryDelayMs := FSession.AuthenticationRetryDelayMs
   else
@@ -1766,12 +1816,25 @@ begin
   ButtonAssistantControl.Enabled := Available and
     (FSessionRole = urAssistant) and
     (FSession.CanRequestControl or FSession.CanSendRemoteInput);
-  if Available and FSession.CanSendRemoteInput then
+  if CanSendRemoteInput then
     ButtonAssistantControl.Caption := 'Stop control'
   else if Available and FSession.IsControlRequestPending then
     ButtonAssistantControl.Caption := 'Control pending'
   else
     ButtonAssistantControl.Caption := 'Request control';
+  if not CanSendRemoteInput then
+    ImageRemoteScreen.Cursor := crDefault;
+  if Assigned(FRemoteSessionForm) then
+  begin
+    FRemoteSessionForm.SetControlActive(CanSendRemoteInput);
+    if Available and (FSessionRole = urAssistant) and
+      (FSessionState = ssReady) and Assigned(FVideoReceivePipeline) then
+      FRemoteSessionForm.SetSessionState(
+        'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+        True)
+    else
+      FRemoteSessionForm.SetSessionState('Remote video unavailable', False);
+  end;
 end;
 
 procedure TLetsAssistMainForm.TimerUiTimer(Sender: TObject);
@@ -2116,6 +2179,11 @@ begin
     if FRemoteCursorAvailable and FRemoteCursorState.Visible then
       DrawRemoteCursorOnBitmap(Composite, FRemoteCursorState);
     ImageRemoteScreen.Picture.Assign(Composite);
+    if Assigned(FRemoteSessionForm) then
+      FRemoteSessionForm.SetVideoPicture(Composite,
+        'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+        (FSessionRole = urAssistant) and (FSessionState = ssReady) and
+        not FRemoteFirstFrameLogged);
   finally
     Composite.Free;
   end;

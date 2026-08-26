@@ -4,14 +4,19 @@ param()
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $lazbuild = 'C:\lazarus\lazbuild.exe'
+$fpc = 'C:\lazarus\fpc\3.2.2\bin\x86_64-win64\fpc.exe'
 $projectFile = Join-Path $projectRoot 'src\gui\LetsAssist.lpi'
 $binaryRoot = Join-Path $projectRoot 'artifacts\bin'
+$unitRoot = Join-Path $projectRoot 'artifacts\units'
 
 if (-not (Test-Path -LiteralPath $lazbuild -PathType Leaf)) {
     throw "Lazarus build tool not found: $lazbuild"
 }
+if (-not (Test-Path -LiteralPath $fpc -PathType Leaf)) {
+    throw "Free Pascal compiler not found: $fpc"
+}
 
-New-Item -ItemType Directory -Force -Path $binaryRoot | Out-Null
+New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
 & $lazbuild '--build-mode=Release' $projectFile
 if ($LASTEXITCODE -ne 0) {
     throw 'LetsAssist application build failed.'
@@ -28,5 +33,23 @@ if (-not (Test-Path -LiteralPath (Join-Path $binaryRoot 'msquic-openssl.dll'))) 
 }
 if (-not (Test-Path -LiteralPath (Join-Path $binaryRoot 'letsassist_crypto.dll'))) {
     throw 'letsassist_crypto.dll is missing; run scripts\build-crypto.ps1 first.'
+}
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
+    '-dLCL' `
+    '-dLCLwin32' `
+    "-Fu$(Join-Path $projectRoot 'src\gui')" `
+    "-Fu$(Join-Path $projectRoot 'src\input')" `
+    '-FuC:\lazarus\lcl\units\x86_64-win64\win32' `
+    '-FuC:\lazarus\lcl\units\x86_64-win64' `
+    '-FuC:\lazarus\components\lazutils\lib\x86_64-win64' `
+    '-FuC:\lazarus\packager\units\x86_64-win64' `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\RemoteSessionFormTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'RemoteSessionFormTests build failed.'
 }
 Write-Host "LetsAssist application built in $binaryRoot"

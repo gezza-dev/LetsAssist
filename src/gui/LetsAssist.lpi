@@ -39,6 +39,12 @@
         <ComponentName Value="LetsAssistMainForm"/>
         <HasResources Value="True"/>
       </Unit>
+      <Unit>
+        <Filename Value="RemoteSessionForm.pas"/>
+        <IsPartOfProject Value="True"/>
+        <ComponentName Value="RemoteSessionForm"/>
+        <HasResources Value="True"/>
+      </Unit>
     </Units>
   </ProjectOptions>
   <CompilerOptions>

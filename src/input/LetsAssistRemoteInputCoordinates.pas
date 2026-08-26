@@ -7,6 +7,9 @@ interface
 function NormalizePreviewPoint(AControlWidth, AControlHeight: Integer;
   AFrameWidth, AFrameHeight: Cardinal; AX, AY: Integer;
   out ANormalizedX, ANormalizedY: Word): Boolean;
+function ShouldHideLocalPreviewCursor(AControlActive: Boolean;
+  AControlWidth, AControlHeight: Integer; AFrameWidth, AFrameHeight: Cardinal;
+  AX, AY: Integer): Boolean;
 
 implementation
 
@@ -45,6 +48,18 @@ begin
   ANormalizedY := Word((Int64(AY - DisplayTop) * 65535) div
     (DisplayHeight - 1));
   Result := True;
+end;
+
+function ShouldHideLocalPreviewCursor(AControlActive: Boolean;
+  AControlWidth, AControlHeight: Integer; AFrameWidth, AFrameHeight: Cardinal;
+  AX, AY: Integer): Boolean;
+var
+  NormalizedX: Word;
+  NormalizedY: Word;
+begin
+  Result := AControlActive and NormalizePreviewPoint(AControlWidth,
+    AControlHeight, AFrameWidth, AFrameHeight, AX, AY, NormalizedX,
+    NormalizedY);
 end;
 
 end.

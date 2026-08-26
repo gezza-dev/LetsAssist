@@ -1,0 +1,91 @@
+object RemoteSessionForm: TRemoteSessionForm
+  Left = 240
+  Height = 720
+  Top = 120
+  Width = 1120
+  Caption = 'LetsAssist - Remote assistance'
+  ClientHeight = 720
+  ClientWidth = 1120
+  KeyPreview = True
+  OnClose = FormClose
+  OnDeactivate = FormDeactivate
+  OnKeyDown = FormKeyDown
+  OnKeyUp = FormKeyUp
+  Position = poScreenCenter
+  ShowInTaskBar = stAlways
+  LCLVersion = '3.8.0.0'
+  object PanelToolbar: TPanel
+    Left = 0
+    Height = 48
+    Top = 0
+    Width = 1120
+    Align = alTop
+    BevelOuter = bvNone
+    ClientHeight = 48
+    ClientWidth = 1120
+    TabOrder = 0
+    object ButtonFullScreen: TButton
+      Left = 8
+      Height = 32
+      Top = 8
+      Width = 136
+      Caption = 'Full screen (F11)'
+      OnClick = ButtonFullScreenClick
+      TabOrder = 0
+    end
+    object ButtonStopControl: TButton
+      Left = 152
+      Height = 32
+      Top = 8
+      Width = 136
+      Caption = 'Stop control'
+      Enabled = False
+      TabOrder = 1
+    end
+    object ButtonRequestKeyFrame: TButton
+      Left = 296
+      Height = 32
+      Top = 8
+      Width = 144
+      Caption = 'Request key frame'
+      Enabled = False
+      TabOrder = 2
+    end
+    object ButtonClose: TButton
+      Left = 448
+      Height = 32
+      Top = 8
+      Width = 112
+      Caption = 'Close view'
+      OnClick = ButtonCloseClick
+      TabOrder = 3
+    end
+  end
+  object ImageRemoteVideo: TImage
+    Left = 0
+    Height = 640
+    Top = 48
+    Width = 1120
+    Align = alClient
+    Center = True
+    Proportional = True
+    Stretch = True
+    OnMouseDown = ImageRemoteVideoMouseDown
+    OnMouseLeave = ImageRemoteVideoMouseLeave
+    OnMouseMove = ImageRemoteVideoMouseMove
+    OnMouseUp = ImageRemoteVideoMouseUp
+    OnMouseWheel = ImageRemoteVideoMouseWheel
+  end
+  object LabelSessionState: TLabel
+    Left = 0
+    Height = 32
+    Top = 688
+    Width = 1120
+    Align = alBottom
+    AutoSize = False
+    BorderSpacing.Left = 8
+    BorderSpacing.Right = 8
+    Caption = 'No remote video'
+    Layout = tlCenter
+  end
+end

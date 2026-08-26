@@ -8,6 +8,7 @@ $application = Join-Path $binaryRoot 'LetsAssist.exe'
 $msQuicLibrary = Join-Path $binaryRoot 'msquic.dll'
 $msQuicOpenSslLibrary = Join-Path $binaryRoot 'msquic-openssl.dll'
 $cryptoLibrary = Join-Path $binaryRoot 'letsassist_crypto.dll'
+$remoteSessionTest = Join-Path $binaryRoot 'RemoteSessionFormTests.exe'
 $identityFile = Join-Path $env:LOCALAPPDATA 'LetsAssist\identity-v1.txt'
 $process = $null
 
@@ -16,10 +17,16 @@ foreach ($requiredFile in @(
         $msQuicLibrary,
         $msQuicOpenSslLibrary,
         $cryptoLibrary
+        $remoteSessionTest
     )) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Required artifact not found: $requiredFile"
     }
+}
+
+& $remoteSessionTest
+if ($LASTEXITCODE -ne 0) {
+    throw 'Dedicated remote session window tests failed.'
 }
 $applicationBytes = [System.IO.File]::ReadAllBytes($application)
 $applicationText = [System.Text.Encoding]::UTF8.GetString($applicationBytes)
@@ -40,6 +47,12 @@ if (-not $applicationText.Contains('Cursor target bitmap must be a nonempty opaq
 }
 if (-not $applicationText.Contains('LetsAssistRemoteCursorOverlay')) {
     throw 'LetsAssist.exe does not contain the durable assisted-screen cursor overlay.'
+}
+if (-not $applicationText.Contains('LetsAssist - Remote assistance')) {
+    throw 'LetsAssist.exe does not contain the dedicated remote assistance window.'
+}
+if (-not $applicationText.Contains('Full screen (F11)')) {
+    throw 'LetsAssist.exe does not contain the remote full-screen control.'
 }
 function Invoke-ApplicationStartup {
     $startedProcess = $null
@@ -98,7 +111,7 @@ try {
         $certificates[0].Thumbprint -ne $firstThumbprint) {
         throw 'LetsAssist did not reuse its managed TLS certificate.'
     }
-    Write-Host 'LetsAssist hardware H.264 activation probe, durable local cursor overlay, opaque preview cursor renderer, per-monitor V2 manifest, GUI startup, managed certificate reuse, and clean shutdown: OK'
+    Write-Host 'LetsAssist dedicated remote window, hardware H.264 activation probe, cursor policy, per-monitor V2 manifest, GUI startup, managed certificate reuse, and clean shutdown: OK'
 }
 finally {
     if ($process -and -not $process.HasExited) {

@@ -27,6 +27,14 @@ begin
     (X = 0) and (Y = 0), 'Pillarbox top-left mapping failed');
   Check(not NormalizePreviewPoint(400, 200, 800, 1600, 149, 100, X, Y),
     'Pillarbox margin accepted pointer input');
+  Check(ShouldHideLocalPreviewCursor(True, 400, 400, 1600, 800, 200, 100),
+    'Active control did not hide the local cursor over the remote frame');
+  Check(not ShouldHideLocalPreviewCursor(True, 400, 400, 1600, 800,
+    200, 99), 'Active control hid the local cursor over a letterbox margin');
+  Check(not ShouldHideLocalPreviewCursor(False, 400, 400, 1600, 800,
+    200, 100), 'Inactive control hid the local cursor over the remote frame');
+  Check(not ShouldHideLocalPreviewCursor(True, 0, 0, 0, 0, 0, 0),
+    'Missing remote video hid the local cursor');
 end;
 
 begin

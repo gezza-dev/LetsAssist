@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.52
+# Build and test LetsAssist 0.3.53
 
 ## Supported development environment
 
@@ -43,7 +43,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.52` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.53` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -379,13 +379,24 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    automatic software fallback. Retain both logs. When hardware remains active, the sender summary
    should no longer contain repeated encode latencies around two seconds and the preview should remain
    interactively responsive.
+42. Start `0.3.53` on the Windows 10 and Windows 11 peers and establish a Balanced session in each
+   direction. The assistant must automatically open the dedicated remote-assistance window after the
+   first decoded frame. Resize it through wide, tall, maximized, and restored layouts and verify that
+   edge clicks and pointer movement remain aligned with the assisted monitor. Request control and
+   confirm that only one pointer is visible over the remote image, while the ordinary local pointer
+   remains visible over black margins and the toolbar. Press F11 to enter and leave full screen; while
+   full screen, Escape must return to the windowed layout without affecting the assisted application.
+   Close the remote window, verify that keyboard input is no longer forwarded, and double-click the
+   diagnostic preview to reopen it. Finally stop control, request one key frame, disconnect, and retain
+   both logs. Repeat the control, cursor, full-screen, close, and reopen checks in the opposite peer
+   direction.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.52 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.53 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -397,7 +408,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.52 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.53 QUIC development'
 ```
 
 ## Current limitations
