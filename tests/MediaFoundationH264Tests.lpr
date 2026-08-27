@@ -7,6 +7,7 @@ uses
   LetsAssistCaptureIntf,
   LetsAssistCaptureWorker,
   LetsAssistFallbackVideoEncoder,
+  LetsAssistLatestFrameVideoEncoder,
   LetsAssistVideoDecoderIntf,
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoEncodingPipeline,
@@ -95,6 +96,23 @@ type
 
   TDelayedVideoEncoder = class(TInterfacedObject, IVideoEncoder)
   private
+    FDelayMilliseconds: Cardinal;
+    FEncoder: IVideoEncoder;
+  public
+    constructor Create(const AEncoder: IVideoEncoder;
+      ADelayMilliseconds: Cardinal);
+    function EncoderName: string;
+    procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
+    procedure EncodeFrame(const AFrame: TCaptureFrame;
+      const APacketSink: IEncodedVideoPacketSink);
+    procedure Drain(const APacketSink: IEncodedVideoPacketSink);
+    procedure Reset;
+    function IsConfigured: Boolean;
+  end;
+
+  TAlternatingDelayedVideoEncoder = class(TInterfacedObject, IVideoEncoder)
+  private
+    FCallCount: Cardinal;
     FDelayMilliseconds: Cardinal;
     FEncoder: IVideoEncoder;
   public
@@ -382,6 +400,56 @@ begin
   Result := FEncoder.IsConfigured;
 end;
 
+constructor TAlternatingDelayedVideoEncoder.Create(
+  const AEncoder: IVideoEncoder; ADelayMilliseconds: Cardinal);
+begin
+  inherited Create;
+  if not Assigned(AEncoder) then
+    raise EArgumentNilException.Create(
+      'Alternating delayed video encoder is required');
+  FEncoder := AEncoder;
+  FDelayMilliseconds := ADelayMilliseconds;
+end;
+
+function TAlternatingDelayedVideoEncoder.EncoderName: string;
+begin
+  Result := 'alternating delayed ' + FEncoder.EncoderName;
+end;
+
+procedure TAlternatingDelayedVideoEncoder.Configure(
+  const AConfiguration: TVideoEncoderConfiguration);
+begin
+  FCallCount := 0;
+  FEncoder.Configure(AConfiguration);
+end;
+
+procedure TAlternatingDelayedVideoEncoder.EncodeFrame(
+  const AFrame: TCaptureFrame;
+  const APacketSink: IEncodedVideoPacketSink);
+begin
+  Inc(FCallCount);
+  if Odd(FCallCount) then
+    Sleep(FDelayMilliseconds);
+  FEncoder.EncodeFrame(AFrame, APacketSink);
+end;
+
+procedure TAlternatingDelayedVideoEncoder.Drain(
+  const APacketSink: IEncodedVideoPacketSink);
+begin
+  FEncoder.Drain(APacketSink);
+end;
+
+procedure TAlternatingDelayedVideoEncoder.Reset;
+begin
+  FCallCount := 0;
+  FEncoder.Reset;
+end;
+
+function TAlternatingDelayedVideoEncoder.IsConfigured: Boolean;
+begin
+  Result := FEncoder.IsConfigured;
+end;
+
 procedure RunHardwareEncodeDecodeProbe;
 var
   Drained: DWORD;
@@ -520,6 +588,108 @@ begin
     Check((Collector.FFramePackets >= 3) and (Collector.FEndPackets = 1),
       'Latency-triggered fallback did not preserve a complete H.264 stream');
     WriteLn('LetsAssist H.264 slow-primary fallback: OK');
+  finally
+    CollectorInterface := nil;
+    Encoder := nil;
+  end;
+end;
+
+procedure RunLatestFrameEncoderWorker;
+var
+  Collector: TH264PacketCollector;
+  CollectorInterface: IEncodedVideoPacketSink;
+  Configuration: TVideoEncoderConfiguration;
+  Encoder: IVideoEncoder;
+  Frame: TCaptureFrame;
+  FrameNumber: Cardinal;
+  QueuingStarted: QWord;
+  Statistics: TLatestFrameVideoEncoderStatistics;
+  WorkerEncoder: TLatestFrameVideoEncoder;
+begin
+  Configuration := DefaultH264EncoderConfiguration(320, 240, 30, 500000);
+  WorkerEncoder := TLatestFrameVideoEncoder.Create(
+    TDelayedVideoEncoder.Create(TWindowsMediaFoundationH264Encoder.Create, 200));
+  Encoder := WorkerEncoder;
+  Collector := TH264PacketCollector.Create;
+  CollectorInterface := Collector;
+  try
+    Encoder.Configure(Configuration);
+    Frame := CreateTestFrame(0);
+    try
+      Encoder.EncodeFrame(Frame, CollectorInterface);
+    finally
+      ClearCaptureFrame(Frame);
+    end;
+    Sleep(50);
+    QueuingStarted := GetTickCount64;
+    for FrameNumber := 1 to 10 do
+    begin
+      Frame := CreateTestFrame(FrameNumber);
+      try
+        Encoder.EncodeFrame(Frame, CollectorInterface);
+      finally
+        ClearCaptureFrame(Frame);
+      end;
+    end;
+    Check(GetTickCount64 - QueuingStarted < 200,
+      'Latest-frame worker blocked the capture producer');
+    Encoder.Drain(CollectorInterface);
+    Statistics := WorkerEncoder.Statistics;
+    Check(Statistics.FramesQueued = 11,
+      'Latest-frame worker did not account for every submitted frame');
+    Check(Statistics.FramesReplaced >= 8,
+      'Latest-frame worker retained stale queued frames');
+    Check((Statistics.FramesEncoded >= 1) and
+      (Statistics.FramesEncoded < Statistics.FramesQueued),
+      'Latest-frame worker did not bound encoder work');
+    Check(Statistics.MaximumEncoderCallMilliseconds >= 200,
+      'Latest-frame worker did not report encoder-call latency');
+    Check((Collector.FFramePackets > 0) and (Collector.FEndPackets = 1),
+      'Latest-frame worker did not produce a complete H.264 stream');
+    WriteLn(Format('LetsAssist latest-frame encoder worker: OK ' +
+      '(%d queued, %d replaced, %d encoded)', [Statistics.FramesQueued,
+      Statistics.FramesReplaced, Statistics.FramesEncoded]));
+  finally
+    CollectorInterface := nil;
+    Encoder := nil;
+  end;
+end;
+
+procedure RunMovingWindowSoftwareFallback;
+var
+  Collector: TH264PacketCollector;
+  CollectorInterface: IEncodedVideoPacketSink;
+  Configuration: TVideoEncoderConfiguration;
+  Encoder: IVideoEncoder;
+  FallbackEncoder: TFallbackVideoEncoder;
+  Frame: TCaptureFrame;
+  FrameNumber: Cardinal;
+begin
+  Configuration := DefaultH264EncoderConfiguration(320, 240, 30, 500000);
+  FallbackEncoder := TFallbackVideoEncoder.Create(
+    TAlternatingDelayedVideoEncoder.Create(
+      TWindowsMediaFoundationH264Encoder.Create, 30),
+    TWindowsMediaFoundationH264Encoder.Create, 5, 3, 5);
+  Encoder := FallbackEncoder;
+  Collector := TH264PacketCollector.Create;
+  CollectorInterface := Collector;
+  try
+    Encoder.Configure(Configuration);
+    for FrameNumber := 0 to 5 do
+    begin
+      Frame := CreateTestFrame(FrameNumber);
+      try
+        Encoder.EncodeFrame(Frame, CollectorInterface);
+      finally
+        ClearCaptureFrame(Frame);
+      end;
+    end;
+    Encoder.Drain(CollectorInterface);
+    Check(FallbackEncoder.UsingFallback,
+      'Moving-window latency detector missed alternating slow calls');
+    Check((Collector.FFramePackets >= 6) and (Collector.FEndPackets = 1),
+      'Moving-window fallback did not preserve a complete H.264 stream');
+    WriteLn('LetsAssist H.264 moving-window fallback: OK');
   finally
     CollectorInterface := nil;
     Encoder := nil;
@@ -1045,6 +1215,8 @@ begin
     RunHardwareAdapterEncodeDecode;
     RunAutomaticSoftwareFallback;
     RunSlowPrimarySoftwareFallback;
+    RunLatestFrameEncoderWorker;
+    RunMovingWindowSoftwareFallback;
     RunHardwareWorkerPipeline;
     Run;
     RunEncodeDecode;

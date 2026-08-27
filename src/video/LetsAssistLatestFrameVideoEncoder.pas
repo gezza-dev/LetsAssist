@@ -1,0 +1,447 @@
+unit LetsAssistLatestFrameVideoEncoder;
+
+{$mode objfpc}{$H+}
+{$interfaces com}
+
+interface
+
+uses
+  Classes,
+  LetsAssistCaptureIntf,
+  LetsAssistVideoEncoderIntf,
+  SysUtils;
+
+type
+  TLatestFrameVideoEncoderStatistics = record
+    FramesQueued: QWord;
+    FramesReplaced: QWord;
+    FramesEncoded: QWord;
+    LastEncoderCallMilliseconds: QWord;
+    MaximumEncoderCallMilliseconds: QWord;
+    LastQueueAgeMilliseconds: QWord;
+    MaximumQueueAgeMilliseconds: QWord;
+    LastError: string;
+  end;
+
+  TLatestFrameVideoEncoder = class;
+
+  TLatestFrameVideoEncoderWorker = class(TThread)
+  private
+    FOwner: TLatestFrameVideoEncoder;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(AOwner: TLatestFrameVideoEncoder);
+  end;
+
+  { Keeps capture responsive when a platform encoder or driver temporarily
+    blocks. At most one not-yet-submitted frame is retained; a newer desktop
+    image replaces stale work that has not reached the encoder yet. }
+  TLatestFrameVideoEncoder = class(TInterfacedObject, IVideoEncoder)
+  private
+    FConfiguration: TVideoEncoderConfiguration;
+    FConfigured: Boolean;
+    FDrainRequested: Boolean;
+    FDrained: Boolean;
+    FEncoder: IVideoEncoder;
+    FEncoderName: string;
+    FFinishedEvent: PRTLEvent;
+    FHasPendingFrame: Boolean;
+    FLock: TRTLCriticalSection;
+    FPacketSink: IEncodedVideoPacketSink;
+    FPendingFrame: TCaptureFrame;
+    FReadyEvent: PRTLEvent;
+    FStatistics: TLatestFrameVideoEncoderStatistics;
+    FStopRequested: Boolean;
+    FWakeEvent: PRTLEvent;
+    FWorker: TLatestFrameVideoEncoderWorker;
+    FWorkerReady: Boolean;
+    procedure CheckWorkerError;
+    procedure CopyFrame(const ASource: TCaptureFrame;
+      out ADestination: TCaptureFrame);
+    procedure FinishWorker(ADrain: Boolean;
+      const APacketSink: IEncodedVideoPacketSink);
+    procedure WorkerExecute;
+  public
+    constructor Create(const AEncoder: IVideoEncoder);
+    destructor Destroy; override;
+    function EncoderName: string;
+    procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
+    procedure EncodeFrame(const AFrame: TCaptureFrame;
+      const APacketSink: IEncodedVideoPacketSink);
+    procedure Drain(const APacketSink: IEncodedVideoPacketSink);
+    procedure Reset;
+    function IsConfigured: Boolean;
+    function Statistics: TLatestFrameVideoEncoderStatistics;
+  end;
+
+implementation
+
+const
+  WORKER_INITIALIZATION_TIMEOUT_MS = 10000;
+
+constructor TLatestFrameVideoEncoderWorker.Create(
+  AOwner: TLatestFrameVideoEncoder);
+begin
+  inherited Create(True);
+  FreeOnTerminate := False;
+  FOwner := AOwner;
+end;
+
+procedure TLatestFrameVideoEncoderWorker.Execute;
+begin
+  FOwner.WorkerExecute;
+end;
+
+constructor TLatestFrameVideoEncoder.Create(const AEncoder: IVideoEncoder);
+begin
+  inherited Create;
+  if not Assigned(AEncoder) then
+    raise EArgumentNilException.Create('Video encoder is required');
+  InitCriticalSection(FLock);
+  FEncoder := AEncoder;
+  FEncoderName := AEncoder.EncoderName;
+  FWakeEvent := RTLEventCreate;
+  FReadyEvent := RTLEventCreate;
+  FFinishedEvent := RTLEventCreate;
+end;
+
+destructor TLatestFrameVideoEncoder.Destroy;
+begin
+  try
+    Reset;
+  except
+    { Destruction must not propagate a driver shutdown failure. }
+  end;
+  FPacketSink := nil;
+  FEncoder := nil;
+  ClearCaptureFrame(FPendingFrame);
+  if Assigned(FFinishedEvent) then
+    RTLEventDestroy(FFinishedEvent);
+  if Assigned(FReadyEvent) then
+    RTLEventDestroy(FReadyEvent);
+  if Assigned(FWakeEvent) then
+    RTLEventDestroy(FWakeEvent);
+  DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+
+function TLatestFrameVideoEncoder.EncoderName: string;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FEncoderName + ' through latest-frame worker';
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TLatestFrameVideoEncoder.CheckWorkerError;
+var
+  ErrorText: string;
+begin
+  EnterCriticalSection(FLock);
+  try
+    ErrorText := FStatistics.LastError;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if ErrorText <> '' then
+    raise EVideoEncoder.Create('Video encoder worker failed: ' + ErrorText);
+end;
+
+procedure TLatestFrameVideoEncoder.CopyFrame(const ASource: TCaptureFrame;
+  out ADestination: TCaptureFrame);
+begin
+  ADestination := Default(TCaptureFrame);
+  ADestination.Width := ASource.Width;
+  ADestination.Height := ASource.Height;
+  ADestination.Stride := ASource.Stride;
+  ADestination.PixelFormat := ASource.PixelFormat;
+  ADestination.TimestampMilliseconds := ASource.TimestampMilliseconds;
+  ADestination.Pixels := Copy(ASource.Pixels, 0, Length(ASource.Pixels));
+end;
+
+procedure TLatestFrameVideoEncoder.Configure(
+  const AConfiguration: TVideoEncoderConfiguration);
+begin
+  ValidateVideoEncoderConfiguration(AConfiguration);
+  if FConfigured then
+    Reset;
+  EnterCriticalSection(FLock);
+  try
+    FConfiguration := AConfiguration;
+    FConfigured := True;
+    FDrained := False;
+    FDrainRequested := False;
+    FStopRequested := False;
+    FWorkerReady := False;
+    FStatistics := Default(TLatestFrameVideoEncoderStatistics);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  RTLEventResetEvent(FReadyEvent);
+  RTLEventResetEvent(FFinishedEvent);
+  FWorker := TLatestFrameVideoEncoderWorker.Create(Self);
+  FWorker.Start;
+  RTLEventWaitFor(FReadyEvent, WORKER_INITIALIZATION_TIMEOUT_MS);
+  EnterCriticalSection(FLock);
+  try
+    if not FWorkerReady and (FStatistics.LastError = '') then
+      FStatistics.LastError := 'initialization timed out';
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  CheckWorkerError;
+end;
+
+procedure TLatestFrameVideoEncoder.EncodeFrame(const AFrame: TCaptureFrame;
+  const APacketSink: IEncodedVideoPacketSink);
+var
+  FrameCopy: TCaptureFrame;
+begin
+  if not Assigned(APacketSink) then
+    raise EArgumentNilException.Create('Encoded packet sink is required');
+  if not FConfigured then
+    raise EVideoEncoder.Create('Latest-frame video encoder is not configured');
+  if FDrained then
+    raise EVideoEncoder.Create('Latest-frame video encoder is already drained');
+  CheckWorkerError;
+  CopyFrame(AFrame, FrameCopy);
+  EnterCriticalSection(FLock);
+  try
+    if FHasPendingFrame then
+    begin
+      ClearCaptureFrame(FPendingFrame);
+      Inc(FStatistics.FramesReplaced);
+    end;
+    FPendingFrame := FrameCopy;
+    FrameCopy := Default(TCaptureFrame);
+    FHasPendingFrame := True;
+    FPacketSink := APacketSink;
+    Inc(FStatistics.FramesQueued);
+  finally
+    LeaveCriticalSection(FLock);
+    ClearCaptureFrame(FrameCopy);
+  end;
+  RTLEventSetEvent(FWakeEvent);
+end;
+
+procedure TLatestFrameVideoEncoder.FinishWorker(ADrain: Boolean;
+  const APacketSink: IEncodedVideoPacketSink);
+var
+  Worker: TLatestFrameVideoEncoderWorker;
+begin
+  Worker := FWorker;
+  if not Assigned(Worker) then
+    Exit;
+  EnterCriticalSection(FLock);
+  try
+    if ADrain then
+    begin
+      FDrainRequested := True;
+      if Assigned(APacketSink) then
+        FPacketSink := APacketSink;
+    end
+    else
+    begin
+      FStopRequested := True;
+      if FHasPendingFrame then
+      begin
+        ClearCaptureFrame(FPendingFrame);
+        FHasPendingFrame := False;
+        Inc(FStatistics.FramesReplaced);
+      end;
+    end;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  RTLEventSetEvent(FWakeEvent);
+  Worker.WaitFor;
+  Worker.Free;
+  FWorker := nil;
+  CheckWorkerError;
+end;
+
+procedure TLatestFrameVideoEncoder.Drain(
+  const APacketSink: IEncodedVideoPacketSink);
+begin
+  if FDrained then
+    Exit;
+  if not FConfigured then
+    raise EVideoEncoder.Create('Latest-frame video encoder is not configured');
+  if not Assigned(APacketSink) then
+    raise EArgumentNilException.Create('Encoded packet sink is required');
+  FinishWorker(True, APacketSink);
+  FDrained := True;
+end;
+
+procedure TLatestFrameVideoEncoder.Reset;
+var
+  ErrorText: string;
+begin
+  ErrorText := '';
+  try
+    FinishWorker(False, nil);
+  except
+    on E: Exception do
+      ErrorText := E.Message;
+  end;
+  EnterCriticalSection(FLock);
+  try
+    ClearCaptureFrame(FPendingFrame);
+    FHasPendingFrame := False;
+    FPacketSink := nil;
+    FConfiguration := Default(TVideoEncoderConfiguration);
+    FConfigured := False;
+    FDrained := False;
+    FDrainRequested := False;
+    FStopRequested := False;
+    FWorkerReady := False;
+    FStatistics.LastError := '';
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if ErrorText <> '' then
+    raise EVideoEncoder.Create(ErrorText);
+end;
+
+function TLatestFrameVideoEncoder.IsConfigured: Boolean;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FConfigured and FWorkerReady and
+      (FStatistics.LastError = '');
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+function TLatestFrameVideoEncoder.Statistics:
+  TLatestFrameVideoEncoderStatistics;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FStatistics;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TLatestFrameVideoEncoder.WorkerExecute;
+var
+  DrainRequested: Boolean;
+  Frame: TCaptureFrame;
+  HasFrame: Boolean;
+  PacketSink: IEncodedVideoPacketSink;
+  QueueAge: QWord;
+  WorkStarted: QWord;
+  StopRequested: Boolean;
+begin
+  Frame := Default(TCaptureFrame);
+  try
+    try
+      FEncoder.Configure(FConfiguration);
+      EnterCriticalSection(FLock);
+      try
+        FEncoderName := FEncoder.EncoderName;
+        FWorkerReady := True;
+      finally
+        LeaveCriticalSection(FLock);
+      end;
+      RTLEventSetEvent(FReadyEvent);
+      repeat
+        RTLEventWaitFor(FWakeEvent, 100);
+        RTLEventResetEvent(FWakeEvent);
+        EnterCriticalSection(FLock);
+        try
+          StopRequested := FStopRequested;
+          DrainRequested := FDrainRequested;
+          HasFrame := FHasPendingFrame and not StopRequested;
+          if HasFrame then
+          begin
+            Frame := FPendingFrame;
+            FPendingFrame := Default(TCaptureFrame);
+            FHasPendingFrame := False;
+            PacketSink := FPacketSink;
+          end;
+        finally
+          LeaveCriticalSection(FLock);
+        end;
+        if StopRequested then
+          Break;
+        if HasFrame then
+        begin
+          WorkStarted := GetTickCount64;
+          if (Frame.TimestampMilliseconds > 0) and
+            (Frame.TimestampMilliseconds <= WorkStarted) then
+            QueueAge := WorkStarted - Frame.TimestampMilliseconds
+          else
+            QueueAge := 0;
+          FEncoder.EncodeFrame(Frame, PacketSink);
+          ClearCaptureFrame(Frame);
+          EnterCriticalSection(FLock);
+          try
+            FEncoderName := FEncoder.EncoderName;
+            Inc(FStatistics.FramesEncoded);
+            FStatistics.LastEncoderCallMilliseconds :=
+              GetTickCount64 - WorkStarted;
+            if FStatistics.LastEncoderCallMilliseconds >
+              FStatistics.MaximumEncoderCallMilliseconds then
+              FStatistics.MaximumEncoderCallMilliseconds :=
+                FStatistics.LastEncoderCallMilliseconds;
+            FStatistics.LastQueueAgeMilliseconds := QueueAge;
+            if QueueAge > FStatistics.MaximumQueueAgeMilliseconds then
+              FStatistics.MaximumQueueAgeMilliseconds := QueueAge;
+          finally
+            LeaveCriticalSection(FLock);
+          end;
+          Continue;
+        end;
+        if DrainRequested then
+        begin
+          FEncoder.Drain(PacketSink);
+          Break;
+        end;
+      until False;
+    except
+      on E: Exception do
+      begin
+        EnterCriticalSection(FLock);
+        try
+          FStatistics.LastError := E.Message;
+        finally
+          LeaveCriticalSection(FLock);
+        end;
+        RTLEventSetEvent(FReadyEvent);
+      end;
+    end;
+  finally
+    ClearCaptureFrame(Frame);
+    try
+      FEncoder.Reset;
+    except
+      on E: Exception do
+      begin
+        EnterCriticalSection(FLock);
+        try
+          if FStatistics.LastError = '' then
+            FStatistics.LastError := 'shutdown failed: ' + E.Message;
+        finally
+          LeaveCriticalSection(FLock);
+        end;
+      end;
+    end;
+    EnterCriticalSection(FLock);
+    try
+      ClearCaptureFrame(FPendingFrame);
+      FHasPendingFrame := False;
+      FPacketSink := nil;
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+    RTLEventSetEvent(FFinishedEvent);
+  end;
+end;
+
+end.

@@ -855,6 +855,41 @@ begin
   end;
 end;
 
+procedure TestDisabledPeriodicDesktopRefresh;
+var
+  ChangeFilter: TDesktopChangeVideoFrameSink;
+  ChangeFilterInterface: ICaptureFrameSink;
+  Frame: TCaptureFrame;
+  Output: TCountingCaptureSink;
+  OutputInterface: ICaptureFrameSink;
+  Statistics: TVideoChangeStatistics;
+begin
+  Output := TCountingCaptureSink.Create;
+  OutputInterface := Output;
+  ChangeFilter := TDesktopChangeVideoFrameSink.Create(OutputInterface, 0);
+  ChangeFilterInterface := ChangeFilter;
+  Frame := MakeFrame(1000);
+  try
+    ChangeFilterInterface.ConsumeFrame(Frame);
+    Frame.TimestampMilliseconds := 61000;
+    ChangeFilterInterface.ConsumeFrame(Frame);
+    ChangeFilter.RequestRefreshFrame;
+    Frame.TimestampMilliseconds := 61001;
+    ChangeFilterInterface.ConsumeFrame(Frame);
+    Statistics := ChangeFilter.Statistics;
+    Check((Output.Count = 2) and
+      (Statistics.DuplicateFramesDropped = 1) and
+      (Statistics.PeriodicRefreshFrames = 0) and
+      (Statistics.ForcedRefreshFrames = 1),
+      'Disabled periodic refresh did not retain explicit recovery refreshes');
+  finally
+    ClearCaptureFrame(Frame);
+    ChangeFilterInterface := nil;
+    ChangeFilter := nil;
+    OutputInterface := nil;
+  end;
+end;
+
 procedure TestCongestionCapturePacing;
 var
   ChangeFilter: TDesktopChangeVideoFrameSink;
@@ -916,6 +951,7 @@ begin
     TestAutomaticVideoRecovery;
     TestBackpressureLatestCapture;
     TestDesktopChangeFiltering;
+    TestDisabledPeriodicDesktopRefresh;
     TestActivityCapturePacing;
     TestCongestionCapturePacing;
     WriteLn('LetsAssist video encoder boundary tests: OK');

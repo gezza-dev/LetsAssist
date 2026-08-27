@@ -269,6 +269,7 @@ end;
 
 procedure TRemoteSessionForm.ShowRemoteWindow;
 begin
+  DoubleBuffered := True;
   if WindowState = wsMinimized then
     WindowState := wsNormal;
   Show;

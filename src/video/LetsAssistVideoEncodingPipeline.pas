@@ -573,9 +573,8 @@ begin
   inherited Create;
   if not Assigned(AOutput) then
     raise EArgumentNilException.Create('Video frame output is required');
-  if AMaximumSilenceMilliseconds = 0 then
-    raise EArgumentOutOfRangeException.Create(
-      'Maximum unchanged-frame silence must be non-zero');
+  { Zero disables periodic retransmission. Explicit refresh requests remain
+    available for key-frame recovery and reconnect handling. }
   if (AActiveFramesPerSecond < 1) or (AActiveFramesPerSecond > 60) or
     (AIdleFramesPerSecond < 1) or
     (AIdleFramesPerSecond > AActiveFramesPerSecond) then
@@ -676,7 +675,7 @@ begin
     ForceFrame := FForceNextFrame;
     FForceNextFrame := False;
     IsDuplicate := FrameMatchesPrevious(AFrame);
-    IsPeriodicRefresh := IsDuplicate and
+    IsPeriodicRefresh := (FMaximumSilenceMilliseconds > 0) and IsDuplicate and
       (AFrame.TimestampMilliseconds >= FLastForwardedTimestampMilliseconds) and
       (AFrame.TimestampMilliseconds - FLastForwardedTimestampMilliseconds >=
         FMaximumSilenceMilliseconds);

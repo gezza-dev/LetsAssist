@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.54
+# Build and test LetsAssist 0.3.55
 
 ## Supported development environment
 
@@ -43,7 +43,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.54` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.55` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -402,13 +402,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    becomes **Request control**, and request control again inside the dedicated window. Retain both logs
    and note hardware-encoder latency, achieved FPS, and any bitrate or resolution adaptation. Repeat
    the essential connect/control/display/disconnect path in the opposite peer direction.
+44. Start `0.3.55` on the same physical Windows 10 and Windows 11 peers and repeat a Balanced session
+   in both directions. Move a large Notepad or Explorer window continuously for at least 20 seconds.
+   The remote window must remain responsive, must not visibly clear or flash every two seconds, and
+   must keep showing recent rather than increasingly stale motion. Verify cursor shapes, text input,
+   F11, resize, Stop/Request control, one manual key-frame request, and disconnect. Retain both logs;
+   the sender summary should show a materially higher useful frame rate or an explicit automatic
+   software fallback, bounded QUIC pending bytes, and no periodic unchanged-frame refreshes.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.54 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.55 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -420,7 +427,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.54 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.55 QUIC development'
 ```
 
 ## Current limitations

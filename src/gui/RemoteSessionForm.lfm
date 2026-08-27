@@ -6,6 +6,7 @@ object RemoteSessionForm: TRemoteSessionForm
   Caption = 'LetsAssist - Remote assistance'
   ClientHeight = 720
   ClientWidth = 1120
+  DoubleBuffered = True
   KeyPreview = True
   OnClose = FormClose
   OnDeactivate = FormDeactivate

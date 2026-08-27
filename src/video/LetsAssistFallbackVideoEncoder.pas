@@ -15,18 +15,25 @@ type
     FActive: IVideoEncoder;
     FConfiguration: TVideoEncoderConfiguration;
     FConfigured: Boolean;
-    FConsecutiveSlowPrimaryFrames: Cardinal;
     FFallback: IVideoEncoder;
     FFallbackReason: string;
     FMaximumPrimaryEncodeDurationMilliseconds: QWord;
     FPrimary: IVideoEncoder;
     FSlowPrimaryFrameLimit: Cardinal;
+    FSlowPrimarySampleCount: Cardinal;
+    FSlowPrimarySampleIndex: Cardinal;
+    FSlowPrimarySamples: array of Boolean;
+    FSlowPrimarySamplesInWindow: Cardinal;
+    FSlowPrimaryWindowSize: Cardinal;
     FUsingFallback: Boolean;
+    procedure RecordPrimaryEncodeDuration(ADurationMilliseconds: QWord);
+    procedure ResetSlowPrimaryWindow;
     procedure SwitchToFallback(const AReason: string);
   public
     constructor Create(const APrimary, AFallback: IVideoEncoder;
       AMaximumPrimaryEncodeDurationMilliseconds: QWord = 750;
-      ASlowPrimaryFrameLimit: Cardinal = 2);
+      ASlowPrimaryFrameLimit: Cardinal = 3;
+      ASlowPrimaryWindowSize: Cardinal = 5);
     destructor Destroy; override;
     function EncoderName: string;
     procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
@@ -45,7 +52,7 @@ uses
 
 constructor TFallbackVideoEncoder.Create(const APrimary,
   AFallback: IVideoEncoder; AMaximumPrimaryEncodeDurationMilliseconds: QWord;
-  ASlowPrimaryFrameLimit: Cardinal);
+  ASlowPrimaryFrameLimit: Cardinal; ASlowPrimaryWindowSize: Cardinal);
 begin
   inherited Create;
   if not Assigned(APrimary) then
@@ -58,10 +65,17 @@ begin
   FMaximumPrimaryEncodeDurationMilliseconds :=
     AMaximumPrimaryEncodeDurationMilliseconds;
   FSlowPrimaryFrameLimit := ASlowPrimaryFrameLimit;
+  FSlowPrimaryWindowSize := ASlowPrimaryWindowSize;
   if (FMaximumPrimaryEncodeDurationMilliseconds > 0) and
     (FSlowPrimaryFrameLimit = 0) then
     raise EArgumentOutOfRangeException.Create(
       'Slow primary frame limit must be greater than zero');
+  if (FMaximumPrimaryEncodeDurationMilliseconds > 0) and
+    ((FSlowPrimaryWindowSize = 0) or
+    (FSlowPrimaryFrameLimit > FSlowPrimaryWindowSize)) then
+    raise EArgumentOutOfRangeException.Create(
+      'Slow primary window must contain the slow-frame limit');
+  SetLength(FSlowPrimarySamples, FSlowPrimaryWindowSize);
 end;
 
 destructor TFallbackVideoEncoder.Destroy;
@@ -98,7 +112,7 @@ begin
     Reset;
   FConfiguration := AConfiguration;
   FUsingFallback := False;
-  FConsecutiveSlowPrimaryFrames := 0;
+  ResetSlowPrimaryWindow;
   FFallbackReason := '';
   FActive := FPrimary;
   FPrimary.Configure(AConfiguration);
@@ -117,13 +131,52 @@ begin
   FFallback.Configure(FConfiguration);
   FActive := FFallback;
   FUsingFallback := True;
-  FConsecutiveSlowPrimaryFrames := 0;
+  ResetSlowPrimaryWindow;
   FFallbackReason := AReason;
+end;
+
+procedure TFallbackVideoEncoder.ResetSlowPrimaryWindow;
+begin
+  if Length(FSlowPrimarySamples) > 0 then
+    FillChar(FSlowPrimarySamples[0], Length(FSlowPrimarySamples) *
+      SizeOf(Boolean), 0);
+  FSlowPrimarySampleCount := 0;
+  FSlowPrimarySampleIndex := 0;
+  FSlowPrimarySamplesInWindow := 0;
+end;
+
+procedure TFallbackVideoEncoder.RecordPrimaryEncodeDuration(
+  ADurationMilliseconds: QWord);
+var
+  Slow: Boolean;
+begin
+  if Length(FSlowPrimarySamples) = 0 then
+    Exit;
+  Slow := ADurationMilliseconds >
+    FMaximumPrimaryEncodeDurationMilliseconds;
+  if FSlowPrimarySampleCount = FSlowPrimaryWindowSize then
+  begin
+    if FSlowPrimarySamples[FSlowPrimarySampleIndex] then
+      Dec(FSlowPrimarySamplesInWindow);
+  end
+  else
+    Inc(FSlowPrimarySampleCount);
+  FSlowPrimarySamples[FSlowPrimarySampleIndex] := Slow;
+  if Slow then
+    Inc(FSlowPrimarySamplesInWindow);
+  FSlowPrimarySampleIndex := (FSlowPrimarySampleIndex + 1) mod
+    FSlowPrimaryWindowSize;
+  if FSlowPrimarySamplesInWindow >= FSlowPrimaryFrameLimit then
+    SwitchToFallback(Format(
+      '%d of the last %d primary encode calls exceeded %d ms',
+      [FSlowPrimarySamplesInWindow, FSlowPrimarySampleCount,
+      FMaximumPrimaryEncodeDurationMilliseconds]));
 end;
 
 procedure TFallbackVideoEncoder.EncodeFrame(const AFrame: TCaptureFrame;
   const APacketSink: IEncodedVideoPacketSink);
 var
+  EncodeDuration: QWord;
   EncodeStarted: QWord;
 begin
   if not FConfigured then
@@ -134,15 +187,8 @@ begin
     if not FUsingFallback and
       (FMaximumPrimaryEncodeDurationMilliseconds > 0) then
     begin
-      if GetTickCount64 - EncodeStarted >
-        FMaximumPrimaryEncodeDurationMilliseconds then
-        Inc(FConsecutiveSlowPrimaryFrames)
-      else
-        FConsecutiveSlowPrimaryFrames := 0;
-      if FConsecutiveSlowPrimaryFrames >= FSlowPrimaryFrameLimit then
-        SwitchToFallback(Format('%d consecutive primary encode calls exceeded %d ms',
-          [FSlowPrimaryFrameLimit,
-          FMaximumPrimaryEncodeDurationMilliseconds]));
+      EncodeDuration := GetTickCount64 - EncodeStarted;
+      RecordPrimaryEncodeDuration(EncodeDuration);
     end;
   except
     on E: EVideoEncoder do
@@ -189,7 +235,7 @@ begin
   FConfiguration := Default(TVideoEncoderConfiguration);
   FConfigured := False;
   FUsingFallback := False;
-  FConsecutiveSlowPrimaryFrames := 0;
+  ResetSlowPrimaryWindow;
   FFallbackReason := '';
 end;
 

@@ -279,3 +279,15 @@ upscale. Display queues and QUIC backlog remained bounded, so the observed pixel
 loss rather than network congestion. Baseline `0.3.54` makes test-mode control automatic, exposes the
 request/pending/stop lifecycle inside the dedicated window, and raises the selectable profile ceilings
 while preserving adaptive congestion controls.
+
+The manual `0.3.54` retest confirmed that automatic control is active when the dedicated window opens.
+Video remained unusably slow in both peer directions, however, with a particularly visible periodic
+refresh. Log analysis placed the bottleneck on the sender: useful output remained around 1.6 FPS while
+many hardware Media Foundation encode calls took roughly two seconds. Decoded frames were displayed
+without a sustained receive queue, and QUIC backlog was not the primary limit.
+
+Baseline `0.3.55` isolates the encoder behind a latest-frame worker, replaces stale pending frames,
+detects slow hardware calls over a moving window, disables the two-second unchanged-frame refresh, and
+reduces redundant assistant-side bitmap allocation and copying. Automated tests cover nonblocking
+submission, bounded stale-frame replacement, complete drain, moving-window fallback, and preservation
+of explicit recovery refresh. A physical Windows 10/11 peer test remains required.

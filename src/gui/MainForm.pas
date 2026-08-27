@@ -35,6 +35,7 @@ uses
   LetsAssistSecurityAudit,
   LetsAssistSession,
   LetsAssistLatestVideoFrame,
+  LetsAssistLatestFrameVideoEncoder,
   LetsAssistVideoDecoderIntf,
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoEncodingPipeline,
@@ -217,6 +218,7 @@ type
     FRemoteFrameBuffer: TLatestDecodedVideoFrame;
     FRemoteFirstFrameLogged: Boolean;
     FRemoteBaseBitmap: TBitmap;
+    FRemoteCompositeBitmap: TBitmap;
     FRemoteCursorAvailable: Boolean;
     FRemoteCursorState: TRemoteCursorState;
     FRemoteCursorOverlay: TWindowsRemoteCursorOverlay;
@@ -241,6 +243,7 @@ type
     FVideoConfigurationSink: IVideoEncoderConfigurationSink;
     FVideoDecoder: IVideoDecoder;
     FVideoEncoder: IVideoEncoder;
+    FVideoLatestFrameEncoder: TLatestFrameVideoEncoder;
     FVideoEncoderNameLogged: string;
     FVideoEncodingPipeline: TAdaptiveVideoEncodingPipeline;
     FVideoFramer: IEncodedVideoPacketSink;
@@ -311,7 +314,7 @@ const
   PASSWORD_CLIPBOARD_RETRY_MS = 5 * 1000;
   SECURITY_AUDIT_MAXIMUM_BYTES = 256 * 1024;
   REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES = 128 * 1024;
-  REMOTE_VIDEO_MAXIMUM_UNCHANGED_SILENCE_MS = 2000;
+  REMOTE_VIDEO_MAXIMUM_UNCHANGED_SILENCE_MS = 0;
   VIDEO_TELEMETRY_INTERVAL_MS = 5000;
   VIDEO_RECOVERY_STALL_TIMEOUT_MS = 6000;
   VIDEO_RECOVERY_COOLDOWN_MS = 10000;
@@ -436,6 +439,7 @@ begin
   FRemoteFrameBuffer := TLatestDecodedVideoFrame.Create;
   FRemoteFrameSink := FRemoteFrameBuffer;
   FRemoteBaseBitmap := TBitmap.Create;
+  FRemoteCompositeBitmap := TBitmap.Create;
   FRemoteCursorOverlay := TWindowsRemoteCursorOverlay.Create;
   FSessionIndicator := TWindowsSessionIndicator.Create;
   FRemoteSessionForm := TRemoteSessionForm.Create(Self);
@@ -533,7 +537,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.54 ready; automatic test control and high-definition LAN video loaded');
+      'LetsAssist 0.3.55 ready; responsive latest-frame LAN video loaded');
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
       [PlatformCompatibility.BuildNumber, WindowsMsQuicBackendName(
       PlatformCompatibility.MsQuicBackend)]));
@@ -600,6 +604,7 @@ begin
   FRemoteFrameSink := nil;
   FRemoteFrameBuffer := nil;
   FreeAndNil(FRemoteBaseBitmap);
+  FreeAndNil(FRemoteCompositeBitmap);
   DrainUiEvents;
   FQueue.Free;
 end;
@@ -1346,9 +1351,11 @@ begin
     FVideoFramerObject := TVideoPacketFramer.Create(FVideoWireSink);
     FVideoFramer := FVideoFramerObject;
     FVideoConfigurationSink := FVideoFramerObject;
-    FVideoEncoder := TFallbackVideoEncoder.Create(
+    FVideoLatestFrameEncoder := TLatestFrameVideoEncoder.Create(
+      TFallbackVideoEncoder.Create(
       TWindowsMediaFoundationHardwareH264Encoder.Create,
-      TWindowsMediaFoundationH264Encoder.Create);
+      TWindowsMediaFoundationH264Encoder.Create));
+    FVideoEncoder := FVideoLatestFrameEncoder;
     FVideoEncodingPipeline := TAdaptiveVideoEncodingPipeline.Create(
       FVideoEncoder, FVideoConfigurationSink, FVideoFramer,
       Profile.FramesPerSecond, Profile.TargetBitrateBitsPerSecond,
@@ -1406,6 +1413,7 @@ var
   DurationMilliseconds: QWord;
   EncodingStatistics: TVideoEncodingStatistics;
   LatestFrameStatistics: TLatestVideoFrameStatistics;
+  LatestEncoderStatistics: TLatestFrameVideoEncoderStatistics;
   RecoveryStatistics: TVideoRecoveryStatistics;
   Statistics: TCaptureWorkerStatistics;
 begin
@@ -1428,16 +1436,23 @@ begin
       Assigned(FVideoBackpressureSink) then
     begin
       EncodingStatistics := FVideoEncodingPipeline.Statistics;
+      LatestEncoderStatistics := FVideoLatestFrameEncoder.Statistics;
       ChangeStatistics := FVideoChangeSink.Statistics;
       BackpressureStatistics := FVideoBackpressureSink.Statistics;
       Log(llInfo, Format('Video session summary: duration %d ms, captured %d, '
-        + 'encoded %d, payload %d KiB, max encode %d ms, max QUIC pending %d '
+        + 'submitted/encoded %d/%d, stale encoder frames replaced %d, '
+        + 'payload %d KiB, max capture-to-output/encoder-call/queue-age '
+        + '%d/%d/%d ms, max QUIC pending %d '
         + 'bytes, duplicate/backpressure drops %d/%d, bitrate changes %d, '
         + 'resolution changes %d, key-frame requests/refreshes %d/%d',
         [DurationMilliseconds, Statistics.FramesCaptured,
         EncodingStatistics.FramesSubmitted,
+        LatestEncoderStatistics.FramesEncoded,
+        LatestEncoderStatistics.FramesReplaced,
         EncodingStatistics.BytesProduced div 1024,
         EncodingStatistics.MaximumEncodeLatencyMilliseconds,
+        LatestEncoderStatistics.MaximumEncoderCallMilliseconds,
+        LatestEncoderStatistics.MaximumQueueAgeMilliseconds,
         ChangeStatistics.MaximumPendingBytes,
         ChangeStatistics.DuplicateFramesDropped,
         BackpressureStatistics.FramesDropped,
@@ -1491,6 +1506,7 @@ begin
   FVideoFramer := nil;
   FVideoFramerObject := nil;
   FVideoWireSink := nil;
+  FVideoLatestFrameEncoder := nil;
   FVideoEncoder := nil;
   FVideoEncoderNameLogged := '';
   if Assigned(FVideoReceivePipeline) then
@@ -1512,6 +1528,8 @@ begin
     FRemoteFrameBuffer.Clear;
   if Assigned(FRemoteBaseBitmap) then
     FRemoteBaseBitmap.SetSize(0, 0);
+  if Assigned(FRemoteCompositeBitmap) then
+    FRemoteCompositeBitmap.SetSize(0, 0);
   FRemoteCursorAvailable := False;
   FLocalCursorInitialized := False;
   ImageRemoteScreen.Picture.Clear;
@@ -1870,6 +1888,7 @@ var
   EncodingStatistics: TVideoEncodingStatistics;
   CurrentEncoderName: string;
   LatestFrameStatistics: TLatestVideoFrameStatistics;
+  LatestEncoderStatistics: TLatestFrameVideoEncoderStatistics;
   DroppedFramesSinceLastSample: QWord;
   NewTargetBitrate: Cardinal;
   NewMaximumHeight: Cardinal;
@@ -1998,18 +2017,24 @@ begin
         FVideoEncoderNameLogged := CurrentEncoderName;
       end;
       EncodingStatistics := FVideoEncodingPipeline.Statistics;
+      LatestEncoderStatistics := FVideoLatestFrameEncoder.Statistics;
       BackpressureStatistics := FVideoBackpressureSink.Statistics;
       ChangeStatistics := FVideoChangeSink.Statistics;
       if ChangeStatistics.IdlePacingActive then
         PacingState := 'idle'
       else
         PacingState := 'active';
-      Log(llInfo, Format('Video latency: encode %d ms (max %d), ' +
+      Log(llInfo, Format('Video latency: capture-to-output %d ms (max %d), ' +
+        'encoder call %d ms (max %d), encoder queue age %d ms (max %d), ' +
         'QUIC unacknowledged %d bytes, target %d bit/s (%d changes), ' +
         'resolution %dx%d (%d changes), capture pacing %d ms (%s), ' +
-        'network pacing %s, duplicate/stale captures dropped %d/%d',
+        'network pacing %s, duplicate/backpressure/stale-encoder drops %d/%d/%d',
         [EncodingStatistics.LastEncodeLatencyMilliseconds,
         EncodingStatistics.MaximumEncodeLatencyMilliseconds,
+        LatestEncoderStatistics.LastEncoderCallMilliseconds,
+        LatestEncoderStatistics.MaximumEncoderCallMilliseconds,
+        LatestEncoderStatistics.LastQueueAgeMilliseconds,
+        LatestEncoderStatistics.MaximumQueueAgeMilliseconds,
         FSession.PendingVideoBytes,
         EncodingStatistics.TargetBitrateBitsPerSecond,
         EncodingStatistics.BitrateReconfigurations,
@@ -2020,7 +2045,8 @@ begin
         PacingState,
         VideoCongestionLevelName(ChangeStatistics.CongestionLevel),
         ChangeStatistics.DuplicateFramesDropped,
-        BackpressureStatistics.FramesDropped]));
+        BackpressureStatistics.FramesDropped,
+        LatestEncoderStatistics.FramesReplaced]));
       if Assigned(FVideoBitrateController) then
       begin
         if BackpressureStatistics.FramesDropped >=
@@ -2066,7 +2092,7 @@ begin
       RateSnapshot := Default(TVideoRateSnapshot);
       RateSnapshot.TimestampMilliseconds := NowTick;
       RateSnapshot.InputFrames := VideoStatistics.FramesCaptured;
-      RateSnapshot.OutputFrames := EncodingStatistics.FramesSubmitted;
+      RateSnapshot.OutputFrames := LatestEncoderStatistics.FramesEncoded;
       RateSnapshot.PayloadBytes := EncodingStatistics.BytesProduced;
       if FVideoRateSnapshotValid and CalculateVideoRateStatistics(
         FVideoRateSnapshot, RateSnapshot, RateStatistics) then
@@ -2191,26 +2217,23 @@ begin
 end;
 
 procedure TLetsAssistMainForm.RenderRemotePicture;
-var
-  Composite: TBitmap;
 begin
   if not Assigned(FRemoteBaseBitmap) or
+    not Assigned(FRemoteCompositeBitmap) or
     (FRemoteBaseBitmap.Width <= 0) or (FRemoteBaseBitmap.Height <= 0) then
     Exit;
-  Composite := TBitmap.Create;
-  try
-    CopyBitmapToOpaqueCursorTarget(FRemoteBaseBitmap, Composite);
-    if FRemoteCursorAvailable and FRemoteCursorState.Visible then
-      DrawRemoteCursorOnBitmap(Composite, FRemoteCursorState);
-    ImageRemoteScreen.Picture.Assign(Composite);
-    if Assigned(FRemoteSessionForm) then
-      FRemoteSessionForm.SetVideoPicture(Composite,
-        'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
-        (FSessionRole = urAssistant) and (FSessionState = ssReady) and
-        not FRemoteFirstFrameLogged);
-  finally
-    Composite.Free;
-  end;
+  CopyBitmapToOpaqueCursorTarget(FRemoteBaseBitmap, FRemoteCompositeBitmap);
+  if FRemoteCursorAvailable and FRemoteCursorState.Visible then
+    DrawRemoteCursorOnBitmap(FRemoteCompositeBitmap, FRemoteCursorState);
+  { The dedicated session window is the active presentation surface. Avoid a
+    second full-frame copy into the hidden main preview while it is visible. }
+  if not Assigned(FRemoteSessionForm) or not FRemoteSessionForm.Visible then
+    ImageRemoteScreen.Picture.Assign(FRemoteCompositeBitmap);
+  if Assigned(FRemoteSessionForm) then
+    FRemoteSessionForm.SetVideoPicture(FRemoteCompositeBitmap,
+      'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+      (FSessionRole = urAssistant) and (FSessionState = ssReady) and
+      not FRemoteFirstFrameLogged);
 end;
 
 procedure TLetsAssistMainForm.RenderLatestRemoteFrame;
