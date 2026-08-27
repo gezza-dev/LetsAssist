@@ -49,6 +49,7 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-25 | 0.3.42 | Passed with local-overlay defect | Opaque preview cursor composition removed the I-beam gray rectangle; assistant preview showed arrow, hand, and I-beam, but the assisted-screen overlay did not retain the I-beam |
 | 2026-08-25 | 0.3.43 | Failed | Durable repaint retained the assisted-screen I-beam, but its XOR-derived white color made it invisible over Notepad's white background; arrow and hand remained visible |
 | 2026-08-25 | 0.3.44 | Passed | High-contrast I-beam remained visible on both peers with light and dark themes; arrow, hand, and all other exercised cursor shapes remained correct |
+| 2026-08-27 | 0.3.53 | Failed | Dedicated window and video opened, but test mode did not request control automatically and the 2304x1440 source was reduced to 1152x720 at 2 Mbit/s, visibly degrading a large remote view |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -269,3 +270,12 @@ The manual `0.3.44` peer test passed. The I-beam was visible on both the assista
 assisted monitor over light and dark themes, and every other exercised cursor shape remained visible
 and correctly replicated on both peers. This closes the preview alpha, durable repaint, and local
 I-beam contrast corrections introduced across `0.3.42` through `0.3.44`.
+
+The `0.3.53` manual test confirmed that the dedicated window opened and displayed video, but exposed
+two usability defects. The assistant reached `Ready` and displayed the first frame well before it sent
+a control request, forcing the user back to the diagnostic window. The receiver selected a 2304x1440
+monitor but Balanced encoded 1152x720 at a 2 Mbit/s target, which a large remote window could only
+upscale. Display queues and QUIC backlog remained bounded, so the observed pixelation was source-detail
+loss rather than network congestion. Baseline `0.3.54` makes test-mode control automatic, exposes the
+request/pending/stop lifecycle inside the dedicated window, and raises the selectable profile ceilings
+while preserving adaptive congestion controls.

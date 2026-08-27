@@ -208,21 +208,21 @@ var
 begin
   Profile := VideoQualityProfileConfiguration(vqpQuality);
   Check((VideoQualityProfileName(vqpQuality) = 'Quality') and
-    (Profile.MaxWidth = 1280) and (Profile.MaxHeight = 720) and
+    (Profile.MaxWidth = 2560) and (Profile.MaxHeight = 1440) and
     (Profile.FramesPerSecond = 10) and
-    (Profile.TargetBitrateBitsPerSecond = 3000000),
+    (Profile.TargetBitrateBitsPerSecond = 8000000),
     'Quality video profile is invalid');
   Profile := VideoQualityProfileConfiguration(vqpBalanced);
   Check((VideoQualityProfileName(vqpBalanced) = 'Balanced') and
-    (Profile.MaxWidth = 1280) and (Profile.MaxHeight = 720) and
+    (Profile.MaxWidth = 1920) and (Profile.MaxHeight = 1200) and
     (Profile.FramesPerSecond = 10) and
-    (Profile.TargetBitrateBitsPerSecond = 2000000),
+    (Profile.TargetBitrateBitsPerSecond = 5000000),
     'Balanced video profile is invalid');
   Profile := VideoQualityProfileConfiguration(vqpDataSaver);
   Check((VideoQualityProfileName(vqpDataSaver) = 'Data saver') and
-    (Profile.MaxWidth = 1024) and (Profile.MaxHeight = 576) and
+    (Profile.MaxWidth = 1280) and (Profile.MaxHeight = 720) and
     (Profile.FramesPerSecond = 5) and
-    (Profile.TargetBitrateBitsPerSecond = 750000),
+    (Profile.TargetBitrateBitsPerSecond = 2000000),
     'Data-saver video profile is invalid');
 end;
 
@@ -470,6 +470,55 @@ begin
       'Data-saver pipeline configuration is invalid');
     Check((Collector.FFramePackets = 1) and (Collector.FEndPackets = 1),
       'Data-saver pipeline did not encode and drain the scaled frame');
+  finally
+    ClearCaptureFrame(Frame);
+    PipelineInterface := nil;
+    Pipeline := nil;
+    ConfigurationSink := nil;
+    CollectorInterface := nil;
+    Encoder := nil;
+  end;
+end;
+
+procedure TestBalancedFullScreenDownscale;
+var
+  Collector: TPacketCollector;
+  CollectorInterface: IEncodedVideoPacketSink;
+  ConfigurationCollector: TConfigurationCollector;
+  ConfigurationSink: IVideoEncoderConfigurationSink;
+  Encoder: IVideoEncoder;
+  Frame: TCaptureFrame;
+  Pipeline: TAdaptiveVideoEncodingPipeline;
+  PipelineInterface: ICaptureFrameSink;
+begin
+  Encoder := TDeterministicEncoder.Create;
+  Collector := TPacketCollector.Create;
+  CollectorInterface := Collector;
+  ConfigurationCollector := TConfigurationCollector.Create;
+  ConfigurationSink := ConfigurationCollector;
+  Pipeline := TAdaptiveVideoEncodingPipeline.Create(Encoder,
+    ConfigurationSink, CollectorInterface, 10, 5000000, 1920, 1200);
+  PipelineInterface := Pipeline;
+  Frame := Default(TCaptureFrame);
+  try
+    Frame.Width := 2304;
+    Frame.Height := 1440;
+    Frame.Stride := Frame.Width * 4;
+    Frame.PixelFormat := cpfBgra32;
+    Frame.TimestampMilliseconds := 500;
+    SetLength(Frame.Pixels, QWord(Frame.Stride) * Frame.Height);
+    PipelineInterface.ConsumeFrame(Frame);
+    Pipeline.Finish;
+    Check((ConfigurationCollector.Count = 1) and
+      (ConfigurationCollector.Configuration.Width = 1920) and
+      (ConfigurationCollector.Configuration.Height = 1200) and
+      (ConfigurationCollector.Configuration.FramesPerSecondNumerator = 10) and
+      (ConfigurationCollector.Configuration.FramesPerSecondDenominator = 1) and
+      (ConfigurationCollector.Configuration.TargetBitrateBitsPerSecond =
+        5000000),
+      'Balanced full-screen pipeline configuration is invalid');
+    Check((Collector.FFramePackets = 1) and (Collector.FEndPackets = 1),
+      'Balanced full-screen pipeline did not encode and drain the scaled frame');
   finally
     ClearCaptureFrame(Frame);
     PipelineInterface := nil;
@@ -860,6 +909,7 @@ begin
     TestPipeline;
     TestAdaptiveDownscale;
     TestDataSaverDownscale;
+    TestBalancedFullScreenDownscale;
     TestAdaptiveBitrateReconfiguration;
     TestAdaptiveResolutionReconfiguration;
     TestAdaptiveKeyFrameRequest;

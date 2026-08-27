@@ -55,7 +55,7 @@ type
     procedure ToggleFullScreen;
   public
     procedure ClearVideo(AHideWindow: Boolean);
-    procedure SetControlActive(AActive: Boolean);
+    procedure SetControlState(AAvailable, APending, AActive: Boolean);
     procedure SetSessionState(const AText: string; AConnected: Boolean);
     procedure SetVideoPicture(APicture: TGraphic; const AStatus: string;
       AShowWindow: Boolean);
@@ -224,7 +224,7 @@ end;
 
 procedure TRemoteSessionForm.ClearVideo(AHideWindow: Boolean);
 begin
-  SetControlActive(False);
+  SetControlState(False, False, False);
   ImageRemoteVideo.Picture.Clear;
   LabelSessionState.Caption := 'No remote video';
   if AHideWindow then
@@ -234,12 +234,19 @@ begin
   end;
 end;
 
-procedure TRemoteSessionForm.SetControlActive(AActive: Boolean);
+procedure TRemoteSessionForm.SetControlState(AAvailable, APending,
+  AActive: Boolean);
 begin
   if FControlActive and not AActive then
     NotifyInputCaptureLost;
   FControlActive := AActive;
-  ButtonStopControl.Enabled := AActive;
+  if AActive then
+    ButtonStopControl.Caption := 'Stop control'
+  else if APending then
+    ButtonStopControl.Caption := 'Control pending'
+  else
+    ButtonStopControl.Caption := 'Request control';
+  ButtonStopControl.Enabled := AActive or AAvailable;
   if not AActive then
     ImageRemoteVideo.Cursor := crDefault;
 end;

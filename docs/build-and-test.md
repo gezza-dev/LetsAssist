@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.53
+# Build and test LetsAssist 0.3.54
 
 ## Supported development environment
 
@@ -43,7 +43,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.53` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.54` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -98,6 +98,7 @@ The suite verifies:
 - capture-worker fixed/adaptive pacing, interruptible stop, transient-error recovery, and real D3D11
   thread ownership;
 - platform-neutral encoder/pipeline contracts and Windows Media Foundation C/Pascal ABI checks;
+- exact 2304x1440-to-1920x1200 Balanced-profile scaling for a high-definition remote window;
 - monotonic video-rate sampling for input/output FPS and payload bitrate, including invalid-sample
   rejection;
 - normalized process CPU and memory calculation plus live Windows process-counter capture;
@@ -390,13 +391,24 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    diagnostic preview to reopen it. Finally stop control, request one key frame, disconnect, and retain
    both logs. Repeat the control, cursor, full-screen, close, and reopen checks in the opposite peer
    direction.
+43. Start `0.3.54` on the Windows 10 and Windows 11 peers with **Test mode** enabled on both. Use a
+   2304x1440 assisted desktop and establish a Balanced session. The assistant log must report the
+   automatic control request and grant; the dedicated window must open with **Stop control**, and
+   mouse and keyboard input must work immediately without closing it. The sender must announce a
+   1920x1200 maximum, 5000000 bit/s Balanced profile and the first video configuration should be
+   1920x1200 unless genuine congestion has already caused an adaptation. Compare text and icons in
+   windowed, maximized, and F11 full-screen layouts: resizing may scale the picture but must not fall
+   back permanently to the former 1152x720 source. Select **Stop control**, verify that the same button
+   becomes **Request control**, and request control again inside the dedicated window. Retain both logs
+   and note hardware-encoder latency, achieved FPS, and any bitrate or resolution adaptation. Repeat
+   the essential connect/control/display/disconnect path in the opposite peer direction.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.53 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.54 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -408,7 +420,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.53 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.54 QUIC development'
 ```
 
 ## Current limitations

@@ -358,23 +358,23 @@ begin
   case AProfile of
     vqpQuality:
       begin
-        Result.MaxWidth := 1280;
-        Result.MaxHeight := 720;
+        Result.MaxWidth := 2560;
+        Result.MaxHeight := 1440;
         Result.FramesPerSecond := 10;
-        Result.TargetBitrateBitsPerSecond := 3000000;
+        Result.TargetBitrateBitsPerSecond := 8000000;
       end;
     vqpDataSaver:
       begin
-        Result.MaxWidth := 1024;
-        Result.MaxHeight := 576;
+        Result.MaxWidth := 1280;
+        Result.MaxHeight := 720;
         Result.FramesPerSecond := 5;
-        Result.TargetBitrateBitsPerSecond := 750000;
+        Result.TargetBitrateBitsPerSecond := 2000000;
       end;
   else
-    Result.MaxWidth := 1280;
-    Result.MaxHeight := 720;
+    Result.MaxWidth := 1920;
+    Result.MaxHeight := 1200;
     Result.FramesPerSecond := 10;
-    Result.TargetBitrateBitsPerSecond := 2000000;
+    Result.TargetBitrateBitsPerSecond := 5000000;
   end;
 end;
 

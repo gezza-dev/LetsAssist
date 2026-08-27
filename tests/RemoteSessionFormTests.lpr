@@ -34,8 +34,17 @@ begin
       'Remote session window did not retain the video dimensions');
     Check(RemoteForm.LabelSessionState.Caption = 'Remote session test',
       'Remote session window did not apply its status');
-    RemoteForm.SetControlActive(True);
-    Check(RemoteForm.ButtonStopControl.Enabled,
+    RemoteForm.SetControlState(True, False, False);
+    Check(RemoteForm.ButtonStopControl.Enabled and
+      (RemoteForm.ButtonStopControl.Caption = 'Request control'),
+      'Remote session request-control action was not enabled');
+    RemoteForm.SetControlState(False, True, False);
+    Check(not RemoteForm.ButtonStopControl.Enabled and
+      (RemoteForm.ButtonStopControl.Caption = 'Control pending'),
+      'Remote session pending-control state was not shown');
+    RemoteForm.SetControlState(False, False, True);
+    Check(RemoteForm.ButtonStopControl.Enabled and
+      (RemoteForm.ButtonStopControl.Caption = 'Stop control'),
       'Remote session stop-control action was not enabled');
     RemoteForm.ButtonFullScreen.Click;
     Check((RemoteForm.BorderStyle = bsNone) and

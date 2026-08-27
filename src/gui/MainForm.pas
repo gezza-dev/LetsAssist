@@ -533,7 +533,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.53 ready; dedicated remote assistance window loaded');
+      'LetsAssist 0.3.54 ready; automatic test control and high-definition LAN video loaded');
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
       [PlatformCompatibility.BuildNumber, WindowsMsQuicBackendName(
       PlatformCompatibility.MsQuicBackend)]));
@@ -1653,7 +1653,22 @@ begin
             FNextPingTick := GetTickCount64 +
               LETSASSIST_HEARTBEAT_INTERVAL_MS;
             if FSessionRole = urAssistant then
-              StartVideoReceive
+            begin
+              StartVideoReceive;
+              if CheckAutoAcceptConsent.Checked and Assigned(FSession) and
+                FSession.CanRequestControl then
+              begin
+                Log(llWarning,
+                  'TEST MODE: remote control requested automatically');
+                try
+                  FSession.RequestControl;
+                except
+                  on E: Exception do
+                    Log(llError, 'Automatic control request failed: ' +
+                      E.Message);
+                end;
+              end;
+            end
             else if (FSessionRole = urReceiver) and
               Assigned(FSession) and FSession.CanStartVideoSend then
               StartVideoSend;
@@ -1747,13 +1762,21 @@ end;
 procedure TLetsAssistMainForm.UpdateButtons;
 var
   Available: Boolean;
+  CanRequestRemoteControl: Boolean;
   CanSendRemoteInput: Boolean;
+  ControlRequestPending: Boolean;
   RetryDelayMs: QWord;
 begin
   Available := Assigned(FSession);
+  CanRequestRemoteControl := False;
   CanSendRemoteInput := False;
+  ControlRequestPending := False;
   if Available then
+  begin
+    CanRequestRemoteControl := FSession.CanRequestControl;
     CanSendRemoteInput := FSession.CanSendRemoteInput;
+    ControlRequestPending := FSession.IsControlRequestPending;
+  end;
   if Available then
     RetryDelayMs := FSession.AuthenticationRetryDelayMs
   else
@@ -1826,7 +1849,8 @@ begin
     ImageRemoteScreen.Cursor := crDefault;
   if Assigned(FRemoteSessionForm) then
   begin
-    FRemoteSessionForm.SetControlActive(CanSendRemoteInput);
+    FRemoteSessionForm.SetControlState(CanRequestRemoteControl,
+      ControlRequestPending, CanSendRemoteInput);
     if Available and (FSessionRole = urAssistant) and
       (FSessionState = ssReady) and Assigned(FVideoReceivePipeline) then
       FRemoteSessionForm.SetSessionState(
