@@ -79,6 +79,15 @@ type
     function GetMaxLength(out AMaximumLength: DWORD): HRESULT; stdcall;
   end;
 
+  IMFDXGIBuffer = interface(IUnknown)
+    ['{E7174CFA-1C9E-48B1-8866-626226BFC258}']
+    function GetResource(constref AIID: TGUID; out AResource): HRESULT; stdcall;
+    function GetSubresourceIndex(out ASubresourceIndex: DWORD): HRESULT; stdcall;
+    function GetUnknown(constref AKey, AIID: TGUID;
+      out AObject): HRESULT; stdcall;
+    function SetUnknown(constref AKey: TGUID; AObject: IUnknown): HRESULT; stdcall;
+  end;
+
   IMFSample = interface(IMFAttributes)
     ['{C40A00F2-B93A-4D80-AE8C-5A1C634F58E4}']
     function GetSampleFlags(out AFlags: DWORD): HRESULT; stdcall;
@@ -186,6 +195,19 @@ type
       AStatus: HRESULT; AValue: Pointer): HRESULT; stdcall;
   end;
 
+  IMFDXGIDeviceManager = interface(IUnknown)
+    ['{EB533D5D-2DB6-40F8-97A9-494692014F07}']
+    function CloseDeviceHandle(ADevice: THandle): HRESULT; stdcall;
+    function GetVideoService(ADevice: THandle; constref AIID: TGUID;
+      out AService): HRESULT; stdcall;
+    function LockDevice(ADevice: THandle; constref AIID: TGUID;
+      out ADeviceObject; ABlock: LongBool): HRESULT; stdcall;
+    function OpenDeviceHandle(out ADevice: THandle): HRESULT; stdcall;
+    function ResetDevice(ADevice: IUnknown; AResetToken: DWORD): HRESULT; stdcall;
+    function TestDevice(ADevice: THandle): HRESULT; stdcall;
+    function UnlockDevice(ADevice: THandle; ASaveState: LongBool): HRESULT; stdcall;
+  end;
+
 const
   MF_VERSION = $00020070;
   MFSTARTUP_FULL = 0;
@@ -198,6 +220,7 @@ const
 
   MFT_MESSAGE_COMMAND_FLUSH = 0;
   MFT_MESSAGE_COMMAND_DRAIN = 1;
+  MFT_MESSAGE_SET_D3D_MANAGER = 2;
   MFT_MESSAGE_NOTIFY_BEGIN_STREAMING = $10000000;
   MFT_MESSAGE_NOTIFY_END_STREAMING = $10000001;
   MFT_MESSAGE_NOTIFY_END_OF_STREAM = $10000002;
@@ -243,6 +266,11 @@ function MFCreateMemoryBuffer(AMaximumLength: DWORD;
   out ABuffer: IMFMediaBuffer): HRESULT; stdcall; external 'mfplat.dll';
 function MFCreateSample(out ASample: IMFSample): HRESULT; stdcall;
   external 'mfplat.dll';
+function MFCreateDXGISurfaceBuffer(constref AIID: TGUID; ASurface: IUnknown;
+  ASubresourceIndex: DWORD; ABottomUpWhenLinear: LongBool;
+  out ABuffer: IMFMediaBuffer): HRESULT; stdcall; external 'mfplat.dll';
+function MFCreateDXGIDeviceManager(out AResetToken: DWORD;
+  out AManager: IMFDXGIDeviceManager): HRESULT; stdcall; external 'mfplat.dll';
 function MFTEnumEx(ACategory: TGUID; AFlags: DWORD;
   AInputType, AOutputType: Pointer; out AActivateArray: Pointer;
   out AActivateCount: DWORD): HRESULT; stdcall; external 'mfplat.dll';

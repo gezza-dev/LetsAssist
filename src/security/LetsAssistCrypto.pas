@@ -106,6 +106,11 @@ type
     function CreateServer(const APassword,
       AServerIdentity: TBytes): TOpaqueServer;
     function GenerateDeviceId: string;
+    { A stable local identifier for this installation's key material. It is
+      deliberately not the nine-digit support ID: that one is a rendezvous
+      locator which the server will assign and may rotate, while this must
+      stay put for the lifetime of the certificate. }
+    function GenerateDeviceKeyIdentity: string;
     function GenerateReplacementTemporaryPassword(
       const ACurrentPassword: string): string;
     function GenerateTemporaryPassword: string;
@@ -366,6 +371,26 @@ begin
   Value := Value mod SUPPORT_ID_RANGE;
   Result := Format('%.3d %.3d %.3d', [Value div 1000000,
     (Value div 1000) mod 1000, Value mod 1000]);
+end;
+
+function TOpaqueCryptoLibrary.GenerateDeviceKeyIdentity: string;
+const
+  HEX_DIGITS: array[0..15] of Char =
+    ('0', '1', '2', '3', '4', '5', '6', '7',
+     '8', '9', 'a', 'b', 'c', 'd', 'e', 'f');
+var
+  Index: SizeInt;
+  Random: TBytes;
+begin
+  Result := '';
+  Random := RandomBytes(16);
+  try
+    for Index := 0 to High(Random) do
+      Result := Result + HEX_DIGITS[Random[Index] shr 4] +
+        HEX_DIGITS[Random[Index] and $0F];
+  finally
+    SecureClearBytes(Random);
+  end;
 end;
 
 function TOpaqueCryptoLibrary.GenerateTemporaryPassword: string;

@@ -41,7 +41,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $binaryRoot 'letsassist_crypto.dll')
     '-dLCL' `
     '-dLCLwin32' `
     "-Fu$(Join-Path $projectRoot 'src\gui')" `
+    "-Fu$(Join-Path $projectRoot 'src\capture')" `
     "-Fu$(Join-Path $projectRoot 'src\input')" `
+    "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-Fu$(Join-Path $projectRoot 'src\video')" `
     '-FuC:\lazarus\lcl\units\x86_64-win64\win32' `
     '-FuC:\lazarus\lcl\units\x86_64-win64' `
     '-FuC:\lazarus\components\lazutils\lib\x86_64-win64' `

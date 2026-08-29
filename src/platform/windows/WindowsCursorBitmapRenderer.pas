@@ -39,8 +39,6 @@ var
   CursorHandle: HCURSOR;
   CursorX: Integer;
   CursorY: Integer;
-  HotspotX: Integer;
-  HotspotY: Integer;
 begin
   if ABitmap = nil then
     raise EArgumentNilException.Create('Cursor target bitmap is not assigned');
@@ -55,13 +53,9 @@ begin
     raise Exception.Create('Windows system cursor is unavailable');
   CursorX := MulDiv(AState.NormalizedX, ABitmap.Width - 1, High(Word));
   CursorY := MulDiv(AState.NormalizedY, ABitmap.Height - 1, High(Word));
-  if not WindowsCursorHotspot(CursorHandle, HotspotX, HotspotY) then
-  begin
-    HotspotX := 0;
-    HotspotY := 0;
-  end;
-  if not DrawIconEx(ABitmap.Canvas.Handle, CursorX - HotspotX,
-    CursorY - HotspotY, CursorHandle, 0, 0, 0, 0, DI_NORMAL) then
+  if not DrawIconEx(ABitmap.Canvas.Handle, CursorX - AState.HotspotX,
+    CursorY - AState.HotspotY, CursorHandle, AState.Width, AState.Height,
+    0, 0, DI_NORMAL) then
     raise Exception.CreateFmt('Windows cursor rendering failed: %s',
       [SysErrorMessage(GetLastError)]);
 end;

@@ -18,18 +18,24 @@ type
     arAssistant
   );
 
+{ Both peers must derive an identical transcript. Once versions are allowed to
+  differ, binding a single version is wrong: each side would bind its own build
+  and the two transcripts would diverge, failing authentication instead of the
+  version check. Both versions are therefore bound, in the same canonical role
+  order already used for names, nonces and capabilities, which also keeps a
+  peer from misreporting its version to either side. }
 function BuildAuthenticationContext(ARole: TAuthenticationRole;
   const ALocalName, APeerName: UTF8String; const ALocalNonce,
   APeerNonce, AChannelBinding: TBytes;
   ALocalCapabilities, APeerCapabilities: QWord;
-  AProtocolMajor, AProtocolMinor,
-  AProtocolPatch: Byte): TBytes;
+  ALocalMajor, ALocalMinor, ALocalPatch: Byte;
+  APeerMajor, APeerMinor, APeerPatch: Byte): TBytes;
 function OpaqueServerIdentityBytes: TBytes;
 
 implementation
 
 const
-  AUTH_CONTEXT_PREFIX: UTF8String = 'LetsAssist OPAQUE transcript v3';
+  AUTH_CONTEXT_PREFIX: UTF8String = 'LetsAssist OPAQUE transcript v4';
 
 procedure AppendByte(var AResult: TBytes; AValue: Byte);
 var
@@ -75,16 +81,18 @@ function BuildAuthenticationContext(ARole: TAuthenticationRole;
   const ALocalName, APeerName: UTF8String; const ALocalNonce,
   APeerNonce, AChannelBinding: TBytes;
   ALocalCapabilities, APeerCapabilities: QWord;
-  AProtocolMajor, AProtocolMinor,
-  AProtocolPatch: Byte): TBytes;
+  ALocalMajor, ALocalMinor, ALocalPatch: Byte;
+  APeerMajor, APeerMinor, APeerPatch: Byte): TBytes;
 var
   AssistantName: UTF8String;
   AssistantNonce: TBytes;
   AssistantCapabilities: QWord;
+  AssistantMajor, AssistantMinor, AssistantPatch: Byte;
   Prefix: TBytes;
   ReceiverName: UTF8String;
   ReceiverNonce: TBytes;
   ReceiverCapabilities: QWord;
+  ReceiverMajor, ReceiverMinor, ReceiverPatch: Byte;
 begin
   Result := nil;
   if (Length(ALocalNonce) <> LETSASSIST_AUTH_CONTEXT_NONCE_SIZE) or
@@ -99,36 +107,51 @@ begin
     ReceiverName := ALocalName;
     ReceiverNonce := ALocalNonce;
     ReceiverCapabilities := ALocalCapabilities;
+    ReceiverMajor := ALocalMajor;
+    ReceiverMinor := ALocalMinor;
+    ReceiverPatch := ALocalPatch;
     AssistantName := APeerName;
     AssistantNonce := APeerNonce;
     AssistantCapabilities := APeerCapabilities;
+    AssistantMajor := APeerMajor;
+    AssistantMinor := APeerMinor;
+    AssistantPatch := APeerPatch;
   end
   else
   begin
     ReceiverName := APeerName;
     ReceiverNonce := APeerNonce;
     ReceiverCapabilities := APeerCapabilities;
+    ReceiverMajor := APeerMajor;
+    ReceiverMinor := APeerMinor;
+    ReceiverPatch := APeerPatch;
     AssistantName := ALocalName;
     AssistantNonce := ALocalNonce;
     AssistantCapabilities := ALocalCapabilities;
+    AssistantMajor := ALocalMajor;
+    AssistantMinor := ALocalMinor;
+    AssistantPatch := ALocalPatch;
   end;
 
   SetLength(Prefix, Length(AUTH_CONTEXT_PREFIX));
   Move(AUTH_CONTEXT_PREFIX[1], Prefix[0], Length(AUTH_CONTEXT_PREFIX));
   AppendBytes(Result, Prefix);
   AppendByte(Result, 0);
-  AppendByte(Result, AProtocolMajor);
-  AppendByte(Result, AProtocolMinor);
-  AppendByte(Result, AProtocolPatch);
   AppendBytes(Result, AChannelBinding);
   AppendByte(Result, Ord(arReceiver));
   AppendText(Result, ReceiverName);
   AppendBytes(Result, ReceiverNonce);
   AppendUInt64(Result, ReceiverCapabilities);
+  AppendByte(Result, ReceiverMajor);
+  AppendByte(Result, ReceiverMinor);
+  AppendByte(Result, ReceiverPatch);
   AppendByte(Result, Ord(arAssistant));
   AppendText(Result, AssistantName);
   AppendBytes(Result, AssistantNonce);
   AppendUInt64(Result, AssistantCapabilities);
+  AppendByte(Result, AssistantMajor);
+  AppendByte(Result, AssistantMinor);
+  AppendByte(Result, AssistantPatch);
 end;
 
 function OpaqueServerIdentityBytes: TBytes;

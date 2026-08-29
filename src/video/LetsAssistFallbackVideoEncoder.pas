@@ -10,13 +10,17 @@ uses
   LetsAssistVideoEncoderIntf;
 
 type
-  TFallbackVideoEncoder = class(TInterfacedObject, IVideoEncoder)
+  TFallbackVideoEncoder = class(TInterfacedObject, IVideoEncoder,
+    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl)
   private
     FActive: IVideoEncoder;
     FConfiguration: TVideoEncoderConfiguration;
     FConfigured: Boolean;
     FFallback: IVideoEncoder;
+    FFallbackRequestPending: Boolean;
+    FFallbackRequestReason: string;
     FFallbackReason: string;
+    FLock: TRTLCriticalSection;
     FMaximumPrimaryEncodeDurationMilliseconds: QWord;
     FPrimary: IVideoEncoder;
     FSlowPrimaryFrameLimit: Cardinal;
@@ -26,6 +30,7 @@ type
     FSlowPrimarySamplesInWindow: Cardinal;
     FSlowPrimaryWindowSize: Cardinal;
     FUsingFallback: Boolean;
+    procedure ApplyRequestedFallback;
     procedure RecordPrimaryEncodeDuration(ADurationMilliseconds: QWord);
     procedure ResetSlowPrimaryWindow;
     procedure SwitchToFallback(const AReason: string);
@@ -42,6 +47,9 @@ type
     procedure Drain(const APacketSink: IEncodedVideoPacketSink);
     procedure Reset;
     function IsConfigured: Boolean;
+    function RequestKeyFrame: Boolean;
+    function SetTargetBitrate(ABitsPerSecond: Cardinal): Boolean;
+    function RequestFallback(const AReason: string): Boolean;
     property UsingFallback: Boolean read FUsingFallback;
   end;
 
@@ -76,6 +84,7 @@ begin
     raise EArgumentOutOfRangeException.Create(
       'Slow primary window must contain the slow-frame limit');
   SetLength(FSlowPrimarySamples, FSlowPrimaryWindowSize);
+  InitCriticalSection(FLock);
 end;
 
 destructor TFallbackVideoEncoder.Destroy;
@@ -88,16 +97,27 @@ begin
   FActive := nil;
   FFallback := nil;
   FPrimary := nil;
+  DoneCriticalSection(FLock);
   inherited Destroy;
 end;
 
 function TFallbackVideoEncoder.EncoderName: string;
+var
+  ActiveFallback: Boolean;
+  Reason: string;
 begin
-  if FUsingFallback then
+  EnterCriticalSection(FLock);
+  try
+    ActiveFallback := FUsingFallback;
+    Reason := FFallbackReason;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if ActiveFallback then
   begin
     Result := FFallback.EncoderName + ' (automatic fallback';
-    if FFallbackReason <> '' then
-      Result := Result + ': ' + FFallbackReason;
+    if Reason <> '' then
+      Result := Result + ': ' + Reason;
     Result := Result + ')';
   end
   else
@@ -111,9 +131,16 @@ begin
   if FConfigured then
     Reset;
   FConfiguration := AConfiguration;
-  FUsingFallback := False;
+  EnterCriticalSection(FLock);
+  try
+    FUsingFallback := False;
+    FFallbackRequestPending := False;
+    FFallbackRequestReason := '';
+    FFallbackReason := '';
+  finally
+    LeaveCriticalSection(FLock);
+  end;
   ResetSlowPrimaryWindow;
-  FFallbackReason := '';
   FActive := FPrimary;
   FPrimary.Configure(AConfiguration);
   FConfigured := True;
@@ -130,9 +157,87 @@ begin
   end;
   FFallback.Configure(FConfiguration);
   FActive := FFallback;
-  FUsingFallback := True;
   ResetSlowPrimaryWindow;
-  FFallbackReason := AReason;
+  EnterCriticalSection(FLock);
+  try
+    FUsingFallback := True;
+    FFallbackRequestPending := False;
+    FFallbackRequestReason := '';
+    FFallbackReason := AReason;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TFallbackVideoEncoder.ApplyRequestedFallback;
+var
+  Reason: string;
+begin
+  Reason := '';
+  EnterCriticalSection(FLock);
+  try
+    if FFallbackRequestPending and not FUsingFallback then
+    begin
+      Reason := FFallbackRequestReason;
+      FFallbackRequestPending := False;
+      FFallbackRequestReason := '';
+    end;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if Reason <> '' then
+    SwitchToFallback(Reason);
+end;
+
+function TFallbackVideoEncoder.RequestKeyFrame: Boolean;
+var
+  Active: IVideoEncoder;
+  Control: IVideoEncoderKeyFrameControl;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Active := FActive;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  Result := Assigned(Active) and
+    Supports(Active, IVideoEncoderKeyFrameControl, Control) and
+    Control.RequestKeyFrame;
+end;
+
+function TFallbackVideoEncoder.SetTargetBitrate(
+  ABitsPerSecond: Cardinal): Boolean;
+var
+  Active: IVideoEncoder;
+  Control: IVideoEncoderBitrateControl;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Active := FActive;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  Result := Assigned(Active) and
+    Supports(Active, IVideoEncoderBitrateControl, Control) and
+    Control.SetTargetBitrate(ABitsPerSecond);
+end;
+
+function TFallbackVideoEncoder.RequestFallback(const AReason: string): Boolean;
+begin
+  if Trim(AReason) = '' then
+    raise EArgumentException.Create('Fallback reason is required');
+  EnterCriticalSection(FLock);
+  try
+    Result := FConfigured and not FUsingFallback and
+      not FFallbackRequestPending;
+    if Result then
+    begin
+      FFallbackRequestPending := True;
+      FFallbackRequestReason := AReason;
+    end;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
 end;
 
 procedure TFallbackVideoEncoder.ResetSlowPrimaryWindow;
@@ -181,6 +286,7 @@ var
 begin
   if not FConfigured then
     raise EVideoEncoder.Create('Fallback video encoder is not configured');
+  ApplyRequestedFallback;
   try
     EncodeStarted := GetTickCount64;
     FActive.EncodeFrame(AFrame, APacketSink);
@@ -234,9 +340,16 @@ begin
   FActive := FPrimary;
   FConfiguration := Default(TVideoEncoderConfiguration);
   FConfigured := False;
-  FUsingFallback := False;
+  EnterCriticalSection(FLock);
+  try
+    FUsingFallback := False;
+    FFallbackRequestPending := False;
+    FFallbackRequestReason := '';
+    FFallbackReason := '';
+  finally
+    LeaveCriticalSection(FLock);
+  end;
   ResetSlowPrimaryWindow;
-  FFallbackReason := '';
 end;
 
 function TFallbackVideoEncoder.IsConfigured: Boolean;

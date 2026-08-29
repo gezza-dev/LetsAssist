@@ -10,7 +10,12 @@ uses
   ExtCtrls,
   Forms,
   Graphics,
-  StdCtrls;
+  IntfGraphics,
+  LetsAssistCursorProtocol,
+  LetsAssistVideoDecoderIntf,
+  StdCtrls,
+  SysUtils,
+  WindowsD3D11VideoPresenterWorker;
 
 type
   TRemoteSessionForm = class(TForm)
@@ -21,12 +26,14 @@ type
     ImageRemoteVideo: TImage;
     LabelSessionState: TLabel;
     PanelToolbar: TPanel;
+    PanelVideo: TPanel;
     procedure ButtonCloseClick(Sender: TObject);
     procedure ButtonFullScreenClick(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
     procedure FormDeactivate(Sender: TObject);
     procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure FormKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure FormResize(Sender: TObject);
     procedure ImageRemoteVideoMouseDown(Sender: TObject;
       Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure ImageRemoteVideoMouseLeave(Sender: TObject);
@@ -49,16 +56,62 @@ type
     FOnRemoteMouseMove: TMouseMoveEvent;
     FOnRemoteMouseUp: TMouseEvent;
     FOnRemoteMouseWheel: TMouseWheelEvent;
+    FLocalCursorPresentationActive: Boolean;
+    FRemoteCursorAvailable: Boolean;
+    FRemoteCursorOverlay: TObject;
+    FRemoteCursorState: TRemoteCursorState;
+    FVideoHeight: Cardinal;
+    FVideoPresenter: TObject;
+    FVideoPresenterSink: IDecodedVideoFrameSink;
+    FVideoPresenterFailure: string;
+    FVideoPresenterLastResizeMilliseconds: QWord;
+    FVideoPresenterLastPresentMilliseconds: QWord;
+    FVideoPresenterLastProcessorMilliseconds: QWord;
+    FVideoPresenterLastQueueAgeMilliseconds: QWord;
+    FVideoPresenterMaximumPresentMilliseconds: QWord;
+    FVideoPresenterMaximumProcessorMilliseconds: QWord;
+    FVideoPresenterMaximumQueueAgeMilliseconds: QWord;
+    FVideoPresenterMaximumResizeMilliseconds: QWord;
+    FVideoPresenterFramesPresented: QWord;
+    FVideoPresenterFramesQueued: QWord;
+    FVideoPresenterFramesReplaced: QWord;
+    FVideoPresenterTargetRebinds: QWord;
+    FVideoPresenterResizeCount: QWord;
+    FVideoResizeTimer: TTimer;
+    FVideoWidth: Cardinal;
     procedure ApplyPointerCursor(X, Y: Integer);
+    procedure RefreshRemoteCursorOverlay;
+    procedure SetPreviewCursor(AHide: Boolean);
+    function EnsureVideoPresenter: TWindowsD3D11VideoPresenterWorker;
+    procedure VideoResizeTimerTimer(Sender: TObject);
     procedure ExitFullScreen;
     procedure NotifyInputCaptureLost;
     procedure ToggleFullScreen;
   public
+    constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
     procedure ClearVideo(AHideWindow: Boolean);
+    function PrepareVideoPresenter: IDecodedVideoFrameSink;
+    procedure ReleaseVideoPresenter;
+    procedure RefreshVideoPresenterStatistics;
+    procedure ObserveDirectVideoFrame(AWidth, AHeight: Cardinal;
+      const AStatus: string; AShowWindow: Boolean);
+    procedure ClearLocalCursorPresentation;
+    procedure ActivateLocalCursorPresentation;
+    procedure SetRemoteCursorState(const AState: TRemoteCursorState);
     procedure SetControlState(AAvailable, APending, AActive: Boolean);
     procedure SetSessionState(const AText: string; AConnected: Boolean);
+    procedure SetVideoImage(AImage: TLazIntfImage; const AStatus: string;
+      AShowWindow: Boolean);
     procedure SetVideoPicture(APicture: TGraphic; const AStatus: string;
       AShowWindow: Boolean);
+    function SetVideoPixels(const APixels: TBytes; AWidth, AHeight,
+      AStride: Cardinal; const AStatus: string;
+      AShowWindow: Boolean): Boolean;
+    function SetVideoSurface(const ASurface: IDecodedVideoFrameSurface;
+      AWidth, AHeight: Cardinal; const AStatus: string;
+      AShowWindow: Boolean): Boolean;
+    procedure RefreshPointerCursor;
     procedure ShowRemoteWindow;
     property OnInputCaptureLost: TNotifyEvent read FOnInputCaptureLost
       write FOnInputCaptureLost;
@@ -74,31 +127,306 @@ type
       write FOnRemoteMouseUp;
     property OnRemoteMouseWheel: TMouseWheelEvent read FOnRemoteMouseWheel
       write FOnRemoteMouseWheel;
+    property VideoHeight: Cardinal read FVideoHeight;
+    property VideoPresenterFailure: string read FVideoPresenterFailure;
+    property VideoPresenterLastResizeMilliseconds: QWord
+      read FVideoPresenterLastResizeMilliseconds;
+    property VideoPresenterLastPresentMilliseconds: QWord
+      read FVideoPresenterLastPresentMilliseconds;
+    property VideoPresenterLastProcessorMilliseconds: QWord
+      read FVideoPresenterLastProcessorMilliseconds;
+    property VideoPresenterLastQueueAgeMilliseconds: QWord
+      read FVideoPresenterLastQueueAgeMilliseconds;
+    property VideoPresenterMaximumPresentMilliseconds: QWord
+      read FVideoPresenterMaximumPresentMilliseconds;
+    property VideoPresenterMaximumProcessorMilliseconds: QWord
+      read FVideoPresenterMaximumProcessorMilliseconds;
+    property VideoPresenterMaximumQueueAgeMilliseconds: QWord
+      read FVideoPresenterMaximumQueueAgeMilliseconds;
+    property VideoPresenterMaximumResizeMilliseconds: QWord
+      read FVideoPresenterMaximumResizeMilliseconds;
+    property VideoPresenterResizeCount: QWord read FVideoPresenterResizeCount;
+    property VideoPresenterFramesPresented: QWord
+      read FVideoPresenterFramesPresented;
+    property VideoPresenterFramesQueued: QWord read FVideoPresenterFramesQueued;
+    property VideoPresenterFramesReplaced: QWord
+      read FVideoPresenterFramesReplaced;
+    property VideoPresenterTargetRebinds: QWord
+      read FVideoPresenterTargetRebinds;
+    property VideoWidth: Cardinal read FVideoWidth;
   end;
 
 implementation
 
 uses
   LCLType,
-  LetsAssistRemoteInputCoordinates;
+  LetsAssistCaptureIntf,
+  LetsAssistRemoteInputCoordinates,
+  Math,
+  Windows,
+  WindowsRemoteCursorOverlay,
+  WindowsCursorState;
 
 {$R *.lfm}
+
+constructor TRemoteSessionForm.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  FRemoteCursorOverlay := TWindowsRemoteCursorOverlay.Create;
+  FVideoResizeTimer := TTimer.Create(Self);
+  FVideoResizeTimer.Enabled := False;
+  FVideoResizeTimer.Interval := 16;
+  FVideoResizeTimer.OnTimer := @VideoResizeTimerTimer;
+end;
+
+destructor TRemoteSessionForm.Destroy;
+begin
+  ReleaseVideoPresenter;
+  FRemoteCursorOverlay.Free;
+  inherited Destroy;
+end;
+
+procedure TRemoteSessionForm.RefreshRemoteCursorOverlay;
+var
+  DisplayHeight: Integer;
+  DisplayLeft: Integer;
+  DisplayOrigin: TPoint;
+  DisplayTop: Integer;
+  DisplayWidth: Integer;
+  FrameHeight: Integer;
+  FrameWidth: Integer;
+  Overlay: TWindowsRemoteCursorOverlay;
+  Region: TCaptureRegion;
+  Scale: Double;
+  ScaledState: TRemoteCursorState;
+begin
+  Overlay := TWindowsRemoteCursorOverlay(FRemoteCursorOverlay);
+  if not Assigned(Overlay) then
+    Exit;
+  if FControlActive and FLocalCursorPresentationActive then
+  begin
+    Overlay.Hide;
+    Exit;
+  end;
+  if not Visible or not Active or not FRemoteCursorAvailable or
+    not FRemoteCursorState.Visible then
+  begin
+    Overlay.Hide;
+    Exit;
+  end;
+  FrameWidth := FVideoWidth;
+  FrameHeight := FVideoHeight;
+  CalculatePreviewDisplayRect(PanelVideo.Width, PanelVideo.Height,
+    FrameWidth, FrameHeight, DisplayLeft, DisplayTop, DisplayWidth,
+    DisplayHeight);
+  if (DisplayWidth < 2) or (DisplayHeight < 2) then
+  begin
+    Overlay.Hide;
+    Exit;
+  end;
+  DisplayOrigin.X := DisplayLeft;
+  DisplayOrigin.Y := DisplayTop;
+  DisplayOrigin := PanelVideo.ClientToScreen(DisplayOrigin);
+  Region := CreateCaptureRegion(DisplayOrigin.X, DisplayOrigin.Y,
+    DisplayWidth, DisplayHeight);
+  Overlay.SetTargetRegion(Region);
+  Scale := DisplayWidth / FrameWidth;
+  ScaledState := FRemoteCursorState;
+  ScaledState.Width := EnsureRange(Round(ScaledState.Width * Scale), 1,
+    REMOTE_CURSOR_MAX_DIMENSION);
+  ScaledState.Height := EnsureRange(Round(ScaledState.Height * Scale), 1,
+    REMOTE_CURSOR_MAX_DIMENSION);
+  ScaledState.HotspotX := EnsureRange(
+    Round(FRemoteCursorState.HotspotX * Scale), 0,
+    ScaledState.Width - 1);
+  ScaledState.HotspotY := EnsureRange(
+    Round(FRemoteCursorState.HotspotY * Scale), 0,
+    ScaledState.Height - 1);
+  Overlay.Show(ScaledState);
+end;
+
+procedure TRemoteSessionForm.ClearLocalCursorPresentation;
+begin
+  FLocalCursorPresentationActive := False;
+  RefreshRemoteCursorOverlay;
+end;
+
+procedure TRemoteSessionForm.ActivateLocalCursorPresentation;
+begin
+  if not FControlActive then
+    Exit;
+  FLocalCursorPresentationActive := True;
+  TWindowsRemoteCursorOverlay(FRemoteCursorOverlay).Hide;
+  SetPreviewCursor(False);
+end;
 
 procedure TRemoteSessionForm.ApplyPointerCursor(X, Y: Integer);
 begin
   if ShouldHideLocalPreviewCursor(FControlActive,
-    ImageRemoteVideo.Width, ImageRemoteVideo.Height,
-    ImageRemoteVideo.Picture.Width, ImageRemoteVideo.Picture.Height, X, Y) then
-    ImageRemoteVideo.Cursor := crNone
+    PanelVideo.Width, PanelVideo.Height, FVideoWidth, FVideoHeight, X, Y) then
+  begin
+    if FLocalCursorPresentationActive then
+      SetPreviewCursor(False)
+    else
+      SetPreviewCursor(True);
+  end
   else
-    ImageRemoteVideo.Cursor := crDefault;
+    SetPreviewCursor(False);
+end;
+
+procedure TRemoteSessionForm.SetPreviewCursor(AHide: Boolean);
+var
+  LocalCursor: TCursor;
+  NativeCursor: HCURSOR;
+begin
+  if AHide then
+  begin
+    ImageRemoteVideo.Cursor := crNone;
+    PanelVideo.Cursor := crNone;
+    Cursor := crNone;
+    Windows.SetCursor(0);
+  end
+  else
+  begin
+    LocalCursor := crDefault;
+    NativeCursor := Windows.LoadCursor(0, IDC_ARROW);
+    if FLocalCursorPresentationActive and FRemoteCursorAvailable then
+    begin
+      case FRemoteCursorState.Shape of
+        rcsIBeam: LocalCursor := crIBeam;
+        rcsWait: LocalCursor := crHourGlass;
+        rcsCross: LocalCursor := crCross;
+        rcsUpArrow: LocalCursor := crUpArrow;
+        rcsSizeNWSE: LocalCursor := crSizeNWSE;
+        rcsSizeNESW: LocalCursor := crSizeNESW;
+        rcsSizeWE: LocalCursor := crSizeWE;
+        rcsSizeNS: LocalCursor := crSizeNS;
+        rcsSizeAll: LocalCursor := crSize;
+        rcsNo: LocalCursor := crNo;
+        rcsHand: LocalCursor := crHandPoint;
+        rcsAppStarting: LocalCursor := crAppStart;
+      else
+        LocalCursor := crArrow;
+      end;
+      NativeCursor := WindowsCursorHandle(FRemoteCursorState.Shape);
+    end;
+    ImageRemoteVideo.Cursor := LocalCursor;
+    PanelVideo.Cursor := LocalCursor;
+    Cursor := LocalCursor;
+    Windows.SetCursor(NativeCursor);
+  end;
 end;
 
 procedure TRemoteSessionForm.NotifyInputCaptureLost;
 begin
-  ImageRemoteVideo.Cursor := crDefault;
+  ClearLocalCursorPresentation;
+  SetPreviewCursor(False);
   if Assigned(FOnInputCaptureLost) then
     FOnInputCaptureLost(Self);
+end;
+
+function TRemoteSessionForm.EnsureVideoPresenter:
+  TWindowsD3D11VideoPresenterWorker;
+begin
+  if FVideoPresenterFailure <> '' then
+    raise Exception.Create(FVideoPresenterFailure);
+  PanelVideo.HandleNeeded;
+  if not Assigned(FVideoPresenter) then
+  begin
+    Result := TWindowsD3D11VideoPresenterWorker.Create(PanelVideo.Handle);
+    FVideoPresenter := Result;
+    FVideoPresenterSink := Result;
+  end
+  else
+  begin
+    Result := TWindowsD3D11VideoPresenterWorker(FVideoPresenter);
+    Result.SetTargetWindow(PanelVideo.Handle);
+  end;
+end;
+
+procedure TRemoteSessionForm.ReleaseVideoPresenter;
+begin
+  FVideoPresenter := nil;
+  FVideoPresenterSink := nil;
+end;
+
+function TRemoteSessionForm.PrepareVideoPresenter: IDecodedVideoFrameSink;
+begin
+  EnsureVideoPresenter;
+  Result := FVideoPresenterSink;
+end;
+
+procedure TRemoteSessionForm.RefreshVideoPresenterStatistics;
+var
+  Presenter: TWindowsD3D11VideoPresenterWorker;
+  Statistics: TVideoPresenterWorkerStatistics;
+begin
+  if not Assigned(FVideoPresenter) then
+    Exit;
+  Presenter := TWindowsD3D11VideoPresenterWorker(FVideoPresenter);
+  Statistics := Presenter.Statistics;
+  FVideoPresenterResizeCount := Statistics.ResizeCount;
+  FVideoPresenterLastResizeMilliseconds :=
+    Statistics.LastResizeDurationMilliseconds;
+  FVideoPresenterMaximumResizeMilliseconds :=
+    Statistics.MaximumResizeDurationMilliseconds;
+  FVideoPresenterFramesQueued := Statistics.FramesQueued;
+  FVideoPresenterFramesPresented := Statistics.FramesPresented;
+  FVideoPresenterFramesReplaced := Statistics.FramesReplaced;
+  FVideoPresenterTargetRebinds := Statistics.TargetRebinds;
+  FVideoPresenterLastQueueAgeMilliseconds :=
+    Statistics.LastQueueAgeMilliseconds;
+  FVideoPresenterMaximumQueueAgeMilliseconds :=
+    Statistics.MaximumQueueAgeMilliseconds;
+  FVideoPresenterLastProcessorMilliseconds :=
+    Statistics.LastVideoProcessorDurationMilliseconds;
+  FVideoPresenterMaximumProcessorMilliseconds :=
+    Statistics.MaximumVideoProcessorDurationMilliseconds;
+  FVideoPresenterLastPresentMilliseconds :=
+    Statistics.LastPresentDurationMilliseconds;
+  FVideoPresenterMaximumPresentMilliseconds :=
+    Statistics.MaximumPresentDurationMilliseconds;
+  if Statistics.LastError <> '' then
+    FVideoPresenterFailure := Statistics.LastError;
+end;
+
+procedure TRemoteSessionForm.VideoResizeTimerTimer(Sender: TObject);
+var
+  Presenter: TWindowsD3D11VideoPresenterWorker;
+begin
+  FVideoResizeTimer.Enabled := False;
+  if not Visible or not Assigned(FVideoPresenter) or
+    (FVideoPresenterFailure <> '') or (FVideoWidth = 0) or
+    (FVideoHeight = 0) then
+    Exit;
+  try
+    PanelVideo.HandleNeeded;
+    Presenter := TWindowsD3D11VideoPresenterWorker(FVideoPresenter);
+    Presenter.SetTargetWindow(PanelVideo.Handle);
+    Presenter.RequestResize;
+    RefreshVideoPresenterStatistics;
+    RefreshRemoteCursorOverlay;
+    RefreshPointerCursor;
+  except
+    on E: Exception do
+    begin
+      FVideoPresenterFailure := E.Message;
+      ReleaseVideoPresenter;
+      ImageRemoteVideo.Visible := True;
+    end;
+  end;
+end;
+
+procedure TRemoteSessionForm.FormResize(Sender: TObject);
+begin
+  RefreshRemoteCursorOverlay;
+  if Assigned(FVideoResizeTimer) and Assigned(FVideoPresenter) and
+    (FVideoPresenterFailure = '') and (FVideoWidth > 0) and
+    (FVideoHeight > 0) then
+  begin
+    FVideoResizeTimer.Enabled := False;
+    FVideoResizeTimer.Enabled := True;
+  end;
 end;
 
 procedure TRemoteSessionForm.ToggleFullScreen;
@@ -146,6 +474,8 @@ end;
 
 procedure TRemoteSessionForm.FormDeactivate(Sender: TObject);
 begin
+  if Assigned(FRemoteCursorOverlay) then
+    TWindowsRemoteCursorOverlay(FRemoteCursorOverlay).Hide;
   NotifyInputCaptureLost;
 end;
 
@@ -195,7 +525,7 @@ end;
 
 procedure TRemoteSessionForm.ImageRemoteVideoMouseLeave(Sender: TObject);
 begin
-  ImageRemoteVideo.Cursor := crDefault;
+  SetPreviewCursor(False);
 end;
 
 procedure TRemoteSessionForm.ImageRemoteVideoMouseMove(Sender: TObject;
@@ -224,14 +554,48 @@ end;
 
 procedure TRemoteSessionForm.ClearVideo(AHideWindow: Boolean);
 begin
+  if Assigned(FVideoResizeTimer) then
+    FVideoResizeTimer.Enabled := False;
+  FLocalCursorPresentationActive := False;
+  FRemoteCursorAvailable := False;
+  if Assigned(FRemoteCursorOverlay) then
+    TWindowsRemoteCursorOverlay(FRemoteCursorOverlay).Hide;
   SetControlState(False, False, False);
   ImageRemoteVideo.Picture.Clear;
+  ImageRemoteVideo.Visible := True;
+  ReleaseVideoPresenter;
+  FVideoPresenterFailure := '';
+  FVideoPresenterResizeCount := 0;
+  FVideoPresenterLastResizeMilliseconds := 0;
+  FVideoPresenterMaximumResizeMilliseconds := 0;
+  FVideoPresenterFramesQueued := 0;
+  FVideoPresenterFramesPresented := 0;
+  FVideoPresenterFramesReplaced := 0;
+  FVideoPresenterTargetRebinds := 0;
+  FVideoPresenterLastQueueAgeMilliseconds := 0;
+  FVideoPresenterMaximumQueueAgeMilliseconds := 0;
+  FVideoPresenterLastProcessorMilliseconds := 0;
+  FVideoPresenterMaximumProcessorMilliseconds := 0;
+  FVideoPresenterLastPresentMilliseconds := 0;
+  FVideoPresenterMaximumPresentMilliseconds := 0;
+  FVideoWidth := 0;
+  FVideoHeight := 0;
   LabelSessionState.Caption := 'No remote video';
   if AHideWindow then
   begin
     ExitFullScreen;
     Hide;
   end;
+end;
+
+procedure TRemoteSessionForm.SetRemoteCursorState(
+  const AState: TRemoteCursorState);
+begin
+  FRemoteCursorState := AState;
+  FRemoteCursorAvailable := True;
+  RefreshRemoteCursorOverlay;
+  if FControlActive and FLocalCursorPresentationActive then
+    SetPreviewCursor(False);
 end;
 
 procedure TRemoteSessionForm.SetControlState(AAvailable, APending,
@@ -248,7 +612,10 @@ begin
     ButtonStopControl.Caption := 'Request control';
   ButtonStopControl.Enabled := AActive or AAvailable;
   if not AActive then
-    ImageRemoteVideo.Cursor := crDefault;
+  begin
+    FLocalCursorPresentationActive := False;
+    SetPreviewCursor(False);
+  end;
 end;
 
 procedure TRemoteSessionForm.SetSessionState(const AText: string;
@@ -261,10 +628,146 @@ end;
 procedure TRemoteSessionForm.SetVideoPicture(APicture: TGraphic;
   const AStatus: string; AShowWindow: Boolean);
 begin
+  { On Win32, amOn selects HALFTONE for StretchBlt. The default mode can use
+    COLORONCOLOR, which visibly pixelates text and window edges whenever the
+    assisted desktop is fitted to a differently sized assistant surface. }
+  ImageRemoteVideo.AntialiasingMode := amOn;
+  ImageRemoteVideo.Center := True;
+  ImageRemoteVideo.Proportional := True;
+  ImageRemoteVideo.Stretch := True;
   ImageRemoteVideo.Picture.Assign(APicture);
+  ImageRemoteVideo.Visible := True;
+  FVideoWidth := APicture.Width;
+  FVideoHeight := APicture.Height;
   LabelSessionState.Caption := AStatus;
+  RefreshRemoteCursorOverlay;
+  RefreshPointerCursor;
   if AShowWindow and not Visible then
     ShowRemoteWindow;
+end;
+
+procedure TRemoteSessionForm.SetVideoImage(AImage: TLazIntfImage;
+  const AStatus: string; AShowWindow: Boolean);
+begin
+  if not Assigned(AImage) then
+    Exit;
+  ImageRemoteVideo.AntialiasingMode := amOn;
+  ImageRemoteVideo.Center := True;
+  ImageRemoteVideo.Proportional := True;
+  ImageRemoteVideo.Stretch := True;
+  ImageRemoteVideo.Picture.Bitmap.LoadFromIntfImage(AImage);
+  ImageRemoteVideo.Visible := True;
+  FVideoWidth := AImage.Width;
+  FVideoHeight := AImage.Height;
+  LabelSessionState.Caption := AStatus;
+  RefreshRemoteCursorOverlay;
+  RefreshPointerCursor;
+  if AShowWindow and not Visible then
+    ShowRemoteWindow;
+end;
+
+function TRemoteSessionForm.SetVideoPixels(const APixels: TBytes;
+  AWidth, AHeight, AStride: Cardinal; const AStatus: string;
+  AShowWindow: Boolean): Boolean;
+var
+  Presenter: TWindowsD3D11VideoPresenterWorker;
+begin
+  Result := False;
+  if FVideoPresenterFailure <> '' then
+    Exit;
+  try
+    Presenter := EnsureVideoPresenter;
+    ImageRemoteVideo.Visible := False;
+    if not Presenter.QueueBgra(APixels, AWidth, AHeight, AStride) then
+    begin
+      RefreshVideoPresenterStatistics;
+      if FVideoPresenterFailure <> '' then
+        raise Exception.Create(FVideoPresenterFailure);
+      Exit;
+    end;
+    RefreshVideoPresenterStatistics;
+    FVideoWidth := AWidth;
+    FVideoHeight := AHeight;
+    LabelSessionState.Caption := AStatus;
+    RefreshRemoteCursorOverlay;
+    RefreshPointerCursor;
+    if AShowWindow and not Visible then
+      ShowRemoteWindow;
+    Result := True;
+  except
+    on E: Exception do
+    begin
+      FVideoPresenterFailure := E.Message;
+      ReleaseVideoPresenter;
+      ImageRemoteVideo.Visible := True;
+    end;
+  end;
+end;
+
+function TRemoteSessionForm.SetVideoSurface(
+  const ASurface: IDecodedVideoFrameSurface; AWidth, AHeight: Cardinal;
+  const AStatus: string; AShowWindow: Boolean): Boolean;
+var
+  Presenter: TWindowsD3D11VideoPresenterWorker;
+begin
+  Result := False;
+  if not Assigned(ASurface) or (FVideoPresenterFailure <> '') then
+    Exit;
+  try
+    Presenter := EnsureVideoPresenter;
+    if not Presenter.QueueD3D11Surface(ASurface, AWidth, AHeight) then
+    begin
+      RefreshVideoPresenterStatistics;
+      if FVideoPresenterFailure <> '' then
+        raise Exception.Create(FVideoPresenterFailure);
+      Exit;
+    end;
+    ImageRemoteVideo.Visible := False;
+    RefreshVideoPresenterStatistics;
+    FVideoWidth := AWidth;
+    FVideoHeight := AHeight;
+    LabelSessionState.Caption := AStatus;
+    RefreshRemoteCursorOverlay;
+    RefreshPointerCursor;
+    if AShowWindow and not Visible then
+      ShowRemoteWindow;
+    Result := True;
+  except
+    on E: Exception do
+    begin
+      FVideoPresenterFailure := E.Message;
+      ReleaseVideoPresenter;
+      ImageRemoteVideo.Visible := True;
+    end;
+  end;
+end;
+
+procedure TRemoteSessionForm.ObserveDirectVideoFrame(AWidth,
+  AHeight: Cardinal; const AStatus: string; AShowWindow: Boolean);
+begin
+  ImageRemoteVideo.Visible := False;
+  FVideoWidth := AWidth;
+  FVideoHeight := AHeight;
+  LabelSessionState.Caption := AStatus;
+  RefreshVideoPresenterStatistics;
+  RefreshRemoteCursorOverlay;
+  RefreshPointerCursor;
+  if AShowWindow and not Visible then
+    ShowRemoteWindow;
+end;
+
+procedure TRemoteSessionForm.RefreshPointerCursor;
+var
+  ClientPosition: TPoint;
+  ScreenPosition: TPoint;
+begin
+  RefreshRemoteCursorOverlay;
+  if not Visible or not Active or not Windows.GetCursorPos(ScreenPosition) then
+    Exit;
+  ClientPosition := ScreenToClient(ScreenPosition);
+  if PtInRect(ClientRect, ClientPosition) then
+    ApplyPointerCursor(ClientPosition.X - PanelVideo.Left,
+      ClientPosition.Y - PanelVideo.Top);
 end;
 
 procedure TRemoteSessionForm.ShowRemoteWindow;

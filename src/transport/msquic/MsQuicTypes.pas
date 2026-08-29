@@ -51,7 +51,10 @@ const
   QUIC_STREAM_EVENT_SEND_COMPLETE = 2;
   QUIC_STREAM_EVENT_PEER_SEND_SHUTDOWN = 3;
   QUIC_STREAM_EVENT_PEER_SEND_ABORTED = 4;
+  QUIC_STREAM_EVENT_PEER_RECEIVE_ABORTED = 5;
+  QUIC_STREAM_EVENT_SEND_SHUTDOWN_COMPLETE = 6;
   QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE = 7;
+  QUIC_STREAM_EVENT_IDEAL_SEND_BUFFER_SIZE = 8;
 
   QUIC_STREAM_OPEN_FLAG_NONE = $0000;
   QUIC_STREAM_SHUTDOWN_FLAG_GRACEFUL = $0001;
@@ -182,6 +185,16 @@ type
     Flags: cuint32;
   end;
 
+  TQuicStreamSendCompleteData = record
+    Canceled: Byte;
+    Padding: array[0..6] of Byte;
+    ClientContext: Pointer;
+  end;
+
+  TQuicStreamIdealSendBufferSizeData = record
+    ByteCount: QWord;
+  end;
+
   PQuicStreamEvent = ^TQuicStreamEvent;
   TQuicStreamEvent = record
     EventType: cint32;
@@ -192,6 +205,12 @@ type
       );
       1: (
         ReceiveData: TQuicStreamReceiveData
+      );
+      2: (
+        SendComplete: TQuicStreamSendCompleteData
+      );
+      3: (
+        IdealSendBufferSize: TQuicStreamIdealSendBufferSizeData
       );
   end;
 

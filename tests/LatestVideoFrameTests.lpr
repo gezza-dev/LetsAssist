@@ -4,9 +4,25 @@ program LatestVideoFrameTests;
 {$interfaces com}
 
 uses
+  LetsAssistDecodedVideoFrameFanout,
   LetsAssistLatestVideoFrame,
   LetsAssistVideoDecoderIntf,
   SysUtils;
+
+type
+  TCountingFrameSink = class(TInterfacedObject, IDecodedVideoFrameSink)
+  public
+    Frames: QWord;
+    LastTimestamp: QWord;
+    procedure ConsumeDecodedFrame(const AFrame: TDecodedVideoFrame);
+  end;
+
+procedure TCountingFrameSink.ConsumeDecodedFrame(
+  const AFrame: TDecodedVideoFrame);
+begin
+  Inc(Frames);
+  LastTimestamp := AFrame.TimestampMilliseconds;
+end;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
@@ -31,8 +47,12 @@ var
   Buffer: TLatestDecodedVideoFrame;
   BufferSink: IDecodedVideoFrameSink;
   Frame: TDecodedVideoFrame;
+  Fanout: TDecodedVideoFrameFanout;
+  FanoutSink: IDecodedVideoFrameSink;
   Generation: QWord;
   Statistics: TLatestVideoFrameStatistics;
+  Secondary: TCountingFrameSink;
+  SecondarySink: IDecodedVideoFrameSink;
 begin
   Buffer := TLatestDecodedVideoFrame.Create;
   BufferSink := Buffer;
@@ -70,6 +90,27 @@ begin
     Check((Statistics.FramesReceived = 0) and
       (Statistics.FramesDisplayed = 0),
       'Latest-frame statistics were not reset');
+
+    Secondary := TCountingFrameSink.Create;
+    SecondarySink := Secondary;
+    Fanout := TDecodedVideoFrameFanout.Create(BufferSink);
+    FanoutSink := Fanout;
+    Fanout.SetSecondary(SecondarySink);
+    Frame := MakeFrame(4, 40);
+    FanoutSink.ConsumeDecodedFrame(Frame);
+    ClearDecodedVideoFrame(Frame);
+    Check((Secondary.Frames = 1) and (Secondary.LastTimestamp = 40),
+      'Decoded-frame fan-out did not feed the direct presenter sink');
+    Check(Buffer.Statistics.FramesReceived = 1,
+      'Decoded-frame fan-out did not feed the diagnostic buffer');
+    Fanout.SetSecondary(nil);
+    Frame := MakeFrame(5, 50);
+    FanoutSink.ConsumeDecodedFrame(Frame);
+    ClearDecodedVideoFrame(Frame);
+    Check(Secondary.Frames = 1,
+      'Detached decoded-frame presenter sink still received work');
+    FanoutSink := nil;
+    SecondarySink := nil;
   finally
     BufferSink := nil;
   end;

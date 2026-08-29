@@ -17,6 +17,7 @@ type
     FFailFirstCapture: Boolean;
     FHasFailed: Boolean;
   public
+    CaptureDelayMilliseconds: Cardinal;
     constructor Create(AFailFirstCapture: Boolean = False);
     function BackendName: string;
     procedure Start;
@@ -78,6 +79,8 @@ begin
   AFrame := Default(TCaptureFrame);
   if not FActive then
     raise Exception.Create('Synthetic capture is not active');
+  if CaptureDelayMilliseconds > 0 then
+    Sleep(CaptureDelayMilliseconds);
   if FFailFirstCapture and not FHasFailed then
   begin
     FHasFailed := True;
@@ -117,7 +120,7 @@ begin
   if FAcceptAnyDimensions then
   begin
     if (AFrame.Width = 0) or (AFrame.Height = 0) or
-      (QWord(Length(AFrame.Pixels)) <> CaptureFrameByteCount(AFrame)) then
+      not CaptureFrameHasStorage(AFrame) then
       raise Exception.Create('Frame sink received an invalid real frame');
   end
   else if (AFrame.Width <> 4) or (AFrame.Height <> 2) or
@@ -255,6 +258,11 @@ begin
     Check(Sink.Count <= 10, 'Capture worker did not enforce frame pacing');
     Check(Statistics.FramesCaptured = Sink.Count,
       'Capture worker frame statistics do not match the sink');
+    Check(Statistics.CaptureCalls >= Statistics.FramesCaptured,
+      'Capture worker did not count capture calls');
+    Check(Statistics.TotalCaptureCallMilliseconds >=
+      Statistics.MaximumCaptureCallMilliseconds,
+      'Capture worker total duration is below its maximum duration');
     Check((Sink.StartedCount = 1) and (Sink.StoppingCount = 1),
       'Graceful capture worker lifecycle notifications are incomplete');
     Check(Statistics.BackendName = 'Synthetic BGRA capture',
@@ -273,6 +281,50 @@ begin
       Check(Statistics.RecoveryAttempts = 0,
         'Capture worker performed an unexpected recovery');
     end;
+  finally
+    Worker.Free;
+    SinkInterface := nil;
+    Backend := nil;
+  end;
+end;
+
+procedure RunCaptureTimingTest;
+var
+  BackendObject: TSyntheticCapture;
+  Backend: IScreenCapture;
+  Sink: TCountingFrameSink;
+  SinkInterface: ICaptureFrameSink;
+  Statistics: TCaptureWorkerStatistics;
+  Worker: TCaptureWorker;
+begin
+  { The worker measures call duration with GetTickCount64, whose granularity is
+    about 15.6 ms whenever no process has raised the system timer resolution —
+    the normal state of an otherwise idle machine, and of a Remote Desktop
+    session. The synthetic delay therefore has to clear that granularity by a
+    wide margin, or a 25 ms sleep legitimately measures 15 ms and the assertion
+    below fails for reasons that have nothing to do with the worker. }
+  BackendObject := TSyntheticCapture.Create;
+  BackendObject.CaptureDelayMilliseconds := 60;
+  Backend := BackendObject;
+  Sink := TCountingFrameSink.Create;
+  SinkInterface := Sink;
+  Worker := TCaptureWorker.Create(Backend, SinkInterface, 20, 3);
+  try
+    Worker.StartCapture;
+    Sleep(400);
+    Worker.StopAndWait;
+    Statistics := Worker.Statistics;
+    Check(Statistics.CaptureCalls >= 3,
+      'Capture timing test recorded too few calls');
+    Check(Statistics.LastCaptureCallMilliseconds >= 20,
+      'Capture timing test did not record the last call duration');
+    Check(Statistics.MaximumCaptureCallMilliseconds >= 20,
+      'Capture timing test did not record the maximum call duration');
+    Check(Statistics.TotalCaptureCallMilliseconds >=
+      Statistics.CaptureCalls * 20,
+      'Capture timing test total duration is too small');
+    Check(Statistics.BackendChanges = 0,
+      'Stable capture backend reported a spurious change');
   finally
     Worker.Free;
     SinkInterface := nil;
@@ -371,6 +423,7 @@ begin
     TestInvalidFrameRate;
     RunWorkerTest(False);
     RunWorkerTest(True);
+    RunCaptureTimingTest;
     RunNonGracefulWorkerStopTest;
     RunPacingPolicyTest;
     RunWindowsWorkerTest;

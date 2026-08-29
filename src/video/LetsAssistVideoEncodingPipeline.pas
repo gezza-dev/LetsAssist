@@ -8,11 +8,14 @@ interface
 uses
   LetsAssistCaptureIntf,
   LetsAssistCaptureWorker,
+  LetsAssistTransportIntf,
   LetsAssistVideoEncoderIntf,
   SysUtils;
 
 type
   TVideoPendingBytesFunction = function: QWord of object;
+  TVideoTransportStatisticsFunction = function:
+    TVideoTransportSendStatistics of object;
 
   TVideoQualityProfile = (
     vqpQuality,
@@ -24,6 +27,7 @@ type
     MaxWidth: Cardinal;
     MaxHeight: Cardinal;
     FramesPerSecond: Cardinal;
+    IdleFramesPerSecond: Cardinal;
     TargetBitrateBitsPerSecond: Cardinal;
   end;
 
@@ -32,6 +36,17 @@ type
     vclElevated,
     vclSevere
   );
+
+  { Queue watermarks expressed in bytes are only meaningful together with the
+    rate that drains them. A fixed byte budget silently becomes a much longer
+    stall once bitrate adaptation lowers the send rate, so the watermarks are
+    derived from the current target bitrate and a latency budget instead. }
+  TVideoQueueBudget = record
+    ClearBytes: QWord;
+    ElevatedBytes: QWord;
+    SevereBytes: QWord;
+    BackpressureBytes: QWord;
+  end;
 
   TVideoRateSnapshot = record
     TimestampMilliseconds: QWord;
@@ -51,6 +66,7 @@ type
     FramesForwarded: QWord;
     FramesDropped: QWord;
     MaximumPendingBytes: QWord;
+    PendingBytesBudget: QWord;
   end;
 
   TVideoChangeStatistics = record
@@ -62,8 +78,15 @@ type
     IdlePacingActive: Boolean;
     RecommendedFrameIntervalMilliseconds: Cardinal;
     CongestionLevel: TVideoCongestionLevel;
+    ExternalCongestionLevel: TVideoCongestionLevel;
+    ReceiverStarvedPacingActive: Boolean;
     CongestionTransitions: QWord;
     MaximumPendingBytes: QWord;
+    SmoothedCompletionBytesPerSecond: QWord;
+    EstimatedTransportQueueDelayMilliseconds: QWord;
+    MaximumEstimatedTransportQueueDelayMilliseconds: QWord;
+    TargetFrameIntervalMilliseconds: Cardinal;
+    QueueBudget: TVideoQueueBudget;
   end;
 
   TVideoBitrateAdaptationStatistics = record
@@ -72,6 +95,8 @@ type
     MaximumBitrateBitsPerSecond: Cardinal;
     Reductions: QWord;
     Recoveries: QWord;
+    CooldownSuppressions: QWord;
+    LastChangeTimestampMilliseconds: QWord;
   end;
 
   TVideoBitrateAdaptationController = class
@@ -79,16 +104,29 @@ type
     FClearSamples: Cardinal;
     FCurrentBitrateBitsPerSecond: Cardinal;
     FElevatedSamples: Cardinal;
+    FDropSamples: Cardinal;
+    FCooldownMilliseconds: QWord;
+    FReductionCooldownMilliseconds: QWord;
+    FCooldownSuppressions: QWord;
+    FHasChanged: Boolean;
+    FLastChangeTimestampMilliseconds: QWord;
     FMinimumBitrateBitsPerSecond: Cardinal;
     FMaximumBitrateBitsPerSecond: Cardinal;
     FReductions: QWord;
     FRecoveries: QWord;
   public
     constructor Create(AMaximumBitrateBitsPerSecond: Cardinal;
-      AMinimumBitrateBitsPerSecond: Cardinal = 0);
+      AMinimumBitrateBitsPerSecond: Cardinal = 0;
+      ACooldownMilliseconds: QWord = 20000);
     function Observe(ALevel: TVideoCongestionLevel;
       ADroppedFramesSinceLastSample: QWord; out ANewBitrateBitsPerSecond:
-      Cardinal): Boolean;
+      Cardinal): Boolean; overload;
+    function Observe(ALevel: TVideoCongestionLevel;
+      ADroppedFramesSinceLastSample: QWord; AAllowRecovery: Boolean;
+      out ANewBitrateBitsPerSecond: Cardinal): Boolean; overload;
+    function ObserveAt(ALevel: TVideoCongestionLevel;
+      ADroppedFramesSinceLastSample: QWord; AAllowRecovery: Boolean;
+      ANowMilliseconds: QWord; out ANewBitrateBitsPerSecond: Cardinal): Boolean;
     function Statistics: TVideoBitrateAdaptationStatistics;
   end;
 
@@ -120,7 +158,10 @@ type
     constructor Create(AMaximumWidth, AMaximumHeight,
       AMaximumBitrateBitsPerSecond: Cardinal);
     function Observe(ACurrentBitrateBitsPerSecond: Cardinal;
-      out AMaximumWidth, AMaximumHeight: Cardinal): Boolean;
+      out AMaximumWidth, AMaximumHeight: Cardinal): Boolean; overload;
+    function Observe(ACurrentBitrateBitsPerSecond: Cardinal;
+      AAllowReduction: Boolean; out AMaximumWidth,
+      AMaximumHeight: Cardinal): Boolean; overload;
     function Statistics: TVideoResolutionAdaptationStatistics;
   end;
 
@@ -139,7 +180,17 @@ type
     FMaximumSilenceMilliseconds: Cardinal;
     FOutput: ICaptureFrameSink;
     FPendingBytes: TVideoPendingBytesFunction;
+    FTransportStatistics: TVideoTransportStatisticsFunction;
+    FPreviousTransportStatistics: TVideoTransportSendStatistics;
+    FPreviousTransportStatisticsValid: Boolean;
+    FSmoothedCompletionBytesPerSecond: QWord;
+    FCongestionCandidateLevel: TVideoCongestionLevel;
+    FCongestionCandidateSinceTick: QWord;
+    FCurrentPacingIntervalMilliseconds: Cardinal;
     FCongestionLevel: TVideoCongestionLevel;
+    FExternalCongestionLevel: TVideoCongestionLevel;
+    FExternalClearSamples: Cardinal;
+    FExternalSevereSamples: Cardinal;
     FCongestionClearPendingBytes: QWord;
     FCongestionElevatedPendingBytes: QWord;
     FCongestionSeverePendingBytes: QWord;
@@ -160,12 +211,18 @@ type
       APendingBytes: TVideoPendingBytesFunction = nil;
       ACongestionClearPendingBytes: QWord = 32768;
       ACongestionElevatedPendingBytes: QWord = 65536;
-      ACongestionSeverePendingBytes: QWord = 114688);
+      ACongestionSeverePendingBytes: QWord = 114688;
+      ATransportStatistics: TVideoTransportStatisticsFunction = nil);
     destructor Destroy; override;
     procedure CaptureStarted;
     procedure CaptureStopping;
     procedure ConsumeFrame(const AFrame: TCaptureFrame);
     procedure RequestRefreshFrame;
+    procedure SetExternalCongestionLevel(ALevel: TVideoCongestionLevel);
+    { Rescales the congestion watermarks to the latency budget of the current
+      target bitrate. Without this the watermarks keep the byte size they had
+      at the original bitrate and tolerate progressively longer queues. }
+    procedure SetTargetBitrateBitsPerSecond(ABitrateBitsPerSecond: Cardinal);
     function RecommendedFrameIntervalMilliseconds: Cardinal;
     function Statistics: TVideoChangeStatistics;
   end;
@@ -184,6 +241,8 @@ type
     BitrateReconfigurations: QWord;
     KeyFrameRequests: QWord;
     KeyFrameReconfigurations: QWord;
+    DynamicKeyFrames: QWord;
+    DynamicBitrateChanges: QWord;
     ResolutionReconfigurations: QWord;
   end;
 
@@ -202,6 +261,8 @@ type
     procedure CaptureStarted;
     procedure CaptureStopping;
     procedure ConsumeFrame(const AFrame: TCaptureFrame);
+    { See TDesktopChangeVideoFrameSink.SetTargetBitrateBitsPerSecond. }
+    procedure SetTargetBitrateBitsPerSecond(ABitrateBitsPerSecond: Cardinal);
     function Statistics: TVideoBackpressureStatistics;
   end;
 
@@ -269,16 +330,87 @@ type
 function CalculateVideoRateStatistics(const APrevious, ACurrent:
   TVideoRateSnapshot; out AStatistics: TVideoRateStatistics): Boolean;
 function VideoCongestionLevelName(ALevel: TVideoCongestionLevel): string;
+function VideoReceiverCongestionLevel(ADisplayQueueMilliseconds,
+  ADecodedFramesPerSecondTenths, ADisplayedFramesPerSecondTenths,
+  AStaleFramesReplaced, ACpuPercentTenths: QWord): TVideoCongestionLevel;
+function VideoBitrateCongestionLevel(ANetworkLevel,
+  ASenderLevel: TVideoCongestionLevel): TVideoCongestionLevel;
+function ShouldReduceVideoResolution(ANetworkLevel,
+  AReceiverLevel: TVideoCongestionLevel): Boolean;
 function VideoResolutionAdaptationLevelName(
   ALevel: TVideoResolutionAdaptationLevel): string;
 function VideoQualityProfileName(AProfile: TVideoQualityProfile): string;
 function VideoQualityProfileConfiguration(AProfile: TVideoQualityProfile):
   TVideoProfileConfiguration;
+function VideoQueueBudgetBytes(ABitrateBitsPerSecond: Cardinal;
+  ABudgetMilliseconds, AMinimumBytes, AMaximumBytes: QWord): QWord;
+function VideoQueueBudgetForBitrate(
+  ABitrateBitsPerSecond: Cardinal): TVideoQueueBudget;
 
 implementation
 
 const
   VIDEO_DIMENSION_ALIGNMENT = 16;
+  { Latency budgets, in milliseconds of queued video at the current target
+    bitrate. The backpressure budget stays above the severe watermark so the
+    severe level remains reachable before frames start being dropped. }
+  VIDEO_QUEUE_CLEAR_BUDGET_MS = 60;
+  VIDEO_QUEUE_ELEVATED_BUDGET_MS = 120;
+  VIDEO_QUEUE_SEVERE_BUDGET_MS = 200;
+  VIDEO_QUEUE_BACKPRESSURE_BUDGET_MS = 300;
+  { Absolute guards. The minimums keep a single large key frame admissible at
+    low bitrates; the maximums keep the queue bounded at high bitrates. }
+  VIDEO_QUEUE_CLEAR_MINIMUM_BYTES = 16 * 1024;
+  VIDEO_QUEUE_ELEVATED_MINIMUM_BYTES = 32 * 1024;
+  VIDEO_QUEUE_SEVERE_MINIMUM_BYTES = 48 * 1024;
+  VIDEO_QUEUE_BACKPRESSURE_MINIMUM_BYTES = 96 * 1024;
+  VIDEO_QUEUE_CLEAR_MAXIMUM_BYTES = 96 * 1024;
+  VIDEO_QUEUE_ELEVATED_MAXIMUM_BYTES = 192 * 1024;
+  VIDEO_QUEUE_SEVERE_MAXIMUM_BYTES = 320 * 1024;
+  VIDEO_QUEUE_BACKPRESSURE_MAXIMUM_BYTES = 512 * 1024;
+  { A receiver that keeps losing frames cannot be rescued by the 55 ms cap:
+    that is still about 18 FPS, and a machine falling back to software decode
+    of a high-resolution desktop manages appreciably less. This deeper step is
+    reserved for receiver pressure that persists, so a transient burst does
+    not drag capture down. }
+  VIDEO_RECEIVER_STARVED_INTERVAL_MS = 75;
+  VIDEO_RECEIVER_STARVED_SAMPLES = 3;
+
+function VideoQueueBudgetBytes(ABitrateBitsPerSecond: Cardinal;
+  ABudgetMilliseconds, AMinimumBytes, AMaximumBytes: QWord): QWord;
+begin
+  { bytes = bits per second * milliseconds / (8 bits * 1000 milliseconds) }
+  Result := (QWord(ABitrateBitsPerSecond) * ABudgetMilliseconds) div 8000;
+  if Result < AMinimumBytes then
+    Result := AMinimumBytes;
+  if Result > AMaximumBytes then
+    Result := AMaximumBytes;
+end;
+
+function VideoQueueBudgetForBitrate(
+  ABitrateBitsPerSecond: Cardinal): TVideoQueueBudget;
+begin
+  Result.ClearBytes := VideoQueueBudgetBytes(ABitrateBitsPerSecond,
+    VIDEO_QUEUE_CLEAR_BUDGET_MS, VIDEO_QUEUE_CLEAR_MINIMUM_BYTES,
+    VIDEO_QUEUE_CLEAR_MAXIMUM_BYTES);
+  Result.ElevatedBytes := VideoQueueBudgetBytes(ABitrateBitsPerSecond,
+    VIDEO_QUEUE_ELEVATED_BUDGET_MS, VIDEO_QUEUE_ELEVATED_MINIMUM_BYTES,
+    VIDEO_QUEUE_ELEVATED_MAXIMUM_BYTES);
+  Result.SevereBytes := VideoQueueBudgetBytes(ABitrateBitsPerSecond,
+    VIDEO_QUEUE_SEVERE_BUDGET_MS, VIDEO_QUEUE_SEVERE_MINIMUM_BYTES,
+    VIDEO_QUEUE_SEVERE_MAXIMUM_BYTES);
+  Result.BackpressureBytes := VideoQueueBudgetBytes(ABitrateBitsPerSecond,
+    VIDEO_QUEUE_BACKPRESSURE_BUDGET_MS,
+    VIDEO_QUEUE_BACKPRESSURE_MINIMUM_BYTES,
+    VIDEO_QUEUE_BACKPRESSURE_MAXIMUM_BYTES);
+  { The watermarks must stay strictly ordered whatever the clamps did. }
+  if Result.ElevatedBytes <= Result.ClearBytes then
+    Result.ElevatedBytes := Result.ClearBytes + 1;
+  if Result.SevereBytes <= Result.ElevatedBytes then
+    Result.SevereBytes := Result.ElevatedBytes + 1;
+  if Result.BackpressureBytes <= Result.SevereBytes then
+    Result.BackpressureBytes := Result.SevereBytes + 1;
+end;
 
 function ScaledRate(AValue, AScale, AIntervalMilliseconds: QWord): QWord;
 begin
@@ -328,6 +460,54 @@ begin
   end;
 end;
 
+function VideoReceiverCongestionLevel(ADisplayQueueMilliseconds,
+  ADecodedFramesPerSecondTenths, ADisplayedFramesPerSecondTenths,
+  AStaleFramesReplaced, ACpuPercentTenths: QWord): TVideoCongestionLevel;
+begin
+  if (ADisplayQueueMilliseconds >= 500) or
+    (ACpuPercentTenths >= 950) or
+    ((AStaleFramesReplaced >= 15) and
+    (ADecodedFramesPerSecondTenths >= 50) and
+    (ADisplayedFramesPerSecondTenths * 3 <
+    ADecodedFramesPerSecondTenths * 2)) or
+    ((ADecodedFramesPerSecondTenths >= 50) and
+    (ADisplayQueueMilliseconds >= 250) and
+    (ADisplayedFramesPerSecondTenths * 2 <
+    ADecodedFramesPerSecondTenths)) then
+    Result := vclSevere
+  else if (ADisplayQueueMilliseconds >= 250) or
+    (ACpuPercentTenths >= 850) or
+    ((AStaleFramesReplaced >= 5) and
+    (ADecodedFramesPerSecondTenths >= 50) and
+    (ADisplayedFramesPerSecondTenths * 4 <
+    ADecodedFramesPerSecondTenths * 3)) or
+    ((ADecodedFramesPerSecondTenths >= 50) and
+    (ADisplayQueueMilliseconds >= 150) and
+    (ADisplayedFramesPerSecondTenths * 4 <
+    ADecodedFramesPerSecondTenths * 3)) or
+    ((AStaleFramesReplaced >= 5) and
+    (ADisplayQueueMilliseconds >= 100)) then
+    Result := vclElevated
+  else
+    Result := vclClear;
+end;
+
+function VideoBitrateCongestionLevel(ANetworkLevel,
+  ASenderLevel: TVideoCongestionLevel): TVideoCongestionLevel;
+begin
+  if Ord(ANetworkLevel) >= Ord(ASenderLevel) then
+    Result := ANetworkLevel
+  else
+    Result := ASenderLevel;
+end;
+
+function ShouldReduceVideoResolution(ANetworkLevel,
+  AReceiverLevel: TVideoCongestionLevel): Boolean;
+begin
+  Result := (ANetworkLevel = vclSevere) and
+    (AReceiverLevel = vclSevere);
+end;
+
 function VideoResolutionAdaptationLevelName(
   ALevel: TVideoResolutionAdaptationLevel): string;
 begin
@@ -360,27 +540,30 @@ begin
       begin
         Result.MaxWidth := 2560;
         Result.MaxHeight := 1440;
-        Result.FramesPerSecond := 10;
+        Result.FramesPerSecond := 24;
+        Result.IdleFramesPerSecond := 10;
         Result.TargetBitrateBitsPerSecond := 8000000;
       end;
     vqpDataSaver:
       begin
         Result.MaxWidth := 1280;
         Result.MaxHeight := 720;
-        Result.FramesPerSecond := 5;
+        Result.FramesPerSecond := 12;
+        Result.IdleFramesPerSecond := 5;
         Result.TargetBitrateBitsPerSecond := 2000000;
       end;
   else
     Result.MaxWidth := 1920;
     Result.MaxHeight := 1200;
-    Result.FramesPerSecond := 10;
+    Result.FramesPerSecond := 20;
+    Result.IdleFramesPerSecond := 8;
     Result.TargetBitrateBitsPerSecond := 5000000;
   end;
 end;
 
 constructor TVideoBitrateAdaptationController.Create(
   AMaximumBitrateBitsPerSecond: Cardinal;
-  AMinimumBitrateBitsPerSecond: Cardinal);
+  AMinimumBitrateBitsPerSecond: Cardinal; ACooldownMilliseconds: QWord);
 begin
   inherited Create;
   if AMaximumBitrateBitsPerSecond = 0 then
@@ -395,36 +578,58 @@ begin
   FMaximumBitrateBitsPerSecond := AMaximumBitrateBitsPerSecond;
   FMinimumBitrateBitsPerSecond := AMinimumBitrateBitsPerSecond;
   FCurrentBitrateBitsPerSecond := AMaximumBitrateBitsPerSecond;
+  FCooldownMilliseconds := ACooldownMilliseconds;
+  { Reductions must react to a sustained transport burst faster than the
+    recovery path is allowed to climb again. Keep the public cooldown as the
+    conservative recovery interval, while capping repeated reductions at
+    five seconds so a prolonged queue can drain before the next sample. }
+  if ACooldownMilliseconds > 5000 then
+    FReductionCooldownMilliseconds := 5000
+  else
+    FReductionCooldownMilliseconds := ACooldownMilliseconds;
 end;
 
 function TVideoBitrateAdaptationController.Observe(
   ALevel: TVideoCongestionLevel; ADroppedFramesSinceLastSample: QWord;
   out ANewBitrateBitsPerSecond: Cardinal): Boolean;
+begin
+  Result := ObserveAt(ALevel, ADroppedFramesSinceLastSample, True,
+    GetTickCount64, ANewBitrateBitsPerSecond);
+end;
+
+function TVideoBitrateAdaptationController.Observe(
+  ALevel: TVideoCongestionLevel; ADroppedFramesSinceLastSample: QWord;
+  AAllowRecovery: Boolean; out ANewBitrateBitsPerSecond: Cardinal): Boolean;
+begin
+  Result := ObserveAt(ALevel, ADroppedFramesSinceLastSample, AAllowRecovery,
+    GetTickCount64, ANewBitrateBitsPerSecond);
+end;
+
+function TVideoBitrateAdaptationController.ObserveAt(
+  ALevel: TVideoCongestionLevel; ADroppedFramesSinceLastSample: QWord;
+  AAllowRecovery: Boolean; ANowMilliseconds: QWord;
+  out ANewBitrateBitsPerSecond: Cardinal): Boolean;
 var
   Candidate: Cardinal;
   Previous: Cardinal;
   ReduceNow: Boolean;
+  RecoverNow: Boolean;
+  CooldownElapsed: Boolean;
 begin
   Previous := FCurrentBitrateBitsPerSecond;
   ANewBitrateBitsPerSecond := FCurrentBitrateBitsPerSecond;
   ReduceNow := False;
+  RecoverNow := False;
   case ALevel of
     vclClear:
       begin
         FElevatedSamples := 0;
-        Inc(FClearSamples);
-        if (FClearSamples >= 3) and
-          (FCurrentBitrateBitsPerSecond < FMaximumBitrateBitsPerSecond) then
-        begin
-          Candidate := FCurrentBitrateBitsPerSecond +
-            FMaximumBitrateBitsPerSecond div 10;
-          if (Candidate < FCurrentBitrateBitsPerSecond) or
-            (Candidate > FMaximumBitrateBitsPerSecond) then
-            Candidate := FMaximumBitrateBitsPerSecond;
-          FCurrentBitrateBitsPerSecond := Candidate;
+        if AAllowRecovery then
+          Inc(FClearSamples)
+        else
           FClearSamples := 0;
-          Inc(FRecoveries);
-        end;
+        RecoverNow := AAllowRecovery and (FClearSamples >= 6) and
+          (FCurrentBitrateBitsPerSecond < FMaximumBitrateBitsPerSecond);
       end;
     vclElevated:
       begin
@@ -442,8 +647,31 @@ begin
   if ADroppedFramesSinceLastSample > 0 then
   begin
     FClearSamples := 0;
-    FElevatedSamples := 0;
-    ReduceNow := True;
+    Inc(FDropSamples);
+    { A single sizeable burst is actionable, while isolated one-frame drops
+      need two consecutive samples. The reconfiguration cooldown below keeps
+      either case from starting a bitrate oscillation. }
+    ReduceNow := ReduceNow or (ADroppedFramesSinceLastSample >= 4) or
+      (FDropSamples >= 2);
+  end
+  else
+    FDropSamples := 0;
+  if ReduceNow then
+    CooldownElapsed := (not FHasChanged) or
+      (FReductionCooldownMilliseconds = 0) or
+      ((ANowMilliseconds >= FLastChangeTimestampMilliseconds) and
+      (ANowMilliseconds - FLastChangeTimestampMilliseconds >=
+      FReductionCooldownMilliseconds))
+  else
+    CooldownElapsed := (not FHasChanged) or (FCooldownMilliseconds = 0) or
+      ((ANowMilliseconds >= FLastChangeTimestampMilliseconds) and
+      (ANowMilliseconds - FLastChangeTimestampMilliseconds >=
+      FCooldownMilliseconds));
+  if (ReduceNow or RecoverNow) and not CooldownElapsed then
+  begin
+    Inc(FCooldownSuppressions);
+    ANewBitrateBitsPerSecond := FCurrentBitrateBitsPerSecond;
+    Exit(False);
   end;
   if ReduceNow and
     (FCurrentBitrateBitsPerSecond > FMinimumBitrateBitsPerSecond) then
@@ -454,7 +682,23 @@ begin
       Candidate := FMinimumBitrateBitsPerSecond;
     FCurrentBitrateBitsPerSecond := Candidate;
     FElevatedSamples := 0;
+    FClearSamples := 0;
     Inc(FReductions);
+    FHasChanged := True;
+    FLastChangeTimestampMilliseconds := ANowMilliseconds;
+  end
+  else if RecoverNow then
+  begin
+    Candidate := FCurrentBitrateBitsPerSecond +
+      FMaximumBitrateBitsPerSecond div 10;
+    if (Candidate < FCurrentBitrateBitsPerSecond) or
+      (Candidate > FMaximumBitrateBitsPerSecond) then
+      Candidate := FMaximumBitrateBitsPerSecond;
+    FCurrentBitrateBitsPerSecond := Candidate;
+    FClearSamples := 0;
+    Inc(FRecoveries);
+    FHasChanged := True;
+    FLastChangeTimestampMilliseconds := ANowMilliseconds;
   end;
   ANewBitrateBitsPerSecond := FCurrentBitrateBitsPerSecond;
   Result := ANewBitrateBitsPerSecond <> Previous;
@@ -469,6 +713,9 @@ begin
   Result.MaximumBitrateBitsPerSecond := FMaximumBitrateBitsPerSecond;
   Result.Reductions := FReductions;
   Result.Recoveries := FRecoveries;
+  Result.CooldownSuppressions := FCooldownSuppressions;
+  Result.LastChangeTimestampMilliseconds :=
+    FLastChangeTimestampMilliseconds;
 end;
 
 constructor TVideoResolutionAdaptationController.Create(AMaximumWidth,
@@ -517,6 +764,14 @@ end;
 function TVideoResolutionAdaptationController.Observe(
   ACurrentBitrateBitsPerSecond: Cardinal; out AMaximumWidth,
   AMaximumHeight: Cardinal): Boolean;
+begin
+  Result := Observe(ACurrentBitrateBitsPerSecond, True, AMaximumWidth,
+    AMaximumHeight);
+end;
+
+function TVideoResolutionAdaptationController.Observe(
+  ACurrentBitrateBitsPerSecond: Cardinal; AAllowReduction: Boolean;
+  out AMaximumWidth, AMaximumHeight: Cardinal): Boolean;
 var
   NewLevel: TVideoResolutionAdaptationLevel;
   RatioPercent: QWord;
@@ -526,9 +781,9 @@ begin
   NewLevel := FCurrentLevel;
   case FCurrentLevel of
     vralFull:
-      if RatioPercent <= 35 then
+      if AAllowReduction and (RatioPercent <= 35) then
         NewLevel := vralMinimum
-      else if RatioPercent <= 60 then
+      else if AAllowReduction and (RatioPercent <= 60) then
         NewLevel := vralReduced;
     vralReduced:
       if RatioPercent <= 35 then
@@ -568,7 +823,8 @@ constructor TDesktopChangeVideoFrameSink.Create(
   AIdleAfterMilliseconds: Cardinal; APendingBytes: TVideoPendingBytesFunction;
   ACongestionClearPendingBytes: QWord;
   ACongestionElevatedPendingBytes: QWord;
-  ACongestionSeverePendingBytes: QWord);
+  ACongestionSeverePendingBytes: QWord;
+  ATransportStatistics: TVideoTransportStatisticsFunction);
 begin
   inherited Create;
   if not Assigned(AOutput) then
@@ -597,11 +853,18 @@ begin
     (1000 + AIdleFramesPerSecond - 1) div AIdleFramesPerSecond;
   FIdleAfterMilliseconds := AIdleAfterMilliseconds;
   FPendingBytes := APendingBytes;
+  FTransportStatistics := ATransportStatistics;
   FCongestionClearPendingBytes := ACongestionClearPendingBytes;
   FCongestionElevatedPendingBytes := ACongestionElevatedPendingBytes;
   FCongestionSeverePendingBytes := ACongestionSeverePendingBytes;
   FStatistics.RecommendedFrameIntervalMilliseconds :=
     FActiveFrameIntervalMilliseconds;
+  FStatistics.TargetFrameIntervalMilliseconds :=
+    FActiveFrameIntervalMilliseconds;
+  FCurrentPacingIntervalMilliseconds := FActiveFrameIntervalMilliseconds;
+  FStatistics.QueueBudget.ClearBytes := ACongestionClearPendingBytes;
+  FStatistics.QueueBudget.ElevatedBytes := ACongestionElevatedPendingBytes;
+  FStatistics.QueueBudget.SevereBytes := ACongestionSeverePendingBytes;
 end;
 
 destructor TDesktopChangeVideoFrameSink.Destroy;
@@ -615,6 +878,10 @@ end;
 function TDesktopChangeVideoFrameSink.FrameMatchesPrevious(
   const AFrame: TCaptureFrame): Boolean;
 begin
+  { Desktop Duplication emits a surface only after DXGI reports desktop
+    activity. Avoid forcing a GPU readback merely to repeat byte comparison. }
+  if Assigned(AFrame.Surface) then
+    Exit(False);
   Result := FHasPreviousFrame and
     (AFrame.Width = FPreviousWidth) and
     (AFrame.Height = FPreviousHeight) and
@@ -629,6 +896,12 @@ end;
 procedure TDesktopChangeVideoFrameSink.RememberFrame(
   const AFrame: TCaptureFrame);
 begin
+  if Assigned(AFrame.Surface) then
+  begin
+    FPreviousPixels := nil;
+    FHasPreviousFrame := False;
+    Exit;
+  end;
   FPreviousWidth := AFrame.Width;
   FPreviousHeight := AFrame.Height;
   FPreviousStride := AFrame.Stride;
@@ -648,6 +921,13 @@ begin
     FStatistics.IdlePacingActive := False;
     FStatistics.RecommendedFrameIntervalMilliseconds :=
       FActiveFrameIntervalMilliseconds;
+    FStatistics.TargetFrameIntervalMilliseconds :=
+      FActiveFrameIntervalMilliseconds;
+    FCurrentPacingIntervalMilliseconds := FActiveFrameIntervalMilliseconds;
+    FPreviousTransportStatisticsValid := False;
+    FSmoothedCompletionBytesPerSecond := 0;
+    FCongestionCandidateLevel := vclClear;
+    FCongestionCandidateSinceTick := 0;
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -711,20 +991,99 @@ begin
   end;
 end;
 
+procedure TDesktopChangeVideoFrameSink.SetExternalCongestionLevel(
+  ALevel: TVideoCongestionLevel);
+begin
+  EnterCriticalSection(FLock);
+  try
+    if ALevel = vclClear then
+    begin
+      if FExternalCongestionLevel <> vclClear then
+      begin
+        Inc(FExternalClearSamples);
+        if FExternalClearSamples >= 3 then
+        begin
+          FExternalCongestionLevel := vclClear;
+          FExternalClearSamples := 0;
+        end;
+      end
+      else
+        FExternalClearSamples := 0;
+    end
+    else
+    begin
+      FExternalCongestionLevel := ALevel;
+      FExternalClearSamples := 0;
+      if ALevel = vclSevere then
+        Inc(FExternalSevereSamples)
+      else
+        FExternalSevereSamples := 0;
+    end;
+    if FExternalCongestionLevel <> vclSevere then
+      FExternalSevereSamples := 0;
+    FStatistics.ExternalCongestionLevel := FExternalCongestionLevel;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TDesktopChangeVideoFrameSink.SetTargetBitrateBitsPerSecond(
+  ABitrateBitsPerSecond: Cardinal);
+var
+  Budget: TVideoQueueBudget;
+begin
+  if ABitrateBitsPerSecond = 0 then
+    Exit;
+  Budget := VideoQueueBudgetForBitrate(ABitrateBitsPerSecond);
+  EnterCriticalSection(FLock);
+  try
+    FCongestionClearPendingBytes := Budget.ClearBytes;
+    FCongestionElevatedPendingBytes := Budget.ElevatedBytes;
+    FCongestionSeverePendingBytes := Budget.SevereBytes;
+    FStatistics.QueueBudget := Budget;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
 function TDesktopChangeVideoFrameSink.RecommendedFrameIntervalMilliseconds:
   Cardinal;
 var
+  CandidateCongestionLevel: TVideoCongestionLevel;
+  CandidateDwellMilliseconds: QWord;
+  CompletionBytesDelta: QWord;
+  CompletionBytesPerSecond: QWord;
   CongestionInterval: Cardinal;
+  EffectiveCongestionLevel: TVideoCongestionLevel;
+  EstimatedQueueDelayMilliseconds: QWord;
+  IdealSendBufferBytes: QWord;
   Idle: Boolean;
   NowTick: QWord;
   PendingBytes: QWord;
   PreviousCongestionLevel: TVideoCongestionLevel;
+  SeverePacingRequired: Boolean;
+  TargetInterval: Cardinal;
+  TransportIntervalMilliseconds: QWord;
+  TransportStatistics: TVideoTransportSendStatistics;
 begin
-  NowTick := GetTickCount64;
-  if Assigned(FPendingBytes) then
-    PendingBytes := FPendingBytes()
+  TransportStatistics := Default(TVideoTransportSendStatistics);
+  IdealSendBufferBytes := 0;
+  if Assigned(FTransportStatistics) then
+  begin
+    TransportStatistics := FTransportStatistics();
+    NowTick := TransportStatistics.TimestampMilliseconds;
+    PendingBytes := TransportStatistics.PendingBytes;
+  end
   else
-    PendingBytes := 0;
+  begin
+    NowTick := GetTickCount64;
+    if Assigned(FPendingBytes) then
+      PendingBytes := FPendingBytes()
+    else
+      PendingBytes := 0;
+  end;
+  if NowTick = 0 then
+    NowTick := GetTickCount64;
   EnterCriticalSection(FLock);
   try
     Idle := (FLastChangedTick > 0) and (NowTick >= FLastChangedTick) and
@@ -733,6 +1092,9 @@ begin
     begin
       FIdlePacingActive := Idle;
       Inc(FStatistics.PacingTransitions);
+      if not Idle then
+        FCurrentPacingIntervalMilliseconds :=
+          FActiveFrameIntervalMilliseconds;
     end;
     FStatistics.IdlePacingActive := Idle;
     if Idle then
@@ -740,37 +1102,153 @@ begin
     else
       Result := FActiveFrameIntervalMilliseconds;
     PreviousCongestionLevel := FCongestionLevel;
-    case FCongestionLevel of
-      vclClear:
-        if PendingBytes >= FCongestionSeverePendingBytes then
-          FCongestionLevel := vclSevere
-        else if PendingBytes >= FCongestionElevatedPendingBytes then
-          FCongestionLevel := vclElevated;
-      vclElevated:
-        if PendingBytes >= FCongestionSeverePendingBytes then
-          FCongestionLevel := vclSevere
-        else if PendingBytes < FCongestionClearPendingBytes then
-          FCongestionLevel := vclClear;
-      vclSevere:
-        if PendingBytes < FCongestionClearPendingBytes then
-          FCongestionLevel := vclClear
-        else if PendingBytes < FCongestionElevatedPendingBytes then
-          FCongestionLevel := vclElevated;
-    end;
+    EstimatedQueueDelayMilliseconds := 0;
+    if Assigned(FTransportStatistics) then
+    begin
+      if FPreviousTransportStatisticsValid and
+        (TransportStatistics.TimestampMilliseconds >
+        FPreviousTransportStatistics.TimestampMilliseconds) and
+        (TransportStatistics.CompletedBytes >=
+        FPreviousTransportStatistics.CompletedBytes) then
+      begin
+        TransportIntervalMilliseconds :=
+          TransportStatistics.TimestampMilliseconds -
+          FPreviousTransportStatistics.TimestampMilliseconds;
+        CompletionBytesDelta := TransportStatistics.CompletedBytes -
+          FPreviousTransportStatistics.CompletedBytes;
+        CompletionBytesPerSecond := CompletionBytesDelta * 1000 div
+          TransportIntervalMilliseconds;
+        if CompletionBytesPerSecond > 0 then
+        begin
+          if FSmoothedCompletionBytesPerSecond = 0 then
+            FSmoothedCompletionBytesPerSecond := CompletionBytesPerSecond
+          else
+            FSmoothedCompletionBytesPerSecond :=
+              (FSmoothedCompletionBytesPerSecond * 3 +
+              CompletionBytesPerSecond) div 4;
+        end;
+      end;
+      FPreviousTransportStatistics := TransportStatistics;
+      FPreviousTransportStatisticsValid := True;
+      IdealSendBufferBytes := TransportStatistics.IdealSendBufferBytes;
+      if FSmoothedCompletionBytesPerSecond > 0 then
+        EstimatedQueueDelayMilliseconds := PendingBytes * 1000 div
+          FSmoothedCompletionBytesPerSecond;
+      CandidateCongestionLevel := FCongestionLevel;
+      { In zero-copy mode MsQuic publishes the amount of application data it
+        wants kept pending. Treat one window as elevated pressure and two
+        windows as severe, while retaining the absolute safeguards. }
+      if (((IdealSendBufferBytes > 0) and
+        (PendingBytes >= IdealSendBufferBytes)) and
+        ((IdealSendBufferBytes > High(QWord) div 2) or
+        (PendingBytes >= IdealSendBufferBytes * 2))) or
+        (PendingBytes >= FCongestionSeverePendingBytes) or
+        (EstimatedQueueDelayMilliseconds >= 350) then
+        CandidateCongestionLevel := vclSevere
+      else if ((IdealSendBufferBytes > 0) and
+        (PendingBytes >= IdealSendBufferBytes)) or
+        (PendingBytes >= FCongestionElevatedPendingBytes) or
+        (EstimatedQueueDelayMilliseconds >= 150) then
+        CandidateCongestionLevel := vclElevated
+      else if (PendingBytes < FCongestionClearPendingBytes) and
+        (EstimatedQueueDelayMilliseconds <= 80) then
+        CandidateCongestionLevel := vclClear;
+      if CandidateCongestionLevel <> FCongestionCandidateLevel then
+      begin
+        FCongestionCandidateLevel := CandidateCongestionLevel;
+        FCongestionCandidateSinceTick := NowTick;
+      end;
+      if CandidateCongestionLevel <> FCongestionLevel then
+      begin
+        if Ord(CandidateCongestionLevel) > Ord(FCongestionLevel) then
+          CandidateDwellMilliseconds := 250
+        else
+          CandidateDwellMilliseconds := 750;
+        if (FCongestionCandidateSinceTick > 0) and
+          (NowTick >= FCongestionCandidateSinceTick) and
+          (NowTick - FCongestionCandidateSinceTick >=
+          CandidateDwellMilliseconds) then
+          FCongestionLevel := CandidateCongestionLevel;
+      end;
+    end
+    else
+      case FCongestionLevel of
+        vclClear:
+          if PendingBytes >= FCongestionSeverePendingBytes then
+            FCongestionLevel := vclSevere
+          else if PendingBytes >= FCongestionElevatedPendingBytes then
+            FCongestionLevel := vclElevated;
+        vclElevated:
+          if PendingBytes >= FCongestionSeverePendingBytes then
+            FCongestionLevel := vclSevere
+          else if PendingBytes < FCongestionClearPendingBytes then
+            FCongestionLevel := vclClear;
+        vclSevere:
+          if PendingBytes < FCongestionClearPendingBytes then
+            FCongestionLevel := vclClear
+          else if PendingBytes < FCongestionElevatedPendingBytes then
+            FCongestionLevel := vclElevated;
+      end;
     if FCongestionLevel <> PreviousCongestionLevel then
       Inc(FStatistics.CongestionTransitions);
-    case FCongestionLevel of
-      vclClear: CongestionInterval := 0;
-      vclElevated: CongestionInterval := 200;
-      vclSevere: CongestionInterval := 500;
+    if Ord(FCongestionLevel) >= Ord(FExternalCongestionLevel) then
+      EffectiveCongestionLevel := FCongestionLevel
+    else
+      EffectiveCongestionLevel := FExternalCongestionLevel;
+    { A queue-delay spike is still actionable for bitrate adaptation, but it
+      should not immediately clamp capture to 18 FPS when the actual pending
+      window is modest. Reserve the severe pacing cap for a strong backlog
+      (two ideal windows/the configured severe watermark) or a queue delay
+      that remains at least twice the severe threshold. External severe
+      pressure (receiver or encoder) remains authoritative. }
+    SeverePacingRequired := (FExternalCongestionLevel = vclSevere) or
+      ((EffectiveCongestionLevel = vclSevere) and
+      (((FCongestionSeverePendingBytes > 0) and
+      (PendingBytes >= FCongestionSeverePendingBytes)) or
+      ((IdealSendBufferBytes > 0) and
+      ((IdealSendBufferBytes > High(QWord) div 2) or
+      (PendingBytes >= IdealSendBufferBytes * 2))) or
+      (EstimatedQueueDelayMilliseconds >= 700)));
+    case EffectiveCongestionLevel of
+      vclClear: CongestionInterval := FActiveFrameIntervalMilliseconds;
+      vclElevated: CongestionInterval := 46;
+      vclSevere:
+        if SeverePacingRequired then
+          CongestionInterval := 55
+        else
+          CongestionInterval := 46;
     else
       CongestionInterval := 0;
     end;
-    if CongestionInterval > Result then
-      Result := CongestionInterval;
+    FStatistics.ReceiverStarvedPacingActive :=
+      (FExternalCongestionLevel = vclSevere) and
+      (FExternalSevereSamples >= VIDEO_RECEIVER_STARVED_SAMPLES);
+    if FStatistics.ReceiverStarvedPacingActive and
+      (CongestionInterval < VIDEO_RECEIVER_STARVED_INTERVAL_MS) then
+      CongestionInterval := VIDEO_RECEIVER_STARVED_INTERVAL_MS;
+    TargetInterval := Result;
+    if CongestionInterval > TargetInterval then
+      TargetInterval := CongestionInterval;
+    if Idle or not Assigned(FTransportStatistics) then
+      FCurrentPacingIntervalMilliseconds := TargetInterval
+    else if FCurrentPacingIntervalMilliseconds < TargetInterval then
+      Inc(FCurrentPacingIntervalMilliseconds)
+    else if FCurrentPacingIntervalMilliseconds > TargetInterval then
+      Dec(FCurrentPacingIntervalMilliseconds);
+    Result := FCurrentPacingIntervalMilliseconds;
     if PendingBytes > FStatistics.MaximumPendingBytes then
       FStatistics.MaximumPendingBytes := PendingBytes;
     FStatistics.CongestionLevel := FCongestionLevel;
+    FStatistics.ExternalCongestionLevel := FExternalCongestionLevel;
+    FStatistics.SmoothedCompletionBytesPerSecond :=
+      FSmoothedCompletionBytesPerSecond;
+    FStatistics.EstimatedTransportQueueDelayMilliseconds :=
+      EstimatedQueueDelayMilliseconds;
+    if EstimatedQueueDelayMilliseconds >
+      FStatistics.MaximumEstimatedTransportQueueDelayMilliseconds then
+      FStatistics.MaximumEstimatedTransportQueueDelayMilliseconds :=
+        EstimatedQueueDelayMilliseconds;
+    FStatistics.TargetFrameIntervalMilliseconds := TargetInterval;
     FStatistics.RecommendedFrameIntervalMilliseconds := Result;
   finally
     LeaveCriticalSection(FLock);
@@ -803,6 +1281,7 @@ begin
   FOutput := AOutput;
   FPendingBytes := APendingBytes;
   FMaximumPendingBytes := AMaximumPendingBytes;
+  FStatistics.PendingBytesBudget := AMaximumPendingBytes;
 end;
 
 destructor TBackpressureVideoFrameSink.Destroy;
@@ -851,6 +1330,23 @@ begin
   FOutput.ConsumeFrame(AFrame);
 end;
 
+procedure TBackpressureVideoFrameSink.SetTargetBitrateBitsPerSecond(
+  ABitrateBitsPerSecond: Cardinal);
+var
+  Budget: TVideoQueueBudget;
+begin
+  if ABitrateBitsPerSecond = 0 then
+    Exit;
+  Budget := VideoQueueBudgetForBitrate(ABitrateBitsPerSecond);
+  EnterCriticalSection(FLock);
+  try
+    FMaximumPendingBytes := Budget.BackpressureBytes;
+    FStatistics.PendingBytesBudget := Budget.BackpressureBytes;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
 function TBackpressureVideoFrameSink.Statistics:
   TVideoBackpressureStatistics;
 begin
@@ -866,18 +1362,37 @@ procedure PrepareEncoderFrame(const ASource: TCaptureFrame;
   AMaximumWidth, AMaximumHeight: Cardinal; out ADestination: TCaptureFrame;
   out AUsesDestination: Boolean);
 var
+  Channel: Integer;
   DestinationOffset: QWord;
-  SourceOffset: QWord;
-  SourceX: Cardinal;
-  SourceY: Cardinal;
+  InverseXWeight: QWord;
+  InverseYWeight: QWord;
+  SourceBottomLeftOffset: QWord;
+  SourceBottomRightOffset: QWord;
+  SourceTopLeftOffset: QWord;
+  SourceTopRightOffset: QWord;
+  SourceFrame: TCaptureFrame;
+  SourceWasMaterialized: Boolean;
   TargetHeight: Cardinal;
   TargetWidth: Cardinal;
+  WeightBottomLeft: QWord;
+  WeightBottomRight: QWord;
+  WeightedValue: QWord;
+  WeightTopLeft: QWord;
+  WeightTopRight: QWord;
   X: Cardinal;
+  XFixed: QWord;
+  XLeft: Cardinal;
+  XRight: Cardinal;
+  XWeight: QWord;
   Y: Cardinal;
+  YBottom: Cardinal;
+  YFixed: QWord;
+  YTop: Cardinal;
+  YWeight: QWord;
 begin
   if (ASource.Width = 0) or (ASource.Height = 0) or
     (ASource.Stride < ASource.Width * 4) or
-    (Length(ASource.Pixels) < QWord(ASource.Stride) * ASource.Height) then
+    not CaptureFrameHasStorage(ASource) then
     raise EVideoEncoder.Create('Captured BGRA frame geometry is invalid');
   TargetWidth := ASource.Width;
   TargetHeight := ASource.Height;
@@ -902,6 +1417,17 @@ begin
     (TargetHeight <> ASource.Height);
   if not AUsesDestination then
     Exit;
+  SourceFrame := ASource;
+  SourceWasMaterialized := Length(SourceFrame.Pixels) = 0;
+  if SourceWasMaterialized then
+    MaterializeCaptureFrame(SourceFrame);
+  if Length(SourceFrame.Pixels) <
+    QWord(SourceFrame.Stride) * SourceFrame.Height then
+  begin
+    if SourceWasMaterialized then
+      ClearCaptureFrame(SourceFrame);
+    raise EVideoEncoder.Create('Captured BGRA frame pixels are truncated');
+  end;
   ADestination := Default(TCaptureFrame);
   ADestination.Width := TargetWidth;
   ADestination.Height := TargetHeight;
@@ -910,17 +1436,59 @@ begin
   ADestination.TimestampMilliseconds := ASource.TimestampMilliseconds;
   SetLength(ADestination.Pixels,
     QWord(ADestination.Stride) * ADestination.Height);
-  for Y := 0 to TargetHeight - 1 do
-  begin
-    SourceY := Cardinal((QWord(Y) * ASource.Height) div TargetHeight);
+  try
+    for Y := 0 to TargetHeight - 1 do
+    begin
+    YFixed := ((QWord(Y) * (SourceFrame.Height - 1)) shl 16) div
+      (TargetHeight - 1);
+    YTop := Cardinal(YFixed shr 16);
+    YBottom := YTop + 1;
+    if YBottom >= SourceFrame.Height then
+      YBottom := SourceFrame.Height - 1;
+    YWeight := YFixed and $FFFF;
+    InverseYWeight := $10000 - YWeight;
     for X := 0 to TargetWidth - 1 do
     begin
-      SourceX := Cardinal((QWord(X) * ASource.Width) div TargetWidth);
-      SourceOffset := QWord(SourceY) * ASource.Stride + QWord(SourceX) * 4;
+      XFixed := ((QWord(X) * (SourceFrame.Width - 1)) shl 16) div
+        (TargetWidth - 1);
+      XLeft := Cardinal(XFixed shr 16);
+      XRight := XLeft + 1;
+      if XRight >= SourceFrame.Width then
+        XRight := SourceFrame.Width - 1;
+      XWeight := XFixed and $FFFF;
+      InverseXWeight := $10000 - XWeight;
+      WeightTopLeft := InverseXWeight * InverseYWeight;
+      WeightTopRight := XWeight * InverseYWeight;
+      WeightBottomLeft := InverseXWeight * YWeight;
+      WeightBottomRight := XWeight * YWeight;
+      SourceTopLeftOffset := QWord(YTop) * SourceFrame.Stride +
+        QWord(XLeft) * 4;
+      SourceTopRightOffset := QWord(YTop) * SourceFrame.Stride +
+        QWord(XRight) * 4;
+      SourceBottomLeftOffset := QWord(YBottom) * SourceFrame.Stride +
+        QWord(XLeft) * 4;
+      SourceBottomRightOffset := QWord(YBottom) * SourceFrame.Stride +
+        QWord(XRight) * 4;
       DestinationOffset := QWord(Y) * ADestination.Stride + QWord(X) * 4;
-      Move(ASource.Pixels[SourceOffset],
-        ADestination.Pixels[DestinationOffset], 4);
+      for Channel := 0 to 3 do
+      begin
+        WeightedValue :=
+          QWord(SourceFrame.Pixels[SourceTopLeftOffset + Channel]) *
+          WeightTopLeft +
+          QWord(SourceFrame.Pixels[SourceTopRightOffset + Channel]) *
+          WeightTopRight +
+          QWord(SourceFrame.Pixels[SourceBottomLeftOffset + Channel]) *
+          WeightBottomLeft +
+          QWord(SourceFrame.Pixels[SourceBottomRightOffset + Channel]) *
+          WeightBottomRight;
+        ADestination.Pixels[DestinationOffset + Channel] :=
+          Byte((WeightedValue + (QWord(1) shl 31)) shr 32);
+      end;
+      end;
     end;
+  finally
+    if SourceWasMaterialized then
+      ClearCaptureFrame(SourceFrame);
   end;
 end;
 
@@ -1105,6 +1673,8 @@ procedure TAdaptiveVideoEncodingPipeline.ConsumeFrame(
 var
   Configuration: TVideoEncoderConfiguration;
   EncoderFrame: TCaptureFrame;
+  BitrateControl: IVideoEncoderBitrateControl;
+  KeyFrameControl: IVideoEncoderKeyFrameControl;
   KeyFrameRequested: Boolean;
   RequestedMaximumHeight: Cardinal;
   RequestedMaximumWidth: Cardinal;
@@ -1131,9 +1701,38 @@ begin
   PrepareEncoderFrame(AFrame, RequestedMaximumWidth,
     RequestedMaximumHeight, EncoderFrame, UsesPreparedFrame);
   try
+    { Like a key frame, a bitrate change is a rate-control adjustment. Ask the
+      encoder to apply it in place and only rebuild when the platform cannot,
+      because the rebuild stalls capture and forces a fresh sequence header. }
     WasBitrateReconfiguration := FConfigured and
       (RequestedTargetBitrate <> FTargetBitrateBitsPerSecond);
-    WasKeyFrameReconfiguration := FConfigured and KeyFrameRequested;
+    if WasBitrateReconfiguration and
+      Supports(FEncoder, IVideoEncoderBitrateControl, BitrateControl) and
+      BitrateControl.SetTargetBitrate(RequestedTargetBitrate) then
+    begin
+      WasBitrateReconfiguration := False;
+      Inc(FStatistics.DynamicBitrateChanges);
+      EnterCriticalSection(FLock);
+      try
+        FStatistics.TargetBitrateBitsPerSecond := RequestedTargetBitrate;
+      finally
+        LeaveCriticalSection(FLock);
+      end;
+    end;
+    { A key frame is an ordinary encoder operation. Ask the encoder to arm one
+      for the next input frame and only fall back to rebuilding the transform
+      when the platform cannot do it dynamically: the rebuild joins the
+      encoder worker and reinitialises the MFT, stalling capture for hundreds
+      of milliseconds and starving the latest-frame worker. }
+    WasKeyFrameReconfiguration := False;
+    if FConfigured and KeyFrameRequested then
+    begin
+      if Supports(FEncoder, IVideoEncoderKeyFrameControl, KeyFrameControl) and
+        KeyFrameControl.RequestKeyFrame then
+        Inc(FStatistics.DynamicKeyFrames)
+      else
+        WasKeyFrameReconfiguration := True;
+    end;
     WasResolutionReconfiguration := FConfigured and
       ((RequestedMaximumWidth <> FMaximumWidth) or
       (RequestedMaximumHeight <> FMaximumHeight));

@@ -14,6 +14,16 @@ type
     vpfBgra32
   );
 
+  { Platform-neutral ownership for a decoded frame which remains on the GPU.
+    Platform units may expose a private access interface in addition to this
+    one. Materialize is the compatibility path used only if accelerated
+    presentation is unavailable. }
+  IDecodedVideoFrameSurface = interface
+    ['{B7B59C07-71D8-4D6A-A112-CB4F8671DCA3}']
+    function BackendName: string;
+    procedure Materialize(out APixels: TBytes; out AStride: Cardinal);
+  end;
+
   TDecodedVideoFrame = record
     PixelFormat: TVideoPixelFormat;
     Width: Cardinal;
@@ -21,6 +31,7 @@ type
     Stride: Cardinal;
     TimestampMilliseconds: QWord;
     Pixels: TBytes;
+    Surface: IDecodedVideoFrameSurface;
   end;
 
   IDecodedVideoFrameSink = interface
@@ -60,6 +71,13 @@ var
 begin
   if (AFrame.Width = 0) or (AFrame.Height = 0) then
     raise EVideoDecoder.Create('Decoded video dimensions must be non-zero');
+  if Assigned(AFrame.Surface) then
+  begin
+    if Length(AFrame.Pixels) <> 0 then
+      raise EVideoDecoder.Create(
+        'Decoded video frame cannot contain both pixels and a GPU surface');
+    Exit;
+  end;
   MinimumStride := QWord(AFrame.Width) * 4;
   if AFrame.Stride < MinimumStride then
     raise EVideoDecoder.Create('Decoded BGRA stride is too small');

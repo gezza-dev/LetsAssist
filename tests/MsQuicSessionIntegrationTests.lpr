@@ -51,6 +51,8 @@ type
     procedure SessionClipboardTextReceived(const AText: UTF8String);
     procedure SessionRemoteCursorStateReceived(
       const AState: TRemoteCursorState);
+    procedure SessionVideoReceiverFeedbackReceived(
+      const AFeedback: TVideoReceiverFeedback);
     procedure ResetIdle;
     procedure WaitConsentRequest;
     procedure WaitControlGranted;
@@ -90,6 +92,7 @@ type
     FConfigured: Boolean;
     FDrained: Boolean;
     FPacket: TEncodedVideoPacket;
+    FPacketCount: Cardinal;
   public
     destructor Destroy; override;
     function DecoderName: string;
@@ -143,6 +146,12 @@ procedure TTestSessionObserver.SessionRemoteCursorStateReceived(
   const AState: TRemoteCursorState);
 begin
   { The focused cursor path is covered by session tests. }
+end;
+
+procedure TTestSessionObserver.SessionVideoReceiverFeedbackReceived(
+  const AFeedback: TVideoReceiverFeedback);
+begin
+  { The focused feedback path is covered by session tests. }
 end;
 
 procedure TTestSessionObserver.WaitClipboardText(
@@ -359,6 +368,7 @@ begin
   ClearEncodedVideoPacket(FPacket);
   FPacket := APacket;
   FPacket.Data := Copy(APacket.Data);
+  Inc(FPacketCount);
 end;
 
 procedure TTestVideoDecoder.Drain(const AFrameSink: IDecodedVideoFrameSink);
@@ -382,10 +392,14 @@ begin
     raise Exception.Create('Framed QUIC video was not configured and drained');
   if (FConfiguration.Width <> 640) or (FConfiguration.Height <> 360) then
     raise Exception.Create('Framed QUIC video configuration mismatch');
-  if not (vpfKeyFrame in FPacket.Flags) or
-    (FPacket.TimestampMilliseconds <> 33) or
+  if (FPacketCount <> 48) or
+    (vpfKeyFrame in FPacket.Flags) or
+    (FPacket.TimestampMilliseconds <> 48 * 33) or
     (FPacket.DurationMilliseconds <> 33) then
-    raise Exception.Create('Framed QUIC video metadata mismatch');
+    raise Exception.CreateFmt(
+      'Framed QUIC video metadata mismatch: packets=%d timestamp=%d duration=%d key=%s',
+      [FPacketCount, FPacket.TimestampMilliseconds, FPacket.DurationMilliseconds,
+       BoolToStr(vpfKeyFrame in FPacket.Flags, True)]);
   if (Length(FPacket.Data) <> Length(AExpectedData)) or
     not CompareMem(@FPacket.Data[0], @AExpectedData[0], Length(AExpectedData)) then
     raise Exception.Create('Framed QUIC video payload mismatch');
@@ -420,8 +434,10 @@ var
   VideoFramePacket: TEncodedVideoPacket;
   VideoFramer: IEncodedVideoPacketSink;
   VideoFramerObject: TVideoPacketFramer;
+  VideoFrameIndex: Integer;
   VideoIndex: Integer;
   VideoWireSink: IVideoWireSink;
+  VideoTransportStatistics: TVideoTransportSendStatistics;
   WaitStarted: QWord;
   Throttled: Boolean;
 begin
@@ -508,14 +524,25 @@ begin
       (LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
       LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE or
       LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
-      LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND) then
+      LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND or
+      LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE or
+      LETSASSIST_CAPABILITY_VIDEO_CODEC_H264) then
       raise Exception.Create('Server capability advertisement mismatch');
     if ClientSession.LocalCapabilities <>
       (LETSASSIST_CAPABILITY_SCREEN_VIEW or
       LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
       LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
-      LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE) then
+      LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE or
+      LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or
+      LETSASSIST_CAPABILITY_VIDEO_CODEC_H264) then
       raise Exception.Create('Client capability advertisement mismatch');
+  { Over a real QUIC connection the two sides must reach the same codec, not
+    merely advertise compatible bits. }
+  if (ServerSession.NegotiatedVideoCodec <> nvcH264) or
+    (ClientSession.NegotiatedVideoCodec <> nvcH264) then
+    raise Exception.Create('Peers did not negotiate H.264 over QUIC');
+  WriteLn('Video codec negotiation: OK (' +
+    NegotiatedVideoCodecName(ServerSession.NegotiatedVideoCodec) + ')');
     if (ServerSession.PeerCapabilities <> ClientSession.LocalCapabilities) or
       (ClientSession.PeerCapabilities <> ServerSession.LocalCapabilities) then
       raise Exception.Create('Peer capability negotiation mismatch');
@@ -564,11 +591,17 @@ begin
       DefaultH264EncoderConfiguration(640, 360, 30, 1000000));
     VideoFramePacket := Default(TEncodedVideoPacket);
     VideoFramePacket.Codec := vcH264;
-    VideoFramePacket.Flags := [vpfKeyFrame];
-    VideoFramePacket.TimestampMilliseconds := 33;
     VideoFramePacket.DurationMilliseconds := 33;
     VideoFramePacket.Data := Copy(VideoData);
-    VideoFramer.ConsumePacket(VideoFramePacket);
+    for VideoFrameIndex := 0 to 47 do
+    begin
+      if VideoFrameIndex = 0 then
+        VideoFramePacket.Flags := [vpfKeyFrame]
+      else
+        VideoFramePacket.Flags := [];
+      VideoFramePacket.TimestampMilliseconds := QWord(VideoFrameIndex + 1) * 33;
+      VideoFramer.ConsumePacket(VideoFramePacket);
+    end;
     VideoEndPacket := Default(TEncodedVideoPacket);
     VideoEndPacket.Codec := vcH264;
     VideoEndPacket.Flags := [vpfEndOfStream];
@@ -579,6 +612,13 @@ begin
       Sleep(1);
     if ServerSession.PendingVideoBytes <> 0 then
       raise Exception.Create('QUIC video pending bytes did not drain');
+    VideoTransportStatistics := ServerSession.VideoTransportSendStatistics;
+    if (VideoTransportStatistics.SubmittedBytes = 0) or
+      (VideoTransportStatistics.CompletedBytes <
+      VideoTransportStatistics.SubmittedBytes) or
+      (VideoTransportStatistics.MaximumPendingBytes = 0) or
+      (VideoTransportStatistics.IdealSendBufferBytes = 0) then
+      raise Exception.Create('QUIC video cumulative send statistics are invalid');
     ServerSession.FinishVideoSend;
     WaitStarted := GetTickCount64;
     while not ClientVideoPipeline.Finished and

@@ -24,7 +24,13 @@ type
   TCaptureWorkerStatistics = record
     State: TCaptureWorkerState;
     BackendName: string;
+    BackendChanges: QWord;
+    CaptureCalls: QWord;
+    LastCaptureCallMilliseconds: QWord;
+    MaximumCaptureCallMilliseconds: QWord;
+    TotalCaptureCallMilliseconds: QWord;
     FramesCaptured: QWord;
+    GpuSurfaceFramesCaptured: QWord;
     FramesUnavailable: QWord;
     CaptureErrors: QWord;
     RecoveryAttempts: QWord;
@@ -71,9 +77,10 @@ type
     procedure IncrementCaptureError(const AMessage: string);
     procedure IncrementFrameCaptured(ATimestampMilliseconds: QWord);
     procedure IncrementFrameUnavailable;
+    procedure RecordCaptureCall(ADurationMilliseconds: QWord);
     function RecommendedFrameIntervalMilliseconds: Cardinal;
     procedure RecoverBackend;
-    procedure SetBackendName(const AName: string);
+    procedure SetBackendName(const AName: string; ACountChange: Boolean);
     procedure SetState(AState: TCaptureWorkerState);
   protected
     procedure Execute; override;
@@ -158,11 +165,31 @@ begin
   end;
 end;
 
-procedure TCaptureWorker.SetBackendName(const AName: string);
+procedure TCaptureWorker.SetBackendName(const AName: string;
+  ACountChange: Boolean);
 begin
   EnterCriticalSection(FLock);
   try
-    FStatistics.BackendName := AName;
+    if FStatistics.BackendName <> AName then
+    begin
+      if ACountChange and (FStatistics.BackendName <> '') then
+        Inc(FStatistics.BackendChanges);
+      FStatistics.BackendName := AName;
+    end;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TCaptureWorker.RecordCaptureCall(ADurationMilliseconds: QWord);
+begin
+  EnterCriticalSection(FLock);
+  try
+    Inc(FStatistics.CaptureCalls);
+    Inc(FStatistics.TotalCaptureCallMilliseconds, ADurationMilliseconds);
+    FStatistics.LastCaptureCallMilliseconds := ADurationMilliseconds;
+    if ADurationMilliseconds > FStatistics.MaximumCaptureCallMilliseconds then
+      FStatistics.MaximumCaptureCallMilliseconds := ADurationMilliseconds;
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -248,11 +275,18 @@ end;
 procedure TCaptureWorker.CaptureOneFrame;
 var
   Captured: Boolean;
+  CaptureStarted: QWord;
   Frame: TCaptureFrame;
 begin
   Frame := Default(TCaptureFrame);
   try
-    Captured := FBackend.CaptureFrame(Frame);
+    CaptureStarted := GetTickCount64;
+    try
+      Captured := FBackend.CaptureFrame(Frame);
+    finally
+      RecordCaptureCall(GetTickCount64 - CaptureStarted);
+      SetBackendName(FBackend.BackendName, True);
+    end;
     if not Captured then
     begin
       IncrementFrameUnavailable;
@@ -264,6 +298,15 @@ begin
       on E: Exception do
         raise ECaptureFrameSink.CreateFmt('Frame sink failed: %s',
           [E.Message]);
+    end;
+    if Assigned(Frame.Surface) then
+    begin
+      EnterCriticalSection(FLock);
+      try
+        Inc(FStatistics.GpuSurfaceFramesCaptured);
+      finally
+        LeaveCriticalSection(FLock);
+      end;
     end;
     IncrementFrameCaptured(Frame.TimestampMilliseconds);
   finally
@@ -283,7 +326,7 @@ begin
   if Terminated then
     Exit;
   FBackend.Start;
-  SetBackendName(FBackend.BackendName);
+  SetBackendName(FBackend.BackendName, True);
   EnterCriticalSection(FLock);
   try
     Inc(FStatistics.RecoveryAttempts);
@@ -306,7 +349,7 @@ begin
   try
     SetState(cwsStarting);
     FBackend.Start;
-    SetBackendName(FBackend.BackendName);
+    SetBackendName(FBackend.BackendName, False);
     if Supports(FFrameSink, ICaptureFrameSinkLifecycle, Lifecycle) then
       Lifecycle.CaptureStarted;
     EnterCriticalSection(FLock);

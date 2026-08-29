@@ -12,6 +12,7 @@ object RemoteSessionForm: TRemoteSessionForm
   OnDeactivate = FormDeactivate
   OnKeyDown = FormKeyDown
   OnKeyUp = FormKeyUp
+  OnResize = FormResize
   Position = poScreenCenter
   ShowInTaskBar = stAlways
   LCLVersion = '3.8.0.0'
@@ -62,20 +63,36 @@ object RemoteSessionForm: TRemoteSessionForm
       TabOrder = 3
     end
   end
-  object ImageRemoteVideo: TImage
+  object PanelVideo: TPanel
     Left = 0
     Height = 640
     Top = 48
     Width = 1120
     Align = alClient
-    Center = True
-    Proportional = True
-    Stretch = True
+    BevelOuter = bvNone
+    Color = clBlack
     OnMouseDown = ImageRemoteVideoMouseDown
     OnMouseLeave = ImageRemoteVideoMouseLeave
     OnMouseMove = ImageRemoteVideoMouseMove
     OnMouseUp = ImageRemoteVideoMouseUp
     OnMouseWheel = ImageRemoteVideoMouseWheel
+    TabOrder = 1
+    object ImageRemoteVideo: TImage
+      Left = 0
+      Height = 640
+      Top = 0
+      Width = 1120
+      Align = alClient
+      AntialiasingMode = amOn
+      Center = True
+      Proportional = True
+      Stretch = True
+      OnMouseDown = ImageRemoteVideoMouseDown
+      OnMouseLeave = ImageRemoteVideoMouseLeave
+      OnMouseMove = ImageRemoteVideoMouseMove
+      OnMouseUp = ImageRemoteVideoMouseUp
+      OnMouseWheel = ImageRemoteVideoMouseWheel
+    end
   end
   object LabelSessionState: TLabel
     Left = 0

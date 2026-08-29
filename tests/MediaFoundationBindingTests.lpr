@@ -80,7 +80,7 @@ begin
   WriteLn('Hardware H.264 encoder streaming readiness: ',
     HardwareEncoderStreamingCount, '/', HardwareEncoderCount,
     ' reached NeedInput');
-  Check(HardwareEncoderOutputCount = HardwareEncoderCount,
+  Check(HardwareEncoderOutputCount >= HardwareEncoderCount,
     'A hardware H.264 encoder produced no synthetic-frame output');
   Check(HardwareEncoderDrainCount = HardwareEncoderCount,
     'A hardware H.264 encoder did not complete its drain contract');

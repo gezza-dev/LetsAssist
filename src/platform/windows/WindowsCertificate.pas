@@ -19,7 +19,11 @@ type
     Password: UTF8String;
   end;
 
-function EnsureLetsAssistCertificate(const ADeviceId: string;
+{ Named by the installation's key identity, not by the nine-digit rendezvous
+  locator. The locator will be assigned by the rendezvous server and may
+  rotate, while this certificate has to exist before any server is reachable
+  so that a peer can still be assisted over the local network. }
+function EnsureLetsAssistCertificate(const AKeyIdentity: string;
   AExportablePrivateKey: Boolean = False): TManagedCertificate;
 function ExportCertificatePkcs12BySha1(
   const ASha1: string): TProtectedCertificateBlob;
@@ -137,18 +141,16 @@ begin
     raise Exception.Create('Managed TLS certificate was not found');
 end;
 
-function DeviceIdDigits(const ADeviceId: string): string;
+function NormalizeKeyIdentity(const AKeyIdentity: string): string;
 var
   Character: Char;
 begin
-  Result := '';
-  for Character in ADeviceId do
-    if Character in ['0'..'9'] then
-      Result := Result + Character
-    else if Character <> ' ' then
-      raise EConvertError.Create('Device ID contains an invalid character');
-  if Length(Result) <> 9 then
-    raise EConvertError.Create('Device ID must contain 9 digits');
+  Result := LowerCase(Trim(AKeyIdentity));
+  if Length(Result) <> 32 then
+    raise EConvertError.Create('Device key identity must contain 32 hexadecimal characters');
+  for Character in Result do
+    if not (Character in ['0'..'9', 'a'..'f']) then
+      raise EConvertError.Create('Device key identity contains an invalid character');
 end;
 
 function CertificateHashHex(ACertificate: PCCERT_CONTEXT;
@@ -362,25 +364,25 @@ begin
   end;
 end;
 
-function EnsureLetsAssistCertificate(const ADeviceId: string;
+function EnsureLetsAssistCertificate(const AKeyIdentity: string;
   AExportablePrivateKey: Boolean): TManagedCertificate;
 var
   Certificate: PCCERT_CONTEXT;
-  Digits: string;
+  Identity: string;
   KeyName: UnicodeString;
   Subject: UnicodeString;
 begin
   Result := Default(TManagedCertificate);
-  Digits := DeviceIdDigits(ADeviceId);
+  Identity := NormalizeKeyIdentity(AKeyIdentity);
   if AExportablePrivateKey then
   begin
-    KeyName := UnicodeString('LetsAssist-' + Digits + '-TLS-OpenSSL');
-    Subject := UnicodeString('CN=LetsAssist OpenSSL ' + ADeviceId);
+    KeyName := UnicodeString('LetsAssist-' + Identity + '-TLS-OpenSSL');
+    Subject := UnicodeString('CN=LetsAssist OpenSSL ' + Identity);
   end
   else
   begin
-    KeyName := UnicodeString('LetsAssist-' + Digits + '-TLS');
-    Subject := UnicodeString('CN=LetsAssist ' + ADeviceId);
+    KeyName := UnicodeString('LetsAssist-' + Identity + '-TLS');
+    Subject := UnicodeString('CN=LetsAssist ' + Identity);
   end;
   Certificate := nil;
   if not FindManagedCertificate(KeyName, Certificate) then

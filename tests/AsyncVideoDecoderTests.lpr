@@ -1,0 +1,605 @@
+program AsyncVideoDecoderTests;
+
+{$mode objfpc}{$H+}
+{$interfaces com}
+
+uses
+  LetsAssistAsyncVideoDecoder,
+  LetsAssistVideoDecoderIntf,
+  LetsAssistVideoEncoderIntf,
+  SysUtils;
+
+type
+  { Records the order in which packets reach the inner decoder and can be told
+    to block, so the queue behaviour under a slow decoder is observable. }
+  TRecordingDecoder = class(TInterfacedObject, IVideoDecoder)
+  private
+    FConfigured: Boolean;
+    FLock: TRTLCriticalSection;
+  public
+    BlockMilliseconds: Cardinal;
+    ConfigureCount: Cardinal;
+    DecodedTimestamps: array of QWord;
+    DrainCount: Cardinal;
+    ResetCount: Cardinal;
+    constructor Create;
+    destructor Destroy; override;
+    function DecoderName: string;
+    procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
+    procedure DecodePacket(const APacket: TEncodedVideoPacket;
+      const AFrameSink: IDecodedVideoFrameSink);
+    procedure Drain(const AFrameSink: IDecodedVideoFrameSink);
+    procedure Reset;
+    function IsConfigured: Boolean;
+    function DecodedCount: Integer;
+    function DecodedTimestampAt(AIndex: Integer): QWord;
+  end;
+
+  TCountingFrameSink = class(TInterfacedObject, IDecodedVideoFrameSink)
+  public
+    Count: Cardinal;
+    procedure ConsumeDecodedFrame(const AFrame: TDecodedVideoFrame);
+  end;
+
+constructor TRecordingDecoder.Create;
+begin
+  inherited Create;
+  InitCriticalSection(FLock);
+end;
+
+destructor TRecordingDecoder.Destroy;
+begin
+  DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+
+function TRecordingDecoder.DecoderName: string;
+begin
+  Result := 'Recording test decoder';
+end;
+
+procedure TRecordingDecoder.Configure(
+  const AConfiguration: TVideoEncoderConfiguration);
+begin
+  EnterCriticalSection(FLock);
+  try
+    Inc(ConfigureCount);
+    FConfigured := True;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TRecordingDecoder.DecodePacket(const APacket: TEncodedVideoPacket;
+  const AFrameSink: IDecodedVideoFrameSink);
+var
+  Delay: Cardinal;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Delay := BlockMilliseconds;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if Delay > 0 then
+    Sleep(Delay);
+  EnterCriticalSection(FLock);
+  try
+    SetLength(DecodedTimestamps, Length(DecodedTimestamps) + 1);
+    DecodedTimestamps[High(DecodedTimestamps)] :=
+      APacket.TimestampMilliseconds;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TRecordingDecoder.Drain(const AFrameSink: IDecodedVideoFrameSink);
+begin
+  EnterCriticalSection(FLock);
+  try
+    Inc(DrainCount);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TRecordingDecoder.Reset;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Inc(ResetCount);
+    FConfigured := False;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+function TRecordingDecoder.IsConfigured: Boolean;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FConfigured;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+function TRecordingDecoder.DecodedCount: Integer;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := Length(DecodedTimestamps);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+function TRecordingDecoder.DecodedTimestampAt(AIndex: Integer): QWord;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := DecodedTimestamps[AIndex];
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TCountingFrameSink.ConsumeDecodedFrame(
+  const AFrame: TDecodedVideoFrame);
+begin
+  Inc(Count);
+end;
+
+procedure Check(ACondition: Boolean; const AMessage: string);
+begin
+  if not ACondition then
+    raise Exception.Create(AMessage);
+end;
+
+function MakePacket(ATimestamp: QWord; AKeyFrame: Boolean;
+  AByteCount: Integer = 64): TEncodedVideoPacket;
+begin
+  Result := Default(TEncodedVideoPacket);
+  Result.Codec := vcH264;
+  Result.TimestampMilliseconds := ATimestamp;
+  Result.DurationMilliseconds := 40;
+  if AKeyFrame then
+    Include(Result.Flags, vpfKeyFrame);
+  SetLength(Result.Data, AByteCount);
+  FillChar(Result.Data[0], AByteCount, Byte(ATimestamp and $FF));
+end;
+
+function DefaultConfiguration: TVideoEncoderConfiguration;
+begin
+  Result := DefaultH264EncoderConfiguration(640, 480, 24, 2000000);
+end;
+
+procedure WaitForDecodedCount(const ADecoder: TRecordingDecoder;
+  AExpected: Integer; const AMessage: string);
+var
+  Deadline: QWord;
+begin
+  Deadline := GetTickCount64 + 5000;
+  while (ADecoder.DecodedCount < AExpected) and
+    (GetTickCount64 < Deadline) do
+    Sleep(5);
+  Check(ADecoder.DecodedCount >= AExpected, AMessage);
+end;
+
+{ The receive callback must not carry the decode cost: MsQuic releases the
+  peer's flow-control window only when the callback returns. }
+procedure TestDecodeDoesNotBlockCaller;
+var
+  Async: TAsyncVideoDecoder;
+  AsyncInterface: IVideoDecoder;
+  Elapsed: QWord;
+  Inner: TRecordingDecoder;
+  InnerInterface: IVideoDecoder;
+  Packet: TEncodedVideoPacket;
+  Sink: TCountingFrameSink;
+  SinkInterface: IDecodedVideoFrameSink;
+  StartTick: QWord;
+begin
+  Inner := TRecordingDecoder.Create;
+  InnerInterface := Inner;
+  Inner.BlockMilliseconds := 300;
+  Sink := TCountingFrameSink.Create;
+  SinkInterface := Sink;
+  Async := TAsyncVideoDecoder.Create(InnerInterface);
+  AsyncInterface := Async;
+  Packet := MakePacket(100, True);
+  try
+    AsyncInterface.Configure(DefaultConfiguration);
+    StartTick := GetTickCount64;
+    AsyncInterface.DecodePacket(Packet, SinkInterface);
+    Elapsed := GetTickCount64 - StartTick;
+    Check(Elapsed < 150,
+      'Asynchronous decode blocked the calling thread for ' +
+      IntToStr(Elapsed) + ' ms');
+    WaitForDecodedCount(Inner, 1,
+      'Asynchronous decode never reached the inner decoder');
+  finally
+    ClearEncodedVideoPacket(Packet);
+    AsyncInterface := nil;
+    Async := nil;
+    SinkInterface := nil;
+    InnerInterface := nil;
+  end;
+end;
+
+{ An H.264 stream cannot be decoded out of order. }
+procedure TestPacketOrderIsPreserved;
+var
+  Async: TAsyncVideoDecoder;
+  AsyncInterface: IVideoDecoder;
+  Index: Integer;
+  Inner: TRecordingDecoder;
+  InnerInterface: IVideoDecoder;
+  Ordered: Boolean;
+  Packet: TEncodedVideoPacket;
+  Sink: TCountingFrameSink;
+  SinkInterface: IDecodedVideoFrameSink;
+begin
+  Inner := TRecordingDecoder.Create;
+  InnerInterface := Inner;
+  Sink := TCountingFrameSink.Create;
+  SinkInterface := Sink;
+  { A deep queue keeps every packet admissible so ordering alone is tested. }
+  Async := TAsyncVideoDecoder.Create(InnerInterface, 64);
+  AsyncInterface := Async;
+  try
+    AsyncInterface.Configure(DefaultConfiguration);
+    for Index := 1 to 8 do
+    begin
+      Packet := MakePacket(Index * 40, Index = 1);
+      try
+        AsyncInterface.DecodePacket(Packet, SinkInterface);
+      finally
+        ClearEncodedVideoPacket(Packet);
+      end;
+    end;
+    WaitForDecodedCount(Inner, 8, 'Not every queued packet was decoded');
+    Ordered := True;
+    for Index := 0 to 7 do
+      if Inner.DecodedTimestampAt(Index) <> QWord((Index + 1) * 40) then
+        Ordered := False;
+    Check(Ordered, 'Asynchronous decode reordered the H.264 stream');
+  finally
+    AsyncInterface := nil;
+    Async := nil;
+    SinkInterface := nil;
+    InnerInterface := nil;
+  end;
+end;
+
+{ On overflow the backlog is dropped rather than grown without bound. The
+  reference chain is then broken, so following frames must be skipped until a
+  key frame arrives and the owner is told to request one. }
+procedure TestOverflowDropsBacklogAndAwaitsKeyFrame;
+var
+  Async: TAsyncVideoDecoder;
+  AsyncInterface: IVideoDecoder;
+  DecodedAfterOverflow: Integer;
+  Index: Integer;
+  Inner: TRecordingDecoder;
+  InnerInterface: IVideoDecoder;
+  Packet: TEncodedVideoPacket;
+  Sink: TCountingFrameSink;
+  SinkInterface: IDecodedVideoFrameSink;
+  Statistics: TAsyncVideoDecoderStatistics;
+begin
+  Inner := TRecordingDecoder.Create;
+  InnerInterface := Inner;
+  Inner.BlockMilliseconds := 120;
+  Sink := TCountingFrameSink.Create;
+  SinkInterface := Sink;
+  Async := TAsyncVideoDecoder.Create(InnerInterface, 2);
+  AsyncInterface := Async;
+  try
+    AsyncInterface.Configure(DefaultConfiguration);
+    for Index := 1 to 12 do
+    begin
+      Packet := MakePacket(Index * 40, Index = 1);
+      try
+        AsyncInterface.DecodePacket(Packet, SinkInterface);
+      finally
+        ClearEncodedVideoPacket(Packet);
+      end;
+    end;
+    Statistics := Async.Statistics;
+    Check(Statistics.PacketsDroppedOnOverflow > 0,
+      'Decode queue grew instead of dropping its backlog');
+    Check(Statistics.KeyFrameRequests > 0,
+      'Decode overflow did not ask for a key frame');
+    Check(Async.AwaitingKeyFrame,
+      'Decoder did not hold off after breaking the reference chain');
+    DecodedAfterOverflow := Inner.DecodedCount;
+    { Delta frames must not be fed to a decoder whose chain is broken. }
+    Packet := MakePacket(2000, False);
+    try
+      AsyncInterface.DecodePacket(Packet, SinkInterface);
+    finally
+      ClearEncodedVideoPacket(Packet);
+    end;
+    Sleep(300);
+    Check(Inner.DecodedCount = DecodedAfterOverflow,
+      'A delta frame was decoded while awaiting a key frame');
+    { A key frame restarts the chain. }
+    Packet := MakePacket(3000, True);
+    try
+      AsyncInterface.DecodePacket(Packet, SinkInterface);
+    finally
+      ClearEncodedVideoPacket(Packet);
+    end;
+    WaitForDecodedCount(Inner, DecodedAfterOverflow + 1,
+      'A key frame did not resume decoding after an overflow');
+    Check(not Async.AwaitingKeyFrame,
+      'Decoder kept skipping frames after a key frame arrived');
+  finally
+    AsyncInterface := nil;
+    Async := nil;
+    SinkInterface := nil;
+    InnerInterface := nil;
+  end;
+end;
+
+{ Reconfiguration must stay ordered with respect to the packets around it,
+  which is the sequence exercised by a bitrate change on the sender. }
+procedure TestReconfigurationIsOrderedAndResumes;
+var
+  Async: TAsyncVideoDecoder;
+  AsyncInterface: IVideoDecoder;
+  Inner: TRecordingDecoder;
+  InnerInterface: IVideoDecoder;
+  Packet: TEncodedVideoPacket;
+  Sink: TCountingFrameSink;
+  SinkInterface: IDecodedVideoFrameSink;
+begin
+  Inner := TRecordingDecoder.Create;
+  InnerInterface := Inner;
+  Sink := TCountingFrameSink.Create;
+  SinkInterface := Sink;
+  Async := TAsyncVideoDecoder.Create(InnerInterface, 64);
+  AsyncInterface := Async;
+  try
+    AsyncInterface.Configure(DefaultConfiguration);
+    Packet := MakePacket(40, True);
+    try
+      AsyncInterface.DecodePacket(Packet, SinkInterface);
+    finally
+      ClearEncodedVideoPacket(Packet);
+    end;
+    WaitForDecodedCount(Inner, 1, 'The first packet was not decoded');
+    { A bitrate change reaches the receiver as a new configuration followed by
+      a fresh key frame. }
+    AsyncInterface.Configure(
+      DefaultH264EncoderConfiguration(640, 480, 24, 1000000));
+    Packet := MakePacket(80, True);
+    try
+      AsyncInterface.DecodePacket(Packet, SinkInterface);
+    finally
+      ClearEncodedVideoPacket(Packet);
+    end;
+    WaitForDecodedCount(Inner, 2,
+      'Decoding did not resume after a bitrate reconfiguration');
+    Check(Inner.ConfigureCount = 2,
+      'The reconfiguration did not reach the inner decoder');
+    Check(Inner.DecodedTimestampAt(0) < Inner.DecodedTimestampAt(1),
+      'Reconfiguration reordered the stream');
+  finally
+    AsyncInterface := nil;
+    Async := nil;
+    SinkInterface := nil;
+    InnerInterface := nil;
+  end;
+end;
+
+{ Teardown must stop the worker and reach the inner decoder. }
+procedure TestResetStopsWorker;
+var
+  Async: TAsyncVideoDecoder;
+  AsyncInterface: IVideoDecoder;
+  Inner: TRecordingDecoder;
+  InnerInterface: IVideoDecoder;
+  Packet: TEncodedVideoPacket;
+  Sink: TCountingFrameSink;
+  SinkInterface: IDecodedVideoFrameSink;
+begin
+  Inner := TRecordingDecoder.Create;
+  InnerInterface := Inner;
+  Sink := TCountingFrameSink.Create;
+  SinkInterface := Sink;
+  Async := TAsyncVideoDecoder.Create(InnerInterface, 64);
+  AsyncInterface := Async;
+  try
+    AsyncInterface.Configure(DefaultConfiguration);
+    Packet := MakePacket(40, True);
+    try
+      AsyncInterface.DecodePacket(Packet, SinkInterface);
+    finally
+      ClearEncodedVideoPacket(Packet);
+    end;
+    WaitForDecodedCount(Inner, 1, 'The packet was not decoded before reset');
+    AsyncInterface.Reset;
+    Check(Inner.ResetCount >= 1, 'Reset did not reach the inner decoder');
+    Check(not AsyncInterface.IsConfigured,
+      'Reset left the asynchronous decoder configured');
+    { The decoder must be reusable after a reset. }
+    AsyncInterface.Configure(DefaultConfiguration);
+    Packet := MakePacket(80, True);
+    try
+      AsyncInterface.DecodePacket(Packet, SinkInterface);
+    finally
+      ClearEncodedVideoPacket(Packet);
+    end;
+    WaitForDecodedCount(Inner, 2, 'The decoder did not restart after a reset');
+  finally
+    AsyncInterface := nil;
+    Async := nil;
+    SinkInterface := nil;
+    InnerInterface := nil;
+  end;
+end;
+
+{ Drain is a teardown boundary and must not return before the queue is empty. }
+procedure TestDrainFlushesQueue;
+var
+  Async: TAsyncVideoDecoder;
+  AsyncInterface: IVideoDecoder;
+  Index: Integer;
+  Inner: TRecordingDecoder;
+  InnerInterface: IVideoDecoder;
+  Packet: TEncodedVideoPacket;
+  Sink: TCountingFrameSink;
+  SinkInterface: IDecodedVideoFrameSink;
+begin
+  Inner := TRecordingDecoder.Create;
+  InnerInterface := Inner;
+  Inner.BlockMilliseconds := 20;
+  Sink := TCountingFrameSink.Create;
+  SinkInterface := Sink;
+  Async := TAsyncVideoDecoder.Create(InnerInterface, 64);
+  AsyncInterface := Async;
+  try
+    AsyncInterface.Configure(DefaultConfiguration);
+    for Index := 1 to 5 do
+    begin
+      Packet := MakePacket(Index * 40, Index = 1);
+      try
+        AsyncInterface.DecodePacket(Packet, SinkInterface);
+      finally
+        ClearEncodedVideoPacket(Packet);
+      end;
+    end;
+    AsyncInterface.Drain(SinkInterface);
+    Check(Inner.DecodedCount = 5,
+      'Drain returned with ' + IntToStr(Inner.DecodedCount) +
+      ' of 5 packets decoded');
+    Check(Inner.DrainCount = 1, 'Drain did not reach the inner decoder');
+  finally
+    AsyncInterface := nil;
+    Async := nil;
+    SinkInterface := nil;
+    InnerInterface := nil;
+  end;
+end;
+
+{ The sender can only learn that it is outrunning this machine if the reported
+  backlog survives between reports. An instantaneous sample almost always reads
+  zero, because the queue fills and drains inside a couple of hundred ms. }
+procedure TestQueueAgeHighWaterSurvivesBetweenSamples;
+var
+  Async: TAsyncVideoDecoder;
+  AsyncInterface: IVideoDecoder;
+  HighWater: QWord;
+  Index: Integer;
+  Inner: TRecordingDecoder;
+  InnerInterface: IVideoDecoder;
+  Packet: TEncodedVideoPacket;
+  Sink: TCountingFrameSink;
+  SinkInterface: IDecodedVideoFrameSink;
+begin
+  Inner := TRecordingDecoder.Create;
+  InnerInterface := Inner;
+  Inner.BlockMilliseconds := 60;
+  Sink := TCountingFrameSink.Create;
+  SinkInterface := Sink;
+  Async := TAsyncVideoDecoder.Create(InnerInterface, 64);
+  AsyncInterface := Async;
+  try
+    AsyncInterface.Configure(DefaultConfiguration);
+    for Index := 1 to 5 do
+    begin
+      Packet := MakePacket(Index * 40, Index = 1);
+      try
+        AsyncInterface.DecodePacket(Packet, SinkInterface);
+      finally
+        ClearEncodedVideoPacket(Packet);
+      end;
+    end;
+    WaitForDecodedCount(Inner, 5, 'The queued packets were not decoded');
+    { By now the queue has drained, so an instantaneous reading is zero while
+      the burst that actually happened must still be reported. }
+    Check(Async.PendingQueueAgeMilliseconds = 0,
+      'The queue did not drain before the high-water check');
+    HighWater := Async.ConsumeQueueAgeHighWaterMilliseconds;
+    Check(HighWater > 0,
+      'The backlog high-water mark was lost after the queue drained');
+    Check(Async.ConsumeQueueAgeHighWaterMilliseconds < HighWater,
+      'The high-water mark was not reset when consumed');
+  finally
+    AsyncInterface := nil;
+    Async := nil;
+    SinkInterface := nil;
+    InnerInterface := nil;
+  end;
+end;
+
+{ Queue depth follows the measured decode cost, so a slow decoder does not sit
+  on a long backlog and a fast one still absorbs bursts. }
+procedure TestQueueDepthFollowsDecodeCost;
+var
+  Async: TAsyncVideoDecoder;
+  AsyncInterface: IVideoDecoder;
+  Index: Integer;
+  Inner: TRecordingDecoder;
+  InnerInterface: IVideoDecoder;
+  Packet: TEncodedVideoPacket;
+  Sink: TCountingFrameSink;
+  SinkInterface: IDecodedVideoFrameSink;
+  Statistics: TAsyncVideoDecoderStatistics;
+begin
+  Inner := TRecordingDecoder.Create;
+  InnerInterface := Inner;
+  Inner.BlockMilliseconds := 100;
+  Sink := TCountingFrameSink.Create;
+  SinkInterface := Sink;
+  Async := TAsyncVideoDecoder.Create(InnerInterface, 64);
+  AsyncInterface := Async;
+  try
+    AsyncInterface.Configure(DefaultConfiguration);
+    for Index := 1 to 6 do
+    begin
+      Packet := MakePacket(Index * 40, Index = 1);
+      try
+        AsyncInterface.DecodePacket(Packet, SinkInterface);
+      finally
+        ClearEncodedVideoPacket(Packet);
+      end;
+      Sleep(120);
+    end;
+    Statistics := Async.Statistics;
+    Check(Statistics.SmoothedDecodeCallMilliseconds > 0,
+      'The decode cost estimate was never established');
+    { At roughly 100 ms per packet a 250 ms budget allows very few packets, but
+      never fewer than the floor that keeps a burst decodable. }
+    Check((Statistics.AdmissibleQueuedCommands >= 3) and
+      (Statistics.AdmissibleQueuedCommands <= 4),
+      'Admissible queue depth does not match the measured decode cost');
+  finally
+    AsyncInterface := nil;
+    Async := nil;
+    SinkInterface := nil;
+    InnerInterface := nil;
+  end;
+end;
+
+begin
+  try
+    TestDecodeDoesNotBlockCaller;
+    TestPacketOrderIsPreserved;
+    TestOverflowDropsBacklogAndAwaitsKeyFrame;
+    TestReconfigurationIsOrderedAndResumes;
+    TestResetStopsWorker;
+    TestDrainFlushesQueue;
+    TestQueueAgeHighWaterSurvivesBetweenSamples;
+    TestQueueDepthFollowsDecodeCost;
+    WriteLn('LetsAssist asynchronous video decoder tests: OK');
+  except
+    on E: Exception do
+    begin
+      WriteLn(StdErr, E.ClassName, ': ', E.Message);
+      Halt(1);
+    end;
+  end;
+end.

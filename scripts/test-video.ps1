@@ -6,11 +6,14 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $testExecutable = Join-Path $projectRoot 'artifacts\bin\VideoEncodingTests.exe'
 $cAbiExecutable = Join-Path $projectRoot 'artifacts\bin\LetsAssistMediaFoundationCAbi.exe'
 $bindingTestExecutable = Join-Path $projectRoot 'artifacts\bin\MediaFoundationBindingTests.exe'
+$d3d11VideoTestExecutable = Join-Path $projectRoot 'artifacts\bin\D3D11VideoProcessorTests.exe'
+$d3d11PresenterTestExecutable = Join-Path $projectRoot 'artifacts\bin\D3D11VideoPresenterTests.exe'
 $h264TestExecutable = Join-Path $projectRoot 'artifacts\bin\MediaFoundationH264Tests.exe'
 $protocolTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoProtocolTests.exe'
 $latestFrameTestExecutable = Join-Path $projectRoot 'artifacts\bin\LatestVideoFrameTests.exe'
+$asyncDecoderTestExecutable = Join-Path $projectRoot 'artifacts\bin\AsyncVideoDecoderTests.exe'
 
-foreach ($requiredFile in @($testExecutable, $protocolTestExecutable, $latestFrameTestExecutable, $cAbiExecutable, $bindingTestExecutable, $h264TestExecutable)) {
+foreach ($requiredFile in @($testExecutable, $protocolTestExecutable, $latestFrameTestExecutable, $asyncDecoderTestExecutable, $cAbiExecutable, $bindingTestExecutable, $d3d11VideoTestExecutable, $d3d11PresenterTestExecutable, $h264TestExecutable)) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Video encoding test executable not found: $requiredFile"
     }
@@ -21,6 +24,11 @@ if ($LASTEXITCODE -ne 0) {
     throw 'Latest decoded video frame test failed.'
 }
 
+& $asyncDecoderTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Asynchronous video decoder test failed.'
+}
+
 & $cAbiExecutable
 if ($LASTEXITCODE -ne 0) {
     throw 'Media Foundation C ABI/runtime test failed.'
@@ -29,6 +37,16 @@ if ($LASTEXITCODE -ne 0) {
 & $bindingTestExecutable
 if ($LASTEXITCODE -ne 0) {
     throw 'Media Foundation Pascal binding test failed.'
+}
+
+& $d3d11VideoTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'D3D11 BGRA-to-NV12 DXGI surface test failed.'
+}
+
+& $d3d11PresenterTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'D3D11 swap-chain video presenter test failed.'
 }
 
 & $h264TestExecutable

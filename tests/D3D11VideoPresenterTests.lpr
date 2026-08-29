@@ -1,0 +1,222 @@
+program D3D11VideoPresenterTests;
+
+{$mode objfpc}{$H+}
+
+uses
+  D3D11DxgiMinimal,
+  LetsAssistVideoDecoderIntf,
+  SysUtils,
+  Windows,
+  WindowsD3D11VideoPresenter,
+  WindowsD3D11VideoPresenterWorker;
+
+type
+  TTestDecodedSurface = class(TInterfacedObject, IDecodedVideoFrameSurface,
+    ID3D11DecodedFrameSurfaceAccess)
+  private
+    FContext: ID3D11DeviceContext;
+    FDevice: ID3D11Device;
+    FTexture: ID3D11Texture2D;
+  public
+    constructor Create(const ADevice: ID3D11Device;
+      const AContext: ID3D11DeviceContext; const ATexture: ID3D11Texture2D);
+    function BackendName: string;
+    function GetD3D11Context: ID3D11DeviceContext;
+    function GetD3D11Device: ID3D11Device;
+    function GetD3D11SubresourceIndex: Cardinal;
+    function GetD3D11Texture: ID3D11Texture2D;
+    procedure Materialize(out APixels: TBytes; out AStride: Cardinal);
+  end;
+
+constructor TTestDecodedSurface.Create(const ADevice: ID3D11Device;
+  const AContext: ID3D11DeviceContext; const ATexture: ID3D11Texture2D);
+begin
+  inherited Create;
+  FDevice := ADevice;
+  FContext := AContext;
+  FTexture := ATexture;
+end;
+
+function TTestDecodedSurface.BackendName: string;
+begin
+  Result := 'test NV12 surface';
+end;
+
+function TTestDecodedSurface.GetD3D11Context: ID3D11DeviceContext;
+begin
+  Result := FContext;
+end;
+
+function TTestDecodedSurface.GetD3D11Device: ID3D11Device;
+begin
+  Result := FDevice;
+end;
+
+function TTestDecodedSurface.GetD3D11SubresourceIndex: Cardinal;
+begin
+  Result := 0;
+end;
+
+function TTestDecodedSurface.GetD3D11Texture: ID3D11Texture2D;
+begin
+  Result := FTexture;
+end;
+
+procedure TTestDecodedSurface.Materialize(out APixels: TBytes;
+  out AStride: Cardinal);
+begin
+  raise Exception.Create('Direct D3D11 presentation materialized the frame');
+end;
+
+var
+  Context: ID3D11DeviceContext;
+  Device: ID3D11Device;
+  FeatureLevel: TD3DFeatureLevel;
+  Frame: TBytes;
+  Index: SizeInt;
+  FrameNumber: Cardinal;
+  Presenter: TWindowsD3D11VideoPresenter;
+  PresentedBeforeRebind: QWord;
+  Surface: IDecodedVideoFrameSurface;
+  Texture: ID3D11Texture2D;
+  TextureDesc: TD3D11Texture2DDesc;
+  Worker: TWindowsD3D11VideoPresenterWorker;
+  WorkerSink: IDecodedVideoFrameSink;
+  WorkerStatistics: TVideoPresenterWorkerStatistics;
+  StartedAt: QWord;
+  WindowHandle: HWND;
+  ReboundWindowHandle: HWND;
+begin
+  ReboundWindowHandle := 0;
+  WindowHandle := CreateWindowEx(0, 'STATIC', 'LetsAssist D3D11 presenter test',
+    WS_OVERLAPPEDWINDOW, 0, 0, 960, 600, 0, 0, HInstance, nil);
+  if WindowHandle = 0 then
+    RaiseLastOSError;
+  Presenter := nil;
+  try
+    SetLength(Frame, 2304 * 1440 * 4);
+    for Index := 0 to Length(Frame) div 4 - 1 do
+    begin
+      Frame[Index * 4] := Byte(Index and $FF);
+      Frame[Index * 4 + 1] := Byte((Index div 3) and $FF);
+      Frame[Index * 4 + 2] := Byte((Index div 7) and $FF);
+      Frame[Index * 4 + 3] := $FF;
+    end;
+    Presenter := TWindowsD3D11VideoPresenter.Create;
+    if Presenter.PresentLastFrame(WindowHandle) then
+      raise Exception.Create('Presenter exposed a cached frame before upload');
+    StartedAt := GetTickCount64;
+    for FrameNumber := 1 to 30 do
+      Presenter.PresentBgra(WindowHandle, Frame, 2304, 1440, 2304 * 4);
+    for FrameNumber := 1 to 10 do
+    begin
+      if Odd(FrameNumber) then
+        SetWindowPos(WindowHandle, 0, 0, 0, 1280, 720,
+          SWP_NOMOVE or SWP_NOZORDER or SWP_NOACTIVATE)
+      else
+        SetWindowPos(WindowHandle, 0, 0, 0, 960, 600,
+          SWP_NOMOVE or SWP_NOZORDER or SWP_NOACTIVATE);
+      if not Presenter.PresentLastFrame(WindowHandle) then
+        raise Exception.Create('Presenter lost its cached frame during resize');
+    end;
+    if Presenter.ResizeCount <> 10 then
+      raise Exception.CreateFmt('Presenter counted %d of 10 cached resizes',
+        [Presenter.ResizeCount]);
+    WriteLn(Format('LetsAssist D3D11 cached-frame resize presenter test: OK ' +
+      '(30 uploads + 10 cached resizes in %d ms, max resize %d ms)',
+      [GetTickCount64 - StartedAt,
+      Presenter.MaximumResizeDurationMilliseconds]));
+    FreeAndNil(Presenter);
+
+    if D3D11CreateDevice(nil, D3D_DRIVER_TYPE_HARDWARE, 0,
+      D3D11_CREATE_DEVICE_BGRA_SUPPORT or D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+      nil, 0, D3D11_SDK_VERSION, Device, FeatureLevel, Context) < 0 then
+      raise Exception.Create('Cannot create direct-surface test device');
+    TextureDesc := Default(TD3D11Texture2DDesc);
+    TextureDesc.Width := 2304;
+    TextureDesc.Height := 1440;
+    TextureDesc.MipLevels := 1;
+    TextureDesc.ArraySize := 1;
+    TextureDesc.Format := DXGI_FORMAT_NV12;
+    TextureDesc.SampleDesc.Count := 1;
+    TextureDesc.Usage := D3D11_USAGE_DEFAULT;
+    TextureDesc.BindFlags := D3D11_BIND_DECODER;
+    if Device.CreateTexture2D(TextureDesc, nil, Texture) < 0 then
+      raise Exception.Create('Cannot create direct NV12 test texture');
+    Surface := TTestDecodedSurface.Create(Device, Context, Texture);
+    Presenter := TWindowsD3D11VideoPresenter.Create;
+    StartedAt := GetTickCount64;
+    for FrameNumber := 1 to 30 do
+      if not Presenter.PresentD3D11Surface(WindowHandle, Surface,
+        2304, 1440) then
+        raise Exception.Create('Direct D3D11 surface was rejected');
+    if not Presenter.PresentLastFrame(WindowHandle) then
+      raise Exception.Create('Presenter lost the cached direct surface');
+    WriteLn(Format('LetsAssist direct D3D11 decoded-surface presenter test: ' +
+      'OK (30 zero-CPU-copy presents in %d ms)',
+      [GetTickCount64 - StartedAt]));
+    FreeAndNil(Presenter);
+
+    Worker := TWindowsD3D11VideoPresenterWorker.Create(WindowHandle);
+    WorkerSink := Worker;
+    try
+      StartedAt := GetTickCount64;
+      for FrameNumber := 1 to 120 do
+        if not Worker.QueueD3D11Surface(Surface, 2304, 1440) then
+          raise Exception.Create('Presenter worker rejected a valid surface');
+      if GetTickCount64 - StartedAt > 250 then
+        raise Exception.Create('Presenter worker blocked the submitting thread');
+      Worker.RequestResize;
+      StartedAt := GetTickCount64;
+      repeat
+        Sleep(10);
+        WorkerStatistics := Worker.Statistics;
+      until (WorkerStatistics.FramesPresented +
+        WorkerStatistics.FramesReplaced >= 120) or
+        (GetTickCount64 - StartedAt >= 3000);
+      if WorkerStatistics.LastError <> '' then
+        raise Exception.Create('Presenter worker failed: ' +
+          WorkerStatistics.LastError);
+      if WorkerStatistics.FramesPresented = 0 then
+        raise Exception.Create('Presenter worker did not present a frame');
+      if WorkerStatistics.FramesReplaced = 0 then
+        raise Exception.Create('Presenter worker did not replace stale work');
+      WriteLn(Format('LetsAssist frame-latency presenter worker test: OK ' +
+        '(queued/presented/replaced %d/%d/%d, max queue age %d ms)',
+        [WorkerStatistics.FramesQueued, WorkerStatistics.FramesPresented,
+        WorkerStatistics.FramesReplaced,
+        WorkerStatistics.MaximumQueueAgeMilliseconds]));
+      ReboundWindowHandle := CreateWindowEx(0, 'STATIC',
+        'LetsAssist rebound presenter test', WS_OVERLAPPEDWINDOW,
+        0, 0, 1280, 720, 0, 0, HInstance, nil);
+      if ReboundWindowHandle = 0 then
+        RaiseLastOSError;
+      PresentedBeforeRebind := WorkerStatistics.FramesPresented;
+      Worker.SetTargetWindow(ReboundWindowHandle);
+      if not Worker.QueueD3D11Surface(Surface, 2304, 1440) then
+        raise Exception.Create('Presenter worker rejected a post-rebind frame');
+      StartedAt := GetTickCount64;
+      repeat
+        Sleep(10);
+        WorkerStatistics := Worker.Statistics;
+      until ((WorkerStatistics.TargetRebinds >= 1) and
+        (WorkerStatistics.FramesPresented > PresentedBeforeRebind)) or
+        (GetTickCount64 - StartedAt >= 3000);
+      if WorkerStatistics.LastError <> '' then
+        raise Exception.Create('Rebound presenter worker failed: ' +
+          WorkerStatistics.LastError);
+      if WorkerStatistics.TargetRebinds <> 1 then
+        raise Exception.CreateFmt('Presenter counted %d target rebinds',
+          [WorkerStatistics.TargetRebinds]);
+      WriteLn('LetsAssist recreated-HWND presenter rebind test: OK');
+    finally
+      Worker := nil;
+      WorkerSink := nil;
+    end;
+  finally
+    Presenter.Free;
+    if ReboundWindowHandle <> 0 then
+      DestroyWindow(ReboundWindowHandle);
+    DestroyWindow(WindowHandle);
+  end;
+end.

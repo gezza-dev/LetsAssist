@@ -325,7 +325,11 @@ begin
   if (FBuffer[5] < Byte(Low(TVideoWireMessageType))) or
     (FBuffer[5] > Byte(High(TVideoWireMessageType))) then
     raise EVideoWireProtocol.Create('Invalid video wire message type');
-  if FBuffer[6] <> Byte(vcH264) then
+  { Accept any codec this build's enumeration knows, the same way the message
+    type is checked. Peers agree on the codec through SESSION_CAPABILITIES
+    before video starts, so anything outside the enumeration is a peer sending
+    a codec it was never told this build could decode. }
+  if FBuffer[6] > Byte(High(TVideoCodec)) then
     raise EVideoWireProtocol.Create('Unsupported video wire codec');
   FlagByte := FBuffer[7];
   if (FlagByte and not 1) <> 0 then

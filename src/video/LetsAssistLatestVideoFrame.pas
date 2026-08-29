@@ -63,13 +63,14 @@ begin
   ValidateDecodedVideoFrame(AFrame);
   EnterCriticalSection(FLock);
   try
-    if Length(FFrame.Pixels) > 0 then
+    if (Length(FFrame.Pixels) > 0) or Assigned(FFrame.Surface) then
     begin
       Inc(FFramesReplaced);
       ClearDecodedVideoFrame(FFrame);
     end;
     FFrame := AFrame;
-    FFrame.Pixels := Copy(AFrame.Pixels);
+    if Length(AFrame.Pixels) > 0 then
+      FFrame.Pixels := Copy(AFrame.Pixels);
     FStoredAtMilliseconds := GetTickCount64;
     Inc(FFramesReceived);
     Inc(FGeneration);
@@ -103,7 +104,8 @@ begin
     Result.FramesReplaced := FFramesReplaced;
     Result.FramesDisplayed := FFramesDisplayed;
     Result.Generation := FGeneration;
-    Result.HasFrame := Length(FFrame.Pixels) > 0;
+    Result.HasFrame := (Length(FFrame.Pixels) > 0) or
+      Assigned(FFrame.Surface);
     Result.LastDisplayQueueLatencyMilliseconds :=
       FLastDisplayQueueLatencyMilliseconds;
     Result.MaximumDisplayQueueLatencyMilliseconds :=
@@ -120,7 +122,7 @@ begin
   AGeneration := 0;
   EnterCriticalSection(FLock);
   try
-    Result := Length(FFrame.Pixels) > 0;
+    Result := (Length(FFrame.Pixels) > 0) or Assigned(FFrame.Surface);
     if Result then
     begin
       AFrame := FFrame;

@@ -17,6 +17,8 @@ procedure NormalizeCursorPositionForRegion(const APosition: TPoint;
   out ANormalizedX, ANormalizedY: Word);
 function WindowsCursorHandle(AShape: TRemoteCursorShape): HCURSOR;
 function WindowsCursorHotspot(ACursor: HCURSOR; out AX, AY: Integer): Boolean;
+function WindowsCursorMetrics(ACursor: HCURSOR; out AWidth, AHeight,
+  AHotspotX, AHotspotY: Integer): Boolean;
 
 implementation
 
@@ -104,6 +106,10 @@ function ReadWindowsCursorStateForRegion(const ARegion: TCaptureRegion;
   out AState: TRemoteCursorState): Boolean;
 var
   CursorInfo: TCursorInfo;
+  CursorHeight: Integer;
+  CursorWidth: Integer;
+  HotspotX: Integer;
+  HotspotY: Integer;
   InRegion: Boolean;
 begin
   AState := Default(TRemoteCursorState);
@@ -116,6 +122,28 @@ begin
     InRegion, AState.NormalizedX, AState.NormalizedY);
   AState.Visible := ((CursorInfo.flags and CURSOR_SHOWING_FLAG) <> 0) and InRegion;
   AState.Shape := DetectCursorShape(CursorInfo.hCursor);
+  if not WindowsCursorMetrics(CursorInfo.hCursor, CursorWidth, CursorHeight,
+    HotspotX, HotspotY) then
+  begin
+    CursorWidth := GetSystemMetrics(SM_CXCURSOR);
+    CursorHeight := GetSystemMetrics(SM_CYCURSOR);
+    if CursorWidth <= 0 then CursorWidth := 32;
+    if CursorHeight <= 0 then CursorHeight := 32;
+    HotspotX := 0;
+    HotspotY := 0;
+  end;
+  if CursorWidth > REMOTE_CURSOR_MAX_DIMENSION then
+    CursorWidth := REMOTE_CURSOR_MAX_DIMENSION;
+  if CursorHeight > REMOTE_CURSOR_MAX_DIMENSION then
+    CursorHeight := REMOTE_CURSOR_MAX_DIMENSION;
+  if HotspotX < 0 then HotspotX := 0;
+  if HotspotY < 0 then HotspotY := 0;
+  if HotspotX >= CursorWidth then HotspotX := CursorWidth - 1;
+  if HotspotY >= CursorHeight then HotspotY := CursorHeight - 1;
+  AState.Width := Word(CursorWidth);
+  AState.Height := Word(CursorHeight);
+  AState.HotspotX := Word(HotspotX);
+  AState.HotspotY := Word(HotspotY);
 end;
 
 function WindowsCursorHotspot(ACursor: HCURSOR; out AX, AY: Integer): Boolean;
@@ -131,6 +159,47 @@ begin
   try
     AX := IconInfo.xHotspot;
     AY := IconInfo.yHotspot;
+  finally
+    if IconInfo.hbmMask <> 0 then
+      DeleteObject(IconInfo.hbmMask);
+    if IconInfo.hbmColor <> 0 then
+      DeleteObject(IconInfo.hbmColor);
+  end;
+end;
+
+function WindowsCursorMetrics(ACursor: HCURSOR; out AWidth, AHeight,
+  AHotspotX, AHotspotY: Integer): Boolean;
+var
+  BitmapInfo: Windows.TBitmap;
+  IconInfo: TIconInfo;
+  SourceBitmap: HBITMAP;
+begin
+  AWidth := 0;
+  AHeight := 0;
+  AHotspotX := 0;
+  AHotspotY := 0;
+  BitmapInfo := Default(Windows.TBitmap);
+  IconInfo := Default(TIconInfo);
+  Result := (ACursor <> 0) and GetIconInfo(ACursor, IconInfo);
+  if not Result then
+    Exit;
+  try
+    AHotspotX := IconInfo.xHotspot;
+    AHotspotY := IconInfo.yHotspot;
+    if IconInfo.hbmColor <> 0 then
+      SourceBitmap := IconInfo.hbmColor
+    else
+      SourceBitmap := IconInfo.hbmMask;
+    Result := (SourceBitmap <> 0) and
+      (GetObject(SourceBitmap, SizeOf(BitmapInfo), @BitmapInfo) =
+      SizeOf(BitmapInfo));
+    if not Result then
+      Exit;
+    AWidth := BitmapInfo.bmWidth;
+    AHeight := Abs(BitmapInfo.bmHeight);
+    if IconInfo.hbmColor = 0 then
+      AHeight := AHeight div 2;
+    Result := (AWidth > 0) and (AHeight > 0);
   finally
     if IconInfo.hbmMask <> 0 then
       DeleteObject(IconInfo.hbmMask);

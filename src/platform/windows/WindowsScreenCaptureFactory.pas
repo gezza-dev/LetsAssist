@@ -12,7 +12,9 @@ function CreateWindowsScreenCapture: IScreenCapture;
 function CreateWindowsScreenCaptureForRegion(
   const ARegion: TCaptureRegion): IScreenCapture;
 function CreateWindowsScreenCaptureWithFallback(const APreferred,
-  AFallback: IScreenCapture): IScreenCapture;
+  AFallback: IScreenCapture;
+  APreferredRetryIntervalMilliseconds: Cardinal = 5000): IScreenCapture;
+function WindowsDisplaySessionKindName: string;
 
 implementation
 
@@ -27,13 +29,17 @@ type
     IScreenCapture)
   private
     FActive: IScreenCapture;
-    FConsecutiveUnavailable: Cardinal;
     FDesktopDuplication: IScreenCapture;
     FGdiFallback: IScreenCapture;
+    FNextPreferredRetryTick: QWord;
+    FPreferredRetryIntervalMilliseconds: Cardinal;
     FUsingFallback: Boolean;
+    procedure SchedulePreferredRetry;
     procedure StartFallback;
+    function TryRestorePreferred: Boolean;
   public
-    constructor Create(const APreferred, AFallback: IScreenCapture);
+    constructor Create(const APreferred, AFallback: IScreenCapture;
+      APreferredRetryIntervalMilliseconds: Cardinal);
     destructor Destroy; override;
     function BackendName: string;
     procedure Start;
@@ -42,17 +48,15 @@ type
     function IsActive: Boolean;
   end;
 
-const
-  DESKTOP_DUPLICATION_UNAVAILABLE_LIMIT = 3;
-
 constructor TWindowsScreenCaptureWithFallback.Create(const APreferred,
-  AFallback: IScreenCapture);
+  AFallback: IScreenCapture; APreferredRetryIntervalMilliseconds: Cardinal);
 begin
   inherited Create;
   if not Assigned(APreferred) or not Assigned(AFallback) then
     raise EArgumentNilException.Create('Capture backends are required');
   FDesktopDuplication := APreferred;
   FGdiFallback := AFallback;
+  FPreferredRetryIntervalMilliseconds := APreferredRetryIntervalMilliseconds;
 end;
 
 destructor TWindowsScreenCaptureWithFallback.Destroy;
@@ -79,7 +83,7 @@ begin
     FDesktopDuplication.Start;
     FActive := FDesktopDuplication;
     FUsingFallback := False;
-    FConsecutiveUnavailable := 0;
+    FNextPreferredRetryTick := 0;
   except
     on E: Exception do
     begin
@@ -94,7 +98,50 @@ begin
   FGdiFallback.Start;
   FActive := FGdiFallback;
   FUsingFallback := True;
-  FConsecutiveUnavailable := 0;
+  SchedulePreferredRetry;
+end;
+
+procedure TWindowsScreenCaptureWithFallback.SchedulePreferredRetry;
+begin
+  if FPreferredRetryIntervalMilliseconds = 0 then
+    FNextPreferredRetryTick := 0
+  else
+    FNextPreferredRetryTick := GetTickCount64 +
+      FPreferredRetryIntervalMilliseconds;
+end;
+
+function TWindowsScreenCaptureWithFallback.TryRestorePreferred: Boolean;
+begin
+  Result := False;
+  if not FUsingFallback or (FNextPreferredRetryTick = 0) or
+    (GetTickCount64 < FNextPreferredRetryTick) then
+    Exit;
+  try
+    FDesktopDuplication.Stop;
+    FDesktopDuplication.Start;
+    try
+      FGdiFallback.Stop;
+    except
+      { A working preferred backend must not be discarded because fallback
+        cleanup failed. }
+    end;
+    FActive := FDesktopDuplication;
+    FUsingFallback := False;
+    FNextPreferredRetryTick := 0;
+    Result := True;
+  except
+    on E: Exception do
+    begin
+      try
+        FDesktopDuplication.Stop;
+      except
+        { The next timed retry starts from a clean best-effort state. }
+      end;
+      FActive := FGdiFallback;
+      FUsingFallback := True;
+      SchedulePreferredRetry;
+    end;
+  end;
 end;
 
 procedure TWindowsScreenCaptureWithFallback.Stop;
@@ -103,7 +150,7 @@ begin
     FActive.Stop;
   FActive := nil;
   FUsingFallback := False;
-  FConsecutiveUnavailable := 0;
+  FNextPreferredRetryTick := 0;
 end;
 
 function TWindowsScreenCaptureWithFallback.CaptureFrame(
@@ -111,21 +158,12 @@ function TWindowsScreenCaptureWithFallback.CaptureFrame(
 begin
   if not Assigned(FActive) then
     raise Exception.Create('Windows screen capture is not active');
+  if FUsingFallback then
+    TryRestorePreferred;
   try
     Result := FActive.CaptureFrame(AFrame);
-    if Result then
-      FConsecutiveUnavailable := 0
-    else if not FUsingFallback then
-    begin
-      Inc(FConsecutiveUnavailable);
-      if FConsecutiveUnavailable >=
-        DESKTOP_DUPLICATION_UNAVAILABLE_LIMIT then
-      begin
-        FDesktopDuplication.Stop;
-        StartFallback;
-        Result := FActive.CaptureFrame(AFrame);
-      end;
-    end;
+    { AcquireNextFrame timeouts and pointer-only updates are normal. They do
+      not mean Desktop Duplication is broken and must never trigger GDI. }
   except
     on E: Exception do
     begin
@@ -163,9 +201,19 @@ begin
 end;
 
 function CreateWindowsScreenCaptureWithFallback(const APreferred,
-  AFallback: IScreenCapture): IScreenCapture;
+  AFallback: IScreenCapture;
+  APreferredRetryIntervalMilliseconds: Cardinal): IScreenCapture;
 begin
-  Result := TWindowsScreenCaptureWithFallback.Create(APreferred, AFallback);
+  Result := TWindowsScreenCaptureWithFallback.Create(APreferred, AFallback,
+    APreferredRetryIntervalMilliseconds);
+end;
+
+function WindowsDisplaySessionKindName: string;
+begin
+  if GetSystemMetrics(SM_REMOTESESSION) <> 0 then
+    Result := 'RDP'
+  else
+    Result := 'console';
 end;
 
 end.

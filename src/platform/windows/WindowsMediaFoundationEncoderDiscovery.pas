@@ -38,6 +38,7 @@ uses
 const
   PROBE_WIDTH = 1280;
   PROBE_HEIGHT = 720;
+  PROBE_FRAME_COUNT = 6;
   PROBE_FRAME_RATE = 30;
   PROBE_BITRATE = 2000000;
   MFVideoInterlace_Progressive = 2;
@@ -106,7 +107,8 @@ begin
   Result := True;
 end;
 
-function CreateProbeInputSample(out ASample: IMFSample;
+function CreateProbeInputSample(AFrameNumber: Cardinal;
+  out ASample: IMFSample;
   out AError: string): Boolean;
 var
   Buffer: IMFMediaBuffer;
@@ -148,7 +150,8 @@ begin
   if Status >= 0 then
     Status := ASample.AddBuffer(Buffer);
   if Status >= 0 then
-    Status := ASample.SetSampleTime(0);
+    Status := ASample.SetSampleTime(Int64(AFrameNumber) *
+      (10000000 div PROBE_FRAME_RATE));
   if Status >= 0 then
     Status := ASample.SetSampleDuration(10000000 div PROBE_FRAME_RATE);
   if Status < 0 then
@@ -564,10 +567,14 @@ var
   EncoderIndex: DWORD;
   EventGenerator: IMFMediaEventGenerator;
   EventType: DWORD;
+  FrameNumber: Cardinal;
+  NeedInput: Boolean;
   MediaEvent: IMFMediaEvent;
   MediaFoundationStarted: Boolean;
   OutputData: TBytes;
+  OutputFailure: Boolean;
   OutputReceived: Boolean;
+  SubmissionComplete: Boolean;
   OutputType: TMftRegisterTypeInfo;
   Status: HRESULT;
   SyntheticSample: IMFSample;
@@ -669,50 +676,85 @@ begin
               [EncoderIndex, Cardinal(Status)]);
             Exit;
           end;
-          Deadline := GetTickCount64 + 2000;
-          repeat
-            Status := EventGenerator.GetEvent(MF_EVENT_FLAG_NO_WAIT, MediaEvent);
-            if Status >= 0 then
-            begin
-              EventType := ME_TRANSFORM_UNKNOWN;
-              Status := MediaEvent.GetType(EventType);
+          OutputReceived := False;
+          OutputFailure := False;
+          SubmissionComplete := False;
+          { Submit a short sequence. A single output sample is not sufficient
+            to validate SPS/PPS, key-frame packaging, or decoder priming. }
+          for FrameNumber := 0 to PROBE_FRAME_COUNT - 1 do
+          begin
+            NeedInput := False;
+            Deadline := GetTickCount64 + 2000;
+            repeat
               MediaEvent := nil;
-              if Status < 0 then
-                Break;
-              if EventType = ME_TRANSFORM_NEED_INPUT then
+              Status := EventGenerator.GetEvent(MF_EVENT_FLAG_NO_WAIT, MediaEvent);
+              if Status >= 0 then
               begin
-                Inc(AStreamingCount);
-                Break;
-              end;
-            end
-            else if not IsMediaFoundationResult(Status,
-              MF_E_NO_EVENTS_AVAILABLE_VALUE) then
-              Break
-            else
-              Sleep(1);
-          until GetTickCount64 >= Deadline;
-          if AStreamingCount <> EncoderIndex + 1 then
-          begin
-            if IsMediaFoundationResult(Status, MF_E_NO_EVENTS_AVAILABLE_VALUE) then
+                EventType := ME_TRANSFORM_UNKNOWN;
+                Status := MediaEvent.GetType(EventType);
+                MediaEvent := nil;
+                if Status < 0 then
+                  Break;
+                if EventType = ME_TRANSFORM_NEED_INPUT then
+                begin
+                  NeedInput := True;
+                  if FrameNumber = 0 then
+                    Inc(AStreamingCount);
+                end
+                else if EventType = ME_TRANSFORM_HAVE_OUTPUT then
+                begin
+                  if not ConsumeProbeOutput(Transform, OutputData, AError) then
+                  begin
+                    OutputFailure := True;
+                    Break;
+                  end;
+                  if Length(OutputData) > 0 then
+                  begin
+                    if Assigned(AOutputSink) then
+                      AOutputSink.ConsumeHardwareH264Output(EncoderIndex,
+                        OutputData);
+                    OutputReceived := True;
+                    Inc(AOutputCount);
+                  end;
+                  SetLength(OutputData, 0);
+                end;
+              end
+              else if not IsMediaFoundationResult(Status,
+                MF_E_NO_EVENTS_AVAILABLE_VALUE) then
+                Break
+              else
+                Sleep(1);
+            until NeedInput or OutputFailure or (GetTickCount64 >= Deadline);
+            if OutputFailure then
+              Break;
+            if not NeedInput then
+            begin
               AError := Format(
-                'Hardware H.264 encoder %d produced no NeedInput event within 2000 ms',
-                [EncoderIndex])
-            else
+                'Hardware H.264 encoder %d produced no NeedInput event for frame %d within 2000 ms',
+                [EncoderIndex, FrameNumber]);
+              Break;
+            end;
+            if not CreateProbeInputSample(FrameNumber, SyntheticSample, AError) then
+            begin
+              AError := Format('Hardware H.264 encoder %d %s',
+                [EncoderIndex, AError]);
+              Break;
+            end;
+            Status := Transform.ProcessInput(0, SyntheticSample, 0);
+            SyntheticSample := nil;
+            if Status < 0 then
+            begin
               AError := Format(
-                'Hardware H.264 encoder %d event wait failed: 0x%.8x',
-                [EncoderIndex, Cardinal(Status)]);
-            Exit;
+                'Hardware H.264 encoder %d input submission for frame %d failed: 0x%.8x',
+                [EncoderIndex, FrameNumber, Cardinal(Status)]);
+              Break;
+            end;
           end;
-          if not CreateProbeInputSample(SyntheticSample, AError) then
-          begin
-            AError := Format('Hardware H.264 encoder %d %s',
-              [EncoderIndex, AError]);
+          if not OutputFailure then
+            SubmissionComplete := True;
+          if OutputFailure or not SubmissionComplete then
             Exit;
-          end;
-          Status := Transform.ProcessInput(0, SyntheticSample, 0);
-          SyntheticSample := nil;
-          if Status >= 0 then
-            Status := Transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+          Status := Transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
           if Status >= 0 then
             Status := Transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
           if Status < 0 then
@@ -743,7 +785,7 @@ begin
                     [EncoderIndex, AError]);
                   Exit;
                 end;
-                if (Length(OutputData) > 0) and not OutputReceived then
+                if Length(OutputData) > 0 then
                 begin
                   if Assigned(AOutputSink) then
                     AOutputSink.ConsumeHardwareH264Output(EncoderIndex,

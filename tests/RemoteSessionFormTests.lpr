@@ -7,6 +7,7 @@ uses
   Controls,
   Forms,
   Graphics,
+  LetsAssistCursorProtocol,
   RemoteSessionForm,
   SysUtils;
 
@@ -19,6 +20,7 @@ end;
 procedure Run;
 var
   Bitmap: TBitmap;
+  CursorState: TRemoteCursorState;
   RemoteForm: TRemoteSessionForm;
 begin
   Application.Initialize;
@@ -32,8 +34,19 @@ begin
     Check((RemoteForm.ImageRemoteVideo.Picture.Width = 1280) and
       (RemoteForm.ImageRemoteVideo.Picture.Height = 720),
       'Remote session window did not retain the video dimensions');
+    Check((RemoteForm.ImageRemoteVideo.AntialiasingMode = amOn) and
+      RemoteForm.ImageRemoteVideo.Center and
+      RemoteForm.ImageRemoteVideo.Proportional and
+      RemoteForm.ImageRemoteVideo.Stretch,
+      'Remote session window did not preserve high-quality proportional presentation');
     Check(RemoteForm.LabelSessionState.Caption = 'Remote session test',
       'Remote session window did not apply its status');
+    CursorState := Default(TRemoteCursorState);
+    CursorState.Visible := True;
+    CursorState.Shape := rcsArrow;
+    CursorState.Width := 32;
+    CursorState.Height := 32;
+    RemoteForm.SetRemoteCursorState(CursorState);
     RemoteForm.SetControlState(True, False, False);
     Check(RemoteForm.ButtonStopControl.Enabled and
       (RemoteForm.ButtonStopControl.Caption = 'Request control'),
@@ -46,6 +59,17 @@ begin
     Check(RemoteForm.ButtonStopControl.Enabled and
       (RemoteForm.ButtonStopControl.Caption = 'Stop control'),
       'Remote session stop-control action was not enabled');
+    RemoteForm.ActivateLocalCursorPresentation;
+    Check(RemoteForm.ImageRemoteVideo.Cursor = crArrow,
+      'Native local cursor presentation did not expose the remote arrow');
+    CursorState.NormalizedX := 1024;
+    CursorState.NormalizedY := 2048;
+    CursorState.Shape := rcsHand;
+    RemoteForm.SetRemoteCursorState(CursorState);
+    RemoteForm.ActivateLocalCursorPresentation;
+    Check(RemoteForm.ImageRemoteVideo.Cursor = crHandPoint,
+      'Native local cursor presentation did not follow the remote shape');
+    RemoteForm.ClearLocalCursorPresentation;
     RemoteForm.ButtonFullScreen.Click;
     Check((RemoteForm.BorderStyle = bsNone) and
       (RemoteForm.ButtonFullScreen.Caption = 'Exit full screen'),

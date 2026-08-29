@@ -40,6 +40,8 @@ type
     procedure SessionClipboardTextReceived(const AText: UTF8String);
     procedure SessionRemoteCursorStateReceived(
       const AState: TRemoteCursorState);
+    procedure SessionVideoReceiverFeedbackReceived(
+      const AFeedback: TVideoReceiverFeedback);
   end;
 
   TSessionController = class(TObject, ILetsAssistTransportObserver)
@@ -64,6 +66,7 @@ type
     FNextInputSequence: QWord;
     FObserver: ILetsAssistSessionObserver;
     FPeerCapabilities: TSessionCapabilities;
+    FPeerVersion: TProtocolVersion;
     FPeerCapabilitiesReceived: Boolean;
     FPeerHelloReceived: Boolean;
     FPeerName: UTF8String;
@@ -117,6 +120,8 @@ type
     procedure SendRemoteInput(const AEvent: TRemoteInputEvent);
     procedure SendClipboardText(const AText: UTF8String);
     procedure SendRemoteCursorState(const AState: TRemoteCursorState);
+    procedure SendVideoReceiverFeedback(
+      const AFeedback: TVideoReceiverFeedback);
     procedure AnnounceVideoReceiveReady;
     procedure RequestVideoKeyFrame;
     procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
@@ -124,7 +129,9 @@ type
     procedure SendVideo(const AData: TBytes);
     procedure FinishVideoSend;
     function PendingVideoBytes: QWord;
+    function VideoTransportSendStatistics: TVideoTransportSendStatistics;
     function CanSendVideo: Boolean;
+    function CanSendVideoReceiverFeedback: Boolean;
     function CanStartVideoSend: Boolean;
     function CanGrantConsent: Boolean;
     function CanGrantControl: Boolean;
@@ -137,6 +144,13 @@ type
     function LocalCapabilities: TSessionCapabilities;
     function PeerCapabilities: TSessionCapabilities;
     function State: TSessionState;
+    { The negotiated peer version, available once PROTOCOL_VERSION has been
+      received. Features that only newer builds have are gated by capabilities
+      rather than by this, but it belongs in diagnostics. }
+    function PeerProtocolVersion: TProtocolVersion;
+    { The codec both peers advertised, valid once capabilities have been
+      exchanged. Video must not start on a session that agreed on none. }
+    function NegotiatedVideoCodec: TNegotiatedVideoCodec;
     procedure TransportStateChanged(AState: TTransportState;
       const ADetail: string);
     procedure TransportDataReceived(const AData: TBytes);
@@ -202,7 +216,9 @@ begin
   begin
     if Assigned(FVideoTransport) then
       Result := Result or LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
-        LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND;
+        LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND or
+        LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE or
+        LETSASSIST_CAPABILITY_VIDEO_CODEC_H264;
     if Assigned(FInputInjector) then
       Result := Result or LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE;
   end
@@ -210,7 +226,9 @@ begin
   begin
     if Assigned(FVideoTransport) then
       Result := Result or LETSASSIST_CAPABILITY_SCREEN_VIEW or
-        LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE;
+        LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE or
+        LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or
+        LETSASSIST_CAPABILITY_VIDEO_CODEC_H264;
     Result := Result or LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND;
   end;
 end;
@@ -237,6 +255,7 @@ begin
   FLocalCapabilities := 0;
   FLocalVideoReceiveReady := False;
   FPeerCapabilities := 0;
+  FPeerVersion := Default(TProtocolVersion);
   FPeerCapabilitiesReceived := False;
   FPeerHelloReceived := False;
   FPeerVersionReceived := False;
@@ -329,12 +348,33 @@ begin
   Result := FVideoTransport.PendingVideoBytes;
 end;
 
+function TSessionController.VideoTransportSendStatistics:
+  TVideoTransportSendStatistics;
+begin
+  Result := Default(TVideoTransportSendStatistics);
+  Result.TimestampMilliseconds := GetTickCount64;
+  if Assigned(FVideoTransport) then
+    Result := FVideoTransport.VideoSendStatistics;
+end;
+
 function TSessionController.CanSendVideo: Boolean;
 begin
+  { Sending video to a peer that shares no codec would produce a stream it
+    cannot decode, so the agreed codec is a precondition alongside the roles
+    and the screen capabilities. }
   Result := Assigned(FVideoTransport) and (FState = ssReady) and
     (FRole = arReceiver) and FPeerVideoReceiveReady and
     ((FLocalCapabilities and LETSASSIST_CAPABILITY_SCREEN_CAPTURE) <> 0) and
-    ((FPeerCapabilities and LETSASSIST_CAPABILITY_SCREEN_VIEW) <> 0);
+    ((FPeerCapabilities and LETSASSIST_CAPABILITY_SCREEN_VIEW) <> 0) and
+    (NegotiatedVideoCodec <> nvcNone);
+end;
+
+function TSessionController.CanSendVideoReceiverFeedback: Boolean;
+begin
+  Result := (FRole = arAssistant) and (FState = ssReady) and
+    FLocalVideoReceiveReady and
+    ((FLocalCapabilities and LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND) <> 0) and
+    ((FPeerCapabilities and LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE) <> 0);
 end;
 
 function TSessionController.CanStartVideoSend: Boolean;
@@ -459,7 +499,8 @@ begin
       FPeerName, FLocalNonce, FPeerNonce, CertificateBinding,
       FLocalCapabilities, FPeerCapabilities,
       LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
-      LETSASSIST_PROTOCOL_PATCH);
+      LETSASSIST_PROTOCOL_PATCH,
+      FPeerVersion.Major, FPeerVersion.Minor, FPeerVersion.Patch);
   finally
     SecureClearBytes(CertificateBinding);
   end;
@@ -665,6 +706,15 @@ begin
   FTransport.Send(EncodeFrame(mtRemoteCursorState, Payload));
 end;
 
+procedure TSessionController.SendVideoReceiverFeedback(
+  const AFeedback: TVideoReceiverFeedback);
+begin
+  if not CanSendVideoReceiverFeedback then
+    raise Exception.Create(
+      'Video receiver feedback requires negotiated support and a ready assistant');
+  FTransport.Send(EncodeVideoReceiverFeedback(AFeedback));
+end;
+
 function TSessionController.CanReceiveRemoteInput: Boolean;
 begin
   Result := (FRole = arReceiver) and (FState = ssReady) and FControlGranted and
@@ -713,6 +763,7 @@ var
   CredentialFinalization: TBytes;
   InputEvent: TRemoteInputEvent;
   Nonce: QWord;
+  VideoFeedback: TVideoReceiverFeedback;
   PeerVersion: TProtocolVersion;
   Response: TBytes;
 begin
@@ -737,14 +788,16 @@ begin
         if FPeerVersionReceived then
           raise EProtocolError.Create('Duplicate PROTOCOL_VERSION message');
         PeerVersion := DecodeProtocolVersion(AFrame);
-        if (PeerVersion.Major <> LETSASSIST_PROTOCOL_MAJOR) or
-          (PeerVersion.Minor <> LETSASSIST_PROTOCOL_MINOR) or
-          (PeerVersion.Patch <> LETSASSIST_PROTOCOL_PATCH) then
-          raise EProtocolError.CreateFmt('Unsupported peer version %d.%d.%d',
-            [PeerVersion.Major, PeerVersion.Minor, PeerVersion.Patch]);
+        if not IsCompatibleProtocolVersion(PeerVersion) then
+          raise EProtocolError.CreateFmt(
+            'Unsupported peer version %s; this build negotiates %d.%d and ' +
+            'later within major %d',
+            [ProtocolVersionText(PeerVersion),
+            LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINIMUM_MINOR,
+            LETSASSIST_PROTOCOL_MAJOR]);
+        FPeerVersion := PeerVersion;
         FPeerVersionReceived := True;
-        NotifyMessage(mtProtocolVersion, Format('%d.%d.%d',
-          [PeerVersion.Major, PeerVersion.Minor, PeerVersion.Patch]));
+        NotifyMessage(mtProtocolVersion, ProtocolVersionText(PeerVersion));
       end;
     mtSessionCapabilities:
       begin
@@ -907,6 +960,30 @@ begin
         NotifyMessage(mtVideoKeyFrameRequest,
           'Assistant requested a fresh video key frame');
       end;
+    mtVideoReceiverFeedback:
+      begin
+        if (FRole <> arReceiver) or (FState <> ssReady) or
+          not FPeerVideoReceiveReady or
+          ((FLocalCapabilities and
+          LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE) = 0) or
+          ((FPeerCapabilities and
+          LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND) = 0) then
+          raise EProtocolError.Create('Unexpected video receiver feedback');
+        VideoFeedback := DecodeVideoReceiverFeedback(AFrame);
+        if Assigned(FObserver) then
+          FObserver.SessionVideoReceiverFeedbackReceived(VideoFeedback);
+        NotifyMessage(mtVideoReceiverFeedback, Format(
+          'Assistant display queue %d ms, decoded/displayed %d.%d/%d.%d FPS, ' +
+          'stale %d, CPU %d.%d%%',
+          [VideoFeedback.DisplayQueueMilliseconds,
+          VideoFeedback.DecodedFramesPerSecondTenths div 10,
+          VideoFeedback.DecodedFramesPerSecondTenths mod 10,
+          VideoFeedback.DisplayedFramesPerSecondTenths div 10,
+          VideoFeedback.DisplayedFramesPerSecondTenths mod 10,
+          VideoFeedback.StaleFramesReplacedSinceLastReport,
+          VideoFeedback.CpuPercentTenths div 10,
+          VideoFeedback.CpuPercentTenths mod 10]));
+      end;
     mtControlRequest:
       begin
         if (FRole <> arReceiver) or (FState <> ssReady) or
@@ -1045,11 +1122,24 @@ end;
 procedure TSessionController.TransportDataReceived(const AData: TBytes);
 var
   Frame: TProtocolFrame;
+  SkippedAfter: QWord;
+  SkippedBefore: QWord;
 begin
   try
+    SkippedBefore := FDecoder.SkippedFrameCount;
     FDecoder.Append(AData);
     while FDecoder.TryReadFrame(Frame) do
       HandleFrame(Frame);
+    { A newer peer sending messages this build does not implement is normal
+      once versions may differ, but it must never be silent: it is the first
+      thing to look at when a feature appears not to work between peers on
+      different builds. }
+    SkippedAfter := FDecoder.SkippedFrameCount;
+    if SkippedAfter > SkippedBefore then
+      NotifyMessage(mtProtocolVersion, Format(
+        'Ignored %d message(s) this build does not implement; last type %d, ' +
+        '%d in this session', [SkippedAfter - SkippedBefore,
+        FDecoder.LastSkippedMessageType, SkippedAfter]));
   except
     on E: EOpaqueAuthenticationFailed do
       AuthenticationFailed('Temporary password was rejected');
@@ -1063,6 +1153,17 @@ begin
     on E: Exception do
       AuthenticationFailed('Session authentication processing failed');
   end;
+end;
+
+function TSessionController.PeerProtocolVersion: TProtocolVersion;
+begin
+  Result := FPeerVersion;
+end;
+
+function TSessionController.NegotiatedVideoCodec: TNegotiatedVideoCodec;
+begin
+  Result := LetsAssistProtocol.NegotiateVideoCodec(FLocalCapabilities,
+    FPeerCapabilities);
 end;
 
 function TSessionController.State: TSessionState;

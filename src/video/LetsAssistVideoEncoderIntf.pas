@@ -60,6 +60,24 @@ type
     function IsConfigured: Boolean;
   end;
 
+  { Optional capability. A key frame is a normal encoder operation, not a
+    reconfiguration: rebuilding the transform to obtain one stalls capture for
+    hundreds of milliseconds. Encoders that can arm a key frame dynamically
+    implement this so callers only fall back to reconfiguration when the
+    platform genuinely cannot do it. }
+  IVideoEncoderKeyFrameControl = interface
+    ['{9F2A1C64-53B8-4E71-B0F5-6C1E7A9D24B3}']
+    function RequestKeyFrame: Boolean;
+  end;
+
+  { Optional capability, same reasoning as the key-frame control: a bitrate
+    change is a rate-control adjustment, not a reason to rebuild the encoder
+    and restart the stream with a fresh sequence header. }
+  IVideoEncoderBitrateControl = interface
+    ['{2C4D8B17-6E90-4A35-8D1C-F5A72B930E64}']
+    function SetTargetBitrate(ABitsPerSecond: Cardinal): Boolean;
+  end;
+
   EVideoEncoder = class(Exception);
 
 procedure ClearEncodedVideoPacket(var APacket: TEncodedVideoPacket);

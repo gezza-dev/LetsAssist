@@ -19,6 +19,7 @@ uses
   WindowsMediaFoundationH264Encoder,
   WindowsMediaFoundationEncoderDiscovery,
   WindowsMediaFoundationHardwareH264Encoder,
+  WindowsH264Bitstream,
   WindowsScreenCaptureFactory;
 
 type
@@ -70,18 +71,41 @@ type
     IDecodedVideoFrameSink)
   public
     Frames: Cardinal;
+    GpuFrames: Cardinal;
     procedure ConsumeDecodedFrame(const AFrame: TDecodedVideoFrame);
   end;
 
   THardwareOutputDecodeSink = class(TInterfacedObject,
     IHardwareH264ProbeOutputSink)
+  private
+    FOutputs: array[0..31] of array of TBytes;
+    FRawInfos: array[0..31] of array of TH264BitstreamInfo;
+    FParameterSets: array[0..31] of TBytes;
+    function FormatName(AFormat: TH264BitstreamFormat;
+      ALengthSize: Byte): string;
   public
     DecodedEncoders: Cardinal;
+    CpuDecodedEncoders: Cardinal;
+    GpuDecodedEncoders: Cardinal;
     procedure ConsumeHardwareH264Output(AEncoderIndex: DWORD;
       const AData: TBytes);
+    procedure VerifyDecodedSequences(AEncoderCount: DWORD);
   end;
 
   TFailingVideoEncoder = class(TInterfacedObject, IVideoEncoder)
+  private
+    FConfigured: Boolean;
+  public
+    function EncoderName: string;
+    procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
+    procedure EncodeFrame(const AFrame: TCaptureFrame;
+      const APacketSink: IEncodedVideoPacketSink);
+    procedure Drain(const APacketSink: IEncodedVideoPacketSink);
+    procedure Reset;
+    function IsConfigured: Boolean;
+  end;
+
+  TNoOutputVideoEncoder = class(TInterfacedObject, IVideoEncoder)
   private
     FConfigured: Boolean;
   public
@@ -131,9 +155,11 @@ type
   private
     FDecoder: IVideoDecoder;
     FFrameSink: IDecodedVideoFrameSink;
+    FDiagnostic: Boolean;
+    FPacketNumber: Cardinal;
   public
     constructor Create(const ADecoder: IVideoDecoder;
-      const AFrameSink: IDecodedVideoFrameSink);
+      const AFrameSink: IDecodedVideoFrameSink; ADiagnostic: Boolean = False);
     procedure ConsumePacket(const APacket: TEncodedVideoPacket);
   end;
 
@@ -282,43 +308,186 @@ procedure THardwareDecodedFrameCollector.ConsumeDecodedFrame(
   const AFrame: TDecodedVideoFrame);
 begin
   ValidateDecodedVideoFrame(AFrame);
-  if (AFrame.Width <> 1280) or (AFrame.Height <> 720) or
-    (AFrame.Stride <> 5120) then
+  if (AFrame.Width <> 1280) or (AFrame.Height <> 720) then
     raise Exception.Create('Hardware H.264 decoded frame geometry mismatch');
+  if Assigned(AFrame.Surface) then
+    Inc(GpuFrames)
+  else if AFrame.Stride <> 5120 then
+    raise Exception.Create('Hardware H.264 decoded BGRA stride mismatch');
   Inc(Frames);
 end;
 
 procedure THardwareOutputDecodeSink.ConsumeHardwareH264Output(
   AEncoderIndex: DWORD; const AData: TBytes);
 var
+  Info: TH264BitstreamInfo;
+  OutputIndex: Integer;
+begin
+  if AEncoderIndex > High(FOutputs) then
+    raise Exception.CreateFmt('Hardware H.264 encoder index %d is out of range',
+      [AEncoderIndex]);
+  if not AnalyzeH264Bitstream(AData, Info) then
+    raise Exception.CreateFmt(
+      'Hardware H.264 encoder %d output format is unrecognized (%d bytes)',
+      [AEncoderIndex, Length(AData)]);
+  OutputIndex := Length(FOutputs[AEncoderIndex]);
+  SetLength(FOutputs[AEncoderIndex], OutputIndex + 1);
+  SetLength(FRawInfos[AEncoderIndex], OutputIndex + 1);
+  FOutputs[AEncoderIndex][OutputIndex] := Copy(AData, 0, Length(AData));
+  FRawInfos[AEncoderIndex][OutputIndex] := Info;
+  WriteLn(Format('Hardware H.264 encoder %d output %d: %s, %d NAL units, '
+    + 'SPS=%s PPS=%s IDR=%s (%d bytes)', [AEncoderIndex, OutputIndex + 1,
+    FormatName(Info.Format, Info.AvccLengthSize), Info.NalUnits,
+    BoolToStr(Info.HasSequenceParameterSet, True),
+    BoolToStr(Info.HasPictureParameterSet, True),
+    BoolToStr(Info.HasIdr, True), Length(AData)]));
+end;
+
+function THardwareOutputDecodeSink.FormatName(AFormat: TH264BitstreamFormat;
+  ALengthSize: Byte): string;
+begin
+  case AFormat of
+    hbfAnnexB: Result := 'Annex B';
+    hbfAvcc: Result := Format('AVCC/%d-byte lengths', [ALengthSize]);
+  else
+    Result := 'unknown';
+  end;
+end;
+
+procedure THardwareOutputDecodeSink.VerifyDecodedSequences(AEncoderCount: DWORD);
+var
   Configuration: TVideoEncoderConfiguration;
+  CpuDecoder: IVideoDecoder;
+  CpuFrames: THardwareDecodedFrameCollector;
+  CpuSink: IDecodedVideoFrameSink;
   Decoder: IVideoDecoder;
   FrameCollector: THardwareDecodedFrameCollector;
   FrameSink: IDecodedVideoFrameSink;
+  EncoderIndex: DWORD;
+  FrameIndex: Integer;
+  Extracted: TBytes;
+  Info: TH264BitstreamInfo;
+  Normalized: TBytes;
   Packet: TEncodedVideoPacket;
+  ParameterSets: TBytes;
+  HardwareError: string;
 begin
   Configuration := DefaultH264EncoderConfiguration(1280, 720, 30, 2000000);
-  Decoder := TWindowsMediaFoundationH264Decoder.Create;
-  FrameCollector := THardwareDecodedFrameCollector.Create;
-  FrameSink := FrameCollector;
-  Packet := Default(TEncodedVideoPacket);
-  try
-    Decoder.Configure(Configuration);
-    Packet.Codec := vcH264;
-    Packet.Flags := [vpfKeyFrame];
-    Packet.DurationMilliseconds := 33;
-    Packet.Data := Copy(AData, 0, Length(AData));
-    Decoder.DecodePacket(Packet, FrameSink);
-    Decoder.Drain(FrameSink);
-    if FrameCollector.Frames = 0 then
+  for EncoderIndex := 0 to AEncoderCount - 1 do
+  begin
+    SetLength(ParameterSets, 0);
+    for FrameIndex := 0 to Length(FOutputs[EncoderIndex]) - 1 do
+    begin
+      if not NormalizeH264ToAnnexB(FOutputs[EncoderIndex][FrameIndex], nil,
+        Normalized, Extracted, Info) then
+        Continue;
+      if Length(Extracted) > 0 then
+        if (Length(ParameterSets) = 0) or
+          (Info.HasSequenceParameterSet = True) then
+          ParameterSets := Extracted;
+    end;
+    FParameterSets[EncoderIndex] := Copy(ParameterSets, 0,
+      Length(ParameterSets));
+    FrameCollector := THardwareDecodedFrameCollector.Create;
+    FrameSink := FrameCollector;
+    Decoder := TWindowsMediaFoundationH264Decoder.Create(True);
+    HardwareError := '';
+    try
+      try
+        Decoder.Configure(Configuration);
+        for FrameIndex := 0 to Length(FOutputs[EncoderIndex]) - 1 do
+        begin
+          if not NormalizeH264ToAnnexB(FOutputs[EncoderIndex][FrameIndex],
+            ParameterSets, Normalized, Extracted, Info) then
+            Continue;
+          Packet := Default(TEncodedVideoPacket);
+          try
+            Packet.Codec := vcH264;
+            if (FrameIndex = 0) or Info.HasIdr then
+              Include(Packet.Flags, vpfKeyFrame);
+            Packet.TimestampMilliseconds := QWord(FrameIndex) * 33;
+            Packet.DurationMilliseconds := 33;
+            Packet.Data := Copy(Normalized, 0, Length(Normalized));
+            Decoder.DecodePacket(Packet, FrameSink);
+          finally
+            ClearEncodedVideoPacket(Packet);
+          end;
+        end;
+        Decoder.Drain(FrameSink);
+      except
+        on E: Exception do
+          HardwareError := E.Message;
+      end;
+      { A decoder that reports DXVA as active and then produces nothing is a
+        defect, not a reason to fall back quietly: that is exactly how the
+        broken stream-change renegotiation stayed invisible. }
+      if (Pos('DXVA', Decoder.DecoderName) > 0) and
+        (FrameCollector.Frames = 0) then
+        raise Exception.CreateFmt('The H.264 decoder reported DXVA as active '
+          + 'but decoded no frames for encoder %d (%s)',
+          [EncoderIndex, HardwareError]);
+    finally
+      FrameSink := nil;
+      Decoder := nil;
+    end;
+    if (HardwareError = '') and (FrameCollector.Frames > 0) then
+    begin
+      Inc(DecodedEncoders);
+      Inc(GpuDecodedEncoders, FrameCollector.GpuFrames);
+      WriteLn(Format('Hardware H.264 encoder %d normalized multi-frame decode: '
+        + 'OK (%d/%d frames, GPU=%d)', [EncoderIndex, FrameCollector.Frames,
+        Length(FOutputs[EncoderIndex]), FrameCollector.GpuFrames]));
+      Continue;
+    end;
+
+    { Repeat with the CPU decoder to distinguish a DXVA/D3D11 issue from a
+      bitstream or encoder-driver issue. }
+    CpuFrames := THardwareDecodedFrameCollector.Create;
+    CpuSink := CpuFrames;
+    CpuDecoder := TWindowsMediaFoundationH264Decoder.Create(False);
+    try
+      try
+        CpuDecoder.Configure(Configuration);
+        for FrameIndex := 0 to Length(FOutputs[EncoderIndex]) - 1 do
+        begin
+          if not NormalizeH264ToAnnexB(FOutputs[EncoderIndex][FrameIndex],
+            ParameterSets, Normalized, Extracted, Info) then
+            Continue;
+          Packet := Default(TEncodedVideoPacket);
+          try
+            Packet.Codec := vcH264;
+            if (FrameIndex = 0) or Info.HasIdr then
+              Include(Packet.Flags, vpfKeyFrame);
+            Packet.TimestampMilliseconds := QWord(FrameIndex) * 33;
+            Packet.DurationMilliseconds := 33;
+            Packet.Data := Copy(Normalized, 0, Length(Normalized));
+            CpuDecoder.DecodePacket(Packet, CpuSink);
+          finally
+            ClearEncodedVideoPacket(Packet);
+          end;
+        end;
+        CpuDecoder.Drain(CpuSink);
+      except
+        on E: Exception do
+          HardwareError := HardwareError + '; CPU: ' + E.Message;
+      end;
+    finally
+      CpuSink := nil;
+      CpuDecoder := nil;
+    end;
+    if CpuFrames.Frames > 0 then
+    begin
+      Inc(DecodedEncoders);
+      Inc(CpuDecodedEncoders);
+      WriteLn(Format('Hardware H.264 encoder %d normalized multi-frame decode: '
+        + 'CPU fallback OK (%d/%d frames)', [EncoderIndex, CpuFrames.Frames,
+        Length(FOutputs[EncoderIndex])]));
+    end
+    else
       raise Exception.CreateFmt(
-        'Hardware H.264 encoder %d output was not decodable', [AEncoderIndex]);
-    Inc(DecodedEncoders);
-    Decoder.Reset;
-  finally
-    ClearEncodedVideoPacket(Packet);
-    FrameSink := nil;
-    Decoder := nil;
+        'Hardware H.264 encoder %d output was not decodable after Annex B '
+        + 'normalization (%d frames; %s)', [EncoderIndex,
+        Length(FOutputs[EncoderIndex]), HardwareError]);
   end;
 end;
 
@@ -352,6 +521,42 @@ begin
 end;
 
 function TFailingVideoEncoder.IsConfigured: Boolean;
+begin
+  Result := FConfigured;
+end;
+
+function TNoOutputVideoEncoder.EncoderName: string;
+begin
+  Result := 'deterministic no-output hardware encoder';
+end;
+
+procedure TNoOutputVideoEncoder.Configure(
+  const AConfiguration: TVideoEncoderConfiguration);
+begin
+  ValidateVideoEncoderConfiguration(AConfiguration);
+  FConfigured := True;
+end;
+
+procedure TNoOutputVideoEncoder.EncodeFrame(const AFrame: TCaptureFrame;
+  const APacketSink: IEncodedVideoPacketSink);
+begin
+  if not FConfigured then
+    raise EVideoEncoder.Create('No-output encoder is not configured');
+end;
+
+procedure TNoOutputVideoEncoder.Drain(
+  const APacketSink: IEncodedVideoPacketSink);
+begin
+  if not FConfigured then
+    raise EVideoEncoder.Create('No-output encoder is not configured');
+end;
+
+procedure TNoOutputVideoEncoder.Reset;
+begin
+  FConfigured := False;
+end;
+
+function TNoOutputVideoEncoder.IsConfigured: Boolean;
 begin
   Result := FConfigured;
 end;
@@ -464,11 +669,44 @@ begin
   SinkInterface := Sink;
   Check(TryProbeHardwareH264EncoderStreaming(Encoders, Ready, Output,
     Drained, SinkInterface, ErrorText), ErrorText);
+  Sink.VerifyDecodedSequences(Encoders);
   Check(Sink.DecodedEncoders = Encoders,
     'Not every hardware H.264 synthetic output decoded successfully');
   WriteLn(Format('LetsAssist hardware H.264 encode/decode probe: OK ' +
-    '(%d/%d encoders decoded)', [Sink.DecodedEncoders, Encoders]));
+    '(%d/%d encoders decoded; GPU frames=%d; CPU fallback encoders=%d)',
+    [Sink.DecodedEncoders, Encoders, Sink.GpuDecodedEncoders,
+    Sink.CpuDecodedEncoders]));
   SinkInterface := nil;
+end;
+
+procedure RunH264BitstreamNormalization;
+var
+  Avcc: TBytes;
+  Info: TH264BitstreamInfo;
+  Normalized: TBytes;
+  Extracted: TBytes;
+begin
+  { Deterministic AVCC sample: SPS, PPS, and one IDR NAL. }
+  SetLength(Avcc, 4 + 3 + 4 + 3 + 4 + 4);
+  Avcc[0] := 0; Avcc[1] := 0; Avcc[2] := 0; Avcc[3] := 3;
+  Avcc[4] := $67; Avcc[5] := $42; Avcc[6] := $00;
+  Avcc[7] := 0; Avcc[8] := 0; Avcc[9] := 0; Avcc[10] := 3;
+  Avcc[11] := $68; Avcc[12] := $CE; Avcc[13] := $06;
+  Avcc[14] := 0; Avcc[15] := 0; Avcc[16] := 0; Avcc[17] := 4;
+  Avcc[18] := $65; Avcc[19] := $88; Avcc[20] := $84; Avcc[21] := $21;
+  Check(AnalyzeH264Bitstream(Avcc, Info),
+    'H.264 AVCC diagnostic sample was not recognized');
+  Check((Info.Format = hbfAvcc) and (Info.AvccLengthSize = 4) and
+    Info.HasSequenceParameterSet and Info.HasPictureParameterSet and
+    Info.HasIdr, 'H.264 AVCC diagnostic metadata is incorrect');
+  Check(NormalizeH264ToAnnexB(Avcc, nil, Normalized, Extracted, Info),
+    'H.264 AVCC diagnostic sample was not normalized');
+  Check((Length(Normalized) > 4) and (Normalized[0] = 0) and
+    (Normalized[1] = 0) and (Normalized[2] = 0) and (Normalized[3] = 1),
+    'H.264 AVCC normalization did not produce Annex B start codes');
+  Check(Length(Extracted) > 0,
+    'H.264 AVCC normalization did not retain SPS/PPS');
+  WriteLn('LetsAssist H.264 AVCC-to-Annex-B normalization: OK');
 end;
 
 procedure RunHardwareAdapterEncodeDecode;
@@ -484,10 +722,12 @@ var
 begin
   Configuration := DefaultH264EncoderConfiguration(1280, 720, 30, 2000000);
   Encoder := TWindowsMediaFoundationHardwareH264Encoder.Create;
-  Decoder := TWindowsMediaFoundationH264Decoder.Create;
+  { Keep this adapter gate CPU-decoder-only: the probe above separately
+    reports whether DXVA can consume the same normalized stream. }
+  Decoder := TWindowsMediaFoundationH264Decoder.Create(False);
   FrameCollector := THardwareDecodedFrameCollector.Create;
   FrameSink := FrameCollector;
-  PacketSink := TDecodePacketSink.Create(Decoder, FrameSink);
+  PacketSink := TDecodePacketSink.Create(Decoder, FrameSink, True);
   try
     Encoder.Configure(Configuration);
     Decoder.Configure(Configuration);
@@ -551,6 +791,123 @@ begin
     Encoder := nil;
     Software := nil;
     Primary := nil;
+  end;
+end;
+
+procedure RunRequestedNoOutputSoftwareFallback;
+var
+  Collector: TH264PacketCollector;
+  CollectorInterface: IEncodedVideoPacketSink;
+  Configuration: TVideoEncoderConfiguration;
+  Encoder: IVideoEncoder;
+  FallbackEncoder: TFallbackVideoEncoder;
+  Frame: TCaptureFrame;
+begin
+  Configuration := DefaultH264EncoderConfiguration(320, 240, 30, 500000);
+  FallbackEncoder := TFallbackVideoEncoder.Create(
+    TNoOutputVideoEncoder.Create, TWindowsMediaFoundationH264Encoder.Create);
+  Encoder := FallbackEncoder;
+  Collector := TH264PacketCollector.Create;
+  CollectorInterface := Collector;
+  try
+    Encoder.Configure(Configuration);
+    Frame := CreateTestFrame(0);
+    try
+      Encoder.EncodeFrame(Frame, CollectorInterface);
+    finally
+      ClearCaptureFrame(Frame);
+    end;
+    Check(Collector.FFramePackets = 0,
+      'No-output primary unexpectedly produced an H.264 packet');
+    Check(FallbackEncoder.RequestFallback(
+      'primary encoder produced no startup packets'),
+      'No-output primary did not accept a software fallback request');
+    Check(not FallbackEncoder.RequestFallback('duplicate request'),
+      'No-output primary accepted duplicate fallback requests');
+    Frame := CreateTestFrame(1);
+    try
+      Encoder.EncodeFrame(Frame, CollectorInterface);
+    finally
+      ClearCaptureFrame(Frame);
+    end;
+    Encoder.Drain(CollectorInterface);
+    Check(FallbackEncoder.UsingFallback,
+      'Requested no-output recovery did not select the software encoder');
+    Check((Collector.FFramePackets > 0) and (Collector.FEndPackets = 1),
+      'Requested no-output recovery did not produce a complete H.264 stream');
+    Check(Pos('primary encoder produced no startup packets',
+      Encoder.EncoderName) > 0,
+      'Requested no-output recovery did not retain its fallback reason');
+    WriteLn('LetsAssist H.264 requested no-output software fallback: OK');
+  finally
+    CollectorInterface := nil;
+    Encoder := nil;
+  end;
+end;
+
+procedure RunLatestFrameNoOutputRecovery;
+var
+  Collector: TH264PacketCollector;
+  CollectorInterface: IEncodedVideoPacketSink;
+  Configuration: TVideoEncoderConfiguration;
+  Encoder: IVideoEncoder;
+  FallbackEncoder: TFallbackVideoEncoder;
+  Frame: TCaptureFrame;
+  StartedAt: QWord;
+  Statistics: TLatestFrameVideoEncoderStatistics;
+  WorkerEncoder: TLatestFrameVideoEncoder;
+begin
+  Configuration := DefaultH264EncoderConfiguration(320, 240, 30, 500000);
+  FallbackEncoder := TFallbackVideoEncoder.Create(
+    TNoOutputVideoEncoder.Create, TWindowsMediaFoundationH264Encoder.Create);
+  WorkerEncoder := TLatestFrameVideoEncoder.Create(FallbackEncoder);
+  Encoder := WorkerEncoder;
+  Collector := TH264PacketCollector.Create;
+  CollectorInterface := Collector;
+  try
+    Encoder.Configure(Configuration);
+    Frame := CreateTestFrame(0);
+    try
+      Encoder.EncodeFrame(Frame, CollectorInterface);
+    finally
+      ClearCaptureFrame(Frame);
+    end;
+    StartedAt := GetTickCount64;
+    repeat
+      Statistics := WorkerEncoder.Statistics;
+      if Statistics.FramesEncoded >= 1 then
+        Break;
+      Sleep(10);
+    until GetTickCount64 >= StartedAt + 2000;
+    Check(Statistics.FramesEncoded >= 1,
+      'Latest-frame no-output primary did not consume its startup frame');
+    Check(Collector.FFramePackets = 0,
+      'Latest-frame no-output primary unexpectedly emitted a packet');
+    Check(FallbackEncoder.RequestFallback(
+      'primary encoder produced no startup packets'),
+      'Latest-frame worker did not accept its fallback request');
+    Check(WorkerEncoder.RetryRecoveryFrame,
+      'Latest-frame worker did not retain its startup recovery frame');
+    StartedAt := GetTickCount64;
+    repeat
+      Statistics := WorkerEncoder.Statistics;
+      if Statistics.FramesEncoded >= 2 then
+        Break;
+      Sleep(10);
+    until GetTickCount64 >= StartedAt + 3000;
+    Check((Statistics.FramesEncoded >= 2) and
+      (Collector.FFramePackets > 0),
+      'Latest-frame software recovery did not encode the cached frame');
+    Check(Pos('primary encoder produced no startup packets',
+      Encoder.EncoderName) > 0,
+      'Latest-frame worker did not publish its recovered encoder name');
+    Encoder.Drain(CollectorInterface);
+    Check(Collector.FEndPackets = 1,
+      'Latest-frame software recovery did not finish its H.264 stream');
+    WriteLn('LetsAssist latest-frame no-output recovery: OK');
+  finally
+    CollectorInterface := nil;
+    Encoder := nil;
   end;
 end;
 
@@ -742,20 +1099,47 @@ begin
 end;
 
 constructor TDecodePacketSink.Create(const ADecoder: IVideoDecoder;
-  const AFrameSink: IDecodedVideoFrameSink);
+  const AFrameSink: IDecodedVideoFrameSink; ADiagnostic: Boolean);
 begin
   inherited Create;
   FDecoder := ADecoder;
   FFrameSink := AFrameSink;
+  FDiagnostic := ADiagnostic;
+  FPacketNumber := 0;
 end;
 
 procedure TDecodePacketSink.ConsumePacket(
   const APacket: TEncodedVideoPacket);
+var
+  Info: TH264BitstreamInfo;
+  FormatText: string;
 begin
   if vpfEndOfStream in APacket.Flags then
     FDecoder.Drain(FFrameSink)
   else
+  begin
+    Inc(FPacketNumber);
+    if FDiagnostic then
+    begin
+      if AnalyzeH264Bitstream(APacket.Data, Info) then
+      begin
+        if Info.Format = hbfAnnexB then
+          FormatText := 'Annex B'
+        else
+          FormatText := 'AVCC';
+        WriteLn(Format('Hardware adapter packet %d: %s, %d NAL units, '
+          + 'SPS=%s PPS=%s IDR=%s (%d bytes)', [FPacketNumber, FormatText,
+          Info.NalUnits,
+          BoolToStr(Info.HasSequenceParameterSet, True),
+          BoolToStr(Info.HasPictureParameterSet, True),
+          BoolToStr(Info.HasIdr, True), Length(APacket.Data)]))
+      end
+      else
+        WriteLn(Format('Hardware adapter packet %d: unrecognized (%d bytes)',
+          [FPacketNumber, Length(APacket.Data)]));
+    end;
     FDecoder.DecodePacket(APacket, FFrameSink);
+  end;
 end;
 
 constructor TDirectReceiveWireSink.Create(
@@ -985,7 +1369,7 @@ var
 begin
   Configuration := DefaultH264EncoderConfiguration(320, 240, 30, 500000);
   Encoder := TWindowsMediaFoundationH264Encoder.Create;
-  Decoder := TWindowsMediaFoundationH264Decoder.Create;
+  Decoder := TWindowsMediaFoundationH264Decoder.Create(False);
   FrameCollector := TDecodedFrameCollector.Create;
   FrameSink := FrameCollector;
   PacketSink := TDecodePacketSink.Create(Decoder, FrameSink);
@@ -1037,7 +1421,7 @@ var
 begin
   Configuration := DefaultH264EncoderConfiguration(320, 240, 30, 500000);
   Encoder := TWindowsMediaFoundationH264Encoder.Create;
-  Decoder := TWindowsMediaFoundationH264Decoder.Create;
+  Decoder := TWindowsMediaFoundationH264Decoder.Create(False);
   FrameCollector := TDecodedFrameCollector.Create;
   FrameSink := FrameCollector;
   Pipeline := TSessionVideoReceivePipeline.Create(Decoder, FrameSink);
@@ -1158,6 +1542,9 @@ var
   FramerObject: TVideoPacketFramer;
   Pipeline: TAdaptiveVideoEncodingPipeline;
   PipelineInterface: ICaptureFrameSink;
+  AcceleratedBackend: Boolean;
+  RequiredFrames: Cardinal;
+  SessionNote: string;
   Statistics: TCaptureWorkerStatistics;
   WireSink: TParsingVideoWireSink;
   WireSinkInterface: IVideoWireSink;
@@ -1185,17 +1572,38 @@ begin
     Check(Statistics.State = cwsStopped,
       'Real-screen H.264 worker did not stop cleanly: ' +
       Statistics.LastError);
-    Check(Statistics.FramesCaptured >= 8,
-      'Real-screen H.264 worker captured too few frames');
+    { Desktop Duplication is unavailable in a Remote Desktop session, so the
+      factory falls back to GDI, which captures a high-resolution desktop
+      appreciably more slowly. The pipeline assertions below still have to
+      hold in both cases; only the rate expectation follows the backend that
+      actually ran, and it is reported so a console run stays distinguishable
+      from a Remote Desktop one. }
+    AcceleratedBackend := Pos('Desktop Duplication', Statistics.BackendName) > 0;
+    if AcceleratedBackend then
+      RequiredFrames := 8
+    else
+      RequiredFrames := 3;
+    Check(Statistics.CaptureErrors = 0,
+      'Real-screen H.264 worker recorded a capture failure: ' +
+      Statistics.LastError);
+    Check(Statistics.FramesCaptured >= RequiredFrames, Format(
+      'Real-screen H.264 worker captured too few frames (%d of %d required '
+      + 'on %s)', [Statistics.FramesCaptured, RequiredFrames,
+      Statistics.BackendName]));
     Check(WireSink.FConfigurations = 1,
       'Real-screen H.264 pipeline sent no configuration');
     Check(WireSink.FFrames > 0,
       'Real-screen Media Foundation encoder produced no H.264 frames');
     Check(WireSink.FEndMessages = 1,
       'Real-screen H.264 pipeline sent no end of stream');
+    if AcceleratedBackend then
+      SessionNote := 'accelerated capture'
+    else
+      SessionNote := 'Desktop Duplication unavailable in this session';
     WriteLn(Format('LetsAssist real-screen capture-to-H.264 pipeline: OK ' +
-      '(%s, %d captured, %d wire frames, %s)', [Statistics.BackendName,
-      Statistics.FramesCaptured, WireSink.FFrames, Encoder.EncoderName]));
+      '(%s, %s, %d captured, %d wire frames, %s)', [Statistics.BackendName,
+      SessionNote, Statistics.FramesCaptured, WireSink.FFrames,
+      Encoder.EncoderName]));
   finally
     Worker.Free;
     PipelineInterface := nil;
@@ -1211,9 +1619,12 @@ end;
 
 begin
   try
+    RunH264BitstreamNormalization;
     RunHardwareEncodeDecodeProbe;
     RunHardwareAdapterEncodeDecode;
     RunAutomaticSoftwareFallback;
+    RunRequestedNoOutputSoftwareFallback;
+    RunLatestFrameNoOutputRecovery;
     RunSlowPrimarySoftwareFallback;
     RunLatestFrameEncoderWorker;
     RunMovingWindowSoftwareFallback;

@@ -48,6 +48,10 @@ type
 const
   CODECAPI_AVEncCommonRealTime: TGUID =
     '{143A0FF6-A131-43DA-B81E-98FBB8EC378E}';
+  CODECAPI_AVEncVideoForceKeyFrame: TGUID =
+    '{398C1B98-8353-475A-9EF2-8F265D260345}';
+  CODECAPI_AVEncCommonMeanBitRate: TGUID =
+    '{F7222374-2144-4815-B550-A37F8E12EE52}';
   CODECAPI_AVEncMPVDefaultBPictureCount: TGUID =
     '{8D390AAC-DC5C-4200-B57F-814D04BABAB2}';
   CODECAPI_AVLowLatencyMode: TGUID =
@@ -57,6 +61,20 @@ function ConfigureH264EncoderForRealtime(const ATransform: IMFTransform;
   out AConfiguration: TH264RealtimeCodecConfiguration): Boolean;
 function DescribeH264RealtimeCodecConfiguration(
   const AConfiguration: TH264RealtimeCodecConfiguration): string;
+{ Microsoft documents CODECAPI_AVEncVideoForceKeyFrame as applying to the next
+  frame passed to IMFTransform::ProcessInput, resetting to zero afterwards. It
+  is a required property for HCK-certified hardware encoders, so this is the
+  supported way to obtain a key frame on demand without rebuilding the
+  transform. }
+function SupportsH264ForcedKeyFrame(const ATransform: IMFTransform): Boolean;
+function TryForceH264KeyFrame(const ATransform: IMFTransform): Boolean;
+{ Microsoft documents CODECAPI_AVEncCommonMeanBitRate as settable during
+  encoding from Windows 8 onwards, where it overrides MF_MT_AVG_BITRATE and the
+  encoder switches to adaptive encoding. It is a required property for
+  HCK-certified hardware encoders. }
+function SupportsH264MeanBitRate(const ATransform: IMFTransform): Boolean;
+function TrySetH264MeanBitRate(const ATransform: IMFTransform;
+  ABitsPerSecond: Cardinal): Boolean;
 
 implementation
 
@@ -123,6 +141,62 @@ begin
   Result := (Status = S_OK) and
     (TVarData(CurrentValue).VType = varLongWord) and
     (TVarData(CurrentValue).VLongWord = ACardinal);
+end;
+
+function SupportsH264ForcedKeyFrame(const ATransform: IMFTransform): Boolean;
+var
+  CodecApi: ICodecAPI;
+begin
+  Result := Assigned(ATransform) and
+    (ATransform.QueryInterface(ICodecAPI, CodecApi) = S_OK) and
+    (CodecApi.IsSupported(@CODECAPI_AVEncVideoForceKeyFrame) = S_OK);
+end;
+
+function TryForceH264KeyFrame(const ATransform: IMFTransform): Boolean;
+var
+  CodecApi: ICodecAPI;
+  RequestedValue: OleVariant;
+begin
+  Result := False;
+  if not Assigned(ATransform) then
+    Exit;
+  if ATransform.QueryInterface(ICodecAPI, CodecApi) <> S_OK then
+    Exit;
+  if CodecApi.IsSupported(@CODECAPI_AVEncVideoForceKeyFrame) <> S_OK then
+    Exit;
+  InitializeCardinalVariant(RequestedValue, 1);
+  Result := CodecApi.SetValue(@CODECAPI_AVEncVideoForceKeyFrame,
+    @TVarData(RequestedValue)) = S_OK;
+end;
+
+function SupportsH264MeanBitRate(const ATransform: IMFTransform): Boolean;
+var
+  CodecApi: ICodecAPI;
+begin
+  Result := Assigned(ATransform) and
+    (ATransform.QueryInterface(ICodecAPI, CodecApi) = S_OK) and
+    (CodecApi.IsSupported(@CODECAPI_AVEncCommonMeanBitRate) = S_OK) and
+    (CodecApi.IsModifiable(@CODECAPI_AVEncCommonMeanBitRate) = S_OK);
+end;
+
+function TrySetH264MeanBitRate(const ATransform: IMFTransform;
+  ABitsPerSecond: Cardinal): Boolean;
+var
+  CodecApi: ICodecAPI;
+  RequestedValue: OleVariant;
+begin
+  Result := False;
+  if (not Assigned(ATransform)) or (ABitsPerSecond = 0) then
+    Exit;
+  if ATransform.QueryInterface(ICodecAPI, CodecApi) <> S_OK then
+    Exit;
+  if CodecApi.IsSupported(@CODECAPI_AVEncCommonMeanBitRate) <> S_OK then
+    Exit;
+  if CodecApi.IsModifiable(@CODECAPI_AVEncCommonMeanBitRate) <> S_OK then
+    Exit;
+  InitializeCardinalVariant(RequestedValue, ABitsPerSecond);
+  Result := CodecApi.SetValue(@CODECAPI_AVEncCommonMeanBitRate,
+    @TVarData(RequestedValue)) = S_OK;
 end;
 
 function ConfigureH264EncoderForRealtime(const ATransform: IMFTransform;

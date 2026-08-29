@@ -4,6 +4,9 @@ unit LetsAssistRemoteInputCoordinates;
 
 interface
 
+procedure CalculatePreviewDisplayRect(AControlWidth, AControlHeight: Integer;
+  AFrameWidth, AFrameHeight: Cardinal; out ADisplayLeft, ADisplayTop,
+  ADisplayWidth, ADisplayHeight: Integer);
 function NormalizePreviewPoint(AControlWidth, AControlHeight: Integer;
   AFrameWidth, AFrameHeight: Cardinal; AX, AY: Integer;
   out ANormalizedX, ANormalizedY: Word): Boolean;
@@ -16,6 +19,28 @@ implementation
 uses
   SysUtils;
 
+procedure CalculatePreviewDisplayRect(AControlWidth, AControlHeight: Integer;
+  AFrameWidth, AFrameHeight: Cardinal; out ADisplayLeft, ADisplayTop,
+  ADisplayWidth, ADisplayHeight: Integer);
+var
+  Scale: Double;
+begin
+  ADisplayLeft := 0;
+  ADisplayTop := 0;
+  ADisplayWidth := 0;
+  ADisplayHeight := 0;
+  if (AControlWidth <= 0) or (AControlHeight <= 0) or
+    (AFrameWidth = 0) or (AFrameHeight = 0) then
+    Exit;
+  Scale := AControlWidth / AFrameWidth;
+  if AFrameHeight * Scale > AControlHeight then
+    Scale := AControlHeight / AFrameHeight;
+  ADisplayWidth := Round(AFrameWidth * Scale);
+  ADisplayHeight := Round(AFrameHeight * Scale);
+  ADisplayLeft := (AControlWidth - ADisplayWidth) div 2;
+  ADisplayTop := (AControlHeight - ADisplayHeight) div 2;
+end;
+
 function NormalizePreviewPoint(AControlWidth, AControlHeight: Integer;
   AFrameWidth, AFrameHeight: Cardinal; AX, AY: Integer;
   out ANormalizedX, ANormalizedY: Word): Boolean;
@@ -24,7 +49,6 @@ var
   DisplayLeft: Integer;
   DisplayTop: Integer;
   DisplayWidth: Integer;
-  Scale: Double;
 begin
   Result := False;
   ANormalizedX := 0;
@@ -32,13 +56,8 @@ begin
   if (AControlWidth < 2) or (AControlHeight < 2) or
     (AFrameWidth = 0) or (AFrameHeight = 0) then
     Exit;
-  Scale := AControlWidth / AFrameWidth;
-  if AFrameHeight * Scale > AControlHeight then
-    Scale := AControlHeight / AFrameHeight;
-  DisplayWidth := Round(AFrameWidth * Scale);
-  DisplayHeight := Round(AFrameHeight * Scale);
-  DisplayLeft := (AControlWidth - DisplayWidth) div 2;
-  DisplayTop := (AControlHeight - DisplayHeight) div 2;
+  CalculatePreviewDisplayRect(AControlWidth, AControlHeight, AFrameWidth,
+    AFrameHeight, DisplayLeft, DisplayTop, DisplayWidth, DisplayHeight);
   if (DisplayWidth < 2) or (DisplayHeight < 2) or
     (AX < DisplayLeft) or (AX >= DisplayLeft + DisplayWidth) or
     (AY < DisplayTop) or (AY >= DisplayTop + DisplayHeight) then

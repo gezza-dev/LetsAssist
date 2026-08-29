@@ -3,7 +3,7 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.55` development baseline supports Windows 10 22H2 build 19045 x64 and
+The current private `0.3.86` development baseline supports Windows 10 22H2 build 19045 x64 and
 Windows 11 x64 over direct LAN communication. The same `LetsAssist.exe` can listen for or initiate a
 connection. It selects the pinned MsQuic/OpenSSL backend on Windows 10 and MsQuic/Schannel on Windows
 11, while retaining automatic local certificates, password-authenticated TLS channel binding, and the
@@ -66,14 +66,15 @@ fragmented, coalesced, malformed, oversized, and out-of-order input. A separate 
 can now carry video bytes only after authentication and explicit receiver consent. Its automated
 loopback test transfers framed configuration, a fragmented 256 KiB H.264 frame, and end of stream
 while control PING/PONG remains responsive. A transport-neutral receive pipeline validates and maps
-those messages to an isolated decoder interface. The Windows implementation uses the Media Foundation
-software H.264 decoder and converts its NV12 output to validated BGRA32 frames. Decoded output can be
-handed across threads through a bounded latest-frame slot and rendered by the Lazarus GUI in a
-proportional remote-screen preview. After authenticated local consent, the assistant announces video
+those messages to an isolated decoder interface. The Windows implementation prefers Media Foundation
+DXVA/D3D11 decoding and keeps its NV12 output on the GPU through the bounded latest-frame slot. The
+assistant's video processor consumes that decoded texture directly and presents it through a DXGI
+swap chain; CPU BGRA materialization remains the compatibility fallback. Decoded output is rendered
+by the Lazarus GUI in a proportional remote-screen preview. After authenticated local consent, the assistant announces video
 readiness and the receiver automatically captures, encodes, frames, and sends its selected screen.
 Before listening, the receiver can select Quality (2560x1440 maximum, 10 FPS, 8 Mbit/s target), Balanced
 (1920x1200 maximum, 10 FPS, 5 Mbit/s target), or Data saver (1280x720 maximum, 5 FPS, 2 Mbit/s target).
-Balanced is the default. After one second without a desktop change, capture falls to 2 FPS and returns
+Quality is the default for LAN assistance. After one second without a desktop change, capture falls to 2 FPS and returns
 to the selected active rate on the first changed capture. Pixels and encoded payloads are never logged
 or saved.
 
@@ -102,21 +103,23 @@ Implemented protocol messages:
 - `SESSION_CAPABILITIES`
 - `REMOTE_CURSOR_STATE`
 - `VIDEO_KEYFRAME_REQUEST`
+- `VIDEO_RECEIVER_FEEDBACK`
 
 Static desktop frames are filtered before encoding and QUIC backpressure. A byte-exact comparison
-avoids spending bandwidth on unchanged GDI captures. Version `0.3.55` removes the former periodic
+avoids spending bandwidth on unchanged GDI captures. Version `0.3.55` removed the former periodic
 two-second retransmission of an identical full frame; authenticated explicit and watchdog key-frame
 requests remain the recovery mechanism. Desktop Duplication can already report an unchanged desktop
 as no frame, so its duplicate counter may remain zero. Capture pacing independently changes between 100 ms
 while active and 500 ms while idle, and the receiver telemetry reports the current state.
 Five-second monotonic samples also report capture and encoded frame rates plus the actual H.264
 payload bitrate. The assistant reports decoded and displayed frame rates from the same bounded sample
-model. A transport-independent controller now reduces the selected target bitrate after sustained
-elevated congestion, immediately after severe congestion or a hard-backpressure drop, and recovers
-gradually after three clear samples. Encoder and decoder reconfiguration happens between frames on
-the existing video stream. A separate hysteretic controller now selects full, 75%, or 50% aligned
-resolution limits as the adaptive bitrate crosses bounded thresholds; recovery occurs one tier at a
-time and the selected profile remains the upper bound.
+model and returns authenticated video feedback to the receiver. The sender combines that presentation
+feedback with QUIC congestion and adapts bitrate first. A few replaced display frames no longer count
+as congestion by themselves; resolution can fall only when severe network and assistant backlog are
+present together. This keeps static or lightly changing Quality sessions at the source dimensions.
+When an emergency downscale is necessary, a bilinear filter replaces the former nearest-neighbour
+resampler and retains the source aspect ratio. Reconfiguration happens between frames on the existing
+video stream and recovery remains one tier at a time.
 The assistant can also request a fresh H.264 key frame over the authenticated control stream. The
 receiver forces the next capture through the unchanged-frame filter, restarts the encoder with the
 current profile and bitrate, and sends the new configuration before the recovery frame.
@@ -128,15 +131,19 @@ During an active video session, both peers also report process CPU utilization n
 logical processors, working-set memory, and private memory every five seconds. The portable sampling
 calculation remains separate from the isolated Windows process-counter reader.
 
-Capture pacing also reacts to the current unacknowledged QUIC video bytes before the existing hard
-backpressure limit is reached. With active content it retains 10 FPS while the queue is clear, reduces
-to 5 FPS at 64 KiB, and to 2 FPS at 112 KiB. Separate lower recovery thresholds prevent rapid
-oscillation. Idle pacing remains capped at 2 FPS.
+Capture pacing also reacts to sustained QUIC, encoder, CPU, and assistant-display pressure before the
+bounded backpressure limit is reached. Quality can reach 24 FPS during continuous desktop motion,
+Balanced 20 FPS, and Data saver 12 FPS. After one second without a changed desktop image, polling
+falls to 10, 8, or 5 FPS respectively without transmitting unchanged frames. Moderate and severe
+pressure cap active capture near 15 and 10 FPS, while separate recovery thresholds prevent rapid
+oscillation. A single in-flight H.264 frame is no longer treated as transport congestion.
 
-The receiver publishes normalized Windows cursor position, visibility, and common system shape over
-the authenticated control stream. The assistant composites that state over its latest decoded frame,
+The receiver publishes normalized Windows cursor position, visibility, common system shape, native
+pixel dimensions, and hotspot over the authenticated control stream. The assistant composites that
+state over its latest decoded frame,
 so cursor motion remains independent from H.264 frame rate and unchanged-desktop filtering. Custom
-application cursors currently fall back to the standard arrow. While remote control is granted, the
+application cursors currently fall back to the standard arrow while retaining the assisted peer's
+size and hotspot. The assistant's DPI setting therefore cannot enlarge the remote cursor. While remote control is granted, the
 receiver renders the same cursor through a non-activating, input-transparent local Windows overlay.
 The overlay is excluded from screen capture and removed immediately when control ends.
 
@@ -144,7 +151,7 @@ The receiver also displays a small capture-excluded, input-transparent banner at
 primary monitor for the complete ready-session lifetime. Its text distinguishes an active assistance
 session from active remote control, and it remains visible even when the main window is covered.
 
-Version `0.3.55` retains the hardware H.264 behavior introduced in `0.3.51`. It enumerates installed
+Version `0.3.86` retains the hardware H.264 behavior introduced in `0.3.51`. It enumerates installed
 Media Foundation hardware H.264 encoders at startup, activates
 each returned `IMFActivate`, verifies its asynchronous attribute, applies the required asynchronous
 unlock, verifies `IMFMediaEventGenerator`, performs a nonblocking event-queue probe, and shuts the
@@ -165,9 +172,25 @@ frames to software, so alternating fast and multi-second calls can no longer res
 indefinitely. The active encoder, applied content-free capabilities, and any automatic fallback
 transition are logged without device-identifying data.
 
-Remote cursor composition uses an opaque 24-bit target separate from the decoded BGRA frame. This
-preserves the mask semantics of monochrome Windows cursors, including the I-beam, without exposing an
-alpha-corrupted rectangle in the assistant preview.
+Desktop Duplication now copies each acquired desktop image into an owned D3D11 texture and passes that
+surface through capture and the latest-frame queue without an immediate GPU-to-CPU readback. A stale
+pending surface can therefore be released without allocating or copying its approximately 13 MiB
+2304x1440 BGRA representation. The newest native-size surface is converted from BGRA to NV12 by the
+D3D11 video processor and wrapped with `MFCreateDXGISurfaceBuffer`; the hardware MFT receives that DXGI
+surface through the same D3D11 device manager. Desktop Duplication therefore avoids staging readback
+and the former CPU color-conversion loop. GDI, adaptive resized tiers, unsupported drivers, and the
+software encoder retain their established CPU pixel path as an automatic fallback.
+
+The assistant no longer composites each remote-cursor update into a full desktop-sized bitmap. A
+capture-excluded, input-transparent Windows overlay moves independently over the proportional video
+rectangle and scales the receiver cursor metrics by the same display factor. Cursor motion therefore
+does not copy or repaint the 2304x1440 decoded frame. Loading a decoded frame also writes directly into
+the retained base bitmap, removing another complete intermediate bitmap copy before presentation.
+While the assistant is actively controlling from the dedicated remote window, LetsAssist shows the
+native Windows cursor at its actual local position and hides the separately positioned overlay. The
+cursor therefore follows the physical mouse through the operating-system path rather than through the
+GUI timer, `SetWindowPos`, video, or a network round trip. Returned remote cursor state still selects
+the local system shape. Ending input capture restores the remote overlay and its authoritative position.
 
 The assisted-screen cursor overlay owns a custom paintable Windows surface. Windows can therefore
 repaint the I-beam and other monochrome cursors without the default static-window procedure erasing
@@ -179,10 +202,23 @@ The assistant opens the first decoded frame in a separate resizable remote-assis
 retaining the original preview for diagnostics. The same authenticated input handlers map mouse,
 wheel, and keyboard events from either surface. F11 toggles full screen and Escape exits full screen
 without sending an unmatched key event. While control is active, the assistant's local cursor is
-hidden only over the actual remote image, not over letterbox or pillarbox margins, so the separately
-transported remote cursor is never visually duplicated. Closing or deactivating the window releases
+suppressed through both the LCL and native Windows cursor path only over the actual remote image, not
+over letterbox or pillarbox margins, so the separately transported remote cursor is never visually
+duplicated. Closing or deactivating the window releases
 local input capture without disconnecting the session; a double-click on the diagnostic preview
 reopens it.
+
+Decoded frames now fan out directly from the decoder callback to the bounded
+D3D11 presenter mailbox; the GUI timer only samples a separate diagnostic
+mirror. Continuous motion is therefore not paced by Lazarus event-loop jitter.
+If an F11 transition recreates the video child window, the worker binds its
+cached latest frame to the new HWND instead of permanently falling back to
+GDI. Diagnostic-mirror replacements are kept out of congestion feedback, and
+the first feedback sample after a target rebind is deferred.
+
+The proportional presentation surface explicitly enables Lazarus antialiasing. On Windows this selects
+HALFTONE bitmap stretching instead of the default COLORONCOLOR path, reducing jagged and blocky text and
+window edges when the 2304x1440 assisted desktop is fitted to a different assistant-window size.
 
 In test mode, the assistant now requests remote control immediately after authenticated session
 readiness and the receiver automatically grants it. Outside test mode, the dedicated window exposes
@@ -191,13 +227,13 @@ change control state. The higher-definition profile limits prevent a 2304x1440 a
 being permanently reduced to 1152x720 before a large or full-screen display; congestion controllers
 can still reduce bitrate, resolution, and capture pace when required.
 
-Not implemented in `0.3.55`: audio, file transfer, unattended access,
+Not implemented in `0.3.86`: H.265/HEVC negotiation, audio, file transfer, unattended access,
 NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized selected-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.55` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
+The `0.3.86` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
 installation identity, and per-run password paths. On Windows 11, first start creates a five-year RSA
 TLS certificate with a non-exportable private key in the current user's certificate store. Windows 10
 uses a separate exportable CNG key because MsQuic/OpenSSL requires PKCS#12 credentials; its password
@@ -217,8 +253,8 @@ assistant start independent monotonic session clocks, and repeated cleanup calls
 empty summary. These values remain local diagnostics and are not sent to the peer.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.55 architecture](docs/architecture-0.3.55.md), the
-[0.3.55 wire protocol](docs/protocol-0.3.55.md), and the
+[0.3.86 architecture](docs/architecture-0.3.86.md), the
+[0.3.86 wire protocol](docs/protocol-0.3.86.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 No final project license has been selected yet. The repository must remain private until at least

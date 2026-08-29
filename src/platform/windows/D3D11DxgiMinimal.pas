@@ -10,12 +10,21 @@ uses
 
 const
   D3D11_CREATE_DEVICE_BGRA_SUPPORT = $20;
+  D3D11_CREATE_DEVICE_VIDEO_SUPPORT = $800;
+  D3D11_BIND_RENDER_TARGET = $20;
+  D3D11_BIND_SHADER_RESOURCE = $8;
+  D3D11_BIND_DECODER = $200;
   D3D11_CPU_ACCESS_READ = $20000;
+  D3D11_USAGE_DEFAULT = 0;
   D3D11_MAP_READ = 1;
   D3D11_SDK_VERSION = 7;
   D3D11_USAGE_STAGING = 3;
   D3D_DRIVER_TYPE_HARDWARE = 1;
+  DXGI_USAGE_RENDER_TARGET_OUTPUT = $20;
+  DXGI_SWAP_EFFECT_FLIP_DISCARD = 4;
+  DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT = $40;
   DXGI_FORMAT_B8G8R8A8_UNORM = 87;
+  DXGI_FORMAT_NV12 = 103;
 
 type
   TD3DFeatureLevel = Cardinal;
@@ -23,9 +32,28 @@ type
   TD3D11Usage = Cardinal;
   TDXGIFormat = Cardinal;
 
+  TDXGIRational = record
+    Numerator: Cardinal;
+    Denominator: Cardinal;
+  end;
+
   TDXGISampleDesc = record
     Count: Cardinal;
     Quality: Cardinal;
+  end;
+
+  TDXGISwapChainDesc1 = record
+    Width: Cardinal;
+    Height: Cardinal;
+    Format: TDXGIFormat;
+    Stereo: LongBool;
+    SampleDesc: TDXGISampleDesc;
+    BufferUsage: Cardinal;
+    BufferCount: Cardinal;
+    Scaling: Cardinal;
+    SwapEffect: Cardinal;
+    AlphaMode: Cardinal;
+    Flags: Cardinal;
   end;
 
   TD3D11Texture2DDesc = record
@@ -82,13 +110,40 @@ type
   ID3D11Device = interface;
   ID3D11DeviceContext = interface;
   ID3D11Texture2D = interface;
+  IDXGISwapChain1 = interface;
+  IDXGISwapChain2 = interface;
+
+  { Private bridge implemented by deferred capture surfaces. It deliberately
+    stays out of the platform-neutral capture interface. }
+  ID3D11CaptureFrameSurfaceAccess = interface(IUnknown)
+    ['{A9CD8D22-D21D-4C89-8391-80EC03D6D193}']
+    function GetD3D11Device: ID3D11Device;
+    function GetD3D11Context: ID3D11DeviceContext;
+    function GetD3D11Texture: ID3D11Texture2D;
+  end;
+
+  ID3D11DecodedFrameSurfaceAccess = interface(IUnknown)
+    ['{D3745993-F19B-4E58-A172-F207F3415C26}']
+    function GetD3D11Device: ID3D11Device;
+    function GetD3D11Context: ID3D11DeviceContext;
+    function GetD3D11Texture: ID3D11Texture2D;
+    function GetD3D11SubresourceIndex: Cardinal;
+  end;
+
+  ID3D10Multithread = interface(IUnknown)
+    ['{9B7E4E00-342C-4106-A19F-4F2704F689F0}']
+    procedure Enter; stdcall;
+    procedure Leave; stdcall;
+    function SetMultithreadProtected(AProtected: LongBool): LongBool; stdcall;
+    function GetMultithreadProtected: LongBool; stdcall;
+  end;
 
   IDXGIObject = interface(IUnknown)
     ['{AEC22FB8-76F3-4639-9BE0-28EB43A67A2E}']
     procedure Reserved3; stdcall;
     procedure Reserved4; stdcall;
     procedure Reserved5; stdcall;
-    procedure Reserved6; stdcall;
+    function GetParent(constref AIID: TGUID; out AParent): HRESULT; stdcall;
   end;
 
   IDXGIDevice = interface(IDXGIObject)
@@ -106,6 +161,69 @@ type
       out AResult: IDXGIOutput): HRESULT; stdcall;
     procedure Reserved8; stdcall;
     procedure Reserved9; stdcall;
+  end;
+
+  IDXGIFactory2 = interface(IDXGIObject)
+    ['{50C83A1C-E072-4C48-87B0-3630FA36A6D0}']
+    procedure Reserved7; stdcall;
+    procedure Reserved8; stdcall;
+    procedure Reserved9; stdcall;
+    procedure Reserved10; stdcall;
+    procedure Reserved11; stdcall;
+    procedure Reserved12; stdcall;
+    procedure Reserved13; stdcall;
+    procedure Reserved14; stdcall;
+    function CreateSwapChainForHwnd(ADevice: IUnknown; AWindow: HWND;
+      const ADesc: TDXGISwapChainDesc1; AFullscreenDesc: Pointer;
+      ARestrictToOutput: IUnknown; out ASwapChain: IDXGISwapChain1): HRESULT;
+      stdcall;
+  end;
+
+  IDXGIDeviceSubObject = interface(IDXGIObject)
+    ['{3D3E0379-F9DE-4D58-BB6C-18D62992F1A6}']
+    function GetDevice(constref AIID: TGUID; out ADevice): HRESULT; stdcall;
+  end;
+
+  IDXGISwapChain = interface(IDXGIDeviceSubObject)
+    ['{310D36A0-D2E7-4C0A-AA04-6A9D23B8886A}']
+    function Present(ASyncInterval, AFlags: Cardinal): HRESULT; stdcall;
+    function GetBuffer(ABuffer: Cardinal; constref AIID: TGUID;
+      out ASurface): HRESULT; stdcall;
+    procedure Reserved10; stdcall;
+    procedure Reserved11; stdcall;
+    procedure Reserved12; stdcall;
+    function ResizeBuffers(ABufferCount, AWidth, AHeight: Cardinal;
+      ANewFormat: TDXGIFormat; ASwapChainFlags: Cardinal): HRESULT; stdcall;
+    procedure Reserved14; stdcall;
+    procedure Reserved15; stdcall;
+    procedure Reserved16; stdcall;
+    procedure Reserved17; stdcall;
+  end;
+
+  IDXGISwapChain1 = interface(IDXGISwapChain)
+    ['{790A45F7-0D42-4876-983A-0A55CFE6F4AA}']
+    procedure Reserved18; stdcall;
+    procedure Reserved19; stdcall;
+    procedure Reserved20; stdcall;
+    procedure Reserved21; stdcall;
+    procedure Reserved22; stdcall;
+    procedure Reserved23; stdcall;
+    procedure Reserved24; stdcall;
+    procedure Reserved25; stdcall;
+    procedure Reserved26; stdcall;
+    procedure Reserved27; stdcall;
+    procedure Reserved28; stdcall;
+  end;
+
+  IDXGISwapChain2 = interface(IDXGISwapChain1)
+    ['{A8BE2AC4-199F-4946-B331-79599FB98DE7}']
+    function SetSourceSize(AWidth, AHeight: Cardinal): HRESULT; stdcall;
+    function GetSourceSize(out AWidth, AHeight: Cardinal): HRESULT; stdcall;
+    function SetMaximumFrameLatency(AMaxLatency: Cardinal): HRESULT; stdcall;
+    function GetMaximumFrameLatency(out AMaxLatency: Cardinal): HRESULT; stdcall;
+    function GetFrameLatencyWaitableObject: THandle; stdcall;
+    function SetMatrixTransform(AMatrix: Pointer): HRESULT; stdcall;
+    function GetMatrixTransform(AMatrix: Pointer): HRESULT; stdcall;
   end;
 
   IDXGIOutput = interface(IDXGIObject)
@@ -222,6 +340,10 @@ type
     procedure Reserved46; stdcall;
     procedure CopyResource(const ADestination,
       ASource: ID3D11Resource); stdcall;
+    procedure UpdateSubresource(const ADestination: ID3D11Resource;
+      ADestinationSubresource: Cardinal; ADestinationBox: Pointer;
+      ASourceData: Pointer; ASourceRowPitch,
+      ASourceDepthPitch: Cardinal); stdcall;
   end;
 
 function D3D11CreateDevice(AAdapter: Pointer; ADriverType: Cardinal;

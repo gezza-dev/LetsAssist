@@ -58,7 +58,15 @@ end;
 procedure TSessionVideoWireSink.ConsumeVideoWireData(const AData: TBytes);
 begin
   if FSession.CanSendVideo then
-    FSession.SendVideo(AData);
+    try
+      FSession.SendVideo(AData);
+    except
+      { Session state and the QUIC stream close asynchronously. A send which
+        loses that race is a normal teardown condition; genuine failures while
+        the session is still video-capable remain fatal. }
+      if FSession.CanSendVideo then
+        raise;
+    end;
 end;
 
 constructor TSessionVideoReceivePipeline.Create(const ADecoder: IVideoDecoder;

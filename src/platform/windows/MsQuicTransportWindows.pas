@@ -6,6 +6,7 @@ unit MsQuicTransportWindows;
 interface
 
 uses
+  Classes,
   LetsAssistLog,
   LetsAssistEndpoint,
   LetsAssistTransportIntf,
@@ -35,6 +36,14 @@ type
     FPendingSendCount: Integer;
     FPendingVideoBytes: QWord;
     FPendingVideoSendCount: Integer;
+    FVideoCompletedBytes: QWord;
+    FVideoCompletedSendCount: QWord;
+    FVideoCanceledSendCount: QWord;
+    FVideoIdealSendBufferBytes: QWord;
+    FVideoMaximumPendingBytes: QWord;
+    FVideoMaximumPendingSends: QWord;
+    FVideoSubmittedBytes: QWord;
+    FVideoSubmittedSendCount: QWord;
     FRegistration: HQUIC;
     FShutdownEvent: THandle;
     FState: TTransportState;
@@ -49,8 +58,10 @@ type
     FVideoStream: HQUIC;
     FVideoStreamStarted: Boolean;
     FVideoSendChunkCount: QWord;
+    FVideoSendContexts: TList;
     procedure CheckStatus(const AOperation: string; AStatus: TQuicStatus);
     procedure CloseSessionHandles;
+    procedure ReleaseOutstandingVideoSends;
     procedure ConfigureCommon(out ASettings: TQuicSettings);
     function HandleCertificateEvent(AConnection: HQUIC;
       AEvent: PQuicConnectionEvent): TQuicStatus;
@@ -81,6 +92,7 @@ type
     procedure FinishVideoSend;
     procedure ResetVideo;
     function PendingVideoBytes: QWord;
+    function VideoSendStatistics: TVideoTransportSendStatistics;
     procedure Disconnect;
     procedure Stop;
     function State: TTransportState;
@@ -94,12 +106,12 @@ uses
   WindowsCertificate;
 
 const
-  ALPN_VALUE = 'letsassist-0.3.55';
+  ALPN_VALUE = 'letsassist-0.3.86';
   HANDSHAKE_TIMEOUT_MS = 10000;
   IDLE_TIMEOUT_MS = 30000;
   SHUTDOWN_WAIT_MS = 5000;
   MAX_PENDING_VIDEO_BYTES = 16 * 1024 * 1024;
-  MAX_PENDING_VIDEO_SENDS = 8;
+  MAX_PENDING_VIDEO_SENDS = 64;
 
 type
   PSendContext = ^TSendContext;
@@ -162,14 +174,23 @@ constructor TMsQuicTransportWindows.Create(ALogger: ILogger;
 begin
   inherited Create;
   InitCriticalSection(FLock);
+  FVideoSendContexts := TList.Create;
   FShutdownEvent := CreateEvent(nil, True, False, nil);
   if FShutdownEvent = 0 then
+  begin
+    FVideoSendContexts.Free;
+    FVideoSendContexts := nil;
+    DoneCriticalSection(FLock);
     RaiseLastOSError;
+  end;
   FVideoCallbacksIdleEvent := CreateEvent(nil, True, True, nil);
   if FVideoCallbacksIdleEvent = 0 then
   begin
     CloseHandle(FShutdownEvent);
     FShutdownEvent := 0;
+    FVideoSendContexts.Free;
+    FVideoSendContexts := nil;
+    DoneCriticalSection(FLock);
     RaiseLastOSError;
   end;
   FLogger := ALogger;
@@ -192,6 +213,8 @@ begin
     FShutdownEvent := 0;
     CloseHandle(FVideoCallbacksIdleEvent);
     FVideoCallbacksIdleEvent := 0;
+    FVideoSendContexts.Free;
+    FVideoSendContexts := nil;
     DoneCriticalSection(FLock);
     raise;
   end;
@@ -202,6 +225,7 @@ begin
   FObserver := nil;
   SetVideoObserver(nil);
   Stop;
+  ReleaseOutstandingVideoSends;
   if Assigned(FLibrary) then
   begin
     FLibrary.CloseRegistration(FRegistration);
@@ -211,8 +235,29 @@ begin
     CloseHandle(FShutdownEvent);
   if FVideoCallbacksIdleEvent <> 0 then
     CloseHandle(FVideoCallbacksIdleEvent);
+  FVideoSendContexts.Free;
   DoneCriticalSection(FLock);
   inherited Destroy;
+end;
+
+procedure TMsQuicTransportWindows.ReleaseOutstandingVideoSends;
+var
+  Contexts: array of PVideoSendContext;
+  Index: Integer;
+begin
+  EnterCriticalSection(FLock);
+  try
+    SetLength(Contexts, FVideoSendContexts.Count);
+    for Index := 0 to FVideoSendContexts.Count - 1 do
+      Contexts[Index] := PVideoSendContext(FVideoSendContexts[Index]);
+    FVideoSendContexts.Clear;
+    FPendingVideoBytes := 0;
+    FPendingVideoSendCount := 0;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  for Index := 0 to High(Contexts) do
+    Dispose(Contexts[Index]);
 end;
 
 procedure TMsQuicTransportWindows.CheckStatus(const AOperation: string;
@@ -613,7 +658,9 @@ var
   ByteCount: Cardinal;
   Data: TBytes;
   Offset: SizeInt;
-  SendContext: PVideoSendContext;
+    SendContext: PVideoSendContext;
+    Canceled: Boolean;
+    TrackedSendContext: Boolean;
 begin
   Result := QUIC_STATUS_SUCCESS;
   Data := nil;
@@ -658,24 +705,52 @@ begin
       end;
     QUIC_STREAM_EVENT_SEND_COMPLETE:
       begin
-        SendContext := PVideoSendContext(PPointer(PByte(AEvent) + 16)^);
+        SendContext := PVideoSendContext(AEvent^.SendComplete.ClientContext);
+        Canceled := AEvent^.SendComplete.Canceled <> 0;
         ByteCount := 0;
-        if Assigned(SendContext) then
-        begin
-          ByteCount := SendContext^.ByteCount;
-          Dispose(SendContext);
-        end;
+        TrackedSendContext := False;
         EnterCriticalSection(FLock);
         try
-          if FPendingVideoSendCount > 0 then
-            Dec(FPendingVideoSendCount);
-          if FPendingVideoBytes >= ByteCount then
-            Dec(FPendingVideoBytes, ByteCount)
-          else
-            FPendingVideoBytes := 0;
+          if Assigned(SendContext) and
+            (FVideoSendContexts.Remove(SendContext) >= 0) then
+          begin
+            TrackedSendContext := True;
+            ByteCount := SendContext^.ByteCount;
+            if FPendingVideoSendCount > 0 then
+              Dec(FPendingVideoSendCount);
+            if FPendingVideoBytes >= ByteCount then
+              Dec(FPendingVideoBytes, ByteCount)
+            else
+              FPendingVideoBytes := 0;
+            if Canceled then
+              Inc(FVideoCanceledSendCount)
+            else
+            begin
+              Inc(FVideoCompletedBytes, ByteCount);
+              Inc(FVideoCompletedSendCount);
+            end;
+          end;
         finally
           LeaveCriticalSection(FLock);
         end;
+        { Only the first callback for a context owns it. This also makes a
+          late callback after stream shutdown harmless. }
+        if TrackedSendContext then
+          Dispose(SendContext);
+      end;
+    QUIC_STREAM_EVENT_IDEAL_SEND_BUFFER_SIZE:
+      begin
+        EnterCriticalSection(FLock);
+        try
+          FVideoIdealSendBufferBytes :=
+            AEvent^.IdealSendBufferSize.ByteCount;
+        finally
+          LeaveCriticalSection(FLock);
+        end;
+        if Assigned(FLogger) then
+          FLogger.Log(llDebug, Format(
+            'QUIC video ideal send buffer: %d bytes',
+            [AEvent^.IdealSendBufferSize.ByteCount]));
       end;
     QUIC_STREAM_EVENT_PEER_SEND_SHUTDOWN:
       NotifyVideoClosed;
@@ -741,6 +816,14 @@ begin
     FVideoStream := VideoStream;
     FVideoStreamStarted := False;
     FVideoSendChunkCount := 0;
+    FVideoCompletedBytes := 0;
+    FVideoCompletedSendCount := 0;
+    FVideoCanceledSendCount := 0;
+    FVideoIdealSendBufferBytes := 0;
+    FVideoMaximumPendingBytes := 0;
+    FVideoMaximumPendingSends := 0;
+    FVideoSubmittedBytes := 0;
+    FVideoSubmittedSendCount := 0;
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -756,14 +839,25 @@ var
 begin
   if Length(AData) = 0 then
     Exit;
+  New(SendContext);
+  SendContext^.Data := Copy(AData);
+  SendContext^.ByteCount := Length(SendContext^.Data);
+  SendContext^.Buffer.Length := SendContext^.ByteCount;
+  SendContext^.Buffer.Buffer := @SendContext^.Data[0];
   EnterCriticalSection(FLock);
   try
     Stream := FVideoStream;
     if not Assigned(Stream) then
+    begin
+      Dispose(SendContext);
       raise EMsQuic.Create('QUIC video stream is not open');
+    end;
     if (FPendingVideoSendCount >= MAX_PENDING_VIDEO_SENDS) or
       (FPendingVideoBytes + QWord(Length(AData)) > MAX_PENDING_VIDEO_BYTES) then
+    begin
+      Dispose(SendContext);
       raise EMsQuic.Create('QUIC video backpressure limit reached');
+    end;
     if FVideoStreamStarted then
       Flags := QUIC_SEND_FLAG_NONE
     else
@@ -773,22 +867,33 @@ begin
     end;
     Inc(FPendingVideoSendCount);
     Inc(FPendingVideoBytes, Length(AData));
+    Inc(FVideoSubmittedBytes, Length(AData));
+    Inc(FVideoSubmittedSendCount);
+    if FPendingVideoBytes > FVideoMaximumPendingBytes then
+      FVideoMaximumPendingBytes := FPendingVideoBytes;
+    if QWord(FPendingVideoSendCount) > FVideoMaximumPendingSends then
+      FVideoMaximumPendingSends := FPendingVideoSendCount;
+    FVideoSendContexts.Add(SendContext);
   finally
     LeaveCriticalSection(FLock);
   end;
-  New(SendContext);
-  SendContext^.Data := Copy(AData);
-  SendContext^.ByteCount := Length(SendContext^.Data);
-  SendContext^.Buffer.Length := SendContext^.ByteCount;
-  SendContext^.Buffer.Buffer := @SendContext^.Data[0];
   Status := FApi^.StreamSend(Stream, @SendContext^.Buffer, 1, Flags,
     SendContext);
   if QuicFailed(Status) then
   begin
     EnterCriticalSection(FLock);
     try
-      Dec(FPendingVideoSendCount);
-      Dec(FPendingVideoBytes, SendContext^.ByteCount);
+      if FVideoSendContexts.Remove(SendContext) >= 0 then
+      begin
+        Dec(FPendingVideoSendCount);
+        Dec(FPendingVideoBytes, SendContext^.ByteCount);
+        if FVideoSubmittedBytes >= SendContext^.ByteCount then
+          Dec(FVideoSubmittedBytes, SendContext^.ByteCount)
+        else
+          FVideoSubmittedBytes := 0;
+        if FVideoSubmittedSendCount > 0 then
+          Dec(FVideoSubmittedSendCount);
+      end;
     finally
       LeaveCriticalSection(FLock);
     end;
@@ -846,6 +951,28 @@ begin
   EnterCriticalSection(FLock);
   try
     Result := FPendingVideoBytes;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+function TMsQuicTransportWindows.VideoSendStatistics:
+  TVideoTransportSendStatistics;
+begin
+  Result := Default(TVideoTransportSendStatistics);
+  Result.TimestampMilliseconds := GetTickCount64;
+  EnterCriticalSection(FLock);
+  try
+    Result.PendingBytes := FPendingVideoBytes;
+    Result.PendingSends := FPendingVideoSendCount;
+    Result.SubmittedBytes := FVideoSubmittedBytes;
+    Result.SubmittedSends := FVideoSubmittedSendCount;
+    Result.CompletedBytes := FVideoCompletedBytes;
+    Result.CompletedSends := FVideoCompletedSendCount;
+    Result.CanceledSends := FVideoCanceledSendCount;
+    Result.IdealSendBufferBytes := FVideoIdealSendBufferBytes;
+    Result.MaximumPendingBytes := FVideoMaximumPendingBytes;
+    Result.MaximumPendingSends := FVideoMaximumPendingSends;
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -1084,6 +1211,7 @@ begin
     WaitForSingleObject(FShutdownEvent, SHUTDOWN_WAIT_MS);
   end;
   CloseSessionHandles;
+  ReleaseOutstandingVideoSends;
   if FState <> tsIdle then
     SetState(tsIdle, 'Transport stopped');
 end;

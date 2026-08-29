@@ -16,26 +16,47 @@ uses
 type
   EWindowsMediaFoundationEncoder = class(EVideoEncoder);
 
-  TWindowsMediaFoundationH264Encoder = class(TInterfacedObject, IVideoEncoder)
+  TWindowsMediaFoundationH264Encoder = class(TInterfacedObject, IVideoEncoder,
+    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl)
   protected
     FComInitialized: Boolean;
     FConfiguration: TVideoEncoderConfiguration;
     FConfigured: Boolean;
     FDrained: Boolean;
+    FDynamicBitrateProbed: Boolean;
+    FDynamicBitrateSupported: Boolean;
+    FForcedKeyFrameProbed: Boolean;
+    FForcedKeyFrameSupported: Boolean;
+    FPendingBitrateBitsPerSecond: Cardinal;
+    FKeyFrameLock: TRTLCriticalSection;
+    FKeyFramePending: Boolean;
     FMediaFoundationStarted: Boolean;
     FOutputInfo: TMftOutputStreamInfo;
     FTransform: IMFTransform;
+    { Applies a pending key-frame request to the transform immediately before
+      the next ProcessInput, which is where the property takes effect. }
+    procedure ApplyPendingKeyFrame;
+    { Applies a pending bitrate change on the encoder worker thread, where the
+      transform is stable. }
+    procedure ApplyPendingBitrate;
+    { Records once, on the encoder worker thread where the transform is
+      stable, whether this MFT can arm a key frame dynamically. Callers on
+      other threads read the cached answer instead of touching FTransform. }
+    procedure ProbeForcedKeyFrameSupport;
     procedure ConvertBgraToNv12(const AFrame: TCaptureFrame;
       ADestination: PByte);
-    function CreateInputSample(const AFrame: TCaptureFrame): IMFSample;
+    function CreateInputSample(const AFrame: TCaptureFrame): IMFSample; virtual;
     procedure EnsureInitialized; virtual;
     procedure InitializeMediaTypes;
     function PullOutput(const APacketSink: IEncodedVideoPacketSink): Boolean; virtual;
     procedure SendPacket(ASample: IMFSample;
       const APacketSink: IEncodedVideoPacketSink);
   public
+    constructor Create;
     destructor Destroy; override;
     function EncoderName: string; virtual;
+    function RequestKeyFrame: Boolean; virtual;
+    function SetTargetBitrate(ABitsPerSecond: Cardinal): Boolean; virtual;
     procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
     procedure EncodeFrame(const AFrame: TCaptureFrame;
       const APacketSink: IEncodedVideoPacketSink); virtual;
@@ -47,7 +68,8 @@ type
 implementation
 
 uses
-  ActiveX;
+  ActiveX,
+  WindowsMediaFoundationCodecApi;
 
 const
   MFVideoInterlace_Progressive = 2;
@@ -77,6 +99,12 @@ begin
     Result := -((-AValue + 255) div 256);
 end;
 
+constructor TWindowsMediaFoundationH264Encoder.Create;
+begin
+  inherited Create;
+  InitCriticalSection(FKeyFrameLock);
+end;
+
 destructor TWindowsMediaFoundationH264Encoder.Destroy;
 begin
   try
@@ -84,7 +112,92 @@ begin
   except
     { Destruction must not propagate a Media Foundation shutdown failure. }
   end;
+  DoneCriticalSection(FKeyFrameLock);
   inherited Destroy;
+end;
+
+function TWindowsMediaFoundationH264Encoder.RequestKeyFrame: Boolean;
+begin
+  EnterCriticalSection(FKeyFrameLock);
+  try
+    { An encoder that has not been initialised yet emits a key frame on its
+      first output anyway, so an unprobed encoder honours the request. }
+    if FForcedKeyFrameProbed and not FForcedKeyFrameSupported then
+      Exit(False);
+    FKeyFramePending := True;
+  finally
+    LeaveCriticalSection(FKeyFrameLock);
+  end;
+  Result := True;
+end;
+
+procedure TWindowsMediaFoundationH264Encoder.ProbeForcedKeyFrameSupport;
+var
+  BitrateSupported: Boolean;
+  Supported: Boolean;
+begin
+  Supported := SupportsH264ForcedKeyFrame(FTransform);
+  BitrateSupported := SupportsH264MeanBitRate(FTransform);
+  EnterCriticalSection(FKeyFrameLock);
+  try
+    FForcedKeyFrameProbed := True;
+    FForcedKeyFrameSupported := Supported;
+    FDynamicBitrateProbed := True;
+    FDynamicBitrateSupported := BitrateSupported;
+  finally
+    LeaveCriticalSection(FKeyFrameLock);
+  end;
+end;
+
+function TWindowsMediaFoundationH264Encoder.SetTargetBitrate(
+  ABitsPerSecond: Cardinal): Boolean;
+begin
+  if ABitsPerSecond = 0 then
+    Exit(False);
+  EnterCriticalSection(FKeyFrameLock);
+  try
+    { An encoder that is not initialised yet will pick the rate up from its
+      configuration, so the request is honoured without touching the
+      transform. }
+    if FDynamicBitrateProbed and not FDynamicBitrateSupported then
+      Exit(False);
+    FPendingBitrateBitsPerSecond := ABitsPerSecond;
+  finally
+    LeaveCriticalSection(FKeyFrameLock);
+  end;
+  Result := True;
+end;
+
+procedure TWindowsMediaFoundationH264Encoder.ApplyPendingBitrate;
+var
+  Pending: Cardinal;
+begin
+  EnterCriticalSection(FKeyFrameLock);
+  try
+    Pending := FPendingBitrateBitsPerSecond;
+    FPendingBitrateBitsPerSecond := 0;
+  finally
+    LeaveCriticalSection(FKeyFrameLock);
+  end;
+  if (Pending = 0) or (not Assigned(FTransform)) then
+    Exit;
+  if TrySetH264MeanBitRate(FTransform, Pending) then
+    FConfiguration.TargetBitrateBitsPerSecond := Pending;
+end;
+
+procedure TWindowsMediaFoundationH264Encoder.ApplyPendingKeyFrame;
+var
+  Pending: Boolean;
+begin
+  EnterCriticalSection(FKeyFrameLock);
+  try
+    Pending := FKeyFramePending;
+    FKeyFramePending := False;
+  finally
+    LeaveCriticalSection(FKeyFrameLock);
+  end;
+  if Pending and Assigned(FTransform) then
+    TryForceH264KeyFrame(FTransform);
 end;
 
 function TWindowsMediaFoundationH264Encoder.EncoderName: string;
@@ -187,6 +300,7 @@ begin
       'MFT_MESSAGE_NOTIFY_BEGIN_STREAMING');
     CheckHResult(FTransform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0),
       'MFT_MESSAGE_NOTIFY_START_OF_STREAM');
+    ProbeForcedKeyFrameSupport;
   except
     Reset;
     raise;
@@ -264,16 +378,24 @@ var
   BufferSize: DWORD;
   Duration100Nanoseconds: Int64;
   MaximumLength: DWORD;
+  CpuFrame: TCaptureFrame;
+  Materialized: Boolean;
 begin
-  if (AFrame.Width <> FConfiguration.Width) or
-    (AFrame.Height <> FConfiguration.Height) then
+  CpuFrame := AFrame;
+  Materialized := Length(CpuFrame.Pixels) = 0;
+  if Materialized then
+    MaterializeCaptureFrame(CpuFrame);
+  try
+  if (CpuFrame.Width <> FConfiguration.Width) or
+    (CpuFrame.Height <> FConfiguration.Height) then
     raise EWindowsMediaFoundationEncoder.Create(
       'Capture frame dimensions do not match the H.264 configuration');
-  if AFrame.PixelFormat <> cpfBgra32 then
+  if CpuFrame.PixelFormat <> cpfBgra32 then
     raise EWindowsMediaFoundationEncoder.Create('H.264 input must be BGRA32');
-  if AFrame.Stride < AFrame.Width * 4 then
+  if CpuFrame.Stride < CpuFrame.Width * 4 then
     raise EWindowsMediaFoundationEncoder.Create('BGRA input stride is invalid');
-  if QWord(Length(AFrame.Pixels)) < QWord(AFrame.Stride) * AFrame.Height then
+  if QWord(Length(CpuFrame.Pixels)) <
+    QWord(CpuFrame.Stride) * CpuFrame.Height then
     raise EWindowsMediaFoundationEncoder.Create('BGRA input buffer is truncated');
 
   BufferSize := FConfiguration.Width * FConfiguration.Height * 3 div 2;
@@ -286,7 +408,7 @@ begin
   try
     if MaximumLength < BufferSize then
       raise EWindowsMediaFoundationEncoder.Create('NV12 input buffer is too small');
-    ConvertBgraToNv12(AFrame, BufferData);
+    ConvertBgraToNv12(CpuFrame, BufferData);
   finally
     CheckHResult(Buffer.Unlock, 'IMFMediaBuffer.Unlock(input)');
   end;
@@ -294,13 +416,18 @@ begin
     'IMFMediaBuffer.SetCurrentLength(input)');
   CheckHResult(MFCreateSample(Result), 'MFCreateSample(input)');
   CheckHResult(Result.AddBuffer(Buffer), 'IMFSample.AddBuffer(input)');
-  CheckHResult(Result.SetSampleTime(Int64(AFrame.TimestampMilliseconds) * 10000),
+  CheckHResult(Result.SetSampleTime(
+    Int64(CpuFrame.TimestampMilliseconds) * 10000),
     'IMFSample.SetSampleTime(input)');
   Duration100Nanoseconds :=
     (Int64(FConfiguration.FramesPerSecondDenominator) * 10000000) div
     FConfiguration.FramesPerSecondNumerator;
   CheckHResult(Result.SetSampleDuration(Duration100Nanoseconds),
     'IMFSample.SetSampleDuration(input)');
+  finally
+    if Materialized then
+      ClearCaptureFrame(CpuFrame);
+  end;
 end;
 
 procedure TWindowsMediaFoundationH264Encoder.SendPacket(ASample: IMFSample;
@@ -399,6 +526,8 @@ begin
   if FDrained then
     raise EWindowsMediaFoundationEncoder.Create('H.264 encoder is already drained');
   EnsureInitialized;
+  ApplyPendingBitrate;
+  ApplyPendingKeyFrame;
   InputSample := CreateInputSample(AFrame);
   Status := FTransform.ProcessInput(0, InputSample, 0);
   if IsMediaFoundationResult(Status, MF_E_NOTACCEPTING_VALUE) then
@@ -463,6 +592,19 @@ begin
   FConfiguration := Default(TVideoEncoderConfiguration);
   FConfigured := False;
   FDrained := False;
+  { The next transform is probed again: a software fallback may not offer the
+    same dynamic properties as the hardware MFT it replaces. }
+  EnterCriticalSection(FKeyFrameLock);
+  try
+    FForcedKeyFrameProbed := False;
+    FForcedKeyFrameSupported := False;
+    FKeyFramePending := False;
+    FDynamicBitrateProbed := False;
+    FDynamicBitrateSupported := False;
+    FPendingBitrateBitsPerSecond := 0;
+  finally
+    LeaveCriticalSection(FKeyFrameLock);
+  end;
 end;
 
 function TWindowsMediaFoundationH264Encoder.IsConfigured: Boolean;

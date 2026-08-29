@@ -11,7 +11,7 @@ $cAbiExecutable = Join-Path $binaryRoot 'LetsAssistMsQuicCAbi.exe'
 $msQuicLibrary = Join-Path $binaryRoot 'msquic.dll'
 $msQuicOpenSslLibrary = Join-Path $binaryRoot 'msquic-openssl.dll'
 $platformCompatibilityExecutable = Join-Path $binaryRoot 'WindowsPlatformCompatibilityTests.exe'
-$identityFile = Join-Path $env:LOCALAPPDATA 'LetsAssist\identity-v1.txt'
+$identityFile = Join-Path $env:LOCALAPPDATA 'LetsAssist\identity-v2.txt'
 $certificate = $null
 $ipv6Reservation = $null
 $udpReservation = $null
@@ -60,17 +60,24 @@ try {
         throw 'Managed identity is missing; run test-app.ps1 before test-network.ps1.'
     }
     $identityLines = @(Get-Content -LiteralPath $identityFile)
-    if ($identityLines.Count -lt 2 -or
-        $identityLines[1] -notmatch '^\d{3} \d{3} \d{3}$') {
+    # Line 2 is the rendezvous locator the user reads out; line 3 is the key
+    # identity that names this installation's certificate. The certificate is
+    # found by the second, because the locator will be assigned by the
+    # rendezvous server and may rotate.
+    if ($identityLines.Count -lt 3 -or
+        $identityLines[1] -notmatch '^\d{3} \d{3} \d{3}$' -or
+        $identityLines[2] -notmatch '^[0-9a-f]{32}$') {
         throw 'Managed identity is invalid; run test-app.ps1 before test-network.ps1.'
     }
     $certificate = @(Get-ChildItem Cert:\CurrentUser\My |
-        Where-Object Subject -eq "CN=LetsAssist $($identityLines[1])") |
+        Where-Object Subject -eq "CN=LetsAssist $($identityLines[2])") |
         Select-Object -First 1
     if (-not $certificate -or -not $certificate.HasPrivateKey) {
         throw 'Managed TLS certificate is missing; run test-app.ps1 before test-network.ps1.'
     }
-    $deviceId = $identityLines[1]
+    # The OpenSSL path builds its certificate from this, so it takes the key
+    # identity rather than the locator.
+    $keyIdentity = $identityLines[2]
     $udpReservation = [System.Net.Sockets.UdpClient]::new(0)
     $localEndPoint = [System.Net.IPEndPoint]$udpReservation.Client.LocalEndPoint
     $port = $localEndPoint.Port
@@ -87,7 +94,7 @@ try {
     $openSslPort = $localEndPoint.Port
     $udpReservation.Dispose()
     $udpReservation = $null
-    & $integrationExecutable $msQuicOpenSslLibrary $deviceId $openSslPort `
+    & $integrationExecutable $msQuicOpenSslLibrary $keyIdentity $openSslPort `
         '127.0.0.1'
     if ($LASTEXITCODE -ne 0) {
       throw 'MsQuic OpenSSL PKCS#12 session integration test failed.'
@@ -110,7 +117,7 @@ try {
     $openSslToSchannelPort = $localEndPoint.Port
     $udpReservation.Dispose()
     $udpReservation = $null
-    & $integrationExecutable $msQuicOpenSslLibrary $deviceId `
+    & $integrationExecutable $msQuicOpenSslLibrary $keyIdentity `
         $openSslToSchannelPort '127.0.0.1' '--client-library' $msQuicLibrary
     if ($LASTEXITCODE -ne 0) {
         throw 'MsQuic OpenSSL server to Schannel client test failed.'

@@ -1,4 +1,4 @@
-# Build and test LetsAssist 0.3.55
+# Build and test LetsAssist 0.3.86
 
 ## Supported development environment
 
@@ -43,7 +43,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
 The suite verifies:
 
-- protocol framing, partial input, all `0.3.55` message types, invalid magic, and bounded UTF-8
+- protocol framing, partial input, all `0.3.86` message types, invalid magic, and bounded UTF-8
   clipboard validation;
 - session negotiation, exact PONG correlation, and missing-heartbeat timeout with a mock transport;
 - endpoint normalization and complete real MsQuic collaboration over IPv4 and IPv6 loopback;
@@ -97,6 +97,13 @@ The suite verifies:
   startup failure, runtime failure, or three consecutive unavailable frames;
 - capture-worker fixed/adaptive pacing, interruptible stop, transient-error recovery, and real D3D11
   thread ownership;
+- the real-screen capture-to-H.264 pipeline, whose frame-rate expectation follows the backend that
+  actually ran: Desktop Duplication is unavailable inside a Remote Desktop session, so the suite can
+  be run over RDP and reports `Desktop Duplication unavailable in this session` instead of failing.
+  Every pipeline assertion still applies in both cases, and a capture error is still fatal;
+- capture-timing assertions sized above the `GetTickCount64` granularity of about 15.6 ms, which is
+  what an otherwise idle machine and a Remote Desktop session provide unless some process has raised
+  the system timer resolution;
 - platform-neutral encoder/pipeline contracts and Windows Media Foundation C/Pascal ABI checks;
 - exact 2304x1440-to-1920x1200 Balanced-profile scaling for a high-definition remote window;
 - monotonic video-rate sampling for input/output FPS and payload bitrate, including invalid-sample
@@ -402,20 +409,84 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    becomes **Request control**, and request control again inside the dedicated window. Retain both logs
    and note hardware-encoder latency, achieved FPS, and any bitrate or resolution adaptation. Repeat
    the essential connect/control/display/disconnect path in the opposite peer direction.
-44. Start `0.3.55` on the same physical Windows 10 and Windows 11 peers and repeat a Balanced session
-   in both directions. Move a large Notepad or Explorer window continuously for at least 20 seconds.
+44. Start `0.3.86` on the same physical Windows 10 and Windows 11 peers with **Quality** selected on
+   the receiver. Confirm that a 2304x1440 source remains at native aligned resolution while the network
+   and receiver are clear. Introduce sustained receiver load or transport congestion and confirm that
+   the sender logs `VIDEO_RECEIVER_FEEDBACK` and reduces bitrate before resolution. Move the pointer on
+   both peers while the remote window is active: exactly one cursor must be visible over the remote
+   image, its size must match the assisted peer's standard cursor, and toolbar and letterbox areas must
+   retain the local cursor. After clicking inside the remote image, move continuously across it: the
+   native cursor must move at the same speed as it does outside the window, exactly one cursor must
+   remain visible, and the assistant log must contain
+   `Native local cursor presentation active inside the remote image`. Verify that 16:9, 16:10, and another
+   available monitor shape are fitted
+   without stretching in windowed, maximized, and F11 modes. Repeat in both directions and move a large
+   Notepad or Explorer window continuously for at least 20 seconds. The sender should log an adaptive
+   24 FPS peak and 10 FPS idle polling. Confirm that sustained motion can rise materially above the
+   former 8-9 FPS ceiling, that a static desktop transmits no duplicate frames, and that genuine
+   sender, network, or receiver pressure caps capture near 15 or 10 FPS instead of building latency.
    The remote window must remain responsive, must not visibly clear or flash every two seconds, and
    must keep showing recent rather than increasingly stale motion. Verify cursor shapes, text input,
    F11, resize, Stop/Request control, one manual key-frame request, and disconnect. Retain both logs;
-   the sender summary should show a materially higher useful frame rate or an explicit automatic
-   software fallback, bounded QUIC pending bytes, and no periodic unchanged-frame refreshes.
+   the sender log must identify `D3D11 BGRA-to-NV12 DXGI input` in the active encoder name (or an
+   explicit CPU conversion fallback reason). Its summary should show a materially higher useful frame
+   rate or an explicit automatic software fallback, bounded QUIC pending bytes, and no periodic
+   unchanged-frame refreshes.
+45. While the assisted desktop is completely static, toggle the assistant window between windowed and
+   F11 full-screen mode at least ten times. The last remote image must be recomposed immediately without
+   a multi-second black interval. The assistant log must report
+   `Assistant presentation resized from cached GPU frame` with bounded resize times. Also repeat the
+   initial connection several times; if a hardware encoder produces no startup packet, the assisted
+   log must report that software fallback was requested without disconnecting, followed by the normal
+   first-packet message or an explicit fallback failure after the five-second grace period.
+46. For `0.3.68`, repeat at least 20 seconds of continuous window motion and confirm that the assistant
+   logs `Windows Media Foundation H.264 DXVA/D3D11 decoder` followed by
+   `Assistant presentation: direct D3D11 decoded surface`. Compare each five-second decoded/displayed
+   FPS sample with `0.3.67`; displayed FPS should track decoded FPS materially more closely and stale
+   replacements should fall. If either D3D11 stage is unavailable, retain the explicit fallback reason
+   from the assistant log. Recheck several window/F11 transitions because the presenter now retains the
+   decoded GPU surface rather than an uploaded BGRA texture.
+47. For `0.3.86`, confirm that hardware decoding engages. The assistant log must report
+   `Assistant video decoder: Windows Media Foundation H.264 DXVA/D3D11 decoder`. If it instead reports
+   `CPU decoder (D3D11 fallback: ...)`, retain the stated reason: the software path still has to decode
+   and display frames normally, without zero decoded frames or repeated six-second recovery requests,
+   but the receiver-starvation pacing described in step 50 becomes the relevant safeguard. In
+   `Assistant decode worker`, the decode EWMA should be a few milliseconds rather than tens, and
+   overflow drops, skipped packets, and key-frame requests should all stay at zero.
+48. For `0.3.86`, use the normal physical-console to physical-console configuration and move an
+   Explorer window continuously for at least 30 seconds. The assistant log must report
+   `Assistant presenter worker` with increasing queued and presented counters. Compare actual
+   presented FPS with decoded FPS; the gap and the periodic perceived slowdowns should be materially
+   lower than in `0.3.76`. Presenter queue age must remain bounded and mailbox replacements may rise
+   briefly under load without an increasing delay. `Video decoder mirror` replacements may be high,
+   but must not reduce sender quality by themselves. Repeat at least ten window/F11 transitions and
+   verify that input, cursor movement, and toolbar interaction remain responsive while the worker is
+   presenting. Every recreated target must log `Assistant presenter rebound` and must not produce a
+   persistent GDI fallback or a new bitrate reduction in that transition sample. Retain both peer
+   logs, including the video-processor and DXGI `Present` maxima.
+49. For `0.3.86`, repeat continuous window motion for at least 60 seconds. In the assisted log retain
+   every one-second `Video flow` line. Short pending-byte spikes must not immediately change the
+   congestion level or jump pacing between fixed rates; current pacing should approach its target one
+   millisecond at a time. Compare submitted/completed KiB and estimated queue delay around every
+   visible slowdown. Bitrate changes must be separated by at least 20 seconds, and recovery must not
+   occur until six consecutive healthy five-second samples have been observed. Repeat ten F11/window
+   transitions and confirm that the quality and cursor behavior validated in `0.3.78` are unchanged.
+50. For `0.3.86`, move a window continuously for 60 to 90 seconds and check the assisted summary. Capture
+   pacing must stay at 42 or 46 ms for nearly every sample; `key-frame requests` and `bitrate changes`
+   should report `encoder rebuilds 0`, because both are now applied in place through `ICodecAPI`. Stale
+   encoder replacements should stay in single or low double digits. Compare frames encoded on the
+   assisted side with frames decoded on the assistant side: the two should be within a few frames of
+   each other. Application PING/PONG round trips must stay in the tens of milliseconds; a round trip
+   growing into hundreds of milliseconds means the receive path is blocking again. If the assistant
+   falls back to software decoding, confirm instead that `receiver-starved pacing TRUE` appears in the
+   assisted log and that capture backs off to 75 ms rather than losing frames continuously.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 
 ```powershell
 New-NetFirewallRule `
-  -DisplayName 'LetsAssist 0.3.55 QUIC development' `
+  -DisplayName 'LetsAssist 0.3.86 QUIC development' `
   -Direction Inbound `
   -Action Allow `
   -Protocol UDP `
@@ -427,7 +498,7 @@ New-NetFirewallRule `
 Remove that development rule when it is no longer needed:
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.55 QUIC development'
+Remove-NetFirewallRule -DisplayName 'LetsAssist 0.3.86 QUIC development'
 ```
 
 ## Current limitations

@@ -15,6 +15,7 @@ end;
 
 procedure Run(const ALibraryName: string);
 var
+  Event: TQuicStreamEvent;
   LibraryInstance: TMsQuicLibrary;
   Registration: HQUIC;
 begin
@@ -28,6 +29,9 @@ begin
   Check(SizeOf(TQuicCredentialConfig) = 56,
     'TQuicCredentialConfig size mismatch');
   Check(SizeOf(TQuicSettings) = 144, 'TQuicSettings size mismatch');
+  Check(SizeOf(TQuicStreamEvent) = 40, 'TQuicStreamEvent size mismatch');
+  Check(PtrUInt(@Event.SendComplete.ClientContext) - PtrUInt(@Event) = 16,
+    'SEND_COMPLETE client context offset mismatch');
   Check(QUIC_SETTINGS_IS_SET_SEND_BUFFERING_ENABLED = QWord(1) shl 24,
     'SendBufferingEnabled settings bit mismatch');
   Check(SizeOf(TMsQuicApiTable) = 256, 'TMsQuicApiTable size mismatch');

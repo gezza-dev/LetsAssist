@@ -120,7 +120,8 @@ begin
     WindowRect.Bottom := AHeight;
     if FillRect(ADC, WindowRect, Brush) = 0 then
       Exit;
-    Result := DrawIconEx(ADC, 0, 0, ACursor, 0, 0, 0, 0, DI_NORMAL);
+    Result := DrawIconEx(ADC, 0, 0, ACursor, AWidth, AHeight,
+      0, 0, DI_NORMAL);
     if Result and (AShape = rcsIBeam) then
       MakeIBeamHighContrast(ADC, AWidth, AHeight);
   finally
@@ -254,6 +255,11 @@ procedure TWindowsRemoteCursorOverlay.SetTargetRegion(
   const ARegion: TCaptureRegion);
 begin
   ValidateCaptureRegion(ARegion);
+  if (FTargetRegion.Left = ARegion.Left) and
+    (FTargetRegion.Top = ARegion.Top) and
+    (FTargetRegion.Width = ARegion.Width) and
+    (FTargetRegion.Height = ARegion.Height) then
+    Exit;
   FTargetRegion := ARegion;
   Hide;
 end;
@@ -284,17 +290,12 @@ begin
     Hide;
     Exit;
   end;
-  if not WindowsCursorHotspot(CursorHandle, HotspotX, HotspotY) then
-  begin
-    HotspotX := 0;
-    HotspotY := 0;
-  end;
+  HotspotX := AState.HotspotX;
+  HotspotY := AState.HotspotY;
   ScreenWidth := FTargetRegion.Width;
   ScreenHeight := FTargetRegion.Height;
-  Width := GetSystemMetrics(SM_CXCURSOR);
-  Height := GetSystemMetrics(SM_CYCURSOR);
-  if Width < 32 then Width := 32;
-  if Height < 32 then Height := 32;
+  Width := AState.Width;
+  Height := AState.Height;
   CalculateRemoteCursorOverlayPosition(AState, ScreenWidth, ScreenHeight,
     HotspotX, HotspotY, PositionX, PositionY);
   Inc(PositionX, FTargetRegion.Left);

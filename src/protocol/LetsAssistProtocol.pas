@@ -10,7 +10,12 @@ uses
 const
   LETSASSIST_PROTOCOL_MAJOR = 0;
   LETSASSIST_PROTOCOL_MINOR = 3;
-  LETSASSIST_PROTOCOL_PATCH = 55;
+  LETSASSIST_PROTOCOL_PATCH = 86;
+  { Oldest minor this build can still negotiate with. Peers update
+    independently once the software is distributed, so compatibility is a
+    range rather than an equality: the patch never gates it, and features that
+    only some builds have are gated by SESSION_CAPABILITIES instead. }
+  LETSASSIST_PROTOCOL_MINIMUM_MINOR = 3;
   LETSASSIST_FRAME_HEADER_SIZE = 12;
   LETSASSIST_MAX_PAYLOAD_SIZE = 64 * 1024;
   LETSASSIST_AUTH_NONCE_SIZE = 32;
@@ -28,9 +33,26 @@ const
   LETSASSIST_CAPABILITY_CLIPBOARD_TEXT: TSessionCapabilities = $10;
   LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND: TSessionCapabilities = $20;
   LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE: TSessionCapabilities = $40;
-  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $7F;
+  LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND: TSessionCapabilities = $80;
+  LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE: TSessionCapabilities = $100;
+  { Video codecs are advertised as capabilities so peers agree on one instead
+    of assuming it. A build only sets the bit for a codec it can both produce
+    and consume; the bit of a codec it cannot yet handle is reserved here so a
+    future build can advertise it and older peers simply will not match it. }
+  LETSASSIST_CAPABILITY_VIDEO_CODEC_H264: TSessionCapabilities = $200;
+  LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC: TSessionCapabilities = $400;
+  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $7FF;
 
 type
+  { The codec both peers agreed on, expressed independently of the video
+    layer's own enumeration so the protocol unit stays free of video types.
+    The composition root maps it to the encoder's codec. }
+  TNegotiatedVideoCodec = (
+    nvcNone,
+    nvcH264,
+    nvcHevc
+  );
+
   EProtocolError = class(Exception);
 
   TMessageType = (
@@ -56,8 +78,17 @@ type
     mtClipboardText = 20,
     mtSessionCapabilities = 21,
     mtRemoteCursorState = 22,
-    mtVideoKeyFrameRequest = 23
+    mtVideoKeyFrameRequest = 23,
+    mtVideoReceiverFeedback = 24
   );
+
+  TVideoReceiverFeedback = record
+    DisplayQueueMilliseconds: Word;
+    DecodedFramesPerSecondTenths: Word;
+    DisplayedFramesPerSecondTenths: Word;
+    StaleFramesReplacedSinceLastReport: Word;
+    CpuPercentTenths: Word;
+  end;
 
   TProtocolVersion = record
     Major: Byte;
@@ -74,12 +105,19 @@ type
   TProtocolDecoder = class
   private
     FBuffer: TBytes;
+    FLastSkippedMessageType: Word;
+    FSkippedFrameCount: QWord;
     procedure RemovePrefix(ACount: SizeInt);
   public
     procedure Append(const AData: TBytes);
     procedure Clear;
     function BufferedByteCount: SizeInt;
     function TryReadFrame(out AFrame: TProtocolFrame): Boolean;
+    { Frames whose message type this build does not implement, skipped rather
+      than treated as fatal. Reported so a version mismatch stays visible in
+      diagnostics instead of silently dropping traffic. }
+    function SkippedFrameCount: QWord;
+    function LastSkippedMessageType: Word;
   end;
 
 function EncodeFrame(AMessageType: TMessageType;
@@ -97,6 +135,15 @@ function EncodeConsentMessage(AMessageType: TMessageType;
   const AReason: UTF8String = ''): TBytes;
 function DecodeTextPayload(const AFrame: TProtocolFrame): UTF8String;
 function DecodeProtocolVersion(const AFrame: TProtocolFrame): TProtocolVersion;
+function IsCompatibleProtocolVersion(
+  const AVersion: TProtocolVersion): Boolean;
+function ProtocolVersionText(const AVersion: TProtocolVersion): string;
+{ Picks the best codec both peers advertise, preferring the one that costs
+  fewer bits for the same quality: the constrained side of a remote assistance
+  session is normally the assisted peer's uplink. }
+function NegotiateVideoCodec(ALocalCapabilities,
+  APeerCapabilities: TSessionCapabilities): TNegotiatedVideoCodec;
+function NegotiatedVideoCodecName(ACodec: TNegotiatedVideoCodec): string;
 function DecodeSessionCapabilities(
   const AFrame: TProtocolFrame): TSessionCapabilities;
 function DecodeNonce(const AFrame: TProtocolFrame): QWord;
@@ -104,6 +151,8 @@ function DecodeAuthenticationPayload(const AFrame: TProtocolFrame): TBytes;
 function DecodeConsentReason(const AFrame: TProtocolFrame): UTF8String;
 function EncodeVideoControlMessage(AMessageType: TMessageType): TBytes;
 procedure DecodeVideoControlMessage(const AFrame: TProtocolFrame);
+function EncodeVideoReceiverFeedback(const AFeedback: TVideoReceiverFeedback): TBytes;
+function DecodeVideoReceiverFeedback(const AFrame: TProtocolFrame): TVideoReceiverFeedback;
 function EncodeControlPermissionMessage(AMessageType: TMessageType;
   const AReason: UTF8String = ''): TBytes;
 function DecodeControlPermissionReason(const AFrame: TProtocolFrame): UTF8String;
@@ -178,11 +227,23 @@ end;
 procedure TProtocolDecoder.Clear;
 begin
   SetLength(FBuffer, 0);
+  FSkippedFrameCount := 0;
+  FLastSkippedMessageType := 0;
 end;
 
 function TProtocolDecoder.BufferedByteCount: SizeInt;
 begin
   Result := Length(FBuffer);
+end;
+
+function TProtocolDecoder.SkippedFrameCount: QWord;
+begin
+  Result := FSkippedFrameCount;
+end;
+
+function TProtocolDecoder.LastSkippedMessageType: Word;
+begin
+  Result := FLastSkippedMessageType;
 end;
 
 function TProtocolDecoder.TryReadFrame(out AFrame: TProtocolFrame): Boolean;
@@ -193,33 +254,50 @@ var
 begin
   Result := False;
   AFrame := Default(TProtocolFrame);
-  if Length(FBuffer) < LETSASSIST_FRAME_HEADER_SIZE then
+  repeat
+    if Length(FBuffer) < LETSASSIST_FRAME_HEADER_SIZE then
+      Exit;
+
+    if not CompareMem(@FBuffer[0], @FRAME_MAGIC[0], Length(FRAME_MAGIC)) then
+      raise EProtocolError.Create('Invalid LetsAssist frame magic');
+
+    { The declared length is validated, and the frame fully buffered, before
+      the message type is examined. Skipping an unknown frame means trusting
+      that length to find the next one, so it must be bounded and complete
+      first or the stream would desynchronise. }
+    PayloadLength := ReadUInt32BE(FBuffer, 8);
+    if PayloadLength > LETSASSIST_MAX_PAYLOAD_SIZE then
+      raise EProtocolError.CreateFmt('Payload exceeds %d bytes',
+        [LETSASSIST_MAX_PAYLOAD_SIZE]);
+    TotalLength := QWord(LETSASSIST_FRAME_HEADER_SIZE) + PayloadLength;
+    if QWord(Length(FBuffer)) < TotalLength then
+      Exit;
+
+    MessageValue := ReadUInt16BE(FBuffer, 6);
+    if not IsKnownMessageType(MessageValue) then
+    begin
+      { A newer peer may send messages this build does not implement. They are
+        skipped rather than fatal, because otherwise no message could ever be
+        added without breaking every peer already in the field. A known type
+        arriving out of order remains an error: that is a protocol violation,
+        not a version difference. }
+      Inc(FSkippedFrameCount);
+      FLastSkippedMessageType := MessageValue;
+      RemovePrefix(TotalLength);
+      Continue;
+    end;
+
+    AFrame.Version.Major := FBuffer[4];
+    AFrame.Version.Minor := FBuffer[5];
+    AFrame.MessageType := TMessageType(MessageValue);
+    SetLength(AFrame.Payload, PayloadLength);
+    if PayloadLength > 0 then
+      Move(FBuffer[LETSASSIST_FRAME_HEADER_SIZE], AFrame.Payload[0],
+        PayloadLength);
+    RemovePrefix(TotalLength);
+    Result := True;
     Exit;
-
-  if not CompareMem(@FBuffer[0], @FRAME_MAGIC[0], Length(FRAME_MAGIC)) then
-    raise EProtocolError.Create('Invalid LetsAssist frame magic');
-
-  MessageValue := ReadUInt16BE(FBuffer, 6);
-  if not IsKnownMessageType(MessageValue) then
-    raise EProtocolError.CreateFmt('Unknown message type: %d', [MessageValue]);
-
-  PayloadLength := ReadUInt32BE(FBuffer, 8);
-  if PayloadLength > LETSASSIST_MAX_PAYLOAD_SIZE then
-    raise EProtocolError.CreateFmt('Payload exceeds %d bytes',
-      [LETSASSIST_MAX_PAYLOAD_SIZE]);
-  TotalLength := QWord(LETSASSIST_FRAME_HEADER_SIZE) + PayloadLength;
-  if QWord(Length(FBuffer)) < TotalLength then
-    Exit;
-
-  AFrame.Version.Major := FBuffer[4];
-  AFrame.Version.Minor := FBuffer[5];
-  AFrame.MessageType := TMessageType(MessageValue);
-  SetLength(AFrame.Payload, PayloadLength);
-  if PayloadLength > 0 then
-    Move(FBuffer[LETSASSIST_FRAME_HEADER_SIZE], AFrame.Payload[0],
-      PayloadLength);
-  RemovePrefix(TotalLength);
-  Result := True;
+  until False;
 end;
 
 function EncodeFrame(AMessageType: TMessageType;
@@ -336,6 +414,46 @@ begin
   Payload[1] := LETSASSIST_PROTOCOL_MINOR;
   Payload[2] := LETSASSIST_PROTOCOL_PATCH;
   Result := EncodeFrame(mtProtocolVersion, Payload);
+end;
+
+function NegotiateVideoCodec(ALocalCapabilities,
+  APeerCapabilities: TSessionCapabilities): TNegotiatedVideoCodec;
+var
+  Common: TSessionCapabilities;
+begin
+  Common := ALocalCapabilities and APeerCapabilities;
+  if (Common and LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC) <> 0 then
+    Result := nvcHevc
+  else if (Common and LETSASSIST_CAPABILITY_VIDEO_CODEC_H264) <> 0 then
+    Result := nvcH264
+  else
+    Result := nvcNone;
+end;
+
+function NegotiatedVideoCodecName(ACodec: TNegotiatedVideoCodec): string;
+begin
+  case ACodec of
+    nvcH264: Result := 'H.264';
+    nvcHevc: Result := 'H.265/HEVC';
+  else
+    Result := 'none';
+  end;
+end;
+
+function IsCompatibleProtocolVersion(
+  const AVersion: TProtocolVersion): Boolean;
+begin
+  { A newer peer is accepted: it is responsible for speaking a subset this
+    build understands, which unknown-message skipping and capability
+    negotiation together make possible. }
+  Result := (AVersion.Major = LETSASSIST_PROTOCOL_MAJOR) and
+    (AVersion.Minor >= LETSASSIST_PROTOCOL_MINIMUM_MINOR);
+end;
+
+function ProtocolVersionText(const AVersion: TProtocolVersion): string;
+begin
+  Result := Format('%d.%d.%d',
+    [AVersion.Major, AVersion.Minor, AVersion.Patch]);
 end;
 
 function EncodeSessionCapabilities(
@@ -509,7 +627,37 @@ begin
     mtVideoKeyFrameRequest]) then
     raise EProtocolError.Create('Frame is not a video control message');
   if Length(AFrame.Payload) <> 0 then
-    raise EProtocolError.Create('Video control message payload must be empty');
+      raise EProtocolError.Create('Video control message payload must be empty');
+end;
+
+function EncodeVideoReceiverFeedback(
+  const AFeedback: TVideoReceiverFeedback): TBytes;
+var
+  Payload: TBytes;
+begin
+  SetLength(Payload, 10);
+  WriteUInt16BE(Payload, 0, AFeedback.DisplayQueueMilliseconds);
+  WriteUInt16BE(Payload, 2, AFeedback.DecodedFramesPerSecondTenths);
+  WriteUInt16BE(Payload, 4, AFeedback.DisplayedFramesPerSecondTenths);
+  WriteUInt16BE(Payload, 6, AFeedback.StaleFramesReplacedSinceLastReport);
+  WriteUInt16BE(Payload, 8, AFeedback.CpuPercentTenths);
+  Result := EncodeFrame(mtVideoReceiverFeedback, Payload);
+end;
+
+function DecodeVideoReceiverFeedback(
+  const AFrame: TProtocolFrame): TVideoReceiverFeedback;
+begin
+  if (AFrame.MessageType <> mtVideoReceiverFeedback) or
+    (Length(AFrame.Payload) <> 10) then
+    raise EProtocolError.Create('Invalid VIDEO_RECEIVER_FEEDBACK payload');
+  Result := Default(TVideoReceiverFeedback);
+  Result.DisplayQueueMilliseconds := ReadUInt16BE(AFrame.Payload, 0);
+  Result.DecodedFramesPerSecondTenths := ReadUInt16BE(AFrame.Payload, 2);
+  Result.DisplayedFramesPerSecondTenths := ReadUInt16BE(AFrame.Payload, 4);
+  Result.StaleFramesReplacedSinceLastReport := ReadUInt16BE(AFrame.Payload, 6);
+  Result.CpuPercentTenths := ReadUInt16BE(AFrame.Payload, 8);
+  if Result.CpuPercentTenths > 1000 then
+    raise EProtocolError.Create('VIDEO_RECEIVER_FEEDBACK CPU is invalid');
 end;
 
 function EncodeControlPermissionMessage(AMessageType: TMessageType;
@@ -601,6 +749,8 @@ begin
       Result := 'REMOTE_CURSOR_STATE';
     mtVideoKeyFrameRequest:
       Result := 'VIDEO_KEYFRAME_REQUEST';
+    mtVideoReceiverFeedback:
+      Result := 'VIDEO_RECEIVER_FEEDBACK';
   end;
 end;
 
@@ -632,6 +782,14 @@ begin
     AppendCapability('remote-cursor-send');
   if (ACapabilities and LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE) <> 0 then
     AppendCapability('remote-cursor-receive');
+  if (ACapabilities and LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND) <> 0 then
+    AppendCapability('video-feedback-send');
+  if (ACapabilities and LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE) <> 0 then
+    AppendCapability('video-feedback-receive');
+  if (ACapabilities and LETSASSIST_CAPABILITY_VIDEO_CODEC_H264) <> 0 then
+    AppendCapability('video-codec-h264');
+  if (ACapabilities and LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC) <> 0 then
+    AppendCapability('video-codec-hevc');
   UnknownCapabilities := ACapabilities and not LETSASSIST_KNOWN_CAPABILITIES;
   if UnknownCapabilities <> 0 then
     AppendCapability('unknown=0x' + IntToHex(UnknownCapabilities, 16));

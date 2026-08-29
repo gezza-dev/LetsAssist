@@ -9,6 +9,15 @@ uses
   SysUtils;
 
 type
+  { Platform capture backends may keep a frame in native GPU memory. Consumers
+    that cannot accept the surface directly can materialize it on demand. The
+    common interface deliberately exposes no Windows or D3D type. }
+  ICaptureFrameSurface = interface
+    ['{58808E7B-C35C-4EBF-85A5-5DCDCF81C559}']
+    function BackendName: string;
+    procedure Materialize(out APixels: TBytes; out AStride: Cardinal);
+  end;
+
   TCaptureRegion = record
     Left: Integer;
     Top: Integer;
@@ -27,6 +36,7 @@ type
     PixelFormat: TCapturePixelFormat;
     TimestampMilliseconds: QWord;
     Pixels: TBytes;
+    Surface: ICaptureFrameSurface;
   end;
 
   IScreenCapture = interface
@@ -40,6 +50,8 @@ type
 
 procedure ClearCaptureFrame(var AFrame: TCaptureFrame);
 function CaptureFrameByteCount(const AFrame: TCaptureFrame): QWord;
+function CaptureFrameHasStorage(const AFrame: TCaptureFrame): Boolean;
+procedure MaterializeCaptureFrame(var AFrame: TCaptureFrame);
 function CreateCaptureRegion(ALeft, ATop: Integer; AWidth,
   AHeight: Cardinal): TCaptureRegion;
 procedure ValidateCaptureRegion(const ARegion: TCaptureRegion);
@@ -56,11 +68,37 @@ begin
   AFrame.PixelFormat := cpfBgra32;
   AFrame.TimestampMilliseconds := 0;
   AFrame.Pixels := nil;
+  AFrame.Surface := nil;
 end;
 
 function CaptureFrameByteCount(const AFrame: TCaptureFrame): QWord;
 begin
   Result := QWord(AFrame.Stride) * QWord(AFrame.Height);
+end;
+
+function CaptureFrameHasStorage(const AFrame: TCaptureFrame): Boolean;
+begin
+  Result := (Length(AFrame.Pixels) > 0) or Assigned(AFrame.Surface);
+end;
+
+procedure MaterializeCaptureFrame(var AFrame: TCaptureFrame);
+var
+  MaterializedStride: Cardinal;
+  RequiredBytes: QWord;
+begin
+  if Length(AFrame.Pixels) > 0 then
+    Exit;
+  if not Assigned(AFrame.Surface) then
+    raise EArgumentException.Create('Capture frame has no pixel or GPU storage');
+  MaterializedStride := 0;
+  AFrame.Surface.Materialize(AFrame.Pixels, MaterializedStride);
+  if MaterializedStride < AFrame.Width * 4 then
+    raise EArgumentException.Create('Materialized capture stride is invalid');
+  AFrame.Stride := MaterializedStride;
+  RequiredBytes := CaptureFrameByteCount(AFrame);
+  if (RequiredBytes > High(SizeInt)) or
+    (QWord(Length(AFrame.Pixels)) < RequiredBytes) then
+    raise EArgumentException.Create('Materialized capture frame is truncated');
 end;
 
 function CreateCaptureRegion(ALeft, ATop: Integer; AWidth,

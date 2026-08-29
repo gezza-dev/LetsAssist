@@ -7,10 +7,12 @@ unit WindowsMediaFoundationH264Decoder;
 interface
 
 uses
+  D3D11DxgiMinimal,
   LetsAssistVideoDecoderIntf,
   LetsAssistVideoEncoderIntf,
   MediaFoundationMinimal,
   SysUtils,
+  WindowsH264Bitstream,
   Windows;
 
 type
@@ -21,17 +23,41 @@ type
     FComInitialized: Boolean;
     FConfiguration: TVideoEncoderConfiguration;
     FConfigured: Boolean;
+    FContext: ID3D11DeviceContext;
+    FDevice: ID3D11Device;
+    FDeviceManager: IMFDXGIDeviceManager;
     FDrained: Boolean;
+    FHardwareAccelerationActive: Boolean;
+    FHardwareAccelerationFailure: string;
     FMediaFoundationStarted: Boolean;
     FOutputInfo: TMftOutputStreamInfo;
+    FParameterSets: TBytes;
+    FPreferHardware: Boolean;
+    { Presentation times submitted with each packet, in order. The Media
+      Foundation decoder restarts its own output clock after a reconfiguration
+      and then reports times from zero again, so the input times are carried
+      through instead. This is only correct while decode order equals
+      presentation order, which holds here because the encoder disables
+      B-frames (CODECAPI_AVEncMPVDefaultBPictureCount = 0). }
+    FPendingTimestamps: array of QWord;
+    FPendingTimestampCount: Integer;
     FTransform: IMFTransform;
+    procedure PushPendingTimestamp(ATimestampMilliseconds: QWord);
+    function PopPendingTimestamp(out ATimestampMilliseconds: QWord): Boolean;
+    procedure ClearPendingTimestamps;
     function CreateInputSample(const APacket: TEncodedVideoPacket): IMFSample;
     procedure EnsureInitialized;
     procedure InitializeMediaTypes;
+    { Negotiates only the output type. A decoder reports a stream change to
+      renegotiate its output; re-setting the input type at that point resets
+      the transform and discards the frames it had already accepted, so the
+      two must stay separable. }
+    procedure NegotiateOutputType;
     function PullOutput(const AFrameSink: IDecodedVideoFrameSink): Boolean;
     procedure SendFrame(ASample: IMFSample;
       const AFrameSink: IDecodedVideoFrameSink);
   public
+    constructor Create(APreferHardware: Boolean = True);
     destructor Destroy; override;
     function DecoderName: string;
     procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
@@ -49,6 +75,30 @@ uses
 
 const
   MFVideoInterlace_Progressive = 2;
+  IID_ID3D11Texture2D: TGUID = '{6F15AAF2-D208-4E89-9AB4-489535D34F9C}';
+
+type
+  TWindowsDecodedD3D11Surface = class(TInterfacedObject,
+    IDecodedVideoFrameSurface, ID3D11DecodedFrameSurfaceAccess)
+  private
+    FContext: ID3D11DeviceContext;
+    FDevice: ID3D11Device;
+    FHeight: Cardinal;
+    FSample: IMFSample;
+    FSubresourceIndex: Cardinal;
+    FTexture: ID3D11Texture2D;
+    FWidth: Cardinal;
+  public
+    constructor Create(const ADevice: ID3D11Device;
+      const AContext: ID3D11DeviceContext; const ATexture: ID3D11Texture2D;
+      const ASample: IMFSample; ASubresourceIndex, AWidth, AHeight: Cardinal);
+    function BackendName: string;
+    function GetD3D11Context: ID3D11DeviceContext;
+    function GetD3D11Device: ID3D11Device;
+    function GetD3D11SubresourceIndex: Cardinal;
+    function GetD3D11Texture: ID3D11Texture2D;
+    procedure Materialize(out APixels: TBytes; out AStride: Cardinal);
+  end;
 
 procedure CheckHResult(AResult: HRESULT; const AOperation: string);
 begin
@@ -67,6 +117,118 @@ begin
     Result := Byte(AValue);
 end;
 
+procedure ConvertNv12ToBgra(ABufferData: PByte; ARowPitch, AWidth,
+  AHeight: Cardinal; out APixels: TBytes; out AStride: Cardinal);
+var
+  Blue: Integer;
+  Green: Integer;
+  OutputOffset: QWord;
+  Red: Integer;
+  UValue: Integer;
+  UvBase: PByte;
+  VValue: Integer;
+  X: Cardinal;
+  Y: Cardinal;
+  YValue: Integer;
+begin
+  if not Assigned(ABufferData) then
+    raise EWindowsMediaFoundationDecoder.Create('NV12 data is unavailable');
+  if ARowPitch < AWidth then
+    raise EWindowsMediaFoundationDecoder.Create('NV12 row pitch is too small');
+  AStride := AWidth * 4;
+  SetLength(APixels, QWord(AStride) * AHeight);
+  UvBase := ABufferData + QWord(ARowPitch) * AHeight;
+  for Y := 0 to AHeight - 1 do
+    for X := 0 to AWidth - 1 do
+    begin
+      YValue := Integer(ABufferData[QWord(Y) * ARowPitch + X]) - 16;
+      UValue := Integer(UvBase[QWord(Y div 2) * ARowPitch +
+        (X and not 1)]) - 128;
+      VValue := Integer(UvBase[QWord(Y div 2) * ARowPitch +
+        (X and not 1) + 1]) - 128;
+      if YValue < 0 then
+        YValue := 0;
+      Blue := (298 * YValue + 516 * UValue + 128) shr 8;
+      Green := (298 * YValue - 100 * UValue - 208 * VValue + 128) shr 8;
+      Red := (298 * YValue + 409 * VValue + 128) shr 8;
+      OutputOffset := QWord(Y) * AStride + QWord(X) * 4;
+      APixels[OutputOffset] := ClampByte(Blue);
+      APixels[OutputOffset + 1] := ClampByte(Green);
+      APixels[OutputOffset + 2] := ClampByte(Red);
+      APixels[OutputOffset + 3] := $FF;
+    end;
+end;
+
+constructor TWindowsDecodedD3D11Surface.Create(const ADevice: ID3D11Device;
+  const AContext: ID3D11DeviceContext; const ATexture: ID3D11Texture2D;
+  const ASample: IMFSample; ASubresourceIndex, AWidth, AHeight: Cardinal);
+begin
+  inherited Create;
+  FDevice := ADevice;
+  FContext := AContext;
+  FTexture := ATexture;
+  FSample := ASample;
+  FSubresourceIndex := ASubresourceIndex;
+  FWidth := AWidth;
+  FHeight := AHeight;
+end;
+
+function TWindowsDecodedD3D11Surface.BackendName: string;
+begin
+  Result := 'Media Foundation DXVA/D3D11 NV12 surface';
+end;
+
+function TWindowsDecodedD3D11Surface.GetD3D11Context: ID3D11DeviceContext;
+begin
+  Result := FContext;
+end;
+
+function TWindowsDecodedD3D11Surface.GetD3D11Device: ID3D11Device;
+begin
+  Result := FDevice;
+end;
+
+function TWindowsDecodedD3D11Surface.GetD3D11SubresourceIndex: Cardinal;
+begin
+  Result := FSubresourceIndex;
+end;
+
+function TWindowsDecodedD3D11Surface.GetD3D11Texture: ID3D11Texture2D;
+begin
+  Result := FTexture;
+end;
+
+procedure TWindowsDecodedD3D11Surface.Materialize(out APixels: TBytes;
+  out AStride: Cardinal);
+var
+  Desc: TD3D11Texture2DDesc;
+  Mapped: TD3D11MappedSubresource;
+  SourceResource: ID3D11Resource;
+  StagingResource: ID3D11Resource;
+  StagingTexture: ID3D11Texture2D;
+begin
+  Desc := Default(TD3D11Texture2DDesc);
+  FTexture.GetDesc(Desc);
+  Desc.Usage := D3D11_USAGE_STAGING;
+  Desc.BindFlags := 0;
+  Desc.CPUAccessFlags := D3D11_CPU_ACCESS_READ;
+  Desc.MiscFlags := 0;
+  CheckHResult(FDevice.CreateTexture2D(Desc, nil, StagingTexture),
+    'ID3D11Device.CreateTexture2D(NV12 staging)');
+  SourceResource := FTexture;
+  StagingResource := StagingTexture;
+  FContext.CopyResource(StagingResource, SourceResource);
+  Mapped := Default(TD3D11MappedSubresource);
+  CheckHResult(FContext.Map(StagingResource, FSubresourceIndex,
+    D3D11_MAP_READ, 0, Mapped), 'ID3D11DeviceContext.Map(NV12 staging)');
+  try
+    ConvertNv12ToBgra(Mapped.Data, Mapped.RowPitch, FWidth, FHeight,
+      APixels, AStride);
+  finally
+    FContext.Unmap(StagingResource, FSubresourceIndex);
+  end;
+end;
+
 destructor TWindowsMediaFoundationH264Decoder.Destroy;
 begin
   try
@@ -77,9 +239,22 @@ begin
   inherited Destroy;
 end;
 
+constructor TWindowsMediaFoundationH264Decoder.Create(
+  APreferHardware: Boolean);
+begin
+  inherited Create;
+  FPreferHardware := APreferHardware;
+end;
+
 function TWindowsMediaFoundationH264Decoder.DecoderName: string;
 begin
-  Result := 'Windows Media Foundation H.264 software decoder';
+  if FHardwareAccelerationActive then
+    Result := 'Windows Media Foundation H.264 DXVA/D3D11 decoder'
+  else if FHardwareAccelerationFailure <> '' then
+    Result := 'Windows Media Foundation H.264 CPU decoder (D3D11 fallback: ' +
+      FHardwareAccelerationFailure + ')'
+  else
+    Result := 'Windows Media Foundation H.264 decoder (initializing)';
 end;
 
 procedure TWindowsMediaFoundationH264Decoder.Configure(
@@ -96,7 +271,6 @@ end;
 procedure TWindowsMediaFoundationH264Decoder.InitializeMediaTypes;
 var
   InputType: IMFMediaType;
-  OutputType: IMFMediaType;
 begin
   CheckHResult(MFCreateMediaType(InputType), 'MFCreateMediaType(input)');
   CheckHResult(InputType.SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video),
@@ -116,6 +290,46 @@ begin
     PackRatio(1, 1)), 'Input SetUINT64(MF_MT_PIXEL_ASPECT_RATIO)');
   CheckHResult(FTransform.SetInputType(0, InputType, 0),
     'IMFTransform.SetInputType(H.264)');
+  NegotiateOutputType;
+end;
+
+procedure TWindowsMediaFoundationH264Decoder.NegotiateOutputType;
+var
+  OutputIndex: Cardinal;
+  OutputSubtype: TGUID;
+  OutputType: IMFMediaType;
+  Status: HRESULT;
+begin
+  if FHardwareAccelerationActive then
+  begin
+    OutputIndex := 0;
+    repeat
+      OutputType := nil;
+      Status := FTransform.GetOutputAvailableType(0, OutputIndex, OutputType);
+      if Status < 0 then
+        Break;
+      if (OutputType.GetGUID(MF_MT_SUBTYPE, OutputSubtype) >= 0) and
+        IsEqualGUID(OutputSubtype, MFVideoFormat_NV12) then
+      begin
+        CheckHResult(OutputType.SetUINT32(MF_MT_INTERLACE_MODE,
+          MFVideoInterlace_Progressive),
+          'DXVA output SetUINT32(MF_MT_INTERLACE_MODE)');
+        CheckHResult(OutputType.SetUINT64(MF_MT_FRAME_SIZE,
+          PackRatio(FConfiguration.Width, FConfiguration.Height)),
+          'DXVA output SetUINT64(MF_MT_FRAME_SIZE)');
+        CheckHResult(OutputType.SetUINT64(MF_MT_FRAME_RATE,
+          PackRatio(FConfiguration.FramesPerSecondNumerator,
+          FConfiguration.FramesPerSecondDenominator)),
+          'DXVA output SetUINT64(MF_MT_FRAME_RATE)');
+        CheckHResult(FTransform.SetOutputType(0, OutputType, 0),
+          'IMFTransform.SetOutputType(DXVA NV12)');
+        Exit;
+      end;
+      Inc(OutputIndex);
+    until OutputIndex = 32;
+    raise EWindowsMediaFoundationDecoder.Create(
+      'The D3D11-aware H.264 decoder exposes no NV12 output type');
+  end;
 
   CheckHResult(MFCreateMediaType(OutputType), 'MFCreateMediaType(output)');
   CheckHResult(OutputType.SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video),
@@ -142,6 +356,10 @@ end;
 procedure TWindowsMediaFoundationH264Decoder.EnsureInitialized;
 var
   ComStatus: HRESULT;
+  FeatureLevel: TD3DFeatureLevel;
+  Multithread: ID3D10Multithread;
+  ResetToken: Cardinal;
+  Status: HRESULT;
   TransformAttributes: IMFAttributes;
 begin
   if Assigned(FTransform) then
@@ -163,6 +381,35 @@ begin
       'Decoder IMFTransform.GetAttributes');
     CheckHResult(TransformAttributes.SetUINT32(MF_LOW_LATENCY, 1),
       'Decoder SetUINT32(MF_LOW_LATENCY)');
+    try
+      if not FPreferHardware then
+        raise EWindowsMediaFoundationDecoder.Create(
+          'hardware decode disabled by caller');
+      CheckHResult(D3D11CreateDevice(nil, D3D_DRIVER_TYPE_HARDWARE, 0,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT or D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+        nil, 0, D3D11_SDK_VERSION, FDevice, FeatureLevel, FContext),
+        'D3D11CreateDevice(video decoder)');
+      if FDevice.QueryInterface(ID3D10Multithread, Multithread) >= 0 then
+        Multithread.SetMultithreadProtected(True);
+      CheckHResult(MFCreateDXGIDeviceManager(ResetToken, FDeviceManager),
+        'MFCreateDXGIDeviceManager(video decoder)');
+      CheckHResult(FDeviceManager.ResetDevice(FDevice, ResetToken),
+        'IMFDXGIDeviceManager.ResetDevice(video decoder)');
+      Status := FTransform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
+        PtrUInt(Pointer(FDeviceManager)));
+      CheckHResult(Status, 'Decoder MFT_MESSAGE_SET_D3D_MANAGER');
+      FHardwareAccelerationActive := True;
+      FHardwareAccelerationFailure := '';
+    except
+      on E: Exception do
+      begin
+        FHardwareAccelerationActive := False;
+        FHardwareAccelerationFailure := E.Message;
+        FDeviceManager := nil;
+        FContext := nil;
+        FDevice := nil;
+      end;
+    end;
     InitializeMediaTypes;
     FOutputInfo := Default(TMftOutputStreamInfo);
     CheckHResult(FTransform.GetOutputStreamInfo(0, FOutputInfo),
@@ -187,6 +434,10 @@ var
   Buffer: IMFMediaBuffer;
   BufferData: PByte;
   BufferSize: DWORD;
+  ExtractedParameterSets: TBytes;
+  H264Info: TH264BitstreamInfo;
+  InputData: TBytes;
+  NormalizedData: TBytes;
 begin
   if APacket.Codec <> vcH264 then
     raise EWindowsMediaFoundationDecoder.Create('Decoder input is not H.264');
@@ -194,14 +445,28 @@ begin
     raise EWindowsMediaFoundationDecoder.Create('H.264 decoder input is empty');
   if Length(APacket.Data) > High(DWORD) then
     raise EWindowsMediaFoundationDecoder.Create('H.264 decoder input is too large');
-  BufferSize := Length(APacket.Data);
+  InputData := APacket.Data;
+  { Media Foundation's H.264 decoder requires Annex B input. Hardware MFTs
+    may emit AVCC/length-prefixed samples and omit SPS on non-IDR samples, so
+    normalize each packet while retaining parameter sets from earlier frames. }
+  if NormalizeH264ToAnnexB(APacket.Data, FParameterSets, NormalizedData,
+    ExtractedParameterSets, H264Info) then
+  begin
+    if Length(ExtractedParameterSets) > 0 then
+      if (Length(FParameterSets) = 0) or
+        (H264Info.HasSequenceParameterSet = True) then
+        FParameterSets := Copy(ExtractedParameterSets, 0,
+          Length(ExtractedParameterSets));
+    InputData := NormalizedData;
+  end;
+  BufferSize := Length(InputData);
   CheckHResult(MFCreateMemoryBuffer(BufferSize, Buffer),
     'MFCreateMemoryBuffer(input)');
   BufferData := nil;
   CheckHResult(Buffer.Lock(BufferData, nil, nil),
     'IMFMediaBuffer.Lock(input)');
   try
-    Move(APacket.Data[0], BufferData^, BufferSize);
+    Move(InputData[0], BufferData^, BufferSize);
   finally
     CheckHResult(Buffer.Unlock, 'IMFMediaBuffer.Unlock(input)');
   end;
@@ -218,66 +483,69 @@ end;
 procedure TWindowsMediaFoundationH264Decoder.SendFrame(ASample: IMFSample;
   const AFrameSink: IDecodedVideoFrameSink);
 var
-  Blue: Integer;
   Buffer: IMFMediaBuffer;
   BufferData: PByte;
   CurrentLength: DWORD;
+  DxgiBuffer: IMFDXGIBuffer;
   Frame: TDecodedVideoFrame;
-  Green: Integer;
-  OutputOffset: QWord;
-  Red: Integer;
+  Resource: IUnknown;
   SampleTime: Int64;
-  UValue: Integer;
-  UvOffset: QWord;
-  VValue: Integer;
-  X: Cardinal;
-  Y: Cardinal;
-  YValue: Integer;
+  SubresourceIndex: Cardinal;
+  Texture: ID3D11Texture2D;
 begin
-  CheckHResult(ASample.ConvertToContiguousBuffer(Buffer),
-    'IMFSample.ConvertToContiguousBuffer(output)');
-  CheckHResult(Buffer.GetCurrentLength(CurrentLength),
-    'IMFMediaBuffer.GetCurrentLength(output)');
-  if QWord(CurrentLength) <
-    QWord(FConfiguration.Width) * FConfiguration.Height * 3 div 2 then
-    raise EWindowsMediaFoundationDecoder.Create('NV12 decoder output is truncated');
-  BufferData := nil;
-  CheckHResult(Buffer.Lock(BufferData, nil, nil),
-    'IMFMediaBuffer.Lock(output)');
   Frame := Default(TDecodedVideoFrame);
+  CheckHResult(ASample.GetBufferByIndex(0, Buffer),
+    'IMFSample.GetBufferByIndex(output)');
   try
     Frame.PixelFormat := vpfBgra32;
     Frame.Width := FConfiguration.Width;
     Frame.Height := FConfiguration.Height;
-    Frame.Stride := Frame.Width * 4;
-    SampleTime := 0;
-    if ASample.GetSampleTime(SampleTime) >= 0 then
-      Frame.TimestampMilliseconds := QWord(SampleTime div 10000);
-    SetLength(Frame.Pixels, QWord(Frame.Stride) * Frame.Height);
-    UvOffset := QWord(Frame.Width) * Frame.Height;
-    for Y := 0 to Frame.Height - 1 do
-      for X := 0 to Frame.Width - 1 do
-      begin
-        YValue := Integer(BufferData[QWord(Y) * Frame.Width + X]) - 16;
-        UValue := Integer(BufferData[UvOffset + QWord(Y div 2) * Frame.Width +
-          (X and not 1)]) - 128;
-        VValue := Integer(BufferData[UvOffset + QWord(Y div 2) * Frame.Width +
-          (X and not 1) + 1]) - 128;
-        if YValue < 0 then
-          YValue := 0;
-        Blue := (298 * YValue + 516 * UValue + 128) shr 8;
-        Green := (298 * YValue - 100 * UValue - 208 * VValue + 128) shr 8;
-        Red := (298 * YValue + 409 * VValue + 128) shr 8;
-        OutputOffset := QWord(Y) * Frame.Stride + QWord(X) * 4;
-        Frame.Pixels[OutputOffset] := ClampByte(Blue);
-        Frame.Pixels[OutputOffset + 1] := ClampByte(Green);
-        Frame.Pixels[OutputOffset + 2] := ClampByte(Red);
-        Frame.Pixels[OutputOffset + 3] := $FF;
+    { Prefer the submitted presentation time over the one the transform
+      reports: after a reconfiguration the transform restarts its output clock
+      and would send the presenter backwards in time. }
+    if not PopPendingTimestamp(Frame.TimestampMilliseconds) then
+    begin
+      SampleTime := 0;
+      if ASample.GetSampleTime(SampleTime) >= 0 then
+        Frame.TimestampMilliseconds := QWord(SampleTime div 10000);
+    end;
+    if FHardwareAccelerationActive and Supports(Buffer, IMFDXGIBuffer,
+      DxgiBuffer) then
+    begin
+      Resource := nil;
+      CheckHResult(DxgiBuffer.GetResource(IID_ID3D11Texture2D, Resource),
+        'IMFDXGIBuffer.GetResource(ID3D11Texture2D)');
+      CheckHResult(Resource.QueryInterface(ID3D11Texture2D, Texture),
+        'DXGI resource QueryInterface(ID3D11Texture2D)');
+      SubresourceIndex := 0;
+      CheckHResult(DxgiBuffer.GetSubresourceIndex(SubresourceIndex),
+        'IMFDXGIBuffer.GetSubresourceIndex');
+      Frame.Surface := TWindowsDecodedD3D11Surface.Create(FDevice, FContext,
+        Texture, ASample, SubresourceIndex, Frame.Width, Frame.Height);
+    end
+    else
+    begin
+      CheckHResult(ASample.ConvertToContiguousBuffer(Buffer),
+        'IMFSample.ConvertToContiguousBuffer(output)');
+      CheckHResult(Buffer.GetCurrentLength(CurrentLength),
+        'IMFMediaBuffer.GetCurrentLength(output)');
+      if QWord(CurrentLength) <
+        QWord(Frame.Width) * Frame.Height * 3 div 2 then
+        raise EWindowsMediaFoundationDecoder.Create(
+          'NV12 decoder output is truncated');
+      BufferData := nil;
+      CheckHResult(Buffer.Lock(BufferData, nil, nil),
+        'IMFMediaBuffer.Lock(output)');
+      try
+        ConvertNv12ToBgra(BufferData, Frame.Width, Frame.Width, Frame.Height,
+          Frame.Pixels, Frame.Stride);
+      finally
+        CheckHResult(Buffer.Unlock, 'IMFMediaBuffer.Unlock(output)');
       end;
+    end;
     ValidateDecodedVideoFrame(Frame);
     AFrameSink.ConsumeDecodedFrame(Frame);
   finally
-    CheckHResult(Buffer.Unlock, 'IMFMediaBuffer.Unlock(output)');
     ClearDecodedVideoFrame(Frame);
   end;
 end;
@@ -292,6 +560,8 @@ var
   Status: DWORD;
   TransformProvidesSample: Boolean;
   TransformStatus: HRESULT;
+  Texture: ID3D11Texture2D;
+  TextureDesc: TD3D11Texture2DDesc;
 begin
   Result := False;
   OutputData := Default(TMftOutputDataBuffer);
@@ -299,12 +569,32 @@ begin
     (FOutputInfo.Flags and MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) <> 0;
   if not TransformProvidesSample then
   begin
-    BufferSize := FOutputInfo.Size;
-    if BufferSize = 0 then
-      BufferSize := FConfiguration.Width * FConfiguration.Height * 3 div 2;
-    CheckHResult(MFCreateMemoryBuffer(BufferSize, Buffer),
-      'MFCreateMemoryBuffer(output)');
     CheckHResult(MFCreateSample(OutputSample), 'MFCreateSample(output)');
+    if FHardwareAccelerationActive then
+    begin
+      TextureDesc := Default(TD3D11Texture2DDesc);
+      TextureDesc.Width := FConfiguration.Width;
+      TextureDesc.Height := FConfiguration.Height;
+      TextureDesc.MipLevels := 1;
+      TextureDesc.ArraySize := 1;
+      TextureDesc.Format := DXGI_FORMAT_NV12;
+      TextureDesc.SampleDesc.Count := 1;
+      TextureDesc.Usage := D3D11_USAGE_DEFAULT;
+      TextureDesc.BindFlags := D3D11_BIND_DECODER or
+        D3D11_BIND_SHADER_RESOURCE;
+      CheckHResult(FDevice.CreateTexture2D(TextureDesc, nil, Texture),
+        'ID3D11Device.CreateTexture2D(decoder NV12 output)');
+      CheckHResult(MFCreateDXGISurfaceBuffer(IID_ID3D11Texture2D, Texture,
+        0, False, Buffer), 'MFCreateDXGISurfaceBuffer(decoder output)');
+    end
+    else
+    begin
+      BufferSize := FOutputInfo.Size;
+      if BufferSize = 0 then
+        BufferSize := FConfiguration.Width * FConfiguration.Height * 3 div 2;
+      CheckHResult(MFCreateMemoryBuffer(BufferSize, Buffer),
+        'MFCreateMemoryBuffer(output)');
+    end;
     CheckHResult(OutputSample.AddBuffer(Buffer), 'IMFSample.AddBuffer(output)');
     OutputData.Sample := Pointer(OutputSample);
   end;
@@ -316,7 +606,11 @@ begin
   if IsMediaFoundationResult(TransformStatus,
     MF_E_TRANSFORM_STREAM_CHANGE_VALUE) then
   begin
-    InitializeMediaTypes;
+    { Only the output type is renegotiated. Re-setting the input type here
+      resets the transform and throws away the frames it has already accepted,
+      which leaves a DXVA decoder reporting "need more input" forever. }
+    NegotiateOutputType;
+    FOutputInfo := Default(TMftOutputStreamInfo);
     CheckHResult(FTransform.GetOutputStreamInfo(0, FOutputInfo),
       'IMFTransform.GetOutputStreamInfo(stream change)');
     Exit(True);
@@ -334,6 +628,36 @@ begin
   Result := True;
 end;
 
+procedure TWindowsMediaFoundationH264Decoder.PushPendingTimestamp(
+  ATimestampMilliseconds: QWord);
+begin
+  if FPendingTimestampCount = Length(FPendingTimestamps) then
+    SetLength(FPendingTimestamps, Length(FPendingTimestamps) * 2 + 8);
+  FPendingTimestamps[FPendingTimestampCount] := ATimestampMilliseconds;
+  Inc(FPendingTimestampCount);
+end;
+
+function TWindowsMediaFoundationH264Decoder.PopPendingTimestamp(
+  out ATimestampMilliseconds: QWord): Boolean;
+var
+  Index: Integer;
+begin
+  ATimestampMilliseconds := 0;
+  Result := FPendingTimestampCount > 0;
+  if not Result then
+    Exit;
+  ATimestampMilliseconds := FPendingTimestamps[0];
+  for Index := 1 to FPendingTimestampCount - 1 do
+    FPendingTimestamps[Index - 1] := FPendingTimestamps[Index];
+  Dec(FPendingTimestampCount);
+end;
+
+procedure TWindowsMediaFoundationH264Decoder.ClearPendingTimestamps;
+begin
+  FPendingTimestampCount := 0;
+  FPendingTimestamps := nil;
+end;
+
 procedure TWindowsMediaFoundationH264Decoder.DecodePacket(
   const APacket: TEncodedVideoPacket;
   const AFrameSink: IDecodedVideoFrameSink);
@@ -347,6 +671,7 @@ begin
     raise EWindowsMediaFoundationDecoder.Create('H.264 decoder is already drained');
   EnsureInitialized;
   InputSample := CreateInputSample(APacket);
+  PushPendingTimestamp(APacket.TimestampMilliseconds);
   Status := FTransform.ProcessInput(0, InputSample, 0);
   if IsMediaFoundationResult(Status, MF_E_NOTACCEPTING_VALUE) then
   begin
@@ -388,6 +713,10 @@ begin
     FTransform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
   end;
   FTransform := nil;
+  FDeviceManager := nil;
+  FContext := nil;
+  FDevice := nil;
+  FHardwareAccelerationActive := False;
   if FMediaFoundationStarted then
   begin
     MFShutdown;
@@ -399,9 +728,11 @@ begin
     FComInitialized := False;
   end;
   FOutputInfo := Default(TMftOutputStreamInfo);
+  SetLength(FParameterSets, 0);
   FConfiguration := Default(TVideoEncoderConfiguration);
   FConfigured := False;
   FDrained := False;
+  ClearPendingTimestamps;
 end;
 
 function TWindowsMediaFoundationH264Decoder.IsConfigured: Boolean;

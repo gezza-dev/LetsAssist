@@ -63,6 +63,10 @@ begin
     State.NormalizedX := High(Word) div 2;
     State.NormalizedY := High(Word) div 2;
     State.Shape := AShape;
+    State.Width := 32;
+    State.Height := 32;
+    State.HotspotX := 1;
+    State.HotspotY := 1;
     DrawRemoteCursorOnBitmap(TargetBitmap, State);
     Check(TargetBitmap.PixelFormat = pf24bit,
       'Cursor target retained an alpha channel');

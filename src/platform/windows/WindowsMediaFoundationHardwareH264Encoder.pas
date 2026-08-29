@@ -6,10 +6,12 @@ unit WindowsMediaFoundationHardwareH264Encoder;
 interface
 
 uses
+  D3D11DxgiMinimal,
   LetsAssistCaptureIntf,
   LetsAssistVideoEncoderIntf,
   MediaFoundationMinimal,
   WindowsMediaFoundationCodecApi,
+  WindowsD3D11VideoProcessor,
   WindowsMediaFoundationH264Encoder,
   Windows;
 
@@ -20,14 +22,21 @@ type
     FActivate: IMFActivate;
     FCodecConfiguration: TH264RealtimeCodecConfiguration;
     FCodecConfigurationSummary: string;
+    FConverter: TWindowsD3D11Nv12Converter;
+    FConverterWidth: Cardinal;
+    FConverterHeight: Cardinal;
     FDrainComplete: Boolean;
     FEventGenerator: IMFMediaEventGenerator;
     FNeedInputCredits: Cardinal;
+    FGpuConversionDisabled: Boolean;
+    FGpuConversionFailure: string;
+    FInitialGpuSurface: ID3D11CaptureFrameSurfaceAccess;
     function GetNextEvent(AWait: Boolean; out AEventType: DWORD): Boolean;
     procedure HandleEvent(AEventType: DWORD;
       const APacketSink: IEncodedVideoPacketSink);
     procedure WaitForInput(const APacketSink: IEncodedVideoPacketSink);
   protected
+    function CreateInputSample(const AFrame: TCaptureFrame): IMFSample; override;
     procedure EnsureInitialized; override;
     function PullOutput(const APacketSink: IEncodedVideoPacketSink): Boolean; override;
   public
@@ -63,12 +72,21 @@ begin
   except
     { Destruction must not propagate a driver or Media Foundation failure. }
   end;
+  { Reset deliberately keeps a compatible GPU converter alive so a bitrate
+    change does not fall back to the expensive CPU BGRA-to-NV12 path. The
+    object is finally released when the encoder itself is destroyed. }
+  FreeAndNil(FConverter);
   inherited Destroy;
 end;
 
 function TWindowsMediaFoundationHardwareH264Encoder.EncoderName: string;
 begin
   Result := 'Windows Media Foundation H.264 hardware encoder';
+  if Assigned(FConverter) then
+    Result := Result + ' + D3D11 BGRA-to-NV12 DXGI input'
+  else if FGpuConversionDisabled and (FGpuConversionFailure <> '') then
+    Result := Result + ' + CPU color conversion fallback: ' +
+      FGpuConversionFailure;
   if FCodecConfigurationSummary <> '' then
     Result := Result + ' (' + FCodecConfigurationSummary + ')';
 end;
@@ -78,6 +96,8 @@ var
   AsyncValue: DWORD;
   ComStatus: HRESULT;
   ErrorText: string;
+  Manager: IMFDXGIDeviceManager;
+  Status: HRESULT;
   TransformAttributes: IMFAttributes;
 begin
   if Assigned(FTransform) then
@@ -115,6 +135,58 @@ begin
         DescribeH264RealtimeCodecConfiguration(FCodecConfiguration));
     FCodecConfigurationSummary := DescribeH264RealtimeCodecConfiguration(
       FCodecConfiguration);
+    { A bitrate-only reset leaves the converter alive. Reuse it when the
+      geometry is unchanged; a resolution change requires a new processor. }
+    if Assigned(FConverter) and
+      ((FConverterWidth <> FConfiguration.Width) or
+      (FConverterHeight <> FConfiguration.Height)) then
+      FreeAndNil(FConverter);
+    if Assigned(FConverter) and (not FGpuConversionDisabled) then
+    begin
+      try
+        Manager := FConverter.DeviceManager;
+        Status := FTransform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
+          PtrUInt(Pointer(Manager)));
+        if Status < 0 then
+          raise EWindowsD3D11VideoProcessor.CreateFmt(
+            'encoder rejected preserved D3D11 device manager: 0x%.8x',
+            [Cardinal(Status)]);
+      except
+        on E: Exception do
+        begin
+          FreeAndNil(FConverter);
+          FGpuConversionFailure := E.Message;
+        end;
+      end;
+    end;
+    if (not Assigned(FConverter)) and Assigned(FInitialGpuSurface) and
+      (not FGpuConversionDisabled) then
+    begin
+      try
+        FConverter := TWindowsD3D11Nv12Converter.Create(
+          FInitialGpuSurface.GetD3D11Device,
+          FInitialGpuSurface.GetD3D11Context, FConfiguration.Width,
+          FConfiguration.Height, FConfiguration.FramesPerSecondNumerator,
+          FConfiguration.FramesPerSecondDenominator);
+        FConverterWidth := FConfiguration.Width;
+        FConverterHeight := FConfiguration.Height;
+        Manager := FConverter.DeviceManager;
+        Status := FTransform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
+          PtrUInt(Pointer(Manager)));
+        if Status < 0 then
+          raise EWindowsD3D11VideoProcessor.CreateFmt(
+            'encoder rejected D3D11 device manager: 0x%.8x',
+            [Cardinal(Status)]);
+      except
+        on E: Exception do
+        begin
+          FreeAndNil(FConverter);
+          FGpuConversionDisabled := True;
+          FGpuConversionFailure := E.Message;
+        end;
+      end;
+    end;
+    FInitialGpuSurface := nil;
     InitializeMediaTypes;
     FOutputInfo := Default(TMftOutputStreamInfo);
     CheckHardwareHResult(FTransform.GetOutputStreamInfo(0, FOutputInfo),
@@ -133,10 +205,53 @@ begin
       'Hardware encoder MFT_MESSAGE_NOTIFY_START_OF_STREAM');
     FNeedInputCredits := 0;
     FDrainComplete := False;
+    ProbeForcedKeyFrameSupport;
   except
     Reset;
     raise;
   end;
+end;
+
+function TWindowsMediaFoundationHardwareH264Encoder.CreateInputSample(
+  const AFrame: TCaptureFrame): IMFSample;
+var
+  Buffer: IMFMediaBuffer;
+  Duration100Nanoseconds: Int64;
+  GpuSurface: ID3D11CaptureFrameSurfaceAccess;
+begin
+  if Assigned(FConverter) and Assigned(AFrame.Surface) and
+    Supports(AFrame.Surface, ID3D11CaptureFrameSurfaceAccess, GpuSurface) then
+  begin
+    try
+      if (AFrame.Width <> FConfiguration.Width) or
+        (AFrame.Height <> FConfiguration.Height) or
+        (AFrame.PixelFormat <> cpfBgra32) then
+        raise EWindowsD3D11VideoProcessor.Create(
+          'capture frame does not match the D3D11 encoder input');
+      Buffer := FConverter.ConvertToNv12Buffer(GpuSurface.GetD3D11Texture);
+      CheckHardwareHResult(MFCreateSample(Result),
+        'Hardware encoder MFCreateSample(DXGI input)');
+      CheckHardwareHResult(Result.AddBuffer(Buffer),
+        'Hardware encoder IMFSample.AddBuffer(DXGI input)');
+      CheckHardwareHResult(Result.SetSampleTime(
+        Int64(AFrame.TimestampMilliseconds) * 10000),
+        'Hardware encoder IMFSample.SetSampleTime(DXGI input)');
+      Duration100Nanoseconds :=
+        (Int64(FConfiguration.FramesPerSecondDenominator) * 10000000) div
+        FConfiguration.FramesPerSecondNumerator;
+      CheckHardwareHResult(Result.SetSampleDuration(Duration100Nanoseconds),
+        'Hardware encoder IMFSample.SetSampleDuration(DXGI input)');
+      Exit;
+    except
+      on E: EWindowsD3D11VideoProcessor do
+      begin
+        FGpuConversionDisabled := True;
+        FGpuConversionFailure := E.Message;
+        FreeAndNil(FConverter);
+      end;
+    end;
+  end;
+  Result := inherited CreateInputSample(AFrame);
 end;
 
 function TWindowsMediaFoundationHardwareH264Encoder.GetNextEvent(
@@ -263,9 +378,15 @@ begin
     raise EArgumentNilException.Create('Encoded packet sink is required');
   if FDrained then
     raise EWindowsMediaFoundationEncoder.Create('H.264 encoder is already drained');
+  if (not Assigned(FTransform)) and (not FGpuConversionDisabled) and
+    Assigned(AFrame.Surface) then
+    Supports(AFrame.Surface, ID3D11CaptureFrameSurfaceAccess,
+      FInitialGpuSurface);
   EnsureInitialized;
   WaitForInput(APacketSink);
   Dec(FNeedInputCredits);
+  ApplyPendingBitrate;
+  ApplyPendingKeyFrame;
   InputSample := CreateInputSample(AFrame);
   CheckHardwareHResult(FTransform.ProcessInput(0, InputSample, 0),
     'Hardware encoder ProcessInput');
@@ -317,6 +438,7 @@ begin
   end;
   FEventGenerator := nil;
   FTransform := nil;
+  FInitialGpuSurface := nil;
   if Assigned(FActivate) then
   begin
     FActivate.ShutdownObject;
@@ -340,6 +462,8 @@ begin
   FNeedInputCredits := 0;
   FCodecConfiguration := Default(TH264RealtimeCodecConfiguration);
   FCodecConfigurationSummary := '';
+  FGpuConversionDisabled := False;
+  FGpuConversionFailure := '';
 end;
 
 end.

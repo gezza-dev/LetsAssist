@@ -77,6 +77,30 @@ if ($LASTEXITCODE -ne 0) {
     "-Fu$(Join-Path $projectRoot 'src\capture')" `
     "-Fu$(Join-Path $projectRoot 'src\video')" `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\D3D11VideoProcessorTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'D3D11VideoProcessorTests build failed.'
+}
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\D3D11VideoPresenterTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'D3D11VideoPresenterTests build failed.'
+}
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\capture')" `
+    "-Fu$(Join-Path $projectRoot 'src\video')" `
+    "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
     "-Fu$commonUnits" `
     "-Fu$protocolUnits" `
     "-Fu$securityUnits" `
@@ -86,6 +110,19 @@ if ($LASTEXITCODE -ne 0) {
     (Join-Path $projectRoot 'tests\MediaFoundationH264Tests.lpr')
 if ($LASTEXITCODE -ne 0) {
     throw 'MediaFoundationH264Tests build failed.'
+}
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\capture')" `
+    "-Fu$(Join-Path $projectRoot 'src\video')" `
+    "-Fu$commonUnits" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\AsyncVideoDecoderTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'AsyncVideoDecoderTests build failed.'
 }
 
 Write-Host "Video encoding artifacts built in $binaryRoot"

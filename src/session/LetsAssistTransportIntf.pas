@@ -9,6 +9,20 @@ uses
   SysUtils;
 
 type
+  TVideoTransportSendStatistics = record
+    TimestampMilliseconds: QWord;
+    PendingBytes: QWord;
+    PendingSends: QWord;
+    SubmittedBytes: QWord;
+    SubmittedSends: QWord;
+    CompletedBytes: QWord;
+    CompletedSends: QWord;
+    CanceledSends: QWord;
+    IdealSendBufferBytes: QWord;
+    MaximumPendingBytes: QWord;
+    MaximumPendingSends: QWord;
+  end;
+
   TTransportState = (
     tsIdle,
     tsListening,
@@ -48,6 +62,7 @@ type
     procedure FinishVideoSend;
     procedure ResetVideo;
     function PendingVideoBytes: QWord;
+    function VideoSendStatistics: TVideoTransportSendStatistics;
   end;
 
 function TransportStateName(AState: TTransportState): string;

@@ -42,11 +42,8 @@ if (-not $applicationText.Contains('activated, %d asynchronous')) {
 if (-not $applicationText.Contains('Windows Media Foundation H.264 software encoder')) {
     throw 'LetsAssist.exe does not contain the selected software encoder diagnostic.'
 }
-if (-not $applicationText.Contains('Cursor target bitmap must be a nonempty opaque 24-bit bitmap')) {
-    throw 'LetsAssist.exe does not contain the opaque cursor renderer.'
-}
 if (-not $applicationText.Contains('LetsAssistRemoteCursorOverlay')) {
-    throw 'LetsAssist.exe does not contain the durable assisted-screen cursor overlay.'
+    throw 'LetsAssist.exe does not contain the independent remote cursor overlay.'
 }
 if (-not $applicationText.Contains('LetsAssist - Remote assistance')) {
     throw 'LetsAssist.exe does not contain the dedicated remote assistance window.'
@@ -59,6 +56,15 @@ if (-not $applicationText.Contains('TEST MODE: remote control requested automati
 }
 if (-not $applicationText.Contains('Control pending')) {
     throw 'LetsAssist.exe does not contain the dedicated window control-request state.'
+}
+if (-not $applicationText.Contains('VIDEO_RECEIVER_FEEDBACK')) {
+    throw 'LetsAssist.exe does not contain authenticated adaptive video feedback.'
+}
+if (-not $applicationText.Contains('Assistant presenter worker:')) {
+    throw 'LetsAssist.exe does not contain low-latency presenter telemetry.'
+}
+if (-not $applicationText.Contains('Remote cursor dimensions are invalid')) {
+    throw 'LetsAssist.exe does not contain peer-native cursor metrics.'
 }
 function Invoke-ApplicationStartup {
     $startedProcess = $null
@@ -117,7 +123,7 @@ try {
         $certificates[0].Thumbprint -ne $firstThumbprint) {
         throw 'LetsAssist did not reuse its managed TLS certificate.'
     }
-    Write-Host 'LetsAssist dedicated remote window, hardware H.264 activation probe, cursor policy, per-monitor V2 manifest, GUI startup, managed certificate reuse, and clean shutdown: OK'
+    Write-Host 'LetsAssist proportional remote window, quality-safe adaptive video, peer-native cursor metrics, per-monitor V2 manifest, GUI startup, managed certificate reuse, and clean shutdown: OK'
 }
 finally {
     if ($process -and -not $process.HasExited) {

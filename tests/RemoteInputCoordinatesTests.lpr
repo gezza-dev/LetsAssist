@@ -14,9 +14,23 @@ end;
 
 procedure Run;
 var
+  DisplayHeight: Integer;
+  DisplayLeft: Integer;
+  DisplayTop: Integer;
+  DisplayWidth: Integer;
   X: Word;
   Y: Word;
 begin
+  CalculatePreviewDisplayRect(400, 400, 1600, 800, DisplayLeft,
+    DisplayTop, DisplayWidth, DisplayHeight);
+  Check((DisplayLeft = 0) and (DisplayTop = 100) and
+    (DisplayWidth = 400) and (DisplayHeight = 200),
+    'Letterbox display rectangle calculation failed');
+  CalculatePreviewDisplayRect(400, 200, 800, 1600, DisplayLeft,
+    DisplayTop, DisplayWidth, DisplayHeight);
+  Check((DisplayLeft = 150) and (DisplayTop = 0) and
+    (DisplayWidth = 100) and (DisplayHeight = 200),
+    'Pillarbox display rectangle calculation failed');
   Check(NormalizePreviewPoint(400, 400, 1600, 800, 0, 100, X, Y) and
     (X = 0) and (Y = 0), 'Letterbox top-left mapping failed');
   Check(NormalizePreviewPoint(400, 400, 1600, 800, 399, 299, X, Y) and

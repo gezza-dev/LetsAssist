@@ -16,6 +16,18 @@ type
     FramesQueued: QWord;
     FramesReplaced: QWord;
     FramesEncoded: QWord;
+    { Cumulative counters survive an adaptive encoder reconfiguration. The
+      per-worker counters above remain useful for diagnosing the current
+      generation, while these totals keep rate telemetry monotonic. }
+    CumulativeFramesEncoded: QWord;
+    CumulativeFramesQueued: QWord;
+    CumulativeFramesReplaced: QWord;
+    GpuSurfaceFramesQueued: QWord;
+    GpuSurfaceFramesReplaced: QWord;
+    GpuSurfaceFramesEncoded: QWord;
+    CumulativeGpuSurfaceFramesEncoded: QWord;
+    CumulativeGpuSurfaceFramesQueued: QWord;
+    CumulativeGpuSurfaceFramesReplaced: QWord;
     LastEncoderCallMilliseconds: QWord;
     MaximumEncoderCallMilliseconds: QWord;
     LastQueueAgeMilliseconds: QWord;
@@ -37,9 +49,16 @@ type
   { Keeps capture responsive when a platform encoder or driver temporarily
     blocks. At most one not-yet-submitted frame is retained; a newer desktop
     image replaces stale work that has not reached the encoder yet. }
-  TLatestFrameVideoEncoder = class(TInterfacedObject, IVideoEncoder)
+  TLatestFrameVideoEncoder = class(TInterfacedObject, IVideoEncoder,
+    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl)
   private
     FConfiguration: TVideoEncoderConfiguration;
+    FCumulativeFramesEncoded: QWord;
+    FCumulativeFramesQueued: QWord;
+    FCumulativeFramesReplaced: QWord;
+    FCumulativeGpuSurfaceFramesEncoded: QWord;
+    FCumulativeGpuSurfaceFramesQueued: QWord;
+    FCumulativeGpuSurfaceFramesReplaced: QWord;
     FConfigured: Boolean;
     FDrainRequested: Boolean;
     FDrained: Boolean;
@@ -51,6 +70,8 @@ type
     FPacketSink: IEncodedVideoPacketSink;
     FPendingFrame: TCaptureFrame;
     FReadyEvent: PRTLEvent;
+    FRecoveryFrame: TCaptureFrame;
+    FKeepRecoveryFrame: Boolean;
     FStatistics: TLatestFrameVideoEncoderStatistics;
     FStopRequested: Boolean;
     FWakeEvent: PRTLEvent;
@@ -71,7 +92,11 @@ type
       const APacketSink: IEncodedVideoPacketSink);
     procedure Drain(const APacketSink: IEncodedVideoPacketSink);
     procedure Reset;
+    procedure ReleaseRecoveryFrame;
+    function RetryRecoveryFrame: Boolean;
     function IsConfigured: Boolean;
+    function RequestKeyFrame: Boolean;
+    function SetTargetBitrate(ABitsPerSecond: Cardinal): Boolean;
     function Statistics: TLatestFrameVideoEncoderStatistics;
   end;
 
@@ -116,6 +141,7 @@ begin
   FPacketSink := nil;
   FEncoder := nil;
   ClearCaptureFrame(FPendingFrame);
+  ClearCaptureFrame(FRecoveryFrame);
   if Assigned(FFinishedEvent) then
     RTLEventDestroy(FFinishedEvent);
   if Assigned(FReadyEvent) then
@@ -160,6 +186,7 @@ begin
   ADestination.PixelFormat := ASource.PixelFormat;
   ADestination.TimestampMilliseconds := ASource.TimestampMilliseconds;
   ADestination.Pixels := Copy(ASource.Pixels, 0, Length(ASource.Pixels));
+  ADestination.Surface := ASource.Surface;
 end;
 
 procedure TLatestFrameVideoEncoder.Configure(
@@ -176,6 +203,8 @@ begin
     FDrainRequested := False;
     FStopRequested := False;
     FWorkerReady := False;
+    FKeepRecoveryFrame := True;
+    ClearCaptureFrame(FRecoveryFrame);
     FStatistics := Default(TLatestFrameVideoEncoderStatistics);
   finally
     LeaveCriticalSection(FLock);
@@ -212,14 +241,82 @@ begin
   try
     if FHasPendingFrame then
     begin
+      if Assigned(FPendingFrame.Surface) then
+        Inc(FStatistics.GpuSurfaceFramesReplaced);
+      if Assigned(FPendingFrame.Surface) then
+        Inc(FCumulativeGpuSurfaceFramesReplaced);
       ClearCaptureFrame(FPendingFrame);
       Inc(FStatistics.FramesReplaced);
+      Inc(FCumulativeFramesReplaced);
     end;
     FPendingFrame := FrameCopy;
     FrameCopy := Default(TCaptureFrame);
     FHasPendingFrame := True;
     FPacketSink := APacketSink;
     Inc(FStatistics.FramesQueued);
+    Inc(FCumulativeFramesQueued);
+    if Assigned(AFrame.Surface) then
+      Inc(FStatistics.GpuSurfaceFramesQueued);
+    if Assigned(AFrame.Surface) then
+      Inc(FCumulativeGpuSurfaceFramesQueued);
+    if FKeepRecoveryFrame and (FRecoveryFrame.Width = 0) then
+    begin
+      CopyFrame(AFrame, FRecoveryFrame);
+    end;
+  finally
+    LeaveCriticalSection(FLock);
+    ClearCaptureFrame(FrameCopy);
+  end;
+  RTLEventSetEvent(FWakeEvent);
+end;
+
+procedure TLatestFrameVideoEncoder.ReleaseRecoveryFrame;
+begin
+  EnterCriticalSection(FLock);
+  try
+    FKeepRecoveryFrame := False;
+    ClearCaptureFrame(FRecoveryFrame);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+function TLatestFrameVideoEncoder.RetryRecoveryFrame: Boolean;
+var
+  FrameCopy: TCaptureFrame;
+begin
+  FrameCopy := Default(TCaptureFrame);
+  EnterCriticalSection(FLock);
+  try
+    Result := FConfigured and FKeepRecoveryFrame and
+      (FRecoveryFrame.Width > 0) and (FRecoveryFrame.Height > 0) and
+      ((Length(FRecoveryFrame.Pixels) > 0) or
+      Assigned(FRecoveryFrame.Surface));
+    if not Result then
+      Exit;
+    CopyFrame(FRecoveryFrame, FrameCopy);
+    if FHasPendingFrame then
+    begin
+      if Assigned(FPendingFrame.Surface) then
+        Inc(FStatistics.GpuSurfaceFramesReplaced);
+      if Assigned(FPendingFrame.Surface) then
+        Inc(FCumulativeGpuSurfaceFramesReplaced);
+      ClearCaptureFrame(FPendingFrame);
+      Inc(FStatistics.FramesReplaced);
+      Inc(FCumulativeFramesReplaced);
+    end;
+    FPendingFrame := FrameCopy;
+    FrameCopy := Default(TCaptureFrame);
+    FPendingFrame.TimestampMilliseconds := GetTickCount64;
+    FHasPendingFrame := True;
+    Inc(FStatistics.FramesQueued);
+    Inc(FCumulativeFramesQueued);
+    if Assigned(FPendingFrame.Surface) then
+      Inc(FStatistics.GpuSurfaceFramesQueued);
+    if Assigned(FPendingFrame.Surface) then
+      Inc(FCumulativeGpuSurfaceFramesQueued);
+    FKeepRecoveryFrame := False;
+    ClearCaptureFrame(FRecoveryFrame);
   finally
     LeaveCriticalSection(FLock);
     ClearCaptureFrame(FrameCopy);
@@ -248,9 +345,14 @@ begin
       FStopRequested := True;
       if FHasPendingFrame then
       begin
+        if Assigned(FPendingFrame.Surface) then
+          Inc(FStatistics.GpuSurfaceFramesReplaced);
+        if Assigned(FPendingFrame.Surface) then
+          Inc(FCumulativeGpuSurfaceFramesReplaced);
         ClearCaptureFrame(FPendingFrame);
         FHasPendingFrame := False;
         Inc(FStatistics.FramesReplaced);
+        Inc(FCumulativeFramesReplaced);
       end;
     end;
   finally
@@ -290,6 +392,7 @@ begin
   EnterCriticalSection(FLock);
   try
     ClearCaptureFrame(FPendingFrame);
+    ClearCaptureFrame(FRecoveryFrame);
     FHasPendingFrame := False;
     FPacketSink := nil;
     FConfiguration := Default(TVideoEncoderConfiguration);
@@ -298,6 +401,7 @@ begin
     FDrainRequested := False;
     FStopRequested := False;
     FWorkerReady := False;
+    FKeepRecoveryFrame := False;
     FStatistics.LastError := '';
   finally
     LeaveCriticalSection(FLock);
@@ -317,12 +421,38 @@ begin
   end;
 end;
 
+function TLatestFrameVideoEncoder.SetTargetBitrate(
+  ABitsPerSecond: Cardinal): Boolean;
+var
+  Control: IVideoEncoderBitrateControl;
+begin
+  Result := Supports(FEncoder, IVideoEncoderBitrateControl, Control) and
+    Control.SetTargetBitrate(ABitsPerSecond);
+end;
+
+function TLatestFrameVideoEncoder.RequestKeyFrame: Boolean;
+var
+  Control: IVideoEncoderKeyFrameControl;
+begin
+  Result := Supports(FEncoder, IVideoEncoderKeyFrameControl, Control) and
+    Control.RequestKeyFrame;
+end;
+
 function TLatestFrameVideoEncoder.Statistics:
   TLatestFrameVideoEncoderStatistics;
 begin
   EnterCriticalSection(FLock);
   try
     Result := FStatistics;
+    Result.CumulativeFramesEncoded := FCumulativeFramesEncoded;
+    Result.CumulativeFramesQueued := FCumulativeFramesQueued;
+    Result.CumulativeFramesReplaced := FCumulativeFramesReplaced;
+    Result.CumulativeGpuSurfaceFramesEncoded :=
+      FCumulativeGpuSurfaceFramesEncoded;
+    Result.CumulativeGpuSurfaceFramesQueued :=
+      FCumulativeGpuSurfaceFramesQueued;
+    Result.CumulativeGpuSurfaceFramesReplaced :=
+      FCumulativeGpuSurfaceFramesReplaced;
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -379,11 +509,22 @@ begin
           else
             QueueAge := 0;
           FEncoder.EncodeFrame(Frame, PacketSink);
+          if Assigned(Frame.Surface) then
+          begin
+            EnterCriticalSection(FLock);
+            try
+              Inc(FStatistics.GpuSurfaceFramesEncoded);
+              Inc(FCumulativeGpuSurfaceFramesEncoded);
+            finally
+              LeaveCriticalSection(FLock);
+            end;
+          end;
           ClearCaptureFrame(Frame);
           EnterCriticalSection(FLock);
           try
             FEncoderName := FEncoder.EncoderName;
             Inc(FStatistics.FramesEncoded);
+            Inc(FCumulativeFramesEncoded);
             FStatistics.LastEncoderCallMilliseconds :=
               GetTickCount64 - WorkStarted;
             if FStatistics.LastEncoderCallMilliseconds >

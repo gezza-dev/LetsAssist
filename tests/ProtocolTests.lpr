@@ -96,6 +96,8 @@ end;
 procedure TestAllMessages;
 var
   Decoder: TProtocolDecoder;
+  Feedback: TVideoReceiverFeedback;
+  DecodedFeedback: TVideoReceiverFeedback;
   Encoded: TBytes;
   FailedAsExpected: Boolean;
   Frame: TProtocolFrame;
@@ -162,6 +164,23 @@ begin
     Check(Decoder.TryReadFrame(Frame),
       'VIDEO_KEYFRAME_REQUEST frame missing');
     DecodeVideoControlMessage(Frame);
+
+    Feedback := Default(TVideoReceiverFeedback);
+    Feedback.DisplayQueueMilliseconds := 125;
+    Feedback.DecodedFramesPerSecondTenths := 96;
+    Feedback.DisplayedFramesPerSecondTenths := 88;
+    Feedback.StaleFramesReplacedSinceLastReport := 2;
+    Feedback.CpuPercentTenths := 431;
+    Encoded := EncodeVideoReceiverFeedback(Feedback);
+    Decoder.Append(Encoded);
+    Check(Decoder.TryReadFrame(Frame), 'VIDEO_RECEIVER_FEEDBACK frame missing');
+    DecodedFeedback := DecodeVideoReceiverFeedback(Frame);
+    Check((DecodedFeedback.DisplayQueueMilliseconds = 125) and
+      (DecodedFeedback.DecodedFramesPerSecondTenths = 96) and
+      (DecodedFeedback.DisplayedFramesPerSecondTenths = 88) and
+      (DecodedFeedback.StaleFramesReplacedSinceLastReport = 2) and
+      (DecodedFeedback.CpuPercentTenths = 431),
+      'VIDEO_RECEIVER_FEEDBACK payload mismatch');
 
     Encoded := EncodeControlPermissionMessage(mtControlRequest);
     Decoder.Append(Encoded);
@@ -282,6 +301,8 @@ begin
     LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
     LETSASSIST_CAPABILITY_CLIPBOARD_TEXT,
     LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
+    LETSASSIST_PROTOCOL_PATCH,
+    LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
     LETSASSIST_PROTOCOL_PATCH);
   AssistantContext := BuildAuthenticationContext(arAssistant, 'assistant',
     'receiver', AssistantNonce, ReceiverNonce, CertificateFingerprint,
@@ -292,12 +313,230 @@ begin
     LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE or
     LETSASSIST_CAPABILITY_CLIPBOARD_TEXT,
     LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
+    LETSASSIST_PROTOCOL_PATCH,
+    LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
     LETSASSIST_PROTOCOL_PATCH);
   Check(Length(ReceiverContext) > 64, 'Authentication context is too short');
   Check(Length(ReceiverContext) = Length(AssistantContext),
     'Authentication contexts have different lengths');
   Check(CompareMem(@ReceiverContext[0], @AssistantContext[0],
     Length(ReceiverContext)), 'Authentication context is not canonical');
+end;
+
+{ Without this, no message could ever be added to the protocol: an older peer
+  would tear the connection down the first time a newer one used it. }
+{ The core must not be bound to a single codec: peers agree on one instead of
+  assuming it, so a future build can add a codec without breaking older peers. }
+procedure TestVideoCodecNegotiation;
+var
+  Base: TSessionCapabilities;
+begin
+  Base := LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
+    LETSASSIST_CAPABILITY_SCREEN_VIEW;
+  Check(NegotiateVideoCodec(Base or LETSASSIST_CAPABILITY_VIDEO_CODEC_H264,
+    Base or LETSASSIST_CAPABILITY_VIDEO_CODEC_H264) = nvcH264,
+    'Two H.264 peers did not agree on H.264');
+  { A peer that also offers a denser codec still falls back to the one the
+    other side actually has. }
+  Check(NegotiateVideoCodec(Base or LETSASSIST_CAPABILITY_VIDEO_CODEC_H264 or
+    LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC,
+    Base or LETSASSIST_CAPABILITY_VIDEO_CODEC_H264) = nvcH264,
+    'A newer peer did not fall back to the codec both sides share');
+  { When both offer it, the denser codec wins, because the constrained side is
+    normally the assisted peer uplink. }
+  Check(NegotiateVideoCodec(Base or LETSASSIST_CAPABILITY_VIDEO_CODEC_H264 or
+    LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC,
+    Base or LETSASSIST_CAPABILITY_VIDEO_CODEC_H264 or
+    LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC) = nvcHevc,
+    'Two HEVC-capable peers did not prefer HEVC');
+  { No shared codec must be reported as such rather than silently assumed. }
+  Check(NegotiateVideoCodec(Base or LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC,
+    Base or LETSASSIST_CAPABILITY_VIDEO_CODEC_H264) = nvcNone,
+    'Peers with no codec in common still agreed on one');
+  Check(NegotiateVideoCodec(Base, Base) = nvcNone,
+    'Peers advertising no codec at all still agreed on one');
+  { The reserved bits must stay inside the known set, or a peer advertising
+    them would be reported as using unknown capabilities. }
+  Check((LETSASSIST_CAPABILITY_VIDEO_CODEC_H264 and
+    LETSASSIST_KNOWN_CAPABILITIES) <> 0,
+    'The H.264 capability is outside the known set');
+  Check((LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC and
+    LETSASSIST_KNOWN_CAPABILITIES) <> 0,
+    'The reserved HEVC capability is outside the known set');
+end;
+
+procedure TestUnknownMessageTypesAreSkipped;
+var
+  Decoder: TProtocolDecoder;
+  Frame: TProtocolFrame;
+  Payload: TBytes;
+  Stream: TBytes;
+  Unknown: TBytes;
+
+  function BuildUnknownFrame(AMessageType: Word;
+    APayloadLength: Integer): TBytes;
+  var
+    Index: Integer;
+  begin
+    Result := nil;
+    SetLength(Result, LETSASSIST_FRAME_HEADER_SIZE + APayloadLength);
+    Result[0] := $4C;
+    Result[1] := $41;
+    Result[2] := $53;
+    Result[3] := $31;
+    Result[4] := LETSASSIST_PROTOCOL_MAJOR;
+    Result[5] := LETSASSIST_PROTOCOL_MINOR;
+    Result[6] := Byte(AMessageType shr 8);
+    Result[7] := Byte(AMessageType);
+    Result[8] := Byte(APayloadLength shr 24);
+    Result[9] := Byte(APayloadLength shr 16);
+    Result[10] := Byte(APayloadLength shr 8);
+    Result[11] := Byte(APayloadLength);
+    for Index := 0 to APayloadLength - 1 do
+      Result[LETSASSIST_FRAME_HEADER_SIZE + Index] := Byte(Index);
+  end;
+
+  procedure AppendStream(const AData: TBytes);
+  var
+    Offset: SizeInt;
+  begin
+    Offset := Length(Stream);
+    SetLength(Stream, Offset + Length(AData));
+    if Length(AData) > 0 then
+      Move(AData[0], Stream[Offset], Length(AData));
+  end;
+
+begin
+  Decoder := TProtocolDecoder.Create;
+  Stream := nil;
+  try
+    { An unknown frame with a non-empty payload sits between two known ones.
+      The known frames must both survive, which only holds if the declared
+      length is used to step over the unknown one exactly. }
+    Unknown := BuildUnknownFrame(9000, 37);
+    AppendStream(EncodeTextMessage(mtHello, 'first'));
+    AppendStream(Unknown);
+    AppendStream(EncodeTextMessage(mtHello, 'second'));
+    Decoder.Append(Stream);
+
+    Check(Decoder.TryReadFrame(Frame), 'The first known frame was lost');
+    Check(Frame.MessageType = mtHello, 'The first frame changed type');
+    Check(DecodeTextPayload(Frame) = 'first',
+      'The first frame payload is wrong');
+
+    Check(Decoder.TryReadFrame(Frame),
+      'The frame after an unknown one was lost');
+    Check(Frame.MessageType = mtHello, 'The second frame changed type');
+    Check(DecodeTextPayload(Frame) = 'second',
+      'Stream synchronisation was lost across an unknown frame');
+
+    Check(not Decoder.TryReadFrame(Frame), 'The decoder produced extra frames');
+    Check(Decoder.SkippedFrameCount = 1,
+      'The skipped frame was not counted');
+    Check(Decoder.LastSkippedMessageType = 9000,
+      'The skipped message type was not recorded');
+
+    { An oversized declared length is still fatal: skipping relies on the
+      length, so it cannot be trusted beyond the bound. }
+    Decoder.Clear;
+    Check(Decoder.SkippedFrameCount = 0,
+      'Clear did not reset the skipped-frame count');
+    Payload := BuildUnknownFrame(9001, 0);
+    Payload[8] := $FF;
+    Payload[9] := $FF;
+    Payload[10] := $FF;
+    Payload[11] := $FF;
+    Decoder.Append(Payload);
+    try
+      Decoder.TryReadFrame(Frame);
+      Check(False, 'An oversized unknown frame was accepted');
+    except
+      on E: EProtocolError do
+        ;
+    end;
+  finally
+    Decoder.Free;
+  end;
+end;
+
+procedure TestVersionCompatibilityRange;
+var
+  Version: TProtocolVersion;
+begin
+  Version.Major := LETSASSIST_PROTOCOL_MAJOR;
+  Version.Minor := LETSASSIST_PROTOCOL_MINOR;
+  Version.Patch := LETSASSIST_PROTOCOL_PATCH;
+  Check(IsCompatibleProtocolVersion(Version),
+    'This build rejected its own version');
+  { The patch must never gate compatibility: peers update independently once
+    the software is distributed. }
+  Version.Patch := 0;
+  Check(IsCompatibleProtocolVersion(Version),
+    'An older patch was rejected');
+  Version.Patch := 255;
+  Check(IsCompatibleProtocolVersion(Version),
+    'A newer patch was rejected');
+  { A newer minor is accepted; it is responsible for speaking a subset this
+    build understands. }
+  Version.Minor := LETSASSIST_PROTOCOL_MINOR + 1;
+  Check(IsCompatibleProtocolVersion(Version),
+    'A newer minor was rejected');
+  { Below the supported minor, and across a major, compatibility ends. }
+  Version.Minor := LETSASSIST_PROTOCOL_MINIMUM_MINOR - 1;
+  Check(not IsCompatibleProtocolVersion(Version),
+    'A minor below the supported range was accepted');
+  Version.Minor := LETSASSIST_PROTOCOL_MINOR;
+  Version.Major := LETSASSIST_PROTOCOL_MAJOR + 1;
+  Check(not IsCompatibleProtocolVersion(Version),
+    'A different major was accepted');
+end;
+
+{ Once versions may differ, each peer binding only its own build would produce
+  two different transcripts and fail authentication instead of the version
+  check. Both versions must be bound, and both peers must derive the same
+  bytes. }
+procedure TestBothPeerVersionsBindAuthentication;
+var
+  AssistantContext: TBytes;
+  Binding: TBytes;
+  BaselineContext: TBytes;
+  ReceiverContext: TBytes;
+  ReceiverNonce: TBytes;
+  AssistantNonce: TBytes;
+begin
+  SetLength(Binding, LETSASSIST_AUTH_CHANNEL_BINDING_SIZE);
+  FillChar(Binding[0], Length(Binding), $CC);
+  SetLength(ReceiverNonce, LETSASSIST_AUTH_CONTEXT_NONCE_SIZE);
+  SetLength(AssistantNonce, LETSASSIST_AUTH_CONTEXT_NONCE_SIZE);
+  FillChar(ReceiverNonce[0], Length(ReceiverNonce), $11);
+  FillChar(AssistantNonce[0], Length(AssistantNonce), $22);
+  { The receiver runs patch 85, the assistant patch 90. Each side passes its
+    own version first and the peer's second. }
+  ReceiverContext := BuildAuthenticationContext(arReceiver, 'receiver',
+    'assistant', ReceiverNonce, AssistantNonce, Binding,
+    LETSASSIST_KNOWN_CAPABILITIES, LETSASSIST_KNOWN_CAPABILITIES,
+    LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR, 85,
+    LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR, 90);
+  AssistantContext := BuildAuthenticationContext(arAssistant, 'assistant',
+    'receiver', AssistantNonce, ReceiverNonce, Binding,
+    LETSASSIST_KNOWN_CAPABILITIES, LETSASSIST_KNOWN_CAPABILITIES,
+    LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR, 90,
+    LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR, 85);
+  Check(Length(ReceiverContext) = Length(AssistantContext),
+    'Mixed-version transcripts have different lengths');
+  Check(CompareMem(@ReceiverContext[0], @AssistantContext[0],
+    Length(ReceiverContext)),
+    'Peers running different patches derived different transcripts');
+  { A peer misreporting the other side must still change the transcript, so a
+    version downgrade cannot pass unnoticed. }
+  BaselineContext := BuildAuthenticationContext(arReceiver, 'receiver',
+    'assistant', ReceiverNonce, AssistantNonce, Binding,
+    LETSASSIST_KNOWN_CAPABILITIES, LETSASSIST_KNOWN_CAPABILITIES,
+    LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR, 85,
+    LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR, 91);
+  Check(not CompareMem(@ReceiverContext[0], @BaselineContext[0],
+    Length(ReceiverContext)),
+    'The peer version does not bind the authentication transcript');
 end;
 
 procedure TestCertificateChannelBinding;
@@ -320,11 +559,15 @@ begin
   ContextA := BuildAuthenticationContext(arReceiver, 'receiver', 'assistant',
     LocalNonce, PeerNonce, BindingA, LETSASSIST_KNOWN_CAPABILITIES,
     LETSASSIST_KNOWN_CAPABILITIES, LETSASSIST_PROTOCOL_MAJOR,
-    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
+    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH,
+    LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
+    LETSASSIST_PROTOCOL_PATCH);
   ContextB := BuildAuthenticationContext(arReceiver, 'receiver', 'assistant',
     LocalNonce, PeerNonce, BindingB, LETSASSIST_KNOWN_CAPABILITIES,
     LETSASSIST_KNOWN_CAPABILITIES, LETSASSIST_PROTOCOL_MAJOR,
-    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
+    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH,
+    LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
+    LETSASSIST_PROTOCOL_PATCH);
   Check(not CompareMem(@ContextA[0], @ContextB[0], Length(ContextA)),
     'Certificate fingerprint did not change the authentication transcript');
 end;
@@ -346,12 +589,16 @@ begin
   ContextA := BuildAuthenticationContext(arReceiver, 'receiver', 'assistant',
     LocalNonce, PeerNonce, Binding, LETSASSIST_KNOWN_CAPABILITIES,
     LETSASSIST_KNOWN_CAPABILITIES, LETSASSIST_PROTOCOL_MAJOR,
-    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
+    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH,
+    LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
+    LETSASSIST_PROTOCOL_PATCH);
   ContextB := BuildAuthenticationContext(arReceiver, 'receiver', 'assistant',
     LocalNonce, PeerNonce, Binding, LETSASSIST_KNOWN_CAPABILITIES,
     LETSASSIST_KNOWN_CAPABILITIES xor
     LETSASSIST_CAPABILITY_CLIPBOARD_TEXT, LETSASSIST_PROTOCOL_MAJOR,
-    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH);
+    LETSASSIST_PROTOCOL_MINOR, LETSASSIST_PROTOCOL_PATCH,
+    LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
+    LETSASSIST_PROTOCOL_PATCH);
   Check(not CompareMem(@ContextA[0], @ContextB[0], Length(ContextA)),
     'Capabilities did not change the authentication transcript');
 end;
@@ -366,6 +613,10 @@ begin
     TestCanonicalAuthenticationContext;
     TestCertificateChannelBinding;
     TestCapabilityAuthenticationBinding;
+    TestVideoCodecNegotiation;
+    TestUnknownMessageTypesAreSkipped;
+    TestVersionCompatibilityRange;
+    TestBothPeerVersionsBindAuthentication;
     WriteLn('LetsAssist protocol tests: OK');
   except
     on E: Exception do

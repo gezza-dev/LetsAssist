@@ -57,6 +57,8 @@ type
     FClipboardText: UTF8String;
     FCursorCount: Cardinal;
     FCursorState: TRemoteCursorState;
+    FVideoFeedback: TVideoReceiverFeedback;
+    FVideoFeedbackCount: Cardinal;
     FLastMessage: TMessageType;
     FLastMessageDetail: string;
     FState: TSessionState;
@@ -68,9 +70,13 @@ type
     procedure SessionClipboardTextReceived(const AText: UTF8String);
     procedure SessionRemoteCursorStateReceived(
       const AState: TRemoteCursorState);
+    procedure SessionVideoReceiverFeedbackReceived(
+      const AFeedback: TVideoReceiverFeedback);
     property ClipboardText: UTF8String read FClipboardText;
     property CursorCount: Cardinal read FCursorCount;
     property CursorState: TRemoteCursorState read FCursorState;
+    property VideoFeedback: TVideoReceiverFeedback read FVideoFeedback;
+    property VideoFeedbackCount: Cardinal read FVideoFeedbackCount;
     property LastMessage: TMessageType read FLastMessage;
     property LastMessageDetail: string read FLastMessageDetail;
     property State: TSessionState read FState;
@@ -95,6 +101,7 @@ type
     procedure FinishVideoSend;
     procedure ResetVideo;
     function PendingVideoBytes: QWord;
+    function VideoSendStatistics: TVideoTransportSendStatistics;
   end;
 
   TMockInputInjector = class(TInterfacedObject, IRemoteInputInjector)
@@ -269,6 +276,13 @@ begin
   Inc(FCursorCount);
 end;
 
+procedure TMockSessionObserver.SessionVideoReceiverFeedbackReceived(
+  const AFeedback: TVideoReceiverFeedback);
+begin
+  FVideoFeedback := AFeedback;
+  Inc(FVideoFeedbackCount);
+end;
+
 procedure TMockVideoObserver.VideoTransportDataReceived(const AData: TBytes);
 begin
 end;
@@ -310,6 +324,15 @@ end;
 function TMockVideoTransport.PendingVideoBytes: QWord;
 begin
   Result := SentBytes;
+end;
+
+function TMockVideoTransport.VideoSendStatistics:
+  TVideoTransportSendStatistics;
+begin
+  Result := Default(TVideoTransportSendStatistics);
+  Result.TimestampMilliseconds := GetTickCount64;
+  Result.PendingBytes := SentBytes;
+  Result.SubmittedBytes := SentBytes;
 end;
 
 procedure TMockInputInjector.SetEnabled(AEnabled: Boolean);
@@ -431,16 +454,26 @@ begin
       'Assistant did not receive consent');
     Check(ServerSession.LocalCapabilities =
       (LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
-      LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE or
-      LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
-      LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND),
+       LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE or
+       LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
+       LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND or
+       LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE or
+       LETSASSIST_CAPABILITY_VIDEO_CODEC_H264),
       'Receiver advertised unexpected local capabilities');
     Check(ServerSession.PeerCapabilities =
       (LETSASSIST_CAPABILITY_SCREEN_VIEW or
-      LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
-      LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
-      LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE),
+       LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
+       LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
+       LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE or
+       LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or
+       LETSASSIST_CAPABILITY_VIDEO_CODEC_H264),
       'Receiver observed unexpected assistant capabilities');
+    { Both sides advertise H.264, so the session must agree on it rather than
+      assume it. }
+    Check(ServerSession.NegotiatedVideoCodec = nvcH264,
+      'The receiver did not negotiate H.264 with the assistant');
+    Check(ClientSession.NegotiatedVideoCodec = nvcH264,
+      'The assistant did not negotiate H.264 with the receiver');
     Check(Length(ServerTransport.Sent) = 7,
       'Receiver sent an unexpected number of negotiation frames');
     Check(Length(ClientTransport.Sent) = 7,
@@ -464,6 +497,10 @@ begin
     CursorState.NormalizedX := 12000;
     CursorState.NormalizedY := 34000;
     CursorState.Shape := rcsHand;
+    CursorState.Width := 32;
+    CursorState.Height := 32;
+    CursorState.HotspotX := 5;
+    CursorState.HotspotY := 1;
     ServerSession.SendRemoteCursorState(CursorState);
     Check((ClientObserver.CursorCount = 1) and
       RemoteCursorStatesEqual(ClientObserver.CursorState, CursorState),
@@ -493,6 +530,9 @@ begin
     ClientSession.AnnounceVideoReceiveReady;
     Check(ServerObserver.LastMessage = mtVideoReceiveReady,
       'Receiver did not observe assistant video readiness');
+    ClientSession.SendVideoReceiverFeedback(Default(TVideoReceiverFeedback));
+    Check(ServerObserver.VideoFeedbackCount = 1,
+      'Receiver did not receive authenticated video feedback');
     ClientSession.RequestVideoKeyFrame;
     Check(ServerObserver.LastMessage = mtVideoKeyFrameRequest,
       'Receiver did not observe the authenticated key-frame request');
