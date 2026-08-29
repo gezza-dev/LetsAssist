@@ -20,6 +20,7 @@ uses
   LetsAssistCaptureIntf,
   LetsAssistCaptureWorker,
   LetsAssistClipboardSecurity,
+  LetsAssistCredentialIntf,
   LetsAssistCrypto,
   LetsAssistCursorProtocol,
   LetsAssistIdentityStore,
@@ -45,6 +46,7 @@ uses
   LetsAssistVideoProtocol,
   LetsAssistVideoRecovery,
   LetsAssistVideoSessionPipeline,
+  MsQuicCredentialIntf,
   MsQuicTransportWindows,
   Math,
   RemoteSessionForm,
@@ -59,6 +61,7 @@ uses
   WindowsCertificate,
   WindowsClipboardSecurity,
   WindowsCursorState,
+  WindowsDeviceCredential,
   WindowsRemoteCursorOverlay,
   WindowsRemoteInputInjector,
   WindowsScreenCaptureFactory,
@@ -202,7 +205,6 @@ type
     FCaptureSink: ICaptureFrameSink;
     FCaptureTestDeadline: QWord;
     FCaptureWorker: TCaptureWorker;
-    FCertificateSha1: string;
     FConsentExpiryTick: QWord;
     FDeviceId: string;
     FDeviceKeyIdentity: string;
@@ -529,7 +531,7 @@ var
   InputSender: IWindowsInputSender;
   LibraryName: string;
   LocalName: UTF8String;
-  ManagedCertificate: TManagedCertificate;
+  DeviceCredential: IMsQuicCredentialSource;
   PlatformCompatibility: TWindowsCompatibility;
   HardwareEncoderCount: DWORD;
   HardwareEncoderActivatedCount: DWORD;
@@ -626,11 +628,12 @@ begin
     FTemporaryPassword := FCrypto.GenerateTemporaryPassword;
     EditReceiverDeviceId.Text := FDeviceId;
     EditReceiverPassword.Text := FTemporaryPassword;
-    ManagedCertificate := EnsureLetsAssistCertificate(FDeviceKeyIdentity,
+    { The OpenSSL backend cannot take a Windows certificate context, so the
+      credential must be exportable there; the provider owns that decision. }
+    DeviceCredential := EnsureWindowsDeviceCredential(FDeviceKeyIdentity,
       PlatformCompatibility.MsQuicBackend = wqbOpenSsl);
-    FCertificateSha1 := ManagedCertificate.Sha1;
     FTransport := TMsQuicTransportWindows.Create(Self, LibraryName,
-      FCertificateSha1);
+      DeviceCredential);
     InputSender := TWindowsSendInputSender.Create;
     FWindowsInputInjector := TWindowsRemoteInputInjector.Create(InputSender);
     FInputInjector := FWindowsInputInjector;
@@ -676,10 +679,12 @@ begin
         HardwareEncoderError + '); software encoder fallback selected');
     Log(llInfo,
       'Persistent local device ID loaded; temporary password generated for this run');
-    if ManagedCertificate.Created then
-      Log(llInfo, 'Persistent Windows TLS certificate created automatically')
+    if DeviceCredential.WasCreated then
+      Log(llInfo, 'Persistent TLS credential created automatically (' +
+        DeviceCredential.Describe + ')')
     else
-      Log(llInfo, 'Persistent Windows TLS certificate loaded automatically');
+      Log(llInfo, 'Persistent TLS credential loaded automatically (' +
+        DeviceCredential.Describe + ')');
   except
     on E: Exception do
       Log(llError, E.Message);

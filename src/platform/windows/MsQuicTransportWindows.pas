@@ -11,6 +11,7 @@ uses
   LetsAssistEndpoint,
   LetsAssistTransportIntf,
   MsQuicApi,
+  MsQuicCredentialIntf,
   MsQuicTypes,
   SysUtils,
   Windows;
@@ -26,8 +27,7 @@ type
     FConnection: HQUIC;
     FDisconnectRequested: Boolean;
     FAuthenticationChannelBinding: TBytes;
-    FLocalCertificateSha1: string;
-    FUsePkcs12Credential: Boolean;
+    FCredential: IMsQuicCredentialSource;
     FLibrary: TMsQuicLibrary;
     FListener: HQUIC;
     FLock: TRTLCriticalSection;
@@ -78,8 +78,11 @@ type
     procedure SendInternal(const AData: TBytes; AFinal: Boolean);
     procedure SetState(AState: TTransportState; const ADetail: string);
   public
+    { The credential is supplied rather than looked up: which certificate
+      store, file or blob holds it, and which MsQuic credential type applies,
+      are platform questions that this transport does not need to answer. }
     constructor Create(ALogger: ILogger; const ALibraryName: string;
-      const ALocalCertificateSha1: string = '');
+      const ACredential: IMsQuicCredentialSource = nil);
     destructor Destroy; override;
     procedure SetObserver(AObserver: ILetsAssistTransportObserver);
     procedure StartListener(APort: Word);
@@ -170,7 +173,7 @@ begin
 end;
 
 constructor TMsQuicTransportWindows.Create(ALogger: ILogger;
-  const ALibraryName: string; const ALocalCertificateSha1: string);
+  const ALibraryName: string; const ACredential: IMsQuicCredentialSource);
 begin
   inherited Create;
   InitCriticalSection(FLock);
@@ -194,12 +197,7 @@ begin
     RaiseLastOSError;
   end;
   FLogger := ALogger;
-  if Trim(ALocalCertificateSha1) = '' then
-    FLocalCertificateSha1 := ''
-  else
-    FLocalCertificateSha1 := NormalizeCertificateFingerprint(
-      ALocalCertificateSha1, 20);
-  FUsePkcs12Credential := Pos('openssl', LowerCase(ALibraryName)) > 0;
+  FCredential := ACredential;
   FLibrary := TMsQuicLibrary.Create;
   try
     FLibrary.Load(ALibraryName);
@@ -398,52 +396,20 @@ end;
 procedure TMsQuicTransportWindows.StartListener(APort: Word);
 var
   AddressLength: cuint32;
-  CertificateBlob: TProtectedCertificateBlob;
-  CertificateContext: Pointer;
-  CertificatePkcs12: TQuicCertificatePkcs12;
-  Credentials: TQuicCredentialConfig;
   LocalAddress: TQuicAddr;
   Settings: TQuicSettings;
 begin
   Stop;
   try
-    if FLocalCertificateSha1 = '' then
-      raise Exception.Create('Local TLS certificate is not configured');
+    if not Assigned(FCredential) then
+      raise Exception.Create('Local TLS credential is not configured');
     ConfigureCommon(Settings);
     CheckStatus('ConfigurationOpen', FApi^.ConfigurationOpen(FRegistration,
       @FAlpn, 1, @Settings, SizeOf(Settings), nil, FConfiguration));
 
-    CertificateContext := FindCertificateContextBySha1(
-      FLocalCertificateSha1);
     FAuthenticationChannelBinding := FingerprintBytes(
-      CertificateSha256Hex(CertificateContext));
-    Credentials := Default(TQuicCredentialConfig);
-    Credentials.Flags := QUIC_CREDENTIAL_FLAG_NONE;
-    CertificateBlob := Default(TProtectedCertificateBlob);
-    CertificatePkcs12 := Default(TQuicCertificatePkcs12);
-    if FUsePkcs12Credential then
-    begin
-      CertificateBlob := ExportCertificatePkcs12BySha1(
-        FLocalCertificateSha1);
-      CertificatePkcs12.Asn1Blob := @CertificateBlob.Data[0];
-      CertificatePkcs12.Asn1BlobLength := Length(CertificateBlob.Data);
-      CertificatePkcs12.PrivateKeyPassword :=
-        PAnsiChar(CertificateBlob.Password);
-      Credentials.CredentialType := QUIC_CREDENTIAL_TYPE_CERTIFICATE_PKCS12;
-      Credentials.Certificate := @CertificatePkcs12;
-    end
-    else
-    begin
-      Credentials.CredentialType := QUIC_CREDENTIAL_TYPE_CERTIFICATE_CONTEXT;
-      Credentials.Certificate := CertificateContext;
-    end;
-    try
-      CheckStatus('ConfigurationLoadCredential',
-        FApi^.ConfigurationLoadCredential(FConfiguration, @Credentials));
-    finally
-      ReleaseCertificateContext(CertificateContext);
-      ClearProtectedCertificateBlob(CertificateBlob);
-    end;
+      FCredential.Sha256Fingerprint);
+    FCredential.LoadInto(FApi, FConfiguration);
 
     CheckStatus('ListenerOpen', FApi^.ListenerOpen(FRegistration,
       Pointer(@ListenerCallback), Self, FListener));

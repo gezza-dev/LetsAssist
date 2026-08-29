@@ -16,10 +16,12 @@ uses
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoProtocol,
   LetsAssistVideoSessionPipeline,
+  MsQuicCredentialIntf,
   MsQuicTransportWindows,
   SysUtils,
   Windows,
-  WindowsCertificate;
+  WindowsCertificate,
+  WindowsDeviceCredential;
 
 const
   TEST_TIMEOUT_MS = 15000;
@@ -405,8 +407,9 @@ begin
     raise Exception.Create('Framed QUIC video payload mismatch');
 end;
 
-procedure Run(const AServerLibraryName, AClientLibraryName,
-  ACertificateSha1, AHost: string; APort: Word;
+procedure Run(const AServerLibraryName, AClientLibraryName: string;
+  const ACredential: IMsQuicCredentialSource; const AHost: string;
+  APort: Word;
   AExpectAuthenticationRejection, AExpectConsentRejection: Boolean);
 const
   CORRECT_TEMPORARY_PASSWORD = 'a1b2c3d4';
@@ -462,7 +465,7 @@ begin
       ExtractFilePath(AServerLibraryName)) + 'letsassist_crypto.dll';
     Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
     ServerTransport := TMsQuicTransportWindows.Create(ServerLogger,
-      AServerLibraryName, ACertificateSha1);
+      AServerLibraryName, ACredential);
     ClientTransport := TMsQuicTransportWindows.Create(ClientLogger,
       AClientLibraryName);
     ServerSession := TSessionController.Create(ServerTransport,
@@ -665,11 +668,10 @@ begin
 end;
 
 var
-  CertificateSha1: string;
+  Credential: IMsQuicCredentialSource;
   ClientLibraryName: string;
   ExpectConsentRejection: Boolean;
   ExpectAuthenticationRejection: Boolean;
-  ManagedCertificate: TManagedCertificate;
   Port: Integer;
 begin
   if (ParamCount <> 4) and (ParamCount <> 5) and (ParamCount <> 6) then
@@ -694,18 +696,18 @@ begin
     if (ParamCount = 6) and not SameText(ParamStr(5),
       '--client-library') then
       raise EConvertError.Create('Unknown test option: ' + ParamStr(5));
+    { The OpenSSL backend needs an exportable credential, so it is built from
+      the installation's key identity; the Schannel run is given the hash of a
+      certificate the harness already selected. }
     if Pos('openssl', LowerCase(ParamStr(1))) > 0 then
-    begin
-      ManagedCertificate := EnsureLetsAssistCertificate(ParamStr(2), True);
-      CertificateSha1 := ManagedCertificate.Sha1;
-    end
+      Credential := EnsureWindowsDeviceCredential(ParamStr(2), True)
     else
-      CertificateSha1 := ParamStr(2);
+      Credential := CreateWindowsDeviceCredentialFromHash(ParamStr(2), False);
     if ParamCount = 6 then
       ClientLibraryName := ParamStr(6)
     else
       ClientLibraryName := ParamStr(1);
-    Run(ParamStr(1), ClientLibraryName, CertificateSha1, ParamStr(4), Port,
+    Run(ParamStr(1), ClientLibraryName, Credential, ParamStr(4), Port,
       ExpectAuthenticationRejection,
       ExpectConsentRejection);
     WriteLn('LetsAssist MsQuic session integration tests: OK');
