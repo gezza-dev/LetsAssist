@@ -333,7 +333,6 @@ type
     procedure SendPointerButton(AButton: TMouseButton;
       AAction: TRemoteInputAction);
     procedure SendPing;
-    function Scaled(AValue: Integer): Integer;
     procedure BuildMainShell;
     procedure MoveBenchControlsToDiagnostics;
     procedure ConnectClicked(ASender: TObject);
@@ -691,7 +690,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.108 ready; the main window matches the reference proportions');
+      'LetsAssist 0.3.109 ready; the shell no longer scales what the LCL already scales');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -3091,29 +3090,31 @@ end;
   tall with a 26-pixel font instead of the default's cramped 21 and 12. A form
   designer would let those drift back to the default on the next edit. }
 const
-  { Measured against the reference application on the same display: its window
-    is about 1368 by 1130 physical pixels there, and the first attempt at this
-    one came out 1800 by 1040 - wider and shorter, which read as oversized.
-    These are the 96-dpi baseline, doubled by Scaled at 200 per cent to land
-    on the reference proportions. }
-  SHELL_WIDTH = 684;
-  SHELL_HEIGHT = 565;
-  HEADER_HEIGHT = 64;
-  STATUS_HEIGHT = 40;
-  ENTRY_HEIGHT = 52;
-  ENTRY_GAP = 20;
-  ENTRY_FONT = -26;
-  TITLE_FONT = -28;
-  SIDE_MARGIN = 40;
+  { Measured, not guessed. Enumerating the top-level windows of both
+    applications on this display gives the reference a window rect of
+    1390x1141 physical pixels; the first attempt here measured 2742x2311 -
+    almost exactly double.
 
-{ Every size in the shell is written for the 96-dpi baseline and scaled here.
-  The development assistant runs at 200 per cent through a Retina Remote
-  Desktop session, where an unscaled window comes out half the size intended -
-  the opposite of what these sizes were chosen for. }
-function TLetsAssistMainForm.Scaled(AValue: Integer): Integer;
-begin
-  Result := MulDiv(AValue, Screen.PixelsPerInch, 96);
-end;
+    The cause was scaling the sizes twice. The LCL already rescales a form and
+    its children for the running display's dpi, so values set in code are in
+    the same design units as the form file, and multiplying them by the dpi
+    ratio first put every size through the factor a second time. The window
+    reported 1368x1130 of itself and was right: those are design units, and
+    the framework then doubled them.
+
+    So these are plain design units and nothing multiplies them here. The
+    chrome accounts for the difference between the window rect and the client
+    area: 6 pixels horizontally, about 51 vertically at this scaling. }
+  SHELL_WIDTH = 692;
+  SHELL_HEIGHT = 545;
+  HEADER_HEIGHT = 56;
+  STATUS_HEIGHT = 32;
+  ENTRY_HEIGHT = 40;
+  ENTRY_GAP = 16;
+  ENTRY_FONT = -19;
+  TITLE_FONT = -21;
+  BUTTON_FONT = -15;
+  SIDE_MARGIN = 32;
 
 procedure TLetsAssistMainForm.BuildMainShell;
 var
@@ -3129,14 +3130,14 @@ begin
   Caption := 'LetsAssist';
   BorderStyle := bsSingle;
   Position := poScreenCenter;
-  ClientWidth := Scaled(SHELL_WIDTH);
-  ClientHeight := Scaled(SHELL_HEIGHT);
+  ClientWidth := SHELL_WIDTH;
+  ClientHeight := SHELL_HEIGHT;
   Color := clWindow;
 
   Header := TPanel.Create(Self);
   Header.Parent := Self;
   Header.Align := alTop;
-  Header.Height := Scaled(HEADER_HEIGHT);
+  Header.Height := HEADER_HEIGHT;
   Header.BevelOuter := bvNone;
   Header.Color := clWindow;
   Header.ParentColor := False;
@@ -3144,10 +3145,10 @@ begin
   FSettingsButton := TSpeedButton.Create(Self);
   FSettingsButton.Parent := Header;
   FSettingsButton.Caption := 'Impostazioni';
-  FSettingsButton.Width := Scaled(130);
-  FSettingsButton.Height := Scaled(34);
-  FSettingsButton.Left := Scaled(SHELL_WIDTH - 130 - 20);
-  FSettingsButton.Top := Scaled((HEADER_HEIGHT - 34) div 2);
+  FSettingsButton.Width := 130;
+  FSettingsButton.Height := 34;
+  FSettingsButton.Left := SHELL_WIDTH - 130 - 20;
+  FSettingsButton.Top := (HEADER_HEIGHT - 30) div 2;
   FSettingsButton.Anchors := [akTop, akRight];
   FSettingsButton.Flat := True;
   FSettingsButton.OnClick := @SettingsClicked;
@@ -3157,29 +3158,29 @@ begin
   StatusBar := TPanel.Create(Self);
   StatusBar.Parent := Self;
   StatusBar.Align := alBottom;
-  StatusBar.Height := Scaled(STATUS_HEIGHT);
+  StatusBar.Height := STATUS_HEIGHT;
   StatusBar.BevelOuter := bvNone;
   StatusBar.Color := clBtnFace;
   StatusBar.ParentColor := False;
 
   FShellStatusLabel := TLabel.Create(Self);
   FShellStatusLabel.Parent := StatusBar;
-  FShellStatusLabel.Left := Scaled(SIDE_MARGIN);
-  FShellStatusLabel.Top := Scaled((STATUS_HEIGHT - 18) div 2);
+  FShellStatusLabel.Left := SIDE_MARGIN;
+  FShellStatusLabel.Top := (STATUS_HEIGHT - 16) div 2;
   FShellStatusLabel.Caption := 'Avvio in corso';
 
-  ColumnWidth := Scaled((SHELL_WIDTH - 2 * SIDE_MARGIN - 40) div 2);
-  LeftX := Scaled(SIDE_MARGIN);
-  RightX := Scaled(SHELL_WIDTH - SIDE_MARGIN) - ColumnWidth;
+  ColumnWidth := (SHELL_WIDTH - 2 * SIDE_MARGIN - 32) div 2;
+  LeftX := SIDE_MARGIN;
+  RightX := SHELL_WIDTH - SIDE_MARGIN - ColumnWidth;
 
   { The two columns are centred in what is left between the header and the
     status bar, rather than pinned under the header. The reference window
     carries a promotional panel in the space below; without one, a block
     hanging from the top would leave the window looking unfinished. }
-  BlockHeight := Scaled(40 + 30 + ENTRY_HEIGHT + ENTRY_GAP + ENTRY_HEIGHT +
-    ENTRY_GAP + 20);
-  BlockTop := Scaled(HEADER_HEIGHT) +
-    (Scaled(SHELL_HEIGHT - HEADER_HEIGHT - STATUS_HEIGHT) - BlockHeight) div 2;
+  BlockHeight := 40 + 30 + ENTRY_HEIGHT + ENTRY_GAP + ENTRY_HEIGHT +
+    ENTRY_GAP + 20;
+  BlockTop := HEADER_HEIGHT +
+    (SHELL_HEIGHT - HEADER_HEIGHT - STATUS_HEIGHT - BlockHeight) div 2;
 
   Divider := TShape.Create(Self);
   Divider.Parent := Self;
@@ -3188,13 +3189,13 @@ begin
   Divider.Brush.Color := clSilver;
   Divider.Width := 1;
   Divider.Height := BlockHeight;
-  Divider.Left := Scaled(SHELL_WIDTH div 2);
+  Divider.Left := SHELL_WIDTH div 2;
   Divider.Top := BlockTop;
 
   FReceiveTitle := TLabel.Create(Self);
   FReceiveTitle.Parent := Self;
   FReceiveTitle.Caption := 'Ricevi';
-  FReceiveTitle.Font.Height := -Scaled(-TITLE_FONT);
+  FReceiveTitle.Font.Height := TITLE_FONT;
   FReceiveTitle.Font.Style := [fsBold];
   FReceiveTitle.Left := LeftX;
   FReceiveTitle.Top := BlockTop;
@@ -3202,11 +3203,11 @@ begin
   FMyIdEdit := TEdit.Create(Self);
   FMyIdEdit.Parent := Self;
   FMyIdEdit.Left := LeftX;
-  FMyIdEdit.Top := BlockTop + Scaled(70);
+  FMyIdEdit.Top := BlockTop + 70;
   FMyIdEdit.Width := ColumnWidth;
-  FMyIdEdit.Height := Scaled(ENTRY_HEIGHT);
+  FMyIdEdit.Height := ENTRY_HEIGHT;
   FMyIdEdit.AutoSize := False;
-  FMyIdEdit.Font.Height := -Scaled(-ENTRY_FONT);
+  FMyIdEdit.Font.Height := ENTRY_FONT;
   FMyIdEdit.ReadOnly := True;
   FMyIdEdit.Alignment := taCenter;
   FMyIdEdit.TabStop := False;
@@ -3214,11 +3215,11 @@ begin
   FMyPasswordEdit := TEdit.Create(Self);
   FMyPasswordEdit.Parent := Self;
   FMyPasswordEdit.Left := LeftX;
-  FMyPasswordEdit.Top := FMyIdEdit.Top + Scaled(ENTRY_HEIGHT + ENTRY_GAP);
+  FMyPasswordEdit.Top := FMyIdEdit.Top + ENTRY_HEIGHT + ENTRY_GAP;
   FMyPasswordEdit.Width := ColumnWidth;
-  FMyPasswordEdit.Height := Scaled(ENTRY_HEIGHT);
+  FMyPasswordEdit.Height := ENTRY_HEIGHT;
   FMyPasswordEdit.AutoSize := False;
-  FMyPasswordEdit.Font.Height := -Scaled(-ENTRY_FONT);
+  FMyPasswordEdit.Font.Height := ENTRY_FONT;
   FMyPasswordEdit.ReadOnly := True;
   FMyPasswordEdit.Alignment := taCenter;
   FMyPasswordEdit.TabStop := False;
@@ -3231,13 +3232,13 @@ begin
   FCopyBothLabel.Cursor := crHandPoint;
   FCopyBothLabel.Left := LeftX;
   FCopyBothLabel.Top := FMyPasswordEdit.Top +
-    Scaled(ENTRY_HEIGHT + ENTRY_GAP);
+    ENTRY_HEIGHT + ENTRY_GAP;
   FCopyBothLabel.OnClick := @CopyBothClicked;
 
   FConnectTitle := TLabel.Create(Self);
   FConnectTitle.Parent := Self;
   FConnectTitle.Caption := 'Connetti a';
-  FConnectTitle.Font.Height := -Scaled(-TITLE_FONT);
+  FConnectTitle.Font.Height := TITLE_FONT;
   FConnectTitle.Font.Style := [fsBold];
   FConnectTitle.Left := RightX;
   FConnectTitle.Top := BlockTop;
@@ -3247,9 +3248,9 @@ begin
   FRemoteIdEdit.Left := RightX;
   FRemoteIdEdit.Top := FMyIdEdit.Top;
   FRemoteIdEdit.Width := ColumnWidth;
-  FRemoteIdEdit.Height := Scaled(ENTRY_HEIGHT);
+  FRemoteIdEdit.Height := ENTRY_HEIGHT;
   FRemoteIdEdit.AutoSize := False;
-  FRemoteIdEdit.Font.Height := -Scaled(-ENTRY_FONT);
+  FRemoteIdEdit.Font.Height := ENTRY_FONT;
   FRemoteIdEdit.Alignment := taCenter;
   FRemoteIdEdit.TextHint := 'ID o indirizzo remoto';
 
@@ -3259,8 +3260,8 @@ begin
   FConnectButton.Left := RightX;
   FConnectButton.Top := FMyPasswordEdit.Top;
   FConnectButton.Width := ColumnWidth;
-  FConnectButton.Height := Scaled(ENTRY_HEIGHT);
-  FConnectButton.Font.Height := -Scaled(20);
+  FConnectButton.Height := ENTRY_HEIGHT;
+  FConnectButton.Font.Height := BUTTON_FONT;
   FConnectButton.Default := True;
   FConnectButton.OnClick := @ConnectClicked;
 end;
