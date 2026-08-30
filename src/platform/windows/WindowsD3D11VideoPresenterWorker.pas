@@ -23,6 +23,11 @@ type
       growing while frames keep arriving is the signature of a presentation
       surface that has gone away without saying so. }
     FrameLatencyWaitTimeouts: QWord;
+    { Microsoft's contract is one wait per frame rendered, and the object is a
+      semaphore that only Present replenishes. Counting the waits makes the
+      pairing checkable: waits must never outrun presents, or the semaphore is
+      being drained and will stop signalling for good. }
+    FrameLatencyWaits: QWord;
     OccludedPresents: QWord;
     LastQueueAgeMilliseconds: QWord;
     MaximumQueueAgeMilliseconds: QWord;
@@ -359,39 +364,6 @@ begin
       if (FWindow = 0) or not IsWindow(FWindow) then
         Continue;
 
-      { The frame-latency object signals when the adapter has finished
-        presenting. If presentation stops — the window is no longer composed,
-        which happens in a Remote Desktop session — it is never signalled
-        again, and an unbounded wait here parks the worker for good: frames
-        keep arriving and replacing each other, nothing is ever shown, and
-        nothing is logged. The wait is therefore bounded, and a timeout
-        presents anyway: losing the latency gate costs a little smoothness,
-        losing the worker costs the session. }
-      if not TargetChanged and (Presenter.FrameLatencyWaitableObject <> 0) then
-      begin
-        Handles[1] := Presenter.FrameLatencyWaitableObject;
-        WaitResult := WaitForMultipleObjects(2, @Handles[0], False,
-          FRAME_LATENCY_WAIT_TIMEOUT_MS);
-        Handles[1] := FWakeEvent;
-        if WaitResult = WAIT_OBJECT_0 then
-          Break;
-        if WaitResult = WAIT_TIMEOUT then
-        begin
-          { A whole second without the display retiring anything. Present
-            regardless, so a surface that has silently gone away still gets a
-            chance to come back. This one blit may block, which is the price
-            of proving liveness and is rare by construction. }
-          EnterCriticalSection(FLock);
-          try
-            Inc(FStatistics.FrameLatencyWaitTimeouts);
-          finally
-            LeaveCriticalSection(FLock);
-          end;
-        end
-        else if WaitResult <> WAIT_OBJECT_0 + 1 then
-          raise EWindowsD3D11VideoPresenter.CreateFmt(
-            'DXGI frame-latency wait failed: %d', [WaitResult]);
-      end;
 
       Surface := nil;
       Pixels := nil;
@@ -414,6 +386,53 @@ begin
         FResizePending := False;
       finally
         LeaveCriticalSection(FLock);
+      end;
+
+      { Microsoft's contract is one wait per frame rendered: "for every frame
+        it renders, the app should wait on this handle before starting any
+        rendering operations". The object is a semaphore, and Present is what
+        releases a count, so a wait that is not followed by a present consumes
+        one and never gives it back. Waiting before reading the mailbox did
+        exactly that: the wake event stays set when a frame is replaced rather
+        than consumed, so the worker regularly woke, waited, found nothing to
+        show and returned - and after enough of those the semaphore was drained
+        and never signalled again. That is why the object appeared dead in a
+        Remote Desktop session at full screen while the console never saw it,
+        and why the wait bound became the frame rate: 1000 ms gave exactly
+        1 FPS, 250 gave 4, 100 gave 10.
+
+        The wait therefore belongs here, once there is a frame in hand. }
+      if not TargetChanged and (Presenter.FrameLatencyWaitableObject <> 0) and
+        (Assigned(Surface) or (Length(Pixels) > 0)) then
+      begin
+        Handles[1] := Presenter.FrameLatencyWaitableObject;
+        EnterCriticalSection(FLock);
+        try
+          Inc(FStatistics.FrameLatencyWaits);
+        finally
+          LeaveCriticalSection(FLock);
+        end;
+        WaitResult := WaitForMultipleObjects(2, @Handles[0], False,
+          FRAME_LATENCY_WAIT_TIMEOUT_MS);
+        Handles[1] := FWakeEvent;
+        if WaitResult = WAIT_OBJECT_0 then
+          Break;
+        if WaitResult = WAIT_TIMEOUT then
+        begin
+          { A whole second without the display retiring anything. Present
+            regardless, so a surface that has silently gone away still gets a
+            chance to come back. This one blit may block, which is the price
+            of proving liveness and is rare by construction. }
+          EnterCriticalSection(FLock);
+          try
+            Inc(FStatistics.FrameLatencyWaitTimeouts);
+          finally
+            LeaveCriticalSection(FLock);
+          end;
+        end
+        else if WaitResult <> WAIT_OBJECT_0 + 1 then
+          raise EWindowsD3D11VideoPresenter.CreateFmt(
+            'DXGI frame-latency wait failed: %d', [WaitResult]);
       end;
 
       if Assigned(Surface) or (Length(Pixels) > 0) then

@@ -243,6 +243,21 @@ begin
         raise Exception.CreateFmt('Presenter worker timed out %d times ' +
           'waiting on a healthy swap chain',
           [WorkerStatistics.FrameLatencyWaitTimeouts]);
+      { The frame-latency object is a semaphore that only Present replenishes,
+        so Microsoft's "wait once for every frame you render" is an invariant,
+        not a style note. Waiting before reading the mailbox broke it: the
+        worker woke on an event left set by a replaced frame, waited, found
+        nothing to show and consumed a count it never gave back. Enough of
+        those and the object stops signalling for good, which is why it looked
+        dead in a Remote Desktop session and why the wait bound turned into the
+        frame rate. }
+      if WorkerStatistics.FrameLatencyWaits >
+        WorkerStatistics.FramesPresented then
+        raise Exception.CreateFmt('Presenter worker waited on the frame-' +
+          'latency object %d times but presented only %d frames, so it is ' +
+          'draining the semaphore',
+          [WorkerStatistics.FrameLatencyWaits,
+          WorkerStatistics.FramesPresented]);
       WriteLn(Format('LetsAssist frame-latency presenter worker test: OK ' +
         '(queued/presented/replaced %d/%d/%d, max queue age %d ms)',
         [WorkerStatistics.FramesQueued, WorkerStatistics.FramesPresented,
