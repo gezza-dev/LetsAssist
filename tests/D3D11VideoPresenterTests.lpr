@@ -73,6 +73,8 @@ var
   Device: ID3D11Device;
   FeatureLevel: TD3DFeatureLevel;
   Frame: TBytes;
+  CappedHeight: Cardinal;
+  CappedWidth: Cardinal;
   Index: SizeInt;
   FrameNumber: Cardinal;
   Presenter: TWindowsD3D11VideoPresenter;
@@ -102,6 +104,35 @@ begin
       Frame[Index * 4 + 2] := Byte((Index div 7) and $FF);
       Frame[Index * 4 + 3] := $FF;
     end;
+    { The sizing rule, checked against the geometry the 0.3.91 session actually
+      produced. Magnifying 2304x1440 to a 4040x2436 full-screen client area
+      cost the video processor 250 ms per blit; capped, it never hands the
+      processor more pixels than the source has. }
+    CapPresentationSize(4040, 2436, 2304, 1440, CappedWidth, CappedHeight);
+    if (CappedWidth > 2304) or (CappedHeight > 1440) then
+      raise Exception.CreateFmt('Full-screen client area was not capped: ' +
+        '%dx%d still magnifies a 2304x1440 source',
+        [CappedWidth, CappedHeight]);
+    { The cap has to be uniform, or DXGI's stretch back to the window distorts
+      the picture. Allow a pixel of rounding on each axis. }
+    if Abs(Int64(CappedWidth) * 2436 - Int64(CappedHeight) * 4040) >
+      Int64(4040) * 2436 div 1000 then
+      raise Exception.CreateFmt('Capped size %dx%d does not keep the ' +
+        '4040x2436 aspect ratio', [CappedWidth, CappedHeight]);
+    { A client area already at or below the source is a genuine downscale, the
+      cheap direction, and must be left exactly alone. }
+    CapPresentationSize(2240, 1280, 2304, 1440, CappedWidth, CappedHeight);
+    if (CappedWidth <> 2240) or (CappedHeight <> 1280) then
+      raise Exception.CreateFmt('A windowed client area was resized to %dx%d ' +
+        'instead of being left at 2240x1280', [CappedWidth, CappedHeight]);
+    { Degenerate input must not produce a zero-sized swap chain. }
+    CapPresentationSize(0, 0, 2304, 1440, CappedWidth, CappedHeight);
+    CapPresentationSize(4040, 2436, 0, 0, CappedWidth, CappedHeight);
+    if (CappedWidth <> 4040) or (CappedHeight <> 2436) then
+      raise Exception.Create('An unknown source size did not leave the ' +
+        'client area untouched');
+    WriteLn('LetsAssist D3D11 presentation sizing cap: OK');
+
     Presenter := TWindowsD3D11VideoPresenter.Create;
     if Presenter.PresentLastFrame(WindowHandle) then
       raise Exception.Create('Presenter exposed a cached frame before upload');

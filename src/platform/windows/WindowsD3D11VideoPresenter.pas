@@ -99,6 +99,11 @@ type
     property AdapterDescription: string read FAdapterDescription;
   end;
 
+{ Exposed so the sizing rule can be tested without a device, a window or a
+  Remote Desktop session. }
+procedure CapPresentationSize(AClientWidth, AClientHeight, AInputWidth,
+  AInputHeight: Cardinal; out AWidth, AHeight: Cardinal);
+
 implementation
 
 const
@@ -282,6 +287,56 @@ begin
   CheckPresenterHResult(FContext.QueryInterface(IID_ID3D11VideoContext,
     FVideoContext),
     'ID3D11DeviceContext.QueryInterface(ID3D11VideoContext)');
+end;
+
+{ The assistant's bottleneck in a Remote Desktop session, and the 0.3.91
+  measurement says exactly why. Full screen asks the video processor to
+  magnify 2304x1440 up to 4040x2436 and it costs 250 ms per blit against 16 ms
+  windowed: 3.4 times the pixels for 15.6 times the time, so the cost per pixel
+  is 4.6 times worse when magnifying. On an Intel UHD adapter, so this is not
+  absent hardware.
+
+  Magnifying invents no detail. Stretching a back buffer that is at most
+  source-sized produces the same image, and DXGI does that stretch in the
+  composition engine for a fraction of the cost. No swap-chain change is needed
+  for it: DXGI_SCALING_STRETCH is value 0, which a zeroed
+  DXGI_SWAP_CHAIN_DESC1 already selects, and the documented restriction to
+  flip-model swap chains applies to DXGI_SCALING_NONE, not to STRETCH.
+
+  The cap is uniform so the back buffer keeps the client area's aspect ratio;
+  scaling the axes independently would let the stretch distort the picture.
+  Letterboxing is unaffected, because DrawCurrentFrame is handed these same
+  capped dimensions and computes its bars in back-buffer space, where they
+  stretch along with everything else. Shrinking is left alone: a client area
+  smaller than the source is a genuine downscale, which is the cheap direction
+  and the one that must stay sharp. }
+procedure CapPresentationSize(AClientWidth, AClientHeight, AInputWidth,
+  AInputHeight: Cardinal; out AWidth, AHeight: Cardinal);
+begin
+  AWidth := AClientWidth;
+  AHeight := AClientHeight;
+  if (AClientWidth = 0) or (AClientHeight = 0) or (AInputWidth = 0) or
+    (AInputHeight = 0) then
+    Exit;
+  if (AClientWidth <= AInputWidth) and (AClientHeight <= AInputHeight) then
+    Exit;
+  if QWord(AInputWidth) * AClientHeight <=
+    QWord(AInputHeight) * AClientWidth then
+  begin
+    AWidth := AInputWidth;
+    AHeight := Cardinal((QWord(AInputWidth) * AClientHeight +
+      AClientWidth div 2) div AClientWidth);
+  end
+  else
+  begin
+    AHeight := AInputHeight;
+    AWidth := Cardinal((QWord(AInputHeight) * AClientWidth +
+      AClientHeight div 2) div AClientHeight);
+  end;
+  if AWidth = 0 then
+    AWidth := 1;
+  if AHeight = 0 then
+    AHeight := 1;
 end;
 
 procedure TWindowsD3D11VideoPresenter.ReleaseProcessorResources;
@@ -548,6 +603,8 @@ end;
 procedure TWindowsD3D11VideoPresenter.PresentBgra(AWindow: HWND;
   const APixels: TBytes; AWidth, AHeight, AStride: Cardinal);
 var
+  CappedHeight: Cardinal;
+  CappedWidth: Cardinal;
   ClientRect: TRect;
   InputResource: ID3D11Resource;
   ResizeStartedAt: QWord;
@@ -573,6 +630,10 @@ begin
   WindowHeight := ClientRect.Bottom - ClientRect.Top;
   if (WindowWidth = 0) or (WindowHeight = 0) then
     Exit;
+  CapPresentationSize(WindowWidth, WindowHeight, AWidth, AHeight,
+    CappedWidth, CappedHeight);
+  WindowWidth := CappedWidth;
+  WindowHeight := CappedHeight;
   ResizeStartedAt := GetTickCount64;
   Resized := EnsureResources(AWindow, AWidth, AHeight, WindowWidth,
     WindowHeight, True);
@@ -589,6 +650,8 @@ function TWindowsD3D11VideoPresenter.PresentD3D11Surface(AWindow: HWND;
   AHeight: Cardinal): Boolean;
 var
   Access: ID3D11DecodedFrameSurfaceAccess;
+  CappedHeight: Cardinal;
+  CappedWidth: Cardinal;
   ClientRect: TRect;
   SourceDevice: ID3D11Device;
   SourceTexture: ID3D11Texture2D;
@@ -636,6 +699,10 @@ begin
       'D3D11 decoded texture subresource is invalid');
   FInputIsOwned := False;
   FCachedSurface := ASurface;
+  CapPresentationSize(WindowWidth, WindowHeight, AWidth, AHeight,
+    CappedWidth, CappedHeight);
+  WindowWidth := CappedWidth;
+  WindowHeight := CappedHeight;
   EnsureResources(AWindow, AWidth, AHeight, WindowWidth, WindowHeight, False);
   FHasFrame := True;
   DrawCurrentFrame(WindowWidth, WindowHeight);
@@ -644,6 +711,8 @@ end;
 
 function TWindowsD3D11VideoPresenter.PresentLastFrame(AWindow: HWND): Boolean;
 var
+  CappedHeight: Cardinal;
+  CappedWidth: Cardinal;
   ClientRect: TRect;
   ResizeStartedAt: QWord;
   Resized: Boolean;
@@ -662,6 +731,10 @@ begin
   WindowHeight := ClientRect.Bottom - ClientRect.Top;
   if (WindowWidth = 0) or (WindowHeight = 0) then
     Exit;
+  CapPresentationSize(WindowWidth, WindowHeight, FInputWidth, FInputHeight,
+    CappedWidth, CappedHeight);
+  WindowWidth := CappedWidth;
+  WindowHeight := CappedHeight;
   ResizeStartedAt := GetTickCount64;
   Resized := EnsureResources(AWindow, FInputWidth, FInputHeight, WindowWidth,
     WindowHeight, FInputIsOwned);
