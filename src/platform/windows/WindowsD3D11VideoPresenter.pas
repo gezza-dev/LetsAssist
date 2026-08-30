@@ -42,11 +42,23 @@ type
     FOutputWidth: Cardinal;
     FProcessor: IUnknown;
     FResizeCount: QWord;
+    FSharedBridgeFailed: Boolean;
+    FSharedOpenedMutex: IDXGIKeyedMutex;
+    FSharedOpenedTexture: ID3D11Texture2D;
+    FSharedSourceDevice: ID3D11Device;
+    FSharedSourceHeight: Cardinal;
+    FSharedSourceMutex: IDXGIKeyedMutex;
+    FSharedSourceTexture: ID3D11Texture2D;
+    FSharedSourceWidth: Cardinal;
     FSwapChain: IDXGISwapChain1;
     FSwapChain2: IDXGISwapChain2;
     FVideoContext: IUnknown;
     FVideoDevice: IUnknown;
     FWindow: HWND;
+    function GetSharedBridgeActive: Boolean;
+    function EnsureSharedBridge(const ASourceDevice: ID3D11Device;
+      AWidth, AHeight: Cardinal): Boolean;
+    procedure ReleaseSharedBridge;
     procedure AttachDevice(const ADevice: ID3D11Device;
       const AContext: ID3D11DeviceContext);
     procedure CreateDevice;
@@ -97,6 +109,10 @@ type
     property OutputWidth: Cardinal read FOutputWidth;
     property OutputHeight: Cardinal read FOutputHeight;
     property AdapterDescription: string read FAdapterDescription;
+    { True while decoded frames cross to the presenter's own device through
+      the shared NV12 texture, so a blocked blit can no longer stall the
+      decoder. False means the legacy shared-device fallback is in use. }
+    property SharedBridgeActive: Boolean read GetSharedBridgeActive;
   end;
 
 { Exposed so the sizing rule can be tested without a device, a window or a
@@ -366,6 +382,10 @@ end;
 
 procedure TWindowsD3D11VideoPresenter.Reset;
 begin
+  { The failed flag deliberately survives: driver capability does not change
+    mid-session, and retrying a failing creation on every window rebind would
+    turn a clean fallback into a per-rebind stutter. }
+  ReleaseSharedBridge;
   ReleaseSizeDependentResources;
   FResizeCount := 0;
   FLastResizeDurationMilliseconds := 0;
@@ -645,6 +665,90 @@ begin
     RecordResizeDuration(ResizeStartedAt);
 end;
 
+function TWindowsD3D11VideoPresenter.GetSharedBridgeActive: Boolean;
+begin
+  Result := Assigned(FSharedOpenedTexture);
+end;
+
+procedure TWindowsD3D11VideoPresenter.ReleaseSharedBridge;
+begin
+  FSharedOpenedMutex := nil;
+  FSharedOpenedTexture := nil;
+  FSharedSourceMutex := nil;
+  FSharedSourceTexture := nil;
+  FSharedSourceDevice := nil;
+  FSharedSourceWidth := 0;
+  FSharedSourceHeight := 0;
+end;
+
+{ Builds the cross-device path: an NV12 keyed-mutex shared texture on the
+  decoder's device, opened on the presenter's own device. The decoder-side
+  copy into it is a plain GPU command that never waits for the display; only
+  the presenter's blit does, and that now blocks nothing the decoder needs.
+  Bind flags are 0, which the CreateVideoProcessorInputView documentation
+  explicitly allows for input views, with D3D11_USAGE_DEFAULT.
+
+  Every failure is a clean fallback, not an error: the legacy shared-device
+  path rendered every session up to 0.3.100, so a driver that cannot share
+  NV12 with a keyed mutex keeps exactly the behaviour it had. The failure is
+  remembered so the attempt is not repeated per frame. }
+function TWindowsD3D11VideoPresenter.EnsureSharedBridge(
+  const ASourceDevice: ID3D11Device; AWidth, AHeight: Cardinal): Boolean;
+var
+  Multithread: ID3D10Multithread;
+  Opened: ID3D11Texture2D;
+  Resource: IDXGIResource;
+  SharedDesc: TD3D11Texture2DDesc;
+  SharedHandle: THandle;
+  Shared: ID3D11Texture2D;
+begin
+  if Assigned(FSharedOpenedTexture) and
+    (Pointer(FSharedSourceDevice) = Pointer(ASourceDevice)) and
+    (FSharedSourceWidth = AWidth) and (FSharedSourceHeight = AHeight) then
+    Exit(True);
+  ReleaseSharedBridge;
+  Result := False;
+  if FSharedBridgeFailed then
+    Exit;
+  SharedDesc := Default(TD3D11Texture2DDesc);
+  SharedDesc.Width := AWidth;
+  SharedDesc.Height := AHeight;
+  SharedDesc.MipLevels := 1;
+  SharedDesc.ArraySize := 1;
+  SharedDesc.Format := DXGI_FORMAT_NV12;
+  SharedDesc.SampleDesc.Count := 1;
+  SharedDesc.Usage := D3D11_USAGE_DEFAULT;
+  SharedDesc.BindFlags := 0;
+  SharedDesc.MiscFlags := D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+  if ASourceDevice.CreateTexture2D(SharedDesc, nil, Shared) < 0 then
+  begin
+    FSharedBridgeFailed := True;
+    Exit;
+  end;
+  SharedHandle := 0;
+  if (Shared.QueryInterface(IDXGIResource, Resource) < 0) or
+    (Resource.GetSharedHandle(SharedHandle) < 0) or (SharedHandle = 0) or
+    (Shared.QueryInterface(IDXGIKeyedMutex, FSharedSourceMutex) < 0) or
+    (FDevice.OpenSharedResource(SharedHandle, ID3D11Texture2D, Opened) < 0) or
+    (Opened.QueryInterface(IDXGIKeyedMutex, FSharedOpenedMutex) < 0) then
+  begin
+    ReleaseSharedBridge;
+    FSharedBridgeFailed := True;
+    Exit;
+  end;
+  { The decoder device is now used from the presenter thread for the copy, so
+    it must be runtime-locked; the Media Foundation decoder normally enables
+    this itself, but normally is not a guarantee. }
+  if ASourceDevice.QueryInterface(ID3D10Multithread, Multithread) >= 0 then
+    Multithread.SetMultithreadProtected(True);
+  FSharedSourceTexture := Shared;
+  FSharedOpenedTexture := Opened;
+  FSharedSourceDevice := ASourceDevice;
+  FSharedSourceWidth := AWidth;
+  FSharedSourceHeight := AHeight;
+  Result := True;
+end;
+
 function TWindowsD3D11VideoPresenter.PresentD3D11Surface(AWindow: HWND;
   const ASurface: IDecodedVideoFrameSurface; AWidth,
   AHeight: Cardinal): Boolean;
@@ -674,13 +778,18 @@ begin
   if not Assigned(SourceTexture) then
     raise EWindowsD3D11VideoPresenter.Create(
       'D3D11 decoded texture is unavailable');
-  if not Assigned(FDevice) or (Pointer(FDevice) <> Pointer(SourceDevice)) then
-    AttachDevice(SourceDevice, Access.GetD3D11Context);
   TextureDesc := Default(TD3D11Texture2DDesc);
   SourceTexture.GetDesc(TextureDesc);
   if TextureDesc.Format <> DXGI_FORMAT_NV12 then
     raise EWindowsD3D11VideoPresenter.CreateFmt(
       'D3D11 decoded texture format %d is not NV12', [TextureDesc.Format]);
+  if TextureDesc.MipLevels = 0 then
+    raise EWindowsD3D11VideoPresenter.Create(
+      'D3D11 decoded texture has no mip levels');
+  if Access.GetD3D11SubresourceIndex div TextureDesc.MipLevels >=
+    TextureDesc.ArraySize then
+    raise EWindowsD3D11VideoPresenter.Create(
+      'D3D11 decoded texture subresource is invalid');
   ClientRect := Default(TRect);
   if not Windows.GetClientRect(AWindow, ClientRect) then
     RaiseLastOSError;
@@ -688,24 +797,74 @@ begin
   WindowHeight := ClientRect.Bottom - ClientRect.Top;
   if (WindowWidth = 0) or (WindowHeight = 0) then
     Exit;
-  FInputTexture := SourceTexture;
-  if TextureDesc.MipLevels = 0 then
-    raise EWindowsD3D11VideoPresenter.Create(
-      'D3D11 decoded texture has no mip levels');
-  FInputSubresourceIndex := Access.GetD3D11SubresourceIndex div
-    TextureDesc.MipLevels;
-  if FInputSubresourceIndex >= TextureDesc.ArraySize then
-    raise EWindowsD3D11VideoPresenter.Create(
-      'D3D11 decoded texture subresource is invalid');
+  { The whole point of the presenter owning a device is that a blit stalled by
+    a slow display holds nothing the decoder needs. The decoded frame crosses
+    over through the keyed-mutex NV12 texture: one GPU-side copy on the
+    decoder's device - a queued command that never waits for the display -
+    and everything after it happens on the presenter's own device. The blit
+    that used to reach 281 ms while sharing the decoder's context is then
+    free to take that long without stretching a single decode call.
+
+    The copy uses the raw subresource index, mip and slice combined, which is
+    what CopySubresourceRegion addresses; the input view below wants only the
+    array slice, and on the bridge path that is always 0. }
+  if not Assigned(FDevice) then
+    CreateDevice;
+  if (Pointer(FDevice) <> Pointer(SourceDevice)) and
+    EnsureSharedBridge(SourceDevice, TextureDesc.Width,
+    TextureDesc.Height) then
+  begin
+    CheckPresenterHResult(FSharedSourceMutex.AcquireSync(0, 1000),
+      'IDXGIKeyedMutex.AcquireSync(decoder side)');
+    try
+      Access.GetD3D11Context.CopySubresourceRegion(FSharedSourceTexture, 0,
+        0, 0, 0, SourceTexture, Access.GetD3D11SubresourceIndex, nil);
+    finally
+      CheckPresenterHResult(FSharedSourceMutex.ReleaseSync(0),
+        'IDXGIKeyedMutex.ReleaseSync(decoder side)');
+    end;
+    FInputTexture := FSharedOpenedTexture;
+    FInputSubresourceIndex := 0;
+    { The copy is done, so the decoder gets its surface back immediately
+      instead of when the next frame replaces this one. }
+    FCachedSurface := nil;
+  end
+  else
+  begin
+    { Legacy path: adopt the decoder's device, exactly the behaviour of every
+      version up to 0.3.100. Taken when the driver cannot share NV12 with a
+      keyed mutex. }
+    if Pointer(FDevice) <> Pointer(SourceDevice) then
+    begin
+      Reset;
+      AttachDevice(SourceDevice, Access.GetD3D11Context);
+    end;
+    FInputTexture := SourceTexture;
+    FInputSubresourceIndex := Access.GetD3D11SubresourceIndex div
+      TextureDesc.MipLevels;
+    FCachedSurface := ASurface;
+  end;
   FInputIsOwned := False;
-  FCachedSurface := ASurface;
   CapPresentationSize(WindowWidth, WindowHeight, AWidth, AHeight,
     CappedWidth, CappedHeight);
   WindowWidth := CappedWidth;
   WindowHeight := CappedHeight;
   EnsureResources(AWindow, AWidth, AHeight, WindowWidth, WindowHeight, False);
   FHasFrame := True;
-  DrawCurrentFrame(WindowWidth, WindowHeight);
+  if Assigned(FSharedOpenedMutex) and
+    (Pointer(FInputTexture) = Pointer(FSharedOpenedTexture)) then
+  begin
+    CheckPresenterHResult(FSharedOpenedMutex.AcquireSync(0, 1000),
+      'IDXGIKeyedMutex.AcquireSync(presenter side)');
+    try
+      DrawCurrentFrame(WindowWidth, WindowHeight);
+    finally
+      CheckPresenterHResult(FSharedOpenedMutex.ReleaseSync(0),
+        'IDXGIKeyedMutex.ReleaseSync(presenter side)');
+    end;
+  end
+  else
+    DrawCurrentFrame(WindowWidth, WindowHeight);
   Result := True;
 end;
 
@@ -738,7 +897,20 @@ begin
   ResizeStartedAt := GetTickCount64;
   Resized := EnsureResources(AWindow, FInputWidth, FInputHeight, WindowWidth,
     WindowHeight, FInputIsOwned);
-  DrawCurrentFrame(WindowWidth, WindowHeight);
+  if Assigned(FSharedOpenedMutex) and
+    (Pointer(FInputTexture) = Pointer(FSharedOpenedTexture)) then
+  begin
+    CheckPresenterHResult(FSharedOpenedMutex.AcquireSync(0, 1000),
+      'IDXGIKeyedMutex.AcquireSync(presenter side)');
+    try
+      DrawCurrentFrame(WindowWidth, WindowHeight);
+    finally
+      CheckPresenterHResult(FSharedOpenedMutex.ReleaseSync(0),
+        'IDXGIKeyedMutex.ReleaseSync(presenter side)');
+    end;
+  end
+  else
+    DrawCurrentFrame(WindowWidth, WindowHeight);
   if Resized then
     RecordResizeDuration(ResizeStartedAt);
   Result := True;

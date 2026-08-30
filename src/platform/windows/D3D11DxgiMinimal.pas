@@ -26,6 +26,8 @@ const
   { A success code, not a failure: the window content is not visible, so the
     swap chain accepts the frame and shows nothing. }
   DXGI_STATUS_OCCLUDED = HRESULT($087A0001);
+  { Windows SDK 10.0.26100.0, um/d3d11.h. }
+  D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX = $100;
   DXGI_FORMAT_B8G8R8A8_UNORM = 87;
   DXGI_FORMAT_NV12 = 103;
 
@@ -214,6 +216,21 @@ type
     function GetDevice(constref AIID: TGUID; out ADevice): HRESULT; stdcall;
   end;
 
+  { Both from SDK 10.0.26100.0 shared/dxgi.h; both inherit the eight
+    IDXGIDeviceSubObject slots. Trailing methods this project never calls are
+    omitted, which is safe for vtable dispatch. }
+  IDXGIResource = interface(IDXGIDeviceSubObject)
+    ['{035F3AB4-482E-4E50-B41F-8A7F8BD8960B}']
+    function GetSharedHandle(out AHandle: THandle): HRESULT; stdcall;
+  end;
+
+  IDXGIKeyedMutex = interface(IDXGIDeviceSubObject)
+    ['{9D8E1289-D7B3-465F-8126-250E349AF85D}']
+    function AcquireSync(AKey: QWord;
+      AMilliseconds: DWORD): HRESULT; stdcall;
+    function ReleaseSync(AKey: QWord): HRESULT; stdcall;
+  end;
+
   IDXGISwapChain = interface(IDXGIDeviceSubObject)
     ['{310D36A0-D2E7-4C0A-AA04-6A9D23B8886A}']
     function Present(ASyncInterval, AFlags: Cardinal): HRESULT; stdcall;
@@ -321,6 +338,37 @@ type
     procedure Reserved4; stdcall;
     function CreateTexture2D(const ADesc: TD3D11Texture2DDesc;
       AInitialData: Pointer; out ATexture: ID3D11Texture2D): HRESULT; stdcall;
+    procedure Reserved6; stdcall;
+    procedure Reserved7; stdcall;
+    procedure Reserved8; stdcall;
+    procedure Reserved9; stdcall;
+    procedure Reserved10; stdcall;
+    procedure Reserved11; stdcall;
+    procedure Reserved12; stdcall;
+    procedure Reserved13; stdcall;
+    procedure Reserved14; stdcall;
+    procedure Reserved15; stdcall;
+    procedure Reserved16; stdcall;
+    procedure Reserved17; stdcall;
+    procedure Reserved18; stdcall;
+    procedure Reserved19; stdcall;
+    procedure Reserved20; stdcall;
+    procedure Reserved21; stdcall;
+    procedure Reserved22; stdcall;
+    procedure Reserved23; stdcall;
+    procedure Reserved24; stdcall;
+    procedure Reserved25; stdcall;
+    procedure Reserved26; stdcall;
+    procedure Reserved27; stdcall;
+    { Slot 28 (zero-based), between CreateDeferredContext and
+      CheckFormatSupport. Verified against the Windows SDK 10.0.26100.0
+      header um/d3d11.h, whose vtable declares ...CreateQuery,
+      CreatePredicate, CreateCounter, CreateDeferredContext,
+      OpenSharedResource, CheckFormatSupport... A method bound at the wrong
+      slot compiles and then calls whatever address is really there, so do
+      not renumber from memory. }
+    function OpenSharedResource(AHandle: THandle; constref AIID: TGUID;
+      out AResource): HRESULT; stdcall;
   end;
 
   ID3D11DeviceContext = interface(ID3D11DeviceChild)
@@ -367,7 +415,13 @@ type
     procedure Reserved43; stdcall;
     procedure Reserved44; stdcall;
     procedure Reserved45; stdcall;
-    procedure Reserved46; stdcall;
+    { Slot 46 (zero-based), immediately before CopyResource; SDK
+      10.0.26100.0 um/d3d11.h. ASourceBox is a pointer so nil can select the
+      whole subresource, which for NV12 carries both planes in one copy. }
+    procedure CopySubresourceRegion(const ADestination: ID3D11Resource;
+      ADestinationSubresource, ADestinationX, ADestinationY,
+      ADestinationZ: Cardinal; const ASource: ID3D11Resource;
+      ASourceSubresource: Cardinal; ASourceBox: Pointer); stdcall;
     procedure CopyResource(const ADestination,
       ASource: ID3D11Resource); stdcall;
     procedure UpdateSubresource(const ADestination: ID3D11Resource;

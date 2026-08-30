@@ -206,8 +206,18 @@ begin
         raise Exception.Create('Direct D3D11 surface was rejected');
     if not Presenter.PresentLastFrame(WindowHandle) then
       raise Exception.Create('Presenter lost the cached direct surface');
+    { The texture lives on a different device than the presenter, exactly as
+      a DXVA-decoded frame does, so this run exercises the whole cross-device
+      path on real hardware: shared NV12 creation, keyed-mutex handshakes,
+      the copy on the source device and the blit on the presenter's own. If
+      the bridge did not engage, the driver fell back to sharing the source
+      device, which resurrects the coupling in which a display-stalled blit
+      stretches decode calls to 484 ms. }
+    if not Presenter.SharedBridgeActive then
+      raise Exception.Create('Presenter fell back to the decoder''s device ' +
+        'instead of bridging the surface to its own');
     WriteLn(Format('LetsAssist direct D3D11 decoded-surface presenter test: ' +
-      'OK (30 zero-CPU-copy presents in %d ms)',
+      'OK (30 cross-device presents in %d ms, one GPU copy each)',
       [GetTickCount64 - StartedAt]));
     FreeAndNil(Presenter);
 

@@ -532,7 +532,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    Run it both ways if you can, once with rebinds and once without, since the
    two have never yet been varied independently.
 
-53. For `0.3.100`, capture the scaling measurement. Connect, then in the
+53. For `0.3.101`, capture the scaling measurement. Connect, then in the
    assistant log collect the `Assistant scaling:` line **in the windowed state
    and again in full screen** — the same drag in both, at least two five-second
    samples each. The line reads:
@@ -555,14 +555,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    session means a real GPU is present, which makes lost acceleration more
    interesting than absent hardware.
 
-   From `0.3.100` the output is capped at the source resolution, so a
+   From `0.3.101` the output is capped at the source resolution, so a
    full-screen line should now read `2304x1440 -> 2304x1389` rather than
    `-> 4040x2436`, and the blit time should fall from the 250 ms measured in
    0.3.91 to the windowed order of magnitude. The windowed line must be
    unchanged: if a windowed drag has become worse, the cap is firing where it
    should not.
 
-54. For `0.3.100`, check that the frame-latency object is doing the pacing and
+54. For `0.3.101`, check that the frame-latency object is doing the pacing and
    nothing else is.
 
    **Console first.** `latency waits timed out` must stay at `0` for the whole

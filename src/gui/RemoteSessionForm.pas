@@ -68,6 +68,7 @@ type
     FVideoPresenterLastPresentMilliseconds: QWord;
     FVideoPresenterLastProcessorMilliseconds: QWord;
     FVideoPresenterAdapterDescription: string;
+    FVideoPresenterSharedBridge: Boolean;
     FVideoPresenterInputWidth: Cardinal;
     FVideoPresenterInputHeight: Cardinal;
     FVideoPresenterOutputWidth: Cardinal;
@@ -166,6 +167,8 @@ type
       read FVideoPresenterTargetRebinds;
     property VideoPresenterAdapterDescription: string
       read FVideoPresenterAdapterDescription;
+    property VideoPresenterSharedBridge: Boolean
+      read FVideoPresenterSharedBridge;
     property VideoPresenterInputWidth: Cardinal
       read FVideoPresenterInputWidth;
     property VideoPresenterInputHeight: Cardinal
@@ -398,6 +401,7 @@ begin
   FVideoPresenterOccludedPresents := Statistics.OccludedPresents;
   FVideoPresenterTargetRebinds := Statistics.TargetRebinds;
   FVideoPresenterAdapterDescription := Statistics.AdapterDescription;
+  FVideoPresenterSharedBridge := Statistics.SharedPresentationBridge;
   FVideoPresenterInputWidth := Statistics.InputWidth;
   FVideoPresenterInputHeight := Statistics.InputHeight;
   FVideoPresenterOutputWidth := Statistics.OutputWidth;
@@ -609,6 +613,7 @@ begin
   FVideoPresenterFramesQueued := 0;
   FVideoPresenterFramesPresented := 0;
   FVideoPresenterAdapterDescription := '';
+  FVideoPresenterSharedBridge := False;
   FVideoPresenterInputWidth := 0;
   FVideoPresenterInputHeight := 0;
   FVideoPresenterOutputWidth := 0;

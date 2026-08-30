@@ -28,6 +28,10 @@ type
       pairing checkable: waits must never outrun presents, or the semaphore is
       being drained and will stop signalling for good. }
     FrameLatencyWaits: QWord;
+    { True while decoded frames cross to the presenter's own device, so a
+      blocked blit cannot stall the decoder; False is the legacy shared-device
+      fallback. }
+    SharedPresentationBridge: Boolean;
     OccludedPresents: QWord;
     LastQueueAgeMilliseconds: QWord;
     MaximumQueueAgeMilliseconds: QWord;
@@ -474,6 +478,7 @@ begin
           FStatistics.OutputWidth := Presenter.OutputWidth;
           FStatistics.OutputHeight := Presenter.OutputHeight;
           FStatistics.AdapterDescription := Presenter.AdapterDescription;
+          FStatistics.SharedPresentationBridge := Presenter.SharedBridgeActive;
           FStatistics.LastQueueAgeMilliseconds := QueueAge;
           if QueueAge > FStatistics.MaximumQueueAgeMilliseconds then
             FStatistics.MaximumQueueAgeMilliseconds := QueueAge;

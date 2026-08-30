@@ -655,7 +655,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.100 ready; every frame-latency wait is now paired with a present');
+      'LetsAssist 0.3.101 ready; the presenter renders on its own D3D11 device');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -2892,7 +2892,7 @@ begin
           10 * 1048576) div OutputPixels;
         Log(llInfo, Format('Assistant scaling: %dx%d -> %dx%d ' +
           '(%d.%d x output pixels), video processor %d ms = %d.%d ms per ' +
-          'output megapixel, adapter %s',
+          'output megapixel, adapter %s, presentation device %s',
           [FRemoteSessionForm.VideoPresenterInputWidth,
           FRemoteSessionForm.VideoPresenterInputHeight,
           FRemoteSessionForm.VideoPresenterOutputWidth,
@@ -2901,7 +2901,9 @@ begin
           FRemoteSessionForm.VideoPresenterLastProcessorMilliseconds,
           ProcessorTenthsPerMegapixel div 10,
           ProcessorTenthsPerMegapixel mod 10,
-          FRemoteSessionForm.VideoPresenterAdapterDescription]));
+          FRemoteSessionForm.VideoPresenterAdapterDescription,
+          BoolToStr(FRemoteSessionForm.VideoPresenterSharedBridge,
+          'separate', 'shared with decoder')]));
       end;
       RateSnapshot := Default(TVideoRateSnapshot);
       RateSnapshot.TimestampMilliseconds := NowTick;
