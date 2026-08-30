@@ -392,7 +392,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    first decoded frame. Resize it through wide, tall, maximized, and restored layouts and verify that
    edge clicks and pointer movement remain aligned with the assisted monitor. Request control and
    confirm that only one pointer is visible over the remote image, while the ordinary local pointer
-   remains visible over black margins and the toolbar. Press F11 to enter and leave full screen; while
+   remains visible over black margins and the toolbar. Press F13/F11 to enter and leave full screen; while
    full screen, Escape must return to the windowed layout without affecting the assisted application.
    Close the remote window, verify that keyboard input is no longer forwarded, and double-click the
    diagnostic preview to reopen it. Finally stop control, request one key frame, disconnect, and retain
@@ -404,7 +404,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    mouse and keyboard input must work immediately without closing it. The sender must announce a
    1920x1200 maximum, 5000000 bit/s Balanced profile and the first video configuration should be
    1920x1200 unless genuine congestion has already caused an adaptation. Compare text and icons in
-   windowed, maximized, and F11 full-screen layouts: resizing may scale the picture but must not fall
+   windowed, maximized, and F13/F11 full-screen layouts: resizing may scale the picture but must not fall
    back permanently to the former 1152x720 source. Select **Stop control**, verify that the same button
    becomes **Request control**, and request control again inside the dedicated window. Retain both logs
    and note hardware-encoder latency, achieved FPS, and any bitrate or resolution adaptation. Repeat
@@ -420,20 +420,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    remain visible, and the assistant log must contain
    `Native local cursor presentation active inside the remote image`. Verify that 16:9, 16:10, and another
    available monitor shape are fitted
-   without stretching in windowed, maximized, and F11 modes. Repeat in both directions and move a large
+   without stretching in windowed, maximized, and F13/F11 modes. Repeat in both directions and move a large
    Notepad or Explorer window continuously for at least 20 seconds. The sender should log an adaptive
    24 FPS peak and 10 FPS idle polling. Confirm that sustained motion can rise materially above the
    former 8-9 FPS ceiling, that a static desktop transmits no duplicate frames, and that genuine
    sender, network, or receiver pressure caps capture near 15 or 10 FPS instead of building latency.
    The remote window must remain responsive, must not visibly clear or flash every two seconds, and
    must keep showing recent rather than increasingly stale motion. Verify cursor shapes, text input,
-   F11, resize, Stop/Request control, one manual key-frame request, and disconnect. Retain both logs;
+   F13/F11, resize, Stop/Request control, one manual key-frame request, and disconnect. Retain both logs;
    the sender log must identify `D3D11 BGRA-to-NV12 DXGI input` in the active encoder name (or an
    explicit CPU conversion fallback reason). Its summary should show a materially higher useful frame
    rate or an explicit automatic software fallback, bounded QUIC pending bytes, and no periodic
    unchanged-frame refreshes.
 45. While the assisted desktop is completely static, toggle the assistant window between windowed and
-   F11 full-screen mode at least ten times. The last remote image must be recomposed immediately without
+   F13/F11 full-screen mode at least ten times. The last remote image must be recomposed immediately without
    a multi-second black interval. The assistant log must report
    `Assistant presentation resized from cached GPU frame` with bounded resize times. Also repeat the
    initial connection several times; if a hardware encoder produces no startup packet, the assisted
@@ -444,7 +444,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    `Assistant presentation: direct D3D11 decoded surface`. Compare each five-second decoded/displayed
    FPS sample with `0.3.67`; displayed FPS should track decoded FPS materially more closely and stale
    replacements should fall. If either D3D11 stage is unavailable, retain the explicit fallback reason
-   from the assistant log. Recheck several window/F11 transitions because the presenter now retains the
+   from the assistant log. Recheck several window/F13 transitions because the presenter now retains the
    decoded GPU surface rather than an uploaded BGRA texture.
 47. For `0.3.89`, confirm that hardware decoding engages. The assistant log must report
    `Assistant video decoder: Windows Media Foundation H.264 DXVA/D3D11 decoder`. If it instead reports
@@ -459,7 +459,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    presented FPS with decoded FPS; the gap and the periodic perceived slowdowns should be materially
    lower than in `0.3.76`. Presenter queue age must remain bounded and mailbox replacements may rise
    briefly under load without an increasing delay. `Video decoder mirror` replacements may be high,
-   but must not reduce sender quality by themselves. Repeat at least ten window/F11 transitions and
+   but must not reduce sender quality by themselves. Repeat at least ten window/F13 transitions and
    verify that input, cursor movement, and toolbar interaction remain responsive while the worker is
    presenting. Every recreated target must log `Assistant presenter rebound` and must not produce a
    persistent GDI fallback or a new bitrate reduction in that transition sample. Retain both peer
@@ -469,7 +469,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    congestion level or jump pacing between fixed rates; current pacing should approach its target one
    millisecond at a time. Compare submitted/completed KiB and estimated queue delay around every
    visible slowdown. Bitrate changes must be separated by at least 20 seconds, and recovery must not
-   occur until six consecutive healthy five-second samples have been observed. Repeat ten F11/window
+   occur until six consecutive healthy five-second samples have been observed. Repeat ten F13/window
    transitions and confirm that the quality and cursor behavior validated in `0.3.78` are unchanged.
 50. For `0.3.89`, move a window continuously for 60 to 90 seconds and check the assisted summary. Capture
    pacing must stay at 42 or 46 ms for nearly every sample; `key-frame requests` and `bitrate changes`
@@ -490,7 +490,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    every 0.3.8x session before this version. A genuine send failure is still fatal, so an `ERROR`
    here means a real fault rather than the old noise.
 
-   Then the presentation floor. With the assistant in RDP, recreate the video window (toggle F11, or
+   Then the presentation floor. With the assistant in RDP, recreate the video window (toggle F13/F11, or
    detach and reattach the remote view) and keep dragging a window for at least 20 seconds
    afterwards. In the assistant log compare `latency waits timed out` with the `displayed` rate: the
    counter is expected to grow while the swap chain stalls, and the picture is expected to keep
@@ -526,7 +526,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    times and the collapse began eight seconds after the first, 0.3.89 never
    rebound it at all. So to reach the starvation this step is meant to
    provoke, **recreate the assistant's video window while the load is on** —
-   toggle F11, or detach and reattach the remote view, two or three times
+   toggle F13/F11, or detach and reattach the remote view, two or three times
    during the drag — and watch `target rebinds` climb in the assistant log.
 
    Run it both ways if you can, once with rebinds and once without, since the

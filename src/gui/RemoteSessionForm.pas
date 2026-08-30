@@ -459,7 +459,7 @@ begin
   BorderStyle := bsSizeable;
   BoundsRect := FNormalBounds;
   FFullScreen := False;
-  ButtonFullScreen.Caption := 'Full screen (F11)';
+  ButtonFullScreen.Caption := 'Full screen (F13)';
 end;
 
 procedure TRemoteSessionForm.ButtonCloseClick(Sender: TObject);
@@ -487,10 +487,20 @@ begin
   NotifyInputCaptureLost;
 end;
 
+{ F13 exists because the assistant is often reached over Remote Desktop from a
+  Mac, where macOS claims F1-F12 for its own functions and F11 never arrives.
+  F11 is kept alongside it: on that path it cannot fire anyway, and on a plain
+  Windows keyboard — which usually has no F13 at all — it is the only one that
+  can. Either key toggles; neither is forwarded to the assisted machine. }
+function IsFullScreenToggleKey(AKey: Word): Boolean;
+begin
+  Result := (AKey = VK_F11) or (AKey = VK_F13);
+end;
+
 procedure TRemoteSessionForm.FormKeyDown(Sender: TObject; var Key: Word;
   Shift: TShiftState);
 begin
-  if Key = VK_F11 then
+  if IsFullScreenToggleKey(Key) then
   begin
     ToggleFullScreen;
     Key := 0;
@@ -510,7 +520,7 @@ end;
 procedure TRemoteSessionForm.FormKeyUp(Sender: TObject; var Key: Word;
   Shift: TShiftState);
 begin
-  if Key = VK_F11 then
+  if IsFullScreenToggleKey(Key) then
     Exit;
   if (Key = VK_ESCAPE) and FConsumedEscapeKey then
   begin

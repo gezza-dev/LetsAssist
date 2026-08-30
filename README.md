@@ -200,7 +200,7 @@ over both light text editors and dark application surfaces instead of inheriting
 
 The assistant opens the first decoded frame in a separate resizable remote-assistance window while
 retaining the original preview for diagnostics. The same authenticated input handlers map mouse,
-wheel, and keyboard events from either surface. F11 toggles full screen and Escape exits full screen
+wheel, and keyboard events from either surface. F13/F11 toggles full screen and Escape exits full screen
 without sending an unmatched key event. While control is active, the assistant's local cursor is
 suppressed through both the LCL and native Windows cursor path only over the actual remote image, not
 over letterbox or pillarbox margins, so the separately transported remote cursor is never visually
@@ -211,7 +211,7 @@ reopens it.
 Decoded frames now fan out directly from the decoder callback to the bounded
 D3D11 presenter mailbox; the GUI timer only samples a separate diagnostic
 mirror. Continuous motion is therefore not paced by Lazarus event-loop jitter.
-If an F11 transition recreates the video child window, the worker binds its
+If an F13/F11 transition recreates the video child window, the worker binds its
 cached latest frame to the new HWND instead of permanently falling back to
 GDI. Diagnostic-mirror replacements are kept out of congestion feedback, and
 the first feedback sample after a target rebind is deferred.

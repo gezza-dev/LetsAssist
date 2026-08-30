@@ -7,6 +7,7 @@ uses
   Controls,
   Forms,
   Graphics,
+  LCLType,
   LetsAssistCursorProtocol,
   RemoteSessionForm,
   SysUtils;
@@ -22,6 +23,7 @@ var
   Bitmap: TBitmap;
   CursorState: TRemoteCursorState;
   RemoteForm: TRemoteSessionForm;
+  ToggleKey: Word;
 begin
   Application.Initialize;
   Bitmap := TBitmap.Create;
@@ -76,8 +78,30 @@ begin
       'Remote session window did not enter full screen');
     RemoteForm.ButtonFullScreen.Click;
     Check((RemoteForm.BorderStyle = bsSizeable) and
-      (RemoteForm.ButtonFullScreen.Caption = 'Full screen (F11)'),
+      (RemoteForm.ButtonFullScreen.Caption = 'Full screen (F13)'),
       'Remote session window did not restore its windowed state');
+    { The assistant is often reached over Remote Desktop from a Mac, where
+      macOS claims F1-F12 and F11 never arrives. F13 must toggle, F11 must keep
+      working for plain Windows keyboards that have no F13, and neither may
+      reach the assisted machine as remote input. }
+    ToggleKey := VK_F13;
+    RemoteForm.FormKeyDown(nil, ToggleKey, []);
+    Check(RemoteForm.BorderStyle = bsNone,
+      'F13 did not enter full screen');
+    Check(ToggleKey = 0,
+      'F13 was forwarded to the assisted machine instead of being consumed');
+    ToggleKey := VK_F13;
+    RemoteForm.FormKeyDown(nil, ToggleKey, []);
+    Check(RemoteForm.BorderStyle = bsSizeable,
+      'F13 did not leave full screen');
+    ToggleKey := VK_F11;
+    RemoteForm.FormKeyDown(nil, ToggleKey, []);
+    Check(RemoteForm.BorderStyle = bsNone,
+      'F11 stopped toggling full screen when F13 was added');
+    ToggleKey := VK_F11;
+    RemoteForm.FormKeyDown(nil, ToggleKey, []);
+    Check(RemoteForm.BorderStyle = bsSizeable,
+      'F11 did not leave full screen');
     RemoteForm.ClearVideo(True);
     Check((RemoteForm.ImageRemoteVideo.Picture.Width = 0) and
       not RemoteForm.ButtonStopControl.Enabled and not RemoteForm.Visible,

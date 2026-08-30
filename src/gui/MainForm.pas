@@ -655,7 +655,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.89 ready; a stalled receiver is now visible to the sender');
+      'LetsAssist 0.3.90 ready; F13 also toggles full screen for Mac-hosted RDP');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -1064,7 +1064,7 @@ begin
     (FRemoteBaseBitmap.Width > 0) and (FRemoteBaseBitmap.Height > 0) then
   begin
     FRemoteSessionForm.SetVideoPicture(FRemoteBaseBitmap,
-      'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+      'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
       False);
     FRemoteSessionForm.ShowRemoteWindow;
   end;
@@ -2174,7 +2174,7 @@ begin
     if Available and (FSessionRole = urAssistant) and
       (FSessionState = ssReady) and Assigned(FVideoReceivePipeline) then
       FRemoteSessionForm.SetSessionState(
-        'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+        'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
         True)
     else
       FRemoteSessionForm.SetSessionState('Remote video unavailable', False);
@@ -2978,7 +2978,7 @@ begin
       else
       begin
         FRemoteSessionForm.ObserveDirectVideoFrame(Frame.Width, Frame.Height,
-          'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
           not FRemoteFirstFrameLogged);
         PresentedAccelerated := True;
       end;
@@ -2989,7 +2989,7 @@ begin
       if Assigned(Frame.Surface) then
         PresentedAccelerated := FRemoteSessionForm.SetVideoSurface(
           Frame.Surface, Frame.Width, Frame.Height,
-          'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
           not FRemoteFirstFrameLogged);
       if not PresentedAccelerated then
       begin
@@ -2997,7 +2997,7 @@ begin
           Frame.Surface.Materialize(Frame.Pixels, Frame.Stride);
         PresentedAccelerated := FRemoteSessionForm.SetVideoPixels(Frame.Pixels,
           Frame.Width, Frame.Height, Frame.Stride,
-          'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
           not FRemoteFirstFrameLogged);
       end;
       if PresentedAccelerated and not FRemoteAcceleratedPresentationLogged then
@@ -3029,7 +3029,7 @@ begin
       IntfImage.SetRawImage(RawImage, False);
       if Assigned(FRemoteSessionForm) and FRemoteSessionForm.Visible then
         FRemoteSessionForm.SetVideoImage(IntfImage,
-          'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
           False)
       else
       begin
@@ -3037,7 +3037,7 @@ begin
         ImageRemoteScreen.Picture.Assign(FRemoteBaseBitmap);
         if Assigned(FRemoteSessionForm) and not FRemoteFirstFrameLogged then
           FRemoteSessionForm.SetVideoImage(IntfImage,
-            'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+            'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
             True);
       end;
     end;

@@ -31,7 +31,7 @@ object RemoteSessionForm: TRemoteSessionForm
       Height = 32
       Top = 8
       Width = 136
-      Caption = 'Full screen (F11)'
+      Caption = 'Full screen (F13)'
       OnClick = ButtonFullScreenClick
       TabOrder = 0
     end
