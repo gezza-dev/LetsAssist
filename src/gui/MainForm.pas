@@ -655,7 +655,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.92 ready; the video processor no longer magnifies');
+      'LetsAssist 0.3.93 ready; presentation paces itself to what the display can retire');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -2853,7 +2853,7 @@ begin
           'replaced %d/%d/%d, target rebinds %d, queue age %d ms (max %d), video processor ' +
           '%d ms (max %d), DXGI Present %d ms (max %d), ' +
           'latency waits timed out %d, occluded presents %d, ' +
-          'max UI timer gap %d ms',
+          'present pacing %d ms (max %d), max UI timer gap %d ms',
           [FRemoteSessionForm.VideoPresenterFramesQueued,
           FRemoteSessionForm.VideoPresenterFramesPresented,
           FRemoteSessionForm.VideoPresenterFramesReplaced,
@@ -2866,6 +2866,8 @@ begin
           FRemoteSessionForm.VideoPresenterMaximumPresentMilliseconds,
           FRemoteSessionForm.VideoPresenterLatencyWaitTimeouts,
           FRemoteSessionForm.VideoPresenterOccludedPresents,
+          FRemoteSessionForm.VideoPresenterPresentInterval,
+          FRemoteSessionForm.VideoPresenterMaximumPresentInterval,
           FVideoMaximumUiTimerGapMilliseconds]));
       { The scaling geometry, on its own line because it is the measurement
         that separates a proportionate cost from a lost acceleration path. The

@@ -73,6 +73,8 @@ var
   Device: ID3D11Device;
   FeatureLevel: TD3DFeatureLevel;
   Frame: TBytes;
+  Interval: QWord;
+  PacingCeiling: QWord;
   CappedHeight: Cardinal;
   CappedWidth: Cardinal;
   Index: SizeInt;
@@ -132,6 +134,40 @@ begin
       raise Exception.Create('An unknown source size did not leave the ' +
         'client area untouched');
     WriteLn('LetsAssist D3D11 presentation sizing cap: OK');
+
+    { Presentation pacing. A display that keeps up must never be slowed: this
+      is the guarantee that protects the console configuration, where the same
+      build never records a single latency timeout. }
+    if NextPresentInterval(0, False) <> 0 then
+      raise Exception.Create('A healthy display was given a pacing interval');
+    { Back-off has to actually rise, and stop at the five-frames-a-second
+      floor rather than growing without bound. }
+    Interval := 0;
+    for Index := 1 to 100 do
+      Interval := NextPresentInterval(Interval, True);
+    if Interval = 0 then
+      raise Exception.Create('Repeated latency timeouts did not slow ' +
+        'presentation at all');
+    if Interval > 250 then
+      raise Exception.CreateFmt('Pacing ran away to %d ms instead of ' +
+        'stopping at a sane floor', [Interval]);
+    PacingCeiling := Interval;
+    { Recovery must be slower than back-off, or one good frame undoes the
+      restraint and the picture oscillates instead of settling. }
+    if NextPresentInterval(100, True) - 100 <=
+      100 - NextPresentInterval(100, False) then
+      raise Exception.Create('Pacing recovers at least as fast as it backs ' +
+        'off, so it will oscillate rather than settle');
+    { And it must return to zero once the display keeps up again, or a single
+      bad patch would slow the session permanently. }
+    Interval := PacingCeiling;
+    for Index := 1 to 100 do
+      Interval := NextPresentInterval(Interval, False);
+    if Interval <> 0 then
+      raise Exception.CreateFmt('Pacing settled at %d ms instead of ' +
+        'releasing once the display recovered', [Interval]);
+    WriteLn(Format('LetsAssist D3D11 presentation pacing: OK ' +
+      '(inert when healthy, ceiling %d ms)', [PacingCeiling]));
 
     Presenter := TWindowsD3D11VideoPresenter.Create;
     if Presenter.PresentLastFrame(WindowHandle) then
@@ -235,6 +271,13 @@ begin
         raise Exception.Create('Presenter worker did not present a frame');
       if WorkerStatistics.FramesReplaced = 0 then
         raise Exception.Create('Presenter worker did not replace stale work');
+      { A real swap chain on this machine retires frames, so the worker must
+        have left the pacing alone. If this fires, the back-off is triggering
+        on a healthy display and the console configuration is at risk. }
+      if WorkerStatistics.MaximumPresentIntervalMilliseconds <> 0 then
+        raise Exception.CreateFmt('Presenter worker paced a healthy display ' +
+          'down to %d ms',
+          [WorkerStatistics.MaximumPresentIntervalMilliseconds]);
       WriteLn(Format('LetsAssist frame-latency presenter worker test: OK ' +
         '(queued/presented/replaced %d/%d/%d, max queue age %d ms)',
         [WorkerStatistics.FramesQueued, WorkerStatistics.FramesPresented,

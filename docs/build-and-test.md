@@ -532,7 +532,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    Run it both ways if you can, once with rebinds and once without, since the
    two have never yet been varied independently.
 
-53. For `0.3.92`, capture the scaling measurement. Connect, then in the
+53. For `0.3.93`, capture the scaling measurement. Connect, then in the
    assistant log collect the `Assistant scaling:` line **in the windowed state
    and again in full screen** — the same drag in both, at least two five-second
    samples each. The line reads:
@@ -555,12 +555,33 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    session means a real GPU is present, which makes lost acceleration more
    interesting than absent hardware.
 
-   From `0.3.92` the output is capped at the source resolution, so a
+   From `0.3.93` the output is capped at the source resolution, so a
    full-screen line should now read `2304x1440 -> 2304x1389` rather than
    `-> 4040x2436`, and the blit time should fall from the 250 ms measured in
    0.3.91 to the windowed order of magnitude. The windowed line must be
    unchanged: if a windowed drag has become worse, the cap is firing where it
    should not.
+
+54. For `0.3.93`, check the presentation pacing in both configurations, since
+   the console guarantee matters more than the Remote Desktop improvement.
+
+   **Console first.** Run a normal session with several full-screen toggles.
+   In the assistant log `present pacing` must read `0 ms (max 0)` for the whole
+   session: pacing is meant to be completely inert where the display keeps up,
+   and any non-zero maximum here is a regression against the priority
+   configuration.
+
+   **Then Remote Desktop, full screen.** Drag continuously for 30 seconds or
+   more. `present pacing` is now expected to rise — that is the mechanism
+   working — and the picture should be **slower but even**, without the stutter
+   and blockiness of 0.3.92. Watch `latency waits timed out` still climbing
+   while `video processor` stops reaching hundreds of milliseconds, and check
+   that the assistant decoder stops overflowing: `overflow drops` and
+   `key-frame requests` should fall far below the 52 and 15 of 0.3.92.
+
+   A pacing value that pins at its 200 ms ceiling and stays there means the
+   display cannot sustain even five frames a second, which is information
+   about the link rather than a fault in the pacing.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:

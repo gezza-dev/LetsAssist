@@ -1543,6 +1543,11 @@ var
   Pipeline: TAdaptiveVideoEncodingPipeline;
   PipelineInterface: ICaptureFrameSink;
   AcceleratedBackend: Boolean;
+  ActivityBrush: HBRUSH;
+  ActivityDc: HDC;
+  ActivityRect: TRect;
+  ActivityStep: Integer;
+  ActivityWindow: HWND;
   RequiredFrames: Cardinal;
   SessionNote: string;
   Statistics: TCaptureWorkerStatistics;
@@ -1565,9 +1570,42 @@ begin
   PipelineInterface := Pipeline;
   Worker := TCaptureWorker.Create(Backend, PipelineInterface, 10, 3);
   try
-    Worker.StartCapture;
-    Sleep(1500);
-    Worker.StopAndWait;
+    { Desktop Duplication only hands over a frame when the screen content
+      actually changes, so on an idle desktop this test was measuring how busy
+      the machine happened to be rather than whether capture works. It passed
+      for weeks only because the development machine was in a Remote Desktop
+      session, where Duplication is unavailable and the GDI fallback captures
+      unconditionally; the first console run dropped it to 4 frames of the 8
+      the accelerated path demands. Rather than lower a threshold that is worth
+      keeping, the test now produces the changes it was always assuming. }
+    ActivityWindow := CreateWindowEx(WS_EX_TOPMOST or WS_EX_TOOLWINDOW,
+      'STATIC', 'LetsAssist capture activity', WS_POPUP or WS_VISIBLE,
+      0, 0, 320, 200, 0, 0, HInstance, nil);
+    if ActivityWindow = 0 then
+      RaiseLastOSError;
+    try
+      Worker.StartCapture;
+      for ActivityStep := 1 to 30 do
+      begin
+        ActivityDc := GetDC(ActivityWindow);
+        if ActivityDc <> 0 then
+        begin
+          Windows.SetRect(ActivityRect, 0, 0, 320, 200);
+          if (ActivityStep and 1) = 0 then
+            ActivityBrush := CreateSolidBrush($00FFFFFF)
+          else
+            ActivityBrush := CreateSolidBrush($00202020);
+          FillRect(ActivityDc, ActivityRect, ActivityBrush);
+          DeleteObject(ActivityBrush);
+          ReleaseDC(ActivityWindow, ActivityDc);
+          GdiFlush;
+        end;
+        Sleep(50);
+      end;
+      Worker.StopAndWait;
+    finally
+      DestroyWindow(ActivityWindow);
+    end;
     Statistics := Worker.Statistics;
     Check(Statistics.State = cwsStopped,
       'Real-screen H.264 worker did not stop cleanly: ' +

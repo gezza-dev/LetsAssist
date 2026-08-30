@@ -24,6 +24,10 @@ type
       surface that has gone away without saying so. }
     FrameLatencyWaitTimeouts: QWord;
     OccludedPresents: QWord;
+    { The cadence presentation has backed off to, and the furthest it went.
+      Zero means the display is keeping up and the pacing is inert. }
+    PresentIntervalMilliseconds: QWord;
+    MaximumPresentIntervalMilliseconds: QWord;
     LastQueueAgeMilliseconds: QWord;
     MaximumQueueAgeMilliseconds: QWord;
     LastResizeDurationMilliseconds: QWord;
@@ -87,6 +91,12 @@ type
     function Statistics: TVideoPresenterWorkerStatistics;
   end;
 
+{ The pacing arithmetic, separated so it can be checked without a display that
+  refuses to retire frames. ATimedOut is one frame-latency wait that expired;
+  the result is the interval to hold before the next present. }
+function NextPresentInterval(ACurrentMilliseconds: QWord;
+  ATimedOut: Boolean): QWord;
+
 implementation
 
 uses
@@ -107,6 +117,27 @@ const
     path. Presenting faster than the chain retires cannot run away: with a
     maximum frame latency of one, Present applies its own back pressure. }
   FRAME_LATENCY_WAIT_TIMEOUT_MS = 100;
+
+  { Pacing for a display that cannot retire what we hand it. Every latency
+    timeout means the previous frame is still not on screen, so presenting the
+    next one only pushes it into a queue that is already full: the blit then
+    blocks on a back buffer that is not free, and since the blit and DXVA
+    decoding share the D3D11 device, the decoder is dragged down with it. That
+    is the whole 0.3.88-0.3.92 chain, measured in a Remote Desktop session at
+    full screen — 149 timeouts, the blit reaching 250 ms, one Present of
+    2672 ms, and the decoder collapsing behind it. On a physical console the
+    same build never times out once, so this path must stay inert there.
+
+    Backing off trades rate for evenness. Additive increase and decrease let
+    the interval settle around the capacity the display actually demonstrates
+    rather than latching onto a guessed number, and recovery is slower than
+    back-off so a single good frame does not undo the restraint. The maximum
+    is a floor of five frames a second: low enough to be worth having, high
+    enough that a genuinely dead display still looks wrong rather than quietly
+    slow. }
+  PRESENT_BACKOFF_STEP_MS = 25;
+  PRESENT_BACKOFF_RECOVERY_MS = 10;
+  PRESENT_BACKOFF_MAXIMUM_MS = 200;
 
 constructor TWindowsD3D11VideoPresenterThread.Create(
   AOwner: TWindowsD3D11VideoPresenterWorker);
@@ -172,6 +203,23 @@ begin
     CloseHandle(FStopEvent);
   DoneCriticalSection(FLock);
   inherited Destroy;
+end;
+
+function NextPresentInterval(ACurrentMilliseconds: QWord;
+  ATimedOut: Boolean): QWord;
+begin
+  if ATimedOut then
+  begin
+    if ACurrentMilliseconds + PRESENT_BACKOFF_STEP_MS >
+      PRESENT_BACKOFF_MAXIMUM_MS then
+      Result := PRESENT_BACKOFF_MAXIMUM_MS
+    else
+      Result := ACurrentMilliseconds + PRESENT_BACKOFF_STEP_MS;
+  end
+  else if ACurrentMilliseconds > PRESENT_BACKOFF_RECOVERY_MS then
+    Result := ACurrentMilliseconds - PRESENT_BACKOFF_RECOVERY_MS
+  else
+    Result := 0;
 end;
 
 function TWindowsD3D11VideoPresenterWorker.QueueBgra(
@@ -297,6 +345,9 @@ var
   PreviousPresenterResizeCount: QWord;
   QueuedAt: QWord;
   QueueAge: QWord;
+  ElapsedSincePresent: QWord;
+  LastPresentTick: QWord;
+  PresentIntervalMilliseconds: QWord;
   ResizePending: Boolean;
   Stride: Cardinal;
   Surface: IDecodedVideoFrameSurface;
@@ -313,6 +364,8 @@ begin
   LastStride := 0;
   CumulativeResizeCount := 0;
   PreviousPresenterResizeCount := 0;
+  LastPresentTick := 0;
+  PresentIntervalMilliseconds := 0;
   try
     Handles[0] := FStopEvent;
     Handles[1] := FWakeEvent;
@@ -341,6 +394,15 @@ begin
       begin
         Presenter.Reset;
         PreviousPresenterResizeCount := 0;
+        { A new swap chain has shown nothing yet, so it has earned neither the
+          restraint nor the benefit of the doubt. Start it clean. }
+        PresentIntervalMilliseconds := 0;
+        EnterCriticalSection(FLock);
+        try
+          FStatistics.PresentIntervalMilliseconds := 0;
+        finally
+          LeaveCriticalSection(FLock);
+        end;
       end;
 
       { Border-style changes can destroy the child HWND before the UI thread
@@ -367,16 +429,55 @@ begin
           Break;
         if WaitResult = WAIT_TIMEOUT then
         begin
+          PresentIntervalMilliseconds :=
+            NextPresentInterval(PresentIntervalMilliseconds, True);
           EnterCriticalSection(FLock);
           try
             Inc(FStatistics.FrameLatencyWaitTimeouts);
+            FStatistics.PresentIntervalMilliseconds :=
+              PresentIntervalMilliseconds;
+            if PresentIntervalMilliseconds >
+              FStatistics.MaximumPresentIntervalMilliseconds then
+              FStatistics.MaximumPresentIntervalMilliseconds :=
+                PresentIntervalMilliseconds;
           finally
             LeaveCriticalSection(FLock);
           end;
         end
-        else if WaitResult <> WAIT_OBJECT_0 + 1 then
+        else if WaitResult = WAIT_OBJECT_0 + 1 then
+        begin
+          { The display retired a frame within its budget, so give some of the
+            rate back. }
+          PresentIntervalMilliseconds :=
+            NextPresentInterval(PresentIntervalMilliseconds, False);
+          EnterCriticalSection(FLock);
+          try
+            FStatistics.PresentIntervalMilliseconds :=
+              PresentIntervalMilliseconds;
+          finally
+            LeaveCriticalSection(FLock);
+          end;
+        end
+        else
           raise EWindowsD3D11VideoPresenter.CreateFmt(
             'DXGI frame-latency wait failed: %d', [WaitResult]);
+      end;
+
+      { Hold the cadence the display has shown it can sustain. Frames arriving
+        during the pause replace each other in the mailbox below, so what gets
+        shown afterwards is the newest one rather than the one that happened to
+        be waiting when the pause began — the picture is slower, not staler.
+        The wait is on the stop event so shutdown stays immediate. }
+      if PresentIntervalMilliseconds > 0 then
+      begin
+        ElapsedSincePresent := GetTickCount64 - LastPresentTick;
+        if ElapsedSincePresent < PresentIntervalMilliseconds then
+        begin
+          WaitResult := WaitForSingleObject(FStopEvent,
+            DWORD(PresentIntervalMilliseconds - ElapsedSincePresent));
+          if WaitResult = WAIT_OBJECT_0 then
+            Break;
+        end;
       end;
 
       Surface := nil;
@@ -436,6 +537,7 @@ begin
         try
           Inc(FStatistics.FramesPresented);
           FStatistics.OccludedPresents := Presenter.OccludedPresentCount;
+          LastPresentTick := GetTickCount64;
           FStatistics.InputWidth := Presenter.InputWidth;
           FStatistics.InputHeight := Presenter.InputHeight;
           FStatistics.OutputWidth := Presenter.OutputWidth;
