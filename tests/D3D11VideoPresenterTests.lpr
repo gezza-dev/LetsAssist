@@ -244,16 +244,21 @@ begin
     if Interval <> PacingCeiling then
       raise Exception.CreateFmt('Sustained timeouts settled at %d ms instead ' +
         'of the %d ms ceiling', [Interval, PacingCeiling]);
-    for Index := 1 to 600 do
+    { Recovery has to be quick enough to be usable. 0.3.96 took forty seconds
+      without a single timeout to come down from 190 ms to 110, so a drag that
+      began after any earlier burst felt unusably slow for its first minute.
+      Fifteen seconds of calm must now leave the picture well clear of the
+      floor. }
+    for Index := 1 to 300 do
     begin
       Inc(Clock, 50);
       UpdatePresentPacing(Interval, LastTimeout, Failing, False, Clock);
     end;
-    if Interval < 120 then
-      raise Exception.CreateFmt('Thirty seconds of calm dropped pacing from ' +
-        '%d to %d ms, back through the level the display had just failed at',
+    if Interval > 100 then
+      raise Exception.CreateFmt('Fifteen seconds of calm only brought pacing ' +
+        'from %d to %d ms, which is the crawl that made 0.3.96 feel stuck',
         [PacingCeiling, Interval]);
-    { It must still release eventually, or a single bad patch would hold the
+    { It must still release completely, or a single bad patch would hold the
       picture down for the rest of the session. }
     for Index := 1 to 12000 do
     begin
@@ -263,6 +268,16 @@ begin
     if Interval <> 0 then
       raise Exception.CreateFmt('Pacing stayed at %d ms through ten minutes ' +
         'without a single timeout', [Interval]);
+    { And the other half of the bargain: quick recovery is only affordable if
+      re-entry is cheap. From fully released, one timeout must restore the
+      protection already known to be needed, instead of climbing 25 ms at a
+      time while the decoder pays for every crossing. }
+    Inc(Clock, 50);
+    UpdatePresentPacing(Interval, LastTimeout, Failing, True, Clock);
+    if Interval < PacingCeiling then
+      raise Exception.CreateFmt('One timeout after release restored only ' +
+        '%d ms, not the %d ms the display had already been shown to need',
+        [Interval, PacingCeiling]);
     WriteLn(Format('LetsAssist D3D11 presentation pacing: OK ' +
       '(inert when healthy, ceiling %d ms, holds under a 30:1 signal ratio, ' +
       'guards the failure point, releases in the end)', [PacingCeiling]));

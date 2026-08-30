@@ -100,14 +100,18 @@ const
     and it can be quick. Public because the test has to exercise the real
     thresholds rather than restate the numbers and drift away from them. }
   PRESENT_RECOVERY_QUIET_MS = 1000;
-  { Below the level that last timed out, every step is unproven territory, so
-    it costs five clean seconds instead of one. 0.3.95 had no such memory and
-    walked all the way to zero each time, rediscovering the same wall: its
-    Remote Desktop log oscillates between five and nineteen frames a second,
-    and each return to full rate cost the decoder another burst of overflow
-    and key frames. Remembering where the wall was turns that cycle into a
-    settling point. }
-  PRESENT_CAUTIOUS_QUIET_MS = 5000;
+  { Below the level that last timed out, a step is unproven territory and
+    costs three clean seconds instead of one. 0.3.96 asked five, and its own
+    session showed the price: forty seconds without a single timeout to come
+    down from 190 ms to 110, two and a half minutes of the session spent
+    crawling back from one burst at the start of a drag. The display was
+    coping the whole time. }
+  PRESENT_CAUTIOUS_QUIET_MS = 3000;
+  { Recovery gives back a fifth of the interval rather than a fixed step, so a
+    large overshoot is shed quickly and the approach to the wall slows down on
+    its own. A fixed 10 ms is the wrong shape at both ends: interminable from
+    200, and a reckless stride at 40. }
+  PRESENT_RECOVERY_FRACTION = 5;
 
 function NextPresentInterval(ACurrentMilliseconds: QWord; ATimedOut: Boolean;
   AMillisecondsSinceTimeout, ARequiredQuietMilliseconds: QWord): QWord;
@@ -240,6 +244,8 @@ end;
 
 function NextPresentInterval(ACurrentMilliseconds: QWord; ATimedOut: Boolean;
   AMillisecondsSinceTimeout, ARequiredQuietMilliseconds: QWord): QWord;
+var
+  Step: QWord;
 begin
   if ATimedOut then
   begin
@@ -254,9 +260,12 @@ begin
     timeouts even while the display is failing. Only a stretch of wall-clock
     time with no timeout at all is evidence that it has recovered. }
   if AMillisecondsSinceTimeout < ARequiredQuietMilliseconds then
-    Result := ACurrentMilliseconds
-  else if ACurrentMilliseconds > PRESENT_BACKOFF_RECOVERY_MS then
-    Result := ACurrentMilliseconds - PRESENT_BACKOFF_RECOVERY_MS
+    Exit(ACurrentMilliseconds);
+  Step := ACurrentMilliseconds div PRESENT_RECOVERY_FRACTION;
+  if Step < PRESENT_BACKOFF_RECOVERY_MS then
+    Step := PRESENT_BACKOFF_RECOVERY_MS;
+  if ACurrentMilliseconds > Step then
+    Result := ACurrentMilliseconds - Step
   else
     Result := 0;
 end;
@@ -271,12 +280,25 @@ var
 begin
   if ATimedOut then
   begin
-    { This interval was not enough. Remember it: descending back through it
-      later is what turned 0.3.95 into an oscillation. }
-    AFailingIntervalMilliseconds := AIntervalMilliseconds;
+    { This interval was not enough. Keep the worst such level seen, not the
+      latest: a timeout at 80 ms after the pacing has decayed says nothing
+      about the 190 ms that a heavy drag needed, and overwriting the memory
+      with the smaller number destroys it exactly when re-entry needs it. }
+    if AIntervalMilliseconds > AFailingIntervalMilliseconds then
+      AFailingIntervalMilliseconds := AIntervalMilliseconds;
     ALastTimeoutTick := ANowTick;
     AIntervalMilliseconds :=
       NextPresentInterval(AIntervalMilliseconds, True, 0, 0);
+    { Re-entry is where 0.3.96 hurt the decoder. Climbing back from a released
+      interval at 25 ms a timeout takes six of them to reach a useful level,
+      and its log shows the price: every overflow burst falls in the twelve
+      seconds during which the pacing was grinding along the boundary at 95,
+      90, 80, 70 ms. Going straight back to the level already known to work
+      makes crossing the wall cost one crossing instead of a series. }
+    if AIntervalMilliseconds < AFailingIntervalMilliseconds then
+      AIntervalMilliseconds := AFailingIntervalMilliseconds;
+    if AIntervalMilliseconds > PRESENT_BACKOFF_MAXIMUM_MS then
+      AIntervalMilliseconds := PRESENT_BACKOFF_MAXIMUM_MS;
     Exit;
   end;
   if ALastTimeoutTick = 0 then
