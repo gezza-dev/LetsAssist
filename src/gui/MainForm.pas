@@ -47,6 +47,8 @@ uses
   LetsAssistVideoRecovery,
   LetsAssistVideoSessionPipeline,
   MsQuicCredentialIntf,
+  Buttons,
+  DiagnosticsForm,
   MsQuicTransportWindows,
   PasswordPromptForm,
   Math,
@@ -232,7 +234,17 @@ type
     FRemotePresenterTargetRebindsLogged: QWord;
     FRemotePresentationFailureLogged: Boolean;
     FRemoteFirstFrameLogged: Boolean;
+    FConnectButton: TButton;
+    FConnectTitle: TLabel;
+    FCopyBothLabel: TLabel;
     FCrashLogger: TFileLogger;
+    FDiagnostics: TLetsAssistDiagnosticsForm;
+    FMyIdEdit: TEdit;
+    FMyPasswordEdit: TEdit;
+    FReceiveTitle: TLabel;
+    FRemoteIdEdit: TEdit;
+    FSettingsButton: TSpeedButton;
+    FShellStatusLabel: TLabel;
     FRemoteBaseBitmap: TBitmap;
     FRemoteCursorAvailable: Boolean;
     FRemoteCursorState: TRemoteCursorState;
@@ -321,6 +333,14 @@ type
     procedure SendPointerButton(AButton: TMouseButton;
       AAction: TRemoteInputAction);
     procedure SendPing;
+    function Scaled(AValue: Integer): Integer;
+    procedure BuildMainShell;
+    procedure MoveBenchControlsToDiagnostics;
+    procedure ConnectClicked(ASender: TObject);
+    procedure CopyBothClicked(ASender: TObject);
+    procedure SettingsClicked(ASender: TObject);
+    procedure StartListeningAutomatically;
+    procedure UpdateShellStatus(const AText: string);
     procedure PromptForTemporaryPassword;
     procedure RenderLatestRemoteFrame;
     procedure HandleUnhandledException(ASender: TObject; AException: Exception);
@@ -642,6 +662,10 @@ begin
     FTemporaryPassword := FCrypto.GenerateTemporaryPassword;
     EditReceiverDeviceId.Text := FDeviceId;
     EditReceiverPassword.Text := FTemporaryPassword;
+    if Assigned(FMyIdEdit) then
+      FMyIdEdit.Text := FDeviceId;
+    if Assigned(FMyPasswordEdit) then
+      FMyPasswordEdit.Text := FTemporaryPassword;
     { The OpenSSL backend cannot take a Windows certificate context, so the
       credential must be exportable there; the provider owns that decision. }
     DeviceCredential := EnsureWindowsDeviceCredential(FDeviceKeyIdentity,
@@ -667,7 +691,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.106 ready; the temporary password is asked for after the peer answers');
+      'LetsAssist 0.3.107 ready; minimal main window, automatic listening, bench controls moved');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -703,7 +727,12 @@ begin
     on E: Exception do
       Log(llError, E.Message);
   end;
+  BuildMainShell;
+  MoveBenchControlsToDiagnostics;
+  FMyIdEdit.Text := FDeviceId;
+  FMyPasswordEdit.Text := FTemporaryPassword;
   UpdateButtons;
+  StartListeningAutomatically;
 end;
 
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
@@ -1981,6 +2010,8 @@ begin
             PromptForTemporaryPassword;
           LabelStatus.Caption := 'Status: ' +
             SessionStateName(UiEvent.SessionState) + ' - ' + UiEvent.Detail;
+          UpdateShellStatus(SessionStateName(UiEvent.SessionState) + ' - ' +
+            UiEvent.Detail);
           if (UiEvent.SessionState = ssReady) and
             (PreviousState <> ssReady) then
           begin
@@ -3047,6 +3078,318 @@ begin
     Detail := Detail + ' (from ' + ASender.ClassName + ')';
   if Assigned(FCrashLogger) then
     FCrashLogger.Log(llError, Detail);
+end;
+
+{ The main window is built here rather than in the form file, for the same
+  reason the password prompt is: what matters about it is a small set of
+  deliberate sizes. The identity and the remote address are the two things a
+  person reads or types under pressure, often copying digits off another
+  screen or dictating them over a telephone, so their fields are 52 pixels
+  tall with a 26-pixel font instead of the default's cramped 21 and 12. A form
+  designer would let those drift back to the default on the next edit. }
+const
+  SHELL_WIDTH = 900;
+  SHELL_HEIGHT = 520;
+  HEADER_HEIGHT = 64;
+  STATUS_HEIGHT = 40;
+  ENTRY_HEIGHT = 52;
+  ENTRY_FONT = -26;
+  TITLE_FONT = -28;
+
+{ Every size below is written for the 96-dpi baseline and scaled here. The
+  development assistant runs at 200 per cent through a Retina Remote Desktop
+  session, where an unscaled 900-pixel window is half the size it should be
+  and a 26-pixel font is unreadably small - which is the opposite of what
+  these sizes were chosen for. }
+function TLetsAssistMainForm.Scaled(AValue: Integer): Integer;
+begin
+  Result := MulDiv(AValue, Screen.PixelsPerInch, 96);
+end;
+
+procedure TLetsAssistMainForm.BuildMainShell;
+var
+  ColumnWidth: Integer;
+  Divider: TShape;
+  Header: TPanel;
+  LeftX: Integer;
+  RightX: Integer;
+  StatusBar: TPanel;
+begin
+  Caption := 'LetsAssist';
+  BorderStyle := bsSingle;
+  Position := poScreenCenter;
+  ClientWidth := Scaled(SHELL_WIDTH);
+  ClientHeight := Scaled(SHELL_HEIGHT);
+  Color := clWindow;
+
+  Header := TPanel.Create(Self);
+  Header.Parent := Self;
+  Header.Align := alTop;
+  Header.Height := Scaled(HEADER_HEIGHT);
+  Header.BevelOuter := bvNone;
+  Header.Color := clWindow;
+  Header.ParentColor := False;
+
+  FSettingsButton := TSpeedButton.Create(Self);
+  FSettingsButton.Parent := Header;
+  FSettingsButton.Caption := 'Impostazioni';
+  FSettingsButton.Width := Scaled(130);
+  FSettingsButton.Height := Scaled(34);
+  FSettingsButton.Left := Scaled(SHELL_WIDTH) - 130 - 20;
+  FSettingsButton.Top := (Scaled(HEADER_HEIGHT) - 34) div 2;
+  FSettingsButton.Anchors := [akTop, akRight];
+  FSettingsButton.Flat := True;
+  FSettingsButton.OnClick := @SettingsClicked;
+  FSettingsButton.Hint :=
+    'Diagnostica, scelta del monitor e impostazioni';
+  FSettingsButton.ShowHint := True;
+
+  StatusBar := TPanel.Create(Self);
+  StatusBar.Parent := Self;
+  StatusBar.Align := alBottom;
+  StatusBar.Height := Scaled(STATUS_HEIGHT);
+  StatusBar.BevelOuter := bvNone;
+  StatusBar.Color := clBtnFace;
+  StatusBar.ParentColor := False;
+
+  FShellStatusLabel := TLabel.Create(Self);
+  FShellStatusLabel.Parent := StatusBar;
+  FShellStatusLabel.Left := Scaled(20);
+  FShellStatusLabel.Top := (Scaled(STATUS_HEIGHT) - 18) div 2;
+  FShellStatusLabel.Caption := 'Avvio in corso';
+
+  ColumnWidth := (Scaled(SHELL_WIDTH) - 80) div 2;
+  LeftX := 40;
+  RightX := Scaled(SHELL_WIDTH) - 40 - ColumnWidth;
+
+  Divider := TShape.Create(Self);
+  Divider.Parent := Self;
+  Divider.Shape := stRectangle;
+  Divider.Pen.Color := clSilver;
+  Divider.Brush.Color := clSilver;
+  Divider.Width := Scaled(1);
+  Divider.Height := Scaled(SHELL_HEIGHT) - Scaled(HEADER_HEIGHT) - Scaled(STATUS_HEIGHT) - 80;
+  Divider.Left := Scaled(SHELL_WIDTH div 2);
+  Divider.Top := Scaled(HEADER_HEIGHT) + 40;
+
+  FReceiveTitle := TLabel.Create(Self);
+  FReceiveTitle.Parent := Self;
+  FReceiveTitle.Caption := 'Ricevi';
+  FReceiveTitle.Font.Height := -Scaled(-TITLE_FONT);
+  FReceiveTitle.Font.Style := [fsBold];
+  FReceiveTitle.Left := LeftX;
+  FReceiveTitle.Top := Scaled(HEADER_HEIGHT) + 44;
+
+  FMyIdEdit := TEdit.Create(Self);
+  FMyIdEdit.Parent := Self;
+  FMyIdEdit.Left := LeftX;
+  FMyIdEdit.Top := FReceiveTitle.Top + 70;
+  FMyIdEdit.Width := ColumnWidth;
+  FMyIdEdit.Height := Scaled(ENTRY_HEIGHT);
+  FMyIdEdit.AutoSize := False;
+  FMyIdEdit.Font.Height := -Scaled(-ENTRY_FONT);
+  FMyIdEdit.ReadOnly := True;
+  FMyIdEdit.Alignment := taCenter;
+  FMyIdEdit.TabStop := False;
+
+  FMyPasswordEdit := TEdit.Create(Self);
+  FMyPasswordEdit.Parent := Self;
+  FMyPasswordEdit.Left := LeftX;
+  FMyPasswordEdit.Top := FMyIdEdit.Top + Scaled(ENTRY_HEIGHT) + 16;
+  FMyPasswordEdit.Width := ColumnWidth;
+  FMyPasswordEdit.Height := Scaled(ENTRY_HEIGHT);
+  FMyPasswordEdit.AutoSize := False;
+  FMyPasswordEdit.Font.Height := -Scaled(-ENTRY_FONT);
+  FMyPasswordEdit.ReadOnly := True;
+  FMyPasswordEdit.Alignment := taCenter;
+  FMyPasswordEdit.TabStop := False;
+
+  FCopyBothLabel := TLabel.Create(Self);
+  FCopyBothLabel.Parent := Self;
+  FCopyBothLabel.Caption := 'Copia ID e password';
+  FCopyBothLabel.Font.Color := clHighlight;
+  FCopyBothLabel.Font.Style := [fsUnderline];
+  FCopyBothLabel.Cursor := crHandPoint;
+  FCopyBothLabel.Left := LeftX;
+  FCopyBothLabel.Top := FMyPasswordEdit.Top + Scaled(ENTRY_HEIGHT) + 16;
+  FCopyBothLabel.OnClick := @CopyBothClicked;
+
+  FConnectTitle := TLabel.Create(Self);
+  FConnectTitle.Parent := Self;
+  FConnectTitle.Caption := 'Connetti a';
+  FConnectTitle.Font.Height := -Scaled(-TITLE_FONT);
+  FConnectTitle.Font.Style := [fsBold];
+  FConnectTitle.Left := RightX;
+  FConnectTitle.Top := FReceiveTitle.Top;
+
+  FRemoteIdEdit := TEdit.Create(Self);
+  FRemoteIdEdit.Parent := Self;
+  FRemoteIdEdit.Left := RightX;
+  FRemoteIdEdit.Top := FMyIdEdit.Top;
+  FRemoteIdEdit.Width := ColumnWidth;
+  FRemoteIdEdit.Height := Scaled(ENTRY_HEIGHT);
+  FRemoteIdEdit.AutoSize := False;
+  FRemoteIdEdit.Font.Height := -Scaled(-ENTRY_FONT);
+  FRemoteIdEdit.Alignment := taCenter;
+  FRemoteIdEdit.TextHint := 'ID o indirizzo remoto';
+
+  FConnectButton := TButton.Create(Self);
+  FConnectButton.Parent := Self;
+  FConnectButton.Caption := 'Connetti';
+  FConnectButton.Left := RightX;
+  FConnectButton.Top := FMyPasswordEdit.Top;
+  FConnectButton.Width := ColumnWidth;
+  FConnectButton.Height := Scaled(ENTRY_HEIGHT);
+  FConnectButton.Font.Height := -Scaled(20);
+  FConnectButton.Default := True;
+  FConnectButton.OnClick := @ConnectClicked;
+end;
+
+{ The bench controls are moved, not rebuilt. The main form still owns them and
+  every handler they already had keeps working; only their parent changes. }
+procedure TLetsAssistMainForm.MoveBenchControlsToDiagnostics;
+var
+  NextTop: Integer;
+begin
+  FDiagnostics := TLetsAssistDiagnosticsForm.CreateNew(Self);
+  { The remote-screen preview is gone rather than moved: the picture belongs in
+    the remote session window, and a second live copy of it cost a full frame
+    conversion per tick for no one's benefit. }
+  FreeAndNil(GroupRemoteScreen);
+  NextTop := 16;
+  NextTop := FDiagnostics.Adopt(LabelListenPort, 16, NextTop, 120);
+  NextTop := FDiagnostics.Adopt(EditListenPort, 150, NextTop - 30, 120);
+  NextTop := FDiagnostics.Adopt(ButtonListen, 290, NextTop - 34, 150);
+  NextTop := FDiagnostics.Adopt(ButtonStopListening, 450, NextTop - 34, 150);
+  NextTop := FDiagnostics.Adopt(LabelMonitor, 16, NextTop, 120);
+  NextTop := FDiagnostics.Adopt(ComboMonitor, 150, NextTop - 30, 450);
+  NextTop := FDiagnostics.Adopt(LabelVideoProfile, 16, NextTop, 120);
+  NextTop := FDiagnostics.Adopt(ComboVideoProfile, 150, NextTop - 30, 450);
+  NextTop := FDiagnostics.Adopt(CheckAutoAcceptConsent, 16, NextTop, 320);
+  NextTop := FDiagnostics.Adopt(ButtonTestCapture, 16, NextTop, 180);
+  NextTop := FDiagnostics.Adopt(ButtonPing, 206, NextTop - 33, 130);
+  NextTop := FDiagnostics.Adopt(ButtonRequestKeyFrame, 346, NextTop - 33, 180);
+  NextTop := FDiagnostics.Adopt(ButtonSendClipboard, 536, NextTop - 33, 180);
+  NextTop := FDiagnostics.Adopt(ButtonAcceptConsent, 16, NextTop, 180);
+  NextTop := FDiagnostics.Adopt(ButtonRejectConsent, 206, NextTop - 33, 180);
+  NextTop := FDiagnostics.Adopt(ButtonReceiverControl, 396, NextTop - 33, 180);
+  NextTop := FDiagnostics.Adopt(ButtonReceiverDenyControl, 586,
+    NextTop - 33, 180);
+  NextTop := FDiagnostics.Adopt(ButtonAssistantControl, 16, NextTop, 180);
+  NextTop := FDiagnostics.Adopt(ButtonReceiveDisconnect, 206,
+    NextTop - 33, 180);
+  NextTop := FDiagnostics.Adopt(ButtonDisconnect, 396, NextTop - 33, 180);
+  NextTop := FDiagnostics.Adopt(LabelStatus, 16, NextTop, 900);
+  { Everything the old window still declares but the new one has no place for.
+    They keep working where code touches them; they simply have nowhere to be
+    seen, which for a host and a port that the remote field now covers is the
+    correct amount of visibility. }
+  LabelHost.Visible := False;
+  EditHost.Visible := False;
+  LabelRemotePort.Visible := False;
+  EditRemotePort.Visible := False;
+  LabelTemporaryPassword.Visible := False;
+  EditTemporaryPassword.Visible := False;
+  LabelReceiverDeviceId.Visible := False;
+  EditReceiverDeviceId.Visible := False;
+  LabelReceiverPassword.Visible := False;
+  EditReceiverPassword.Visible := False;
+  ButtonCopyDeviceId.Visible := False;
+  ButtonCopyPassword.Visible := False;
+  ButtonNewPassword.Visible := False;
+  ButtonConnect.Visible := False;
+  GroupReceive.Visible := False;
+  GroupConnect.Visible := False;
+  FDiagnostics.AdoptFilling(MemoLog, NextTop);
+end;
+
+procedure TLetsAssistMainForm.SettingsClicked(ASender: TObject);
+begin
+  if not Assigned(FDiagnostics) then
+    Exit;
+  FDiagnostics.Show;
+  FDiagnostics.BringToFront;
+end;
+
+procedure TLetsAssistMainForm.CopyBothClicked(ASender: TObject);
+begin
+  ButtonCopyPasswordClick(ASender);
+end;
+
+procedure TLetsAssistMainForm.UpdateShellStatus(const AText: string);
+begin
+  if Assigned(FShellStatusLabel) then
+    FShellStatusLabel.Caption := AText;
+end;
+
+{ A receiver that must be started by hand is a receiver that is not there when
+  someone calls for help. Listening is what this application is for, so it
+  starts listening. }
+procedure TLetsAssistMainForm.StartListeningAutomatically;
+begin
+  if not Assigned(FSession) then
+    Exit;
+  if FSessionState <> ssIdle then
+    Exit;
+  try
+    ButtonListenClick(nil);
+  except
+    on E: Exception do
+      Log(llWarning, 'Automatic listening did not start: ' + E.Message);
+  end;
+end;
+
+{ Accepts what the operator was told, whichever form that took. The nine-digit
+  identity is the one this application will publish once a rendezvous service
+  exists to resolve it; until then it can only be reported honestly rather
+  than silently failing to connect. }
+procedure TLetsAssistMainForm.ConnectClicked(ASender: TObject);
+var
+  Digits: Integer;
+  Index: Integer;
+  RemoteEndpoint: TRemoteEndpoint;
+  Target: string;
+begin
+  Target := Trim(FRemoteIdEdit.Text);
+  if Target = '' then
+  begin
+    UpdateShellStatus('Inserisci l''ID o l''indirizzo del computer remoto');
+    Exit;
+  end;
+  Digits := 0;
+  for Index := 1 to Length(Target) do
+    if (Target[Index] >= '0') and (Target[Index] <= '9') then
+      Inc(Digits)
+    else if Target[Index] <> ' ' then
+    begin
+      Digits := -1;
+      Break;
+    end;
+  { Nine digits is the shape of a LetsAssist identity; anything else is taken
+    as an address. }
+  if Digits = 9 then
+  begin
+    UpdateShellStatus('Il servizio di rendezvous non e ancora disponibile: ' +
+      'usa per ora l''indirizzo del computer remoto');
+    Log(llWarning, 'A nine-digit identity was entered but no rendezvous ' +
+      'service exists yet to resolve it into an address');
+    Exit;
+  end;
+  try
+    if not Assigned(FSession) then
+      raise Exception.Create('MsQuic transport is not available');
+    RemoteEndpoint := ParseRemoteEndpoint(Target,
+      ParsePort(EditRemotePort.Text, 'Remote port'));
+    FSessionRole := urAssistant;
+    FSession.Connect(RemoteEndpoint.Host, RemoteEndpoint.Port);
+  except
+    on E: Exception do
+    begin
+      FSessionRole := urNone;
+      UpdateShellStatus(E.Message);
+      Log(llError, E.Message);
+    end;
+  end;
 end;
 
 { Reached only once the peer has answered and identified itself, so the
