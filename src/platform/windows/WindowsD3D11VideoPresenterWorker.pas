@@ -105,6 +105,12 @@ const
 
 function NextPresentInterval(ACurrentMilliseconds: QWord; ATimedOut: Boolean;
   AMillisecondsSinceTimeout: QWord): QWord;
+{ The whole pacing decision, bookkeeping included, so the worker and its test
+  drive the same code instead of two copies that drift apart. 0.3.94 shipped
+  with the arithmetic correct and the bookkeeping wrong, and a test that only
+  knew the arithmetic could not see it. }
+procedure UpdatePresentPacing(var AIntervalMilliseconds: QWord;
+  var ALastTimeoutTick: QWord; ATimedOut: Boolean; ANowTick: QWord);
 
 implementation
 
@@ -243,6 +249,38 @@ begin
     Result := 0;
 end;
 
+procedure UpdatePresentPacing(var AIntervalMilliseconds: QWord;
+  var ALastTimeoutTick: QWord; ATimedOut: Boolean; ANowTick: QWord);
+var
+  PreviousMilliseconds: QWord;
+  QuietMilliseconds: QWord;
+begin
+  if ATimedOut then
+  begin
+    ALastTimeoutTick := ANowTick;
+    AIntervalMilliseconds :=
+      NextPresentInterval(AIntervalMilliseconds, True, 0);
+    Exit;
+  end;
+  if ALastTimeoutTick = 0 then
+    QuietMilliseconds := PRESENT_RECOVERY_QUIET_MS
+  else if ANowTick >= ALastTimeoutTick then
+    QuietMilliseconds := ANowTick - ALastTimeoutTick
+  else
+    QuietMilliseconds := 0;
+  PreviousMilliseconds := AIntervalMilliseconds;
+  AIntervalMilliseconds := NextPresentInterval(AIntervalMilliseconds, False,
+    QuietMilliseconds);
+  { Only a step actually taken restarts the clock. Restarting it on every
+    signal makes the quiet second unreachable, because signals arrive far more
+    often than one a second: the pacing then never comes back down and the
+    picture stays at five frames a second until the window is recreated. That
+    is what 0.3.94 did, and its own Remote Desktop log showed the interval
+    pinned at 200 ms through forty seconds without a single timeout. }
+  if AIntervalMilliseconds <> PreviousMilliseconds then
+    ALastTimeoutTick := ANowTick;
+end;
+
 function TWindowsD3D11VideoPresenterWorker.QueueBgra(
   const APixels: TBytes; AWidth, AHeight, AStride: Cardinal): Boolean;
 begin
@@ -369,7 +407,6 @@ var
   ElapsedSincePresent: QWord;
   LastPresentTick: QWord;
   LastTimeoutTick: QWord;
-  QuietMilliseconds: QWord;
   PresentIntervalMilliseconds: QWord;
   ResizePending: Boolean;
   Stride: Cardinal;
@@ -454,9 +491,8 @@ begin
           Break;
         if WaitResult = WAIT_TIMEOUT then
         begin
-          LastTimeoutTick := GetTickCount64;
-          PresentIntervalMilliseconds :=
-            NextPresentInterval(PresentIntervalMilliseconds, True, 0);
+          UpdatePresentPacing(PresentIntervalMilliseconds, LastTimeoutTick,
+            True, GetTickCount64);
           EnterCriticalSection(FLock);
           try
             Inc(FStatistics.FrameLatencyWaitTimeouts);
@@ -474,17 +510,8 @@ begin
         begin
           { The display retired a frame within its budget, so give some of the
             rate back. }
-          if LastTimeoutTick = 0 then
-            QuietMilliseconds := PRESENT_RECOVERY_QUIET_MS
-          else
-            QuietMilliseconds := GetTickCount64 - LastTimeoutTick;
-          PresentIntervalMilliseconds :=
-            NextPresentInterval(PresentIntervalMilliseconds, False,
-              QuietMilliseconds);
-          { Each step costs its own quiet second, so the retreat is paced
-            rather than unwound all at once by one long calm stretch. }
-          if PresentIntervalMilliseconds > 0 then
-            LastTimeoutTick := GetTickCount64;
+          UpdatePresentPacing(PresentIntervalMilliseconds, LastTimeoutTick,
+            False, GetTickCount64);
           EnterCriticalSection(FLock);
           try
             FStatistics.PresentIntervalMilliseconds :=

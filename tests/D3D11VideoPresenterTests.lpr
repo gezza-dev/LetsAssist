@@ -73,7 +73,9 @@ var
   Device: ID3D11Device;
   FeatureLevel: TD3DFeatureLevel;
   Frame: TBytes;
+  Clock: QWord;
   InnerIndex: Integer;
+  LastTimeout: QWord;
   Interval: QWord;
   PacingCeiling: QWord;
   CappedHeight: Cardinal;
@@ -186,9 +188,40 @@ begin
       then
       raise Exception.Create('Pacing recovered on a quiet period shorter ' +
         'than the threshold');
+    { The bookkeeping, over a virtual clock, because 0.3.94 shipped with this
+      arithmetic correct and its caller wrong: the quiet timer restarted on
+      every successful signal, so the quiet second was never reached and the
+      pacing never came back down. Its own Remote Desktop log showed the
+      interval pinned at 200 ms through forty seconds without a timeout, and
+      only a window recreation cleared it. A test that knew only the
+      arithmetic could not see that, so drive the shared routine instead. }
+    Interval := 0;
+    LastTimeout := 0;
+    Clock := 0;
+    { A failing display: one timeout every 300 ms, signals every 50 ms
+      between. The pacing must climb and stay up. }
+    for Index := 1 to 400 do
+    begin
+      Inc(Clock, 50);
+      UpdatePresentPacing(Interval, LastTimeout, (Index mod 6) = 0, Clock);
+    end;
+    if Interval < PacingCeiling then
+      raise Exception.CreateFmt('Pacing fell to %d ms while the display was ' +
+        'still timing out every 300 ms', [Interval]);
+    { Now the display recovers: signals only, no timeouts. The pacing has to
+      come all the way back down, or one bad patch would hold the picture at
+      five frames a second for the rest of the session. }
+    for Index := 1 to 2000 do
+    begin
+      Inc(Clock, 50);
+      UpdatePresentPacing(Interval, LastTimeout, False, Clock);
+    end;
+    if Interval <> 0 then
+      raise Exception.CreateFmt('Pacing stayed at %d ms through a hundred ' +
+        'seconds without a single timeout', [Interval]);
     WriteLn(Format('LetsAssist D3D11 presentation pacing: OK ' +
-      '(inert when healthy, ceiling %d ms, holds under a 30:1 signal ratio)',
-      [PacingCeiling]));
+      '(inert when healthy, ceiling %d ms, holds under a 30:1 signal ratio, ' +
+      'releases once the display recovers)', [PacingCeiling]));
 
     Presenter := TWindowsD3D11VideoPresenter.Create;
     if Presenter.PresentLastFrame(WindowHandle) then
