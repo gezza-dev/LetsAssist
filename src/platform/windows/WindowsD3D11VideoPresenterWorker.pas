@@ -95,22 +95,34 @@ type
   refuses to retire frames. ATimedOut is one frame-latency wait that expired;
   the result is the interval to hold before the next present. }
 const
-  { One clean second buys back one step of pacing, so a full retreat from the
-    ceiling takes twenty seconds of a display that is genuinely keeping up.
-    Slow on purpose: the usual way out of the congested state is leaving full
-    screen, which recreates the window and resets the pacing outright. Public
-    because the test has to exercise the real threshold rather than restate
-    the number and drift away from it. }
+  { One clean second buys back one step of pacing while the interval is still
+    above the level that last failed — that part is only shedding overshoot,
+    and it can be quick. Public because the test has to exercise the real
+    thresholds rather than restate the numbers and drift away from them. }
   PRESENT_RECOVERY_QUIET_MS = 1000;
+  { Below the level that last timed out, every step is unproven territory, so
+    it costs five clean seconds instead of one. 0.3.95 had no such memory and
+    walked all the way to zero each time, rediscovering the same wall: its
+    Remote Desktop log oscillates between five and nineteen frames a second,
+    and each return to full rate cost the decoder another burst of overflow
+    and key frames. Remembering where the wall was turns that cycle into a
+    settling point. }
+  PRESENT_CAUTIOUS_QUIET_MS = 5000;
 
 function NextPresentInterval(ACurrentMilliseconds: QWord; ATimedOut: Boolean;
-  AMillisecondsSinceTimeout: QWord): QWord;
+  AMillisecondsSinceTimeout, ARequiredQuietMilliseconds: QWord): QWord;
 { The whole pacing decision, bookkeeping included, so the worker and its test
   drive the same code instead of two copies that drift apart. 0.3.94 shipped
   with the arithmetic correct and the bookkeeping wrong, and a test that only
-  knew the arithmetic could not see it. }
+  knew the arithmetic could not see it.
+
+  AFailingIntervalMilliseconds remembers the interval at which the display
+  last failed to keep up. Above it, recovery is only shedding overshoot and
+  moves at a second a step; at or below it, each step is unproven and costs
+  five. }
 procedure UpdatePresentPacing(var AIntervalMilliseconds: QWord;
-  var ALastTimeoutTick: QWord; ATimedOut: Boolean; ANowTick: QWord);
+  var ALastTimeoutTick: QWord; var AFailingIntervalMilliseconds: QWord;
+  ATimedOut: Boolean; ANowTick: QWord);
 
 implementation
 
@@ -227,7 +239,7 @@ begin
 end;
 
 function NextPresentInterval(ACurrentMilliseconds: QWord; ATimedOut: Boolean;
-  AMillisecondsSinceTimeout: QWord): QWord;
+  AMillisecondsSinceTimeout, ARequiredQuietMilliseconds: QWord): QWord;
 begin
   if ATimedOut then
   begin
@@ -241,7 +253,7 @@ begin
   { A signal on its own proves nothing: they arrive by the dozen between
     timeouts even while the display is failing. Only a stretch of wall-clock
     time with no timeout at all is evidence that it has recovered. }
-  if AMillisecondsSinceTimeout < PRESENT_RECOVERY_QUIET_MS then
+  if AMillisecondsSinceTimeout < ARequiredQuietMilliseconds then
     Result := ACurrentMilliseconds
   else if ACurrentMilliseconds > PRESENT_BACKOFF_RECOVERY_MS then
     Result := ACurrentMilliseconds - PRESENT_BACKOFF_RECOVERY_MS
@@ -250,16 +262,21 @@ begin
 end;
 
 procedure UpdatePresentPacing(var AIntervalMilliseconds: QWord;
-  var ALastTimeoutTick: QWord; ATimedOut: Boolean; ANowTick: QWord);
+  var ALastTimeoutTick: QWord; var AFailingIntervalMilliseconds: QWord;
+  ATimedOut: Boolean; ANowTick: QWord);
 var
   PreviousMilliseconds: QWord;
   QuietMilliseconds: QWord;
+  RequiredQuietMilliseconds: QWord;
 begin
   if ATimedOut then
   begin
+    { This interval was not enough. Remember it: descending back through it
+      later is what turned 0.3.95 into an oscillation. }
+    AFailingIntervalMilliseconds := AIntervalMilliseconds;
     ALastTimeoutTick := ANowTick;
     AIntervalMilliseconds :=
-      NextPresentInterval(AIntervalMilliseconds, True, 0);
+      NextPresentInterval(AIntervalMilliseconds, True, 0, 0);
     Exit;
   end;
   if ALastTimeoutTick = 0 then
@@ -268,9 +285,13 @@ begin
     QuietMilliseconds := ANowTick - ALastTimeoutTick
   else
     QuietMilliseconds := 0;
+  if AIntervalMilliseconds > AFailingIntervalMilliseconds then
+    RequiredQuietMilliseconds := PRESENT_RECOVERY_QUIET_MS
+  else
+    RequiredQuietMilliseconds := PRESENT_CAUTIOUS_QUIET_MS;
   PreviousMilliseconds := AIntervalMilliseconds;
   AIntervalMilliseconds := NextPresentInterval(AIntervalMilliseconds, False,
-    QuietMilliseconds);
+    QuietMilliseconds, RequiredQuietMilliseconds);
   { Only a step actually taken restarts the clock. Restarting it on every
     signal makes the quiet second unreachable, because signals arrive far more
     often than one a second: the pacing then never comes back down and the
@@ -406,6 +427,7 @@ var
   QueueAge: QWord;
   ElapsedSincePresent: QWord;
   LastPresentTick: QWord;
+  FailingIntervalMilliseconds: QWord;
   LastTimeoutTick: QWord;
   PresentIntervalMilliseconds: QWord;
   ResizePending: Boolean;
@@ -425,6 +447,7 @@ begin
   CumulativeResizeCount := 0;
   PreviousPresenterResizeCount := 0;
   LastPresentTick := 0;
+  FailingIntervalMilliseconds := 0;
   LastTimeoutTick := 0;
   PresentIntervalMilliseconds := 0;
   try
@@ -459,6 +482,7 @@ begin
           restraint nor the benefit of the doubt. Start it clean. }
         PresentIntervalMilliseconds := 0;
         LastTimeoutTick := 0;
+        FailingIntervalMilliseconds := 0;
         EnterCriticalSection(FLock);
         try
           FStatistics.PresentIntervalMilliseconds := 0;
@@ -492,7 +516,7 @@ begin
         if WaitResult = WAIT_TIMEOUT then
         begin
           UpdatePresentPacing(PresentIntervalMilliseconds, LastTimeoutTick,
-            True, GetTickCount64);
+            FailingIntervalMilliseconds, True, GetTickCount64);
           EnterCriticalSection(FLock);
           try
             Inc(FStatistics.FrameLatencyWaitTimeouts);
@@ -511,7 +535,7 @@ begin
           { The display retired a frame within its budget, so give some of the
             rate back. }
           UpdatePresentPacing(PresentIntervalMilliseconds, LastTimeoutTick,
-            False, GetTickCount64);
+            FailingIntervalMilliseconds, False, GetTickCount64);
           EnterCriticalSection(FLock);
           try
             FStatistics.PresentIntervalMilliseconds :=
