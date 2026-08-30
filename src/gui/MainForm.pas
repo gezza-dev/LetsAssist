@@ -655,7 +655,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.101 ready; the presenter renders on its own D3D11 device');
+      'LetsAssist 0.3.102 ready; a Remote Desktop session presents through the GUI path');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -1450,6 +1450,38 @@ begin
   if Assigned(FVideoReceivePipeline) then
     Exit;
   try
+    { A Remote Desktop session is not a real display. Microsoft's driver
+      documentation is explicit about it: with D3DKMT_OUTPUTDUPLPRESENTFLAGS
+      the RemoteSession flag means "the present operation will go through a
+      GDI path". Every present therefore ends in a GDI blit no matter what,
+      and the D3D11 swap chain, its flip model, its frame-latency object and
+      the video processor are all emulated on top of one.
+
+      That is the whole difference between the two configurations measured
+      across 0.3.87 to 0.3.101. On the console this path is close to perfect:
+      99.6 per cent of decoded frames displayed, not one latency timeout in a
+      full session. In a Remote Desktop session at full screen the same code
+      produced blits blocking for 281 ms, decode calls stretched to 469, and
+      hundreds of discarded packets and key-frame requests - and every attempt
+      to tune presentation around it moved the symptom without removing it,
+      because the layer being tuned was being emulated underneath.
+
+      So in a remote session the D3D11 presenter is not built at all and the
+      GUI path carries the picture. That path is not new or untested: the
+      fanout already feeds it in parallel on every session, and in the 0.3.101
+      logs it kept pace with decoding throughout at a sample age of 15 to
+      32 ms. Microsoft's own guidance for remote sessions is to drop graphics
+      work that the session cannot honour. }
+    if WindowsDisplaySessionIsRemote then
+    begin
+      FRemoteSessionForm.DisableDirectPresentation;
+      FRemotePresenterSink := nil;
+      FRemoteFrameFanout.SetSecondary(nil);
+      Log(llInfo, 'Remote Desktop display session: presenting through the ' +
+        'GUI path, since a remote session sends every present through GDI ' +
+        'and the D3D11 swap chain would only be emulated on top of it');
+    end
+    else
     try
       FRemotePresenterSink := FRemoteSessionForm.PrepareVideoPresenter;
       FRemoteFrameFanout.SetSecondary(FRemotePresenterSink);

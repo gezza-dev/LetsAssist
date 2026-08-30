@@ -15,6 +15,11 @@ function CreateWindowsScreenCaptureWithFallback(const APreferred,
   AFallback: IScreenCapture;
   APreferredRetryIntervalMilliseconds: Cardinal = 5000): IScreenCapture;
 function WindowsDisplaySessionKindName: string;
+{ True when this process draws into a Remote Desktop session rather than the
+  physical console. Capture already branches on it; presentation now does too,
+  and for the same underlying reason - the remote session is not a real
+  display. }
+function WindowsDisplaySessionIsRemote: Boolean;
 
 implementation
 
@@ -208,9 +213,14 @@ begin
     APreferredRetryIntervalMilliseconds);
 end;
 
+function WindowsDisplaySessionIsRemote: Boolean;
+begin
+  Result := GetSystemMetrics(SM_REMOTESESSION) <> 0;
+end;
+
 function WindowsDisplaySessionKindName: string;
 begin
-  if GetSystemMetrics(SM_REMOTESESSION) <> 0 then
+  if WindowsDisplaySessionIsRemote then
     Result := 'RDP'
   else
     Result := 'console';

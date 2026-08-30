@@ -23,6 +23,7 @@ var
   Bitmap: TBitmap;
   CursorState: TRemoteCursorState;
   RemoteForm: TRemoteSessionForm;
+  FramePixels: TBytes;
   ToggleKey: Word;
 begin
   Application.Initialize;
@@ -80,6 +81,25 @@ begin
     Check((RemoteForm.BorderStyle = bsSizeable) and
       (RemoteForm.ButtonFullScreen.Caption = 'Full screen (F13)'),
       'Remote session window did not restore its windowed state');
+    { A Remote Desktop session sends every present through GDI, so the D3D11
+      presenter is switched off there and the picture travels the GUI path
+      instead. Once disabled, neither the surface handoff nor the pixel one
+      may quietly rebuild it: both create the presenter lazily, and either
+      would put the emulated swap chain straight back in the way. Both must
+      decline so the caller falls through to SetVideoImage. }
+    SetLength(FramePixels, 64 * 64 * 4);
+    FillChar(FramePixels[0], Length(FramePixels), $40);
+    Check(RemoteForm.SetVideoPixels(FramePixels, 64, 64, 64 * 4, 'test',
+      False),
+      'The D3D11 presenter refused a valid frame before being disabled, so ' +
+      'the check below would pass for the wrong reason');
+    RemoteForm.DisableDirectPresentation;
+    Check(not RemoteForm.SetVideoPixels(FramePixels, 64, 64, 64 * 4, 'test',
+      False),
+      'Pixel presentation rebuilt the D3D11 presenter after being disabled');
+    Check(not RemoteForm.SetVideoSurface(nil, 2304, 1440, 'test', False),
+      'Direct surface presentation was accepted after being disabled');
+
     { The assistant is often reached over Remote Desktop from a Mac, where
       macOS claims F1-F12 and F11 never arrives. F13 must toggle, F11 must keep
       working for plain Windows keyboards that have no F13, and neither may

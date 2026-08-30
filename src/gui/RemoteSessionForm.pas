@@ -64,6 +64,7 @@ type
     FVideoPresenter: TObject;
     FVideoPresenterSink: IDecodedVideoFrameSink;
     FVideoPresenterFailure: string;
+    FDirectPresentationDisabled: Boolean;
     FVideoPresenterLastResizeMilliseconds: QWord;
     FVideoPresenterLastPresentMilliseconds: QWord;
     FVideoPresenterLastProcessorMilliseconds: QWord;
@@ -91,6 +92,7 @@ type
     procedure RefreshRemoteCursorOverlay;
     procedure SetPreviewCursor(AHide: Boolean);
     function EnsureVideoPresenter: TWindowsD3D11VideoPresenterWorker;
+    function DirectPresentationAllowed: Boolean;
     procedure VideoResizeTimerTimer(Sender: TObject);
     procedure ExitFullScreen;
     procedure NotifyInputCaptureLost;
@@ -99,6 +101,11 @@ type
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     procedure ClearVideo(AHideWindow: Boolean);
+    { Turns the D3D11 presenter off for this window, so decoded frames reach
+      the picture through the GUI path instead. Set once for a Remote Desktop
+      session, where a present goes through GDI regardless and the swap chain
+      is only emulated above it. }
+    procedure DisableDirectPresentation;
     function PrepareVideoPresenter: IDecodedVideoFrameSink;
     procedure ReleaseVideoPresenter;
     procedure RefreshVideoPresenterStatistics;
@@ -374,8 +381,21 @@ begin
   FVideoPresenterSink := nil;
 end;
 
+function TRemoteSessionForm.DirectPresentationAllowed: Boolean;
+begin
+  Result := not FDirectPresentationDisabled;
+end;
+
+procedure TRemoteSessionForm.DisableDirectPresentation;
+begin
+  FDirectPresentationDisabled := True;
+  ReleaseVideoPresenter;
+end;
+
 function TRemoteSessionForm.PrepareVideoPresenter: IDecodedVideoFrameSink;
 begin
+  if not DirectPresentationAllowed then
+    Exit(nil);
   EnsureVideoPresenter;
   Result := FVideoPresenterSink;
 end;
@@ -721,7 +741,7 @@ var
   Presenter: TWindowsD3D11VideoPresenterWorker;
 begin
   Result := False;
-  if FVideoPresenterFailure <> '' then
+  if (FVideoPresenterFailure <> '') or not DirectPresentationAllowed then
     Exit;
   try
     Presenter := EnsureVideoPresenter;
@@ -759,7 +779,8 @@ var
   Presenter: TWindowsD3D11VideoPresenterWorker;
 begin
   Result := False;
-  if not Assigned(ASurface) or (FVideoPresenterFailure <> '') then
+  if not Assigned(ASurface) or (FVideoPresenterFailure <> '') or
+    not DirectPresentationAllowed then
     Exit;
   try
     Presenter := EnsureVideoPresenter;
