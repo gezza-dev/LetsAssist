@@ -24,10 +24,6 @@ type
       surface that has gone away without saying so. }
     FrameLatencyWaitTimeouts: QWord;
     OccludedPresents: QWord;
-    { The cadence presentation has backed off to, and the furthest it went.
-      Zero means the display is keeping up and the pacing is inert. }
-    PresentIntervalMilliseconds: QWord;
-    MaximumPresentIntervalMilliseconds: QWord;
     LastQueueAgeMilliseconds: QWord;
     MaximumQueueAgeMilliseconds: QWord;
     LastResizeDurationMilliseconds: QWord;
@@ -91,43 +87,6 @@ type
     function Statistics: TVideoPresenterWorkerStatistics;
   end;
 
-{ The pacing arithmetic, separated so it can be checked without a display that
-  refuses to retire frames. ATimedOut is one frame-latency wait that expired;
-  the result is the interval to hold before the next present. }
-const
-  { One clean second buys back one step of pacing while the interval is still
-    above the level that last failed — that part is only shedding overshoot,
-    and it can be quick. Public because the test has to exercise the real
-    thresholds rather than restate the numbers and drift away from them. }
-  PRESENT_RECOVERY_QUIET_MS = 1000;
-  { Below the level that last timed out, a step is unproven territory and
-    costs three clean seconds instead of one. 0.3.96 asked five, and its own
-    session showed the price: forty seconds without a single timeout to come
-    down from 190 ms to 110, two and a half minutes of the session spent
-    crawling back from one burst at the start of a drag. The display was
-    coping the whole time. }
-  PRESENT_CAUTIOUS_QUIET_MS = 3000;
-  { Recovery gives back a fifth of the interval rather than a fixed step, so a
-    large overshoot is shed quickly and the approach to the wall slows down on
-    its own. A fixed 10 ms is the wrong shape at both ends: interminable from
-    200, and a reckless stride at 40. }
-  PRESENT_RECOVERY_FRACTION = 5;
-
-function NextPresentInterval(ACurrentMilliseconds: QWord; ATimedOut: Boolean;
-  AMillisecondsSinceTimeout, ARequiredQuietMilliseconds: QWord): QWord;
-{ The whole pacing decision, bookkeeping included, so the worker and its test
-  drive the same code instead of two copies that drift apart. 0.3.94 shipped
-  with the arithmetic correct and the bookkeeping wrong, and a test that only
-  knew the arithmetic could not see it.
-
-  AFailingIntervalMilliseconds remembers the interval at which the display
-  last failed to keep up. Above it, recovery is only shedding overshoot and
-  moves at a second a step; at or below it, each step is unproven and costs
-  five. }
-procedure UpdatePresentPacing(var AIntervalMilliseconds: QWord;
-  var ALastTimeoutTick: QWord; var AFailingIntervalMilliseconds: QWord;
-  ATimedOut: Boolean; ANowTick: QWord);
-
 implementation
 
 uses
@@ -135,45 +94,28 @@ uses
   WindowsD3D11VideoPresenter;
 
 const
-  { Long enough that a healthy swap chain always signals first, so the latency
-    gate keeps doing its job; short enough that a stalled one degrades to a
-    visibly slower picture rather than a frozen one.
+  { A liveness bound, and nothing more. The frame-latency object is the
+    display's own back-pressure: waiting for it means blitting only into a
+    back buffer that is free, so the blit never blocks and never holds the
+    D3D11 context that the DXVA decoder shares with it. That is what keeps a
+    slow display from starving decoding.
 
-    A healthy chain signals within about a frame interval, so at 60 Hz any
-    value well above 16 ms leaves the gate untouched and this timeout only
-    governs the stalled case, where it sets the floor on the picture rate. In
-    a Remote Desktop session frame retirement stalls for seconds after the
-    window is recreated, and 0.3.87's 250 ms held the assistant at 4-7 FPS for
-    the duration. 100 ms roughly doubles that floor at no cost to the healthy
-    path. Presenting faster than the chain retires cannot run away: with a
-    maximum frame latency of one, Present applies its own back pressure. }
-  FRAME_LATENCY_WAIT_TIMEOUT_MS = 100;
+    0.3.87 bounded this wait so a permanently silent object could not park the
+    worker for good, which was right, but set the bound at 250 ms and then
+    100 - short enough that presenting anyway became the normal path rather
+    than the exception, and every such present blocked the blit. Five versions
+    of pacing were then built on top to undo that damage, and the 0.3.97
+    measurements show the premise was wrong throughout: only 35 waits expired
+    in 167 seconds, one every five, yet the pacing held the session to 1414
+    presents out of 3073 frames. Worse, timeouts kept arriving even with
+    200 ms between presents, so they never measured our own overpressure at
+    all - they are the Remote Desktop session's own retirement cadence, and no
+    amount of slowing down changes it.
 
-  { Pacing for a display that cannot retire what we hand it. Every latency
-    timeout means the previous frame is still not on screen, so presenting the
-    next one only pushes it into a queue that is already full: the blit then
-    blocks on a back buffer that is not free, and since the blit and DXVA
-    decoding share the D3D11 device, the decoder is dragged down with it. That
-    is the whole 0.3.88-0.3.92 chain, measured in a Remote Desktop session at
-    full screen — 149 timeouts, the blit reaching 250 ms, one Present of
-    2672 ms, and the decoder collapsing behind it. On a physical console the
-    same build never times out once, so this path must stay inert there.
-
-    Backing off trades rate for evenness. The maximum is a floor of five frames
-    a second: low enough to be worth having, high enough that a genuinely dead
-    display still looks wrong rather than quietly slow.
-
-    Recovery is governed by a quiet period rather than by successful waits, and
-    0.3.93 got that wrong in a way its own logs exposed. Decaying on every
-    signal looks symmetric but is not: timeouts were about three per cent of
-    iterations even while the display was visibly failing, so roughly thirty
-    successes followed each one and removed far more than it had added. The
-    interval reached 135 ms once and then sat at zero through another
-    seventy-six timeouts. Elapsed time is the honest measure of whether a
-    display has recovered; a count of signals is not. }
-  PRESENT_BACKOFF_STEP_MS = 25;
-  PRESENT_BACKOFF_RECOVERY_MS = 10;
-  PRESENT_BACKOFF_MAXIMUM_MS = 200;
+    One second is long enough that the object does the pacing, and short
+    enough that a surface which has silently gone away still gets a present to
+    recover on. }
+  FRAME_LATENCY_WAIT_TIMEOUT_MS = 1000;
 
 
 constructor TWindowsD3D11VideoPresenterThread.Create(
@@ -240,88 +182,6 @@ begin
     CloseHandle(FStopEvent);
   DoneCriticalSection(FLock);
   inherited Destroy;
-end;
-
-function NextPresentInterval(ACurrentMilliseconds: QWord; ATimedOut: Boolean;
-  AMillisecondsSinceTimeout, ARequiredQuietMilliseconds: QWord): QWord;
-var
-  Step: QWord;
-begin
-  if ATimedOut then
-  begin
-    if ACurrentMilliseconds + PRESENT_BACKOFF_STEP_MS >
-      PRESENT_BACKOFF_MAXIMUM_MS then
-      Result := PRESENT_BACKOFF_MAXIMUM_MS
-    else
-      Result := ACurrentMilliseconds + PRESENT_BACKOFF_STEP_MS;
-    Exit;
-  end;
-  { A signal on its own proves nothing: they arrive by the dozen between
-    timeouts even while the display is failing. Only a stretch of wall-clock
-    time with no timeout at all is evidence that it has recovered. }
-  if AMillisecondsSinceTimeout < ARequiredQuietMilliseconds then
-    Exit(ACurrentMilliseconds);
-  Step := ACurrentMilliseconds div PRESENT_RECOVERY_FRACTION;
-  if Step < PRESENT_BACKOFF_RECOVERY_MS then
-    Step := PRESENT_BACKOFF_RECOVERY_MS;
-  if ACurrentMilliseconds > Step then
-    Result := ACurrentMilliseconds - Step
-  else
-    Result := 0;
-end;
-
-procedure UpdatePresentPacing(var AIntervalMilliseconds: QWord;
-  var ALastTimeoutTick: QWord; var AFailingIntervalMilliseconds: QWord;
-  ATimedOut: Boolean; ANowTick: QWord);
-var
-  PreviousMilliseconds: QWord;
-  QuietMilliseconds: QWord;
-  RequiredQuietMilliseconds: QWord;
-begin
-  if ATimedOut then
-  begin
-    { This interval was not enough. Keep the worst such level seen, not the
-      latest: a timeout at 80 ms after the pacing has decayed says nothing
-      about the 190 ms that a heavy drag needed, and overwriting the memory
-      with the smaller number destroys it exactly when re-entry needs it. }
-    if AIntervalMilliseconds > AFailingIntervalMilliseconds then
-      AFailingIntervalMilliseconds := AIntervalMilliseconds;
-    ALastTimeoutTick := ANowTick;
-    AIntervalMilliseconds :=
-      NextPresentInterval(AIntervalMilliseconds, True, 0, 0);
-    { Re-entry is where 0.3.96 hurt the decoder. Climbing back from a released
-      interval at 25 ms a timeout takes six of them to reach a useful level,
-      and its log shows the price: every overflow burst falls in the twelve
-      seconds during which the pacing was grinding along the boundary at 95,
-      90, 80, 70 ms. Going straight back to the level already known to work
-      makes crossing the wall cost one crossing instead of a series. }
-    if AIntervalMilliseconds < AFailingIntervalMilliseconds then
-      AIntervalMilliseconds := AFailingIntervalMilliseconds;
-    if AIntervalMilliseconds > PRESENT_BACKOFF_MAXIMUM_MS then
-      AIntervalMilliseconds := PRESENT_BACKOFF_MAXIMUM_MS;
-    Exit;
-  end;
-  if ALastTimeoutTick = 0 then
-    QuietMilliseconds := PRESENT_RECOVERY_QUIET_MS
-  else if ANowTick >= ALastTimeoutTick then
-    QuietMilliseconds := ANowTick - ALastTimeoutTick
-  else
-    QuietMilliseconds := 0;
-  if AIntervalMilliseconds > AFailingIntervalMilliseconds then
-    RequiredQuietMilliseconds := PRESENT_RECOVERY_QUIET_MS
-  else
-    RequiredQuietMilliseconds := PRESENT_CAUTIOUS_QUIET_MS;
-  PreviousMilliseconds := AIntervalMilliseconds;
-  AIntervalMilliseconds := NextPresentInterval(AIntervalMilliseconds, False,
-    QuietMilliseconds, RequiredQuietMilliseconds);
-  { Only a step actually taken restarts the clock. Restarting it on every
-    signal makes the quiet second unreachable, because signals arrive far more
-    often than one a second: the pacing then never comes back down and the
-    picture stays at five frames a second until the window is recreated. That
-    is what 0.3.94 did, and its own Remote Desktop log showed the interval
-    pinned at 200 ms through forty seconds without a single timeout. }
-  if AIntervalMilliseconds <> PreviousMilliseconds then
-    ALastTimeoutTick := ANowTick;
 end;
 
 function TWindowsD3D11VideoPresenterWorker.QueueBgra(
@@ -447,11 +307,6 @@ var
   PreviousPresenterResizeCount: QWord;
   QueuedAt: QWord;
   QueueAge: QWord;
-  ElapsedSincePresent: QWord;
-  LastPresentTick: QWord;
-  FailingIntervalMilliseconds: QWord;
-  LastTimeoutTick: QWord;
-  PresentIntervalMilliseconds: QWord;
   ResizePending: Boolean;
   Stride: Cardinal;
   Surface: IDecodedVideoFrameSurface;
@@ -468,10 +323,6 @@ begin
   LastStride := 0;
   CumulativeResizeCount := 0;
   PreviousPresenterResizeCount := 0;
-  LastPresentTick := 0;
-  FailingIntervalMilliseconds := 0;
-  LastTimeoutTick := 0;
-  PresentIntervalMilliseconds := 0;
   try
     Handles[0] := FStopEvent;
     Handles[1] := FWakeEvent;
@@ -502,15 +353,6 @@ begin
         PreviousPresenterResizeCount := 0;
         { A new swap chain has shown nothing yet, so it has earned neither the
           restraint nor the benefit of the doubt. Start it clean. }
-        PresentIntervalMilliseconds := 0;
-        LastTimeoutTick := 0;
-        FailingIntervalMilliseconds := 0;
-        EnterCriticalSection(FLock);
-        try
-          FStatistics.PresentIntervalMilliseconds := 0;
-        finally
-          LeaveCriticalSection(FLock);
-        end;
       end;
 
       { Border-style changes can destroy the child HWND before the UI thread
@@ -537,55 +379,20 @@ begin
           Break;
         if WaitResult = WAIT_TIMEOUT then
         begin
-          UpdatePresentPacing(PresentIntervalMilliseconds, LastTimeoutTick,
-            FailingIntervalMilliseconds, True, GetTickCount64);
+          { A whole second without the display retiring anything. Present
+            regardless, so a surface that has silently gone away still gets a
+            chance to come back. This one blit may block, which is the price
+            of proving liveness and is rare by construction. }
           EnterCriticalSection(FLock);
           try
             Inc(FStatistics.FrameLatencyWaitTimeouts);
-            FStatistics.PresentIntervalMilliseconds :=
-              PresentIntervalMilliseconds;
-            if PresentIntervalMilliseconds >
-              FStatistics.MaximumPresentIntervalMilliseconds then
-              FStatistics.MaximumPresentIntervalMilliseconds :=
-                PresentIntervalMilliseconds;
           finally
             LeaveCriticalSection(FLock);
           end;
         end
-        else if WaitResult = WAIT_OBJECT_0 + 1 then
-        begin
-          { The display retired a frame within its budget, so give some of the
-            rate back. }
-          UpdatePresentPacing(PresentIntervalMilliseconds, LastTimeoutTick,
-            FailingIntervalMilliseconds, False, GetTickCount64);
-          EnterCriticalSection(FLock);
-          try
-            FStatistics.PresentIntervalMilliseconds :=
-              PresentIntervalMilliseconds;
-          finally
-            LeaveCriticalSection(FLock);
-          end;
-        end
-        else
+        else if WaitResult <> WAIT_OBJECT_0 + 1 then
           raise EWindowsD3D11VideoPresenter.CreateFmt(
             'DXGI frame-latency wait failed: %d', [WaitResult]);
-      end;
-
-      { Hold the cadence the display has shown it can sustain. Frames arriving
-        during the pause replace each other in the mailbox below, so what gets
-        shown afterwards is the newest one rather than the one that happened to
-        be waiting when the pause began — the picture is slower, not staler.
-        The wait is on the stop event so shutdown stays immediate. }
-      if PresentIntervalMilliseconds > 0 then
-      begin
-        ElapsedSincePresent := GetTickCount64 - LastPresentTick;
-        if ElapsedSincePresent < PresentIntervalMilliseconds then
-        begin
-          WaitResult := WaitForSingleObject(FStopEvent,
-            DWORD(PresentIntervalMilliseconds - ElapsedSincePresent));
-          if WaitResult = WAIT_OBJECT_0 then
-            Break;
-        end;
       end;
 
       Surface := nil;
@@ -645,7 +452,6 @@ begin
         try
           Inc(FStatistics.FramesPresented);
           FStatistics.OccludedPresents := Presenter.OccludedPresentCount;
-          LastPresentTick := GetTickCount64;
           FStatistics.InputWidth := Presenter.InputWidth;
           FStatistics.InputHeight := Presenter.InputHeight;
           FStatistics.OutputWidth := Presenter.OutputWidth;

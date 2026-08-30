@@ -73,12 +73,6 @@ var
   Device: ID3D11Device;
   FeatureLevel: TD3DFeatureLevel;
   Frame: TBytes;
-  Clock: QWord;
-  InnerIndex: Integer;
-  Failing: QWord;
-  LastTimeout: QWord;
-  Interval: QWord;
-  PacingCeiling: QWord;
   CappedHeight: Cardinal;
   CappedWidth: Cardinal;
   Index: SizeInt;
@@ -138,149 +132,6 @@ begin
       raise Exception.Create('An unknown source size did not leave the ' +
         'client area untouched');
     WriteLn('LetsAssist D3D11 presentation sizing cap: OK');
-
-    { Presentation pacing. A display that keeps up must never be slowed: this
-      is the guarantee that protects the console configuration, where the same
-      build never records a single latency timeout. }
-    if NextPresentInterval(0, False, 5000, PRESENT_RECOVERY_QUIET_MS) <> 0 then
-      raise Exception.Create('A healthy display was given a pacing interval');
-    { Back-off has to actually rise, and stop at the five-frames-a-second
-      floor rather than growing without bound. }
-    Interval := 0;
-    for Index := 1 to 100 do
-      Interval := NextPresentInterval(Interval, True, 0, 0);
-    if Interval = 0 then
-      raise Exception.Create('Repeated latency timeouts did not slow ' +
-        'presentation at all');
-    if Interval > 250 then
-      raise Exception.CreateFmt('Pacing ran away to %d ms instead of ' +
-        'stopping at a sane floor', [Interval]);
-    PacingCeiling := Interval;
-    { The regression the first RDP run exposed. Latency timeouts were only
-      about three per cent of iterations even while the display was visibly
-      failing, so decaying on every successful wait let roughly thirty
-      successes erase each timeout: the interval reached 135 ms once and then
-      sat at zero through another seventy-six timeouts. Recovery must survive
-      that ratio, so replay it — one timeout, then thirty successes with no
-      quiet second between them, repeated — and require that the restraint
-      holds. }
-    Interval := 0;
-    for Index := 1 to 20 do
-    begin
-      Interval := NextPresentInterval(Interval, True, 0, 0);
-      for InnerIndex := 1 to 30 do
-        Interval := NextPresentInterval(Interval, False, 40, PRESENT_RECOVERY_QUIET_MS);
-    end;
-    if Interval < PacingCeiling then
-      raise Exception.CreateFmt('Pacing decayed to %d ms under a realistic ' +
-        'timeout-to-signal ratio instead of holding at %d',
-        [Interval, PacingCeiling]);
-    { It must still release once the display is genuinely quiet, or one bad
-      patch would slow the session permanently. }
-    Interval := PacingCeiling;
-    for Index := 1 to 100 do
-      Interval := NextPresentInterval(Interval, False,
-        PRESENT_CAUTIOUS_QUIET_MS, PRESENT_CAUTIOUS_QUIET_MS);
-    if Interval <> 0 then
-      raise Exception.CreateFmt('Pacing settled at %d ms instead of ' +
-        'releasing after a genuinely quiet display', [Interval]);
-    { And a quiet stretch shorter than the threshold must buy back nothing. }
-    if NextPresentInterval(100, False, PRESENT_RECOVERY_QUIET_MS - 1,
-      PRESENT_RECOVERY_QUIET_MS) <> 100 then
-      raise Exception.Create('Pacing recovered on a quiet period shorter ' +
-        'than the threshold');
-    { The bookkeeping, over a virtual clock, because 0.3.94 shipped with this
-      arithmetic correct and its caller wrong: the quiet timer restarted on
-      every successful signal, so the quiet second was never reached and the
-      pacing never came back down. Its own Remote Desktop log showed the
-      interval pinned at 200 ms through forty seconds without a timeout, and
-      only a window recreation cleared it. A test that knew only the
-      arithmetic could not see that, so drive the shared routine instead. }
-    Interval := 0;
-    LastTimeout := 0;
-    Failing := 0;
-    Clock := 0;
-    { A failing display: one timeout every 300 ms, signals every 50 ms
-      between. The pacing must climb and stay up. }
-    for Index := 1 to 400 do
-    begin
-      Inc(Clock, 50);
-      UpdatePresentPacing(Interval, LastTimeout, Failing,
-        (Index mod 6) = 0, Clock);
-    end;
-    if Interval < PacingCeiling then
-      raise Exception.CreateFmt('Pacing fell to %d ms while the display was ' +
-        'still timing out every 300 ms', [Interval]);
-    { Now the display recovers: signals only, no timeouts. The pacing has to
-      come all the way back down, or one bad patch would hold the picture at
-      five frames a second for the rest of the session. }
-    for Index := 1 to 2000 do
-    begin
-      Inc(Clock, 50);
-      UpdatePresentPacing(Interval, LastTimeout, Failing, False, Clock);
-    end;
-    if Interval <> 0 then
-      raise Exception.CreateFmt('Pacing stayed at %d ms through a hundred ' +
-        'seconds without a single timeout', [Interval]);
-    { The oscillation 0.3.95 produced, and the reason for remembering where
-      the display failed. Push the pacing to its ceiling, then give it a calm
-      stretch: with recovery blind to the failure point it walked all the way
-      back to zero during exactly such a lull, rediscovered the wall when the
-      load returned, and cost the decoder another burst of overflow and key
-      frames each time — the session swung between five and nineteen frames a
-      second. Below the failure point every step must now cost five clean
-      seconds, so thirty seconds of calm sheds some rate without abandoning
-      the level that was working. }
-    Interval := 0;
-    LastTimeout := 0;
-    Failing := 0;
-    Clock := 0;
-    for Index := 1 to 200 do
-    begin
-      Inc(Clock, 50);
-      UpdatePresentPacing(Interval, LastTimeout, Failing,
-        (Index mod 4) = 0, Clock);
-    end;
-    if Interval <> PacingCeiling then
-      raise Exception.CreateFmt('Sustained timeouts settled at %d ms instead ' +
-        'of the %d ms ceiling', [Interval, PacingCeiling]);
-    { Recovery has to be quick enough to be usable. 0.3.96 took forty seconds
-      without a single timeout to come down from 190 ms to 110, so a drag that
-      began after any earlier burst felt unusably slow for its first minute.
-      Fifteen seconds of calm must now leave the picture well clear of the
-      floor. }
-    for Index := 1 to 300 do
-    begin
-      Inc(Clock, 50);
-      UpdatePresentPacing(Interval, LastTimeout, Failing, False, Clock);
-    end;
-    if Interval > 100 then
-      raise Exception.CreateFmt('Fifteen seconds of calm only brought pacing ' +
-        'from %d to %d ms, which is the crawl that made 0.3.96 feel stuck',
-        [PacingCeiling, Interval]);
-    { It must still release completely, or a single bad patch would hold the
-      picture down for the rest of the session. }
-    for Index := 1 to 12000 do
-    begin
-      Inc(Clock, 50);
-      UpdatePresentPacing(Interval, LastTimeout, Failing, False, Clock);
-    end;
-    if Interval <> 0 then
-      raise Exception.CreateFmt('Pacing stayed at %d ms through ten minutes ' +
-        'without a single timeout', [Interval]);
-    { And the other half of the bargain: quick recovery is only affordable if
-      re-entry is cheap. From fully released, one timeout must restore the
-      protection already known to be needed, instead of climbing 25 ms at a
-      time while the decoder pays for every crossing. }
-    Inc(Clock, 50);
-    UpdatePresentPacing(Interval, LastTimeout, Failing, True, Clock);
-    if Interval < PacingCeiling then
-      raise Exception.CreateFmt('One timeout after release restored only ' +
-        '%d ms, not the %d ms the display had already been shown to need',
-        [Interval, PacingCeiling]);
-    WriteLn(Format('LetsAssist D3D11 presentation pacing: OK ' +
-      '(inert when healthy, ceiling %d ms, holds under a 30:1 signal ratio, ' +
-      'guards the failure point, releases in the end)', [PacingCeiling]));
 
     Presenter := TWindowsD3D11VideoPresenter.Create;
     if Presenter.PresentLastFrame(WindowHandle) then
@@ -385,12 +236,13 @@ begin
       if WorkerStatistics.FramesReplaced = 0 then
         raise Exception.Create('Presenter worker did not replace stale work');
       { A real swap chain on this machine retires frames, so the worker must
-        have left the pacing alone. If this fires, the back-off is triggering
-        on a healthy display and the console configuration is at risk. }
-      if WorkerStatistics.MaximumPresentIntervalMilliseconds <> 0 then
-        raise Exception.CreateFmt('Presenter worker paced a healthy display ' +
-          'down to %d ms',
-          [WorkerStatistics.MaximumPresentIntervalMilliseconds]);
+        never have had to fall back on its liveness bound. If this fires, the
+        frame-latency object is not doing the pacing and presentation is being
+        forced through instead. }
+      if WorkerStatistics.FrameLatencyWaitTimeouts <> 0 then
+        raise Exception.CreateFmt('Presenter worker timed out %d times ' +
+          'waiting on a healthy swap chain',
+          [WorkerStatistics.FrameLatencyWaitTimeouts]);
       WriteLn(Format('LetsAssist frame-latency presenter worker test: OK ' +
         '(queued/presented/replaced %d/%d/%d, max queue age %d ms)',
         [WorkerStatistics.FramesQueued, WorkerStatistics.FramesPresented,

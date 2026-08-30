@@ -532,7 +532,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    Run it both ways if you can, once with rebinds and once without, since the
    two have never yet been varied independently.
 
-53. For `0.3.97`, capture the scaling measurement. Connect, then in the
+53. For `0.3.98`, capture the scaling measurement. Connect, then in the
    assistant log collect the `Assistant scaling:` line **in the windowed state
    and again in full screen** — the same drag in both, at least two five-second
    samples each. The line reads:
@@ -555,39 +555,33 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    session means a real GPU is present, which makes lost acceleration more
    interesting than absent hardware.
 
-   From `0.3.97` the output is capped at the source resolution, so a
+   From `0.3.98` the output is capped at the source resolution, so a
    full-screen line should now read `2304x1440 -> 2304x1389` rather than
    `-> 4040x2436`, and the blit time should fall from the 250 ms measured in
    0.3.91 to the windowed order of magnitude. The windowed line must be
    unchanged: if a windowed drag has become worse, the cap is firing where it
    should not.
 
-54. For `0.3.97`, check the presentation pacing in both configurations, since
-   the console guarantee matters more than the Remote Desktop improvement.
+54. For `0.3.98`, check that the frame-latency object is doing the pacing and
+   nothing else is.
 
-   **Console first.** Run a normal session with several full-screen toggles.
-   In the assistant log `present pacing` must read `0 ms (max 0)` for the whole
-   session: pacing is meant to be completely inert where the display keeps up,
-   and any non-zero maximum here is a regression against the priority
-   configuration.
+   **Console first.** `latency waits timed out` must stay at `0` for the whole
+   session. On a healthy display the object always signals, so any timeout at
+   all means presentation is being forced through a bound that should never be
+   reached.
 
    **Then Remote Desktop, full screen.** Drag continuously for 30 seconds or
-   more. `present pacing` is now expected to rise — that is the mechanism
-   working — and the picture should be **slower but even**, without the stutter
-   and blockiness of 0.3.92. Watch `latency waits timed out` still climbing
-   while `video processor` stops reaching hundreds of milliseconds, and check
-   that the assistant decoder stops overflowing: `overflow drops` and
-   `key-frame requests` should fall far below the 52 and 15 of 0.3.92.
+   more. The picture should now run at whatever the session can genuinely
+   sustain rather than at a throttled rate: compare `displayed` against
+   `decoded` and expect them much closer than the 1414 of 3073 that 0.3.97
+   produced. `latency waits timed out` should stay low — one every few seconds
+   at most, since it is now a one-second liveness bound rather than a policy.
 
-   A pacing value that pins at its 200 ms ceiling and stays there means the
-   display cannot sustain even five frames a second, which is information
-   about the link rather than a fault in the pacing.
-
-   From `0.3.97`, watch that `present pacing` **holds** while
-   `latency waits timed out` is still climbing. In 0.3.93 it reached 135 ms
-   once and then read zero through another seventy-six timeouts, which is the
-   failure this version corrects; a non-zero maximum with a zero current value
-   during an active bad patch means the restraint is decaying away again.
+   The counters to watch for regression are the decoder's: `overflow drops`
+   and `key-frame requests` must not return to the 52 and 15 of 0.3.92. If
+   they do, waiting on the object is not keeping the blit off the shared
+   device after all, and the next thing to try is giving the presenter its own
+   D3D11 device so a slow display cannot stall decoding at all.
 
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
