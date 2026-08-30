@@ -16,4 +16,4 @@ if ($LASTEXITCODE -ne 0) {
 }
 & "$PSScriptRoot\build-app.ps1"
 
-Write-Host 'LetsAssist 0.3.112 build: OK'
+Write-Host 'LetsAssist 0.3.113 build: OK'

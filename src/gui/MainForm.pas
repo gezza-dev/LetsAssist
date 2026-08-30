@@ -689,7 +689,7 @@ begin
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
       'LetsAssist ' + LETSASSIST_VERSION +
-      ' ready; the local nonce and capabilities survive a listener stop');
+      ' ready; a stale idle event no longer cancels the operator''s request');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -1942,6 +1942,7 @@ const
   );
 var
   AuthenticationFailureCount: Cardinal;
+  CurrentSessionState: TSessionState;
   PreviousState: TSessionState;
   UiEvent: TUiEvent;
   WasReady: Boolean;
@@ -1989,7 +1990,15 @@ begin
             else if FSessionRole = urAssistant then
               RecordSecurityEvent(saeAssistantAuthenticated);
           end;
-          if UiEvent.SessionState = ssIdle then
+          { Clearing the role on any idle event left the assistant with no
+            role at all: connecting reports the abandoned listener as idle,
+            that event is drained after the operator's request has moved the
+            session on, and nothing then started when the session became
+            ready - a connection that authenticated and did nothing. }
+          CurrentSessionState := ssIdle;
+          if Assigned(FSession) then
+            CurrentSessionState := FSession.State;
+          if SessionIdleIsFinal(UiEvent.SessionState, CurrentSessionState) then
           begin
             FSessionRole := urNone;
             FConsentExpiryTick := 0;
@@ -3386,6 +3395,17 @@ begin
       'usa per ora l''indirizzo del computer remoto');
     Log(llWarning, 'A nine-digit identity was entered but no rendezvous ' +
       'service exists yet to resolve it into an address');
+    Exit;
+  end;
+  { Pressing Connect during a session used to tear that session down from the
+    user interface thread and start another one, while the transport was still
+    delivering into it. The operator has to end the session deliberately. }
+  if Assigned(FSession) and (FSession.State in [ssConnecting, ssNegotiating,
+    ssAwaitingPassword, ssAuthenticating, ssAwaitingConsent, ssReady,
+    ssDisconnecting]) then
+  begin
+    UpdateShellStatus('Sessione gia'' in corso: disconnetti prima di ' +
+      'connetterti a un altro computer');
     Exit;
   end;
   try

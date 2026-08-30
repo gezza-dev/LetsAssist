@@ -402,6 +402,23 @@ end;
   empty capability set and send no nonce, so the peer had nothing to agree a
   codec against, and whether it happened at all depended on which thread ran
   first. }
+{ Connecting stops the listener first, and the transport reports that stop as
+  an idle state. The event reaches the user interface after the operator's
+  request has already moved the session on, and acting on it there undid the
+  request: the assistant lost the role the button press had set, so nothing
+  started when the session became ready. }
+procedure TestStaleIdleEventIsRecognised;
+begin
+  Check(SessionIdleIsFinal(ssIdle, ssIdle),
+    'A session that is idle now was not treated as ended');
+  Check(not SessionIdleIsFinal(ssIdle, ssConnecting),
+    'An idle event was treated as final while the session was connecting');
+  Check(not SessionIdleIsFinal(ssIdle, ssReady),
+    'An idle event was treated as final while the session was ready');
+  Check(not SessionIdleIsFinal(ssListening, ssIdle),
+    'A state event that was not idle was treated as a session ending');
+end;
+
 procedure TestAbandonedListenerDoesNotWipeNegotiation;
 const
   TEMPORARY_PASSWORD = 'a1b2c3d4';
@@ -1091,6 +1108,7 @@ begin
     TestUnavailableCapabilityGates;
     TestReceiverStopListening;
     TestAbandonedListenerDoesNotWipeNegotiation;
+    TestStaleIdleEventIsRecognised;
     WriteLn('LetsAssist authenticated session tests: OK');
   except
     on E: Exception do

@@ -169,6 +169,17 @@ type
     procedure TransportDataReceived(const AData: TBytes);
   end;
 
+{ True when a state event reporting an idle session is the session actually
+  ending, rather than one that has already been overtaken.
+
+  Connecting stops whatever the transport was doing first - a listener the
+  operator abandoned in order to connect, or a session being replaced - and
+  the transport reports that as idle. The event reaches the user interface
+  after the operator's request has already moved the session on, so acting on
+  it undoes the request. Compare the event against where the session is now. }
+function SessionIdleIsFinal(AEventState,
+  ACurrentState: TSessionState): Boolean;
+
 function SessionStateName(AState: TSessionState): string;
 
 implementation
@@ -1267,6 +1278,12 @@ end;
 function TSessionController.AuthenticationRetryDelayMs: QWord;
 begin
   Result := FAuthenticationThrottle.RemainingDelayMs(GetTickCount64);
+end;
+
+function SessionIdleIsFinal(AEventState,
+  ACurrentState: TSessionState): Boolean;
+begin
+  Result := (AEventState = ssIdle) and (ACurrentState = ssIdle);
 end;
 
 function SessionStateName(AState: TSessionState): string;
