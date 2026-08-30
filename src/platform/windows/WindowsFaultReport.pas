@@ -31,6 +31,16 @@ procedure InstallWindowsFaultReport(ALogger: ILogger);
 { The address, and the module it falls inside if it falls inside one. }
 function DescribeFaultLocation(AAddress: Pointer): string;
 
+{ True when another copy of this application is already running for this
+  logged-on user.
+
+  Two copies is never right: they fight over the listening port, and a stale
+  one keeps its own "remote control active" strip on screen, which is
+  indistinguishable from the live one failing to take it down. That confusion
+  has already cost a test round, so it is reported at startup rather than
+  worked out afterwards from what is on screen. }
+function AnotherInstanceIsRunning: Boolean;
+
 implementation
 
 uses
@@ -54,7 +64,11 @@ function GetModuleHandleExW(AFlags: DWORD; AModuleName: LPCWSTR;
   out AModule: HMODULE): BOOL; stdcall; external 'kernel32'
   name 'GetModuleHandleExW';
 
+function CreateMutexW(AAttributes: Pointer; AInitialOwner: BOOL;
+  AName: LPCWSTR): HANDLE; stdcall; external 'kernel32' name 'CreateMutexW';
+
 var
+  InstanceMutex: HANDLE = 0;
   FaultLogger: ILogger = nil;
   PreviousFilter: TTopLevelExceptionFilter = nil;
   FilterInstalled: Boolean = False;
@@ -119,6 +133,22 @@ begin
   end;
   if Assigned(PreviousFilter) then
     Result := PreviousFilter(AInfo);
+end;
+
+function AnotherInstanceIsRunning: Boolean;
+const
+  { Local to the logon session: two users each running their own copy is
+    normal, two copies for one user is not. }
+  INSTANCE_MUTEX_NAME = 'Local\LetsAssist-single-instance';
+begin
+  Result := False;
+  if InstanceMutex <> 0 then
+    Exit;
+  InstanceMutex := CreateMutexW(nil, False,
+    PWideChar(WideString(INSTANCE_MUTEX_NAME)));
+  if InstanceMutex = 0 then
+    Exit;
+  Result := GetLastError = ERROR_ALREADY_EXISTS;
 end;
 
 procedure InstallWindowsFaultReport(ALogger: ILogger);

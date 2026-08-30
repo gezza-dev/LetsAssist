@@ -88,6 +88,7 @@ end;
 
 var
   CursorHandle: HCURSOR;
+  Indicator: TWindowsSessionIndicator;
   HotspotX: Integer;
   HotspotY: Integer;
   PositionX: Integer;
@@ -135,6 +136,34 @@ begin
     CreateCaptureRegion(-1920, 0, 1920, 1080), Visible,
     NormalizedX, NormalizedY);
   Check(not Visible, 'Cursor outside selected monitor was reported visible');
+  { The strip that tells the assisted person someone is watching has stayed on
+    screen after a session ended. Whatever else is wrong, this is the piece it
+    all rests on: Windows must agree the window is gone, not merely the object
+    that owns it. }
+  Indicator := TWindowsSessionIndicator.Create;
+  try
+    Check(not IsWindowVisible(Indicator.Handle),
+      'The session indicator was on screen before it was shown');
+    Indicator.Show(True);
+    Check(IsWindowVisible(Indicator.Handle),
+      'The session indicator did not appear when the session became ready');
+    Indicator.Hide;
+    Check(not IsWindowVisible(Indicator.Handle),
+      'The session indicator stayed on screen after the session ended');
+    { Shown and hidden repeatedly, because the timer does exactly that for as
+      long as a session lasts and the last call is the one that matters. }
+    Indicator.Show(True);
+    Indicator.Show(False);
+    Indicator.Show(True);
+    Indicator.Hide;
+    Indicator.Hide;
+    Check(not IsWindowVisible(Indicator.Handle),
+      'The session indicator survived being hidden after repeated shows');
+  finally
+    Indicator.Free;
+  end;
+  WriteLn('LetsAssist session indicator visibility: OK');
+
   CalculateSessionIndicatorPosition(1920, 360, 8, PositionX, PositionY);
   Check((PositionX = 780) and (PositionY = 8),
     'Session indicator centering failed');

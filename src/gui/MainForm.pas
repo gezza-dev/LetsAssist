@@ -582,6 +582,10 @@ begin
   { And one layer below that: a structured exception no handler claimed, which
     is what the assisted peer has been dying of past all the others. }
   InstallWindowsFaultReport(FCrashLogger);
+  if AnotherInstanceIsRunning then
+    Log(llWarning, 'Another copy of LetsAssist is already running for this ' +
+      'user; they will fight over the listening port and a stale one keeps ' +
+      'its own session indicator on screen');
   FRemoteCursorOverlay := TWindowsRemoteCursorOverlay.Create;
   FAutomaticListening := True;
   FNextAutomaticListenTick := 0;
@@ -698,7 +702,7 @@ begin
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
       'LetsAssist ' + LETSASSIST_VERSION +
-      ' ready; listening resumes when a session ends');
+      ' ready; a second copy of the application says so');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',

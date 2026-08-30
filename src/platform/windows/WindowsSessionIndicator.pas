@@ -23,6 +23,11 @@ type
     procedure Hide;
     procedure Show(AControlActive: Boolean);
     property CaptureExcluded: Boolean read FCaptureExcluded;
+    { The window itself, so a test can ask Windows whether it is on screen
+      rather than asking this object whether it believes it is. The strip has
+      outlived a session more than once, and Visible below is exactly the
+      belief that would be wrong in that case. }
+    property Handle: HWND read FHandle;
     property Visible: Boolean read FVisible;
   end;
 
