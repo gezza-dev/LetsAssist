@@ -14,6 +14,7 @@ $protocolUnits = Join-Path $projectRoot 'src\protocol'
 $sessionUnits = Join-Path $projectRoot 'src\session'
 $securityUnits = Join-Path $projectRoot 'src\security'
 $videoUnits = Join-Path $projectRoot 'src\video'
+$windowsUnits = Join-Path $projectRoot 'src\platform\windows'
 
 if (-not (Test-Path -LiteralPath $fpc -PathType Leaf)) {
     throw "Free Pascal compiler not found: $fpc"
@@ -29,13 +30,15 @@ foreach ($testName in @(
     'ProcessMetricsTests',
     'IdentityStoreTests',
     'ClipboardSecurityTests',
-    'LastResortLogTests'
+    'LastResortLogTests',
+    'WindowsFaultReportTests'
 )) {
     & $fpc `
         '-B' `
         '-Mobjfpc' `
         '-Sh' `
         "-Fu$captureUnits" `
+        "-Fu$windowsUnits" `
         "-Fu$commonUnits" `
         "-Fu$inputUnits" `
         "-Fu$protocolUnits" `

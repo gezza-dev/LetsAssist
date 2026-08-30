@@ -7,6 +7,7 @@ interface
 uses
   Classes,
   Controls,
+  LetsAssistCrypto,
   Forms,
   Graphics,
   StdCtrls,
@@ -27,6 +28,7 @@ type
   private
     FCancelButton: TButton;
     FConfirmButton: TButton;
+    FHintLabel: TLabel;
     FPasswordEdit: TEdit;
     FPromptLabel: TLabel;
     procedure CancelClicked(ASender: TObject);
@@ -44,7 +46,7 @@ type
   authenticated, so the person can see they are answering the machine they
   meant to reach. }
 function AskTemporaryPassword(AOwnerForm: TCustomForm;
-  const APeerName: string): string;
+  const APeerName: string; const APreviousProblem: string = ''): string;
 
 implementation
 
@@ -62,7 +64,7 @@ begin
   BorderStyle := bsDialog;
   Position := poDesigned;
   ClientWidth := 460;
-  ClientHeight := 210;
+  ClientHeight := 250;
   Caption := 'Password temporanea';
 
   FPromptLabel := TLabel.Create(Self);
@@ -84,6 +86,17 @@ begin
   FPasswordEdit.PasswordChar := #0;
   FPasswordEdit.OnChange := @PasswordChanged;
   FPasswordEdit.OnKeyDown := @PromptKeyDown;
+
+  { The rule is stated where it is needed rather than discovered by being
+    refused. Without it the window accepted anything, closed, and left the
+    session waiting for a password that had already been rejected. }
+  FHintLabel := TLabel.Create(Self);
+  FHintLabel.Parent := Self;
+  FHintLabel.Left := 24;
+  FHintLabel.Top := 130;
+  FHintLabel.Width := ClientWidth - 48;
+  FHintLabel.WordWrap := True;
+  FHintLabel.Font.Height := PROMPT_FONT_HEIGHT;
 
   FConfirmButton := TButton.Create(Self);
   FConfirmButton.Parent := Self;
@@ -107,6 +120,7 @@ begin
   FCancelButton.OnClick := @CancelClicked;
 
   ActiveControl := FPasswordEdit;
+  PasswordChanged(nil);
 end;
 
 function TPasswordPromptForm.Password: string;
@@ -115,10 +129,26 @@ begin
 end;
 
 procedure TPasswordPromptForm.PasswordChanged(ASender: TObject);
+var
+  Fault: TTemporaryPasswordFault;
 begin
-  { An empty password cannot be sent, so the button says so rather than
-    letting a click fail. }
-  FConfirmButton.Enabled := Trim(FPasswordEdit.Text) <> '';
+  { The same rule the session applies, asked here so a mistyped code cannot
+    reach it. The hint stays quiet while the field is still being filled in -
+    there is nothing wrong with a password that is merely unfinished. }
+  Fault := CheckTemporaryPassword(FPasswordEdit.Text);
+  FConfirmButton.Enabled := Fault = tpfNone;
+  case Fault of
+    tpfAlphabet:
+      FHintLabel.Caption :=
+        'Sono ammesse solo lettere minuscole e cifre, la lettera l esclusa.';
+    tpfLength:
+      if Length(Trim(FPasswordEdit.Text)) > TEMPORARY_PASSWORD_LENGTH then
+        FHintLabel.Caption := 'La password e'' di 8 caratteri.'
+      else
+        FHintLabel.Caption := '';
+  else
+    FHintLabel.Caption := '';
+  end;
 end;
 
 procedure TPasswordPromptForm.PromptKeyDown(ASender: TObject; var AKey: Word;
@@ -142,13 +172,15 @@ begin
 end;
 
 function AskTemporaryPassword(AOwnerForm: TCustomForm;
-  const APeerName: string): string;
+  const APeerName, APreviousProblem: string): string;
 var
   Prompt: TPasswordPromptForm;
 begin
   Result := '';
   Prompt := TPasswordPromptForm.CreateNew(AOwnerForm);
   try
+    if APreviousProblem <> '' then
+      Prompt.FHintLabel.Caption := APreviousProblem;
     if APeerName <> '' then
       Prompt.FPromptLabel.Caption :=
         'Inserisci la password temporanea di ' + APeerName + '.'

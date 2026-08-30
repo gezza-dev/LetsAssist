@@ -145,6 +145,24 @@ begin
     end;
     Check(InvalidPasswordRejected,
       'Ambiguous lowercase l was accepted in a temporary password');
+    { The dialog that asks for the password enables its button from this, so
+      it has to agree with what the session will accept. A password refused
+      after the window closed used to leave the session waiting for one that
+      would never arrive. }
+    Check(CheckTemporaryPassword(FirstPassword) = tpfNone,
+      'A generated temporary password was not recognised as valid');
+    Check(CheckTemporaryPassword('  ' + FirstPassword + ' ') = tpfNone,
+      'Surrounding blanks made a valid temporary password invalid');
+    Check(CheckTemporaryPassword('') = tpfLength,
+      'An empty temporary password was not reported as the wrong length');
+    Check(CheckTemporaryPassword('abc1234') = tpfLength,
+      'A seven-character temporary password was accepted');
+    Check(CheckTemporaryPassword('abc123456') = tpfLength,
+      'A nine-character temporary password was accepted');
+    Check(CheckTemporaryPassword('ABC12345') = tpfAlphabet,
+      'Upper case was not reported as an alphabet fault');
+    Check(CheckTemporaryPassword('abc1l234') = tpfAlphabet,
+      'Ambiguous lowercase l was not reported as an alphabet fault');
     WriteLn('Pascal 8-character password generation without lowercase l: OK');
     SensitiveText := 'temporary-sensitive-value';
     SecureClearString(SensitiveText);

@@ -119,9 +119,27 @@ type
       ASessionContext: TBytes; out ARequest: TBytes): TOpaqueClientLogin;
   end;
 
+const
+  { Part of the rule, so a dialog can state it rather than discover it. }
+  TEMPORARY_PASSWORD_LENGTH = 8;
+
+type
+  { Why a value is not a temporary password, if it is not one. The rule has to
+    be available to the dialog that asks for the password, not only to the
+    code that sends it: a typo used to get past the dialog and fail where the
+    operator could not see it - the window closed, the reason went to the log,
+    and the session waited for a password that had already been refused. The
+    rule is stated once; the caller chooses the wording. }
+  TTemporaryPasswordFault = (
+    tpfNone,
+    tpfLength,
+    tpfAlphabet
+  );
+
 procedure SecureClearBytes(var AValue: TBytes);
 procedure SecureClearString(var AValue: string);
 function NormalizeDeviceId(const AValue: string): string;
+function CheckTemporaryPassword(const AValue: string): TTemporaryPasswordFault;
 function NormalizeTemporaryPassword(const AValue: string): string;
 
 implementation
@@ -132,7 +150,6 @@ const
   SUPPORT_ID_RANGE = 1000000000;
   SUPPORT_ID_REJECTION_LIMIT = 4000000000;
   TEMPORARY_PASSWORD_ALPHABET = 'abcdefghijkmnopqrstuvwxyz0123456789';
-  TEMPORARY_PASSWORD_LENGTH = 8;
   TEMPORARY_PASSWORD_REJECTION_LIMIT = 245;
 
 function BytesPointer(const AValue: TBytes): PByte;
@@ -439,21 +456,41 @@ begin
     'Could not generate a distinct temporary password');
 end;
 
-function NormalizeTemporaryPassword(const AValue: string): string;
+function CheckTemporaryPassword(const AValue: string): TTemporaryPasswordFault;
 var
   Character: Char;
   Index: SizeInt;
+  Trimmed: string;
+begin
+  Trimmed := Trim(AValue);
+  if Length(Trimmed) <> TEMPORARY_PASSWORD_LENGTH then
+  begin
+    Result := tpfLength;
+    Exit;
+  end;
+  for Index := 1 to Length(Trimmed) do
+  begin
+    Character := Trimmed[Index];
+    if Pos(Character, TEMPORARY_PASSWORD_ALPHABET) = 0 then
+    begin
+      Result := tpfAlphabet;
+      Exit;
+    end;
+  end;
+  Result := tpfNone;
+end;
+
+function NormalizeTemporaryPassword(const AValue: string): string;
 begin
   Result := Trim(AValue);
-  if Length(Result) <> TEMPORARY_PASSWORD_LENGTH then
-    raise ELetsAssistCrypto.Create(
-      'Temporary password must contain exactly 8 characters');
-  for Index := 1 to Length(Result) do
-  begin
-    Character := Result[Index];
-    if Pos(Character, TEMPORARY_PASSWORD_ALPHABET) = 0 then
+  case CheckTemporaryPassword(Result) of
+    tpfLength:
+      raise ELetsAssistCrypto.Create(
+        'Temporary password must contain exactly 8 characters');
+    tpfAlphabet:
       raise ELetsAssistCrypto.Create(
         'Temporary password may contain only lowercase letters and digits, excluding l');
+    tpfNone: ;
   end;
 end;
 

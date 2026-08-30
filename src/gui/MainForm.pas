@@ -32,6 +32,7 @@ uses
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
   LetsAssistVersion,
+  WindowsFaultReport,
   LetsAssistProtocol,
   LetsAssistProcessMetrics,
   LetsAssistSecurityAudit,
@@ -575,6 +576,9 @@ begin
   { Covers what OnException cannot: a worker thread that raises, and a runtime
     error, which is not an exception and has no console to print to here. }
   InstallLastResortLogging(FCrashLogger);
+  { And one layer below that: a structured exception no handler claimed, which
+    is what the assisted peer has been dying of past all the others. }
+  InstallWindowsFaultReport(FCrashLogger);
   FRemoteCursorOverlay := TWindowsRemoteCursorOverlay.Create;
   FSessionIndicator := TWindowsSessionIndicator.Create;
   FRemoteSessionForm := TRemoteSessionForm.Create(Self);
@@ -689,7 +693,7 @@ begin
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
       'LetsAssist ' + LETSASSIST_VERSION +
-      ' ready; a stale idle event no longer cancels the operator''s request');
+      ' ready; a refused password is shown and asked again');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -3431,30 +3435,43 @@ end;
   waiting for a password that is not coming. }
 procedure TLetsAssistMainForm.PromptForTemporaryPassword;
 var
+  Problem: string;
   TypedPassword: string;
 begin
-  if not (Assigned(FSession) and FSession.AwaitingTemporaryPassword) then
-    Exit;
-  TypedPassword := AskTemporaryPassword(Self, string(FSession.PeerName));
-  if TypedPassword = '' then
+  Problem := '';
+  { Asked again if it is refused. A refusal used to close the window, write
+    the reason to a log the operator was not reading, and leave the session
+    waiting for a password that would never arrive - which looked exactly
+    like a connection that had succeeded and then done nothing. }
+  while Assigned(FSession) and FSession.AwaitingTemporaryPassword do
   begin
-    Log(llInfo, 'Connection cancelled before the temporary password was ' +
-      'supplied');
+    TypedPassword := AskTemporaryPassword(Self, string(FSession.PeerName),
+      Problem);
+    if TypedPassword = '' then
+    begin
+      Log(llInfo, 'Connection cancelled before the temporary password was ' +
+        'supplied');
+      try
+        FSession.Disconnect('Connection cancelled before authentication');
+      except
+        on E: Exception do
+          Log(llWarning, 'Cancelled connection did not close cleanly: ' +
+            E.Message);
+      end;
+      Exit;
+    end;
     try
-      FSession.Disconnect('Connection cancelled before authentication');
+      FSession.SupplyTemporaryPassword(TypedPassword);
+      Exit;
     except
       on E: Exception do
-        Log(llWarning, 'Cancelled connection did not close cleanly: ' +
+      begin
+        Problem := E.Message;
+        Log(llError, 'The temporary password was not accepted for sending: ' +
           E.Message);
+        UpdateShellStatus('Password rifiutata: ' + E.Message);
+      end;
     end;
-    Exit;
-  end;
-  try
-    FSession.SupplyTemporaryPassword(TypedPassword);
-  except
-    on E: Exception do
-      Log(llError, 'The temporary password was not accepted for sending: ' +
-        E.Message);
   end;
 end;
 
