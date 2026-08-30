@@ -655,7 +655,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.90 ready; F13 also toggles full screen for Mac-hosted RDP');
+      'LetsAssist 0.3.91 ready; scaling geometry and adapter are now measured');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -2282,6 +2282,10 @@ var
   NewMaximumHeight: Cardinal;
   NewMaximumWidth: Cardinal;
   NowTick: QWord;
+  OutputPixels: QWord;
+  InputPixels: QWord;
+  ScalingTenths: QWord;
+  ProcessorTenthsPerMegapixel: QWord;
   PacingState: string;
   ProcessResourceSnapshot: TProcessResourceSnapshot;
   ProcessResourceStatistics: TProcessResourceStatistics;
@@ -2863,6 +2867,42 @@ begin
           FRemoteSessionForm.VideoPresenterLatencyWaitTimeouts,
           FRemoteSessionForm.VideoPresenterOccludedPresents,
           FVideoMaximumUiTimerGapMilliseconds]));
+      { The scaling geometry, on its own line because it is the measurement
+        that separates a proportionate cost from a lost acceleration path. The
+        video processor is configured for one input size and one output size,
+        and going full screen in a Remote Desktop session multiplies the output
+        while the input stays at the remote desktop's resolution. If the cost
+        per megapixel holds steady between the two states the blit is simply
+        being asked for more pixels; if it jumps, the path stopped being
+        accelerated somewhere above a threshold, and that is a different
+        problem with a different fix. }
+      if Assigned(FRemotePresenterSink) and Assigned(FRemoteSessionForm) and
+        (FRemoteSessionForm.VideoPresenterOutputWidth > 0) and
+        (FRemoteSessionForm.VideoPresenterOutputHeight > 0) then
+      begin
+        InputPixels := QWord(FRemoteSessionForm.VideoPresenterInputWidth) *
+          FRemoteSessionForm.VideoPresenterInputHeight;
+        OutputPixels := QWord(FRemoteSessionForm.VideoPresenterOutputWidth) *
+          FRemoteSessionForm.VideoPresenterOutputHeight;
+        ScalingTenths := 0;
+        if InputPixels > 0 then
+          ScalingTenths := (OutputPixels * 10) div InputPixels;
+        ProcessorTenthsPerMegapixel :=
+          (FRemoteSessionForm.VideoPresenterLastProcessorMilliseconds *
+          10 * 1048576) div OutputPixels;
+        Log(llInfo, Format('Assistant scaling: %dx%d -> %dx%d ' +
+          '(%d.%d x output pixels), video processor %d ms = %d.%d ms per ' +
+          'output megapixel, adapter %s',
+          [FRemoteSessionForm.VideoPresenterInputWidth,
+          FRemoteSessionForm.VideoPresenterInputHeight,
+          FRemoteSessionForm.VideoPresenterOutputWidth,
+          FRemoteSessionForm.VideoPresenterOutputHeight,
+          ScalingTenths div 10, ScalingTenths mod 10,
+          FRemoteSessionForm.VideoPresenterLastProcessorMilliseconds,
+          ProcessorTenthsPerMegapixel div 10,
+          ProcessorTenthsPerMegapixel mod 10,
+          FRemoteSessionForm.VideoPresenterAdapterDescription]));
+      end;
       RateSnapshot := Default(TVideoRateSnapshot);
       RateSnapshot.TimestampMilliseconds := NowTick;
       RateSnapshot.InputFrames := LatestFrameStatistics.FramesReceived;

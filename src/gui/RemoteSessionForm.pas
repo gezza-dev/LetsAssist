@@ -67,6 +67,11 @@ type
     FVideoPresenterLastResizeMilliseconds: QWord;
     FVideoPresenterLastPresentMilliseconds: QWord;
     FVideoPresenterLastProcessorMilliseconds: QWord;
+    FVideoPresenterAdapterDescription: string;
+    FVideoPresenterInputWidth: Cardinal;
+    FVideoPresenterInputHeight: Cardinal;
+    FVideoPresenterOutputWidth: Cardinal;
+    FVideoPresenterOutputHeight: Cardinal;
     FVideoPresenterLastQueueAgeMilliseconds: QWord;
     FVideoPresenterMaximumPresentMilliseconds: QWord;
     FVideoPresenterMaximumProcessorMilliseconds: QWord;
@@ -159,6 +164,16 @@ type
       read FVideoPresenterOccludedPresents;
     property VideoPresenterTargetRebinds: QWord
       read FVideoPresenterTargetRebinds;
+    property VideoPresenterAdapterDescription: string
+      read FVideoPresenterAdapterDescription;
+    property VideoPresenterInputWidth: Cardinal
+      read FVideoPresenterInputWidth;
+    property VideoPresenterInputHeight: Cardinal
+      read FVideoPresenterInputHeight;
+    property VideoPresenterOutputWidth: Cardinal
+      read FVideoPresenterOutputWidth;
+    property VideoPresenterOutputHeight: Cardinal
+      read FVideoPresenterOutputHeight;
     property VideoWidth: Cardinal read FVideoWidth;
   end;
 
@@ -382,6 +397,11 @@ begin
   FVideoPresenterLatencyWaitTimeouts := Statistics.FrameLatencyWaitTimeouts;
   FVideoPresenterOccludedPresents := Statistics.OccludedPresents;
   FVideoPresenterTargetRebinds := Statistics.TargetRebinds;
+  FVideoPresenterAdapterDescription := Statistics.AdapterDescription;
+  FVideoPresenterInputWidth := Statistics.InputWidth;
+  FVideoPresenterInputHeight := Statistics.InputHeight;
+  FVideoPresenterOutputWidth := Statistics.OutputWidth;
+  FVideoPresenterOutputHeight := Statistics.OutputHeight;
   FVideoPresenterLastQueueAgeMilliseconds :=
     Statistics.LastQueueAgeMilliseconds;
   FVideoPresenterMaximumQueueAgeMilliseconds :=
@@ -588,6 +608,11 @@ begin
   FVideoPresenterMaximumResizeMilliseconds := 0;
   FVideoPresenterFramesQueued := 0;
   FVideoPresenterFramesPresented := 0;
+  FVideoPresenterAdapterDescription := '';
+  FVideoPresenterInputWidth := 0;
+  FVideoPresenterInputHeight := 0;
+  FVideoPresenterOutputWidth := 0;
+  FVideoPresenterOutputHeight := 0;
   FVideoPresenterFramesReplaced := 0;
   FVideoPresenterTargetRebinds := 0;
   FVideoPresenterLastQueueAgeMilliseconds := 0;

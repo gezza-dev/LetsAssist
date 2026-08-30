@@ -32,6 +32,14 @@ type
     MaximumVideoProcessorDurationMilliseconds: QWord;
     LastPresentDurationMilliseconds: QWord;
     MaximumPresentDurationMilliseconds: QWord;
+    { The geometry the video processor was last configured for, and the
+      adapter serving it. A blit time only becomes evidence once it can be
+      divided by the pixels it had to produce. }
+    InputWidth: Cardinal;
+    InputHeight: Cardinal;
+    OutputWidth: Cardinal;
+    OutputHeight: Cardinal;
+    AdapterDescription: string;
     LastError: string;
   end;
 
@@ -428,6 +436,11 @@ begin
         try
           Inc(FStatistics.FramesPresented);
           FStatistics.OccludedPresents := Presenter.OccludedPresentCount;
+          FStatistics.InputWidth := Presenter.InputWidth;
+          FStatistics.InputHeight := Presenter.InputHeight;
+          FStatistics.OutputWidth := Presenter.OutputWidth;
+          FStatistics.OutputHeight := Presenter.OutputHeight;
+          FStatistics.AdapterDescription := Presenter.AdapterDescription;
           FStatistics.LastQueueAgeMilliseconds := QueueAge;
           if QueueAge > FStatistics.MaximumQueueAgeMilliseconds then
             FStatistics.MaximumQueueAgeMilliseconds := QueueAge;

@@ -532,6 +532,29 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    Run it both ways if you can, once with rebinds and once without, since the
    two have never yet been varied independently.
 
+53. For `0.3.91`, capture the scaling measurement. Connect, then in the
+   assistant log collect the `Assistant scaling:` line **in the windowed state
+   and again in full screen** — the same drag in both, at least two five-second
+   samples each. The line reads:
+
+   ```
+   Assistant scaling: 2304x1440 -> 944x561 (0.1 x output pixels),
+     video processor 0 ms = 0.0 ms per output megapixel,
+     adapter Intel(R) UHD Graphics
+   ```
+
+   The number that decides the next fix is **ms per output megapixel**. If it
+   holds roughly steady between windowed and full screen, the blit is simply
+   being asked for more pixels and the answer is to bound the output size. If
+   it jumps by a large factor, the path stopped being hardware accelerated
+   above some threshold and the answer is a different scaling route
+   altogether — those are different fixes, so do not skip the windowed
+   samples.
+
+   Note the adapter name too. `Intel(R) UHD Graphics` in a Remote Desktop
+   session means a real GPU is present, which makes lost acceleration more
+   interesting than absent hardware.
+
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 

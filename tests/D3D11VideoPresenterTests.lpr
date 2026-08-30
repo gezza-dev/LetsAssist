@@ -122,6 +122,29 @@ begin
     if Presenter.ResizeCount <> 10 then
       raise Exception.CreateFmt('Presenter counted %d of 10 cached resizes',
         [Presenter.ResizeCount]);
+    { IDXGIAdapter.GetDesc is a hand-written vtable binding, and a method
+      declared at the wrong slot compiles perfectly and then calls whatever
+      address is really there. Only a real call proves the slot: a live
+      adapter returns a printable name, so an empty or unprintable one means
+      the binding moved and everything measured through it is fiction. }
+    if Presenter.AdapterDescription = '' then
+      raise Exception.Create('Adapter description came back empty; ' +
+        'IDXGIAdapter.GetDesc is bound to the wrong vtable slot');
+    for Index := 1 to Length(Presenter.AdapterDescription) do
+      if Presenter.AdapterDescription[Index] < ' ' then
+        raise Exception.CreateFmt('Adapter description contains control ' +
+          'character #%d; IDXGIAdapter.GetDesc is misbound',
+          [Ord(Presenter.AdapterDescription[Index])]);
+    if (Presenter.OutputWidth = 0) or (Presenter.OutputHeight = 0) or
+      (Presenter.InputWidth <> 2304) or (Presenter.InputHeight <> 1440) then
+      raise Exception.CreateFmt('Presenter reported scaling geometry ' +
+        '%dx%d -> %dx%d instead of the 2304x1440 input it was given',
+        [Presenter.InputWidth, Presenter.InputHeight,
+        Presenter.OutputWidth, Presenter.OutputHeight]);
+    WriteLn(Format('LetsAssist D3D11 scaling geometry: %dx%d -> %dx%d ' +
+      'on adapter %s', [Presenter.InputWidth, Presenter.InputHeight,
+      Presenter.OutputWidth, Presenter.OutputHeight,
+      Presenter.AdapterDescription]));
     WriteLn(Format('LetsAssist D3D11 cached-frame resize presenter test: OK ' +
       '(30 uploads + 10 cached resizes in %d ms, max resize %d ms)',
       [GetTickCount64 - StartedAt,

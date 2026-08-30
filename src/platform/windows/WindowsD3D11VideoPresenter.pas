@@ -24,6 +24,7 @@ type
     FFactory: IDXGIFactory2;
     FFrameLatencyWaitableObject: THandle;
     FHasFrame: Boolean;
+    FAdapterDescription: string;
     FInputHeight: Cardinal;
     FInputIsOwned: Boolean;
     FInputSubresourceIndex: Cardinal;
@@ -86,6 +87,16 @@ type
     property MaximumVideoProcessorDurationMilliseconds: QWord
       read FMaximumVideoProcessorDurationMilliseconds;
     property ResizeCount: QWord read FResizeCount;
+    { The scaling cost lives here. The video processor is configured for one
+      input size and one output size, and in a Remote Desktop session going
+      full screen multiplies the output while the input stays at the remote
+      desktop's resolution. Without both numbers a blit time is only a number;
+      with them it can be divided by the pixels it had to produce. }
+    property InputWidth: Cardinal read FInputWidth;
+    property InputHeight: Cardinal read FInputHeight;
+    property OutputWidth: Cardinal read FOutputWidth;
+    property OutputHeight: Cardinal read FOutputHeight;
+    property AdapterDescription: string read FAdapterDescription;
   end;
 
 implementation
@@ -209,6 +220,31 @@ begin
   AttachDevice(FDevice, FContext);
 end;
 
+{ The description is a fixed 128-WCHAR buffer that is not required to be
+  terminated when full, so the length is taken from the first null rather than
+  assumed. }
+function DescribeAdapter(const AAdapter: IDXGIAdapter): string;
+var
+  Desc: TDXGIAdapterDesc;
+  Index: Integer;
+  Text: WideString;
+begin
+  Result := '';
+  if not Assigned(AAdapter) then
+    Exit;
+  Desc := Default(TDXGIAdapterDesc);
+  if AAdapter.GetDesc(Desc) < 0 then
+    Exit;
+  Index := 0;
+  while (Index < Length(Desc.Description)) and
+    (Desc.Description[Index] <> #0) do
+    Inc(Index);
+  SetLength(Text, Index);
+  if Index > 0 then
+    Move(Desc.Description[0], Text[1], Index * SizeOf(WideChar));
+  Result := UTF8Encode(Text);
+end;
+
 procedure TWindowsD3D11VideoPresenter.AttachDevice(
   const ADevice: ID3D11Device; const AContext: ID3D11DeviceContext);
 var
@@ -235,6 +271,7 @@ begin
     'ID3D11Device.QueryInterface(IDXGIDevice)');
   CheckPresenterHResult(DxgiDevice.GetAdapter(Adapter),
     'IDXGIDevice.GetAdapter');
+  FAdapterDescription := DescribeAdapter(Adapter);
   Parent := nil;
   CheckPresenterHResult(Adapter.GetParent(IID_IDXGIFactory2, Parent),
     'IDXGIAdapter.GetParent(IDXGIFactory2)');
@@ -268,6 +305,7 @@ begin
   FInputHeight := 0;
   FOutputWidth := 0;
   FOutputHeight := 0;
+  FAdapterDescription := '';
   FWindow := 0;
 end;
 

@@ -45,6 +45,26 @@ type
     Quality: Cardinal;
   end;
 
+  TDXGILuid = record
+    LowPart: Cardinal;
+    HighPart: LongInt;
+  end;
+
+  { Windows SDK 10.0.26100.0, shared/dxgi.h. SIZE_T is pointer-sized, so
+    PtrUInt is what keeps this matching on x64 and on a future ARM64 build;
+    Cardinal would silently shift every field after the first one. }
+  TDXGIAdapterDesc = record
+    Description: array[0..127] of WideChar;
+    VendorId: Cardinal;
+    DeviceId: Cardinal;
+    SubSysId: Cardinal;
+    Revision: Cardinal;
+    DedicatedVideoMemory: PtrUInt;
+    DedicatedSystemMemory: PtrUInt;
+    SharedSystemMemory: PtrUInt;
+    AdapterLuid: TDXGILuid;
+  end;
+
   TDXGISwapChainDesc1 = record
     Width: Cardinal;
     Height: Cardinal;
@@ -162,7 +182,14 @@ type
     ['{2411E7E1-12AC-4CCF-BD14-9798E8534DC0}']
     function EnumOutputs(AOutput: Cardinal;
       out AResult: IDXGIOutput): HRESULT; stdcall;
-    procedure Reserved8; stdcall;
+    { GetDesc occupies vtable slot 9, after the three IUnknown entries, the
+      four IDXGIObject entries and EnumOutputs. Verified against the Windows
+      SDK 10.0.26100.0 header shared/dxgi.h, which declares this interface as
+      EnumOutputs, GetDesc, CheckInterfaceSupport in that order; the Learn
+      reference page lists the three alphabetically and must not be used for
+      this. A method placed at the wrong slot still compiles and then calls
+      whatever address is really there, so do not reorder from memory. }
+    function GetDesc(out ADesc: TDXGIAdapterDesc): HRESULT; stdcall;
     procedure Reserved9; stdcall;
   end;
 
