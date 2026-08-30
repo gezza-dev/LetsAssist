@@ -41,6 +41,7 @@ type
     FIdleEvent: THandle;
     FKeyFrameRequestEvent: THandle;
     FPongEvent: THandle;
+    FAwaitingPasswordEvent: THandle;
     FReadyEvent: THandle;
     FVideoReadyEvent: THandle;
   public
@@ -60,6 +61,7 @@ type
     procedure WaitControlGranted;
     procedure WaitControlRequest;
     procedure WaitClipboardText(const AExpectedText: UTF8String);
+    procedure WaitAwaitingPassword(const AName: string);
     procedure WaitReady(const AName: string);
     procedure WaitVideoReady;
     procedure WaitPong;
@@ -115,6 +117,7 @@ begin
   FControlRequestEvent := CreateEvent(nil, True, False, nil);
   FControlGrantedEvent := CreateEvent(nil, True, False, nil);
   FReadyEvent := CreateEvent(nil, True, False, nil);
+  FAwaitingPasswordEvent := CreateEvent(nil, True, False, nil);
   FVideoReadyEvent := CreateEvent(nil, True, False, nil);
   FPongEvent := CreateEvent(nil, True, False, nil);
   FDisconnectedEvent := CreateEvent(nil, True, False, nil);
@@ -175,6 +178,8 @@ procedure TTestSessionObserver.SessionStateChanged(AState: TSessionState;
 begin
   if AState = ssReady then
     SetEvent(FReadyEvent)
+  else if AState = ssAwaitingPassword then
+    SetEvent(FAwaitingPasswordEvent)
   else if AState = ssIdle then
     SetEvent(FIdleEvent)
   else if AState = ssFailed then
@@ -182,6 +187,7 @@ begin
     FFailureDetail := ADetail;
     InterlockedExchange(LongInt(FFailed), 1);
     SetEvent(FReadyEvent);
+    SetEvent(FAwaitingPasswordEvent);
     SetEvent(FPongEvent);
     SetEvent(FDisconnectedEvent);
     SetEvent(FConsentRequestEvent);
@@ -300,6 +306,17 @@ end;
 procedure TTestSessionObserver.ResetIdle;
 begin
   ResetEvent(FIdleEvent);
+end;
+
+procedure TTestSessionObserver.WaitAwaitingPassword(const AName: string);
+begin
+  if WaitForSingleObject(FAwaitingPasswordEvent, TEST_TIMEOUT_MS) <>
+    WAIT_OBJECT_0 then
+    raise Exception.CreateFmt(
+      'Timeout waiting for %s to ask for a temporary password', [AName]);
+  if FFailed then
+    raise Exception.CreateFmt('%s session failed before asking for a ' +
+      'password: %s', [AName, FFailureDetail]);
 end;
 
 procedure TTestSessionObserver.WaitReady(const AName: string);
@@ -482,10 +499,19 @@ begin
     WriteLn('Stop listening: OK');
     ServerObserver.ResetIdle;
     ServerSession.Listen(APort, CORRECT_TEMPORARY_PASSWORD);
+    { Over a real MsQuic connection the assistant now connects with no
+      password at all and stops once the receiver has identified itself. Only
+      then is the secret handed over, which is what a human would be doing at
+      this point. }
+    ClientSession.Connect(AHost, APort);
+    ClientObserver.WaitAwaitingPassword('client');
+    if not ClientSession.AwaitingTemporaryPassword then
+      raise Exception.Create('The assistant reached the password state ' +
+        'without actually waiting for one');
     if AExpectAuthenticationRejection then
-      ClientSession.Connect(AHost, APort, WRONG_TEMPORARY_PASSWORD)
+      ClientSession.SupplyTemporaryPassword(WRONG_TEMPORARY_PASSWORD)
     else
-      ClientSession.Connect(AHost, APort, CORRECT_TEMPORARY_PASSWORD);
+      ClientSession.SupplyTemporaryPassword(CORRECT_TEMPORARY_PASSWORD);
     if AExpectAuthenticationRejection then
     begin
       ClientObserver.WaitFailed('client');

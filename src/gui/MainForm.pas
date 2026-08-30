@@ -48,6 +48,7 @@ uses
   LetsAssistVideoSessionPipeline,
   MsQuicCredentialIntf,
   MsQuicTransportWindows,
+  PasswordPromptForm,
   Math,
   RemoteSessionForm,
   StdCtrls,
@@ -320,6 +321,7 @@ type
     procedure SendPointerButton(AButton: TMouseButton;
       AAction: TRemoteInputAction);
     procedure SendPing;
+    procedure PromptForTemporaryPassword;
     procedure RenderLatestRemoteFrame;
     procedure HandleUnhandledException(ASender: TObject; AException: Exception);
     procedure SendLocalCursorState;
@@ -665,7 +667,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.105 ready; the D3D11 presenter is back in every display session');
+      'LetsAssist 0.3.106 ready; the temporary password is asked for after the peer answers');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -1415,9 +1417,7 @@ begin
       ParsePort(EditRemotePort.Text, 'Remote port'));
     EditRemotePort.Text := IntToStr(RemoteEndpoint.Port);
     FSessionRole := urAssistant;
-    FSession.Connect(RemoteEndpoint.Host, RemoteEndpoint.Port,
-      EditTemporaryPassword.Text);
-    EditTemporaryPassword.Clear;
+    FSession.Connect(RemoteEndpoint.Host, RemoteEndpoint.Port);
   except
     on E: Exception do
     begin
@@ -1975,8 +1975,10 @@ begin
           begin
             FSessionRole := urNone;
             FConsentExpiryTick := 0;
-            EditTemporaryPassword.Clear;
           end;
+          if (UiEvent.SessionState = ssAwaitingPassword) and
+            (PreviousState <> ssAwaitingPassword) then
+            PromptForTemporaryPassword;
           LabelStatus.Caption := 'Status: ' +
             SessionStateName(UiEvent.SessionState) + ' - ' + UiEvent.Detail;
           if (UiEvent.SessionState = ssReady) and
@@ -3045,6 +3047,39 @@ begin
     Detail := Detail + ' (from ' + ASender.ClassName + ')';
   if Assigned(FCrashLogger) then
     FCrashLogger.Log(llError, Detail);
+end;
+
+{ Reached only once the peer has answered and identified itself, so the
+  operator is asked for a secret that has something to authenticate against.
+  Cancelling ends the attempt rather than leaving a half-open connection
+  waiting for a password that is not coming. }
+procedure TLetsAssistMainForm.PromptForTemporaryPassword;
+var
+  TypedPassword: string;
+begin
+  if not (Assigned(FSession) and FSession.AwaitingTemporaryPassword) then
+    Exit;
+  TypedPassword := AskTemporaryPassword(Self, string(FSession.PeerName));
+  if TypedPassword = '' then
+  begin
+    Log(llInfo, 'Connection cancelled before the temporary password was ' +
+      'supplied');
+    try
+      FSession.Disconnect('Connection cancelled before authentication');
+    except
+      on E: Exception do
+        Log(llWarning, 'Cancelled connection did not close cleanly: ' +
+          E.Message);
+    end;
+    Exit;
+  end;
+  try
+    FSession.SupplyTemporaryPassword(TypedPassword);
+  except
+    on E: Exception do
+      Log(llError, 'The temporary password was not accepted for sending: ' +
+        E.Message);
+  end;
 end;
 
 procedure TLetsAssistMainForm.RenderLatestRemoteFrame;

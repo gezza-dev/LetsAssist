@@ -25,6 +25,12 @@ type
     ssListening,
     ssConnecting,
     ssNegotiating,
+    { The peer answered, agreed a protocol version and a codec, and sent its
+      authentication nonce. It is therefore demonstrably there and listening -
+      which is the moment, and the earliest one, at which asking a human for
+      the temporary password is meaningful. Reached only by an assistant that
+      connected without one. }
+    ssAwaitingPassword,
     ssAuthenticating,
     ssAwaitingConsent,
     ssReady,
@@ -81,6 +87,7 @@ type
     FServerLogin: TOpaqueServerLogin;
     FSessionKey: TBytes;
     FState: TSessionState;
+    FAwaitingTemporaryPassword: Boolean;
     FTemporaryPassword: TBytes;
     FTransport: ILetsAssistTransport;
     FVideoTransport: ILetsAssistVideoTransport;
@@ -95,6 +102,7 @@ type
     procedure ResetAuthentication;
     procedure SetReady;
     procedure SetState(AState: TSessionState; const ADetail: string);
+    procedure StartAssistantLogin;
     procedure StartNegotiation;
     procedure TryStartAuthentication;
   public
@@ -106,8 +114,12 @@ type
     procedure SetObserver(AObserver: ILetsAssistSessionObserver);
     procedure Listen(APort: Word; const ATemporaryPassword: string);
     procedure StopListening;
-    procedure Connect(const AHost: string; APort: Word;
-      const ATemporaryPassword: string);
+    procedure Connect(const AHost: string; APort: Word);
+    procedure SupplyTemporaryPassword(const ATemporaryPassword: string);
+    function AwaitingTemporaryPassword: Boolean;
+    { The name the peer announced in its HELLO, so a person can see which
+      machine they are about to authenticate against. }
+    function PeerName: UTF8String;
     procedure Ping(ANonce: QWord);
     function CheckHeartbeatTimeout(ANowTick: QWord): Boolean;
     procedure Disconnect(const AReason: UTF8String);
@@ -464,17 +476,52 @@ begin
   FTransport.Stop;
 end;
 
-procedure TSessionController.Connect(const AHost: string; APort: Word;
-  const ATemporaryPassword: string);
+{ The password is deliberately not a parameter. An assistant cannot know
+  whether the address it was given is even answering until the connection is
+  up and the peer has identified itself, so demanding the password first asks
+  the operator to type a secret against nothing. It is supplied later through
+  SupplyTemporaryPassword, once the session reports ssAwaitingPassword. }
+procedure TSessionController.Connect(const AHost: string; APort: Word);
 begin
   ResetAuthentication;
   FDecoder.Clear;
   FRole := arAssistant;
   FLocalCapabilities := DetermineLocalCapabilities;
-  FTemporaryPassword := CodeBytes(ATemporaryPassword);
+  SecureClearBytes(FTemporaryPassword);
+  FTemporaryPassword := nil;
+  FAwaitingTemporaryPassword := False;
   FLocalNonce := FCrypto.RandomBytes(LETSASSIST_AUTH_NONCE_SIZE);
   SetState(ssConnecting, FormatRemoteEndpoint(AHost, APort));
   FTransport.Connect(AHost, APort);
+end;
+
+{ Hands over the secret the operator typed and resumes authentication from
+  exactly where it paused. }
+procedure TSessionController.SupplyTemporaryPassword(
+  const ATemporaryPassword: string);
+begin
+  if FRole <> arAssistant then
+    raise Exception.Create(
+      'Only an assistant supplies a temporary password');
+  if not FAwaitingTemporaryPassword then
+    raise Exception.Create(
+      'The session is not waiting for a temporary password');
+  if ATemporaryPassword = '' then
+    raise Exception.Create('The temporary password is empty');
+  FAwaitingTemporaryPassword := False;
+  SecureClearBytes(FTemporaryPassword);
+  FTemporaryPassword := CodeBytes(ATemporaryPassword);
+  StartAssistantLogin;
+end;
+
+function TSessionController.AwaitingTemporaryPassword: Boolean;
+begin
+  Result := FAwaitingTemporaryPassword;
+end;
+
+function TSessionController.PeerName: UTF8String;
+begin
+  Result := FPeerName;
 end;
 
 procedure TSessionController.StartNegotiation;
@@ -510,20 +557,43 @@ begin
   finally
     SecureClearBytes(CertificateBinding);
   end;
-  SetState(ssAuthenticating, 'Authenticating the temporary password');
-  if FRole = arAssistant then
+  if FRole <> arAssistant then
   begin
-    ServerIdentity := OpaqueServerIdentityBytes;
-    try
-      FClientLogin := FCrypto.StartClientLogin(FTemporaryPassword, ServerIdentity,
-        FAuthenticationContext, Request);
-      SecureClearBytes(FTemporaryPassword);
-      FTransport.Send(EncodeAuthenticationMessage(
-        mtOpaqueCredentialRequest, Request));
-      SecureClearBytes(Request);
-    finally
-      SecureClearBytes(ServerIdentity);
-    end;
+    SetState(ssAuthenticating, 'Authenticating the temporary password');
+    Exit;
+  end;
+  { Everything the authentication transcript binds is now settled: both names,
+    both nonces, both capability sets, both versions and the TLS channel. The
+    peer has proved it is listening and speaks this protocol, so this is where
+    an operator can sensibly be asked for the password - and where the wait
+    costs nothing, because no further exchange can precede it. }
+  if Length(FTemporaryPassword) = 0 then
+  begin
+    FAwaitingTemporaryPassword := True;
+    SetState(ssAwaitingPassword,
+      'Waiting for the temporary password of ' + string(FPeerName));
+    Exit;
+  end;
+  StartAssistantLogin;
+end;
+
+procedure TSessionController.StartAssistantLogin;
+var
+  Request: TBytes;
+  ServerIdentity: TBytes;
+begin
+  Request := nil;
+  SetState(ssAuthenticating, 'Authenticating the temporary password');
+  ServerIdentity := OpaqueServerIdentityBytes;
+  try
+    FClientLogin := FCrypto.StartClientLogin(FTemporaryPassword,
+      ServerIdentity, FAuthenticationContext, Request);
+    SecureClearBytes(FTemporaryPassword);
+    FTransport.Send(EncodeAuthenticationMessage(
+      mtOpaqueCredentialRequest, Request));
+    SecureClearBytes(Request);
+  finally
+    SecureClearBytes(ServerIdentity);
   end;
 end;
 
@@ -1198,6 +1268,8 @@ begin
       Result := 'Connecting';
     ssNegotiating:
       Result := 'Negotiating';
+    ssAwaitingPassword:
+      Result := 'Awaiting password';
     ssAuthenticating:
       Result := 'Authenticating';
     ssAwaitingConsent:

@@ -377,9 +377,22 @@ procedure ConnectPair(AServerSession, AClientSession: TSessionController;
   const AServerCode, AClientCode: string);
 begin
   AServerSession.Listen(45820, AServerCode);
-  AClientSession.Connect('127.0.0.1', 45820, AClientCode);
+  AClientSession.Connect('127.0.0.1', 45820);
   AServerTransport.EmitConnected;
   AClientTransport.EmitConnected;
+  { An assistant connects without a password and stops once the peer has
+    identified itself, which is the first moment asking for one means
+    anything. The mock transports forward synchronously, so by here the
+    negotiation has run to that pause and no further. }
+  Check(AClientSession.AwaitingTemporaryPassword,
+    'The assistant did not pause for a temporary password after the peer ' +
+    'identified itself');
+  Check(AClientSession.State = ssAwaitingPassword,
+    'The assistant reached ' + SessionStateName(AClientSession.State) +
+    ' instead of waiting for a password');
+  AClientSession.SupplyTemporaryPassword(AClientCode);
+  Check(not AClientSession.AwaitingTemporaryPassword,
+    'The assistant is still waiting for a password after one was supplied');
 end;
 
 procedure TestAuthenticatedNegotiationAndHeartbeat;
