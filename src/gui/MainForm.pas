@@ -655,7 +655,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.98 ready; the display paces presentation, nothing else does');
+      'LetsAssist 0.3.99 ready; the latency bound is the frame rate, restored to 100 ms');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',

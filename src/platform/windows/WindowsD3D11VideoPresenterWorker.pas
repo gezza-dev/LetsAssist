@@ -94,28 +94,26 @@ uses
   WindowsD3D11VideoPresenter;
 
 const
-  { A liveness bound, and nothing more. The frame-latency object is the
-    display's own back-pressure: waiting for it means blitting only into a
-    back buffer that is free, so the blit never blocks and never holds the
-    D3D11 context that the DXVA decoder shares with it. That is what keeps a
-    slow display from starving decoding.
+  { In a Remote Desktop session at full screen the frame-latency object stops
+    signalling altogether, so this is not a liveness guard at all: it is the
+    frame rate. 0.3.98 raised it to one second on the theory that the object
+    was doing the pacing, and the measurement is unambiguous — timeouts grew
+    by exactly one per second and the picture ran at exactly 1 FPS. The whole
+    history lines up the same way: 250 ms gave about 4 FPS in 0.3.87, and
+    100 ms about 10 through 0.3.88 to 0.3.92.
 
-    0.3.87 bounded this wait so a permanently silent object could not park the
-    worker for good, which was right, but set the bound at 250 ms and then
-    100 - short enough that presenting anyway became the normal path rather
-    than the exception, and every such present blocked the blit. Five versions
-    of pacing were then built on top to undo that damage, and the 0.3.97
-    measurements show the premise was wrong throughout: only 35 waits expired
-    in 167 seconds, one every five, yet the pacing held the session to 1414
-    presents out of 3073 frames. Worse, timeouts kept arriving even with
-    200 ms between presents, so they never measured our own overpressure at
-    all - they are the Remote Desktop session's own retirement cadence, and no
-    amount of slowing down changes it.
+    Forcing a present without a free back buffer is what makes the blit block,
+    and the blit holds the D3D11 context that the DXVA decoder shares with it.
+    That is the trade this constant controls, and 0.3.98 measured both ends of
+    it: at 1 FPS the decoder is untouched — zero overflow drops, zero key-frame
+    requests, blit never above 16 ms — while at 10 FPS the 0.3.92 session
+    recorded 52 overflow drops and a blit reaching 250 ms.
 
-    One second is long enough that the object does the pacing, and short
-    enough that a surface which has silently gone away still gets a present to
-    recover on. }
-  FRAME_LATENCY_WAIT_TIMEOUT_MS = 1000;
+    100 ms is the best point known on that curve, not a good one. The curve
+    itself is the problem, and it exists only because presenter and decoder
+    share a device; giving the presenter its own would remove the trade rather
+    than balance it. Until then this stays where it was. }
+  FRAME_LATENCY_WAIT_TIMEOUT_MS = 100;
 
 
 constructor TWindowsD3D11VideoPresenterThread.Create(
