@@ -177,6 +177,17 @@ type
   the transport reports that as idle. The event reaches the user interface
   after the operator's request has already moved the session on, so acting on
   it undoes the request. Compare the event against where the session is now. }
+{ Whether the application should put its listener back now.
+
+  Listening is the resting state, not something that happens once at launch.
+  A session that ended used to leave the assisted machine unreachable until it
+  was restarted: it had been listening, it stopped in order to hold the
+  session, and nothing ever asked it to start again. It stays stopped only
+  while the operator has stopped it deliberately, or while an authentication
+  retry delay is still running. }
+function ShouldResumeListening(AAutomatic: Boolean; AState: TSessionState;
+  ARetryDelayMilliseconds: QWord): Boolean;
+
 function SessionIdleIsFinal(AEventState,
   ACurrentState: TSessionState): Boolean;
 
@@ -1278,6 +1289,13 @@ end;
 function TSessionController.AuthenticationRetryDelayMs: QWord;
 begin
   Result := FAuthenticationThrottle.RemainingDelayMs(GetTickCount64);
+end;
+
+function ShouldResumeListening(AAutomatic: Boolean; AState: TSessionState;
+  ARetryDelayMilliseconds: QWord): Boolean;
+begin
+  Result := AAutomatic and (AState = ssIdle) and
+    (ARetryDelayMilliseconds = 0);
 end;
 
 function SessionIdleIsFinal(AEventState,

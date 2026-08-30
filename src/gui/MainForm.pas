@@ -258,6 +258,8 @@ type
     FMonitorRegions: TCaptureRegionArray;
     FSelectedCaptureRegion: TCaptureRegion;
     FSecurityAudit: TFileSecurityAuditLog;
+    FAutomaticListening: Boolean;
+    FNextAutomaticListenTick: QWord;
     FSessionIndicator: TWindowsSessionIndicator;
     FTemporaryPassword: string;
     FTransport: TMsQuicTransportWindows;
@@ -336,6 +338,7 @@ type
     procedure CopyBothClicked(ASender: TObject);
     procedure SettingsClicked(ASender: TObject);
     procedure StartListeningAutomatically;
+    procedure MaintainAutomaticListening;
     procedure UpdateShellStatus(const AText: string);
     procedure PromptForTemporaryPassword;
     procedure RenderLatestRemoteFrame;
@@ -580,6 +583,8 @@ begin
     is what the assisted peer has been dying of past all the others. }
   InstallWindowsFaultReport(FCrashLogger);
   FRemoteCursorOverlay := TWindowsRemoteCursorOverlay.Create;
+  FAutomaticListening := True;
+  FNextAutomaticListenTick := 0;
   FSessionIndicator := TWindowsSessionIndicator.Create;
   FRemoteSessionForm := TRemoteSessionForm.Create(Self);
   FRemoteSessionForm.OnInputCaptureLost := @RemoteSessionInputCaptureLost;
@@ -693,7 +698,7 @@ begin
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
       'LetsAssist ' + LETSASSIST_VERSION +
-      ' ready; a refused password is shown and asked again');
+      ' ready; listening resumes when a session ends');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -1270,6 +1275,7 @@ end;
 
 procedure TLetsAssistMainForm.ButtonListenClick(Sender: TObject);
 begin
+  FAutomaticListening := True;
   try
     if not Assigned(FSession) then
       raise Exception.Create('MsQuic transport is not available');
@@ -1323,6 +1329,9 @@ end;
 
 procedure TLetsAssistMainForm.ButtonStopListeningClick(Sender: TObject);
 begin
+  { Stopping deliberately means stopping. Without this the timer would put the
+    listener straight back and the button would appear not to work. }
+  FAutomaticListening := False;
   try
     if not Assigned(FSession) then
       raise Exception.Create('Session is not available');
@@ -1972,16 +1981,29 @@ begin
               RecordSecurityEvent(saeReceiverAuthenticationIncomplete);
             FLastAuthenticationFailureCount := AuthenticationFailureCount;
           end;
+          { The new state is recorded before the session is torn down, not
+            after. Tearing down first meant that anything going wrong in it
+            left FSessionState at ssReady for good: the on-screen indicator
+            stayed up, the window stayed in its remote-control state, and no
+            new connection could be accepted, on an application that was
+            otherwise running. The teardown is also kept inside the drain, so
+            a failure reports itself and the rest of the event still runs. }
+          FSessionState := UiEvent.SessionState;
           if WasReady and (UiEvent.SessionState <> ssReady) then
           begin
             RecordSecurityEvent(saeSessionClosed);
             FRemoteInputCapture := False;
-            StopVideoSession(False);
+            try
+              StopVideoSession(False);
+            except
+              on E: Exception do
+                Log(llError, 'Video session teardown failed: ' +
+                  E.ClassName + ': ' + E.Message);
+            end;
             FLocalCursorInitialized := False;
             FRemoteCursorAvailable := False;
             FRemoteVideoFeedbackAvailable := False;
           end;
-          FSessionState := UiEvent.SessionState;
           if (UiEvent.SessionState = ssListening) and
             (PreviousState <> ssListening) and
             (FSessionRole = urReceiver) then
@@ -2421,6 +2443,7 @@ begin
   end;
   UpdateRemoteControlCursorOverlay;
   UpdateSessionIndicator;
+  MaintainAutomaticListening;
   if (FSessionState = ssReady) and (FSessionRole = urReceiver) then
     SendLocalCursorState;
   if (FPasswordClipboardClearTick > 0) and
@@ -3062,8 +3085,11 @@ procedure TLetsAssistMainForm.UpdateSessionIndicator;
 begin
   if not Assigned(FSessionIndicator) then
     Exit;
+  { Asked of the session rather than of the cached state. This window is the
+    assisted person's only sign that someone is watching, so it must never be
+    able to outlive the session because a copy of the state got stuck. }
   if Assigned(FSession) and (FSessionRole = urReceiver) and
-    (FSessionState = ssReady) then
+    (FSession.State = ssReady) then
     FSessionIndicator.Show(FSession.CanReceiveRemoteInput)
   else
     FSessionIndicator.Hide;
@@ -3082,6 +3108,12 @@ begin
     Detail := Detail + ' ' + AException.ClassName + ': ' + AException.Message;
   if Assigned(ASender) then
     Detail := Detail + ' (from ' + ASender.ClassName + ')';
+  { Where it came from, and which module that address belongs to. Without it
+    an access violation reported here says only that one happened - and the
+    one this handler caught during session teardown had to be located by
+    reading the code around it. }
+  if Assigned(ExceptAddr) then
+    Detail := Detail + ' at ' + DescribeFaultLocation(ExceptAddr);
   if Assigned(FCrashLogger) then
     FCrashLogger.Log(llError, Detail);
 end;
@@ -3363,6 +3395,35 @@ begin
     on E: Exception do
       Log(llWarning, 'Automatic listening did not start: ' + E.Message);
   end;
+end;
+
+{ Listening is the application's resting state, not something that happens
+  once at launch. A session that ended used to leave the assisted machine
+  unreachable until it was restarted - it had been listening, it stopped in
+  order to hold the session, and nothing ever asked it to start again.
+
+  Driven from the timer rather than from the state event because the receiver
+  may be inside its authentication retry delay, and that expires on a clock
+  rather than on anything happening. }
+procedure TLetsAssistMainForm.MaintainAutomaticListening;
+const
+  { A listener that cannot start - a port already taken, most likely - must
+    not be retried on every timer tick, or the log fills with the same line
+    faster than anyone can read it. }
+  AUTOMATIC_LISTEN_RETRY_MS = 2000;
+var
+  NowTick: QWord;
+begin
+  if not Assigned(FSession) then
+    Exit;
+  NowTick := GetTickCount64;
+  if NowTick < FNextAutomaticListenTick then
+    Exit;
+  if not ShouldResumeListening(FAutomaticListening, FSession.State,
+    FSession.AuthenticationRetryDelayMs) then
+    Exit;
+  FNextAutomaticListenTick := NowTick + AUTOMATIC_LISTEN_RETRY_MS;
+  StartListeningAutomatically;
 end;
 
 { Accepts what the operator was told, whichever form that took. The nine-digit

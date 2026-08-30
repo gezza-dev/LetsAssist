@@ -419,6 +419,25 @@ begin
     'A state event that was not idle was treated as a session ending');
 end;
 
+{ Listening is the resting state. A session that ended used to leave the
+  assisted machine unreachable until it was restarted, because listening was
+  started once at launch and never again. }
+procedure TestListeningResumesWhenIdle;
+begin
+  Check(ShouldResumeListening(True, ssIdle, 0),
+    'An idle session did not resume listening');
+  Check(not ShouldResumeListening(True, ssListening, 0),
+    'A listener that is already up was started again');
+  Check(not ShouldResumeListening(True, ssReady, 0),
+    'A live session was interrupted to start listening');
+  Check(not ShouldResumeListening(True, ssAwaitingPassword, 0),
+    'A session waiting for a password was interrupted to start listening');
+  Check(not ShouldResumeListening(True, ssIdle, 2000),
+    'Listening resumed while an authentication retry delay was running');
+  Check(not ShouldResumeListening(False, ssIdle, 0),
+    'Listening resumed after the operator stopped it deliberately');
+end;
+
 procedure TestAbandonedListenerDoesNotWipeNegotiation;
 const
   TEMPORARY_PASSWORD = 'a1b2c3d4';
@@ -1109,6 +1128,7 @@ begin
     TestReceiverStopListening;
     TestAbandonedListenerDoesNotWipeNegotiation;
     TestStaleIdleEventIsRecognised;
+    TestListeningResumesWhenIdle;
     WriteLn('LetsAssist authenticated session tests: OK');
   except
     on E: Exception do
