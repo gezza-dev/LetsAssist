@@ -61,6 +61,11 @@ type
     procedure SendVideo(const AData: TBytes);
     procedure FinishVideoSend;
     procedure ResetVideo;
+    { True once the video send stream has been opened and has since closed.
+      The QUIC stream and the session's own view of the peer are torn down by
+      different threads and in either order, so a sender needs to distinguish
+      "the stream went away underneath me" from a genuine send failure. }
+    function VideoSendClosed: Boolean;
     function PendingVideoBytes: QWord;
     function VideoSendStatistics: TVideoTransportSendStatistics;
   end;

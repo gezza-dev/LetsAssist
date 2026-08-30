@@ -55,6 +55,7 @@ type
     FVideoCallbacksIdleEvent: THandle;
     FVideoReceiveChunkCount: QWord;
     FVideoReceiveAllowed: Boolean;
+    FVideoSendOpened: Boolean;
     FVideoStream: HQUIC;
     FVideoStreamStarted: Boolean;
     FVideoSendChunkCount: QWord;
@@ -94,6 +95,7 @@ type
     procedure SendVideo(const AData: TBytes);
     procedure FinishVideoSend;
     procedure ResetVideo;
+    function VideoSendClosed: Boolean;
     function PendingVideoBytes: QWord;
     function VideoSendStatistics: TVideoTransportSendStatistics;
     procedure Disconnect;
@@ -109,7 +111,7 @@ uses
   WindowsCertificate;
 
 const
-  ALPN_VALUE = 'letsassist-0.3.87';
+  ALPN_VALUE = 'letsassist-0.3.88';
   HANDSHAKE_TIMEOUT_MS = 10000;
   IDLE_TIMEOUT_MS = 30000;
   SHUTDOWN_WAIT_MS = 5000;
@@ -780,6 +782,7 @@ begin
   EnterCriticalSection(FLock);
   try
     FVideoStream := VideoStream;
+    FVideoSendOpened := True;
     FVideoStreamStarted := False;
     FVideoSendChunkCount := 0;
     FVideoCompletedBytes := 0;
@@ -910,6 +913,19 @@ begin
     FApi^.StreamShutdown(Stream,
       QUIC_STREAM_SHUTDOWN_FLAG_ABORT_SEND or
       QUIC_STREAM_SHUTDOWN_FLAG_ABORT_RECEIVE, 0);
+end;
+
+function TMsQuicTransportWindows.VideoSendClosed: Boolean;
+begin
+  { Deliberately not merely "no stream": a send attempted before the stream
+    was ever opened is a programming error, not a teardown race, and must stay
+    fatal. Only the open-then-gone transition is reported here. }
+  EnterCriticalSection(FLock);
+  try
+    Result := FVideoSendOpened and not Assigned(FVideoStream);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
 end;
 
 function TMsQuicTransportWindows.PendingVideoBytes: QWord;
@@ -1148,6 +1164,7 @@ begin
   FPendingVideoSendCount := 0;
   FVideoObserver := nil;
   FVideoReceiveAllowed := False;
+  FVideoSendOpened := False;
   FVideoStreamStarted := False;
   if Length(FAuthenticationChannelBinding) > 0 then
     FillChar(FAuthenticationChannelBinding[0],

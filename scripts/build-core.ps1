@@ -7,11 +7,13 @@ $fpc = 'C:\lazarus\fpc\3.2.2\bin\x86_64-win64\fpc.exe'
 $artifactRoot = Join-Path $projectRoot 'artifacts'
 $binaryRoot = Join-Path $artifactRoot 'bin'
 $unitRoot = Join-Path $artifactRoot 'units'
+$captureUnits = Join-Path $projectRoot 'src\capture'
 $commonUnits = Join-Path $projectRoot 'src\common'
 $inputUnits = Join-Path $projectRoot 'src\input'
 $protocolUnits = Join-Path $projectRoot 'src\protocol'
 $sessionUnits = Join-Path $projectRoot 'src\session'
 $securityUnits = Join-Path $projectRoot 'src\security'
+$videoUnits = Join-Path $projectRoot 'src\video'
 
 if (-not (Test-Path -LiteralPath $fpc -PathType Leaf)) {
     throw "Free Pascal compiler not found: $fpc"
@@ -32,11 +34,13 @@ foreach ($testName in @(
         '-B' `
         '-Mobjfpc' `
         '-Sh' `
+        "-Fu$captureUnits" `
         "-Fu$commonUnits" `
         "-Fu$inputUnits" `
         "-Fu$protocolUnits" `
         "-Fu$sessionUnits" `
         "-Fu$securityUnits" `
+        "-Fu$videoUnits" `
         "-FU$unitRoot" `
         "-FE$binaryRoot" `
         (Join-Path $projectRoot "tests\$testName.lpr")

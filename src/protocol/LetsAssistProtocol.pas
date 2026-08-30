@@ -10,7 +10,7 @@ uses
 const
   LETSASSIST_PROTOCOL_MAJOR = 0;
   LETSASSIST_PROTOCOL_MINOR = 3;
-  LETSASSIST_PROTOCOL_PATCH = 87;
+  LETSASSIST_PROTOCOL_PATCH = 88;
   { Oldest minor this build can still negotiate with. Peers update
     independently once the software is distributed, so compatibility is a
     range rather than an equality: the patch never gates it, and features that

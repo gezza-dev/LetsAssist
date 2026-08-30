@@ -14,6 +14,7 @@ uses
   LetsAssistProtocol,
   LetsAssistSession,
   LetsAssistTransportIntf,
+  LetsAssistVideoSessionPipeline,
   SysUtils;
 
 type
@@ -94,12 +95,15 @@ type
     Observer: ILetsAssistVideoTransportObserver;
     Opened: Boolean;
     ResetCount: Cardinal;
+    SendClosed: Boolean;
+    SendFailure: string;
     SentBytes: QWord;
     procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
     procedure OpenVideoSend;
     procedure SendVideo(const AData: TBytes);
     procedure FinishVideoSend;
     procedure ResetVideo;
+    function VideoSendClosed: Boolean;
     function PendingVideoBytes: QWord;
     function VideoSendStatistics: TVideoTransportSendStatistics;
   end;
@@ -304,6 +308,8 @@ end;
 
 procedure TMockVideoTransport.SendVideo(const AData: TBytes);
 begin
+  if SendFailure <> '' then
+    raise Exception.Create(SendFailure);
   Inc(SentBytes, Length(AData));
 end;
 
@@ -318,7 +324,14 @@ begin
   Observer := nil;
   Opened := False;
   Finished := False;
+  SendClosed := False;
+  SendFailure := '';
   SentBytes := 0;
+end;
+
+function TMockVideoTransport.VideoSendClosed: Boolean;
+begin
+  Result := SendClosed;
 end;
 
 function TMockVideoTransport.PendingVideoBytes: QWord;
@@ -388,6 +401,8 @@ var
   ServerVideo: TMockVideoTransport;
   VideoData: TBytes;
   VideoObserver: TMockVideoObserver;
+  VideoSendFailureReported: Boolean;
+  VideoWireSink: TSessionVideoWireSink;
   VideoRejectedBeforeConsent: Boolean;
   ClipboardRejectedBeforeConsent: Boolean;
   ClipboardSample: UTF8String;
@@ -549,6 +564,45 @@ begin
       'Ready receiver did not use the video transport');
     Check(Assigned(ClientVideo.Observer),
       'Ready assistant did not enable video receive');
+
+    { A peer disconnect tears the QUIC video stream down on the transport
+      callback thread while the session is still ssReady, because the
+      DISCONNECT control message has not been read yet. The encoder worker can
+      therefore hand one more frame to a stream that has just gone. Asking only
+      whether the session can still send answers yes, so that lost race used to
+      surface as a video failure during every normal teardown. }
+    VideoWireSink := TSessionVideoWireSink.Create(ServerSession);
+    try
+      ServerVideo.SendFailure := 'QUIC video stream is not open';
+      ServerVideo.SendClosed := True;
+      VideoSendFailureReported := False;
+      try
+        VideoWireSink.ConsumeVideoWireData(VideoData);
+      except
+        on E: Exception do
+          VideoSendFailureReported := True;
+      end;
+      Check(ServerSession.CanSendVideo,
+        'The session under test no longer reports a sendable video path');
+      Check(not VideoSendFailureReported,
+        'A video send losing the session-close race was reported as a failure');
+
+      { The same failure with the stream still open is genuine: swallowing it
+        would hide a broken encoder or transport for the whole session. }
+      ServerVideo.SendClosed := False;
+      VideoSendFailureReported := False;
+      try
+        VideoWireSink.ConsumeVideoWireData(VideoData);
+      except
+        on E: Exception do
+          VideoSendFailureReported := True;
+      end;
+      Check(VideoSendFailureReported,
+        'An in-session video send failure was swallowed');
+      ServerVideo.SendFailure := '';
+    finally
+      VideoWireSink.Free;
+    end;
 
     Check(not ClientSession.CanSendRemoteInput and
       not ServerSession.CanReceiveRemoteInput,

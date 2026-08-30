@@ -57,16 +57,22 @@ end;
 
 procedure TSessionVideoWireSink.ConsumeVideoWireData(const AData: TBytes);
 begin
-  if FSession.CanSendVideo then
-    try
-      FSession.SendVideo(AData);
-    except
-      { Session state and the QUIC stream close asynchronously. A send which
-        loses that race is a normal teardown condition; genuine failures while
-        the session is still video-capable remain fatal. }
-      if FSession.CanSendVideo then
-        raise;
-    end;
+  if not FSession.CanSendVideo then
+    Exit;
+  try
+    FSession.SendVideo(AData);
+  except
+    { Teardown reaches the two halves of the send path on different threads
+      and in either order, so both have to be consulted. When the peer
+      disconnects, the QUIC stream is torn down by the transport callback
+      while the session is still ssReady, because the DISCONNECT control
+      message has not been read yet; asking only whether the session can still
+      send therefore reports a healthy session and turns a lost race into a
+      fatal error. A failure with the stream still open is genuine and stays
+      fatal. }
+    if FSession.CanSendVideo and not FSession.VideoSendClosed then
+      raise;
+  end;
 end;
 
 constructor TSessionVideoReceivePipeline.Create(const ADecoder: IVideoDecoder;

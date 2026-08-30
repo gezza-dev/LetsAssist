@@ -128,6 +128,7 @@ type
     procedure StartVideoSend;
     procedure SendVideo(const AData: TBytes);
     procedure FinishVideoSend;
+    function VideoSendClosed: Boolean;
     function PendingVideoBytes: QWord;
     function VideoTransportSendStatistics: TVideoTransportSendStatistics;
     function CanSendVideo: Boolean;
@@ -339,6 +340,11 @@ begin
     raise Exception.Create(
       'Video send requires negotiated support and receiver readiness');
   FVideoTransport.FinishVideoSend;
+end;
+
+function TSessionController.VideoSendClosed: Boolean;
+begin
+  Result := Assigned(FVideoTransport) and FVideoTransport.VideoSendClosed;
 end;
 
 function TSessionController.PendingVideoBytes: QWord;

@@ -88,8 +88,17 @@ uses
 const
   { Long enough that a healthy swap chain always signals first, so the latency
     gate keeps doing its job; short enough that a stalled one degrades to a
-    visibly slower picture rather than a frozen one. }
-  FRAME_LATENCY_WAIT_TIMEOUT_MS = 250;
+    visibly slower picture rather than a frozen one.
+
+    A healthy chain signals within about a frame interval, so at 60 Hz any
+    value well above 16 ms leaves the gate untouched and this timeout only
+    governs the stalled case, where it sets the floor on the picture rate. In
+    a Remote Desktop session frame retirement stalls for seconds after the
+    window is recreated, and 0.3.87's 250 ms held the assistant at 4-7 FPS for
+    the duration. 100 ms roughly doubles that floor at no cost to the healthy
+    path. Presenting faster than the chain retires cannot run away: with a
+    maximum frame latency of one, Present applies its own back pressure. }
+  FRAME_LATENCY_WAIT_TIMEOUT_MS = 100;
 
 constructor TWindowsD3D11VideoPresenterThread.Create(
   AOwner: TWindowsD3D11VideoPresenterWorker);
