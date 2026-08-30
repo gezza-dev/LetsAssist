@@ -665,7 +665,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.104 ready; the log survives a crash and presentation failures are not fatal');
+      'LetsAssist 0.3.105 ready; the D3D11 presenter is back in every display session');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -1461,38 +1461,26 @@ begin
   if Assigned(FVideoReceivePipeline) then
     Exit;
   try
-    { A Remote Desktop session is not a real display. Microsoft's driver
-      documentation is explicit about it: with D3DKMT_OUTPUTDUPLPRESENTFLAGS
-      the RemoteSession flag means "the present operation will go through a
-      GDI path". Every present therefore ends in a GDI blit no matter what,
-      and the D3D11 swap chain, its flip model, its frame-latency object and
-      the video processor are all emulated on top of one.
+    { A Remote Desktop session sends every present through GDI - Microsoft's
+      driver documentation says so of the RemoteSession flag in
+      D3DKMT_OUTPUTDUPLPRESENTFLAGS - so 0.3.102 stopped building the D3D11
+      presenter there and let the GUI path carry the picture instead. The
+      reasoning held; the throughput did not.
 
-      That is the whole difference between the two configurations measured
-      across 0.3.87 to 0.3.101. On the console this path is close to perfect:
-      99.6 per cent of decoded frames displayed, not one latency timeout in a
-      full session. In a Remote Desktop session at full screen the same code
-      produced blits blocking for 281 ms, decode calls stretched to 469, and
-      hundreds of discarded packets and key-frame requests - and every attempt
-      to tune presentation around it moved the symptom without removing it,
-      because the layer being tuned was being emulated underneath.
+      The GUI path converts NV12 to BGRA one pixel at a time on the UI thread.
+      At 2304x1440 that is 3.3 million pixels per frame, and at the twenty
+      frames a second the decoder delivers the UI thread never comes back: the
+      remote window never opened and Disconnect stopped responding, while the
+      session itself carried on because only the UI was starved. That is the
+      same bottleneck 0.3.66 replaced with the D3D11 presenter in the first
+      place, and it is worse than what it was meant to fix.
 
-      So in a remote session the D3D11 presenter is not built at all and the
-      GUI path carries the picture. That path is not new or untested: the
-      fanout already feeds it in parallel on every session, and in the 0.3.101
-      logs it kept pace with decoding throughout at a sample age of 15 to
-      32 ms. Microsoft's own guidance for remote sessions is to drop graphics
-      work that the session cannot honour. }
-    if WindowsDisplaySessionIsRemote then
-    begin
-      FRemoteSessionForm.DisableDirectPresentation;
-      FRemotePresenterSink := nil;
-      FRemoteFrameFanout.SetSecondary(nil);
-      Log(llInfo, 'Remote Desktop display session: presenting through the ' +
-        'GUI path, since a remote session sends every present through GDI ' +
-        'and the D3D11 swap chain would only be emulated on top of it');
-    end
-    else
+      So the presenter is built in every display session again. In a Remote
+      Desktop session it is emulated over GDI and gives about ten frames a
+      second with visible stutter, which is poor but usable; the GUI path at
+      this resolution is not usable at all. DisableDirectPresentation stays,
+      tested, for a future attempt that can afford the conversion - on the GPU
+      or off the UI thread - since neither option available today is good. }
     try
       FRemotePresenterSink := FRemoteSessionForm.PrepareVideoPresenter;
       FRemoteFrameFanout.SetSecondary(FRemotePresenterSink);
