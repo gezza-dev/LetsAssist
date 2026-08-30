@@ -35,6 +35,11 @@ begin
   Check(QUIC_SETTINGS_IS_SET_SEND_BUFFERING_ENABLED = QWord(1) shl 24,
     'SendBufferingEnabled settings bit mismatch');
   Check(SizeOf(TMsQuicApiTable) = 256, 'TMsQuicApiTable size mismatch');
+  { ERROR_QUIC_INTERNAL_ERROR from msquic_winuser.h. An event handler that
+    refuses an event returns this, so a wrong value would tell MsQuic
+    something other than what happened. }
+  Check(QUIC_STATUS_INTERNAL_ERROR = $80410003,
+    'QUIC_STATUS_INTERNAL_ERROR does not match the MsQuic Windows header');
   Check(QUIC_SEND_FLAG_FIN = $0004, 'QUIC_SEND_FLAG_FIN value mismatch');
 
   LibraryInstance := TMsQuicLibrary.Create;

@@ -79,6 +79,9 @@ type
     procedure SendInternal(const AData: TBytes; AFinal: Boolean);
     procedure SetState(AState: TTransportState; const ADetail: string);
   public
+    { Records a fault that escaped an MsQuic event handler. Public because the
+      C callbacks that catch it are plain functions, not methods. }
+    procedure LogCallbackFailure(const AWhat, ADescription: string);
     { The credential is supplied rather than looked up: which certificate
       store, file or blob holds it, and which MsQuic credential type applies,
       are platform questions that this transport does not need to answer. }
@@ -111,7 +114,7 @@ uses
   WindowsCertificate;
 
 const
-  ALPN_VALUE = 'letsassist-0.3.110';
+  ALPN_VALUE = 'letsassist-0.3.111';
   HANDSHAKE_TIMEOUT_MS = 10000;
   IDLE_TIMEOUT_MS = 30000;
   SHUTDOWN_WAIT_MS = 5000;
@@ -146,32 +149,94 @@ type
     ByteCount: Cardinal;
   end;
 
+{ MsQuic delivers every event on its own worker threads and calls straight
+  into these four functions from C - the library's Execution documentation is
+  explicit that it runs in-process and does not hand upcalls to a thread of
+  its own. An exception that leaves one of them therefore unwinds through C
+  frames that have no handler for it, and the process dies where it stands:
+  no error, no log, no Application.OnException. That is how a dangling control
+  reference in 0.3.107 managed to destroy the evidence of its own crash twice.
+
+  So nothing escapes. The fault is written to the log first, and MsQuic is
+  told the event failed, which is the truthful answer when the application is
+  in a state it did not expect. }
+function ReportCallbackFailure(AContext: Pointer; const AWhat: string;
+  AFault: TObject): TQuicStatus;
+var
+  Description: string;
+begin
+  Result := QUIC_STATUS_INTERNAL_ERROR;
+  if AContext = nil then
+    Exit;
+  try
+    if AFault is Exception then
+      Description := Exception(AFault).ClassName + ': ' +
+        Exception(AFault).Message
+    else if Assigned(AFault) then
+      Description := AFault.ClassName
+    else
+      Description := 'unknown fault';
+    TMsQuicTransportWindows(AContext).LogCallbackFailure(AWhat, Description);
+  except
+    { Logging is the last thing left that can fail, and there is nowhere to
+      report it to. It must not become the thing that escapes. }
+  end;
+end;
+
 function ListenerCallback(AListener: HQUIC; AContext: Pointer;
   AEvent: Pointer): TQuicStatus; cdecl;
 begin
-  Result := TMsQuicTransportWindows(AContext).HandleListenerEvent(
-    PQuicListenerEvent(AEvent));
+  try
+    Result := TMsQuicTransportWindows(AContext).HandleListenerEvent(
+      PQuicListenerEvent(AEvent));
+  except
+    on E: TObject do
+      Result := ReportCallbackFailure(AContext, 'listener', E);
+  end;
 end;
 
 function ConnectionCallback(AConnection: HQUIC; AContext: Pointer;
   AEvent: Pointer): TQuicStatus; cdecl;
 begin
-  Result := TMsQuicTransportWindows(AContext).HandleConnectionEvent(
-    AConnection, PQuicConnectionEvent(AEvent));
+  try
+    Result := TMsQuicTransportWindows(AContext).HandleConnectionEvent(
+      AConnection, PQuicConnectionEvent(AEvent));
+  except
+    on E: TObject do
+      Result := ReportCallbackFailure(AContext, 'connection', E);
+  end;
 end;
 
 function StreamCallback(AStream: HQUIC; AContext: Pointer;
   AEvent: Pointer): TQuicStatus; cdecl;
 begin
-  Result := TMsQuicTransportWindows(AContext).HandleStreamEvent(AStream,
-    PQuicStreamEvent(AEvent));
+  try
+    Result := TMsQuicTransportWindows(AContext).HandleStreamEvent(AStream,
+      PQuicStreamEvent(AEvent));
+  except
+    on E: TObject do
+      Result := ReportCallbackFailure(AContext, 'control stream', E);
+  end;
 end;
 
 function VideoStreamCallback(AStream: HQUIC; AContext: Pointer;
   AEvent: Pointer): TQuicStatus; cdecl;
 begin
-  Result := TMsQuicTransportWindows(AContext).HandleVideoStreamEvent(AStream,
-    PQuicStreamEvent(AEvent));
+  try
+    Result := TMsQuicTransportWindows(AContext).HandleVideoStreamEvent(AStream,
+      PQuicStreamEvent(AEvent));
+  except
+    on E: TObject do
+      Result := ReportCallbackFailure(AContext, 'video stream', E);
+  end;
+end;
+
+procedure TMsQuicTransportWindows.LogCallbackFailure(const AWhat,
+  ADescription: string);
+begin
+  if Assigned(FLogger) then
+    FLogger.Log(llError, 'MsQuic ' + AWhat +
+      ' event handler failed and the event was refused: ' + ADescription);
 end;
 
 constructor TMsQuicTransportWindows.Create(ALogger: ILogger;

@@ -334,39 +334,6 @@ object LetsAssistMainForm: TLetsAssistMainForm
     TabOrder = 2
     WordWrap = False
   end
-  object GroupRemoteScreen: TGroupBox
-    Left = 760
-    Height = 472
-    Top = 16
-    Width = 408
-    Caption = 'Remote screen preview'
-    ClientHeight = 452
-    ClientWidth = 404
-    TabOrder = 3
-    object ImageRemoteScreen: TImage
-      Left = 8
-      Height = 380
-      Top = 24
-      Width = 388
-      Center = True
-      Proportional = True
-      Stretch = True
-      OnDblClick = ImageRemoteScreenDblClick
-      OnMouseDown = ImageRemoteScreenMouseDown
-      OnMouseMove = ImageRemoteScreenMouseMove
-      OnMouseUp = ImageRemoteScreenMouseUp
-      OnMouseWheel = ImageRemoteScreenMouseWheel
-    end
-    object LabelRemoteScreen: TLabel
-      Left = 8
-      Height = 32
-      Top = 412
-      Width = 388
-      AutoSize = False
-      Caption = 'No decoded remote frame'
-      WordWrap = True
-    end
-  end
   object TimerUi: TTimer
     Enabled = False
     Interval = 16

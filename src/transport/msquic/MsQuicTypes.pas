@@ -12,6 +12,11 @@ const
   QUIC_API_VERSION_2 = 2;
   QUIC_STATUS_SUCCESS = 0;
   QUIC_STATUS_PENDING = $000703E5;
+  { ERROR_QUIC_INTERNAL_ERROR, taken from msquic_winuser.h in the 2.5.8
+    sources rather than from memory. Returned when an event handler could not
+    complete, which is the honest answer to give MsQuic when the application
+    is in an unknown state. }
+  QUIC_STATUS_INTERNAL_ERROR = $80410003;
 
   QUIC_EXECUTION_PROFILE_LOW_LATENCY = 0;
 

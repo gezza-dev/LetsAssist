@@ -165,9 +165,6 @@ type
     LabelTemporaryPassword: TLabel;
     LabelMonitor: TLabel;
     LabelVideoProfile: TLabel;
-    GroupRemoteScreen: TGroupBox;
-    ImageRemoteScreen: TImage;
-    LabelRemoteScreen: TLabel;
     MemoLog: TMemo;
     TimerUi: TTimer;
     procedure ButtonAcceptConsentClick(Sender: TObject);
@@ -193,7 +190,6 @@ type
     procedure FormKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure ImageRemoteScreenMouseDown(Sender: TObject;
       Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
-    procedure ImageRemoteScreenDblClick(Sender: TObject);
     procedure ImageRemoteScreenMouseMove(Sender: TObject;
       Shift: TShiftState; X, Y: Integer);
     procedure ImageRemoteScreenMouseUp(Sender: TObject;
@@ -245,7 +241,6 @@ type
     FRemoteIdEdit: TEdit;
     FSettingsButton: TSpeedButton;
     FShellStatusLabel: TLabel;
-    FRemoteBaseBitmap: TBitmap;
     FRemoteCursorAvailable: Boolean;
     FRemoteCursorState: TRemoteCursorState;
     FRemoteVideoFeedback: TVideoReceiverFeedback;
@@ -576,7 +571,6 @@ begin
     IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
     'LetsAssist-session.log');
   Application.OnException := @HandleUnhandledException;
-  FRemoteBaseBitmap := TBitmap.Create;
   FRemoteCursorOverlay := TWindowsRemoteCursorOverlay.Create;
   FSessionIndicator := TWindowsSessionIndicator.Create;
   FRemoteSessionForm := TRemoteSessionForm.Create(Self);
@@ -690,7 +684,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.110 ready; the viewer opens on its own with a collapsible toolbar');
+      'LetsAssist 0.3.111 ready; the deleted preview no longer leaves references behind');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -769,7 +763,6 @@ begin
   FRemoteFrameSink := nil;
   FRemoteFrameFanout := nil;
   FRemoteFrameBuffer := nil;
-  FreeAndNil(FRemoteBaseBitmap);
   FreeAndNil(FCrashLogger);
   DrainUiEvents;
   FQueue.Free;
@@ -1042,10 +1035,15 @@ begin
       FRemoteSessionForm.VideoHeight, X, Y, ANormalizedX, ANormalizedY);
     Exit;
   end;
-  if Sender is TImage then
-    RemoteImage := TImage(Sender)
-  else
-    RemoteImage := ImageRemoteScreen;
+  { Remote input arrives from the session window's video panel, handled above.
+    An image sender is still mapped for the bench; anything else has no surface
+    to measure against and cannot be turned into a remote coordinate. }
+  if not (Sender is TImage) then
+  begin
+    Result := False;
+    Exit;
+  end;
+  RemoteImage := TImage(Sender);
   Result := NormalizePreviewPoint(RemoteImage.Width, RemoteImage.Height,
     RemoteImage.Picture.Width, RemoteImage.Picture.Height, X, Y,
     ANormalizedX, ANormalizedY);
@@ -1099,18 +1097,6 @@ begin
       FRemoteInputCapture := False;
       Log(llError, 'Remote pointer send failed: ' + E.Message);
     end;
-  end;
-end;
-
-procedure TLetsAssistMainForm.ImageRemoteScreenDblClick(Sender: TObject);
-begin
-  if Assigned(FRemoteSessionForm) and Assigned(FRemoteBaseBitmap) and
-    (FRemoteBaseBitmap.Width > 0) and (FRemoteBaseBitmap.Height > 0) then
-  begin
-    FRemoteSessionForm.SetVideoPicture(FRemoteBaseBitmap,
-      'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
-      False);
-    FRemoteSessionForm.ShowRemoteWindow;
   end;
 end;
 
@@ -1543,7 +1529,7 @@ begin
       VIDEO_RECOVERY_STALL_TIMEOUT_MS, VIDEO_RECOVERY_COOLDOWN_MS,
       VIDEO_RECOVERY_MAXIMUM_CONSECUTIVE_REQUESTS);
     FSession.SetVideoObserver(FVideoReceivePipeline);
-    LabelRemoteScreen.Caption := 'Waiting for the receiver video stream...';
+    Log(llInfo, 'Waiting for the receiver video stream');
     FSession.AnnounceVideoReceiveReady;
     StartTick := GetTickCount64;
     FVideoStartTick := StartTick;
@@ -1852,8 +1838,6 @@ begin
   FRemotePresentationFailureLogged := False;
   if Assigned(FRemoteFrameBuffer) then
     FRemoteFrameBuffer.Clear;
-  if Assigned(FRemoteBaseBitmap) then
-    FRemoteBaseBitmap.SetSize(0, 0);
   FRemoteCursorAvailable := False;
   FRemoteVideoFeedbackAvailable := False;
   FRemoteVideoFeedback := Default(TVideoReceiverFeedback);
@@ -1864,9 +1848,6 @@ begin
   FVideoMaximumUiTimerGapMilliseconds := 0;
   FLocalCursorInitialized := False;
   FLocalCursorPresentationLogged := False;
-  ImageRemoteScreen.Picture.Clear;
-  ImageRemoteScreen.Cursor := crDefault;
-  LabelRemoteScreen.Caption := 'No remote video';
   if Assigned(FRemoteSessionForm) then
     FRemoteSessionForm.ClearVideo(True);
   UpdateButtons;
@@ -2242,8 +2223,6 @@ begin
     ButtonAssistantControl.Caption := 'Control pending'
   else
     ButtonAssistantControl.Caption := 'Request control';
-  if not CanSendRemoteInput then
-    ImageRemoteScreen.Cursor := crDefault;
   if Assigned(FRemoteSessionForm) then
   begin
     FRemoteSessionForm.SetControlState(CanRequestRemoteControl,
@@ -3279,10 +3258,11 @@ var
   NextTop: Integer;
 begin
   FDiagnostics := TLetsAssistDiagnosticsForm.CreateNew(Self);
-  { The remote-screen preview is gone rather than moved: the picture belongs in
-    the remote session window, and a second live copy of it cost a full frame
-    conversion per tick for no one's benefit. }
-  FreeAndNil(GroupRemoteScreen);
+  { The remote-screen preview is gone rather than moved: the picture belongs
+    in the remote session window, and a second live copy of it cost a full
+    frame conversion per tick for no one's benefit. It is deleted from the
+    form file rather than freed here, so the compiler - not a grep - is what
+    guarantees nothing still points at it. }
   NextTop := 16;
   NextTop := FDiagnostics.Adopt(LabelListenPort, 16, NextTop, 120);
   NextTop := FDiagnostics.Adopt(EditListenPort, 150, NextTop - 30, 120);
@@ -3538,15 +3518,13 @@ begin
         FRemoteSessionForm.SetVideoImage(IntfImage,
           'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
           False)
-      else
-      begin
-        FRemoteBaseBitmap.LoadFromIntfImage(IntfImage);
-        ImageRemoteScreen.Picture.Assign(FRemoteBaseBitmap);
-        if Assigned(FRemoteSessionForm) and not FRemoteFirstFrameLogged then
-          FRemoteSessionForm.SetVideoImage(IntfImage,
-            'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
-            True);
-      end;
+      else if Assigned(FRemoteSessionForm) then
+        { The session window opens on its own now, so this is the narrow case
+          of a frame arriving before it is up: show it and bring the window
+          with it. }
+        FRemoteSessionForm.SetVideoImage(IntfImage,
+          'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          True);
     except
       { This path became load-bearing only when a Remote Desktop session
         stopped building the D3D11 presenter, and it took the assistant down
@@ -3567,9 +3545,6 @@ begin
       Log(llInfo, Format('First remote video frame displayed: %dx%d',
         [Frame.Width, Frame.Height]));
     end;
-    LabelRemoteScreen.Caption := Format(
-      'Latest decoded frame: %dx%d, generation %d, timestamp %d ms',
-      [Frame.Width, Frame.Height, Generation, Frame.TimestampMilliseconds]);
   finally
     IntfImage.Free;
     ClearDecodedVideoFrame(Frame);
