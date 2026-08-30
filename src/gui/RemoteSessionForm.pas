@@ -5,6 +5,7 @@ unit RemoteSessionForm;
 interface
 
 uses
+  Buttons,
   Classes,
   Controls,
   ExtCtrls,
@@ -45,6 +46,10 @@ type
       Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint;
       var Handled: Boolean);
   private
+    FCollapseButton: TSpeedButton;
+    FOverlay: TPanel;
+    FOverlayVisible: Boolean;
+    FStatusBar: TPanel;
     FControlActive: Boolean;
     FConsumedEscapeKey: Boolean;
     FFullScreen: Boolean;
@@ -92,6 +97,12 @@ type
     procedure RefreshRemoteCursorOverlay;
     procedure SetPreviewCursor(AHide: Boolean);
     function EnsureVideoPresenter: TWindowsD3D11VideoPresenterWorker;
+    procedure BuildOverlayToolbar;
+    procedure CollapseClicked(ASender: TObject);
+    procedure PositionOverlay;
+    procedure SetOverlayVisible(AVisible: Boolean);
+    function StyleOverlayButton(AButton: TButton; const ACaption: string;
+      ALeft: Integer): Integer;
     function DirectPresentationAllowed: Boolean;
     procedure VideoResizeTimerTimer(Sender: TObject);
     procedure ExitFullScreen;
@@ -128,6 +139,12 @@ type
       AShowWindow: Boolean): Boolean;
     procedure RefreshPointerCursor;
     procedure ShowRemoteWindow;
+    { The floating action bar and the tab that hides it, exposed so a test can
+      check that the picture really does keep the whole window. }
+    property OverlayToolbar: TPanel read FOverlay;
+    property OverlayCollapseButton: TSpeedButton read FCollapseButton;
+    property OverlayVisible: Boolean read FOverlayVisible;
+    property StatusBar: TPanel read FStatusBar;
     property OnInputCaptureLost: TNotifyEvent read FOnInputCaptureLost
       write FOnInputCaptureLost;
     property OnRemoteKeyDown: TKeyEvent read FOnRemoteKeyDown
@@ -208,6 +225,7 @@ begin
   FVideoResizeTimer.Enabled := False;
   FVideoResizeTimer.Interval := 16;
   FVideoResizeTimer.OnTimer := @VideoResizeTimerTimer;
+  BuildOverlayToolbar;
 end;
 
 destructor TRemoteSessionForm.Destroy;
@@ -471,6 +489,7 @@ end;
 
 procedure TRemoteSessionForm.FormResize(Sender: TObject);
 begin
+  PositionOverlay;
   RefreshRemoteCursorOverlay;
   if Assigned(FVideoResizeTimer) and Assigned(FVideoPresenter) and
     (FVideoPresenterFailure = '') and (FVideoWidth > 0) and
@@ -492,7 +511,7 @@ begin
   FFullScreen := True;
   BorderStyle := bsNone;
   WindowState := wsMaximized;
-  ButtonFullScreen.Caption := 'Exit full screen';
+  ButtonFullScreen.Caption := 'Finestra';
 end;
 
 procedure TRemoteSessionForm.ExitFullScreen;
@@ -503,7 +522,147 @@ begin
   BorderStyle := bsSizeable;
   BoundsRect := FNormalBounds;
   FFullScreen := False;
-  ButtonFullScreen.Caption := 'Full screen (F13)';
+  ButtonFullScreen.Caption := 'Schermo intero';
+end;
+
+const
+  { The reference viewer floats a rounded bar of actions at the top centre of
+    the picture and hides it behind a small tab. The point is that the remote
+    desktop owns the whole window: there is a title bar above it and a status
+    line below it, and nothing else permanently eating into the view. }
+  OVERLAY_HEIGHT = 44;
+  OVERLAY_BUTTON_HEIGHT = 32;
+  OVERLAY_PADDING = 6;
+  COLLAPSE_WIDTH = 52;
+  COLLAPSE_HEIGHT = 18;
+
+{ The form has no canvas to measure with until it has a handle, and this runs
+  from the constructor. }
+function OverlayTextWidth(const AText: string): Integer;
+var
+  { Qualified: the Windows unit in the implementation uses clause shadows the
+    name with the GDI BITMAP record. }
+  Measure: Graphics.TBitmap;
+begin
+  Measure := Graphics.TBitmap.Create;
+  try
+    Measure.Canvas.Font := Screen.SystemFont;
+    Result := Measure.Canvas.TextWidth(AText);
+  finally
+    Measure.Free;
+  end;
+end;
+
+function TRemoteSessionForm.StyleOverlayButton(AButton: TButton;
+  const ACaption: string; ALeft: Integer): Integer;
+begin
+  Result := ALeft;
+  if not Assigned(AButton) then
+    Exit;
+  { Reparented rather than replaced: every one of these already has a handler
+    and a piece of code elsewhere that enables or disables it, and moving them
+    keeps all of that working. }
+  AButton.Parent := FOverlay;
+  AButton.Caption := ACaption;
+  AButton.Height := OVERLAY_BUTTON_HEIGHT;
+  AButton.Top := OVERLAY_PADDING;
+  AButton.Left := ALeft;
+  AButton.Width := OverlayTextWidth(ACaption) + 34;
+  AButton.Visible := True;
+  Result := ALeft + AButton.Width + OVERLAY_PADDING;
+end;
+
+procedure TRemoteSessionForm.BuildOverlayToolbar;
+var
+  NextLeft: Integer;
+begin
+  { The designed top strip is gone: the picture now runs from the title bar to
+    the status line, edge to edge. }
+  PanelToolbar.Visible := False;
+  PanelToolbar.Height := 0;
+
+  FStatusBar := TPanel.Create(Self);
+  FStatusBar.Parent := Self;
+  FStatusBar.Align := alBottom;
+  FStatusBar.Height := 30;
+  FStatusBar.BevelOuter := bvNone;
+  FStatusBar.Color := clBtnFace;
+  FStatusBar.ParentColor := False;
+  LabelSessionState.Parent := FStatusBar;
+  LabelSessionState.Align := alClient;
+  LabelSessionState.Layout := tlCenter;
+
+  FOverlay := TPanel.Create(Self);
+  FOverlay.Parent := PanelVideo;
+  FOverlay.Height := OVERLAY_HEIGHT;
+  FOverlay.BevelOuter := bvNone;
+  FOverlay.Color := clWindow;
+  FOverlay.ParentColor := False;
+  FOverlay.Anchors := [akTop];
+
+  NextLeft := OVERLAY_PADDING;
+  NextLeft := StyleOverlayButton(ButtonStopControl, 'Controllo', NextLeft);
+  NextLeft := StyleOverlayButton(ButtonFullScreen, 'Schermo intero', NextLeft);
+  NextLeft := StyleOverlayButton(ButtonClose, 'Disconnetti', NextLeft);
+  FOverlay.Width := NextLeft;
+  { A bench command has no place on the operator's toolbar; it keeps working
+    for the code that enables and clicks it. }
+  ButtonRequestKeyFrame.Parent := FOverlay;
+  ButtonRequestKeyFrame.Visible := False;
+
+  FCollapseButton := TSpeedButton.Create(Self);
+  FCollapseButton.Parent := PanelVideo;
+  FCollapseButton.Width := COLLAPSE_WIDTH;
+  FCollapseButton.Height := COLLAPSE_HEIGHT;
+  FCollapseButton.Anchors := [akTop];
+  FCollapseButton.Flat := False;
+  FCollapseButton.OnClick := @CollapseClicked;
+  FCollapseButton.ShowHint := True;
+
+  FOverlayVisible := True;
+  SetOverlayVisible(True);
+  PositionOverlay;
+end;
+
+procedure TRemoteSessionForm.PositionOverlay;
+begin
+  if not Assigned(FOverlay) then
+    Exit;
+  FOverlay.Left := (PanelVideo.Width - FOverlay.Width) div 2;
+  FOverlay.Top := 0;
+  FCollapseButton.Left := (PanelVideo.Width - COLLAPSE_WIDTH) div 2;
+  if FOverlayVisible then
+    FCollapseButton.Top := FOverlay.Height
+  else
+    FCollapseButton.Top := 0;
+end;
+
+procedure TRemoteSessionForm.SetOverlayVisible(AVisible: Boolean);
+begin
+  FOverlayVisible := AVisible;
+  if Assigned(FOverlay) then
+    FOverlay.Visible := AVisible;
+  if Assigned(FCollapseButton) then
+  begin
+    { The tab points the way it will move the bar, which is the only thing
+      about it a person needs to guess right. }
+    if AVisible then
+    begin
+      FCollapseButton.Caption := '^';
+      FCollapseButton.Hint := 'Nascondi la barra';
+    end
+    else
+    begin
+      FCollapseButton.Caption := 'v';
+      FCollapseButton.Hint := 'Mostra la barra';
+    end;
+  end;
+  PositionOverlay;
+end;
+
+procedure TRemoteSessionForm.CollapseClicked(ASender: TObject);
+begin
+  SetOverlayVisible(not FOverlayVisible);
 end;
 
 procedure TRemoteSessionForm.ButtonCloseClick(Sender: TObject);
@@ -672,12 +831,14 @@ begin
   if FControlActive and not AActive then
     NotifyInputCaptureLost;
   FControlActive := AActive;
+  { This is now a toolbar the operator reads, so it speaks the same language as
+    the rest of the new shell. }
   if AActive then
-    ButtonStopControl.Caption := 'Stop control'
+    ButtonStopControl.Caption := 'Interrompi controllo'
   else if APending then
-    ButtonStopControl.Caption := 'Control pending'
+    ButtonStopControl.Caption := 'Controllo in attesa'
   else
-    ButtonStopControl.Caption := 'Request control';
+    ButtonStopControl.Caption := 'Richiedi controllo';
   ButtonStopControl.Enabled := AActive or AAvailable;
   if not AActive then
   begin

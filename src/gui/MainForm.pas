@@ -690,7 +690,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.109 ready; the shell no longer scales what the LCL already scales');
+      'LetsAssist 0.3.110 ready; the viewer opens on its own with a collapsible toolbar');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -2026,11 +2026,17 @@ begin
             if FSessionRole = urAssistant then
             begin
               StartVideoReceive;
-              if CheckAutoAcceptConsent.Checked and Assigned(FSession) and
-                FSession.CanRequestControl then
+              { The assistant asked for this session and typed the one-time
+                password to get in, so the viewer opens straight away with
+                control asked for - there is nothing further to decide on this
+                side. It opens here rather than waiting for the first frame,
+                so a session that is slow to produce video still shows a
+                window instead of nothing. }
+              if Assigned(FRemoteSessionForm) then
+                FRemoteSessionForm.ShowRemoteWindow;
+              if Assigned(FSession) and FSession.CanRequestControl then
               begin
-                Log(llWarning,
-                  'TEST MODE: remote control requested automatically');
+                Log(llInfo, 'Requesting remote control');
                 try
                   FSession.RequestControl;
                 except

@@ -48,13 +48,13 @@ if (-not $applicationText.Contains('LetsAssistRemoteCursorOverlay')) {
 if (-not $applicationText.Contains('LetsAssist - Remote assistance')) {
     throw 'LetsAssist.exe does not contain the dedicated remote assistance window.'
 }
-if (-not $applicationText.Contains('Full screen (F13)')) {
+if (-not $applicationText.Contains('Schermo intero')) {
     throw 'LetsAssist.exe does not contain the remote full-screen control.'
 }
-if (-not $applicationText.Contains('TEST MODE: remote control requested automatically')) {
-    throw 'LetsAssist.exe does not contain automatic test-mode control negotiation.'
+if (-not $applicationText.Contains('Requesting remote control')) {
+    throw 'LetsAssist.exe does not ask for remote control on its own once the session is ready.'
 }
-if (-not $applicationText.Contains('Control pending')) {
+if (-not $applicationText.Contains('Controllo in attesa')) {
     throw 'LetsAssist.exe does not contain the dedicated window control-request state.'
 }
 if (-not $applicationText.Contains('VIDEO_RECEIVER_FEEDBACK')) {

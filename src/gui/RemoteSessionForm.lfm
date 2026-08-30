@@ -31,7 +31,7 @@ object RemoteSessionForm: TRemoteSessionForm
       Height = 32
       Top = 8
       Width = 136
-      Caption = 'Full screen (F13)'
+      Caption = 'Schermo intero'
       OnClick = ButtonFullScreenClick
       TabOrder = 0
     end
@@ -40,7 +40,7 @@ object RemoteSessionForm: TRemoteSessionForm
       Height = 32
       Top = 8
       Width = 136
-      Caption = 'Stop control'
+      Caption = 'Richiedi controllo'
       Enabled = False
       TabOrder = 1
     end
@@ -58,7 +58,7 @@ object RemoteSessionForm: TRemoteSessionForm
       Height = 32
       Top = 8
       Width = 112
-      Caption = 'Close view'
+      Caption = 'Disconnetti'
       OnClick = ButtonCloseClick
       TabOrder = 3
     end

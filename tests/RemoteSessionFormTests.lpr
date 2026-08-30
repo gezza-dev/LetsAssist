@@ -5,6 +5,7 @@ program RemoteSessionFormTests;
 uses
   Interfaces,
   Controls,
+  ExtCtrls,
   Forms,
   Graphics,
   LCLType,
@@ -52,15 +53,15 @@ begin
     RemoteForm.SetRemoteCursorState(CursorState);
     RemoteForm.SetControlState(True, False, False);
     Check(RemoteForm.ButtonStopControl.Enabled and
-      (RemoteForm.ButtonStopControl.Caption = 'Request control'),
+      (RemoteForm.ButtonStopControl.Caption = 'Richiedi controllo'),
       'Remote session request-control action was not enabled');
     RemoteForm.SetControlState(False, True, False);
     Check(not RemoteForm.ButtonStopControl.Enabled and
-      (RemoteForm.ButtonStopControl.Caption = 'Control pending'),
+      (RemoteForm.ButtonStopControl.Caption = 'Controllo in attesa'),
       'Remote session pending-control state was not shown');
     RemoteForm.SetControlState(False, False, True);
     Check(RemoteForm.ButtonStopControl.Enabled and
-      (RemoteForm.ButtonStopControl.Caption = 'Stop control'),
+      (RemoteForm.ButtonStopControl.Caption = 'Interrompi controllo'),
       'Remote session stop-control action was not enabled');
     RemoteForm.ActivateLocalCursorPresentation;
     Check(RemoteForm.ImageRemoteVideo.Cursor = crArrow,
@@ -75,11 +76,11 @@ begin
     RemoteForm.ClearLocalCursorPresentation;
     RemoteForm.ButtonFullScreen.Click;
     Check((RemoteForm.BorderStyle = bsNone) and
-      (RemoteForm.ButtonFullScreen.Caption = 'Exit full screen'),
+      (RemoteForm.ButtonFullScreen.Caption = 'Finestra'),
       'Remote session window did not enter full screen');
     RemoteForm.ButtonFullScreen.Click;
     Check((RemoteForm.BorderStyle = bsSizeable) and
-      (RemoteForm.ButtonFullScreen.Caption = 'Full screen (F13)'),
+      (RemoteForm.ButtonFullScreen.Caption = 'Schermo intero'),
       'Remote session window did not restore its windowed state');
     { A Remote Desktop session sends every present through GDI, so the D3D11
       presenter is switched off there and the picture travels the GUI path
@@ -122,6 +123,37 @@ begin
     RemoteForm.FormKeyDown(nil, ToggleKey, []);
     Check(RemoteForm.BorderStyle = bsSizeable,
       'F11 did not leave full screen');
+    { The remote desktop owns the window: nothing is docked permanently above
+      the picture, the status line sits at the bottom, and the actions float
+      over the video behind a tab that hides them. }
+    Check(not RemoteForm.PanelToolbar.Visible,
+      'The designed toolbar strip still takes a band off the top of the video');
+    Check(RemoteForm.PanelVideo.Align = alClient,
+      'The video panel no longer fills the window');
+    Check(Assigned(RemoteForm.StatusBar) and
+      (RemoteForm.StatusBar.Align = alBottom) and
+      (RemoteForm.LabelSessionState.Parent = RemoteForm.StatusBar),
+      'The session status is not shown in a status bar at the bottom');
+    Check(Assigned(RemoteForm.OverlayToolbar) and
+      (RemoteForm.ButtonStopControl.Parent = RemoteForm.OverlayToolbar) and
+      (RemoteForm.ButtonFullScreen.Parent = RemoteForm.OverlayToolbar) and
+      (RemoteForm.ButtonClose.Parent = RemoteForm.OverlayToolbar),
+      'The session actions were not moved onto the floating toolbar');
+    Check(RemoteForm.OverlayToolbar.Parent = RemoteForm.PanelVideo,
+      'The floating toolbar does not sit over the video');
+    Check(not RemoteForm.ButtonRequestKeyFrame.Visible,
+      'The bench key-frame command is still on the operator toolbar');
+    Check(RemoteForm.OverlayVisible and RemoteForm.OverlayToolbar.Visible,
+      'The toolbar did not start out shown');
+    RemoteForm.OverlayCollapseButton.Click;
+    Check(not RemoteForm.OverlayVisible and
+      not RemoteForm.OverlayToolbar.Visible and
+      (RemoteForm.OverlayCollapseButton.Top = 0),
+      'The toolbar did not collapse out of the way');
+    RemoteForm.OverlayCollapseButton.Click;
+    Check(RemoteForm.OverlayVisible and RemoteForm.OverlayToolbar.Visible and
+      (RemoteForm.OverlayCollapseButton.Top = RemoteForm.OverlayToolbar.Height),
+      'The toolbar did not come back from its tab');
     RemoteForm.ClearVideo(True);
     Check((RemoteForm.ImageRemoteVideo.Picture.Width = 0) and
       not RemoteForm.ButtonStopControl.Enabled and not RemoteForm.Visible,
