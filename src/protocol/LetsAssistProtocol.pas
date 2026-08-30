@@ -5,12 +5,13 @@ unit LetsAssistProtocol;
 interface
 
 uses
+  LetsAssistVersion,
   SysUtils;
 
 const
-  LETSASSIST_PROTOCOL_MAJOR = 0;
-  LETSASSIST_PROTOCOL_MINOR = 3;
-  LETSASSIST_PROTOCOL_PATCH = 109;
+  LETSASSIST_PROTOCOL_MAJOR = LETSASSIST_VERSION_MAJOR;
+  LETSASSIST_PROTOCOL_MINOR = LETSASSIST_VERSION_MINOR;
+  LETSASSIST_PROTOCOL_PATCH = LETSASSIST_VERSION_PATCH;
   { Oldest minor this build can still negotiate with. Peers update
     independently once the software is distributed, so compatibility is a
     range rather than an equality: the patch never gates it, and features that

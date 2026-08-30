@@ -455,9 +455,7 @@ begin
   ResetAuthentication;
   FDecoder.Clear;
   FRole := arReceiver;
-  FLocalCapabilities := DetermineLocalCapabilities;
   FTemporaryPassword := CodeBytes(ATemporaryPassword);
-  FLocalNonce := FCrypto.RandomBytes(LETSASSIST_AUTH_NONCE_SIZE);
   Identity := OpaqueServerIdentityBytes;
   try
     FServer := FCrypto.CreateServer(FTemporaryPassword, Identity);
@@ -486,11 +484,9 @@ begin
   ResetAuthentication;
   FDecoder.Clear;
   FRole := arAssistant;
-  FLocalCapabilities := DetermineLocalCapabilities;
   SecureClearBytes(FTemporaryPassword);
   FTemporaryPassword := nil;
   FAwaitingTemporaryPassword := False;
-  FLocalNonce := FCrypto.RandomBytes(LETSASSIST_AUTH_NONCE_SIZE);
   SetState(ssConnecting, FormatRemoteEndpoint(AHost, APort));
   FTransport.Connect(AHost, APort);
 end;
@@ -524,8 +520,24 @@ begin
   Result := FPeerName;
 end;
 
+{ The local nonce and the capability set are built here, immediately before
+  they are sent, and not when the session was asked to listen or connect.
+
+  Stopping a listener to make room for an outgoing connection is asynchronous,
+  and the transport reports the stop as an idle state. That idle resets the
+  session - which is right when a session ends, and wrong when it belongs to a
+  listener the operator has just abandoned in order to connect. Prepared in
+  Connect, the nonce and capabilities were wiped by that late idle, and the
+  peer was told this build has no capabilities at all and sent no nonce, so
+  negotiation could not finish. It depended on the order two threads happened
+  to run in, which is why the first attempt failed and the second succeeded.
+
+  Nothing can arrive between building them and sending them here. }
 procedure TSessionController.StartNegotiation;
 begin
+  FLocalCapabilities := DetermineLocalCapabilities;
+  SecureClearBytes(FLocalNonce);
+  FLocalNonce := FCrypto.RandomBytes(LETSASSIST_AUTH_NONCE_SIZE);
   SetState(ssNegotiating,
     'Exchanging protocol identity, capabilities, and authentication nonce');
   FTransport.Send(EncodeTextMessage(mtHello, FLocalName));

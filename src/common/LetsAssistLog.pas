@@ -56,6 +56,22 @@ type
     property FileName: string read FFileName;
   end;
 
+{ Writes a fault that nothing else caught to ALogger and then lets the runtime
+  carry on with whatever it was going to do.
+
+  Application.OnException only covers the main thread's message loop, and the
+  MsQuic event handlers now guard themselves, but a capture, encoder or
+  presenter thread that raises still ends the process in silence - and a
+  runtime error such as a stack overflow or an invalid pointer operation is
+  not an exception at all, so nothing sees it. A GUI application has no
+  console for the runtime's own message to go to, so the process simply
+  vanishes. Twice now that has cost a test run and produced a log that ends
+  mid-sentence.
+
+  The previous handlers are chained, so the runtime still terminates exactly
+  as it did. Pass nil to stop, before the logger is freed. }
+procedure InstallLastResortLogging(ALogger: ILogger);
+
 implementation
 
 procedure TNullLogger.Log(ALevel: TLogLevel; const AMessage: string);
@@ -141,6 +157,73 @@ begin
   finally
     LeaveCriticalSection(FLock);
   end;
+end;
+
+var
+  LastResortLogger: ILogger = nil;
+  PreviousExceptProc: TExceptProc = nil;
+  PreviousErrorProc: TErrorProc = nil;
+  LastResortInstalled: Boolean = False;
+
+procedure ReportLastResort(const AWhat: string; AAddress: CodePointer);
+var
+  Target: ILogger;
+begin
+  Target := LastResortLogger;
+  if not Assigned(Target) then
+    Exit;
+  try
+    Target.Log(llError, AWhat + ' at $' + HexStr(PtrUInt(AAddress), 16) +
+      '; the process is about to end');
+  except
+    { The heap may be the thing that is broken. There is nowhere left to
+      report that to, and it must not make the ending any worse. }
+  end;
+end;
+
+procedure LastResortExceptProc(Obj: TObject; Addr: CodePointer;
+  FrameCount: Longint; Frame: PCodePointer);
+var
+  Description: string;
+begin
+  try
+    if Obj is Exception then
+      Description := 'Unhandled ' + Obj.ClassName + ': ' +
+        Exception(Obj).Message
+    else if Assigned(Obj) then
+      Description := 'Unhandled ' + Obj.ClassName
+    else
+      Description := 'Unhandled fault';
+    ReportLastResort(Description, Addr);
+  except
+  end;
+  if Assigned(PreviousExceptProc) then
+    PreviousExceptProc(Obj, Addr, FrameCount, Frame);
+end;
+
+procedure LastResortErrorProc(ErrNo: Longint; Address: CodePointer;
+  Frame: Pointer);
+begin
+  try
+    ReportLastResort('Runtime error ' + IntToStr(ErrNo), Address);
+  except
+  end;
+  if Assigned(PreviousErrorProc) then
+    PreviousErrorProc(ErrNo, Address, Frame);
+end;
+
+procedure InstallLastResortLogging(ALogger: ILogger);
+begin
+  LastResortLogger := ALogger;
+  if not Assigned(ALogger) then
+    Exit;
+  if LastResortInstalled then
+    Exit;
+  LastResortInstalled := True;
+  PreviousExceptProc := TExceptProc(ExceptProc);
+  PreviousErrorProc := ErrorProc;
+  ExceptProc := @LastResortExceptProc;
+  ErrorProc := @LastResortErrorProc;
 end;
 
 end.

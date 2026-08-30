@@ -395,6 +395,76 @@ begin
     'The assistant is still waiting for a password after one was supplied');
 end;
 
+{ An assistant that was already listening abandons its listener to connect.
+  The transport reports that stop as an idle state, and the notification can
+  arrive after Connect has prepared the session - on a thread of its own, in
+  the real transport. The session must still negotiate: it used to announce an
+  empty capability set and send no nonce, so the peer had nothing to agree a
+  codec against, and whether it happened at all depended on which thread ran
+  first. }
+procedure TestAbandonedListenerDoesNotWipeNegotiation;
+const
+  TEMPORARY_PASSWORD = 'a1b2c3d4';
+var
+  ClientObserver: TMockSessionObserver;
+  ClientSession: TSessionController;
+  ClientTransport: TMockTransport;
+  ClientVideo: TMockVideoTransport;
+  Crypto: TOpaqueCryptoLibrary;
+  Logger: TNullLogger;
+  ServerObserver: TMockSessionObserver;
+  ServerSession: TSessionController;
+  ServerTransport: TMockTransport;
+  ServerVideo: TMockVideoTransport;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
+  Logger := TNullLogger.Create;
+  ServerTransport := TMockTransport.Create;
+  ClientTransport := TMockTransport.Create;
+  ServerVideo := TMockVideoTransport.Create;
+  ClientVideo := TMockVideoTransport.Create;
+  ServerTransport.SetPeer(ClientTransport);
+  ClientTransport.SetPeer(ServerTransport);
+  ServerObserver := TMockSessionObserver.Create;
+  ClientObserver := TMockSessionObserver.Create;
+  ServerSession := TSessionController.Create(ServerTransport, Logger,
+    'receiver', Crypto, ServerVideo);
+  ClientSession := TSessionController.Create(ClientTransport, Logger,
+    'assistant', Crypto, ClientVideo);
+  try
+    ServerSession.SetObserver(ServerObserver);
+    ClientSession.SetObserver(ClientObserver);
+    ServerSession.Listen(45820, TEMPORARY_PASSWORD);
+    ClientSession.Connect('127.0.0.1', 45820);
+    { The listener the assistant just abandoned reports itself stopped, after
+      Connect has already run, and the transport then reports the outgoing
+      connection again - the exact sequence the real transport logged. }
+    ClientSession.TransportStateChanged(tsIdle, 'Transport stopped');
+    ClientSession.TransportStateChanged(tsConnecting, '127.0.0.1:45820');
+    ServerTransport.EmitConnected;
+    ClientTransport.EmitConnected;
+    Check(ClientSession.State = ssAwaitingPassword,
+      'A stopped listener left the assistant in ' +
+      SessionStateName(ClientSession.State) +
+      ' instead of a completed negotiation waiting for a password');
+    ClientSession.SupplyTemporaryPassword(TEMPORARY_PASSWORD);
+    Check(ServerObserver.State = ssAwaitingConsent,
+      'The receiver did not authenticate a connection made from a stopped ' +
+      'listener');
+  finally
+    ClientSession.Free;
+    ServerSession.Free;
+    ClientObserver.Free;
+    ServerObserver.Free;
+    ClientVideo.Free;
+    ServerVideo.Free;
+    ClientTransport.Free;
+    ServerTransport.Free;
+    Logger.Free;
+    Crypto.Free;
+  end;
+end;
+
 procedure TestAuthenticatedNegotiationAndHeartbeat;
 const
   TEMPORARY_PASSWORD = 'a1b2c3d4';
@@ -1020,6 +1090,7 @@ begin
     TestCapabilityDowngradeRejected;
     TestUnavailableCapabilityGates;
     TestReceiverStopListening;
+    TestAbandonedListenerDoesNotWipeNegotiation;
     WriteLn('LetsAssist authenticated session tests: OK');
   except
     on E: Exception do

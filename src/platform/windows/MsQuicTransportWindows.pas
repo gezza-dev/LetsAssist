@@ -8,6 +8,7 @@ interface
 uses
   Classes,
   LetsAssistLog,
+  LetsAssistVersion,
   LetsAssistEndpoint,
   LetsAssistTransportIntf,
   MsQuicApi,
@@ -114,7 +115,7 @@ uses
   WindowsCertificate;
 
 const
-  ALPN_VALUE = 'letsassist-0.3.111';
+  ALPN_VALUE = 'letsassist-' + LETSASSIST_VERSION;
   HANDSHAKE_TIMEOUT_MS = 10000;
   IDLE_TIMEOUT_MS = 30000;
   SHUTDOWN_WAIT_MS = 5000;

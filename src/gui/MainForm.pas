@@ -31,6 +31,7 @@ uses
   LetsAssistRemoteInputCoordinates,
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
+  LetsAssistVersion,
   LetsAssistProtocol,
   LetsAssistProcessMetrics,
   LetsAssistSecurityAudit,
@@ -571,6 +572,9 @@ begin
     IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
     'LetsAssist-session.log');
   Application.OnException := @HandleUnhandledException;
+  { Covers what OnException cannot: a worker thread that raises, and a runtime
+    error, which is not an exception and has no console to print to here. }
+  InstallLastResortLogging(FCrashLogger);
   FRemoteCursorOverlay := TWindowsRemoteCursorOverlay.Create;
   FSessionIndicator := TWindowsSessionIndicator.Create;
   FRemoteSessionForm := TRemoteSessionForm.Create(Self);
@@ -684,7 +688,8 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.111 ready; the deleted preview no longer leaves references behind');
+      'LetsAssist ' + LETSASSIST_VERSION +
+      ' ready; the local nonce and capabilities survive a listener stop');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -763,6 +768,7 @@ begin
   FRemoteFrameSink := nil;
   FRemoteFrameFanout := nil;
   FRemoteFrameBuffer := nil;
+  InstallLastResortLogging(nil);
   FreeAndNil(FCrashLogger);
   DrainUiEvents;
   FQueue.Free;
@@ -3112,7 +3118,7 @@ var
   RightX: Integer;
   StatusBar: TPanel;
 begin
-  Caption := 'LetsAssist';
+  Caption := 'LetsAssist ' + LETSASSIST_VERSION;
   BorderStyle := bsSingle;
   Position := poScreenCenter;
   ClientWidth := SHELL_WIDTH;
