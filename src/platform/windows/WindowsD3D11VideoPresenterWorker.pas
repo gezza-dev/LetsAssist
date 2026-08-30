@@ -94,8 +94,17 @@ type
 { The pacing arithmetic, separated so it can be checked without a display that
   refuses to retire frames. ATimedOut is one frame-latency wait that expired;
   the result is the interval to hold before the next present. }
-function NextPresentInterval(ACurrentMilliseconds: QWord;
-  ATimedOut: Boolean): QWord;
+const
+  { One clean second buys back one step of pacing, so a full retreat from the
+    ceiling takes twenty seconds of a display that is genuinely keeping up.
+    Slow on purpose: the usual way out of the congested state is leaving full
+    screen, which recreates the window and resets the pacing outright. Public
+    because the test has to exercise the real threshold rather than restate
+    the number and drift away from it. }
+  PRESENT_RECOVERY_QUIET_MS = 1000;
+
+function NextPresentInterval(ACurrentMilliseconds: QWord; ATimedOut: Boolean;
+  AMillisecondsSinceTimeout: QWord): QWord;
 
 implementation
 
@@ -128,16 +137,22 @@ const
     2672 ms, and the decoder collapsing behind it. On a physical console the
     same build never times out once, so this path must stay inert there.
 
-    Backing off trades rate for evenness. Additive increase and decrease let
-    the interval settle around the capacity the display actually demonstrates
-    rather than latching onto a guessed number, and recovery is slower than
-    back-off so a single good frame does not undo the restraint. The maximum
-    is a floor of five frames a second: low enough to be worth having, high
-    enough that a genuinely dead display still looks wrong rather than quietly
-    slow. }
+    Backing off trades rate for evenness. The maximum is a floor of five frames
+    a second: low enough to be worth having, high enough that a genuinely dead
+    display still looks wrong rather than quietly slow.
+
+    Recovery is governed by a quiet period rather than by successful waits, and
+    0.3.93 got that wrong in a way its own logs exposed. Decaying on every
+    signal looks symmetric but is not: timeouts were about three per cent of
+    iterations even while the display was visibly failing, so roughly thirty
+    successes followed each one and removed far more than it had added. The
+    interval reached 135 ms once and then sat at zero through another
+    seventy-six timeouts. Elapsed time is the honest measure of whether a
+    display has recovered; a count of signals is not. }
   PRESENT_BACKOFF_STEP_MS = 25;
   PRESENT_BACKOFF_RECOVERY_MS = 10;
   PRESENT_BACKOFF_MAXIMUM_MS = 200;
+
 
 constructor TWindowsD3D11VideoPresenterThread.Create(
   AOwner: TWindowsD3D11VideoPresenterWorker);
@@ -205,8 +220,8 @@ begin
   inherited Destroy;
 end;
 
-function NextPresentInterval(ACurrentMilliseconds: QWord;
-  ATimedOut: Boolean): QWord;
+function NextPresentInterval(ACurrentMilliseconds: QWord; ATimedOut: Boolean;
+  AMillisecondsSinceTimeout: QWord): QWord;
 begin
   if ATimedOut then
   begin
@@ -215,7 +230,13 @@ begin
       Result := PRESENT_BACKOFF_MAXIMUM_MS
     else
       Result := ACurrentMilliseconds + PRESENT_BACKOFF_STEP_MS;
-  end
+    Exit;
+  end;
+  { A signal on its own proves nothing: they arrive by the dozen between
+    timeouts even while the display is failing. Only a stretch of wall-clock
+    time with no timeout at all is evidence that it has recovered. }
+  if AMillisecondsSinceTimeout < PRESENT_RECOVERY_QUIET_MS then
+    Result := ACurrentMilliseconds
   else if ACurrentMilliseconds > PRESENT_BACKOFF_RECOVERY_MS then
     Result := ACurrentMilliseconds - PRESENT_BACKOFF_RECOVERY_MS
   else
@@ -347,6 +368,8 @@ var
   QueueAge: QWord;
   ElapsedSincePresent: QWord;
   LastPresentTick: QWord;
+  LastTimeoutTick: QWord;
+  QuietMilliseconds: QWord;
   PresentIntervalMilliseconds: QWord;
   ResizePending: Boolean;
   Stride: Cardinal;
@@ -365,6 +388,7 @@ begin
   CumulativeResizeCount := 0;
   PreviousPresenterResizeCount := 0;
   LastPresentTick := 0;
+  LastTimeoutTick := 0;
   PresentIntervalMilliseconds := 0;
   try
     Handles[0] := FStopEvent;
@@ -397,6 +421,7 @@ begin
         { A new swap chain has shown nothing yet, so it has earned neither the
           restraint nor the benefit of the doubt. Start it clean. }
         PresentIntervalMilliseconds := 0;
+        LastTimeoutTick := 0;
         EnterCriticalSection(FLock);
         try
           FStatistics.PresentIntervalMilliseconds := 0;
@@ -429,8 +454,9 @@ begin
           Break;
         if WaitResult = WAIT_TIMEOUT then
         begin
+          LastTimeoutTick := GetTickCount64;
           PresentIntervalMilliseconds :=
-            NextPresentInterval(PresentIntervalMilliseconds, True);
+            NextPresentInterval(PresentIntervalMilliseconds, True, 0);
           EnterCriticalSection(FLock);
           try
             Inc(FStatistics.FrameLatencyWaitTimeouts);
@@ -448,8 +474,17 @@ begin
         begin
           { The display retired a frame within its budget, so give some of the
             rate back. }
+          if LastTimeoutTick = 0 then
+            QuietMilliseconds := PRESENT_RECOVERY_QUIET_MS
+          else
+            QuietMilliseconds := GetTickCount64 - LastTimeoutTick;
           PresentIntervalMilliseconds :=
-            NextPresentInterval(PresentIntervalMilliseconds, False);
+            NextPresentInterval(PresentIntervalMilliseconds, False,
+              QuietMilliseconds);
+          { Each step costs its own quiet second, so the retreat is paced
+            rather than unwound all at once by one long calm stretch. }
+          if PresentIntervalMilliseconds > 0 then
+            LastTimeoutTick := GetTickCount64;
           EnterCriticalSection(FLock);
           try
             FStatistics.PresentIntervalMilliseconds :=

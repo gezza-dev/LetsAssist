@@ -73,6 +73,7 @@ var
   Device: ID3D11Device;
   FeatureLevel: TD3DFeatureLevel;
   Frame: TBytes;
+  InnerIndex: Integer;
   Interval: QWord;
   PacingCeiling: QWord;
   CappedHeight: Cardinal;
@@ -138,13 +139,13 @@ begin
     { Presentation pacing. A display that keeps up must never be slowed: this
       is the guarantee that protects the console configuration, where the same
       build never records a single latency timeout. }
-    if NextPresentInterval(0, False) <> 0 then
+    if NextPresentInterval(0, False, 5000) <> 0 then
       raise Exception.Create('A healthy display was given a pacing interval');
     { Back-off has to actually rise, and stop at the five-frames-a-second
       floor rather than growing without bound. }
     Interval := 0;
     for Index := 1 to 100 do
-      Interval := NextPresentInterval(Interval, True);
+      Interval := NextPresentInterval(Interval, True, 0);
     if Interval = 0 then
       raise Exception.Create('Repeated latency timeouts did not slow ' +
         'presentation at all');
@@ -152,22 +153,42 @@ begin
       raise Exception.CreateFmt('Pacing ran away to %d ms instead of ' +
         'stopping at a sane floor', [Interval]);
     PacingCeiling := Interval;
-    { Recovery must be slower than back-off, or one good frame undoes the
-      restraint and the picture oscillates instead of settling. }
-    if NextPresentInterval(100, True) - 100 <=
-      100 - NextPresentInterval(100, False) then
-      raise Exception.Create('Pacing recovers at least as fast as it backs ' +
-        'off, so it will oscillate rather than settle');
-    { And it must return to zero once the display keeps up again, or a single
-      bad patch would slow the session permanently. }
+    { The regression the first RDP run exposed. Latency timeouts were only
+      about three per cent of iterations even while the display was visibly
+      failing, so decaying on every successful wait let roughly thirty
+      successes erase each timeout: the interval reached 135 ms once and then
+      sat at zero through another seventy-six timeouts. Recovery must survive
+      that ratio, so replay it — one timeout, then thirty successes with no
+      quiet second between them, repeated — and require that the restraint
+      holds. }
+    Interval := 0;
+    for Index := 1 to 20 do
+    begin
+      Interval := NextPresentInterval(Interval, True, 0);
+      for InnerIndex := 1 to 30 do
+        Interval := NextPresentInterval(Interval, False, 40);
+    end;
+    if Interval < PacingCeiling then
+      raise Exception.CreateFmt('Pacing decayed to %d ms under a realistic ' +
+        'timeout-to-signal ratio instead of holding at %d',
+        [Interval, PacingCeiling]);
+    { It must still release once the display is genuinely quiet, or one bad
+      patch would slow the session permanently. }
     Interval := PacingCeiling;
     for Index := 1 to 100 do
-      Interval := NextPresentInterval(Interval, False);
+      Interval := NextPresentInterval(Interval, False,
+        PRESENT_RECOVERY_QUIET_MS);
     if Interval <> 0 then
       raise Exception.CreateFmt('Pacing settled at %d ms instead of ' +
-        'releasing once the display recovered', [Interval]);
+        'releasing after a genuinely quiet display', [Interval]);
+    { And a quiet stretch shorter than the threshold must buy back nothing. }
+    if NextPresentInterval(100, False, PRESENT_RECOVERY_QUIET_MS - 1) <> 100
+      then
+      raise Exception.Create('Pacing recovered on a quiet period shorter ' +
+        'than the threshold');
     WriteLn(Format('LetsAssist D3D11 presentation pacing: OK ' +
-      '(inert when healthy, ceiling %d ms)', [PacingCeiling]));
+      '(inert when healthy, ceiling %d ms, holds under a 30:1 signal ratio)',
+      [PacingCeiling]));
 
     Presenter := TWindowsD3D11VideoPresenter.Create;
     if Presenter.PresentLastFrame(WindowHandle) then
