@@ -283,6 +283,8 @@ type
     FVideoFlowRateSnapshotValid: Boolean;
     FVideoFlowTransportSnapshot: TVideoTransportSendStatistics;
     FVideoFlowTransportSnapshotValid: Boolean;
+    FVideoLastPresenterFramesPresented: QWord;
+    FVideoLastPresenterFramesQueued: QWord;
     FVideoLastRemoteStaleFrames: QWord;
     FVideoLastUiTimerTick: QWord;
     FVideoMaximumUiTimerGapMilliseconds: QWord;
@@ -653,7 +655,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.86 ready; negotiated protocol version, codec and separated device identity');
+      'LetsAssist 0.3.87 ready; bounded DXGI frame-latency wait and visible presentation stalls');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -1793,6 +1795,8 @@ begin
   FRemoteCursorAvailable := False;
   FRemoteVideoFeedbackAvailable := False;
   FRemoteVideoFeedback := Default(TVideoReceiverFeedback);
+  FVideoLastPresenterFramesPresented := 0;
+  FVideoLastPresenterFramesQueued := 0;
   FVideoLastRemoteStaleFrames := 0;
   FVideoLastUiTimerTick := 0;
   FVideoMaximumUiTimerGapMilliseconds := 0;
@@ -2817,10 +2821,35 @@ begin
           AsyncDecoderStatistics.PacketsSkippedAwaitingKeyFrame,
           AsyncDecoderStatistics.KeyFrameRequests]));
       end;
+      { A presenter that accepts frames and shows none is silent by nature:
+        the only trace is a counter that stops moving, which has to be noticed
+        across samples. Say it plainly instead. }
+      if Assigned(FRemotePresenterSink) and Assigned(FRemoteSessionForm) then
+      begin
+        if (FRemoteSessionForm.VideoPresenterFramesQueued >
+          FVideoLastPresenterFramesQueued) and
+          (FRemoteSessionForm.VideoPresenterFramesPresented =
+          FVideoLastPresenterFramesPresented) and
+          (FVideoLastPresenterFramesPresented > 0) then
+          Log(llWarning, Format('Assistant presentation is stalled: %d frames '
+            + 'queued since the last sample, none presented; still at %d '
+            + '(latency waits timed out %d, occluded presents %d)',
+            [FRemoteSessionForm.VideoPresenterFramesQueued -
+            FVideoLastPresenterFramesQueued,
+            FRemoteSessionForm.VideoPresenterFramesPresented,
+            FRemoteSessionForm.VideoPresenterLatencyWaitTimeouts,
+            FRemoteSessionForm.VideoPresenterOccludedPresents]));
+        FVideoLastPresenterFramesQueued :=
+          FRemoteSessionForm.VideoPresenterFramesQueued;
+        FVideoLastPresenterFramesPresented :=
+          FRemoteSessionForm.VideoPresenterFramesPresented;
+      end;
       if Assigned(FRemotePresenterSink) and Assigned(FRemoteSessionForm) then
         Log(llInfo, Format('Assistant presenter worker: queued/presented/' +
           'replaced %d/%d/%d, target rebinds %d, queue age %d ms (max %d), video processor ' +
-          '%d ms (max %d), DXGI Present %d ms (max %d), max UI timer gap %d ms',
+          '%d ms (max %d), DXGI Present %d ms (max %d), ' +
+          'latency waits timed out %d, occluded presents %d, ' +
+          'max UI timer gap %d ms',
           [FRemoteSessionForm.VideoPresenterFramesQueued,
           FRemoteSessionForm.VideoPresenterFramesPresented,
           FRemoteSessionForm.VideoPresenterFramesReplaced,
@@ -2831,6 +2860,8 @@ begin
           FRemoteSessionForm.VideoPresenterMaximumProcessorMilliseconds,
           FRemoteSessionForm.VideoPresenterLastPresentMilliseconds,
           FRemoteSessionForm.VideoPresenterMaximumPresentMilliseconds,
+          FRemoteSessionForm.VideoPresenterLatencyWaitTimeouts,
+          FRemoteSessionForm.VideoPresenterOccludedPresents,
           FVideoMaximumUiTimerGapMilliseconds]));
       RateSnapshot := Default(TVideoRateSnapshot);
       RateSnapshot.TimestampMilliseconds := NowTick;

@@ -23,6 +23,9 @@ const
   DXGI_USAGE_RENDER_TARGET_OUTPUT = $20;
   DXGI_SWAP_EFFECT_FLIP_DISCARD = 4;
   DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT = $40;
+  { A success code, not a failure: the window content is not visible, so the
+    swap chain accepts the frame and shows nothing. }
+  DXGI_STATUS_OCCLUDED = HRESULT($087A0001);
   DXGI_FORMAT_B8G8R8A8_UNORM = 87;
   DXGI_FORMAT_NV12 = 103;
 

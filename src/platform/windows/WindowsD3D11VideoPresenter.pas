@@ -30,7 +30,9 @@ type
     FInputTexture: ID3D11Texture2D;
     FInputWidth: Cardinal;
     FLastResizeDurationMilliseconds: QWord;
+    FLastPresentOccluded: Boolean;
     FLastPresentDurationMilliseconds: QWord;
+    FOccludedPresentCount: QWord;
     FLastVideoProcessorDurationMilliseconds: QWord;
     FMaximumPresentDurationMilliseconds: QWord;
     FMaximumResizeDurationMilliseconds: QWord;
@@ -69,6 +71,12 @@ type
       read FLastResizeDurationMilliseconds;
     property LastPresentDurationMilliseconds: QWord
       read FLastPresentDurationMilliseconds;
+    { DXGI_STATUS_OCCLUDED is a success code, so a swap chain whose window is
+      no longer composed keeps reporting success while presenting nothing.
+      That state has to be observable, because the frame-latency waitable
+      object stops being signalled while it lasts. }
+    property LastPresentOccluded: Boolean read FLastPresentOccluded;
+    property OccludedPresentCount: QWord read FOccludedPresentCount;
     property LastVideoProcessorDurationMilliseconds: QWord
       read FLastVideoProcessorDurationMilliseconds;
     property MaximumPresentDurationMilliseconds: QWord
@@ -411,6 +419,7 @@ var
   OutputView: IUnknown;
   RawObject: Pointer;
   SourceRect: TRect;
+  PresentStatus: HRESULT;
   Stream: TD3D11VideoProcessorStream;
   TargetRect: TRect;
   TimedAt: QWord;
@@ -483,7 +492,11 @@ begin
     FMaximumVideoProcessorDurationMilliseconds :=
       FLastVideoProcessorDurationMilliseconds;
   TimedAt := GetTickCount64;
-  CheckPresenterHResult(FSwapChain.Present(0, 0), 'IDXGISwapChain.Present');
+  PresentStatus := FSwapChain.Present(0, 0);
+  CheckPresenterHResult(PresentStatus, 'IDXGISwapChain.Present');
+  FLastPresentOccluded := PresentStatus = DXGI_STATUS_OCCLUDED;
+  if FLastPresentOccluded then
+    Inc(FOccludedPresentCount);
   FLastPresentDurationMilliseconds := GetTickCount64 - TimedAt;
   if FLastPresentDurationMilliseconds > FMaximumPresentDurationMilliseconds then
     FMaximumPresentDurationMilliseconds := FLastPresentDurationMilliseconds;

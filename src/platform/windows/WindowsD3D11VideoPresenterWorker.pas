@@ -18,6 +18,12 @@ type
     FramesReplaced: QWord;
     TargetRebinds: QWord;
     ResizeCount: QWord;
+    { Times the frame-latency object did not signal within its budget, and
+      presents the swap chain accepted while showing nothing. Either one
+      growing while frames keep arriving is the signature of a presentation
+      surface that has gone away without saying so. }
+    FrameLatencyWaitTimeouts: QWord;
+    OccludedPresents: QWord;
     LastQueueAgeMilliseconds: QWord;
     MaximumQueueAgeMilliseconds: QWord;
     LastResizeDurationMilliseconds: QWord;
@@ -78,6 +84,12 @@ implementation
 uses
   D3D11DxgiMinimal,
   WindowsD3D11VideoPresenter;
+
+const
+  { Long enough that a healthy swap chain always signals first, so the latency
+    gate keeps doing its job; short enough that a stalled one degrades to a
+    visibly slower picture rather than a frozen one. }
+  FRAME_LATENCY_WAIT_TIMEOUT_MS = 250;
 
 constructor TWindowsD3D11VideoPresenterThread.Create(
   AOwner: TWindowsD3D11VideoPresenterWorker);
@@ -320,14 +332,32 @@ begin
       if (FWindow = 0) or not IsWindow(FWindow) then
         Continue;
 
+      { The frame-latency object signals when the adapter has finished
+        presenting. If presentation stops — the window is no longer composed,
+        which happens in a Remote Desktop session — it is never signalled
+        again, and an unbounded wait here parks the worker for good: frames
+        keep arriving and replacing each other, nothing is ever shown, and
+        nothing is logged. The wait is therefore bounded, and a timeout
+        presents anyway: losing the latency gate costs a little smoothness,
+        losing the worker costs the session. }
       if not TargetChanged and (Presenter.FrameLatencyWaitableObject <> 0) then
       begin
         Handles[1] := Presenter.FrameLatencyWaitableObject;
-        WaitResult := WaitForMultipleObjects(2, @Handles[0], False, INFINITE);
+        WaitResult := WaitForMultipleObjects(2, @Handles[0], False,
+          FRAME_LATENCY_WAIT_TIMEOUT_MS);
         Handles[1] := FWakeEvent;
         if WaitResult = WAIT_OBJECT_0 then
           Break;
-        if WaitResult <> WAIT_OBJECT_0 + 1 then
+        if WaitResult = WAIT_TIMEOUT then
+        begin
+          EnterCriticalSection(FLock);
+          try
+            Inc(FStatistics.FrameLatencyWaitTimeouts);
+          finally
+            LeaveCriticalSection(FLock);
+          end;
+        end
+        else if WaitResult <> WAIT_OBJECT_0 + 1 then
           raise EWindowsD3D11VideoPresenter.CreateFmt(
             'DXGI frame-latency wait failed: %d', [WaitResult]);
       end;
@@ -388,6 +418,7 @@ begin
         EnterCriticalSection(FLock);
         try
           Inc(FStatistics.FramesPresented);
+          FStatistics.OccludedPresents := Presenter.OccludedPresentCount;
           FStatistics.LastQueueAgeMilliseconds := QueueAge;
           if QueueAge > FStatistics.MaximumQueueAgeMilliseconds then
             FStatistics.MaximumQueueAgeMilliseconds := QueueAge;

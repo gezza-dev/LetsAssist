@@ -75,6 +75,8 @@ type
     FVideoPresenterFramesPresented: QWord;
     FVideoPresenterFramesQueued: QWord;
     FVideoPresenterFramesReplaced: QWord;
+    FVideoPresenterLatencyWaitTimeouts: QWord;
+    FVideoPresenterOccludedPresents: QWord;
     FVideoPresenterTargetRebinds: QWord;
     FVideoPresenterResizeCount: QWord;
     FVideoResizeTimer: TTimer;
@@ -151,6 +153,10 @@ type
     property VideoPresenterFramesQueued: QWord read FVideoPresenterFramesQueued;
     property VideoPresenterFramesReplaced: QWord
       read FVideoPresenterFramesReplaced;
+    property VideoPresenterLatencyWaitTimeouts: QWord
+      read FVideoPresenterLatencyWaitTimeouts;
+    property VideoPresenterOccludedPresents: QWord
+      read FVideoPresenterOccludedPresents;
     property VideoPresenterTargetRebinds: QWord
       read FVideoPresenterTargetRebinds;
     property VideoWidth: Cardinal read FVideoWidth;
@@ -373,6 +379,8 @@ begin
   FVideoPresenterFramesQueued := Statistics.FramesQueued;
   FVideoPresenterFramesPresented := Statistics.FramesPresented;
   FVideoPresenterFramesReplaced := Statistics.FramesReplaced;
+  FVideoPresenterLatencyWaitTimeouts := Statistics.FrameLatencyWaitTimeouts;
+  FVideoPresenterOccludedPresents := Statistics.OccludedPresents;
   FVideoPresenterTargetRebinds := Statistics.TargetRebinds;
   FVideoPresenterLastQueueAgeMilliseconds :=
     Statistics.LastQueueAgeMilliseconds;
