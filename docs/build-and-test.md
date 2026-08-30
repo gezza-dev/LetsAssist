@@ -519,6 +519,19 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-video.ps1
    Record the working set before and after. It rose 86 MB and did not return in
    0.3.88; whether that repeats is an open question, not a known defect.
 
+   **The overlay on its own is not enough.** The 0.3.89 run did exactly the
+   above and stayed healthy throughout — same class of payload spike, zero
+   overflow drops, zero key-frame requests. The variable it did not reproduce
+   was the video window being recreated: 0.3.88 rebound the presenter four
+   times and the collapse began eight seconds after the first, 0.3.89 never
+   rebound it at all. So to reach the starvation this step is meant to
+   provoke, **recreate the assistant's video window while the load is on** —
+   toggle F11, or detach and reattach the remote view, two or three times
+   during the drag — and watch `target rebinds` climb in the assistant log.
+
+   Run it both ways if you can, once with rebinds and once without, since the
+   two have never yet been varied independently.
+
 If Windows Firewall blocks the listener, an administrator may add a rule scoped to the executable and
 private networks. The application does not change firewall policy automatically:
 

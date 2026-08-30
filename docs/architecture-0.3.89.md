@@ -5,12 +5,25 @@ drowning decoder from asking for the one thing that makes it worse.
 
 ## What the 0.3.88 session showed
 
-The trigger came from the project owner, not the logs: dragging a window to
-the top edge of the screen arms the Windows snap preview, a full-screen
-translucent overlay. Nearly every macroblock changes at once, so the encoder
-cannot code it as motion. The payload confirms it — 5386 kbit/s at 09:21:06,
-8435 kbit/s at 09:21:11, and a one-second peak of 1845 KiB against a session
-median of 861 KiB.
+Dragging a window to the top edge of the screen arms the Windows snap preview,
+a full-screen translucent overlay. Nearly every macroblock changes at once, so
+the encoder cannot code it as motion. The payload shows it — 5386 kbit/s at
+09:21:06, 8435 kbit/s at 09:21:11, and a one-second peak of 1845 KiB against a
+session median of 861 KiB.
+
+**That spike is not the trigger, and this document said otherwise until the
+0.3.89 session disproved it.** 0.3.89 reproduced the overlay deliberately and
+produced the same class of spike — 1547 KiB against a median of 617 — with no
+collapse whatsoever: `overflow drops 0, skipped 0, key-frame requests 0`, 1101
+decoded and 1097 displayed. The variable that differs is the video window:
+0.3.88 recreated it four times (`target rebinds 4`) and the collapse began
+eight seconds after the first, while 0.3.89 recreated it never
+(`target rebinds 0`). The memory tells the same story — 0.3.88 rose 86 MB and
+kept it, 0.3.89 rose 44 MB and gave it back within five seconds.
+
+Window recreation is now the leading hypothesis and the overlay merely
+loads the pipeline while it happens. Two sessions are a correlation, not a
+cause; the next test has to vary the two independently.
 
 The assistant's decoder fell behind, and then this happened for fourteen
 consecutive seconds:
@@ -85,11 +98,35 @@ classifier fix restores. Changing the depth would trade latency for a
 marginal effect, so it stays as it is until the reproduction recipe can show
 what the change is actually worth.
 
+## Verification status
+
+The 0.3.89 session was healthy end to end and confirmed the 0.3.88 teardown
+fix again (zero `ERROR` lines). It did **not** exercise either change in this
+version: the receiver never entered distress, so the classifier never had a
+starved report to classify and the decoder never requested a key frame. Both
+fixes remain covered by automated tests only.
+
+It did surface something new. A bitrate reduction fired with every input
+reporting healthy —
+
+```
+10:10:29.702 Video bitrate adapted: 8000000 -> 6000000 bit/s
+             (network clear, receiver clear, sender clear)
+```
+
+— and the session summary records it as `bitrate changes 1 (dynamic 0,
+encoder rebuilds 1)`: applied by rebuilding the encoder rather than in place
+through `ICodecAPI`. Earlier sessions never changed bitrate at all, so this is
+the first time the path has been seen working. Whether the all-clear reason
+string is inaccurate or the decision uses a signal it does not print, and why
+the dynamic path was not taken, are both open.
+
 ## Still unexplained
 
-The working set rose from 171 MB to 257 MB during the episode and never came
-back. The decode queue held at most 455 KB, so the queue does not account for
-it. Measure it; do not guess.
+The 0.3.88 working set rose from 171 MB to 257 MB and never came back, while
+0.3.89 rose 44 MB and returned. A transient rise with larger frames is
+expected; the retention is not, and it correlates with window recreation.
+Measure it; do not guess.
 
 ## Wire format
 
