@@ -231,6 +231,7 @@ type
     FRemotePresenterTargetRebindsLogged: QWord;
     FRemotePresentationFailureLogged: Boolean;
     FRemoteFirstFrameLogged: Boolean;
+    FCrashLogger: TFileLogger;
     FRemoteBaseBitmap: TBitmap;
     FRemoteCursorAvailable: Boolean;
     FRemoteCursorState: TRemoteCursorState;
@@ -320,6 +321,7 @@ type
       AAction: TRemoteInputAction);
     procedure SendPing;
     procedure RenderLatestRemoteFrame;
+    procedure HandleUnhandledException(ASender: TObject; AException: Exception);
     procedure SendLocalCursorState;
     procedure UpdateRemoteControlCursorOverlay;
     procedure UpdateSessionIndicator;
@@ -545,6 +547,14 @@ begin
   FRemoteFrameBuffer := TLatestDecodedVideoFrame.Create;
   FRemoteFrameFanout := TDecodedVideoFrameFanout.Create(FRemoteFrameBuffer);
   FRemoteFrameSink := FRemoteFrameFanout;
+  { Every log line also goes to a file, flushed line by line, because the memo
+    that normally holds them dies with the process. The 0.3.102 and 0.3.103
+    assistant crashes left no record at all: the only evidence was a fragment
+    read off the screen before the window closed. }
+  FCrashLogger := TFileLogger.Create(
+    IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
+    'LetsAssist-session.log');
+  Application.OnException := @HandleUnhandledException;
   FRemoteBaseBitmap := TBitmap.Create;
   FRemoteCursorOverlay := TWindowsRemoteCursorOverlay.Create;
   FSessionIndicator := TWindowsSessionIndicator.Create;
@@ -655,7 +665,7 @@ begin
       Log(llWarning,
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
-      'LetsAssist 0.3.103 ready; the decoded-surface readback works on the hardware path');
+      'LetsAssist 0.3.104 ready; the log survives a crash and presentation failures are not fatal');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -727,6 +737,7 @@ begin
   FRemoteFrameFanout := nil;
   FRemoteFrameBuffer := nil;
   FreeAndNil(FRemoteBaseBitmap);
+  FreeAndNil(FCrashLogger);
   DrainUiEvents;
   FQueue.Free;
 end;
@@ -1847,6 +1858,11 @@ procedure TLetsAssistMainForm.Log(ALevel: TLogLevel;
 var
   UiEvent: TUiEvent;
 begin
+  { To the file first and synchronously. The queue below is drained by the UI
+    timer, so anything still in it when a crash arrives is lost - which is
+    precisely the case worth diagnosing. }
+  if Assigned(FCrashLogger) then
+    FCrashLogger.Log(ALevel, AMessage);
   if not Assigned(FQueue) then
     Exit;
   UiEvent := TUiEvent.Create;
@@ -3026,6 +3042,23 @@ begin
     FSessionIndicator.Hide;
 end;
 
+{ Anything that escapes an event handler ends here. Written straight to the
+  file rather than through Log, because by this point the UI timer may never
+  run again. }
+procedure TLetsAssistMainForm.HandleUnhandledException(ASender: TObject;
+  AException: Exception);
+var
+  Detail: string;
+begin
+  Detail := 'Unhandled exception';
+  if Assigned(AException) then
+    Detail := Detail + ' ' + AException.ClassName + ': ' + AException.Message;
+  if Assigned(ASender) then
+    Detail := Detail + ' (from ' + ASender.ClassName + ')';
+  if Assigned(FCrashLogger) then
+    FCrashLogger.Log(llError, Detail);
+end;
+
 procedure TLetsAssistMainForm.RenderLatestRemoteFrame;
 var
   Frame: TDecodedVideoFrame;
@@ -3091,9 +3124,16 @@ begin
       end;
     end;
     if not PresentedAccelerated then
-    begin
+    try
       if Assigned(Frame.Surface) and (Length(Frame.Pixels) = 0) then
         Frame.Surface.Materialize(Frame.Pixels, Frame.Stride);
+      { An empty buffer here would be dereferenced one line below. It should
+        not be reachable - a frame carries either pixels or a surface to
+        materialise them from - but a fatal access violation is too high a
+        price for being wrong about that. }
+      if Length(Frame.Pixels) = 0 then
+        raise Exception.Create(
+          'Decoded frame carries neither pixels nor a materialisable surface');
       RawImage.Init;
       RawImage.Description.Init_BPP32_B8G8R8A8_BIO_TTB(
         Frame.Width, Frame.Height);
@@ -3114,6 +3154,19 @@ begin
             'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
             True);
       end;
+    except
+      { This path became load-bearing only when a Remote Desktop session
+        stopped building the D3D11 presenter, and it took the assistant down
+        with it twice. Losing a frame is a visible fault; losing the process
+        loses the session and the log that would have explained it. Reported
+        once so a persistent fault does not bury the rest of the diagnostics. }
+      on E: Exception do
+        if not FRemotePresentationFailureLogged then
+        begin
+          FRemotePresentationFailureLogged := True;
+          Log(llError, 'Assistant GUI presentation failed: ' +
+            E.ClassName + ': ' + E.Message);
+        end;
     end;
     if not FRemoteFirstFrameLogged then
     begin
