@@ -306,12 +306,39 @@ end;
 
 procedure THardwareDecodedFrameCollector.ConsumeDecodedFrame(
   const AFrame: TDecodedVideoFrame);
+var
+  MaterializedPixels: TBytes;
+  MaterializedStride: Cardinal;
 begin
   ValidateDecodedVideoFrame(AFrame);
   if (AFrame.Width <> 1280) or (AFrame.Height <> 720) then
     raise Exception.Create('Hardware H.264 decoded frame geometry mismatch');
   if Assigned(AFrame.Surface) then
-    Inc(GpuFrames)
+  begin
+    Inc(GpuFrames);
+    { Materialize is the GPU-to-CPU readback and NV12-to-BGRA conversion that
+      every non-accelerated presentation path depends on, and until now only
+      test stubs implemented that method - the real one had no coverage at
+      all. It became load-bearing the moment a Remote Desktop session stopped
+      building the D3D11 presenter, so it is exercised here on a real decoded
+      surface: staging copy, Map on the right array slice, and a full frame of
+      conversion. }
+    MaterializedPixels := nil;
+    MaterializedStride := 0;
+    AFrame.Surface.Materialize(MaterializedPixels, MaterializedStride);
+    if MaterializedStride <> AFrame.Width * 4 then
+      raise Exception.CreateFmt('Materialized stride %d is not %d',
+        [MaterializedStride, AFrame.Width * 4]);
+    if QWord(Length(MaterializedPixels)) <>
+      QWord(MaterializedStride) * AFrame.Height then
+      raise Exception.CreateFmt('Materialized buffer is %d bytes, not %d',
+        [Length(MaterializedPixels),
+        QWord(MaterializedStride) * AFrame.Height]);
+    { Opaque alpha on the last pixel proves the conversion reached the end of
+      the buffer rather than stopping short or running past it. }
+    if MaterializedPixels[Length(MaterializedPixels) - 1] <> $FF then
+      raise Exception.Create('Materialized frame did not fill its last pixel');
+  end
   else if AFrame.Stride <> 5120 then
     raise Exception.Create('Hardware H.264 decoded BGRA stride mismatch');
   Inc(Frames);

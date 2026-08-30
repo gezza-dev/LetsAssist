@@ -213,19 +213,34 @@ begin
   Desc.BindFlags := 0;
   Desc.CPUAccessFlags := D3D11_CPU_ACCESS_READ;
   Desc.MiscFlags := 0;
+  { A DXVA decoder hands out one slice of a texture array, and copying the
+    whole array into a staging texture of the same shape is what this used to
+    attempt. Drivers reject it: CreateTexture2D returned E_INVALIDARG
+    (0x80070057) on Intel UHD, so the readback never worked at all on the
+    hardware decode path. Nothing noticed for as long as an accelerated
+    presenter was always available to consume the surface directly; the moment
+    a Remote Desktop session stopped building one, every frame took this route
+    and the assistant died on the first one.
+
+    Stage a single slice instead and copy only the one that was decoded. It is
+    also far less memory: a decoder array is typically sixteen to twenty
+    slices, of which nineteen were being copied to be thrown away. }
+  Desc.MipLevels := 1;
+  Desc.ArraySize := 1;
   CheckHResult(FDevice.CreateTexture2D(Desc, nil, StagingTexture),
     'ID3D11Device.CreateTexture2D(NV12 staging)');
   SourceResource := FTexture;
   StagingResource := StagingTexture;
-  FContext.CopyResource(StagingResource, SourceResource);
+  FContext.CopySubresourceRegion(StagingResource, 0, 0, 0, 0, SourceResource,
+    FSubresourceIndex, nil);
   Mapped := Default(TD3D11MappedSubresource);
-  CheckHResult(FContext.Map(StagingResource, FSubresourceIndex,
-    D3D11_MAP_READ, 0, Mapped), 'ID3D11DeviceContext.Map(NV12 staging)');
+  CheckHResult(FContext.Map(StagingResource, 0, D3D11_MAP_READ, 0, Mapped),
+    'ID3D11DeviceContext.Map(NV12 staging)');
   try
     ConvertNv12ToBgra(Mapped.Data, Mapped.RowPitch, FWidth, FHeight,
       APixels, AStride);
   finally
-    FContext.Unmap(StagingResource, FSubresourceIndex);
+    FContext.Unmap(StagingResource, 0);
   end;
 end;
 
