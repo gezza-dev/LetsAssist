@@ -186,6 +186,22 @@ begin
   Check(ADecoder.DecodedCount >= AExpected, AMessage);
 end;
 
+{ Recovery is declared after the key frame has been decoded, not before - the
+  worker clears the flag once DecodePacket has returned, which is deliberate
+  and commented as such in the decoder. So waiting for the inner decoder's
+  count and then reading the flag samples the gap between the two, and loses
+  it whenever the machine is busy. Wait for the flag itself. }
+procedure WaitForKeyFrameRecovery(ADecoder: TAsyncVideoDecoder;
+  const AMessage: string);
+var
+  Deadline: QWord;
+begin
+  Deadline := GetTickCount64 + 5000;
+  while ADecoder.AwaitingKeyFrame and (GetTickCount64 < Deadline) do
+    Sleep(5);
+  Check(not ADecoder.AwaitingKeyFrame, AMessage);
+end;
+
 { The receive callback must not carry the decode cost: MsQuic releases the
   peer's flow-control window only when the callback returns. }
 procedure TestDecodeDoesNotBlockCaller;
@@ -333,7 +349,7 @@ begin
     end;
     WaitForDecodedCount(Inner, DecodedAfterOverflow + 1,
       'A key frame did not resume decoding after an overflow');
-    Check(not Async.AwaitingKeyFrame,
+    WaitForKeyFrameRecovery(Async,
       'Decoder kept skipping frames after a key frame arrived');
   finally
     AsyncInterface := nil;

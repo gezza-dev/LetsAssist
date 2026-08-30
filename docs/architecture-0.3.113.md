@@ -61,8 +61,34 @@ containment, not a diagnosis.
 ## Tests
 
 `SessionTests` covers `SessionIdleIsFinal` directly; restoring the old rule
-fails it with the case that mattered. The full suite passes apart from
-`ScreenCaptureTests` and the real-screen part of the video suite, which fail
-in the current Remote Desktop session with capture-backend errors. That was
-confirmed to predate this change by stashing it and rebuilding: the committed
-0.3.112 tree fails identically. Neither test uses any unit changed here.
+fails it with the case that mattered. The full suite passes.
+
+### The capture failures were a disconnected session
+
+`ScreenCaptureTests` and the real-screen part of the video suite failed while
+this was being written, with `No attached output matches the selected monitor`
+and `Desktop capture failed`. They fail whenever the Remote Desktop session is
+disconnected without logging the user off: the session keeps running, but
+Windows detaches its display, so DXGI reports no output attached to the
+desktop and Desktop Duplication has nothing to duplicate.
+
+Reconnecting settled it. `WTSQuerySessionInformation` reports the session
+`Active` with one monitor, and both suites pass unchanged. This is worth
+knowing beyond the tests: an assisted peer whose Remote Desktop session has
+been disconnected cannot be captured at all, by us or by anyone.
+
+### A test that sampled a flag it should have waited for
+
+`AsyncVideoDecoderTests` failed once, under the load of a full suite run, on
+`Decoder kept skipping frames after a key frame arrived`. The decoder clears
+`AwaitingKeyFrame` after `DecodePacket` returns, deliberately and with a
+comment saying why - recovery is real only once the key frame is decoded. The
+test waited for the inner decoder's frame count and then read the flag, which
+samples the gap between the two and loses it whenever the machine is busy.
+
+It now waits for the flag. Inserting a 50 ms delay into that gap proves both
+halves: the old assertion fails three times out of three with exactly the
+message the suite produced, and the waiting one passes three out of three.
+The delay was removed afterwards.
+
+The application binary is unchanged by that fix, so it is not a new version.
