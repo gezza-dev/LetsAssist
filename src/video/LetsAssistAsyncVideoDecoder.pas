@@ -360,8 +360,16 @@ begin
     Skip := (ACommand.Kind = avdcPacket) and FAwaitingKeyFrame and
       not (vpfKeyFrame in ACommand.Packet.Flags) and
       not (vpfCodecConfiguration in ACommand.Packet.Flags);
-    if (ACommand.Kind = avdcPacket) and not Skip and FAwaitingKeyFrame then
-      FAwaitingKeyFrame := False;
+    { Deliberately not cleared here. Recovery is declared once the key frame
+      has actually been decoded, below: clearing it the moment the packet
+      reaches the worker declares recovery while the frame is still undecoded,
+      so the next overflow — which at 21 FPS arrives within a couple of
+      hundred milliseconds — counts as a fresh episode and asks for another
+      key frame. That is the loop the 0.3.88 session recorded: 15 requests in
+      9.4 seconds, each one an IDR at 2304x1440, the most expensive frame to
+      decode, delivered to a decoder already drowning. Holding the flag until
+      the frame is decoded damps the loop without suppressing any request, so
+      no blackout can result from it. }
     if Skip then
     begin
       Inc(FStatistics.PacketsSkippedAwaitingKeyFrame);
@@ -392,6 +400,10 @@ begin
   try
     if ACommand.Kind = avdcPacket then
     begin
+      { Recovery is real only now: the key frame has been decoded, so the
+        reference chain is whole again and a later overflow is a genuinely new
+        episode rather than the tail of this one. }
+      FAwaitingKeyFrame := False;
       Inc(FStatistics.PacketsDecoded);
       if FSmoothedDecodeCallMilliseconds = 0 then
         FSmoothedDecodeCallMilliseconds := ElapsedMilliseconds

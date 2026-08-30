@@ -564,6 +564,24 @@ begin
     'Elevated assistant display queue was not detected');
   Check(VideoReceiverCongestionLevel(0, 100, 100, 0, 960) = vclSevere,
     'Severe assistant CPU pressure was not detected');
+  { The 0.3.88 session, verbatim: fourteen consecutive seconds in which the
+    assistant reported a dead decoder and the sender answered with no pacing
+    and no bitrate change, because every severe rule needed decoded >= 5 FPS
+    before any ratio could trip. The queue reads a healthy 15 ms precisely
+    because the backlog had just been discarded. }
+  Check(VideoReceiverCongestionLevel(15, 0, 0, 22, 14) = vclSevere,
+    'A receiver decoding nothing while discarding frames read as healthy');
+  Check(VideoReceiverCongestionLevel(78, 49, 49, 19, 39) = vclSevere,
+    'The onset of receiver starvation was not detected');
+  Check(VideoReceiverCongestionLevel(15, 0, 0, 6, 14) = vclElevated,
+    'Early receiver starvation was not detected');
+  { An idle desktop must stay clear: the sender drops duplicates, so nothing
+    arrives and nothing goes stale. Frames dying is the discriminator, not the
+    decoded rate. }
+  Check(VideoReceiverCongestionLevel(0, 0, 0, 0, 20) = vclClear,
+    'An idle receiver was treated as starved');
+  Check(VideoReceiverCongestionLevel(15, 0, 0, 2, 20) = vclClear,
+    'Isolated frame replacement on an idle receiver was treated as starved');
   Check(VideoBitrateCongestionLevel(vclClear, vclClear) = vclClear,
     'Receiver-only display pressure leaked into bitrate adaptation');
   Check(VideoBitrateCongestionLevel(vclElevated, vclClear) = vclElevated,

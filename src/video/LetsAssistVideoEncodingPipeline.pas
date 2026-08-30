@@ -464,6 +464,24 @@ function VideoReceiverCongestionLevel(ADisplayQueueMilliseconds,
   ADecodedFramesPerSecondTenths, ADisplayedFramesPerSecondTenths,
   AStaleFramesReplaced, ACpuPercentTenths: QWord): TVideoCongestionLevel;
 begin
+  { A receiver whose decoder has stopped delivering is the most severe
+    distress there is, and every rule below is blind to it: they all require a
+    minimum decoded rate before any ratio can trip, so a report of zero
+    decoded frames falls through all of them and reads as perfect health. The
+    0.3.88 session showed the consequence — fourteen consecutive seconds of
+    "0.0/0.0 FPS, stale 22" answered by no pacing and no bitrate change at all.
+
+    The queue reading cannot rescue it either: it comes back at a healthy
+    15 ms precisely *because* the decoder had just discarded its backlog, so
+    the overflow handling erases the very evidence these rules look for.
+
+    What distinguishes a stalled receiver from an idle one is not the decoded
+    rate but whether frames are arriving and dying. On an idle desktop the
+    sender drops duplicates, nothing arrives and nothing goes stale; a stalled
+    decoder discards frames by the dozen while decoding none. }
+  if (ADecodedFramesPerSecondTenths < 50) and
+    (AStaleFramesReplaced >= 10) then
+    Exit(vclSevere);
   if (ADisplayQueueMilliseconds >= 500) or
     (ACpuPercentTenths >= 950) or
     ((AStaleFramesReplaced >= 15) and
@@ -486,7 +504,11 @@ begin
     (ADisplayedFramesPerSecondTenths * 4 <
     ADecodedFramesPerSecondTenths * 3)) or
     ((AStaleFramesReplaced >= 5) and
-    (ADisplayQueueMilliseconds >= 100)) then
+    (ADisplayQueueMilliseconds >= 100)) or
+    { The onset of the same starvation, before enough frames have died to be
+      unambiguous. }
+    ((ADecodedFramesPerSecondTenths < 50) and
+    (AStaleFramesReplaced >= 5)) then
     Result := vclElevated
   else
     Result := vclClear;

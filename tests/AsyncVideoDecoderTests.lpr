@@ -343,6 +343,82 @@ begin
   end;
 end;
 
+{ A decoder that is drowning must not answer every overflow with a fresh key
+  frame request. The 0.3.88 session recorded 15 requests in 9.4 seconds, each
+  an IDR at 2304x1440 delivered to a decoder that was already 641 ms behind on
+  a single call, because recovery was declared the moment the key frame
+  reached the worker rather than when it had been decoded. }
+procedure TestKeyFrameRequestWaitsForTheKeyFrameToDecode;
+var
+  Async: TAsyncVideoDecoder;
+  AsyncInterface: IVideoDecoder;
+  Index: Integer;
+  Inner: TRecordingDecoder;
+  InnerInterface: IVideoDecoder;
+  Packet: TEncodedVideoPacket;
+  RequestsWhileDecoding: QWord;
+  RequestsAfterFirstOverflow: QWord;
+  Sink: TCountingFrameSink;
+  SinkInterface: IDecodedVideoFrameSink;
+begin
+  Inner := TRecordingDecoder.Create;
+  InnerInterface := Inner;
+  Inner.BlockMilliseconds := 60;
+  Sink := TCountingFrameSink.Create;
+  SinkInterface := Sink;
+  Async := TAsyncVideoDecoder.Create(InnerInterface, 2);
+  AsyncInterface := Async;
+  try
+    AsyncInterface.Configure(DefaultConfiguration);
+    for Index := 1 to 12 do
+    begin
+      Packet := MakePacket(Index * 40, Index = 1);
+      try
+        AsyncInterface.DecodePacket(Packet, SinkInterface);
+      finally
+        ClearEncodedVideoPacket(Packet);
+      end;
+    end;
+    RequestsAfterFirstOverflow := Async.Statistics.KeyFrameRequests;
+    Check(RequestsAfterFirstOverflow > 0,
+      'Decode overflow did not ask for a key frame');
+    { Let the queue drain, then make the next decode long enough that the
+      key frame is demonstrably still inside DecodePacket further down. }
+    Sleep(300);
+    Inner.BlockMilliseconds := 500;
+    Packet := MakePacket(5000, True);
+    try
+      AsyncInterface.DecodePacket(Packet, SinkInterface);
+    finally
+      ClearEncodedVideoPacket(Packet);
+    end;
+    Sleep(150);
+    { More traffic arrives and overflows again while that key frame is still
+      being decoded. The chain is broken either way, so the backlog still goes
+      and the decoder still holds off; what must not happen is a second
+      request for a key frame that is already on its way through. }
+    for Index := 1 to 12 do
+    begin
+      Packet := MakePacket(6000 + Index * 40, False);
+      try
+        AsyncInterface.DecodePacket(Packet, SinkInterface);
+      finally
+        ClearEncodedVideoPacket(Packet);
+      end;
+    end;
+    RequestsWhileDecoding := Async.Statistics.KeyFrameRequests;
+    Check(RequestsWhileDecoding = RequestsAfterFirstOverflow,
+      'A second key frame was requested while the first was still decoding');
+    Check(Async.Statistics.PacketsDroppedOnOverflow > 0,
+      'The second overflow did not discard its backlog');
+  finally
+    AsyncInterface := nil;
+    Async := nil;
+    SinkInterface := nil;
+    InnerInterface := nil;
+  end;
+end;
+
 { Reconfiguration must stay ordered with respect to the packets around it,
   which is the sequence exercised by a bitrate change on the sender. }
 procedure TestReconfigurationIsOrderedAndResumes;
@@ -589,6 +665,7 @@ begin
     TestDecodeDoesNotBlockCaller;
     TestPacketOrderIsPreserved;
     TestOverflowDropsBacklogAndAwaitsKeyFrame;
+    TestKeyFrameRequestWaitsForTheKeyFrameToDecode;
     TestReconfigurationIsOrderedAndResumes;
     TestResetStopsWorker;
     TestDrainFlushesQueue;
