@@ -5,7 +5,6 @@ unit RemoteSessionForm;
 interface
 
 uses
-  Buttons,
   Classes,
   Controls,
   ExtCtrls,
@@ -46,7 +45,7 @@ type
       Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint;
       var Handled: Boolean);
   private
-    FCollapseButton: TSpeedButton;
+    FCollapseButton: TButton;
     FOverlay: TPanel;
     FOverlayVisible: Boolean;
     FStatusBar: TPanel;
@@ -143,7 +142,7 @@ type
     { The floating action bar and the tab that hides it, exposed so a test can
       check that the picture really does keep the whole window. }
     property OverlayToolbar: TPanel read FOverlay;
-    property OverlayCollapseButton: TSpeedButton read FCollapseButton;
+    property OverlayCollapseButton: TButton read FCollapseButton;
     property OverlayVisible: Boolean read FOverlayVisible;
     property StatusBar: TPanel read FStatusBar;
     { Closing this window ends the session. It is the operator's only way out
@@ -619,12 +618,15 @@ begin
   ButtonRequestKeyFrame.Parent := FOverlay;
   ButtonRequestKeyFrame.Visible := False;
 
-  FCollapseButton := TSpeedButton.Create(Self);
+  { A TButton rather than a TSpeedButton: a speed button has no window of its
+    own, so the video image - which repaints continuously and covers the whole
+    panel - painted over it and nothing ever painted it back. The tab appeared
+    only when the video stopped, which is exactly when it was least useful. }
+  FCollapseButton := TButton.Create(Self);
   FCollapseButton.Parent := PanelVideo;
   FCollapseButton.Width := COLLAPSE_WIDTH;
   FCollapseButton.Height := COLLAPSE_HEIGHT;
   FCollapseButton.Anchors := [akTop];
-  FCollapseButton.Flat := False;
   FCollapseButton.OnClick := @CollapseClicked;
   FCollapseButton.ShowHint := True;
 
@@ -687,11 +689,18 @@ end;
 procedure TRemoteSessionForm.FormClose(Sender: TObject;
   var CloseAction: TCloseAction);
 begin
-  ExitFullScreen;
   NotifyInputCaptureLost;
   CloseAction := caHide;
-  { Both ways out lead here - the toolbar action and the title bar's own close
-    - so the session is ended in one place. The session teardown hides this
+  { Nothing here touches the window itself. Leaving full screen changes
+    BorderStyle, and the LCL recreates the window handle when that changes -
+    in the middle of closing it. Closing from full screen then put the window
+    back on screen, windowed and blank, instead of taking it away, and the
+    request that should have ended the session never got this far. Full screen
+    is left later, once the window is hidden and a recreated handle costs
+    nothing.
+
+    Both ways out lead here, the toolbar action and the title bar's own close,
+    so the session is ended in one place. The session teardown hides this
     window rather than closing it, so this cannot come back on itself. }
   if Assigned(FOnDisconnectRequested) then
     FOnDisconnectRequested(Self);
@@ -824,8 +833,11 @@ begin
   LabelSessionState.Caption := 'No remote video';
   if AHideWindow then
   begin
-    ExitFullScreen;
+    { Hidden first, then taken out of full screen. The other order changes
+      BorderStyle on a window that is still on screen, and the handle the LCL
+      recreates for that comes back visible. }
     Hide;
+    ExitFullScreen;
   end;
 end;
 

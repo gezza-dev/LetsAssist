@@ -179,16 +179,42 @@ begin
       RemoteForm.ButtonClose.Click;
       Check(Watcher.Requests = 1,
         'The viewer''s disconnect action did not ask for the session to end');
+      { And from full screen, which is where it failed: leaving full screen
+        inside the close changed BorderStyle, the LCL recreated the window
+        handle mid-close, and the window came back windowed and blank while
+        the session stayed up. }
+      RemoteForm.ShowRemoteWindow;
+      ToggleKey := VK_F13;
+      RemoteForm.FormKeyDown(nil, ToggleKey, []);
+      Check(RemoteForm.BorderStyle = bsNone,
+        'The viewer did not enter full screen before the close was tested');
+      RemoteForm.ButtonClose.Click;
+      Check(Watcher.Requests = 2,
+        'Disconnecting from full screen did not ask for the session to end');
+      { The rule the fix rests on, stated directly: closing must not change
+        BorderStyle. The LCL recreates the window handle when it changes, and
+        doing that in the middle of a close put the window back on screen -
+        windowed and blank - with the session still up. This assertion is what
+        catches a return to that order; the visible outcome of the handle
+        recreation does not reproduce outside a real desktop. }
+      Check(RemoteForm.BorderStyle = bsNone,
+        'Closing the viewer changed its border style while it was on screen');
+      Check(not RemoteForm.Visible,
+        'The viewer came back on screen instead of closing from full screen');
+      { The session teardown takes it out of full screen, once it is hidden. }
+      RemoteForm.ClearVideo(True);
+      Check(RemoteForm.BorderStyle = bsSizeable,
+        'The viewer stayed borderless after the session ended');
       RemoteForm.ShowRemoteWindow;
       RemoteForm.Close;
-      Check(Watcher.Requests = 2,
+      Check(Watcher.Requests = 3,
         'Closing the viewer window from its title bar did not ask for the ' +
         'session to end');
       { The session teardown hides the window rather than closing it, so
         ending a session must not itself look like another request. }
       RemoteForm.ShowRemoteWindow;
       RemoteForm.ClearVideo(True);
-      Check(Watcher.Requests = 2,
+      Check(Watcher.Requests = 3,
         'Tearing the session down was mistaken for a disconnect request');
       RemoteForm.OnDisconnectRequested := nil;
     finally
