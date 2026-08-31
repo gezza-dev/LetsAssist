@@ -251,7 +251,7 @@ type
     FMyPasswordEdit: TEdit;
     FReceiveTitle: TLabel;
     FRemoteIdEdit: TEdit;
-    FSettingsButton: TSpeedButton;
+    FSettingsButton: TButton;
     FShellStatusLabel: TLabel;
     FRemoteCursorAvailable: Boolean;
     FRemoteCursorState: TRemoteCursorState;
@@ -765,7 +765,7 @@ begin
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
       'LetsAssist ' + LETSASSIST_VERSION +
-      ' ready; the NetBird credentials have a page of their own');
+      ' ready; the settings button is on screen at last');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -3268,15 +3268,25 @@ begin
   Header.Color := clWindow;
   Header.ParentColor := False;
 
-  FSettingsButton := TSpeedButton.Create(Self);
+  { Aligned rather than placed.
+
+    It used to compute its left edge from the shell width and then anchor to
+    the right. The header is not yet that wide when its children are made, so
+    the right margin the anchor remembered was measured against a narrower
+    panel and pushed the button off the edge of the window - which is why
+    there was no gear to click at all. Letting the layout place it removes the
+    arithmetic and the timing together.
+
+    A button rather than a speed button, for the reason the toolbar tab in the
+    session window taught: a speed button has no window of its own and is at
+    the mercy of whatever repaints over it. }
+  FSettingsButton := TButton.Create(Self);
   FSettingsButton.Parent := Header;
   FSettingsButton.Caption := 'Impostazioni';
-  FSettingsButton.Width := 130;
-  FSettingsButton.Height := 34;
-  FSettingsButton.Left := SHELL_WIDTH - 130 - 20;
-  FSettingsButton.Top := (HEADER_HEIGHT - 30) div 2;
-  FSettingsButton.Anchors := [akTop, akRight];
-  FSettingsButton.Flat := True;
+  FSettingsButton.Width := 150;
+  FSettingsButton.Align := alRight;
+  FSettingsButton.BorderSpacing.Around := (HEADER_HEIGHT - 34) div 2;
+  FSettingsButton.BorderSpacing.Right := SIDE_MARGIN;
   FSettingsButton.OnClick := @SettingsClicked;
   FSettingsButton.Hint := 'Diagnostica, scelta del monitor e impostazioni';
   FSettingsButton.ShowHint := True;
