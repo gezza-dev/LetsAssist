@@ -35,7 +35,8 @@ uses
   LetsAssistRendezvousClient,
   LetsAssistRendezvousIdentity,
   LetsAssistRendezvousPresence,
-  SettingsForm,
+  SettingsPanel,
+  ShellMetrics,
   LetsAssistVersion,
   WindowsFaultReport,
   WindowsLocalAddress,
@@ -246,7 +247,8 @@ type
     FCopyBothLabel: TLabel;
     FCrashLogger: TFileLogger;
     FDiagnostics: TLetsAssistDiagnosticsForm;
-    FSettings: TLetsAssistSettingsForm;
+    FHomePanel: TPanel;
+    FSettings: TLetsAssistSettingsPanel;
     FMyIdEdit: TEdit;
     FMyPasswordEdit: TEdit;
     FReceiveTitle: TLabel;
@@ -351,6 +353,7 @@ type
     procedure ConnectClicked(ASender: TObject);
     procedure CopyBothClicked(ASender: TObject);
     procedure SettingsClicked(ASender: TObject);
+    procedure ShowHomePage;
     procedure ShowDiagnosticsClicked(ASender: TObject);
     procedure StartListeningAutomatically;
     procedure MaintainAutomaticListening;
@@ -3230,11 +3233,11 @@ const
 
     So these are plain design units and nothing multiplies them here. The
     chrome accounts for the difference between the window rect and the client
-    area: 6 pixels horizontally, about 51 vertically at this scaling. }
-  SHELL_WIDTH = 692;
-  SHELL_HEIGHT = 545;
-  HEADER_HEIGHT = 56;
-  STATUS_HEIGHT = 32;
+    area: 6 pixels horizontally, about 51 vertically at this scaling.
+
+    The window's own size lives in ShellMetrics, because the settings page has
+    to fit inside it and the test that checks whether it does needs the same
+    number. }
   ENTRY_HEIGHT = 40;
   ENTRY_GAP = 16;
   ENTRY_FONT = -19;
@@ -3305,6 +3308,22 @@ begin
   FShellStatusLabel.Top := (STATUS_HEIGHT - 16) div 2;
   FShellStatusLabel.Caption := 'Avvio in corso';
 
+  { Two pages share the space between the header and the status bar, and only
+    one of them is up at a time. The settings used to be a window of their own;
+    a window has to be placed, raised and closed, and while it was up there
+    were two LetsAssist windows on screen for someone who had opened one. }
+  FHomePanel := TPanel.Create(Self);
+  FHomePanel.Parent := Self;
+  FHomePanel.Align := alClient;
+  FHomePanel.BevelOuter := bvNone;
+  FHomePanel.Color := clWindow;
+  FHomePanel.ParentColor := False;
+
+  FSettings := TLetsAssistSettingsPanel.Create(Self);
+  FSettings.Parent := Self;
+  FSettings.Align := alClient;
+  FSettings.OnShowDiagnostics := @ShowDiagnosticsClicked;
+
   ColumnWidth := (SHELL_WIDTH - 2 * SIDE_MARGIN - 32) div 2;
   LeftX := SIDE_MARGIN;
   RightX := SHELL_WIDTH - SIDE_MARGIN - ColumnWidth;
@@ -3315,11 +3334,10 @@ begin
     hanging from the top would leave the window looking unfinished. }
   BlockHeight := 40 + 30 + ENTRY_HEIGHT + ENTRY_GAP + ENTRY_HEIGHT +
     ENTRY_GAP + 20;
-  BlockTop := HEADER_HEIGHT +
-    (SHELL_HEIGHT - HEADER_HEIGHT - STATUS_HEIGHT - BlockHeight) div 2;
+  BlockTop := (SHELL_CONTENT_HEIGHT - BlockHeight) div 2;
 
   Divider := TShape.Create(Self);
-  Divider.Parent := Self;
+  Divider.Parent := FHomePanel;
   Divider.Shape := stRectangle;
   Divider.Pen.Color := clSilver;
   Divider.Brush.Color := clSilver;
@@ -3329,7 +3347,7 @@ begin
   Divider.Top := BlockTop;
 
   FReceiveTitle := TLabel.Create(Self);
-  FReceiveTitle.Parent := Self;
+  FReceiveTitle.Parent := FHomePanel;
   FReceiveTitle.Caption := 'Ricevi';
   FReceiveTitle.Font.Height := TITLE_FONT;
   FReceiveTitle.Font.Style := [fsBold];
@@ -3337,7 +3355,7 @@ begin
   FReceiveTitle.Top := BlockTop;
 
   FMyIdEdit := TEdit.Create(Self);
-  FMyIdEdit.Parent := Self;
+  FMyIdEdit.Parent := FHomePanel;
   FMyIdEdit.Left := LeftX;
   FMyIdEdit.Top := BlockTop + 70;
   FMyIdEdit.Width := ColumnWidth;
@@ -3349,7 +3367,7 @@ begin
   FMyIdEdit.TabStop := False;
 
   FMyPasswordEdit := TEdit.Create(Self);
-  FMyPasswordEdit.Parent := Self;
+  FMyPasswordEdit.Parent := FHomePanel;
   FMyPasswordEdit.Left := LeftX;
   FMyPasswordEdit.Top := FMyIdEdit.Top + ENTRY_HEIGHT + ENTRY_GAP;
   FMyPasswordEdit.Width := ColumnWidth;
@@ -3361,7 +3379,7 @@ begin
   FMyPasswordEdit.TabStop := False;
 
   FCopyBothLabel := TLabel.Create(Self);
-  FCopyBothLabel.Parent := Self;
+  FCopyBothLabel.Parent := FHomePanel;
   FCopyBothLabel.Caption := 'Copia ID e password';
   FCopyBothLabel.Font.Color := clHighlight;
   FCopyBothLabel.Font.Style := [fsUnderline];
@@ -3372,7 +3390,7 @@ begin
   FCopyBothLabel.OnClick := @CopyBothClicked;
 
   FConnectTitle := TLabel.Create(Self);
-  FConnectTitle.Parent := Self;
+  FConnectTitle.Parent := FHomePanel;
   FConnectTitle.Caption := 'Connetti a';
   FConnectTitle.Font.Height := TITLE_FONT;
   FConnectTitle.Font.Style := [fsBold];
@@ -3380,7 +3398,7 @@ begin
   FConnectTitle.Top := BlockTop;
 
   FRemoteIdEdit := TEdit.Create(Self);
-  FRemoteIdEdit.Parent := Self;
+  FRemoteIdEdit.Parent := FHomePanel;
   FRemoteIdEdit.Left := RightX;
   FRemoteIdEdit.Top := FMyIdEdit.Top;
   FRemoteIdEdit.Width := ColumnWidth;
@@ -3391,7 +3409,7 @@ begin
   FRemoteIdEdit.TextHint := 'ID o indirizzo remoto';
 
   FConnectButton := TButton.Create(Self);
-  FConnectButton.Parent := Self;
+  FConnectButton.Parent := FHomePanel;
   FConnectButton.Caption := 'Connetti';
   FConnectButton.Left := RightX;
   FConnectButton.Top := FMyPasswordEdit.Top;
@@ -3461,19 +3479,32 @@ begin
   FDiagnostics.AdoptFilling(MemoLog, NextTop);
 end;
 
-{ The gear opens the settings, and the diagnostics moved behind them.
+{ The button swaps the two pages, and the diagnostics moved behind them.
 
   It used to open the diagnostics directly, which was the arrangement while
   there was nothing else to put there. There is now: a technician's own
-  NetBird credentials, which belong in settings and not on a bench page. }
+  NetBird credentials, which belong in settings and not on a bench page.
+
+  The same button goes back, so there is no way to reach the settings and not
+  find the way out of them again. }
 procedure TLetsAssistMainForm.SettingsClicked(ASender: TObject);
 begin
-  if not Assigned(FSettings) then
+  if FSettings.Visible then
+    ShowHomePage
+  else
   begin
-    FSettings := TLetsAssistSettingsForm.CreateNew(Self);
-    FSettings.OnShowDiagnostics := @ShowDiagnosticsClicked;
+    FHomePanel.Visible := False;
+    FSettings.ShowPage(spNetwork);
+    FSettingsButton.Caption := 'Indietro';
   end;
-  FSettings.ShowPage(spNetwork);
+end;
+
+procedure TLetsAssistMainForm.ShowHomePage;
+begin
+  FSettings.Visible := False;
+  FHomePanel.Visible := True;
+  FHomePanel.BringToFront;
+  FSettingsButton.Caption := 'Impostazioni';
 end;
 
 procedure TLetsAssistMainForm.ShowDiagnosticsClicked(ASender: TObject);

@@ -21,8 +21,10 @@ uses
   Classes,
   Controls,
   Forms,
+  ExtCtrls,
   RemoteSessionForm,
-  SettingsForm,
+  SettingsPanel,
+  ShellMetrics,
   SysUtils;
 
 var
@@ -156,24 +158,48 @@ begin
   Application.ProcessMessages;
 end;
 
+{ The settings are a panel in the main window, and the main window cannot be
+  built here: creating it starts MsQuic, opens the listening port and goes off
+  to the rendezvous. So the panel is given a host of exactly the size the shell
+  gives it - the space between the header and the status bar - which is the
+  measurement that decides whether its controls fit. }
+function HostForSettings(out APanel: TLetsAssistSettingsPanel): TForm;
+begin
+  Result := TForm.CreateNew(nil);
+  Result.ClientWidth := SHELL_WIDTH;
+  Result.ClientHeight := SHELL_CONTENT_HEIGHT;
+  APanel := TLetsAssistSettingsPanel.Create(Result);
+  APanel.Parent := Result;
+  APanel.Align := alClient;
+end;
+
 procedure Run;
 var
+  Host: TForm;
   Remote: TRemoteSessionForm;
-  Settings: TLetsAssistSettingsForm;
+  Settings: TLetsAssistSettingsPanel;
 begin
   Application.Initialize;
   Failures := TStringList.Create;
   try
-    Settings := TLetsAssistSettingsForm.CreateNew(nil);
+    Host := HostForSettings(Settings);
     try
-      Realise(Settings);
+      Realise(Host);
+      Settings.Visible := True;
+      { With the longest thing it ever says in it. The status line is empty
+        while nothing has happened, and an empty label is one pixel tall: a
+        message that wraps would be measured as fitting whatever it collides
+        with. }
+      Settings.ReportStatus('Salvato. Senza credenziali i due computer ' +
+        'potranno collegarsi solo sulla stessa rete locale.');
+      Application.ProcessMessages;
       CheckedPages := 0;
       Settings.EachPage(@CheckPage);
-      Check(CheckedPages = 2, 'The settings window did not offer its pages');
-      CheckWithin(Settings, 'settings window');
-      Settings.Hide;
+      Check(CheckedPages = 2, 'The settings panel did not offer its pages');
+      CheckWithin(Host, 'settings page');
+      Host.Hide;
     finally
-      Settings.Free;
+      Host.Free;
     end;
 
     Remote := TRemoteSessionForm.Create(nil);

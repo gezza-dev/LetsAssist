@@ -1,0 +1,446 @@
+unit SettingsPanel;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes,
+  Controls,
+  ExtCtrls,
+  Forms,
+  Graphics,
+  StdCtrls,
+  SysUtils,
+  WindowsNetBirdSettings;
+
+{ The settings, as pages inside the main window.
+
+  A panel and not a window. They were a second window at first, and a second
+  window is the wrong shape for this: it has to be placed, raised, remembered
+  and closed, and while it is up the machine is showing two LetsAssist windows
+  to somebody who opened one. This fills the space between the header and the
+  status bar, and the header button swaps it with the home page.
+
+  Built in code for the same reason the main window is: what matters about it
+  is a small set of deliberate sizes, and a form designer lets those drift back
+  to the default on the next edit.
+
+  Everything is stacked by anchoring rather than by arithmetic. Positions
+  written as numbers are how this page first came to print its explanations
+  straight through the fields underneath them: a label that wraps onto a third
+  line is taller than whoever placed the next control believed, and asking a
+  label how tall it is before the layout has run gives the height of one line.
+  Anchoring hands the measuring to the layout engine, which does it after
+  everything is realised, at whatever scaling and font the machine has. }
+
+type
+  TSettingsPage = (spNetwork, spDiagnostics);
+
+  TPageVisitor = procedure(APage: TWinControl);
+
+  TLetsAssistSettingsPanel = class(TPanel)
+  private
+    FDiagnosticsButton: TButton;
+    FContent: TPanel;
+    FDiagnosticsPage: TScrollBox;
+    FFooter: TPanel;
+    FManagementEdit: TEdit;
+    FMenu: TListBox;
+    FNetworkPage: TScrollBox;
+    FOnShowDiagnostics: TNotifyEvent;
+    FOnVerifyToken: TNotifyEvent;
+    FSaveButton: TButton;
+    FSettings: TWindowsNetBirdSettings;
+    FSetupKeyEdit: TEdit;
+    FStatusLabel: TLabel;
+    FTokenEdit: TEdit;
+    FVerifyButton: TButton;
+    procedure BuildFooter;
+    procedure BuildNetworkPage;
+    procedure BuildDiagnosticsPage;
+    procedure DiagnosticsClicked(ASender: TObject);
+    procedure MenuChanged(ASender: TObject; AUser: Boolean);
+    procedure SaveClicked(ASender: TObject);
+    procedure VerifyClicked(ASender: TObject);
+    procedure StackUnder(AControl: TControl; AParent: TWinControl;
+      APrevious: TControl; AGap: Integer);
+    function AddLabel(AParent: TWinControl; const AText: string;
+      APrevious: TControl; AGap: Integer; ABold: Boolean = False): TLabel;
+    function AddEdit(AParent: TWinControl; APrevious: TControl): TEdit;
+    function AddSecretEdit(AParent: TWinControl; APrevious: TControl): TEdit;
+  public
+    constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
+    { Loads what is stored and brings the panel out from behind the home
+      page. }
+    procedure ShowPage(APage: TSettingsPage);
+    { What the network page currently holds, whether or not it was saved. }
+    function CurrentSettings: TNetBirdSettings;
+    procedure ReportStatus(const AText: string);
+    { Hands each page to the caller, so a test can check that every control on
+      every page fits inside the page it belongs to and clears the ones beside
+      it. Both have failed here, and neither was noticed until a person looked
+      at the screen. }
+    procedure EachPage(ACallback: TPageVisitor);
+    property OnShowDiagnostics: TNotifyEvent read FOnShowDiagnostics
+      write FOnShowDiagnostics;
+    { Raised when the technician asks whether the credentials work. Checking
+      them means talking to NetBird, which is not this panel's business. }
+    property OnVerifyToken: TNotifyEvent read FOnVerifyToken
+      write FOnVerifyToken;
+  end;
+
+{ Where the settings live, beside the device identity. }
+function NetBirdSettingsPath: string;
+
+implementation
+
+const
+  MENU_WIDTH = 170;
+  SIDE_MARGIN = 20;
+  FIELD_HEIGHT = 32;
+  BUTTON_WIDTH = 120;
+  BUTTON_HEIGHT = 34;
+  BUTTON_GAP = 12;
+  LINE_GAP = 6;
+  BLOCK_GAP = 14;
+  { Room for a scroll bar, so text never runs underneath one. }
+  SCROLLBAR_ALLOWANCE = 24;
+
+function NetBirdSettingsPath: string;
+begin
+  Result := IncludeTrailingPathDelimiter(
+    GetEnvironmentVariable('LOCALAPPDATA')) + 'LetsAssist' +
+    DirectorySeparator + 'netbird-v1.txt';
+end;
+
+constructor TLetsAssistSettingsPanel.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  BevelOuter := bvNone;
+  Color := clWindow;
+  ParentColor := False;
+  Visible := False;
+
+  FSettings := TWindowsNetBirdSettings.Create(NetBirdSettingsPath);
+
+  FMenu := TListBox.Create(Self);
+  FMenu.Parent := Self;
+  FMenu.Align := alLeft;
+  FMenu.Width := MENU_WIDTH;
+  FMenu.Items.Add('Rete');
+  FMenu.Items.Add('Diagnostica');
+  FMenu.OnSelectionChange := @MenuChanged;
+
+  { The pages and their action strip live inside a container beside the menu,
+    not beside it in the same breath: an alBottom control is given the whole
+    width of its parent whatever order it was created in, so a strip placed
+    directly here would run underneath the menu as well. }
+  FContent := TPanel.Create(Self);
+  FContent.Parent := Self;
+  FContent.Align := alClient;
+  FContent.BevelOuter := bvNone;
+  FContent.Color := clWindow;
+  FContent.ParentColor := False;
+
+  BuildFooter;
+
+  { Scrolling, so a page that outgrows the space it is given - a longer
+    explanation, a larger system font - stays reachable rather than having its
+    lower half cut off. The page cannot grow instead: it is the size the main
+    window leaves between its header and its status bar. }
+  FNetworkPage := TScrollBox.Create(Self);
+  FNetworkPage.Parent := FContent;
+  FNetworkPage.Align := alClient;
+  FNetworkPage.BorderStyle := bsNone;
+
+  FDiagnosticsPage := TScrollBox.Create(Self);
+  FDiagnosticsPage.Parent := FContent;
+  FDiagnosticsPage.Align := alClient;
+  FDiagnosticsPage.BorderStyle := bsNone;
+  FDiagnosticsPage.Visible := False;
+
+  BuildNetworkPage;
+  BuildDiagnosticsPage;
+  FMenu.ItemIndex := 0;
+end;
+
+destructor TLetsAssistSettingsPanel.Destroy;
+begin
+  FSettings.Free;
+  inherited Destroy;
+end;
+
+{ Places AControl below APrevious, across the width of the page. }
+procedure TLetsAssistSettingsPanel.StackUnder(AControl: TControl;
+  AParent: TWinControl; APrevious: TControl; AGap: Integer);
+begin
+  AControl.AnchorSideLeft.Control := AParent;
+  AControl.AnchorSideLeft.Side := asrLeft;
+  AControl.BorderSpacing.Left := SIDE_MARGIN;
+  AControl.AnchorSideRight.Control := AParent;
+  AControl.AnchorSideRight.Side := asrRight;
+  AControl.BorderSpacing.Right := SIDE_MARGIN + SCROLLBAR_ALLOWANCE;
+  AControl.AnchorSideTop.Control := APrevious;
+  if APrevious = AParent then
+    AControl.AnchorSideTop.Side := asrTop
+  else
+    AControl.AnchorSideTop.Side := asrBottom;
+  AControl.BorderSpacing.Top := AGap;
+  AControl.Anchors := [akLeft, akTop, akRight];
+end;
+
+function TLetsAssistSettingsPanel.AddLabel(AParent: TWinControl;
+  const AText: string; APrevious: TControl; AGap: Integer;
+  ABold: Boolean): TLabel;
+begin
+  Result := TLabel.Create(Self);
+  Result.Parent := AParent;
+  Result.WordWrap := True;
+  Result.AutoSize := True;
+  if ABold then
+    Result.Font.Style := [fsBold];
+  Result.Caption := AText;
+  StackUnder(Result, AParent, APrevious, AGap);
+end;
+
+function TLetsAssistSettingsPanel.AddEdit(AParent: TWinControl;
+  APrevious: TControl): TEdit;
+begin
+  Result := TEdit.Create(Self);
+  Result.Parent := AParent;
+  Result.AutoSize := False;
+  Result.Height := FIELD_HEIGHT;
+  StackUnder(Result, AParent, APrevious, LINE_GAP);
+end;
+
+function TLetsAssistSettingsPanel.AddSecretEdit(AParent: TWinControl;
+  APrevious: TControl): TEdit;
+begin
+  Result := AddEdit(AParent, APrevious);
+  { Masked, because these are pasted in front of whoever happens to be in the
+    room, and a technician is often in somebody else's office. }
+  Result.EchoMode := emPassword;
+end;
+
+{ The actions sit in a strip of their own, below the page rather than in it.
+
+  They used to be at the end of the scrolling text, and there they were the
+  first thing to fall below the fold: the page is taller than the space the
+  window can give it, so Salva could only be reached by scrolling down to it.
+  An explanation is worth scrolling for; the button that saves is not. }
+procedure TLetsAssistSettingsPanel.BuildFooter;
+var
+  Rule: TShape;
+begin
+  FFooter := TPanel.Create(Self);
+  FFooter.Parent := FContent;
+  FFooter.Align := alBottom;
+  { Its height follows what is in it, so a status message that wraps onto a
+    third line pushes the strip taller instead of printing across the
+    buttons. }
+  FFooter.AutoSize := True;
+  FFooter.BevelOuter := bvNone;
+  FFooter.Color := clWindow;
+  FFooter.ParentColor := False;
+
+  Rule := TShape.Create(Self);
+  Rule.Parent := FFooter;
+  Rule.Align := alTop;
+  Rule.Height := 1;
+  Rule.Pen.Color := clSilver;
+  Rule.Brush.Color := clSilver;
+
+  { Above the buttons rather than beside them, so a sentence has the whole
+    width and does not have to be written short enough to fit a gap. }
+  FStatusLabel := TLabel.Create(Self);
+  FStatusLabel.Parent := FFooter;
+  FStatusLabel.WordWrap := True;
+  FStatusLabel.AutoSize := True;
+  FStatusLabel.AnchorSideLeft.Control := FFooter;
+  FStatusLabel.AnchorSideLeft.Side := asrLeft;
+  FStatusLabel.BorderSpacing.Left := SIDE_MARGIN;
+  FStatusLabel.AnchorSideRight.Control := FFooter;
+  FStatusLabel.AnchorSideRight.Side := asrRight;
+  FStatusLabel.BorderSpacing.Right := SIDE_MARGIN;
+  FStatusLabel.AnchorSideTop.Control := Rule;
+  FStatusLabel.AnchorSideTop.Side := asrBottom;
+  FStatusLabel.BorderSpacing.Top := BLOCK_GAP;
+  FStatusLabel.Anchors := [akLeft, akTop, akRight];
+
+  FSaveButton := TButton.Create(Self);
+  FSaveButton.Parent := FFooter;
+  FSaveButton.Caption := 'Salva';
+  FSaveButton.AutoSize := False;
+  FSaveButton.Width := BUTTON_WIDTH;
+  FSaveButton.Height := BUTTON_HEIGHT;
+  FSaveButton.OnClick := @SaveClicked;
+  FSaveButton.AnchorSideRight.Control := FFooter;
+  FSaveButton.AnchorSideRight.Side := asrRight;
+  FSaveButton.BorderSpacing.Right := SIDE_MARGIN;
+  FSaveButton.AnchorSideTop.Control := FStatusLabel;
+  FSaveButton.AnchorSideTop.Side := asrBottom;
+  FSaveButton.BorderSpacing.Top := LINE_GAP;
+  FSaveButton.BorderSpacing.Bottom := SIDE_MARGIN;
+  FSaveButton.Anchors := [akRight, akTop];
+
+  FVerifyButton := TButton.Create(Self);
+  FVerifyButton.Parent := FFooter;
+  FVerifyButton.Caption := 'Verifica';
+  FVerifyButton.AutoSize := False;
+  FVerifyButton.Width := BUTTON_WIDTH;
+  FVerifyButton.Height := BUTTON_HEIGHT;
+  FVerifyButton.OnClick := @VerifyClicked;
+  FVerifyButton.AnchorSideRight.Control := FSaveButton;
+  FVerifyButton.AnchorSideRight.Side := asrLeft;
+  FVerifyButton.BorderSpacing.Right := BUTTON_GAP;
+  FVerifyButton.AnchorSideTop.Control := FSaveButton;
+  FVerifyButton.AnchorSideTop.Side := asrTop;
+  FVerifyButton.Anchors := [akRight, akTop];
+end;
+
+procedure TLetsAssistSettingsPanel.BuildNetworkPage;
+var
+  Last: TControl;
+begin
+  { No page heading: the menu entry beside it already says Rete, and a line
+    that repeats it is a line the page cannot spare. }
+  Last := AddLabel(FNetworkPage,
+    'LetsAssist usa il tuo account NetBird per mettere i due computer ' +
+    'nella stessa rete privata. Le credenziali restano protette qui e non ' +
+    'vengono mai inviate al servizio di rendezvous.', FNetworkPage,
+    SIDE_MARGIN);
+
+  Last := AddLabel(FNetworkPage, 'Setup key', Last, BLOCK_GAP, True);
+  Last := AddLabel(FNetworkPage,
+    'La strada normale. Creala dal pannello NetBird come chiave riusabile ' +
+    'ed effimera, con un gruppo ristretto e una scadenza breve: il gruppo ' +
+    'che le assegni decide quanto vale se trapela.', Last, LINE_GAP);
+  FSetupKeyEdit := AddSecretEdit(FNetworkPage, Last);
+
+  Last := AddLabel(FNetworkPage, 'Personal Access Token (alternativa)',
+    FSetupKeyEdit, BLOCK_GAP, True);
+  Last := AddLabel(FNetworkPage,
+    'Serve a creare una chiave nuova a ogni sessione, valida una volta ' +
+    'sola. In cambio richiede il ruolo Admin: chi te lo rubasse avrebbe il ' +
+    'controllo completo dell'' account. Lascialo vuoto se preferisci.',
+    Last, LINE_GAP);
+  FTokenEdit := AddSecretEdit(FNetworkPage, Last);
+
+  Last := AddLabel(FNetworkPage,
+    'Server di gestione (vuoto per il cloud NetBird)', FTokenEdit,
+    BLOCK_GAP);
+  FManagementEdit := AddEdit(FNetworkPage, Last);
+  { So the last field does not sit flush against the strip below it. }
+  FManagementEdit.BorderSpacing.Bottom := LINE_GAP;
+end;
+
+procedure TLetsAssistSettingsPanel.BuildDiagnosticsPage;
+var
+  Last: TControl;
+begin
+  Last := AddLabel(FDiagnosticsPage,
+    'Comandi di prova e registro. Serve per lo sviluppo: la maggior parte ' +
+    'di queste opzioni sparira'' quando non servira'' piu''.', FDiagnosticsPage,
+    SIDE_MARGIN);
+
+  FDiagnosticsButton := TButton.Create(Self);
+  FDiagnosticsButton.Parent := FDiagnosticsPage;
+  FDiagnosticsButton.Caption := 'Apri la diagnostica';
+  FDiagnosticsButton.AutoSize := False;
+  FDiagnosticsButton.Width := 220;
+  FDiagnosticsButton.Height := BUTTON_HEIGHT;
+  FDiagnosticsButton.OnClick := @DiagnosticsClicked;
+  FDiagnosticsButton.AnchorSideLeft.Control := FDiagnosticsPage;
+  FDiagnosticsButton.AnchorSideLeft.Side := asrLeft;
+  FDiagnosticsButton.BorderSpacing.Left := SIDE_MARGIN;
+  FDiagnosticsButton.AnchorSideTop.Control := Last;
+  FDiagnosticsButton.AnchorSideTop.Side := asrBottom;
+  FDiagnosticsButton.BorderSpacing.Top := BLOCK_GAP;
+  FDiagnosticsButton.Anchors := [akLeft, akTop];
+end;
+
+{ The strip belongs to the network page. The diagnostics page has one button
+  of its own and nothing to save, so leaving it up would offer two actions
+  that do not apply to what is on screen. }
+procedure TLetsAssistSettingsPanel.MenuChanged(ASender: TObject;
+  AUser: Boolean);
+begin
+  FNetworkPage.Visible := FMenu.ItemIndex = 0;
+  FDiagnosticsPage.Visible := FMenu.ItemIndex = 1;
+  FFooter.Visible := FMenu.ItemIndex = 0;
+end;
+
+procedure TLetsAssistSettingsPanel.DiagnosticsClicked(ASender: TObject);
+begin
+  if Assigned(FOnShowDiagnostics) then
+    FOnShowDiagnostics(Self);
+end;
+
+function TLetsAssistSettingsPanel.CurrentSettings: TNetBirdSettings;
+begin
+  Result := Default(TNetBirdSettings);
+  Result.PersonalAccessToken := Trim(FTokenEdit.Text);
+  Result.SetupKey := Trim(FSetupKeyEdit.Text);
+  Result.ManagementUrl := Trim(FManagementEdit.Text);
+end;
+
+procedure TLetsAssistSettingsPanel.ReportStatus(const AText: string);
+begin
+  FStatusLabel.Caption := AText;
+end;
+
+procedure TLetsAssistSettingsPanel.EachPage(ACallback: TPageVisitor);
+begin
+  ACallback(FNetworkPage);
+  ACallback(FDiagnosticsPage);
+end;
+
+procedure TLetsAssistSettingsPanel.VerifyClicked(ASender: TObject);
+begin
+  if Assigned(FOnVerifyToken) then
+    FOnVerifyToken(Self)
+  else
+    ReportStatus('La verifica non e'' ancora disponibile.');
+end;
+
+procedure TLetsAssistSettingsPanel.SaveClicked(ASender: TObject);
+var
+  Values: TNetBirdSettings;
+begin
+  Values := CurrentSettings;
+  try
+    FSettings.Save(Values);
+    if Values.SetupKey <> '' then
+      ReportStatus('Salvato. Verra'' usata la setup key.')
+    else if Values.PersonalAccessToken <> '' then
+      ReportStatus('Salvato. Verra'' usato il token per creare una chiave ' +
+        'nuova a ogni sessione.')
+    else
+      ReportStatus('Salvato. Senza credenziali i due computer potranno ' +
+        'collegarsi solo sulla stessa rete locale.');
+  except
+    on E: Exception do
+      ReportStatus('Non salvato: ' + E.Message);
+  end;
+end;
+
+procedure TLetsAssistSettingsPanel.ShowPage(APage: TSettingsPage);
+var
+  Stored: TNetBirdSettings;
+begin
+  if FSettings.Load(Stored) then
+  begin
+    FTokenEdit.Text := Stored.PersonalAccessToken;
+    FSetupKeyEdit.Text := Stored.SetupKey;
+    FManagementEdit.Text := Stored.ManagementUrl;
+  end;
+  FMenu.ItemIndex := Ord(APage);
+  MenuChanged(nil, False);
+  ReportStatus('');
+  Visible := True;
+  BringToFront;
+end;
+
+end.
