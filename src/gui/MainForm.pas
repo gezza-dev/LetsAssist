@@ -174,6 +174,7 @@ type
     procedure ButtonCopyDeviceIdClick(Sender: TObject);
     procedure ButtonCopyPasswordClick(Sender: TObject);
     procedure ButtonDisconnectClick(Sender: TObject);
+    procedure RemoteSessionDisconnectRequested(ASender: TObject);
     procedure ButtonListenClick(Sender: TObject);
     procedure ButtonNewPasswordClick(Sender: TObject);
     procedure ButtonPingClick(Sender: TObject);
@@ -591,6 +592,7 @@ begin
   FNextAutomaticListenTick := 0;
   FSessionIndicator := TWindowsSessionIndicator.Create;
   FRemoteSessionForm := TRemoteSessionForm.Create(Self);
+  FRemoteSessionForm.OnDisconnectRequested := @RemoteSessionDisconnectRequested;
   FRemoteSessionForm.OnInputCaptureLost := @RemoteSessionInputCaptureLost;
   FRemoteSessionForm.OnRemoteKeyDown := @FormKeyDown;
   FRemoteSessionForm.OnRemoteKeyUp := @FormKeyUp;
@@ -702,7 +704,7 @@ begin
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
       'LetsAssist ' + LETSASSIST_VERSION +
-      ' ready; a second copy of the application says so');
+      ' ready; closing the viewer ends the session');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -1483,6 +1485,21 @@ begin
     on E: Exception do
       Log(llError, E.Message);
   end;
+end;
+
+{ The viewer window was closed. That is a request to end the session, not to
+  hide a window: 0.3.110 renamed this action to Disconnect without changing
+  what it did, so the operator disconnected, the window went away, and both
+  peers stayed connected until the assistant's process was killed. }
+procedure TLetsAssistMainForm.RemoteSessionDisconnectRequested(
+  ASender: TObject);
+begin
+  if not Assigned(FSession) then
+    Exit;
+  if not (FSession.State in [ssNegotiating, ssAwaitingPassword,
+    ssAuthenticating, ssAwaitingConsent, ssReady]) then
+    Exit;
+  ButtonDisconnectClick(nil);
 end;
 
 procedure TLetsAssistMainForm.ButtonDisconnectClick(Sender: TObject);

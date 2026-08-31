@@ -19,11 +19,25 @@ begin
     raise Exception.Create(AMessage);
 end;
 
+type
+  { Records that closing the viewer asked for the session to end. }
+  TDisconnectWatcher = class
+  public
+    Requests: Integer;
+    procedure Handle(ASender: TObject);
+  end;
+
+procedure TDisconnectWatcher.Handle(ASender: TObject);
+begin
+  Inc(Requests);
+end;
+
 procedure Run;
 var
   Bitmap: TBitmap;
   CursorState: TRemoteCursorState;
   RemoteForm: TRemoteSessionForm;
+  Watcher: TDisconnectWatcher;
   FramePixels: TBytes;
   ToggleKey: Word;
 begin
@@ -154,6 +168,32 @@ begin
     Check(RemoteForm.OverlayVisible and RemoteForm.OverlayToolbar.Visible and
       (RemoteForm.OverlayCollapseButton.Top = RemoteForm.OverlayToolbar.Height),
       'The toolbar did not come back from its tab');
+    { Closing the viewer ends the session. It was renamed to Disconnect in
+      0.3.110 without changing what it did, so the operator disconnected, the
+      window went away, and both peers stayed connected - the assisted machine
+      correctly reporting itself ready and refusing new connections - until
+      the assistant's process was killed. }
+    Watcher := TDisconnectWatcher.Create;
+    try
+      RemoteForm.OnDisconnectRequested := @Watcher.Handle;
+      RemoteForm.ButtonClose.Click;
+      Check(Watcher.Requests = 1,
+        'The viewer''s disconnect action did not ask for the session to end');
+      RemoteForm.ShowRemoteWindow;
+      RemoteForm.Close;
+      Check(Watcher.Requests = 2,
+        'Closing the viewer window from its title bar did not ask for the ' +
+        'session to end');
+      { The session teardown hides the window rather than closing it, so
+        ending a session must not itself look like another request. }
+      RemoteForm.ShowRemoteWindow;
+      RemoteForm.ClearVideo(True);
+      Check(Watcher.Requests = 2,
+        'Tearing the session down was mistaken for a disconnect request');
+      RemoteForm.OnDisconnectRequested := nil;
+    finally
+      Watcher.Free;
+    end;
     RemoteForm.ClearVideo(True);
     Check((RemoteForm.ImageRemoteVideo.Picture.Width = 0) and
       not RemoteForm.ButtonStopControl.Enabled and not RemoteForm.Visible,

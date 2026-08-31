@@ -54,6 +54,7 @@ type
     FConsumedEscapeKey: Boolean;
     FFullScreen: Boolean;
     FNormalBounds: TRect;
+    FOnDisconnectRequested: TNotifyEvent;
     FOnInputCaptureLost: TNotifyEvent;
     FOnRemoteKeyDown: TKeyEvent;
     FOnRemoteKeyUp: TKeyEvent;
@@ -145,6 +146,14 @@ type
     property OverlayCollapseButton: TSpeedButton read FCollapseButton;
     property OverlayVisible: Boolean read FOverlayVisible;
     property StatusBar: TPanel read FStatusBar;
+    { Closing this window ends the session. It is the operator's only way out
+      of a session now that the window opens by itself with control already
+      granted, and a viewer that merely disappeared left the assisted machine
+      held open, correctly reporting itself ready, refusing new connections,
+      and showing the strip that says someone is watching - until the
+      assistant's process was killed and the connection dropped with it. }
+    property OnDisconnectRequested: TNotifyEvent read FOnDisconnectRequested
+      write FOnDisconnectRequested;
     property OnInputCaptureLost: TNotifyEvent read FOnInputCaptureLost
       write FOnInputCaptureLost;
     property OnRemoteKeyDown: TKeyEvent read FOnRemoteKeyDown
@@ -681,6 +690,11 @@ begin
   ExitFullScreen;
   NotifyInputCaptureLost;
   CloseAction := caHide;
+  { Both ways out lead here - the toolbar action and the title bar's own close
+    - so the session is ended in one place. The session teardown hides this
+    window rather than closing it, so this cannot come back on itself. }
+  if Assigned(FOnDisconnectRequested) then
+    FOnDisconnectRequested(Self);
 end;
 
 procedure TRemoteSessionForm.FormDeactivate(Sender: TObject);
