@@ -74,6 +74,20 @@ if ($LASTEXITCODE -ne 0) {
     '-B' `
     '-Mobjfpc' `
     '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-Fu$(Join-Path $projectRoot 'src\video')" `
+    "-Fu$(Join-Path $projectRoot 'src\capture')" `
+    "-Fu$(Join-Path $projectRoot 'src\common')" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\DecoderLifetimeTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'DecoderLifetimeTests build failed.'
+}
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
     "-Fu$(Join-Path $projectRoot 'src\capture')" `
     "-Fu$(Join-Path $projectRoot 'src\video')" `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `

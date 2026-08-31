@@ -18,6 +18,48 @@ uses
 type
   EWindowsMediaFoundationDecoder = class(EVideoDecoder);
 
+  { Whether the decoder that produced a frame is still there.
+
+    A decoded frame keeps its picture on the GPU and hands out a surface that
+    reads it back on demand. That surface holds Media Foundation and Direct3D
+    interfaces, and it can easily outlive the decoder: the assistant's window
+    keeps the last decoded frame to redraw from, and a session ends without
+    asking it to let go first.
+
+    Reset then calls MFShutdown, and every one of those interfaces becomes
+    undefined to use. That is not a theory - it is what the assistant did at
+    the end of most sessions, twice in mfplat.dll and once in Materialize
+    itself, logged as an access violation nobody saw because the fault handler
+    caught it and the session was over anyway.
+
+    So the decoder and its surfaces share one of these. Reset retires it
+    before shutting anything down, and a retired surface refuses to touch
+    Media Foundation rather than finding out what is left of it. The lock is
+    the other half: a readback already running on another thread finishes
+    before the shutdown proceeds, instead of having the platform pulled out
+    from under it. }
+  IDecoderLifetime = interface
+    ['{2B5E9D14-7A63-4C08-9E5F-0D1A7C4B3E62}']
+    { False once the decoder has gone. Held under the lock, so a caller that
+      is given True may go on to use the interfaces it protects. }
+    function Enter: Boolean;
+    procedure Leave;
+    { Waits for anything inside, then refuses everyone after. }
+    procedure Retire;
+  end;
+
+  TDecoderLifetime = class(TInterfacedObject, IDecoderLifetime)
+  private
+    FLock: TRTLCriticalSection;
+    FRetired: Boolean;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    function Enter: Boolean;
+    procedure Leave;
+    procedure Retire;
+  end;
+
   TWindowsMediaFoundationH264Decoder = class(TInterfacedObject, IVideoDecoder)
   private
     FComInitialized: Boolean;
@@ -29,6 +71,7 @@ type
     FDrained: Boolean;
     FHardwareAccelerationActive: Boolean;
     FHardwareAccelerationFailure: string;
+    FLifetime: IDecoderLifetime;
     FMediaFoundationStarted: Boolean;
     FOutputInfo: TMftOutputStreamInfo;
     FParameterSets: TBytes;
@@ -84,6 +127,7 @@ type
     FContext: ID3D11DeviceContext;
     FDevice: ID3D11Device;
     FHeight: Cardinal;
+    FLifetime: IDecoderLifetime;
     FSample: IMFSample;
     FSubresourceIndex: Cardinal;
     FTexture: ID3D11Texture2D;
@@ -91,7 +135,8 @@ type
   public
     constructor Create(const ADevice: ID3D11Device;
       const AContext: ID3D11DeviceContext; const ATexture: ID3D11Texture2D;
-      const ASample: IMFSample; ASubresourceIndex, AWidth, AHeight: Cardinal);
+      const ASample: IMFSample; ASubresourceIndex, AWidth, AHeight: Cardinal;
+      const ALifetime: IDecoderLifetime);
     function BackendName: string;
     function GetD3D11Context: ID3D11DeviceContext;
     function GetD3D11Device: ID3D11Device;
@@ -159,11 +204,50 @@ begin
     end;
 end;
 
-constructor TWindowsDecodedD3D11Surface.Create(const ADevice: ID3D11Device;
-  const AContext: ID3D11DeviceContext; const ATexture: ID3D11Texture2D;
-  const ASample: IMFSample; ASubresourceIndex, AWidth, AHeight: Cardinal);
+constructor TDecoderLifetime.Create;
 begin
   inherited Create;
+  InitCriticalSection(FLock);
+end;
+
+destructor TDecoderLifetime.Destroy;
+begin
+  DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+
+function TDecoderLifetime.Enter: Boolean;
+begin
+  EnterCriticalSection(FLock);
+  Result := not FRetired;
+  { Held on the way out only when the answer is yes, so that a caller which
+    may proceed is the one holding the lock while it does. }
+  if not Result then
+    LeaveCriticalSection(FLock);
+end;
+
+procedure TDecoderLifetime.Leave;
+begin
+  LeaveCriticalSection(FLock);
+end;
+
+procedure TDecoderLifetime.Retire;
+begin
+  EnterCriticalSection(FLock);
+  try
+    FRetired := True;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+constructor TWindowsDecodedD3D11Surface.Create(const ADevice: ID3D11Device;
+  const AContext: ID3D11DeviceContext; const ATexture: ID3D11Texture2D;
+  const ASample: IMFSample; ASubresourceIndex, AWidth, AHeight: Cardinal;
+  const ALifetime: IDecoderLifetime);
+begin
+  inherited Create;
+  FLifetime := ALifetime;
   FDevice := ADevice;
   FContext := AContext;
   FTexture := ATexture;
@@ -207,6 +291,16 @@ var
   StagingResource: ID3D11Resource;
   StagingTexture: ID3D11Texture2D;
 begin
+  APixels := nil;
+  AStride := 0;
+  { Asked before anything is touched. Everything below reaches into Media
+    Foundation and Direct3D objects that the decoder's shutdown makes
+    undefined, and this frame can outlive that shutdown by a whole timer
+    tick. }
+  if Assigned(FLifetime) and not FLifetime.Enter then
+    raise EWindowsMediaFoundationDecoder.Create(
+      'The decoder that produced this frame has gone');
+  try
   Desc := Default(TD3D11Texture2DDesc);
   FTexture.GetDesc(Desc);
   Desc.Usage := D3D11_USAGE_STAGING;
@@ -241,6 +335,10 @@ begin
       APixels, AStride);
   finally
     FContext.Unmap(StagingResource, 0);
+  end;
+  finally
+    if Assigned(FLifetime) then
+      FLifetime.Leave;
   end;
 end;
 
@@ -381,6 +479,8 @@ begin
     Exit;
   if not FConfigured then
     raise EWindowsMediaFoundationDecoder.Create('H.264 decoder is not configured');
+  if not Assigned(FLifetime) then
+    FLifetime := TDecoderLifetime.Create;
   ComStatus := CoInitializeEx(nil, COINIT_MULTITHREADED);
   if (ComStatus < 0) and
     (Cardinal(ComStatus) <> Cardinal(RPC_E_CHANGED_MODE)) then
@@ -536,7 +636,8 @@ begin
       CheckHResult(DxgiBuffer.GetSubresourceIndex(SubresourceIndex),
         'IMFDXGIBuffer.GetSubresourceIndex');
       Frame.Surface := TWindowsDecodedD3D11Surface.Create(FDevice, FContext,
-        Texture, ASample, SubresourceIndex, Frame.Width, Frame.Height);
+        Texture, ASample, SubresourceIndex, Frame.Width, Frame.Height,
+        FLifetime);
     end
     else
     begin
@@ -726,6 +827,14 @@ begin
   begin
     FTransform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
     FTransform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+  end;
+  { Before any of it. Retiring waits for a readback that is already running
+    and turns away every one after, so that what follows cannot be pulled out
+    from under a frame the window is still holding. }
+  if Assigned(FLifetime) then
+  begin
+    FLifetime.Retire;
+    FLifetime := nil;
   end;
   FTransform := nil;
   FDeviceManager := nil;

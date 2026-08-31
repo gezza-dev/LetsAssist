@@ -6,6 +6,7 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $testExecutable = Join-Path $projectRoot 'artifacts\bin\VideoEncodingTests.exe'
 $cAbiExecutable = Join-Path $projectRoot 'artifacts\bin\LetsAssistMediaFoundationCAbi.exe'
 $bindingTestExecutable = Join-Path $projectRoot 'artifacts\bin\MediaFoundationBindingTests.exe'
+$lifetimeTestExecutable = Join-Path $projectRoot 'artifacts\bin\DecoderLifetimeTests.exe'
 $d3d11VideoTestExecutable = Join-Path $projectRoot 'artifacts\bin\D3D11VideoProcessorTests.exe'
 $d3d11PresenterTestExecutable = Join-Path $projectRoot 'artifacts\bin\D3D11VideoPresenterTests.exe'
 $h264TestExecutable = Join-Path $projectRoot 'artifacts\bin\MediaFoundationH264Tests.exe'
@@ -32,6 +33,11 @@ if ($LASTEXITCODE -ne 0) {
 & $cAbiExecutable
 if ($LASTEXITCODE -ne 0) {
     throw 'Media Foundation C ABI/runtime test failed.'
+}
+
+& $lifetimeTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'LetsAssist decoder lifetime tests failed.'
 }
 
 & $bindingTestExecutable

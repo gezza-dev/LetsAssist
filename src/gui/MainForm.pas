@@ -1950,6 +1950,13 @@ begin
   if Assigned(FRemoteSessionForm) then
     FRemoteSessionForm.ReleaseVideoPresenter;
   FreeAndNil(FVideoRecoveryController);
+  { Let go of the last decoded frame before the decoder that made it. The
+    decoder now refuses a readback from a frame that outlives it rather than
+    faulting, so this is no longer what stands between a session ending and an
+    access violation - but holding a frame whose decoder has gone is still a
+    thing to avoid rather than to survive. }
+  if Assigned(FRemoteFrameBuffer) then
+    FRemoteFrameBuffer.Clear;
   FVideoAsyncDecoder := nil;
   FVideoDecoder := nil;
   FVideoDecoderNameLogged := '';
