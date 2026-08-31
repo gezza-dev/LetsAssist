@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "letsassist-rendezvous",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-10-11",
+  "durable_objects": {
+    "bindings": [{ "name": "ENDPOINT", "class_name": "Endpoint" }]
+  },
+  "migrations": [
+    {
+      // SQLite-backed, which is the only kind the Workers free plan offers.
+      "tag": "v1",
+      "new_sqlite_classes": ["Endpoint"]
+    }
+  ]
+}

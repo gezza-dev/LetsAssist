@@ -44,3 +44,7 @@ Thumbs.db
 # tracked; the compiled library and its generated header are not.
 LetsAssistNetBird.dll
 LetsAssistNetBird.h
+
+# Cloudflare Worker build products
+cloud/rendezvous/node_modules/
+cloud/rendezvous/.wrangler/
