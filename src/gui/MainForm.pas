@@ -276,6 +276,10 @@ type
     FIdentityStorePath: string;
     FAdmission: TAdmissionExchange;
     FDrainingRendezvous: Boolean;
+    { What the session last said about itself, and how long a passing message
+      is allowed to cover it up for. }
+    FSessionShellStatus: string;
+    FShellStatusHoldTick: QWord;
     FAdmissionThrottle: TAuthenticationThrottle;
     { What the operator typed for the admission. The session over QUIC asks
       for the same password a moment later, and asking a person twice for the
@@ -374,6 +378,8 @@ type
     procedure HandleAdmissionEnvelope(const AEnvelope: UTF8String);
     procedure OpenAdmission;
     procedure OfferLocalAddress;
+    procedure HoldShellStatus(const AText: string);
+    procedure RestoreShellStatus;
     procedure CollectRendezvousIdentity;
     { Being reachable by identity, and reaching a machine by one. }
     function StartRendezvousPresence(ARole: TRendezvousRole;
@@ -2151,8 +2157,10 @@ begin
             PromptForTemporaryPassword;
           LabelStatus.Caption := 'Status: ' +
             SessionStateName(UiEvent.SessionState) + ' - ' + UiEvent.Detail;
-          UpdateShellStatus(SessionStateName(UiEvent.SessionState) + ' - ' +
-            UiEvent.Detail);
+          FSessionShellStatus := SessionStateName(UiEvent.SessionState) +
+            ' - ' + UiEvent.Detail;
+          FShellStatusHoldTick := 0;
+          UpdateShellStatus(FSessionShellStatus);
           if (UiEvent.SessionState = ssReady) and
             (PreviousState <> ssReady) then
           begin
@@ -2563,6 +2571,8 @@ begin
   MaintainAutomaticListening;
   CollectRendezvousIdentity;
   DrainRendezvousPresence;
+  if (FShellStatusHoldTick > 0) and (NowTick >= FShellStatusHoldTick) then
+    RestoreShellStatus;
   if (FSessionState = ssReady) and (FSessionRole = urReceiver) then
     SendLocalCursorState;
   if (FPasswordClipboardClearTick > 0) and
@@ -3552,6 +3562,32 @@ begin
     FShellStatusLabel.Caption := AText;
 end;
 
+{ Says something that is true for a moment, and gives the line back afterwards.
+
+  The status bar belongs to the session: it is where a person looks to see
+  whether this machine is listening. Everything else that writes there is
+  passing - a technician asking for the password, an attempt refused - and a
+  passing message that is never taken down is worse than none, because the
+  line then describes something that stopped being true minutes ago. That is
+  what "Un tecnico sta chiedendo la password" did when the technician pressed
+  Annulla: nobody was asking any more, and the machine went on saying so. }
+procedure TLetsAssistMainForm.HoldShellStatus(const AText: string);
+const
+  { Long enough to be read by somebody who was not looking at the screen when
+    it appeared. }
+  SHELL_STATUS_HOLD_MS = 8000;
+begin
+  UpdateShellStatus(AText);
+  FShellStatusHoldTick := GetTickCount64 + SHELL_STATUS_HOLD_MS;
+end;
+
+procedure TLetsAssistMainForm.RestoreShellStatus;
+begin
+  FShellStatusHoldTick := 0;
+  if FSessionShellStatus <> '' then
+    UpdateShellStatus(FSessionShellStatus);
+end;
+
 { A receiver that must be started by hand is a receiver that is not there when
   someone calls for help. Listening is what this application is for, so it
   starts listening. }
@@ -3728,7 +3764,10 @@ begin
   if not Assigned(FAdmission) then
     Exit;
   if FAdmission.Step <> adsGranted then
+  begin
     Log(llInfo, 'The admission ended before it finished: ' + AReason);
+    RestoreShellStatus;
+  end;
   FreeAndNil(FAdmission);
 end;
 
@@ -3773,7 +3812,7 @@ begin
     Log(llWarning, Format('An assistant asked for this machine while ' +
       'authentication is delayed for %d more second(s)',
       [(RemainingMs + 999) div 1000]));
-    UpdateShellStatus(Format('Tentativi troppo frequenti: attesa di %d s',
+    HoldShellStatus(Format('Tentativi troppo frequenti: attesa di %d s',
       [(RemainingMs + 999) div 1000]));
     Exit;
   end;
@@ -3793,6 +3832,7 @@ begin
   end;
   Log(llInfo, 'An assistant asked for this machine; asking for the password');
   UpdateShellStatus('Un tecnico sta chiedendo la password');
+  FShellStatusHoldTick := 0;
   FRendezvousPresence.SendEnvelope(Envelope);
 end;
 
@@ -3834,9 +3874,15 @@ begin
           begin
             Log(llInfo, 'The connection was cancelled before the password ' +
               'was supplied');
-            UpdateShellStatus('Connessione annullata');
             FSessionRole := urNone;
             AbandonAdmission('the operator cancelled');
+            HoldShellStatus('Connessione annullata');
+            { Told, rather than left to wonder. The assisted machine is
+              holding a challenge open and saying so on its own status bar;
+              going back to being reachable closes this socket, which is what
+              lets it hear that nobody is asking any more. }
+            if FDeviceId <> '' then
+              StartRendezvousPresence(rrReceiver, FDeviceId);
             Exit;
           end;
           Problem := 'La password non ha il formato previsto';
@@ -3876,7 +3922,7 @@ begin
             be made first. }
           FAdmissionThrottle.RecordFailure(GetTickCount64);
           Log(llWarning, 'An assistant failed to prove the password');
-          UpdateShellStatus('Un tentativo di connessione e'' stato rifiutato');
+          HoldShellStatus('Un tentativo di connessione e'' stato rifiutato');
         end;
         FreeAndNil(FAdmission);
       end;
@@ -3920,7 +3966,12 @@ begin
     Exit;
   FDrainingRendezvous := True;
   try
-  while FRendezvousPresence.NextEvent(Event) do
+  { Checked on every turn, not once: cancelling a connection puts this machine
+    back to being reachable, which replaces the connection underneath this
+    loop. Reading the next event off the object that was here when the loop
+    started would be reading a freed one. }
+  while Assigned(FRendezvousPresence) and
+    FRendezvousPresence.NextEvent(Event) do
   begin
     case Event.Kind of
       rekSessionRequest:

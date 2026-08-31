@@ -84,6 +84,9 @@ begin
   FPasswordEdit.Font.Height := ENTRY_FONT_HEIGHT;
   FPasswordEdit.AutoSize := False;
   FPasswordEdit.PasswordChar := #0;
+  { Centred, because what goes in here is eight characters read off another
+    screen or over the telephone, not prose. }
+  FPasswordEdit.Alignment := taCenter;
   FPasswordEdit.OnChange := @PasswordChanged;
   FPasswordEdit.OnKeyDown := @PromptKeyDown;
 

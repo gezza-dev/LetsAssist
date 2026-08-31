@@ -22,6 +22,7 @@ uses
   Controls,
   Forms,
   ExtCtrls,
+  PasswordPromptForm,
   RemoteSessionForm,
   SettingsPanel,
   ShellMetrics,
@@ -176,6 +177,7 @@ end;
 procedure Run;
 var
   Host: TForm;
+  Prompt: TPasswordPromptForm;
   Remote: TRemoteSessionForm;
   Settings: TLetsAssistSettingsPanel;
 begin
@@ -200,6 +202,18 @@ begin
       Host.Hide;
     finally
       Host.Free;
+    end;
+
+    { The dialog that asks for the password. Small and built by hand, which is
+      the combination that has already put a control outside its window twice
+      in this codebase. }
+    Prompt := TPasswordPromptForm.CreateNew(nil);
+    try
+      Realise(Prompt);
+      CheckWithin(Prompt, 'password prompt');
+      Prompt.Hide;
+    finally
+      Prompt.Free;
     end;
 
     Remote := TRemoteSessionForm.Create(nil);
