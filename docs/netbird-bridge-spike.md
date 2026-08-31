@@ -43,8 +43,57 @@ run time, handles as opaque integers rather than pointers, and every string
 freed by the runtime that allocated it. The library is loaded on demand rather
 than linked, so an installation without it still starts.
 
-`Open` stops short of `Start`. `Start` is the first call that needs a real
-setup key and therefore a real account, which is where phase 0b begins.
+`Open` stops short of `Start` when no credential is given. `Start` is the first
+call that needs a real setup key and therefore a real account, which is what
+phase 0b used.
+
+## Phase 0b: does anything actually cross the overlay?
+
+Yes. Two Windows machines, each running the Pascal test through the bridge:
+
+    Start: OK - joined the overlay in userspace, no TUN, no admin
+    Status: ip=100.71.112.113/16
+            fqdn=letsassist-assistant-112-113.netbird.cloud
+            management=true signal=true
+    ListenUDP on 0.0.0.0:51830: OK
+    Received over the overlay: 100.71.227.211:51830|letsassist-ping-assisted
+    Replied to 100.71.227.211:51830: OK
+    LetsAssist NetBird overlay datagram test: OK
+
+Each peer was given a `100.71.x.x` address, opened a UDP socket on it, and
+exchanged datagrams with the other. That is the property the whole data plane
+rests on: QUIC needs somewhere to send UDP, and this is it.
+
+The sender retries every three seconds rather than sending once. UDP drops
+whatever arrives before the other end is listening, and requiring two people
+to start two programs within the same second is a way to fail a test for a
+reason that has nothing to do with what it is testing.
+
+### Enrolment has to be persisted deliberately
+
+The first attempts registered a **new peer on every launch**, each spending
+another use of the setup key and taking a different overlay address. The cause
+is in NetBird's own comment on `Options.ConfigPath`: *"If empty, the config
+will be stored in memory and not persisted"* - and the config is where the
+WireGuard identity lives. Only `StatePath` had been set.
+
+With `ConfigPath` set, a later launch reported zero new registrations and the
+same address, even when handed a different setup key. That matters well beyond
+the spike: the technician's persistent enrolment - the thing that avoids
+paying for a network join at the start of every session, in front of a waiting
+user - is impossible unless this is set.
+
+### Noted for later: the exchange went through the relay
+
+Errors of the form `failed to open connection via Relay` and `failed
+signaling candidate to the remote peer` appeared during shutdown, after the
+exchange had already succeeded: NetBird was still negotiating a direct path
+when the test tore itself down. Nothing was prevented, but it means these
+datagrams travelled through NetBird's relay rather than peer to peer.
+
+Worth confirming later that a direct path establishes, because that is what
+decides the real latency of a session rather than whether one is possible at
+all.
 
 ## Build
 
