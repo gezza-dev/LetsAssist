@@ -36,6 +36,7 @@ uses
   LetsAssistRendezvousIdentity,
   LetsAssistVersion,
   WindowsFaultReport,
+  WindowsProtectedSecret,
   WindowsWinHttpTransport,
   LetsAssistProtocol,
   LetsAssistProcessMetrics,
@@ -668,7 +669,8 @@ begin
       begin
         Identity.KeyIdentity := FCrypto.GenerateDeviceKeyIdentity;
         CreateDeviceSigningKey(FCrypto, SigningSecret, SigningPublic);
-        Identity.SigningSecret := BytesToBase64(SigningSecret);
+        Identity.SigningSecret := BytesToBase64(
+          ProtectSecret(SigningSecret));
         IdentityStore.Save(Identity);
       end
       else if Identity.SigningSecret = '' then
@@ -678,12 +680,27 @@ begin
           identity being replaced - the key identity and the number both
           survive. }
         CreateDeviceSigningKey(FCrypto, SigningSecret, SigningPublic);
-        Identity.SigningSecret := BytesToBase64(SigningSecret);
+        Identity.SigningSecret := BytesToBase64(
+          ProtectSecret(SigningSecret));
         IdentityStore.Update(Identity);
         Log(llInfo, 'A signing key was added to this device identity');
       end
       else
+      begin
         SigningSecret := Base64ToBytes(Identity.SigningSecret);
+        if IsProtectedSecret(SigningSecret) then
+          SigningSecret := UnprotectSecret(SigningSecret)
+        else
+        begin
+          { Written in the clear by 0.3.120, the one build that stored it that
+            way. Rewritten protected, in place, keeping the same key - the
+            identity it claimed depends on it. }
+          IdentityStore.RewrapSigningSecret(
+            BytesToBase64(ProtectSecret(SigningSecret)));
+          Log(llWarning, 'The device signing key was stored in the clear by ' +
+            'an earlier build and has been protected in place');
+        end;
+      end;
       FDeviceId := Identity.RendezvousLocator;
       FDeviceKeyIdentity := Identity.KeyIdentity;
     finally
@@ -736,7 +753,7 @@ begin
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
       'LetsAssist ' + LETSASSIST_VERSION +
-      ' ready; the nine-digit identity comes from the rendezvous');
+      ' ready; the signing key is protected at rest');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',

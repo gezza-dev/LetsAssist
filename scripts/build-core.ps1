@@ -31,7 +31,8 @@ foreach ($testName in @(
     'IdentityStoreTests',
     'ClipboardSecurityTests',
     'LastResortLogTests',
-    'WindowsFaultReportTests'
+    'WindowsFaultReportTests',
+    'ProtectedSecretTests'
 )) {
     & $fpc `
         '-B' `

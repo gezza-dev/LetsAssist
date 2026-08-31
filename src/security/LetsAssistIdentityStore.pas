@@ -51,6 +51,15 @@ type
       never replaced, and the locator may be set freely - the rendezvous
       assigns it and may assign a different one than was asked for. }
     procedure Update(const AIdentity: TDeviceIdentity);
+    { Changes how the same signing key is stored, not which key it is.
+
+      Update refuses to replace a signing key, because losing one loses the
+      ability to prove which machine this is. Re-wrapping a key - moving it
+      from the clear into the platform's protection - is not replacing it, but
+      the store cannot tell the two apart by looking. So the caller says which
+      it means by choosing this name, and the distinction stays visible at
+      every call site instead of living in a flag. }
+    procedure RewrapSigningSecret(const ASigningSecret: string);
   end;
 
 implementation
@@ -237,6 +246,46 @@ begin
   end;
   { Written aside and moved into place, so a machine that loses power partway
     through still has an identity when it comes back. }
+  if not DeleteFile(FFileName) then
+  begin
+    DeleteFile(TemporaryFileName);
+    raise ELetsAssistIdentityStore.Create(
+      'Unable to replace the local device identity');
+  end;
+  if not RenameFile(TemporaryFileName, FFileName) then
+  begin
+    DeleteFile(TemporaryFileName);
+    raise ELetsAssistIdentityStore.Create(
+      'Unable to store the local device identity');
+  end;
+end;
+
+procedure TFileDeviceIdentityStore.RewrapSigningSecret(
+  const ASigningSecret: string);
+var
+  Existing: TDeviceIdentity;
+  Lines: TStringList;
+  TemporaryFileName: string;
+begin
+  if ASigningSecret = '' then
+    raise ELetsAssistIdentityStore.Create(
+      'There is no signing key to store');
+  if not Load(Existing) then
+    raise ELetsAssistIdentityStore.Create(
+      'There is no local device identity to update');
+  if Existing.SigningSecret = ASigningSecret then
+    Exit;
+  TemporaryFileName := FFileName + '.tmp';
+  Lines := TStringList.Create;
+  try
+    Lines.Add(IDENTITY_FILE_HEADER_V3);
+    Lines.Add(NormalizeDeviceId(Existing.RendezvousLocator));
+    Lines.Add(LowerCase(Existing.KeyIdentity));
+    Lines.Add(ASigningSecret);
+    Lines.SaveToFile(TemporaryFileName);
+  finally
+    Lines.Free;
+  end;
   if not DeleteFile(FFileName) then
   begin
     DeleteFile(TemporaryFileName);
