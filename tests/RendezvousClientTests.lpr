@@ -1,0 +1,318 @@
+program RendezvousClientTests;
+
+{$mode objfpc}{$H+}
+
+{ The rendezvous conversation, driven without a network.
+
+  The transport is a stand-in that records what was sent and replays what it
+  is told to; the signing is real, because a signature the crypto library did
+  not make would prove nothing about the statements this unit builds. What is
+  under test is the conversation: the statements, the claim, the attachment,
+  and what the client makes of each thing the rendezvous can say. }
+
+uses
+  Classes,
+  LetsAssistCrypto,
+  LetsAssistDeviceSigner,
+  LetsAssistRendezvousClient,
+  LetsAssistRendezvousIntf,
+  SysUtils;
+
+procedure Check(ACondition: Boolean; const AMessage: string);
+begin
+  if not ACondition then
+    raise Exception.Create(AMessage);
+end;
+
+type
+  { A socket that says what it was told to say, in order. }
+  TStandInSocket = class(TInterfacedObject, IRendezvousSocket)
+  public
+    Sent: TStringList;
+    Scripted: TStringList;
+    Closed: Boolean;
+    Failure: string;
+    constructor Create;
+    destructor Destroy; override;
+    procedure SendText(const AText: UTF8String);
+    function ReceiveText(ATimeoutMilliseconds: Cardinal;
+      out AText: UTF8String): TRendezvousReceive;
+    procedure Close;
+    function LastError: string;
+  end;
+
+  TStandInTransport = class(TInterfacedObject, IRendezvousTransport)
+  public
+    LastUrl: string;
+    PostStatus: Integer;
+    PostBody: UTF8String;
+    Socket: TStandInSocket;
+    SocketInterface: IRendezvousSocket;
+    RefuseSocket: Boolean;
+    constructor Create;
+    function Post(const AUrl: string; out AResponse: UTF8String): Integer;
+    function OpenSocket(const AUrl: string): IRendezvousSocket;
+    function LastError: string;
+  end;
+
+constructor TStandInSocket.Create;
+begin
+  inherited Create;
+  Sent := TStringList.Create;
+  Scripted := TStringList.Create;
+end;
+
+destructor TStandInSocket.Destroy;
+begin
+  Sent.Free;
+  Scripted.Free;
+  inherited Destroy;
+end;
+
+procedure TStandInSocket.SendText(const AText: UTF8String);
+begin
+  Sent.Add(string(AText));
+end;
+
+function TStandInSocket.ReceiveText(ATimeoutMilliseconds: Cardinal;
+  out AText: UTF8String): TRendezvousReceive;
+begin
+  AText := '';
+  if Failure <> '' then
+  begin
+    Result := rrClosed;
+    Exit;
+  end;
+  if Scripted.Count = 0 then
+  begin
+    Result := rrTimeout;
+    Exit;
+  end;
+  AText := UTF8String(Scripted[0]);
+  Scripted.Delete(0);
+  Result := rrMessage;
+end;
+
+procedure TStandInSocket.Close;
+begin
+  Closed := True;
+end;
+
+function TStandInSocket.LastError: string;
+begin
+  Result := Failure;
+end;
+
+constructor TStandInTransport.Create;
+begin
+  inherited Create;
+  Socket := TStandInSocket.Create;
+  SocketInterface := Socket;
+  PostStatus := 200;
+  PostBody := '{"id":"366193035"}';
+end;
+
+function TStandInTransport.Post(const AUrl: string;
+  out AResponse: UTF8String): Integer;
+begin
+  LastUrl := AUrl;
+  AResponse := PostBody;
+  Result := PostStatus;
+end;
+
+function TStandInTransport.OpenSocket(const AUrl: string): IRendezvousSocket;
+begin
+  LastUrl := AUrl;
+  if RefuseSocket then
+    Result := nil
+  else
+    Result := SocketInterface;
+end;
+
+function TStandInTransport.LastError: string;
+begin
+  Result := 'stand-in transport';
+end;
+
+function Contains(const AHaystack, ANeedle: string): Boolean;
+begin
+  Result := Pos(ANeedle, AHaystack) > 0;
+end;
+
+procedure Run(const ACryptoLibrary: string);
+var
+  Client: TRendezvousClient;
+  Crypto: TOpaqueCryptoLibrary;
+  Event: TRendezvousEvent;
+  Public_: TBytes;
+  Secret: TBytes;
+  Signer: IRendezvousSigner;
+  SignerObject: TLetsAssistDeviceSigner;
+  Transport: TStandInTransport;
+  TransportInterface: IRendezvousTransport;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(ACryptoLibrary);
+  try
+    CreateDeviceSigningKey(Crypto, Secret, Public_);
+    SignerObject := TLetsAssistDeviceSigner.Create(Crypto, Secret);
+    Signer := SignerObject;
+    Check(SignerObject.DeviceKey = BytesToBase64(Public_),
+      'The signer did not present the public half of its own key');
+
+    Transport := TStandInTransport.Create;
+    TransportInterface := Transport;
+    Client := TRendezvousClient.Create('https://rendezvous.letsassist.net/',
+      TransportInterface, Signer);
+    try
+      { A machine with no identity signs for "new", because it cannot name
+        what it has not been given. }
+      Check(Client.ClaimIdentity(''),
+        'A first identity was not claimed: ' + Client.LastError);
+      Check(Client.Identity = '366193035',
+        'The assigned identity was not taken from the answer');
+      Check(Contains(Transport.LastUrl, '/identity?'),
+        'The claim did not go to the identity endpoint: ' + Transport.LastUrl);
+      Check(Contains(Transport.LastUrl, 'deviceKey=') and
+        Contains(Transport.LastUrl, 'signature=') and
+        Contains(Transport.LastUrl, 'nonce=') and
+        Contains(Transport.LastUrl, 'issuedAt='),
+        'The claim carried no signed statement: ' + Transport.LastUrl);
+      Check(not Contains(Transport.LastUrl, '&id='),
+        'A machine with no identity asked for a particular one');
+      { Base64 is full of characters that mean something else in a query
+        string, and an unencoded one silently changes the statement that the
+        rendezvous then rebuilds and fails to verify. The equals signs that
+        remain are the ones separating each name from its value. }
+      Check(not Contains(Transport.LastUrl, '+'),
+        'The query carried an unencoded plus: ' + Transport.LastUrl);
+      Check(Contains(Transport.LastUrl, '%3D'),
+        'Base64 padding was not encoded: ' + Transport.LastUrl);
+
+      { A machine that holds one names it, which is what binds the signature
+        to that identity. }
+      Check(Client.ClaimIdentity('366193035'),
+        'A held identity was not reclaimed: ' + Client.LastError);
+      Check(Contains(Transport.LastUrl, 'id=366193035'),
+        'The reclaim did not name the identity: ' + Transport.LastUrl);
+
+      Transport.PostStatus := 403;
+      Transport.PostBody := '{"error":"no identity available"}';
+      Check(not Client.ClaimIdentity(''),
+        'A refused claim was reported as success');
+      Check(Contains(Client.LastError, '403'),
+        'A refusal did not carry its status: ' + Client.LastError);
+
+      Transport.PostStatus := 200;
+      Transport.PostBody := 'not json at all';
+      Check(not Client.ClaimIdentity(''),
+        'An unreadable answer was accepted as an identity');
+
+      { Attaching. The statement names the identity and the role together, so
+        one made to ask for a session cannot be presented to be handed one. }
+      Check(Client.OpenSession('366193035', rrReceiver, 'screen,input'),
+        'The session did not open: ' + Client.LastError);
+      Check(Transport.Socket.Sent.Count = 1, 'No hello was sent');
+      Check(Contains(Transport.Socket.Sent[0], '"type" : "hello"') or
+        Contains(Transport.Socket.Sent[0], '"type":"hello"'),
+        'The first message was not a hello: ' + Transport.Socket.Sent[0]);
+      Check(Contains(Transport.Socket.Sent[0], 'receiver'),
+        'The hello did not declare its role: ' + Transport.Socket.Sent[0]);
+      Check(Contains(Transport.Socket.Sent[0], 'screen,input'),
+        'The hello did not carry its capabilities: ' +
+        Transport.Socket.Sent[0]);
+      Check(Contains(Transport.Socket.Sent[0], 'signature'),
+        'The hello carried no signature: ' + Transport.Socket.Sent[0]);
+
+      { Everything the rendezvous can say, and what the session above should
+        make of it. }
+      Transport.Socket.Scripted.Add(
+        '{"type":"session-request","capabilities":"view"}');
+      Event := Client.Poll(10);
+      Check(Event.Kind = rekSessionRequest,
+        'A session request was not recognised');
+      Check(Event.Capabilities = 'view',
+        'A session request lost the peer capabilities');
+
+      Transport.Socket.Scripted.Add(
+        '{"type":"peer-ready","capabilities":"screen"}');
+      Event := Client.Poll(10);
+      Check(Event.Kind = rekPeerReady, 'A ready peer was not recognised');
+
+      Transport.Socket.Scripted.Add('{"type":"relay","payload":"opaque-1"}');
+      Event := Client.Poll(10);
+      Check(Event.Kind = rekEnvelope, 'An envelope was not recognised');
+      Check(Event.Payload = 'opaque-1',
+        'An envelope did not arrive intact: ' + string(Event.Payload));
+
+      Transport.Socket.Scripted.Add('{"type":"peer-gone"}');
+      Event := Client.Poll(10);
+      Check(Event.Kind = rekPeerGone, 'A departing peer was not recognised');
+
+      Transport.Socket.Scripted.Add(
+        '{"type":"error","reason":"not this identity"}');
+      Event := Client.Poll(10);
+      Check(Event.Kind = rekError, 'A refusal was not recognised');
+      Check(Event.Payload = 'not this identity',
+        'A refusal lost its reason: ' + string(Event.Payload));
+
+      { Quiet is not the same as gone. An assisted machine spends nearly all
+        its life waiting here, and a session that ended a wait by treating it
+        as a failure would end itself several times an hour. }
+      Event := Client.Poll(10);
+      Check(Event.Kind = rekQuiet,
+        'A quiet socket was mistaken for something else');
+
+      { A message from a newer build must be reported, never swallowed: it is
+        the first thing to look at when peers on different versions cannot do
+        something they should. }
+      Transport.Socket.Scripted.Add('{"type":"invented-later"}');
+      Event := Client.Poll(10);
+      Check(Event.Kind = rekError,
+        'An unknown message was accepted in silence');
+      Check(Contains(string(Event.Payload), 'invented-later'),
+        'An unknown message did not name itself: ' + string(Event.Payload));
+
+      Transport.Socket.Scripted.Add('{ this is not json');
+      Event := Client.Poll(10);
+      Check(Event.Kind = rekError, 'Unreadable text was not reported');
+
+      Check(Client.SendEnvelope('opaque-2'), 'An envelope was not sent');
+      Check(Contains(Transport.Socket.Sent[Transport.Socket.Sent.Count - 1],
+        'opaque-2'), 'The envelope did not carry its payload');
+
+      Transport.Socket.Failure := 'the rendezvous went away';
+      Event := Client.Poll(10);
+      Check(Event.Kind = rekClosed, 'A dead socket was not reported closed');
+
+      Client.Close;
+      Check(Transport.Socket.Closed, 'Closing the client left the socket open');
+
+      Transport.RefuseSocket := True;
+      Check(not Client.OpenSession('366193035', rrAssistant, ''),
+        'A refused socket was reported as an open session');
+      Check(Client.LastError <> '', 'A refused socket carried no reason');
+    finally
+      Client.Free;
+    end;
+  finally
+    Crypto.Free;
+  end;
+  WriteLn('LetsAssist rendezvous client tests: OK');
+end;
+
+begin
+  if ParamStr(1) = '' then
+  begin
+    WriteLn(StdErr, 'Usage: RendezvousClientTests letsassist_crypto.dll');
+    Halt(2);
+  end;
+  try
+    Run(ParamStr(1));
+  except
+    on E: Exception do
+    begin
+      WriteLn(StdErr, E.ClassName, ': ', E.Message);
+      Halt(1);
+    end;
+  end;
+end.

@@ -62,6 +62,10 @@ const
 
   WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS = 1000;
 
+  { How long teardown waits for the reader to end of its own accord before
+    closing the handle underneath it. }
+  READER_EXIT_TIMEOUT_MS = 2000;
+
   { Values taken from winhttp.h in the 10.0.26100.0 Windows SDK rather than
     from memory. }
   ERROR_WINHTTP_TIMEOUT = 12002;
@@ -254,9 +258,16 @@ begin
   inherited Destroy;
 end;
 
+{ The number as well as the text. WinHTTP's own codes start at 12000 and are
+  not system messages, so SysErrorMessage renders them as nothing at all - and
+  a failure that reports an empty reason is a failure that has to be guessed
+  at. }
 procedure TWindowsWinHttpTransport.Fail(const AWhat: string);
+var
+  Code: DWORD;
 begin
-  FLastError := Format('%s: %s', [AWhat, SysErrorMessage(GetLastError)]);
+  Code := GetLastError;
+  FLastError := Format('%s: %d %s', [AWhat, Code, SysErrorMessage(Code)]);
 end;
 
 function TWindowsWinHttpTransport.LastError: string;
@@ -471,8 +482,8 @@ begin
     end;
     if Outcome <> ERROR_SUCCESS then
     begin
-      FOwner.ReaderFinished(Format('WinHTTP websocket receive failed: %s',
-        [SysErrorMessage(Outcome)]));
+      FOwner.ReaderFinished(Format('WinHTTP websocket receive failed: %d %s',
+        [Outcome, SysErrorMessage(Outcome)]));
       Exit;
     end;
     if BufferType = WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE then
@@ -510,8 +521,21 @@ begin
   Close;
   if FReader <> nil then
   begin
-    { The close above cancels the pending read, so this returns rather than
-      waiting for a message that will never come. }
+    { The close above should cancel the pending read - Microsoft documents
+      ERROR_WINHTTP_OPERATION_CANCELLED as what a receive returns for it - but
+      a socket the peer has already torn down has been seen not to cancel, and
+      an unbounded wait here hangs the process during teardown. So: wait
+      briefly for the polite ending, then close the handle underneath the
+      reader, which is what WinHTTP offers to abort an operation outright. }
+    if WaitForSingleObject(FReader.Handle, READER_EXIT_TIMEOUT_MS) <>
+      WAIT_OBJECT_0 then
+    begin
+      if FSocket <> nil then
+      begin
+        WinHttpCloseHandle(FSocket);
+        FSocket := nil;
+      end;
+    end;
     FReader.WaitFor;
     FreeAndNil(FReader);
   end;
@@ -589,6 +613,7 @@ var
   Outcome: DWORD;
   Payload: Pointer;
 begin
+  FLastError := '';
   if FSocket = nil then
   begin
     FLastError := 'The session socket is closed';
@@ -601,8 +626,8 @@ begin
   Outcome := WinHttpWebSocketSend(FSocket,
     WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, Payload, Length(AText));
   if Outcome <> ERROR_SUCCESS then
-    FLastError := Format('WinHTTP websocket send failed: %s',
-      [SysErrorMessage(Outcome)]);
+    FLastError := Format('WinHTTP websocket send failed: %d %s',
+      [Outcome, SysErrorMessage(Outcome)]);
 end;
 
 { Waits for what the reader has delivered. The deadline is ours, not

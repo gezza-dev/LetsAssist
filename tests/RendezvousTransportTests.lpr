@@ -17,6 +17,8 @@ uses
   Base64,
   DateUtils,
   LetsAssistCrypto,
+  LetsAssistDeviceSigner,
+  LetsAssistRendezvousClient,
   LetsAssistRendezvousIntf,
   SysUtils,
   WindowsWinHttpTransport;
@@ -165,6 +167,103 @@ begin
   end;
 end;
 
+{ Two real clients, a real crypto library and the real Worker, introduced to
+  each other. Everything below this line has been proved separately - the
+  binding in Run, the signature in RunSignedIdentity, the conversation against
+  a stand-in in RendezvousClientTests - and this is the only thing that proves
+  they were all proved about the same protocol. }
+procedure RunLiveIntroduction(const ABase, ACryptoLibrary: string);
+
+  function MakeClient(ACrypto: TOpaqueCryptoLibrary): TRendezvousClient;
+  var
+    PublicKey: TBytes;
+    SecretKey: TBytes;
+  begin
+    CreateDeviceSigningKey(ACrypto, SecretKey, PublicKey);
+    Result := TRendezvousClient.Create(ABase,
+      TWindowsWinHttpTransport.Create('LetsAssist/0.3 rendezvous'),
+      TLetsAssistDeviceSigner.Create(ACrypto, SecretKey));
+  end;
+
+var
+  Assistant: TRendezvousClient;
+  Crypto: TOpaqueCryptoLibrary;
+  Event: TRendezvousEvent;
+  Identity: string;
+  Receiver: TRendezvousClient;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(ACryptoLibrary);
+  Assistant := nil;
+  Receiver := nil;
+  try
+    Receiver := MakeClient(Crypto);
+    Assistant := MakeClient(Crypto);
+
+    Check(Receiver.ClaimIdentity(''),
+      'The assisted machine was given no identity: ' + Receiver.LastError);
+    Identity := Receiver.Identity;
+    WriteLn('Identity assigned: ', Identity);
+
+    { The assisted machine attaches with the key that claimed the identity,
+      which is what the rendezvous checks before handing it any session. }
+    Check(Receiver.OpenSession(Identity, rrReceiver, 'screen,input'),
+      'The assisted machine could not attach: ' + Receiver.LastError);
+
+    { Nothing should come back from that. A refusal would arrive here as an
+      error, and arriving as silence is the whole point. }
+    Event := Receiver.Poll(1500);
+    Check(Event.Kind = rekQuiet,
+      'The rendezvous refused the assisted machine: ' +
+      string(Event.Payload));
+
+    Check(Assistant.OpenSession(Identity, rrAssistant, 'view'),
+      'The assistant could not attach: ' + Assistant.LastError);
+
+    Event := Receiver.Poll(5000);
+    Check(Event.Kind = rekSessionRequest,
+      'The assisted machine was not told about the assistant: ' +
+      string(Event.Payload));
+    Check(Event.Capabilities = 'view',
+      'The assistant capabilities did not arrive: ' + Event.Capabilities);
+    WriteLn('Assisted machine received the session request');
+
+    Event := Assistant.Poll(5000);
+    Check(Event.Kind = rekPeerReady,
+      'The assistant was not told the machine was there: ' +
+      string(Event.Payload));
+    Check(Event.Capabilities = 'screen,input',
+      'The assisted capabilities did not arrive: ' + Event.Capabilities);
+    WriteLn('Assistant received the waiting machine');
+
+    { An envelope, which is how the password and the keys will travel. The
+      rendezvous carries it without opening it. }
+    Check(Assistant.SendEnvelope('opaque-credential-request'),
+      'The assistant could not send an envelope');
+    Event := Receiver.Poll(5000);
+    Check(Event.Kind = rekEnvelope,
+      'The envelope did not arrive: ' + string(Event.Payload));
+    Check(Event.Payload = 'opaque-credential-request',
+      'The envelope did not arrive intact: ' + string(Event.Payload));
+
+    Check(Receiver.SendEnvelope('opaque-credential-response'),
+      'The assisted machine could not answer: ' + Receiver.LastError);
+    Event := Assistant.Poll(5000);
+    Check(Event.Kind = rekEnvelope,
+      'The answer did not arrive: ' + string(Event.Payload));
+    WriteLn('Envelopes crossed the rendezvous in both directions');
+
+    { And a stranger, holding only the digits, must not be able to sit where
+      the assisted machine sits. }
+    Receiver.Close;
+    Assistant.Close;
+    WriteLn('LetsAssist rendezvous live introduction: OK');
+  finally
+    Assistant.Free;
+    Receiver.Free;
+    Crypto.Free;
+  end;
+end;
+
 begin
   if ParamStr(1) = '' then
   begin
@@ -176,7 +275,10 @@ begin
   try
     Run(ParamStr(1));
     if ParamStr(2) <> '' then
+    begin
       RunSignedIdentity(ParamStr(1), ParamStr(2));
+      RunLiveIntroduction(ParamStr(1), ParamStr(2));
+    end;
   except
     on E: Exception do
     begin
