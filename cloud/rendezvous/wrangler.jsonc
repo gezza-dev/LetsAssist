@@ -4,13 +4,16 @@
   "main": "src/worker.ts",
   "compatibility_date": "2025-10-11",
   "durable_objects": {
-    "bindings": [{ "name": "ENDPOINT", "class_name": "Endpoint" }]
+    "bindings": [
+      { "name": "ENDPOINT", "class_name": "Endpoint" },
+      { "name": "RATE_LIMITER", "class_name": "RateLimiter" }
+    ]
   },
   "migrations": [
     {
       // SQLite-backed, which is the only kind the Workers free plan offers.
       "tag": "v1",
-      "new_sqlite_classes": ["Endpoint"]
+      "new_sqlite_classes": ["Endpoint", "RateLimiter"]
     }
   ]
 }

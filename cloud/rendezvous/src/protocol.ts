@@ -1,3 +1,5 @@
+import type { SignedStatement } from "./identity";
+
 // The messages that cross the rendezvous, and nothing more.
 //
 // The rendezvous introduces two peers and carries opaque envelopes between
@@ -12,13 +14,12 @@ export interface HelloMessage {
   /** An assisted machine waits to be reached; an assistant reaches for one. */
   role: "receiver" | "assistant";
   /**
-   * The peer's long-lived public identity. A machine that already holds an
-   * identity presents it to reclaim the same LetsAssist ID; the rendezvous
-   * never sees a private key.
+   * Proof that this peer holds the private key it claims to. An assisted
+   * machine must be the one that claimed the identity, or anyone who learned
+   * nine digits could sit in its place and be handed the sessions meant for
+   * it.
    */
-  deviceKey: string;
-  /** The identity this peer was assigned before, if it has one. */
-  id?: string;
+  statement: SignedStatement;
   /** Opaque to the rendezvous; forwarded to the other peer untouched. */
   capabilities?: string;
 }

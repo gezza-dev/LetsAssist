@@ -45,13 +45,56 @@ Nothing here has been deployed. `wrangler dev` runs against a local emulator
 and needs no account; publishing to rendezvous.letsassist.net touches DNS and
 a real account and is a separate, deliberate step.
 
+## An identity is held by a key, not by a name
+
+A peer presents an Ed25519 public key and a signature over a fresh statement,
+so what carries a claim is possession of the private key. The rendezvous never
+sees a private key, and the public key it does see authorises nothing except
+being the same machine as last time.
+
+The statement names its purpose and its subject, so a signature that
+authorises claiming an identity cannot be replayed to attach a socket to it,
+and one made to attach as the assistant cannot be presented to attach as the
+assisted machine. Statements are good for two minutes either way - a peer
+whose clock runs fast is as much a problem as a captured statement presented
+later - and each identity refuses a nonce it has already answered to, because
+a signature is a bearer token for as long as it is fresh and so must work
+exactly once.
+
+Anyone may open a socket to an identity: the digits are meant to be told to
+people. Being *seated as the assisted machine* is what requires the key.
+
+One statement is not bound to an identity: the first request a machine ever
+makes, which signs for `new` because it cannot yet name what it will be given.
+A captured one could be presented again inside its two minutes to draw another
+identity. That is squatting rather than impersonation - the identities drawn
+belong to the same key - and the rate limit is what bounds it.
+
+## Identities come back
+
+A claim records when its owner was last seen, and an identity untouched for
+ninety days can be taken by another machine. Long enough that a machine
+switched off for a holiday keeps the number written on the note beside the
+screen; short enough that identities abandoned for good return to the pool
+rather than shrinking it for ever.
+
+## Rate limiting is counted globally
+
+Cloudflare's rate limiting binding is cheaper, but its counters are local to
+the location the Worker runs in, so anyone spread across locations gets the
+allowance many times over. That is the wrong property for the endpoint that
+hands out identities, so this uses a Durable Object per caller: one of it
+exists, so it counts once. Assignment happens once in a machine's life, so
+being correct here costs almost nothing.
+
+Keyed by the address the request came from, which is not an identity -
+addresses are shared and easily changed. It bounds abuse; it is not what keeps
+an identity safe. The signature is.
+
 ## Not yet done
 
-- binding the device key to the peer's existing TLS credential, so that
-  reclaiming an identity proves possession of a private key rather than
-  knowledge of a string;
-- expiring a registration, so an identity abandoned for good becomes free;
-- rate limiting, which an unauthenticated endpoint that assigns identities
-  will need before it is reachable from the internet;
-- minting NetBird ephemeral keys, which belongs to the technician's own client
-  and its personal access token, not here.
+- carrying the device key in the peer's existing TLS credential rather than
+  beside it, so a machine has one identity and not two;
+- the NetBird ephemeral key, which the technician's own client mints from a
+  personal access token and never travels through here;
+- deployment. Nothing here has been published.
