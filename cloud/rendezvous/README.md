@@ -98,3 +98,24 @@ an identity safe. The signature is.
 - the NetBird ephemeral key, which the technician's own client mints from a
   personal access token and never travels through here;
 - deployment. Nothing here has been published.
+
+## Deployment
+
+Live at `https://rendezvous.letsassist.net`, as a Cloudflare Worker with two
+SQLite-backed Durable Object namespaces.
+
+The hostname is configured as a custom domain rather than a route, so
+Cloudflare creates the DNS record and issues the certificate itself: the zone
+carries no hand-made entry that could drift from what the Worker expects. A
+custom domain points every path of the hostname at the Worker, which is what a
+rendezvous wants, because it has exactly two and nothing else should answer
+there.
+
+    npm run deploy      # wrangler deploy
+
+Deploying needs an authenticated wrangler (`npx wrangler login`) on an account
+that holds the `letsassist.net` zone. Nothing secret lives in this repository:
+the credential is wrangler's own, stored outside it.
+
+`observability` is on, so a service whose failures happen on other people's
+machines leaves something to read.

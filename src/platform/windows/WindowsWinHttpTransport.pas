@@ -656,6 +656,18 @@ begin
     Exit;
   end;
 
+  { Cleared before waiting. An RTL event stays set until it is reset, so a
+    signal left over from a message already taken made every later wait return
+    at once - a five second poll came back empty in microseconds, and a peer
+    that answered a moment later looked like a peer that never answered. The
+    queue is checked again afterwards because a message can arrive between the
+    reset and the wait. }
+  RTLEventResetEvent(FArrived);
+  if TakePending(AText) then
+  begin
+    Result := rrMessage;
+    Exit;
+  end;
   RTLEventWaitFor(FArrived, ATimeoutMilliseconds);
   if TakePending(AText) then
   begin

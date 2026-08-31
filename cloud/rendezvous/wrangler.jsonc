@@ -3,6 +3,16 @@
   "name": "letsassist-rendezvous",
   "main": "src/worker.ts",
   "compatibility_date": "2025-10-11",
+  // A custom domain rather than a route: Cloudflare creates the DNS record and
+  // issues the certificate itself, so the zone needs no hand-made entry that
+  // could later drift from what the Worker expects. It points every path of
+  // the hostname at this Worker, which is what a rendezvous wants - it has
+  // exactly two, and nothing else should answer on that name.
+  "routes": [
+    { "pattern": "rendezvous.letsassist.net", "custom_domain": true }
+  ],
+  // Logs for a service whose failures happen on other people's machines.
+  "observability": { "enabled": true },
   "durable_objects": {
     "bindings": [
       { "name": "ENDPOINT", "class_name": "Endpoint" },
