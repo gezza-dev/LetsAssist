@@ -1990,7 +1990,17 @@ begin
   FLocalCursorInitialized := False;
   FLocalCursorPresentationLogged := False;
   if Assigned(FRemoteSessionForm) then
+  begin
     FRemoteSessionForm.ClearVideo(True);
+    { Both ways out of a session arrive here - the operator closing the viewer
+      and the session ending on its own - which is why the window is brought
+      back here rather than in either of them. }
+    if WindowState = wsMinimized then
+    begin
+      WindowState := wsNormal;
+      BringToFront;
+    end;
+  end;
   UpdateButtons;
 end;
 
@@ -2180,7 +2190,14 @@ begin
                 so a session that is slow to produce video still shows a
                 window instead of nothing. }
               if Assigned(FRemoteSessionForm) then
+              begin
                 FRemoteSessionForm.ShowRemoteWindow;
+                { Out of the way. The viewer is the window the operator is
+                  working in for as long as the session lasts, and this one
+                  behind it is only somewhere for their own mouse to land by
+                  mistake. It comes back when the viewer goes. }
+                WindowState := wsMinimized;
+              end;
               if Assigned(FSession) and FSession.CanRequestControl then
               begin
                 Log(llInfo, 'Requesting remote control');

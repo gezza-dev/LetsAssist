@@ -609,14 +609,17 @@ begin
   FOverlay.Anchors := [akTop];
 
   NextLeft := OVERLAY_PADDING;
-  NextLeft := StyleOverlayButton(ButtonStopControl, 'Controllo', NextLeft);
   NextLeft := StyleOverlayButton(ButtonFullScreen, 'Schermo intero', NextLeft);
   NextLeft := StyleOverlayButton(ButtonClose, 'Disconnetti', NextLeft);
   FOverlay.Width := NextLeft;
-  { A bench command has no place on the operator's toolbar; it keeps working
-    for the code that enables and clicks it. }
+  { Two commands that are not the operator's to give. Control is asked for by
+    the session itself the moment the viewer opens, and a bench command was
+    never theirs; both keep working for the code that enables and clicks them,
+    and neither takes room on a toolbar that floats over the picture. }
   ButtonRequestKeyFrame.Parent := FOverlay;
   ButtonRequestKeyFrame.Visible := False;
+  ButtonStopControl.Parent := FOverlay;
+  ButtonStopControl.Visible := False;
 
   { A TButton rather than a TSpeedButton: a speed button has no window of its
     own, so the video image - which repaints continuously and covers the whole
@@ -857,14 +860,9 @@ begin
   if FControlActive and not AActive then
     NotifyInputCaptureLost;
   FControlActive := AActive;
-  { This is now a toolbar the operator reads, so it speaks the same language as
-    the rest of the new shell. }
-  if AActive then
-    ButtonStopControl.Caption := 'Interrompi controllo'
-  else if APending then
-    ButtonStopControl.Caption := 'Controllo in attesa'
-  else
-    ButtonStopControl.Caption := 'Richiedi controllo';
+  { The action is off the toolbar, so there is no caption to keep in step with
+    anything. Whether it may be used still matters: the diagnostics page can
+    reach it, and so can the code that clicks it. }
   ButtonStopControl.Enabled := AActive or AAvailable;
   if not AActive then
   begin

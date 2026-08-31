@@ -11,7 +11,8 @@ uses
   LCLType,
   LetsAssistCursorProtocol,
   RemoteSessionForm,
-  SysUtils;
+  SysUtils,
+  Windows;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
@@ -32,9 +33,52 @@ begin
   Inc(Requests);
 end;
 
+{ The main window steps aside while a session is on, and the viewer must not
+  go with it.
+
+  On Windows a minimised window takes its owned windows down with it, and
+  which windows the LCL makes owned follows from settings this application
+  never states outright. So this pins the behaviour rather than the mechanism:
+  turning ShowInTaskBar off in the form file, the obvious suspect, does not
+  change the answer, which means something else is carrying it and a future
+  change could take it away without anyone touching a line that looks
+  relevant. }
+procedure CheckViewerSurvivesMinimisedMain;
+var
+  Main: TForm;
+  Viewer: TRemoteSessionForm;
+begin
+  { Created the way the application creates its own, so that this form is the
+    main one as far as the LCL is concerned - which is the whole point of the
+    question being asked. It belongs to the Application and is not freed
+    here. }
+  Main := nil;
+  Application.CreateForm(TForm, Main);
+  Main.Show;
+  Application.ProcessMessages;
+  Viewer := TRemoteSessionForm.Create(Main);
+  try
+    Viewer.ShowRemoteWindow;
+    Application.ProcessMessages;
+    Main.WindowState := wsMinimized;
+    Application.ProcessMessages;
+    Check(IsIconic(Main.Handle), 'The main window did not minimise');
+    Check(Viewer.Visible and IsWindowVisible(Viewer.Handle) and
+      not IsIconic(Viewer.Handle),
+      'Minimising the main window took the remote session window with it');
+    Main.WindowState := wsNormal;
+    Application.ProcessMessages;
+    Check(not IsIconic(Main.Handle) and IsWindowVisible(Main.Handle),
+      'The main window did not come back');
+  finally
+    Viewer.Free;
+  end;
+  Main.Hide;
+end;
+
 procedure Run;
 var
-  Bitmap: TBitmap;
+  Bitmap: Graphics.TBitmap;
   CursorState: TRemoteCursorState;
   RemoteForm: TRemoteSessionForm;
   Watcher: TDisconnectWatcher;
@@ -42,7 +86,7 @@ var
   ToggleKey: Word;
 begin
   Application.Initialize;
-  Bitmap := TBitmap.Create;
+  Bitmap := Graphics.TBitmap.Create;
   RemoteForm := TRemoteSessionForm.Create(nil);
   try
     Check(not RemoteForm.Visible,
@@ -65,17 +109,17 @@ begin
     CursorState.Width := 32;
     CursorState.Height := 32;
     RemoteForm.SetRemoteCursorState(CursorState);
+    { The control action is no longer on the toolbar, so there is no caption
+      to check. Whether it may be used still is: the diagnostics page reaches
+      the same action, and so does the code that clicks it. }
     RemoteForm.SetControlState(True, False, False);
-    Check(RemoteForm.ButtonStopControl.Enabled and
-      (RemoteForm.ButtonStopControl.Caption = 'Richiedi controllo'),
+    Check(RemoteForm.ButtonStopControl.Enabled,
       'Remote session request-control action was not enabled');
     RemoteForm.SetControlState(False, True, False);
-    Check(not RemoteForm.ButtonStopControl.Enabled and
-      (RemoteForm.ButtonStopControl.Caption = 'Controllo in attesa'),
-      'Remote session pending-control state was not shown');
+    Check(not RemoteForm.ButtonStopControl.Enabled,
+      'Remote session control action was usable while a request was pending');
     RemoteForm.SetControlState(False, False, True);
-    Check(RemoteForm.ButtonStopControl.Enabled and
-      (RemoteForm.ButtonStopControl.Caption = 'Interrompi controllo'),
+    Check(RemoteForm.ButtonStopControl.Enabled,
       'Remote session stop-control action was not enabled');
     RemoteForm.ActivateLocalCursorPresentation;
     Check(RemoteForm.ImageRemoteVideo.Cursor = crArrow,
@@ -149,7 +193,6 @@ begin
       (RemoteForm.LabelSessionState.Parent = RemoteForm.StatusBar),
       'The session status is not shown in a status bar at the bottom');
     Check(Assigned(RemoteForm.OverlayToolbar) and
-      (RemoteForm.ButtonStopControl.Parent = RemoteForm.OverlayToolbar) and
       (RemoteForm.ButtonFullScreen.Parent = RemoteForm.OverlayToolbar) and
       (RemoteForm.ButtonClose.Parent = RemoteForm.OverlayToolbar),
       'The session actions were not moved onto the floating toolbar');
@@ -157,6 +200,13 @@ begin
       'The floating toolbar does not sit over the video');
     Check(not RemoteForm.ButtonRequestKeyFrame.Visible,
       'The bench key-frame command is still on the operator toolbar');
+    { Control is asked for by the session the moment the viewer opens. An
+      action that repeats what has already happened is one more thing over the
+      picture for the operator to read and decide about. }
+    Check(not RemoteForm.ButtonStopControl.Visible,
+      'The control action is still on the operator toolbar');
+    Check(RemoteForm.ButtonClose.Left < RemoteForm.OverlayToolbar.Width,
+      'The toolbar is wider than the actions left on it');
     Check(RemoteForm.OverlayVisible and RemoteForm.OverlayToolbar.Visible,
       'The toolbar did not start out shown');
     RemoteForm.OverlayCollapseButton.Click;
@@ -228,6 +278,7 @@ begin
     RemoteForm.Free;
     Bitmap.Free;
   end;
+  CheckViewerSurvivesMinimisedMain;
   WriteLn('LetsAssist dedicated remote session window tests: OK');
 end;
 

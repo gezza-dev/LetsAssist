@@ -61,9 +61,6 @@ if (-not $applicationText.Contains('Schermo intero')) {
 if (-not $applicationText.Contains('Requesting remote control')) {
     throw 'LetsAssist.exe does not ask for remote control on its own once the session is ready.'
 }
-if (-not $applicationText.Contains('Controllo in attesa')) {
-    throw 'LetsAssist.exe does not contain the dedicated window control-request state.'
-}
 if (-not $applicationText.Contains('VIDEO_RECEIVER_FEEDBACK')) {
     throw 'LetsAssist.exe does not contain authenticated adaptive video feedback.'
 }
