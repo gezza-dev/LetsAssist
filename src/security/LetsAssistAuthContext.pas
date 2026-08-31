@@ -32,6 +32,20 @@ function BuildAuthenticationContext(ARole: TAuthenticationRole;
   APeerMajor, APeerMinor, APeerPatch: Byte): TBytes;
 function OpaqueServerIdentityBytes: TBytes;
 
+{ What stands in for the channel binding where there is no channel to bind to.
+
+  The admission exchange runs over the rendezvous relay, whose TLS ends at the
+  service carrying the envelopes - the very party the end-to-end exchange is
+  there to keep out. Binding to that would bind to the wrong thing, and would
+  read as though the transcript were tied to the peer when it is not.
+
+  So a fixed label takes the place of the exporter, and says in the transcript
+  itself which kind of exchange this was. It is what keeps an admission
+  transcript from ever equalling a session transcript, which matters because
+  the same password answers both: no TLS exporter is these thirty-two bytes of
+  plain English. }
+function AdmissionChannelBinding: TBytes;
+
 implementation
 
 const
@@ -152,6 +166,16 @@ begin
   AppendByte(Result, AssistantMajor);
   AppendByte(Result, AssistantMinor);
   AppendByte(Result, AssistantPatch);
+end;
+
+function AdmissionChannelBinding: TBytes;
+const
+  { Exactly the size of the exporter it replaces. }
+  LABEL_TEXT: UTF8String = 'LetsAssist admission: no channel';
+begin
+  Result := nil;
+  SetLength(Result, Length(LABEL_TEXT));
+  Move(LABEL_TEXT[1], Result[0], Length(LABEL_TEXT));
 end;
 
 function OpaqueServerIdentityBytes: TBytes;

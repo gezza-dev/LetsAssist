@@ -17,6 +17,8 @@ uses
   IntfGraphics,
   LMessages,
   LCLType,
+  LetsAssistAdmission,
+  LetsAssistAuthenticationThrottle,
   LetsAssistCaptureIntf,
   LetsAssistCaptureWorker,
   LetsAssistClipboardSecurity,
@@ -272,6 +274,15 @@ type
     FSecurityAudit: TFileSecurityAuditLog;
     FAutomaticListening: Boolean;
     FIdentityStorePath: string;
+    FAdmission: TAdmissionExchange;
+    FDrainingRendezvous: Boolean;
+    FAdmissionThrottle: TAuthenticationThrottle;
+    { What the operator typed for the admission. The session over QUIC asks
+      for the same password a moment later, and asking a person twice for the
+      secret they have just been read over the telephone is how a working
+      connection comes to look broken. }
+    FAdmittedPassword: string;
+    FLocalName: UTF8String;
     FRendezvousIdentityTask: TRendezvousIdentityTask;
     FRendezvousPresence: TRendezvousPresence;
     FRendezvousSigningSecret: TBytes;
@@ -359,6 +370,10 @@ type
     procedure MaintainAutomaticListening;
     { Asks the rendezvous for the nine-digit identity, without waiting for it. }
     procedure StartRendezvousIdentity(const ASigningSecret: TBytes);
+    procedure AbandonAdmission(const AReason: string);
+    procedure HandleAdmissionEnvelope(const AEnvelope: UTF8String);
+    procedure OpenAdmission;
+    procedure OfferLocalAddress;
     procedure CollectRendezvousIdentity;
     { Being reachable by identity, and reaching a machine by one. }
     function StartRendezvousPresence(ARole: TRendezvousRole;
@@ -593,6 +608,12 @@ var
   HardwareEncoderError: string;
 begin
   FQueue := TUiEventQueue.Create;
+  { The admission runs outside the session and therefore outside the session's
+    own throttle. Without one of its own, the rendezvous would be a place to
+    guess passwords at full speed from anywhere in the world, which is a good
+    deal worse than guessing them over a connection that has to be made
+    first. }
+  FAdmissionThrottle := TAuthenticationThrottle.Create;
   FRemoteFrameBuffer := TLatestDecodedVideoFrame.Create;
   FRemoteFrameFanout := TDecodedVideoFrameFanout.Create(FRemoteFrameBuffer);
   FRemoteFrameSink := FRemoteFrameFanout;
@@ -755,6 +776,7 @@ begin
     LocalName := UTF8String(GetEnvironmentVariable('COMPUTERNAME'));
     if LocalName = '' then
       LocalName := 'LetsAssist-Windows';
+    FLocalName := LocalName;
     FSession := TSessionController.Create(FTransport, Self, LocalName,
       FCrypto, FTransport, FInputInjector);
     FSession.SetObserver(Self);
@@ -843,6 +865,9 @@ begin
   EditReceiverPassword.Clear;
   EditTemporaryPassword.Clear;
   SecureClearString(FTemporaryPassword);
+  SecureClearString(FAdmittedPassword);
+  FreeAndNil(FAdmission);
+  FreeAndNil(FAdmissionThrottle);
   FCapture := nil;
   FRemoteFrameSink := nil;
   FRemoteFrameFanout := nil;
@@ -2119,6 +2144,7 @@ begin
           begin
             FSessionRole := urNone;
             FConsentExpiryTick := 0;
+            SecureClearString(FAdmittedPassword);
           end;
           if (UiEvent.SessionState = ssAwaitingPassword) and
             (PreviousState <> ssAwaitingPassword) then
@@ -3696,44 +3722,219 @@ begin
   end;
 end;
 
+{ Drops a half-finished admission, whatever the reason. }
+procedure TLetsAssistMainForm.AbandonAdmission(const AReason: string);
+begin
+  if not Assigned(FAdmission) then
+    Exit;
+  if FAdmission.Step <> adsGranted then
+    Log(llInfo, 'The admission ended before it finished: ' + AReason);
+  FreeAndNil(FAdmission);
+end;
+
+{ Says where this machine can be reached. Reached only once the password has
+  been proved. }
+procedure TLetsAssistMainForm.OfferLocalAddress;
+var
+  Reachable: string;
+begin
+  Reachable := LocalIPv4Address;
+  if Reachable = '' then
+  begin
+    Log(llWarning, 'The password was proved but this machine has no address ' +
+      'to offer');
+    Exit;
+  end;
+  { A stepping stone, and worth naming as one: this address is reachable on
+    the same network and by nobody behind address translation. The overlay
+    network replaces what travels in this envelope, and nothing above it
+    changes - which is exactly why the password had to move ahead of it. }
+  Log(llInfo, 'The password was proved; offering ' + Reachable);
+  FRendezvousPresence.SendEnvelope(UTF8String('address ' + Reachable + ' ' +
+    Trim(EditListenPort.Text)));
+end;
+
+{ An assistant is asking for this machine. It is answered with a challenge,
+  not with an address. }
+procedure TLetsAssistMainForm.OpenAdmission;
+var
+  Envelope: UTF8String;
+  RemainingMs: QWord;
+begin
+  AbandonAdmission('a new request arrived');
+  if not Assigned(FRendezvousPresence) then
+    Exit;
+  RemainingMs := FAdmissionThrottle.RemainingDelayMs(GetTickCount64);
+  if RemainingMs > 0 then
+  begin
+    { Refused with nothing said about why. Somebody guessing passwords should
+      learn nothing from the shape of the refusal; the person sitting at this
+      machine is told on their own screen instead. }
+    Log(llWarning, Format('An assistant asked for this machine while ' +
+      'authentication is delayed for %d more second(s)',
+      [(RemainingMs + 999) div 1000]));
+    UpdateShellStatus(Format('Tentativi troppo frequenti: attesa di %d s',
+      [(RemainingMs + 999) div 1000]));
+    Exit;
+  end;
+  if FTemporaryPassword = '' then
+  begin
+    Log(llWarning, 'An assistant asked for this machine before it had a ' +
+      'temporary password');
+    Exit;
+  end;
+  FAdmission := TAdmissionExchange.Create(FCrypto, adReceiver, FLocalName);
+  if not FAdmission.Open(FTemporaryPassword, Envelope) then
+  begin
+    Log(llWarning, 'This machine could not offer an admission: ' +
+      FAdmission.Detail);
+    FreeAndNil(FAdmission);
+    Exit;
+  end;
+  Log(llInfo, 'An assistant asked for this machine; asking for the password');
+  UpdateShellStatus('Un tecnico sta chiedendo la password');
+  FRendezvousPresence.SendEnvelope(Envelope);
+end;
+
+{ One step of the exchange that decides whether this session may happen at
+  all.
+
+  All of it runs on the user interface thread, which is what lets the password
+  be asked for in the middle: the dialog is modal, the presence thread keeps
+  the socket alive underneath it, and whatever arrives while somebody is
+  typing waits in the queue. }
+procedure TLetsAssistMainForm.HandleAdmissionEnvelope(
+  const AEnvelope: UTF8String);
+var
+  Outgoing: UTF8String;
+  Problem: string;
+  Reply: UTF8String;
+  Typed: string;
+begin
+  if not Assigned(FAdmission) then
+  begin
+    { An assistant that never asked, or a machine that has already given up.
+      Either way there is no exchange for this envelope to belong to. }
+    Log(llWarning, 'An admission envelope arrived with no exchange to ' +
+      'answer it');
+    Exit;
+  end;
+  Reply := '';
+  case FAdmission.Accept(AEnvelope, Reply) of
+    adsAwaitingPassword:
+      begin
+        { The assisted machine answered, so it is there and listening. That is
+          the same moment the session used to ask at, and the earliest one at
+          which asking a person for a password means anything. }
+        Problem := '';
+        repeat
+          Typed := AskTemporaryPassword(Self, string(FAdmission.PeerName),
+            Problem);
+          if Typed = '' then
+          begin
+            Log(llInfo, 'The connection was cancelled before the password ' +
+              'was supplied');
+            UpdateShellStatus('Connessione annullata');
+            FSessionRole := urNone;
+            AbandonAdmission('the operator cancelled');
+            Exit;
+          end;
+          Problem := 'La password non ha il formato previsto';
+        until FAdmission.SupplyPassword(Typed, Outgoing);
+        FAdmittedPassword := Typed;
+        UpdateShellStatus('Verifica della password in corso');
+        FRendezvousPresence.SendEnvelope(Outgoing);
+      end;
+    adsGranted:
+      begin
+        if Reply <> '' then
+          FRendezvousPresence.SendEnvelope(Reply);
+        if FSessionRole = urAssistant then
+          UpdateShellStatus('Password verificata; ricerca dell''indirizzo')
+        else
+        begin
+          FAdmissionThrottle.RecordSuccess;
+          OfferLocalAddress;
+          FreeAndNil(FAdmission);
+        end;
+      end;
+    adsRefused:
+      begin
+        if Reply <> '' then
+          FRendezvousPresence.SendEnvelope(Reply);
+        if FSessionRole = urAssistant then
+        begin
+          Log(llWarning, 'The password was refused: ' + FAdmission.Detail);
+          UpdateShellStatus('Password rifiutata');
+          FSessionRole := urNone;
+          SecureClearString(FAdmittedPassword);
+        end
+        else
+        begin
+          { Counted here and nowhere else. This is the one place a wrong
+            password can be tried from outside without a connection having to
+            be made first. }
+          FAdmissionThrottle.RecordFailure(GetTickCount64);
+          Log(llWarning, 'An assistant failed to prove the password');
+          UpdateShellStatus('Un tentativo di connessione e'' stato rifiutato');
+        end;
+        FreeAndNil(FAdmission);
+      end;
+    adsFailed:
+      begin
+        Log(llWarning, 'The admission exchange failed: ' + FAdmission.Detail);
+        if FSessionRole = urAssistant then
+        begin
+          UpdateShellStatus('Verifica non riuscita: ' + FAdmission.Detail);
+          FSessionRole := urNone;
+        end;
+        FreeAndNil(FAdmission);
+      end;
+  else
+    if Reply <> '' then
+      FRendezvousPresence.SendEnvelope(Reply);
+  end;
+end;
+
 { What the rendezvous had to say, handled on the user interface thread.
 
-  Only two things matter here yet. An assistant asking for this machine is
-  answered with an address it can be reached at; an address arriving at an
-  assistant is what an identity resolves to. Everything else that decides
-  anything continues to travel over QUIC. }
+  An assistant asking for this machine is answered with a challenge; only once
+  it has answered that is it told where to connect. Everything that decides
+  anything after the connection is made continues to travel over QUIC. }
 procedure TLetsAssistMainForm.DrainRendezvousPresence;
 var
   Endpoint: TRemoteEndpoint;
   Event: TRendezvousEvent;
   Host: string;
-  Reachable: string;
 begin
   if not Assigned(FRendezvousPresence) then
     Exit;
+  { Not re-entered while it is already running.
+
+    Asking for the password opens a modal dialog, and a modal dialog pumps
+    messages: the timer that called this goes on firing while somebody types,
+    and without this guard the next tick would walk into the same queue and
+    feed the exchange an envelope in the middle of the step that is waiting
+    for the password. }
+  if FDrainingRendezvous then
+    Exit;
+  FDrainingRendezvous := True;
+  try
   while FRendezvousPresence.NextEvent(Event) do
   begin
     case Event.Kind of
       rekSessionRequest:
-        begin
-          Reachable := LocalIPv4Address;
-          if Reachable = '' then
-            Log(llWarning, 'An assistant asked for this machine but it has ' +
-              'no address to offer')
-          else
-          begin
-            { A stepping stone, and worth naming as one: this address is
-              reachable on the same network and by nobody behind address
-              translation. The overlay network replaces what travels in this
-              envelope, and nothing above it changes. }
-            Log(llInfo, 'An assistant asked for this machine; offering ' +
-              Reachable);
-            FRendezvousPresence.SendEnvelope(UTF8String('address ' +
-              Reachable + ' ' + Trim(EditListenPort.Text)));
-          end;
-        end;
+        { The address is no longer the answer to this. An assistant that has
+          asked for this machine has proved nothing yet, and what it will be
+          told next - today an address, tomorrow a key into a private network
+          - is not owed to whoever types nine digits. It is asked for the
+          password first. }
+        OpenAdmission;
       rekEnvelope:
-        if (FSessionRole = urAssistant) and
+        if IsAdmissionEnvelope(Event.Payload) then
+          HandleAdmissionEnvelope(Event.Payload)
+        else if (FSessionRole = urAssistant) and
+          Assigned(FAdmission) and (FAdmission.Step = adsGranted) and
           (Copy(string(Event.Payload), 1, 8) = 'address ') then
         begin
           Host := Trim(Copy(string(Event.Payload), 9,
@@ -3745,6 +3946,7 @@ begin
             Log(llInfo, Format('Identity resolved to %s:%d',
               [Endpoint.Host, Endpoint.Port]));
             UpdateShellStatus('Connessione a ' + Endpoint.Host);
+            FreeAndNil(FAdmission);
             FSession.Connect(Endpoint.Host, Endpoint.Port);
           except
             on E: Exception do
@@ -3757,11 +3959,17 @@ begin
           end;
         end;
       rekPeerGone:
-        Log(llInfo, 'The other peer left the rendezvous');
+        begin
+          Log(llInfo, 'The other peer left the rendezvous');
+          AbandonAdmission('the other peer left');
+        end;
       rekError:
         Log(llWarning, 'The rendezvous refused something: ' +
           string(Event.Payload));
     end;
+  end;
+  finally
+    FDrainingRendezvous := False;
   end;
 end;
 
@@ -3828,8 +4036,17 @@ begin
       peers; the machine then says where it can be reached, and the session
       itself is opened directly to it as it always was. }
     FSessionRole := urAssistant;
+    AbandonAdmission('a new connection was started');
+    SecureClearString(FAdmittedPassword);
     if StartRendezvousPresence(rrAssistant, Target) then
-      UpdateShellStatus('Ricerca del computer ' + Target + ' in corso')
+    begin
+      { Ready before the offer can arrive. The assisted machine answers the
+        introduction with a challenge, and an answer that lands with nothing
+        to receive it is an answer thrown away. }
+      FAdmission := TAdmissionExchange.Create(FCrypto, adAssistant,
+        FLocalName);
+      UpdateShellStatus('Ricerca del computer ' + Target + ' in corso');
+    end
     else
     begin
       FSessionRole := urNone;
@@ -3874,6 +4091,22 @@ var
   Problem: string;
   TypedPassword: string;
 begin
+  { Already answered. An identity was dialled, the password was typed once and
+    proved over the rendezvous before this machine was told where to connect;
+    asking again for the secret somebody has just read out over the telephone
+    would make one connection look like two. If the session refuses it - which
+    would mean the two exchanges disagree - the loop below asks properly. }
+  if FAdmittedPassword <> '' then
+  begin
+    try
+      FSession.SupplyTemporaryPassword(FAdmittedPassword);
+      Exit;
+    except
+      on E: Exception do
+        Log(llWarning, 'The password proved at the rendezvous was not ' +
+          'accepted by the session: ' + E.Message);
+    end;
+  end;
   Problem := '';
   { Asked again if it is refused. A refusal used to close the window, write
     the reason to a log the operator was not reading, and leave the session
