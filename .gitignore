@@ -39,3 +39,8 @@ target/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Go module build products for the NetBird bridge. go.mod and go.sum are
+# tracked; the compiled library and its generated header are not.
+LetsAssistNetBird.dll
+LetsAssistNetBird.h
