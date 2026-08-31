@@ -43,7 +43,8 @@ try {
             throw 'The local rendezvous did not become ready.'
         }
 
-        & $test "http://127.0.0.1:$Port"
+        $cryptoLibrary = Join-Path $projectRoot 'artifacts\bin\letsassist_crypto.dll'
+        & $test "http://127.0.0.1:$Port" $cryptoLibrary
         if ($LASTEXITCODE -ne 0) {
             throw 'LetsAssist rendezvous transport tests failed.'
         }

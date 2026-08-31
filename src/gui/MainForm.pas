@@ -704,7 +704,7 @@ begin
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
       'LetsAssist ' + LETSASSIST_VERSION +
-      ' ready; disconnecting works from full screen too');
+      ' ready; the device can sign for its own identity');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',

@@ -6,6 +6,18 @@ uses
   LetsAssistCrypto,
   SysUtils;
 
+function CompareByteArrays(const ALeft, ARight: TBytes): Boolean;
+var
+  Index: SizeInt;
+begin
+  Result := Length(ALeft) = Length(ARight);
+  if not Result then
+    Exit;
+  for Index := 0 to High(ALeft) do
+    if ALeft[Index] <> ARight[Index] then
+      Exit(False);
+end;
+
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
   if not ACondition then
@@ -97,7 +109,13 @@ var
   LibraryName: string;
   PreviousPassword: string;
   Sample: Integer;
+  OtherPublic: TBytes;
+  OtherSecret: TBytes;
   SensitiveText: string;
+  Signature: TBytes;
+  SignedMessage: TBytes;
+  SigningPublic: TBytes;
+  SigningSecret: TBytes;
 begin
   Crypto := nil;
   try
@@ -164,6 +182,38 @@ begin
     Check(CheckTemporaryPassword('abc1l234') = tpfAlphabet,
       'Ambiguous lowercase l was not reported as an alphabet fault');
     WriteLn('Pascal 8-character password generation without lowercase l: OK');
+
+    { The rendezvous accepts a claim on an identity only from whoever can sign
+      for the public key that made it, so this is the piece the whole identity
+      model rests on. }
+    Crypto.GenerateSigningKey(SigningSecret, SigningPublic);
+    Check(Length(SigningSecret) = LETSASSIST_ED25519_SECRET_SIZE,
+      'The signing secret was not 32 bytes');
+    Check(Length(SigningPublic) = LETSASSIST_ED25519_PUBLIC_SIZE,
+      'The signing public key was not 32 bytes');
+    Check(CompareByteArrays(Crypto.SigningPublicKey(SigningSecret),
+      SigningPublic), 'A public key derived twice was not the same key');
+
+    SignedMessage := BytesOf('letsassist|v1|identity|new|1|nonce');
+    Signature := Crypto.Sign(SigningSecret, SignedMessage);
+    Check(Length(Signature) = LETSASSIST_ED25519_SIGNATURE_SIZE,
+      'The signature was not 64 bytes');
+    Check(Crypto.VerifySignature(SigningPublic, SignedMessage, Signature),
+      'A signature did not verify against the key that made it');
+
+    { A statement that differs by one byte is a different statement, which is
+      the property that makes binding a signature to an identity work. }
+    SignedMessage[0] := Byte(Ord('L'));
+    Check(not Crypto.VerifySignature(SigningPublic, SignedMessage, Signature),
+      'A signature verified against a message it was not made for');
+
+    Crypto.GenerateSigningKey(OtherSecret, OtherPublic);
+    Check(not CompareByteArrays(SigningPublic, OtherPublic),
+      'Two generated signing keys were the same');
+    SignedMessage := BytesOf('letsassist|v1|identity|new|1|nonce');
+    Check(not Crypto.VerifySignature(OtherPublic, SignedMessage, Signature),
+      'A signature verified against a key that did not make it');
+    WriteLn('Pascal Ed25519 signing and verification: OK');
     SensitiveText := 'temporary-sensitive-value';
     SecureClearString(SensitiveText);
     Check(SensitiveText = '', 'Sensitive string was not cleared');

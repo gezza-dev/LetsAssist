@@ -16,6 +16,7 @@ New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
     "-Fu$(Join-Path $projectRoot 'src\session')" `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
     "-Fu$(Join-Path $projectRoot 'src\common')" `
+    "-Fu$(Join-Path $projectRoot 'src\security')" `
     "-FU$unitRoot" `
     "-o$(Join-Path $binaryRoot 'RendezvousTransportTests.exe')" `
     (Join-Path $projectRoot 'tests\RendezvousTransportTests.lpr')

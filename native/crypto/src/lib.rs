@@ -1,3 +1,4 @@
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use opaque_ke::argon2::Argon2;
 use opaque_ke::rand::RngCore;
 use opaque_ke::rand::rngs::OsRng;
@@ -13,12 +14,17 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use zeroize::{Zeroize, Zeroizing};
 
-const ABI_VERSION: u32 = 2;
+const ABI_VERSION: u32 = 3;
 const MAX_RANDOM_LENGTH: usize = 1024;
 const MAX_PASSWORD_LENGTH: usize = 1024;
 const MAX_IDENTITY_LENGTH: usize = 4096;
 const MAX_CONTEXT_LENGTH: usize = 65535;
 const MAX_MESSAGE_LENGTH: usize = 65535;
+
+/// An Ed25519 secret scalar, and the public key and signature it produces.
+const ED25519_SECRET_LENGTH: usize = 32;
+const ED25519_PUBLIC_LENGTH: usize = 32;
+const ED25519_SIGNATURE_LENGTH: usize = 64;
 
 const STATUS_OK: i32 = 0;
 const STATUS_INVALID_ARGUMENT: i32 = 1;
@@ -490,6 +496,154 @@ pub unsafe extern "C" fn la_opaque_server_login_finish(
                 Ok(()) => STATUS_OK,
                 Err(status) => status,
             },
+            Err(_) => STATUS_AUTH_FAILED,
+        }
+    })
+}
+
+/// Proving that a device is the one that claimed an identity.
+///
+/// The rendezvous knows a peer only by a public key and accepts a claim only
+/// from whoever can sign for it. Signing lives here rather than in the
+/// application because this is where the project already keeps what must not
+/// leak: returned buffers are zeroized when freed, and the secret crosses the
+/// boundary only to the caller that asked for it.
+///
+/// Where a device keeps that secret is deliberately not decided here. It is a
+/// platform question - on Windows, the same place as the TLS credential - and
+/// answering it inside a portable library would answer it wrongly everywhere
+/// but on one platform.
+#[unsafe(no_mangle)]
+/// # Safety
+/// `secret` and `public` must reference writable buffer storage. Both returned
+/// buffers must be released with `la_crypto_buffer_free`.
+pub unsafe extern "C" fn la_ed25519_generate(
+    secret: *mut LaCryptoBuffer,
+    public: *mut LaCryptoBuffer,
+) -> i32 {
+    ffi_status(|| unsafe {
+        if reset_output(secret).is_err() || reset_output(public).is_err() {
+            return STATUS_INVALID_ARGUMENT;
+        }
+        let mut seed = Zeroizing::new([0_u8; ED25519_SECRET_LENGTH]);
+        OsRng.fill_bytes(seed.as_mut());
+        let signing = SigningKey::from_bytes(&seed);
+        let verifying = signing.verifying_key();
+        if let Err(status) = write_output(secret, seed.as_ref()) {
+            return status;
+        }
+        match write_output(public, verifying.as_bytes()) {
+            Ok(()) => STATUS_OK,
+            Err(status) => {
+                la_crypto_buffer_free(secret);
+                status
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `secret` must reference `secret_length` readable bytes, and `public` must
+/// reference writable buffer storage released with `la_crypto_buffer_free`.
+pub unsafe extern "C" fn la_ed25519_public_key(
+    secret: *const u8,
+    secret_length: usize,
+    public: *mut LaCryptoBuffer,
+) -> i32 {
+    ffi_status(|| unsafe {
+        if reset_output(public).is_err() || secret_length != ED25519_SECRET_LENGTH {
+            return STATUS_INVALID_ARGUMENT;
+        }
+        let seed_bytes = match input_bytes(secret, secret_length, ED25519_SECRET_LENGTH, false) {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
+        };
+        let mut seed = Zeroizing::new([0_u8; ED25519_SECRET_LENGTH]);
+        seed.copy_from_slice(seed_bytes);
+        let signing = SigningKey::from_bytes(&seed);
+        match write_output(public, signing.verifying_key().as_bytes()) {
+            Ok(()) => STATUS_OK,
+            Err(status) => status,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `secret` and `message` must reference their stated lengths of readable
+/// bytes. `signature` must reference writable buffer storage released with
+/// `la_crypto_buffer_free`.
+pub unsafe extern "C" fn la_ed25519_sign(
+    secret: *const u8,
+    secret_length: usize,
+    message: *const u8,
+    message_length: usize,
+    signature: *mut LaCryptoBuffer,
+) -> i32 {
+    ffi_status(|| unsafe {
+        if reset_output(signature).is_err() || secret_length != ED25519_SECRET_LENGTH {
+            return STATUS_INVALID_ARGUMENT;
+        }
+        let seed_bytes = match input_bytes(secret, secret_length, ED25519_SECRET_LENGTH, false) {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
+        };
+        let payload = match input_bytes(message, message_length, MAX_MESSAGE_LENGTH, true) {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
+        };
+        let mut seed = Zeroizing::new([0_u8; ED25519_SECRET_LENGTH]);
+        seed.copy_from_slice(seed_bytes);
+        let signing = SigningKey::from_bytes(&seed);
+        let produced = signing.sign(payload);
+        match write_output(signature, &produced.to_bytes()) {
+            Ok(()) => STATUS_OK,
+            Err(status) => status,
+        }
+    })
+}
+
+/// Checks a signature without a rendezvous, which is what lets a test prove
+/// that what this library signs is what the Worker will accept.
+#[unsafe(no_mangle)]
+/// # Safety
+/// Every pointer must reference its stated length of readable bytes.
+pub unsafe extern "C" fn la_ed25519_verify(
+    public: *const u8,
+    public_length: usize,
+    message: *const u8,
+    message_length: usize,
+    signature: *const u8,
+    signature_length: usize,
+) -> i32 {
+    ffi_status(|| unsafe {
+        if public_length != ED25519_PUBLIC_LENGTH || signature_length != ED25519_SIGNATURE_LENGTH {
+            return STATUS_INVALID_ARGUMENT;
+        }
+        let public_bytes = match input_bytes(public, public_length, ED25519_PUBLIC_LENGTH, false) {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
+        };
+        let payload = match input_bytes(message, message_length, MAX_MESSAGE_LENGTH, true) {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
+        };
+        let signature_bytes =
+            match input_bytes(signature, signature_length, ED25519_SIGNATURE_LENGTH, false) {
+                Ok(bytes) => bytes,
+                Err(status) => return status,
+            };
+        let mut public_array = [0_u8; ED25519_PUBLIC_LENGTH];
+        public_array.copy_from_slice(public_bytes);
+        let Ok(verifying) = VerifyingKey::from_bytes(&public_array) else {
+            return STATUS_INVALID_ARGUMENT;
+        };
+        let mut signature_array = [0_u8; ED25519_SIGNATURE_LENGTH];
+        signature_array.copy_from_slice(signature_bytes);
+        let candidate = Signature::from_bytes(&signature_array);
+        match verifying.verify(payload, &candidate) {
+            Ok(()) => STATUS_OK,
             Err(_) => STATUS_AUTH_FAILED,
         }
     })

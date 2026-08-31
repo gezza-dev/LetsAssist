@@ -8,6 +8,11 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+# The rendezvous requires a peer to prove it holds the key an identity was
+# claimed with, so the device needs a signature scheme. Ed25519 because that
+# is what WebCrypto verifies on the Worker side, and because a 32-byte public
+# key and a 64-byte signature are small enough to travel in a query string.
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"] }
 opaque-ke = { version = "=4.0.1", default-features = false, features = ["argon2", "ristretto255", "std"] }
 rand = { version = "=0.8.7", features = ["getrandom"] }
 sha2 = "=0.10.9"

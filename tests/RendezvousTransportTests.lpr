@@ -14,6 +14,9 @@ program RendezvousTransportTests;
   arrived and came back as its acceptances would be. }
 
 uses
+  Base64,
+  DateUtils,
+  LetsAssistCrypto,
   LetsAssistRendezvousIntf,
   SysUtils,
   WindowsWinHttpTransport;
@@ -22,6 +25,42 @@ procedure Check(ACondition: Boolean; const AMessage: string);
 begin
   if not ACondition then
     raise Exception.Create(AMessage);
+end;
+
+function ToBase64(const ABytes: TBytes): string;
+var
+  Raw: AnsiString;
+begin
+  SetLength(Raw, Length(ABytes));
+  if Length(ABytes) > 0 then
+    Move(ABytes[0], Raw[1], Length(ABytes));
+  Result := EncodeStringBase64(Raw);
+end;
+
+{ Base64 uses +, / and =, all of which mean something else in a query string. }
+function PercentEncode(const AValue: string): string;
+var
+  Index: Integer;
+  Character: Char;
+begin
+  Result := '';
+  for Index := 1 to Length(AValue) do
+  begin
+    Character := AValue[Index];
+    if ((Character >= 'A') and (Character <= 'Z')) or
+      ((Character >= 'a') and (Character <= 'z')) or
+      ((Character >= '0') and (Character <= '9')) or
+      (Character = '-') or (Character = '_') or (Character = '.') or
+      (Character = '~') then
+      Result := Result + Character
+    else
+      Result := Result + '%' + IntToHex(Ord(Character), 2);
+  end;
+end;
+
+function UnixMilliseconds: Int64;
+begin
+  Result := DateTimeToUnix(LocalTimeToUniversal(Now)) * Int64(1000);
 end;
 
 procedure Run(const ABase: string);
@@ -74,15 +113,70 @@ begin
   WriteLn('LetsAssist rendezvous transport tests: OK');
 end;
 
+{ The piece the identity model rests on: a statement signed here has to be one
+  the Worker accepts. Both sides build the same canonical text and both agree
+  on Ed25519, or an identity cannot be claimed at all - and nothing short of
+  running the two against each other proves that they do. }
+procedure RunSignedIdentity(const ABase, ACryptoLibrary: string);
+var
+  Crypto: TOpaqueCryptoLibrary;
+  DeviceKey: string;
+  IssuedAt: Int64;
+  Nonce: string;
+  Query: string;
+  Response: UTF8String;
+  Signature: string;
+  Statement: string;
+  Status: Integer;
+  SecretKey: TBytes;
+  PublicKey: TBytes;
+  Transport: IRendezvousTransport;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(ACryptoLibrary);
+  try
+    Crypto.GenerateSigningKey(SecretKey, PublicKey);
+    DeviceKey := ToBase64(PublicKey);
+    Nonce := ToBase64(Crypto.RandomBytes(16));
+    IssuedAt := UnixMilliseconds;
+
+    { Exactly the text src/identity.ts builds, field for field and separator
+      for separator. A mismatch anywhere in it is a rejected signature, and
+      the only way to be sure is to have the other side check one. }
+    Statement := 'letsassist|v1|identity|' + DeviceKey + '|new|' +
+      IntToStr(IssuedAt) + '|' + Nonce;
+    Signature := ToBase64(Crypto.Sign(SecretKey, BytesOf(Statement)));
+
+    Query := 'deviceKey=' + PercentEncode(DeviceKey) +
+      '&issuedAt=' + IntToStr(IssuedAt) +
+      '&nonce=' + PercentEncode(Nonce) +
+      '&signature=' + PercentEncode(Signature);
+
+    Transport := TWindowsWinHttpTransport.Create('LetsAssist/0.3 rendezvous');
+    Status := Transport.Post(ABase + '/identity?' + Query, Response);
+    WriteLn('POST /identity signed -> ', Status, ' ', Response);
+    Check(Status = 200,
+      'The rendezvous refused a signature made by the crypto library: ' +
+      IntToStr(Status) + ' ' + Response + ' ' + Transport.LastError);
+    Check(Pos('"id":"', Response) > 0,
+      'The rendezvous did not assign an identity: ' + Response);
+    WriteLn('Pascal Ed25519 accepted by the rendezvous: OK');
+  finally
+    Crypto.Free;
+  end;
+end;
+
 begin
   if ParamStr(1) = '' then
   begin
     WriteLn(StdErr,
-      'Usage: RendezvousTransportTests http://127.0.0.1:8787');
+      'Usage: RendezvousTransportTests http://127.0.0.1:8787 ' +
+      '[letsassist_crypto.dll]');
     Halt(2);
   end;
   try
     Run(ParamStr(1));
+    if ParamStr(2) <> '' then
+      RunSignedIdentity(ParamStr(1), ParamStr(2));
   except
     on E: Exception do
     begin

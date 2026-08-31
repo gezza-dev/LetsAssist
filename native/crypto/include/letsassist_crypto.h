@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define LA_CRYPTO_ABI_VERSION 2u
+#define LA_CRYPTO_ABI_VERSION 3u
 #define LA_CRYPTO_SESSION_KEY_SIZE 64u
 
 enum la_crypto_status {
@@ -91,6 +91,39 @@ LA_CRYPTO_API int32_t la_opaque_server_login_finish(
     const uint8_t *credential_finalization,
     size_t credential_finalization_length,
     struct la_crypto_buffer *session_key);
+
+/*
+ * Ed25519, for proving to the rendezvous that a device is the one that
+ * claimed an identity. The rendezvous knows a peer only by its public key and
+ * accepts a claim only from whoever can sign for it.
+ *
+ * Where the secret is kept is not decided here: that is a platform question,
+ * and answering it in a portable library would answer it wrongly everywhere
+ * but on one platform.
+ */
+#define LA_ED25519_SECRET_SIZE 32u
+#define LA_ED25519_PUBLIC_SIZE 32u
+#define LA_ED25519_SIGNATURE_SIZE 64u
+
+LA_CRYPTO_API int32_t la_ed25519_generate(struct la_crypto_buffer *secret,
+                                          struct la_crypto_buffer *public_key);
+
+LA_CRYPTO_API int32_t la_ed25519_public_key(const uint8_t *secret,
+                                            size_t secret_length,
+                                            struct la_crypto_buffer *public_key);
+
+LA_CRYPTO_API int32_t la_ed25519_sign(const uint8_t *secret,
+                                      size_t secret_length,
+                                      const uint8_t *message,
+                                      size_t message_length,
+                                      struct la_crypto_buffer *signature);
+
+LA_CRYPTO_API int32_t la_ed25519_verify(const uint8_t *public_key,
+                                        size_t public_length,
+                                        const uint8_t *message,
+                                        size_t message_length,
+                                        const uint8_t *signature,
+                                        size_t signature_length);
 
 LA_CRYPTO_API void la_crypto_buffer_free(struct la_crypto_buffer *buffer);
 

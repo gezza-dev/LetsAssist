@@ -9,7 +9,12 @@ uses
   SysUtils;
 
 const
-  LETSASSIST_CRYPTO_ABI_VERSION = 2;
+  LETSASSIST_CRYPTO_ABI_VERSION = 3;
+  { Ed25519, as the rendezvous expects it: a raw 32-byte public key and a
+    64-byte signature, small enough to travel in a query string. }
+  LETSASSIST_ED25519_SECRET_SIZE = 32;
+  LETSASSIST_ED25519_PUBLIC_SIZE = 32;
+  LETSASSIST_ED25519_SIGNATURE_SIZE = 64;
   LETSASSIST_SESSION_KEY_SIZE = 64;
 
 type
@@ -23,6 +28,16 @@ type
   PLaCryptoBuffer = ^TLaCryptoBuffer;
 
   TLaCryptoAbiVersion = function: Cardinal; cdecl;
+  TLaEd25519Generate = function(ASecret, APublic: PLaCryptoBuffer): LongInt;
+    cdecl;
+  TLaEd25519PublicKey = function(ASecret: PByte; ASecretLength: SizeUInt;
+    APublic: PLaCryptoBuffer): LongInt; cdecl;
+  TLaEd25519Sign = function(ASecret: PByte; ASecretLength: SizeUInt;
+    AMessage: PByte; AMessageLength: SizeUInt;
+    ASignature: PLaCryptoBuffer): LongInt; cdecl;
+  TLaEd25519Verify = function(APublic: PByte; APublicLength: SizeUInt;
+    AMessage: PByte; AMessageLength: SizeUInt; ASignature: PByte;
+    ASignatureLength: SizeUInt): LongInt; cdecl;
   TLaCryptoRandomBytes = function(ALength: SizeUInt;
     AOutput: PLaCryptoBuffer): LongInt; cdecl;
   TLaOpaqueServerCreate = function(APassword: PByte; APasswordLength: SizeUInt;
@@ -87,6 +102,10 @@ type
   TOpaqueCryptoLibrary = class
   private
     FBufferFree: TLaCryptoBufferFree;
+    FEd25519Generate: TLaEd25519Generate;
+    FEd25519PublicKey: TLaEd25519PublicKey;
+    FEd25519Sign: TLaEd25519Sign;
+    FEd25519Verify: TLaEd25519Verify;
     FRandomBytes: TLaCryptoRandomBytes;
     FClientLoginFinish: TLaOpaqueClientLoginFinish;
     FClientLoginFree: TLaOpaqueClientLoginFree;
@@ -115,6 +134,15 @@ type
       const ACurrentPassword: string): string;
     function GenerateTemporaryPassword: string;
     function RandomBytes(ACount: SizeInt): TBytes;
+    { A signing key for this device. What the rendezvous knows of a peer is
+      the public half; the secret half is what makes a claim on an identity
+      answerable only by the machine that made it. Storing it is the caller's
+      business - on Windows, beside the TLS credential. }
+    procedure GenerateSigningKey(out ASecret, APublic: TBytes);
+    function SigningPublicKey(const ASecret: TBytes): TBytes;
+    function Sign(const ASecret, AMessage: TBytes): TBytes;
+    function VerifySignature(const APublic, AMessage,
+      ASignature: TBytes): Boolean;
     function StartClientLogin(const APassword, AServerIdentity,
       ASessionContext: TBytes; out ARequest: TBytes): TOpaqueClientLogin;
   end;
@@ -335,6 +363,10 @@ begin
     Pointer(AbiVersion) := LoadSymbol('la_crypto_abi_version');
     Pointer(FBufferFree) := LoadSymbol('la_crypto_buffer_free');
     Pointer(FRandomBytes) := LoadSymbol('la_crypto_random_bytes');
+    Pointer(FEd25519Generate) := LoadSymbol('la_ed25519_generate');
+    Pointer(FEd25519PublicKey) := LoadSymbol('la_ed25519_public_key');
+    Pointer(FEd25519Sign) := LoadSymbol('la_ed25519_sign');
+    Pointer(FEd25519Verify) := LoadSymbol('la_ed25519_verify');
     Pointer(FClientLoginFinish) := LoadSymbol('la_opaque_client_login_finish');
     Pointer(FClientLoginFree) := LoadSymbol('la_opaque_client_login_free');
     Pointer(FClientLoginStart) := LoadSymbol('la_opaque_client_login_start');
@@ -519,6 +551,81 @@ begin
     raise EOpaqueAuthenticationFailed.Create('Authentication failed');
   raise ELetsAssistCrypto.CreateFmt('%s failed with status %d',
     [AOperation, AStatus]);
+end;
+
+procedure TOpaqueCryptoLibrary.GenerateSigningKey(out ASecret,
+  APublic: TBytes);
+var
+  PublicBuffer: TLaCryptoBuffer;
+  SecretBuffer: TLaCryptoBuffer;
+  Status: LongInt;
+begin
+  ASecret := nil;
+  APublic := nil;
+  SecretBuffer := Default(TLaCryptoBuffer);
+  PublicBuffer := Default(TLaCryptoBuffer);
+  Status := FEd25519Generate(@SecretBuffer, @PublicBuffer);
+  if Status <> LA_CRYPTO_OK then
+    raise ELetsAssistCrypto.CreateFmt('Signing key generation failed: %d',
+      [Status]);
+  ASecret := CopyAndFreeBuffer(SecretBuffer);
+  APublic := CopyAndFreeBuffer(PublicBuffer);
+end;
+
+function TOpaqueCryptoLibrary.SigningPublicKey(const ASecret: TBytes): TBytes;
+var
+  Buffer: TLaCryptoBuffer;
+  Status: LongInt;
+begin
+  if Length(ASecret) <> LETSASSIST_ED25519_SECRET_SIZE then
+    raise ELetsAssistCrypto.Create('The signing key has the wrong length');
+  Buffer := Default(TLaCryptoBuffer);
+  Status := FEd25519PublicKey(@ASecret[0], Length(ASecret), @Buffer);
+  if Status <> LA_CRYPTO_OK then
+    raise ELetsAssistCrypto.CreateFmt('Signing key derivation failed: %d',
+      [Status]);
+  Result := CopyAndFreeBuffer(Buffer);
+end;
+
+function TOpaqueCryptoLibrary.Sign(const ASecret, AMessage: TBytes): TBytes;
+var
+  Buffer: TLaCryptoBuffer;
+  Payload: PByte;
+  Status: LongInt;
+begin
+  if Length(ASecret) <> LETSASSIST_ED25519_SECRET_SIZE then
+    raise ELetsAssistCrypto.Create('The signing key has the wrong length');
+  Buffer := Default(TLaCryptoBuffer);
+  if Length(AMessage) = 0 then
+    Payload := nil
+  else
+    Payload := @AMessage[0];
+  Status := FEd25519Sign(@ASecret[0], Length(ASecret), Payload,
+    Length(AMessage), @Buffer);
+  if Status <> LA_CRYPTO_OK then
+    raise ELetsAssistCrypto.CreateFmt('Signing failed: %d', [Status]);
+  Result := CopyAndFreeBuffer(Buffer);
+end;
+
+function TOpaqueCryptoLibrary.VerifySignature(const APublic, AMessage,
+  ASignature: TBytes): Boolean;
+var
+  Payload: PByte;
+  Status: LongInt;
+begin
+  if (Length(APublic) <> LETSASSIST_ED25519_PUBLIC_SIZE) or
+    (Length(ASignature) <> LETSASSIST_ED25519_SIGNATURE_SIZE) then
+  begin
+    Result := False;
+    Exit;
+  end;
+  if Length(AMessage) = 0 then
+    Payload := nil
+  else
+    Payload := @AMessage[0];
+  Status := FEd25519Verify(@APublic[0], Length(APublic), Payload,
+    Length(AMessage), @ASignature[0], Length(ASignature));
+  Result := Status = LA_CRYPTO_OK;
 end;
 
 function TOpaqueCryptoLibrary.CopyAndFreeBuffer(
