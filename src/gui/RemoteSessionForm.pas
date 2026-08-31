@@ -102,7 +102,7 @@ type
     procedure PositionOverlay;
     procedure SetOverlayVisible(AVisible: Boolean);
     function StyleOverlayButton(AButton: TButton; const ACaption: string;
-      ALeft: Integer): Integer;
+      ALeft, AWidth: Integer): Integer;
     function DirectPresentationAllowed: Boolean;
     procedure VideoResizeTimerTimer(Sender: TObject);
     procedure ExitFullScreen;
@@ -561,8 +561,31 @@ begin
   end;
 end;
 
+{ The widest of the captions these buttons ever carry, so that every one of
+  them can be made that wide.
+
+  Sizing each to its own words left two buttons of different lengths sitting
+  side by side over the picture, which reads as an accident rather than as a
+  pair. Finestra is in the list because the full-screen action swaps to it and
+  back, and a button that changed width as it was pressed would be worse than
+  either. }
+function WidestOverlayButton(const ACaptions: array of string): Integer;
+var
+  Index: Integer;
+  Width: Integer;
+begin
+  Result := 0;
+  for Index := Low(ACaptions) to High(ACaptions) do
+  begin
+    Width := OverlayTextWidth(ACaptions[Index]);
+    if Width > Result then
+      Result := Width;
+  end;
+  Result := Result + 34;
+end;
+
 function TRemoteSessionForm.StyleOverlayButton(AButton: TButton;
-  const ACaption: string; ALeft: Integer): Integer;
+  const ACaption: string; ALeft, AWidth: Integer): Integer;
 begin
   Result := ALeft;
   if not Assigned(AButton) then
@@ -575,13 +598,14 @@ begin
   AButton.Height := OVERLAY_BUTTON_HEIGHT;
   AButton.Top := OVERLAY_PADDING;
   AButton.Left := ALeft;
-  AButton.Width := OverlayTextWidth(ACaption) + 34;
+  AButton.Width := AWidth;
   AButton.Visible := True;
   Result := ALeft + AButton.Width + OVERLAY_PADDING;
 end;
 
 procedure TRemoteSessionForm.BuildOverlayToolbar;
 var
+  ButtonWidth: Integer;
   NextLeft: Integer;
 begin
   { The designed top strip is gone: the picture now runs from the title bar to
@@ -609,8 +633,12 @@ begin
   FOverlay.Anchors := [akTop];
 
   NextLeft := OVERLAY_PADDING;
-  NextLeft := StyleOverlayButton(ButtonFullScreen, 'Schermo intero', NextLeft);
-  NextLeft := StyleOverlayButton(ButtonClose, 'Disconnetti', NextLeft);
+  ButtonWidth := WidestOverlayButton(['Schermo intero', 'Finestra',
+    'Disconnetti']);
+  NextLeft := StyleOverlayButton(ButtonFullScreen, 'Schermo intero', NextLeft,
+    ButtonWidth);
+  NextLeft := StyleOverlayButton(ButtonClose, 'Disconnetti', NextLeft,
+    ButtonWidth);
   FOverlay.Width := NextLeft;
   { Two commands that are not the operator's to give. Control is asked for by
     the session itself the moment the viewer opens, and a bench command was

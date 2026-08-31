@@ -379,6 +379,7 @@ type
     procedure OpenAdmission;
     procedure OfferLocalAddress;
     procedure HoldShellStatus(const AText: string);
+    procedure RestoreMainWindow;
     procedure RestoreShellStatus;
     procedure CollectRendezvousIdentity;
     { Being reachable by identity, and reaching a machine by one. }
@@ -1995,11 +1996,7 @@ begin
     { Both ways out of a session arrive here - the operator closing the viewer
       and the session ending on its own - which is why the window is brought
       back here rather than in either of them. }
-    if WindowState = wsMinimized then
-    begin
-      WindowState := wsNormal;
-      BringToFront;
-    end;
+    RestoreMainWindow;
   end;
   UpdateButtons;
 end;
@@ -2161,6 +2158,12 @@ begin
             FSessionRole := urNone;
             FConsentExpiryTick := 0;
             SecureClearString(FAdmittedPassword);
+            { Whichever end this is, and however the session ended. The
+              assistant is also brought back when its viewer closes, which
+              usually happens first; this catches the assisted machine, and
+              the assistant when a session ends without the viewer ever having
+              opened. }
+            RestoreMainWindow;
           end;
           if (UiEvent.SessionState = ssAwaitingPassword) and
             (PreviousState <> ssAwaitingPassword) then
@@ -2210,9 +2213,19 @@ begin
                 end;
               end;
             end
-            else if (FSessionRole = urReceiver) and
-              Assigned(FSession) and FSession.CanStartVideoSend then
-              StartVideoSend;
+            else if FSessionRole = urReceiver then
+            begin
+              if Assigned(FSession) and FSession.CanStartVideoSend then
+                StartVideoSend;
+              { And out of the way here as well. The person being helped is
+                about to watch somebody work on their own desktop; a window
+                saying what their identity and password are is the last thing
+                that should be sitting in front of it. They are not left
+                without a sign that a session is running - the strip across
+                the screen says so, and it is not this window's job to repeat
+                it. }
+              WindowState := wsMinimized;
+            end;
           end;
           if (UiEvent.SessionState = ssAwaitingConsent) and
             (FSessionRole = urReceiver) and Assigned(FSession) and
@@ -3596,6 +3609,15 @@ const
 begin
   UpdateShellStatus(AText);
   FShellStatusHoldTick := GetTickCount64 + SHELL_STATUS_HOLD_MS;
+end;
+
+{ Back from the taskbar, if that is where a session left it. }
+procedure TLetsAssistMainForm.RestoreMainWindow;
+begin
+  if WindowState <> wsMinimized then
+    Exit;
+  WindowState := wsNormal;
+  BringToFront;
 end;
 
 procedure TLetsAssistMainForm.RestoreShellStatus;

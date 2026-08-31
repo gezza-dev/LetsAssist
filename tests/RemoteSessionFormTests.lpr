@@ -207,6 +207,13 @@ begin
       'The control action is still on the operator toolbar');
     Check(RemoteForm.ButtonClose.Left < RemoteForm.OverlayToolbar.Width,
       'The toolbar is wider than the actions left on it');
+    { A pair, not two buttons that happen to be next to each other. Sized to
+      their own captions they came out different lengths, which reads as an
+      accident. }
+    Check(RemoteForm.ButtonFullScreen.Width = RemoteForm.ButtonClose.Width,
+      'The two toolbar actions are not the same width');
+    Check(RemoteForm.ButtonFullScreen.Height = RemoteForm.ButtonClose.Height,
+      'The two toolbar actions are not the same height');
     Check(RemoteForm.OverlayVisible and RemoteForm.OverlayToolbar.Visible,
       'The toolbar did not start out shown');
     RemoteForm.OverlayCollapseButton.Click;
