@@ -100,14 +100,30 @@ begin
   try
     Client := TRendezvousClient.Create(FBaseUrl, FTransport, FSigner);
     { The locator this machine already holds is asked for first, because it is
-      written on a note beside the screen and read out over the telephone.
-      Only if the rendezvous will not give it back is a new one taken. }
-    if (FPreferred <> '') and Client.ClaimIdentity(FPreferred) then
-    begin
-      Conclude(riAssigned, Client.Identity, '');
-      Exit;
-    end;
-    if Client.ClaimIdentity('') then
+      written on a note beside the screen and read out over the telephone. }
+    if FPreferred <> '' then
+      case Client.ClaimIdentity(FPreferred) of
+        icAssigned:
+          begin
+            Conclude(riAssigned, Client.Identity, '');
+            Exit;
+          end;
+        icThrottled, icUnreachable:
+          begin
+            { Asking for a different number now would be answered the same
+              way, and if it were not, this machine would come back with a
+              number nobody has been told. The one it holds is kept, and it
+              can still be assisted by address in the meantime. }
+            Conclude(riUnavailable, '', Client.LastError);
+            Exit;
+          end;
+        icRefused:
+          { The rendezvous will not give this machine this number - it belongs
+            to another device, or has been taken while this one was away. Only
+            here does asking for a different one make sense. }
+          ;
+      end;
+    if Client.ClaimIdentity('') = icAssigned then
       Conclude(riAssigned, Client.Identity, '')
     else
       Conclude(riUnavailable, '', Client.LastError);

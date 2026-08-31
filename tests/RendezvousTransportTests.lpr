@@ -199,7 +199,7 @@ begin
     Receiver := MakeClient(Crypto);
     Assistant := MakeClient(Crypto);
 
-    Check(Receiver.ClaimIdentity(''),
+    Check(Receiver.ClaimIdentity('') = icAssigned,
       'The assisted machine was given no identity: ' + Receiver.LastError);
     Identity := Receiver.Identity;
     WriteLn('Identity assigned: ', Identity);

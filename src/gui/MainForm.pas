@@ -749,7 +749,24 @@ begin
     finally
       IdentityStore.Free;
     end;
-    StartRendezvousIdentity(SigningSecret);
+  { Asked for only when this machine has no number.
+
+    It used to ask at every start, to confirm the one it held. That is traffic
+    for nothing: attaching to the rendezvous as this identity already proves
+    the key and refreshes the claim, so a number in use never falls out of
+    circulation. And it was not free - the allowance is ten requests an hour
+    per address, both peers of a pair usually share one, and a morning of
+    restarts spent it: the rendezvous answered "too many requests" and the
+    machine fell back to a local number nobody can dial.
+
+    A number that has been given away in the meantime is found out by
+    attaching, which is refused, and asked for again then. }
+    FRendezvousSigningSecret := Copy(SigningSecret);
+    if FDeviceId = '' then
+      StartRendezvousIdentity(SigningSecret)
+    else if not StartRendezvousPresence(rrReceiver, DigitsOnly(FDeviceId)) then
+      Log(llWarning, 'This machine could not attach to the rendezvous and ' +
+        'cannot be reached by its number until it does');
     try
       FSecurityAudit := TFileSecurityAuditLog.Create(
         IncludeTrailingPathDelimiter(IdentityDirectory) + 'LetsAssist' +
@@ -4061,8 +4078,24 @@ begin
           AbandonAdmission('the other peer left');
         end;
       rekError:
-        Log(llWarning, 'The rendezvous refused something: ' +
-          string(Event.Payload));
+        begin
+          Log(llWarning, 'The rendezvous refused something: ' +
+            string(Event.Payload));
+          { The one refusal that has an answer. This machine is holding a
+            number the rendezvous has given to somebody else, or taken back
+            after ninety days of not seeing it, and no amount of retrying will
+            change that - so a new one is asked for, which is the only case in
+            which the number on the note is allowed to change. }
+          if (FSessionRole <> urAssistant) and
+            (Pos('not this identity', string(Event.Payload)) > 0) then
+          begin
+            Log(llWarning, 'The rendezvous no longer knows this machine by ' +
+              FDeviceId + '; a new number will be asked for');
+            StopRendezvousPresence;
+            if not Assigned(FRendezvousIdentityTask) then
+              StartRendezvousIdentity(FRendezvousSigningSecret);
+          end;
+        end;
     end;
   end;
   finally

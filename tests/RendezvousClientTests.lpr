@@ -166,7 +166,7 @@ begin
     try
       { A machine with no identity signs for "new", because it cannot name
         what it has not been given. }
-      Check(Client.ClaimIdentity(''),
+      Check(Client.ClaimIdentity('') = icAssigned,
         'A first identity was not claimed: ' + Client.LastError);
       Check(Client.Identity = '366193035',
         'The assigned identity was not taken from the answer');
@@ -190,21 +190,42 @@ begin
 
       { A machine that holds one names it, which is what binds the signature
         to that identity. }
-      Check(Client.ClaimIdentity('366193035'),
+      Check(Client.ClaimIdentity('366193035') = icAssigned,
         'A held identity was not reclaimed: ' + Client.LastError);
       Check(Contains(Transport.LastUrl, 'id=366193035'),
         'The reclaim did not name the identity: ' + Transport.LastUrl);
 
       Transport.PostStatus := 403;
       Transport.PostBody := '{"error":"no identity available"}';
-      Check(not Client.ClaimIdentity(''),
+      Check(Client.ClaimIdentity('') = icRefused,
         'A refused claim was reported as success');
       Check(Contains(Client.LastError, '403'),
         'A refusal did not carry its status: ' + Client.LastError);
 
+      { The three kinds of no, told apart.
+
+        A machine that is refused should ask for a different number; a machine
+        that is merely asking too often must keep the one it has, because that
+        number is written on a note beside somebody's screen. Reading "too
+        many requests" as "you may not have this number" is how it came within
+        one HTTP status of changing underneath them. }
+      Transport.PostStatus := 429;
+      Transport.PostBody := '{"error":"too many requests"}';
+      Check(Client.ClaimIdentity('366193035') = icThrottled,
+        'Being asked to slow down was mistaken for a refusal');
+
+      Transport.PostStatus := 503;
+      Transport.PostBody := 'busy';
+      Check(Client.ClaimIdentity('366193035') = icUnreachable,
+        'The rendezvous having trouble was mistaken for a refusal');
+
+      Transport.PostStatus := 0;
+      Check(Client.ClaimIdentity('366193035') = icUnreachable,
+        'No answer at all was mistaken for a refusal');
+
       Transport.PostStatus := 200;
       Transport.PostBody := 'not json at all';
-      Check(not Client.ClaimIdentity(''),
+      Check(Client.ClaimIdentity('') = icUnreachable,
         'An unreadable answer was accepted as an identity');
 
       { Attaching. The statement names the identity and the role together, so

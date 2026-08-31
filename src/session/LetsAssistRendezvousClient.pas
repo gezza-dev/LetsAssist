@@ -28,6 +28,28 @@ type
 
   TRendezvousRole = (rrReceiver, rrAssistant);
 
+  { What came back when this machine asked for a number.
+
+    The three kinds of no are not the same thing, and treating them as one is
+    how a machine came within one HTTP status of silently changing the number
+    written on the note beside its screen: the rendezvous answered "too many
+    requests", the client read that as "you may not have this number", and
+    asked for a different one. }
+  TIdentityClaim = (
+    { A number is in hand. }
+    icAssigned,
+    { This number is not this machine's to have. Asking for another is the
+      right thing to do. }
+    icRefused,
+    { Not now - the caller has asked too often. Nothing is wrong with the
+      number this machine holds, and asking for another would be answered the
+      same way. }
+    icThrottled,
+    { The rendezvous did not answer, or answered with its own trouble. Same
+      conclusion: keep what we have and try again later. }
+    icUnreachable
+  );
+
   TRendezvousEventKind = (
     { The other peer is attached and the session may begin. }
     rekPeerReady,
@@ -86,7 +108,7 @@ type
       "new", because it cannot yet name what it will be given. A machine that
       holds one names it, which is what binds the signature to that identity
       and stops anyone else presenting the same words for it. }
-    function ClaimIdentity(const APreferredId: string): Boolean;
+    function ClaimIdentity(const APreferredId: string): TIdentityClaim;
     function OpenSession(const AId: string; ARole: TRendezvousRole;
       const ACapabilities: string): Boolean;
     { Hands an envelope to the other peer. }
@@ -243,7 +265,7 @@ begin
 end;
 
 function TRendezvousClient.ClaimIdentity(
-  const APreferredId: string): Boolean;
+  const APreferredId: string): TIdentityClaim;
 var
   Document: TJSONData;
   Query: string;
@@ -252,7 +274,7 @@ var
   Subject: string;
   Wanted: string;
 begin
-  Result := False;
+  Result := icRefused;
   FLastError := '';
   Wanted := DigitsOnly(APreferredId);
   if Wanted = '' then
@@ -267,11 +289,24 @@ begin
   if Status <> 200 then
   begin
     if Status = 0 then
+    begin
       FLastError := 'The rendezvous could not be reached: ' +
-        FTransport.LastError
+        FTransport.LastError;
+      Result := icUnreachable;
+    end
     else
+    begin
       FLastError := Format('The rendezvous refused the identity: HTTP %d %s',
         [Status, string(Response)]);
+      if Status = 429 then
+        Result := icThrottled
+      else if Status >= 500 then
+        { The rendezvous having trouble of its own is not a statement about
+          this machine's number. }
+        Result := icUnreachable
+      else
+        Result := icRefused;
+    end;
     Exit;
   end;
 
@@ -282,8 +317,11 @@ begin
     except
       on E: Exception do
       begin
+        { Not a refusal: an answer nobody can read says nothing about whether
+          this machine may keep its number. }
         FLastError := 'The rendezvous answered with something that was not ' +
           'an identity: ' + string(Response);
+        Result := icUnreachable;
         Exit;
       end;
     end;
@@ -292,12 +330,17 @@ begin
     begin
       FLastError := 'The rendezvous answer carried no identity: ' +
         string(Response);
+      Result := icUnreachable;
       Exit;
     end;
     FIdentity := TJSONObject(Document).Get('id', '');
-    Result := FIdentity <> '';
-    if not Result then
+    if FIdentity <> '' then
+      Result := icAssigned
+    else
+    begin
       FLastError := 'The rendezvous assigned an empty identity';
+      Result := icUnreachable;
+    end;
   finally
     Document.Free;
   end;
