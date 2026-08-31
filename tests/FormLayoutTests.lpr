@@ -1,0 +1,206 @@
+program FormLayoutTests;
+
+{$mode objfpc}{$H+}
+
+{ Do the controls fit inside the windows they belong to?
+
+  Nothing checked this, and twice in one day something did not fit. The
+  settings button was placed past the right edge of the header and was
+  unreachable for sixteen versions; the settings pages spilled out of their
+  own window and the lower half could not be seen. Both were found by a person
+  looking at the screen, which is the slowest and least reliable way to find
+  them.
+
+  This walks the real forms and asks of every control whether it lies within
+  its parent. It is not a check of how anything looks - taste is not testable -
+  but of the one thing that is never acceptable: a control a person cannot
+  reach. }
+
+uses
+  Interfaces,
+  Classes,
+  Controls,
+  Forms,
+  RemoteSessionForm,
+  SettingsForm,
+  SysUtils;
+
+var
+  Failures: TStringList;
+
+procedure Check(ACondition: Boolean; const AMessage: string);
+begin
+  if not ACondition then
+    raise Exception.Create(AMessage);
+end;
+
+function Describe(AControl: TControl): string;
+begin
+  Result := AControl.ClassName;
+  if AControl.Name <> '' then
+    Result := Result + ' "' + AControl.Name + '"'
+  else if AControl is TWinControl then
+    Result := Result + ' (unnamed)'
+  else
+    Result := Result + ' "' + AControl.Caption + '"';
+end;
+
+function Overlaps(ALeft, ARight: TControl): Boolean;
+begin
+  Result := (ALeft.Left < ARight.Left + ARight.Width) and
+    (ARight.Left < ALeft.Left + ALeft.Width) and
+    (ALeft.Top < ARight.Top + ARight.Height) and
+    (ARight.Top < ALeft.Top + ALeft.Height);
+end;
+
+{ Two controls placed by hand must not sit on top of each other.
+
+  Bounds alone were not enough: the settings page had every control inside the
+  window and the explanations printed straight through the fields underneath
+  them, because a wrapping label was taller than the code that placed the next
+  control believed. Aligned controls are skipped - tiling is what alignment is
+  for, and it does not overlap. }
+procedure CheckNoOverlap(AParent: TWinControl; const AWhere: string);
+var
+  First: TControl;
+  Outer: Integer;
+  Inner: Integer;
+  Second: TControl;
+begin
+  for Outer := 0 to AParent.ControlCount - 1 do
+  begin
+    First := AParent.Controls[Outer];
+    if (not First.Visible) or (First.Align <> alNone) then
+      Continue;
+    for Inner := Outer + 1 to AParent.ControlCount - 1 do
+    begin
+      Second := AParent.Controls[Inner];
+      if (not Second.Visible) or (Second.Align <> alNone) then
+        Continue;
+      if Overlaps(First, Second) then
+        Failures.Add(Format('%s: %s overlaps %s',
+          [AWhere, Describe(First), Describe(Second)]));
+    end;
+  end;
+end;
+
+{ A control must lie inside its parent's client area. A scrolling parent is
+  allowed to hold more than it can show - that is what scrolling is for - so
+  only the horizontal fit is required there, and the vertical extent is
+  reported as reachable by scrolling rather than as a fault. }
+procedure CheckWithin(AParent: TWinControl; const AWhere: string);
+var
+  Child: TControl;
+  Index: Integer;
+  Scrolls: Boolean;
+begin
+  Scrolls := AParent is TScrollingWinControl;
+  for Index := 0 to AParent.ControlCount - 1 do
+  begin
+    Child := AParent.Controls[Index];
+    if not Child.Visible then
+      Continue;
+    if Child.Left < 0 then
+      Failures.Add(Format('%s: %s starts %d pixels left of %s',
+        [AWhere, Describe(Child), -Child.Left, Describe(AParent)]));
+    if Child.Top < 0 then
+      Failures.Add(Format('%s: %s starts %d pixels above %s',
+        [AWhere, Describe(Child), -Child.Top, Describe(AParent)]));
+    if Child.Left + Child.Width > AParent.ClientWidth then
+      Failures.Add(Format('%s: %s ends %d pixels past the right edge of %s ' +
+        '(%d wide)', [AWhere, Describe(Child),
+        Child.Left + Child.Width - AParent.ClientWidth, Describe(AParent),
+        AParent.ClientWidth]));
+    if (not Scrolls) and (Child.Top + Child.Height > AParent.ClientHeight) then
+      Failures.Add(Format('%s: %s ends %d pixels below the bottom of %s ' +
+        '(%d tall)', [AWhere, Describe(Child),
+        Child.Top + Child.Height - AParent.ClientHeight, Describe(AParent),
+        AParent.ClientHeight]));
+    if Child is TWinControl then
+      CheckWithin(TWinControl(Child), AWhere);
+  end;
+  CheckNoOverlap(AParent, AWhere);
+end;
+
+var
+  CheckedPages: Integer;
+
+procedure CheckPage(APage: TWinControl);
+begin
+  Inc(CheckedPages);
+  { Shown before it is measured, for the same reason the window is: a page
+    that has never been on screen has never been laid out, and the page a
+    person is not currently looking at is exactly where a control goes
+    unnoticed. }
+  APage.Visible := True;
+  Application.ProcessMessages;
+  CheckWithin(APage, 'settings page ' + IntToStr(CheckedPages));
+end;
+
+{ Shown before it is measured.
+
+  A form that has never been on screen has not been laid out: an aligned child
+  still reports whatever size it was created with, and checking that tells you
+  nothing except that alignment has not run yet. The first version of this
+  test measured a scroll box as 150 pixels wide and reported every control on
+  it as overflowing, which is the sort of noise that gets a test switched off.
+
+  Shown off to one side, so a suite run does not throw windows in front of
+  whoever is at the machine. }
+procedure Realise(AForm: TForm);
+begin
+  AForm.Position := poDesigned;
+  AForm.Left := -32000;
+  AForm.Top := -32000;
+  AForm.Show;
+  Application.ProcessMessages;
+end;
+
+procedure Run;
+var
+  Remote: TRemoteSessionForm;
+  Settings: TLetsAssistSettingsForm;
+begin
+  Application.Initialize;
+  Failures := TStringList.Create;
+  try
+    Settings := TLetsAssistSettingsForm.CreateNew(nil);
+    try
+      Realise(Settings);
+      CheckedPages := 0;
+      Settings.EachPage(@CheckPage);
+      Check(CheckedPages = 2, 'The settings window did not offer its pages');
+      CheckWithin(Settings, 'settings window');
+      Settings.Hide;
+    finally
+      Settings.Free;
+    end;
+
+    Remote := TRemoteSessionForm.Create(nil);
+    try
+      Realise(Remote);
+      CheckWithin(Remote, 'session window');
+      Remote.Hide;
+    finally
+      Remote.Free;
+    end;
+
+    if Failures.Count > 0 then
+      raise Exception.Create(LineEnding + Failures.Text);
+    WriteLn('LetsAssist form layout tests: OK');
+  finally
+    Failures.Free;
+  end;
+end;
+
+begin
+  try
+    Run;
+  except
+    on E: Exception do
+    begin
+      WriteLn(StdErr, E.ClassName, ': ', E.Message);
+      Halt(1);
+    end;
+  end;
+end.

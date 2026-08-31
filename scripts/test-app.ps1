@@ -9,6 +9,7 @@ $msQuicLibrary = Join-Path $binaryRoot 'msquic.dll'
 $msQuicOpenSslLibrary = Join-Path $binaryRoot 'msquic-openssl.dll'
 $cryptoLibrary = Join-Path $binaryRoot 'letsassist_crypto.dll'
 $remoteSessionTest = Join-Path $binaryRoot 'RemoteSessionFormTests.exe'
+$formLayoutTest = Join-Path $binaryRoot 'FormLayoutTests.exe'
 $identityFile = Join-Path $env:LOCALAPPDATA 'LetsAssist\identity-v1.txt'
 $process = $null
 
@@ -18,10 +19,16 @@ foreach ($requiredFile in @(
         $msQuicOpenSslLibrary,
         $cryptoLibrary
         $remoteSessionTest
+        $formLayoutTest
     )) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Required artifact not found: $requiredFile"
     }
+}
+
+& $formLayoutTest
+if ($LASTEXITCODE -ne 0) {
+    throw 'LetsAssist form layout tests failed.'
 }
 
 & $remoteSessionTest
