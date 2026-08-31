@@ -33,21 +33,35 @@ begin
   Inc(Requests);
 end;
 
-{ The main window steps aside while a session is on, and the viewer must not
-  go with it.
+{ The main window steps aside while a session is on. Two things must hold.
 
-  On Windows a minimised window takes its owned windows down with it, and
-  which windows the LCL makes owned follows from settings this application
-  never states outright. So this pins the behaviour rather than the mechanism:
-  turning ShowInTaskBar off in the form file, the obvious suspect, does not
-  change the answer, which means something else is carrying it and a future
-  change could take it away without anyone touching a line that looks
-  relevant. }
+  The viewer must not go with it: on Windows a minimised window takes its
+  owned windows down too, and now that the main window owns the taskbar
+  button the viewer is one of the windows it owns. What keeps it up is
+  ShowInTaskBar on its own form file - which was not true a release ago, when
+  turning that off changed nothing, and is why this is worth a test rather
+  than a remark.
+
+  And it must go to the taskbar button. A window with no button of its own
+  minimises instead into the old-style caption stub Windows parks at the
+  bottom left of the desktop, which is where both of these windows went for
+  one release: a strip of title bar left sitting above the taskbar for the
+  length of the session. A window minimised properly reports an off-screen
+  rectangle; the stub reports real desktop coordinates, which is what makes
+  the difference measurable here rather than only visible to somebody looking
+  at the screen.
+
+  MainFormOnTaskBar is set the way the application sets it. That mirrors the
+  program file rather than reading it, so this pins what the LCL does with the
+  setting and not the fact that the setting is made - removing that line from
+  LetsAssist.lpr would bring the stub back with every test still passing. }
 procedure CheckViewerSurvivesMinimisedMain;
 var
+  Bounds: TRect;
   Main: TForm;
   Viewer: TRemoteSessionForm;
 begin
+  Application.MainFormOnTaskBar := True;
   { Created the way the application creates its own, so that this form is the
     main one as far as the LCL is concerned - which is the whole point of the
     question being asked. It belongs to the Application and is not freed
@@ -63,6 +77,10 @@ begin
     Main.WindowState := wsMinimized;
     Application.ProcessMessages;
     Check(IsIconic(Main.Handle), 'The main window did not minimise');
+    GetWindowRect(Main.Handle, Bounds);
+    Check((Bounds.Left <= -30000) and (Bounds.Top <= -30000),
+      Format('The main window minimised to a stub on the desktop at %d,%d ' +
+        'instead of to its taskbar button', [Bounds.Left, Bounds.Top]));
     Check(Viewer.Visible and IsWindowVisible(Viewer.Handle) and
       not IsIconic(Viewer.Handle),
       'Minimising the main window took the remote session window with it');
