@@ -35,6 +35,7 @@ uses
   LetsAssistRendezvousClient,
   LetsAssistRendezvousIdentity,
   LetsAssistRendezvousPresence,
+  SettingsForm,
   LetsAssistVersion,
   WindowsFaultReport,
   WindowsLocalAddress,
@@ -245,6 +246,7 @@ type
     FCopyBothLabel: TLabel;
     FCrashLogger: TFileLogger;
     FDiagnostics: TLetsAssistDiagnosticsForm;
+    FSettings: TLetsAssistSettingsForm;
     FMyIdEdit: TEdit;
     FMyPasswordEdit: TEdit;
     FReceiveTitle: TLabel;
@@ -349,6 +351,7 @@ type
     procedure ConnectClicked(ASender: TObject);
     procedure CopyBothClicked(ASender: TObject);
     procedure SettingsClicked(ASender: TObject);
+    procedure ShowDiagnosticsClicked(ASender: TObject);
     procedure StartListeningAutomatically;
     procedure MaintainAutomaticListening;
     { Asks the rendezvous for the nine-digit identity, without waiting for it. }
@@ -762,7 +765,7 @@ begin
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
       'LetsAssist ' + LETSASSIST_VERSION +
-      ' ready; a nine-digit identity can be dialled');
+      ' ready; the NetBird credentials have a page of their own');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -3448,7 +3451,22 @@ begin
   FDiagnostics.AdoptFilling(MemoLog, NextTop);
 end;
 
+{ The gear opens the settings, and the diagnostics moved behind them.
+
+  It used to open the diagnostics directly, which was the arrangement while
+  there was nothing else to put there. There is now: a technician's own
+  NetBird credentials, which belong in settings and not on a bench page. }
 procedure TLetsAssistMainForm.SettingsClicked(ASender: TObject);
+begin
+  if not Assigned(FSettings) then
+  begin
+    FSettings := TLetsAssistSettingsForm.CreateNew(Self);
+    FSettings.OnShowDiagnostics := @ShowDiagnosticsClicked;
+  end;
+  FSettings.ShowPage(spNetwork);
+end;
+
+procedure TLetsAssistMainForm.ShowDiagnosticsClicked(ASender: TObject);
 begin
   if not Assigned(FDiagnostics) then
     Exit;
