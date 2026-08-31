@@ -34,8 +34,10 @@ uses
   LetsAssistDeviceSigner,
   LetsAssistRendezvousClient,
   LetsAssistRendezvousIdentity,
+  LetsAssistRendezvousPresence,
   LetsAssistVersion,
   WindowsFaultReport,
+  WindowsLocalAddress,
   WindowsProtectedSecret,
   WindowsWinHttpTransport,
   LetsAssistProtocol,
@@ -267,6 +269,8 @@ type
     FAutomaticListening: Boolean;
     FIdentityStorePath: string;
     FRendezvousIdentityTask: TRendezvousIdentityTask;
+    FRendezvousPresence: TRendezvousPresence;
+    FRendezvousSigningSecret: TBytes;
     FNextAutomaticListenTick: QWord;
     FSessionIndicator: TWindowsSessionIndicator;
     FTemporaryPassword: string;
@@ -350,6 +354,11 @@ type
     { Asks the rendezvous for the nine-digit identity, without waiting for it. }
     procedure StartRendezvousIdentity(const ASigningSecret: TBytes);
     procedure CollectRendezvousIdentity;
+    { Being reachable by identity, and reaching a machine by one. }
+    function StartRendezvousPresence(ARole: TRendezvousRole;
+      const AIdentity: string): Boolean;
+    procedure StopRendezvousPresence;
+    procedure DrainRendezvousPresence;
     procedure UpdateShellStatus(const AText: string);
     procedure PromptForTemporaryPassword;
     procedure RenderLatestRemoteFrame;
@@ -753,7 +762,7 @@ begin
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
       'LetsAssist ' + LETSASSIST_VERSION +
-      ' ready; the signing key is protected at rest');
+      ' ready; a nine-digit identity can be dialled');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -832,6 +841,7 @@ begin
   FRemoteFrameSink := nil;
   FRemoteFrameFanout := nil;
   FRemoteFrameBuffer := nil;
+  StopRendezvousPresence;
   if Assigned(FRendezvousIdentityTask) then
   begin
     FRendezvousIdentityTask.WaitFor;
@@ -2520,6 +2530,7 @@ begin
   UpdateSessionIndicator;
   MaintainAutomaticListening;
   CollectRendezvousIdentity;
+  DrainRendezvousPresence;
   if (FSessionState = ssReady) and (FSessionRole = urReceiver) then
     SendLocalCursorState;
   if (FPasswordClipboardClearTick > 0) and
@@ -3493,6 +3504,7 @@ begin
   if Length(ASigningSecret) = 0 then
     Exit;
   try
+    FRendezvousSigningSecret := Copy(ASigningSecret);
     FRendezvousIdentityTask := TRendezvousIdentityTask.Create(
       LETSASSIST_RENDEZVOUS_URL, FDeviceId,
       TWindowsWinHttpTransport.Create('LetsAssist/' + LETSASSIST_VERSION),
@@ -3566,6 +3578,132 @@ begin
   { Whatever it found, it is found. }
   FRendezvousIdentityTask.WaitFor;
   FreeAndNil(FRendezvousIdentityTask);
+
+  { With an identity in hand, hold it open. This is what lets somebody who
+    was told nine digits reach a machine whose address they do not know. }
+  if FDeviceId <> '' then
+    StartRendezvousPresence(rrReceiver, FDeviceId);
+end;
+
+function TLetsAssistMainForm.StartRendezvousPresence(ARole: TRendezvousRole;
+  const AIdentity: string): Boolean;
+begin
+  Result := False;
+  StopRendezvousPresence;
+  if Length(FRendezvousSigningSecret) = 0 then
+  begin
+    Log(llWarning, 'This machine has no signing key, so it cannot be ' +
+      'reached by identity');
+    Exit;
+  end;
+  try
+    FRendezvousPresence := TRendezvousPresence.Create(
+      LETSASSIST_RENDEZVOUS_URL, AIdentity, ARole, '',
+      TWindowsWinHttpTransport.Create('LetsAssist/' + LETSASSIST_VERSION),
+      TLetsAssistDeviceSigner.Create(FCrypto, FRendezvousSigningSecret));
+    Result := True;
+  except
+    on E: Exception do
+      Log(llWarning, 'The rendezvous connection could not be opened: ' +
+        E.Message);
+  end;
+end;
+
+{ Asks the connection to end, and does not wait indefinitely for it to.
+
+  The thread may be inside a WinHTTP request, which has a fifteen second
+  deadline of its own and no way to be interrupted from here. Waiting it out
+  made closing the application take longer than the five seconds its own test
+  allows, and would make a person think it had hung. So it is given a moment
+  to notice, and then let go: the process is ending, and Windows takes the
+  thread with it. }
+procedure TLetsAssistMainForm.StopRendezvousPresence;
+const
+  PRESENCE_EXIT_TIMEOUT_MS = 1500;
+begin
+  if not Assigned(FRendezvousPresence) then
+    Exit;
+  FRendezvousPresence.Terminate;
+  if WaitForSingleObject(FRendezvousPresence.Handle,
+    PRESENCE_EXIT_TIMEOUT_MS) = WAIT_OBJECT_0 then
+    FreeAndNil(FRendezvousPresence)
+  else
+  begin
+    { Abandoned rather than freed. Freeing an object a running thread is still
+      inside is worse than leaving it to the end of the process. }
+    Log(llWarning, 'The rendezvous connection did not close in time and was ' +
+      'left to end with the process');
+    FRendezvousPresence := nil;
+  end;
+end;
+
+{ What the rendezvous had to say, handled on the user interface thread.
+
+  Only two things matter here yet. An assistant asking for this machine is
+  answered with an address it can be reached at; an address arriving at an
+  assistant is what an identity resolves to. Everything else that decides
+  anything continues to travel over QUIC. }
+procedure TLetsAssistMainForm.DrainRendezvousPresence;
+var
+  Endpoint: TRemoteEndpoint;
+  Event: TRendezvousEvent;
+  Host: string;
+  Reachable: string;
+begin
+  if not Assigned(FRendezvousPresence) then
+    Exit;
+  while FRendezvousPresence.NextEvent(Event) do
+  begin
+    case Event.Kind of
+      rekSessionRequest:
+        begin
+          Reachable := LocalIPv4Address;
+          if Reachable = '' then
+            Log(llWarning, 'An assistant asked for this machine but it has ' +
+              'no address to offer')
+          else
+          begin
+            { A stepping stone, and worth naming as one: this address is
+              reachable on the same network and by nobody behind address
+              translation. The overlay network replaces what travels in this
+              envelope, and nothing above it changes. }
+            Log(llInfo, 'An assistant asked for this machine; offering ' +
+              Reachable);
+            FRendezvousPresence.SendEnvelope(UTF8String('address ' +
+              Reachable + ' ' + Trim(EditListenPort.Text)));
+          end;
+        end;
+      rekEnvelope:
+        if (FSessionRole = urAssistant) and
+          (Copy(string(Event.Payload), 1, 8) = 'address ') then
+        begin
+          Host := Trim(Copy(string(Event.Payload), 9,
+            Length(string(Event.Payload))));
+          try
+            Endpoint := ParseRemoteEndpoint(
+              StringReplace(Host, ' ', ':', []),
+              ParsePort(EditRemotePort.Text, 'Remote port'));
+            Log(llInfo, Format('Identity resolved to %s:%d',
+              [Endpoint.Host, Endpoint.Port]));
+            UpdateShellStatus('Connessione a ' + Endpoint.Host);
+            FSession.Connect(Endpoint.Host, Endpoint.Port);
+          except
+            on E: Exception do
+            begin
+              FSessionRole := urNone;
+              Log(llError, 'The address offered for that identity could ' +
+                'not be used: ' + E.Message);
+              UpdateShellStatus('Indirizzo non utilizzabile: ' + E.Message);
+            end;
+          end;
+        end;
+      rekPeerGone:
+        Log(llInfo, 'The other peer left the rendezvous');
+      rekError:
+        Log(llWarning, 'The rendezvous refused something: ' +
+          string(Event.Payload));
+    end;
+  end;
 end;
 
 procedure TLetsAssistMainForm.MaintainAutomaticListening;
@@ -3619,10 +3757,25 @@ begin
     as an address. }
   if Digits = 9 then
   begin
-    UpdateShellStatus('Il servizio di rendezvous non e ancora disponibile: ' +
-      'usa per ora l''indirizzo del computer remoto');
-    Log(llWarning, 'A nine-digit identity was entered but no rendezvous ' +
-      'service exists yet to resolve it into an address');
+    if Assigned(FSession) and (FSession.State in [ssConnecting, ssNegotiating,
+      ssAwaitingPassword, ssAuthenticating, ssAwaitingConsent, ssReady,
+      ssDisconnecting]) then
+    begin
+      UpdateShellStatus('Sessione gia'' in corso: disconnetti prima di ' +
+        'connetterti a un altro computer');
+      Exit;
+    end;
+    { The identity is asked for at the rendezvous, which introduces the two
+      peers; the machine then says where it can be reached, and the session
+      itself is opened directly to it as it always was. }
+    FSessionRole := urAssistant;
+    if StartRendezvousPresence(rrAssistant, Target) then
+      UpdateShellStatus('Ricerca del computer ' + Target + ' in corso')
+    else
+    begin
+      FSessionRole := urNone;
+      UpdateShellStatus('Impossibile contattare il servizio di rendezvous');
+    end;
     Exit;
   end;
   { Pressing Connect during a session used to tear that session down from the
