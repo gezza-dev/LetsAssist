@@ -67,31 +67,68 @@ uses
 const
   SETTINGS_FILE_HEADER = 'LETSASSIST-NETBIRD-1';
 
+{ Base64 of the bytes themselves, and never of a string made out of them.
+
+  The wrapped blob used to be handed to TEncoding.ANSI.GetString and stored as
+  whatever came back. A DPAPI blob is arbitrary bytes and is not text in any
+  encoding, so that decode replaced every byte it could not read and the
+  credential could never be unwrapped again: saved, confirmed, and gone by the
+  next start.
+
+  It passed its test all the same, because a console test program and an LCL
+  application do not run with the same default code page - the test converted
+  through the machine's ANSI page and the application through UTF-8, where the
+  damage is certain. The test now runs the way the application does. }
+function BytesToBase64(const ABytes: TBytes): string;
+var
+  Raw: AnsiString;
+begin
+  SetLength(Raw, Length(ABytes));
+  if Length(ABytes) > 0 then
+    Move(ABytes[0], Raw[1], Length(ABytes));
+  Result := EncodeStringBase64(Raw);
+end;
+
+function Base64ToBytes(const AValue: string): TBytes;
+var
+  Raw: AnsiString;
+begin
+  Raw := DecodeStringBase64(AValue);
+  SetLength(Result, Length(Raw));
+  if Length(Raw) > 0 then
+    Move(Raw[1], Result[0], Length(Raw));
+end;
+
 function Wrap(const AValue: string): string;
 var
+  Plain: UTF8String;
   Raw: TBytes;
 begin
   Result := '';
   if AValue = '' then
     Exit;
-  Raw := TEncoding.UTF8.GetBytes(AValue);
-  Result := EncodeStringBase64(TEncoding.ANSI.GetString(
-    ProtectSecret(Raw)));
+  { UTF-8 explicitly, so what is stored does not depend on the code page of
+    whatever program is doing the storing. }
+  Plain := UTF8Encode(AValue);
+  SetLength(Raw, Length(Plain));
+  if Length(Plain) > 0 then
+    Move(Plain[1], Raw[0], Length(Plain));
+  Result := BytesToBase64(ProtectSecret(Raw));
 end;
 
 function Unwrap(const AValue: string): string;
 var
+  Plain: UTF8String;
   Raw: TBytes;
-  Wrapped: AnsiString;
 begin
   Result := '';
   if AValue = '' then
     Exit;
-  Wrapped := DecodeStringBase64(AValue);
-  SetLength(Raw, Length(Wrapped));
-  if Length(Wrapped) > 0 then
-    Move(Wrapped[1], Raw[0], Length(Wrapped));
-  Result := TEncoding.UTF8.GetString(UnprotectSecret(Raw));
+  Raw := UnprotectSecret(Base64ToBytes(AValue));
+  SetLength(Plain, Length(Raw));
+  if Length(Raw) > 0 then
+    Move(Raw[0], Plain[1], Length(Raw));
+  Result := string(Plain);
 end;
 
 constructor TWindowsNetBirdSettings.Create(const AFileName: string);

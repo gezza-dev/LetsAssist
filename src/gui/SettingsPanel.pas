@@ -428,9 +428,11 @@ end;
 
 procedure TLetsAssistSettingsPanel.ShowPage(APage: TSettingsPage);
 var
+  Readable: Boolean;
   Stored: TNetBirdSettings;
 begin
-  if FSettings.Load(Stored) then
+  Readable := FSettings.Load(Stored);
+  if Readable then
   begin
     FTokenEdit.Text := Stored.PersonalAccessToken;
     FSetupKeyEdit.Text := Stored.SetupKey;
@@ -438,7 +440,15 @@ begin
   end;
   FMenu.ItemIndex := Ord(APage);
   MenuChanged(nil, False);
-  ReportStatus('');
+  { An empty field says nothing was ever saved. Something was saved and cannot
+    be read back is a different thing, and the technician is the only one who
+    can do anything about it. Saying so is what was missing when a credential
+    was stored, confirmed, and quietly gone by the next start. }
+  if (not Readable) and FileExists(NetBirdSettingsPath) then
+    ReportStatus('Le credenziali memorizzate non sono leggibili su questo ' +
+      'computer. Reinseriscile e salva.')
+  else
+    ReportStatus('');
   Visible := True;
   BringToFront;
 end;

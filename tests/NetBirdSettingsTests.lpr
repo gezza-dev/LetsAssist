@@ -40,6 +40,7 @@ const
   TOKEN = 'nbp_ThisIsAPersonalAccessToken0123456789';
   SETUP_KEY = '61EA4C2B-9988-4A8B-9F81-09219D80D8D2';
 var
+  Attempt: Integer;
   Loaded: TNetBirdSettings;
   Path: string;
   Settings: TWindowsNetBirdSettings;
@@ -83,6 +84,27 @@ begin
       'The management server did not survive being stored');
     Check(TWindowsNetBirdSettings.IsUsable(Loaded),
       'Settings with both credentials were called unusable');
+
+    { Again, and again, with a different key each time.
+
+      One round trip proves nothing here. What is written is a wrapped blob,
+      and a blob is different bytes every time it is made even for the same
+      key, so a fault that depends on the bytes - one value that some encoding
+      cannot carry - shows up as a test that passes and an application that
+      loses the credential. That is exactly what happened: this file was saved
+      and came back empty on the next start. }
+    for Attempt := 1 to 40 do
+    begin
+      Values := Default(TNetBirdSettings);
+      Values.SetupKey := Format('%.8x-9988-4A8B-9F81-09219D80D8D2',
+        [Attempt * 2654435761]);
+      Settings.Save(Values);
+      Check(Settings.Load(Loaded), Format(
+        'Settings written on attempt %d were not found again', [Attempt]));
+      Check(Loaded.SetupKey = Values.SetupKey, Format(
+        'The setup key did not survive attempt %d of being stored',
+        [Attempt]));
+    end;
 
     { Either credential alone is enough to join a network. }
     Values := Default(TNetBirdSettings);
@@ -129,6 +151,11 @@ begin
 end;
 
 begin
+  { The application these settings belong to is an LCL program, and the LCL
+    makes every AnsiString UTF-8. A console test does not, and that difference
+    is what let a credential the application could not read pass every check
+    here. The test runs the way the application does. }
+  SetMultiByteConversionCodePage(CP_UTF8);
   try
     Run;
   except
