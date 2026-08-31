@@ -21,6 +21,15 @@ type
   TDeviceIdentity = record
     RendezvousLocator: string;
     KeyIdentity: string;
+    { The Ed25519 seed this machine signs with, base64. The rendezvous knows
+      the machine only by the public half and accepts a claim on an identity
+      only from whoever can sign for it, so losing this is losing the number
+      written on the note beside the screen.
+
+      It lives in this file rather than in the platform's key store, which is
+      where it belongs and where the TLS credential already is. That is the
+      next thing to do here, not a decision. }
+    SigningSecret: string;
   end;
 
   TFileDeviceIdentityStore = class
@@ -33,6 +42,15 @@ type
       const ALegacyFileName: string = '');
     function Load(out AIdentity: TDeviceIdentity): Boolean;
     procedure Save(const AIdentity: TDeviceIdentity);
+    { Records a new locator, or a signing key the identity did not have.
+
+      Save refuses to write over an identity that exists, because overwriting
+      key material silently is how a machine loses the ability to prove who it
+      is. This keeps that rule where it matters and relaxes it where it does
+      not: the key identity may never change, a signing key may be added but
+      never replaced, and the locator may be set freely - the rendezvous
+      assigns it and may assign a different one than was asked for. }
+    procedure Update(const AIdentity: TDeviceIdentity);
   end;
 
 implementation
@@ -40,6 +58,7 @@ implementation
 const
   IDENTITY_FILE_HEADER = 'LETSASSIST-IDENTITY-1';
   IDENTITY_FILE_HEADER_V2 = 'LETSASSIST-IDENTITY-2';
+  IDENTITY_FILE_HEADER_V3 = 'LETSASSIST-IDENTITY-3';
 
 function IsKeyIdentity(const AValue: string): Boolean;
 var
@@ -107,7 +126,15 @@ begin
   Lines := TStringList.Create;
   try
     Lines.LoadFromFile(FFileName);
-    if (Lines.Count <> 3) or (Lines[0] <> IDENTITY_FILE_HEADER_V2) then
+    { Version 2 is three lines; version 3 adds a signing key. Both are read,
+      because a machine that has been through an older build still holds a
+      number somebody has written down.
+
+      A version 3 file may have three lines too: an identity that has not yet
+      been given a signing key is a real state, and a trailing empty line is
+      dropped when the file is read back. }
+    if (Lines.Count < 3) or not ((Lines[0] = IDENTITY_FILE_HEADER_V2) or
+      (Lines[0] = IDENTITY_FILE_HEADER_V3)) then
       raise ELetsAssistIdentityStore.Create(
         'The local device identity file has an unsupported format');
     try
@@ -118,6 +145,11 @@ begin
           'The local device identity file contains an invalid device ID');
     end;
     AIdentity.KeyIdentity := LowerCase(Trim(Lines[2]));
+    { A version 2 identity has no signing key. It is left empty rather than
+      invented here: whoever loads it decides whether to make one, and saying
+      so is the whole point of reading an older file. }
+    if (Lines[0] = IDENTITY_FILE_HEADER_V3) and (Lines.Count > 3) then
+      AIdentity.SigningSecret := Trim(Lines[3]);
     if not IsKeyIdentity(AIdentity.KeyIdentity) then
       raise ELetsAssistIdentityStore.Create(
         'The local device identity file contains an invalid key identity');
@@ -145,9 +177,10 @@ begin
   TemporaryFileName := FFileName + '.tmp';
   Lines := TStringList.Create;
   try
-    Lines.Add(IDENTITY_FILE_HEADER_V2);
+    Lines.Add(IDENTITY_FILE_HEADER_V3);
     Lines.Add(NormalizedId);
     Lines.Add(LowerCase(AIdentity.KeyIdentity));
+    Lines.Add(AIdentity.SigningSecret);
     Lines.SaveToFile(TemporaryFileName);
   finally
     Lines.Free;
@@ -157,6 +190,58 @@ begin
     DeleteFile(TemporaryFileName);
     raise ELetsAssistIdentityStore.Create(
       'The local device identity already exists');
+  end;
+  if not RenameFile(TemporaryFileName, FFileName) then
+  begin
+    DeleteFile(TemporaryFileName);
+    raise ELetsAssistIdentityStore.Create(
+      'Unable to store the local device identity');
+  end;
+end;
+
+procedure TFileDeviceIdentityStore.Update(const AIdentity: TDeviceIdentity);
+var
+  Existing: TDeviceIdentity;
+  Lines: TStringList;
+  NormalizedId: string;
+  Secret: string;
+  TemporaryFileName: string;
+begin
+  NormalizedId := NormalizeDeviceId(AIdentity.RendezvousLocator);
+  if not Load(Existing) then
+    raise ELetsAssistIdentityStore.Create(
+      'There is no local device identity to update');
+  if LowerCase(AIdentity.KeyIdentity) <> LowerCase(Existing.KeyIdentity) then
+    raise ELetsAssistIdentityStore.Create(
+      'The local device key identity cannot be changed');
+  Secret := Existing.SigningSecret;
+  if Secret = '' then
+    Secret := AIdentity.SigningSecret
+  else if (AIdentity.SigningSecret <> '') and
+    (AIdentity.SigningSecret <> Secret) then
+    raise ELetsAssistIdentityStore.Create(
+      'The local device signing key cannot be replaced');
+  if (Existing.RendezvousLocator = NormalizedId) and
+    (Existing.SigningSecret = Secret) then
+    Exit;
+  TemporaryFileName := FFileName + '.tmp';
+  Lines := TStringList.Create;
+  try
+    Lines.Add(IDENTITY_FILE_HEADER_V3);
+    Lines.Add(NormalizedId);
+    Lines.Add(LowerCase(Existing.KeyIdentity));
+    Lines.Add(Secret);
+    Lines.SaveToFile(TemporaryFileName);
+  finally
+    Lines.Free;
+  end;
+  { Written aside and moved into place, so a machine that loses power partway
+    through still has an identity when it comes back. }
+  if not DeleteFile(FFileName) then
+  begin
+    DeleteFile(TemporaryFileName);
+    raise ELetsAssistIdentityStore.Create(
+      'Unable to replace the local device identity');
   end;
   if not RenameFile(TemporaryFileName, FFileName) then
   begin

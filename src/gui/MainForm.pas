@@ -31,8 +31,12 @@ uses
   LetsAssistRemoteInputCoordinates,
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
+  LetsAssistDeviceSigner,
+  LetsAssistRendezvousClient,
+  LetsAssistRendezvousIdentity,
   LetsAssistVersion,
   WindowsFaultReport,
+  WindowsWinHttpTransport,
   LetsAssistProtocol,
   LetsAssistProcessMetrics,
   LetsAssistSecurityAudit,
@@ -260,6 +264,8 @@ type
     FSelectedCaptureRegion: TCaptureRegion;
     FSecurityAudit: TFileSecurityAuditLog;
     FAutomaticListening: Boolean;
+    FIdentityStorePath: string;
+    FRendezvousIdentityTask: TRendezvousIdentityTask;
     FNextAutomaticListenTick: QWord;
     FSessionIndicator: TWindowsSessionIndicator;
     FTemporaryPassword: string;
@@ -340,6 +346,9 @@ type
     procedure SettingsClicked(ASender: TObject);
     procedure StartListeningAutomatically;
     procedure MaintainAutomaticListening;
+    { Asks the rendezvous for the nine-digit identity, without waiting for it. }
+    procedure StartRendezvousIdentity(const ASigningSecret: TBytes);
+    procedure CollectRendezvousIdentity;
     procedure UpdateShellStatus(const AText: string);
     procedure PromptForTemporaryPassword;
     procedure RenderLatestRemoteFrame;
@@ -554,6 +563,8 @@ var
   IdentityDirectory: string;
   Identity: TDeviceIdentity;
   IdentityStore: TFileDeviceIdentityStore;
+  SigningPublic: TBytes;
+  SigningSecret: TBytes;
   InputSender: IWindowsInputSender;
   LibraryName: string;
   LocalName: UTF8String;
@@ -635,9 +646,10 @@ begin
     IdentityDirectory := GetEnvironmentVariable('LOCALAPPDATA');
     if IdentityDirectory = '' then
       IdentityDirectory := GetAppConfigDir(False);
+    FIdentityStorePath := IncludeTrailingPathDelimiter(IdentityDirectory) +
+      'LetsAssist' + DirectorySeparator + 'identity-v2.txt';
     IdentityStore := TFileDeviceIdentityStore.Create(
-      IncludeTrailingPathDelimiter(IdentityDirectory) + 'LetsAssist' +
-      DirectorySeparator + 'identity-v2.txt',
+      FIdentityStorePath,
       IncludeTrailingPathDelimiter(IdentityDirectory) + 'LetsAssist' +
       DirectorySeparator + 'identity-v1.txt');
     try
@@ -647,17 +659,37 @@ begin
         stays local. }
       Identity := Default(TDeviceIdentity);
       if not IdentityStore.Load(Identity) then
+        { Still generated locally, and still the number shown, because the
+          application has to be usable before the rendezvous answers and on a
+          machine that can never reach it. The rendezvous replaces it below if
+          it will not give this one back. }
         Identity.RendezvousLocator := FCrypto.GenerateDeviceId;
       if Identity.KeyIdentity = '' then
       begin
         Identity.KeyIdentity := FCrypto.GenerateDeviceKeyIdentity;
+        CreateDeviceSigningKey(FCrypto, SigningSecret, SigningPublic);
+        Identity.SigningSecret := BytesToBase64(SigningSecret);
         IdentityStore.Save(Identity);
-      end;
+      end
+      else if Identity.SigningSecret = '' then
+      begin
+        { An identity written by an older build. The rendezvous knows a
+          machine only by a signing key, so one is added rather than the
+          identity being replaced - the key identity and the number both
+          survive. }
+        CreateDeviceSigningKey(FCrypto, SigningSecret, SigningPublic);
+        Identity.SigningSecret := BytesToBase64(SigningSecret);
+        IdentityStore.Update(Identity);
+        Log(llInfo, 'A signing key was added to this device identity');
+      end
+      else
+        SigningSecret := Base64ToBytes(Identity.SigningSecret);
       FDeviceId := Identity.RendezvousLocator;
       FDeviceKeyIdentity := Identity.KeyIdentity;
     finally
       IdentityStore.Free;
     end;
+    StartRendezvousIdentity(SigningSecret);
     try
       FSecurityAudit := TFileSecurityAuditLog.Create(
         IncludeTrailingPathDelimiter(IdentityDirectory) + 'LetsAssist' +
@@ -704,7 +736,7 @@ begin
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
       'LetsAssist ' + LETSASSIST_VERSION +
-      ' ready; the device can sign for its own identity');
+      ' ready; the nine-digit identity comes from the rendezvous');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -783,6 +815,11 @@ begin
   FRemoteFrameSink := nil;
   FRemoteFrameFanout := nil;
   FRemoteFrameBuffer := nil;
+  if Assigned(FRendezvousIdentityTask) then
+  begin
+    FRendezvousIdentityTask.WaitFor;
+    FreeAndNil(FRendezvousIdentityTask);
+  end;
   InstallLastResortLogging(nil);
   FreeAndNil(FCrashLogger);
   DrainUiEvents;
@@ -2465,6 +2502,7 @@ begin
   UpdateRemoteControlCursorOverlay;
   UpdateSessionIndicator;
   MaintainAutomaticListening;
+  CollectRendezvousIdentity;
   if (FSessionState = ssReady) and (FSessionRole = urReceiver) then
     SendLocalCursorState;
   if (FPasswordClipboardClearTick > 0) and
@@ -3426,6 +3464,93 @@ end;
   Driven from the timer rather than from the state event because the receiver
   may be inside its authentication retry delay, and that expires on a clock
   rather than on anything happening. }
+{ Asks the rendezvous for the nine-digit identity, in the background.
+
+  Nothing waits for the answer. The application has to start and be usable on
+  a machine with no route to the internet, where being reachable by address is
+  the whole of what works, and an identity that never arrives is a missing
+  convenience rather than a failure. }
+procedure TLetsAssistMainForm.StartRendezvousIdentity(
+  const ASigningSecret: TBytes);
+begin
+  if Length(ASigningSecret) = 0 then
+    Exit;
+  try
+    FRendezvousIdentityTask := TRendezvousIdentityTask.Create(
+      LETSASSIST_RENDEZVOUS_URL, FDeviceId,
+      TWindowsWinHttpTransport.Create('LetsAssist/' + LETSASSIST_VERSION),
+      TLetsAssistDeviceSigner.Create(FCrypto, ASigningSecret));
+  except
+    on E: Exception do
+      Log(llWarning, 'The rendezvous identity could not be asked for: ' +
+        E.Message);
+  end;
+end;
+
+{ Picks up what the background claim found, once. }
+procedure TLetsAssistMainForm.CollectRendezvousIdentity;
+var
+  Assigned_: string;
+  Failure: string;
+  IdentityStore: TFileDeviceIdentityStore;
+  Stored: TDeviceIdentity;
+begin
+  if not Assigned(FRendezvousIdentityTask) then
+    Exit;
+  case FRendezvousIdentityTask.Outcome(Assigned_, Failure) of
+    riPending:
+      Exit;
+    riUnavailable:
+      begin
+        { The machine keeps the number it had. It cannot be dialled by it
+          until the rendezvous is reachable, but it can still be assisted by
+          address, which is what it could do before any of this existed. }
+        Log(llWarning, 'The rendezvous did not assign an identity; the ' +
+          'local one is still shown and this machine can be reached by ' +
+          'address: ' + Failure);
+      end;
+    riAssigned:
+      { Compared as digits and shown grouped. The rendezvous speaks in nine
+        bare digits; the number on the note beside the screen is written
+        240 430 418, and comparing the two forms directly reported every
+        confirmation as a change. }
+      if Assigned_ <> DigitsOnly(FDeviceId) then
+      begin
+        { The rendezvous would not give this machine the number it asked for,
+          so the number changes. Said plainly in the log, because it is
+          written on a note beside somebody's screen. }
+        Log(llWarning, Format('The rendezvous assigned identity %s in place ' +
+          'of %s', [NormalizeDeviceId(Assigned_), FDeviceId]));
+        FDeviceId := NormalizeDeviceId(Assigned_);
+        try
+          IdentityStore := TFileDeviceIdentityStore.Create(FIdentityStorePath);
+          try
+            Stored := Default(TDeviceIdentity);
+            if IdentityStore.Load(Stored) then
+            begin
+              Stored.RendezvousLocator := FDeviceId;
+              IdentityStore.Update(Stored);
+            end;
+          finally
+            IdentityStore.Free;
+          end;
+        except
+          on E: Exception do
+            Log(llError, 'The assigned identity could not be stored, so it ' +
+              'will be asked for again next time: ' + E.Message);
+        end;
+        EditReceiverDeviceId.Text := FDeviceId;
+        if Assigned(FMyIdEdit) then
+          FMyIdEdit.Text := FDeviceId;
+      end
+      else
+        Log(llInfo, 'The rendezvous confirmed identity ' + FDeviceId);
+  end;
+  { Whatever it found, it is found. }
+  FRendezvousIdentityTask.WaitFor;
+  FreeAndNil(FRendezvousIdentityTask);
+end;
+
 procedure TLetsAssistMainForm.MaintainAutomaticListening;
 const
   { A listener that cannot start - a port already taken, most likely - must

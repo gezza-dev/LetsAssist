@@ -104,10 +104,19 @@ type
 function CanonicalStatement(const APurpose, ADeviceKey, ASubject: string;
   AIssuedAt: Int64; const ANonce: string): UTF8String;
 
+{ Nine digits and nothing else.
+
+  The identity is stored and shown grouped - 240 430 418 - because that is how
+  a person reads it out and types it back. The rendezvous wants the digits
+  alone, and sending the grouped form had it refused as malformed: the machine
+  was quietly given a different number, which is the one thing a number
+  written on a note beside the screen must not do. }
+function DigitsOnly(const AValue: string): string;
 function RoleName(ARole: TRendezvousRole): string;
 function UnixMilliseconds: Int64;
 function PercentEncode(const AValue: string): string;
 function BytesToBase64(const ABytes: TBytes): string;
+function Base64ToBytes(const AValue: string): TBytes;
 
 implementation
 
@@ -122,6 +131,20 @@ function CanonicalStatement(const APurpose, ADeviceKey, ASubject: string;
 begin
   Result := UTF8String('letsassist|v1|' + APurpose + '|' + ADeviceKey + '|' +
     ASubject + '|' + IntToStr(AIssuedAt) + '|' + ANonce);
+end;
+
+function DigitsOnly(const AValue: string): string;
+var
+  Character: Char;
+  Index: SizeInt;
+begin
+  Result := '';
+  for Index := 1 to Length(AValue) do
+  begin
+    Character := AValue[Index];
+    if (Character >= '0') and (Character <= '9') then
+      Result := Result + Character;
+  end;
 end;
 
 function RoleName(ARole: TRendezvousRole): string;
@@ -167,6 +190,16 @@ begin
   if Length(ABytes) > 0 then
     Move(ABytes[0], Raw[1], Length(ABytes));
   Result := EncodeStringBase64(Raw);
+end;
+
+function Base64ToBytes(const AValue: string): TBytes;
+var
+  Raw: AnsiString;
+begin
+  Raw := DecodeStringBase64(AValue);
+  SetLength(Result, Length(Raw));
+  if Length(Raw) > 0 then
+    Move(Raw[1], Result[0], Length(Raw));
 end;
 
 constructor TRendezvousClient.Create(const ABaseUrl: string;
@@ -217,16 +250,18 @@ var
   Response: UTF8String;
   Status: Integer;
   Subject: string;
+  Wanted: string;
 begin
   Result := False;
   FLastError := '';
-  if APreferredId = '' then
+  Wanted := DigitsOnly(APreferredId);
+  if Wanted = '' then
     Subject := 'new'
   else
-    Subject := APreferredId;
+    Subject := Wanted;
   Query := BuildQuery('identity', Subject);
-  if APreferredId <> '' then
-    Query := Query + '&id=' + PercentEncode(APreferredId);
+  if Wanted <> '' then
+    Query := Query + '&id=' + PercentEncode(Wanted);
 
   Status := FTransport.Post(FBaseUrl + '/identity?' + Query, Response);
   if Status <> 200 then
@@ -277,13 +312,15 @@ var
   Nonce: string;
   Role: string;
   Statement: TJSONObject;
+  Wanted: string;
 begin
   Result := False;
   FLastError := '';
   Close;
 
+  Wanted := DigitsOnly(AId);
   FSocket := FTransport.OpenSocket(FBaseUrl + '/session?id=' +
-    PercentEncode(AId));
+    PercentEncode(Wanted));
   if not Assigned(FSocket) then
   begin
     FLastError := 'The session socket did not open: ' +
@@ -307,7 +344,7 @@ begin
     Statement.Add('issuedAt', IssuedAt);
     Statement.Add('nonce', Nonce);
     Statement.Add('signature', FSigner.SignStatement(
-      CanonicalStatement('session', DeviceKey, AId + ':' + Role, IssuedAt,
+      CanonicalStatement('session', DeviceKey, Wanted + ':' + Role, IssuedAt,
         Nonce)));
     Hello.Add('type', 'hello');
     Hello.Add('role', Role);
@@ -320,7 +357,7 @@ begin
     Statement.Free;
     Hello.Free;
   end;
-  FIdentity := AId;
+  FIdentity := Wanted;
   Result := True;
 end;
 
