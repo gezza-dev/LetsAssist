@@ -170,6 +170,7 @@ type
     function ReceiveText(ATimeoutMilliseconds: Cardinal;
       out AText: UTF8String): TRendezvousReceive;
     procedure Close;
+    procedure Abort;
     function LastError: string;
   end;
 
@@ -696,6 +697,36 @@ begin
   FClosing := True;
   WinHttpWebSocketClose(FSocket, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nil,
     0);
+end;
+
+{ Closing the handle rather than the conversation.
+
+  Close waits for the other end to answer the closing handshake, which is the
+  right thing when the owner is winding down in its own time and the wrong
+  thing entirely when another thread needs this read to end now: whoever asked
+  would wait out the handshake themselves. Closing the handle is what WinHTTP
+  offers to abort an operation outright, and the reader sitting in a receive
+  comes straight back out of it. It is the same move the destructor already
+  makes when the polite ending does not arrive in time.
+
+  The handle is taken and cleared under the lock, so two callers cannot close
+  it twice and the reader sees nil rather than a handle that has gone. }
+procedure TWinHttpWebSocket.Abort;
+var
+  Doomed: Pointer;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Doomed := FSocket;
+    FSocket := nil;
+    FClosing := True;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if Doomed <> nil then
+    WinHttpCloseHandle(Doomed);
+  { So a caller waiting on the next message stops waiting. }
+  RTLEventSetEvent(FArrived);
 end;
 
 end.

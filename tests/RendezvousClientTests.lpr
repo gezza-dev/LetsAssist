@@ -38,6 +38,7 @@ type
     function ReceiveText(ATimeoutMilliseconds: Cardinal;
       out AText: UTF8String): TRendezvousReceive;
     procedure Close;
+    procedure Abort;
     function LastError: string;
   end;
 
@@ -78,6 +79,16 @@ function TStandInSocket.ReceiveText(ATimeoutMilliseconds: Cardinal;
   out AText: UTF8String): TRendezvousReceive;
 begin
   AText := '';
+  { A closed socket delivers nothing further. The real one behaves this way
+    because closing it is the documented way to interrupt a read that has no
+    deadline: the pending receive returns cancelled and the reader ends. A
+    stand-in that went on politely timing out would let a test believe a
+    connection could be stopped when it could not. }
+  if Closed then
+  begin
+    Result := rrClosed;
+    Exit;
+  end;
   if Failure <> '' then
   begin
     Result := rrClosed;
@@ -95,6 +106,13 @@ end;
 
 procedure TStandInSocket.Close;
 begin
+  Closed := True;
+end;
+
+procedure TStandInSocket.Abort;
+begin
+  { Nothing polite to skip here; what matters to a test is that both ways of
+    ending a socket end it. }
   Closed := True;
 end;
 
@@ -298,6 +316,24 @@ begin
       Check(Event.Kind = rekError, 'Unreadable text was not reported');
 
       Check(Client.SendEnvelope('opaque-2'), 'An envelope was not sent');
+
+      { Stopping a connection has to reach the socket.
+
+        A machine that is merely reachable sits in a read with no deadline of
+        its own, and being asked to stop reached it only when the rendezvous
+        next said something - which for an idle connection is never. It was
+        waited on for a second and a half and then abandoned to the end of the
+        process, ten times in one evening of tests. Cancelling closes the
+        socket and nothing else: the thread that owns the client is still the
+        one that tidies it up, which is why the client keeps working here
+        rather than being torn down underneath its owner. }
+      Check(not Transport.Socket.Closed,
+        'The socket was closed before anything asked for it');
+      Client.CancelReceive;
+      Check(Transport.Socket.Closed, 'Cancelling did not reach the socket');
+      Event := Client.Poll(10);
+      Check(Event.Kind = rekClosed,
+        'A cancelled read did not report the socket as gone');
       Check(Contains(Transport.Socket.Sent[Transport.Socket.Sent.Count - 1],
         'opaque-2'), 'The envelope did not carry its payload');
 

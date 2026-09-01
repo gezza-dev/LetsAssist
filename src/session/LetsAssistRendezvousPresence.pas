@@ -40,6 +40,11 @@ type
   private
     FBaseUrl: string;
     FCapabilities: string;
+    { The connection this thread is using, so that whoever stops it can
+      interrupt the read it is sitting in. Guarded by the same lock as
+      everything else here, which is what keeps it from being read while the
+      thread is putting it down. }
+    FClient: TRendezvousClient;
     FIdentity: string;
     FInbound: array of TRendezvousEvent;
     FLastFailure: string;
@@ -65,6 +70,15 @@ type
     function NextEvent(out AEvent: TRendezvousEvent): Boolean;
     { Queues an envelope for the other peer. }
     procedure SendEnvelope(const APayload: UTF8String);
+    { Interrupts whatever this thread is waiting on, so that Terminate is
+      noticed now rather than whenever the rendezvous next says something.
+
+      A machine that is merely reachable says nothing for hours, and the read
+      it is sitting in has no deadline of its own. Without this the thread was
+      asked to stop, waited on for a second and a half, and then abandoned to
+      the end of the process - every time, and twice per session once ending
+      one put both peers back under their own numbers. }
+    procedure Cancel;
     function State(out AFailure: string): TRendezvousPresenceState;
   end;
 
@@ -174,6 +188,17 @@ begin
   end;
 end;
 
+procedure TRendezvousPresence.Cancel;
+begin
+  EnterCriticalSection(FLock);
+  try
+    if Assigned(FClient) then
+      FClient.CancelReceive;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
 function TRendezvousPresence.State(
   out AFailure: string): TRendezvousPresenceState;
 begin
@@ -196,6 +221,12 @@ begin
   Client := nil;
   try
     Client := TRendezvousClient.Create(FBaseUrl, FTransport, FSigner);
+    EnterCriticalSection(FLock);
+    try
+      FClient := Client;
+    finally
+      LeaveCriticalSection(FLock);
+    end;
     while not Terminated do
     begin
       SetState(rpsConnecting, '');
@@ -241,6 +272,14 @@ begin
   except
     on E: Exception do
       SetState(rpsWaiting, E.ClassName + ': ' + E.Message);
+  end;
+  { Withdrawn before it is freed, so that a Cancel arriving at this moment
+    finds nothing rather than a client that is going away. }
+  EnterCriticalSection(FLock);
+  try
+    FClient := nil;
+  finally
+    LeaveCriticalSection(FLock);
   end;
   Client.Free;
 end;

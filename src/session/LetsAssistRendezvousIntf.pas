@@ -29,7 +29,17 @@ type
     procedure SendText(const AText: UTF8String);
     function ReceiveText(ATimeoutMilliseconds: Cardinal;
       out AText: UTF8String): TRendezvousReceive;
+    { Ends the connection politely, waiting for the other end to agree. Called
+      by whoever owns the socket, on its own thread. }
     procedure Close;
+    { Ends it at once, without waiting for anyone.
+
+      Meant to be called from another thread, to get a peer out of a read that
+      has no deadline of its own - a machine that is merely reachable sits in
+      one for hours. Close cannot do that job: it waits for the closing
+      handshake, so the thread asking for the stop is the one that pays for
+      it. }
+    procedure Abort;
     function LastError: string;
   end;
 

@@ -114,6 +114,15 @@ type
     { Hands an envelope to the other peer. }
     function SendEnvelope(const APayload: UTF8String): Boolean;
     function Poll(ATimeoutMilliseconds: Cardinal): TRendezvousEvent;
+    { Unblocks a receive that is in progress, from another thread.
+
+      Nothing is released and nothing is freed: the thread that owns this
+      client is the one that tidies up, and it cannot do so while it is inside
+      a read that has no deadline. This is the one thing Microsoft documents
+      as interrupting such a read - closing the socket makes it return at once
+      - and it is what lets a connection be stopped promptly instead of being
+      waited on and then abandoned to the end of the process. }
+    procedure CancelReceive;
     procedure Close;
     property Identity: string read FIdentity;
     property LastError: string read FLastError;
@@ -509,6 +518,18 @@ begin
   finally
     Document.Free;
   end;
+end;
+
+procedure TRendezvousClient.CancelReceive;
+var
+  Socket: IRendezvousSocket;
+begin
+  { Taken into a local first: the owning thread may be closing the socket at
+    the same moment, and a reference of our own keeps it alive for the length
+    of the call. }
+  Socket := FSocket;
+  if Assigned(Socket) then
+    Socket.Abort;
 end;
 
 procedure TRendezvousClient.Close;

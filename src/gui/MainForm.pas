@@ -3919,6 +3919,12 @@ begin
   if not Assigned(FRendezvousPresence) then
     Exit;
   FRendezvousPresence.Terminate;
+  { Asked to stop, and then woken up to hear it. A machine that is merely
+    reachable sits in a read that has no deadline, so being told to stop
+    reached it only when the rendezvous next said something - which for an
+    idle connection is never. It was waited on for a second and a half and
+    then abandoned, every time. }
+  FRendezvousPresence.Cancel;
   if WaitForSingleObject(FRendezvousPresence.Handle,
     PRESENCE_EXIT_TIMEOUT_MS) = WAIT_OBJECT_0 then
     FreeAndNil(FRendezvousPresence)
