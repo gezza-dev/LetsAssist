@@ -4275,6 +4275,21 @@ begin
         'connetterti a un altro computer');
       Exit;
     end;
+    { This machine's own number, which cannot answer itself.
+
+      Dialling it attached this machine to its own endpoint as an assistant,
+      which replaced the connection it was listening on, so it stopped being
+      reachable and then waited twenty seconds for a reply from the socket it
+      had just displaced. Two numbers are on screen at once - the one to read
+      out and the one to type - and reading them off the wrong window is the
+      easiest mistake this application offers. }
+    if DigitsOnly(Target) = DigitsOnly(FDeviceId) then
+    begin
+      Log(llWarning, 'The number dialled is this machine''s own: ' + Target);
+      HoldShellStatus('Quello e'' il numero di questo computer: digita ' +
+        'quello dell''altro');
+      Exit;
+    end;
     { The identity is asked for at the rendezvous, which introduces the two
       peers; the machine then says where it can be reached, and the session
       itself is opened directly to it as it always was. }
