@@ -276,6 +276,18 @@ type
     FIdentityStorePath: string;
     FAdmission: TAdmissionExchange;
     FDrainingRendezvous: Boolean;
+    { When to give up on an identity that is not answering, and what was
+      dialled, so the operator can be told which. }
+    FDialDeadlineTick: QWord;
+    FDialTarget: string;
+    { The last thing the rendezvous connection said about itself, so a change
+      is logged once instead of every tick. }
+    FPresenceStateLogged: TRendezvousPresenceState;
+    FPresenceFailureLogged: string;
+    { What the current rendezvous connection is attached as, so that going
+      back to being reachable can tell it already is. }
+    FPresenceRole: TRendezvousRole;
+    FPresenceIdentity: string;
     { What the session last said about itself, and how long a passing message
       is allowed to cover it up for. }
     FSessionShellStatus: string;
@@ -380,6 +392,9 @@ type
     procedure OfferLocalAddress;
     procedure HoldShellStatus(const AText: string);
     procedure RestoreMainWindow;
+    procedure ReturnToBeingReachable;
+    procedure ReportRendezvousPresence;
+    procedure GiveUpOnUnansweredDial;
     procedure RestoreShellStatus;
     procedure CollectRendezvousIdentity;
     { Being reachable by identity, and reaching a machine by one. }
@@ -424,6 +439,11 @@ implementation
 const
   CAPTURE_TEST_DURATION_MS = 2000;
   CONSENT_TIMEOUT_MS = 60 * 1000;
+  { How long an identity is given to answer before the operator is told that
+    nobody did. Long enough for a machine that is asleep or on a slow network
+    to wake up and attach, short enough that a wrong number is not mistaken
+    for a slow one. }
+  DIAL_ANSWER_TIMEOUT_MS = 20 * 1000;
   PASSWORD_CLIPBOARD_LIFETIME_MS = 60 * 1000;
   PASSWORD_CLIPBOARD_RETRY_MS = 5 * 1000;
   SECURITY_AUDIT_MAXIMUM_BYTES = 256 * 1024;
@@ -2188,6 +2208,7 @@ begin
               the assistant when a session ends without the viewer ever having
               opened. }
             RestoreMainWindow;
+            ReturnToBeingReachable;
           end;
           if (UiEvent.SessionState = ssAwaitingPassword) and
             (PreviousState <> ssAwaitingPassword) then
@@ -2624,7 +2645,10 @@ begin
   UpdateSessionIndicator;
   MaintainAutomaticListening;
   CollectRendezvousIdentity;
+  ReportRendezvousPresence;
   DrainRendezvousPresence;
+  if (FDialDeadlineTick > 0) and (NowTick >= FDialDeadlineTick) then
+    GiveUpOnUnansweredDial;
   if (FShellStatusHoldTick > 0) and (NowTick >= FShellStatusHoldTick) then
     RestoreShellStatus;
   if (FSessionState = ssReady) and (FSessionRole = urReceiver) then
@@ -3635,6 +3659,76 @@ begin
   FShellStatusHoldTick := GetTickCount64 + SHELL_STATUS_HOLD_MS;
 end;
 
+{ Attaches to the rendezvous under this machine's own number again.
+
+  Dialling somebody replaces this connection with one attached to their
+  identity as an assistant, and it stayed that way: a machine that had called
+  once could not be called back until it was restarted. Both peers of a test
+  pair take turns, so this showed up as the second direction never connecting
+  - the technician's window sat on "Ricerca del computer in corso" while the
+  other machine, still attached as an assistant to an endpoint whose session
+  was over, was not listening at its own. }
+procedure TLetsAssistMainForm.ReturnToBeingReachable;
+begin
+  FDialDeadlineTick := 0;
+  if FDeviceId = '' then
+    Exit;
+  { Already there. The assisted machine reaches this at the end of every
+    session, and tearing down a good connection to build the same one costs a
+    gap in reachability and one more thread that would not close in time. }
+  if Assigned(FRendezvousPresence) and (FPresenceRole = rrReceiver) and
+    (FPresenceIdentity = DigitsOnly(FDeviceId)) then
+    Exit;
+  if not StartRendezvousPresence(rrReceiver, DigitsOnly(FDeviceId)) then
+    Log(llWarning, 'This machine could not attach to the rendezvous and ' +
+      'cannot be reached by its number until it does');
+end;
+
+{ Says out loud what the rendezvous connection is doing.
+
+  It said nothing at all before, which is how a dial that never reached
+  anybody produced five minutes of silence in the log and one unchanging line
+  on screen. The state is polled rather than pushed because the connection
+  lives on its own thread and nothing else about it is allowed to reach in. }
+procedure TLetsAssistMainForm.ReportRendezvousPresence;
+var
+  Failure: string;
+  State: TRendezvousPresenceState;
+begin
+  if not Assigned(FRendezvousPresence) then
+    Exit;
+  State := FRendezvousPresence.State(Failure);
+  if (State = FPresenceStateLogged) and (Failure = FPresenceFailureLogged) then
+    Exit;
+  FPresenceStateLogged := State;
+  FPresenceFailureLogged := Failure;
+  case State of
+    rpsConnecting:
+      Log(llInfo, 'Connecting to the rendezvous');
+    rpsAttached:
+      Log(llInfo, 'Attached to the rendezvous');
+    rpsWaiting:
+      Log(llWarning, 'The rendezvous connection is down and will be retried: '
+        + Failure);
+  end;
+end;
+
+{ An identity that nobody answered for.
+
+  Waiting for ever looks exactly like working, and is worse: the operator has
+  no way to tell a machine that is switched off from one that is about to
+  answer. }
+procedure TLetsAssistMainForm.GiveUpOnUnansweredDial;
+begin
+  FDialDeadlineTick := 0;
+  Log(llWarning, 'No machine answered for identity ' + FDialTarget);
+  AbandonAdmission('nobody answered');
+  FSessionRole := urNone;
+  HoldShellStatus('Nessuna risposta dal computer ' + FDialTarget +
+    ': controlla che sia acceso e che LetsAssist sia aperto');
+  ReturnToBeingReachable;
+end;
+
 { Back from the taskbar, if that is where a session left it. }
 procedure TLetsAssistMainForm.RestoreMainWindow;
 begin
@@ -3798,6 +3892,10 @@ begin
       LETSASSIST_RENDEZVOUS_URL, AIdentity, ARole, '',
       TWindowsWinHttpTransport.Create('LetsAssist/' + LETSASSIST_VERSION),
       TLetsAssistDeviceSigner.Create(FCrypto, FRendezvousSigningSecret));
+    FPresenceRole := ARole;
+    FPresenceIdentity := AIdentity;
+    FPresenceStateLogged := rpsWaiting;
+    FPresenceFailureLogged := '';
     Result := True;
   except
     on E: Exception do
@@ -3837,6 +3935,7 @@ end;
 { Drops a half-finished admission, whatever the reason. }
 procedure TLetsAssistMainForm.AbandonAdmission(const AReason: string);
 begin
+  FDialDeadlineTick := 0;
   if not Assigned(FAdmission) then
     Exit;
   if FAdmission.Step <> adsGranted then
@@ -3941,7 +4040,9 @@ begin
       begin
         { The assisted machine answered, so it is there and listening. That is
           the same moment the session used to ask at, and the earliest one at
-          which asking a person for a password means anything. }
+          which asking a person for a password means anything - and the moment
+          the clock on an unanswered dial stops. }
+        FDialDeadlineTick := 0;
         Problem := '';
         repeat
           Typed := AskTemporaryPassword(Self, string(FAdmission.PeerName),
@@ -3957,8 +4058,7 @@ begin
               holding a challenge open and saying so on its own status bar;
               going back to being reachable closes this socket, which is what
               lets it hear that nobody is asking any more. }
-            if FDeviceId <> '' then
-              StartRendezvousPresence(rrReceiver, FDeviceId);
+            ReturnToBeingReachable;
             Exit;
           end;
           Problem := 'La password non ha il formato previsto';
@@ -4188,6 +4288,11 @@ begin
         to receive it is an answer thrown away. }
       FAdmission := TAdmissionExchange.Create(FCrypto, adAssistant,
         FLocalName);
+      { Bounded. Nobody answers when the other machine is switched off, or is
+        attached somewhere else, and waiting for ever looks exactly like
+        working. }
+      FDialTarget := Target;
+      FDialDeadlineTick := GetTickCount64 + DIAL_ANSWER_TIMEOUT_MS;
       UpdateShellStatus('Ricerca del computer ' + Target + ' in corso');
     end
     else
