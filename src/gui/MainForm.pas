@@ -3684,15 +3684,28 @@ end;
   convenience rather than a failure. }
 procedure TLetsAssistMainForm.StartRendezvousIdentity(
   const ASigningSecret: TBytes);
+var
+  Secret: TBytes;
 begin
-  if Length(ASigningSecret) = 0 then
+  { Taken out of the caller's hands before anything is assigned.
+
+    A const dynamic array is an alias of the caller's variable, and one caller
+    passes the very field this procedure then sets: the recovery path, when
+    the rendezvous says it does not know this machine by the number it holds.
+    Assigning the field released the buffer the parameter still pointed at,
+    and the key handed to the signer one line later was whatever was left -
+    measured at one byte where thirty-two were expected, reported as "the
+    device signing key has the wrong length", and leaving that machine unable
+    to ask for a number at all. It was reachable by nobody until this. }
+  Secret := Copy(ASigningSecret);
+  if Length(Secret) = 0 then
     Exit;
   try
-    FRendezvousSigningSecret := Copy(ASigningSecret);
+    FRendezvousSigningSecret := Secret;
     FRendezvousIdentityTask := TRendezvousIdentityTask.Create(
       LETSASSIST_RENDEZVOUS_URL, FDeviceId,
       TWindowsWinHttpTransport.Create('LetsAssist/' + LETSASSIST_VERSION),
-      TLetsAssistDeviceSigner.Create(FCrypto, ASigningSecret));
+      TLetsAssistDeviceSigner.Create(FCrypto, Secret));
   except
     on E: Exception do
       Log(llWarning, 'The rendezvous identity could not be asked for: ' +
