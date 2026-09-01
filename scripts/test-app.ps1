@@ -10,7 +10,11 @@ $msQuicOpenSslLibrary = Join-Path $binaryRoot 'msquic-openssl.dll'
 $cryptoLibrary = Join-Path $binaryRoot 'letsassist_crypto.dll'
 $remoteSessionTest = Join-Path $binaryRoot 'RemoteSessionFormTests.exe'
 $formLayoutTest = Join-Path $binaryRoot 'FormLayoutTests.exe'
-$identityFile = Join-Path $env:LOCALAPPDATA 'LetsAssist\identity-v1.txt'
+# The file the application actually writes. This said identity-v1.txt for a
+# long time after the store moved to v2, and passed anyway on any machine that
+# still had a v1 file left over from an older build: the check read a stale
+# file and reported nothing. A machine with no history found it in one run.
+$identityFile = Join-Path $env:LOCALAPPDATA 'LetsAssist\identity-v2.txt'
 $process = $null
 
 foreach ($requiredFile in @(
@@ -108,11 +112,27 @@ try {
     if ($identityLines.Count -lt 2) {
         throw 'LetsAssist identity file is incomplete.'
     }
+    # Named, so that the next time the store changes shape this fails here
+    # rather than reading whatever happens to be on the second line. The
+    # version is deliberately not pinned: the store reads more than one.
+    if ($identityLines[0] -notmatch '^LETSASSIST-IDENTITY-\d+$') {
+        throw "LetsAssist identity file is not one: $($identityLines[0])"
+    }
     $deviceId = $identityLines[1]
     if ($deviceId -notmatch '^\d{3} \d{3} \d{3}$') {
         throw 'LetsAssist identity file contains an invalid device ID.'
     }
-    $subject = "CN=LetsAssist $deviceId"
+    # The certificate is named after the key identity on the third line, not
+    # after the nine digits on the second. Those two parted company when the
+    # rendezvous began assigning the number: a locator the server may rotate
+    # cannot name a credential that has to outlive it. This still built the
+    # subject from the number, and only ever agreed with reality on a machine
+    # old enough to predate the split.
+    $keyIdentity = $identityLines[2]
+    if ($keyIdentity -notmatch '^[0-9a-f]{32}$') {
+        throw "LetsAssist identity file contains an invalid key identity: $keyIdentity"
+    }
+    $subject = "CN=LetsAssist $keyIdentity"
     $certificates = @(Get-ChildItem Cert:\CurrentUser\My |
         Where-Object Subject -eq $subject)
     if ($certificates.Count -ne 1 -or -not $certificates[0].HasPrivateKey) {
