@@ -361,11 +361,21 @@ func la_netbird_peers(handle C.uint64_t) *C.char {
 			state.RemoteIceCandidateType == "" {
 			candidates = "none"
 		}
+		// The relay address is reported differently depending on whether it is
+		// carrying anything. NetBird keeps a relay connection alive beside a
+		// direct path, as the way back if the direct one dies, so printing its
+		// address next to a direct path reads as though the traffic were going
+		// through it. Only Relayed says that, and it is the word this line
+		// leads with.
+		relay := "standby-relay=" + relayOrNone(state.RelayServerAddress)
+		if state.Relayed {
+			relay = "via=" + relayOrNone(state.RelayServerAddress)
+		}
 		lines = append(lines, fmt.Sprintf(
-			"ip=%s status=%s path=%s candidates=%s latency-ms=%d relay=%s "+
+			"ip=%s status=%s path=%s candidates=%s latency-ms=%d %s "+
 				"tx=%d rx=%d",
 			state.IP, state.ConnStatus.String(), path, candidates,
-			state.Latency.Milliseconds(), relayOrNone(state.RelayServerAddress),
+			state.Latency.Milliseconds(), relay,
 			state.BytesTx, state.BytesRx))
 	}
 	return C.CString(strings.Join(lines, "\n"))
