@@ -823,18 +823,25 @@ end;
 
 procedure TWindowsMediaFoundationH264Decoder.Reset;
 begin
-  if Assigned(FTransform) then
-  begin
-    FTransform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-    FTransform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
-  end;
-  { Before any of it. Retiring waits for a readback that is already running
-    and turns away every one after, so that what follows cannot be pulled out
-    from under a frame the window is still holding. }
+  { Before any of it - and the flush is part of "any of it".
+
+    Retiring waits for a readback that is already running and turns away
+    every one after, so that what follows cannot be pulled out from under a
+    frame the window is still holding. The first version of this retired
+    *after* flushing the transform, and a flush is exactly what releases the
+    decoder's output textures: a readback on the window's thread got past the
+    check, and the texture it was copying from went away underneath it while
+    the decoder's own thread was still on its way to the lock. Same access
+    violation as before, a hundred bytes further into the same function. }
   if Assigned(FLifetime) then
   begin
     FLifetime.Retire;
     FLifetime := nil;
+  end;
+  if Assigned(FTransform) then
+  begin
+    FTransform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+    FTransform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
   end;
   FTransform := nil;
   FDeviceManager := nil;
