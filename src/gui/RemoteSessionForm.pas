@@ -13,6 +13,7 @@ uses
   IntfGraphics,
   LetsAssistCursorProtocol,
   LetsAssistStrings,
+  LetsAssistTheme,
   LetsAssistVideoDecoderIntf,
   StdCtrls,
   SysUtils,
@@ -619,7 +620,7 @@ begin
   FStatusBar.Align := alBottom;
   FStatusBar.Height := 30;
   FStatusBar.BevelOuter := bvNone;
-  FStatusBar.Color := clBtnFace;
+  FStatusBar.Color := THEME_CHROME;
   FStatusBar.ParentColor := False;
   LabelSessionState.Parent := FStatusBar;
   LabelSessionState.Align := alClient;
@@ -629,7 +630,7 @@ begin
   FOverlay.Parent := PanelVideo;
   FOverlay.Height := OVERLAY_HEIGHT;
   FOverlay.BevelOuter := bvNone;
-  FOverlay.Color := clWindow;
+  FOverlay.Color := THEME_SURFACE;
   FOverlay.ParentColor := False;
   FOverlay.Anchors := [akTop];
 
@@ -665,6 +666,10 @@ begin
   FOverlayVisible := True;
   SetOverlayVisible(True);
   PositionOverlay;
+  { The video panel keeps its own black: a remote screen is what this window
+    is for, and anything painted around it should disappear beside it. }
+  ApplyTheme(Self);
+  PanelVideo.Color := clBlack;
 end;
 
 procedure TRemoteSessionForm.PositionOverlay;

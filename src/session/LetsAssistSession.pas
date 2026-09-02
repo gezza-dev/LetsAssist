@@ -818,7 +818,11 @@ end;
 function TSessionController.SendLogLines(const ALines: UTF8String): Boolean;
 begin
   Result := False;
-  if (FState <> ssReady) or (Length(ALines) = 0) then
+  { Also while disconnecting. The last thing an assisted machine has to say is
+    written in the moments around a session closing, and the stream is usually
+    still good for one more batch; if it is not, the attempt costs nothing,
+    because every one of those lines is already in the local file. }
+  if not (FState in [ssReady, ssDisconnecting]) or (Length(ALines) = 0) then
     Exit;
   try
     FTransport.Send(EncodeLogLines(ALines));

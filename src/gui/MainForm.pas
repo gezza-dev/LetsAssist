@@ -42,6 +42,7 @@ uses
   LetsAssistLog,
   LetsAssistLogMerge,
   LetsAssistLogShare,
+  LetsAssistTheme,
   LetsAssistDeviceSigner,
   LetsAssistRendezvousClient,
   LetsAssistRendezvousIdentity,
@@ -520,6 +521,7 @@ type
     procedure SessionLogLinesReceived(const ALines: UTF8String);
     procedure AppendPeerLog(const AText: UTF8String);
     procedure SendPendingLogLines;
+    procedure FlushPendingLogLines;
     procedure WriteMergedLog;
     procedure SessionRemoteCursorStateReceived(
       const AState: TRemoteCursorState);
@@ -570,6 +572,9 @@ const
     somehow produced more than this has a problem the merged file will not
     help with. }
   PEER_LINE_LIMIT = 50000;
+  { How many batches the closing flush may send before giving up. A peer that
+    has stopped reading must not be able to hold this machine at a teardown. }
+  LOG_FLUSH_BATCH_LIMIT = 8;
   PASSWORD_CLIPBOARD_LIFETIME_MS = 60 * 1000;
   PASSWORD_CLIPBOARD_RETRY_MS = 5 * 1000;
   SECURITY_AUDIT_MAXIMUM_BYTES = 256 * 1024;
@@ -2454,6 +2459,34 @@ end;
   burst, is spread out instead of arriving in front of a video frame. The
   assisted machine's uplink is the one that has been measured at two megabits
   and is carrying the screen. }
+{ Everything left in the queue, at once, while there is still a stream to put
+  it on.
+
+  A session closing is exactly when the assisted machine has something worth
+  saying, and the one-batch-a-second rate that keeps the log out of the
+  screen's way would leave the last second of it behind. Bounded, because a
+  peer that has stopped reading must not be able to hold this machine here. }
+procedure TLetsAssistMainForm.FlushPendingLogLines;
+var
+  Batch: UTF8String;
+  Sent: Integer;
+begin
+  if not Assigned(FLogShare) or not Assigned(FSession) then
+    Exit;
+  if FSessionRole <> urReceiver then
+    Exit;
+  for Sent := 1 to LOG_FLUSH_BATCH_LIMIT do
+  begin
+    Batch := FLogShare.TakeBatch(LETSASSIST_MAX_LOG_BATCH_SIZE - 64);
+    if Batch = '' then
+      Exit;
+    Batch := UTF8String(LOG_BATCH_TIME_PREFIX +
+      FormatDateTime(LOG_TIMESTAMP_FORMAT, Now)) + #10 + Batch;
+    if not FSession.SendLogLines(Batch) then
+      Exit;
+  end;
+end;
+
 procedure TLetsAssistMainForm.SendPendingLogLines;
 var
   Batch: UTF8String;
@@ -2529,6 +2562,11 @@ begin
         begin
           PreviousState := FSessionState;
           WasReady := PreviousState = ssReady;
+          { A session that has begun to close is the assisted machine's last
+            chance to say anything: what it writes after this stays in its own
+            file, because the stream that would have carried it is gone. }
+          if WasReady and (UiEvent.SessionState = ssDisconnecting) then
+            FlushPendingLogLines;
           if Assigned(FSession) and (FSessionRole = urReceiver) then
           begin
             AuthenticationFailureCount := FSession.AuthenticationFailureCount;
@@ -3771,14 +3809,14 @@ begin
   Position := poScreenCenter;
   ClientWidth := SHELL_WIDTH;
   ClientHeight := SHELL_HEIGHT;
-  Color := clWindow;
+  Color := THEME_WINDOW;
 
   Header := TPanel.Create(Self);
   Header.Parent := Self;
   Header.Align := alTop;
   Header.Height := HEADER_HEIGHT;
   Header.BevelOuter := bvNone;
-  Header.Color := clWindow;
+  Header.Color := THEME_CHROME;
   Header.ParentColor := False;
 
   { Aligned rather than placed.
@@ -3809,7 +3847,7 @@ begin
   StatusBar.Align := alBottom;
   StatusBar.Height := STATUS_HEIGHT;
   StatusBar.BevelOuter := bvNone;
-  StatusBar.Color := clBtnFace;
+  StatusBar.Color := THEME_CHROME;
   StatusBar.ParentColor := False;
 
   FShellStatusLabel := TLabel.Create(Self);
@@ -3826,7 +3864,7 @@ begin
   FHomePanel.Parent := Self;
   FHomePanel.Align := alClient;
   FHomePanel.BevelOuter := bvNone;
-  FHomePanel.Color := clWindow;
+  FHomePanel.Color := THEME_SURFACE;
   FHomePanel.ParentColor := False;
 
   FSettings := TLetsAssistSettingsPanel.Create(Self);
@@ -3892,7 +3930,7 @@ begin
   FCopyBothLabel := TLabel.Create(Self);
   FCopyBothLabel.Parent := FHomePanel;
   FCopyBothLabel.Caption := StrCopyIdAndPassword;
-  FCopyBothLabel.Font.Color := clHighlight;
+  FCopyBothLabel.Font.Color := THEME_LINK;
   FCopyBothLabel.Font.Style := [fsUnderline];
   FCopyBothLabel.Cursor := crHandPoint;
   FCopyBothLabel.Left := LeftX;
@@ -3929,6 +3967,14 @@ begin
   FConnectButton.Font.Height := BUTTON_FONT;
   FConnectButton.Default := True;
   FConnectButton.OnClick := @ConnectClicked;
+
+  { Painted last, so that everything built above is reached and nothing added
+    later is left pale. }
+  ApplyTheme(Self);
+  { The two things a person actually reads off this screen, given the one
+    colour that stands out from ordinary text. }
+  FMyIdEdit.Font.Color := THEME_PROMINENT;
+  FMyPasswordEdit.Font.Color := THEME_PROMINENT;
 end;
 
 { The bench controls are moved, not rebuilt. The main form still owns them and

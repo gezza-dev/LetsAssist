@@ -9,6 +9,7 @@ uses
   Controls,
   LetsAssistCrypto,
   LetsAssistStrings,
+  LetsAssistTheme,
   Forms,
   Graphics,
   StdCtrls,
@@ -125,6 +126,7 @@ begin
 
   ActiveControl := FPasswordEdit;
   PasswordChanged(nil);
+  ApplyTheme(Self);
 end;
 
 function TPasswordPromptForm.Password: string;

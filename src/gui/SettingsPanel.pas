@@ -11,6 +11,7 @@ uses
   Forms,
   Graphics,
   LetsAssistStrings,
+  LetsAssistTheme,
   StdCtrls,
   SysUtils,
   WindowsNetBirdSettings;
@@ -136,7 +137,7 @@ constructor TLetsAssistSettingsPanel.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   BevelOuter := bvNone;
-  Color := clWindow;
+  Color := THEME_SURFACE;
   ParentColor := False;
   Visible := False;
 
@@ -158,7 +159,7 @@ begin
   FContent.Parent := Self;
   FContent.Align := alClient;
   FContent.BevelOuter := bvNone;
-  FContent.Color := clWindow;
+  FContent.Color := THEME_SURFACE;
   FContent.ParentColor := False;
 
   BuildFooter;
@@ -181,6 +182,7 @@ begin
   BuildNetworkPage;
   BuildDiagnosticsPage;
   FMenu.ItemIndex := 0;
+  ApplyTheme(Self);
 end;
 
 destructor TLetsAssistSettingsPanel.Destroy;
@@ -259,7 +261,7 @@ begin
     buttons. }
   FFooter.AutoSize := True;
   FFooter.BevelOuter := bvNone;
-  FFooter.Color := clWindow;
+  FFooter.Color := THEME_SURFACE;
   FFooter.ParentColor := False;
 
   Rule := TShape.Create(Self);

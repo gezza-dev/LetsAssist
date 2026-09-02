@@ -265,7 +265,6 @@ function FormatMergedLog(const ALines: TMergedLogLines): string;
 var
   Builder: TStringList;
   Index: Integer;
-  Own: string;
   Rest: string;
   Tag: string;
 begin
@@ -287,24 +286,20 @@ begin
       { The head of the line is the time the file is ordered by, so that
         reading down the file is reading forward in time. A file whose
         timestamps ran backwards would be read as broken however carefully the
-        header explained it - which is what the first version of this looked
-        like against a real session.
+        header explained it.
 
-        Where that is not what the machine's own clock said, its own reading
-        follows the tag in brackets and nothing is lost: the correction is
-        visible on the line it was applied to, and the original is still
-        there to be found. }
-      Own := '';
-      if ALines[Index].HasOwnTime and
-        (ALines[Index].Ordered <> ALines[Index].Written) then
-        Own := ' [own ' + FormatDateTime('hh:nn:ss.zzz',
-          ALines[Index].Written) + ']';
+        Only that time is shown. An earlier version put the machine's own
+        reading beside it, which was honest and unreadable: it appeared on the
+        assisted lines and not on the assistant's, so every column in the file
+        moved from one line to the next. Nothing is lost by dropping it - the
+        header states the offset that was applied, and the machine's own file
+        sits beside this one with every original in it. }
       if ALines[Index].Ordered > 0 then
         Builder.Add(FormatDateTime(LOG_TIMESTAMP_FORMAT,
-          ALines[Index].Ordered) + ' ' + Tag + Own + Rest)
+          ALines[Index].Ordered) + ' ' + Tag + Rest)
       else
         Builder.Add(StringOfChar(' ', LOG_TIMESTAMP_LENGTH) + ' ' + Tag +
-          Own + Rest);
+          Rest);
     end;
     Result := Builder.Text;
   finally

@@ -10,6 +10,7 @@ uses
   ExtCtrls,
   Forms,
   LetsAssistStrings,
+  LetsAssistTheme,
   StdCtrls,
   SysUtils;
 
@@ -58,6 +59,7 @@ begin
     about that in a way a clipped layout is not. }
   FHost.HorzScrollBar.Visible := True;
   FHost.VertScrollBar.Visible := True;
+  ApplyTheme(Self);
 end;
 
 function TLetsAssistDiagnosticsForm.Adopt(AControl: TControl;

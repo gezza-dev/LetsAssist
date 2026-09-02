@@ -122,9 +122,6 @@ begin
   Check(PositionOf(Text, 'arrived and opened') <
     PositionOf(Text, 'credential was sent'),
     'The uncorrected merge did not reproduce the fault this exists to fix');
-  { With no correction there is nothing to show twice. }
-  Check(Pos('[own ', Text) = 0,
-    'An uncorrected line was annotated with its own time');
 
   { Corrected by the measured offset, cause comes first. }
   Merged := MergeLogs(Assistant, Assisted, 1250);
@@ -137,10 +134,13 @@ begin
     'The corrected order put the whole peer log at the end');
 
   { The head of the line is what the file is ordered by, so reading down it
-    is reading forward in time; what the peer's own clock said follows the
-    tag, so the correction is visible and nothing is lost. }
-  Check(Pos('2026-09-02 19:46:44.430 [ASSISTED]  [own 19:46:43.180]', Text) > 0,
-    'The corrected line does not carry both times: ' + Text);
+    is reading forward in time. Only that time is shown: the offset is in the
+    header and the machine's own file has every original, and a column that
+    appeared on one machine's lines and not the other's made every line in
+    the file start somewhere different. }
+  Check(Pos('2026-09-02 19:46:44.430 [ASSISTED]  [INFO] A network credential',
+    Text) > 0, 'The corrected line does not read cleanly: ' + Text);
+  Check(Pos('[own ', Text) = 0, 'The line still carries a second time');
   Check(Pos('2026-09-02 19:46:44.427 [ASSISTANT] ', Text) > 0,
     'The assistant line lost its shape');
   WriteLn('Cause before effect: OK');
