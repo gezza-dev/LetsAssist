@@ -255,15 +255,69 @@ var
   Rule: TJSONObject;
   Rules: TJSONData;
 begin
-  { Already there: left exactly as it is. Somebody may have edited it. }
+  { Shaped by somebody who meant it - it runs between other groups - so it is
+    left exactly as it is, whatever it shares with this one but the name. }
   Http := TStandInHttp.Create;
-  Http.Reply(200, '[{"id":"p1","name":"letsassist","enabled":true,' +
-    '"rules":[]}]');
+  Http.Reply(200, '[{"id":"p1","name":"letsassist","enabled":true,"rules":[' +
+    '{"id":"r1","name":"letsassist","enabled":true,"action":"accept",' +
+    '"bidirectional":false,"sources":[{"id":"other","name":"Servers"}],' +
+    '"destinations":[{"id":"g8","name":"letsassist-assisted"}]}]}]');
   Api := TNetBirdApi.Create(Http, '', 'nbp_secret');
   try
     Check(Api.EnsurePolicy('letsassist', 'g7', 'g8'),
       'An existing policy was reported as a failure: ' + Api.LastError);
-    Check(Http.CallCount = 1, 'An existing policy was written over');
+    Check(Http.CallCount = 1, 'Somebody else''s rule was written over');
+    Check(not Api.LastPolicyCorrected, 'Somebody else''s rule was corrected');
+  finally
+    Api.Free;
+  end;
+
+  { Already right: read and left alone. }
+  Http := TStandInHttp.Create;
+  Http.Reply(200, '[{"id":"p1","name":"letsassist","enabled":true,"rules":[' +
+    '{"id":"r1","name":"letsassist","enabled":true,"action":"accept",' +
+    '"bidirectional":false,"sources":[{"id":"g7","name":"tech"}],' +
+    '"destinations":[{"id":"g8","name":"assisted"}]}]}]');
+  Api := TNetBirdApi.Create(Http, '', 'nbp_secret');
+  try
+    Check(Api.EnsurePolicy('letsassist', 'g7', 'g8'),
+      'A correct policy was reported as a failure: ' + Api.LastError);
+    Check(Http.CallCount = 1, 'A correct policy was written again');
+    Check(not Api.LastPolicyCorrected, 'A correct policy was called wrong');
+  finally
+    Api.Free;
+  end;
+
+  { Between these same two groups and pointing the wrong way. This is what
+    0.3.146 wrote into a real account: a rule that names the assisted group,
+    looks like a restriction, and lets the assisted machine call the
+    technician while forbidding the call the session actually makes. It is
+    turned round rather than left, because it is this application's own. }
+  Http := TStandInHttp.Create;
+  Http.Reply(200, '[{"id":"p1","name":"letsassist","enabled":true,"rules":[' +
+    '{"id":"r1","name":"letsassist","enabled":true,"action":"accept",' +
+    '"bidirectional":false,"sources":[{"id":"g8","name":"assisted"}],' +
+    '"destinations":[{"id":"g7","name":"tech"}]}]}]');
+  Http.Reply(200, '{"id":"p1","name":"letsassist"}');
+  Api := TNetBirdApi.Create(Http, '', 'nbp_secret');
+  try
+    Check(Api.EnsurePolicy('letsassist', 'g7', 'g8'),
+      'A backwards policy was not corrected: ' + Api.LastError);
+    Check(Api.LastPolicyCorrected, 'A backwards policy was left as it was');
+    Check(Http.Call(1).Method = 'PUT', 'A policy was corrected with ' +
+      Http.Call(1).Method);
+    Check(Http.Call(1).Url = 'https://api.netbird.io/api/policies/p1',
+      'A policy was corrected at ' + Http.Call(1).Url);
+    Body := BodyObject(Http.Call(1).Body);
+    try
+      Rule := TJSONObject(TJSONArray(Body.Find('rules')).Items[0]);
+      Check(TJSONArray(Rule.Find('sources')).Items[0].AsString = 'g7',
+        'The corrected rule still does not come from the technician group');
+      Check(TJSONArray(Rule.Find('destinations')).Items[0].AsString = 'g8',
+        'The corrected rule still does not go to the assisted group');
+    finally
+      Body.Free;
+    end;
   finally
     Api.Free;
   end;
@@ -283,17 +337,20 @@ begin
         'The policy was created without exactly one rule');
       Rule := TJSONObject(TJSONArray(Rules).Items[0]);
       Check(Rule.Get('action', '') = 'accept', 'The rule does not accept');
-      { The whole point of the rule. Bidirectional would let an assisted
-        machine start a conversation with the technician's, which is the
-        thing this is meant to prevent. }
+      { The whole point of the rule. Bidirectional would let the assisted
+        machine open connections to the technician's, which is what this is
+        meant to prevent; the video coming back needs no rule of its own,
+        because NetBird's filter keeps connection state. }
       Check(not Rule.Get('bidirectional', True),
         'The rule was created in both directions');
+      { And this way round. The technician dials the assisted machine: a rule
+        the other way would forbid the only connection a session makes. }
       Check((Rule.Find('sources') is TJSONArray) and
         (TJSONArray(Rule.Find('sources')).Items[0].AsString = 'g7'),
-        'The rule does not come from the assisted group');
+        'The rule does not come from the technician group');
       Check((Rule.Find('destinations') is TJSONArray) and
         (TJSONArray(Rule.Find('destinations')).Items[0].AsString = 'g8'),
-        'The rule does not go to the technician group');
+        'The rule does not go to the assisted group');
     finally
       Body.Free;
     end;

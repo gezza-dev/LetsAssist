@@ -70,6 +70,7 @@ type
     FHttp: IHttpClient;
     FLastError: string;
     FLastKeyId: string;
+    FLastPolicyCorrected: Boolean;
     FToken: string;
     function Headers(AWithBody: Boolean): string;
     function Call(const AMethod, APath: string; const ABody: UTF8String;
@@ -93,9 +94,12 @@ type
     { A group's id, created if it was not there. }
     function EnsureGroup(const AName: string; out AGroupId: string): Boolean;
     { A one-way rule: machines in the source group may reach machines in the
-      destination group, and not the other way about. Left alone if a policy
-      of this name already exists, because it may have been edited on
-      purpose. }
+      destination group, and not the other way about.
+
+      An existing policy of this name is corrected if it points between these
+      same two groups the wrong way, and left exactly as it is if it mentions
+      anything else - somebody who has shaped a rule of their own around these
+      groups meant it. LastPolicyCorrected says which happened. }
     function EnsurePolicy(const AName, ASourceGroupId,
       ADestinationGroupId: string): Boolean;
     { One use, ephemeral, and gone in a quarter of an hour. }
@@ -112,6 +116,8 @@ type
     { The identifier of the key made by the last successful mint, which is
       what it takes to remove it again. }
     property LastKeyId: string read FLastKeyId;
+    { Whether the last EnsurePolicy had to turn an existing rule around. }
+    property LastPolicyCorrected: Boolean read FLastPolicyCorrected;
   end;
 
 { The API lives beside the management server, and at NetBird's own address
@@ -334,22 +340,80 @@ begin
   end;
 end;
 
-function TNetBirdApi.EnsurePolicy(const AName, ASourceGroupId,
-  ADestinationGroupId: string): Boolean;
+{ The body of the rule, which is the same whether it is being created or put
+  right. }
+function BuildPolicyBody(const AName, ASourceGroupId,
+  ADestinationGroupId: string): UTF8String;
 var
-  Body: UTF8String;
   Destinations: TJSONArray;
-  Document: TJSONData;
-  Index: Integer;
   Request: TJSONObject;
-  Response: UTF8String;
   Rule: TJSONObject;
   Rules: TJSONArray;
   Sources: TJSONArray;
+begin
+  Rule := TJSONObject.Create;
+  Sources := TJSONArray.Create;
+  Sources.Add(ASourceGroupId);
+  Destinations := TJSONArray.Create;
+  Destinations.Add(ADestinationGroupId);
+  Rule.Add('name', AName);
+  Rule.Add('enabled', True);
+  Rule.Add('action', 'accept');
+  Rule.Add('protocol', 'all');
+  { One way, and this way round: the technician calls the assisted machine,
+    and the assisted machine may not call anything.
+
+    NetBird's userspace filter keeps connection state - a UDP flow it has seen
+    going out is let back in for thirty idle seconds - so the video coming
+    back needs no rule of its own. A rule pointing the other way would let the
+    assisted machine open connections to the technician's and would not let
+    the technician open one at all. }
+  Rule.Add('bidirectional', False);
+  Rule.Add('sources', Sources);
+  Rule.Add('destinations', Destinations);
+  Rules := TJSONArray.Create;
+  Rules.Add(Rule);
+  Request := TJSONObject.Create;
+  try
+    Request.Add('name', AName);
+    Request.Add('description', 'Created by LetsAssist');
+    Request.Add('enabled', True);
+    Request.Add('rules', Rules);
+    Result := UTF8String(Request.AsJSON);
+  finally
+    Request.Free;
+  end;
+end;
+
+{ The single group named by one end of a rule, as an answer writes it: an
+  array of objects with an id. Empty unless there is exactly one. }
+function LoneGroupId(APart: TJSONData): string;
+begin
+  Result := '';
+  if not (APart is TJSONArray) or (TJSONArray(APart).Count <> 1) then
+    Exit;
+  if TJSONArray(APart).Items[0] is TJSONObject then
+    Result := TJSONObject(TJSONArray(APart).Items[0]).Get('id', '');
+end;
+
+function TNetBirdApi.EnsurePolicy(const AName, ASourceGroupId,
+  ADestinationGroupId: string): Boolean;
+var
+  Destination: string;
+  Document: TJSONData;
+  Existing: TJSONObject;
+  Index: Integer;
+  PolicyId: string;
+  Response: UTF8String;
+  Rule: TJSONObject;
+  Rules: TJSONData;
+  Source: string;
   Status: Integer;
 begin
   Result := False;
   FLastError := '';
+  FLastPolicyCorrected := False;
+  PolicyId := '';
   Status := Call('GET', '/api/policies', '', Response);
   if Status <> 200 then
     Exit(FailedCall('list the policies', Status, Response));
@@ -367,46 +431,65 @@ begin
     end;
     if Document is TJSONArray then
       for Index := 0 to TJSONArray(Document).Count - 1 do
-        if (TJSONArray(Document).Items[Index] is TJSONObject) and
-          (TJSONObject(TJSONArray(Document).Items[Index]).Get('name', '') =
-          AName) then
+      begin
+        if not (TJSONArray(Document).Items[Index] is TJSONObject) then
+          Continue;
+        Existing := TJSONObject(TJSONArray(Document).Items[Index]);
+        if Existing.Get('name', '') <> AName then
+          Continue;
+        PolicyId := Existing.Get('id', '');
+        Rules := Existing.Find('rules');
+        if not (Rules is TJSONArray) or (TJSONArray(Rules).Count <> 1) or
+          not (TJSONArray(Rules).Items[0] is TJSONObject) then
         begin
-          { Already there, and possibly edited on purpose. Leaving it alone is
-            the only safe thing to do with somebody else's rule. }
+          { More than one rule, or none: shaped by somebody who meant it. }
           Result := True;
           Exit;
         end;
+        Rule := TJSONObject(TJSONArray(Rules).Items[0]);
+        Source := LoneGroupId(Rule.Find('sources'));
+        Destination := LoneGroupId(Rule.Find('destinations'));
+        if (Source = ASourceGroupId) and
+          (Destination = ADestinationGroupId) and
+          not Rule.Get('bidirectional', False) and
+          Rule.Get('enabled', False) then
+        begin
+          { Already right. }
+          Result := True;
+          Exit;
+        end;
+        if not (((Source = ADestinationGroupId) and
+          (Destination = ASourceGroupId)) or
+          ((Source = ASourceGroupId) and
+          (Destination = ADestinationGroupId))) then
+        begin
+          { It runs between other groups than these two, so it is not this
+            application's rule however it came to share the name. }
+          Result := True;
+          Exit;
+        end;
+        Break;
+      end;
   finally
     Document.Free;
   end;
 
-  Rule := TJSONObject.Create;
-  Sources := TJSONArray.Create;
-  Sources.Add(ASourceGroupId);
-  Destinations := TJSONArray.Create;
-  Destinations.Add(ADestinationGroupId);
-  Rule.Add('name', AName);
-  Rule.Add('enabled', True);
-  Rule.Add('action', 'accept');
-  Rule.Add('protocol', 'all');
-  { One way. An assisted machine may be reached by the technician and may
-    answer; it has no business starting a conversation with anything else. }
-  Rule.Add('bidirectional', False);
-  Rule.Add('sources', Sources);
-  Rule.Add('destinations', Destinations);
-  Rules := TJSONArray.Create;
-  Rules.Add(Rule);
-  Request := TJSONObject.Create;
-  try
-    Request.Add('name', AName);
-    Request.Add('description', 'Created by LetsAssist');
-    Request.Add('enabled', True);
-    Request.Add('rules', Rules);
-    Body := UTF8String(Request.AsJSON);
-  finally
-    Request.Free;
+  if PolicyId <> '' then
+  begin
+    { Between these two groups and pointing the wrong way, or disabled, or
+      both ways. Put right, because a rule that names the assisted group and
+      does not restrain it is worse than no rule: it looks like a restriction
+      and is not one. }
+    Status := Call('PUT', '/api/policies/' + PolicyId,
+      BuildPolicyBody(AName, ASourceGroupId, ADestinationGroupId), Response);
+    if (Status <> 200) and (Status <> 201) then
+      Exit(FailedCall('correct the policy ' + AName, Status, Response));
+    FLastPolicyCorrected := True;
+    Exit(True);
   end;
-  Status := Call('POST', '/api/policies', Body, Response);
+
+  Status := Call('POST', '/api/policies',
+    BuildPolicyBody(AName, ASourceGroupId, ADestinationGroupId), Response);
   if (Status <> 200) and (Status <> 201) then
     Exit(FailedCall('create the policy ' + AName, Status, Response));
   Result := True;

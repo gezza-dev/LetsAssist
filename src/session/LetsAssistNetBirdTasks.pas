@@ -69,6 +69,7 @@ type
     buy is the session it was already part of. }
   TNetBirdMintTask = class(TThread)
   private
+    FCorrectedPolicy: Boolean;
     FBaseUrl: string;
     FFailure: string;
     FHttp: IHttpClient;
@@ -250,15 +251,17 @@ begin
       Conclude(ntFailed, Api.LastError);
       Exit;
     end;
-    { One way, from the assisted machine to the technician's. It is written
-      before any key is minted, so that no peer is ever registered into a
-      group the rules do not mention yet. }
-    if not Api.EnsurePolicy('letsassist', AssistedGroup,
-      TechnicianGroup) then
+    { One way, from the technician's machine to the assisted one - the
+      direction the session is actually opened in. Written before any key is
+      minted, so that no peer is ever registered into a group the rules do not
+      mention yet. }
+    if not Api.EnsurePolicy('letsassist', TechnicianGroup,
+      AssistedGroup) then
     begin
       Conclude(ntFailed, Api.LastError);
       Exit;
     end;
+    FCorrectedPolicy := Api.LastPolicyCorrected;
     if not Api.CreateSessionSetupKey(FSessionName + ' (tecnico)',
       TechnicianGroup, Keys.TechnicianKey) then
     begin
@@ -279,10 +282,18 @@ begin
     try
       FKeys := Keys;
       FState := ntDone;
+      if FCorrectedPolicy then
+        FNotice := 'the letsassist rule ran the wrong way and was turned ' +
+          'round: it now allows the technician to reach the assisted ' +
+          'machine, which is the direction a session is opened in';
       if Finding.Found then
-        FNotice := 'the account rule "' + Finding.PolicyName + '" still ' +
-          'lets every device reach every other, so the group this session ' +
-          'was put in does not narrow anything until it is turned off';
+      begin
+        if FNotice <> '' then
+          FNotice := FNotice + '; ';
+        FNotice := FNotice + 'the account rule "' + Finding.PolicyName +
+          '" still lets every device reach every other, so the group this ' +
+          'session was put in does not narrow anything until it is turned off';
+      end;
     finally
       LeaveCriticalSection(FLock);
     end;
