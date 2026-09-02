@@ -132,10 +132,21 @@ var
 begin
   if FFileName = '' then
     Exit;
-  Line := UTF8String(FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', Now) + ' [' +
-    LevelName(ALevel) + '] ' + AMessage + LineEnding);
   EnterCriticalSection(FLock);
   try
+    { Stamped here rather than before the lock, so the times in the file run
+      the same way the lines do.
+
+      Taken outside it, two threads can read the clock in one order and reach
+      the file in the other, and the file then holds a line dated two
+      milliseconds before the line above it. That is invisible until somebody
+      merges this file with another machine's and sorts by time - and then it
+      is a line in the wrong place, in a file whose whole purpose is to say
+      what happened in what order. The cost is that a line is dated when it
+      was written down rather than when it happened, later by however long the
+      lock was held; the gain is that the dates and the order agree. }
+    Line := UTF8String(FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', Now) + ' [' +
+      LevelName(ALevel) + '] ' + AMessage + LineEnding);
     try
       { Opened and closed per line rather than held open: the handle is then
         never in a half-written state when the process is killed, and the file

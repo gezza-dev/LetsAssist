@@ -2235,6 +2235,20 @@ procedure TLetsAssistMainForm.SessionStateChanged(AState: TSessionState;
 var
   UiEvent: TUiEvent;
 begin
+  { The one thing that cannot wait for the window.
+
+    Everything else here is queued and drained by the timer, which is right:
+    the window must not be touched from this thread. But the last batch of the
+    log has to go while there is still a stream to put it on, and a session
+    closing takes tens of milliseconds - less than the timer's own period. The
+    first version queued it, the flush ran after the teardown, and a second
+    and a half of the assisted machine's last words stayed on the assisted
+    machine.
+
+    Nothing here touches the window: the queue of lines has a lock of its own,
+    and sending is what this thread does anyway. }
+  if (AState = ssDisconnecting) and (FSessionRole = urReceiver) then
+    FlushPendingLogLines;
   UiEvent := TUiEvent.Create;
   UiEvent.EventKind := uekState;
   UiEvent.SessionState := AState;
