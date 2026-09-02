@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define LA_CRYPTO_ABI_VERSION 3u
+#define LA_CRYPTO_ABI_VERSION 4u
 #define LA_CRYPTO_SESSION_KEY_SIZE 64u
 
 enum la_crypto_status {
@@ -124,6 +124,44 @@ LA_CRYPTO_API int32_t la_ed25519_verify(const uint8_t *public_key,
                                         size_t message_length,
                                         const uint8_t *signature,
                                         size_t signature_length);
+
+/*
+ * Sealed envelopes, for what has to cross a channel nobody trusts once the
+ * two peers share a key: the network credential that puts the assisted
+ * machine inside the technician's private network travels this way.
+ *
+ * la_derive_key turns shared material - the 64-byte OPAQUE session key - into
+ * a 32-byte key for one named purpose, so the same session never yields the
+ * same key for two purposes. la_seal writes the nonce in front of the
+ * ciphertext and tag; la_open expects it there, and answers
+ * LA_CRYPTO_AUTH_FAILED for an envelope sealed under another key or other
+ * associated data, or changed by one byte.
+ */
+#define LA_SEAL_KEY_SIZE 32u
+#define LA_SEAL_NONCE_SIZE 24u
+#define LA_SEAL_TAG_SIZE 16u
+
+LA_CRYPTO_API int32_t la_derive_key(const uint8_t *material,
+                                    size_t material_length,
+                                    const uint8_t *label,
+                                    size_t label_length,
+                                    struct la_crypto_buffer *output);
+
+LA_CRYPTO_API int32_t la_seal(const uint8_t *key,
+                              size_t key_length,
+                              const uint8_t *associated,
+                              size_t associated_length,
+                              const uint8_t *plaintext,
+                              size_t plaintext_length,
+                              struct la_crypto_buffer *output);
+
+LA_CRYPTO_API int32_t la_open(const uint8_t *key,
+                              size_t key_length,
+                              const uint8_t *associated,
+                              size_t associated_length,
+                              const uint8_t *sealed,
+                              size_t sealed_length,
+                              struct la_crypto_buffer *output);
 
 LA_CRYPTO_API void la_crypto_buffer_free(struct la_crypto_buffer *buffer);
 

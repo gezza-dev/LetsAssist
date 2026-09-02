@@ -87,6 +87,82 @@ cleanup:
     return result;
 }
 
+/*
+ * A credential sealed on one machine opens on the other under the same key
+ * and associated data, and under nothing else. Run from C because the
+ * envelope's shape - nonce, ciphertext, tag - is part of the ABI, and a
+ * Pascal binding that agreed with itself would prove nothing about it.
+ */
+static int run_sealing(void)
+{
+    static const uint8_t material[] = "sixty-four bytes of opaque session key stand in for by this";
+    static const uint8_t label[] = "netbird credential";
+    static const uint8_t other_label[] = "something else";
+    static const uint8_t aad[] = "assistant-to-receiver";
+    static const uint8_t other_aad[] = "receiver-to-assistant";
+    static const uint8_t secret[] = "61EA4C2B-9988-4A8B-9F81-09219D80D8D2";
+    struct la_crypto_buffer key = {0};
+    struct la_crypto_buffer other_key = {0};
+    struct la_crypto_buffer sealed = {0};
+    struct la_crypto_buffer again = {0};
+    struct la_crypto_buffer opened = {0};
+    int32_t status;
+    int result = 0;
+
+    status = la_derive_key(material, sizeof(material) - 1, label, sizeof(label) - 1, &key);
+    CHECK(status == LA_CRYPTO_OK && key.length == LA_SEAL_KEY_SIZE, "key derivation failed");
+    status = la_derive_key(material, sizeof(material) - 1, other_label,
+        sizeof(other_label) - 1, &other_key);
+    CHECK(status == LA_CRYPTO_OK && other_key.length == LA_SEAL_KEY_SIZE,
+        "second key derivation failed");
+    CHECK(memcmp(key.data, other_key.data, key.length) != 0,
+        "two labels derived the same key");
+
+    status = la_seal(key.data, key.length, aad, sizeof(aad) - 1, secret,
+        sizeof(secret) - 1, &sealed);
+    CHECK(status == LA_CRYPTO_OK, "sealing failed");
+    CHECK(sealed.length == LA_SEAL_NONCE_SIZE + (sizeof(secret) - 1) + LA_SEAL_TAG_SIZE,
+        "sealed envelope has an unexpected length");
+
+    status = la_seal(key.data, key.length, aad, sizeof(aad) - 1, secret,
+        sizeof(secret) - 1, &again);
+    CHECK(status == LA_CRYPTO_OK, "second sealing failed");
+    CHECK(memcmp(sealed.data, again.data, LA_SEAL_NONCE_SIZE) != 0,
+        "two envelopes shared a nonce");
+
+    status = la_open(key.data, key.length, aad, sizeof(aad) - 1, sealed.data,
+        sealed.length, &opened);
+    CHECK(status == LA_CRYPTO_OK, "opening failed");
+    CHECK(opened.length == sizeof(secret) - 1 &&
+        memcmp(opened.data, secret, opened.length) == 0,
+        "the envelope did not open to what was sealed");
+    la_crypto_buffer_free(&opened);
+
+    status = la_open(other_key.data, other_key.length, aad, sizeof(aad) - 1,
+        sealed.data, sealed.length, &opened);
+    CHECK(status == LA_CRYPTO_AUTH_FAILED && opened.data == NULL,
+        "another key opened the envelope");
+
+    status = la_open(key.data, key.length, other_aad, sizeof(other_aad) - 1,
+        sealed.data, sealed.length, &opened);
+    CHECK(status == LA_CRYPTO_AUTH_FAILED && opened.data == NULL,
+        "other associated data opened the envelope");
+
+    sealed.data[LA_SEAL_NONCE_SIZE] ^= 1;
+    status = la_open(key.data, key.length, aad, sizeof(aad) - 1, sealed.data,
+        sealed.length, &opened);
+    CHECK(status == LA_CRYPTO_AUTH_FAILED && opened.data == NULL,
+        "a changed envelope opened");
+
+cleanup:
+    la_crypto_buffer_free(&opened);
+    la_crypto_buffer_free(&again);
+    la_crypto_buffer_free(&sealed);
+    la_crypto_buffer_free(&other_key);
+    la_crypto_buffer_free(&key);
+    return result;
+}
+
 int main(void)
 {
     static const uint8_t correct_password[] = "J7KM-4P2Q-X9TR";
@@ -122,6 +198,11 @@ int main(void)
         return 1;
     }
     puts("OPAQUE session context mismatch rejection: OK");
+
+    if (run_sealing() != 0) {
+        return 1;
+    }
+    puts("Sealed envelope round trip and refusals: OK");
     puts("LetsAssist crypto C ABI tests: OK");
     return 0;
 }

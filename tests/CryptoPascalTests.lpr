@@ -32,6 +32,88 @@ begin
     Move(AValue[1], Result[0], Length(AValue));
 end;
 
+function SameBytes(const A, B: TBytes): Boolean;
+var
+  Index: Integer;
+begin
+  Result := Length(A) = Length(B);
+  if not Result then
+    Exit;
+  for Index := 0 to High(A) do
+    if A[Index] <> B[Index] then
+      Exit(False);
+end;
+
+{ What the admission's shared key is for: sealing the network credential that
+  crosses a relay nobody trusts. Both sides derive the same key from the same
+  material and label, an envelope opens only under that key and that
+  associated data, and sealing the same thing twice never looks the same. }
+procedure RunSealing(ALibrary: TOpaqueCryptoLibrary);
+var
+  Associated: TBytes;
+  Key: TBytes;
+  Material: TBytes;
+  Opened: TBytes;
+  OtherKey: TBytes;
+  Plain: TBytes;
+  Rejected: Boolean;
+  Sealed: TBytes;
+  SealedAgain: TBytes;
+  Tampered: TBytes;
+begin
+  Material := ALibrary.RandomBytes(LETSASSIST_SESSION_KEY_SIZE);
+  Key := ALibrary.DeriveKey(Material, 'netbird credential');
+  Check(Length(Key) = LETSASSIST_SEAL_KEY_SIZE,
+    'The derived key has the wrong length');
+  Check(SameBytes(Key, ALibrary.DeriveKey(Material, 'netbird credential')),
+    'Deriving the same key twice gave different keys');
+  OtherKey := ALibrary.DeriveKey(Material, 'something else');
+  Check(not SameBytes(Key, OtherKey), 'Two labels derived the same key');
+
+  Plain := TEncoding.UTF8.GetBytes('61EA4C2B-9988-4A8B-9F81-09219D80D8D2');
+  Associated := TEncoding.UTF8.GetBytes('assistant-to-receiver');
+  Sealed := ALibrary.Seal(Key, Associated, Plain);
+  Check(Length(Sealed) = LETSASSIST_SEAL_NONCE_SIZE + Length(Plain) +
+    LETSASSIST_SEAL_TAG_SIZE, 'The sealed envelope has the wrong length');
+  Opened := ALibrary.Open(Key, Associated, Sealed);
+  Check(SameBytes(Opened, Plain), 'The envelope did not open to what was sealed');
+
+  SealedAgain := ALibrary.Seal(Key, Associated, Plain);
+  Check(not SameBytes(Sealed, SealedAgain),
+    'Sealing the same thing twice produced the same envelope');
+
+  Rejected := False;
+  try
+    ALibrary.Open(OtherKey, Associated, Sealed);
+  except
+    on ESealedEnvelopeRejected do
+      Rejected := True;
+  end;
+  Check(Rejected, 'Another key opened the envelope');
+
+  Rejected := False;
+  try
+    ALibrary.Open(Key, TEncoding.UTF8.GetBytes('receiver-to-assistant'),
+      Sealed);
+  except
+    on ESealedEnvelopeRejected do
+      Rejected := True;
+  end;
+  Check(Rejected, 'Other associated data opened the envelope');
+
+  Tampered := Copy(Sealed);
+  Tampered[LETSASSIST_SEAL_NONCE_SIZE] := Tampered[LETSASSIST_SEAL_NONCE_SIZE]
+    xor 1;
+  Rejected := False;
+  try
+    ALibrary.Open(Key, Associated, Tampered);
+  except
+    on ESealedEnvelopeRejected do
+      Rejected := True;
+  end;
+  Check(Rejected, 'A changed envelope opened');
+end;
+
 procedure RunLogin(ALibrary: TOpaqueCryptoLibrary;
   const AServerPassword, AClientPassword: UTF8String;
   AExpectSuccess: Boolean);
@@ -235,6 +317,8 @@ begin
     WriteLn('Pascal OPAQUE correct password and shared key: OK');
     RunLogin(Crypto, 'a1b2c3d4', 'z9y8x7w6', False);
     WriteLn('Pascal OPAQUE wrong password rejection: OK');
+    RunSealing(Crypto);
+    WriteLn('Pascal sealed envelope round trip and refusals: OK');
     WriteLn('LetsAssist Pascal crypto binding tests: OK');
   except
     on E: Exception do

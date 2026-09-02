@@ -1,3 +1,5 @@
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use opaque_ke::argon2::Argon2;
 use opaque_ke::rand::RngCore;
@@ -8,13 +10,26 @@ use opaque_ke::{
     CredentialResponse, Identifiers, ServerLogin, ServerLoginParameters, ServerRegistration,
     ServerSetup,
 };
-use sha2::Sha512;
+use sha2::{Digest, Sha256, Sha512};
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use zeroize::{Zeroize, Zeroizing};
 
-const ABI_VERSION: u32 = 3;
+const ABI_VERSION: u32 = 4;
+
+/// A sealed envelope: a key derived from something shared, a nonce drawn at
+/// random and carried in front of the ciphertext, and a tag that fails the
+/// whole thing if one byte has changed.
+const SEAL_KEY_LENGTH: usize = 32;
+const SEAL_NONCE_LENGTH: usize = 24;
+const SEAL_TAG_LENGTH: usize = 16;
+const MAX_LABEL_LENGTH: usize = 255;
+const MAX_SEAL_LENGTH: usize = 65535;
+/// Domain separation for the subkey derivation, so that a key derived here for
+/// one purpose is not the key anything else would derive from the same
+/// material.
+const SUBKEY_DOMAIN: &[u8] = b"LetsAssist subkey v1";
 const MAX_RANDOM_LENGTH: usize = 1024;
 const MAX_PASSWORD_LENGTH: usize = 1024;
 const MAX_IDENTITY_LENGTH: usize = 4096;
@@ -649,6 +664,177 @@ pub unsafe extern "C" fn la_ed25519_verify(
     })
 }
 
+/// A 32-byte key for one purpose, from material shared for another.
+///
+/// The admission leaves both peers holding a 64-byte OPAQUE session key. That
+/// key is uniform, so a labelled hash of it is a sound subkey and no further
+/// stretching is needed; what the label buys is separation, so that the key
+/// under which the network credential travels is not the key anything else
+/// would derive from the same session.
+fn derive_subkey(material: &[u8], label: &[u8]) -> Zeroizing<[u8; SEAL_KEY_LENGTH]> {
+    let mut hasher = Sha256::new();
+    hasher.update(SUBKEY_DOMAIN);
+    hasher.update([label.len() as u8]);
+    hasher.update(label);
+    hasher.update(material);
+    let digest = hasher.finalize();
+    let mut key = Zeroizing::new([0_u8; SEAL_KEY_LENGTH]);
+    key.copy_from_slice(&digest);
+    key
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `material` and `label` must reference their stated lengths of readable
+/// bytes. `output` must reference writable buffer storage released with
+/// `la_crypto_buffer_free`.
+pub unsafe extern "C" fn la_derive_key(
+    material: *const u8,
+    material_length: usize,
+    label: *const u8,
+    label_length: usize,
+    output: *mut LaCryptoBuffer,
+) -> i32 {
+    ffi_status(|| unsafe {
+        if reset_output(output).is_err() {
+            return STATUS_INVALID_ARGUMENT;
+        }
+        let material = match input_bytes(material, material_length, MAX_MESSAGE_LENGTH, false) {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
+        };
+        let label = match input_bytes(label, label_length, MAX_LABEL_LENGTH, false) {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
+        };
+        let key = derive_subkey(material, label);
+        match write_output(output, key.as_ref()) {
+            Ok(()) => STATUS_OK,
+            Err(status) => status,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `key`, `associated` and `plaintext` must reference their stated lengths of
+/// readable bytes. `output` must reference writable buffer storage released
+/// with `la_crypto_buffer_free`. The output is the nonce followed by the
+/// ciphertext and its tag.
+pub unsafe extern "C" fn la_seal(
+    key: *const u8,
+    key_length: usize,
+    associated: *const u8,
+    associated_length: usize,
+    plaintext: *const u8,
+    plaintext_length: usize,
+    output: *mut LaCryptoBuffer,
+) -> i32 {
+    ffi_status(|| unsafe {
+        if reset_output(output).is_err() || key_length != SEAL_KEY_LENGTH {
+            return STATUS_INVALID_ARGUMENT;
+        }
+        let key_bytes = match input_bytes(key, key_length, SEAL_KEY_LENGTH, false) {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
+        };
+        let associated = match input_bytes(associated, associated_length, MAX_MESSAGE_LENGTH, true)
+        {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
+        };
+        let plaintext = match input_bytes(plaintext, plaintext_length, MAX_SEAL_LENGTH, false) {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
+        };
+        let cipher = match XChaCha20Poly1305::new_from_slice(key_bytes) {
+            Ok(cipher) => cipher,
+            Err(_) => return STATUS_INVALID_ARGUMENT,
+        };
+        let mut nonce = [0_u8; SEAL_NONCE_LENGTH];
+        OsRng.fill_bytes(&mut nonce);
+        let sealed = match cipher.encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: plaintext,
+                aad: associated,
+            },
+        ) {
+            Ok(sealed) => sealed,
+            Err(_) => return STATUS_CRYPTO_ERROR,
+        };
+        let mut envelope = Vec::with_capacity(SEAL_NONCE_LENGTH + sealed.len());
+        envelope.extend_from_slice(&nonce);
+        envelope.extend_from_slice(&sealed);
+        match write_output(output, &envelope) {
+            Ok(()) => STATUS_OK,
+            Err(status) => status,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `key`, `associated` and `sealed` must reference their stated lengths of
+/// readable bytes. `output` must reference writable buffer storage released
+/// with `la_crypto_buffer_free`. Returns LA_CRYPTO_AUTH_FAILED for an envelope
+/// that was not sealed under this key and associated data, or has changed.
+pub unsafe extern "C" fn la_open(
+    key: *const u8,
+    key_length: usize,
+    associated: *const u8,
+    associated_length: usize,
+    sealed: *const u8,
+    sealed_length: usize,
+    output: *mut LaCryptoBuffer,
+) -> i32 {
+    ffi_status(|| unsafe {
+        if reset_output(output).is_err() || key_length != SEAL_KEY_LENGTH {
+            return STATUS_INVALID_ARGUMENT;
+        }
+        let key_bytes = match input_bytes(key, key_length, SEAL_KEY_LENGTH, false) {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
+        };
+        let associated = match input_bytes(associated, associated_length, MAX_MESSAGE_LENGTH, true)
+        {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
+        };
+        let sealed = match input_bytes(
+            sealed,
+            sealed_length,
+            MAX_SEAL_LENGTH + SEAL_NONCE_LENGTH + SEAL_TAG_LENGTH,
+            false,
+        ) {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
+        };
+        if sealed.len() < SEAL_NONCE_LENGTH + SEAL_TAG_LENGTH {
+            return STATUS_INVALID_MESSAGE;
+        }
+        let cipher = match XChaCha20Poly1305::new_from_slice(key_bytes) {
+            Ok(cipher) => cipher,
+            Err(_) => return STATUS_INVALID_ARGUMENT,
+        };
+        let (nonce, body) = sealed.split_at(SEAL_NONCE_LENGTH);
+        let opened = match cipher.decrypt(
+            XNonce::from_slice(nonce),
+            Payload {
+                msg: body,
+                aad: associated,
+            },
+        ) {
+            Ok(opened) => Zeroizing::new(opened),
+            Err(_) => return STATUS_AUTH_FAILED,
+        };
+        match write_output(output, &opened) {
+            Ok(()) => STATUS_OK,
+            Err(status) => status,
+        }
+    })
+}
+
 #[unsafe(no_mangle)]
 /// # Safety
 /// `buffer` must be null or a writable buffer previously initialized by this library.
@@ -702,6 +888,180 @@ mod tests {
         }
         assert!(buffer.data.is_null());
         assert_eq!(buffer.length, 0);
+    }
+
+    fn empty_buffer() -> LaCryptoBuffer {
+        LaCryptoBuffer {
+            data: ptr::null_mut(),
+            length: 0,
+        }
+    }
+
+    unsafe fn taken(buffer: &mut LaCryptoBuffer) -> Vec<u8> {
+        let bytes = unsafe { std::slice::from_raw_parts(buffer.data, buffer.length) }.to_vec();
+        unsafe { la_crypto_buffer_free(buffer) };
+        bytes
+    }
+
+    #[test]
+    fn a_sealed_envelope_opens_under_the_same_key_and_associated_data() {
+        let key = derive_subkey(b"shared session key material", b"netbird credential");
+        let plaintext = b"61EA4C2B-9988-4A8B-9F81-09219D80D8D2";
+        let aad = b"assistant-to-receiver";
+        let mut sealed = empty_buffer();
+        let mut opened = empty_buffer();
+        unsafe {
+            assert_eq!(
+                la_seal(
+                    key.as_ptr(),
+                    key.len(),
+                    aad.as_ptr(),
+                    aad.len(),
+                    plaintext.as_ptr(),
+                    plaintext.len(),
+                    &mut sealed
+                ),
+                STATUS_OK
+            );
+            let envelope = taken(&mut sealed);
+            assert_eq!(
+                envelope.len(),
+                SEAL_NONCE_LENGTH + plaintext.len() + SEAL_TAG_LENGTH
+            );
+            assert_eq!(
+                la_open(
+                    key.as_ptr(),
+                    key.len(),
+                    aad.as_ptr(),
+                    aad.len(),
+                    envelope.as_ptr(),
+                    envelope.len(),
+                    &mut opened
+                ),
+                STATUS_OK
+            );
+            assert_eq!(taken(&mut opened), plaintext);
+        }
+    }
+
+    #[test]
+    fn a_sealed_envelope_refuses_another_key_a_change_or_other_associated_data() {
+        let key = derive_subkey(b"shared session key material", b"netbird credential");
+        let other = derive_subkey(b"shared session key material", b"something else");
+        let plaintext = b"secret";
+        let aad = b"assistant-to-receiver";
+        let mut sealed = empty_buffer();
+        let mut opened = empty_buffer();
+        unsafe {
+            assert_eq!(
+                la_seal(
+                    key.as_ptr(),
+                    key.len(),
+                    aad.as_ptr(),
+                    aad.len(),
+                    plaintext.as_ptr(),
+                    plaintext.len(),
+                    &mut sealed
+                ),
+                STATUS_OK
+            );
+            let envelope = taken(&mut sealed);
+            assert_eq!(
+                la_open(
+                    other.as_ptr(),
+                    other.len(),
+                    aad.as_ptr(),
+                    aad.len(),
+                    envelope.as_ptr(),
+                    envelope.len(),
+                    &mut opened
+                ),
+                STATUS_AUTH_FAILED
+            );
+            let mut tampered = envelope.clone();
+            tampered[SEAL_NONCE_LENGTH] ^= 1;
+            assert_eq!(
+                la_open(
+                    key.as_ptr(),
+                    key.len(),
+                    aad.as_ptr(),
+                    aad.len(),
+                    tampered.as_ptr(),
+                    tampered.len(),
+                    &mut opened
+                ),
+                STATUS_AUTH_FAILED
+            );
+            let wrong_aad = b"receiver-to-assistant";
+            assert_eq!(
+                la_open(
+                    key.as_ptr(),
+                    key.len(),
+                    wrong_aad.as_ptr(),
+                    wrong_aad.len(),
+                    envelope.as_ptr(),
+                    envelope.len(),
+                    &mut opened
+                ),
+                STATUS_AUTH_FAILED
+            );
+            assert!(opened.data.is_null());
+        }
+    }
+
+    #[test]
+    fn sealing_the_same_thing_twice_never_repeats_the_nonce() {
+        let key = derive_subkey(b"material", b"label");
+        let plaintext = b"same words";
+        let mut first = empty_buffer();
+        let mut second = empty_buffer();
+        unsafe {
+            assert_eq!(
+                la_seal(
+                    key.as_ptr(),
+                    key.len(),
+                    ptr::null(),
+                    0,
+                    plaintext.as_ptr(),
+                    plaintext.len(),
+                    &mut first
+                ),
+                STATUS_OK
+            );
+            assert_eq!(
+                la_seal(
+                    key.as_ptr(),
+                    key.len(),
+                    ptr::null(),
+                    0,
+                    plaintext.as_ptr(),
+                    plaintext.len(),
+                    &mut second
+                ),
+                STATUS_OK
+            );
+            let first = taken(&mut first);
+            let second = taken(&mut second);
+            assert_ne!(first[..SEAL_NONCE_LENGTH], second[..SEAL_NONCE_LENGTH]);
+            assert_ne!(first, second);
+        }
+    }
+
+    #[test]
+    fn subkeys_are_deterministic_and_separated_by_label() {
+        let again = derive_subkey(b"material", b"label");
+        assert_eq!(
+            derive_subkey(b"material", b"label").as_ref(),
+            again.as_ref()
+        );
+        assert_ne!(
+            derive_subkey(b"material", b"other").as_ref(),
+            again.as_ref()
+        );
+        assert_ne!(
+            derive_subkey(b"materia1", b"label").as_ref(),
+            again.as_ref()
+        );
     }
 
     #[test]

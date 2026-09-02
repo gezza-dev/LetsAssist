@@ -9,17 +9,25 @@ uses
   SysUtils;
 
 const
-  LETSASSIST_CRYPTO_ABI_VERSION = 3;
+  LETSASSIST_CRYPTO_ABI_VERSION = 4;
   { Ed25519, as the rendezvous expects it: a raw 32-byte public key and a
     64-byte signature, small enough to travel in a query string. }
   LETSASSIST_ED25519_SECRET_SIZE = 32;
   LETSASSIST_ED25519_PUBLIC_SIZE = 32;
   LETSASSIST_ED25519_SIGNATURE_SIZE = 64;
   LETSASSIST_SESSION_KEY_SIZE = 64;
+  { A sealed envelope: a nonce in front, a tag behind, and a key derived for
+    one purpose from something the two peers share. }
+  LETSASSIST_SEAL_KEY_SIZE = 32;
+  LETSASSIST_SEAL_NONCE_SIZE = 24;
+  LETSASSIST_SEAL_TAG_SIZE = 16;
 
 type
   ELetsAssistCrypto = class(Exception);
   EOpaqueAuthenticationFailed = class(ELetsAssistCrypto);
+  { The envelope was sealed under another key, with other associated data,
+    or has been changed. Nothing about which. }
+  ESealedEnvelopeRejected = class(ELetsAssistCrypto);
 
   TLaCryptoBuffer = record
     Data: PByte;
@@ -39,6 +47,15 @@ type
     AMessage: PByte; AMessageLength: SizeUInt; ASignature: PByte;
     ASignatureLength: SizeUInt): LongInt; cdecl;
   TLaCryptoRandomBytes = function(ALength: SizeUInt;
+    AOutput: PLaCryptoBuffer): LongInt; cdecl;
+  TLaDeriveKey = function(AMaterial: PByte; AMaterialLength: SizeUInt;
+    ALabel: PByte; ALabelLength: SizeUInt;
+    AOutput: PLaCryptoBuffer): LongInt; cdecl;
+  TLaSeal = function(AKey: PByte; AKeyLength: SizeUInt; AAssociated: PByte;
+    AAssociatedLength: SizeUInt; APlaintext: PByte;
+    APlaintextLength: SizeUInt; AOutput: PLaCryptoBuffer): LongInt; cdecl;
+  TLaOpen = function(AKey: PByte; AKeyLength: SizeUInt; AAssociated: PByte;
+    AAssociatedLength: SizeUInt; ASealed: PByte; ASealedLength: SizeUInt;
     AOutput: PLaCryptoBuffer): LongInt; cdecl;
   TLaOpaqueServerCreate = function(APassword: PByte; APasswordLength: SizeUInt;
     AServerIdentity: PByte; AServerIdentityLength: SizeUInt;
@@ -107,6 +124,9 @@ type
     FEd25519Sign: TLaEd25519Sign;
     FEd25519Verify: TLaEd25519Verify;
     FRandomBytes: TLaCryptoRandomBytes;
+    FDeriveKey: TLaDeriveKey;
+    FSeal: TLaSeal;
+    FOpen: TLaOpen;
     FClientLoginFinish: TLaOpaqueClientLoginFinish;
     FClientLoginFree: TLaOpaqueClientLoginFree;
     FClientLoginStart: TLaOpaqueClientLoginStart;
@@ -145,6 +165,17 @@ type
       ASignature: TBytes): Boolean;
     function StartClientLogin(const APassword, AServerIdentity,
       ASessionContext: TBytes; out ARequest: TBytes): TOpaqueClientLogin;
+    { A 32-byte key for one named purpose, from material the two peers share
+      - the session key the admission leaves behind. The label is what keeps
+      the key for one purpose from being the key for another. }
+    function DeriveKey(const AMaterial: TBytes; const ALabel: string): TBytes;
+    { Seals APlain under AKey. AAssociated is bound but not hidden: it has to
+      be presented again to open, and it is how a message meant for one
+      direction is kept from being played back in the other. The result is
+      the nonce, the ciphertext and the tag, in that order. }
+    function Seal(const AKey, AAssociated, APlain: TBytes): TBytes;
+    { The reverse, or ESealedEnvelopeRejected. }
+    function Open(const AKey, AAssociated, ASealed: TBytes): TBytes;
   end;
 
 const
@@ -363,6 +394,9 @@ begin
     Pointer(AbiVersion) := LoadSymbol('la_crypto_abi_version');
     Pointer(FBufferFree) := LoadSymbol('la_crypto_buffer_free');
     Pointer(FRandomBytes) := LoadSymbol('la_crypto_random_bytes');
+    Pointer(FDeriveKey) := LoadSymbol('la_derive_key');
+    Pointer(FSeal) := LoadSymbol('la_seal');
+    Pointer(FOpen) := LoadSymbol('la_open');
     Pointer(FEd25519Generate) := LoadSymbol('la_ed25519_generate');
     Pointer(FEd25519PublicKey) := LoadSymbol('la_ed25519_public_key');
     Pointer(FEd25519Sign) := LoadSymbol('la_ed25519_sign');
@@ -605,6 +639,82 @@ begin
   if Status <> LA_CRYPTO_OK then
     raise ELetsAssistCrypto.CreateFmt('Signing failed: %d', [Status]);
   Result := CopyAndFreeBuffer(Buffer);
+end;
+
+function BytesOrNil(const AValue: TBytes): PByte;
+begin
+  if Length(AValue) = 0 then
+    Result := nil
+  else
+    Result := @AValue[0];
+end;
+
+function TOpaqueCryptoLibrary.DeriveKey(const AMaterial: TBytes;
+  const ALabel: string): TBytes;
+var
+  Buffer: TLaCryptoBuffer;
+  Status: LongInt;
+  Tag: UTF8String;
+begin
+  if Length(AMaterial) = 0 then
+    raise ELetsAssistCrypto.Create('Key material is required');
+  Tag := UTF8Encode(ALabel);
+  if (Tag = '') or (Length(Tag) > 255) then
+    raise ELetsAssistCrypto.Create('A key label must be 1 to 255 bytes');
+  Buffer := Default(TLaCryptoBuffer);
+  Status := FDeriveKey(@AMaterial[0], Length(AMaterial), @Tag[1], Length(Tag),
+    @Buffer);
+  try
+    RaiseForStatus(Status, 'Key derivation');
+    Result := CopyAndFreeBuffer(Buffer);
+  finally
+    FBufferFree(@Buffer);
+  end;
+end;
+
+function TOpaqueCryptoLibrary.Seal(const AKey, AAssociated,
+  APlain: TBytes): TBytes;
+var
+  Buffer: TLaCryptoBuffer;
+  Status: LongInt;
+begin
+  if Length(AKey) <> LETSASSIST_SEAL_KEY_SIZE then
+    raise ELetsAssistCrypto.Create('The sealing key has the wrong length');
+  if Length(APlain) = 0 then
+    raise ELetsAssistCrypto.Create('There is nothing to seal');
+  Buffer := Default(TLaCryptoBuffer);
+  Status := FSeal(@AKey[0], Length(AKey), BytesOrNil(AAssociated),
+    Length(AAssociated), @APlain[0], Length(APlain), @Buffer);
+  try
+    RaiseForStatus(Status, 'Sealing');
+    Result := CopyAndFreeBuffer(Buffer);
+  finally
+    FBufferFree(@Buffer);
+  end;
+end;
+
+function TOpaqueCryptoLibrary.Open(const AKey, AAssociated,
+  ASealed: TBytes): TBytes;
+var
+  Buffer: TLaCryptoBuffer;
+  Status: LongInt;
+begin
+  if Length(AKey) <> LETSASSIST_SEAL_KEY_SIZE then
+    raise ELetsAssistCrypto.Create('The sealing key has the wrong length');
+  if Length(ASealed) < LETSASSIST_SEAL_NONCE_SIZE + LETSASSIST_SEAL_TAG_SIZE then
+    raise ESealedEnvelopeRejected.Create('The envelope is too short to be one');
+  Buffer := Default(TLaCryptoBuffer);
+  Status := FOpen(@AKey[0], Length(AKey), BytesOrNil(AAssociated),
+    Length(AAssociated), @ASealed[0], Length(ASealed), @Buffer);
+  try
+    if Status = LA_CRYPTO_AUTH_FAILED then
+      raise ESealedEnvelopeRejected.Create('The envelope was not sealed for ' +
+        'this key, or has been changed');
+    RaiseForStatus(Status, 'Opening a sealed envelope');
+    Result := CopyAndFreeBuffer(Buffer);
+  finally
+    FBufferFree(@Buffer);
+  end;
 end;
 
 function TOpaqueCryptoLibrary.VerifySignature(const APublic, AMessage,
