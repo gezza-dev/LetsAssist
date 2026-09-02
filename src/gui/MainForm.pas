@@ -40,6 +40,7 @@ uses
   LetsAssistRemoteInputCoordinates,
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
+  LetsAssistLogMerge,
   LetsAssistLogShare,
   LetsAssistDeviceSigner,
   LetsAssistRendezvousClient,
@@ -264,6 +265,14 @@ type
       competing with the screen for a slow uplink. }
     FLogSendTick: QWord;
     FPeerLogPath: string;
+    { This session's peer lines, kept for the merged file. The file beside
+      them survives a crash; this survives a session. }
+    FPeerLines: TStringList;
+    { How far the peer's clock is behind this one, in milliseconds, and
+      whether it was ever measured. The smallest difference seen is the one
+      kept: it is the one least inflated by a batch that waited. }
+    FPeerOffsetMs: Int64;
+    FPeerOffsetMeasured: Boolean;
     FPeerLogLock: TRTLCriticalSection;
     FDiagnostics: TLetsAssistDiagnosticsForm;
     FHomePanel: TPanel;
@@ -511,6 +520,7 @@ type
     procedure SessionLogLinesReceived(const ALines: UTF8String);
     procedure AppendPeerLog(const AText: UTF8String);
     procedure SendPendingLogLines;
+    procedure WriteMergedLog;
     procedure SessionRemoteCursorStateReceived(
       const AState: TRemoteCursorState);
     procedure SessionVideoReceiverFeedbackReceived(
@@ -556,6 +566,10 @@ const
     practice a line goes as it is written; a backfill is spread out rather
     than arriving in front of a video frame. }
   LOG_SEND_INTERVAL_MS = 1000;
+  { What the merged file may hold from the other machine. A session that
+    somehow produced more than this has a problem the merged file will not
+    help with. }
+  PEER_LINE_LIMIT = 50000;
   PASSWORD_CLIPBOARD_LIFETIME_MS = 60 * 1000;
   PASSWORD_CLIPBOARD_RETRY_MS = 5 * 1000;
   SECURITY_AUDIT_MAXIMUM_BYTES = 256 * 1024;
@@ -777,6 +791,7 @@ begin
   InitCriticalSection(FPeerLogLock);
   FPeerLogPath := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
     'LetsAssist-peer-session.log';
+  FPeerLines := TStringList.Create;
   FLogShare := TLetsAssistLogShare.Create(FCrashLogger);
   FLogShare.StartSharing(llInfo);
   Application.OnException := @HandleUnhandledException;
@@ -1046,6 +1061,7 @@ begin
     FLogShare.StopSharing;
     FreeAndNil(FLogShare);
   end;
+  FreeAndNil(FPeerLines);
   DoneCriticalSection(FPeerLogLock);
   if Assigned(FNetBirdCheck) then
   begin
@@ -2252,13 +2268,145 @@ end;
   it is describing. }
 procedure TLetsAssistMainForm.SessionLogLinesReceived(
   const ALines: UTF8String);
+var
+  Offset: Int64;
+  Remainder: UTF8String;
+  SentAt: TDateTime;
+  Stripped: string;
 begin
   { Only the technician collects, and only what the assisted machine sends.
     An assisted machine has no business keeping the technician's log, and a
     peer that sent one would be doing something this end never asked for. }
   if FSessionRole <> urAssistant then
     Exit;
-  AppendPeerLog(ALines);
+  Remainder := ALines;
+  { The moment the batch left the other machine, which is the only way the two
+    clocks can be compared. A peer older than 0.3.156 sends none, and the
+    merge then says so rather than pretending to an order it cannot know. }
+  if ParseBatchSentAt(string(ALines), SentAt, Stripped) then
+  begin
+    Remainder := UTF8String(Stripped);
+    Offset := ObservedClockOffsetMs(SentAt, Now);
+    EnterCriticalSection(FPeerLogLock);
+    try
+      { The smallest seen, not the latest: every measurement carries one
+        trip's latency and whatever the batch waited, and the smallest is the
+        one least inflated by both. }
+      if (not FPeerOffsetMeasured) or (Offset < FPeerOffsetMs) then
+        FPeerOffsetMs := Offset;
+      FPeerOffsetMeasured := True;
+    finally
+      LeaveCriticalSection(FPeerLogLock);
+    end;
+  end;
+  if Length(Remainder) = 0 then
+    Exit;
+  AppendPeerLog(Remainder);
+  EnterCriticalSection(FPeerLogLock);
+  try
+    if Assigned(FPeerLines) and (FPeerLines.Count < PEER_LINE_LIMIT) then
+      FPeerLines.AddText(string(Remainder));
+  finally
+    LeaveCriticalSection(FPeerLogLock);
+  end;
+end;
+
+{ Both machines' lines in one file, in the order things happened.
+
+  Written at the end of a session rather than as the lines arrive, because a
+  file in append order cannot have a line inserted into its middle - and the
+  peer's lines arrive late by a batch and a backfill. }
+procedure TLetsAssistMainForm.WriteMergedLog;
+var
+  Assisted: TStringList;
+  Earliest: TDateTime;
+  Index: Integer;
+  Local: TStringList;
+  LocalLines: array of string;
+  Measured: string;
+  Merged: TMergedLogLines;
+  Path: string;
+  PeerLines: array of string;
+  Trimmed: TStringList;
+  When: TDateTime;
+begin
+  if not Assigned(FPeerLines) then
+    Exit;
+  EnterCriticalSection(FPeerLogLock);
+  try
+    if FPeerLines.Count = 0 then
+      Exit;
+    Assisted := TStringList.Create;
+    Assisted.Assign(FPeerLines);
+  finally
+    LeaveCriticalSection(FPeerLogLock);
+  end;
+  Local := TStringList.Create;
+  Trimmed := TStringList.Create;
+  try
+    { Where the peer's story begins, on this machine's clock. The backfill
+      reaches back to the other machine's launch, so this is normally earlier
+      than anything about this session here. }
+    Earliest := 0;
+    for Index := 0 to Assisted.Count - 1 do
+      if ParseLogTimestamp(Assisted[Index], When) then
+      begin
+        Earliest := When + FPeerOffsetMs / (24 * 60 * 60 * 1000);
+        Break;
+      end;
+    try
+      if FileExists(FCrashLogger.FileName) then
+        Local.LoadFromFile(FCrashLogger.FileName);
+    except
+      on E: Exception do
+        { A merged file is a convenience; failing to make one must not be
+          reported as a session that went wrong. }
+        Exit;
+    end;
+    { Only this machine's lines from the same stretch of time. The local file
+      holds every session this installation has ever run. }
+    for Index := 0 to Local.Count - 1 do
+      if (Earliest = 0) or (not ParseLogTimestamp(Local[Index], When)) or
+        (When >= Earliest) then
+        Trimmed.Add(Local[Index]);
+    { A line with no timestamp before the first that has one belongs to an
+      earlier session and is not this one's. }
+    while (Trimmed.Count > 0) and
+      (not ParseLogTimestamp(Trimmed[0], When)) do
+      Trimmed.Delete(0);
+
+    SetLength(LocalLines, Trimmed.Count);
+    for Index := 0 to Trimmed.Count - 1 do
+      LocalLines[Index] := Trimmed[Index];
+    SetLength(PeerLines, Assisted.Count);
+    for Index := 0 to Assisted.Count - 1 do
+      PeerLines[Index] := Assisted[Index];
+    Merged := MergeLogs(LocalLines, PeerLines, FPeerOffsetMs);
+    Path := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
+      'LetsAssist-merged-' + FormatDateTime('yyyymmdd-hhnnss', Now) + '.log';
+    try
+      if FPeerOffsetMeasured then
+      Measured := ''
+    else
+      Measured := ', not measured';
+    Trimmed.Text := MergedLogHeader(FPeerOffsetMs, FPeerOffsetMeasured,
+        Length(Merged) - Assisted.Count, Assisted.Count) +
+        FormatMergedLog(Merged);
+      Trimmed.SaveToFile(Path);
+      Log(llInfo, Format('Merged session log written: %s (%d lines from ' +
+        'this machine, %d from the assisted one, clock offset %d ms%s)',
+        [ExtractFileName(Path), Length(Merged) - Assisted.Count,
+        Assisted.Count, FPeerOffsetMs, Measured]));
+    except
+      on E: Exception do
+        Log(llWarning, 'The merged session log could not be written: ' +
+          E.Message);
+    end;
+  finally
+    Assisted.Free;
+    Local.Free;
+    Trimmed.Free;
+  end;
 end;
 
 { Appends the peer's lines exactly as they arrived.
@@ -2319,9 +2467,13 @@ begin
   NowTick := GetTickCount64;
   if NowTick < FLogSendTick then
     Exit;
-  Batch := FLogShare.TakeBatch(LETSASSIST_MAX_LOG_BATCH_SIZE);
+  { Room left for the line that says when this batch was let go, which is
+    the only way the far end can compare the two clocks. }
+  Batch := FLogShare.TakeBatch(LETSASSIST_MAX_LOG_BATCH_SIZE - 64);
   if Batch = '' then
     Exit;
+  Batch := UTF8String(LOG_BATCH_TIME_PREFIX +
+    FormatDateTime(LOG_TIMESTAMP_FORMAT, Now)) + #10 + Batch;
   FLogSendTick := NowTick + LOG_SEND_INTERVAL_MS;
   if not FSession.SendLogLines(Batch) then
     { Put back is not possible and not wanted: a batch that could not go is
@@ -2435,6 +2587,8 @@ begin
             SecureClearString(FAdmittedPassword);
             SecureClearBytes(FAdmissionSessionKey);
             ForgetNetworkCredential;
+            { Both machines' lines in one file, while both are still here. }
+            WriteMergedLog;
             LeaveOverlay;
             { Whichever end this is, and however the session ended. The
               assistant is also brought back when its viewer closes, which
