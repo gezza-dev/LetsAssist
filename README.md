@@ -334,7 +334,7 @@ assistant start independent monotonic session clocks, and repeated cleanup calls
 empty summary. These values remain local diagnostics and are not sent to the peer.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.151 architecture](docs/architecture-0.3.151.md), the
+[0.3.153 architecture](docs/architecture-0.3.153.md), the
 [0.3.151 wire protocol](docs/protocol-0.3.151.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
