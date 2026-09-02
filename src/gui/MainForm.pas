@@ -2346,6 +2346,7 @@ var
   Merged: TMergedLogLines;
   Path: string;
   PeerLines: array of string;
+  Source: TFileStream;
   Trimmed: TStringList;
   When: TDateTime;
 begin
@@ -2354,7 +2355,15 @@ begin
   EnterCriticalSection(FPeerLogLock);
   try
     if FPeerLines.Count = 0 then
+    begin
+      { Said rather than passed over. A session where the other machine sent
+        nothing is ordinary - it may be too old to send, or the session may
+        have failed before it could - but a merged file that is simply absent,
+        with nothing anywhere saying why, is how this went unnoticed for a
+        whole version. }
+      Log(llInfo, 'No merged session log: the assisted machine sent no lines');
       Exit;
+    end;
     Assisted := TStringList.Create;
     Assisted.Assign(FPeerLines);
   finally
@@ -2375,12 +2384,32 @@ begin
       end;
     try
       if FileExists(FCrashLogger.FileName) then
-        Local.LoadFromFile(FCrashLogger.FileName);
+      begin
+        { Read without denying anybody else the right to write.
+
+          LoadFromFile asks for fmShareDenyWrite, and this application's own
+          logger has that same file open for writing many times a second - the
+          teardown that runs just before this is one of the chattiest moments
+          there is. The two collided, the read raised a sharing violation, and
+          the merged file of the 0.3.160 session was never written and never
+          missed, because the failure was swallowed here in silence. }
+        Source := TFileStream.Create(FCrashLogger.FileName,
+          fmOpenRead or fmShareDenyNone);
+        try
+          Local.LoadFromStream(Source);
+        finally
+          Source.Free;
+        end;
+      end;
     except
       on E: Exception do
-        { A merged file is a convenience; failing to make one must not be
-          reported as a session that went wrong. }
+      begin
+        { A merged file is a convenience and its absence must not be reported
+          as a session that went wrong - but it must be reported. }
+        Log(llWarning, 'No merged session log: this machine''s own log ' +
+          'could not be read: ' + E.Message);
         Exit;
+      end;
     end;
     { Only this machine's lines from the same stretch of time. The local file
       holds every session this installation has ever run. }
