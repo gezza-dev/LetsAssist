@@ -3,16 +3,18 @@
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 
-The current private `0.3.89` development baseline supports Windows 10 22H2 build 19045 x64 and
-Windows 11 x64 over direct LAN communication. The same `LetsAssist.exe` can listen for or initiate a
-connection. It selects the pinned MsQuic/OpenSSL backend on Windows 10 and MsQuic/Schannel on Windows
-11, while retaining automatic local certificates, password-authenticated TLS channel binding, and the
-transport-independent LetsAssist application protocol. A persistent nine-digit local device ID is
-displayed separately from an eight-character temporary password generated from lowercase letters and
-digits without the ambiguous lowercase `l`; only the password authenticates the peers with OPAQUE.
-During development, the visible test-mode option automatically accepts a successfully authenticated
-request and requests remote control as soon as the assistant reaches `Ready`; clearing it restores
-the explicit consent and control-request steps.
+The current private development baseline supports Windows 10 22H2 build 19045 x64 and Windows 11 x64.
+Most of what follows describes the `0.3.89` baseline and its direct LAN communication; from `0.3.148`
+a session can also be made between two machines that share no network, over a private NetBird overlay
+introduced by a Cloudflare rendezvous, which is described further down. The same `LetsAssist.exe` can
+listen for or initiate a connection. It selects the pinned MsQuic/OpenSSL backend on Windows 10 and
+MsQuic/Schannel on Windows 11, while retaining automatic local certificates, password-authenticated
+TLS channel binding, and the transport-independent LetsAssist application protocol. A persistent
+nine-digit local device ID is displayed separately from an eight-character temporary password
+generated from lowercase letters and digits without the ambiguous lowercase `l`; only the password
+authenticates the peers with OPAQUE. During development, the visible test-mode option automatically
+accepts a successfully authenticated request and requests remote control as soon as the assistant
+reaches `Ready`; clearing it restores the explicit consent and control-request steps.
 
 The receiver applies a process-local progressive delay after an authentication handshake ends before
 OPAQUE verification completes. Consecutive incomplete attempts delay listener restart by 2, 5, 15,
@@ -227,8 +229,73 @@ change control state. The higher-definition profile limits prevent a 2304x1440 a
 being permanently reduced to 1152x720 before a large or full-screen display; congestion controllers
 can still reduce bitrate, resolution, and capture pace when required.
 
-Not implemented in `0.3.89`: H.265/HEVC negotiation, audio, file transfer, unattended access,
-NetBird, Tailscale, Cloudflare rendezvous, relay, or public releases.
+Two machines that do not share a network are brought together by a control plane and a data plane that
+know nothing about each other. The control plane is a Cloudflare Worker with one Durable Object per
+nine-digit identity at `rendezvous.letsassist.net`: it assigns identities, introduces peers, and
+carries short envelopes between them. It never sees a session. The data plane is a NetBird overlay
+network, and QUIC runs over it unchanged.
+
+Nothing is given away before the temporary password has been proved. An assistant that dials nine
+digits is answered with a challenge rather than an address: an OPAQUE exchange runs over the
+rendezvous relay first, and only a peer that completes it is told where the assisted machine can be
+reached. The key that exchange leaves behind seals everything else that crosses the relay with
+XChaCha20-Poly1305, bound to the identity it is meant for and to the direction it travels, so an
+envelope replayed at the wrong end or to the wrong machine does not open.
+
+The technician's machine stores either a NetBird setup key or a personal access token, chosen from a
+list in the settings and wrapped with DPAPI under the logged-on user with its own entropy. The two
+are stored separately and only the selected one is used. A setup key is sent to the assisted machine,
+sealed, for the session it is needed in. A personal access token is never sent anywhere: it stays on
+the technician's machine and mints a setup key for each session through NetBird's REST API - one use,
+ephemeral, expiring in fifteen minutes, and belonging to a group that exists for assisted machines.
+That key is withdrawn from the account when the session ends, and NetBird removes the ephemeral peer
+it registered once the peer goes away, so a session leaves nothing behind.
+
+The token method also writes the rule the session runs under: two groups, `letsassist-technicians`
+and `letsassist-assisted`, and one policy allowing the technician's machine to reach the assisted one
+and not the reverse. The direction matters, because it is the technician that opens the connection;
+NetBird's userspace filter keeps connection state, so the video returns on the flow the technician
+opened without a rule of its own. Groups and policy are created if missing and left alone if a rule of
+that name runs between other groups. The account-wide rule NetBird installs in every new account,
+which allows every device to reach every other, is reported once a session and never changed: while it
+is enabled it is what decides who may reach whom, and turning it off changes every peer in the
+account, which is the account owner's decision.
+
+NetBird runs in userspace, which needs no TUN device and no administrator rights, and is also the only
+mode in which its embedded client offers a socket at all. MsQuic in 2.5.8 cannot be handed a socket it
+did not open, so the overlay is put in front of it rather than underneath: a socket on the loopback
+interface, which MsQuic talks to as if it were the peer, joined inside the Go bridge to a socket on
+the overlay, which is the peer. Both hops live in Go, so a datagram never crosses the language
+boundary on its way through, and datagrams too large for WireGuard are dropped and counted there
+rather than out on the overlay. Each direction has one end that is known and one that is learned from
+the first datagram, which is what lets one relay serve both roles.
+
+The local address is offered as before and held rather than dialled while the overlay comes up. The
+technician falls back to it when this machine cannot join, when the other offers no overlay address, or
+after thirty seconds. Each end also stops holding a private network open for a session that never
+arrives: a minute after it has done its part with nothing following, the network is taken down and the
+keys are withdrawn by the same path an ordinary ending takes.
+
+The bridge is a separate `LetsAssistNetBird.dll` of about 32 MB around NetBird's `client/embed`,
+loaded by name at run time rather than linked. An installation without it starts, says so, and works
+on the local network; `scripts\build-netbird.ps1` builds it and is deliberately not part of
+`scripts\build.ps1`, because the Go toolchain and a gcc-compatible compiler are needed for the overlay
+alone.
+
+Rendezvous envelopes, which travel over the control plane rather than over QUIC:
+
+- `admit-offer`
+- `admit-request`
+- `admit-response`
+- `admit-proof`
+- `admit-ok`
+- `admit-no`
+- `network` (the sealed setup key and management server)
+- `address` (the local address)
+- `overlay` (the address on the private network)
+
+Not implemented in `0.3.148`: H.265/HEVC negotiation, audio, file transfer, unattended access,
+Tailscale, or public releases.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized selected-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
@@ -243,7 +310,10 @@ platform-specific certificate. Both peers include the receiver certificate's SHA
 the OPAQUE transcript, so the assistant no longer needs a manually copied fingerprint. A certificate
 substitution therefore causes password authentication to fail before consent or session capabilities
 are enabled. No certificate command or administrator access is needed.
-The device ID is not yet a rendezvous address and is never used as an authentication secret.
+The nine-digit device ID is now assigned by the rendezvous and is the address a peer is dialled by. It
+is still never used as an authentication secret: it says which machine is wanted and proves nothing
+about who is asking, which is why the temporary password is demanded before an address or a network
+credential is given out.
 Each peer now advertises directional screen and remote-input capabilities plus clipboard support.
 The capability exchange is included in the OPAQUE transcript, preventing unauthenticated downgrade.
 
