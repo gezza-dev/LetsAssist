@@ -152,11 +152,11 @@ begin
     RemoteForm.ClearLocalCursorPresentation;
     RemoteForm.ButtonFullScreen.Click;
     Check((RemoteForm.BorderStyle = bsNone) and
-      (RemoteForm.ButtonFullScreen.Caption = 'Finestra'),
+      (RemoteForm.ButtonFullScreen.Caption = 'Window'),
       'Remote session window did not enter full screen');
     RemoteForm.ButtonFullScreen.Click;
     Check((RemoteForm.BorderStyle = bsSizeable) and
-      (RemoteForm.ButtonFullScreen.Caption = 'Schermo intero'),
+      (RemoteForm.ButtonFullScreen.Caption = 'Full screen'),
       'Remote session window did not restore its windowed state');
     { A Remote Desktop session sends every present through GDI, so the D3D11
       presenter is switched off there and the picture travels the GUI path

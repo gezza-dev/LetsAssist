@@ -44,7 +44,7 @@ constructor TLetsAssistDiagnosticsForm.CreateNew(AOwner: TComponent;
   ADummy: Integer);
 begin
   inherited CreateNew(AOwner, ADummy);
-  Caption := 'LetsAssist - diagnostica';
+  Caption := 'LetsAssist - diagnostics';
   BorderStyle := bsSizeable;
   Position := poScreenCenter;
   ClientWidth := 1020;

@@ -145,8 +145,8 @@ begin
   FMenu.Parent := Self;
   FMenu.Align := alLeft;
   FMenu.Width := MENU_WIDTH;
-  FMenu.Items.Add('Rete');
-  FMenu.Items.Add('Diagnostica');
+  FMenu.Items.Add('Network');
+  FMenu.Items.Add('Diagnostics');
   FMenu.OnSelectionChange := @MenuChanged;
 
   { The pages and their action strip live inside a container beside the menu,
@@ -287,7 +287,7 @@ begin
 
   FSaveButton := TButton.Create(Self);
   FSaveButton.Parent := FFooter;
-  FSaveButton.Caption := 'Salva';
+  FSaveButton.Caption := 'Save';
   FSaveButton.AutoSize := False;
   FSaveButton.Width := BUTTON_WIDTH;
   FSaveButton.Height := BUTTON_HEIGHT;
@@ -306,15 +306,15 @@ procedure TLetsAssistSettingsPanel.BuildNetworkPage;
 var
   Last: TControl;
 begin
-  { No page heading: the menu entry beside it already says Rete, and a line
-    that repeats it is a line the page cannot spare. }
+  { No page heading: the menu entry beside it already says Network, and a
+    line that repeats it is a line the page cannot spare. }
   Last := AddLabel(FNetworkPage,
-    'LetsAssist usa il tuo account NetBird per mettere i due computer ' +
-    'nella stessa rete privata. Le credenziali restano protette qui e non ' +
-    'vengono mai inviate al servizio di rendezvous.', FNetworkPage,
+    'LetsAssist uses your NetBird account to put the two computers on the ' +
+    'same private network. Your credentials stay protected on this machine ' +
+    'and are never sent to the rendezvous service.', FNetworkPage,
     SIDE_MARGIN);
 
-  Last := AddLabel(FNetworkPage, 'Metodo di accesso', Last, BLOCK_GAP, True);
+  Last := AddLabel(FNetworkPage, 'Sign-in method', Last, BLOCK_GAP, True);
 
   { A list rather than two blocks, so the page carries one description and
     one field at a time. Two credentials laid out one under the other read as
@@ -340,7 +340,7 @@ begin
     button is off while the setup key is chosen, rather than pretending. }
   FVerifyButton := TButton.Create(Self);
   FVerifyButton.Parent := FNetworkPage;
-  FVerifyButton.Caption := 'Verifica';
+  FVerifyButton.Caption := 'Check';
   FVerifyButton.AutoSize := False;
   FVerifyButton.Width := BUTTON_WIDTH;
   FVerifyButton.Height := BUTTON_HEIGHT;
@@ -357,7 +357,7 @@ begin
   ShowCredential(ncSetupKey);
 
   Last := AddLabel(FNetworkPage,
-    'Server di gestione (vuoto per il cloud NetBird)', FVerifyButton,
+    'Management server (empty for the NetBird cloud)', FVerifyButton,
     BLOCK_GAP);
   FManagementEdit := AddEdit(FNetworkPage, Last);
   { So the last field does not sit flush against the strip below it. }
@@ -369,13 +369,13 @@ var
   Last: TControl;
 begin
   Last := AddLabel(FDiagnosticsPage,
-    'Comandi di prova e registro. Serve per lo sviluppo: la maggior parte ' +
-    'di queste opzioni sparira'' quando non servira'' piu''.', FDiagnosticsPage,
-    SIDE_MARGIN);
+    'Test commands and the log. These are for development: most of these ' +
+    'options will disappear once they are no longer needed.',
+    FDiagnosticsPage, SIDE_MARGIN);
 
   FDiagnosticsButton := TButton.Create(Self);
   FDiagnosticsButton.Parent := FDiagnosticsPage;
-  FDiagnosticsButton.Caption := 'Apri la diagnostica';
+  FDiagnosticsButton.Caption := 'Open diagnostics';
   FDiagnosticsButton.AutoSize := False;
   FDiagnosticsButton.Width := 220;
   FDiagnosticsButton.Height := BUTTON_HEIGHT;
@@ -424,16 +424,16 @@ begin
     ncPersonalAccessToken:
       begin
         FMethodDescription.Caption :=
-          'Serve a creare una chiave nuova a ogni sessione, valida una ' +
-          'volta sola. In cambio richiede il ruolo Admin: chi te lo rubasse ' +
-          'avrebbe il controllo completo dell''account.';
+          'Used to create a new key for every session, good for one use ' +
+          'only. In exchange it needs the Admin role: anyone who stole it ' +
+          'would have complete control of the account.';
         FCredentialEdit.Text := FTokenValue;
       end;
   else
     FMethodDescription.Caption :=
-      'La strada normale. Creala dal pannello NetBird come chiave ' +
-      'riusabile ed effimera, con un gruppo ristretto e una scadenza breve: ' +
-      'il gruppo che le assegni decide quanto vale se trapela.';
+      'The ordinary way. Create it in the NetBird panel as a reusable, ' +
+      'ephemeral key with a restricted group and a short expiry: the group ' +
+      'you give it decides what it is worth if it leaks.';
     FCredentialEdit.Text := FSetupKeyValue;
   end;
 end;
@@ -476,7 +476,7 @@ begin
   if Assigned(FOnVerifyToken) then
     FOnVerifyToken(Self)
   else
-    ReportStatus('La verifica non e'' ancora disponibile.');
+    ReportStatus('Checking is not available yet.');
 end;
 
 procedure TLetsAssistSettingsPanel.SaveClicked(ASender: TObject);
@@ -487,16 +487,16 @@ begin
   try
     FSettings.Save(Values);
     if not TWindowsNetBirdSettings.IsUsable(Values) then
-      ReportStatus('Salvato. Il metodo scelto non ha una chiave: i due ' +
-        'computer potranno collegarsi solo sulla stessa rete locale.')
+      ReportStatus('Saved. The chosen method has no key: the two computers ' +
+        'will only be able to connect on the same local network.')
     else if Values.Preferred = ncPersonalAccessToken then
-      ReportStatus('Salvato. Verra'' usato il token per creare una chiave ' +
-        'nuova a ogni sessione.')
+      ReportStatus('Saved. The token will be used to create a new key for ' +
+        'every session.')
     else
-      ReportStatus('Salvato. Verra'' usata la setup key.');
+      ReportStatus('Saved. The setup key will be used.');
   except
     on E: Exception do
-      ReportStatus('Non salvato: ' + E.Message);
+      ReportStatus('Not saved: ' + E.Message);
   end;
 end;
 
@@ -524,8 +524,8 @@ begin
     can do anything about it. Saying so is what was missing when a credential
     was stored, confirmed, and quietly gone by the next start. }
   if (not Readable) and FileExists(NetBirdSettingsPath) then
-    ReportStatus('Le credenziali memorizzate non sono leggibili su questo ' +
-      'computer. Reinseriscile e salva.')
+    ReportStatus('The stored credentials cannot be read on this computer. ' +
+      'Enter them again and save.')
   else
     ReportStatus('');
   Visible := True;

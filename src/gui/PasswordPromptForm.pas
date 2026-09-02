@@ -65,7 +65,7 @@ begin
   Position := poDesigned;
   ClientWidth := 460;
   ClientHeight := 250;
-  Caption := 'Password temporanea';
+  Caption := 'Temporary password';
 
   FPromptLabel := TLabel.Create(Self);
   FPromptLabel.Parent := Self;
@@ -103,7 +103,7 @@ begin
 
   FConfirmButton := TButton.Create(Self);
   FConfirmButton.Parent := Self;
-  FConfirmButton.Caption := 'Connetti';
+  FConfirmButton.Caption := 'Connect';
   FConfirmButton.Width := 130;
   FConfirmButton.Height := 38;
   FConfirmButton.Left := ClientWidth - 24 - FConfirmButton.Width;
@@ -114,7 +114,7 @@ begin
 
   FCancelButton := TButton.Create(Self);
   FCancelButton.Parent := Self;
-  FCancelButton.Caption := 'Annulla';
+  FCancelButton.Caption := 'Cancel';
   FCancelButton.Width := 130;
   FCancelButton.Height := 38;
   FCancelButton.Left := FConfirmButton.Left - 12 - FCancelButton.Width;
@@ -143,10 +143,10 @@ begin
   case Fault of
     tpfAlphabet:
       FHintLabel.Caption :=
-        'Sono ammesse solo lettere minuscole e cifre, la lettera l esclusa.';
+        'Only lowercase letters and digits are allowed, except the letter l.';
     tpfLength:
       if Length(Trim(FPasswordEdit.Text)) > TEMPORARY_PASSWORD_LENGTH then
-        FHintLabel.Caption := 'La password e'' di 8 caratteri.'
+        FHintLabel.Caption := 'The password is 8 characters long.'
       else
         FHintLabel.Caption := '';
   else
@@ -186,10 +186,10 @@ begin
       Prompt.FHintLabel.Caption := APreviousProblem;
     if APeerName <> '' then
       Prompt.FPromptLabel.Caption :=
-        'Inserisci la password temporanea di ' + APeerName + '.'
+        'Enter the temporary password of ' + APeerName + '.'
     else
       Prompt.FPromptLabel.Caption :=
-        'Inserisci la password temporanea del computer remoto.';
+        'Enter the temporary password of the remote computer.';
     { Centred on the window that owns it rather than on the screen: the
       operator's attention is already on the main window, and a dialog that
       lands somewhere else has to be hunted for. }

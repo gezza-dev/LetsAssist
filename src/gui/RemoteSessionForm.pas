@@ -519,7 +519,7 @@ begin
   FFullScreen := True;
   BorderStyle := bsNone;
   WindowState := wsMaximized;
-  ButtonFullScreen.Caption := 'Finestra';
+  ButtonFullScreen.Caption := 'Window';
 end;
 
 procedure TRemoteSessionForm.ExitFullScreen;
@@ -530,7 +530,7 @@ begin
   BorderStyle := bsSizeable;
   BoundsRect := FNormalBounds;
   FFullScreen := False;
-  ButtonFullScreen.Caption := 'Schermo intero';
+  ButtonFullScreen.Caption := 'Full screen';
 end;
 
 const
@@ -633,11 +633,11 @@ begin
   FOverlay.Anchors := [akTop];
 
   NextLeft := OVERLAY_PADDING;
-  ButtonWidth := WidestOverlayButton(['Schermo intero', 'Finestra',
-    'Disconnetti']);
-  NextLeft := StyleOverlayButton(ButtonFullScreen, 'Schermo intero', NextLeft,
+  ButtonWidth := WidestOverlayButton(['Full screen', 'Window',
+    'Disconnect']);
+  NextLeft := StyleOverlayButton(ButtonFullScreen, 'Full screen', NextLeft,
     ButtonWidth);
-  NextLeft := StyleOverlayButton(ButtonClose, 'Disconnetti', NextLeft,
+  NextLeft := StyleOverlayButton(ButtonClose, 'Disconnect', NextLeft,
     ButtonWidth);
   FOverlay.Width := NextLeft;
   { Two commands that are not the operator's to give. Control is asked for by
@@ -691,12 +691,12 @@ begin
     if AVisible then
     begin
       FCollapseButton.Caption := '^';
-      FCollapseButton.Hint := 'Nascondi la barra';
+      FCollapseButton.Hint := 'Hide the bar';
     end
     else
     begin
       FCollapseButton.Caption := 'v';
-      FCollapseButton.Hint := 'Mostra la barra';
+      FCollapseButton.Hint := 'Show the bar';
     end;
   end;
   PositionOverlay;
