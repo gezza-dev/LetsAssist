@@ -1060,6 +1060,10 @@ begin
   SecureClearString(FAdmittedPassword);
   SecureClearBytes(FAdmissionSessionKey);
   ForgetNetworkCredential;
+  { A last chance at the merged file, for the session that was still closing
+    when the window was closed. A merge already written costs nothing here:
+    the lines it would use have been cleared with it. }
+  WriteMergedLog;
   LeaveOverlay;
   if Assigned(FLogShare) then
   begin
@@ -2350,8 +2354,19 @@ var
   Trimmed: TStringList;
   When: TDateTime;
 begin
+  { Said on the way in, not only on the way out.
+
+    The 0.3.161 session produced no merged file and none of the reasons below
+    either, which left nothing to tell whether this was reached at all - and
+    the answer turned out to be about the machine rather than the code. One
+    line here would have settled it in a moment. }
+  Log(llInfo, 'Merging the two session logs');
   if not Assigned(FPeerLines) then
+  begin
+    Log(llWarning, 'No merged session log: no room was kept for the ' +
+      'assisted machine''s lines');
     Exit;
+  end;
   EnterCriticalSection(FPeerLogLock);
   try
     if FPeerLines.Count = 0 then
@@ -2432,6 +2447,9 @@ begin
     Merged := MergeLogs(LocalLines, PeerLines, FPeerOffsetMs);
     Path := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
       'LetsAssist-merged-' + FormatDateTime('yyyymmdd-hhnnss', Now) + '.log';
+    { Cleared once written, so the safety net at shutdown has nothing to write
+      twice. }
+    FPeerLines.Clear;
     try
       if FPeerOffsetMeasured then
       Measured := ''
