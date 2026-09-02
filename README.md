@@ -4,7 +4,7 @@ LetsAssist is a modular remote-assistance project written primarily in Object Pa
 Free Pascal.
 
 The current private development baseline supports Windows 10 22H2 build 19045 x64 and Windows 11 x64.
-Most of what follows describes the `0.3.89` baseline and its direct LAN communication; from `0.3.148`
+Most of what follows describes the `0.3.89` baseline and its direct LAN communication; from `0.3.144`
 a session can also be made between two machines that share no network, over a private NetBird overlay
 introduced by a Cloudflare rendezvous, which is described further down. The same `LetsAssist.exe` can
 listen for or initiate a connection. It selects the pinned MsQuic/OpenSSL backend on Windows 10 and
@@ -334,8 +334,8 @@ assistant start independent monotonic session clocks, and repeated cleanup calls
 empty summary. These values remain local diagnostics and are not sent to the peer.
 
 See [build and test instructions](docs/build-and-test.md), the
-[most recent architecture snapshot](docs/architecture-0.3.122.md), the
-[most recent wire-protocol snapshot](docs/protocol-0.3.122.md), and the
+[0.3.151 architecture](docs/architecture-0.3.151.md), the
+[0.3.151 wire protocol](docs/protocol-0.3.151.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 The official language of this project is American English. Documentation, identifiers, comments, and
