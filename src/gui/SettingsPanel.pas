@@ -300,20 +300,6 @@ begin
   FSaveButton.BorderSpacing.Top := LINE_GAP;
   FSaveButton.BorderSpacing.Bottom := SIDE_MARGIN;
   FSaveButton.Anchors := [akRight, akTop];
-
-  FVerifyButton := TButton.Create(Self);
-  FVerifyButton.Parent := FFooter;
-  FVerifyButton.Caption := 'Verifica';
-  FVerifyButton.AutoSize := False;
-  FVerifyButton.Width := BUTTON_WIDTH;
-  FVerifyButton.Height := BUTTON_HEIGHT;
-  FVerifyButton.OnClick := @VerifyClicked;
-  FVerifyButton.AnchorSideRight.Control := FSaveButton;
-  FVerifyButton.AnchorSideRight.Side := asrLeft;
-  FVerifyButton.BorderSpacing.Right := BUTTON_GAP;
-  FVerifyButton.AnchorSideTop.Control := FSaveButton;
-  FVerifyButton.AnchorSideTop.Side := asrTop;
-  FVerifyButton.Anchors := [akRight, akTop];
 end;
 
 procedure TLetsAssistSettingsPanel.BuildNetworkPage;
@@ -345,11 +331,33 @@ begin
 
   FMethodDescription := AddLabel(FNetworkPage, '', FMethodCombo, LINE_GAP);
   FCredentialEdit := AddSecretEdit(FNetworkPage, FMethodDescription);
+
+  { Beside the credential it checks, not in the strip with Salva. Verifica
+    is about the token - a call to the API says whether it is valid and
+    carries the role that minting keys needs, at no cost. A setup key cannot
+    be checked without being used: enrolling a peer spends one of its uses
+    and leaves a machine in the NetBird panel that nobody asked for. So the
+    button is off while the setup key is chosen, rather than pretending. }
+  FVerifyButton := TButton.Create(Self);
+  FVerifyButton.Parent := FNetworkPage;
+  FVerifyButton.Caption := 'Verifica';
+  FVerifyButton.AutoSize := False;
+  FVerifyButton.Width := BUTTON_WIDTH;
+  FVerifyButton.Height := BUTTON_HEIGHT;
+  FVerifyButton.OnClick := @VerifyClicked;
+  FVerifyButton.AnchorSideLeft.Control := FNetworkPage;
+  FVerifyButton.AnchorSideLeft.Side := asrLeft;
+  FVerifyButton.BorderSpacing.Left := SIDE_MARGIN;
+  FVerifyButton.AnchorSideTop.Control := FCredentialEdit;
+  FVerifyButton.AnchorSideTop.Side := asrBottom;
+  FVerifyButton.BorderSpacing.Top := LINE_GAP;
+  FVerifyButton.Anchors := [akLeft, akTop];
+
   FShownCredential := ncSetupKey;
   ShowCredential(ncSetupKey);
 
   Last := AddLabel(FNetworkPage,
-    'Server di gestione (vuoto per il cloud NetBird)', FCredentialEdit,
+    'Server di gestione (vuoto per il cloud NetBird)', FVerifyButton,
     BLOCK_GAP);
   FManagementEdit := AddEdit(FNetworkPage, Last);
   { So the last field does not sit flush against the strip below it. }
@@ -411,6 +419,7 @@ end;
 procedure TLetsAssistSettingsPanel.ShowCredential(AValue: TNetBirdCredential);
 begin
   FShownCredential := AValue;
+  FVerifyButton.Enabled := AValue = ncPersonalAccessToken;
   case AValue of
     ncPersonalAccessToken:
       begin
