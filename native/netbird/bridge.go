@@ -41,6 +41,8 @@ const (
 	resultListenFailed   = 8
 	resultSendFailed     = 9
 	resultReceiveFailed  = 10
+	resultRelayFailed    = 11
+	resultRelayRunning   = 12
 )
 
 type instance struct {
@@ -49,6 +51,109 @@ type instance struct {
 	// One packet connection on the overlay, which is all the spike needs to
 	// answer whether datagrams cross it at all.
 	packets net.PacketConn
+	// The loopback relay, when one is running: what lets MsQuic, which can
+	// only speak to a real socket, reach a peer on an overlay that has none.
+	relay *relay
+}
+
+// A relay carries datagrams between a local UDP socket, which MsQuic talks
+// to as if it were the peer, and a connection on the overlay, which is the
+// peer. It lives entirely in Go so that a packet crosses the Pascal boundary
+// zero times on its way through; at a few hundred packets a second that is
+// the difference between a relay nobody notices and one that shows up in the
+// video queue.
+//
+// Each side has a target: where to deliver what arrived from the other side.
+// A target is either configured or learned from the last packet seen from
+// that side, which is what makes one relay serve both ends. The technician's
+// end knows the overlay peer and learns where its own MsQuic connected from;
+// the assisted end knows its own MsQuic listener and learns who reached it
+// over the overlay.
+type relay struct {
+	local   *net.UDPConn
+	overlay net.PacketConn
+
+	targetLock    sync.Mutex
+	localTarget   *net.UDPAddr
+	overlayTarget net.Addr
+	localFixed    bool
+	overlayFixed  bool
+
+	toOverlay   uint64
+	fromOverlay uint64
+	dropped     uint64
+	countLock   sync.Mutex
+
+	done sync.WaitGroup
+}
+
+// Over WireGuard a datagram larger than this does not fit and is dropped, and
+// a relay that accepted bigger ones from the loopback side would be the one
+// dropping them. MsQuic is told the same figure on the Pascal side.
+const relayDatagramLimit = 1280
+
+func (r *relay) count(field *uint64) {
+	r.countLock.Lock()
+	*field++
+	r.countLock.Unlock()
+}
+
+func (r *relay) localToOverlay() {
+	defer r.done.Done()
+	buffer := make([]byte, 65535)
+	for {
+		read, from, err := r.local.ReadFromUDP(buffer)
+		if err != nil {
+			return
+		}
+		r.targetLock.Lock()
+		if !r.localFixed {
+			r.localTarget = from
+		}
+		target := r.overlayTarget
+		r.targetLock.Unlock()
+		if target == nil || read > relayDatagramLimit {
+			r.count(&r.dropped)
+			continue
+		}
+		if _, err := r.overlay.WriteTo(buffer[:read], target); err != nil {
+			r.count(&r.dropped)
+			continue
+		}
+		r.count(&r.toOverlay)
+	}
+}
+
+func (r *relay) overlayToLocal() {
+	defer r.done.Done()
+	buffer := make([]byte, 65535)
+	for {
+		read, from, err := r.overlay.ReadFrom(buffer)
+		if err != nil {
+			return
+		}
+		r.targetLock.Lock()
+		if !r.overlayFixed {
+			r.overlayTarget = from
+		}
+		target := r.localTarget
+		r.targetLock.Unlock()
+		if target == nil {
+			r.count(&r.dropped)
+			continue
+		}
+		if _, err := r.local.WriteToUDP(buffer[:read], target); err != nil {
+			r.count(&r.dropped)
+			continue
+		}
+		r.count(&r.fromOverlay)
+	}
+}
+
+func (r *relay) stop() {
+	r.local.Close()
+	r.overlay.Close()
+	r.done.Wait()
 }
 
 var (
@@ -292,6 +397,140 @@ func la_netbird_receive(handle C.uint64_t, timeoutSeconds C.int) *C.char {
 	return C.CString(fmt.Sprintf("%s|%s", sender.String(), string(buffer[:read])))
 }
 
+// la_netbird_relay_start opens the loopback relay, the piece that lets MsQuic
+// reach a peer it cannot address.
+//
+// localBind is the address the relay listens on for MsQuic, normally
+// "127.0.0.1:0" so the port is chosen by the system and reported back in
+// boundPort. localTarget is where datagrams from the overlay are delivered:
+// the assisted machine sets it to its own MsQuic listener, the technician's
+// leaves it empty so that the relay learns it from the first packet MsQuic
+// sends.
+//
+// overlayBind is the address on the overlay, ":45820" where the peer must be
+// found by others and ":0" where it does the finding. overlayTarget is the
+// peer on the overlay: the technician sets it, the assisted machine leaves it
+// empty and learns it.
+//
+// One end always knows its target and the other always learns it, in both
+// directions - which is why a single relay serves both roles.
+//
+//export la_netbird_relay_start
+func la_netbird_relay_start(handle C.uint64_t, localBind, localTarget, overlayBind, overlayTarget *C.char, boundPort *C.int) C.int {
+	found := lookup(handle)
+	if found == nil {
+		return resultUnknownHandle
+	}
+	if !found.started {
+		return resultNotStarted
+	}
+	if found.relay != nil {
+		return resultRelayRunning
+	}
+	if boundPort == nil {
+		return resultInvalidArgs
+	}
+	*boundPort = 0
+
+	localAddr, err := net.ResolveUDPAddr("udp", C.GoString(localBind))
+	if err != nil {
+		recordFailure(err)
+		return resultInvalidArgs
+	}
+	built := &relay{}
+	if text := C.GoString(localTarget); text != "" {
+		target, err := net.ResolveUDPAddr("udp", text)
+		if err != nil {
+			recordFailure(err)
+			return resultInvalidArgs
+		}
+		built.localTarget = target
+		built.localFixed = true
+	}
+	if text := C.GoString(overlayTarget); text != "" {
+		target, err := net.ResolveUDPAddr("udp", text)
+		if err != nil {
+			recordFailure(err)
+			return resultInvalidArgs
+		}
+		built.overlayTarget = target
+		built.overlayFixed = true
+	}
+
+	local, err := net.ListenUDP("udp", localAddr)
+	if err != nil {
+		recordFailure(err)
+		return resultRelayFailed
+	}
+	overlay, err := found.client.ListenUDP(C.GoString(overlayBind))
+	if err != nil {
+		local.Close()
+		recordFailure(err)
+		return resultRelayFailed
+	}
+	built.local = local
+	built.overlay = overlay
+
+	bound, ok := local.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		local.Close()
+		overlay.Close()
+		recordFailure(fmt.Errorf("the relay's local socket has no UDP address"))
+		return resultRelayFailed
+	}
+	*boundPort = C.int(bound.Port)
+
+	built.done.Add(2)
+	go built.localToOverlay()
+	go built.overlayToLocal()
+	found.relay = built
+	recordFailure(nil)
+	return resultOk
+}
+
+// la_netbird_relay_stats reports what the relay has carried, which is the only
+// way to tell a silent overlay from a silent MsQuic. The caller frees it.
+//
+//export la_netbird_relay_stats
+func la_netbird_relay_stats(handle C.uint64_t) *C.char {
+	found := lookup(handle)
+	if found == nil || found.relay == nil {
+		return C.CString("")
+	}
+	r := found.relay
+	r.countLock.Lock()
+	toOverlay, fromOverlay, dropped := r.toOverlay, r.fromOverlay, r.dropped
+	r.countLock.Unlock()
+	r.targetLock.Lock()
+	localTarget, overlayTarget := "none", "none"
+	if r.localTarget != nil {
+		localTarget = r.localTarget.String()
+	}
+	if r.overlayTarget != nil {
+		overlayTarget = r.overlayTarget.String()
+	}
+	r.targetLock.Unlock()
+	return C.CString(fmt.Sprintf(
+		"local=%s overlay=%s to-overlay=%d from-overlay=%d dropped=%d local-peer=%s overlay-peer=%s",
+		r.local.LocalAddr().String(), r.overlay.LocalAddr().String(),
+		toOverlay, fromOverlay, dropped, localTarget, overlayTarget))
+}
+
+//export la_netbird_relay_stop
+func la_netbird_relay_stop(handle C.uint64_t) C.int {
+	found := lookup(handle)
+	if found == nil {
+		return resultUnknownHandle
+	}
+	if found.relay == nil {
+		return resultOk
+	}
+	found.relay.stop()
+	found.relay = nil
+	recordFailure(nil)
+	return resultOk
+}
+
 //export la_netbird_close
 func la_netbird_close(handle C.uint64_t) C.int {
 	registryLock.Lock()
@@ -299,6 +538,10 @@ func la_netbird_close(handle C.uint64_t) C.int {
 	found, ok := registry[uint64(handle)]
 	if !ok {
 		return resultUnknownHandle
+	}
+	if found.relay != nil {
+		found.relay.stop()
+		found.relay = nil
 	}
 	if found.packets != nil {
 		found.packets.Close()
