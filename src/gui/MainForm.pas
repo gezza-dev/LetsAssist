@@ -20,6 +20,7 @@ uses
   LetsAssistAdmission,
   LetsAssistAuthenticationThrottle,
   LetsAssistNetworkCredential,
+  LetsAssistOverlayNetwork,
   WindowsNetBirdSettings,
   LetsAssistCaptureIntf,
   LetsAssistCaptureWorker,
@@ -308,6 +309,21 @@ type
       network is started from it; until then it is a credential and nothing
       more. }
     FReceivedNetworkCredential: TNetworkCredential;
+    { The private network, while a session needs one. Nil whenever this
+      machine is working on the local network alone, which is every session
+      where no credential was exchanged and every machine without the
+      library. }
+    FOverlay: TOverlayNetwork;
+    { The technician's side of the wait. The address on the local network
+      arrives first and is kept here rather than dialled, because the overlay
+      address is worth a few seconds' wait and the local one is worth having
+      when it does not come. }
+    FOverlayFallbackHost: string;
+    FOverlayFallbackPort: Word;
+    FOverlayFallbackHeld: Boolean;
+    FOverlayPeerAddress: string;
+    FOverlayPeerPort: Word;
+    FOverlayDeadlineTick: QWord;
     FLocalName: UTF8String;
     FRendezvousIdentityTask: TRendezvousIdentityTask;
     FRendezvousPresence: TRendezvousPresence;
@@ -403,6 +419,16 @@ type
     procedure SendNetworkCredential;
     procedure ReceiveNetworkCredential(const AEnvelope: UTF8String);
     procedure ForgetNetworkCredential;
+    { Joining the private network, and the waiting that follows. }
+    function BeginOverlayJoin(const ASetupKey, AManagementUrl: string;
+      APersistent: Boolean): Boolean;
+    procedure MaintainOverlay;
+    procedure OfferOverlayAddress;
+    procedure ReceiveOverlayOffer(const AEnvelope: UTF8String);
+    procedure DialThroughOverlay;
+    procedure DialTheLocalAddress(const AReason: string);
+    procedure HoldLocalAddress(const AHost: string; APort: Word);
+    procedure LeaveOverlay;
     procedure HoldShellStatus(const AText: string);
     procedure RestoreMainWindow;
     procedure ReturnToBeingReachable;
@@ -457,6 +483,12 @@ const
     to wake up and attach, short enough that a wrong number is not mistaken
     for a slow one. }
   DIAL_ANSWER_TIMEOUT_MS = 20 * 1000;
+  { How long the technician holds a local address rather than dialling it,
+    while both machines are joining the private network. Long enough for a
+    first enrolment on either side, and bounded because a private network that
+    never comes up must end in a session over the local network rather than in
+    a wait nobody can explain. }
+  OVERLAY_WAIT_TIMEOUT_MS = 30 * 1000;
   PASSWORD_CLIPBOARD_LIFETIME_MS = 60 * 1000;
   PASSWORD_CLIPBOARD_RETRY_MS = 5 * 1000;
   SECURITY_AUDIT_MAXIMUM_BYTES = 256 * 1024;
@@ -925,6 +957,7 @@ begin
   SecureClearString(FAdmittedPassword);
   SecureClearBytes(FAdmissionSessionKey);
   ForgetNetworkCredential;
+  LeaveOverlay;
   FreeAndNil(FAdmission);
   FreeAndNil(FAdmissionThrottle);
   FCapture := nil;
@@ -2219,6 +2252,7 @@ begin
             SecureClearString(FAdmittedPassword);
             SecureClearBytes(FAdmissionSessionKey);
             ForgetNetworkCredential;
+            LeaveOverlay;
             { Whichever end this is, and however the session ended. The
               assistant is also brought back when its viewer closes, which
               usually happens first; this catches the assisted machine, and
@@ -2664,6 +2698,7 @@ begin
   CollectRendezvousIdentity;
   ReportRendezvousPresence;
   DrainRendezvousPresence;
+  MaintainOverlay;
   if (FDialDeadlineTick > 0) and (NowTick >= FDialDeadlineTick) then
     GiveUpOnUnansweredDial;
   if (FShellStatusHoldTick > 0) and (NowTick >= FShellStatusHoldTick) then
@@ -4008,6 +4043,11 @@ begin
       FRendezvousPresence.SendEnvelope(Envelope);
       Log(llInfo, 'The network credential was sent, sealed for ' +
         NormalizeDeviceId(DigitsOnly(FDialTarget)));
+      { And this machine joins the same network, at the same moment, so that
+        the two enrolments happen side by side rather than one after the
+        other. This one keeps its configuration: it is the machine that will
+        do this again tomorrow. }
+      BeginOverlayJoin(Credential.SetupKey, Credential.ManagementUrl, True);
     except
       on E: Exception do
         Log(llWarning, 'The network credential could not be sent: ' +
@@ -4051,6 +4091,11 @@ begin
       'of %d characters for %s', [Length(FReceivedNetworkCredential.SetupKey),
       Server]));
     HoldShellStatus('Credenziale di rete ricevuta dal tecnico');
+    { Nothing is kept: this peer exists for this session. The local address
+      has already been offered, so a network that never comes up costs this
+      machine nothing at all. }
+    BeginOverlayJoin(FReceivedNetworkCredential.SetupKey,
+      FReceivedNetworkCredential.ManagementUrl, False);
   except
     on E: Exception do
       Log(llWarning, 'A network credential arrived and could not be opened: ' +
@@ -4063,6 +4108,273 @@ procedure TLetsAssistMainForm.ForgetNetworkCredential;
 begin
   SecureClearString(FReceivedNetworkCredential.SetupKey);
   FReceivedNetworkCredential := Default(TNetworkCredential);
+end;
+
+{ Joins the private network in the background, and says so plainly when it
+  cannot.
+
+  The two ends enrol differently on purpose. The technician's machine keeps
+  its configuration, so its peer survives a restart and a session costs no
+  further use of the setup key; the assisted machine keeps nothing, so the
+  peer it registers exists for one session and is gone with it. }
+function TLetsAssistMainForm.BeginOverlayJoin(const ASetupKey,
+  AManagementUrl: string; APersistent: Boolean): Boolean;
+var
+  ConfigPath: string;
+  Directory: string;
+  LibraryPath: string;
+  StatePath: string;
+begin
+  Result := False;
+  if Assigned(FOverlay) or (ASetupKey = '') then
+    Exit;
+  LibraryPath := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
+    'LetsAssistNetBird.dll';
+  if not FileExists(LibraryPath) then
+  begin
+    { Not an error. An installation without the library is a LetsAssist that
+      works on the local network, which is what it did before any of this. }
+    Log(llInfo, 'The private network library is not installed beside the ' +
+      'application; the session will use the local network');
+    Exit;
+  end;
+  Directory := ExtractFilePath(NetBirdSettingsPath);
+  if (Directory <> '') and not ForceDirectories(Directory) then
+  begin
+    Log(llWarning, 'The private network state could not be stored in ' +
+      Directory + '; the session will use the local network');
+    Exit;
+  end;
+  if APersistent then
+  begin
+    ConfigPath := Directory + 'netbird-config.json';
+    StatePath := Directory + 'netbird-state.json';
+  end
+  else
+  begin
+    { Empty on purpose: NetBird then holds the configuration in memory and
+      writes no identity anywhere, which is what makes this peer end with the
+      session. }
+    ConfigPath := '';
+    StatePath := IncludeTrailingPathDelimiter(GetTempDir) +
+      Format('letsassist-netbird-%d.json', [GetProcessID]);
+  end;
+  try
+    FOverlay := TOverlayNetwork.Create(LibraryPath);
+  except
+    on E: Exception do
+    begin
+      Log(llWarning, 'The private network library could not be loaded: ' +
+        E.Message);
+      FreeAndNil(FOverlay);
+      Exit;
+    end;
+  end;
+  FOverlay.Join('LetsAssist-' + DigitsOnly(FDeviceId), ASetupKey,
+    AManagementUrl, ConfigPath, StatePath);
+  Log(llInfo, 'Joining the private network in the background');
+  Result := True;
+end;
+
+{ Collected from the timer, like everything else that happens elsewhere.
+
+  Both ends pass through here. The assisted machine offers its overlay address
+  the moment it has one; the technician, which has been holding a local
+  address rather than dialling it, decides here whether it waits any longer. }
+procedure TLetsAssistMainForm.MaintainOverlay;
+var
+  Before: TOverlayState;
+begin
+  if not Assigned(FOverlay) then
+    Exit;
+  Before := FOverlay.State;
+  if FOverlay.Poll <> Before then
+    case FOverlay.State of
+      ovsJoined:
+        begin
+          Log(llInfo, 'Joined the private network as ' + FOverlay.Address);
+          if FSessionRole = urReceiver then
+            OfferOverlayAddress;
+        end;
+      ovsFailed:
+        Log(llWarning, 'The private network could not be joined: ' +
+          FOverlay.Failure);
+    end;
+  if not FOverlayFallbackHeld then
+    Exit;
+  if (FOverlay.State = ovsJoined) and (FOverlayPeerAddress <> '') then
+    DialThroughOverlay
+  else if FOverlay.State = ovsFailed then
+    DialTheLocalAddress('this machine could not join the private network')
+  else if (FOverlayDeadlineTick > 0) and
+    (GetTickCount64 >= FOverlayDeadlineTick) then
+    DialTheLocalAddress('the private network did not come up in time');
+end;
+
+{ The assisted end. Its own listener is already up on every interface, so all
+  that is needed is a relay pointed at it and a word to the technician saying
+  where on the overlay to knock. }
+procedure TLetsAssistMainForm.OfferOverlayAddress;
+var
+  ListenPort: Word;
+begin
+  if not Assigned(FOverlay) or not Assigned(FRendezvousPresence) then
+    Exit;
+  try
+    ListenPort := ParsePort(EditListenPort.Text, 'Listen port');
+  except
+    on E: Exception do
+    begin
+      Log(llWarning, 'The listening port could not be read, so the private ' +
+        'network cannot be offered: ' + E.Message);
+      Exit;
+    end;
+  end;
+  if not FOverlay.ListenThrough(ListenPort) then
+  begin
+    Log(llWarning, 'The private network was joined but the relay would not ' +
+      'start: ' + FOverlay.Failure);
+    Exit;
+  end;
+  Log(llInfo, Format('Reachable on the private network at %s:%d',
+    [FOverlay.Address, OVERLAY_QUIC_PORT]));
+  FRendezvousPresence.SendEnvelope(UTF8String(Format('overlay %s %d',
+    [FOverlay.Address, OVERLAY_QUIC_PORT])));
+end;
+
+{ Where the assisted machine says it can be found on the private network.
+
+  Nothing is dialled here. The technician may still be joining, and the one
+  place that decides what to connect to is the timer, which sees both sides of
+  the wait. }
+procedure TLetsAssistMainForm.ReceiveOverlayOffer(const AEnvelope: UTF8String);
+var
+  Offer: string;
+  Separator: Integer;
+begin
+  Offer := Trim(Copy(string(AEnvelope), 9, Length(string(AEnvelope))));
+  Separator := Pos(' ', Offer);
+  if Separator = 0 then
+  begin
+    Log(llWarning, 'An unreadable private network address was offered: ' +
+      Offer);
+    Exit;
+  end;
+  FOverlayPeerAddress := Trim(Copy(Offer, 1, Separator - 1));
+  FOverlayPeerPort := Word(StrToIntDef(Trim(Copy(Offer, Separator + 1,
+    Length(Offer))), 0));
+  if (FOverlayPeerAddress = '') or (FOverlayPeerPort = 0) then
+  begin
+    Log(llWarning, 'An unusable private network address was offered: ' +
+      Offer);
+    FOverlayPeerAddress := '';
+    FOverlayPeerPort := 0;
+    Exit;
+  end;
+  Log(llInfo, Format('The assisted machine is on the private network at %s:%d',
+    [FOverlayPeerAddress, FOverlayPeerPort]));
+end;
+
+{ The technician's end. What MsQuic is given is a loopback port; what is on
+  the other side of it is the assisted machine's overlay address. }
+procedure TLetsAssistMainForm.DialThroughOverlay;
+var
+  LocalPort: Integer;
+begin
+  if not FOverlay.DialThrough(FOverlayPeerAddress, FOverlayPeerPort,
+    LocalPort) then
+  begin
+    DialTheLocalAddress('the relay would not start: ' + FOverlay.Failure);
+    Exit;
+  end;
+  FOverlayFallbackHeld := False;
+  FOverlayDeadlineTick := 0;
+  Log(llInfo, Format('Dialling %s:%d over the private network, through ' +
+    '127.0.0.1:%d', [FOverlayPeerAddress, FOverlayPeerPort, LocalPort]));
+  UpdateShellStatus('Connessione tramite rete privata');
+  try
+    FSession.Connect('127.0.0.1', LocalPort);
+  except
+    on E: Exception do
+    begin
+      FSessionRole := urNone;
+      Log(llError, 'The private network connection could not be started: ' +
+        E.Message);
+      UpdateShellStatus('Connessione non riuscita: ' + E.Message);
+    end;
+  end;
+end;
+
+{ What was held back, dialled after all. }
+procedure TLetsAssistMainForm.DialTheLocalAddress(const AReason: string);
+var
+  Host: string;
+  Port: Word;
+begin
+  Host := FOverlayFallbackHost;
+  Port := FOverlayFallbackPort;
+  FOverlayFallbackHeld := False;
+  FOverlayFallbackHost := '';
+  FOverlayDeadlineTick := 0;
+  if Host = '' then
+    Exit;
+  Log(llInfo, 'Connecting over the local network instead: ' + AReason);
+  UpdateShellStatus('Connessione a ' + Host);
+  try
+    FSession.Connect(Host, Port);
+  except
+    on E: Exception do
+    begin
+      FSessionRole := urNone;
+      Log(llError, 'The address offered for that identity could not be ' +
+        'used: ' + E.Message);
+      UpdateShellStatus('Indirizzo non utilizzabile: ' + E.Message);
+    end;
+  end;
+end;
+
+{ Kept rather than dialled, for as long as the private network is worth
+  waiting for. }
+procedure TLetsAssistMainForm.HoldLocalAddress(const AHost: string;
+  APort: Word);
+begin
+  FOverlayFallbackHost := AHost;
+  FOverlayFallbackPort := APort;
+  FOverlayFallbackHeld := True;
+  FOverlayDeadlineTick := GetTickCount64 + OVERLAY_WAIT_TIMEOUT_MS;
+  Log(llInfo, Format('Holding %s:%d while the private network comes up',
+    [AHost, APort]));
+  UpdateShellStatus('Preparazione della rete privata');
+end;
+
+{ A network is for one session, on both sides. The assisted machine's peer
+  registration disappears with it; the technician's enrolment is kept, and
+  only the running client is stopped. }
+procedure TLetsAssistMainForm.LeaveOverlay;
+var
+  Carried: string;
+begin
+  FOverlayFallbackHeld := False;
+  FOverlayFallbackHost := '';
+  FOverlayFallbackPort := 0;
+  FOverlayPeerAddress := '';
+  FOverlayPeerPort := 0;
+  FOverlayDeadlineTick := 0;
+  if not Assigned(FOverlay) then
+    Exit;
+  { Read before it is torn down. A session that saw no video and a relay that
+    carried nothing are the same complaint from the outside, and this is what
+    tells them apart. }
+  Carried := FOverlay.RelayStats;
+  if Carried <> '' then
+    Log(llInfo, 'Private network relay: ' + Carried);
+  try
+    FreeAndNil(FOverlay);
+    Log(llInfo, 'Left the private network');
+  except
+    on E: Exception do
+      Log(llWarning, 'The private network did not stop cleanly: ' + E.Message);
+  end;
 end;
 
 { Drops a half-finished admission, whatever the reason. }
@@ -4316,9 +4628,18 @@ begin
               ParsePort(EditRemotePort.Text, 'Remote port'));
             Log(llInfo, Format('Identity resolved to %s:%d',
               [Endpoint.Host, Endpoint.Port]));
-            UpdateShellStatus('Connessione a ' + Endpoint.Host);
             FreeAndNil(FAdmission);
-            FSession.Connect(Endpoint.Host, Endpoint.Port);
+            { Held rather than dialled whenever this machine is joining a
+              private network. The address that arrived is reachable on the
+              same local network and by nobody else, and the one worth having
+              is a few seconds behind it. }
+            if Assigned(FOverlay) then
+              HoldLocalAddress(Endpoint.Host, Endpoint.Port)
+            else
+            begin
+              UpdateShellStatus('Connessione a ' + Endpoint.Host);
+              FSession.Connect(Endpoint.Host, Endpoint.Port);
+            end;
           except
             on E: Exception do
             begin
@@ -4328,7 +4649,10 @@ begin
               UpdateShellStatus('Indirizzo non utilizzabile: ' + E.Message);
             end;
           end;
-        end;
+        end
+        else if (FSessionRole = urAssistant) and
+          (Copy(string(Event.Payload), 1, 8) = 'overlay ') then
+          ReceiveOverlayOffer(Event.Payload);
       rekPeerGone:
         begin
           Log(llInfo, 'The other peer left the rendezvous');
