@@ -84,6 +84,14 @@ type
       overlay from a silent MsQuic. Empty when no relay is running. }
     function RelayStats: string;
     function RelayStop: TNetBirdResult;
+    { How this machine is reaching each peer it knows about: one line each,
+      saying whether the path is direct or relayed and how it was found.
+
+      Nothing else can answer that. The loopback relay is present either way,
+      and a session over NetBird's relay looks from above exactly like one
+      over a hole punched through two address translators - and feels nothing
+      like it. }
+    function Peers: string;
     property LastError: string read TakeLastError;
   end;
 
@@ -116,6 +124,7 @@ type
     AOverlayBind, AOverlayTarget: PAnsiChar; ALocalPort: PInteger): Integer;
     cdecl;
   TNetBirdRelayStats = function(AHandle: QWord): PAnsiChar; cdecl;
+  TNetBirdPeers = function(AHandle: QWord): PAnsiChar; cdecl;
   TNetBirdRelayStop = function(AHandle: QWord): Integer; cdecl;
 
 var
@@ -132,6 +141,7 @@ var
   NetBirdReceive: TNetBirdReceive = nil;
   NetBirdRelayStart: TNetBirdRelayStart = nil;
   NetBirdRelayStats: TNetBirdRelayStats = nil;
+  NetBirdPeers: TNetBirdPeers = nil;
   NetBirdRelayStop: TNetBirdRelayStop = nil;
 
 { Every Go-owned string is copied and handed straight back, so it is freed by
@@ -219,6 +229,7 @@ begin
   NetBirdReceive := TNetBirdReceive(Resolve('la_netbird_receive'));
   NetBirdRelayStart := TNetBirdRelayStart(Resolve('la_netbird_relay_start'));
   NetBirdRelayStats := TNetBirdRelayStats(Resolve('la_netbird_relay_stats'));
+  NetBirdPeers := TNetBirdPeers(Resolve('la_netbird_peers'));
   NetBirdRelayStop := TNetBirdRelayStop(Resolve('la_netbird_relay_stop'));
 end;
 
@@ -393,6 +404,14 @@ begin
     Exit;
   end;
   Result := DecodeResult(NetBirdRelayStop(FHandle));
+end;
+
+function TLetsAssistNetBirdBridge.Peers: string;
+begin
+  Result := '';
+  if not FOpened then
+    Exit;
+  Result := TakeGoString(NetBirdPeers(FHandle));
 end;
 
 end.

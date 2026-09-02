@@ -114,6 +114,13 @@ type
     { What the relay has carried, which is the only way to tell a silent
       overlay from a silent MsQuic. }
     function RelayStats: string;
+    { How the peers are being reached: directly, or through NetBird's relay.
+
+      Worth asking separately, because nothing else in the application can
+      answer it. The loopback relay in front of MsQuic is there either way,
+      and its counters say only that datagrams crossed - not what carried
+      them between the two machines. }
+    function PeerPaths: string;
     procedure Leave;
     property Address: string read FAddress;
     property Failure: string read FFailure;
@@ -348,6 +355,13 @@ begin
   Result := '';
   if FRelayRunning then
     Result := FBridge.RelayStats;
+end;
+
+function TOverlayNetwork.PeerPaths: string;
+begin
+  Result := '';
+  if FState = ovsJoined then
+    Result := FBridge.Peers;
 end;
 
 procedure TOverlayNetwork.Leave;

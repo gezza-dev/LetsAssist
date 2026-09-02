@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -321,6 +322,60 @@ func la_netbird_status(handle C.uint64_t) *C.char {
 		status.LocalPeerState.IP, status.LocalPeerState.FQDN,
 		len(status.Peers), status.ManagementState.Connected,
 		status.SignalState.Connected))
+}
+
+// la_netbird_peers reports how this machine is reaching each peer it knows
+// about: directly, or through a relay.
+//
+// The status line above says a peer exists; it does not say what the path to
+// it is, and those are different questions. A session over a relay and a
+// session over a hole punched through two NATs look identical from above and
+// feel nothing alike, and the loopback relay this bridge runs is present
+// either way - so nothing else in the application can tell them apart.
+//
+// One line per peer, or an empty string when there are none. Relayed is
+// NetBird's own word for it; the candidate types say how the direct path was
+// found, where there is one: host on the same network, srflx through address
+// translation, relay when it gave up.
+//
+//export la_netbird_peers
+func la_netbird_peers(handle C.uint64_t) *C.char {
+	found := lookup(handle)
+	if found == nil || !found.started {
+		return C.CString("")
+	}
+	status, err := found.client.Status()
+	if err != nil {
+		recordFailure(err)
+		return C.CString("")
+	}
+	lines := make([]string, 0, len(status.Peers))
+	for _, state := range status.Peers {
+		path := "direct"
+		if state.Relayed {
+			path = "relayed"
+		}
+		candidates := fmt.Sprintf("%s/%s", state.LocalIceCandidateType,
+			state.RemoteIceCandidateType)
+		if state.LocalIceCandidateType == "" &&
+			state.RemoteIceCandidateType == "" {
+			candidates = "none"
+		}
+		lines = append(lines, fmt.Sprintf(
+			"ip=%s status=%s path=%s candidates=%s latency-ms=%d relay=%s "+
+				"tx=%d rx=%d",
+			state.IP, state.ConnStatus.String(), path, candidates,
+			state.Latency.Milliseconds(), relayOrNone(state.RelayServerAddress),
+			state.BytesTx, state.BytesRx))
+	}
+	return C.CString(strings.Join(lines, "\n"))
+}
+
+func relayOrNone(address string) string {
+	if address == "" {
+		return "none"
+	}
+	return address
 }
 
 // la_netbird_listen opens a UDP socket on the overlay. This is the call the

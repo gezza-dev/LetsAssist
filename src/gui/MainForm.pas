@@ -331,6 +331,10 @@ type
     { When to stop holding a private network open for a session that has not
       come. Zero whenever there is nothing to wait for. }
     FOverlayIdleDeadlineTick: QWord;
+    { Whether the path to the peer has been written down for this session.
+      Once is enough: it is asked for when the session is up, which is the
+      first moment WireGuard has had to settle on one. }
+    FOverlayPathLogged: Boolean;
     { True from the moment this machine has reason to believe a private
       network is coming - which is before there is anything to show for it,
       because minting the keys happens first. The local address is held on
@@ -450,6 +454,7 @@ type
     procedure HoldLocalAddress(const AHost: string; APort: Word);
     procedure LeaveOverlay;
     procedure GiveUpOnUnusedOverlay;
+    procedure ReportOverlayPath(const AWhen: string);
     { Minting a session's keys from the personal access token, and taking them
       back out of the account afterwards. }
     function NetBirdHttp: IHttpClient;
@@ -4503,6 +4508,14 @@ begin
   { Before anything else: on the token path there is no network to poll until
     the keys it runs on exist. }
   CollectMintedKeys;
+  { Once the session is up, and once only, the path the two machines settled
+    on. Before that there is nothing to settle. }
+  if Assigned(FOverlay) and (FSessionState = ssReady) and
+    not FOverlayPathLogged then
+  begin
+    FOverlayPathLogged := True;
+    ReportOverlayPath('session ready');
+  end;
   { A session that has started is a session nobody is waiting for. }
   if not (FSessionState in [ssIdle, ssListening]) then
     FOverlayIdleDeadlineTick := 0
@@ -4698,6 +4711,7 @@ begin
   FOverlayPeerPort := 0;
   FOverlayDeadlineTick := 0;
   FOverlayIdleDeadlineTick := 0;
+  FOverlayPathLogged := False;
   FOverlayExpected := False;
   if Assigned(FNetBirdMint) then
   begin
@@ -4712,10 +4726,16 @@ begin
   begin
     { Read before it is torn down. A session that saw no video and a relay
       that carried nothing are the same complaint from the outside, and this
-      is what tells them apart. }
+      is what tells them apart.
+
+      Named for what it is. It was called 'Private network relay', which reads
+      as an answer to the question of whether the two machines met directly or
+      through NetBird's relay - and it is not that answer, it is the loopback
+      hop in front of MsQuic, which is there either way. }
+    ReportOverlayPath('session end');
     Carried := FOverlay.RelayStats;
     if Carried <> '' then
-      Log(llInfo, 'Private network relay: ' + Carried);
+      Log(llInfo, 'Loopback relay: ' + Carried);
     try
       FreeAndNil(FOverlay);
       Log(llInfo, 'Left the private network');
@@ -4728,6 +4748,39 @@ begin
   { And only then the keys. Withdrawing them while this machine was still on
     the network would be asking NetBird to take away what it is standing on. }
   DisposeOfSessionCredentials;
+end;
+
+{ Which way the two machines are actually reaching each other.
+
+  The one question the rest of the log cannot answer. A session carried by
+  NetBird's relay and one carried by a hole punched through two address
+  translators look identical from up here and feel nothing alike, and the
+  loopback relay in front of MsQuic is running either way - so its counters,
+  which are the only other overlay figures written down, say nothing about it.
+
+  Asked when the session is up rather than when the network is joined: until
+  traffic flows there is no path to report. }
+procedure TLetsAssistMainForm.ReportOverlayPath(const AWhen: string);
+var
+  Line: string;
+  Paths: TStringList;
+begin
+  if not Assigned(FOverlay) then
+    Exit;
+  Paths := TStringList.Create;
+  try
+    Paths.Text := FOverlay.PeerPaths;
+    if Paths.Count = 0 then
+    begin
+      Log(llInfo, 'Private network path (' + AWhen + '): no peer to report');
+      Exit;
+    end;
+    for Line in Paths do
+      if Trim(Line) <> '' then
+        Log(llInfo, 'Private network path (' + AWhen + '): ' + Trim(Line));
+  finally
+    Paths.Free;
+  end;
 end;
 
 { A private network with nobody on it.
