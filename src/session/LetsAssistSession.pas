@@ -44,6 +44,9 @@ type
     procedure SessionMessage(AMessageType: TMessageType;
       const ADetail: string);
     procedure SessionClipboardTextReceived(const AText: UTF8String);
+    { A batch of the assisted machine's log lines, each already carrying its
+      own timestamp and level. Arrives only at the technician's end. }
+    procedure SessionLogLinesReceived(const ALines: UTF8String);
     procedure SessionRemoteCursorStateReceived(
       const AState: TRemoteCursorState);
     procedure SessionVideoReceiverFeedbackReceived(
@@ -131,6 +134,10 @@ type
     procedure RevokeControl(const AReason: UTF8String);
     procedure SendRemoteInput(const AEvent: TRemoteInputEvent);
     procedure SendClipboardText(const AText: UTF8String);
+    { One batch of this machine's log for the other end. Returns whether it
+      went; never raises, because it is driven by a timer and a diagnostic
+      must not be able to spoil the session it is describing. }
+    function SendLogLines(const ALines: UTF8String): Boolean;
     procedure SendRemoteCursorState(const AState: TRemoteCursorState);
     procedure SendVideoReceiverFeedback(
       const AFeedback: TVideoReceiverFeedback);
@@ -802,6 +809,28 @@ begin
     'Local clipboard text sent (%d UTF-8 bytes)', [Length(AText)]));
 end;
 
+{ Sends one batch of this machine's log to the other end.
+
+  Quietly refused rather than raised on when the session is not ready: this is
+  called from a timer, not from anything a person did, and a diagnostic that
+  threw at the moment a session was closing would be the one thing capable of
+  spoiling the log it exists to produce. }
+function TSessionController.SendLogLines(const ALines: UTF8String): Boolean;
+begin
+  Result := False;
+  if (FState <> ssReady) or (Length(ALines) = 0) then
+    Exit;
+  try
+    FTransport.Send(EncodeLogLines(ALines));
+    Result := True;
+  except
+    on E: Exception do
+      { Not notified: a message about a failure to send the log would itself
+        be logged, queued, and sent - or fail to be, and be logged again. }
+      Result := False;
+  end;
+end;
+
 procedure TSessionController.SendRemoteCursorState(
   const AState: TRemoteCursorState);
 var
@@ -1175,6 +1204,17 @@ begin
         NotifyMessage(mtClipboardText, Format(
           'Remote clipboard text received (%d UTF-8 bytes)',
           [Length(ClipboardText)]));
+      end;
+    mtLogLines:
+      begin
+        { Only where a session is running, and only the log of the machine
+          being assisted: an assisted machine has no business collecting the
+          technician's. }
+        if FState <> ssReady then
+          raise EProtocolError.Create(
+            'Log lines received outside a ready session');
+        if Assigned(FObserver) then
+          FObserver.SessionLogLinesReceived(DecodeLogLines(AFrame));
         ClipboardText := '';
       end;
     mtRemoteCursorState:

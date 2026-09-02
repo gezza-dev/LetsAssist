@@ -32,6 +32,7 @@ type
   private
     FClipboardEvent: THandle;
     FClipboardText: UTF8String;
+    FLogLines: UTF8String;
     FConsentRequestEvent: THandle;
     FControlGrantedEvent: THandle;
     FControlRequestEvent: THandle;
@@ -52,6 +53,7 @@ type
     procedure SessionMessage(AMessageType: TMessageType;
       const ADetail: string);
     procedure SessionClipboardTextReceived(const AText: UTF8String);
+    procedure SessionLogLinesReceived(const ALines: UTF8String);
     procedure SessionRemoteCursorStateReceived(
       const AState: TRemoteCursorState);
     procedure SessionVideoReceiverFeedbackReceived(
@@ -145,6 +147,12 @@ procedure TTestSessionObserver.SessionClipboardTextReceived(
 begin
   FClipboardText := AText;
   SetEvent(FClipboardEvent);
+end;
+
+procedure TTestSessionObserver.SessionLogLinesReceived(
+  const ALines: UTF8String);
+begin
+  FLogLines := FLogLines + ALines;
 end;
 
 procedure TTestSessionObserver.SessionRemoteCursorStateReceived(

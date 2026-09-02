@@ -56,6 +56,7 @@ type
   TMockSessionObserver = class(TObject, ILetsAssistSessionObserver)
   private
     FClipboardText: UTF8String;
+    FLogLines: UTF8String;
     FCursorCount: Cardinal;
     FCursorState: TRemoteCursorState;
     FVideoFeedback: TVideoReceiverFeedback;
@@ -69,11 +70,13 @@ type
     procedure SessionMessage(AMessageType: TMessageType;
       const ADetail: string);
     procedure SessionClipboardTextReceived(const AText: UTF8String);
+    procedure SessionLogLinesReceived(const ALines: UTF8String);
     procedure SessionRemoteCursorStateReceived(
       const AState: TRemoteCursorState);
     procedure SessionVideoReceiverFeedbackReceived(
       const AFeedback: TVideoReceiverFeedback);
     property ClipboardText: UTF8String read FClipboardText;
+    property LogLines: UTF8String read FLogLines;
     property CursorCount: Cardinal read FCursorCount;
     property CursorState: TRemoteCursorState read FCursorState;
     property VideoFeedback: TVideoReceiverFeedback read FVideoFeedback;
@@ -271,6 +274,12 @@ procedure TMockSessionObserver.SessionClipboardTextReceived(
   const AText: UTF8String);
 begin
   FClipboardText := AText;
+end;
+
+procedure TMockSessionObserver.SessionLogLinesReceived(
+  const ALines: UTF8String);
+begin
+  FLogLines := FLogLines + ALines;
 end;
 
 procedure TMockSessionObserver.SessionRemoteCursorStateReceived(
@@ -525,6 +534,7 @@ var
   VideoRejectedBeforeConsent: Boolean;
   ClipboardRejectedBeforeConsent: Boolean;
   ClipboardSample: UTF8String;
+  LogSample: UTF8String;
   CursorState: TRemoteCursorState;
 begin
   Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
@@ -625,6 +635,24 @@ begin
       'Receiver clipboard text was not delivered to assistant');
     Check(Pos('receiver clipboard', ClientObserver.LastMessageDetail) = 0,
       'Clipboard content leaked into the assistant diagnostic message');
+
+    { The assisted machine's log, carried to the technician so that one file
+      can tell the whole story of a session. The lines arrive as they were
+      written, with the timestamps of the machine that wrote them - correcting
+      those to this machine's clock is the merge's job, and doing it here
+      would destroy the only evidence of what the other clock said. }
+    LogSample := '2026-09-02 18:42:47.705 [INFO] first line'#10 +
+      '2026-09-02 18:42:48.482 [WARN] second line';
+    Check(ServerSession.SendLogLines(LogSample),
+      'The receiver could not send its log to the assistant');
+    Check(ClientObserver.LogLines = LogSample,
+      'The receiver log did not arrive unchanged at the assistant');
+    Check(Pos('first line', ClientObserver.LastMessageDetail) = 0,
+      'Log content leaked into the assistant diagnostic message');
+    { And nothing is sent when there is nothing to send, so a quiet session
+      does not put an empty message on the wire once a second. }
+    Check(not ServerSession.SendLogLines(''),
+      'An empty log batch was sent');
 
     CursorState := Default(TRemoteCursorState);
     CursorState.Visible := True;

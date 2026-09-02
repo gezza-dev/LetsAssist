@@ -40,6 +40,7 @@ uses
   LetsAssistRemoteInputCoordinates,
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
+  LetsAssistLogShare,
   LetsAssistDeviceSigner,
   LetsAssistRendezvousClient,
   LetsAssistRendezvousIdentity,
@@ -255,6 +256,15 @@ type
     FConnectTitle: TLabel;
     FCopyBothLabel: TLabel;
     FCrashLogger: TFileLogger;
+    { The same lines, kept for the other machine while a session wants them.
+      Every log call goes through this; the file underneath still gets
+      everything first. }
+    FLogShare: TLetsAssistLogShare;
+    { When the next batch may go. A session's log must never be the thing
+      competing with the screen for a slow uplink. }
+    FLogSendTick: QWord;
+    FPeerLogPath: string;
+    FPeerLogLock: TRTLCriticalSection;
     FDiagnostics: TLetsAssistDiagnosticsForm;
     FHomePanel: TPanel;
     FSettings: TLetsAssistSettingsPanel;
@@ -498,6 +508,9 @@ type
     procedure SessionMessage(AMessageType: TMessageType;
       const ADetail: string);
     procedure SessionClipboardTextReceived(const AText: UTF8String);
+    procedure SessionLogLinesReceived(const ALines: UTF8String);
+    procedure AppendPeerLog(const AText: UTF8String);
+    procedure SendPendingLogLines;
     procedure SessionRemoteCursorStateReceived(
       const AState: TRemoteCursorState);
     procedure SessionVideoReceiverFeedbackReceived(
@@ -538,6 +551,11 @@ const
     running for nothing, a peer registered in somebody's account, and a pair
     of setup keys that nobody will withdraw. }
   OVERLAY_IDLE_TIMEOUT_MS = 60 * 1000;
+  { How often the assisted machine may hand a batch of its log to the
+    technician. Its ordinary output is far below one batch a second, so in
+    practice a line goes as it is written; a backfill is spread out rather
+    than arriving in front of a video frame. }
+  LOG_SEND_INTERVAL_MS = 1000;
   PASSWORD_CLIPBOARD_LIFETIME_MS = 60 * 1000;
   PASSWORD_CLIPBOARD_RETRY_MS = 5 * 1000;
   SECURITY_AUDIT_MAXIMUM_BYTES = 256 * 1024;
@@ -745,13 +763,29 @@ begin
   FCrashLogger := TFileLogger.Create(
     IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
     'LetsAssist-session.log');
+  { Wrapped from the first line, not from the first session.
+
+    What is worth reading about a session that went wrong happens before the
+    session exists: the password being proved, a key being minted, the overlay
+    coming up, a dial nobody answered. Collecting only once a session is ready
+    would keep exactly the part nobody needs. So the copy is kept from launch,
+    in a bounded ring, and a session that becomes ready finds the history
+    already there and sends it as its first batches.
+
+    Nothing leaves this machine until a session is ready and consent has been
+    given. Until then it is a quarter of a megabyte of local memory. }
+  InitCriticalSection(FPeerLogLock);
+  FPeerLogPath := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
+    'LetsAssist-peer-session.log';
+  FLogShare := TLetsAssistLogShare.Create(FCrashLogger);
+  FLogShare.StartSharing(llInfo);
   Application.OnException := @HandleUnhandledException;
   { Covers what OnException cannot: a worker thread that raises, and a runtime
     error, which is not an exception and has no console to print to here. }
-  InstallLastResortLogging(FCrashLogger);
+  InstallLastResortLogging(FLogShare);
   { And one layer below that: a structured exception no handler claimed, which
     is what the assisted peer has been dying of past all the others. }
-  InstallWindowsFaultReport(FCrashLogger);
+  InstallWindowsFaultReport(FLogShare);
   if AnotherInstanceIsRunning then
     Log(llWarning, 'Another copy of LetsAssist is already running for this ' +
       'user; they will fight over the listening port and a stale one keeps ' +
@@ -1007,6 +1041,12 @@ begin
   SecureClearBytes(FAdmissionSessionKey);
   ForgetNetworkCredential;
   LeaveOverlay;
+  if Assigned(FLogShare) then
+  begin
+    FLogShare.StopSharing;
+    FreeAndNil(FLogShare);
+  end;
+  DoneCriticalSection(FPeerLogLock);
   if Assigned(FNetBirdCheck) then
   begin
     FNetBirdCheck.WaitFor;
@@ -2156,7 +2196,9 @@ begin
   { To the file first and synchronously. The queue below is drained by the UI
     timer, so anything still in it when a crash arrives is lost - which is
     precisely the case worth diagnosing. }
-  if Assigned(FCrashLogger) then
+  if Assigned(FLogShare) then
+    FLogShare.Log(ALevel, AMessage)
+  else if Assigned(FCrashLogger) then
     FCrashLogger.Log(ALevel, AMessage);
   if not Assigned(FQueue) then
     Exit;
@@ -2200,6 +2242,92 @@ begin
   UiEvent.EventKind := uekClipboard;
   UiEvent.ClipboardText := AText;
   FQueue.Enqueue(UiEvent);
+end;
+
+{ A batch of the other machine's log.
+
+  Written straight to a file of its own rather than queued for the window: it
+  arrives on the receive thread, and putting a session's worth of log lines
+  through the user interface queue would make the log compete with the thing
+  it is describing. }
+procedure TLetsAssistMainForm.SessionLogLinesReceived(
+  const ALines: UTF8String);
+begin
+  { Only the technician collects, and only what the assisted machine sends.
+    An assisted machine has no business keeping the technician's log, and a
+    peer that sent one would be doing something this end never asked for. }
+  if FSessionRole <> urAssistant then
+    Exit;
+  AppendPeerLog(ALines);
+end;
+
+{ Appends the peer's lines exactly as they arrived.
+
+  Not through a logger: these lines already carry the timestamp and level of
+  the machine that wrote them, and stamping them again with this machine's
+  clock would put two times on one line and leave neither trustworthy. }
+procedure TLetsAssistMainForm.AppendPeerLog(const AText: UTF8String);
+var
+  Payload: UTF8String;
+  Stream: TFileStream;
+begin
+  if (FPeerLogPath = '') or (Length(AText) = 0) then
+    Exit;
+  Payload := AText;
+  if Payload[Length(Payload)] <> #10 then
+    Payload := Payload + UTF8String(LineEnding);
+  EnterCriticalSection(FPeerLogLock);
+  try
+    try
+      if FileExists(FPeerLogPath) then
+        Stream := TFileStream.Create(FPeerLogPath,
+          fmOpenWrite or fmShareDenyNone)
+      else
+        Stream := TFileStream.Create(FPeerLogPath,
+          fmCreate or fmShareDenyNone);
+      try
+        Stream.Seek(0, soEnd);
+        Stream.WriteBuffer(Payload[1], Length(Payload));
+      finally
+        Stream.Free;
+      end;
+    except
+      { Diagnostics must never be what brings a session down. }
+    end;
+  finally
+    LeaveCriticalSection(FPeerLogLock);
+  end;
+end;
+
+{ Hands one batch to the session, at most once a second.
+
+  The rate is the whole of the policy. A session's ordinary output is far
+  below it, so in practice every line goes as it is written; a backfill, or a
+  burst, is spread out instead of arriving in front of a video frame. The
+  assisted machine's uplink is the one that has been measured at two megabits
+  and is carrying the screen. }
+procedure TLetsAssistMainForm.SendPendingLogLines;
+var
+  Batch: UTF8String;
+  NowTick: QWord;
+begin
+  if not Assigned(FLogShare) or not Assigned(FSession) then
+    Exit;
+  { Only the assisted machine sends, and only a ready session carries it. }
+  if (FSessionRole <> urReceiver) or (FSessionState <> ssReady) then
+    Exit;
+  NowTick := GetTickCount64;
+  if NowTick < FLogSendTick then
+    Exit;
+  Batch := FLogShare.TakeBatch(LETSASSIST_MAX_LOG_BATCH_SIZE);
+  if Batch = '' then
+    Exit;
+  FLogSendTick := NowTick + LOG_SEND_INTERVAL_MS;
+  if not FSession.SendLogLines(Batch) then
+    { Put back is not possible and not wanted: a batch that could not go is
+      one the session was already ending under. The local file still has
+      every line. }
+    ;
 end;
 
 procedure TLetsAssistMainForm.SessionRemoteCursorStateReceived(
@@ -2754,6 +2882,7 @@ begin
   ReportRendezvousPresence;
   DrainRendezvousPresence;
   MaintainOverlay;
+  SendPendingLogLines;
   if (FDialDeadlineTick > 0) and (NowTick >= FDialDeadlineTick) then
     GiveUpOnUnansweredDial;
   if (FShellStatusHoldTick > 0) and (NowTick >= FShellStatusHoldTick) then
