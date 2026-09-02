@@ -134,6 +134,10 @@ msgstr ""
 msgid "Address cannot be used: %s"
 msgstr ""
 
+#: letsassiststrings:strmenugeneral
+msgid "General"
+msgstr ""
+
 #: letsassiststrings:strmenunetwork
 msgid "Network"
 msgstr ""
@@ -174,8 +178,24 @@ msgstr ""
 msgid "Management server (empty for the NetBird cloud)"
 msgstr ""
 
+#: letsassiststrings:strgeneralpageintro
+msgid "How this computer takes part in a session."
+msgstr ""
+
+#: letsassiststrings:strmonitorcaption
+msgid "Screen to share"
+msgstr ""
+
+#: letsassiststrings:strvideoprofilecaption
+msgid "Video quality"
+msgstr ""
+
+#: letsassiststrings:strtestmodecaption
+msgid "Test mode: accept a connection and ask for control automatically, without waiting for anyone to click. For development."
+msgstr ""
+
 #: letsassiststrings:strdiagnosticspageintro
-msgid "Test commands and the log. These are for development: most of these options will disappear once they are no longer needed."
+msgid "The session log. Everything else that used to be here has moved to the other pages or is gone."
 msgstr ""
 
 #: letsassiststrings:strsavednocredential
