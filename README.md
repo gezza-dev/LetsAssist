@@ -35,6 +35,17 @@ without restarting LetsAssist. The replacement is guaranteed to differ from the 
 old value is invalid immediately and application-owned secret strings are cleared on a best-effort
 basis. Rotation does not reset an active authentication delay.
 
+The main window has two pages and one of them is up at a time. The home page carries what a session
+needs and nothing else: this machine's number and password on the left under **Receive**, a field for
+the other machine's number or address on the right under **Connect to**, and a status line along the
+bottom that says what the application is doing. The **Settings** button in the header turns into
+**Back** and opens the second page, which has a network page for the NetBird credentials and a
+diagnostics page. The controls that were once on the main window - the listening port, the monitor
+list, the video profile, the manual capture and key-frame commands, the log - moved to that
+diagnostics page rather than being rebuilt, and are for development. Settings are a page and not a
+window of their own, because a window has to be placed, raised and closed, and while it was up there
+were two LetsAssist windows on screen for somebody who had opened one.
+
 The receiver area has explicit **Copy ID** and **Copy password** actions. A copied temporary password
 is cleared from the active Windows clipboard after 60 seconds only if both its Unicode text and Windows
 sequence number are unchanged. Newer clipboard content is never removed. Rotation and normal
@@ -153,7 +164,7 @@ The receiver also displays a small capture-excluded, input-transparent banner at
 primary monitor for the complete ready-session lifetime. Its text distinguishes an active assistance
 session from active remote control, and it remains visible even when the main window is covered.
 
-Version `0.3.89` retains the hardware H.264 behavior introduced in `0.3.51`. It enumerates installed
+The build retains the hardware H.264 behavior introduced in `0.3.51`. It enumerates installed
 Media Foundation hardware H.264 encoders at startup, activates
 each returned `IMFActivate`, verifies its asynchronous attribute, applies the required asynchronous
 unlock, verifies `IMFMediaEventGenerator`, performs a nonblocking event-queue probe, and shuts the
@@ -300,7 +311,7 @@ Tailscale, or public releases.
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized selected-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
 
-The `0.3.89` baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
+The current baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
 installation identity, and per-run password paths. On Windows 11, first start creates a five-year RSA
 TLS certificate with a non-exportable private key in the current user's certificate store. Windows 10
 uses a separate exportable CNG key because MsQuic/OpenSSL requires PKCS#12 credentials; its password
@@ -323,9 +334,14 @@ assistant start independent monotonic session clocks, and repeated cleanup calls
 empty summary. These values remain local diagnostics and are not sent to the peer.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.89 architecture](docs/architecture-0.3.89.md), the
-[0.3.89 wire protocol](docs/protocol-0.3.89.md), and the
+[most recent architecture snapshot](docs/architecture-0.3.122.md), the
+[most recent wire-protocol snapshot](docs/protocol-0.3.122.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
+
+The official language of this project is American English. Documentation, identifiers, comments, and
+every string the interface shows are written in it, and nothing else is mixed in. Resource files
+carrying other languages are planned; until they exist the interface is English only, which is also
+what keeps the strings findable when the time comes to translate them.
 
 No final project license has been selected yet. The repository must remain private until at least
 version `1.0` unless the project owner decides otherwise.
