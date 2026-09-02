@@ -6,6 +6,7 @@ interface
 
 uses
   Classes,
+  LetsAssistHttpIntf,
   LetsAssistRendezvousIntf,
   SysUtils;
 
@@ -26,7 +27,12 @@ uses
 type
   EWinHttpTransport = class(Exception);
 
-  TWindowsWinHttpTransport = class(TInterfacedObject, IRendezvousTransport)
+  { One WinHTTP session serves both jobs: the rendezvous, which needs a bare
+    POST and a WebSocket, and the NetBird API, which needs methods, headers
+    and bodies. They share the certificate store and the discovered proxy
+    because they share the session. }
+  TWindowsWinHttpTransport = class(TInterfacedObject, IRendezvousTransport,
+    IHttpClient)
   private
     FLastError: string;
     FSession: Pointer;
@@ -35,6 +41,8 @@ type
   public
     constructor Create(const AUserAgent: string);
     destructor Destroy; override;
+    function Send(const AMethod, AUrl, AHeaders: string;
+      const ABody: UTF8String; out AResponse: UTF8String): Integer;
     function Post(const AUrl: string; out AResponse: UTF8String): Integer;
     function OpenSocket(const AUrl: string): IRendezvousSocket;
     function LastError: string;
@@ -276,27 +284,33 @@ begin
   Result := FLastError;
 end;
 
-function TWindowsWinHttpTransport.Post(const AUrl: string;
-  out AResponse: UTF8String): Integer;
+function TWindowsWinHttpTransport.Send(const AMethod, AUrl, AHeaders: string;
+  const ABody: UTF8String; out AResponse: UTF8String): Integer;
 var
-  Chunk: array[0..4095] of AnsiChar;
+  Body: Pointer;
+  BodyLength: DWORD;
+  Chunk: array[0..4095] of Byte;
   Connect: Pointer;
+  Filled: Integer;
   Flags: DWORD;
   Host: WideString;
   Path: WideString;
   Port: Word;
   Read: DWORD;
   Request: Pointer;
+  RequestHeaders: WideString;
   Secure: Boolean;
   Status: DWORD;
   StatusSize: DWORD;
+  Verb: WideString;
 begin
   Result := 0;
   AResponse := '';
+  Filled := 0;
   FLastError := '';
   if not SplitUrl(AUrl, Host, Port, Path, Secure) then
   begin
-    FLastError := 'The rendezvous address could not be understood: ' + AUrl;
+    FLastError := 'The address could not be understood: ' + AUrl;
     Exit;
   end;
 
@@ -310,8 +324,9 @@ begin
     Flags := 0;
     if Secure then
       Flags := WINHTTP_FLAG_SECURE;
-    Request := WinHttpOpenRequest(Connect, 'POST', PWideChar(Path), nil, nil,
-      nil, Flags);
+    Verb := WideString(AMethod);
+    Request := WinHttpOpenRequest(Connect, PWideChar(Verb), PWideChar(Path),
+      nil, nil, nil, Flags);
     if Request = nil then
     begin
       Fail('WinHTTP request failed');
@@ -319,7 +334,17 @@ begin
     end;
     try
       WinHttpSetTimeouts(Request, 15000, 15000, 15000, 15000);
-      if not WinHttpSendRequest(Request, nil, 0, nil, 0, 0, 0) then
+      RequestHeaders := WideString(AHeaders);
+      Body := nil;
+      BodyLength := 0;
+      if Length(ABody) > 0 then
+      begin
+        Body := @ABody[1];
+        BodyLength := Length(ABody);
+      end;
+      if not WinHttpSendRequest(Request,
+        PWideChar(RequestHeaders), Length(RequestHeaders),
+        Body, BodyLength, BodyLength, 0) then
       begin
         Fail('WinHTTP send failed');
         Exit;
@@ -346,8 +371,16 @@ begin
           Exit;
         end;
         if Read > 0 then
-          AResponse := AResponse + Copy(UTF8String(PAnsiChar(@Chunk[0])), 1,
-            Read);
+        begin
+          { Copied by length, never as a C string. The buffer carries no
+            terminator, and reading one answer as if it had one truncated it
+            at whatever byte happened to be zero - which the rendezvous, whose
+            answers fit in one short line, never noticed. A NetBird answer
+            spans several of these. }
+          SetLength(AResponse, Filled + Integer(Read));
+          Move(Chunk[0], AResponse[Filled + 1], Read);
+          Inc(Filled, Integer(Read));
+        end;
       until Read = 0;
       Result := Integer(Status);
     finally
@@ -356,6 +389,12 @@ begin
   finally
     WinHttpCloseHandle(Connect);
   end;
+end;
+
+function TWindowsWinHttpTransport.Post(const AUrl: string;
+  out AResponse: UTF8String): Integer;
+begin
+  Result := Send('POST', AUrl, '', '', AResponse);
 end;
 
 function TWindowsWinHttpTransport.OpenSocket(
