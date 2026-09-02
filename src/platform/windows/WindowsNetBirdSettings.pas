@@ -32,14 +32,25 @@ uses
 type
   ENetBirdSettings = class(Exception);
 
+  { Which of the two the technician has chosen to use. Both may be stored;
+    only the chosen one is used, and the page shows only the chosen one. }
+  TNetBirdCredential = (
+    ncSetupKey,
+    ncPersonalAccessToken
+  );
+
   TNetBirdSettings = record
-    { Permission to mint keys. Preferred when present. }
+    { Permission to mint keys. }
     PersonalAccessToken: string;
-    { A key written by hand, used when there is no token. }
+    { A key written by hand. }
     SetupKey: string;
     { The management server, empty for NetBird's own cloud. Present so that a
       self-hosted control plane needs no new build. }
     ManagementUrl: string;
+    { The one that is used. Chosen explicitly, not inferred from which fields
+      happen to be filled: a technician who has typed both in over time should
+      not have the choice made for them by whichever one they typed last. }
+    Preferred: TNetBirdCredential;
   end;
 
   TWindowsNetBirdSettings = class
@@ -53,9 +64,14 @@ type
       and a machine that refuses to start is worse. }
     function Load(out ASettings: TNetBirdSettings): Boolean;
     procedure Save(const ASettings: TNetBirdSettings);
-    { True when there is enough here to join a network at all. }
+    { True when the chosen credential is actually there. A token that is
+      stored but not chosen does not count: the choice is the technician's. }
     class function IsUsable(const ASettings: TNetBirdSettings): Boolean;
+    { The chosen credential's value, or empty. }
+    class function ChosenCredential(const ASettings: TNetBirdSettings): string;
   end;
+
+function NetBirdCredentialName(AValue: TNetBirdCredential): string;
 
 implementation
 
@@ -137,11 +153,31 @@ begin
   FFileName := AFileName;
 end;
 
+function NetBirdCredentialName(AValue: TNetBirdCredential): string;
+begin
+  case AValue of
+    ncPersonalAccessToken:
+      Result := 'token';
+  else
+    Result := 'setup-key';
+  end;
+end;
+
+class function TWindowsNetBirdSettings.ChosenCredential(
+  const ASettings: TNetBirdSettings): string;
+begin
+  case ASettings.Preferred of
+    ncPersonalAccessToken:
+      Result := Trim(ASettings.PersonalAccessToken);
+  else
+    Result := Trim(ASettings.SetupKey);
+  end;
+end;
+
 class function TWindowsNetBirdSettings.IsUsable(
   const ASettings: TNetBirdSettings): Boolean;
 begin
-  Result := (Trim(ASettings.PersonalAccessToken) <> '') or
-    (Trim(ASettings.SetupKey) <> '');
+  Result := ChosenCredential(ASettings) <> '';
 end;
 
 function TWindowsNetBirdSettings.Load(
@@ -163,6 +199,13 @@ begin
       ASettings.SetupKey := Unwrap(Lines[2]);
       if Lines.Count > 3 then
         ASettings.ManagementUrl := Lines[3];
+      { The choice is the fifth line, and a file written before there was a
+        choice to make has four. Those files were written when the setup key
+        was the ordinary way in, so that is what they mean. }
+      ASettings.Preferred := ncSetupKey;
+      if (Lines.Count > 4) and (Trim(Lines[4]) =
+        NetBirdCredentialName(ncPersonalAccessToken)) then
+        ASettings.Preferred := ncPersonalAccessToken;
       Result := True;
     except
       on E: Exception do
@@ -196,6 +239,7 @@ begin
     Lines.Add(Wrap(Trim(ASettings.PersonalAccessToken)));
     Lines.Add(Wrap(Trim(ASettings.SetupKey)));
     Lines.Add(Trim(ASettings.ManagementUrl));
+    Lines.Add(NetBirdCredentialName(ASettings.Preferred));
     Lines.SaveToFile(TemporaryFileName);
   finally
     Lines.Free;

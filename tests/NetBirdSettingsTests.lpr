@@ -106,15 +106,53 @@ begin
         [Attempt]));
     end;
 
-    { Either credential alone is enough to join a network. }
+    { The chosen credential is what counts, not whichever one happens to be
+      filled in. A token that is stored but not chosen is a token the
+      technician decided not to use. }
     Values := Default(TNetBirdSettings);
     Values.SetupKey := SETUP_KEY;
+    Values.Preferred := ncSetupKey;
     Check(TWindowsNetBirdSettings.IsUsable(Values),
-      'A setup key alone was called unusable');
+      'A chosen setup key was called unusable');
     Values := Default(TNetBirdSettings);
     Values.PersonalAccessToken := TOKEN;
+    Values.Preferred := ncPersonalAccessToken;
     Check(TWindowsNetBirdSettings.IsUsable(Values),
-      'A token alone was called unusable');
+      'A chosen token was called unusable');
+    Check(TWindowsNetBirdSettings.ChosenCredential(Values) = TOKEN,
+      'The chosen token was not the one handed out');
+    Values.Preferred := ncSetupKey;
+    Check(not TWindowsNetBirdSettings.IsUsable(Values),
+      'A stored token counted although the setup key was chosen');
+
+    { The choice survives being stored, both ways round. }
+    Values := Default(TNetBirdSettings);
+    Values.PersonalAccessToken := TOKEN;
+    Values.SetupKey := SETUP_KEY;
+    Values.Preferred := ncPersonalAccessToken;
+    Settings.Save(Values);
+    Check(Settings.Load(Loaded) and (Loaded.Preferred = ncPersonalAccessToken),
+      'Choosing the token did not survive being stored');
+    Values.Preferred := ncSetupKey;
+    Settings.Save(Values);
+    Check(Settings.Load(Loaded) and (Loaded.Preferred = ncSetupKey),
+      'Choosing the setup key did not survive being stored');
+
+    { A file written before there was a choice to make has four lines and
+      means the setup key, which was the ordinary way in when it was
+      written. }
+    with TFileStream.Create(Path, fmCreate) do
+    try
+      Stored := 'LETSASSIST-NETBIRD-1'#10#10#10'https://old.example.net'#10;
+      WriteBuffer(Stored[1], Length(Stored));
+    finally
+      Free;
+    end;
+    Check(Settings.Load(Loaded), 'An older four-line file was not read');
+    Check(Loaded.Preferred = ncSetupKey,
+      'An older file did not default to the setup key');
+    Check(Loaded.ManagementUrl = 'https://old.example.net',
+      'An older file lost its management server');
 
     { Saving again replaces what was there rather than refusing: these are
       credentials a person changes, not key material. }

@@ -52,15 +52,31 @@ type
     FOnVerifyToken: TNotifyEvent;
     FSaveButton: TButton;
     FSettings: TWindowsNetBirdSettings;
-    FSetupKeyEdit: TEdit;
     FStatusLabel: TLabel;
-    FTokenEdit: TEdit;
     FVerifyButton: TButton;
+    { One field on screen, two credentials behind it.
+
+      The technician chooses which of the two to use from a list, and the page
+      shows the description and the field for that one only. Both values are
+      kept - the one not on screen sits in FSetupKeyValue or FTokenValue -
+      because choosing the other for a while must not throw away what was
+      typed for this one. }
+    FMethodCombo: TComboBox;
+    FMethodDescription: TLabel;
+    FCredentialEdit: TEdit;
+    FSetupKeyValue: string;
+    FTokenValue: string;
+    FShownCredential: TNetBirdCredential;
     procedure BuildFooter;
     procedure BuildNetworkPage;
     procedure BuildDiagnosticsPage;
     procedure DiagnosticsClicked(ASender: TObject);
     procedure MenuChanged(ASender: TObject; AUser: Boolean);
+    procedure MethodChanged(ASender: TObject);
+    { Puts what is on screen back into its slot. }
+    procedure StashShownCredential;
+    { Brings a credential onto the screen: its description and its value. }
+    procedure ShowCredential(AValue: TNetBirdCredential);
     procedure SaveClicked(ASender: TObject);
     procedure VerifyClicked(ASender: TObject);
     procedure StackUnder(AControl: TControl; AParent: TWinControl;
@@ -312,24 +328,28 @@ begin
     'vengono mai inviate al servizio di rendezvous.', FNetworkPage,
     SIDE_MARGIN);
 
-  Last := AddLabel(FNetworkPage, 'Setup key', Last, BLOCK_GAP, True);
-  Last := AddLabel(FNetworkPage,
-    'La strada normale. Creala dal pannello NetBird come chiave riusabile ' +
-    'ed effimera, con un gruppo ristretto e una scadenza breve: il gruppo ' +
-    'che le assegni decide quanto vale se trapela.', Last, LINE_GAP);
-  FSetupKeyEdit := AddSecretEdit(FNetworkPage, Last);
+  Last := AddLabel(FNetworkPage, 'Metodo di accesso', Last, BLOCK_GAP, True);
 
-  Last := AddLabel(FNetworkPage, 'Personal Access Token (alternativa)',
-    FSetupKeyEdit, BLOCK_GAP, True);
-  Last := AddLabel(FNetworkPage,
-    'Serve a creare una chiave nuova a ogni sessione, valida una volta ' +
-    'sola. In cambio richiede il ruolo Admin: chi te lo rubasse avrebbe il ' +
-    'controllo completo dell'' account. Lascialo vuoto se preferisci.',
-    Last, LINE_GAP);
-  FTokenEdit := AddSecretEdit(FNetworkPage, Last);
+  { A list rather than two blocks, so the page carries one description and
+    one field at a time. Two credentials laid out one under the other read as
+    two things to fill in, and they are not: they are two ways of doing one
+    thing, and the technician picks one. }
+  FMethodCombo := TComboBox.Create(Self);
+  FMethodCombo.Parent := FNetworkPage;
+  FMethodCombo.Style := csDropDownList;
+  FMethodCombo.Items.Add('Setup Key');
+  FMethodCombo.Items.Add('Personal Access Token');
+  FMethodCombo.ItemIndex := 0;
+  FMethodCombo.OnChange := @MethodChanged;
+  StackUnder(FMethodCombo, FNetworkPage, Last, LINE_GAP);
+
+  FMethodDescription := AddLabel(FNetworkPage, '', FMethodCombo, LINE_GAP);
+  FCredentialEdit := AddSecretEdit(FNetworkPage, FMethodDescription);
+  FShownCredential := ncSetupKey;
+  ShowCredential(ncSetupKey);
 
   Last := AddLabel(FNetworkPage,
-    'Server di gestione (vuoto per il cloud NetBird)', FTokenEdit,
+    'Server di gestione (vuoto per il cloud NetBird)', FCredentialEdit,
     BLOCK_GAP);
   FManagementEdit := AddEdit(FNetworkPage, Last);
   { So the last field does not sit flush against the strip below it. }
@@ -378,12 +398,57 @@ begin
     FOnShowDiagnostics(Self);
 end;
 
+procedure TLetsAssistSettingsPanel.StashShownCredential;
+begin
+  case FShownCredential of
+    ncPersonalAccessToken:
+      FTokenValue := FCredentialEdit.Text;
+  else
+    FSetupKeyValue := FCredentialEdit.Text;
+  end;
+end;
+
+procedure TLetsAssistSettingsPanel.ShowCredential(AValue: TNetBirdCredential);
+begin
+  FShownCredential := AValue;
+  case AValue of
+    ncPersonalAccessToken:
+      begin
+        FMethodDescription.Caption :=
+          'Serve a creare una chiave nuova a ogni sessione, valida una ' +
+          'volta sola. In cambio richiede il ruolo Admin: chi te lo rubasse ' +
+          'avrebbe il controllo completo dell''account.';
+        FCredentialEdit.Text := FTokenValue;
+      end;
+  else
+    FMethodDescription.Caption :=
+      'La strada normale. Creala dal pannello NetBird come chiave ' +
+      'riusabile ed effimera, con un gruppo ristretto e una scadenza breve: ' +
+      'il gruppo che le assegni decide quanto vale se trapela.';
+    FCredentialEdit.Text := FSetupKeyValue;
+  end;
+end;
+
+{ Switching keeps what was typed for the other one. It is put back into its
+  slot before the field is given over, so choosing the token for a moment and
+  coming back finds the setup key exactly as it was left. }
+procedure TLetsAssistSettingsPanel.MethodChanged(ASender: TObject);
+begin
+  StashShownCredential;
+  if FMethodCombo.ItemIndex = 1 then
+    ShowCredential(ncPersonalAccessToken)
+  else
+    ShowCredential(ncSetupKey);
+end;
+
 function TLetsAssistSettingsPanel.CurrentSettings: TNetBirdSettings;
 begin
+  StashShownCredential;
   Result := Default(TNetBirdSettings);
-  Result.PersonalAccessToken := Trim(FTokenEdit.Text);
-  Result.SetupKey := Trim(FSetupKeyEdit.Text);
+  Result.PersonalAccessToken := Trim(FTokenValue);
+  Result.SetupKey := Trim(FSetupKeyValue);
   Result.ManagementUrl := Trim(FManagementEdit.Text);
+  Result.Preferred := FShownCredential;
 end;
 
 procedure TLetsAssistSettingsPanel.ReportStatus(const AText: string);
@@ -412,14 +477,14 @@ begin
   Values := CurrentSettings;
   try
     FSettings.Save(Values);
-    if Values.SetupKey <> '' then
-      ReportStatus('Salvato. Verra'' usata la setup key.')
-    else if Values.PersonalAccessToken <> '' then
+    if not TWindowsNetBirdSettings.IsUsable(Values) then
+      ReportStatus('Salvato. Il metodo scelto non ha una chiave: i due ' +
+        'computer potranno collegarsi solo sulla stessa rete locale.')
+    else if Values.Preferred = ncPersonalAccessToken then
       ReportStatus('Salvato. Verra'' usato il token per creare una chiave ' +
         'nuova a ogni sessione.')
     else
-      ReportStatus('Salvato. Senza credenziali i due computer potranno ' +
-        'collegarsi solo sulla stessa rete locale.');
+      ReportStatus('Salvato. Verra'' usata la setup key.');
   except
     on E: Exception do
       ReportStatus('Non salvato: ' + E.Message);
@@ -434,9 +499,14 @@ begin
   Readable := FSettings.Load(Stored);
   if Readable then
   begin
-    FTokenEdit.Text := Stored.PersonalAccessToken;
-    FSetupKeyEdit.Text := Stored.SetupKey;
+    FTokenValue := Stored.PersonalAccessToken;
+    FSetupKeyValue := Stored.SetupKey;
     FManagementEdit.Text := Stored.ManagementUrl;
+    if Stored.Preferred = ncPersonalAccessToken then
+      FMethodCombo.ItemIndex := 1
+    else
+      FMethodCombo.ItemIndex := 0;
+    ShowCredential(Stored.Preferred);
   end;
   FMenu.ItemIndex := Ord(APage);
   MenuChanged(nil, False);
