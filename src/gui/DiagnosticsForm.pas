@@ -9,6 +9,7 @@ uses
   Controls,
   ExtCtrls,
   Forms,
+  LetsAssistStrings,
   StdCtrls,
   SysUtils;
 
@@ -44,7 +45,7 @@ constructor TLetsAssistDiagnosticsForm.CreateNew(AOwner: TComponent;
   ADummy: Integer);
 begin
   inherited CreateNew(AOwner, ADummy);
-  Caption := 'LetsAssist - diagnostics';
+  Caption := StrDiagnosticsCaption;
   BorderStyle := bsSizeable;
   Position := poScreenCenter;
   ClientWidth := 1020;

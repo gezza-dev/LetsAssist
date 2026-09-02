@@ -10,6 +10,7 @@ uses
   ExtCtrls,
   Forms,
   Graphics,
+  LetsAssistStrings,
   StdCtrls,
   SysUtils,
   WindowsNetBirdSettings;
@@ -145,8 +146,8 @@ begin
   FMenu.Parent := Self;
   FMenu.Align := alLeft;
   FMenu.Width := MENU_WIDTH;
-  FMenu.Items.Add('Network');
-  FMenu.Items.Add('Diagnostics');
+  FMenu.Items.Add(StrMenuNetwork);
+  FMenu.Items.Add(StrMenuDiagnostics);
   FMenu.OnSelectionChange := @MenuChanged;
 
   { The pages and their action strip live inside a container beside the menu,
@@ -287,7 +288,7 @@ begin
 
   FSaveButton := TButton.Create(Self);
   FSaveButton.Parent := FFooter;
-  FSaveButton.Caption := 'Save';
+  FSaveButton.Caption := StrSaveButton;
   FSaveButton.AutoSize := False;
   FSaveButton.Width := BUTTON_WIDTH;
   FSaveButton.Height := BUTTON_HEIGHT;
@@ -309,12 +310,9 @@ begin
   { No page heading: the menu entry beside it already says Network, and a
     line that repeats it is a line the page cannot spare. }
   Last := AddLabel(FNetworkPage,
-    'LetsAssist uses your NetBird account to put the two computers on the ' +
-    'same private network. Your credentials stay protected on this machine ' +
-    'and are never sent to the rendezvous service.', FNetworkPage,
-    SIDE_MARGIN);
+    StrNetworkPageIntro, FNetworkPage, SIDE_MARGIN);
 
-  Last := AddLabel(FNetworkPage, 'Sign-in method', Last, BLOCK_GAP, True);
+  Last := AddLabel(FNetworkPage, StrSignInMethod, Last, BLOCK_GAP, True);
 
   { A list rather than two blocks, so the page carries one description and
     one field at a time. Two credentials laid out one under the other read as
@@ -340,7 +338,7 @@ begin
     button is off while the setup key is chosen, rather than pretending. }
   FVerifyButton := TButton.Create(Self);
   FVerifyButton.Parent := FNetworkPage;
-  FVerifyButton.Caption := 'Check';
+  FVerifyButton.Caption := StrCheckButton;
   FVerifyButton.AutoSize := False;
   FVerifyButton.Width := BUTTON_WIDTH;
   FVerifyButton.Height := BUTTON_HEIGHT;
@@ -357,8 +355,7 @@ begin
   ShowCredential(ncSetupKey);
 
   Last := AddLabel(FNetworkPage,
-    'Management server (empty for the NetBird cloud)', FVerifyButton,
-    BLOCK_GAP);
+    StrManagementServer, FVerifyButton, BLOCK_GAP);
   FManagementEdit := AddEdit(FNetworkPage, Last);
   { So the last field does not sit flush against the strip below it. }
   FManagementEdit.BorderSpacing.Bottom := LINE_GAP;
@@ -369,13 +366,11 @@ var
   Last: TControl;
 begin
   Last := AddLabel(FDiagnosticsPage,
-    'Test commands and the log. These are for development: most of these ' +
-    'options will disappear once they are no longer needed.',
-    FDiagnosticsPage, SIDE_MARGIN);
+    StrDiagnosticsPageIntro, FDiagnosticsPage, SIDE_MARGIN);
 
   FDiagnosticsButton := TButton.Create(Self);
   FDiagnosticsButton.Parent := FDiagnosticsPage;
-  FDiagnosticsButton.Caption := 'Open diagnostics';
+  FDiagnosticsButton.Caption := StrOpenDiagnosticsButton;
   FDiagnosticsButton.AutoSize := False;
   FDiagnosticsButton.Width := 220;
   FDiagnosticsButton.Height := BUTTON_HEIGHT;
@@ -424,16 +419,12 @@ begin
     ncPersonalAccessToken:
       begin
         FMethodDescription.Caption :=
-          'Used to create a new key for every session, good for one use ' +
-          'only. In exchange it needs the Admin role: anyone who stole it ' +
-          'would have complete control of the account.';
+          StrTokenDescription;
         FCredentialEdit.Text := FTokenValue;
       end;
   else
     FMethodDescription.Caption :=
-      'The ordinary way. Create it in the NetBird panel as a reusable, ' +
-      'ephemeral key with a restricted group and a short expiry: the group ' +
-      'you give it decides what it is worth if it leaks.';
+      StrSetupKeyDescription;
     FCredentialEdit.Text := FSetupKeyValue;
   end;
 end;
@@ -476,7 +467,7 @@ begin
   if Assigned(FOnVerifyToken) then
     FOnVerifyToken(Self)
   else
-    ReportStatus('Checking is not available yet.');
+    ReportStatus(StrCheckNotAvailable);
 end;
 
 procedure TLetsAssistSettingsPanel.SaveClicked(ASender: TObject);
@@ -487,16 +478,14 @@ begin
   try
     FSettings.Save(Values);
     if not TWindowsNetBirdSettings.IsUsable(Values) then
-      ReportStatus('Saved. The chosen method has no key: the two computers ' +
-        'will only be able to connect on the same local network.')
+      ReportStatus(StrSavedNoCredential)
     else if Values.Preferred = ncPersonalAccessToken then
-      ReportStatus('Saved. The token will be used to create a new key for ' +
-        'every session.')
+      ReportStatus(StrSavedWillUseToken)
     else
-      ReportStatus('Saved. The setup key will be used.');
+      ReportStatus(StrSavedWillUseSetupKey);
   except
     on E: Exception do
-      ReportStatus('Not saved: ' + E.Message);
+      ReportStatus(Format(StrNotSaved, [E.Message]));
   end;
 end;
 
@@ -524,8 +513,7 @@ begin
     can do anything about it. Saying so is what was missing when a credential
     was stored, confirmed, and quietly gone by the next start. }
   if (not Readable) and FileExists(NetBirdSettingsPath) then
-    ReportStatus('The stored credentials cannot be read on this computer. ' +
-      'Enter them again and save.')
+    ReportStatus(StrCredentialsUnreadable)
   else
     ReportStatus('');
   Visible := True;

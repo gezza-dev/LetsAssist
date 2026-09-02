@@ -25,6 +25,28 @@ if ($LASTEXITCODE -ne 0) {
 if (-not (Test-Path -LiteralPath (Join-Path $binaryRoot 'LetsAssist.exe'))) {
     throw 'LetsAssist.exe was not produced.'
 }
+
+# Every string the interface shows, extracted into the file translators work
+# in. The compiler writes the table as .rsj beside the unit; rstconv turns
+# that into the .po. The IDE does this itself when it builds, but a build
+# from the command line is the one that has to be relied on, and a .po that
+# is only ever refreshed by hand is a .po that goes stale.
+$stringTable = Join-Path $projectRoot 'artifacts\units\gui\x86_64-win64\LetsAssistStrings.rsj'
+$rstconv = 'C:\lazarus\fpc\3.2.2\bin\x86_64-win64\rstconv.exe'
+if ((Test-Path -LiteralPath $stringTable) -and (Test-Path -LiteralPath $rstconv)) {
+    $languageRoot = Join-Path $projectRoot 'languages'
+    New-Item -ItemType Directory -Force -Path $languageRoot | Out-Null
+    & $rstconv -i $stringTable -o (Join-Path $languageRoot 'letsassist.po') -f po
+    if ($LASTEXITCODE -ne 0) {
+        throw 'The interface strings could not be extracted into languages\letsassist.po.'
+    }
+    # rstconv writes no header entry, so every msgid is a string somebody reads.
+    $stringCount = (Select-String -Path (Join-Path $languageRoot 'letsassist.po') -Pattern '^msgid "' -AllMatches).Count
+    Write-Host "Interface strings extracted: $stringCount"
+}
+else {
+    Write-Host 'Interface strings not extracted: rstconv or the string table is missing.'
+}
 if (-not (Test-Path -LiteralPath (Join-Path $binaryRoot 'msquic.dll'))) {
     throw 'msquic.dll is missing; run scripts\fetch-msquic.ps1 first.'
 }

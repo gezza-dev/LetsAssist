@@ -22,6 +22,7 @@ uses
   Controls,
   Forms,
   ExtCtrls,
+  LetsAssistStrings,
   PasswordPromptForm,
   RemoteSessionForm,
   SettingsPanel,
@@ -192,8 +193,7 @@ begin
         while nothing has happened, and an empty label is one pixel tall: a
         message that wraps would be measured as fitting whatever it collides
         with. }
-      Settings.ReportStatus('Saved. The chosen method has no key: the two ' +
-        'computers will only be able to connect on the same local network.');
+      Settings.ReportStatus(StrSavedNoCredential);
       Application.ProcessMessages;
       CheckedPages := 0;
       Settings.EachPage(@CheckPage);

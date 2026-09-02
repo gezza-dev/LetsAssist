@@ -18,6 +18,7 @@ uses
   LMessages,
   LCLType,
   LetsAssistAdmission,
+  LetsAssistStrings,
   LetsAssistAuthenticationThrottle,
   LetsAssistHttpIntf,
   LetsAssistNetBirdApi,
@@ -3500,13 +3501,13 @@ begin
     the mercy of whatever repaints over it. }
   FSettingsButton := TButton.Create(Self);
   FSettingsButton.Parent := Header;
-  FSettingsButton.Caption := 'Settings';
+  FSettingsButton.Caption := StrSettingsButton;
   FSettingsButton.Width := 150;
   FSettingsButton.Align := alRight;
   FSettingsButton.BorderSpacing.Around := (HEADER_HEIGHT - 34) div 2;
   FSettingsButton.BorderSpacing.Right := SIDE_MARGIN;
   FSettingsButton.OnClick := @SettingsClicked;
-  FSettingsButton.Hint := 'Diagnostics, monitor selection and settings';
+  FSettingsButton.Hint := StrSettingsHint;
   FSettingsButton.ShowHint := True;
 
   StatusBar := TPanel.Create(Self);
@@ -3521,7 +3522,7 @@ begin
   FShellStatusLabel.Parent := StatusBar;
   FShellStatusLabel.Left := SIDE_MARGIN;
   FShellStatusLabel.Top := (STATUS_HEIGHT - 16) div 2;
-  FShellStatusLabel.Caption := 'Starting';
+  FShellStatusLabel.Caption := StrStarting;
 
   { Two pages share the space between the header and the status bar, and only
     one of them is up at a time. The settings used to be a window of their own;
@@ -3564,7 +3565,7 @@ begin
 
   FReceiveTitle := TLabel.Create(Self);
   FReceiveTitle.Parent := FHomePanel;
-  FReceiveTitle.Caption := 'Receive';
+  FReceiveTitle.Caption := StrReceiveTitle;
   FReceiveTitle.Font.Height := TITLE_FONT;
   FReceiveTitle.Font.Style := [fsBold];
   FReceiveTitle.Left := LeftX;
@@ -3596,7 +3597,7 @@ begin
 
   FCopyBothLabel := TLabel.Create(Self);
   FCopyBothLabel.Parent := FHomePanel;
-  FCopyBothLabel.Caption := 'Copy ID and password';
+  FCopyBothLabel.Caption := StrCopyIdAndPassword;
   FCopyBothLabel.Font.Color := clHighlight;
   FCopyBothLabel.Font.Style := [fsUnderline];
   FCopyBothLabel.Cursor := crHandPoint;
@@ -3607,7 +3608,7 @@ begin
 
   FConnectTitle := TLabel.Create(Self);
   FConnectTitle.Parent := FHomePanel;
-  FConnectTitle.Caption := 'Connect to';
+  FConnectTitle.Caption := StrConnectToTitle;
   FConnectTitle.Font.Height := TITLE_FONT;
   FConnectTitle.Font.Style := [fsBold];
   FConnectTitle.Left := RightX;
@@ -3622,11 +3623,11 @@ begin
   FRemoteIdEdit.AutoSize := False;
   FRemoteIdEdit.Font.Height := ENTRY_FONT;
   FRemoteIdEdit.Alignment := taCenter;
-  FRemoteIdEdit.TextHint := 'Remote ID or address';
+  FRemoteIdEdit.TextHint := StrRemoteIdHint;
 
   FConnectButton := TButton.Create(Self);
   FConnectButton.Parent := FHomePanel;
-  FConnectButton.Caption := 'Connect';
+  FConnectButton.Caption := StrConnectButton;
   FConnectButton.Left := RightX;
   FConnectButton.Top := FMyPasswordEdit.Top;
   FConnectButton.Width := ColumnWidth;
@@ -3711,7 +3712,7 @@ begin
   begin
     FHomePanel.Visible := False;
     FSettings.ShowPage(spNetwork);
-    FSettingsButton.Caption := 'Back';
+    FSettingsButton.Caption := StrBackButton;
   end;
 end;
 
@@ -3720,7 +3721,7 @@ begin
   FSettings.Visible := False;
   FHomePanel.Visible := True;
   FHomePanel.BringToFront;
-  FSettingsButton.Caption := 'Settings';
+  FSettingsButton.Caption := StrSettingsButton;
 end;
 
 procedure TLetsAssistMainForm.ShowDiagnosticsClicked(ASender: TObject);
@@ -3826,8 +3827,7 @@ begin
   Log(llWarning, 'No machine answered for identity ' + FDialTarget);
   AbandonAdmission('nobody answered');
   FSessionRole := urNone;
-  HoldShellStatus('No answer from computer ' + FDialTarget +
-    ': check that it is switched on and that LetsAssist is open');
+  HoldShellStatus(Format(StrNoAnswerFromComputer, [FDialTarget]));
   ReturnToBeingReachable;
 end;
 
@@ -4144,7 +4144,7 @@ begin
     Log(llInfo, Format('A network credential arrived and opened: a setup key ' +
       'of %d characters for %s', [Length(FReceivedNetworkCredential.SetupKey),
       Server]));
-    HoldShellStatus('Network credential received from the technician');
+    HoldShellStatus(StrNetworkCredentialReceived);
     { Nothing is kept: this peer exists for this session. The local address
       has already been offered, so a network that never comes up costs this
       machine nothing at all. }
@@ -4197,7 +4197,7 @@ begin
   end;
   Log(llInfo, 'Minting a setup key for this session from the personal ' +
     'access token');
-  UpdateShellStatus('Preparing the private network');
+  UpdateShellStatus(StrPreparingPrivateNetwork);
   { Told before there is anything to show for it, so that the address the
     assisted machine has already offered is held rather than dialled. }
   FOverlayExpected := True;
@@ -4223,7 +4223,7 @@ begin
         Log(llWarning, 'No session key could be minted: ' + Failure);
         { Said on the status bar as well. The technician is the one who can
           do something about a token that has been revoked. }
-        HoldShellStatus('No session key was created: ' + Failure);
+        HoldShellStatus(Format(StrNoSessionKeyCreated, [Failure]));
         if FOverlayFallbackHeld then
           DialTheLocalAddress('no session key could be minted');
       end;
@@ -4354,7 +4354,7 @@ var
 begin
   if Assigned(FNetBirdCheck) then
   begin
-    FSettings.ReportStatus('A check is already running.');
+    FSettings.ReportStatus(StrCheckAlreadyRunning);
     Exit;
   end;
   { What is on screen, not what was saved: somebody pasting a token wants to
@@ -4363,7 +4363,7 @@ begin
   try
     if Typed.PersonalAccessToken = '' then
     begin
-      FSettings.ReportStatus('Enter a token to check first.');
+      FSettings.ReportStatus(StrEnterTokenFirst);
       Exit;
     end;
     try
@@ -4372,11 +4372,11 @@ begin
     except
       on E: Exception do
       begin
-        FSettings.ReportStatus('The check did not start: ' + E.Message);
+        FSettings.ReportStatus(Format(StrCheckDidNotStart, [E.Message]));
         Exit;
       end;
     end;
-    FSettings.ReportStatus('Checking...');
+    FSettings.ReportStatus(StrCheckInProgress);
   finally
     SecureClearString(Typed.PersonalAccessToken);
     SecureClearString(Typed.SetupKey);
@@ -4398,23 +4398,23 @@ begin
     ntPending:
       Exit;
     ntFailed:
-      Spoken := 'The check failed: ' + Failure;
+      Spoken := Format(StrCheckReportFailed, [Failure]);
     ntDone:
       begin
+        { Whole sentences joined with spaces, rather than one sentence built
+          out of clauses: which of them apply is decided by what NetBird
+          answered, and each has to survive translation on its own. }
         if Standing.Account <> '' then
-          Spoken := 'The token is valid for the ' + Standing.Account +
-            ' account'
+          Spoken := Format(StrTokenValidForAccount, [Standing.Account])
         else
-          Spoken := 'The token is valid';
+          Spoken := StrTokenValid;
         if Standing.MayMint then
-          Spoken := Spoken + ': it can create the session keys.'
+          Spoken := Spoken + ' ' + StrTokenCanMint
         else
-          Spoken := Spoken + ', but it cannot read the account: it will ' +
-            'probably not be able to create the session keys. An ' +
-            'administrator token is needed.';
+          Spoken := Spoken + ' ' + StrTokenCannotMint;
         if OpenAccess.Found then
-          Spoken := Spoken + ' Warning: the "' + OpenAccess.PolicyName +
-            '" rule lets every device reach every other one.';
+          Spoken := Spoken + ' ' +
+            Format(StrOpenAccessWarning, [OpenAccess.PolicyName]);
       end;
   end;
   FSettings.ReportStatus(Spoken);
@@ -4626,7 +4626,7 @@ begin
   FOverlayDeadlineTick := 0;
   Log(llInfo, Format('Dialling %s:%d over the private network, through ' +
     '127.0.0.1:%d', [FOverlayPeerAddress, FOverlayPeerPort, LocalPort]));
-  UpdateShellStatus('Connecting over the private network');
+  UpdateShellStatus(StrConnectingOverPrivateNetwork);
   try
     FSession.Connect('127.0.0.1', LocalPort);
   except
@@ -4635,7 +4635,7 @@ begin
       FSessionRole := urNone;
       Log(llError, 'The private network connection could not be started: ' +
         E.Message);
-      UpdateShellStatus('Connection failed: ' + E.Message);
+      UpdateShellStatus(Format(StrConnectionFailed, [E.Message]));
     end;
   end;
 end;
@@ -4654,7 +4654,7 @@ begin
   if Host = '' then
     Exit;
   Log(llInfo, 'Connecting over the local network instead: ' + AReason);
-  UpdateShellStatus('Connecting to ' + Host);
+  UpdateShellStatus(Format(StrConnectingTo, [Host]));
   try
     FSession.Connect(Host, Port);
   except
@@ -4663,7 +4663,7 @@ begin
       FSessionRole := urNone;
       Log(llError, 'The address offered for that identity could not be ' +
         'used: ' + E.Message);
-      UpdateShellStatus('Address cannot be used: ' + E.Message);
+      UpdateShellStatus(Format(StrAddressUnusable, [E.Message]));
     end;
   end;
 end;
@@ -4679,7 +4679,7 @@ begin
   FOverlayDeadlineTick := GetTickCount64 + OVERLAY_WAIT_TIMEOUT_MS;
   Log(llInfo, Format('Holding %s:%d while the private network comes up',
     [AHost, APort]));
-  UpdateShellStatus('Preparing the private network');
+  UpdateShellStatus(StrPreparingPrivateNetwork);
 end;
 
 { A network is for one session, on both sides. The assisted machine's peer
@@ -4750,13 +4750,13 @@ begin
   if WasAssistant then
   begin
     FSessionRole := urNone;
-    HoldShellStatus('No session: the remote computer did not answer');
+    HoldShellStatus(StrNoSessionRemoteSilent);
     ReturnToBeingReachable;
   end
   else
     { The assisted machine goes on being reachable; only what it was holding
       open for one caller goes away. }
-    HoldShellStatus('No technician connected');
+    HoldShellStatus(StrNoTechnicianConnected);
 end;
 
 { Drops a half-finished admission, whatever the reason. }
@@ -4814,7 +4814,7 @@ begin
     Log(llWarning, Format('An assistant asked for this machine while ' +
       'authentication is delayed for %d more second(s)',
       [(RemainingMs + 999) div 1000]));
-    HoldShellStatus(Format('Too many attempts: waiting %d s',
+    HoldShellStatus(Format(StrTooManyAttempts,
       [(RemainingMs + 999) div 1000]));
     Exit;
   end;
@@ -4833,7 +4833,7 @@ begin
     Exit;
   end;
   Log(llInfo, 'An assistant asked for this machine; asking for the password');
-  UpdateShellStatus('A technician is asking for the password');
+  UpdateShellStatus(StrTechnicianAskingPassword);
   FShellStatusHoldTick := 0;
   FRendezvousPresence.SendEnvelope(Envelope);
 end;
@@ -4880,7 +4880,7 @@ begin
               'was supplied');
             FSessionRole := urNone;
             AbandonAdmission('the operator cancelled');
-            HoldShellStatus('Connection cancelled');
+            HoldShellStatus(StrConnectionCancelled);
             { Told, rather than left to wonder. The assisted machine is
               holding a challenge open and saying so on its own status bar;
               going back to being reachable closes this socket, which is what
@@ -4888,10 +4888,10 @@ begin
             ReturnToBeingReachable;
             Exit;
           end;
-          Problem := 'The password does not have the expected format';
+          Problem := StrPasswordFormatWrong;
         until FAdmission.SupplyPassword(Typed, Outgoing);
         FAdmittedPassword := Typed;
-        UpdateShellStatus('Checking the password');
+        UpdateShellStatus(StrCheckingPassword);
         FRendezvousPresence.SendEnvelope(Outgoing);
       end;
     adsGranted:
@@ -4906,7 +4906,7 @@ begin
         FAdmissionSessionKey := FAdmission.SessionKey;
         if FSessionRole = urAssistant then
         begin
-          UpdateShellStatus('Password verified; looking for the address');
+          UpdateShellStatus(StrPasswordVerified);
           SendNetworkCredential;
           { From here a session should follow. Nothing else would notice if it
             did not: the dial deadline was cleared when the admission began to
@@ -4927,7 +4927,7 @@ begin
         if FSessionRole = urAssistant then
         begin
           Log(llWarning, 'The password was refused: ' + FAdmission.Detail);
-          UpdateShellStatus('Password refused');
+          UpdateShellStatus(StrPasswordRefused);
           FSessionRole := urNone;
           SecureClearString(FAdmittedPassword);
         end
@@ -4938,7 +4938,7 @@ begin
             be made first. }
           FAdmissionThrottle.RecordFailure(GetTickCount64);
           Log(llWarning, 'An assistant failed to prove the password');
-          HoldShellStatus('A connection attempt was refused');
+          HoldShellStatus(StrConnectionAttemptRefused);
         end;
         FreeAndNil(FAdmission);
       end;
@@ -4947,7 +4947,7 @@ begin
         Log(llWarning, 'The admission exchange failed: ' + FAdmission.Detail);
         if FSessionRole = urAssistant then
         begin
-          UpdateShellStatus('Check failed: ' + FAdmission.Detail);
+          UpdateShellStatus(Format(StrCheckFailed, [FAdmission.Detail]));
           FSessionRole := urNone;
         end;
         FreeAndNil(FAdmission);
@@ -5023,7 +5023,7 @@ begin
               HoldLocalAddress(Endpoint.Host, Endpoint.Port)
             else
             begin
-              UpdateShellStatus('Connecting to ' + Endpoint.Host);
+              UpdateShellStatus(Format(StrConnectingTo, [Endpoint.Host]));
               FSession.Connect(Endpoint.Host, Endpoint.Port);
             end;
           except
@@ -5032,7 +5032,7 @@ begin
               FSessionRole := urNone;
               Log(llError, 'The address offered for that identity could ' +
                 'not be used: ' + E.Message);
-              UpdateShellStatus('Address cannot be used: ' + E.Message);
+              UpdateShellStatus(Format(StrAddressUnusable, [E.Message]));
             end;
           end;
         end
@@ -5105,7 +5105,7 @@ begin
   Target := Trim(FRemoteIdEdit.Text);
   if Target = '' then
   begin
-    UpdateShellStatus('Enter the ID or the address of the remote computer');
+    UpdateShellStatus(StrEnterRemoteId);
     Exit;
   end;
   Digits := 0;
@@ -5125,8 +5125,7 @@ begin
       ssAwaitingPassword, ssAuthenticating, ssAwaitingConsent, ssReady,
       ssDisconnecting]) then
     begin
-      UpdateShellStatus('A session is already running: disconnect before ' +
-        'connecting to another computer');
+      UpdateShellStatus(StrSessionAlreadyRunning);
       Exit;
     end;
     { This machine's own number, which cannot answer itself.
@@ -5140,8 +5139,7 @@ begin
     if DigitsOnly(Target) = DigitsOnly(FDeviceId) then
     begin
       Log(llWarning, 'The number dialled is this machine''s own: ' + Target);
-      HoldShellStatus('That is this computer''s own number: type the ' +
-        'other one');
+      HoldShellStatus(StrOwnNumberDialled);
       Exit;
     end;
     { The identity is asked for at the rendezvous, which introduces the two
@@ -5162,12 +5160,12 @@ begin
         working. }
       FDialTarget := Target;
       FDialDeadlineTick := GetTickCount64 + DIAL_ANSWER_TIMEOUT_MS;
-      UpdateShellStatus('Looking for computer ' + Target);
+      UpdateShellStatus(Format(StrLookingForComputer, [Target]));
     end
     else
     begin
       FSessionRole := urNone;
-      UpdateShellStatus('Impossibile contattare il servizio di rendezvous');
+      UpdateShellStatus(StrRendezvousUnreachable);
     end;
     Exit;
   end;
@@ -5178,8 +5176,7 @@ begin
     ssAwaitingPassword, ssAuthenticating, ssAwaitingConsent, ssReady,
     ssDisconnecting]) then
   begin
-    UpdateShellStatus('A session is already running: disconnect before ' +
-      'connecting to another computer');
+    UpdateShellStatus(StrSessionAlreadyRunning);
     Exit;
   end;
   try
@@ -5255,7 +5252,7 @@ begin
         Problem := E.Message;
         Log(llError, 'The temporary password was not accepted for sending: ' +
           E.Message);
-        UpdateShellStatus('Password refused: ' + E.Message);
+        UpdateShellStatus(Format(StrPasswordRefusedWithReason, [E.Message]));
       end;
     end;
   end;

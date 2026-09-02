@@ -1,0 +1,300 @@
+#: letsassiststrings:strsettingsbutton
+msgid "Settings"
+msgstr ""
+
+#: letsassiststrings:strbackbutton
+msgid "Back"
+msgstr ""
+
+#: letsassiststrings:strsettingshint
+msgid "Diagnostics, monitor selection and settings"
+msgstr ""
+
+#: letsassiststrings:strstarting
+msgid "Starting"
+msgstr ""
+
+#: letsassiststrings:strreceivetitle
+msgid "Receive"
+msgstr ""
+
+#: letsassiststrings:strcopyidandpassword
+msgid "Copy ID and password"
+msgstr ""
+
+#: letsassiststrings:strconnecttotitle
+msgid "Connect to"
+msgstr ""
+
+#: letsassiststrings:strremoteidhint
+msgid "Remote ID or address"
+msgstr ""
+
+#: letsassiststrings:strconnectbutton
+msgid "Connect"
+msgstr ""
+
+#: letsassiststrings:strenterremoteid
+msgid "Enter the ID or the address of the remote computer"
+msgstr ""
+
+#: letsassiststrings:strsessionalreadyrunning
+msgid "A session is already running: disconnect before connecting to another computer"
+msgstr ""
+
+#: letsassiststrings:strownnumberdialled
+msgid "That is this computer's own number: type the other one"
+msgstr ""
+
+#: letsassiststrings:strlookingforcomputer
+msgid "Looking for computer %s"
+msgstr ""
+
+#: letsassiststrings:strrendezvousunreachable
+msgid "The rendezvous service could not be reached"
+msgstr ""
+
+#: letsassiststrings:strnoanswerfromcomputer
+msgid "No answer from computer %s: check that it is switched on and that LetsAssist is open"
+msgstr ""
+
+#: letsassiststrings:strtechnicianaskingpassword
+msgid "A technician is asking for the password"
+msgstr ""
+
+#: letsassiststrings:strcheckingpassword
+msgid "Checking the password"
+msgstr ""
+
+#: letsassiststrings:strpasswordverified
+msgid "Password verified; looking for the address"
+msgstr ""
+
+#: letsassiststrings:strpasswordrefused
+msgid "Password refused"
+msgstr ""
+
+#: letsassiststrings:strpasswordrefusedwithreason
+msgid "Password refused: %s"
+msgstr ""
+
+#: letsassiststrings:strconnectionattemptrefused
+msgid "A connection attempt was refused"
+msgstr ""
+
+#: letsassiststrings:strtoomanyattempts
+msgid "Too many attempts: waiting %d s"
+msgstr ""
+
+#: letsassiststrings:strconnectioncancelled
+msgid "Connection cancelled"
+msgstr ""
+
+#: letsassiststrings:strcheckfailed
+msgid "Check failed: %s"
+msgstr ""
+
+#: letsassiststrings:strpasswordformatwrong
+msgid "The password does not have the expected format"
+msgstr ""
+
+#: letsassiststrings:strpreparingprivatenetwork
+msgid "Preparing the private network"
+msgstr ""
+
+#: letsassiststrings:strnetworkcredentialreceived
+msgid "Network credential received from the technician"
+msgstr ""
+
+#: letsassiststrings:strnosessionkeycreated
+msgid "No session key was created: %s"
+msgstr ""
+
+#: letsassiststrings:strconnectingoverprivatenetwork
+msgid "Connecting over the private network"
+msgstr ""
+
+#: letsassiststrings:strnosessionremotesilent
+msgid "No session: the remote computer did not answer"
+msgstr ""
+
+#: letsassiststrings:strnotechnicianconnected
+msgid "No technician connected"
+msgstr ""
+
+#: letsassiststrings:strconnectingto
+msgid "Connecting to %s"
+msgstr ""
+
+#: letsassiststrings:strconnectionfailed
+msgid "Connection failed: %s"
+msgstr ""
+
+#: letsassiststrings:straddressunusable
+msgid "Address cannot be used: %s"
+msgstr ""
+
+#: letsassiststrings:strmenunetwork
+msgid "Network"
+msgstr ""
+
+#: letsassiststrings:strmenudiagnostics
+msgid "Diagnostics"
+msgstr ""
+
+#: letsassiststrings:strsavebutton
+msgid "Save"
+msgstr ""
+
+#: letsassiststrings:strcheckbutton
+msgid "Check"
+msgstr ""
+
+#: letsassiststrings:stropendiagnosticsbutton
+msgid "Open diagnostics"
+msgstr ""
+
+#: letsassiststrings:strnetworkpageintro
+msgid "LetsAssist uses your NetBird account to put the two computers on the same private network. Your credentials stay protected on this machine and are never sent to the rendezvous service."
+msgstr ""
+
+#: letsassiststrings:strsigninmethod
+msgid "Sign-in method"
+msgstr ""
+
+#: letsassiststrings:strtokendescription
+msgid "Used to create a new key for every session, good for one use only. In exchange it needs the Admin role: anyone who stole it would have complete control of the account."
+msgstr ""
+
+#: letsassiststrings:strsetupkeydescription
+msgid "The ordinary way. Create it in the NetBird panel as a reusable, ephemeral key with a restricted group and a short expiry: the group you give it decides what it is worth if it leaks."
+msgstr ""
+
+#: letsassiststrings:strmanagementserver
+msgid "Management server (empty for the NetBird cloud)"
+msgstr ""
+
+#: letsassiststrings:strdiagnosticspageintro
+msgid "Test commands and the log. These are for development: most of these options will disappear once they are no longer needed."
+msgstr ""
+
+#: letsassiststrings:strsavednocredential
+msgid "Saved. The chosen method has no key: the two computers will only be able to connect on the same local network."
+msgstr ""
+
+#: letsassiststrings:strsavedwillusetoken
+msgid "Saved. The token will be used to create a new key for every session."
+msgstr ""
+
+#: letsassiststrings:strsavedwillusesetupkey
+msgid "Saved. The setup key will be used."
+msgstr ""
+
+#: letsassiststrings:strnotsaved
+msgid "Not saved: %s"
+msgstr ""
+
+#: letsassiststrings:strcredentialsunreadable
+msgid "The stored credentials cannot be read on this computer. Enter them again and save."
+msgstr ""
+
+#: letsassiststrings:strchecknotavailable
+msgid "Checking is not available yet."
+msgstr ""
+
+#: letsassiststrings:strcheckalreadyrunning
+msgid "A check is already running."
+msgstr ""
+
+#: letsassiststrings:strentertokenfirst
+msgid "Enter a token to check first."
+msgstr ""
+
+#: letsassiststrings:strcheckdidnotstart
+msgid "The check did not start: %s"
+msgstr ""
+
+#: letsassiststrings:strcheckinprogress
+msgid "Checking..."
+msgstr ""
+
+#: letsassiststrings:strcheckreportfailed
+msgid "The check failed: %s"
+msgstr ""
+
+#: letsassiststrings:strtokenvalidforaccount
+msgid "The token is valid for the %s account."
+msgstr ""
+
+#: letsassiststrings:strtokenvalid
+msgid "The token is valid."
+msgstr ""
+
+#: letsassiststrings:strtokencanmint
+msgid "It can create the session keys."
+msgstr ""
+
+#: letsassiststrings:strtokencannotmint
+msgid "It cannot read the account, so it will probably not be able to create the session keys. An administrator token is needed."
+msgstr ""
+
+#: letsassiststrings:stropenaccesswarning
+msgid "Warning: the \"%s\" rule lets every device reach every other one."
+msgstr ""
+
+#: letsassiststrings:strpasswordpromptcaption
+msgid "Temporary password"
+msgstr ""
+
+#: letsassiststrings:strpasswordpromptconnect
+msgid "Connect"
+msgstr ""
+
+#: letsassiststrings:strpasswordpromptcancel
+msgid "Cancel"
+msgstr ""
+
+#: letsassiststrings:strpasswordpromptforpeer
+msgid "Enter the temporary password of %s."
+msgstr ""
+
+#: letsassiststrings:strpasswordpromptforremote
+msgid "Enter the temporary password of the remote computer."
+msgstr ""
+
+#: letsassiststrings:strpasswordalphabethint
+msgid "Only lowercase letters and digits are allowed, except the letter l."
+msgstr ""
+
+#: letsassiststrings:strpasswordlengthhint
+msgid "The password is 8 characters long."
+msgstr ""
+
+#: letsassiststrings:strviewerfullscreen
+msgid "Full screen"
+msgstr ""
+
+#: letsassiststrings:strviewerwindow
+msgid "Window"
+msgstr ""
+
+#: letsassiststrings:strviewerdisconnect
+msgid "Disconnect"
+msgstr ""
+
+#: letsassiststrings:strviewerhidebar
+msgid "Hide the bar"
+msgstr ""
+
+#: letsassiststrings:strviewershowbar
+msgid "Show the bar"
+msgstr ""
+
+#: letsassiststrings:strviewernovideo
+msgid "No remote video"
+msgstr ""
+
+#: letsassiststrings:strdiagnosticscaption
+msgid "LetsAssist - diagnostics"
+msgstr ""
+

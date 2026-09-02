@@ -8,6 +8,7 @@ uses
   Classes,
   Controls,
   LetsAssistCrypto,
+  LetsAssistStrings,
   Forms,
   Graphics,
   StdCtrls,
@@ -65,7 +66,7 @@ begin
   Position := poDesigned;
   ClientWidth := 460;
   ClientHeight := 250;
-  Caption := 'Temporary password';
+  Caption := StrPasswordPromptCaption;
 
   FPromptLabel := TLabel.Create(Self);
   FPromptLabel.Parent := Self;
@@ -103,7 +104,7 @@ begin
 
   FConfirmButton := TButton.Create(Self);
   FConfirmButton.Parent := Self;
-  FConfirmButton.Caption := 'Connect';
+  FConfirmButton.Caption := StrPasswordPromptConnect;
   FConfirmButton.Width := 130;
   FConfirmButton.Height := 38;
   FConfirmButton.Left := ClientWidth - 24 - FConfirmButton.Width;
@@ -114,7 +115,7 @@ begin
 
   FCancelButton := TButton.Create(Self);
   FCancelButton.Parent := Self;
-  FCancelButton.Caption := 'Cancel';
+  FCancelButton.Caption := StrPasswordPromptCancel;
   FCancelButton.Width := 130;
   FCancelButton.Height := 38;
   FCancelButton.Left := FConfirmButton.Left - 12 - FCancelButton.Width;
@@ -143,10 +144,10 @@ begin
   case Fault of
     tpfAlphabet:
       FHintLabel.Caption :=
-        'Only lowercase letters and digits are allowed, except the letter l.';
+        StrPasswordAlphabetHint;
     tpfLength:
       if Length(Trim(FPasswordEdit.Text)) > TEMPORARY_PASSWORD_LENGTH then
-        FHintLabel.Caption := 'The password is 8 characters long.'
+        FHintLabel.Caption := StrPasswordLengthHint
       else
         FHintLabel.Caption := '';
   else
@@ -186,10 +187,10 @@ begin
       Prompt.FHintLabel.Caption := APreviousProblem;
     if APeerName <> '' then
       Prompt.FPromptLabel.Caption :=
-        'Enter the temporary password of ' + APeerName + '.'
+        Format(StrPasswordPromptForPeer, [APeerName])
     else
       Prompt.FPromptLabel.Caption :=
-        'Enter the temporary password of the remote computer.';
+        StrPasswordPromptForRemote;
     { Centred on the window that owns it rather than on the screen: the
       operator's attention is already on the main window, and a dialog that
       lands somewhere else has to be hunted for. }

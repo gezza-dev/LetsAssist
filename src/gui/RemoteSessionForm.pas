@@ -12,6 +12,7 @@ uses
   Graphics,
   IntfGraphics,
   LetsAssistCursorProtocol,
+  LetsAssistStrings,
   LetsAssistVideoDecoderIntf,
   StdCtrls,
   SysUtils,
@@ -519,7 +520,7 @@ begin
   FFullScreen := True;
   BorderStyle := bsNone;
   WindowState := wsMaximized;
-  ButtonFullScreen.Caption := 'Window';
+  ButtonFullScreen.Caption := StrViewerWindow;
 end;
 
 procedure TRemoteSessionForm.ExitFullScreen;
@@ -530,7 +531,7 @@ begin
   BorderStyle := bsSizeable;
   BoundsRect := FNormalBounds;
   FFullScreen := False;
-  ButtonFullScreen.Caption := 'Full screen';
+  ButtonFullScreen.Caption := StrViewerFullScreen;
 end;
 
 const
@@ -633,11 +634,11 @@ begin
   FOverlay.Anchors := [akTop];
 
   NextLeft := OVERLAY_PADDING;
-  ButtonWidth := WidestOverlayButton(['Full screen', 'Window',
-    'Disconnect']);
-  NextLeft := StyleOverlayButton(ButtonFullScreen, 'Full screen', NextLeft,
+  ButtonWidth := WidestOverlayButton([StrViewerFullScreen, StrViewerWindow,
+    StrViewerDisconnect]);
+  NextLeft := StyleOverlayButton(ButtonFullScreen, StrViewerFullScreen, NextLeft,
     ButtonWidth);
-  NextLeft := StyleOverlayButton(ButtonClose, 'Disconnect', NextLeft,
+  NextLeft := StyleOverlayButton(ButtonClose, StrViewerDisconnect, NextLeft,
     ButtonWidth);
   FOverlay.Width := NextLeft;
   { Two commands that are not the operator's to give. Control is asked for by
@@ -691,12 +692,12 @@ begin
     if AVisible then
     begin
       FCollapseButton.Caption := '^';
-      FCollapseButton.Hint := 'Hide the bar';
+      FCollapseButton.Hint := StrViewerHideBar;
     end
     else
     begin
       FCollapseButton.Caption := 'v';
-      FCollapseButton.Hint := 'Show the bar';
+      FCollapseButton.Hint := StrViewerShowBar;
     end;
   end;
   PositionOverlay;
@@ -861,7 +862,7 @@ begin
   FVideoPresenterMaximumPresentMilliseconds := 0;
   FVideoWidth := 0;
   FVideoHeight := 0;
-  LabelSessionState.Caption := 'No remote video';
+  LabelSessionState.Caption := StrViewerNoVideo;
   if AHideWindow then
   begin
     { Hidden first, then taken out of full screen. The other order changes

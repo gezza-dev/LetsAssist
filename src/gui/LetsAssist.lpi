@@ -17,6 +17,10 @@
     <BuildModes Active="Release">
       <Item Name="Release" Default="True"/>
     </BuildModes>
+    <i18n>
+      <EnableI18N Value="True"/>
+      <OutDir Value="..\..\languages"/>
+    </i18n>
     <PublishOptions>
       <Version Value="2"/>
     </PublishOptions>
