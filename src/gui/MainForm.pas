@@ -19,6 +19,9 @@ uses
   LCLType,
   LetsAssistAdmission,
   LetsAssistAuthenticationThrottle,
+  LetsAssistHttpIntf,
+  LetsAssistNetBirdApi,
+  LetsAssistNetBirdTasks,
   LetsAssistNetworkCredential,
   LetsAssistOverlayNetwork,
   WindowsNetBirdSettings,
@@ -324,6 +327,19 @@ type
     FOverlayPeerAddress: string;
     FOverlayPeerPort: Word;
     FOverlayDeadlineTick: QWord;
+    { True from the moment this machine has reason to believe a private
+      network is coming - which is before there is anything to show for it,
+      because minting the keys happens first. The local address is held on
+      this, not on the network existing yet. }
+    FOverlayExpected: Boolean;
+    { One HTTP client for everything that talks to NetBird's API, so the
+      certificate store and the discovered proxy are settled once. }
+    FNetBirdHttp: IHttpClient;
+    FNetBirdCheck: TNetBirdCheckTask;
+    FNetBirdMint: TNetBirdMintTask;
+    { The pair minted for this session, and what it takes to remove them
+      again at the end of it. }
+    FSessionKeys: TSessionKeys;
     FLocalName: UTF8String;
     FRendezvousIdentityTask: TRendezvousIdentityTask;
     FRendezvousPresence: TRendezvousPresence;
@@ -429,6 +445,16 @@ type
     procedure DialTheLocalAddress(const AReason: string);
     procedure HoldLocalAddress(const AHost: string; APort: Word);
     procedure LeaveOverlay;
+    { Minting a session's keys from the personal access token, and taking them
+      back out of the account afterwards. }
+    function NetBirdHttp: IHttpClient;
+    function BeginMintingSessionKeys(const AManagementUrl,
+      AToken: string): Boolean;
+    procedure CollectMintedKeys;
+    procedure SendMintedCredential;
+    procedure DisposeOfSessionCredentials;
+    procedure VerifyTokenRequested(ASender: TObject);
+    procedure CollectTokenVerification;
     procedure HoldShellStatus(const AText: string);
     procedure RestoreMainWindow;
     procedure ReturnToBeingReachable;
@@ -958,6 +984,12 @@ begin
   SecureClearBytes(FAdmissionSessionKey);
   ForgetNetworkCredential;
   LeaveOverlay;
+  if Assigned(FNetBirdCheck) then
+  begin
+    FNetBirdCheck.WaitFor;
+    FreeAndNil(FNetBirdCheck);
+  end;
+  FNetBirdHttp := nil;
   FreeAndNil(FAdmission);
   FreeAndNil(FAdmissionThrottle);
   FCapture := nil;
@@ -3489,6 +3521,7 @@ begin
   FSettings.Parent := Self;
   FSettings.Align := alClient;
   FSettings.OnShowDiagnostics := @ShowDiagnosticsClicked;
+  FSettings.OnVerifyToken := @VerifyTokenRequested;
 
   ColumnWidth := (SHELL_WIDTH - 2 * SIDE_MARGIN - 32) div 2;
   LeftX := SIDE_MARGIN;
@@ -4030,8 +4063,12 @@ begin
     end;
     if Settings.Preferred = ncPersonalAccessToken then
     begin
-      Log(llWarning, 'A personal access token is chosen, and minting a setup ' +
-        'key from it is not built yet; the session will use the local network');
+      { The token does not go. A key minted from it does, once the minting
+        comes back, and the credential is sent then. }
+      if not BeginMintingSessionKeys(Settings.ManagementUrl,
+        Settings.PersonalAccessToken) then
+        Log(llWarning, 'A personal access token is chosen but no session ' +
+          'key could be asked for; the session will use the local network');
       Exit;
     end;
     Credential := Default(TNetworkCredential);
@@ -4110,6 +4147,245 @@ begin
   FReceivedNetworkCredential := Default(TNetworkCredential);
 end;
 
+{ One client, made when something first needs it. }
+function TLetsAssistMainForm.NetBirdHttp: IHttpClient;
+begin
+  if FNetBirdHttp = nil then
+    FNetBirdHttp := TWindowsWinHttpTransport.Create('LetsAssist/' +
+      LETSASSIST_VERSION) as IHttpClient;
+  Result := FNetBirdHttp;
+end;
+
+{ Asks NetBird for a pair of keys for this session, in the background.
+
+  This is the whole point of the token method. The token stays on this
+  machine and is never sent anywhere; what crosses the relay is a key minted
+  for one session, good for one use, belonging to a group that exists for
+  assisted machines, and gone from the account when the session ends. }
+function TLetsAssistMainForm.BeginMintingSessionKeys(const AManagementUrl,
+  AToken: string): Boolean;
+begin
+  Result := False;
+  if Assigned(FNetBirdMint) or (AToken = '') then
+    Exit;
+  try
+    FNetBirdMint := TNetBirdMintTask.Create(NetBirdHttp, AManagementUrl,
+      AToken, 'LetsAssist ' + FormatDateTime('yyyy-mm-dd hh:nn', Now));
+  except
+    on E: Exception do
+    begin
+      Log(llWarning, 'The session keys could not be asked for: ' + E.Message);
+      Exit;
+    end;
+  end;
+  Log(llInfo, 'Minting a setup key for this session from the personal ' +
+    'access token');
+  UpdateShellStatus('Preparazione della rete privata');
+  { Told before there is anything to show for it, so that the address the
+    assisted machine has already offered is held rather than dialled. }
+  FOverlayExpected := True;
+  Result := True;
+end;
+
+{ Picks up the minted pair, once. }
+procedure TLetsAssistMainForm.CollectMintedKeys;
+var
+  Failure: string;
+  Notice: string;
+begin
+  if not Assigned(FNetBirdMint) then
+    Exit;
+  case FNetBirdMint.Outcome(FSessionKeys, Failure, Notice) of
+    ntPending:
+      Exit;
+    ntFailed:
+      begin
+        FNetBirdMint.WaitFor;
+        FreeAndNil(FNetBirdMint);
+        FOverlayExpected := False;
+        Log(llWarning, 'No session key could be minted: ' + Failure);
+        { Said on the status bar as well. The technician is the one who can
+          do something about a token that has been revoked. }
+        HoldShellStatus('Chiave di sessione non creata: ' + Failure);
+        if FOverlayFallbackHeld then
+          DialTheLocalAddress('no session key could be minted');
+      end;
+    ntDone:
+      begin
+        FNetBirdMint.WaitFor;
+        FreeAndNil(FNetBirdMint);
+        Log(llInfo, 'A setup key was minted for this session: one use, ' +
+          'ephemeral, expiring in ' +
+          IntToStr(SESSION_KEY_LIFETIME_SECONDS div 60) + ' minutes');
+        if Notice <> '' then
+          { Worth saying once a session, because it is the difference between
+            a group that narrows what the assisted machine can reach and one
+            that only labels it. }
+          Log(llWarning, 'The private network is wider than this session ' +
+            'needs: ' + Notice);
+        SendMintedCredential;
+      end;
+  end;
+end;
+
+{ The credential, sealed and sent, now that there is one to send. }
+procedure TLetsAssistMainForm.SendMintedCredential;
+var
+  Credential: TNetworkCredential;
+  Envelope: UTF8String;
+  ManagementUrl: string;
+  Settings: TNetBirdSettings;
+  Store: TWindowsNetBirdSettings;
+begin
+  ManagementUrl := '';
+  Settings := Default(TNetBirdSettings);
+  Store := TWindowsNetBirdSettings.Create(NetBirdSettingsPath);
+  try
+    if Store.Load(Settings) then
+      ManagementUrl := Settings.ManagementUrl;
+  finally
+    Store.Free;
+    SecureClearString(Settings.PersonalAccessToken);
+    SecureClearString(Settings.SetupKey);
+  end;
+  if not Assigned(FRendezvousPresence) or (Length(FAdmissionSessionKey) = 0)
+  then
+  begin
+    Log(llWarning, 'The session key was minted after the connection had ' +
+      'moved on, and was not sent');
+    FOverlayExpected := False;
+    Exit;
+  end;
+  Credential := Default(TNetworkCredential);
+  Credential.SetupKey := FSessionKeys.AssistedKey;
+  Credential.ManagementUrl := ManagementUrl;
+  try
+    Envelope := SealNetworkCredential(FCrypto, FAdmissionSessionKey,
+      DigitsOnly(FDialTarget), Credential);
+    FRendezvousPresence.SendEnvelope(Envelope);
+    Log(llInfo, 'The session credential was sent, sealed for ' +
+      NormalizeDeviceId(DigitsOnly(FDialTarget)));
+  except
+    on E: Exception do
+    begin
+      Log(llWarning, 'The session credential could not be sent: ' +
+        E.Message);
+      FOverlayExpected := False;
+      Exit;
+    end;
+  end;
+  { And this machine joins with the other half of the pair. Nothing is kept:
+    with a key minted for every session there is nothing to save by keeping
+    an enrolment, and a peer that ends with the session is one less thing
+    left behind on the account. }
+  if not BeginOverlayJoin(FSessionKeys.TechnicianKey, ManagementUrl, False)
+  then
+    FOverlayExpected := False;
+end;
+
+{ Takes this session's keys back out of the account.
+
+  At the end of a session, where a second is already being spent stopping the
+  network, so it is done here rather than on a thread that would outlive the
+  window it reports to. }
+procedure TLetsAssistMainForm.DisposeOfSessionCredentials;
+var
+  Detail: string;
+  Settings: TNetBirdSettings;
+  Store: TWindowsNetBirdSettings;
+begin
+  if (FSessionKeys.TechnicianKeyId = '') and
+    (FSessionKeys.AssistedKeyId = '') then
+  begin
+    FSessionKeys := Default(TSessionKeys);
+    Exit;
+  end;
+  Settings := Default(TNetBirdSettings);
+  Store := TWindowsNetBirdSettings.Create(NetBirdSettingsPath);
+  try
+    if not Store.Load(Settings) then
+      Settings := Default(TNetBirdSettings);
+  finally
+    Store.Free;
+  end;
+  try
+    if Settings.PersonalAccessToken = '' then
+      Log(llWarning, 'This session''s keys could not be removed: the token ' +
+        'is no longer stored')
+    else if DisposeOfSessionKeys(NetBirdHttp, Settings.ManagementUrl,
+      Settings.PersonalAccessToken, FSessionKeys, Detail) then
+      Log(llInfo, 'Session keys withdrawn: ' + Detail)
+    else
+      { Not worth alarming anybody. The keys are one-off and expire within the
+        quarter of an hour either way; what is left behind is a row in a
+        dashboard. }
+      Log(llWarning, 'This session''s keys were left in the account: ' +
+        Detail);
+  finally
+    SecureClearString(Settings.PersonalAccessToken);
+    SecureClearString(Settings.SetupKey);
+    SecureClearString(FSessionKeys.TechnicianKey);
+    SecureClearString(FSessionKeys.AssistedKey);
+    FSessionKeys := Default(TSessionKeys);
+  end;
+end;
+
+{ The technician has asked whether the stored token works. }
+procedure TLetsAssistMainForm.VerifyTokenRequested(ASender: TObject);
+var
+  Typed: TNetBirdSettings;
+begin
+  if Assigned(FNetBirdCheck) then
+  begin
+    FSettings.ReportStatus('Verifica gia'' in corso.');
+    Exit;
+  end;
+  { What is on screen, not what was saved: somebody pasting a token wants to
+    know whether that one works before deciding to keep it. }
+  Typed := FSettings.CurrentSettings;
+  try
+    if Typed.PersonalAccessToken = '' then
+    begin
+      FSettings.ReportStatus('Inserire prima un token da verificare.');
+      Exit;
+    end;
+    try
+      FNetBirdCheck := TNetBirdCheckTask.Create(NetBirdHttp,
+        Typed.ManagementUrl, Typed.PersonalAccessToken);
+    except
+      on E: Exception do
+      begin
+        FSettings.ReportStatus('Verifica non avviata: ' + E.Message);
+        Exit;
+      end;
+    end;
+    FSettings.ReportStatus('Verifica in corso...');
+  finally
+    SecureClearString(Typed.PersonalAccessToken);
+    SecureClearString(Typed.SetupKey);
+  end;
+end;
+
+{ And what it found, once. }
+procedure TLetsAssistMainForm.CollectTokenVerification;
+var
+  Message_: string;
+begin
+  if not Assigned(FNetBirdCheck) then
+    Exit;
+  case FNetBirdCheck.Outcome(Message_) of
+    ntPending:
+      Exit;
+    ntFailed:
+      FSettings.ReportStatus('Verifica non riuscita: ' + Message_);
+    ntDone:
+      FSettings.ReportStatus(Message_);
+  end;
+  Log(llInfo, 'Token verification: ' + Message_);
+  FNetBirdCheck.WaitFor;
+  FreeAndNil(FNetBirdCheck);
+end;
+
 { Joins the private network in the background, and says so plainly when it
   cannot.
 
@@ -4173,6 +4449,7 @@ begin
   FOverlay.Join('LetsAssist-' + DigitsOnly(FDeviceId), ASetupKey,
     AManagementUrl, ConfigPath, StatePath);
   Log(llInfo, 'Joining the private network in the background');
+  FOverlayExpected := True;
   Result := True;
 end;
 
@@ -4185,27 +4462,36 @@ procedure TLetsAssistMainForm.MaintainOverlay;
 var
   Before: TOverlayState;
 begin
-  if not Assigned(FOverlay) then
-    Exit;
-  Before := FOverlay.State;
-  if FOverlay.Poll <> Before then
-    case FOverlay.State of
-      ovsJoined:
-        begin
-          Log(llInfo, 'Joined the private network as ' + FOverlay.Address);
-          if FSessionRole = urReceiver then
-            OfferOverlayAddress;
-        end;
-      ovsFailed:
-        Log(llWarning, 'The private network could not be joined: ' +
-          FOverlay.Failure);
-    end;
+  CollectTokenVerification;
+  { Before anything else: on the token path there is no network to poll until
+    the keys it runs on exist. }
+  CollectMintedKeys;
+  if Assigned(FOverlay) then
+  begin
+    Before := FOverlay.State;
+    if FOverlay.Poll <> Before then
+      case FOverlay.State of
+        ovsJoined:
+          begin
+            Log(llInfo, 'Joined the private network as ' + FOverlay.Address);
+            if FSessionRole = urReceiver then
+              OfferOverlayAddress;
+          end;
+        ovsFailed:
+          begin
+            Log(llWarning, 'The private network could not be joined: ' +
+              FOverlay.Failure);
+            FOverlayExpected := False;
+          end;
+      end;
+  end;
   if not FOverlayFallbackHeld then
     Exit;
-  if (FOverlay.State = ovsJoined) and (FOverlayPeerAddress <> '') then
+  if Assigned(FOverlay) and (FOverlay.State = ovsJoined) and
+    (FOverlayPeerAddress <> '') then
     DialThroughOverlay
-  else if FOverlay.State = ovsFailed then
-    DialTheLocalAddress('this machine could not join the private network')
+  else if not FOverlayExpected then
+    DialTheLocalAddress('this machine has no private network to meet on')
   else if (FOverlayDeadlineTick > 0) and
     (GetTickCount64 >= FOverlayDeadlineTick) then
     DialTheLocalAddress('the private network did not come up in time');
@@ -4353,6 +4639,8 @@ end;
 procedure TLetsAssistMainForm.LeaveOverlay;
 var
   Carried: string;
+  MintFailure: string;
+  MintNotice: string;
 begin
   FOverlayFallbackHeld := False;
   FOverlayFallbackHost := '';
@@ -4360,21 +4648,36 @@ begin
   FOverlayPeerAddress := '';
   FOverlayPeerPort := 0;
   FOverlayDeadlineTick := 0;
-  if not Assigned(FOverlay) then
-    Exit;
-  { Read before it is torn down. A session that saw no video and a relay that
-    carried nothing are the same complaint from the outside, and this is what
-    tells them apart. }
-  Carried := FOverlay.RelayStats;
-  if Carried <> '' then
-    Log(llInfo, 'Private network relay: ' + Carried);
-  try
-    FreeAndNil(FOverlay);
-    Log(llInfo, 'Left the private network');
-  except
-    on E: Exception do
-      Log(llWarning, 'The private network did not stop cleanly: ' + E.Message);
+  FOverlayExpected := False;
+  if Assigned(FNetBirdMint) then
+  begin
+    { A mint still in flight is waited for rather than abandoned. It holds the
+      HTTP client, and whatever it made has to be withdrawn whether or not
+      anybody is still waiting for it. }
+    FNetBirdMint.WaitFor;
+    FNetBirdMint.Outcome(FSessionKeys, MintFailure, MintNotice);
+    FreeAndNil(FNetBirdMint);
   end;
+  if Assigned(FOverlay) then
+  begin
+    { Read before it is torn down. A session that saw no video and a relay
+      that carried nothing are the same complaint from the outside, and this
+      is what tells them apart. }
+    Carried := FOverlay.RelayStats;
+    if Carried <> '' then
+      Log(llInfo, 'Private network relay: ' + Carried);
+    try
+      FreeAndNil(FOverlay);
+      Log(llInfo, 'Left the private network');
+    except
+      on E: Exception do
+        Log(llWarning, 'The private network did not stop cleanly: ' +
+          E.Message);
+    end;
+  end;
+  { And only then the keys. Withdrawing them while this machine was still on
+    the network would be asking NetBird to take away what it is standing on. }
+  DisposeOfSessionCredentials;
 end;
 
 { Drops a half-finished admission, whatever the reason. }
@@ -4633,7 +4936,7 @@ begin
               private network. The address that arrived is reachable on the
               same local network and by nobody else, and the one worth having
               is a few seconds behind it. }
-            if Assigned(FOverlay) then
+            if FOverlayExpected then
               HoldLocalAddress(Endpoint.Host, Endpoint.Port)
             else
             begin
