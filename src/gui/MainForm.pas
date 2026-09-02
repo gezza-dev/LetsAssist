@@ -327,6 +327,9 @@ type
     FOverlayPeerAddress: string;
     FOverlayPeerPort: Word;
     FOverlayDeadlineTick: QWord;
+    { When to stop holding a private network open for a session that has not
+      come. Zero whenever there is nothing to wait for. }
+    FOverlayIdleDeadlineTick: QWord;
     { True from the moment this machine has reason to believe a private
       network is coming - which is before there is anything to show for it,
       because minting the keys happens first. The local address is held on
@@ -445,6 +448,7 @@ type
     procedure DialTheLocalAddress(const AReason: string);
     procedure HoldLocalAddress(const AHost: string; APort: Word);
     procedure LeaveOverlay;
+    procedure GiveUpOnUnusedOverlay;
     { Minting a session's keys from the personal access token, and taking them
       back out of the account afterwards. }
     function NetBirdHttp: IHttpClient;
@@ -515,6 +519,19 @@ const
     never comes up must end in a session over the local network rather than in
     a wait nobody can explain. }
   OVERLAY_WAIT_TIMEOUT_MS = 30 * 1000;
+  { How long a private network is kept for a session that has not arrived.
+
+    Both ends can be left holding one. The technician proves the password,
+    sends the credential and joins - and if the other machine is switched off
+    at that moment, nothing else ever happens: the address it would have
+    offered never comes, and there is no dial to time out because no dial was
+    ever made. The assisted machine can be left the same way, having said
+    where it is to somebody who never calls.
+
+    Neither is harmless. A private network held open is a WireGuard client
+    running for nothing, a peer registered in somebody's account, and a pair
+    of setup keys that nobody will withdraw. }
+  OVERLAY_IDLE_TIMEOUT_MS = 60 * 1000;
   PASSWORD_CLIPBOARD_LIFETIME_MS = 60 * 1000;
   PASSWORD_CLIPBOARD_RETRY_MS = 5 * 1000;
   SECURITY_AUDIT_MAXIMUM_BYTES = 256 * 1024;
@@ -4466,6 +4483,15 @@ begin
   { Before anything else: on the token path there is no network to poll until
     the keys it runs on exist. }
   CollectMintedKeys;
+  { A session that has started is a session nobody is waiting for. }
+  if not (FSessionState in [ssIdle, ssListening]) then
+    FOverlayIdleDeadlineTick := 0
+  else if OverlayHasBeenIdleTooLong(FOverlayIdleDeadlineTick, GetTickCount64,
+    False) then
+  begin
+    GiveUpOnUnusedOverlay;
+    Exit;
+  end;
   if Assigned(FOverlay) then
   begin
     Before := FOverlay.State;
@@ -4526,6 +4552,9 @@ begin
     [FOverlay.Address, OVERLAY_QUIC_PORT]));
   FRendezvousPresence.SendEnvelope(UTF8String(Format('overlay %s %d',
     [FOverlay.Address, OVERLAY_QUIC_PORT])));
+  { Said where it is; from here a call should follow, and if none does this
+    machine is holding a network open for nobody. }
+  FOverlayIdleDeadlineTick := GetTickCount64 + OVERLAY_IDLE_TIMEOUT_MS;
 end;
 
 { Where the assisted machine says it can be found on the private network.
@@ -4648,6 +4677,7 @@ begin
   FOverlayPeerAddress := '';
   FOverlayPeerPort := 0;
   FOverlayDeadlineTick := 0;
+  FOverlayIdleDeadlineTick := 0;
   FOverlayExpected := False;
   if Assigned(FNetBirdMint) then
   begin
@@ -4678,6 +4708,35 @@ begin
   { And only then the keys. Withdrawing them while this machine was still on
     the network would be asking NetBird to take away what it is standing on. }
   DisposeOfSessionCredentials;
+end;
+
+{ A private network with nobody on it.
+
+  Reached when the far machine proved the password and then said nothing more,
+  or was told where to call and never called. There is no connection to fail
+  and therefore nothing else that would ever notice; without this the client
+  runs, the peer stays registered and the keys stay in the account until they
+  expire on their own. }
+procedure TLetsAssistMainForm.GiveUpOnUnusedOverlay;
+var
+  WasAssistant: Boolean;
+begin
+  FOverlayIdleDeadlineTick := 0;
+  WasAssistant := FSessionRole = urAssistant;
+  Log(llWarning, Format('No session followed within %d seconds; the private ' +
+    'network is being taken down', [OVERLAY_IDLE_TIMEOUT_MS div 1000]));
+  AbandonAdmission('no session followed');
+  LeaveOverlay;
+  if WasAssistant then
+  begin
+    FSessionRole := urNone;
+    HoldShellStatus('Nessuna sessione: il computer remoto non ha risposto');
+    ReturnToBeingReachable;
+  end
+  else
+    { The assisted machine goes on being reachable; only what it was holding
+      open for one caller goes away. }
+    HoldShellStatus('Nessun tecnico si e'' collegato');
 end;
 
 { Drops a half-finished admission, whatever the reason. }
@@ -4829,6 +4888,10 @@ begin
         begin
           UpdateShellStatus('Password verificata; ricerca dell''indirizzo');
           SendNetworkCredential;
+          { From here a session should follow. Nothing else would notice if it
+            did not: the dial deadline was cleared when the admission began to
+            answer, and no connection has been attempted that could fail. }
+          FOverlayIdleDeadlineTick := GetTickCount64 + OVERLAY_IDLE_TIMEOUT_MS;
         end
         else
         begin

@@ -56,9 +56,38 @@ begin
   WriteLn('Overlay status reading: OK');
 end;
 
+{ A private network held open for a session that never came costs a WireGuard
+  client running for nothing, a peer registered in somebody's account, and a
+  pair of setup keys that nobody will withdraw. Nothing else notices: there is
+  no connection to fail, because none was ever attempted. }
+procedure RunIdleGiveUp;
+begin
+  { Nothing is being waited for. Read the wrong way round, this is a moment
+    long past and every session would lose its network the instant it had
+    one. }
+  Check(not OverlayHasBeenIdleTooLong(0, 5000000, False),
+    'A network nobody was waiting on was taken down');
+  Check(not OverlayHasBeenIdleTooLong(0, 5000000, True),
+    'A network nobody was waiting on was taken down during a session');
+
+  Check(not OverlayHasBeenIdleTooLong(60000, 59999, False),
+    'The network was taken down a millisecond early');
+  Check(OverlayHasBeenIdleTooLong(60000, 60000, False),
+    'The network was not taken down on the deadline');
+  Check(OverlayHasBeenIdleTooLong(60000, 120000, False),
+    'The network was not taken down after the deadline');
+
+  { The one that matters most: a session is under way, so nobody is waiting,
+    whatever the clock says. }
+  Check(not OverlayHasBeenIdleTooLong(60000, 120000, True),
+    'A running session had its network taken away');
+  WriteLn('Idle give-up: OK');
+end;
+
 begin
   try
     RunStatusReading;
+    RunIdleGiveUp;
     WriteLn('LetsAssist overlay network tests: OK');
   except
     on E: Exception do

@@ -125,6 +125,17 @@ type
   seconds after a join. }
 function OverlayAddressFromStatus(const AStatus: string): string;
 
+{ Whether a private network being held for a session that has not arrived
+  should be taken down.
+
+  Three things have to hold at once and each has a way of going wrong. A
+  deadline of zero means nothing is being waited for, and reading it as a
+  moment long past would take down the network of every session there has
+  ever been. A session already under way is not waiting for anything. And the
+  deadline has to have actually passed. }
+function OverlayHasBeenIdleTooLong(AIdleDeadlineTick, ANowTick: QWord;
+  ASessionUnderway: Boolean): Boolean;
+
 implementation
 
 function OverlayAddressFromStatus(const AStatus: string): string;
@@ -148,6 +159,13 @@ begin
   Result := Copy(Tail, 1, Stop - 1);
   if Result = '<nil>' then
     Result := '';
+end;
+
+function OverlayHasBeenIdleTooLong(AIdleDeadlineTick, ANowTick: QWord;
+  ASessionUnderway: Boolean): Boolean;
+begin
+  Result := (AIdleDeadlineTick > 0) and not ASessionUnderway and
+    (ANowTick >= AIdleDeadlineTick);
 end;
 
 constructor TOverlayJoinTask.Create(ABridge: TLetsAssistNetBirdBridge;
