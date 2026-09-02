@@ -43,8 +43,15 @@ type
     constructor Create(AHttp: IHttpClient; const AManagementUrl,
       AToken: string);
     destructor Destroy; override;
-    { One sentence for the settings panel, ready to show. }
-    function Outcome(out AMessage: string): TNetBirdTaskState;
+    { What was found, and not what to say about it.
+
+      The sentence a person reads is built where the other sentences a person
+      reads are built, which is the window. This unit talks to NetBird; a
+      string it composed would be the one string in the application that no
+      resource file could ever reach. }
+    function Outcome(out AStanding: TTokenStanding;
+      out AOpenAccess: TOpenAccessFinding;
+      out AFailure: string): TNetBirdTaskState;
   end;
 
   { The keys a session runs on, and what they cost to clean up afterwards. }
@@ -166,32 +173,21 @@ begin
   Api.Free;
 end;
 
-function TNetBirdCheckTask.Outcome(out AMessage: string): TNetBirdTaskState;
+function TNetBirdCheckTask.Outcome(out AStanding: TTokenStanding;
+  out AOpenAccess: TOpenAccessFinding;
+  out AFailure: string): TNetBirdTaskState;
 begin
-  AMessage := '';
+  AStanding := Default(TTokenStanding);
+  AOpenAccess := Default(TOpenAccessFinding);
+  AFailure := '';
   EnterCriticalSection(FLock);
   try
     Result := FState;
-    case FState of
-      ntFailed:
-        AMessage := FFailure;
-      ntDone:
-        begin
-          if FStanding.Account <> '' then
-            AMessage := 'Token valido per l''account ' + FStanding.Account
-          else
-            AMessage := 'Token valido';
-          if FStanding.MayMint then
-            AMessage := AMessage + ': puo'' creare le chiavi di sessione.'
-          else
-            AMessage := AMessage + ', ma non puo'' leggere l''account: ' +
-              'probabilmente non potra'' creare le chiavi di sessione. ' +
-              'Serve un token di amministratore.';
-          if FOpenAccess.Found then
-            AMessage := AMessage + ' Attenzione: la regola "' +
-              FOpenAccess.PolicyName + '" permette a tutti i dispositivi di ' +
-              'raggiungere tutti gli altri.';
-        end;
+    AFailure := FFailure;
+    if FState = ntDone then
+    begin
+      AStanding := FStanding;
+      AOpenAccess := FOpenAccess;
     end;
   finally
     LeaveCriticalSection(FLock);

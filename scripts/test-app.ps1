@@ -59,7 +59,7 @@ if (-not $applicationText.Contains('LetsAssistRemoteCursorOverlay')) {
 if (-not $applicationText.Contains('LetsAssist - Remote assistance')) {
     throw 'LetsAssist.exe does not contain the dedicated remote assistance window.'
 }
-if (-not $applicationText.Contains('Schermo intero')) {
+if (-not $applicationText.Contains('Full screen')) {
     throw 'LetsAssist.exe does not contain the remote full-screen control.'
 }
 if (-not $applicationText.Contains('Requesting remote control')) {

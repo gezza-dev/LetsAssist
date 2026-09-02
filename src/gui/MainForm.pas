@@ -4383,22 +4383,42 @@ begin
   end;
 end;
 
-{ And what it found, once. }
+{ And what it found, once, put into words here rather than where it was
+  found. }
 procedure TLetsAssistMainForm.CollectTokenVerification;
 var
-  Message_: string;
+  Failure: string;
+  OpenAccess: TOpenAccessFinding;
+  Spoken: string;
+  Standing: TTokenStanding;
 begin
   if not Assigned(FNetBirdCheck) then
     Exit;
-  case FNetBirdCheck.Outcome(Message_) of
+  case FNetBirdCheck.Outcome(Standing, OpenAccess, Failure) of
     ntPending:
       Exit;
     ntFailed:
-      FSettings.ReportStatus('The check failed: ' + Message_);
+      Spoken := 'The check failed: ' + Failure;
     ntDone:
-      FSettings.ReportStatus(Message_);
+      begin
+        if Standing.Account <> '' then
+          Spoken := 'The token is valid for the ' + Standing.Account +
+            ' account'
+        else
+          Spoken := 'The token is valid';
+        if Standing.MayMint then
+          Spoken := Spoken + ': it can create the session keys.'
+        else
+          Spoken := Spoken + ', but it cannot read the account: it will ' +
+            'probably not be able to create the session keys. An ' +
+            'administrator token is needed.';
+        if OpenAccess.Found then
+          Spoken := Spoken + ' Warning: the "' + OpenAccess.PolicyName +
+            '" rule lets every device reach every other one.';
+      end;
   end;
-  Log(llInfo, 'Token verification: ' + Message_);
+  FSettings.ReportStatus(Spoken);
+  Log(llInfo, 'Token verification: ' + Spoken);
   FNetBirdCheck.WaitFor;
   FreeAndNil(FNetBirdCheck);
 end;
