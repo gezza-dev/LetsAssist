@@ -37,7 +37,8 @@ foreach ($testName in @(
     'NetBirdSettingsTests',
     'AdmissionTests',
     'NetworkCredentialTests',
-    'OverlayNetworkTests'
+    'OverlayNetworkTests',
+    'NetBirdApiTests'
 )) {
     & $fpc `
         '-B' `
