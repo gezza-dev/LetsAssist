@@ -81,6 +81,7 @@ resourcestring
   StrAddressUnusable = 'Address cannot be used: %s';
 
   { The settings panel. }
+  StrMenuGeneral = 'General';
   StrMenuNetwork = 'Network';
   StrMenuDiagnostics = 'Diagnostics';
   StrSaveButton = 'Save';
@@ -97,9 +98,13 @@ resourcestring
     'panel as a reusable, ephemeral key with a restricted group and a short ' +
     'expiry: the group you give it decides what it is worth if it leaks.';
   StrManagementServer = 'Management server (empty for the NetBird cloud)';
-  StrDiagnosticsPageIntro = 'Test commands and the log. These are for ' +
-    'development: most of these options will disappear once they are no ' +
-    'longer needed.';
+  StrGeneralPageIntro = 'How this computer takes part in a session.';
+  StrMonitorCaption = 'Screen to share';
+  StrVideoProfileCaption = 'Video quality';
+  StrTestModeCaption = 'Test mode: accept a connection and ask for control ' +
+    'automatically, without waiting for anyone to click. For development.';
+  StrDiagnosticsPageIntro = 'The session log. Everything else that used to ' +
+    'be here has moved to the other pages or is gone.';
   StrSavedNoCredential = 'Saved. The chosen method has no key: the two ' +
     'computers will only be able to connect on the same local network.';
   StrSavedWillUseToken = 'Saved. The token will be used to create a new key ' +

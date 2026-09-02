@@ -68,6 +68,7 @@ uses
 
 procedure ApplyTheme(AControl: TObject);
 var
+  Chosen: Integer;
   Container: TWinControl;
   Index: Integer;
 begin
@@ -90,6 +91,20 @@ begin
   end
   else if AControl is TComboBox then
   begin
+    { Drawn by this application rather than by the system.
+
+      A themed drop-down list is painted by Windows, which ignores the colour
+      it is given exactly as a button does - and a white rectangle in the
+      middle of a dark page is the one thing this whole unit exists to remove.
+      Owner-draw hands the painting to the LCL, which uses the control's own
+      colour and font. The selected index is put back afterwards: changing the
+      style recreates the handle. }
+    if TComboBox(AControl).Style = csDropDownList then
+    begin
+      Chosen := TComboBox(AControl).ItemIndex;
+      TComboBox(AControl).Style := csOwnerDrawFixed;
+      TComboBox(AControl).ItemIndex := Chosen;
+    end;
     TComboBox(AControl).Color := THEME_FIELD;
     TComboBox(AControl).Font.Color := THEME_TEXT;
   end

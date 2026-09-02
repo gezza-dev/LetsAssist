@@ -37,7 +37,7 @@ uses
   everything is realised, at whatever scaling and font the machine has. }
 
 type
-  TSettingsPage = (spNetwork, spDiagnostics);
+  TSettingsPage = (spGeneral, spNetwork, spDiagnostics);
 
   TPageVisitor = procedure(APage: TWinControl);
 
@@ -46,6 +46,9 @@ type
     FDiagnosticsButton: TButton;
     FContent: TPanel;
     FDiagnosticsPage: TScrollBox;
+    FGeneralPage: TScrollBox;
+    { Where the next thing adopted onto the general page goes under. }
+    FGeneralLast: TControl;
     FFooter: TPanel;
     FManagementEdit: TEdit;
     FMenu: TListBox;
@@ -70,11 +73,13 @@ type
     FTokenValue: string;
     FShownCredential: TNetBirdCredential;
     procedure BuildFooter;
+    procedure BuildGeneralPage;
     procedure BuildNetworkPage;
     procedure BuildDiagnosticsPage;
     procedure DiagnosticsClicked(ASender: TObject);
     procedure MenuChanged(ASender: TObject; AUser: Boolean);
     procedure MethodChanged(ASender: TObject);
+    procedure CheckCaptionClicked(ASender: TObject);
     { Puts what is on screen back into its slot. }
     procedure StashShownCredential;
     { Brings a credential onto the screen: its description and its value. }
@@ -101,6 +106,18 @@ type
       it. Both have failed here, and neither was noticed until a person looked
       at the screen. }
     procedure EachPage(ACallback: TPageVisitor);
+    { Puts a control the main window owns onto the general page, under a
+      caption of its own.
+
+      Adopted rather than rebuilt, for the reason the diagnostics window was
+      built that way: the main form still owns these three and every handler
+      that reads them keeps working. Only their parent changes. }
+    procedure AdoptOnGeneralPage(AControl: TControl; const ACaption: string);
+    { The same, for a control that carries its own caption beside it - a
+      check box, whose text Windows draws in a colour of its own choosing and
+      not in one this application can set. }
+    procedure AdoptCheckOnGeneralPage(ACheck: TControl;
+      const ACaption: string);
     property OnShowDiagnostics: TNotifyEvent read FOnShowDiagnostics
       write FOnShowDiagnostics;
     { Raised when the technician asks whether the credentials work. Checking
@@ -147,6 +164,7 @@ begin
   FMenu.Parent := Self;
   FMenu.Align := alLeft;
   FMenu.Width := MENU_WIDTH;
+  FMenu.Items.Add(StrMenuGeneral);
   FMenu.Items.Add(StrMenuNetwork);
   FMenu.Items.Add(StrMenuDiagnostics);
   FMenu.OnSelectionChange := @MenuChanged;
@@ -168,6 +186,11 @@ begin
     explanation, a larger system font - stays reachable rather than having its
     lower half cut off. The page cannot grow instead: it is the size the main
     window leaves between its header and its status bar. }
+  FGeneralPage := TScrollBox.Create(Self);
+  FGeneralPage.Parent := FContent;
+  FGeneralPage.Align := alClient;
+  FGeneralPage.BorderStyle := bsNone;
+
   FNetworkPage := TScrollBox.Create(Self);
   FNetworkPage.Parent := FContent;
   FNetworkPage.Align := alClient;
@@ -179,6 +202,7 @@ begin
   FDiagnosticsPage.BorderStyle := bsNone;
   FDiagnosticsPage.Visible := False;
 
+  BuildGeneralPage;
   BuildNetworkPage;
   BuildDiagnosticsPage;
   FMenu.ItemIndex := 0;
@@ -305,6 +329,18 @@ begin
   FSaveButton.Anchors := [akRight, akTop];
 end;
 
+{ The choices a person actually makes, as opposed to the ones a developer
+  makes. Which screen to share, how much of the connection to spend on it, and
+  - while this is being built - whether to answer for the assisted user.
+
+  Empty until the main window hands its three controls over, which is why the
+  page carries its explanation and nothing else of its own. }
+procedure TLetsAssistSettingsPanel.BuildGeneralPage;
+begin
+  FGeneralLast := AddLabel(FGeneralPage, StrGeneralPageIntro, FGeneralPage,
+    SIDE_MARGIN);
+end;
+
 procedure TLetsAssistSettingsPanel.BuildNetworkPage;
 var
   Last: TControl;
@@ -392,9 +428,11 @@ end;
 procedure TLetsAssistSettingsPanel.MenuChanged(ASender: TObject;
   AUser: Boolean);
 begin
-  FNetworkPage.Visible := FMenu.ItemIndex = 0;
-  FDiagnosticsPage.Visible := FMenu.ItemIndex = 1;
-  FFooter.Visible := FMenu.ItemIndex = 0;
+  FGeneralPage.Visible := FMenu.ItemIndex = 0;
+  FNetworkPage.Visible := FMenu.ItemIndex = 1;
+  FDiagnosticsPage.Visible := FMenu.ItemIndex = 2;
+  { The Save button belongs to the credentials and to nothing else. }
+  FFooter.Visible := FMenu.ItemIndex = 1;
 end;
 
 procedure TLetsAssistSettingsPanel.DiagnosticsClicked(ASender: TObject);
@@ -460,8 +498,86 @@ end;
 
 procedure TLetsAssistSettingsPanel.EachPage(ACallback: TPageVisitor);
 begin
+  ACallback(FGeneralPage);
   ACallback(FNetworkPage);
   ACallback(FDiagnosticsPage);
+end;
+
+procedure TLetsAssistSettingsPanel.AdoptOnGeneralPage(AControl: TControl;
+  const ACaption: string);
+var
+  Caption_: TLabel;
+begin
+  if not Assigned(AControl) then
+    Exit;
+  Caption_ := AddLabel(FGeneralPage, ACaption, FGeneralLast, BLOCK_GAP);
+  AControl.Parent := FGeneralPage;
+  AControl.Anchors := [akLeft, akTop];
+  StackUnder(AControl, FGeneralPage, Caption_, LINE_GAP);
+  AControl.AnchorSideRight.Control := nil;
+  AControl.Anchors := [akLeft, akTop];
+  AControl.Width := 420;
+  AControl.Height := FIELD_HEIGHT;
+  AControl.Visible := True;
+  FGeneralLast := AControl;
+end;
+
+procedure TLetsAssistSettingsPanel.AdoptCheckOnGeneralPage(ACheck: TControl;
+  const ACaption: string);
+var
+  Caption_: TLabel;
+begin
+  if not Assigned(ACheck) then
+    Exit;
+  ACheck.Parent := FGeneralPage;
+  ACheck.Anchors := [akLeft, akTop];
+  ACheck.AnchorSideLeft.Control := FGeneralPage;
+  ACheck.AnchorSideLeft.Side := asrLeft;
+  ACheck.BorderSpacing.Left := SIDE_MARGIN;
+  ACheck.AnchorSideTop.Control := FGeneralLast;
+  if FGeneralLast = FGeneralPage then
+    ACheck.AnchorSideTop.Side := asrTop
+  else
+    ACheck.AnchorSideTop.Side := asrBottom;
+  ACheck.BorderSpacing.Top := BLOCK_GAP;
+  ACheck.Width := 20;
+  ACheck.Height := 20;
+  ACheck.Visible := True;
+  { The text beside the box rather than on it. Windows draws a themed check
+    box's own caption in the theme's colour, which on a dark panel is dark on
+    dark - the setting was there and unreadable. A label is painted by this
+    application and can be told what colour to be. }
+  Caption_ := TLabel.Create(Self);
+  Caption_.Parent := FGeneralPage;
+  Caption_.Caption := ACaption;
+  Caption_.WordWrap := True;
+  Caption_.Font.Color := THEME_TEXT;
+  Caption_.Cursor := crHandPoint;
+  Caption_.AnchorSideLeft.Control := ACheck;
+  Caption_.AnchorSideLeft.Side := asrRight;
+  Caption_.BorderSpacing.Left := LINE_GAP;
+  Caption_.AnchorSideTop.Control := ACheck;
+  Caption_.AnchorSideTop.Side := asrCenter;
+  Caption_.AnchorSideRight.Control := FGeneralPage;
+  Caption_.AnchorSideRight.Side := asrRight;
+  Caption_.BorderSpacing.Right := SIDE_MARGIN + SCROLLBAR_ALLOWANCE;
+  Caption_.Anchors := [akLeft, akTop, akRight];
+  Caption_.OnClick := @CheckCaptionClicked;
+  Caption_.Tag := PtrInt(ACheck);
+  FGeneralLast := ACheck;
+end;
+
+{ Clicking the words does what clicking the box does, which is what a person
+  expects of a caption that sits beside one. }
+procedure TLetsAssistSettingsPanel.CheckCaptionClicked(ASender: TObject);
+var
+  Box: TCheckBox;
+begin
+  if not (ASender is TLabel) then
+    Exit;
+  Box := TCheckBox(TLabel(ASender).Tag);
+  if Assigned(Box) then
+    Box.Checked := not Box.Checked;
 end;
 
 procedure TLetsAssistSettingsPanel.VerifyClicked(ASender: TObject);

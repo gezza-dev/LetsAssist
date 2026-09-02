@@ -197,7 +197,7 @@ begin
       Application.ProcessMessages;
       CheckedPages := 0;
       Settings.EachPage(@CheckPage);
-      Check(CheckedPages = 2, 'The settings panel did not offer its pages');
+      Check(CheckedPages = 3, 'The settings panel did not offer its pages');
       CheckWithin(Host, 'settings page');
       Host.Hide;
     finally

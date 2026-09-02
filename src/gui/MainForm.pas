@@ -4003,34 +4003,43 @@ begin
     frame conversion per tick for no one's benefit. It is deleted from the
     form file rather than freed here, so the compiler - not a grep - is what
     guarantees nothing still points at it. }
+  { The three choices that are a person's rather than a developer's go to the
+    settings, where somebody will look for them. They are adopted, not
+    rebuilt: this form still owns them and every handler that reads them keeps
+    working - only their parent changes. }
+  FSettings.AdoptOnGeneralPage(ComboMonitor, StrMonitorCaption);
+  FSettings.AdoptOnGeneralPage(ComboVideoProfile, StrVideoProfileCaption);
+  { Its own caption goes: Windows draws a themed check box's text in the
+    theme's colour, which on a dark panel is dark on dark, and the setting was
+    there and unreadable. The words are a label beside it now. }
+  CheckAutoAcceptConsent.Caption := '';
+  FSettings.AdoptCheckOnGeneralPage(CheckAutoAcceptConsent,
+    StrTestModeCaption);
+
   NextTop := 16;
-  NextTop := FDiagnostics.Adopt(LabelListenPort, 16, NextTop, 120);
-  NextTop := FDiagnostics.Adopt(EditListenPort, 150, NextTop - 30, 120);
-  NextTop := FDiagnostics.Adopt(ButtonListen, 290, NextTop - 34, 150);
-  NextTop := FDiagnostics.Adopt(ButtonStopListening, 450, NextTop - 34, 150);
-  NextTop := FDiagnostics.Adopt(LabelMonitor, 16, NextTop, 120);
-  NextTop := FDiagnostics.Adopt(ComboMonitor, 150, NextTop - 30, 450);
-  NextTop := FDiagnostics.Adopt(LabelVideoProfile, 16, NextTop, 120);
-  NextTop := FDiagnostics.Adopt(ComboVideoProfile, 150, NextTop - 30, 450);
-  NextTop := FDiagnostics.Adopt(CheckAutoAcceptConsent, 16, NextTop, 320);
-  NextTop := FDiagnostics.Adopt(ButtonTestCapture, 16, NextTop, 180);
-  NextTop := FDiagnostics.Adopt(ButtonPing, 206, NextTop - 33, 130);
-  NextTop := FDiagnostics.Adopt(ButtonRequestKeyFrame, 346, NextTop - 33, 180);
-  NextTop := FDiagnostics.Adopt(ButtonSendClipboard, 536, NextTop - 33, 180);
-  NextTop := FDiagnostics.Adopt(ButtonAcceptConsent, 16, NextTop, 180);
-  NextTop := FDiagnostics.Adopt(ButtonRejectConsent, 206, NextTop - 33, 180);
-  NextTop := FDiagnostics.Adopt(ButtonReceiverControl, 396, NextTop - 33, 180);
-  NextTop := FDiagnostics.Adopt(ButtonReceiverDenyControl, 586,
-    NextTop - 33, 180);
-  NextTop := FDiagnostics.Adopt(ButtonAssistantControl, 16, NextTop, 180);
-  NextTop := FDiagnostics.Adopt(ButtonReceiveDisconnect, 206,
-    NextTop - 33, 180);
-  NextTop := FDiagnostics.Adopt(ButtonDisconnect, 396, NextTop - 33, 180);
-  NextTop := FDiagnostics.Adopt(LabelStatus, 16, NextTop, 900);
-  { Everything the old window still declares but the new one has no place for.
-    They keep working where code touches them; they simply have nowhere to be
-    seen, which for a host and a port that the remote field now covers is the
-    correct amount of visibility. }
+  { Everything the old bench still declares and this window no longer shows.
+    They keep working where code touches them - the listening port is read
+    every time the assisted machine says where it can be reached - and simply
+    have nowhere to be seen, which for a command the application now gives
+    itself is the correct amount of visibility. }
+  LabelListenPort.Visible := False;
+  EditListenPort.Visible := False;
+  ButtonListen.Visible := False;
+  ButtonStopListening.Visible := False;
+  LabelMonitor.Visible := False;
+  LabelVideoProfile.Visible := False;
+  ButtonTestCapture.Visible := False;
+  ButtonPing.Visible := False;
+  ButtonRequestKeyFrame.Visible := False;
+  ButtonSendClipboard.Visible := False;
+  ButtonAcceptConsent.Visible := False;
+  ButtonRejectConsent.Visible := False;
+  ButtonReceiverControl.Visible := False;
+  ButtonReceiverDenyControl.Visible := False;
+  ButtonAssistantControl.Visible := False;
+  ButtonReceiveDisconnect.Visible := False;
+  ButtonDisconnect.Visible := False;
+  LabelStatus.Visible := False;
   LabelHost.Visible := False;
   EditHost.Visible := False;
   LabelRemotePort.Visible := False;
@@ -4065,7 +4074,9 @@ begin
   else
   begin
     FHomePanel.Visible := False;
-    FSettings.ShowPage(spNetwork);
+    { General first: it is where the choices a person makes actually are, and
+      the credentials are a thing done once. }
+    FSettings.ShowPage(spGeneral);
     FSettingsButton.Caption := StrBackButton;
   end;
 end;
