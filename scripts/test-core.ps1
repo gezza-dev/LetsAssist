@@ -18,6 +18,7 @@ foreach ($testName in @(
     'AdmissionTests',
     'NetworkCredentialTests',
     'OverlayNetworkTests',
+    'LogShareTests',
     'NetBirdApiTests'
 )) {
     $testExecutable = Join-Path $projectRoot "artifacts\bin\$testName.exe"

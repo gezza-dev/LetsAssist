@@ -241,6 +241,81 @@ begin
   end;
 end;
 
+{ The log batch a session carries from the assisted machine. Checked the same
+  way clipboard text is, and for the same reason: it arrives from the other
+  machine, and a diagnostic channel that accepted anything would be a way to
+  move anything. }
+procedure TestLogLinesValidation;
+var
+  Decoder: TProtocolDecoder;
+  FailedAsExpected: Boolean;
+  Frame: TProtocolFrame;
+  Batch: UTF8String;
+  Malformed: UTF8String;
+begin
+  Batch := '2026-09-02 18:42:47.705 [INFO] first' + #10 +
+    '2026-09-02 18:42:48.482 [WARN] second';
+  Decoder := TProtocolDecoder.Create;
+  try
+    Decoder.Append(EncodeLogLines(Batch));
+    Check(Decoder.TryReadFrame(Frame), 'A log batch did not decode');
+    Check(Frame.MessageType = mtLogLines, 'A log batch decoded as ' +
+      MessageTypeName(Frame.MessageType));
+    Check(DecodeLogLines(Frame) = Batch,
+      'A log batch did not survive the round trip');
+  finally
+    Decoder.Free;
+  end;
+
+  Check(MessageTypeName(mtLogLines) = 'LOG_LINES',
+    'The log message has no name');
+
+  FailedAsExpected := False;
+  try
+    EncodeLogLines(UTF8String(StringOfChar('x',
+      LETSASSIST_MAX_LOG_BATCH_SIZE + 1)));
+  except
+    on E: EProtocolError do
+      FailedAsExpected := True;
+  end;
+  Check(FailedAsExpected, 'An oversized log batch was accepted');
+
+  { Built byte by byte and never from a character constant. Written as
+    UTF8String(#$C3), a lone lead byte is converted from the system code page
+    into valid UTF-8 before the check ever sees it, and the test would pass
+    while proving nothing - which is exactly what it did. }
+  SetLength(Malformed, 2);
+  Malformed[1] := AnsiChar($C0);
+  Malformed[2] := AnsiChar($AF);
+  FailedAsExpected := False;
+  try
+    EncodeLogLines(Malformed);
+  except
+    on E: EProtocolError do
+      FailedAsExpected := True;
+  end;
+  Check(FailedAsExpected, 'A malformed log batch was accepted');
+
+  { And the refusal names which message was wrong, not merely that one was:
+    clipboard text and a log batch share the walk and must not share the
+    complaint. }
+  try
+    EncodeLogLines(Malformed);
+  except
+    on E: EProtocolError do
+      Check(Pos('Log batch', E.Message) > 0,
+        'A malformed log batch was reported as: ' + E.Message);
+  end;
+  try
+    EncodeClipboardText(Malformed);
+  except
+    on E: EProtocolError do
+      Check(Pos('Clipboard text', E.Message) > 0,
+        'Malformed clipboard text was reported as: ' + E.Message);
+  end;
+  WriteLn('Log batch framing and refusals: OK');
+end;
+
 procedure TestClipboardValidation;
 var
   FailedAsExpected: Boolean;
@@ -627,6 +702,7 @@ begin
     TestInvalidMagic;
     TestAllMessages;
     TestClipboardValidation;
+    TestLogLinesValidation;
     TestCanonicalAuthenticationContext;
     TestCertificateChannelBinding;
     TestCapabilityAuthenticationBinding;

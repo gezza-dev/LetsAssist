@@ -22,6 +22,10 @@ const
   LETSASSIST_AUTH_NONCE_SIZE = 32;
   LETSASSIST_MAX_AUTH_MESSAGE_SIZE = 4096;
   LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE = 16 * 1024;
+  { One batch of log lines. Large enough that a backfill does not arrive in a
+    hundred pieces, small enough that it cannot sit in front of a video frame
+    for long on a slow uplink. }
+  LETSASSIST_MAX_LOG_BATCH_SIZE = 8 * 1024;
 
 type
   TSessionCapabilities = QWord;
@@ -80,7 +84,11 @@ type
     mtSessionCapabilities = 21,
     mtRemoteCursorState = 22,
     mtVideoKeyFrameRequest = 23,
-    mtVideoReceiverFeedback = 24
+    mtVideoReceiverFeedback = 24,
+    { Diagnostic log lines from the assisted machine, so that one file can
+      tell the whole story of a session instead of two that have to be put
+      side by side by hand. Text, never pixels and never secrets. }
+    mtLogLines = 25
   );
 
   TVideoReceiverFeedback = record
@@ -159,6 +167,12 @@ function EncodeControlPermissionMessage(AMessageType: TMessageType;
 function DecodeControlPermissionReason(const AFrame: TProtocolFrame): UTF8String;
 function EncodeClipboardText(const AText: UTF8String): TBytes;
 function DecodeClipboardText(const AFrame: TProtocolFrame): UTF8String;
+{ One batch of diagnostic log lines, separated by line feeds.
+
+  Held to plain text on purpose. A log is read by a person, and the moment a
+  batch can carry anything else it becomes a way to move something else. }
+function EncodeLogLines(const AText: UTF8String): TBytes;
+function DecodeLogLines(const AFrame: TProtocolFrame): UTF8String;
 function MessageTypeName(AMessageType: TMessageType): string;
 function SessionCapabilitiesDescription(
   ACapabilities: TSessionCapabilities): string;
@@ -331,7 +345,10 @@ begin
   Result := EncodeFrame(AMessageType, Payload);
 end;
 
-procedure ValidateClipboardUtf8(const AText: UTF8String);
+{ The UTF-8 walk itself, which is the same wherever text arrives from the
+  other machine. The subject names what is being checked, so a refusal says
+  which message was malformed rather than only that something was. }
+procedure ValidateUtf8Text(const AText: UTF8String; const ASubject: string);
 var
   ByteValue: Byte;
   CodePoint: Cardinal;
@@ -339,15 +356,12 @@ var
   Index: SizeInt;
   MinimumCodePoint: Cardinal;
 begin
-  if Length(AText) > LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE then
-    raise EProtocolError.CreateFmt('Clipboard text exceeds %d UTF-8 bytes',
-      [LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE]);
   Index := 1;
   while Index <= Length(AText) do
   begin
     ByteValue := Byte(AText[Index]);
     if ByteValue = 0 then
-      raise EProtocolError.Create('Clipboard text contains a NUL character');
+      raise EProtocolError.Create(ASubject + ' contains a NUL character');
     if ByteValue < $80 then
     begin
       Inc(Index);
@@ -372,29 +386,62 @@ begin
       MinimumCodePoint := $10000;
     end
     else
-      raise EProtocolError.Create('Clipboard text is not valid UTF-8');
+      raise EProtocolError.Create(ASubject + ' is not valid UTF-8');
     if Index + ContinuationCount > Length(AText) then
-      raise EProtocolError.Create('Clipboard text is not valid UTF-8');
+      raise EProtocolError.Create(ASubject + ' is not valid UTF-8');
     while ContinuationCount > 0 do
     begin
       Inc(Index);
       ByteValue := Byte(AText[Index]);
       if (ByteValue and $C0) <> $80 then
-        raise EProtocolError.Create('Clipboard text is not valid UTF-8');
+        raise EProtocolError.Create(ASubject + ' is not valid UTF-8');
       CodePoint := (CodePoint shl 6) or (ByteValue and $3F);
       Dec(ContinuationCount);
     end;
     if (CodePoint < MinimumCodePoint) or (CodePoint > $10FFFF) or
       ((CodePoint >= $D800) and (CodePoint <= $DFFF)) then
-      raise EProtocolError.Create('Clipboard text is not valid UTF-8');
+      raise EProtocolError.Create(ASubject + ' is not valid UTF-8');
     Inc(Index);
   end;
+end;
+
+procedure ValidateClipboardUtf8(const AText: UTF8String);
+begin
+  if Length(AText) > LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE then
+    raise EProtocolError.CreateFmt('Clipboard text exceeds %d UTF-8 bytes',
+      [LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE]);
+  ValidateUtf8Text(AText, 'Clipboard text');
 end;
 
 function EncodeClipboardText(const AText: UTF8String): TBytes;
 begin
   ValidateClipboardUtf8(AText);
   Result := EncodeTextMessage(mtClipboardText, AText);
+end;
+
+{ A log batch is checked the same way clipboard text is - valid UTF-8 and
+  bounded - because it arrives from the other machine, and everything that
+  arrives from the other machine is checked. }
+procedure ValidateLogBatch(const AText: UTF8String);
+begin
+  if Length(AText) > LETSASSIST_MAX_LOG_BATCH_SIZE then
+    raise EProtocolError.CreateFmt('Log batch exceeds %d UTF-8 bytes',
+      [LETSASSIST_MAX_LOG_BATCH_SIZE]);
+  ValidateUtf8Text(AText, 'Log batch');
+end;
+
+function EncodeLogLines(const AText: UTF8String): TBytes;
+begin
+  ValidateLogBatch(AText);
+  Result := EncodeTextMessage(mtLogLines, AText);
+end;
+
+function DecodeLogLines(const AFrame: TProtocolFrame): UTF8String;
+begin
+  if AFrame.MessageType <> mtLogLines then
+    raise EProtocolError.Create('Frame is not a log lines message');
+  Result := DecodeTextPayload(AFrame);
+  ValidateLogBatch(Result);
 end;
 
 function DecodeClipboardText(const AFrame: TProtocolFrame): UTF8String;
@@ -752,6 +799,8 @@ begin
       Result := 'VIDEO_KEYFRAME_REQUEST';
     mtVideoReceiverFeedback:
       Result := 'VIDEO_RECEIVER_FEEDBACK';
+    mtLogLines:
+      Result := 'LOG_LINES';
   end;
 end;
 

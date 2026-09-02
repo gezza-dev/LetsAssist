@@ -38,6 +38,7 @@ foreach ($testName in @(
     'AdmissionTests',
     'NetworkCredentialTests',
     'OverlayNetworkTests',
+    'LogShareTests',
     'NetBirdApiTests'
 )) {
     & $fpc `
