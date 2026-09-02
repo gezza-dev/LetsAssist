@@ -19,6 +19,8 @@ uses
   LCLType,
   LetsAssistAdmission,
   LetsAssistAuthenticationThrottle,
+  LetsAssistNetworkCredential,
+  WindowsNetBirdSettings,
   LetsAssistCaptureIntf,
   LetsAssistCaptureWorker,
   LetsAssistClipboardSecurity,
@@ -298,6 +300,14 @@ type
       secret they have just been read over the telephone is how a working
       connection comes to look broken. }
     FAdmittedPassword: string;
+    { The key the admission left behind, held from the moment the password
+      is proved until the session ends. It is what the network credential is
+      sealed under on one side and opened with on the other. }
+    FAdmissionSessionKey: TBytes;
+    { What the technician sent, on the assisted side. Held here until the
+      network is started from it; until then it is a credential and nothing
+      more. }
+    FReceivedNetworkCredential: TNetworkCredential;
     FLocalName: UTF8String;
     FRendezvousIdentityTask: TRendezvousIdentityTask;
     FRendezvousPresence: TRendezvousPresence;
@@ -390,6 +400,9 @@ type
     procedure HandleAdmissionEnvelope(const AEnvelope: UTF8String);
     procedure OpenAdmission;
     procedure OfferLocalAddress;
+    procedure SendNetworkCredential;
+    procedure ReceiveNetworkCredential(const AEnvelope: UTF8String);
+    procedure ForgetNetworkCredential;
     procedure HoldShellStatus(const AText: string);
     procedure RestoreMainWindow;
     procedure ReturnToBeingReachable;
@@ -910,6 +923,8 @@ begin
   EditTemporaryPassword.Clear;
   SecureClearString(FTemporaryPassword);
   SecureClearString(FAdmittedPassword);
+  SecureClearBytes(FAdmissionSessionKey);
+  ForgetNetworkCredential;
   FreeAndNil(FAdmission);
   FreeAndNil(FAdmissionThrottle);
   FCapture := nil;
@@ -2202,6 +2217,8 @@ begin
             FSessionRole := urNone;
             FConsentExpiryTick := 0;
             SecureClearString(FAdmittedPassword);
+            SecureClearBytes(FAdmissionSessionKey);
+            ForgetNetworkCredential;
             { Whichever end this is, and however the session ended. The
               assistant is also brought back when its viewer closes, which
               usually happens first; this catches the assisted machine, and
@@ -3938,6 +3955,116 @@ begin
   end;
 end;
 
+{ Hands the assisted machine what it needs to join the technician's network.
+
+  Only ever after the password has been proved: this is the one thing in the
+  application that puts a stranger's computer inside a private network, and
+  the whole point of moving the password ahead of everything else was so that
+  it could never go to whoever typed nine digits.
+
+  What is sent is whichever method the technician chose in the settings. A
+  setup key goes as it is. A personal access token does not go at all - it
+  never leaves this machine - and the key it is meant to mint is not minted
+  yet, which is said in the log rather than hidden behind a session that
+  quietly stays on the local network. }
+procedure TLetsAssistMainForm.SendNetworkCredential;
+var
+  Credential: TNetworkCredential;
+  Envelope: UTF8String;
+  Settings: TNetBirdSettings;
+  Store: TWindowsNetBirdSettings;
+begin
+  Settings := Default(TNetBirdSettings);
+  Store := TWindowsNetBirdSettings.Create(NetBirdSettingsPath);
+  try
+    if not Store.Load(Settings) then
+    begin
+      Log(llInfo, 'No NetBird credentials are stored on this machine; the ' +
+        'session will use the local network');
+      Exit;
+    end;
+  finally
+    Store.Free;
+  end;
+  try
+    if not TWindowsNetBirdSettings.IsUsable(Settings) then
+    begin
+      Log(llInfo, 'The chosen NetBird method has no credential; the session ' +
+        'will use the local network');
+      Exit;
+    end;
+    if Settings.Preferred = ncPersonalAccessToken then
+    begin
+      Log(llWarning, 'A personal access token is chosen, and minting a setup ' +
+        'key from it is not built yet; the session will use the local network');
+      Exit;
+    end;
+    Credential := Default(TNetworkCredential);
+    Credential.SetupKey := Settings.SetupKey;
+    Credential.ManagementUrl := Settings.ManagementUrl;
+    try
+      Envelope := SealNetworkCredential(FCrypto, FAdmissionSessionKey,
+        DigitsOnly(FDialTarget), Credential);
+      FRendezvousPresence.SendEnvelope(Envelope);
+      Log(llInfo, 'The network credential was sent, sealed for ' +
+        NormalizeDeviceId(DigitsOnly(FDialTarget)));
+    except
+      on E: Exception do
+        Log(llWarning, 'The network credential could not be sent: ' +
+          E.Message);
+    end;
+  finally
+    SecureClearString(Settings.SetupKey);
+    SecureClearString(Settings.PersonalAccessToken);
+    SecureClearString(Credential.SetupKey);
+  end;
+end;
+
+{ The other end of the same envelope. }
+procedure TLetsAssistMainForm.ReceiveNetworkCredential(
+  const AEnvelope: UTF8String);
+var
+  Server: string;
+begin
+  if FSessionRole = urAssistant then
+  begin
+    { Sealed for the other direction, so it would not open here anyway; but
+      an envelope arriving at the wrong end is worth a line of its own. }
+    Log(llWarning, 'A network credential arrived at the technician''s end ' +
+      'and was ignored');
+    Exit;
+  end;
+  if Length(FAdmissionSessionKey) = 0 then
+  begin
+    Log(llWarning, 'A network credential arrived before any password was ' +
+      'proved and was ignored');
+    Exit;
+  end;
+  try
+    ForgetNetworkCredential;
+    FReceivedNetworkCredential := OpenNetworkCredential(FCrypto,
+      FAdmissionSessionKey, DigitsOnly(FDeviceId), AEnvelope);
+    Server := FReceivedNetworkCredential.ManagementUrl;
+    if Server = '' then
+      Server := 'the NetBird cloud';
+    Log(llInfo, Format('A network credential arrived and opened: a setup key ' +
+      'of %d characters for %s', [Length(FReceivedNetworkCredential.SetupKey),
+      Server]));
+    HoldShellStatus('Credenziale di rete ricevuta dal tecnico');
+  except
+    on E: Exception do
+      Log(llWarning, 'A network credential arrived and could not be opened: ' +
+        E.Message);
+  end;
+end;
+
+{ A credential is for one session. }
+procedure TLetsAssistMainForm.ForgetNetworkCredential;
+begin
+  SecureClearString(FReceivedNetworkCredential.SetupKey);
+  FReceivedNetworkCredential := Default(TNetworkCredential);
+end;
+
 { Drops a half-finished admission, whatever the reason. }
 procedure TLetsAssistMainForm.AbandonAdmission(const AReason: string);
 begin
@@ -4077,8 +4204,17 @@ begin
       begin
         if Reply <> '' then
           FRendezvousPresence.SendEnvelope(Reply);
+        { Kept apart from the exchange that made it. The exchange is let go
+          of as soon as it has done its job; the key it produced is needed
+          for as long as the session lasts, by the technician to seal the
+          credential and by the assisted machine to open it. }
+        SecureClearBytes(FAdmissionSessionKey);
+        FAdmissionSessionKey := FAdmission.SessionKey;
         if FSessionRole = urAssistant then
-          UpdateShellStatus('Password verificata; ricerca dell''indirizzo')
+        begin
+          UpdateShellStatus('Password verificata; ricerca dell''indirizzo');
+          SendNetworkCredential;
+        end
         else
         begin
           FAdmissionThrottle.RecordSuccess;
@@ -4166,6 +4302,8 @@ begin
       rekEnvelope:
         if IsAdmissionEnvelope(Event.Payload) then
           HandleAdmissionEnvelope(Event.Payload)
+        else if IsNetworkCredentialEnvelope(Event.Payload) then
+          ReceiveNetworkCredential(Event.Payload)
         else if (FSessionRole = urAssistant) and
           Assigned(FAdmission) and (FAdmission.Step = adsGranted) and
           (Copy(string(Event.Payload), 1, 8) = 'address ') then

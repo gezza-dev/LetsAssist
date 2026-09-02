@@ -34,7 +34,8 @@ foreach ($testName in @(
     'WindowsFaultReportTests',
     'ProtectedSecretTests',
     'NetBirdSettingsTests',
-    'AdmissionTests'
+    'AdmissionTests',
+    'NetworkCredentialTests'
 )) {
     & $fpc `
         '-B' `

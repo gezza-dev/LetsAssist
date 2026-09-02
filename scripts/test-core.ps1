@@ -15,7 +15,8 @@ foreach ($testName in @(
     'WindowsFaultReportTests',
     'ProtectedSecretTests',
     'NetBirdSettingsTests',
-    'AdmissionTests'
+    'AdmissionTests',
+    'NetworkCredentialTests'
 )) {
     $testExecutable = Join-Path $projectRoot "artifacts\bin\$testName.exe"
     if (-not (Test-Path -LiteralPath $testExecutable -PathType Leaf)) {
