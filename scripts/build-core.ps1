@@ -15,6 +15,7 @@ $sessionUnits = Join-Path $projectRoot 'src\session'
 $securityUnits = Join-Path $projectRoot 'src\security'
 $videoUnits = Join-Path $projectRoot 'src\video'
 $windowsUnits = Join-Path $projectRoot 'src\platform\windows'
+$netbirdUnits = Join-Path $projectRoot 'src\platform\netbird'
 
 if (-not (Test-Path -LiteralPath $fpc -PathType Leaf)) {
     throw "Free Pascal compiler not found: $fpc"
@@ -35,7 +36,8 @@ foreach ($testName in @(
     'ProtectedSecretTests',
     'NetBirdSettingsTests',
     'AdmissionTests',
-    'NetworkCredentialTests'
+    'NetworkCredentialTests',
+    'OverlayNetworkTests'
 )) {
     & $fpc `
         '-B' `
@@ -43,6 +45,7 @@ foreach ($testName in @(
         '-Sh' `
         "-Fu$captureUnits" `
         "-Fu$windowsUnits" `
+        "-Fu$netbirdUnits" `
         "-Fu$commonUnits" `
         "-Fu$inputUnits" `
         "-Fu$protocolUnits" `

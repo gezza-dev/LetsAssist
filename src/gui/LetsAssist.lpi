@@ -55,7 +55,7 @@
     </Target>
     <SearchPaths>
       <IncludeFiles Value="$(ProjOutDir)"/>
-      <OtherUnitFiles Value="..\capture;..\common;..\input;..\protocol;..\security;..\session;..\video;..\transport\msquic;..\platform\windows"/>
+      <OtherUnitFiles Value="..\capture;..\common;..\input;..\protocol;..\security;..\session;..\video;..\transport\msquic;..\platform\windows;..\platform\netbird"/>
       <UnitOutputDirectory Value="..\..\artifacts\units\gui\$(TargetCPU)-$(TargetOS)"/>
     </SearchPaths>
     <CodeGeneration>

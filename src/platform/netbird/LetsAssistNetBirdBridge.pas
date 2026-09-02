@@ -31,6 +31,8 @@ type
     nbrListenFailed,
     nbrSendFailed,
     nbrReceiveFailed,
+    nbrRelayFailed,
+    nbrRelayRunning,
     nbrUnexpected
   );
 
@@ -63,6 +65,25 @@ type
     function Send(const ATarget, APayload: string): TNetBirdResult;
     { One datagram as 'sender|payload', or an empty string on timeout. }
     function Receive(ATimeoutSeconds: Integer): string;
+    { Opens the loopback relay: a local UDP socket MsQuic talks to as if it
+      were the peer, joined to a socket on the overlay, which is the peer.
+      MsQuic in 2.5.8 cannot be handed a foreign datapath, so this is what
+      makes the overlay reachable to it at all.
+
+      One end of each direction is known and the other is learned from the
+      first datagram seen. The technician sets AOverlayTarget - the assisted
+      peer's overlay address - and lets the relay learn where its own MsQuic
+      calls from. The assisted machine sets ALocalTarget - its own MsQuic
+      listener - and lets the relay learn who reached it over the overlay.
+
+      ALocalPort reports the loopback port that was bound, which is what the
+      technician's MsQuic then dials. }
+    function RelayStart(const ALocalBind, ALocalTarget, AOverlayBind,
+      AOverlayTarget: string; out ALocalPort: Integer): TNetBirdResult;
+    { What the relay has carried, which is the only way to tell a silent
+      overlay from a silent MsQuic. Empty when no relay is running. }
+    function RelayStats: string;
+    function RelayStop: TNetBirdResult;
     property LastError: string read TakeLastError;
   end;
 
@@ -91,6 +112,11 @@ type
     Integer; cdecl;
   TNetBirdReceive = function(AHandle: QWord; ATimeoutSeconds: Integer):
     PAnsiChar; cdecl;
+  TNetBirdRelayStart = function(AHandle: QWord; ALocalBind, ALocalTarget,
+    AOverlayBind, AOverlayTarget: PAnsiChar; ALocalPort: PInteger): Integer;
+    cdecl;
+  TNetBirdRelayStats = function(AHandle: QWord): PAnsiChar; cdecl;
+  TNetBirdRelayStop = function(AHandle: QWord): Integer; cdecl;
 
 var
   NetBirdLastError: TNetBirdLastError = nil;
@@ -104,6 +130,9 @@ var
   NetBirdListen: TNetBirdListen = nil;
   NetBirdSend: TNetBirdSend = nil;
   NetBirdReceive: TNetBirdReceive = nil;
+  NetBirdRelayStart: TNetBirdRelayStart = nil;
+  NetBirdRelayStats: TNetBirdRelayStats = nil;
+  NetBirdRelayStop: TNetBirdRelayStop = nil;
 
 { Every Go-owned string is copied and handed straight back, so it is freed by
   the runtime that allocated it. }
@@ -133,6 +162,8 @@ begin
     nbrListenFailed: Result := 'listen failed';
     nbrSendFailed: Result := 'send failed';
     nbrReceiveFailed: Result := 'receive failed';
+    nbrRelayFailed: Result := 'relay failed';
+    nbrRelayRunning: Result := 'the relay is already running';
   else
     Result := 'unexpected result';
   end;
@@ -152,6 +183,8 @@ begin
     8: Result := nbrListenFailed;
     9: Result := nbrSendFailed;
     10: Result := nbrReceiveFailed;
+    11: Result := nbrRelayFailed;
+    12: Result := nbrRelayRunning;
   else
     Result := nbrUnexpected;
   end;
@@ -184,6 +217,9 @@ begin
   NetBirdListen := TNetBirdListen(Resolve('la_netbird_listen'));
   NetBirdSend := TNetBirdSend(Resolve('la_netbird_send'));
   NetBirdReceive := TNetBirdReceive(Resolve('la_netbird_receive'));
+  NetBirdRelayStart := TNetBirdRelayStart(Resolve('la_netbird_relay_start'));
+  NetBirdRelayStats := TNetBirdRelayStats(Resolve('la_netbird_relay_stats'));
+  NetBirdRelayStop := TNetBirdRelayStop(Resolve('la_netbird_relay_stop'));
 end;
 
 destructor TLetsAssistNetBirdBridge.Destroy;
@@ -315,6 +351,48 @@ begin
   if not FOpened then
     Exit;
   Result := TakeGoString(NetBirdReceive(FHandle, ATimeoutSeconds));
+end;
+
+function TLetsAssistNetBirdBridge.RelayStart(const ALocalBind, ALocalTarget,
+  AOverlayBind, AOverlayTarget: string; out ALocalPort: Integer):
+  TNetBirdResult;
+var
+  LocalBind: AnsiString;
+  LocalTarget: AnsiString;
+  OverlayBind: AnsiString;
+  OverlayTarget: AnsiString;
+begin
+  ALocalPort := 0;
+  if not FOpened then
+  begin
+    Result := nbrUnknownHandle;
+    Exit;
+  end;
+  LocalBind := AnsiString(ALocalBind);
+  LocalTarget := AnsiString(ALocalTarget);
+  OverlayBind := AnsiString(AOverlayBind);
+  OverlayTarget := AnsiString(AOverlayTarget);
+  Result := DecodeResult(NetBirdRelayStart(FHandle, PAnsiChar(LocalBind),
+    PAnsiChar(LocalTarget), PAnsiChar(OverlayBind), PAnsiChar(OverlayTarget),
+    @ALocalPort));
+end;
+
+function TLetsAssistNetBirdBridge.RelayStats: string;
+begin
+  Result := '';
+  if not FOpened then
+    Exit;
+  Result := TakeGoString(NetBirdRelayStats(FHandle));
+end;
+
+function TLetsAssistNetBirdBridge.RelayStop: TNetBirdResult;
+begin
+  if not FOpened then
+  begin
+    Result := nbrUnknownHandle;
+    Exit;
+  end;
+  Result := DecodeResult(NetBirdRelayStop(FHandle));
 end;
 
 end.
