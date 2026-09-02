@@ -2587,8 +2587,6 @@ begin
             SecureClearString(FAdmittedPassword);
             SecureClearBytes(FAdmissionSessionKey);
             ForgetNetworkCredential;
-            { Both machines' lines in one file, while both are still here. }
-            WriteMergedLog;
             LeaveOverlay;
             { Whichever end this is, and however the session ended. The
               assistant is also brought back when its viewer closes, which
@@ -2597,6 +2595,14 @@ begin
               opened. }
             RestoreMainWindow;
             ReturnToBeingReachable;
+            { Both machines' lines in one file, and last of all.
+
+              Written before the teardown at first, which cost it the very
+              lines worth keeping: this machine's own summary of the session,
+              the relay counters and the withdrawal of the keys are all
+              written by what runs above, and a merge taken before them ended
+              on 'Connection closed'. }
+            WriteMergedLog;
           end;
           if (UiEvent.SessionState = ssAwaitingPassword) and
             (PreviousState <> ssAwaitingPassword) then
