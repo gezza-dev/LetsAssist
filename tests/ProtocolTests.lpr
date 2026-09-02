@@ -5,6 +5,7 @@ program ProtocolTests;
 uses
   LetsAssistAuthContext,
   LetsAssistProtocol,
+  LetsAssistVersion,
   SysUtils;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
@@ -459,6 +460,22 @@ begin
   end;
 end;
 
+{ The build number is written twice in one unit - once as three numbers, which
+  become the protocol version on the wire, and once as text, which becomes the
+  ALPN and the window title - and the two have drifted before. They drifted
+  again in 0.3.144, which announced itself to its peer as 0.3.143 while
+  agreeing an ALPN of 0.3.144: harmless in itself, and misleading in exactly
+  the place a mismatched pair of machines is diagnosed from. }
+procedure TestVersionTextMatchesTheNumbers;
+begin
+  Check(LETSASSIST_VERSION = Format('%d.%d.%d', [LETSASSIST_VERSION_MAJOR,
+    LETSASSIST_VERSION_MINOR, LETSASSIST_VERSION_PATCH]),
+    Format('The version text is %s and the numbers say %d.%d.%d',
+    [LETSASSIST_VERSION, LETSASSIST_VERSION_MAJOR, LETSASSIST_VERSION_MINOR,
+    LETSASSIST_VERSION_PATCH]));
+  WriteLn('Version text and version numbers agree: OK');
+end;
+
 procedure TestVersionCompatibilityRange;
 var
   Version: TProtocolVersion;
@@ -615,6 +632,7 @@ begin
     TestCapabilityAuthenticationBinding;
     TestVideoCodecNegotiation;
     TestUnknownMessageTypesAreSkipped;
+    TestVersionTextMatchesTheNumbers;
     TestVersionCompatibilityRange;
     TestBothPeerVersionsBindAuthentication;
     WriteLn('LetsAssist protocol tests: OK');
