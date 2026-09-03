@@ -42,7 +42,8 @@ foreach ($testName in @(
     'LogShareTests',
     'LogMergeTests',
     'NetBirdApiTests',
-    'TransportStatusTests'
+    'TransportStatusTests',
+    'DisplayPreferenceTests'
 )) {
     & $fpc `
         '-B' `

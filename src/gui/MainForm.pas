@@ -40,6 +40,7 @@ uses
   LetsAssistRemoteInputCoordinates,
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
+  LetsAssistDisplayPreference,
   LetsAssistLogMerge,
   LetsAssistLogShare,
   LetsAssistTheme,
@@ -444,6 +445,10 @@ type
     function SelectedMonitorRegion: TCaptureRegion;
     procedure ConfigureSelectedMonitor;
     procedure MonitorSelectionChanged(Sender: TObject);
+    { Where the chosen screen is remembered, and the two halves of doing so. }
+    function DisplayPreferencePath: string;
+    procedure RememberChosenDisplay;
+    procedure SelectRememberedDisplay;
     procedure PopulateMonitorList;
     procedure ClearCopiedPassword(AOnlyIfExpired: Boolean);
     procedure DrainUiEvents;
@@ -860,6 +865,10 @@ begin
   ComboVideoProfile.Items.Add(VideoQualityProfileName(vqpDataSaver));
   ComboVideoProfile.ItemIndex := Ord(vqpQuality);
   PopulateMonitorList;
+  { Between building the list and configuring the capture, so that the screen
+    chosen last time is the one this run starts on rather than one it changes
+    to a moment later. }
+  SelectRememberedDisplay;
   ConfigureSelectedMonitor;
   { Assigned after the list has been filled and the first screen configured,
     so that filling it is not itself read as somebody choosing. }
@@ -1195,6 +1204,95 @@ begin
     FRemoteCursorOverlay.SetTargetRegion(FSelectedCaptureRegion);
 end;
 
+function TLetsAssistMainForm.DisplayPreferencePath: string;
+var
+  Directory: string;
+begin
+  Directory := GetEnvironmentVariable('LOCALAPPDATA');
+  if Directory = '' then
+    Directory := GetAppConfigDir(False);
+  Result := IncludeTrailingPathDelimiter(Directory) + 'LetsAssist' +
+    DirectorySeparator + 'display-v1.txt';
+end;
+
+{ Written when a person chooses, not when a session starts.
+
+  Never allowed to fail loudly. A screen that could not be remembered costs
+  one choice at the next launch; a session that could not start because a
+  preference file was unwritable would cost the whole point of the
+  application. }
+procedure TLetsAssistMainForm.RememberChosenDisplay;
+var
+  Lines: TStringList;
+begin
+  try
+    ForceDirectories(ExtractFileDir(DisplayPreferencePath));
+    Lines := TStringList.Create;
+    try
+      Lines.Add(FormatRememberedDisplay(FSelectedCaptureRegion));
+      Lines.SaveToFile(DisplayPreferencePath);
+    finally
+      Lines.Free;
+    end;
+  except
+    on E: Exception do
+      Log(llWarning, 'The chosen screen could not be remembered: ' +
+        E.Message);
+  end;
+end;
+
+{ Read at startup, after the list has been built.
+
+  The screen that is no longer there is the case worth getting right, and it
+  is the ordinary one: a laptop remembers the screen it was docked to and is
+  then opened on a train. Nothing matches, the primary screen stays selected,
+  and the log says which of the two happened - because a person who chose the
+  second screen yesterday and is looking at the first one today deserves to
+  find out why from the log rather than by guessing. }
+procedure TLetsAssistMainForm.SelectRememberedDisplay;
+var
+  Found: Integer;
+  Lines: TStringList;
+  Remembered: TCaptureRegion;
+begin
+  if not FileExists(DisplayPreferencePath) then
+    Exit;
+  Lines := TStringList.Create;
+  try
+    try
+      Lines.LoadFromFile(DisplayPreferencePath);
+    except
+      on E: Exception do
+      begin
+        Log(llWarning, 'The remembered screen could not be read: ' +
+          E.Message);
+        Exit;
+      end;
+    end;
+    if (Lines.Count = 0) or
+      not ParseRememberedDisplay(Lines[0], Remembered) then
+    begin
+      Log(llWarning, 'The remembered screen was not in a form this ' +
+        'understands; the primary screen is selected');
+      Exit;
+    end;
+  finally
+    Lines.Free;
+  end;
+  Found := IndexOfRememberedDisplay(FMonitorRegions, Remembered);
+  if Found < 0 then
+  begin
+    Log(llInfo, Format('The screen remembered from last time (%dx%d at ' +
+      '%d,%d) is not attached; the primary screen is selected',
+      [Remembered.Width, Remembered.Height, Remembered.Left,
+      Remembered.Top]));
+    Exit;
+  end;
+  ComboMonitor.ItemIndex := Found;
+  Log(llInfo, Format('Screen remembered from last time: %dx%d at %d,%d',
+    [Remembered.Width, Remembered.Height, Remembered.Left, Remembered.Top]));
+end;
+
 { A screen chosen from the list takes effect when it is chosen.
 
   It did not, and the way it failed was worse than not offering the choice at
@@ -1236,6 +1334,7 @@ begin
     Log(llInfo, Format('Capture monitor changed to %dx%d at %d,%d',
       [FSelectedCaptureRegion.Width, FSelectedCaptureRegion.Height,
       FSelectedCaptureRegion.Left, FSelectedCaptureRegion.Top]));
+    RememberChosenDisplay;
   except
     { Said rather than swallowed. A choice that could not be honoured is
       exactly the case where the log has to carry the reason, because the
