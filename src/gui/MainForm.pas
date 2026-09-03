@@ -298,6 +298,10 @@ type
     FSessionRole: TUiSessionRole;
     FSessionState: TSessionState;
     FMonitorRegions: TCaptureRegionArray;
+    { True while the capture is being pointed at a screen. Rebuilding the list
+      sets the selected index, which is indistinguishable from a person
+      choosing, and without this the two would call each other. }
+    FConfiguringMonitor: Boolean;
     FSelectedCaptureRegion: TCaptureRegion;
     FSecurityAudit: TFileSecurityAuditLog;
     FAutomaticListening: Boolean;
@@ -443,13 +447,14 @@ type
     function ParsePort(const AValue, AFieldName: string): Word;
     function SelectedVideoProfileConfiguration: TVideoProfileConfiguration;
     function SelectedMonitorRegion: TCaptureRegion;
+    function AttachedDisplayRegions: TCaptureRegionArray;
     procedure ConfigureSelectedMonitor;
     procedure MonitorSelectionChanged(Sender: TObject);
+    procedure PopulateMonitorList;
     { Where the chosen screen is remembered, and the two halves of doing so. }
     function DisplayPreferencePath: string;
     procedure RememberChosenDisplay;
     procedure SelectRememberedDisplay;
-    procedure PopulateMonitorList;
     procedure ClearCopiedPassword(AOnlyIfExpired: Boolean);
     procedure DrainUiEvents;
     procedure EmergencyStopControl;
@@ -1147,6 +1152,10 @@ var
   Index: Integer;
   PrimarySuffix: string;
 begin
+  { Asked afresh. The LCL keeps the list it built last time and rebuilds it
+    only when told to, so without this a rebuild would faithfully reproduce
+    whatever was true at startup. }
+  Screen.UpdateMonitors;
   ComboMonitor.Items.Clear;
   Found := '';
   SetLength(FMonitorRegions, Screen.MonitorCount);
@@ -1192,16 +1201,76 @@ begin
   Result := FMonitorRegions[ComboMonitor.ItemIndex];
 end;
 
+{ The screens attached at this moment, read afresh rather than from the list.
+
+  The list is built once, at startup, and nothing rebuilds it: a screen
+  unplugged while the application is open is still in it. That is a known
+  limitation and is left as one - watching for the change means a message
+  pump and a platform-specific hook, and this project is going to have to
+  build for more than one platform. What must not be left is what the stale
+  entry does when it is chosen. }
+function TLetsAssistMainForm.AttachedDisplayRegions: TCaptureRegionArray;
+var
+  Bounds: TRect;
+  Index: Integer;
+begin
+  { The LCL keeps its list until something asks for it again, so asking is
+    the point of this call. Portable: every widgetset implements it. }
+  Screen.UpdateMonitors;
+  SetLength(Result, Screen.MonitorCount);
+  for Index := 0 to Screen.MonitorCount - 1 do
+  begin
+    Bounds := Screen.Monitors[Index].BoundsRect;
+    Result[Index] := CreateCaptureRegion(Bounds.Left, Bounds.Top,
+      Bounds.Right - Bounds.Left, Bounds.Bottom - Bounds.Top);
+  end;
+end;
+
 procedure TLetsAssistMainForm.ConfigureSelectedMonitor;
+var
+  Attached: TCaptureRegionArray;
+  Chosen: TCaptureRegion;
 begin
   if Assigned(FCaptureWorker) or Assigned(FVideoCaptureWorker) then
     raise Exception.Create('Cannot change monitor while capture is active');
-  FSelectedCaptureRegion := SelectedMonitorRegion;
-  FCapture := CreateWindowsScreenCaptureForRegion(FSelectedCaptureRegion);
+  FConfiguringMonitor := True;
+  try
+  Chosen := SelectedMonitorRegion;
+  { Checked against what is there, not against what was there when the list
+    was built.
+
+    Without this the failure is silent and complete: Desktop Duplication
+    matches its output by exact rectangle and refuses, the wrapper falls back
+    to GDI, and GDI reads a rectangle out of a desktop that no longer contains
+    it - so the assisted machine shares a black picture, the session reports
+    no fault of any kind, and nobody can tell why. }
+  Attached := AttachedDisplayRegions;
+  if IndexOfRememberedDisplay(Attached, Chosen) < 0 then
+  begin
+    if Length(Attached) = 0 then
+      raise Exception.Create('No screen is attached to capture');
+    Log(llWarning, Format('The chosen screen (%dx%d at %d,%d) is no longer ' +
+      'attached; the list has been rebuilt and the primary screen selected',
+      [Chosen.Width, Chosen.Height, Chosen.Left, Chosen.Top]));
+    { Rebuilt here rather than watched for. This is the one moment the
+      question is being asked anyway, and answering it with a stale list would
+      only move the fault one step along. }
+    PopulateMonitorList;
+    Chosen := SelectedMonitorRegion;
+    if IndexOfRememberedDisplay(AttachedDisplayRegions, Chosen) < 0 then
+      raise Exception.Create('No attached screen could be selected to ' +
+        'capture');
+  end;
+  FSelectedCaptureRegion := Chosen;
+  FCapture := CreateWindowsScreenCaptureForRegion(FSelectedCaptureRegion,
+    FLogShare);
   if Assigned(FWindowsInputInjector) then
     FWindowsInputInjector.SetTargetRegion(FSelectedCaptureRegion);
   if Assigned(FRemoteCursorOverlay) then
     FRemoteCursorOverlay.SetTargetRegion(FSelectedCaptureRegion);
+  finally
+    FConfiguringMonitor := False;
+  end;
 end;
 
 function TLetsAssistMainForm.DisplayPreferencePath: string;
@@ -1296,15 +1365,15 @@ end;
 { A screen chosen from the list takes effect when it is chosen.
 
   It did not, and the way it failed was worse than not offering the choice at
-  all. Until now the list was disabled the moment this machine started
+  all. Until 0.3.166 the list was disabled the moment this machine started
   listening, which is milliseconds after the window opens, so nobody could
-  reach it. Enabling it and stopping there was not enough: the selection was
-  still read only where the capture is built, which is when listening starts.
-  A person choosing the second screen therefore changed nothing, and because
-  this machine starts listening again after every session, the choice arrived
-  one session late - the log shows it applied at 12:08:05, seventeen seconds
-  after the session it was meant for had begun and one second after it had
-  ended. Chosen, ignored, and then silently obeyed for the next caller.
+  reach it. 0.3.166 enabled it and stopped there: the selection was still read
+  only where the capture is built, which is when listening starts. A person
+  choosing the second screen therefore changed nothing, and because this
+  machine starts listening again after every session, the choice arrived one
+  session late - the log shows it applied at 12:08:05, seventeen seconds after
+  the session it was meant for had begun and one second after it had ended.
+  Chosen, ignored, and then silently obeyed for the next caller.
 
   Refused rather than attempted while a capture is running: that is what the
   list being disabled is for, and this is the same rule in the one place that
@@ -1313,7 +1382,7 @@ procedure TLetsAssistMainForm.MonitorSelectionChanged(Sender: TObject);
 var
   Chosen: TCaptureRegion;
 begin
-  if (Length(FMonitorRegions) = 0) or
+  if FConfiguringMonitor or (Length(FMonitorRegions) = 0) or
     Assigned(FCaptureWorker) or Assigned(FVideoCaptureWorker) then
     Exit;
   if (ComboMonitor.ItemIndex < 0) or
@@ -2563,7 +2632,7 @@ begin
 
     That session was put down to the machine being busy with a build at the
     time. Some of it was; the `Screen video failed` in it was not, and was the
-    aborted-send race this version corrects. An explanation that covers part
+    aborted-send race that 0.3.167 corrected. An explanation that covers part
     of the evidence is worth recording as such, because the next reader will
     otherwise stop looking where it stopped. }
   Log(llInfo, 'Merging the two session logs');

@@ -4,14 +4,27 @@ program ScreenCaptureTests;
 {$interfaces com}
 
 uses
+  Classes,
   D3D11DxgiMinimal,
   LetsAssistCaptureIntf,
+  LetsAssistLog,
   SysUtils,
+  Windows,
   WindowsDesktopDuplicationCapture,
   WindowsGdiScreenCapture,
   WindowsScreenCaptureFactory;
 
 type
+  { Keeps what it is told, so a test can ask whether the fallback said why. }
+  TRecordingLogger = class(TInterfacedObject, ILogger)
+  public
+    Lines: TStringList;
+    constructor Create;
+    destructor Destroy; override;
+    procedure Log(ALevel: TLogLevel; const AMessage: string);
+    function Mentions(const AFragment: string): Boolean;
+  end;
+
   TFailingScreenCapture = class(TInterfacedObject, IScreenCapture)
   private
     FActive: Boolean;
@@ -126,6 +139,33 @@ end;
 function TUnavailableScreenCapture.IsActive: Boolean;
 begin
   Result := FActive;
+end;
+
+constructor TRecordingLogger.Create;
+begin
+  inherited Create;
+  Lines := TStringList.Create;
+end;
+
+destructor TRecordingLogger.Destroy;
+begin
+  Lines.Free;
+  inherited Destroy;
+end;
+
+procedure TRecordingLogger.Log(ALevel: TLogLevel; const AMessage: string);
+begin
+  Lines.Add(AMessage);
+end;
+
+function TRecordingLogger.Mentions(const AFragment: string): Boolean;
+var
+  Line: string;
+begin
+  Result := False;
+  for Line in Lines do
+    if Pos(AFragment, Line) > 0 then
+      Exit(True);
 end;
 
 constructor TFailingScreenCapture.Create(AFailOnStart: Boolean);
@@ -346,6 +386,128 @@ begin
   end;
 end;
 
+{ A fallback that does not say why is how a black picture reaches somebody
+  asking for help with nothing anywhere explaining it.
+
+  Desktop Duplication matches its output by exact rectangle, so a screen that
+  has been unplugged or moved makes it refuse; GDI then reads that rectangle
+  out of a desktop which no longer contains it and returns black frames. The
+  session reports no fault of any kind. The reason used to be caught and
+  dropped on the floor - this is the test that it is not. }
+procedure TestFallbackSaysWhy;
+var
+  Capture: IScreenCapture;
+  Fallback: TScriptedScreenCapture;
+  Frame: TCaptureFrame;
+  Logger: TRecordingLogger;
+  Recorder: ILogger;
+begin
+  Logger := TRecordingLogger.Create;
+  Recorder := Logger;
+  Fallback := TScriptedScreenCapture.Create('Synthetic GDI fallback', False);
+  Capture := CreateWindowsScreenCaptureWithFallback(
+    TFailingScreenCapture.Create(True), Fallback, 0, Recorder);
+  Frame := Default(TCaptureFrame);
+  try
+    Capture.Start;
+    Check(Capture.CaptureFrame(Frame),
+      'The fallback produced no frame after the preferred backend refused');
+    Check(Logger.Mentions('fell back to GDI'),
+      'The fallback did not say that it had happened');
+    { The reason itself, not merely that something happened. Without the
+      message from underneath, the line would name a symptom and leave the
+      cause where it was. }
+    Check(Logger.Mentions('Intentional preferred backend start failure'),
+      'The fallback did not carry the reason it was given');
+    WriteLn('Fallback says why: OK');
+  finally
+    Capture.Stop;
+    ClearCaptureFrame(Frame);
+    Capture := nil;
+    Recorder := nil;
+  end;
+end;
+
+{ And a capture with no logger must still work. The logger is optional
+  everywhere, and a diagnostic that becomes a dependency is a defect of its
+  own. }
+procedure TestFallbackWithoutALogger;
+var
+  Capture: IScreenCapture;
+  Frame: TCaptureFrame;
+begin
+  Capture := CreateWindowsScreenCaptureWithFallback(
+    TFailingScreenCapture.Create(True),
+    TScriptedScreenCapture.Create('Synthetic GDI fallback', False), 0);
+  Frame := Default(TCaptureFrame);
+  try
+    Capture.Start;
+    Check(Capture.CaptureFrame(Frame),
+      'A fallback without a logger did not produce a frame');
+    WriteLn('Fallback without a logger: OK');
+  finally
+    Capture.Stop;
+    ClearCaptureFrame(Frame);
+    Capture := nil;
+  end;
+end;
+
+{ A screen that is not there must not be captured as black.
+
+  The second physical test of 0.3.170 unplugged a screen between one session
+  and the next. Desktop Duplication refused, as it should; the wrapper fell
+  back to GDI, as it always had; and GDI read the vanished rectangle out of
+  the desktop and returned it. Two hundred and ninety-nine black frames
+  reached somebody waiting to be helped, over thirty-one seconds, with no
+  fault reported at either end. }
+procedure TestVanishedScreenIsRefused;
+var
+  Attached: TCaptureRegion;
+  Capture: IScreenCapture;
+  Gone: TCaptureRegion;
+  Refused: Boolean;
+begin
+  { What a real screen looks like, asked of the same process that will be
+    asked about it - so that scaling cannot make the two disagree. }
+  Attached := CreateCaptureRegion(0, 0, GetSystemMetrics(SM_CXSCREEN),
+    GetSystemMetrics(SM_CYSCREEN));
+  Check(RegionIsOnAnAttachedScreen(Attached),
+    'The primary screen was not recognised as attached');
+
+  { Far outside any desktop anyone has. This is what an unplugged screen's
+    remembered rectangle becomes. }
+  Gone := CreateCaptureRegion(100000, 100000, 1920, 1080);
+  Check(not RegionIsOnAnAttachedScreen(Gone),
+    'A rectangle on no screen was called attached');
+
+  if WindowsDisplaySessionIsRemote then
+  begin
+    WriteLn('Vanished screen refused: skipped (Remote Desktop session)');
+    Exit;
+  end;
+
+  { And end to end: a capture aimed at that rectangle must refuse to start
+    rather than quietly produce an empty picture. }
+  Refused := False;
+  Capture := CreateWindowsScreenCaptureForRegion(Gone);
+  try
+    try
+      Capture.Start;
+    except
+      on E: EScreenCaptureScreenGone do
+        Refused := True;
+    end;
+    Check(Refused,
+      'A capture aimed at no screen started instead of refusing');
+    Check(not Capture.IsActive,
+      'A capture aimed at no screen reported itself active');
+  finally
+    Capture.Stop;
+    Capture := nil;
+  end;
+  WriteLn('Vanished screen refused: OK');
+end;
+
 begin
   try
     TestPascalAbi;
@@ -353,6 +515,9 @@ begin
     TestWindowsDisplaySessionKind;
     TestUnavailablePreferredDoesNotTriggerFallback;
     TestPreferredBackendRecovery;
+    TestFallbackSaysWhy;
+    TestFallbackWithoutALogger;
+    TestVanishedScreenIsRefused;
     TestCaptureBackend(TWindowsDesktopDuplicationCapture.Create);
     TestCaptureBackend(TWindowsGdiScreenCapture.Create);
     TestCaptureBackend(CreateWindowsScreenCapture);

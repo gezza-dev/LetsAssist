@@ -21,6 +21,7 @@ if ($LASTEXITCODE -ne 0) {
     '-Mobjfpc' `
     '-Sh' `
     "-Fu$(Join-Path $projectRoot 'src\capture')" `
+    "-Fu$(Join-Path $projectRoot 'src\common')" `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
     "-FU$unitRoot" `
     "-FE$binaryRoot" `
@@ -33,6 +34,7 @@ if ($LASTEXITCODE -ne 0) {
     '-Mobjfpc' `
     '-Sh' `
     "-Fu$(Join-Path $projectRoot 'src\capture')" `
+    "-Fu$(Join-Path $projectRoot 'src\common')" `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
     "-FU$unitRoot" `
     "-FE$binaryRoot" `
