@@ -330,7 +330,49 @@ the batches themselves rather than assumed. The header of that file says what wa
 is not shared, and nothing shared carries a password, an address, clipboard content or pixels.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
-remote preview, normalized selected-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
+remote preview, normalized selected-monitor pointer events, wheel/buttons, and a HID keyboard mapping.
+
+What travels for a keystroke is a position on a keyboard, not a character. HID usage 51 is "the key
+between L and Return", which is `;` on a US layout and `ò` on an Italian one, and the character that
+appears is decided by the layout of the machine being assisted - the same answer a real keyboard
+plugged into that machine would give. Two peers on different layouts therefore disagree about what a
+key produces, which is the model rather than a fault in it.
+
+Where the key is, Windows is asked; it is not guessed from a table. That distinction is the whole of
+why an earlier attempt produced the wrong characters: the OEM virtual keys, which carry the
+punctuation and every accented letter of a European layout, are assigned per layout rather than per
+position, so `VK_OEM_1` is the key beside L on an American keyboard and the key beside P on an Italian
+one. A table written from the American assignment displaced nine keys. The sending half now converts
+the virtual key to a scan code through the active layout and then to a HID usage, and the receiving
+half converts back - one table, with its inverse computed from it rather than written a second time.
+
+Two positional facts still have to be named, because Windows will not name them. The navigation
+cluster shares its scan codes with the numeric keypad and is separated only by the extended prefix,
+which `MapVirtualKeyEx` does not return for it - unnamed, `End` arrives as a keypad `1`. And which
+side of a modifier was pressed is resolved when the key goes down and remembered until it comes up,
+because by the time a release is handled that key already reads as not pressed; the right-hand Alt
+matters in particular, since Windows reports AltGr as left Control plus right Alt and without it the
+third level of a European layout cannot be reached. Pause is deliberately unsupported: Windows sends
+it as a two-part scan sequence that a single scan code cannot express, and asking about it answers
+with left Control - a key that types the wrong thing is worse than one that does nothing.
+
+Where the key is, Windows is asked; it is not guessed from a table. That distinction is the whole of
+why an earlier attempt produced the wrong characters: the OEM virtual keys, which carry the
+punctuation and every accented letter of a European layout, are assigned per layout rather than per
+position, so `VK_OEM_1` is the key beside L on an American keyboard and the key beside P on an Italian
+one. A table written from the American assignment displaced nine keys. The sending half now converts
+the virtual key to a scan code through the active layout and then to a HID usage, and the receiving
+half converts back - one table, with its inverse computed from it rather than written a second time.
+
+Two positional facts still have to be named, because Windows will not name them. The navigation
+cluster shares its scan codes with the numeric keypad and is separated only by the extended prefix,
+which `MapVirtualKeyEx` does not return for it - unnamed, `End` arrives as a keypad `1`. And which
+side of a modifier was pressed is resolved when the key goes down and remembered until it comes up,
+because by the time a release is handled that key already reads as not pressed; the right-hand Alt
+matters in particular, since Windows reports AltGr as left Control plus right Alt and without it the
+third level of a European layout cannot be reached. Pause is deliberately unsupported: Windows sends
+it as a two-part scan sequence that a single scan code cannot express, and asking about it answers
+with left Control - a key that types the wrong thing is worse than one that does nothing.
 
 The current baseline retains the verified video, input, clipboard, global emergency hotkey, persistent
 installation identity, and per-run password paths. On Windows 11, first start creates a five-year RSA

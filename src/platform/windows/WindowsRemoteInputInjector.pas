@@ -85,6 +85,16 @@ type
 function MapHidKeyboardUsage(AUsagePage, AUsageId: Word;
   out AScanCode: Word; out AExtended: Boolean): Boolean;
 function MapWindowsVirtualKeyToHid(AKey: Word; out AUsageId: Word): Boolean;
+{ The position a scan code names, as a HID usage.
+
+  Derived from MapHidKeyboardUsage by searching it rather than written out a
+  second time, so the two can never drift apart. }
+function MapWindowsScanCodeToHid(AScanCode: Word; AExtended: Boolean;
+  out AUsageId: Word): Boolean;
+{ Turns the undifferentiated VK_SHIFT, VK_CONTROL and VK_MENU a key handler
+  is given into the side that is actually down. Needed for AltGr, which
+  Windows reports as left Control plus right Alt. }
+function ResolveWindowsModifierSide(AKey: Word): Word;
 function WindowsNativeInputSize: SizeInt;
 procedure MapNormalizedPointToVirtualDesktop(const ATargetRegion,
   AVirtualDesktop: TCaptureRegion; ANormalizedX, ANormalizedY: Word;
@@ -125,69 +135,161 @@ type
 function NativeSendInput(AInputCount: Cardinal; AInputs: Pointer;
   AInputSize: Integer): Cardinal; stdcall; external 'user32.dll' name 'SendInput';
 
+function NativeMapVirtualKeyEx(ACode, AMapType: Cardinal;
+  ALayout: HKL): Cardinal; stdcall;
+  external 'user32.dll' name 'MapVirtualKeyExW';
+
+function NativeGetKeyboardLayout(AThreadId: Cardinal): HKL; stdcall;
+  external 'user32.dll' name 'GetKeyboardLayout';
+
+const
+  { MAPVK_VK_TO_VSC_EX. The plain form drops the extended prefix, which is the
+    only thing separating an arrow key from a keypad digit. }
+  MAPVK_VK_TO_VSC_EXTENDED = 4;
+
+{ A key on the technician's keyboard, as a position on a keyboard.
+
+  Windows is asked where the key is, rather than a table here guessing. That
+  is the correction: the OEM virtual keys - the punctuation, and every
+  accented letter of a European layout - are not positional. Windows assigns
+  them per layout, so VK_OEM_1 is the key beside L on an American keyboard and
+  the key beside P on an Italian one. A table written from the American
+  assignment sent the wrong position for nine keys: pressing the key marked
+  `e` grave produced `o` grave on the assisted machine, and the whole
+  punctuation row was displaced. The keyboard felt like somebody else's,
+  because it was.
+
+  What travels is still a position, not a character. HID usage 51 is "the key
+  between L and Return", which is `;` on a US layout and something else on
+  another; the character that appears is decided by the layout of the machine
+  being assisted, which is the same answer a real keyboard plugged into that
+  machine would give. Two peers on different layouts therefore disagree about
+  what a key produces, and that is the model rather than a defect in it. }
 function MapWindowsVirtualKeyToHid(AKey: Word; out AUsageId: Word): Boolean;
 const
-  WVK_BACK = $08;
-  WVK_TAB = $09;
-  WVK_RETURN = $0D;
+  WVK_PAUSE = $13;
+  WVK_PRIOR = $21;
+  WVK_DOWN = $28;
+  WVK_SNAPSHOT = $2C;
+  WVK_INSERT = $2D;
+  WVK_DELETE = $2E;
+  WVK_DIVIDE = $6F;
+var
+  Extended: Boolean;
+  Mapped: Cardinal;
+  ScanCode: Word;
+begin
+  AUsageId := 0;
+  case AKey of
+    { Pause is sent by Windows as a two-part sequence that a single scan code
+      cannot express, and asking about it gives $1D - which is left Control.
+      Left unsupported deliberately: a key that types the wrong thing is
+      worse than one that does nothing. }
+    WVK_PAUSE:
+      Exit(False);
+    { Print Screen is the other key whose answer cannot be injected back.
+      Windows reports the SysRq position; what actually produces a Print
+      Screen is the extended $37. }
+    WVK_SNAPSHOT:
+      begin
+        AUsageId := 70;
+        Exit(True);
+      end;
+  end;
+  Mapped := NativeMapVirtualKeyEx(AKey, MAPVK_VK_TO_VSC_EXTENDED,
+    NativeGetKeyboardLayout(0));
+  if Mapped = 0 then
+    Exit(False);
+  ScanCode := Word(Mapped and $FF);
+  Extended := ((Mapped shr 8) and $FF) = $E0;
+  { The navigation cluster has to be named, because Windows will not name it.
+
+    It shares its scan codes with the numeric keypad and is separated from it
+    only by the extended prefix - and MapVirtualKeyEx returns the keypad
+    answer for both, with no prefix. It does set the prefix for the right-hand
+    modifiers and the Windows keys, which is what makes the omission easy to
+    miss: asking Windows appeared to work, and `End` arrived on the assisted
+    machine as a keypad `1`.
+
+    This list is about positions on a keyboard, not about a layout, so naming
+    it here is not the mistake that naming the OEM keys was. }
+  case AKey of
+    WVK_PRIOR..WVK_DOWN, WVK_INSERT, WVK_DELETE, WVK_DIVIDE:
+      Extended := True;
+  end;
+  Result := MapWindowsScanCodeToHid(ScanCode, Extended, AUsageId);
+end;
+
+{ The inverse of MapHidKeyboardUsage, found by searching it.
+
+  Written this way on purpose. A second table would be a second thing to keep
+  right, and the first one had already been wrong in nine places without
+  anybody noticing; an inverse that is computed cannot disagree with what it
+  is the inverse of. The range is small and this is called once per
+  keystroke. }
+function MapWindowsScanCodeToHid(AScanCode: Word; AExtended: Boolean;
+  out AUsageId: Word): Boolean;
+var
+  Candidate: Word;
+  CandidateExtended: Boolean;
+  CandidateScan: Word;
+begin
+  AUsageId := 0;
+  Result := False;
+  if AScanCode = 0 then
+    Exit;
+  for Candidate := 1 to 255 do
+    if MapHidKeyboardUsage(7, Candidate, CandidateScan, CandidateExtended) and
+      (CandidateScan = AScanCode) and (CandidateExtended = AExtended) then
+    begin
+      AUsageId := Candidate;
+      Exit(True);
+    end;
+end;
+
+
+{ Which of the two keys it was.
+
+  Windows hands a key handler the undifferentiated VK_SHIFT, VK_CONTROL or
+  VK_MENU, and the difference between the two sides is not decoration: AltGr
+  is left Control plus *right* Alt, and a European layout's third level is
+  unreachable without it. The specific key state says which one is down. }
+function ResolveWindowsModifierSide(AKey: Word): Word;
+const
   WVK_SHIFT = $10;
   WVK_CONTROL = $11;
   WVK_MENU = $12;
-  WVK_CAPITAL = $14;
-  WVK_ESCAPE = $1B;
-  WVK_SPACE = $20;
-  WVK_PRIOR = $21;
-  WVK_NEXT = $22;
-  WVK_END = $23;
-  WVK_HOME = $24;
-  WVK_LEFT = $25;
-  WVK_UP = $26;
-  WVK_RIGHT = $27;
-  WVK_DOWN = $28;
-  WVK_INSERT = $2D;
-  WVK_DELETE = $2E;
-  WVK_LWIN = $5B;
-  WVK_F1 = $70;
-  WVK_F10 = $79;
-  WVK_F11 = $7A;
-  WVK_F12 = $7B;
+  WVK_LSHIFT = $A0;
+  WVK_RSHIFT = $A1;
+  WVK_LCONTROL = $A2;
+  WVK_RCONTROL = $A3;
+  WVK_LMENU = $A4;
+  WVK_RMENU = $A5;
+
+  function Down(AVirtualKey: Integer): Boolean;
+  begin
+    Result := (GetKeyState(AVirtualKey) and $8000) <> 0;
+  end;
+
 begin
-  AUsageId := 0;
-  if (AKey >= Ord('A')) and (AKey <= Ord('Z')) then
-    AUsageId := 4 + AKey - Ord('A')
-  else if (AKey >= Ord('1')) and (AKey <= Ord('9')) then
-    AUsageId := 30 + AKey - Ord('1')
-  else if AKey = Ord('0') then
-    AUsageId := 39
-  else
-    case AKey of
-      WVK_RETURN: AUsageId := 40;
-      WVK_ESCAPE: AUsageId := 41;
-      WVK_BACK: AUsageId := 42;
-      WVK_TAB: AUsageId := 43;
-      WVK_SPACE: AUsageId := 44;
-      WVK_CAPITAL: AUsageId := 57;
-      WVK_F1..WVK_F10: AUsageId := 58 + AKey - WVK_F1;
-      WVK_F11: AUsageId := 68;
-      WVK_F12: AUsageId := 69;
-      WVK_INSERT: AUsageId := 73;
-      WVK_HOME: AUsageId := 74;
-      WVK_PRIOR: AUsageId := 75;
-      WVK_DELETE: AUsageId := 76;
-      WVK_END: AUsageId := 77;
-      WVK_NEXT: AUsageId := 78;
-      WVK_RIGHT: AUsageId := 79;
-      WVK_LEFT: AUsageId := 80;
-      WVK_DOWN: AUsageId := 81;
-      WVK_UP: AUsageId := 82;
-      WVK_CONTROL: AUsageId := 224;
-      WVK_SHIFT: AUsageId := 225;
-      WVK_MENU: AUsageId := 226;
-      WVK_LWIN: AUsageId := 227;
-    else
-      Exit(False);
-    end;
-  Result := True;
+  Result := AKey;
+  case AKey of
+    WVK_SHIFT:
+      if Down(WVK_RSHIFT) and not Down(WVK_LSHIFT) then
+        Result := WVK_RSHIFT
+      else
+        Result := WVK_LSHIFT;
+    WVK_CONTROL:
+      if Down(WVK_RCONTROL) and not Down(WVK_LCONTROL) then
+        Result := WVK_RCONTROL
+      else
+        Result := WVK_LCONTROL;
+    WVK_MENU:
+      if Down(WVK_RMENU) and not Down(WVK_LMENU) then
+        Result := WVK_RMENU
+      else
+        Result := WVK_LMENU;
+  end;
 end;
 
 function MapHidKeyboardUsage(AUsagePage, AUsageId: Word;
@@ -218,6 +320,24 @@ begin
       58..67: AScanCode := $3B + (AUsageId - 58);
       68: AScanCode := $57;
       69: AScanCode := $58;
+      { The punctuation row, matching usages 45 to 56 on the way out. Set 1
+        scan codes, which is what SendInput is being given. }
+      45: AScanCode := $0C;
+      46: AScanCode := $0D;
+      47: AScanCode := $1A;
+      48: AScanCode := $1B;
+      49: AScanCode := $2B;
+      { Usage 50 is the non-US `#` and `~`, which sits at the same position as
+        49 on the keyboards that have it. }
+      50: AScanCode := $2B;
+      51: AScanCode := $27;
+      52: AScanCode := $28;
+      53: AScanCode := $29;
+      54: AScanCode := $33;
+      55: AScanCode := $34;
+      56: AScanCode := $35;
+      70: begin AScanCode := $37; AExtended := True; end;
+      71: AScanCode := $46;
       73: begin AScanCode := $52; AExtended := True; end;
       74: begin AScanCode := $47; AExtended := True; end;
       75: begin AScanCode := $49; AExtended := True; end;
@@ -228,6 +348,30 @@ begin
       80: begin AScanCode := $4B; AExtended := True; end;
       81: begin AScanCode := $50; AExtended := True; end;
       82: begin AScanCode := $48; AExtended := True; end;
+      { The numeric keypad. Its digits share their scan codes with the
+        navigation block above and are told apart by the extended flag being
+        absent here - which is why the two ranges must never be merged. }
+      83: AScanCode := $45;
+      84: begin AScanCode := $35; AExtended := True; end;
+      85: AScanCode := $37;
+      86: AScanCode := $4A;
+      87: AScanCode := $4E;
+      88: begin AScanCode := $1C; AExtended := True; end;
+      89: AScanCode := $4F;
+      90: AScanCode := $50;
+      91: AScanCode := $51;
+      92: AScanCode := $4B;
+      93: AScanCode := $4C;
+      94: AScanCode := $4D;
+      95: AScanCode := $47;
+      96: AScanCode := $48;
+      97: AScanCode := $49;
+      98: AScanCode := $52;
+      99: AScanCode := $53;
+      { The key European keyboards have beside the left shift, and the menu
+        key beside the right control. }
+      100: AScanCode := $56;
+      101: begin AScanCode := $5D; AExtended := True; end;
       224: AScanCode := $1D;
       225: AScanCode := $2A;
       226: AScanCode := $38;

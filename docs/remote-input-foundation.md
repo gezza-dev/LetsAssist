@@ -16,21 +16,34 @@ usages, and records whose size is not exactly 32 bytes. A separate state validat
 duplicates, and reordering.
 
 The authenticated session layer now provides explicit request, grant, denial, and immediate revocation.
-The isolated Windows backend maps normalized pointer events and a bounded HID keyboard subset to
-`SendInput`. It starts disabled and releases every tracked button and key when disabled. Automated
-tests replace the native sender with a command collector, so they never move the local pointer or type.
+The isolated Windows backend maps normalized pointer events and HID keyboard usages to `SendInput`.
+It starts disabled and releases every tracked button and key when disabled. Automated tests replace
+the native sender with a command collector, so they never move the local pointer or type.
 
-The Lazarus GUI captures input only from the decoded preview after an explicit request/grant. Preview
-coordinates preserve aspect ratio and reject unused margins. Either endpoint can revoke control; the
-receiver injector is disabled and releases held input before revocation completes.
+The keyboard map was a bounded subset for a long time, and the bound was too small to write with: the
+letters, the digits and a short list of control keys, with everything else dropped silently. On a
+European keyboard that silence covered the punctuation, the symbols, the numeric keypad and - because
+they sit on the OEM keys - the accented letters.
 
-Windows virtual keys are mapped to transport-neutral HID usages before transmission. The receiver
-maps those usages to scan codes for `SendInput`; Caps Lock follows virtual key `$14`, HID usage 57,
-and scan code `$3A`. Both halves of this mapping are covered by non-injecting automated tests.
+Widening it by hand was the wrong correction and produced a second, worse fault: the characters that
+arrived were not the ones typed. The OEM virtual keys are not positional. Windows assigns them per
+layout, so `VK_OEM_1` is the key beside L on an American keyboard and the key beside P on an Italian
+one; a table written from the American assignment sent the wrong position for nine keys, and the
+punctuation row arrived displaced. Measured rather than reasoned about: a probe compared every key
+this half was willing to send against `MapVirtualKeyEx` on the Italian layout and found the nine.
 
-The current process runs at the user's normal integrity level. Windows UIPI permits `SendInput` only
-toward applications at an equal or lower integrity level, so an elevated application, a UAC prompt,
-or the secure desktop can temporarily ignore remote input even though LetsAssist control permission
-remains granted. Windows does not reliably identify UIPI as the cause of a failed `SendInput` call.
-The GUI therefore records this boundary when control is granted. Supporting elevated and secure
-desktops requires a separately designed privileged broker or service and is outside this prototype.
+The sending half now asks Windows where the key is - virtual key to scan code through the active
+layout - and converts that position to a HID usage. The receiving half converts back, and its inverse
+is computed by searching the forward table rather than written out again, so the two cannot drift.
+
+Three things still have to be named by hand, and each is about a position rather than a layout.
+`MapVirtualKeyEx` does not return the extended prefix for the navigation cluster, which shares its
+scan codes with the numeric keypad - unnamed, `End` arrives as a keypad `1`. Print Screen is reported
+at the SysRq position, which cannot be injected back. And Pause answers with left Control, so it is
+refused outright.
+
+The tests check the pairs that must stay apart by name - each navigation key against the keypad key it
+shares a scan code with, and each right-hand modifier against its left-hand twin - and walk the whole
+virtual-key range to prove that anything the sending half will send, the receiving half understands.
+There is deliberately no check that a usage has one claimant: several virtual keys name one physical
+key and are right to, the keypad `5` being `VK_NUMPAD5` with Num Lock on and `VK_CLEAR` without it.

@@ -298,6 +298,9 @@ type
     FSessionRole: TUiSessionRole;
     FSessionState: TSessionState;
     FMonitorRegions: TCaptureRegionArray;
+    { Which side of Shift, Control and Alt is currently held, resolved when
+      the key went down. Zero when nothing is held. }
+    FHeldModifierSide: array[0..2] of Word;
     { True while the capture is being pointed at a screen. Rebuilding the list
       sets the selected index, which is indistinguishable from a person
       choosing, and without this the two would call each other. }
@@ -459,7 +462,8 @@ type
     procedure DrainUiEvents;
     procedure EmergencyStopControl;
     procedure FinishLocalCaptureTest;
-    function MapVirtualKeyToHid(AKey: Word; out AUsageId: Word): Boolean;
+    function MapVirtualKeyToHid(AKey: Word; AIsPress: Boolean;
+      out AUsageId: Word): Boolean;
     function NormalizeRemotePoint(Sender: TObject; X, Y: Integer;
       out ANormalizedX, ANormalizedY: Word): Boolean;
     procedure LogRemoteInputPrivilegeBoundary;
@@ -1614,10 +1618,43 @@ begin
   end;
 end;
 
+{ Which shift, which control, which alt.
+
+  The key handler is given the undifferentiated VK_SHIFT, VK_CONTROL or
+  VK_MENU, and the difference is not decoration: AltGr is left Control plus
+  right Alt, and without the right-hand one the third level of a European
+  layout - the at sign, the hash, the square brackets, the euro - cannot be
+  typed on the assisted machine at all.
+
+  The side is resolved when the key goes down and remembered until it comes
+  up. It cannot be resolved again on the way up: by the time a key release is
+  handled, that key's own state already reads as not pressed, so asking again
+  would answer `left` for a key that went down on the right - and send a
+  release for a key that was never pressed while the one that was stays down
+  on the other machine. }
 function TLetsAssistMainForm.MapVirtualKeyToHid(AKey: Word;
-  out AUsageId: Word): Boolean;
+  AIsPress: Boolean; out AUsageId: Word): Boolean;
+var
+  Slot: Integer;
 begin
-  Result := MapWindowsVirtualKeyToHid(AKey, AUsageId);
+  Slot := -1;
+  case AKey of
+    VK_SHIFT: Slot := 0;
+    VK_CONTROL: Slot := 1;
+    VK_MENU: Slot := 2;
+  end;
+  if Slot < 0 then
+    Exit(MapWindowsVirtualKeyToHid(AKey, AUsageId));
+  if AIsPress then
+    FHeldModifierSide[Slot] := ResolveWindowsModifierSide(AKey)
+  else if FHeldModifierSide[Slot] = 0 then
+    { Released without this end having seen the press - a key held while the
+      window took focus, say. The undifferentiated key resolves to the left,
+      which is what was sent if anything was. }
+    FHeldModifierSide[Slot] := AKey;
+  Result := MapWindowsVirtualKeyToHid(FHeldModifierSide[Slot], AUsageId);
+  if not AIsPress then
+    FHeldModifierSide[Slot] := 0;
 end;
 
 function TLetsAssistMainForm.NormalizeRemotePoint(Sender: TObject;
@@ -1795,7 +1832,8 @@ var
   UsageId: Word;
 begin
   if not FRemoteInputCapture or not Assigned(FSession) or
-    not FSession.CanSendRemoteInput or not MapVirtualKeyToHid(Key, UsageId) then
+    not FSession.CanSendRemoteInput or
+    not MapVirtualKeyToHid(Key, True, UsageId) then
     Exit;
   Event := Default(TRemoteInputEvent);
   Event.Kind := riekKey;
@@ -1817,7 +1855,8 @@ var
   UsageId: Word;
 begin
   if not FRemoteInputCapture or not Assigned(FSession) or
-    not FSession.CanSendRemoteInput or not MapVirtualKeyToHid(Key, UsageId) then
+    not FSession.CanSendRemoteInput or
+    not MapVirtualKeyToHid(Key, False, UsageId) then
     Exit;
   Event := Default(TRemoteInputEvent);
   Event.Kind := riekKey;

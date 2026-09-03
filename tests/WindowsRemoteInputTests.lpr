@@ -128,9 +128,154 @@ begin
   SenderInterface := nil;
 end;
 
+{ Every key that can be sent must arrive as a key.
+
+  The map used to cover the letters, the digits and a short list of control
+  keys, and dropped everything else without a word - which on a European
+  keyboard is the punctuation, the symbols, the numeric keypad and, because
+  they sit on the OEM keys, the accented letters. Somebody typing on the
+  assisted machine got `nano` and not `l'ho fatto`.
+
+  Two things are checked here and the second is the one that bites. Every
+  virtual key this half is willing to send must be understood by the half
+  that receives it, or the session raises on a keystroke. And the numeric
+  keypad shares its scan codes with the navigation block, distinguished only
+  by the extended flag - so a keypad `1` and an `End` must not come out the
+  same, which merging the two ranges would quietly do. }
+procedure RunKeyboardCoverage;
+var
+  Extended: Boolean;
+  Key: Word;
+  ScanCode: Word;
+  Usage: Word;
+
+  procedure CheckKey(AVirtualKey: Word; const AWhat: string);
+  var
+    KeyExtended: Boolean;
+    KeyScan: Word;
+    KeyUsage: Word;
+  begin
+    Check(MapWindowsVirtualKeyToHid(AVirtualKey, KeyUsage),
+      AWhat + ' is not sent at all');
+    Check(MapHidKeyboardUsage(7, KeyUsage, KeyScan, KeyExtended),
+      AWhat + ' is sent but not understood on the other side');
+    Check(KeyScan <> 0, AWhat + ' maps to no scan code');
+  end;
+
+  { Two keys that share a scan code and are separated only by the extended
+    flag must not arrive as the same key. }
+  procedure CheckDistinct(ALeft, ARight: Word; const ALeftName,
+    ARightName: string);
+  var
+    LeftUsage: Word;
+    RightUsage: Word;
+  begin
+    Check(MapWindowsVirtualKeyToHid(ALeft, LeftUsage),
+      ALeftName + ' is not sent at all');
+    Check(MapWindowsVirtualKeyToHid(ARight, RightUsage),
+      ARightName + ' is not sent at all');
+    Check(LeftUsage <> RightUsage,
+      ALeftName + ' and ' + ARightName + ' arrive as the same key');
+  end;
+
+begin
+  { The characters the user could not type. Named by the key's position on a
+    US keyboard, which is what Windows names them by; on an Italian layout
+    these same positions carry the accented letters. }
+  CheckKey($BD, 'The minus key');
+  CheckKey($BB, 'The equals key');
+  CheckKey($DB, 'The left bracket key');
+  CheckKey($DD, 'The right bracket key');
+  CheckKey($DC, 'The backslash key');
+  CheckKey($BA, 'The semicolon key');
+  CheckKey($DE, 'The apostrophe key');
+  CheckKey($C0, 'The grave key');
+  CheckKey($BC, 'The comma key');
+  CheckKey($BE, 'The full stop key');
+  CheckKey($BF, 'The slash key');
+  CheckKey($E2, 'The key European keyboards have beside the left shift');
+
+  { AltGr, which is left Control plus right Alt. Without the right-hand Alt
+    the third level of a European layout is unreachable. }
+  CheckKey($A5, 'The right Alt key');
+  CheckKey($A3, 'The right Control key');
+  CheckKey($A1, 'The right Shift key');
+  CheckKey($A4, 'The left Alt key');
+  CheckKey($A2, 'The left Control key');
+  CheckKey($A0, 'The left Shift key');
+  CheckKey($5D, 'The menu key');
+
+  { The numeric keypad. }
+  CheckKey($90, 'Num Lock');
+  CheckKey($6F, 'The keypad divide key');
+  CheckKey($6A, 'The keypad multiply key');
+  CheckKey($6D, 'The keypad minus key');
+  CheckKey($6B, 'The keypad plus key');
+  CheckKey($6E, 'The keypad decimal key');
+  for Key := $60 to $69 do
+    CheckKey(Key, Format('Keypad digit %d', [Key - $60]));
+
+  { And the whole range, so that a key added to one half and forgotten in the
+    other is caught here rather than by a session raising on a keystroke. }
+  for Key := 0 to $FF do
+    if MapWindowsVirtualKeyToHid(Key, Usage) then
+      Check(MapHidKeyboardUsage(7, Usage, ScanCode, Extended),
+        Format('Virtual key $%.2x is sent as usage %d, which the receiving ' +
+          'half does not understand', [Key, Usage]));
+
+  { The keypad digits against the navigation keys they share scan codes with.
+    Usage 89 is keypad 1 and usage 77 is End; both are scan code $4F, and the
+    only thing that keeps them apart is the extended flag. }
+  Check(MapHidKeyboardUsage(7, 89, ScanCode, Extended) and
+    (ScanCode = $4F) and not Extended,
+    'Keypad 1 did not map to an unextended $4F');
+  Check(MapHidKeyboardUsage(7, 77, ScanCode, Extended) and
+    (ScanCode = $4F) and Extended,
+    'End did not map to an extended $4F');
+
+  { And the same distinction made by the half that sends, which is where it
+    was actually lost. Windows is asked where a key is, and for the
+    navigation cluster it answers with the keypad position and no extended
+    prefix - so `End` arrived on the assisted machine as a keypad `1` until
+    the cluster was named. The pairs below are the ones that collide. }
+  CheckDistinct($23, $61, 'End', 'keypad 1');
+  CheckDistinct($2D, $60, 'Insert', 'keypad 0');
+  CheckDistinct($24, $67, 'Home', 'keypad 7');
+  CheckDistinct($21, $69, 'Page Up', 'keypad 9');
+  CheckDistinct($22, $63, 'Page Down', 'keypad 3');
+  CheckDistinct($2E, $6E, 'Delete', 'the keypad decimal point');
+  CheckDistinct($25, $64, 'Left', 'keypad 4');
+  CheckDistinct($26, $68, 'Up', 'keypad 8');
+  CheckDistinct($27, $66, 'Right', 'keypad 6');
+  CheckDistinct($28, $62, 'Down', 'keypad 2');
+
+  { AltGr against the left Alt. Same scan code, and only the extended flag
+    between them - and the whole third level of a European layout on the
+    other side of it. }
+  CheckDistinct($A5, $A4, 'The right Alt', 'the left Alt');
+  CheckDistinct($A3, $A2, 'The right Control', 'the left Control');
+
+  { Pause is deliberately absent from both halves: Windows sends it as a
+    two-part sequence that a single scan code cannot express. A key that
+    types the wrong thing would be worse than one that does nothing. }
+  Check(not MapWindowsVirtualKeyToHid($13, Usage),
+    'Pause is sent despite having no scan code that can express it');
+
+  { There is deliberately no check that each usage is claimed by one key
+    only. It was here while the map was written by hand, where a second
+    claimant meant a typo; it stopped being a truth once Windows is the one
+    saying where a key is. Several virtual keys name one physical key and are
+    right to: the keypad `5` is VK_NUMPAD5 with Num Lock on and VK_CLEAR
+    without it, and the undifferentiated modifiers resolve to a side. What
+    matters is the pairs that must stay apart, which are checked above by
+    name. }
+  WriteLn('Keyboard coverage: OK');
+end;
+
 begin
   try
     Run;
+    RunKeyboardCoverage;
     WriteLn('LetsAssist Windows remote input mapping tests: OK (no input injected)');
   except
     on E: Exception do
