@@ -443,6 +443,7 @@ type
     function SelectedVideoProfileConfiguration: TVideoProfileConfiguration;
     function SelectedMonitorRegion: TCaptureRegion;
     procedure ConfigureSelectedMonitor;
+    procedure MonitorSelectionChanged(Sender: TObject);
     procedure PopulateMonitorList;
     procedure ClearCopiedPassword(AOnlyIfExpired: Boolean);
     procedure DrainUiEvents;
@@ -860,6 +861,9 @@ begin
   ComboVideoProfile.ItemIndex := Ord(vqpQuality);
   PopulateMonitorList;
   ConfigureSelectedMonitor;
+  { Assigned after the list has been filled and the first screen configured,
+    so that filling it is not itself read as somebody choosing. }
+  ComboMonitor.OnChange := @MonitorSelectionChanged;
   MemoLog.Clear;
   if not FRemoteCursorOverlay.CaptureExcluded then
     Log(llWarning,
@@ -1117,13 +1121,25 @@ begin
   FQueue.Free;
 end;
 
+{ The screens this machine has, and the list a person chooses one from.
+
+  What it finds is written to the log, which it did not do until a second
+  monitor was attached to a machine and the answer to "does LetsAssist see
+  it?" turned out to be nowhere on record. The log named the monitor that was
+  selected - always the primary, because that is the default - and never how
+  many there were to select from, so it looked like an answer and was not.
+
+  One line, at every start, whatever the number. A machine with one screen is
+  the ordinary case and is exactly the case where this has to say so. }
 procedure TLetsAssistMainForm.PopulateMonitorList;
 var
   Bounds: TRect;
+  Found: string;
   Index: Integer;
   PrimarySuffix: string;
 begin
   ComboMonitor.Items.Clear;
+  Found := '';
   SetLength(FMonitorRegions, Screen.MonitorCount);
   for Index := 0 to Screen.MonitorCount - 1 do
   begin
@@ -1137,11 +1153,26 @@ begin
     ComboMonitor.Items.Add(Format('Monitor %d - %dx%d%s', [Index + 1,
       FMonitorRegions[Index].Width, FMonitorRegions[Index].Height,
       PrimarySuffix]));
+    if Found <> '' then
+      Found := Found + ', ';
+    { The position as well as the size. A screen placed left of or above the
+      primary one has negative coordinates, and that is the arrangement the
+      capture, the pointer and the injected input have only ever been tested
+      against by deterministic tests. }
+    Found := Found + Format('%d: %dx%d at %d,%d%s', [Index + 1,
+      FMonitorRegions[Index].Width, FMonitorRegions[Index].Height,
+      FMonitorRegions[Index].Left, FMonitorRegions[Index].Top,
+      PrimarySuffix]);
     if Screen.Monitors[Index].Primary then
       ComboMonitor.ItemIndex := Index;
   end;
   if (ComboMonitor.ItemIndex < 0) and (ComboMonitor.Items.Count > 0) then
     ComboMonitor.ItemIndex := 0;
+  if Found = '' then
+    Log(llWarning, 'No display was found to capture')
+  else
+    Log(llInfo, Format('Displays found: %d - %s',
+      [Screen.MonitorCount, Found]));
 end;
 
 function TLetsAssistMainForm.SelectedMonitorRegion: TCaptureRegion;
@@ -1162,6 +1193,56 @@ begin
     FWindowsInputInjector.SetTargetRegion(FSelectedCaptureRegion);
   if Assigned(FRemoteCursorOverlay) then
     FRemoteCursorOverlay.SetTargetRegion(FSelectedCaptureRegion);
+end;
+
+{ A screen chosen from the list takes effect when it is chosen.
+
+  It did not, and the way it failed was worse than not offering the choice at
+  all. Until now the list was disabled the moment this machine started
+  listening, which is milliseconds after the window opens, so nobody could
+  reach it. Enabling it and stopping there was not enough: the selection was
+  still read only where the capture is built, which is when listening starts.
+  A person choosing the second screen therefore changed nothing, and because
+  this machine starts listening again after every session, the choice arrived
+  one session late - the log shows it applied at 12:08:05, seventeen seconds
+  after the session it was meant for had begun and one second after it had
+  ended. Chosen, ignored, and then silently obeyed for the next caller.
+
+  Refused rather than attempted while a capture is running: that is what the
+  list being disabled is for, and this is the same rule in the one place that
+  can enforce it. }
+procedure TLetsAssistMainForm.MonitorSelectionChanged(Sender: TObject);
+var
+  Chosen: TCaptureRegion;
+begin
+  if (Length(FMonitorRegions) = 0) or
+    Assigned(FCaptureWorker) or Assigned(FVideoCaptureWorker) then
+    Exit;
+  if (ComboMonitor.ItemIndex < 0) or
+    (ComboMonitor.ItemIndex >= Length(FMonitorRegions)) then
+    Exit;
+  Chosen := FMonitorRegions[ComboMonitor.ItemIndex];
+  { Nothing to do when it is what is already being captured. The list is
+    filled and its index set during startup, and the theme rebuilds the
+    control's handle afterwards; both can raise this without anybody having
+    chosen anything. }
+  if (Chosen.Left = FSelectedCaptureRegion.Left) and
+    (Chosen.Top = FSelectedCaptureRegion.Top) and
+    (Chosen.Width = FSelectedCaptureRegion.Width) and
+    (Chosen.Height = FSelectedCaptureRegion.Height) then
+    Exit;
+  try
+    ConfigureSelectedMonitor;
+    Log(llInfo, Format('Capture monitor changed to %dx%d at %d,%d',
+      [FSelectedCaptureRegion.Width, FSelectedCaptureRegion.Height,
+      FSelectedCaptureRegion.Left, FSelectedCaptureRegion.Top]));
+  except
+    { Said rather than swallowed. A choice that could not be honoured is
+      exactly the case where the log has to carry the reason, because the
+      window will go on showing the screen that was chosen. }
+    on E: Exception do
+      Log(llWarning, 'The capture monitor could not be changed: ' + E.Message);
+  end;
 end;
 
 procedure TLetsAssistMainForm.ResetProcessResourceTelemetry;
@@ -2933,9 +3014,21 @@ begin
     not Assigned(FVideoCaptureWorker) and
     (FSessionRole <> urAssistant) and
     (FSessionState in [ssIdle, ssListening, ssFailed]);
+  { Listening belongs here, and its absence was the whole of why a second
+    monitor could not be chosen.
+
+    What must not happen is a change of monitor under a running capture, and
+    the two tests above are what prevent it - ConfigureSelectedMonitor refuses
+    outright if either worker exists. The state was a third guard that guarded
+    nothing and cost the feature: this machine starts listening by itself
+    within milliseconds of the window opening, so the list was disabled before
+    anybody could reach it and stayed that way for the rest of the run.
+
+    The video profile on the line above always allowed it, which is what makes
+    this an oversight rather than a decision. }
   ComboMonitor.Enabled := not Assigned(FCaptureWorker) and
     not Assigned(FVideoCaptureWorker) and
-    (FSessionState in [ssIdle, ssFailed]);
+    (FSessionState in [ssIdle, ssListening, ssFailed]);
   if RetryDelayMs > 0 then
     ButtonListen.Caption := Format('Retry in %d s',
       [(RetryDelayMs + 999) div 1000])
