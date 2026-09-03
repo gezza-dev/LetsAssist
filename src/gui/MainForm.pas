@@ -213,6 +213,9 @@ type
     procedure FormDestroy(Sender: TObject);
     procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure FormKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure FormTextTyped(Sender: TObject; var UTF8Key: TUTF8Char);
+    function KeystrokeTravelsAsText(AKey: Word;
+      AShift: TShiftState): Boolean;
     procedure ImageRemoteScreenMouseDown(Sender: TObject;
       Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure ImageRemoteScreenMouseMove(Sender: TObject;
@@ -855,6 +858,10 @@ begin
   FRemoteSessionForm.OnInputCaptureLost := @RemoteSessionInputCaptureLost;
   FRemoteSessionForm.OnRemoteKeyDown := @FormKeyDown;
   FRemoteSessionForm.OnRemoteKeyUp := @FormKeyUp;
+  FRemoteSessionForm.OnRemoteTextTyped := @FormTextTyped;
+  { And on this window too, which is where the preview lives before the
+    session gets a window of its own. }
+  OnUTF8KeyPress := @FormTextTyped;
   FRemoteSessionForm.OnRemoteMouseDown := @ImageRemoteScreenMouseDown;
   FRemoteSessionForm.OnRemoteMouseMove := @ImageRemoteScreenMouseMove;
   FRemoteSessionForm.OnRemoteMouseUp := @ImageRemoteScreenMouseUp;
@@ -1825,6 +1832,18 @@ begin
   end;
 end;
 
+{ Whether this keystroke is being left to the character handler.
+
+  The decision has to be made here, because a key press is reported before
+  the character it composes. A keystroke that will arrive as text must not
+  also arrive as a key, or it would be typed twice; and one that will not
+  produce text must still travel as a key, or it would not travel at all. }
+function TLetsAssistMainForm.KeystrokeTravelsAsText(AKey: Word;
+  AShift: TShiftState): Boolean;
+begin
+  Result := RemoteKeystrokeIsText(AKey, ssCtrl in AShift, ssAlt in AShift);
+end;
+
 procedure TLetsAssistMainForm.FormKeyDown(Sender: TObject; var Key: Word;
   Shift: TShiftState);
 var
@@ -1832,8 +1851,19 @@ var
   UsageId: Word;
 begin
   if not FRemoteInputCapture or not Assigned(FSession) or
-    not FSession.CanSendRemoteInput or
-    not MapVirtualKeyToHid(Key, True, UsageId) then
+    not FSession.CanSendRemoteInput then
+    Exit;
+  { Left to the character handler, which will send what the layout composed.
+
+    The key is deliberately not consumed here. Setting it to zero is how a
+    key is swallowed, and a swallowed key never reaches the step that turns
+    it into a character - so suppressing the position suppressed its
+    replacement too, and nothing at all could be typed. The character handler
+    consumes the character instead, which is the point in the chain where
+    doing so costs nothing. }
+  if KeystrokeTravelsAsText(Key, Shift) then
+    Exit;
+  if not MapVirtualKeyToHid(Key, True, UsageId) then
     Exit;
   Event := Default(TRemoteInputEvent);
   Event.Kind := riekKey;
@@ -1848,6 +1878,67 @@ begin
   end;
 end;
 
+{ A character, as the assistant's own layout composed it.
+
+  This is where two machines on different layouts stop disagreeing. The key
+  press that produced this was suppressed above; what travels is the
+  character, and the assisted machine writes it whatever its own layout would
+  have made of that position.
+
+  Nothing is sent while a dead key waits for its partner, because this does
+  not fire until there is a character - which is the behaviour wanted, and
+  came free. }
+procedure TLetsAssistMainForm.FormTextTyped(Sender: TObject;
+  var UTF8Key: TUTF8Char);
+var
+  Codes: UnicodeString;
+  Event: TRemoteInputEvent;
+  Index: Integer;
+  Typed: UTF8String;
+begin
+  if not FRemoteInputCapture or not Assigned(FSession) or
+    not FSession.CanSendRemoteInput then
+    Exit;
+  Typed := UTF8String(UTF8Key);
+  if Typed = '' then
+    Exit;
+  { Through UTF-16 and back out as code points, so that a character beyond the
+    basic plane arrives as one character rather than as two halves. }
+  Codes := UnicodeString(Typed);
+  Index := 1;
+  while Index <= Length(Codes) do
+  begin
+    Event := Default(TRemoteInputEvent);
+    Event.Kind := riekText;
+    if (Word(Codes[Index]) >= $D800) and (Word(Codes[Index]) <= $DBFF) and
+      (Index < Length(Codes)) then
+    begin
+      Event.CodePoint := $10000 +
+        ((Cardinal(Word(Codes[Index])) - $D800) shl 10) +
+        (Cardinal(Word(Codes[Index + 1])) - $DC00);
+      Inc(Index, 2);
+    end
+    else
+    begin
+      Event.CodePoint := Cardinal(Word(Codes[Index]));
+      Inc(Index);
+    end;
+    { Control characters are not text. A shortcut that slipped past the
+      classification would arrive here as one, and the far end refuses them -
+      so it is refused at this end too, quietly, rather than sent to be
+      rejected. }
+    if (Event.CodePoint < $20) or (Event.CodePoint = $7F) then
+      Continue;
+    try
+      FSession.SendRemoteInput(Event);
+    except
+      on E: Exception do
+        Log(llError, 'Remote text failed: ' + E.Message);
+    end;
+  end;
+  UTF8Key := '';
+end;
+
 procedure TLetsAssistMainForm.FormKeyUp(Sender: TObject; var Key: Word;
   Shift: TShiftState);
 var
@@ -1855,8 +1946,18 @@ var
   UsageId: Word;
 begin
   if not FRemoteInputCapture or not Assigned(FSession) or
-    not FSession.CanSendRemoteInput or
-    not MapVirtualKeyToHid(Key, False, UsageId) then
+    not FSession.CanSendRemoteInput then
+    Exit;
+  { The same keys that went as text send no release, because they sent no
+    press. A release without a press would be refused by the far end's held
+    key bookkeeping and would say nothing true.
+
+    Not consumed here either, for the same reason it is not consumed on the
+    way down: a key handled on one edge and swallowed on the other leaves the
+    local window with half a keystroke. }
+  if KeystrokeTravelsAsText(Key, Shift) then
+    Exit;
+  if not MapVirtualKeyToHid(Key, False, UsageId) then
     Exit;
   Event := Default(TRemoteInputEvent);
   Event.Kind := riekKey;

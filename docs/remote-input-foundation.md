@@ -47,3 +47,49 @@ shares a scan code with, and each right-hand modifier against its left-hand twin
 virtual-key range to prove that anything the sending half will send, the receiving half understands.
 There is deliberately no check that a usage has one claimant: several virtual keys name one physical
 key and are right to, the keypad `5` being `VK_NUMPAD5` with Num Lock on and `VK_CLEAR` without it.
+
+## Text, where a position is the wrong answer
+
+Getting the position right does not make two machines on different layouts agree about characters, and
+it cannot: the layout that decides is always the assisted machine's. With an American assisted machine
+and an Italian technician, the technician pressed the key beside L and `;` appeared. Right position,
+somebody else's alphabet.
+
+So a keystroke now travels as one of two things. Text travels as the character the technician's own
+layout composed, in a `TEXT` event carrying a Unicode code point, and the assisted machine writes it
+with `KEYEVENTF_UNICODE`, which consults no layout at all. Commands travel as a position, as before,
+because a command must land on the same command.
+
+The code point rides the four bytes of the input message that were reserved and checked as zero, so
+the message is the size it always was. They stay reserved - and stay checked - for every other kind:
+a field unused by a kind has to be empty for that kind, or the same bytes would carry two meanings.
+What is refused is as important as what is carried, because a character arrives from a keyboard this
+machine does not own: past the end of Unicode, the surrogate halves that mean nothing alone, and the
+control range, since a keystroke that produced a control code was a shortcut.
+
+The routing rule classifies the key rather than predicting its output. `ToUnicodeEx` would answer the
+prediction directly and consumes pending dead-key state as a side effect, which is a subtle fault in
+exactly the area being repaired. Classifying is enough, and dead keys then work without being
+handled: the character event does not fire until an accent has found its letter, so nothing is sent
+in between. Ctrl or Alt alone marks a command; both together are AltGr and compose text.
+
+A character is atomic - neither pressed nor released - so it leaves nothing in the held-key list and
+revoking control has nothing to let go of. A character beyond the basic plane is injected as two
+surrogate halves, both presses first and then both releases: Windows assembles the pair from
+consecutive inputs, and splitting it with an intervening release makes such a character arrive as two
+question marks. That order is what the injection test guards.
+
+The Lazarus GUI captures input only from the decoded preview after an explicit request/grant. Preview
+coordinates preserve aspect ratio and reject unused margins. Either endpoint can revoke control; the
+receiver injector is disabled and releases held input before revocation completes.
+
+Windows virtual keys are mapped to transport-neutral HID usages before transmission. The receiver
+maps those usages to scan codes for `SendInput`; Caps Lock follows virtual key `$14`, HID usage 57,
+and scan code `$3A`. Both halves of this mapping are covered by non-injecting automated tests.
+
+The current process runs at the user's normal integrity level. Windows UIPI permits `SendInput` only
+toward applications at an equal or lower integrity level, so an elevated application, a UAC prompt,
+or the secure desktop can temporarily ignore remote input even though LetsAssist control permission
+remains granted. Windows does not reliably identify UIPI as the cause of a failed `SendInput` call.
+The GUI therefore records this boundary when control is granted. Supporting elevated and secure
+desktops requires a separately designed privileged broker or service and is outside this prototype.

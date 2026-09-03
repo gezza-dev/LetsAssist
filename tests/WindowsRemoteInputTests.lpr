@@ -272,10 +272,154 @@ begin
   WriteLn('Keyboard coverage: OK');
 end;
 
+{ Which road a keystroke takes.
+
+  A position is right for a command and wrong for a character; two machines on
+  different layouts need both answers, and this is the rule that picks. It is
+  worth testing on its own because both ways of getting it wrong are silent:
+  a key wrongly called text sends nothing when it produces no character, and a
+  character wrongly called a key arrives as whatever that position means on
+  somebody else's alphabet. }
+procedure RunTextRouting;
+
+  procedure CheckText(AKey: Word; ACtrl, AAlt: Boolean; const AWhat: string);
+  begin
+    Check(RemoteKeystrokeIsText(AKey, ACtrl, AAlt),
+      AWhat + ' should travel as the character it produced');
+  end;
+
+  procedure CheckKeyPosition(AKey: Word; ACtrl, AAlt: Boolean;
+    const AWhat: string);
+  begin
+    Check(not RemoteKeystrokeIsText(AKey, ACtrl, AAlt),
+      AWhat + ' should travel as a position');
+  end;
+
+begin
+  { Text, with no modifier and with Shift - which is not a modifier for this
+    purpose, because the layout has already applied it. }
+  CheckText(Ord('A'), False, False, 'A letter');
+  CheckText(Ord('1'), False, False, 'A digit');
+  CheckText($20, False, False, 'Space');
+  CheckText($BA, False, False, 'A punctuation key');
+  CheckText($E2, False, False, 'The key beside the left shift');
+  CheckText($61, False, False, 'A keypad digit');
+
+  { AltGr. Windows reports it as Control and Alt together, and the third level
+    of a European layout is behind it - the at sign, the hash, the brackets.
+    This is the case a simpler rule would have broken. }
+  CheckText(Ord('Q'), True, True, 'AltGr and a letter');
+  CheckText($BA, True, True, 'AltGr and a punctuation key');
+
+  { Shortcuts. Either modifier alone means a command, and a command has to
+    land on the same command at the other end. }
+  CheckKeyPosition(Ord('C'), True, False, 'Control and a letter');
+  CheckKeyPosition(Ord('Z'), True, False, 'Control and Z');
+  CheckKeyPosition(Ord('F'), False, True, 'Alt and a letter');
+  CheckKeyPosition($73, False, True, 'Alt and F4');
+
+  { Never text, whatever is held. These do something rather than write
+    something. }
+  CheckKeyPosition($0D, False, False, 'Return');
+  CheckKeyPosition($08, False, False, 'Backspace');
+  CheckKeyPosition($09, False, False, 'Tab');
+  CheckKeyPosition($1B, False, False, 'Escape');
+  CheckKeyPosition($2E, False, False, 'Delete');
+  CheckKeyPosition($2D, False, False, 'Insert');
+  CheckKeyPosition($24, False, False, 'Home');
+  CheckKeyPosition($23, False, False, 'End');
+  CheckKeyPosition($25, False, False, 'The left arrow');
+  CheckKeyPosition($28, False, False, 'The down arrow');
+  CheckKeyPosition($70, False, False, 'F1');
+  CheckKeyPosition($87, False, False, 'F24');
+  CheckKeyPosition($10, False, False, 'Shift');
+  CheckKeyPosition($11, False, False, 'Control');
+  CheckKeyPosition($12, False, False, 'Alt');
+  CheckKeyPosition($14, False, False, 'Caps Lock');
+  CheckKeyPosition($90, False, False, 'Num Lock');
+  CheckKeyPosition($5B, False, False, 'The Windows key');
+  CheckKeyPosition($5D, False, False, 'The menu key');
+  WriteLn('Text routing: OK');
+end;
+
+{ A character injected as a character.
+
+  KEYEVENTF_UNICODE puts the character where a scan code would go and leaves
+  the virtual key empty, and Windows delivers it without consulting a layout -
+  which is the whole point, because the person typing is on their own
+  keyboard.
+
+  The order of a surrogate pair is what this really guards. A character beyond
+  the basic plane is two halves that mean nothing apart, and Windows assembles
+  them from consecutive inputs: both downs, then both ups. Sending down and up
+  for each half in turn splits the pair, and such a character arrives as two
+  question marks. }
+procedure RunTextInjection;
+var
+  Event: TRemoteInputEvent;
+  Injector: IRemoteInputInjector;
+  Sender: TMockWindowsInputSender;
+  SenderInterface: IWindowsInputSender;
+begin
+  Sender := TMockWindowsInputSender.Create;
+  SenderInterface := Sender;
+  Injector := TWindowsRemoteInputInjector.Create(SenderInterface);
+  try
+    Injector.SetEnabled(True);
+
+    Event := Default(TRemoteInputEvent);
+    Event.Kind := riekText;
+    Event.CodePoint := $E0;
+    Injector.Inject(Event);
+    Check(Length(Sender.Commands) = 2,
+      'A character was not injected as one down and one up');
+    Check((Sender.Commands[0].ScanCode = $E0) and
+      (Sender.Commands[0].Flags = WINDOWS_KEYEVENTF_UNICODE),
+      'A character was not injected as Unicode');
+    Check((Sender.Commands[1].ScanCode = $E0) and
+      ((Sender.Commands[1].Flags and WINDOWS_KEYEVENTF_KEYUP) <> 0),
+      'A character was not released');
+
+    { And nothing is held. A character was neither pressed nor released, so
+      revoking control has nothing to let go of - if it did, the release
+      below would appear. }
+    Sender.Commands := nil;
+    Injector.SetEnabled(False);
+    Check(Length(Sender.Commands) = 0,
+      'A character left something held for revocation to release');
+
+    { The surrogate pair, in the order that works. }
+    Injector.SetEnabled(True);
+    Sender.Commands := nil;
+    Event := Default(TRemoteInputEvent);
+    Event.Kind := riekText;
+    Event.CodePoint := $1F600;
+    Injector.Inject(Event);
+    Check(Length(Sender.Commands) = 4,
+      'A character beyond the basic plane was not injected as two halves');
+    Check((Sender.Commands[0].ScanCode = $D83D) and
+      (Sender.Commands[1].ScanCode = $DE00),
+      'The surrogate halves are wrong or out of order');
+    Check(((Sender.Commands[0].Flags and WINDOWS_KEYEVENTF_KEYUP) = 0) and
+      ((Sender.Commands[1].Flags and WINDOWS_KEYEVENTF_KEYUP) = 0),
+      'The two halves were not both sent as presses first');
+    Check(((Sender.Commands[2].Flags and WINDOWS_KEYEVENTF_KEYUP) <> 0) and
+      ((Sender.Commands[3].Flags and WINDOWS_KEYEVENTF_KEYUP) <> 0),
+      'The two releases did not follow the two presses');
+    Injector.SetEnabled(False);
+  finally
+    Injector := nil;
+    SenderInterface := nil;
+  end;
+  WriteLn('Text injection: OK');
+end;
+
 begin
   try
     Run;
     RunKeyboardCoverage;
+    RunTextRouting;
+    RunTextInjection;
     WriteLn('LetsAssist Windows remote input mapping tests: OK (no input injected)');
   except
     on E: Exception do

@@ -28,6 +28,9 @@ const
   WINDOWS_KEYEVENTF_EXTENDEDKEY = $0001;
   WINDOWS_KEYEVENTF_KEYUP = $0002;
   WINDOWS_KEYEVENTF_SCANCODE = $0008;
+  { The character goes where the scan code would, and Windows delivers it
+    without consulting any layout. }
+  WINDOWS_KEYEVENTF_UNICODE = $0004;
 
 type
   TWindowsInputCommandKind = (
@@ -73,6 +76,7 @@ type
     FSender: IWindowsInputSender;
     FTargetRegion: TCaptureRegion;
     procedure ReleaseHeldInput;
+    procedure SendText(ACodePoint: Cardinal);
   public
     constructor Create(const ASender: IWindowsInputSender);
     destructor Destroy; override;
@@ -95,6 +99,28 @@ function MapWindowsScanCodeToHid(AScanCode: Word; AExtended: Boolean;
   is given into the side that is actually down. Needed for AltGr, which
   Windows reports as left Control plus right Alt. }
 function ResolveWindowsModifierSide(AKey: Word): Word;
+{ Whether a keystroke should travel as the character it produced rather than
+  as the key that produced it.
+
+  Two machines on different layouts need both answers, for different keys. A
+  position is right for Ctrl+Z, which is a command and must land on the same
+  command; a character is right for `ò`, which is text and must arrive as
+  what was typed. Sending everything as a position gave the person typing
+  somebody else's alphabet.
+
+  This decides by classifying the key rather than by predicting what it will
+  produce. Asking Windows what a keystroke would produce means ToUnicodeEx,
+  which consumes pending dead-key state as a side effect - a subtle fault
+  introduced into exactly the area being repaired. Classifying is enough: a
+  key that is never text is never text, and for the rest the character path
+  simply carries whatever the layout composed, including nothing at all while
+  a dead key waits for its partner.
+
+  Ctrl or Alt alone marks a shortcut. Both together do not: that is how
+  Windows reports AltGr, and the third level of a European layout - the at
+  sign, the hash, the square brackets - is reached with it. }
+function RemoteKeystrokeIsText(AKey: Word; ACtrlHeld,
+  AAltHeld: Boolean): Boolean;
 function WindowsNativeInputSize: SizeInt;
 procedure MapNormalizedPointToVirtualDesktop(const ATargetRegion,
   AVirtualDesktop: TCaptureRegion; ANormalizedX, ANormalizedY: Word;
@@ -247,6 +273,32 @@ begin
     end;
 end;
 
+function RemoteKeystrokeIsText(AKey: Word; ACtrlHeld,
+  AAltHeld: Boolean): Boolean;
+begin
+  { Ctrl or Alt, but not both. Both is AltGr, which composes text. }
+  if ACtrlHeld <> AAltHeld then
+    Exit(False);
+  case AKey of
+    { Never text, whatever the layout says. The editing and navigation keys
+      do something rather than write something, the modifiers and locks are
+      not keystrokes in their own right, and the function keys are commands.
+      Space is deliberately not here: it writes a space. }
+    $08,                { Backspace }
+    $09,                { Tab }
+    $0D,                { Return }
+    $10..$14,           { Shift, Control, Alt, Pause, Caps Lock }
+    $1B,                { Escape }
+    $21..$28,           { Page Up, Page Down, End, Home, and the arrows }
+    $2C..$2E,           { Print Screen, Insert, Delete }
+    $5B..$5D,           { the two Windows keys and the menu key }
+    $70..$87,           { F1 to F24 }
+    $90, $91:           { Num Lock, Scroll Lock }
+      Result := False;
+  else
+    Result := True;
+  end;
+end;
 
 { Which of the two keys it was.
 
@@ -543,6 +595,49 @@ begin
   FHeldKeys := nil;
 end;
 
+{ One character, as the one or two UTF-16 units Windows wants.
+
+  The downs first and the ups afterwards, rather than a down and an up for
+  each: a character outside the basic plane is two surrogate halves that mean
+  nothing apart, and Windows assembles them from consecutive inputs. Splitting
+  the pair with an intervening key-up is how such a character arrives as two
+  question marks. }
+procedure TWindowsRemoteInputInjector.SendText(ACodePoint: Cardinal);
+var
+  Command: TWindowsInputCommand;
+  Index: Integer;
+  Units: array[0..1] of Word;
+  UnitCount: Integer;
+begin
+  if ACodePoint > $FFFF then
+  begin
+    UnitCount := 2;
+    Units[0] := Word($D800 + ((ACodePoint - $10000) shr 10));
+    Units[1] := Word($DC00 + ((ACodePoint - $10000) and $3FF));
+  end
+  else
+  begin
+    UnitCount := 1;
+    Units[0] := Word(ACodePoint);
+  end;
+  for Index := 0 to UnitCount - 1 do
+  begin
+    Command := Default(TWindowsInputCommand);
+    Command.Kind := wickKeyboard;
+    Command.ScanCode := Units[Index];
+    Command.Flags := WINDOWS_KEYEVENTF_UNICODE;
+    FSender.SendCommand(Command);
+  end;
+  for Index := 0 to UnitCount - 1 do
+  begin
+    Command := Default(TWindowsInputCommand);
+    Command.Kind := wickKeyboard;
+    Command.ScanCode := Units[Index];
+    Command.Flags := WINDOWS_KEYEVENTF_UNICODE or WINDOWS_KEYEVENTF_KEYUP;
+    FSender.SendCommand(Command);
+  end;
+end;
+
 procedure TWindowsRemoteInputInjector.Inject(const AEvent: TRemoteInputEvent);
 var
   Command: TWindowsInputCommand;
@@ -642,6 +737,23 @@ begin
               SetLength(FHeldKeys, Length(FHeldKeys) - 1);
               Break;
             end;
+      end;
+    riekText:
+      begin
+        { A character, written whatever this machine's own layout says.
+
+          KEYEVENTF_UNICODE puts the character where the scan code would go
+          and leaves the virtual key empty, and Windows delivers it to the
+          focused window without consulting a layout at all. That is the
+          point: the person typing is on their own keyboard, and what they
+          typed is what has to appear.
+
+          Nothing is held. A character was neither pressed nor released, so
+          there is no entry in the held list and nothing to let go of when
+          control is revoked - which is why this returns here rather than
+          falling through to the single command sent below. }
+        SendText(AEvent.CodePoint);
+        Exit;
       end;
     end;
     FSender.SendCommand(Command);

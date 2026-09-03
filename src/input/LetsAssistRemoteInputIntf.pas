@@ -10,7 +10,20 @@ type
     riekPointerMove = 1,
     riekPointerButton = 2,
     riekPointerWheel = 3,
-    riekKey = 4
+    riekKey = 4,
+    { A character, rather than a key.
+
+      A key says which position was pressed and lets the assisted machine's
+      layout decide what that produces - which is right for Ctrl+Z and wrong
+      for `ò`. With two machines on different layouts the person typing got
+      somebody else's alphabet: the technician's Italian keyboard pressed the
+      key beside L and an American assisted machine wrote `;`.
+
+      This carries what was typed instead of where it was typed, and the
+      assisted machine writes that character whatever its own layout says.
+      Atomic by nature: a character has no press and no release, so Action is
+      empty and there is nothing to hold or to let go of. }
+    riekText = 5
   );
 
   TRemoteInputAction = (
@@ -38,6 +51,10 @@ type
     WheelDelta: LongInt;
     HidUsagePage: Word;
     HidUsageId: Word;
+    { The character, for riekText. A Unicode code point, not a UTF-16 unit:
+      what is outside the basic plane is split into a surrogate pair by the
+      half that injects it, which is the only half that has to care. }
+    CodePoint: Cardinal;
   end;
 
   IRemoteInputEventSink = interface

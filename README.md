@@ -332,29 +332,27 @@ is not shared, and nothing shared carries a password, an address, clipboard cont
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized selected-monitor pointer events, wheel/buttons, and a HID keyboard mapping.
 
-What travels for a keystroke is a position on a keyboard, not a character. HID usage 51 is "the key
-between L and Return", which is `;` on a US layout and `ò` on an Italian one, and the character that
-appears is decided by the layout of the machine being assisted - the same answer a real keyboard
-plugged into that machine would give. Two peers on different layouts therefore disagree about what a
-key produces, which is the model rather than a fault in it.
+A keystroke travels as one of two things, and which one it is depends on what it means. Text travels
+as the character the technician's own layout composed, and the assisted machine writes that character
+whatever its own layout would have made of that key: type `ò` on an Italian keyboard and `ò` appears
+on an American one. Commands travel as a position, because a command has to land on the same command -
+`Ctrl+Z` is the undo key, not the letter Z.
 
-Where the key is, Windows is asked; it is not guessed from a table. That distinction is the whole of
-why an earlier attempt produced the wrong characters: the OEM virtual keys, which carry the
-punctuation and every accented letter of a European layout, are assigned per layout rather than per
-position, so `VK_OEM_1` is the key beside L on an American keyboard and the key beside P on an Italian
-one. A table written from the American assignment displaced nine keys. The sending half now converts
-the virtual key to a scan code through the active layout and then to a HID usage, and the receiving
-half converts back - one table, with its inverse computed from it rather than written a second time.
+Ctrl or Alt alone marks a command. Both together do not: that is how Windows reports AltGr, and the
+third level of a European layout - the at sign, the hash, the square brackets - is reached with it.
+Everything that does something rather than writes something travels as a position too: the editing
+and navigation keys, the function keys, the modifiers and the locks.
 
-Two positional facts still have to be named, because Windows will not name them. The navigation
-cluster shares its scan codes with the numeric keypad and is separated only by the extended prefix,
-which `MapVirtualKeyEx` does not return for it - unnamed, `End` arrives as a keypad `1`. And which
-side of a modifier was pressed is resolved when the key goes down and remembered until it comes up,
-because by the time a release is handled that key already reads as not pressed; the right-hand Alt
-matters in particular, since Windows reports AltGr as left Control plus right Alt and without it the
-third level of a European layout cannot be reached. Pause is deliberately unsupported: Windows sends
-it as a two-part scan sequence that a single scan code cannot express, and asking about it answers
-with left Control - a key that types the wrong thing is worse than one that does nothing.
+The routing decides by classifying the key, not by predicting what it will produce. Asking Windows
+what a keystroke would produce means `ToUnicodeEx`, which consumes pending dead-key state as a side
+effect - a subtle fault introduced into exactly the area being repaired. Classifying is enough, and
+it makes dead keys work for free: nothing is sent while an accent waits for the letter it belongs to,
+because the character event does not fire until there is a character.
+
+The remaining imperfection is worth stating. Commands stay positional, so between two layouts that
+put the letters in different places - QWERTY against AZERTY - `Ctrl+Z` lands on a different letter.
+Italian and American are both QWERTY and agree. There is no way to send `Ctrl+Z` that is right for
+text and right for commands at once.
 
 Where the key is, Windows is asked; it is not guessed from a table. That distinction is the whole of
 why an earlier attempt produced the wrong characters: the OEM virtual keys, which carry the

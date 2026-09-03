@@ -11,6 +11,7 @@ uses
   Forms,
   Graphics,
   IntfGraphics,
+  LCLType,
   LetsAssistCursorProtocol,
   LetsAssistStrings,
   LetsAssistTheme,
@@ -35,6 +36,7 @@ type
     procedure FormDeactivate(Sender: TObject);
     procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure FormKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure FormTextTyped(Sender: TObject; var UTF8Key: TUTF8Char);
     procedure FormResize(Sender: TObject);
     procedure ImageRemoteVideoMouseDown(Sender: TObject;
       Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
@@ -59,6 +61,7 @@ type
     FOnInputCaptureLost: TNotifyEvent;
     FOnRemoteKeyDown: TKeyEvent;
     FOnRemoteKeyUp: TKeyEvent;
+    FOnRemoteTextTyped: TUTF8KeyPressEvent;
     FOnRemoteMouseDown: TMouseEvent;
     FOnRemoteMouseMove: TMouseMoveEvent;
     FOnRemoteMouseUp: TMouseEvent;
@@ -161,6 +164,9 @@ type
       write FOnRemoteKeyDown;
     property OnRemoteKeyUp: TKeyEvent read FOnRemoteKeyUp
       write FOnRemoteKeyUp;
+    { The character a keystroke composed, which is what travels for text. }
+    property OnRemoteTextTyped: TUTF8KeyPressEvent read FOnRemoteTextTyped
+      write FOnRemoteTextTyped;
     property OnRemoteMouseDown: TMouseEvent read FOnRemoteMouseDown
       write FOnRemoteMouseDown;
     property OnRemoteMouseMove: TMouseMoveEvent read FOnRemoteMouseMove
@@ -217,7 +223,6 @@ type
 implementation
 
 uses
-  LCLType,
   LetsAssistCaptureIntf,
   LetsAssistRemoteInputCoordinates,
   Math,
@@ -235,6 +240,9 @@ begin
   FVideoResizeTimer.Enabled := False;
   FVideoResizeTimer.Interval := 16;
   FVideoResizeTimer.OnTimer := @VideoResizeTimerTimer;
+  { Assigned here rather than in the form file, beside the two key events it
+    belongs with. }
+  OnUTF8KeyPress := @FormTextTyped;
   BuildOverlayToolbar;
 end;
 
@@ -763,6 +771,16 @@ end;
 procedure TRemoteSessionForm.FormKeyDown(Sender: TObject; var Key: Word;
   Shift: TShiftState);
 begin
+  { Nothing on this window may hold the keyboard.
+
+    A keystroke that travels as text is deliberately not swallowed - it has to
+    reach the step that turns it into a character - which means the overlay
+    buttons see it too, and a button with focus treats a space as a press.
+    Somebody typing a sentence into the other machine would close their own
+    session with the first word. Focus goes back to the window, where a key
+    means nothing locally. }
+  if Assigned(ActiveControl) then
+    ActiveControl := nil;
   if IsFullScreenToggleKey(Key) then
   begin
     ToggleFullScreen;
@@ -793,6 +811,15 @@ begin
   end;
   if Assigned(FOnRemoteKeyUp) then
     FOnRemoteKeyUp(Sender, Key, Shift);
+end;
+
+{ Passed straight through. The window's own shortcuts are handled on the key
+  events above, which run first; whatever reaches here is text. }
+procedure TRemoteSessionForm.FormTextTyped(Sender: TObject;
+  var UTF8Key: TUTF8Char);
+begin
+  if Assigned(FOnRemoteTextTyped) then
+    FOnRemoteTextTyped(Sender, UTF8Key);
 end;
 
 procedure TRemoteSessionForm.ImageRemoteVideoMouseDown(Sender: TObject;
