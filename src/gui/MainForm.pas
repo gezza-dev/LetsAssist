@@ -351,10 +351,24 @@ type
     { When to stop holding a private network open for a session that has not
       come. Zero whenever there is nothing to wait for. }
     FOverlayIdleDeadlineTick: QWord;
-    { Whether the path to the peer has been written down for this session.
-      Once is enough: it is asked for when the session is up, which is the
-      first moment WireGuard has had to settle on one. }
-    FOverlayPathLogged: Boolean;
+    { The last path report that was written to the log, so that the same one
+      is not written twice. Empty until the first has been written, which is
+      also how the closing line knows whether anything was ever established. }
+    FOverlayPathReported: string;
+    { The last report in which every peer had settled on a path, and the time
+      of day it was taken.
+
+      Kept because the closing question is asked too late to answer it live.
+      Tearing the transport down takes several seconds, by which time the
+      assisted machine's ephemeral peer has usually left the account, and
+      NetBird then describes it as `Connecting` with its counters at zero -
+      a session that looks as though it carried nothing. This is what the
+      session actually ran over. }
+    FOverlayPathSettled: string;
+    FOverlayPathSettledAt: string;
+    { When to stop waiting for the path to settle. Zero while there is no
+      session to wait on. }
+    FOverlayPathSettleDeadlineTick: QWord;
     { True from the moment this machine has reason to believe a private
       network is coming - which is before there is anything to show for it,
       because minting the keys happens first. The local address is held on
@@ -474,7 +488,9 @@ type
     procedure HoldLocalAddress(const AHost: string; APort: Word);
     procedure LeaveOverlay;
     procedure GiveUpOnUnusedOverlay;
-    procedure ReportOverlayPath(const AWhen: string);
+    procedure LogOverlayPath(const AWhen, APaths: string);
+    procedure SampleOverlayPath;
+    procedure ReportOverlayPathAtEnd;
     { Minting a session's keys from the personal access token, and taking them
       back out of the account afterwards. }
     function NetBirdHttp: IHttpClient;
@@ -563,6 +579,11 @@ const
     running for nothing, a peer registered in somebody's account, and a pair
     of setup keys that nobody will withdraw. }
   OVERLAY_IDLE_TIMEOUT_MS = 60 * 1000;
+  { How long a path is given to settle before it is written down unsettled.
+
+    A path that never settles is itself worth knowing - and worth not
+    confusing with one that did, which is why the line says which it is. }
+  OVERLAY_PATH_SETTLE_TIMEOUT_MS = 30 * 1000;
   { How often the assisted machine may hand a batch of its log to the
     technician. Its ordinary output is far below one batch a second, so in
     practice a line goes as it is written; a backfill is spread out rather
@@ -4915,14 +4936,10 @@ begin
   { Before anything else: on the token path there is no network to poll until
     the keys it runs on exist. }
   CollectMintedKeys;
-  { Once the session is up, and once only, the path the two machines settled
-    on. Before that there is nothing to settle. }
-  if Assigned(FOverlay) and (FSessionState = ssReady) and
-    not FOverlayPathLogged then
-  begin
-    FOverlayPathLogged := True;
-    ReportOverlayPath('session ready');
-  end;
+  { While the session is up, the path the two machines are on. Before that
+    there is nothing to settle, and afterwards there is nobody to ask. }
+  if Assigned(FOverlay) and (FSessionState = ssReady) then
+    SampleOverlayPath;
   { A session that has started is a session nobody is waiting for. }
   if not (FSessionState in [ssIdle, ssListening]) then
     FOverlayIdleDeadlineTick := 0
@@ -5118,7 +5135,7 @@ begin
   FOverlayPeerPort := 0;
   FOverlayDeadlineTick := 0;
   FOverlayIdleDeadlineTick := 0;
-  FOverlayPathLogged := False;
+  FOverlayPathSettleDeadlineTick := 0;
   FOverlayExpected := False;
   if Assigned(FNetBirdMint) then
   begin
@@ -5139,7 +5156,7 @@ begin
       as an answer to the question of whether the two machines met directly or
       through NetBird's relay - and it is not that answer, it is the loopback
       hop in front of MsQuic, which is there either way. }
-    ReportOverlayPath('session end');
+    ReportOverlayPathAtEnd;
     Carried := FOverlay.RelayStats;
     if Carried <> '' then
       Log(llInfo, 'Loopback relay: ' + Carried);
@@ -5152,9 +5169,32 @@ begin
           E.Message);
     end;
   end;
+  { Cleared last of all, and not at the top with the rest: what the session
+    ran over is read out of them by the line above. }
+  FOverlayPathReported := '';
+  FOverlayPathSettled := '';
+  FOverlayPathSettledAt := '';
   { And only then the keys. Withdrawing them while this machine was still on
     the network would be asking NetBird to take away what it is standing on. }
   DisposeOfSessionCredentials;
+end;
+
+{ One line per peer, under whatever description the caller has for the moment
+  it was taken. }
+procedure TLetsAssistMainForm.LogOverlayPath(const AWhen, APaths: string);
+var
+  Line: string;
+  Lines: TStringList;
+begin
+  Lines := TStringList.Create;
+  try
+    Lines.Text := APaths;
+    for Line in Lines do
+      if Trim(Line) <> '' then
+        Log(llInfo, 'Private network path (' + AWhen + '): ' + Trim(Line));
+  finally
+    Lines.Free;
+  end;
 end;
 
 { Which way the two machines are actually reaching each other.
@@ -5165,29 +5205,101 @@ end;
   loopback relay in front of MsQuic is running either way - so its counters,
   which are the only other overlay figures written down, say nothing about it.
 
-  Asked when the session is up rather than when the network is joined: until
-  traffic flows there is no path to report. }
-procedure TLetsAssistMainForm.ReportOverlayPath(const AWhen: string);
+  Asked repeatedly while the session runs, which is the correction. It used to
+  be asked once, at the moment the session became ready, and that is one
+  moment too early: NetBird carries a peer over its relay while it attempts
+  the hole punch and moves it to the direct path when that succeeds. The one
+  `path=relayed` this project has ever recorded came from that - a session
+  which by its own closing line was direct, described as relayed because it
+  was read three seconds into its life. It read `candidates=none`, which is
+  ICE saying it had not finished, and nothing was looking at that.
+
+  So: a reading every two seconds; the first settled one written down; a later
+  one written down when it differs, because a path that moves is exactly what
+  this line exists to show; and the last settled one kept for the end, where
+  it can no longer be asked for. }
+procedure TLetsAssistMainForm.SampleOverlayPath;
 var
-  Line: string;
-  Paths: TStringList;
+  Description: string;
+  NowTick: QWord;
+  Paths: string;
+  Taken: TDateTime;
 begin
   if not Assigned(FOverlay) then
     Exit;
-  Paths := TStringList.Create;
-  try
-    Paths.Text := FOverlay.PeerPaths;
-    if Paths.Count = 0 then
+  NowTick := GetTickCount64;
+  if FOverlayPathSettleDeadlineTick = 0 then
+    FOverlayPathSettleDeadlineTick := NowTick + OVERLAY_PATH_SETTLE_TIMEOUT_MS;
+  { Read on every tick, because reading is now free: the answer comes from
+    the background sampler's last reading rather than from the bridge. The
+    cadence that matters is the sampler's. }
+  Paths := Trim(FOverlay.PeerPaths(Taken));
+  if Paths = '' then
+    Exit;
+  if OverlayPathsHaveSettled(Paths) then
+  begin
+    FOverlayPathSettled := Paths;
+    FOverlayPathSettledAt := FormatDateTime('hh:nn:ss', Taken);
+    { Compared by what describes the path, not by the whole line: the byte
+      counters climb with every frame, so comparing the line reports a change
+      every time it is looked at. }
+    Description := OverlayPathsDescription(Paths);
+    if Description <> FOverlayPathReported then
     begin
-      Log(llInfo, 'Private network path (' + AWhen + '): no peer to report');
-      Exit;
+      if FOverlayPathReported = '' then
+        LogOverlayPath('session ready', Paths)
+      else
+        LogOverlayPath('path changed', Paths);
+      FOverlayPathReported := Description;
     end;
-    for Line in Paths do
-      if Trim(Line) <> '' then
-        Log(llInfo, 'Private network path (' + AWhen + '): ' + Trim(Line));
-  finally
-    Paths.Free;
+  end
+  else if (FOverlayPathReported = '') and
+    (NowTick >= FOverlayPathSettleDeadlineTick) then
+  begin
+    { Half a minute of a session running over something ICE will not name.
+      Written down once, said to be what it is, and not asked about again -
+      the closing line will say the same thing more usefully. }
+    FOverlayPathReported := OverlayPathsDescription(Paths);
+    LogOverlayPath('session ready, path not settled', Paths);
   end;
+end;
+
+{ What the session ran over, written at its end.
+
+  The most recent reading is preferred, and the last settled one is used when
+  that one is not. Which matters, because stopping the transport takes several
+  seconds and the assisted machine's ephemeral peer leaves the account in
+  them: what is there to be read at the end is often a peer back in
+  `Connecting` with its counters at zero, which is how three of the first four
+  sessions to carry this line reported having transferred nothing at all.
+
+  Every line here says when its reading was taken. None of them is live -
+  they all come from the background sampler - and a figure that looks like the
+  last word on a session should say how far short of the end it stops. }
+procedure TLetsAssistMainForm.ReportOverlayPathAtEnd;
+var
+  Paths: string;
+  Taken: TDateTime;
+begin
+  if not Assigned(FOverlay) then
+    Exit;
+  Paths := Trim(FOverlay.PeerPaths(Taken));
+  if OverlayPathsHaveSettled(Paths) then
+  begin
+    LogOverlayPath('session end, read at ' +
+      FormatDateTime('hh:nn:ss', Taken), Paths);
+    Exit;
+  end;
+  if FOverlayPathSettled <> '' then
+  begin
+    LogOverlayPath('session end, last settled at ' + FOverlayPathSettledAt,
+      FOverlayPathSettled);
+    Exit;
+  end;
+  if Paths = '' then
+    Log(llInfo, 'Private network path (session end): no peer to report')
+  else
+    LogOverlayPath('session end, path never settled', Paths);
 end;
 
 { A private network with nobody on it.
