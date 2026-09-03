@@ -50,6 +50,20 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-08-25 | 0.3.43 | Failed | Durable repaint retained the assisted-screen I-beam, but its XOR-derived white color made it invisible over Notepad's white background; arrow and hand remained visible |
 | 2026-08-25 | 0.3.44 | Passed | High-contrast I-beam remained visible on both peers with light and dark themes; arrow, hand, and all other exercised cursor shapes remained correct |
 | 2026-08-27 | 0.3.53 | Failed | Dedicated window and video opened, but test mode did not request control automatically and the 2304x1440 source was reduced to 1152x720 at 2 Mbit/s, visibly degrading a large remote view |
+| 2026-09-02 | 0.3.144 | Passed with diagnostic issue | Both peers joined the NetBird overlay in userspace mode and met by overlay address through the loopback relay; the version announced on the wire had drifted from the ALPN |
+| 2026-09-02 | 0.3.146 | Passed | Ephemeral session key minted from the personal access token between the password and the session, restrictive groups and one-way policy created, key withdrawn at the end |
+| 2026-09-02 | 0.3.148 | Passed | Private network taken down at session end and the ephemeral peer removed from the account, with NetBird's account-wide Default rule still enabled |
+| 2026-09-02 | 0.3.148 | Passed | The same session with the Default rule disabled, carried by the one-way `letsassist` policy alone |
+| 2026-09-02 | 0.3.152 | Passed | Direct-or-relayed reporting: `path=direct candidates=host/host` on one network, with the relay connected and unused |
+| 2026-09-02 | 0.3.153 | Passed | Assisted machine on a cellular connection: direct through carrier address translation, `host/srflx` and `srflx/prflx`, with bitrate falling 8 Mbit/s to 2 Mbit/s while the frame rate rose |
+| 2026-09-02 | 0.3.155 | Passed | The assisted machine's log transmitted over the session and written on the technician's machine, backfill included |
+| 2026-09-02 | 0.3.156 | Passed with diagnostic issue | Merged file produced in measured clock order, but taken before the teardown and so missing this machine's own last four lines |
+| 2026-09-02 | 0.3.158 | Passed with two diagnostic issues | Dark scheme and merged file correct; the file showed one of this machine's own lines out of order and a second and a half of the assisted machine's last words still missing |
+| 2026-09-02 | 0.3.160 | Failed | No merged file and no reason for it: reading this machine's own log collided with its own logger and the sharing violation was swallowed by an empty except block |
+| 2026-09-02 | 0.3.161 | Inconclusive | Session ended mid-teardown while this repository was being built and tested on the same machine, contending for the same listening port; no merged file and no reason. Environmental, not a defect |
+| 2026-09-02 | 0.3.162 | Passed | Complete log-sharing and merge chain on an untouched machine: merged file written, zero out-of-order lines, entry marker present, shutdown safety net correct |
+| 2026-09-03 | 0.3.163 | Passed with two diagnostic issues | Path reported only once settled and the closing line carrying real counters; but forty-two redundant `path changed` lines, and a 1406 ms interface stall exposed at the first reading |
+| 2026-09-03 | 0.3.164 | Passed | Interface stall 125 ms and display queue 47 ms, no redundant path lines, merged file 128+85 lines with zero out-of-order lines, session keys withdrawn, no exception on either peer |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -291,3 +305,108 @@ detects slow hardware calls over a moving window, disables the two-second unchan
 reduces redundant assistant-side bitmap allocation and copying. Automated tests cover nonblocking
 submission, bounded stale-frame replacement, complete drain, moving-window fallback, and preservation
 of explicit recovery refresh. A physical Windows 10/11 peer test remains required.
+
+## A gap, and what closes it
+
+Nothing was recorded here between `0.3.55` and `0.3.144`. Roughly ninety versions were built in that
+stretch, between 27 August and 2 September 2026, and physical peer tests were run against many of
+them - the rendezvous, the nine-digit identity assigned by it, the dedicated session window, proving
+the password before an address is given out. Their outcomes were reported in conversation and are
+recoverable only from the commits that followed them. They are not reconstructed here: a row invented
+after the fact is worse than an admitted gap, because it cannot be told apart from one that was
+observed.
+
+The rows from `0.3.144` onward were written from the session logs themselves and, from `0.3.152`, from
+the merged file the session produces.
+
+## The private network
+
+`0.3.144` was the first session in which two machines met over the overlay rather than over the local
+network. Both joined in userspace mode - which needs no TUN device and no administrator rights, and is
+the only mode in which NetBird's embedded client offers a socket at all - and MsQuic reached the other
+peer through the loopback relay in front of it. The fallback to the local address was exercised in the
+same stretch and remains what happens when a machine cannot join, when the other offers no overlay
+address, or after thirty seconds.
+
+Log review of that session found what the session itself could not: the version announced on the wire
+said `0.3.143` while the ALPN said `0.3.144`. The ALPN is what has to match and it did, so nothing
+failed - but the field a person reads when diagnosing a mismatched pair was wrong. `0.3.145` made the
+two forms check each other in `ProtocolTests`.
+
+`0.3.146` moved the minting of a session key between proving the password and opening the session, so
+that a personal access token never leaves the technician's machine and a setup key exists only for the
+session that needs it. `0.3.148` took the network down at the end of a session and confirmed that
+NetBird removes the ephemeral peer once it goes away.
+
+That same version corrected a policy written the wrong way round: it allowed the assisted machine to
+reach the technician, and the session is opened in the other direction. It had never failed, because
+the account-wide `Default` rule NetBird installs in every new account was allowing everything. The
+retest with `Default` disabled is the row that proves the one-way policy carries a session on its own -
+NetBird's userspace filter keeps connection state, so the returning video needs no rule of its own.
+
+## Direct or relayed, and the first session that needed the overlay
+
+`0.3.152` added the line that says which way the two machines met, and `0.3.153` corrected it to print
+a relay address only when the relay is carrying something rather than standing by.
+
+The `0.3.153` session was the first with the assisted machine on a cellular connection. It went
+direct through carrier address translation - `host/srflx` seen from the technician, `srflx/prflx` seen
+from the assisted machine - and it was also the first session in which falling back to the local
+network would have saved nothing: the address the assisted machine would have offered was `172.20.10.3`,
+the subnet a telephone hands out, reachable from nowhere else. The congestion controller reduced the
+target from 8 Mbit/s to 2 Mbit/s in five steps while the decoded frame rate rose from 4.3 to 14.6 FPS,
+which is the trade the design asks for, made for the first time against a link that genuinely could
+not keep up.
+
+`path=relayed` has still never been observed on a settled path. The fallback to NetBird's relay is
+written and has never run.
+
+## One file for a session
+
+`0.3.154` to `0.3.162` built the transmission of the assisted machine's log to the technician and the
+merging of the two into one file. Four of those versions were corrected by reading the file the
+feature produces, which is the pattern worth recording:
+
+- `0.3.156` measured the clock offset rather than assuming one. Sorted by the timestamps as written,
+  the `0.3.155` session had a credential arriving 1.25 seconds before it was sent, which is worse than
+  no file at all because it is believable.
+- `0.3.157` moved the merge after the teardown. The `0.3.156` file ended on `Connection closed` and
+  omitted this machine's own summary, path, relay counters and key withdrawal.
+- `0.3.159` fixed two faults the `0.3.158` file made visible: the file logger read the clock before
+  taking its lock, so two threads could reach the file in an order the dates contradicted; and the
+  closing flush was queued through the window and ran after the teardown.
+- `0.3.161` fixed the silence of `0.3.160`. `TStringList.LoadFromFile` opens with `fmShareDenyWrite`
+  and this application's own logger holds that file open for writing many times a second; the read
+  raised, and an empty `except` block swallowed it. Reproduced with a probe before it was changed.
+
+The `0.3.161` session produced no merged file either, and that one was not the code: its log stops
+mid-teardown, and the tail of it was running while this repository was being built and tested on the
+same machine, which starts and stops its own copy of the application and contends for the same
+listening port. `0.3.162` was run on an untouched machine and was faultless.
+
+## What the path line was reading
+
+`0.3.163` and `0.3.164` corrected the two moments at which the overlay path was read.
+
+The reading at session ready caught the state before ICE had finished, because NetBird carries a peer
+over its relay while it attempts the hole punch: the only `path=relayed` this project had ever recorded
+came from that, on a session whose own closing line said direct. The reading at teardown caught the
+state after the assisted machine's ephemeral peer had left the account, and reported a session that had
+carried nothing at all.
+
+The `0.3.163` session proved both corrections and exposed two further faults. Forty-two identical
+`path changed` lines, because the comparison included the byte counters. And a 1406 ms stall of the
+user interface, against 297 ms in `0.3.160`: the reading is a call into the embedded client, it was
+being made on the drawing thread, and its first call after a join is far slower than the rest. It had
+been the largest interface stall in every session since `0.3.152` with nobody looking at where it came
+from.
+
+`0.3.164` moved the reading to a background sampler and compared only what describes the path. The
+interface stall fell to 125 ms and the maximum display queue from 1234 ms to 47 ms - the display
+latency had been the drawing thread being stopped, not the video - and no redundant path line was
+written. Both peers ran Windows 11 build 26200 with Schannel and Windows 10 22H2 build 19045 with
+OpenSSL, so both certificate branches were exercised.
+
+Not yet exercised: the fall back to the last settled reading at the end of a session, because both
+sessions still had a good one; a genuinely relayed path; and two peers both behind carrier address
+translation.

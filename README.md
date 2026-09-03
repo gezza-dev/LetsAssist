@@ -39,12 +39,22 @@ The main window has two pages and one of them is up at a time. The home page car
 needs and nothing else: this machine's number and password on the left under **Receive**, a field for
 the other machine's number or address on the right under **Connect to**, and a status line along the
 bottom that says what the application is doing. The **Settings** button in the header turns into
-**Back** and opens the second page, which has a network page for the NetBird credentials and a
-diagnostics page. The controls that were once on the main window - the listening port, the monitor
-list, the video profile, the manual capture and key-frame commands, the log - moved to that
-diagnostics page rather than being rebuilt, and are for development. Settings are a page and not a
-window of their own, because a window has to be placed, raised and closed, and while it was up there
-were two LetsAssist windows on screen for somebody who had opened one.
+**Back** and opens the second page, which has three of its own: a general page, a network page for the
+NetBird credentials, and diagnostics. The general page carries the choices a person makes - which
+screen to share, how much of the connection to spend on the picture, and, while this is being built,
+whether to answer for the assisted user - and is where Settings opens. Diagnostics holds the log and
+nothing else. The remaining controls that were once on the main window are hidden rather than removed,
+because code still reads and drives them. Settings are a page and not a window of their own, because a
+window has to be placed, raised and closed, and while it was up there were two LetsAssist windows on
+screen for somebody who had opened one.
+
+The window is painted in a dark scheme from one unit, `LetsAssistTheme`. Windows draws a themed
+button, a check box's own caption and a drop-down list itself and ignores the colour it is given: the
+caption is a label beside the box now and the drop-down is owner-drawn, but the buttons keep the shade
+the system paints them.
+
+Every string the interface shows is a `resourcestring` in one unit, extracted to a `.po` through
+`rstconv`. The interface is English only until resource files for other languages exist.
 
 The receiver area has explicit **Copy ID** and **Copy password** actions. A copied temporary password
 is cleared from the active Windows clipboard after 60 seconds only if both its Unicode text and Windows
@@ -117,6 +127,7 @@ Implemented protocol messages:
 - `REMOTE_CURSOR_STATE`
 - `VIDEO_KEYFRAME_REQUEST`
 - `VIDEO_RECEIVER_FEEDBACK`
+- `LOG_LINES`
 
 Static desktop frames are filtered before encoding and QUIC backpressure. A byte-exact comparison
 avoids spending bandwidth on unchanged GDI captures. Version `0.3.55` removed the former periodic
@@ -305,8 +316,18 @@ Rendezvous envelopes, which travel over the control plane rather than over QUIC:
 - `address` (the local address)
 - `overlay` (the address on the private network)
 
-Not implemented in `0.3.148`: H.265/HEVC negotiation, audio, file transfer, unattended access,
+Not implemented in `0.3.164`: H.265/HEVC negotiation, audio, file transfer, unattended access,
 Tailscale, or public releases.
+
+A session leaves one file rather than two. The assisted machine sends its own log to the technician
+over `LOG_LINES`, one batch a second, bounded at eight kilobytes and carried on the authenticated
+control stream rather than in a datagram, because a lost diagnostic line is worse than a late one.
+The share is a bounded ring kept from launch, so the part of a session that happened before the
+session existed is sent as the first batches; nothing leaves the machine until a session is ready and
+consent has been given. At the end the technician writes `LetsAssist-merged-<when>.log` beside the
+executable, each line tagged `[ASSISTANT]` or `[ASSISTED]` and ordered by a clock offset measured from
+the batches themselves rather than assumed. The header of that file says what was done to it. `DEBUG`
+is not shared, and nothing shared carries a password, an address, clipboard content or pixels.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized selected-monitor pointer events, wheel/buttons, and a bounded HID keyboard subset.
@@ -334,8 +355,8 @@ assistant start independent monotonic session clocks, and repeated cleanup calls
 empty summary. These values remain local diagnostics and are not sent to the peer.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.153 architecture](docs/architecture-0.3.153.md), the
-[0.3.151 wire protocol](docs/protocol-0.3.151.md), and the
+[0.3.164 architecture](docs/architecture-0.3.164.md), the
+[0.3.164 wire protocol](docs/protocol-0.3.164.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
 
 The official language of this project is American English. Documentation, identifiers, comments, and
