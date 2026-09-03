@@ -2378,9 +2378,14 @@ begin
   { Said on the way in, not only on the way out.
 
     The 0.3.161 session produced no merged file and none of the reasons below
-    either, which left nothing to tell whether this was reached at all - and
-    the answer turned out to be about the machine rather than the code. One
-    line here would have settled it in a moment. }
+    either, which left nothing to tell whether this was reached at all. One
+    line here would have settled it in a moment.
+
+    That session was put down to the machine being busy with a build at the
+    time. Some of it was; the `Screen video failed` in it was not, and was the
+    aborted-send race this version corrects. An explanation that covers part
+    of the evidence is worth recording as such, because the next reader will
+    otherwise stop looking where it stopped. }
   Log(llInfo, 'Merging the two session logs');
   if not Assigned(FPeerLines) then
   begin

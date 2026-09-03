@@ -933,6 +933,12 @@ begin
       LeaveCriticalSection(FLock);
     end;
     Dispose(SendContext);
+    { Told apart from a fault. When a session ends, the peer's shutdown and
+      this send race, and the send losing that race is how an ordinary
+      disconnection came to be recorded as `Screen video failed`. }
+    if QuicStatusMeansStreamIsGone(Status) then
+      raise ETransportStreamGone.CreateFmt(
+        'Video stream closed while sending: 0x%.8x', [Status]);
     raise EMsQuic.CreateFmt('Video StreamSend failed: 0x%.8x', [Status]);
   end;
   EnterCriticalSection(FLock);
@@ -1170,6 +1176,14 @@ begin
       LeaveCriticalSection(FLock);
     end;
     Dispose(SendContext);
+    { A stream that has gone must not put the transport into tsFailed. The
+      state is what the rest of the application reads to decide whether
+      something went wrong, and a session closing normally is not that: the
+      shutdown that refused this send is already on its way through the
+      connection's own events, carrying the true reason with it. }
+    if QuicStatusMeansStreamIsGone(Status) then
+      raise ETransportStreamGone.CreateFmt(
+        'Stream closed while sending: 0x%.8x', [Status]);
     SetState(tsFailed, Format('StreamSend failed: 0x%.8x', [Status]));
     raise EMsQuic.CreateFmt('StreamSend failed: 0x%.8x', [Status]);
   end;

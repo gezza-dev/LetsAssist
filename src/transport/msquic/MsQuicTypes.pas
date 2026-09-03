@@ -17,6 +17,19 @@ const
     complete, which is the honest answer to give MsQuic when the application
     is in an unknown state. }
   QUIC_STATUS_INTERNAL_ERROR = $80410003;
+  { E_ABORT, which is what MsQuic returns on Windows for
+    QUIC_STATUS_ABORTED - the stream or the connection it belongs to is
+    already going away. Taken from msquic_winuser.h in the 2.5.8 sources
+    rather than from memory. }
+  QUIC_STATUS_ABORTED = $80004004;
+  { ERROR_QUIC_CONNECTION_IDLE and ERROR_QUIC_CONNECTION_TIMEOUT, the two
+    other ways a send can be told that there is no longer a connection
+    underneath it. }
+  QUIC_STATUS_CONNECTION_IDLE = $80410004;
+  QUIC_STATUS_CONNECTION_TIMEOUT = $80410006;
+  { ERROR_QUIC_HANDSHAKE_FAILURE is deliberately not in that family: a
+    handshake that failed is a session that never started, which is a
+    different thing to report and a different thing to do about. }
 
   QUIC_EXECUTION_PROFILE_LOW_LATENCY = 0;
 
@@ -224,6 +237,23 @@ procedure QuicAddrSetPort(var AAddress: TQuicAddr; APort: Word);
 function QuicSucceeded(AStatus: TQuicStatus): Boolean;
 function QuicFailed(AStatus: TQuicStatus): Boolean;
 
+{ Whether a failed status means the stream is simply no longer there, rather
+  than that something went wrong.
+
+  The distinction is not pedantic and its absence cost three wrong diagnoses.
+  When a session ends, the peer's shutdown and this machine's next video send
+  race each other; when the shutdown wins, the send returns ABORTED and the
+  application had been treating that as a video fault. It then recorded
+  `Screen video failed` as the reason for the disconnection - twenty-two
+  milliseconds before `Peer initiated shutdown` arrived and said what had
+  really happened. Two ERROR lines and a false cause, on an ordinary
+  disconnection, in a log written to be believed.
+
+  A send that is refused because the stream is gone has nothing to recover:
+  the session is ending by the same event that refused it. What matters is
+  only that it is not reported as a fault of the video. }
+function QuicStatusMeansStreamIsGone(AStatus: TQuicStatus): Boolean;
+
 implementation
 
 function QuicAddrGetPort(const AAddress: TQuicAddr): Word;
@@ -249,6 +279,16 @@ end;
 function QuicFailed(AStatus: TQuicStatus): Boolean;
 begin
   Result := not QuicSucceeded(AStatus);
+end;
+
+function QuicStatusMeansStreamIsGone(AStatus: TQuicStatus): Boolean;
+begin
+  { A status that did not fail is not this, whatever its value. Asked first,
+    because SUCCESS and PENDING must never be read as an ending. }
+  Result := QuicFailed(AStatus) and
+    ((AStatus = QUIC_STATUS_ABORTED) or
+     (AStatus = QUIC_STATUS_CONNECTION_IDLE) or
+     (AStatus = QUIC_STATUS_CONNECTION_TIMEOUT));
 end;
 
 end.

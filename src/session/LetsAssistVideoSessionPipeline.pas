@@ -62,16 +62,27 @@ begin
   try
     FSession.SendVideo(AData);
   except
-    { Teardown reaches the two halves of the send path on different threads
+    { The transport saying so outright. This is the end of a session reaching
+      the send before the session's own state has caught up with it, and no
+      amount of asking the state can be quicker than the answer the send just
+      returned. }
+    on ETransportStreamGone do
+      ;
+    { And the same question asked of the state, for anything that arrives
+      without that answer attached.
+
+      Teardown reaches the two halves of the send path on different threads
       and in either order, so both have to be consulted. When the peer
       disconnects, the QUIC stream is torn down by the transport callback
       while the session is still ssReady, because the DISCONNECT control
       message has not been read yet; asking only whether the session can still
       send therefore reports a healthy session and turns a lost race into a
-      fatal error. A failure with the stream still open is genuine and stays
-      fatal. }
-    if FSession.CanSendVideo and not FSession.VideoSendClosed then
-      raise;
+      fatal error - which is exactly what it did, until the transport was
+      given a way to say it plainly. A failure with the stream still open is
+      genuine and stays fatal. }
+    on E: Exception do
+      if FSession.CanSendVideo and not FSession.VideoSendClosed then
+        raise;
   end;
 end;
 

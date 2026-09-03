@@ -9,6 +9,23 @@ uses
   SysUtils;
 
 type
+  { Raised where a send was refused because the stream is no longer there.
+
+    Named for what happened rather than for who said so, and declared here
+    rather than beside MsQuic, so that the layers above can tell an ending
+    apart from a fault without knowing which transport is underneath.
+
+    It exists because the state could not be asked fast enough. The send path
+    used to decide this by looking at the session - can it still send, is the
+    video stream closed - and when a peer disconnects, the QUIC stream is torn
+    down on one thread while the session is still `Ready` on another, because
+    the DISCONNECT message has not been read yet. The state said healthy, the
+    send said aborted, and the application recorded `Screen video failed` as
+    the reason for an ordinary disconnection - twenty-two milliseconds before
+    the true reason arrived. No state lookup can be fresher than the status
+    the transport just returned, which is why this carries it instead. }
+  ETransportStreamGone = class(Exception);
+
   TVideoTransportSendStatistics = record
     TimestampMilliseconds: QWord;
     PendingBytes: QWord;
