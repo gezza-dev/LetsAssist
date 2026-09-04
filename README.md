@@ -419,9 +419,15 @@ assistant start independent monotonic session clocks, and repeated cleanup calls
 empty summary. These values remain local diagnostics and are not sent to the peer.
 
 See [build and test instructions](docs/build-and-test.md), the
-[0.3.164 architecture](docs/architecture-0.3.164.md), the
+[0.3.184 architecture](docs/architecture-0.3.184.md), the
 [0.3.164 wire protocol](docs/protocol-0.3.164.md), and the
 [OPAQUE security notes](docs/security-opaque-prototype.md).
+
+The wire protocol snapshot stays at `0.3.164` because nothing on the wire has changed since. The one
+addition of the intervening range — a keystroke that travels as the character it produced rather than
+the position it came from — rides four bytes that were already reserved and checked as zero, so the
+message is the size it always was; it is described in
+[remote input foundation](docs/remote-input-foundation.md) rather than in a snapshot of its own.
 
 The official language of this project is American English. Documentation, identifiers, comments, and
 every string the interface shows are written in it, and nothing else is mixed in. Resource files

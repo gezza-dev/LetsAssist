@@ -64,6 +64,23 @@ addresses, keys, tokens, or other sensitive test data.
 | 2026-09-02 | 0.3.162 | Passed | Complete log-sharing and merge chain on an untouched machine: merged file written, zero out-of-order lines, entry marker present, shutdown safety net correct |
 | 2026-09-03 | 0.3.163 | Passed with two diagnostic issues | Path reported only once settled and the closing line carrying real counters; but forty-two redundant `path changed` lines, and a 1406 ms interface stall exposed at the first reading |
 | 2026-09-03 | 0.3.164 | Passed | Interface stall 125 ms and display queue 47 ms, no redundant path lines, merged file 128+85 lines with zero out-of-order lines, session keys withdrawn, no exception on either peer |
+| 2026-09-03 | 0.3.166 | Failed | Second monitor selectable but the selection did nothing: the combo was disabled while listening, so the choice was never read. Suspected inverted monitor order was not confirmed by the logs |
+| 2026-09-03 | 0.3.167 | Failed | Selecting monitor 2 still showed monitor 1: the choice was read at listen time only, so it applied one session late |
+| 2026-09-03 | 0.3.168 | Passed with one defect | Second-monitor switching and coordinate mapping both correct; keyboard still limited to `a`-`z` |
+| 2026-09-03 | 0.3.170 | Failed | First run on the secondary monitor correct. Unplugging the television mid-session showed the vanished screen briefly and then a black picture: capture fell back to GDI, which read the missing rectangle out of the desktop |
+| 2026-09-03 | 0.3.171 | Passed | Unplugging the screen during a session and before a new one now ends the session instead of sending an empty picture |
+| 2026-09-03 | 0.3.172 | Failed | Characters typed on the assistant did not match what appeared on the assisted machine: the hand-written key map was positional on an American keyboard only |
+| 2026-09-03 | 0.3.173 | Passed | Every key reached the assisted machine at the right position, with each machine's own layout deciding what it produced |
+| 2026-09-03 | 0.3.174 | Failed | Nothing could be typed at all, not even `a`-`z`: zeroing the key in the handler swallowed it and the character event never fired |
+| 2026-09-03 | 0.3.175 | Passed | Assisted US, assistant IT; each peer writes with its own layout. Ctrl+C, Ctrl+V, Return, Backspace, Tab, `@`, `#` and AltGr all correct |
+| 2026-09-04 | 0.3.176 | Passed with one defect | Screen unplugged mid-session produced exactly one `[ERROR]` line and the frame count, down from four identical lines; list rebuilt and listening again two seconds later. The build announced 0.3.175 on the wire: only the version text had been raised, not the three numbers the protocol carries |
+| 2026-09-04 | 0.3.178 | Passed | Logs relocated to `%LOCALAPPDATA%\LetsAssist`; `Logs\` held only the merged file, both working files were removed after the merge, and the merged file carried 25 assistant lines from before the session began |
+| 2026-09-04 | 0.3.179 | Passed | Continuous window dragging, windowed and full screen. Decode-queue overflows 4 to 0, admissible depth 24 and 15 when the decoder slowed, pending queue age nought in every sample, display queue maximum 47 ms to 32 |
+| 2026-09-04 | 0.3.180 | Passed with observations | One hitch on the first windowed drag, later attempts better. The new congestion instrumentation wrote nothing, which was its most useful result: the receiver reported no pressure at all and the bitrate reductions came from the sender's own encoder |
+| 2026-09-04 | 0.3.181 | Passed with observations | Hitches during dragging in both modes. The frame-size measurement was produced but did not reach the assistant and had to be copied by hand: 32 key frames, largest 274243 bytes, average 98930 against a 98304-byte budget |
+| 2026-09-04 | 0.3.182 | Passed | GOP size 600 accepted by both encoders. Key frames 32 to 8, dropped frames 24 to 13 without bursts, bitrate changes 7 to 3 settling at 5.3 Mbit/s, payload 75 MB in 150 s against 46 MB in 191 |
+| 2026-09-04 | 0.3.183 | Passed with one defect | Two runs with the roles swapped: no hitch at all when this machine encoded, which separates the encoder stalls from the software. The measurements still did not travel — the assistant hangs up and the assisted machine has 65 ms before the stream dies |
+| 2026-09-04 | 0.3.184 | Passed | Eleven measurement samples arrived in the merged log without anything copied by hand. They showed one key frame of 538426 bytes filling the send queue on its own and each of five costing a bitrate reduction |
 
 The first `0.3.0` peer video attempt reached `Ready`, but the assistant displayed no frame and the
 receiver's RDP display resolution changed during the attempt. Baseline `0.3.1` adds RDP-safe GDI
@@ -410,3 +427,46 @@ OpenSSL, so both certificate branches were exercised.
 Not yet exercised: the fall back to the last settled reading at the end of a session, because both
 sessions still had a good one; a genuinely relayed path; and two peers both behind carrier address
 translation.
+
+`0.3.166` to `0.3.171` were about the second monitor, and three of the five failed. The first failure
+was not what it looked like: the tester reported that the monitor order seemed inverted, and the logs
+showed nothing of the sort — the selection combo was simply disabled while the machine was listening,
+so the choice was never read. `0.3.167` read it only at listen time, so a choice made during a session
+applied to the next one. `0.3.168` fixed both. `0.3.170` then found the case nobody had tried:
+unplugging the television mid-session left the picture black rather than reporting anything, because
+capture fell back to GDI and GDI will read a rectangle that is on no screen. `0.3.171` refuses instead.
+
+`0.3.172` to `0.3.175` were the keyboard, and the sequence is worth keeping. `0.3.172` failed because
+widening the key map by hand — the obvious correction — assumed the OEM virtual keys were positional
+when Windows assigns them per layout. `0.3.173` passed by asking Windows instead. `0.3.174` then failed
+completely, with nothing typeable at all: consuming the key in the handler stopped the character event
+from ever firing. `0.3.175` passed with an American assisted machine and an Italian assistant, each
+writing with its own layout.
+
+`0.3.176` passed the fault it was built for and carried one of its own. The screen unplugged
+mid-session produced a single `[ERROR]` line where there had been four. But the build announced
+`0.3.175` on the wire: the version text had been raised and the three numbers the protocol carries had
+not. `ProtocolTests` exists to catch exactly that and did not, because the test scripts ran whatever
+executables were in the artifacts directory and nothing had rebuilt that one. Two green suites and a
+two-machine test went past a mismatch that a full rebuild found in seconds; `test.ps1` builds first now.
+
+`0.3.179` to `0.3.184` were one investigation into why the picture stutters while a window is dragged,
+and its shape is worth recording because three of its conclusions were wrong before they were right.
+The decode-queue ceiling was found by measurement and corrected; the congestion instrumentation added
+next produced no lines at all for a whole session, which was the answer — the receiver had never
+reported pressure, and what the telemetry calls "external" is the maximum of the receiver and the
+sender's own encoder, read as the receiver for three sessions. The frame-size measurement then gave the
+number the argument had lacked: a key frame that does not fit the queue deciding whether the next
+captured frame may be encoded. Controlling the key-frame cadence at `0.3.182` produced the clearest
+improvement of the sequence, and `0.3.184` showed what it left behind — fewer key frames, each large
+enough to cost a bitrate step on its own.
+
+`0.3.183` was run twice with the roles swapped, and that is the test that separated the software from
+the hardware: no hitch at all when this machine encoded. The assisted peer is a fanless MacBook running
+Windows under Bootcamp, and its hardware encoder stalls 359 to 547 ms on single frames in four
+independent sessions.
+
+Not yet exercised, and named rather than left implicit: the encoder stall has not been isolated on that
+machine, only correlated with it; the 200 to 250 ms interface gap when the video window is recreated
+has not been accounted for; and adaptive resolution has still never fired in any session, because it is
+gated behind two congestion levels that have been clear in every one of them.
