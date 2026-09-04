@@ -2442,6 +2442,7 @@ var
   Configured: Boolean;
   ChangeStatistics: TVideoChangeStatistics;
   Deadline: QWord;
+  DecodeOverflowRequests: QWord;
   DisplayedFrameCount: QWord;
   DurationMilliseconds: QWord;
   EncodingStatistics: TVideoEncodingStatistics;
@@ -2535,15 +2536,31 @@ begin
       DisplayedFrameCount := FRemoteSessionForm.VideoPresenterFramesPresented;
       PresenterReplacedCount := FRemoteSessionForm.VideoPresenterFramesReplaced;
     end;
+    { Both roads that ask the other machine for a key frame, named separately.
+
+      This said 'automatic key-frame requests' and counted only the stall
+      recovery controller. The decode queue asks by its own road, calling the
+      session directly, and was counted nowhere - so a session that logged
+      four overflow warnings, each one saying a key frame had been requested,
+      closed by reporting zero requests. Reading that log afterwards, the
+      obvious conclusion was that the requests were never sent. They were:
+      the other machine scheduled a fresh key frame within forty
+      milliseconds of each one. A summary that contradicts the lines above it
+      is worse than one that says nothing, because it is believed. }
+    DecodeOverflowRequests := 0;
+    if Assigned(FVideoAsyncDecoder) then
+      DecodeOverflowRequests := FVideoAsyncDecoder.Statistics.KeyFrameRequests;
     Log(llInfo, Format('Video session summary: duration %d ms, decoded %d, '
       + 'displayed %d, max display queue %d ms, stale decoder/presenter '
-      + 'replacements %d/%d, automatic key-frame requests %d',
+      + 'replacements %d/%d, key-frame requests: stall recovery %d, decode '
+      + 'overflow %d',
       [DurationMilliseconds, LatestFrameStatistics.FramesReceived,
       DisplayedFrameCount,
       LatestFrameStatistics.MaximumDisplayQueueLatencyMilliseconds,
       LatestFrameStatistics.FramesReplaced,
       PresenterReplacedCount,
-      RecoveryStatistics.AutomaticRequestsIssued]));
+      RecoveryStatistics.AutomaticRequestsIssued,
+      DecodeOverflowRequests]));
   end;
   if AGraceful and Configured and Assigned(FSession) and
     (FSessionState = ssReady) then

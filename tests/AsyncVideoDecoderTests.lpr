@@ -676,6 +676,168 @@ begin
   end;
 end;
 
+{ The other half of the queue-depth rule, and the half that ships.
+
+  TestQueueDepthFollowsDecodeCost above gives the decoder a hundred
+  milliseconds a frame, so the time budget divides down to the floor and
+  decides. That is the slow branch. On a machine with a hardware decoder the
+  cost rounds to zero or one millisecond, the budget divides up to more
+  packets than anybody would queue, and the ceiling decides instead - and the
+  ceiling was four, which the 0.3.178 session met four times in forty
+  seconds. No test looked at that branch, and every test in this file passed
+  an explicit depth, so the number that shipped was never exercised.
+
+  So this one builds the decoder the way the application does - no explicit
+  depth, the default - because the default is what was wrong and an explicit
+  one would hide it again. }
+procedure TestTheShippedQueueDepthAbsorbsABurst;
+var
+  Async: TAsyncVideoDecoder;
+  AsyncInterface: IVideoDecoder;
+  Index: Integer;
+  Inner: TRecordingDecoder;
+  InnerInterface: IVideoDecoder;
+  Packet: TEncodedVideoPacket;
+  Sink: TCountingFrameSink;
+  SinkInterface: IDecodedVideoFrameSink;
+  Statistics: TAsyncVideoDecoderStatistics;
+begin
+  Inner := TRecordingDecoder.Create;
+  InnerInterface := Inner;
+  { As fast as a decoder can be: the cost estimate settles at zero, which is
+    the case the old shortcut answered with the ceiling without ever
+    consulting the budget. }
+  Inner.BlockMilliseconds := 0;
+  Sink := TCountingFrameSink.Create;
+  SinkInterface := Sink;
+  { No depth argument. This is the constructor the application calls. }
+  Async := TAsyncVideoDecoder.Create(InnerInterface);
+  AsyncInterface := Async;
+  try
+    AsyncInterface.Configure(DefaultConfiguration);
+    for Index := 1 to 8 do
+    begin
+      Packet := MakePacket(Index * 40, Index = 1);
+      try
+        AsyncInterface.DecodePacket(Packet, SinkInterface);
+      finally
+        ClearEncodedVideoPacket(Packet);
+      end;
+      Sleep(20);
+    end;
+    Statistics := Async.Statistics;
+    Check(Statistics.SmoothedDecodeCallMilliseconds <= 1,
+      'The decoder was not fast enough for this test to mean anything');
+    { A floor rather than the exact number, because the number belongs to the
+      link and the frame rate rather than to this file. Sixteen is the
+      smallest depth that absorbs the bursts the 0.3.178 session recorded;
+      four, which is what shipped, did not. }
+    Check(Statistics.AdmissibleQueuedCommands >= 16,
+      Format('A decoder costing %d ms a frame is allowed only %d queued ' +
+        'packets, which is too few to absorb an arrival burst',
+        [Statistics.SmoothedDecodeCallMilliseconds,
+        Statistics.AdmissibleQueuedCommands]));
+    { And nothing was thrown away, which is the point of the whole change:
+      eight packets through the shipped queue is not an overflow. }
+    Check(Statistics.PacketsDroppedOnOverflow = 0,
+      'A queue with room to spare discarded its backlog');
+    Check(Statistics.KeyFrameRequests = 0,
+      'A queue with room to spare asked for a key frame');
+  finally
+    AsyncInterface := nil;
+    Async := nil;
+    SinkInterface := nil;
+    InnerInterface := nil;
+  end;
+end;
+
+{ A key frame arriving into a full queue is admitted and asks for nothing.
+
+  It used to meet the same test as any other packet: the backlog went, the
+  reference chain was declared broken, and a key frame was requested - while
+  the key frame that answers it was in hand. The flag cleared on the next
+  line so nothing broke, and the cost was invisible here and expensive on the
+  other machine, which encodes another full-resolution IDR and sends it into
+  the link that is the reason the queue filled. }
+procedure TestKeyFrameIsAdmittedIntoAFullQueue;
+var
+  Async: TAsyncVideoDecoder;
+  AsyncInterface: IVideoDecoder;
+  Index: Integer;
+  Inner: TRecordingDecoder;
+  InnerInterface: IVideoDecoder;
+  Packet: TEncodedVideoPacket;
+  Sink: TCountingFrameSink;
+  SinkInterface: IDecodedVideoFrameSink;
+  Statistics: TAsyncVideoDecoderStatistics;
+begin
+  Inner := TRecordingDecoder.Create;
+  InnerInterface := Inner;
+  Inner.BlockMilliseconds := 120;
+  Sink := TCountingFrameSink.Create;
+  SinkInterface := Sink;
+  Async := TAsyncVideoDecoder.Create(InnerInterface, 2);
+  AsyncInterface := Async;
+  try
+    AsyncInterface.Configure(DefaultConfiguration);
+    { One key frame, given long enough to be taken off the queue and hold the
+      worker. The chain is whole from here on, which is what makes the rest
+      of this test mean anything: an overflow while already awaiting a key
+      frame asks for nothing in either version, so it would prove nothing. }
+    Packet := MakePacket(40, True);
+    try
+      AsyncInterface.DecodePacket(Packet, SinkInterface);
+    finally
+      ClearEncodedVideoPacket(Packet);
+    end;
+    Sleep(40);
+    Check(not Async.AwaitingKeyFrame,
+      'The reference chain was broken before the test began');
+
+    { Two delta frames fill the queue to its depth without overflowing it. }
+    for Index := 1 to 2 do
+    begin
+      Packet := MakePacket(100 + Index * 40, False);
+      try
+        AsyncInterface.DecodePacket(Packet, SinkInterface);
+      finally
+        ClearEncodedVideoPacket(Packet);
+      end;
+    end;
+    Statistics := Async.Statistics;
+    Check(Statistics.KeyFrameRequests = 0,
+      'Filling the queue without exceeding it asked for a key frame');
+
+    { And now a key frame arrives with no room for it. The backlog goes -
+      those two frames are lost and counted - but nothing is requested,
+      because what would answer the request is the packet in hand. }
+    Packet := MakePacket(2000, True);
+    try
+      AsyncInterface.DecodePacket(Packet, SinkInterface);
+    finally
+      ClearEncodedVideoPacket(Packet);
+    end;
+    Statistics := Async.Statistics;
+    Check(Statistics.KeyFrameRequests = 0,
+      Format('A key frame arriving into a full queue asked for another one ' +
+        '(%d requests)', [Statistics.KeyFrameRequests]));
+    Check(Statistics.PacketsDroppedOnOverflow = 2,
+      Format('The displaced backlog was counted as %d lost packets rather ' +
+        'than 2', [Statistics.PacketsDroppedOnOverflow]));
+    Check(not Async.AwaitingKeyFrame,
+      'A key frame that was in hand left the chain marked broken');
+
+    { It was taken, not refused. }
+    WaitForDecodedCount(Inner, 2,
+      'The key frame admitted into the full queue was never decoded');
+  finally
+    AsyncInterface := nil;
+    Async := nil;
+    SinkInterface := nil;
+    InnerInterface := nil;
+  end;
+end;
+
 begin
   try
     TestDecodeDoesNotBlockCaller;
@@ -687,6 +849,8 @@ begin
     TestDrainFlushesQueue;
     TestQueueAgeHighWaterSurvivesBetweenSamples;
     TestQueueDepthFollowsDecodeCost;
+    TestTheShippedQueueDepthAbsorbsABurst;
+    TestKeyFrameIsAdmittedIntoAFullQueue;
     WriteLn('LetsAssist asynchronous video decoder tests: OK');
   except
     on E: Exception do

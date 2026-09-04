@@ -88,6 +88,9 @@ type
     FWorkerBusy: Boolean;
     procedure CheckWorkerError;
     procedure ClearQueue;
+    { Caller must hold FLock. }
+    procedure DiscardBacklog;
+    { Caller must hold FLock. }
     procedure DiscardBacklogAndAwaitKeyFrame;
     function DequeueCommand(out ACommand: TAsyncVideoDecoderCommand): Boolean;
     procedure EnqueueCommand(const ACommand: TAsyncVideoDecoderCommand;
@@ -102,8 +105,15 @@ type
     procedure WaitUntilIdle;
     procedure WorkerExecute;
   public
+    { The ceiling on queued packets, and the byte budget beside it. The first
+      bounds how far the picture may fall behind, the second bounds memory,
+      and neither is the working limit - that is the time budget in
+      AdmissibleQueuedCommands. Twenty-four is about a second of frames and
+      about 2.7 MB of the four allowed at the resolutions this carries; it
+      was four, which made the time budget unreachable and cost a broken
+      reference chain on every arrival burst. }
     constructor Create(const ADecoder: IVideoDecoder;
-      AMaximumQueuedCommands: Cardinal = 4;
+      AMaximumQueuedCommands: Cardinal = 24;
       AMaximumQueuedBytes: QWord = 4 * 1024 * 1024);
     destructor Destroy; override;
     function DecoderName: string;
@@ -234,12 +244,33 @@ begin
   end;
 end;
 
-{ Caller must hold FLock. }
+{ How many packets may wait, from how long they will take to decode.
+
+  The ceiling is what decides whenever the decoder is fast, and that is worth
+  saying plainly because it was four and it made this whole calculation
+  ornamental. A hardware decoder reports nought or one millisecond a frame, so
+  the budget divides up to more packets than anyone would queue and the
+  ceiling answers instead: the queue absorbed about twelve milliseconds of
+  arrival burst rather than the two hundred and fifty it is sized for, and a
+  burst of five packets broke the reference chain. The 0.3.178 session did
+  that four times in forty seconds, and each recovery cost an IDR at
+  2304x1440 on a link the sender was already halving.
+
+  A cost of zero is now treated as one millisecond instead of short-circuiting
+  to the ceiling. That changes no answer - 250 divided by 1 exceeds any
+  sensible ceiling and clamps to it anyway - and is written this way because
+  the special case invited the reading that it was the fault. It was not: the
+  fault was the ceiling, on both paths alike.
+
+  Caller must hold FLock. }
 function TAsyncVideoDecoder.AdmissibleQueuedCommands: Cardinal;
+var
+  Cost: Cardinal;
 begin
-  if FSmoothedDecodeCallMilliseconds = 0 then
-    Exit(FMaximumQueuedCommands);
-  Result := DECODE_QUEUE_BUDGET_MS div FSmoothedDecodeCallMilliseconds;
+  Cost := FSmoothedDecodeCallMilliseconds;
+  if Cost = 0 then
+    Cost := 1;
+  Result := DECODE_QUEUE_BUDGET_MS div Cost;
   if Result < DECODE_QUEUE_MINIMUM_COMMANDS then
     Result := DECODE_QUEUE_MINIMUM_COMMANDS;
   if Result > FMaximumQueuedCommands then
@@ -257,7 +288,13 @@ begin
 end;
 
 { Caller must hold FLock. }
-procedure TAsyncVideoDecoder.DiscardBacklogAndAwaitKeyFrame;
+{ Throws the queued packets away and counts them as lost. Says nothing about
+  what should happen next, which is the caller's business: a backlog dropped
+  to make room for a key frame needs no recovery, and one dropped for any
+  other reason needs exactly that.
+
+  Caller must hold FLock. }
+procedure TAsyncVideoDecoder.DiscardBacklog;
 var
   Command: PAsyncVideoDecoderCommand;
   Index: Integer;
@@ -277,6 +314,12 @@ begin
     Dispose(Command);
     FCommands.Delete(Index);
   end;
+end;
+
+{ Caller must hold FLock. }
+procedure TAsyncVideoDecoder.DiscardBacklogAndAwaitKeyFrame;
+begin
+  DiscardBacklog;
   if not FAwaitingKeyFrame then
   begin
     FAwaitingKeyFrame := True;
@@ -562,7 +605,26 @@ begin
     Overflow := (Cardinal(FCommands.Count) >= AdmissibleQueuedCommands) or
       (FQueuedBytes + QWord(Length(APacket.Data)) > FMaximumQueuedBytes);
     if Overflow then
-      DiscardBacklogAndAwaitKeyFrame;
+    begin
+      { A key frame is never refused, and never asks for another one.
+
+        It used to meet the same test as any other packet, so one arriving
+        into a full queue discarded the backlog and requested a key frame -
+        while holding the key frame that answers the request. Nothing broke,
+        because the frame in hand cleared the flag on the next line; what it
+        cost was a request to the other machine, which answers by encoding
+        another IDR at full resolution and sending it into the link that is
+        already the reason the queue filled.
+
+        The backlog still goes, and the packets in it are still counted as
+        lost, because they are. What does not follow is the request: the
+        frame about to be decoded depends on none of them, so there is
+        nothing left to recover. }
+      if vpfKeyFrame in APacket.Flags then
+        DiscardBacklog
+      else
+        DiscardBacklogAndAwaitKeyFrame;
+    end;
   finally
     LeaveCriticalSection(FLock);
   end;
