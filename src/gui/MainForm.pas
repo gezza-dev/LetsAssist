@@ -465,6 +465,14 @@ type
     FVideoLastReceiverCongestionReason: TVideoReceiverCongestionReason;
     FVideoReceiverCongestionReasonCounts:
       array[TVideoReceiverCongestionReason] of QWord;
+    { Key frames counted at the previous sample, so the periodic line can say
+      how many arrived in between and they can be lined up against the drops
+      reported in the line above it. }
+    FVideoLastKeyFramesProduced: QWord;
+    { The pressure tally as it was last written. It changes rarely, so it
+      goes out when it changes rather than every five seconds repeating
+      itself. }
+    FVideoReasonTallyLogged: string;
     FVideoLastSenderCongestionLevel: TVideoCongestionLevel;
     FNextVideoFlowTelemetryTick: QWord;
     FVideoSubmissionLogged: Boolean;
@@ -576,6 +584,11 @@ type
     procedure SendPendingLogLines;
     procedure FlushPendingLogLines;
     procedure NoteReceiverCongestion(const AFeedback: TVideoReceiverFeedback);
+    { The two measurements, written with the rest of the periodic telemetry
+      because that is what reaches the other machine. }
+    procedure LogVideoMeasurements(
+      const AEncoding: TVideoEncodingStatistics;
+      const ABackpressure: TVideoBackpressureStatistics);
     procedure WriteMergedLog;
     procedure DiscardWorkingLogs;
     procedure SweepOldMergedLogs;
@@ -2331,6 +2344,8 @@ begin
     FVideoLastCpuPercentTenths := 0;
     FVideoLastReceiverCongestionLevel := vclClear;
     FVideoLastReceiverCongestionReason := vrcrClear;
+    FVideoLastKeyFramesProduced := 0;
+    FVideoReasonTallyLogged := '';
     FillChar(FVideoReceiverCongestionReasonCounts,
       SizeOf(FVideoReceiverCongestionReasonCounts), 0);
     FVideoLastSenderCongestionLevel := vclClear;
@@ -2465,8 +2480,6 @@ var
   LatestFrameStatistics: TLatestVideoFrameStatistics;
   LatestEncoderStatistics: TLatestFrameVideoEncoderStatistics;
   PresenterReplacedCount: QWord;
-  Reason: TVideoReceiverCongestionReason;
-  Reasons: string;
   RecoveryStatistics: TVideoRecoveryStatistics;
   Statistics: TCaptureWorkerStatistics;
 begin
@@ -2536,45 +2549,6 @@ begin
         EncodingStatistics.KeyFrameRequests,
         EncodingStatistics.DynamicKeyFrames,
         EncodingStatistics.KeyFrameReconfigurations]));
-      { Which rules said the other machine was struggling, and how often each.
-
-        The bitrate comes down on receiver pressure, and this session's
-        pressure is the sum of these. A tally where one rule speaks for nearly
-        every sample says a threshold is deciding the picture quality of the
-        whole session on its own, which is worth knowing before anybody argues
-        about the number in it. }
-      Reasons := '';
-      for Reason := Low(TVideoReceiverCongestionReason) to
-        High(TVideoReceiverCongestionReason) do
-        if FVideoReceiverCongestionReasonCounts[Reason] > 0 then
-        begin
-          if Reasons <> '' then
-            Reasons := Reasons + ', ';
-          Reasons := Reasons + VideoReceiverCongestionReasonName(Reason) +
-            ' ' + IntToStr(FVideoReceiverCongestionReasonCounts[Reason]);
-        end;
-      if Reasons <> '' then
-        Log(llInfo, 'Receiver pressure reported by: ' + Reasons);
-      { The measurement the drop budget was never held to.
-
-        Its floor exists to keep one large key frame admissible at a low
-        bitrate, and whether it does has been assumed rather than checked.
-        Both numbers are on one line, with the budget beside them, because
-        the comparison is the whole point and a reader should not have to go
-        and find the third figure somewhere else. }
-      Log(llInfo, Format('Encoded frame sizes: %d key frames, largest %d ' +
-        'bytes, average %d bytes; largest packet %d bytes. Backpressure: %d ' +
-        'frames dropped, longest run %d, most pending at a drop %d bytes, ' +
-        'budget %d bytes',
-        [EncodingStatistics.KeyFramesProduced,
-        EncodingStatistics.LargestKeyFrameBytes,
-        EncodingStatistics.KeyFrameBytesProduced div
-          QWord(Max(EncodingStatistics.KeyFramesProduced, 1)),
-        EncodingStatistics.LargestPacketBytes,
-        BackpressureStatistics.FramesDropped,
-        BackpressureStatistics.LongestDropRun,
-        BackpressureStatistics.MaximumPendingBytesAtDrop,
-        BackpressureStatistics.PendingBytesBudget]));
     end;
     FreeAndNil(FVideoCaptureWorker);
   end;
@@ -2689,6 +2663,8 @@ begin
   FVideoLastCpuPercentTenths := 0;
   FVideoLastReceiverCongestionLevel := vclClear;
   FVideoLastReceiverCongestionReason := vrcrClear;
+  FVideoLastKeyFramesProduced := 0;
+  FVideoReasonTallyLogged := '';
   FillChar(FVideoReceiverCongestionReasonCounts,
     SizeOf(FVideoReceiverCongestionReasonCounts), 0);
   FVideoLastSenderCongestionLevel := vclClear;
@@ -2765,6 +2741,16 @@ begin
 
     Nothing here touches the window: the queue of lines has a lock of its own,
     and sending is what this thread does anyway. }
+  { Nothing is written here beyond what is already queued.
+
+    Measurements were put here once, on the reasoning that a stream still
+    existed at this point. It does when this machine hangs up; it does not
+    when the other one does, and that is the ordinary case - the assistant
+    asked to disconnect at 17:13:50.723 and the connection was closed at
+    17:13:50.788. Sixty-five milliseconds, and the assisted machine learns
+    the session is ending in the same instant the stream dies. Whatever has
+    to reach the other end has to be said while the session is running, which
+    is where it is said now. }
   if (AState = ssDisconnecting) and (FSessionRole = urReceiver) then
     FlushPendingLogLines;
   UiEvent := TUiEvent.Create;
@@ -3049,6 +3035,79 @@ begin
     FVideoLastReceiverCongestionReason := Reason;
   end;
   FVideoLastReceiverCongestionLevel := Level;
+end;
+
+{ What the session is measuring, written with the periodic telemetry.
+
+  Twice these went out at the end of a session and twice they never arrived.
+  The first attempt put them at the close of the teardown, which on the
+  assisted machine runs after the connection has gone - the summary was
+  written 27 ms after `Idle: Connection closed`. The second moved them to the
+  disconnecting callback, on the reasoning that a stream still existed there.
+  It does when this machine hangs up. It does not when the other one does,
+  and the log of the attempt says so plainly: the assistant asked to
+  disconnect at 17:13:50.723 and the connection was closed at 17:13:50.788,
+  sixty-five milliseconds later. There is no moment at the end of a session
+  that can be relied on, because the end may not be ours to choose.
+
+  So they go with the telemetry, every five seconds, which arrives for the
+  same reason every other periodic line does: the session is still running.
+  The last one before a disconnect is at most five seconds short of final,
+  and these are cumulative counters, so that costs a few frames of a
+  thousands-strong count.
+
+  Two lines rather than one. The sizes and the drops move constantly and
+  belong in every sample; the pressure tally changes rarely, so it is written
+  when it changes and is absent altogether from a session where nothing ever
+  reported pressure - which is most of them, and is worth being able to see
+  at a glance. }
+procedure TLetsAssistMainForm.LogVideoMeasurements(
+  const AEncoding: TVideoEncodingStatistics;
+  const ABackpressure: TVideoBackpressureStatistics);
+var
+  KeyFramesSinceLastSample: QWord;
+  Reason: TVideoReceiverCongestionReason;
+  Tally: string;
+begin
+  KeyFramesSinceLastSample := 0;
+  if AEncoding.KeyFramesProduced >= FVideoLastKeyFramesProduced then
+    KeyFramesSinceLastSample := AEncoding.KeyFramesProduced -
+      FVideoLastKeyFramesProduced;
+  FVideoLastKeyFramesProduced := AEncoding.KeyFramesProduced;
+  { The budget sits on the same line as the sizes it judges, because the
+    comparison is the point and a reader should not have to go and find the
+    third number somewhere else. }
+  Log(llInfo, Format('Video frame sizes: %d key frames (%d since the last ' +
+    'sample), largest %d bytes, average %d; largest packet %d. ' +
+    'Backpressure: %d dropped, longest run %d, most pending at a drop %d ' +
+    'bytes, budget %d',
+    [AEncoding.KeyFramesProduced, KeyFramesSinceLastSample,
+    AEncoding.LargestKeyFrameBytes,
+    AEncoding.KeyFrameBytesProduced div
+      QWord(Max(AEncoding.KeyFramesProduced, 1)),
+    AEncoding.LargestPacketBytes,
+    ABackpressure.FramesDropped, ABackpressure.LongestDropRun,
+    ABackpressure.MaximumPendingBytesAtDrop,
+    ABackpressure.PendingBytesBudget]));
+
+  { Only the rules that actually fired. A count of the samples where nothing
+    tripped is the length of the session and says nothing about it. }
+  Tally := '';
+  for Reason := Low(TVideoReceiverCongestionReason) to
+    High(TVideoReceiverCongestionReason) do
+    if (Reason <> vrcrClear) and
+      (FVideoReceiverCongestionReasonCounts[Reason] > 0) then
+    begin
+      if Tally <> '' then
+        Tally := Tally + ', ';
+      Tally := Tally + VideoReceiverCongestionReasonName(Reason) + ' ' +
+        IntToStr(FVideoReceiverCongestionReasonCounts[Reason]);
+    end;
+  if (Tally <> '') and (Tally <> FVideoReasonTallyLogged) then
+  begin
+    Log(llInfo, 'Receiver pressure so far: ' + Tally);
+    FVideoReasonTallyLogged := Tally;
+  end;
 end;
 
 { The two working files, once a merged file holds what they held.
@@ -4231,6 +4290,7 @@ begin
         EncodingStatistics.DynamicBitrateChanges,
         EncodingStatistics.BitrateReconfigurations,
         BoolToStr(ChangeStatistics.ReceiverStarvedPacingActive, True)]));
+      LogVideoMeasurements(EncodingStatistics, BackpressureStatistics);
       if Assigned(FVideoBitrateController) then
       begin
         AdaptationStatistics := FVideoBitrateController.Statistics;
