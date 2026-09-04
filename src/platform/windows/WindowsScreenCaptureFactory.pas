@@ -220,18 +220,24 @@ end;
 
   Falling back to another screen instead was considered and refused: a person
   who chose to share one screen must never find a different one being shown
-  because a cable came loose. }
+  because a cable came loose.
+
+  Nothing is logged here, and the whole reason travels in the exception
+  instead. This used to say it and then raise, and the raise was reported
+  again by whoever ended the session - so one cable produced four identical
+  ERROR lines, two of them from here because the worker's recovery attempt
+  came straight back and asked again. A fault is worth exactly one line, and
+  the place that owns that line is the one that decides the session is over,
+  not the one that noticed. }
 procedure TWindowsScreenCaptureWithFallback.RefuseWhenTheScreenHasGone;
 begin
   if not FRegionKnown then
     Exit;
   if RegionIsOnAnAttachedScreen(FRegion) then
     Exit;
-  Note(llError, Format('The screen being captured (%dx%d at %d,%d) is no ' +
-    'longer attached; capture stopped rather than sending an empty picture',
-    [FRegion.Width, FRegion.Height, FRegion.Left, FRegion.Top]));
-  raise EScreenCaptureScreenGone.CreateFmt('The screen being captured ' +
-    '(%dx%d at %d,%d) is no longer attached',
+  raise EScreenCaptureScreenGone.CreateFmt('the screen being captured ' +
+    '(%dx%d at %d,%d) is no longer attached, so capture stopped rather ' +
+    'than sending an empty picture',
     [FRegion.Width, FRegion.Height, FRegion.Left, FRegion.Top]);
 end;
 

@@ -423,6 +423,12 @@ type
     FVideoFramer: IEncodedVideoPacketSink;
     FVideoFramerObject: TVideoPacketFramer;
     FVideoFirstFrameLogged: Boolean;
+    { Whether the reason this video session is ending has already been said.
+
+      Set by whoever saw the worker fail and is about to take the session
+      down, so that the tearing-down itself does not report the same fault a
+      second time. }
+    FVideoFailureReported: Boolean;
     FVideoNoOutputFallbackRequestTick: QWord;
     FVideoNoOutputFallbackRequested: Boolean;
     FVideoReceivePipeline: TSessionVideoReceivePipeline;
@@ -2392,6 +2398,7 @@ begin
       VIDEO_FLOW_TELEMETRY_INTERVAL_MS;
     ResetProcessResourceTelemetry;
     FVideoFirstFrameLogged := False;
+    FVideoFailureReported := False;
     FVideoNoOutputFallbackRequested := False;
     FVideoNoOutputFallbackRequestTick := 0;
     FVideoSubmissionLogged := False;
@@ -2409,6 +2416,7 @@ begin
     on E: Exception do
     begin
       Log(llError, 'Cannot start screen video: ' + E.Message);
+      FVideoFailureReported := True;
       StopVideoSession(False);
       if Assigned(FSession) and (FSessionState = ssReady) then
         FSession.Disconnect('Screen video startup failed');
@@ -2442,7 +2450,14 @@ begin
     Statistics := FVideoCaptureWorker.Statistics;
     if Assigned(FVideoEncodingPipeline) then
       Configured := FVideoEncodingPipeline.IsConfigured;
-    if Statistics.State = cwsFailed then
+    { A fault already reported is not reported again.
+
+      Whoever sees the worker fail logs the reason and then calls this to take
+      the session down, so this line said the same sentence, at the same
+      level, a moment later - and one unplugged screen looked like a cascade
+      of separate faults. What is still worth saying here is how far the
+      session got, which the failure line does not carry. }
+    if (Statistics.State = cwsFailed) and not FVideoFailureReported then
       Log(llError, 'Screen video worker failed: ' + Statistics.LastError)
     else
       Log(llInfo, Format('Screen video stopped after %d captured frames',
@@ -2591,6 +2606,7 @@ begin
   FVideoLastSenderCongestionLevel := vclClear;
   FNextVideoFlowTelemetryTick := 0;
   FVideoFirstFrameLogged := False;
+  FVideoFailureReported := False;
   FVideoNoOutputFallbackRequested := False;
   FVideoNoOutputFallbackRequestTick := 0;
   FVideoSubmissionLogged := False;
@@ -3606,6 +3622,7 @@ begin
     if VideoStatistics.State = cwsFailed then
     begin
       Log(llError, 'Screen video failed: ' + VideoStatistics.LastError);
+      FVideoFailureReported := True;
       StopVideoSession(False);
       if Assigned(FSession) and (FSessionState = ssReady) then
         FSession.Disconnect('Screen video failed');

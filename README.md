@@ -71,7 +71,12 @@ one attached monitor; capture, cursor coordinates, the local remote-pointer over
 remote mouse input remain aligned to that display, including monitors with negative desktop
 coordinates. It prefers the
 Windows Desktop Duplication API through a minimal Pascal D3D11/DXGI binding and falls back to GDI if
-initialization fails or frames remain unavailable. Remote Desktop sessions use GDI directly to avoid
+initialization fails or frames remain unavailable. One failure is not fallen back from: if the chosen
+rectangle is no longer the bounds of any attached screen, capture refuses rather than letting GDI read
+a vanished screen out of the desktop and return black. The session ends with one logged reason saying
+which screen went and what was decided; falling back to a different screen instead was considered and
+refused, because somebody who chose to share one screen must not find another one shared because a
+cable came loose. Remote Desktop sessions use GDI directly to avoid
 DXGI/RDP display-driver interactions. **Test local capture** runs an isolated two-second probe at a paced
 15 FPS, reports local metrics, and explicitly zeroes every BGRA frame.
 

@@ -465,6 +465,9 @@ var
   Attached: TCaptureRegion;
   Capture: IScreenCapture;
   Gone: TCaptureRegion;
+  Logger: TRecordingLogger;
+  LoggerInterface: ILogger;
+  Reason: string;
   Refused: Boolean;
 begin
   { What a real screen looks like, asked of the same process that will be
@@ -489,21 +492,44 @@ begin
   { And end to end: a capture aimed at that rectangle must refuse to start
     rather than quietly produce an empty picture. }
   Refused := False;
-  Capture := CreateWindowsScreenCaptureForRegion(Gone);
+  Logger := TRecordingLogger.Create;
+  LoggerInterface := Logger;
+  Capture := CreateWindowsScreenCaptureForRegion(Gone, LoggerInterface);
   try
     try
       Capture.Start;
     except
       on E: EScreenCaptureScreenGone do
+      begin
         Refused := True;
+        Reason := E.Message;
+      end;
     end;
     Check(Refused,
       'A capture aimed at no screen started instead of refusing');
     Check(not Capture.IsActive,
       'A capture aimed at no screen reported itself active');
+
+    { The whole reason travels in the exception, because it is reported once
+      by whoever ends the session. Both halves of it: which rectangle went,
+      and what was decided about it. }
+    Check(Pos('1920x1080 at 100000,100000', Reason) > 0,
+      'The refusal does not say which screen went');
+    Check(Pos('rather than sending an empty picture', Reason) > 0,
+      'The refusal does not say what was done about it');
+
+    { And it is said once. This used to be logged here as well as raised, and
+      the raise was reported again upstream, so one unplugged cable produced
+      four identical ERROR lines - two of them from this object, because the
+      worker's recovery attempt came straight back and asked again. Nothing
+      is logged from here now. }
+    Check(Logger.Lines.Count = 0, Format('A refused capture logged %d ' +
+      'lines of its own, which are reported again by whoever ends the ' +
+      'session', [Logger.Lines.Count]));
   finally
     Capture.Stop;
     Capture := nil;
+    LoggerInterface := nil;
   end;
   WriteLn('Vanished screen refused: OK');
 end;

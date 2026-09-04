@@ -16,4 +16,14 @@ if ($LASTEXITCODE -ne 0) {
 }
 & "$PSScriptRoot\build-app.ps1"
 
-Write-Host 'LetsAssist 0.3.162 build: OK'
+# Read from the source rather than repeated here, for the reason in test.ps1:
+# this line and that one had both said 0.3.162 for fourteen versions.
+$versionSource = Join-Path $PSScriptRoot '..\src\common\LetsAssistVersion.pas'
+$versionMatch = Select-String -Path $versionSource `
+    -Pattern "LETSASSIST_VERSION\s*=\s*'([^']+)'" | Select-Object -First 1
+if (-not $versionMatch) {
+    throw "Cannot read LETSASSIST_VERSION from $versionSource"
+}
+$version = $versionMatch.Matches[0].Groups[1].Value
+
+Write-Host "LetsAssist $version build: OK"
