@@ -42,6 +42,7 @@ uses
   LetsAssistLog,
   LetsAssistDisplayPreference,
   LetsAssistLogMerge,
+  LetsAssistLogPaths,
   LetsAssistLogShare,
   LetsAssistTheme,
   LetsAssistDeviceSigner,
@@ -563,6 +564,8 @@ type
     procedure SendPendingLogLines;
     procedure FlushPendingLogLines;
     procedure WriteMergedLog;
+    procedure DiscardWorkingLogs;
+    procedure SweepOldMergedLogs;
     procedure SessionRemoteCursorStateReceived(
       const AState: TRemoteCursorState);
     procedure SessionVideoReceiverFeedbackReceived(
@@ -820,13 +823,20 @@ begin
   FRemoteFrameBuffer := TLatestDecodedVideoFrame.Create;
   FRemoteFrameFanout := TDecodedVideoFrameFanout.Create(FRemoteFrameBuffer);
   FRemoteFrameSink := FRemoteFrameFanout;
+  { The two directories, made before anything wants to write in them.
+
+    Both may fail and neither failure is fatal. A machine where the data
+    directory cannot be created is a machine where the logger will quietly
+    write nothing, which is what it already does when a write fails: a
+    session that could not start because a log directory was unwritable would
+    cost the whole point of the application. }
+  EnsureDirectory(LetsAssistDataDirectory);
+  EnsureDirectory(LetsAssistLogDirectory);
   { Every log line also goes to a file, flushed line by line, because the memo
     that normally holds them dies with the process. The 0.3.102 and 0.3.103
     assistant crashes left no record at all: the only evidence was a fragment
     read off the screen before the window closed. }
-  FCrashLogger := TFileLogger.Create(
-    IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
-    'LetsAssist-session.log');
+  FCrashLogger := TFileLogger.Create(SessionLogPath);
   { Wrapped from the first line, not from the first session.
 
     What is worth reading about a session that went wrong happens before the
@@ -839,8 +849,7 @@ begin
     Nothing leaves this machine until a session is ready and consent has been
     given. Until then it is a quarter of a megabyte of local memory. }
   InitCriticalSection(FPeerLogLock);
-  FPeerLogPath := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
-    'LetsAssist-peer-session.log';
+  FPeerLogPath := PeerLogPath;
   FPeerLines := TStringList.Create;
   FLogShare := TLetsAssistLogShare.Create(FCrashLogger);
   FLogShare.StartSharing(llInfo);
@@ -851,6 +860,12 @@ begin
   { And one layer below that: a structured exception no handler claimed, which
     is what the assisted peer has been dying of past all the others. }
   InstallWindowsFaultReport(FLogShare);
+  { Said once at every launch, because there is nothing in the window that
+    says it. The files used to be beside the executable, where somebody
+    looking for them would find them by accident; they are now somewhere
+    nobody would guess, so the log has to say where. }
+  Log(llInfo, 'Session logs are kept in ' + LetsAssistLogDirectory);
+  SweepOldMergedLogs;
   if AnotherInstanceIsRunning then
     Log(llWarning, 'Another copy of LetsAssist is already running for this ' +
       'user; they will fight over the listening port and a stale one keeps ' +
@@ -1291,14 +1306,10 @@ begin
 end;
 
 function TLetsAssistMainForm.DisplayPreferencePath: string;
-var
-  Directory: string;
 begin
-  Directory := GetEnvironmentVariable('LOCALAPPDATA');
-  if Directory = '' then
-    Directory := GetAppConfigDir(False);
-  Result := IncludeTrailingPathDelimiter(Directory) + 'LetsAssist' +
-    DirectorySeparator + 'display-v1.txt';
+  { The same directory the logs now use, asked of the one place that knows
+    where it is rather than worked out again here. }
+  Result := LetsAssistDataDirectory + 'display-v1.txt';
 end;
 
 { Written when a person chooses, not when a session starts.
@@ -2768,7 +2779,6 @@ end;
 procedure TLetsAssistMainForm.WriteMergedLog;
 var
   Assisted: TStringList;
-  Earliest: TDateTime;
   Index: Integer;
   Local: TStringList;
   LocalLines: array of string;
@@ -2777,7 +2787,7 @@ var
   Path: string;
   PeerLines: array of string;
   Source: TFileStream;
-  Trimmed: TStringList;
+  Buffer: TStringList;
   When: TDateTime;
 begin
   { Said on the way in, not only on the way out.
@@ -2816,18 +2826,8 @@ begin
     LeaveCriticalSection(FPeerLogLock);
   end;
   Local := TStringList.Create;
-  Trimmed := TStringList.Create;
+  Buffer := TStringList.Create;
   try
-    { Where the peer's story begins, on this machine's clock. The backfill
-      reaches back to the other machine's launch, so this is normally earlier
-      than anything about this session here. }
-    Earliest := 0;
-    for Index := 0 to Assisted.Count - 1 do
-      if ParseLogTimestamp(Assisted[Index], When) then
-      begin
-        Earliest := When + FPeerOffsetMs / (24 * 60 * 60 * 1000);
-        Break;
-      end;
     try
       if FileExists(FCrashLogger.FileName) then
       begin
@@ -2857,27 +2857,44 @@ begin
         Exit;
       end;
     end;
-    { Only this machine's lines from the same stretch of time. The local file
-      holds every session this installation has ever run. }
-    for Index := 0 to Local.Count - 1 do
-      if (Earliest = 0) or (not ParseLogTimestamp(Local[Index], When)) or
-        (When >= Earliest) then
-        Trimmed.Add(Local[Index]);
-    { A line with no timestamp before the first that has one belongs to an
-      earlier session and is not this one's. }
-    while (Trimmed.Count > 0) and
-      (not ParseLogTimestamp(Trimmed[0], When)) do
-      Trimmed.Delete(0);
+    { Every line this machine still holds, and no longer only those from the
+      stretch the other machine covers.
 
-    SetLength(LocalLines, Trimmed.Count);
-    for Index := 0 to Trimmed.Count - 1 do
-      LocalLines[Index] := Trimmed[Index];
+      It used to take only from the peer's first timestamp onward, because the
+      local file held every session this installation had ever run and
+      dragging all of it into one merged file would have been absurd. That
+      premise is gone: the file is deleted once a merged file holds it, so
+      what it contains is already exactly one merged file's worth - the
+      session, and whatever happened since the last one.
+
+      Keeping both the trim and the deletion is what would lose lines. The
+      trim decides they are not worth carrying and the deletion then destroys
+      them, so the part of a run before the other machine said anything - the
+      overlay coming up, a password proved, a dial nobody answered - existed
+      nowhere afterwards. Between the two, the deletion is the one that was
+      asked for; the trim is the one that has stopped being true.
+
+      It costs almost nothing. An idle hour of this application is a handful
+      of lines: between 08:52 and 12:12 on 4 September it wrote eighteen. }
+    for Index := 0 to Local.Count - 1 do
+      Buffer.Add(Local[Index]);
+    { A line with no timestamp at the head of the file is the tail of a
+      message whose beginning went with the last merged file. }
+    while (Buffer.Count > 0) and
+      (not ParseLogTimestamp(Buffer[0], When)) do
+      Buffer.Delete(0);
+
+    SetLength(LocalLines, Buffer.Count);
+    for Index := 0 to Buffer.Count - 1 do
+      LocalLines[Index] := Buffer[Index];
     SetLength(PeerLines, Assisted.Count);
     for Index := 0 to Assisted.Count - 1 do
       PeerLines[Index] := Assisted[Index];
     Merged := MergeLogs(LocalLines, PeerLines, FPeerOffsetMs);
-    Path := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
-      'LetsAssist-merged-' + FormatDateTime('yyyymmdd-hhnnss', Now) + '.log';
+    { Made again here rather than trusted from launch: hours may have passed
+      and somebody may have tidied the directory away in between. }
+    EnsureDirectory(LetsAssistLogDirectory);
+    Path := MergedLogPath(Now);
     { Cleared once written, so the safety net at shutdown has nothing to write
       twice. }
     FPeerLines.Clear;
@@ -2886,14 +2903,22 @@ begin
       Measured := ''
     else
       Measured := ', not measured';
-    Trimmed.Text := MergedLogHeader(FPeerOffsetMs, FPeerOffsetMeasured,
+    Buffer.Text := MergedLogHeader(FPeerOffsetMs, FPeerOffsetMeasured,
         Length(Merged) - Assisted.Count, Assisted.Count) +
         FormatMergedLog(Merged);
-      Trimmed.SaveToFile(Path);
+      Buffer.SaveToFile(Path);
       Log(llInfo, Format('Merged session log written: %s (%d lines from ' +
         'this machine, %d from the assisted one, clock offset %d ms%s)',
         [ExtractFileName(Path), Length(Merged) - Assisted.Count,
         Assisted.Count, FPeerOffsetMs, Measured]));
+      { Only now, and only because the file above is on the disk.
+
+        The two working files exist to be folded into this one, and once
+        that has happened they are two copies of a story already told
+        better. Deleted here rather than at any earlier point, so that a
+        merge which failed for any reason leaves both of them exactly where
+        they were - the evidence is worth more than the tidiness. }
+      DiscardWorkingLogs;
     except
       on E: Exception do
         Log(llWarning, 'The merged session log could not be written: ' +
@@ -2902,7 +2927,124 @@ begin
   finally
     Assisted.Free;
     Local.Free;
-    Trimmed.Free;
+    Buffer.Free;
+  end;
+end;
+
+{ The two working files, once a merged file holds what they held.
+
+  Deleting a file that is open for writing is the awkward part. This
+  application's own logger opens and closes the session log once per line, so
+  there is no handle held between lines - but a worker thread writing at the
+  same moment as this runs will have one, and Windows refuses the delete for
+  as long as it lasts. That window is a fraction of a millisecond and a second
+  attempt clears it; if it does not, the file stays and is said so, because a
+  log left behind is untidy and a log deleted in silence is worse.
+
+  What comes after is deliberate: the next line written recreates the session
+  log, so it always holds everything since the last merged file. That is the
+  whole of its job now. }
+procedure TLetsAssistMainForm.DiscardWorkingLogs;
+var
+  Kept: string;
+
+  function Remove(const APath: string): Boolean;
+  var
+    Attempt: Integer;
+  begin
+    Result := True;
+    if (APath = '') or not FileExists(APath) then
+      Exit;
+    for Attempt := 1 to 3 do
+    begin
+      try
+        if DeleteFile(APath) then
+          Exit(True);
+      except
+        on E: Exception do
+          ;
+      end;
+      Sleep(20);
+    end;
+    Result := not FileExists(APath);
+  end;
+
+begin
+  Kept := '';
+  EnterCriticalSection(FPeerLogLock);
+  try
+    if not Remove(FPeerLogPath) then
+      Kept := ExtractFileName(FPeerLogPath);
+  finally
+    LeaveCriticalSection(FPeerLogLock);
+  end;
+  if Assigned(FCrashLogger) and not Remove(FCrashLogger.FileName) then
+  begin
+    if Kept <> '' then
+      Kept := Kept + ' and ';
+    Kept := Kept + ExtractFileName(FCrashLogger.FileName);
+  end;
+  { Written after the deletions, which recreates the session log holding this
+    one line - the honest first entry of the stretch that starts here. }
+  if Kept = '' then
+    Log(llInfo, 'The two working logs were folded into the merged file and ' +
+      'removed')
+  else
+    Log(llWarning, 'The merged file was written but ' + Kept +
+      ' could not be removed; it is still in ' + LetsAssistDataDirectory);
+end;
+
+{ Merged files older than thirty days, at every launch.
+
+  Only files this application named and can date from that name are ever
+  candidates, which is what makes it safe to point a delete loop at a
+  directory. Anything else in there - a copy somebody renamed, a note, a file
+  from a version that names things differently - is left where it is.
+
+  At launch rather than after each session: it is the moment where a pause of
+  a few milliseconds costs nobody anything, and a machine that runs for weeks
+  gets the sweep every time it is started rather than never. }
+procedure TLetsAssistMainForm.SweepOldMergedLogs;
+var
+  Directory: string;
+  Expired: TLogFileNames;
+  Found: array of string;
+  Index: Integer;
+  Removed: Integer;
+  Search: TSearchRec;
+begin
+  Directory := LetsAssistLogDirectory;
+  if not DirectoryExists(Directory) then
+    Exit;
+  Found := nil;
+  try
+    if FindFirst(Directory + '*', faAnyFile, Search) = 0 then
+      try
+        repeat
+          if (Search.Attr and faDirectory) = 0 then
+          begin
+            SetLength(Found, Length(Found) + 1);
+            Found[High(Found)] := Directory + Search.Name;
+          end;
+        until FindNext(Search) <> 0;
+      finally
+        FindClose(Search);
+      end;
+    Expired := ExpiredMergedLogs(Found, Now);
+    Removed := 0;
+    for Index := 0 to High(Expired) do
+      if DeleteFile(Expired[Index]) then
+        Inc(Removed);
+    if Length(Expired) > 0 then
+      Log(llInfo, Format('Removed %d merged session log(s) older than %d ' +
+        'days, of %d found', [Removed, MERGED_LOG_MAX_AGE_DAYS,
+        Length(Found)]));
+  except
+    on E: Exception do
+      { A directory that could not be read or a file that would not go is not
+        a reason for a launch to fail. }
+      Log(llWarning, 'Old merged session logs could not be swept: ' +
+        E.Message);
   end;
 end;
 

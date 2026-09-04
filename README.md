@@ -329,10 +329,29 @@ over `LOG_LINES`, one batch a second, bounded at eight kilobytes and carried on 
 control stream rather than in a datagram, because a lost diagnostic line is worse than a late one.
 The share is a bounded ring kept from launch, so the part of a session that happened before the
 session existed is sent as the first batches; nothing leaves the machine until a session is ready and
-consent has been given. At the end the technician writes `LetsAssist-merged-<when>.log` beside the
-executable, each line tagged `[ASSISTANT]` or `[ASSISTED]` and ordered by a clock offset measured from
-the batches themselves rather than assumed. The header of that file says what was done to it. `DEBUG`
-is not shared, and nothing shared carries a password, an address, clipboard content or pixels.
+consent has been given. At the end the technician writes `LetsAssist-merged-<when>.log` into
+`%LOCALAPPDATA%\LetsAssist\Logs`, each line tagged `[ASSISTANT]` or `[ASSISTED]` and ordered by a clock
+offset measured from the batches themselves rather than assumed. The header of that file says what was
+done to it. `DEBUG` is not shared, and nothing shared carries a password, an address, clipboard content
+or pixels.
+
+That directory holds merged files and nothing else. The two working files each machine writes while it
+runs — its own log and the lines the other machine sent — live one level up in
+`%LOCALAPPDATA%\LetsAssist`, and are deleted once a merged file holds what they held; a merge that does
+not happen, or fails, leaves both of them where they are, because the evidence is worth more than the
+tidiness. The session log is therefore always the record since the last merged file, and survives a
+crash, which is what it was added for.
+
+A merged file carries every local line since the previous one, not only those from the stretch the
+other machine covers. The earlier arrangement took the local side from the peer's first timestamp
+onward, which made sense while the local file accumulated every session the installation had ever run;
+now that the file is deleted once merged, trimming it and then deleting it would leave the part of a
+run before the other machine said anything — the overlay coming up, a password proved, a dial nobody
+answered — recorded nowhere. It costs almost nothing to carry: an idle hour of this application is a
+handful of lines.
+
+Merged files older than thirty days are removed at launch — only files LetsAssist named itself and can
+date from that name, so anything else in the directory is left alone.
 
 The initial [remote-input path](docs/remote-input-foundation.md) is permission-gated and limited to the
 remote preview, normalized selected-monitor pointer events, wheel/buttons, and a HID keyboard mapping.
