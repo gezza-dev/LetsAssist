@@ -31,6 +31,8 @@ layout, so `VK_OEM_1` is the key beside L on an American keyboard and the key be
 one; a table written from the American assignment sent the wrong position for nine keys, and the
 punctuation row arrived displaced. Measured rather than reasoned about: a probe compared every key
 this half was willing to send against `MapVirtualKeyEx` on the Italian layout and found the nine.
+Nobody found them by reading the table. The probe was written to be thrown away and has been kept
+instead, as `RunKeyPositionsAgreeWithWindows`.
 
 The sending half now asks Windows where the key is - virtual key to scan code through the active
 layout - and converts that position to a HID usage. The receiving half converts back, and its inverse
@@ -47,6 +49,15 @@ shares a scan code with, and each right-hand modifier against its left-hand twin
 virtual-key range to prove that anything the sending half will send, the receiving half understands.
 There is deliberately no check that a usage has one claimant: several virtual keys name one physical
 key and are right to, the keypad `5` being `VK_NUMPAD5` with Num Lock on and `VK_CLEAR` without it.
+
+They also walk the whole road a keystroke takes - virtual key, HID usage on the wire, scan code on the
+other side - and compare where it arrives with where Windows independently says it should be, asking
+`MapVirtualKeyExW` through the test's own import rather than through the code being tested. Ours must
+be Windows' answer, prefix included, for every key on the active layout; a key we decline to send must
+be one the receiving half has no usage for, so a key quietly lost fails too. The three deviations
+above are named, and a fourth is a failure - which is what stops the list growing by accident. On the
+Italian layout this compares 106 positions, on the American one 105. It is the probe that found the
+nine, kept rather than thrown away.
 
 ## Text, where a position is the wrong answer
 
