@@ -41,6 +41,15 @@ artifacts\bin\LetsAssistCryptoCAbiTest.exe
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 ```
 
+This runs `build.ps1` first, so the build step above does not need to be repeated. It does so because
+the individual `test-*.ps1` scripts run whatever executables are already in `artifacts\bin` and none of
+them compiles: without the build, a green suite says the last build passed, not that the working copy
+does. A version bump that changed `LETSASSIST_VERSION` and not `LETSASSIST_VERSION_PATCH` once survived
+two such suites and reached a two-machine test, because the executable that checks the two against each
+other predated the change. Running the tests without building is still possible by calling the
+individual `test-*.ps1` scripts; it now has to be asked for. On this hardware the build adds about
+26 seconds to a 78-second run.
+
 The suite verifies:
 
 - protocol framing, partial input, all `0.3.89` message types, invalid magic, and bounded UTF-8

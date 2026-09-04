@@ -3,6 +3,25 @@ param()
 
 $ErrorActionPreference = 'Stop'
 
+# Build first, always.
+#
+# Every test-*.ps1 below runs whatever executables happen to be sitting in
+# artifacts\bin; none of them compiles. So this script used to answer a
+# question nobody was asking - "did the last build pass its tests" - while
+# reading as though it answered "does the working copy pass its tests".
+#
+# That is not theoretical. A version bump once changed LETSASSIST_VERSION and
+# not LETSASSIST_VERSION_PATCH. ProtocolTests exists to catch precisely that
+# mismatch, and would have, but ProtocolTests.exe predated the change: two
+# green suites in a row, and the build went into a two-machine physical test
+# announcing 0.3.175 while calling itself 0.3.176. One rebuild found it in
+# seconds.
+#
+# Running the tests without building is still possible and still sometimes
+# right - call the individual test-*.ps1 scripts, which are unchanged. The
+# difference is that it now has to be asked for.
+& "$PSScriptRoot\build.ps1"
+
 & "$PSScriptRoot\test-core.ps1"
 & "$PSScriptRoot\test-app.ps1"
 & "$PSScriptRoot\test-network.ps1"
