@@ -27,6 +27,9 @@ type
     FDynamicBitrateSupported: Boolean;
     FForcedKeyFrameProbed: Boolean;
     FForcedKeyFrameSupported: Boolean;
+    { What the encoder took for the GOP size, or zero when it refused.
+      Reported in EncoderName so a session says which cadence it ran with. }
+    FGopSizeAccepted: Cardinal;
     FPendingBitrateBitsPerSecond: Cardinal;
     FKeyFrameLock: TRTLCriticalSection;
     FKeyFramePending: Boolean;
@@ -203,6 +206,13 @@ end;
 function TWindowsMediaFoundationH264Encoder.EncoderName: string;
 begin
   Result := 'Windows Media Foundation H.264 software encoder';
+  { Said, because a session that ran with the encoder's own cadence and one
+    that ran with ours are different sessions and their logs must not read
+    the same. }
+  if FGopSizeAccepted > 0 then
+    Result := Result + Format(' (GOP %d frames)', [FGopSizeAccepted])
+  else if FConfigured then
+    Result := Result + ' (GOP chosen by the encoder)';
 end;
 
 procedure TWindowsMediaFoundationH264Encoder.Configure(
@@ -240,6 +250,13 @@ begin
     'Output SetUINT64(MF_MT_FRAME_RATE)');
   CheckHResult(OutputType.SetUINT64(MF_MT_PIXEL_ASPECT_RATIO,
     PackRatio(1, 1)), 'Output SetUINT64(MF_MT_PIXEL_ASPECT_RATIO)');
+  { Before the output type, which is where Microsoft says to set it. Left
+    alone the encoder chooses, and it chose one key frame every five and a
+    half seconds - each one seven times the size of an ordinary frame, and
+    large enough to block the send queue while it drains. Nothing here fails
+    if the encoder refuses: what is lost is the saving, not the session. }
+  FGopSizeAccepted := 0;
+  TrySetH264GopSize(FTransform, H264_GOP_SIZE_FRAMES, FGopSizeAccepted);
   CheckHResult(FTransform.SetOutputType(0, OutputType, 0),
     'IMFTransform.SetOutputType(H.264)');
 
