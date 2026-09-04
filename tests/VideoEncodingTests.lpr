@@ -1246,6 +1246,46 @@ begin
       (Statistics.FramesDropped = 1) and
       (Statistics.MaximumPendingBytes = 101),
       'Video backpressure did not preserve only an admissible capture');
+
+    { What a drop looked like, which the count alone cannot say. Six frames
+      lost one at a time over a session and six lost together while one large
+      frame drains off the wire are different faults, and the second is the
+      one that walks the bitrate down a step at a time. }
+    Check((Statistics.LongestDropRun = 1) and
+      (Statistics.MaximumPendingBytesAtDrop = 101),
+      'The first drop was not described');
+
+    { Three more with the wire still busy, and the run grows with them. }
+    Pending.Value := 250;
+    BackpressureInterface.ConsumeFrame(Frame);
+    Pending.Value := 180;
+    BackpressureInterface.ConsumeFrame(Frame);
+    Pending.Value := 120;
+    BackpressureInterface.ConsumeFrame(Frame);
+    Statistics := Backpressure.Statistics;
+    Check(Statistics.LongestDropRun = 4,
+      Format('Four consecutive drops were recorded as a run of %d',
+        [Statistics.LongestDropRun]));
+    Check(Statistics.MaximumPendingBytesAtDrop = 250,
+      'The worst overshoot at a drop was not kept');
+
+    { One frame gets through: the obstruction is over and the run ends. }
+    Pending.Value := 10;
+    BackpressureInterface.ConsumeFrame(Frame);
+    { Two more drops afterwards are a shorter run and must not lengthen the
+      one already recorded. }
+    Pending.Value := 150;
+    BackpressureInterface.ConsumeFrame(Frame);
+    BackpressureInterface.ConsumeFrame(Frame);
+    Statistics := Backpressure.Statistics;
+    Check(Statistics.LongestDropRun = 4,
+      Format('A later shorter run overwrote the longest one, giving %d',
+        [Statistics.LongestDropRun]));
+    Check(Statistics.FramesDropped = 6,
+      Format('%d frames were counted as dropped rather than 6',
+        [Statistics.FramesDropped]));
+    Check(Statistics.FramesForwarded = 2,
+      'The frame that got through after the obstruction was not forwarded');
   finally
     ClearCaptureFrame(Frame);
     BackpressureInterface := nil;
@@ -1747,6 +1787,152 @@ begin
   end;
 end;
 
+{ The rule as it stood before it was split apart, copied here verbatim.
+
+  Splitting an `or` chain into separate tests so that each can be named is the
+  kind of change that looks obviously safe and is obviously safe right up to
+  the one condition transcribed with a `>=` where the original had a `>`. The
+  thirteen cases above would not have caught that; a few thousand would. So
+  the original is kept here as an oracle and the two are compared over a grid
+  chosen to sit on every threshold and on both sides of it. }
+function CongestionLevelAsOriginallyWritten(ADisplayQueueMilliseconds,
+  ADecodedFramesPerSecondTenths, ADisplayedFramesPerSecondTenths,
+  AStaleFramesReplaced, ACpuPercentTenths: QWord): TVideoCongestionLevel;
+begin
+  if (ADecodedFramesPerSecondTenths < 50) and
+    (AStaleFramesReplaced >= 10) then
+    Exit(vclSevere);
+  if (ADisplayQueueMilliseconds >= 500) or
+    (ACpuPercentTenths >= 950) or
+    ((AStaleFramesReplaced >= 15) and
+    (ADecodedFramesPerSecondTenths >= 50) and
+    (ADisplayedFramesPerSecondTenths * 3 <
+    ADecodedFramesPerSecondTenths * 2)) or
+    ((ADecodedFramesPerSecondTenths >= 50) and
+    (ADisplayQueueMilliseconds >= 250) and
+    (ADisplayedFramesPerSecondTenths * 2 <
+    ADecodedFramesPerSecondTenths)) then
+    Result := vclSevere
+  else if (ADisplayQueueMilliseconds >= 250) or
+    (ACpuPercentTenths >= 850) or
+    ((AStaleFramesReplaced >= 5) and
+    (ADecodedFramesPerSecondTenths >= 50) and
+    (ADisplayedFramesPerSecondTenths * 4 <
+    ADecodedFramesPerSecondTenths * 3)) or
+    ((ADecodedFramesPerSecondTenths >= 50) and
+    (ADisplayQueueMilliseconds >= 150) and
+    (ADisplayedFramesPerSecondTenths * 4 <
+    ADecodedFramesPerSecondTenths * 3)) or
+    ((AStaleFramesReplaced >= 5) and
+    (ADisplayQueueMilliseconds >= 100)) or
+    ((ADecodedFramesPerSecondTenths < 50) and
+    (AStaleFramesReplaced >= 5)) then
+    Result := vclElevated
+  else
+    Result := vclClear;
+end;
+
+procedure TestReceiverCongestionReasonAgreesWithTheOriginalChain;
+const
+  QUEUES: array[0..9] of QWord = (0, 99, 100, 149, 150, 249, 250, 499, 500, 900);
+  DECODED: array[0..5] of QWord = (0, 49, 50, 100, 180, 300);
+  DISPLAYED: array[0..5] of QWord = (0, 30, 60, 100, 180, 300);
+  STALE: array[0..7] of QWord = (0, 4, 5, 9, 10, 14, 15, 30);
+  PROCESSOR: array[0..6] of QWord = (0, 500, 849, 850, 949, 950, 1000);
+var
+  Compared: Integer;
+  C: Integer;
+  Dec_: Integer;
+  Dis: Integer;
+  Expected: TVideoCongestionLevel;
+  Q: Integer;
+  Reason: TVideoReceiverCongestionReason;
+  S: Integer;
+  Seen: TVideoCongestionLevel;
+begin
+  Compared := 0;
+  for Q := Low(QUEUES) to High(QUEUES) do
+    for Dec_ := Low(DECODED) to High(DECODED) do
+      for Dis := Low(DISPLAYED) to High(DISPLAYED) do
+        for S := Low(STALE) to High(STALE) do
+          for C := Low(PROCESSOR) to High(PROCESSOR) do
+          begin
+            Expected := CongestionLevelAsOriginallyWritten(QUEUES[Q],
+              DECODED[Dec_], DISPLAYED[Dis], STALE[S], PROCESSOR[C]);
+            Seen := VideoReceiverCongestionLevelWithReason(QUEUES[Q],
+              DECODED[Dec_], DISPLAYED[Dis], STALE[S], PROCESSOR[C], Reason);
+            Check(Seen = Expected,
+              Format('The split rule answered %s where the original answered ' +
+                '%s for queue %d, decoded %d, displayed %d, stale %d, CPU %d',
+                [VideoCongestionLevelName(Seen),
+                VideoCongestionLevelName(Expected), QUEUES[Q], DECODED[Dec_],
+                DISPLAYED[Dis], STALE[S], PROCESSOR[C]]));
+            { And the reason must agree with the level it came with, or the
+              log would name a rule that did not decide. }
+            Check((Seen = vclClear) = (Reason = vrcrClear),
+              Format('A %s level came with the reason "%s"',
+                [VideoCongestionLevelName(Seen),
+                VideoReceiverCongestionReasonName(Reason)]));
+            Inc(Compared);
+          end;
+  Check(Compared >= 20000, Format('Only %d combinations were compared',
+    [Compared]));
+end;
+
+{ Every reason must be reachable, and the numbers that reach it are written
+  down here rather than left to be worked out from nine overlapping
+  conditions. This is the table to read when the thresholds come to be
+  argued about. }
+procedure TestEveryReceiverCongestionReasonIsReachable;
+var
+  Seen: array[TVideoReceiverCongestionReason] of Boolean;
+  Missing: TVideoReceiverCongestionReason;
+  Reason: TVideoReceiverCongestionReason;
+
+  procedure Expect(AQueue, ADecoded, ADisplayed, AStale, AProcessor: QWord;
+    AExpected: TVideoReceiverCongestionReason; ALevel: TVideoCongestionLevel);
+  var
+    Level: TVideoCongestionLevel;
+  begin
+    Level := VideoReceiverCongestionLevelWithReason(AQueue, ADecoded,
+      ADisplayed, AStale, AProcessor, Reason);
+    Check(Reason = AExpected,
+      Format('queue %d, decoded %d, displayed %d, stale %d, CPU %d was ' +
+        'blamed on "%s"', [AQueue, ADecoded, ADisplayed, AStale, AProcessor,
+        VideoReceiverCongestionReasonName(Reason)]));
+    Check(Level = ALevel, Format('"%s" produced the wrong level',
+      [VideoReceiverCongestionReasonName(Reason)]));
+    Seen[Reason] := True;
+  end;
+
+begin
+  FillChar(Seen, SizeOf(Seen), 0);
+  Seen[vrcrClear] := False;
+
+  Expect(0, 0, 0, 0, 20, vrcrClear, vclClear);
+  { Decoding nothing while frames die: the 0.3.88 signature. }
+  Expect(15, 0, 0, 22, 14, vrcrDecoderStalled, vclSevere);
+  Expect(500, 100, 100, 0, 20, vrcrDisplayQueueSevere, vclSevere);
+  Expect(0, 100, 100, 0, 950, vrcrProcessorSevere, vclSevere);
+  Expect(0, 100, 60, 15, 20, vrcrDisplayedFarBehindDecoded, vclSevere);
+  Expect(250, 100, 40, 0, 20, vrcrQueueAndDisplayedBehind, vclSevere);
+  Expect(250, 100, 100, 0, 20, vrcrDisplayQueueElevated, vclElevated);
+  Expect(0, 100, 100, 0, 850, vrcrProcessorElevated, vclElevated);
+  Expect(0, 100, 70, 5, 20, vrcrStaleFramesWhileKeepingUp, vclElevated);
+  Expect(150, 100, 70, 0, 20, vrcrQueueWithFramesLost, vclElevated);
+  { The one this whole change was written to observe: a few frames dying with
+    a queue behind them, which is what a screen with something moving on it
+    produces, and which the 0.3.179 session reported in ten samples of
+    thirteen while the sender's own network measurement stayed clear. }
+  Expect(100, 180, 180, 5, 20, vrcrStaleFramesWithQueue, vclElevated);
+  Expect(15, 0, 0, 6, 14, vrcrStarvationOnset, vclElevated);
+
+  for Missing := Low(TVideoReceiverCongestionReason) to
+    High(TVideoReceiverCongestionReason) do
+    Check(Seen[Missing], Format('No case in this test reaches "%s"',
+      [VideoReceiverCongestionReasonName(Missing)]));
+end;
+
 begin
   try
     TestConfigurationValidation;
@@ -1782,6 +1968,8 @@ begin
     TestQueueBudgetScalesWithBitrate;
     TestBackpressureBudgetFollowsBitrate;
     TestCongestionWatermarksFollowBitrate;
+    TestReceiverCongestionReasonAgreesWithTheOriginalChain;
+    TestEveryReceiverCongestionReasonIsReachable;
     WriteLn('LetsAssist video encoder boundary tests: OK');
   except
     on E: Exception do

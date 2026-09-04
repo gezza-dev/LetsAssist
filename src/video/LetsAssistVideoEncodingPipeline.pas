@@ -37,6 +37,41 @@ type
     vclSevere
   );
 
+  { Which rule decided that the machine being helped is under pressure.
+
+    Named after what it observed rather than after the numbers it compared,
+    because the numbers are what may have to change and a name that carries
+    one of them would be wrong the moment it did. }
+  TVideoReceiverCongestionReason = (
+    { Nothing tripped. }
+    vrcrClear,
+    { Decoding almost nothing while frames die by the dozen. The one reading
+      that means the decoder has stopped rather than that the desktop is
+      still. }
+    vrcrDecoderStalled,
+    { Half a second of pictures waiting to be shown. }
+    vrcrDisplayQueueSevere,
+    { The machine has no processor left for anything. }
+    vrcrProcessorSevere,
+    { A third of what was decoded never reached the screen. }
+    vrcrDisplayedFarBehindDecoded,
+    { A quarter of a second queued, and half of it never shown. }
+    vrcrQueueAndDisplayedBehind,
+    { A quarter of a second of pictures waiting. }
+    vrcrDisplayQueueElevated,
+    { Little processor left. }
+    vrcrProcessorElevated,
+    { Frames dying steadily while most still arrive. }
+    vrcrStaleFramesWhileKeepingUp,
+    { A queue building and some of it never shown. }
+    vrcrQueueWithFramesLost,
+    { Frames dying with a queue behind them. }
+    vrcrStaleFramesWithQueue,
+    { The beginning of a stalled decoder, before enough frames have died to
+      be certain. }
+    vrcrStarvationOnset
+  );
+
   { Queue watermarks expressed in bytes are only meaningful together with the
     rate that drains them. A fixed byte budget silently becomes a much longer
     stall once bitrate adaptation lowers the send rate, so the watermarks are
@@ -67,6 +102,16 @@ type
     FramesDropped: QWord;
     MaximumPendingBytes: QWord;
     PendingBytesBudget: QWord;
+    { What a drop looked like, rather than only how many there were.
+
+      A count says frames were lost; it does not say whether they went one at
+      a time over a long session or six together while one large frame drained
+      off the wire. Those are different faults with different answers, and the
+      0.3.180 session could not be told which it had. The longest run is the
+      length of the worst obstruction, in frames; the pending bytes at a drop
+      say by how much the queue was over its budget when it happened. }
+    LongestDropRun: QWord;
+    MaximumPendingBytesAtDrop: QWord;
   end;
 
   TVideoChangeStatistics = record
@@ -233,6 +278,18 @@ type
     FramesSubmitted: QWord;
     PacketsProduced: QWord;
     BytesProduced: QWord;
+    { How big the packets actually are, which nothing recorded until now.
+
+      The queue that decides whether a captured frame is dropped is sized in
+      bytes, and its floor at low bitrates carries a promise: that a single
+      large key frame still fits. Whether it does was never measured - the
+      totals above give an average over every packet, which is the one figure
+      that cannot answer it. A key frame is the largest thing this produces
+      and the only one the floor was chosen for. }
+    KeyFramesProduced: QWord;
+    KeyFrameBytesProduced: QWord;
+    LargestKeyFrameBytes: QWord;
+    LargestPacketBytes: QWord;
     LastFrameTimestampMilliseconds: QWord;
     LastPacketTimestampMilliseconds: QWord;
     LastEncodeLatencyMilliseconds: QWord;
@@ -249,6 +306,9 @@ type
   TBackpressureVideoFrameSink = class(TInterfacedObject,
     ICaptureFrameSink, ICaptureFrameSinkLifecycle)
   private
+    { How many frames have been dropped without one getting through since.
+      Reset by the first frame that does. }
+    FCurrentDropRun: QWord;
     FLock: TRTLCriticalSection;
     FMaximumPendingBytes: QWord;
     FOutput: ICaptureFrameSink;
@@ -333,6 +393,28 @@ function VideoCongestionLevelName(ALevel: TVideoCongestionLevel): string;
 function VideoReceiverCongestionLevel(ADisplayQueueMilliseconds,
   ADecodedFramesPerSecondTenths, ADisplayedFramesPerSecondTenths,
   AStaleFramesReplaced, ACpuPercentTenths: QWord): TVideoCongestionLevel;
+{ The same decision, and which rule made it.
+
+  Nine conditions over five measurements decide whether the machine being
+  helped is struggling, and the log recorded only the answer. That was enough
+  for as long as the answer was believed; it stopped being enough when the
+  0.3.179 session showed the receiver reporting elevated pressure in ten
+  samples out of thirteen while the sender's own network measurement stayed
+  clear throughout, and the bitrate came down six times on the strength of it.
+  Whether those thresholds are right for a screen with something moving on it
+  cannot be argued from the answer alone - it needs to be known which of them
+  is speaking.
+
+  Several conditions can hold at once. What is reported is the first that
+  matched, in the order they are tested, which is also the order that decides
+  the level. }
+function VideoReceiverCongestionLevelWithReason(ADisplayQueueMilliseconds,
+  ADecodedFramesPerSecondTenths, ADisplayedFramesPerSecondTenths,
+  AStaleFramesReplaced, ACpuPercentTenths: QWord;
+  out AReason: TVideoReceiverCongestionReason): TVideoCongestionLevel;
+{ For the log: a few words rather than an identifier. }
+function VideoReceiverCongestionReasonName(
+  AReason: TVideoReceiverCongestionReason): string;
 function VideoBitrateCongestionLevel(ANetworkLevel,
   ASenderLevel: TVideoCongestionLevel): TVideoCongestionLevel;
 function ShouldReduceVideoResolution(ANetworkLevel,
@@ -463,12 +545,74 @@ end;
 function VideoReceiverCongestionLevel(ADisplayQueueMilliseconds,
   ADecodedFramesPerSecondTenths, ADisplayedFramesPerSecondTenths,
   AStaleFramesReplaced, ACpuPercentTenths: QWord): TVideoCongestionLevel;
+var
+  Reason: TVideoReceiverCongestionReason;
 begin
+  { Kept as it was, and now a wrapper: every caller that needs only the answer
+    takes it from the one place that decides, so the two cannot come to
+    disagree. }
+  Result := VideoReceiverCongestionLevelWithReason(ADisplayQueueMilliseconds,
+    ADecodedFramesPerSecondTenths, ADisplayedFramesPerSecondTenths,
+    AStaleFramesReplaced, ACpuPercentTenths, Reason);
+end;
+
+function VideoReceiverCongestionReasonName(
+  AReason: TVideoReceiverCongestionReason): string;
+begin
+  case AReason of
+    vrcrDecoderStalled: Result := 'the decoder has stopped';
+    vrcrDisplayQueueSevere: Result := 'half a second of pictures waiting';
+    vrcrProcessorSevere: Result := 'no processor left';
+    vrcrDisplayedFarBehindDecoded:
+      Result := 'a third of the decoded frames never shown';
+    vrcrQueueAndDisplayedBehind:
+      Result := 'a queue building and half of it never shown';
+    vrcrDisplayQueueElevated:
+      Result := 'a quarter of a second of pictures waiting';
+    vrcrProcessorElevated: Result := 'little processor left';
+    vrcrStaleFramesWhileKeepingUp:
+      Result := 'frames dying while most still arrive';
+    vrcrQueueWithFramesLost:
+      Result := 'a queue building with frames lost from it';
+    vrcrStaleFramesWithQueue:
+      Result := 'frames dying with a queue behind them';
+    vrcrStarvationOnset: Result := 'the onset of a stalled decoder';
+  else
+    Result := 'nothing tripped';
+  end;
+end;
+
+{ The same chain the level has always used, tested one condition at a time so
+  that the one which decided can be named. The order is the order it was
+  written in, and it has to stay so: the conditions overlap, and reordering
+  them would change which is reported even where it could not change the
+  level. }
+function VideoReceiverCongestionLevelWithReason(ADisplayQueueMilliseconds,
+  ADecodedFramesPerSecondTenths, ADisplayedFramesPerSecondTenths,
+  AStaleFramesReplaced, ACpuPercentTenths: QWord;
+  out AReason: TVideoReceiverCongestionReason): TVideoCongestionLevel;
+
+  function Severe(AReasonValue: TVideoReceiverCongestionReason):
+    TVideoCongestionLevel;
+  begin
+    AReason := AReasonValue;
+    Result := vclSevere;
+  end;
+
+  function Elevated(AReasonValue: TVideoReceiverCongestionReason):
+    TVideoCongestionLevel;
+  begin
+    AReason := AReasonValue;
+    Result := vclElevated;
+  end;
+
+begin
+  AReason := vrcrClear;
   { A receiver whose decoder has stopped delivering is the most severe
     distress there is, and every rule below is blind to it: they all require a
     minimum decoded rate before any ratio can trip, so a report of zero
     decoded frames falls through all of them and reads as perfect health. The
-    0.3.88 session showed the consequence — fourteen consecutive seconds of
+    0.3.88 session showed the consequence - fourteen consecutive seconds of
     "0.0/0.0 FPS, stale 22" answered by no pacing and no bitrate change at all.
 
     The queue reading cannot rescue it either: it comes back at a healthy
@@ -481,37 +625,47 @@ begin
     decoder discards frames by the dozen while decoding none. }
   if (ADecodedFramesPerSecondTenths < 50) and
     (AStaleFramesReplaced >= 10) then
-    Exit(vclSevere);
-  if (ADisplayQueueMilliseconds >= 500) or
-    (ACpuPercentTenths >= 950) or
-    ((AStaleFramesReplaced >= 15) and
+    Exit(Severe(vrcrDecoderStalled));
+  if ADisplayQueueMilliseconds >= 500 then
+    Exit(Severe(vrcrDisplayQueueSevere));
+  if ACpuPercentTenths >= 950 then
+    Exit(Severe(vrcrProcessorSevere));
+  if (AStaleFramesReplaced >= 15) and
     (ADecodedFramesPerSecondTenths >= 50) and
     (ADisplayedFramesPerSecondTenths * 3 <
-    ADecodedFramesPerSecondTenths * 2)) or
-    ((ADecodedFramesPerSecondTenths >= 50) and
+    ADecodedFramesPerSecondTenths * 2) then
+    Exit(Severe(vrcrDisplayedFarBehindDecoded));
+  if (ADecodedFramesPerSecondTenths >= 50) and
     (ADisplayQueueMilliseconds >= 250) and
     (ADisplayedFramesPerSecondTenths * 2 <
-    ADecodedFramesPerSecondTenths)) then
-    Result := vclSevere
-  else if (ADisplayQueueMilliseconds >= 250) or
-    (ACpuPercentTenths >= 850) or
-    ((AStaleFramesReplaced >= 5) and
+    ADecodedFramesPerSecondTenths) then
+    Exit(Severe(vrcrQueueAndDisplayedBehind));
+
+  if ADisplayQueueMilliseconds >= 250 then
+    Exit(Elevated(vrcrDisplayQueueElevated));
+  if ACpuPercentTenths >= 850 then
+    Exit(Elevated(vrcrProcessorElevated));
+  if (AStaleFramesReplaced >= 5) and
     (ADecodedFramesPerSecondTenths >= 50) and
     (ADisplayedFramesPerSecondTenths * 4 <
-    ADecodedFramesPerSecondTenths * 3)) or
-    ((ADecodedFramesPerSecondTenths >= 50) and
+    ADecodedFramesPerSecondTenths * 3) then
+    Exit(Elevated(vrcrStaleFramesWhileKeepingUp));
+  if (ADecodedFramesPerSecondTenths >= 50) and
     (ADisplayQueueMilliseconds >= 150) and
     (ADisplayedFramesPerSecondTenths * 4 <
-    ADecodedFramesPerSecondTenths * 3)) or
-    ((AStaleFramesReplaced >= 5) and
-    (ADisplayQueueMilliseconds >= 100)) or
-    { The onset of the same starvation, before enough frames have died to be
-      unambiguous. }
-    ((ADecodedFramesPerSecondTenths < 50) and
-    (AStaleFramesReplaced >= 5)) then
-    Result := vclElevated
-  else
-    Result := vclClear;
+    ADecodedFramesPerSecondTenths * 3) then
+    Exit(Elevated(vrcrQueueWithFramesLost));
+  if (AStaleFramesReplaced >= 5) and
+    (ADisplayQueueMilliseconds >= 100) then
+    Exit(Elevated(vrcrStaleFramesWithQueue));
+  { The onset of the same starvation, before enough frames have died to be
+    unambiguous. }
+  if (ADecodedFramesPerSecondTenths < 50) and
+    (AStaleFramesReplaced >= 5) then
+    Exit(Elevated(vrcrStarvationOnset));
+
+  AReason := vrcrClear;
+  Result := vclClear;
 end;
 
 function VideoBitrateCongestionLevel(ANetworkLevel,
@@ -1343,8 +1497,18 @@ begin
     if PendingBytes > FMaximumPendingBytes then
     begin
       Inc(FStatistics.FramesDropped);
+      { The shape of the obstruction, not only its size. Frames are dropped
+        while the wire is busy, so a run of them is one thing draining rather
+        than several things going wrong, and its length is how long that took
+        measured in frames nobody saw. }
+      Inc(FCurrentDropRun);
+      if FCurrentDropRun > FStatistics.LongestDropRun then
+        FStatistics.LongestDropRun := FCurrentDropRun;
+      if PendingBytes > FStatistics.MaximumPendingBytesAtDrop then
+        FStatistics.MaximumPendingBytesAtDrop := PendingBytes;
       Exit;
     end;
+    FCurrentDropRun := 0;
     Inc(FStatistics.FramesForwarded);
   finally
     LeaveCriticalSection(FLock);
@@ -1594,6 +1758,15 @@ begin
   try
     Inc(FStatistics.PacketsProduced);
     Inc(FStatistics.BytesProduced, Length(APacket.Data));
+    if QWord(Length(APacket.Data)) > FStatistics.LargestPacketBytes then
+      FStatistics.LargestPacketBytes := Length(APacket.Data);
+    if vpfKeyFrame in APacket.Flags then
+    begin
+      Inc(FStatistics.KeyFramesProduced);
+      Inc(FStatistics.KeyFrameBytesProduced, Length(APacket.Data));
+      if QWord(Length(APacket.Data)) > FStatistics.LargestKeyFrameBytes then
+        FStatistics.LargestKeyFrameBytes := Length(APacket.Data);
+    end;
     FStatistics.LastPacketTimestampMilliseconds :=
       APacket.TimestampMilliseconds;
     FStatistics.LastEncodeLatencyMilliseconds := EncodeLatency;
@@ -1832,6 +2005,15 @@ begin
   try
     Inc(FStatistics.PacketsProduced);
     Inc(FStatistics.BytesProduced, Length(APacket.Data));
+    if QWord(Length(APacket.Data)) > FStatistics.LargestPacketBytes then
+      FStatistics.LargestPacketBytes := Length(APacket.Data);
+    if vpfKeyFrame in APacket.Flags then
+    begin
+      Inc(FStatistics.KeyFramesProduced);
+      Inc(FStatistics.KeyFrameBytesProduced, Length(APacket.Data));
+      if QWord(Length(APacket.Data)) > FStatistics.LargestKeyFrameBytes then
+        FStatistics.LargestKeyFrameBytes := Length(APacket.Data);
+    end;
     FStatistics.LastPacketTimestampMilliseconds :=
       APacket.TimestampMilliseconds;
     FStatistics.LastEncodeLatencyMilliseconds := EncodeLatency;

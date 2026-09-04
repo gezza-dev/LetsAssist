@@ -453,6 +453,18 @@ type
     FVideoFeedbackRateSnapshotValid: Boolean;
     FVideoLastCpuPercentTenths: Word;
     FVideoLastReceiverCongestionLevel: TVideoCongestionLevel;
+    { Which rule last said the machine being helped is under pressure, and how
+      often each of them has said it this session.
+
+      The level alone was all the log carried, and it was not enough: nine
+      conditions over five measurements can reach the same answer, and the
+      0.3.179 session reported pressure in ten samples of thirteen while the
+      network measurement stayed clear throughout. Which of the nine is
+      speaking decides whether a threshold is wrong or the machine really is
+      struggling, and it cannot be worked out afterwards from the answer. }
+    FVideoLastReceiverCongestionReason: TVideoReceiverCongestionReason;
+    FVideoReceiverCongestionReasonCounts:
+      array[TVideoReceiverCongestionReason] of QWord;
     FVideoLastSenderCongestionLevel: TVideoCongestionLevel;
     FNextVideoFlowTelemetryTick: QWord;
     FVideoSubmissionLogged: Boolean;
@@ -563,6 +575,7 @@ type
     procedure AppendPeerLog(const AText: UTF8String);
     procedure SendPendingLogLines;
     procedure FlushPendingLogLines;
+    procedure NoteReceiverCongestion(const AFeedback: TVideoReceiverFeedback);
     procedure WriteMergedLog;
     procedure DiscardWorkingLogs;
     procedure SweepOldMergedLogs;
@@ -2317,6 +2330,9 @@ begin
     FVideoFeedbackRateSnapshotValid := True;
     FVideoLastCpuPercentTenths := 0;
     FVideoLastReceiverCongestionLevel := vclClear;
+    FVideoLastReceiverCongestionReason := vrcrClear;
+    FillChar(FVideoReceiverCongestionReasonCounts,
+      SizeOf(FVideoReceiverCongestionReasonCounts), 0);
     FVideoLastSenderCongestionLevel := vclClear;
     FNextVideoFlowTelemetryTick := 0;
     FVideoLastUiTimerTick := StartTick;
@@ -2449,6 +2465,8 @@ var
   LatestFrameStatistics: TLatestVideoFrameStatistics;
   LatestEncoderStatistics: TLatestFrameVideoEncoderStatistics;
   PresenterReplacedCount: QWord;
+  Reason: TVideoReceiverCongestionReason;
+  Reasons: string;
   RecoveryStatistics: TVideoRecoveryStatistics;
   Statistics: TCaptureWorkerStatistics;
 begin
@@ -2518,6 +2536,45 @@ begin
         EncodingStatistics.KeyFrameRequests,
         EncodingStatistics.DynamicKeyFrames,
         EncodingStatistics.KeyFrameReconfigurations]));
+      { Which rules said the other machine was struggling, and how often each.
+
+        The bitrate comes down on receiver pressure, and this session's
+        pressure is the sum of these. A tally where one rule speaks for nearly
+        every sample says a threshold is deciding the picture quality of the
+        whole session on its own, which is worth knowing before anybody argues
+        about the number in it. }
+      Reasons := '';
+      for Reason := Low(TVideoReceiverCongestionReason) to
+        High(TVideoReceiverCongestionReason) do
+        if FVideoReceiverCongestionReasonCounts[Reason] > 0 then
+        begin
+          if Reasons <> '' then
+            Reasons := Reasons + ', ';
+          Reasons := Reasons + VideoReceiverCongestionReasonName(Reason) +
+            ' ' + IntToStr(FVideoReceiverCongestionReasonCounts[Reason]);
+        end;
+      if Reasons <> '' then
+        Log(llInfo, 'Receiver pressure reported by: ' + Reasons);
+      { The measurement the drop budget was never held to.
+
+        Its floor exists to keep one large key frame admissible at a low
+        bitrate, and whether it does has been assumed rather than checked.
+        Both numbers are on one line, with the budget beside them, because
+        the comparison is the whole point and a reader should not have to go
+        and find the third figure somewhere else. }
+      Log(llInfo, Format('Encoded frame sizes: %d key frames, largest %d ' +
+        'bytes, average %d bytes; largest packet %d bytes. Backpressure: %d ' +
+        'frames dropped, longest run %d, most pending at a drop %d bytes, ' +
+        'budget %d bytes',
+        [EncodingStatistics.KeyFramesProduced,
+        EncodingStatistics.LargestKeyFrameBytes,
+        EncodingStatistics.KeyFrameBytesProduced div
+          QWord(Max(EncodingStatistics.KeyFramesProduced, 1)),
+        EncodingStatistics.LargestPacketBytes,
+        BackpressureStatistics.FramesDropped,
+        BackpressureStatistics.LongestDropRun,
+        BackpressureStatistics.MaximumPendingBytesAtDrop,
+        BackpressureStatistics.PendingBytesBudget]));
     end;
     FreeAndNil(FVideoCaptureWorker);
   end;
@@ -2631,6 +2688,9 @@ begin
   FVideoFeedbackRateSnapshotValid := False;
   FVideoLastCpuPercentTenths := 0;
   FVideoLastReceiverCongestionLevel := vclClear;
+  FVideoLastReceiverCongestionReason := vrcrClear;
+  FillChar(FVideoReceiverCongestionReasonCounts,
+    SizeOf(FVideoReceiverCongestionReasonCounts), 0);
   FVideoLastSenderCongestionLevel := vclClear;
   FNextVideoFlowTelemetryTick := 0;
   FVideoFirstFrameLogged := False;
@@ -2946,6 +3006,49 @@ begin
     Local.Free;
     Buffer.Free;
   end;
+end;
+
+{ What the machine being helped just reported, and which rule read it that way.
+
+  Said when it changes rather than every second. The receiver reports once a
+  second for the length of a session, and a line each time would bury the
+  change among the repetitions; a line at each change gives the shape of the
+  session in a dozen lines, with the numbers that produced it.
+
+  The counting is the other half. A session where one rule speaks eighty times
+  and the rest never is a session where one threshold is doing all the work,
+  and that is not visible in a sequence of transitions - only in the tally. }
+procedure TLetsAssistMainForm.NoteReceiverCongestion(
+  const AFeedback: TVideoReceiverFeedback);
+var
+  Level: TVideoCongestionLevel;
+  Reason: TVideoReceiverCongestionReason;
+begin
+  Level := VideoReceiverCongestionLevelWithReason(
+    AFeedback.DisplayQueueMilliseconds,
+    AFeedback.DecodedFramesPerSecondTenths,
+    AFeedback.DisplayedFramesPerSecondTenths,
+    AFeedback.StaleFramesReplacedSinceLastReport,
+    AFeedback.CpuPercentTenths, Reason);
+  Inc(FVideoReceiverCongestionReasonCounts[Reason]);
+  if (Level <> FVideoLastReceiverCongestionLevel) or
+    (Reason <> FVideoLastReceiverCongestionReason) then
+  begin
+    Log(llInfo, Format('Receiver pressure %s (%s): display queue %d ms, ' +
+      'decoded/displayed %d.%d/%d.%d FPS, frames lost %d, CPU %d.%d%%',
+      [VideoCongestionLevelName(Level),
+      VideoReceiverCongestionReasonName(Reason),
+      AFeedback.DisplayQueueMilliseconds,
+      AFeedback.DecodedFramesPerSecondTenths div 10,
+      AFeedback.DecodedFramesPerSecondTenths mod 10,
+      AFeedback.DisplayedFramesPerSecondTenths div 10,
+      AFeedback.DisplayedFramesPerSecondTenths mod 10,
+      AFeedback.StaleFramesReplacedSinceLastReport,
+      AFeedback.CpuPercentTenths div 10,
+      AFeedback.CpuPercentTenths mod 10]));
+    FVideoLastReceiverCongestionReason := Reason;
+  end;
+  FVideoLastReceiverCongestionLevel := Level;
 end;
 
 { The two working files, once a merged file holds what they held.
@@ -3447,8 +3550,7 @@ begin
             step count five-second periods instead of seconds. }
           if Assigned(FVideoChangeSink) then
           begin
-            FVideoLastReceiverCongestionLevel :=
-              ReceiverFeedbackCongestionLevel(FRemoteVideoFeedback);
+            NoteReceiverCongestion(FRemoteVideoFeedback);
             FVideoChangeSink.SetExternalCongestionLevel(
               MaximumCongestionLevel(FVideoLastReceiverCongestionLevel,
               FVideoLastSenderCongestionLevel));
