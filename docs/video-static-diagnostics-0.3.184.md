@@ -123,6 +123,11 @@ The new cases complement those tests rather than contradicting their results.
 
 ## Recommended implementation sequence
 
+Update: [0.3.185 implements item 1](video-static-delivery-0.3.185.md).
+The results above remain the original 0.3.184 observations. Items 2 and 3
+still have failing desired-behavior probes; the normal acceptance suite runs
+the corrected delivery cases with `--delivery-only`.
+
 1. Preserve the latest image still requiring delivery across backpressure and
    allow a pending refresh to use it without waiting for a desktop change.
    Bound retained CPU/GPU storage and make ownership and teardown explicit.

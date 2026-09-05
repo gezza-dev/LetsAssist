@@ -211,11 +211,17 @@ type
   end;
 
   TDesktopChangeVideoFrameSink = class(TInterfacedObject,
-    ICaptureFrameSink, ICaptureFrameSinkLifecycle, ICapturePacingPolicy)
+    ICaptureFrameSink, ICaptureFrameSinkLifecycle, ICapturePacingPolicy,
+    ICaptureFrameSinkMaintenance)
   private
     FActiveFrameIntervalMilliseconds: Cardinal;
     FForceNextFrame: Boolean;
     FHasPreviousFrame: Boolean;
+    { One owned CPU copy or one immutable GPU snapshot, shared by duplicate
+      detection, deferred admission and explicit refresh. Only the capture
+      thread consumes/replaces it; request flags are protected by FLock. }
+    FLatestFrame: TCaptureFrame;
+    FDeliveryPending: Boolean;
     FIdleAfterMilliseconds: Cardinal;
     FIdleFrameIntervalMilliseconds: Cardinal;
     FIdlePacingActive: Boolean;
@@ -239,14 +245,10 @@ type
     FCongestionClearPendingBytes: QWord;
     FCongestionElevatedPendingBytes: QWord;
     FCongestionSeverePendingBytes: QWord;
-    FPreviousHeight: Cardinal;
-    FPreviousPixelFormat: TCapturePixelFormat;
-    FPreviousPixels: TBytes;
-    FPreviousStride: Cardinal;
-    FPreviousWidth: Cardinal;
     FStatistics: TVideoChangeStatistics;
     function FrameMatchesPrevious(const AFrame: TCaptureFrame): Boolean;
     procedure RememberFrame(const AFrame: TCaptureFrame);
+    procedure DeliverLatestFrame(ATimestampMilliseconds: QWord);
   public
     constructor Create(const AOutput: ICaptureFrameSink;
       AMaximumSilenceMilliseconds: Cardinal;
@@ -262,6 +264,8 @@ type
     procedure CaptureStarted;
     procedure CaptureStopping;
     procedure ConsumeFrame(const AFrame: TCaptureFrame);
+    procedure CaptureUnavailable;
+    procedure ReleaseCaptureFrames;
     procedure RequestRefreshFrame;
     procedure SetExternalCongestionLevel(ALevel: TVideoCongestionLevel);
     { Rescales the congestion watermarks to the latency budget of the current
@@ -304,7 +308,7 @@ type
   end;
 
   TBackpressureVideoFrameSink = class(TInterfacedObject,
-    ICaptureFrameSink, ICaptureFrameSinkLifecycle)
+    ICaptureFrameSink, ICaptureFrameSinkLifecycle, ICaptureFrameSinkAdmission)
   private
     { How many frames have been dropped without one getting through since.
       Reset by the first frame that does. }
@@ -321,6 +325,7 @@ type
     procedure CaptureStarted;
     procedure CaptureStopping;
     procedure ConsumeFrame(const AFrame: TCaptureFrame);
+    function TryConsumeFrame(const AFrame: TCaptureFrame): Boolean;
     { See TDesktopChangeVideoFrameSink.SetTargetBitrateBitsPerSecond. }
     procedure SetTargetBitrateBitsPerSecond(ABitrateBitsPerSecond: Cardinal);
     function Statistics: TVideoBackpressureStatistics;
@@ -1046,7 +1051,7 @@ end;
 destructor TDesktopChangeVideoFrameSink.Destroy;
 begin
   FOutput := nil;
-  FPreviousPixels := nil;
+  ClearCaptureFrame(FLatestFrame);
   DoneCriticalSection(FLock);
   inherited Destroy;
 end;
@@ -1058,31 +1063,23 @@ begin
     activity. Avoid forcing a GPU readback merely to repeat byte comparison. }
   if Assigned(AFrame.Surface) then
     Exit(False);
-  Result := FHasPreviousFrame and
-    (AFrame.Width = FPreviousWidth) and
-    (AFrame.Height = FPreviousHeight) and
-    (AFrame.Stride = FPreviousStride) and
-    (AFrame.PixelFormat = FPreviousPixelFormat) and
-    (Length(AFrame.Pixels) = Length(FPreviousPixels));
+  Result := FHasPreviousFrame and not Assigned(FLatestFrame.Surface) and
+    (AFrame.Width = FLatestFrame.Width) and
+    (AFrame.Height = FLatestFrame.Height) and
+    (AFrame.Stride = FLatestFrame.Stride) and
+    (AFrame.PixelFormat = FLatestFrame.PixelFormat) and
+    (Length(AFrame.Pixels) = Length(FLatestFrame.Pixels));
   if Result and (Length(AFrame.Pixels) > 0) then
-    Result := CompareByte(AFrame.Pixels[0], FPreviousPixels[0],
+    Result := CompareByte(AFrame.Pixels[0], FLatestFrame.Pixels[0],
       Length(AFrame.Pixels)) = 0;
 end;
 
 procedure TDesktopChangeVideoFrameSink.RememberFrame(
   const AFrame: TCaptureFrame);
 begin
-  if Assigned(AFrame.Surface) then
-  begin
-    FPreviousPixels := nil;
-    FHasPreviousFrame := False;
-    Exit;
-  end;
-  FPreviousWidth := AFrame.Width;
-  FPreviousHeight := AFrame.Height;
-  FPreviousStride := AFrame.Stride;
-  FPreviousPixelFormat := AFrame.PixelFormat;
-  FPreviousPixels := Copy(AFrame.Pixels);
+  ClearCaptureFrame(FLatestFrame);
+  FLatestFrame := AFrame;
+  FLatestFrame.Pixels := Copy(AFrame.Pixels);
   FHasPreviousFrame := True;
 end;
 
@@ -1115,46 +1112,114 @@ procedure TDesktopChangeVideoFrameSink.CaptureStopping;
 var
   Lifecycle: ICaptureFrameSinkLifecycle;
 begin
-  if Supports(FOutput, ICaptureFrameSinkLifecycle, Lifecycle) then
-    Lifecycle.CaptureStopping;
+  try
+    if Supports(FOutput, ICaptureFrameSinkLifecycle, Lifecycle) then
+      Lifecycle.CaptureStopping;
+  finally
+    ReleaseCaptureFrames;
+  end;
 end;
 
 procedure TDesktopChangeVideoFrameSink.ConsumeFrame(
   const AFrame: TCaptureFrame);
-var
-  ForceFrame: Boolean;
-  IsDuplicate: Boolean;
-  IsPeriodicRefresh: Boolean;
 begin
   EnterCriticalSection(FLock);
   try
-    ForceFrame := FForceNextFrame;
-    FForceNextFrame := False;
-    IsDuplicate := FrameMatchesPrevious(AFrame);
-    IsPeriodicRefresh := (FMaximumSilenceMilliseconds > 0) and IsDuplicate and
-      (AFrame.TimestampMilliseconds >= FLastForwardedTimestampMilliseconds) and
-      (AFrame.TimestampMilliseconds - FLastForwardedTimestampMilliseconds >=
-        FMaximumSilenceMilliseconds);
-    if IsDuplicate and not IsPeriodicRefresh and not ForceFrame then
+    if not FrameMatchesPrevious(AFrame) then
+    begin
+      RememberFrame(AFrame);
+      FDeliveryPending := True;
+      FLastChangedTick := GetTickCount64;
+    end
+    else if not FDeliveryPending and not FForceNextFrame and
+      ((FMaximumSilenceMilliseconds = 0) or
+       (AFrame.TimestampMilliseconds < FLastForwardedTimestampMilliseconds) or
+       (AFrame.TimestampMilliseconds - FLastForwardedTimestampMilliseconds <
+        FMaximumSilenceMilliseconds)) then
     begin
       Inc(FStatistics.DuplicateFramesDropped);
       Exit;
     end;
-    if not IsDuplicate then
-    begin
-      RememberFrame(AFrame);
-      FLastChangedTick := GetTickCount64;
-    end
-    else if ForceFrame then
-      Inc(FStatistics.ForcedRefreshFrames)
-    else
-      Inc(FStatistics.PeriodicRefreshFrames);
-    FLastForwardedTimestampMilliseconds := AFrame.TimestampMilliseconds;
-    Inc(FStatistics.FramesForwarded);
   finally
     LeaveCriticalSection(FLock);
   end;
-  FOutput.ConsumeFrame(AFrame);
+  DeliverLatestFrame(AFrame.TimestampMilliseconds);
+end;
+
+procedure TDesktopChangeVideoFrameSink.CaptureUnavailable;
+begin
+  DeliverLatestFrame(GetTickCount64);
+end;
+
+procedure TDesktopChangeVideoFrameSink.ReleaseCaptureFrames;
+begin
+  EnterCriticalSection(FLock);
+  try
+    ClearCaptureFrame(FLatestFrame);
+    FHasPreviousFrame := False;
+    FDeliveryPending := False;
+    FForceNextFrame := False;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TDesktopChangeVideoFrameSink.DeliverLatestFrame(
+  ATimestampMilliseconds: QWord);
+var
+  ForceFrame, IsRefresh, IsPeriodicRefresh, Accepted: Boolean;
+  Frame: TCaptureFrame;
+  Admission: ICaptureFrameSinkAdmission;
+begin
+  EnterCriticalSection(FLock);
+  try
+    if not FHasPreviousFrame then
+      Exit;
+    ForceFrame := FForceNextFrame;
+    IsRefresh := not FDeliveryPending;
+    IsPeriodicRefresh := (FMaximumSilenceMilliseconds > 0) and IsRefresh and
+      (ATimestampMilliseconds >= FLastForwardedTimestampMilliseconds) and
+      (ATimestampMilliseconds - FLastForwardedTimestampMilliseconds >=
+        FMaximumSilenceMilliseconds);
+    if IsRefresh and not IsPeriodicRefresh and not ForceFrame then
+      Exit;
+    FForceNextFrame := False;
+    { Borrow storage for the synchronous call. Do not ClearCaptureFrame this
+      local record: that would erase the retained CPU pixels too. }
+    Frame := FLatestFrame;
+    Frame.TimestampMilliseconds := ATimestampMilliseconds;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  Accepted := False;
+  try
+    if Supports(FOutput, ICaptureFrameSinkAdmission, Admission) then
+      Accepted := Admission.TryConsumeFrame(Frame)
+    else
+    begin
+      FOutput.ConsumeFrame(Frame);
+      Accepted := True;
+    end;
+  finally
+    EnterCriticalSection(FLock);
+    try
+      if Accepted then
+      begin
+        FDeliveryPending := False;
+        FLastForwardedTimestampMilliseconds := ATimestampMilliseconds;
+        Inc(FStatistics.FramesForwarded);
+        if IsRefresh and ForceFrame then
+          Inc(FStatistics.ForcedRefreshFrames)
+        else if IsPeriodicRefresh then
+          Inc(FStatistics.PeriodicRefreshFrames);
+      end
+      else if ForceFrame then
+        FForceNextFrame := True;
+      { A request arriving during the output call stays set, even on success. }
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+  end;
 end;
 
 procedure TDesktopChangeVideoFrameSink.RequestRefreshFrame;
@@ -1486,9 +1551,16 @@ end;
 
 procedure TBackpressureVideoFrameSink.ConsumeFrame(
   const AFrame: TCaptureFrame);
+begin
+  TryConsumeFrame(AFrame);
+end;
+
+function TBackpressureVideoFrameSink.TryConsumeFrame(
+  const AFrame: TCaptureFrame): Boolean;
 var
   PendingBytes: QWord;
 begin
+  Result := False;
   PendingBytes := FPendingBytes();
   EnterCriticalSection(FLock);
   try
@@ -1514,6 +1586,7 @@ begin
     LeaveCriticalSection(FLock);
   end;
   FOutput.ConsumeFrame(AFrame);
+  Result := True;
 end;
 
 procedure TBackpressureVideoFrameSink.SetTargetBitrateBitsPerSecond(

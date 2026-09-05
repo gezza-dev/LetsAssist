@@ -5,7 +5,8 @@ program VideoStaticDesktopTests;
 
 { Behavioral probes for the static-desktop boundaries in 0.3.184.
   Assertions describe the desired result, so unresolved cases intentionally
-  fail. This executable is separate from the normal acceptance suite.
+  fail. The normal acceptance suite runs --delivery-only, covering the first
+  correction without hiding the remaining watchdog and refinement probes.
 
   Production capture worker, change filter, backpressure gate, adaptive
   pipeline and recovery controller are exercised. Capture and encoding are
@@ -47,8 +48,15 @@ type
   end;
 
   TPendingSource = class
-    Bytes: QWord;
+  private
+    FLock: TRTLCriticalSection;
+    FBytes: QWord;
+    procedure SetBytes(AValue: QWord);
+  public
+    constructor Create;
+    destructor Destroy; override;
     function ReadBytes: QWord;
+    property Bytes: QWord read ReadBytes write SetBytes;
   end;
 
   TPipelineFixture = class
@@ -74,6 +82,7 @@ type
     FActive, FPending: Boolean;
     FPixel: Byte;
   public
+    UseSurface: Boolean;
     constructor Create;
     destructor Destroy; override;
     function BackendName: string;
@@ -84,8 +93,28 @@ type
     procedure Change(APixel: Byte);
   end;
 
+  TTrackedSurface = class(TInterfacedObject, ICaptureFrameSurface)
+  public
+    constructor Create;
+    destructor Destroy; override;
+    function BackendName: string;
+    procedure Materialize(out APixels: TBytes; out AStride: Cardinal);
+  end;
+
+  TStorageProbe = class(TInterfacedObject, ICaptureFrameSink,
+    ICaptureFrameSinkLifecycle)
+  public
+    Frames: Integer;
+    FailStopping: Boolean;
+    RefreshDuringNextFrame: TDesktopChangeVideoFrameSink;
+    procedure ConsumeFrame(const AFrame: TCaptureFrame);
+    procedure CaptureStarted;
+    procedure CaptureStopping;
+  end;
+
 var
   Passed, Failed: Integer;
+  LiveSurfaces, Materializations: Integer;
 
 procedure Check(ACondition: Boolean; const AName, AObservation: string);
 begin
@@ -213,9 +242,36 @@ begin
   end;
 end;
 
+constructor TPendingSource.Create;
+begin
+  inherited Create;
+  InitCriticalSection(FLock);
+end;
+
+destructor TPendingSource.Destroy;
+begin
+  DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+
+procedure TPendingSource.SetBytes(AValue: QWord);
+begin
+  EnterCriticalSection(FLock);
+  try
+    FBytes := AValue;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
 function TPendingSource.ReadBytes: QWord;
 begin
-  Result := Bytes;
+  EnterCriticalSection(FLock);
+  try
+    Result := FBytes;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
 end;
 
 constructor TPipelineFixture.Create;
@@ -313,11 +369,64 @@ begin
     if Result then
     begin
       AFrame := MakeFrame(FPixel);
+      if UseSurface then
+      begin
+        AFrame.Pixels := nil;
+        AFrame.Surface := TTrackedSurface.Create;
+      end;
       FPending := False;
     end;
   finally
     LeaveCriticalSection(FLock);
   end;
+end;
+
+constructor TTrackedSurface.Create;
+begin
+  inherited Create;
+  Inc(LiveSurfaces);
+end;
+
+destructor TTrackedSurface.Destroy;
+begin
+  Dec(LiveSurfaces);
+  inherited Destroy;
+end;
+
+function TTrackedSurface.BackendName: string;
+begin
+  Result := 'Tracked immutable test surface';
+end;
+
+procedure TTrackedSurface.Materialize(out APixels: TBytes; out AStride: Cardinal);
+begin
+  APixels := nil;
+  AStride := 0;
+  Inc(Materializations);
+  raise Exception.Create('Retaining or refreshing a GPU surface must not read it back');
+end;
+
+procedure TStorageProbe.ConsumeFrame(const AFrame: TCaptureFrame);
+var
+  Filter: TDesktopChangeVideoFrameSink;
+begin
+  if not CaptureFrameHasStorage(AFrame) then
+    raise Exception.Create('Output frame has no storage');
+  Inc(Frames);
+  Filter := RefreshDuringNextFrame;
+  RefreshDuringNextFrame := nil;
+  if Assigned(Filter) then
+    Filter.RequestRefreshFrame;
+end;
+
+procedure TStorageProbe.CaptureStarted;
+begin
+end;
+
+procedure TStorageProbe.CaptureStopping;
+begin
+  if FailStopping then
+    raise Exception.Create('Synthetic drain failure');
 end;
 
 procedure TestFinalFrameAfterBackpressure;
@@ -349,6 +458,123 @@ begin
       'same pixels reach the encoder once the change filter is bypassed');
   finally
     Fixture.Free;
+  end;
+end;
+
+procedure TestDeferredDelivery;
+var
+  Fixture: TPipelineFixture;
+  Index: Integer;
+  Snapshot: TProbeSnapshot;
+begin
+  Fixture := TPipelineFixture.Create;
+  try
+    Fixture.Filter.RequestRefreshFrame;
+    Fixture.Filter.CaptureUnavailable;
+    Check(Fixture.Probe.Snapshot.Frames = 0, 'refresh before first capture waits',
+      'no uninitialized image submitted');
+    Fixture.Feed(1);
+    Fixture.Pending.Bytes := 101;
+    for Index := 2 to 80 do
+      Fixture.Feed(Index);
+    Fixture.Pipeline.RequestKeyFrame;
+    for Index := 1 to 20 do
+    begin
+      Fixture.Filter.RequestRefreshFrame;
+      Fixture.Filter.CaptureUnavailable;
+    end;
+    Check(Fixture.Probe.Snapshot.Frames = 1, 'refresh respects sustained backpressure',
+      'new captures and repeated requests do not bypass admission');
+    Fixture.Pending.Bytes := 0;
+    Fixture.Filter.CaptureUnavailable;
+    Snapshot := Fixture.Probe.Snapshot;
+    Check((Snapshot.Frames = 2) and (Snapshot.LastPixel = 80) and
+      (Snapshot.KeyFrames = 2), 'idle retry delivers only the latest owned CPU image',
+      '79 replaced images, source buffers erased after each capture, one key frame');
+    for Index := 1 to 20 do
+      Fixture.Filter.CaptureUnavailable;
+    Check(Fixture.Probe.Snapshot.Frames = 2, 'completed retry returns to silence',
+      'no further captures or encoding without a change or request');
+    Fixture.Pending.Bytes := 101;
+    Fixture.Filter.RequestRefreshFrame;
+    Fixture.Filter.CaptureUnavailable;
+    Fixture.Pending.Bytes := 0;
+    Fixture.Filter.CaptureUnavailable;
+    Check(Fixture.Probe.Snapshot.Frames = 3, 'refresh of an admitted image survives rejection',
+      'request is retried even without a pending desktop change');
+  finally
+    Fixture.Free;
+  end;
+end;
+
+procedure TestSurfaceRetention;
+var
+  Output: TStorageProbe;
+  Sink, GateSink, FilterSink: ICaptureFrameSink;
+  Gate: TBackpressureVideoFrameSink;
+  Filter: TDesktopChangeVideoFrameSink;
+  Pending: TPendingSource;
+  Frame: TCaptureFrame;
+  Index: Integer;
+  Bounded: Boolean;
+begin
+  Pending := TPendingSource.Create;
+  Output := TStorageProbe.Create;
+  Sink := Output;
+  Gate := TBackpressureVideoFrameSink.Create(Sink, @Pending.ReadBytes, 100);
+  GateSink := Gate;
+  Filter := TDesktopChangeVideoFrameSink.Create(GateSink, 0);
+  FilterSink := Filter;
+  Frame := Default(TCaptureFrame);
+  try
+    Pending.Bytes := 101;
+    Bounded := True;
+    for Index := 1 to 80 do
+    begin
+      Frame.Width := 16;
+      Frame.Height := 16;
+      Frame.Stride := 64;
+      Frame.Surface := TTrackedSurface.Create;
+      Filter.ConsumeFrame(Frame);
+      ClearCaptureFrame(Frame);
+      Bounded := Bounded and (LiveSurfaces = 1);
+    end;
+    Check(Bounded and (Output.Frames = 0), 'GPU retention stays bounded',
+      'one snapshot retained after each of 80 rejected captures');
+    Pending.Bytes := 0;
+    Filter.CaptureUnavailable;
+    Filter.RequestRefreshFrame;
+    Output.RefreshDuringNextFrame := Filter;
+    Filter.CaptureUnavailable;
+    Filter.CaptureUnavailable;
+    Filter.CaptureUnavailable;
+    Check((Output.Frames = 3) and (Materializations = 0) and (LiveSurfaces = 1),
+      'GPU refresh preserves a request arriving during submission',
+      'three submissions, one surface, no GPU readback');
+    Filter.RequestRefreshFrame;
+    Filter.CaptureStopping;
+    Filter.CaptureUnavailable;
+    Check((LiveSurfaces = 0) and (Output.Frames = 3), 'stop discards storage and refresh',
+      'filter remains alive without retaining or replaying the old session');
+    Filter.CaptureStarted;
+    Frame := MakeFrame(9);
+    Filter.ConsumeFrame(Frame);
+    Check(Output.Frames = 4, 'new capture after restart is admitted',
+      'the previous session does not suppress the first image');
+    Frame.Pixels := nil;
+    Frame.Surface := TTrackedSurface.Create;
+    Pending.Bytes := 101;
+    Filter.ConsumeFrame(Frame);
+    ClearCaptureFrame(Frame);
+    FilterSink := nil;
+    Check(LiveSurfaces = 0, 'destruction releases a pending GPU snapshot',
+      'cleanup also works without a lifecycle notification');
+  finally
+    ClearCaptureFrame(Frame);
+    FilterSink := nil;
+    GateSink := nil;
+    Sink := nil;
+    Pending.Free;
   end;
 end;
 
@@ -460,6 +686,78 @@ begin
   end;
 end;
 
+procedure TestWorkerDeferredDelivery;
+var
+  Fixture: TPipelineFixture;
+  Capture: TChangeDrivenCapture;
+  Backend: IScreenCapture;
+  Worker: TCaptureWorker;
+  Calls: QWord;
+begin
+  Fixture := TPipelineFixture.Create;
+  Capture := TChangeDrivenCapture.Create;
+  Backend := Capture;
+  Worker := TCaptureWorker.Create(Backend, Fixture.FilterSink, 24);
+  try
+    Fixture.Pending.Bytes := 101;
+    Worker.StartCapture;
+    WaitForCaptureCalls(Worker, 8);
+    Check(Fixture.Probe.Snapshot.Frames = 0, 'worker defers a congested first capture',
+      'backend emits just once');
+    Fixture.Pending.Bytes := 0;
+    Calls := Worker.Statistics.CaptureCalls;
+    WaitForCaptureCalls(Worker, Calls + 8);
+    Check((Fixture.Probe.Snapshot.Frames = 1) and
+      (Fixture.Probe.Snapshot.LastPixel = 1), 'worker retries after an empty capture',
+      'one encoded image after queue drain without another desktop change');
+  finally
+    Worker.StopAndWait;
+    Worker.Free;
+    Backend := nil;
+    Fixture.Free;
+  end;
+end;
+
+procedure TestWorkerSurfaceCleanup;
+var
+  Capture: TChangeDrivenCapture;
+  Backend: IScreenCapture;
+  Worker: TCaptureWorker;
+  Output: TStorageProbe;
+  Sink, FilterSink: ICaptureFrameSink;
+  Filter: TDesktopChangeVideoFrameSink;
+  Mode: Integer;
+begin
+  for Mode := 0 to 2 do
+  begin
+    Output := TStorageProbe.Create;
+    Output.FailStopping := Mode = 2;
+    Sink := Output;
+    Filter := TDesktopChangeVideoFrameSink.Create(Sink, 0, 24, 10);
+    FilterSink := Filter;
+    Capture := TChangeDrivenCapture.Create;
+    Capture.UseSurface := True;
+    Backend := Capture;
+    Worker := TCaptureWorker.Create(Backend, FilterSink, 24);
+    try
+      Worker.StartCapture;
+      WaitForCaptureCalls(Worker, 8);
+      Filter.RequestRefreshFrame;
+      Worker.StopAndWait(Mode <> 0);
+      Check(LiveSurfaces = 0, 'worker stop releases GPU storage',
+        Format('mode %d: abrupt / graceful / drain failure; filter still alive', [Mode]));
+      if Mode = 2 then
+        Check(Worker.Statistics.State = cwsFailed, 'drain failure remains visible',
+          Worker.Statistics.LastError);
+    finally
+      Worker.Free;
+      Backend := nil;
+      FilterSink := nil;
+      Sink := nil;
+    end;
+  end;
+end;
+
 procedure TestControllerCanRecover;
 var
   Controller: TVideoBitrateAdaptationController;
@@ -481,11 +779,21 @@ end;
 
 begin
   try
+    if (ParamCount > 1) or ((ParamCount = 1) and
+      (ParamStr(1) <> '--delivery-only')) then
+      raise Exception.Create('Usage: VideoStaticDesktopTests [--delivery-only]');
     TestFinalFrameAfterBackpressure;
-    TestStaticRefinement;
+    TestDeferredDelivery;
+    TestSurfaceRetention;
     TestKeyFrameWithoutNewCapture;
-    TestIdleWatchdog;
-    TestControllerCanRecover;
+    TestWorkerDeferredDelivery;
+    TestWorkerSurfaceCleanup;
+    if ParamCount = 0 then
+    begin
+      TestStaticRefinement;
+      TestIdleWatchdog;
+      TestControllerCanRecover;
+    end;
     WriteLn(Format('Static desktop behavioral probes: %d passed, %d failed',
       [Passed, Failed]));
     if Failed > 0 then

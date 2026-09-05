@@ -52,6 +52,22 @@ type
     procedure CaptureStopping;
   end;
 
+  { Optional admission feedback. False means the frame was not consumed and
+    may be retried; True acknowledges admission, not delivery to the peer. }
+  ICaptureFrameSinkAdmission = interface
+    ['{119367ED-1C68-48E2-94BF-B5BE52627646}']
+    function TryConsumeFrame(const AFrame: TCaptureFrame): Boolean;
+  end;
+
+  { Both callbacks run on the capture thread. ReleaseCaptureFrames must only
+    discard storage, without draining the encoder or sending network data;
+    it also runs during an abrupt stop or after a sink failure. }
+  ICaptureFrameSinkMaintenance = interface
+    ['{24188119-454A-48C3-9363-0B354946A5F9}']
+    procedure CaptureUnavailable;
+    procedure ReleaseCaptureFrames;
+  end;
+
   ICapturePacingPolicy = interface
     ['{E84EEA3F-5860-4BF0-B432-E5765213C512}']
     function RecommendedFrameIntervalMilliseconds: Cardinal;
@@ -277,6 +293,7 @@ var
   Captured: Boolean;
   CaptureStarted: QWord;
   Frame: TCaptureFrame;
+  Maintenance: ICaptureFrameSinkMaintenance;
 begin
   Frame := Default(TCaptureFrame);
   try
@@ -287,13 +304,16 @@ begin
       RecordCaptureCall(GetTickCount64 - CaptureStarted);
       SetBackendName(FBackend.BackendName, True);
     end;
-    if not Captured then
-    begin
-      IncrementFrameUnavailable;
-      Exit;
-    end;
     try
-      FFrameSink.ConsumeFrame(Frame);
+      if Captured then
+        FFrameSink.ConsumeFrame(Frame)
+      else
+      begin
+        IncrementFrameUnavailable;
+        if Supports(FFrameSink, ICaptureFrameSinkMaintenance, Maintenance) then
+          Maintenance.CaptureUnavailable;
+        Exit;
+      end;
     except
       on E: Exception do
         raise ECaptureFrameSink.CreateFmt('Frame sink failed: %s',
@@ -344,6 +364,7 @@ var
   IterationStarted: QWord;
   Lifecycle: ICaptureFrameSinkLifecycle;
   NotifySinkOnStop: Boolean;
+  Maintenance: ICaptureFrameSinkMaintenance;
 begin
   ConsecutiveErrors := 0;
   try
@@ -408,6 +429,18 @@ begin
       on E: Exception do
       begin
         IncrementCaptureError('Frame sink shutdown failed: ' + E.Message);
+        SetState(cwsFailed);
+      end;
+    end;
+  end;
+  if Supports(FFrameSink, ICaptureFrameSinkMaintenance, Maintenance) then
+  begin
+    try
+      Maintenance.ReleaseCaptureFrames;
+    except
+      on E: Exception do
+      begin
+        IncrementCaptureError('Frame sink cleanup failed: ' + E.Message);
         SetState(cwsFailed);
       end;
     end;

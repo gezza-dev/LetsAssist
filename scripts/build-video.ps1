@@ -53,6 +53,22 @@ if ($LASTEXITCODE -ne 0) {
     '-Sh' `
     "-Fu$(Join-Path $projectRoot 'src\capture')" `
     "-Fu$(Join-Path $projectRoot 'src\video')" `
+    "-Fu$commonUnits" `
+    "-Fu$protocolUnits" `
+    "-Fu$securityUnits" `
+    "-Fu$sessionUnits" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\VideoStaticDesktopTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'VideoStaticDesktopTests build failed.'
+}
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\capture')" `
+    "-Fu$(Join-Path $projectRoot 'src\video')" `
     "-FU$unitRoot" `
     "-FE$binaryRoot" `
     (Join-Path $projectRoot 'tests\VideoProtocolTests.lpr')

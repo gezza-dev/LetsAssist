@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$DeliveryOnly)
 
 $ErrorActionPreference = 'Stop'
 # A nonzero probe result is evidence to record, not a reason to lose the
@@ -34,7 +34,11 @@ foreach ($testName in @('VideoEncodingTests', 'AsyncVideoDecoderTests',
         throw "Build failed for $testName; see $buildLog"
     }
     $testLog = Join-Path $testRoot 'test.log'
-    & (Join-Path $testRoot ($testName + '.exe')) *> $testLog
+    $testArguments = @()
+    if ($DeliveryOnly -and $testName -eq 'VideoStaticDesktopTests') {
+        $testArguments += '--delivery-only'
+    }
+    & (Join-Path $testRoot ($testName + '.exe')) @testArguments *> $testLog
     $testExit = $LASTEXITCODE
     Get-Content -LiteralPath $testLog
     $results += [pscustomobject]@{
@@ -51,6 +55,7 @@ $report = [pscustomobject]@{
     Commit = (git -C $projectRoot rev-parse HEAD)
     Branch = (git -C $projectRoot branch --show-current)
     SourceVersion = $versionMatch.Matches[0].Groups[1].Value
+    DeliveryOnly = [bool]$DeliveryOnly
     Scope = 'Synthetic behavioral tests; no GUI launch, network session, DXGI or H.264 driver test.'
     Results = $results
 }
