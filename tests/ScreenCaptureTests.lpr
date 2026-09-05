@@ -7,6 +7,7 @@ uses
   Classes,
   D3D11DxgiMinimal,
   LetsAssistCaptureIntf,
+  LetsAssistCaptureActivity,
   LetsAssistLog,
   SysUtils,
   Windows,
@@ -259,6 +260,17 @@ begin
       ACapture.BackendName + ' did not capture the first frame');
     ActiveBackendName := ACapture.BackendName;
     ValidateFrame(FirstFrame, ACapture.BackendName);
+    if Pos('Desktop Duplication', ActiveBackendName) > 0 then
+    begin
+      Check(FirstFrame.Activity.Kind = cakDesktop,
+        'Real DXGI capture did not preserve diagnostic metadata');
+      Check(FirstFrame.Activity.MetadataValid,
+        'Real DXGI metadata call failed: 0x' +
+        IntToHex(Cardinal(FirstFrame.Activity.MetadataStatus), 8));
+      WriteLn(Format('Real DXGI metadata: dirty/move %d/%d, bytes %d, call %d us',
+        [FirstFrame.Activity.DirtyRects, FirstFrame.Activity.MoveRects,
+        FirstFrame.Activity.MetadataBytes, FirstFrame.Activity.MetadataMicroseconds]));
+    end;
     if CaptureWithRetries(ACapture, SecondFrame) then
     begin
       ValidateFrame(SecondFrame, ACapture.BackendName);
@@ -289,6 +301,8 @@ end;
 
 procedure TestPascalAbi;
 begin
+  Check(SizeOf(TDXGIOutDuplMoveRect) = 24,
+    'Pascal DXGI_OUTDUPL_MOVE_RECT size mismatch');
   Check(SizeOf(TD3D11Texture2DDesc) = 44,
     'Pascal D3D11_TEXTURE2D_DESC size mismatch');
   Check(SizeOf(TD3D11MappedSubresource) = 16,

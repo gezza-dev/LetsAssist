@@ -6,6 +6,7 @@ program CaptureWorkerTests;
 uses
   Classes,
   LetsAssistCaptureIntf,
+  LetsAssistCaptureActivity,
   LetsAssistCaptureWorker,
   SysUtils,
   WindowsScreenCaptureFactory;
@@ -16,8 +17,10 @@ type
     FActive: Boolean;
     FFailFirstCapture: Boolean;
     FHasFailed: Boolean;
+    FEmitted: Boolean;
   public
     CaptureDelayMilliseconds: Cardinal;
+    SingleDiagnosticFrame: Boolean;
     constructor Create(AFailFirstCapture: Boolean = False);
     function BackendName: string;
     procedure Start;
@@ -65,6 +68,7 @@ end;
 procedure TSyntheticCapture.Start;
 begin
   FActive := True;
+  FEmitted := False;
 end;
 
 procedure TSyntheticCapture.Stop;
@@ -79,6 +83,11 @@ begin
   AFrame := Default(TCaptureFrame);
   if not FActive then
     raise Exception.Create('Synthetic capture is not active');
+  if SingleDiagnosticFrame and FEmitted then
+  begin
+    AFrame.Activity.Kind := cakTimeout;
+    Exit(False);
+  end;
   if CaptureDelayMilliseconds > 0 then
     Sleep(CaptureDelayMilliseconds);
   if FFailFirstCapture and not FHasFailed then
@@ -87,6 +96,15 @@ begin
     raise Exception.Create('Intentional transient capture failure');
   end;
   AFrame.Width := 4;
+  if SingleDiagnosticFrame then
+  begin
+    AFrame.Activity.Kind := cakDesktop;
+    AFrame.Activity.MetadataValid := True;
+    AFrame.Activity.Width := 4;
+    AFrame.Activity.Height := 2;
+    AddCaptureActivityRect(AFrame.Activity, 0, 0, 4, 2, False);
+    FEmitted := True;
+  end;
   AFrame.Height := 2;
   AFrame.Stride := 16;
   AFrame.PixelFormat := cpfBgra32;
@@ -418,8 +436,49 @@ begin
   end;
 end;
 
+procedure TestDiagnosticTimeoutPropagation;
+var
+  Source: TSyntheticCapture;
+  Backend: IScreenCapture;
+  Sink: TCountingFrameSink;
+  SinkIntf: ICaptureFrameSink;
+  Worker: TCaptureWorker;
+  Statistics: TCaptureWorkerStatistics;
+  Deadline: QWord;
+  Run: Integer;
+begin
+  Source := TSyntheticCapture.Create;
+  Source.SingleDiagnosticFrame := True;
+  Backend := CreateWindowsScreenCaptureWithFallback(Source, TSyntheticCapture.Create);
+  for Run := 1 to 2 do
+  begin
+    Sink := TCountingFrameSink.Create;
+    SinkIntf := Sink;
+    Worker := TCaptureWorker.Create(Backend, SinkIntf, 30);
+    try
+      Worker.StartCapture;
+      Deadline := GetTickCount64 + 2000;
+      while (Worker.Statistics.CaptureCalls < 4) and (GetTickCount64 < Deadline) do Sleep(5);
+      Worker.StopAndWait;
+      Statistics := Worker.Statistics;
+      Check((Statistics.CaptureCalls >= 4) and (Sink.Count = 1) and
+        (Statistics.Activity.DesktopFrames = 1) and
+        (Statistics.Activity.Timeouts = Statistics.CaptureCalls - 1) and
+        (Statistics.Activity.FullDirtyFrames = 1) and
+        (Statistics.Activity.Unavailable = 0),
+        'Worker/fallback wrapper lost timeout metadata or reused previous-session counters');
+      WriteLn('Capture activity survives empty polls and worker restart: OK');
+    finally
+      Worker.Free;
+      SinkIntf := nil;
+    end;
+  end;
+  Backend := nil;
+end;
+
 begin
   try
+    TestDiagnosticTimeoutPropagation;
     TestInvalidFrameRate;
     RunWorkerTest(False);
     RunWorkerTest(True);

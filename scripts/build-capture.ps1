@@ -43,4 +43,10 @@ if ($LASTEXITCODE -ne 0) {
     throw 'CaptureWorkerTests build failed.'
 }
 
+& $fpc '-B' '-Mobjfpc' '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\capture')" `
+    "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-FU$unitRoot" "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\CaptureActivityTests.lpr')
+if ($LASTEXITCODE -ne 0) { throw 'CaptureActivityTests build failed.' }
 Write-Host "Screen capture artifacts built in $binaryRoot"

@@ -8,6 +8,7 @@ interface
 
 uses
   D3D11DxgiMinimal,
+  LetsAssistCaptureActivity,
   LetsAssistCaptureIntf,
   SysUtils,
   Windows;
@@ -23,6 +24,8 @@ type
     FDevice: ID3D11Device;
     FDuplication: IDXGIOutputDuplication;
     FRegion: TCaptureRegion;
+    FActivityScratch: TBytes;
+    FLastPresentQpc: Int64;
     procedure CreateDuplication;
     procedure ReleaseResources;
   public
@@ -54,6 +57,8 @@ type
   end;
 
 implementation
+
+uses WindowsDxgiCaptureActivity;
 
 const
   DXGI_ERROR_NOT_FOUND_VALUE = $887A0002;
@@ -224,6 +229,8 @@ end;
 
 procedure TWindowsDesktopDuplicationCapture.ReleaseResources;
 begin
+  FActivityScratch := nil;
+  FLastPresentQpc := 0;
   FDuplication := nil;
   FContext := nil;
   FDevice := nil;
@@ -284,18 +291,30 @@ begin
   Status := FDuplication.AcquireNextFrame(FRAME_TIMEOUT_MS, FrameInfo,
     DesktopResource);
   if IsDxgiResult(Status, DXGI_ERROR_WAIT_TIMEOUT_VALUE) then
+  begin
+    AFrame.Activity.Kind := cakTimeout;
     Exit;
+  end;
   CheckHResult(Status, 'IDXGIOutputDuplication.AcquireNextFrame');
   try
     { Pointer-only updates have no new desktop pixels. The cursor travels on
       its authenticated control path, so do not encode an unchanged texture. }
     if FrameInfo.LastPresentTime = 0 then
+    begin
+      AFrame.Activity.Kind := cakPointerOnly;
       Exit;
+    end;
     if not Supports(DesktopResource, ID3D11Texture2D, SourceTexture) then
       raise EDesktopDuplicationCapture.Create(
         'Duplicated desktop resource is not an ID3D11Texture2D');
     SourceDesc := Default(TD3D11Texture2DDesc);
     SourceTexture.GetDesc(SourceDesc);
+    AFrame.Activity.Kind := cakDesktop;
+    AFrame.Activity.RepeatedPresent := (FLastPresentQpc <> 0) and
+      (FrameInfo.LastPresentTime = FLastPresentQpc);
+    FLastPresentQpc := FrameInfo.LastPresentTime;
+    ReadDxgiCaptureActivity(FDuplication, FrameInfo, SourceDesc.Width,
+      SourceDesc.Height, FActivityScratch, AFrame.Activity);
     if SourceDesc.Format <> DXGI_FORMAT_B8G8R8A8_UNORM then
       raise EDesktopDuplicationCapture.CreateFmt(
         'Unsupported duplicated desktop format: %d', [SourceDesc.Format]);

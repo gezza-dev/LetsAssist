@@ -7,6 +7,7 @@ interface
 
 uses
   Classes,
+  LetsAssistCaptureActivity,
   LetsAssistCaptureIntf,
   SysUtils;
 
@@ -22,6 +23,7 @@ type
   );
 
   TCaptureWorkerStatistics = record
+    Activity: TCaptureActivityStatistics;
     State: TCaptureWorkerState;
     BackendName: string;
     BackendChanges: QWord;
@@ -301,6 +303,12 @@ begin
     CaptureStarted := GetTickCount64;
     try
       Captured := FBackend.CaptureFrame(Frame);
+      EnterCriticalSection(FLock);
+      try
+        AccumulateCaptureActivity(FStatistics.Activity, Frame.Activity);
+      finally
+        LeaveCriticalSection(FLock);
+      end;
     finally
       RecordCaptureCall(GetTickCount64 - CaptureStarted);
       SetBackendName(FBackend.BackendName, True);

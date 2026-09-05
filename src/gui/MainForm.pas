@@ -27,6 +27,7 @@ uses
   LetsAssistOverlayNetwork,
   WindowsNetBirdSettings,
   LetsAssistCaptureIntf,
+  LetsAssistCaptureActivity,
   LetsAssistCaptureWorker,
   LetsAssistClipboardSecurity,
   LetsAssistCredentialIntf,
@@ -409,6 +410,7 @@ type
     FTransport: TMsQuicTransportWindows;
     FVideoCaptureSink: ICaptureFrameSink;
     FVideoCaptureWorker: TCaptureWorker;
+    FLastCaptureActivity: TCaptureActivityStatistics;
     FVideoBackpressureSink: TBackpressureVideoFrameSink;
     FVideoBitrateController: TVideoBitrateAdaptationController;
     FVideoLastBackpressureDropped: QWord;
@@ -2499,6 +2501,8 @@ begin
   begin
     FVideoCaptureWorker.StopAndWait(AGraceful);
     Statistics := FVideoCaptureWorker.Statistics;
+    Log(llInfo, CaptureActivityStatisticsText(Statistics.Activity,
+      Default(TCaptureActivityStatistics), 'session'));
     if Assigned(FVideoEncodingPipeline) then
       Configured := FVideoEncodingPipeline.IsConfigured;
     { A fault already reported is not reported again.
@@ -2668,6 +2672,7 @@ begin
   FNextVideoTelemetryTick := 0;
   FNextVideoFeedbackTick := 0;
   FNextVideoSenderActivityTick := 0;
+  FLastCaptureActivity := Default(TCaptureActivityStatistics);
   FVideoFeedbackRateSnapshot := Default(TVideoRateSnapshot);
   FVideoFeedbackRateSnapshotValid := False;
   FVideoLastCpuPercentTenths := 0;
@@ -4227,6 +4232,10 @@ begin
       ChangeStatistics := FVideoChangeSink.Statistics;
       if Assigned(FVideoCaptureWorker) then
       begin
+        CaptureStatistics := FVideoCaptureWorker.Statistics;
+        Log(llInfo, CaptureActivityStatisticsText(CaptureStatistics.Activity,
+          FLastCaptureActivity, 'interval'));
+        FLastCaptureActivity := CaptureStatistics.Activity;
         SenderActivity := BuildVideoSenderActivity(NowTick,
           FVideoCaptureWorker.Statistics, ChangeStatistics, EncodingStatistics,
           FSession.PendingVideoBytes);

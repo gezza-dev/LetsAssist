@@ -118,6 +118,11 @@ type
     PointerShapeBufferSize: Cardinal;
   end;
   PDXGIOutDuplFrameInfo = ^TDXGIOutDuplFrameInfo;
+  TDXGIOutDuplMoveRect = record
+    SourcePoint: TPoint;
+    DestinationRect: TRect;
+  end;
+  PDXGIOutDuplMoveRect = ^TDXGIOutDuplMoveRect;
 
   TDXGIOutputDesc = record
     DeviceName: array[0..31] of WideChar;
@@ -304,8 +309,10 @@ type
     function AcquireNextFrame(ATimeoutMilliseconds: Cardinal;
       out AFrameInfo: TDXGIOutDuplFrameInfo;
       out ADesktopResource: IUnknown): HRESULT; stdcall;
-    procedure Reserved9; stdcall;
-    procedure Reserved10; stdcall;
+    function GetFrameDirtyRects(ABufferSize: Cardinal; ABuffer: PRect;
+      out ARequiredBytes: Cardinal): HRESULT; stdcall;
+    function GetFrameMoveRects(ABufferSize: Cardinal; ABuffer: PDXGIOutDuplMoveRect;
+      out ARequiredBytes: Cardinal): HRESULT; stdcall;
     procedure Reserved11; stdcall;
     procedure Reserved12; stdcall;
     procedure Reserved13; stdcall;

@@ -6,6 +6,7 @@ unit LetsAssistCaptureIntf;
 interface
 
 uses
+  LetsAssistCaptureActivity,
   SysUtils;
 
 type
@@ -30,6 +31,7 @@ type
   );
 
   TCaptureFrame = record
+    Activity: TCaptureActivity;
     Width: Cardinal;
     Height: Cardinal;
     Stride: Cardinal;
@@ -69,6 +71,7 @@ begin
   AFrame.TimestampMilliseconds := 0;
   AFrame.Pixels := nil;
   AFrame.Surface := nil;
+  AFrame.Activity := Default(TCaptureActivity);
 end;
 
 function CaptureFrameByteCount(const AFrame: TCaptureFrame): QWord;

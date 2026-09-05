@@ -9,6 +9,12 @@
 _Static_assert(sizeof(D3D11_TEXTURE2D_DESC) == 44, "D3D11_TEXTURE2D_DESC size");
 _Static_assert(sizeof(D3D11_MAPPED_SUBRESOURCE) == 16, "D3D11_MAPPED_SUBRESOURCE size");
 _Static_assert(sizeof(DXGI_OUTDUPL_FRAME_INFO) == 48, "DXGI_OUTDUPL_FRAME_INFO size");
+_Static_assert(sizeof(DXGI_OUTDUPL_MOVE_RECT) == 24, "DXGI_OUTDUPL_MOVE_RECT size");
+_Static_assert(offsetof(DXGI_OUTDUPL_MOVE_RECT, DestinationRect) == 8, "Move destination offset");
+_Static_assert(offsetof(IDXGIOutputDuplicationVtbl, GetFrameDirtyRects) == 9 * sizeof(void *),
+    "IDXGIOutputDuplication GetFrameDirtyRects slot");
+_Static_assert(offsetof(IDXGIOutputDuplicationVtbl, GetFrameMoveRects) == 10 * sizeof(void *),
+    "IDXGIOutputDuplication GetFrameMoveRects slot");
 _Static_assert(sizeof(DXGI_OUTPUT_DESC) == 96, "DXGI_OUTPUT_DESC size");
 _Static_assert(offsetof(IDXGIOutput1Vtbl, DuplicateOutput) == 22 * sizeof(void *),
     "IDXGIOutput1 DuplicateOutput slot");
