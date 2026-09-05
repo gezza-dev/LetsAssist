@@ -1,0 +1,309 @@
+program WindowsOverlayTests;
+
+{$mode objfpc}{$H+}
+
+uses SysUtils, Types, Windows, LetsAssistCaptureIntf,
+  LetsAssistCursorProtocol, WindowsSessionIndicator, WindowsRemoteCursorOverlay;
+
+type
+  TObservation = record
+    OriginalProc: Pointer;
+    Positions, Paints, Captions: Integer;
+  end;
+  PObservation = ^TObservation;
+
+function NativeSetProcessDpiAwarenessContext(AContext: Pointer): BOOL; stdcall;
+  external 'user32.dll' name 'SetProcessDpiAwarenessContext';
+function NativeGetGuiResources(AProcess: HANDLE; AFlags: DWORD): DWORD; stdcall;
+  external 'user32.dll' name 'GetGuiResources';
+
+procedure Check(ACondition: Boolean; const AMessage: string);
+begin
+  if not ACondition then raise Exception.Create(AMessage);
+end;
+
+function ObserveProc(AWindow: HWND; AMessage: UINT; AWParam: WPARAM;
+  ALParam: LPARAM): LRESULT; stdcall;
+var
+  Observation: PObservation;
+begin
+  Observation := PObservation(GetProp(AWindow, 'LetsAssistOverlayTest'));
+  case AMessage of
+    WM_WINDOWPOSCHANGING: Inc(Observation^.Positions);
+    WM_PAINT: Inc(Observation^.Paints);
+    WM_SETTEXT: Inc(Observation^.Captions);
+  end;
+  Result := CallWindowProcW(WNDPROC(Observation^.OriginalProc), AWindow, AMessage,
+    AWParam, ALParam);
+end;
+
+procedure Observe(AWindow: HWND; var AObservation: TObservation);
+begin
+  AObservation := Default(TObservation);
+  Check(SetProp(AWindow, 'LetsAssistOverlayTest', HANDLE(@AObservation)),
+    'Cannot install window observation');
+  AObservation.OriginalProc := Pointer(SetWindowLongPtr(AWindow, GWLP_WNDPROC,
+    LONG_PTR(@ObserveProc)));
+end;
+
+procedure Unobserve(AWindow: HWND; var AObservation: TObservation);
+begin
+  SetWindowLongPtr(AWindow, GWLP_WNDPROC, LONG_PTR(AObservation.OriginalProc));
+  RemoveProp(AWindow, 'LetsAssistOverlayTest');
+end;
+
+procedure ResetObservation(var AObservation: TObservation);
+begin
+  AObservation.Positions := 0;
+  AObservation.Paints := 0;
+  AObservation.Captions := 0;
+end;
+
+procedure CheckLayoutAndPixels;
+const
+  Dpis: array[0..5] of UINT = (96, 120, 144, 192, 240, 288);
+  Captions: array[0..1] of UnicodeString =
+    ('LetsAssist session active', 'LetsAssist remote control active');
+var
+  DC: HDC;
+  Font: HFONT;
+  Bitmap: HBITMAP;
+  OldFont, OldBitmap: HGDIOBJ;
+  Dpi: UINT;
+  Caption: UnicodeString;
+  Width, Height, X, Y, Ink, PaddingX, PaddingY: Integer;
+  Bounds, TextBounds: TRect;
+  TextSize: TSize;
+  Color: COLORREF;
+begin
+  DC := CreateCompatibleDC(0);
+  Check(DC <> 0, 'Cannot create measurement DC');
+  try
+    for Dpi in Dpis do
+    begin
+      Font := CreateSessionIndicatorFont(Dpi);
+      OldFont := SelectObject(DC, Font);
+      try
+        for Caption in Captions do
+        begin
+          MeasureSessionIndicator(DC, Caption, Dpi, 3840, Width, Height);
+          PaddingX := MulDiv(12, Dpi, 96);
+          PaddingY := MulDiv(5, Dpi, 96);
+          Check(GetTextExtentPoint32W(DC, PWideChar(Caption), Length(Caption),
+            TextSize), 'Independent text measurement failed');
+          Check((Width >= TextSize.cx + 2 * PaddingX) and
+            (Height >= TextSize.cy + 2 * PaddingY),
+            'Caption is clipped at DPI ' + IntToStr(Dpi));
+          Bitmap := CreateBitmap(Width, Height, 1, 32, nil);
+          Check(Bitmap <> 0, 'Cannot create rendered indicator bitmap');
+          OldBitmap := SelectObject(DC, Bitmap);
+          try
+            Bounds := Types.Rect(0, 0, Width, Height);
+            PaintSessionIndicator(DC, Caption, Dpi, Bounds);
+            Ink := 0;
+            for Y := 1 to Height - 2 do
+              for X := 1 to Width - 2 do
+              begin
+                Color := GetPixel(DC, X, Y);
+                if (X < PaddingX - 1) or (X >= Width - PaddingX + 1) or
+                  (Y < PaddingY - 1) or (Y >= Height - PaddingY + 1) then
+                  Check(Color = RGB(255, 255, 255),
+                    'Text/background extends into the padding');
+                if (X > Width div 2) and (Color = RGB(0, 0, 0)) then Inc(Ink);
+              end;
+            Check(Ink > 10, 'Right half of the caption is missing');
+          finally
+            SelectObject(DC, OldBitmap);
+            DeleteObject(Bitmap);
+          end;
+          { A deliberately narrow display must wrap and grow vertically. }
+          MeasureSessionIndicator(DC, Caption, Dpi, MulDiv(180, Dpi, 96), Width, Height);
+          TextBounds := Types.Rect(0, 0, Width - 2 * PaddingX, 0);
+          DrawTextW(DC, PWideChar(Caption), Length(Caption), TextBounds,
+            DT_CALCRECT or DT_WORDBREAK or DT_CENTER or DT_NOPREFIX);
+          Check((Width <= MulDiv(180, Dpi, 96)) and
+            (TextBounds.Right <= Width - 2 * PaddingX) and
+            (Height >= TextBounds.Bottom + 2 * PaddingY),
+            'Wrapped caption is clipped');
+          WriteLn('Indicator layout/pixels: DPI ', Dpi, ', ', Caption, ': OK');
+        end;
+      finally
+        SelectObject(DC, OldFont);
+        DeleteObject(Font);
+      end;
+    end;
+  finally
+    DeleteDC(DC);
+  end;
+end;
+
+procedure CheckNativeOverlays;
+var
+  Indicator: TWindowsSessionIndicator;
+  Cursor: TWindowsRemoteCursorOverlay;
+  IndicatorObservation, CursorObservation: TObservation;
+  State: TRemoteCursorState;
+  Bounds, FirstBounds, ClientBounds: TRect;
+  DC: HDC;
+  OldFont: HGDIOBJ;
+  TextSize: TSize;
+  Caption: UnicodeString;
+  I: Integer;
+  Foreground: HWND;
+begin
+  Foreground := GetForegroundWindow;
+  Indicator := TWindowsSessionIndicator.Create;
+  Cursor := TWindowsRemoteCursorOverlay.Create;
+  try
+    Observe(Indicator.Handle, IndicatorObservation);
+    Observe(Cursor.Handle, CursorObservation);
+    try
+      Indicator.Show(True);
+      Check(IsWindowVisible(Indicator.Handle), 'Indicator did not show');
+      Check(GetForegroundWindow = Foreground, 'Indicator stole focus');
+      GetWindowRect(Indicator.Handle, Bounds);
+      Check(Bounds.Left = (GetSystemMetrics(SM_CXSCREEN) -
+        (Bounds.Right - Bounds.Left)) div 2, 'Indicator is not centered');
+      DC := GetDC(Indicator.Handle);
+      OldFont := SelectObject(DC, HGDIOBJ(SendMessage(Indicator.Handle, WM_GETFONT, 0, 0)));
+      try
+        Caption := 'LetsAssist remote control active';
+        GetTextExtentPoint32W(DC, PWideChar(Caption), Length(Caption), TextSize);
+        GetClientRect(Indicator.Handle, ClientBounds);
+        Check((TextSize.cx < ClientBounds.Right) and
+          (TextSize.cy < ClientBounds.Bottom), 'Native caption does not fit');
+      finally
+        SelectObject(DC, OldFont);
+        ReleaseDC(Indicator.Handle, DC);
+      end;
+      State := Default(TRemoteCursorState);
+      State.Visible := True;
+      State.Shape := rcsArrow;
+      State.Width := 32;
+      State.Height := 32;
+      State.NormalizedX := 20000;
+      State.NormalizedY := 20000;
+      Cursor.Show(State);
+      Check(IsWindowVisible(Cursor.Handle), 'Cursor did not show');
+      ResetObservation(IndicatorObservation);
+      ResetObservation(CursorObservation);
+      for I := 1 to 100 do
+      begin
+        Indicator.Show(True);
+        Cursor.Show(State);
+      end;
+      Check((IndicatorObservation.Positions = 0) and
+        (IndicatorObservation.Paints = 0) and (IndicatorObservation.Captions = 0),
+        'Unchanged indicator triggers native updates');
+      Check((CursorObservation.Positions = 0) and (CursorObservation.Paints = 0),
+        'Unchanged cursor triggers native updates');
+      WriteLn('100 paired unchanged updates: no positioning, painting or caption messages: OK');
+      Indicator.Show(False);
+      Check((IndicatorObservation.Captions = 1) and
+        (IndicatorObservation.Paints > 0), 'Caption transition did not repaint');
+      ResetObservation(IndicatorObservation);
+      Indicator.Show(False);
+      Check((IndicatorObservation.Positions = 0) and
+        (IndicatorObservation.Paints = 0), 'Second caption did not settle');
+      SendMessage(Indicator.Handle, WM_SETTINGCHANGE, 0, 0);
+      Indicator.Show(False);
+      Check(IndicatorObservation.Paints > 0, 'Font settings change did not repaint');
+      ResetObservation(IndicatorObservation);
+      Indicator.Show(False);
+      Check(IndicatorObservation.Paints = 0, 'Font settings change never settles');
+      { Real native state changes must be repaired even if object state is stale. }
+      ShowWindow(Indicator.Handle, SW_HIDE);
+      Indicator.Show(False);
+      Check(IsWindowVisible(Indicator.Handle), 'Externally hidden indicator not restored');
+      GetWindowRect(Indicator.Handle, FirstBounds);
+      SetWindowPos(Indicator.Handle, HWND_NOTOPMOST, 10, 10, 1, 1, SWP_NOACTIVATE);
+      Indicator.Show(False);
+      GetWindowRect(Indicator.Handle, Bounds);
+      Check(CompareMem(@Bounds, @FirstBounds, SizeOf(Bounds)),
+        'Externally moved/resized indicator not restored');
+      Check(GetWindowLongPtr(Indicator.Handle, GWL_EXSTYLE) and WS_EX_TOPMOST <> 0,
+        'Indicator lost its topmost status');
+      GetWindowRect(Cursor.Handle, FirstBounds);
+      Inc(State.NormalizedX, 3000);
+      Cursor.Show(State);
+      GetWindowRect(Cursor.Handle, Bounds);
+      Check(Bounds.Left <> FirstBounds.Left, 'Cursor position did not update');
+      ResetObservation(CursorObservation);
+      State.Shape := rcsIBeam;
+      Cursor.Show(State);
+      Check(CursorObservation.Paints > 0, 'Cursor shape did not repaint');
+      ResetObservation(CursorObservation);
+      State.Width := 48;
+      State.Height := 48;
+      Cursor.Show(State);
+      GetWindowRect(Cursor.Handle, Bounds);
+      Check((Bounds.Right - Bounds.Left = 48) and (CursorObservation.Paints > 0),
+        'Cursor resize did not repaint');
+      FirstBounds := Bounds;
+      Inc(State.HotspotX, 3);
+      Cursor.Show(State);
+      GetWindowRect(Cursor.Handle, Bounds);
+      Check(Bounds.Left = FirstBounds.Left - 3, 'Cursor hotspot change lost');
+      Cursor.SetTargetRegion(CreateCaptureRegion(-1920, 0, 1920, 1080));
+      State.NormalizedX := 0;
+      State.NormalizedY := 0;
+      Cursor.Show(State);
+      GetWindowRect(Cursor.Handle, Bounds);
+      Check(Bounds.Left = -1920 - State.HotspotX, 'Monitor region change lost');
+      State.Visible := False;
+      Cursor.Show(State);
+      Check(not IsWindowVisible(Cursor.Handle), 'Invisible cursor remains on screen');
+      State.Visible := True;
+      Cursor.Show(State);
+      Check(IsWindowVisible(Cursor.Handle), 'Cursor did not reappear');
+      ShowWindow(Cursor.Handle, SW_HIDE);
+      Cursor.Show(State);
+      Check(IsWindowVisible(Cursor.Handle), 'Externally hidden cursor not restored');
+      Indicator.Hide;
+      Cursor.Hide;
+      Indicator.Hide;
+      Cursor.Hide;
+      Check(not IsWindowVisible(Indicator.Handle) and not IsWindowVisible(Cursor.Handle),
+        'Overlays remain after teardown');
+      WriteLn('Native caption/font/visibility/geometry/topmost/cursor transitions: OK');
+    finally
+      Unobserve(Cursor.Handle, CursorObservation);
+      Unobserve(Indicator.Handle, IndicatorObservation);
+    end;
+  finally
+    Cursor.Free;
+    Indicator.Free;
+  end;
+end;
+
+procedure CheckResourceLifetime;
+var
+  BeforeCount, AfterCount: DWORD;
+  I: Integer;
+  Indicator: TWindowsSessionIndicator;
+begin
+  BeforeCount := NativeGetGuiResources(GetCurrentProcess, 0);
+  for I := 1 to 30 do
+  begin
+    Indicator := TWindowsSessionIndicator.Create;
+    try
+      Indicator.Show(True);
+      SendMessage(Indicator.Handle, WM_SETTINGCHANGE, 0, 0);
+      Indicator.Show(False);
+    finally
+      Indicator.Free;
+    end;
+  end;
+  AfterCount := NativeGetGuiResources(GetCurrentProcess, 0);
+  Check(AfterCount <= BeforeCount, 'Indicator font/GDI objects leaked');
+  WriteLn('30 indicator lifetimes with font replacement: no GDI leak: OK');
+end;
+
+begin
+  Check(NativeSetProcessDpiAwarenessContext(Pointer(PtrInt(-4))),
+    'Could not enable per-monitor V2 DPI awareness in native tests');
+  CheckLayoutAndPixels;
+  CheckNativeOverlays;
+  CheckResourceLifetime;
+  WriteLn('LetsAssist native overlay tests: OK');
+end.

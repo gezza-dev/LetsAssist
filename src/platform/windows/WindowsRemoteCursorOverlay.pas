@@ -29,6 +29,7 @@ type
     procedure Show(const AState: TRemoteCursorState);
     procedure SetTargetRegion(const ARegion: TCaptureRegion);
     property CaptureExcluded: Boolean read FCaptureExcluded;
+    property Handle: HWND read FHandle;
     property Visible: Boolean read FVisible;
   end;
 
@@ -43,7 +44,8 @@ function RemoteCursorOverlayColorKey: COLORREF;
 implementation
 
 uses
-  WindowsCursorState;
+  WindowsCursorState,
+  WindowsOverlayPlacement;
 
 const
   OVERLAY_COLOR_KEY: COLORREF = $00030201;
@@ -236,7 +238,7 @@ end;
 
 procedure TWindowsRemoteCursorOverlay.Hide;
 begin
-  if (FHandle <> 0) and FVisible then
+  if (FHandle <> 0) and IsWindowVisible(FHandle) then
     ShowWindow(FHandle, SW_HIDE);
   FVisible := False;
 end;
@@ -276,6 +278,7 @@ var
   ScreenHeight: Integer;
   ScreenWidth: Integer;
   Width: Integer;
+  Bounds: TRect;
 begin
   if FHandle = 0 then
     Exit;
@@ -300,16 +303,19 @@ begin
     HotspotX, HotspotY, PositionX, PositionY);
   Inc(PositionX, FTargetRegion.Left);
   Inc(PositionY, FTargetRegion.Top);
-  NeedsRedraw := not FVisible or (FCursorHandle <> CursorHandle) or
+  Bounds := Default(TRect);
+  GetWindowRect(FHandle, Bounds);
+  NeedsRedraw := not IsWindowVisible(FHandle) or
+    (Bounds.Right - Bounds.Left <> Width) or
+    (Bounds.Bottom - Bounds.Top <> Height) or (FCursorHandle <> CursorHandle) or
     (FCursorShape <> AState.Shape);
   FCursorHandle := CursorHandle;
   FCursorShape := AState.Shape;
-  SetWindowPos(FHandle, HWND_TOPMOST, PositionX, PositionY, Width, Height,
-    SWP_NOACTIVATE or SWP_SHOWWINDOW);
+  if not ShowOverlayAt(FHandle, PositionX, PositionY, Width, Height) then Exit;
   if NeedsRedraw then
     RedrawWindow(FHandle, nil, 0, RDW_INVALIDATE or RDW_UPDATENOW or
       RDW_NOERASE);
-  FVisible := True;
+  FVisible := IsWindowVisible(FHandle);
 end;
 
 end.

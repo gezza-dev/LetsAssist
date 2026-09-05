@@ -4,9 +4,7 @@ unit WindowsSessionIndicator;
 
 interface
 
-uses
-  SysUtils,
-  Windows;
+uses SysUtils, Types, Windows;
 
 type
   EWindowsSessionIndicator = class(Exception);
@@ -17,38 +15,43 @@ type
     FControlActive: Boolean;
     FHandle: HWND;
     FVisible: Boolean;
+    FFont: HFONT;
+    FDpi: UINT;
+    FFontDirty: Boolean;
+    FLayoutDirty: Boolean;
+    FScreenWidth: Integer;
+    FWidth, FHeight: Integer;
+    FText: UnicodeString;
+    procedure PaintWindow(ADC: HDC);
   public
     constructor Create;
     destructor Destroy; override;
     procedure Hide;
     procedure Show(AControlActive: Boolean);
     property CaptureExcluded: Boolean read FCaptureExcluded;
-    { The window itself, so a test can ask Windows whether it is on screen
-      rather than asking this object whether it believes it is. The strip has
-      outlived a session more than once, and Visible below is exactly the
-      belief that would be wrong in that case. }
+    { Expose the native handle so tests verify Windows state and rendering. }
     property Handle: HWND read FHandle;
     property Visible: Boolean read FVisible;
   end;
 
 procedure CalculateSessionIndicatorPosition(AScreenWidth, AIndicatorWidth,
   ATopMargin: Integer; out AX, AY: Integer);
+function CreateSessionIndicatorFont(ADpi: UINT): HFONT;
+procedure MeasureSessionIndicator(ADC: HDC; const AText: UnicodeString;
+  ADpi: UINT; AMaximumWidth: Integer; out AWidth, AHeight: Integer);
+procedure PaintSessionIndicator(ADC: HDC; const AText: UnicodeString;
+  ADpi: UINT; const ABounds: TRect);
 
 implementation
 
+uses WindowsOverlayPlacement;
+
 const
-  INDICATOR_HEIGHT = 28;
+  INDICATOR_WINDOW_CLASS = 'LetsAssistSessionIndicator';
   INDICATOR_TOP_MARGIN = 8;
-  INDICATOR_WIDTH = 360;
-  WINDOWS_LWA_ALPHA = $00000002;
-  WINDOWS_SS_CENTER = $00000001;
-  WINDOWS_SS_CENTERIMAGE = $00000200;
-  WINDOWS_WDA_EXCLUDEFROMCAPTURE = $00000011;
-  WINDOWS_WS_EX_LAYERED = $00080000;
-  WINDOWS_WS_EX_NOACTIVATE = $08000000;
-  WINDOWS_WS_EX_TOOLWINDOW = $00000080;
-  WINDOWS_WS_EX_TOPMOST = $00000008;
-  WINDOWS_WS_EX_TRANSPARENT = $00000020;
+  INDICATOR_PADDING_X = 12;
+  INDICATOR_PADDING_Y = 5;
+  WINDOWS_WM_DPICHANGED = $02E0;
 
 function NativeSetLayeredWindowAttributes(AWindow: HWND; AColorKey: COLORREF;
   AAlpha: Byte; AFlags: DWORD): BOOL; stdcall;
@@ -56,6 +59,113 @@ function NativeSetLayeredWindowAttributes(AWindow: HWND; AColorKey: COLORREF;
 function NativeSetWindowDisplayAffinity(AWindow: HWND;
   AAffinity: DWORD): BOOL; stdcall;
   external 'user32.dll' name 'SetWindowDisplayAffinity';
+function NativeGetDpiForWindow(AWindow: HWND): UINT; stdcall;
+  external 'user32.dll' name 'GetDpiForWindow';
+function NativeSystemParametersInfoForDpi(AAction, AParam: UINT; AData: Pointer;
+  AFlags, ADpi: UINT): BOOL; stdcall;
+  external 'user32.dll' name 'SystemParametersInfoForDpi';
+
+function CreateSessionIndicatorFont(ADpi: UINT): HFONT;
+var
+  FontInfo: TLogFontW;
+begin
+  FontInfo := Default(TLogFontW);
+  { Use the user's desktop text font at the window DPI; this API takes a
+    Unicode LOGFONT even though this project otherwise uses ANSI Win32 names. }
+  if not NativeSystemParametersInfoForDpi(SPI_GETICONTITLELOGFONT,
+    SizeOf(FontInfo), @FontInfo, 0, ADpi) then
+  begin
+    FontInfo.lfHeight := -MulDiv(9, ADpi, 72);
+    FontInfo.lfWeight := FW_NORMAL;
+    FontInfo.lfCharSet := DEFAULT_CHARSET;
+    Move(PWideChar(UnicodeString('Segoe UI'))^, FontInfo.lfFaceName[0],
+      8 * SizeOf(WideChar));
+  end;
+  Result := CreateFontIndirectW(FontInfo);
+  if Result = 0 then
+    raise EWindowsSessionIndicator.Create('Session indicator font creation failed');
+end;
+
+procedure MeasureSessionIndicator(ADC: HDC; const AText: UnicodeString;
+  ADpi: UINT; AMaximumWidth: Integer; out AWidth, AHeight: Integer);
+var
+  TextSize: TSize;
+  Bounds: TRect;
+  PaddingX, PaddingY: Integer;
+begin
+  PaddingX := MulDiv(INDICATOR_PADDING_X, ADpi, 96);
+  PaddingY := MulDiv(INDICATOR_PADDING_Y, ADpi, 96);
+  if (ADC = 0) or (ADpi = 0) or (AMaximumWidth <= 2 * PaddingX) then
+    raise EWindowsSessionIndicator.Create('Session indicator layout is invalid');
+  if not GetTextExtentPoint32W(ADC, PWideChar(AText), Length(AText), TextSize) then
+    raise EWindowsSessionIndicator.Create('Session indicator text measurement failed');
+  AWidth := TextSize.cx + 2 * PaddingX;
+  if AWidth > AMaximumWidth then AWidth := AMaximumWidth;
+  Bounds := Types.Rect(0, 0, AWidth - 2 * PaddingX, 0);
+  if DrawTextW(ADC, PWideChar(AText), Length(AText), Bounds,
+    DT_CALCRECT or DT_CENTER or DT_WORDBREAK or DT_NOPREFIX) = 0 then
+    raise EWindowsSessionIndicator.Create('Session indicator text layout failed');
+  AHeight := Bounds.Bottom - Bounds.Top + 2 * PaddingY;
+end;
+
+procedure PaintSessionIndicator(ADC: HDC; const AText: UnicodeString;
+  ADpi: UINT; const ABounds: TRect);
+var
+  TextBounds: TRect;
+begin
+  { Paint the complete background explicitly, with the same font, padding and
+    wrapping flags used to measure it. There is no separate fixed white strip. }
+  FillRect(ADC, ABounds, HBRUSH(GetStockObject(WHITE_BRUSH)));
+  FrameRect(ADC, ABounds, HBRUSH(GetStockObject(BLACK_BRUSH)));
+  TextBounds := ABounds;
+  InflateRect(TextBounds, -MulDiv(INDICATOR_PADDING_X, ADpi, 96),
+    -MulDiv(INDICATOR_PADDING_Y, ADpi, 96));
+  SetTextColor(ADC, RGB(0, 0, 0));
+  SetBkMode(ADC, TRANSPARENT);
+  DrawTextW(ADC, PWideChar(AText), Length(AText), TextBounds,
+    DT_CENTER or DT_WORDBREAK or DT_NOPREFIX);
+end;
+
+function IndicatorWindowProc(AWindow: HWND; AMessage: UINT;
+  AWParam: WPARAM; ALParam: LPARAM): LRESULT; stdcall;
+var
+  Indicator: TWindowsSessionIndicator;
+  PaintInfo: TPaintStruct;
+  DC: HDC;
+begin
+  if AMessage = WM_NCCREATE then
+    SetWindowLongPtr(AWindow, GWLP_USERDATA,
+      LONG_PTR(PCreateStruct(Pointer(ALParam))^.lpCreateParams));
+  Indicator := TWindowsSessionIndicator(Pointer(GetWindowLongPtr(AWindow,
+    GWLP_USERDATA)));
+  if Assigned(Indicator) then
+    case AMessage of
+      WM_ERASEBKGND: Exit(1);
+      WM_GETFONT: Exit(LRESULT(Indicator.FFont));
+      WM_SETTINGCHANGE, WINDOWS_WM_DPICHANGED:
+        begin
+          Indicator.FFontDirty := True;
+          Indicator.FLayoutDirty := True;
+        end;
+      WM_PAINT:
+        begin
+          DC := BeginPaint(AWindow, PaintInfo);
+          try
+            Indicator.PaintWindow(DC);
+          finally
+            EndPaint(AWindow, PaintInfo);
+          end;
+          Exit(0);
+        end;
+      WM_PRINTCLIENT:
+        begin
+          Indicator.PaintWindow(HDC(AWParam));
+          Exit(0);
+        end;
+      WM_NCDESTROY: SetWindowLongPtr(AWindow, GWLP_USERDATA, 0);
+    end;
+  Result := DefWindowProcW(AWindow, AMessage, AWParam, ALParam);
+end;
 
 procedure CalculateSessionIndicatorPosition(AScreenWidth, AIndicatorWidth,
   ATopMargin: Integer; out AX, AY: Integer);
@@ -70,33 +180,35 @@ end;
 
 constructor TWindowsSessionIndicator.Create;
 var
-  ExtendedStyle: DWORD;
-  Style: DWORD;
+  WindowClass: TWndClassExW;
+  ErrorCode: DWORD;
 begin
   inherited Create;
-  ExtendedStyle := WINDOWS_WS_EX_LAYERED or WINDOWS_WS_EX_NOACTIVATE or
-    WINDOWS_WS_EX_TOOLWINDOW or WINDOWS_WS_EX_TOPMOST or
-    WINDOWS_WS_EX_TRANSPARENT;
-  Style := WS_POPUP or WS_BORDER or WINDOWS_SS_CENTER or
-    WINDOWS_SS_CENTERIMAGE;
-  FHandle := CreateWindowEx(ExtendedStyle, 'STATIC',
-    'LetsAssist session active', Style, 0, 0, INDICATOR_WIDTH,
-    INDICATOR_HEIGHT, 0, 0, HInstance, nil);
-  if FHandle = 0 then
-    raise EWindowsSessionIndicator.CreateFmt(
-      'Session indicator creation failed: %s', [SysErrorMessage(GetLastError)]);
-  if not NativeSetLayeredWindowAttributes(FHandle, 0, 230,
-    WINDOWS_LWA_ALPHA) then
+  WindowClass := Default(TWndClassExW);
+  WindowClass.cbSize := SizeOf(WindowClass);
+  WindowClass.lpfnWndProc := @IndicatorWindowProc;
+  WindowClass.hInstance := HInstance;
+  WindowClass.lpszClassName := INDICATOR_WINDOW_CLASS;
+  if RegisterClassExW(WindowClass) = 0 then
   begin
-    DestroyWindow(FHandle);
-    FHandle := 0;
-    raise EWindowsSessionIndicator.CreateFmt(
-      'Session indicator transparency failed: %s',
-      [SysErrorMessage(GetLastError)]);
+    ErrorCode := GetLastError;
+    if ErrorCode <> ERROR_CLASS_ALREADY_EXISTS then
+      raise EWindowsSessionIndicator.CreateFmt('Indicator class registration: %s',
+        [SysErrorMessage(ErrorCode)]);
   end;
-  SendMessage(FHandle, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)), 1);
-  FCaptureExcluded := NativeSetWindowDisplayAffinity(FHandle,
-    WINDOWS_WDA_EXCLUDEFROMCAPTURE);
+  FText := 'LetsAssist session active';
+  FFontDirty := True;
+  FLayoutDirty := True;
+  FHandle := CreateWindowExW(WS_EX_LAYERED or WS_EX_NOACTIVATE or
+    WS_EX_TOOLWINDOW or WS_EX_TOPMOST or WS_EX_TRANSPARENT,
+    INDICATOR_WINDOW_CLASS, PWideChar(FText), WS_POPUP,
+    0, 0, 1, 1, 0, 0, HInstance, Self);
+  if FHandle = 0 then
+    raise EWindowsSessionIndicator.CreateFmt('Session indicator creation failed: %s',
+      [SysErrorMessage(GetLastError)]);
+  if not NativeSetLayeredWindowAttributes(FHandle, 0, 230, $00000002) then
+    raise EWindowsSessionIndicator.Create('Session indicator transparency failed');
+  FCaptureExcluded := NativeSetWindowDisplayAffinity(FHandle, $00000011);
 end;
 
 destructor TWindowsSessionIndicator.Destroy;
@@ -107,36 +219,82 @@ begin
     DestroyWindow(FHandle);
     FHandle := 0;
   end;
+  if FFont <> 0 then DeleteObject(FFont);
   inherited Destroy;
+end;
+
+procedure TWindowsSessionIndicator.PaintWindow(ADC: HDC);
+var
+  Bounds: TRect;
+  OldFont: HGDIOBJ;
+begin
+  if (ADC = 0) or (FFont = 0) or not GetClientRect(FHandle, Bounds) then Exit;
+  OldFont := SelectObject(ADC, FFont);
+  try
+    PaintSessionIndicator(ADC, FText, FDpi, Bounds);
+  finally
+    SelectObject(ADC, OldFont);
+  end;
 end;
 
 procedure TWindowsSessionIndicator.Hide;
 begin
-  if (FHandle <> 0) and FVisible then
+  if (FHandle <> 0) and IsWindowVisible(FHandle) then
     ShowWindow(FHandle, SW_HIDE);
   FVisible := False;
 end;
 
 procedure TWindowsSessionIndicator.Show(AControlActive: Boolean);
 var
-  PositionX: Integer;
-  PositionY: Integer;
+  PositionX, PositionY, ScreenWidth: Integer;
+  Dpi: UINT;
+  DC: HDC;
+  NewFont, OldFont: HGDIOBJ;
+  NeedsRedraw: Boolean;
 begin
-  if FHandle = 0 then
-    Exit;
-  if not FVisible or (FControlActive <> AControlActive) then
+  if FHandle = 0 then Exit;
+  Dpi := NativeGetDpiForWindow(FHandle);
+  if Dpi = 0 then Dpi := 96;
+  ScreenWidth := GetSystemMetrics(SM_CXSCREEN);
+  if FControlActive <> AControlActive then
   begin
-    if AControlActive then
-      SetWindowText(FHandle, 'LetsAssist remote control active')
-    else
-      SetWindowText(FHandle, 'LetsAssist session active');
+    if AControlActive then FText := 'LetsAssist remote control active'
+    else FText := 'LetsAssist session active';
+    SetWindowTextW(FHandle, PWideChar(FText));
     FControlActive := AControlActive;
+    FLayoutDirty := True;
   end;
-  CalculateSessionIndicatorPosition(GetSystemMetrics(SM_CXSCREEN),
-    INDICATOR_WIDTH, INDICATOR_TOP_MARGIN, PositionX, PositionY);
-  SetWindowPos(FHandle, HWND_TOPMOST, PositionX, PositionY, INDICATOR_WIDTH,
-    INDICATOR_HEIGHT, SWP_NOACTIVATE or SWP_SHOWWINDOW);
-  FVisible := True;
+  if FFontDirty or (FDpi <> Dpi) then
+  begin
+    NewFont := CreateSessionIndicatorFont(Dpi);
+    if FFont <> 0 then DeleteObject(FFont);
+    FFont := NewFont;
+    FDpi := Dpi;
+    FFontDirty := False;
+    FLayoutDirty := True;
+  end;
+  if FScreenWidth <> ScreenWidth then FLayoutDirty := True;
+  NeedsRedraw := FLayoutDirty or not IsWindowVisible(FHandle);
+  if FLayoutDirty then
+  begin
+    DC := GetDC(FHandle);
+    if DC = 0 then raise EWindowsSessionIndicator.Create('Indicator DC unavailable');
+    OldFont := SelectObject(DC, FFont);
+    try
+      MeasureSessionIndicator(DC, FText, Dpi, ScreenWidth, FWidth, FHeight);
+    finally
+      SelectObject(DC, OldFont);
+      ReleaseDC(FHandle, DC);
+    end;
+    FScreenWidth := ScreenWidth;
+    FLayoutDirty := False;
+  end;
+  CalculateSessionIndicatorPosition(ScreenWidth, FWidth,
+    MulDiv(INDICATOR_TOP_MARGIN, Dpi, 96), PositionX, PositionY);
+  if not ShowOverlayAt(FHandle, PositionX, PositionY, FWidth, FHeight) then Exit;
+  if NeedsRedraw then
+    RedrawWindow(FHandle, nil, 0, RDW_INVALIDATE or RDW_UPDATENOW or RDW_NOERASE);
+  FVisible := IsWindowVisible(FHandle);
 end;
 
 end.

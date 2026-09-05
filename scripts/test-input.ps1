@@ -3,6 +3,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
+$windowsOverlayTestExecutable = Join-Path $projectRoot 'artifacts\bin\WindowsOverlayTests.exe'
 $testExecutable = Join-Path $projectRoot 'artifacts\bin\InputProtocolTests.exe'
 $windowsTestExecutable = Join-Path $projectRoot 'artifacts\bin\WindowsRemoteInputTests.exe'
 $coordinateTestExecutable = Join-Path $projectRoot 'artifacts\bin\RemoteInputCoordinatesTests.exe'
@@ -31,6 +32,14 @@ if (-not (Test-Path -LiteralPath $windowsCursorRenderingTestExecutable -PathType
 }
 if (-not (Test-Path -LiteralPath $windowsProcessMetricsTestExecutable -PathType Leaf)) {
     throw "Windows process metric test executable not found: $windowsProcessMetricsTestExecutable"
+}
+
+if (-not (Test-Path -LiteralPath $windowsOverlayTestExecutable -PathType Leaf)) {
+    throw "Native overlay test executable not found: $windowsOverlayTestExecutable"
+}
+& $windowsOverlayTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Native overlay tests failed.'
 }
 
 & $cursorTestExecutable
