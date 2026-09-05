@@ -36,14 +36,7 @@ type
     function IsActive: Boolean;
   end;
 
-implementation
-
-const
-  DXGI_ERROR_NOT_FOUND_VALUE = $887A0002;
-  DXGI_ERROR_WAIT_TIMEOUT_VALUE = $887A0027;
-  FRAME_TIMEOUT_MS = 50;
-
-type
+  { Immutable owned BGRA snapshot, also used for GPU-prepared capture frames. }
   TD3D11CaptureFrameSurface = class(TInterfacedObject, ICaptureFrameSurface,
     ID3D11CaptureFrameSurfaceAccess)
   private
@@ -59,6 +52,13 @@ type
     function GetD3D11Texture: ID3D11Texture2D;
     procedure Materialize(out APixels: TBytes; out AStride: Cardinal);
   end;
+
+implementation
+
+const
+  DXGI_ERROR_NOT_FOUND_VALUE = $887A0002;
+  DXGI_ERROR_WAIT_TIMEOUT_VALUE = $887A0027;
+  FRAME_TIMEOUT_MS = 50;
 
 procedure CheckHResult(AResult: HRESULT; const AOperation: string); forward;
 

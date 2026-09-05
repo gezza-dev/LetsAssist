@@ -68,6 +68,8 @@ uses
   LetsAssistVideoDecoderIntf,
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoEncodingPipeline,
+  LetsAssistVideoFramePreparation,
+  WindowsD3D11FrameScaler,
   LetsAssistVideoProtocol,
   LetsAssistVideoRecovery,
   LetsAssistVideoSessionPipeline,
@@ -2399,7 +2401,7 @@ begin
     FVideoEncodingPipeline := TAdaptiveVideoEncodingPipeline.Create(
       FVideoEncoder, FVideoConfigurationSink, FVideoFramer,
       Profile.FramesPerSecond, Profile.TargetBitrateBitsPerSecond,
-      Profile.MaxWidth, Profile.MaxHeight);
+      Profile.MaxWidth, Profile.MaxHeight, TWindowsD3D11FrameScaler.Create);
     FVideoBitrateController := TVideoBitrateAdaptationController.Create(
       Profile.TargetBitrateBitsPerSecond,
       Max(300000, Profile.TargetBitrateBitsPerSecond div 4));
@@ -2509,6 +2511,7 @@ begin
       Assigned(FVideoBackpressureSink) then
     begin
       EncodingStatistics := FVideoEncodingPipeline.Statistics;
+      Log(llInfo, FramePreparationStatisticsText(EncodingStatistics.Preparation));
       LatestEncoderStatistics := FVideoLatestFrameEncoder.Statistics;
       ChangeStatistics := FVideoChangeSink.Statistics;
       BackpressureStatistics := FVideoBackpressureSink.Statistics;
@@ -4250,6 +4253,7 @@ begin
       else
         FVideoHealthySamples := 0;
       AllowBitrateRecovery := FVideoHealthySamples >= 1;
+      Log(llInfo, FramePreparationStatisticsText(EncodingStatistics.Preparation));
       Log(llInfo, Format('Video latency: capture-to-output %d ms (max %d), ' +
         'capture call %d ms (max %d, backend %s, %d changes), ' +
         'encoder call %d ms (max %d), encoder queue age %d ms (max %d), ' +

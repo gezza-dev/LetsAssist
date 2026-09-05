@@ -15,7 +15,7 @@ uses
 type
   EWindowsD3D11VideoProcessor = class(Exception);
 
-  TWindowsD3D11Nv12Converter = class
+  TWindowsD3D11VideoConverter = class
   private
     FContext: ID3D11DeviceContext;
     FDevice: ID3D11Device;
@@ -26,13 +26,21 @@ type
     FVideoContext: IUnknown;
     FVideoDevice: IUnknown;
     FWidth: Cardinal;
+    FInputWidth, FInputHeight, FOutputFormat: Cardinal;
   public
     constructor Create(const ADevice: ID3D11Device;
       const AContext: ID3D11DeviceContext; AWidth, AHeight,
-      AFrameRateNumerator, AFrameRateDenominator: Cardinal);
+      AFrameRateNumerator, AFrameRateDenominator: Cardinal); overload;
+    constructor Create(const ADevice: ID3D11Device;
+      const AContext: ID3D11DeviceContext; AInputWidth, AInputHeight,
+      AWidth, AHeight, AFrameRateNumerator, AFrameRateDenominator,
+      AOutputFormat: Cardinal); overload;
+    function ConvertToTexture(const ATexture: ID3D11Texture2D): ID3D11Texture2D;
     function ConvertToNv12Buffer(const ATexture: ID3D11Texture2D): IMFMediaBuffer;
     property DeviceManager: IMFDXGIDeviceManager read FDeviceManager;
   end;
+
+  TWindowsD3D11Nv12Converter = TWindowsD3D11VideoConverter;
 
 implementation
 
@@ -110,6 +118,11 @@ type
     Processor: Pointer; StreamIndex, FrameFormat: Cardinal); stdcall;
   TVideoProcessorSetStreamAutoProcessingMode = procedure(Self: Pointer;
     Processor: Pointer; StreamIndex: Cardinal; Enabled: LongBool); stdcall;
+  TVideoProcessorSetOutputTargetRect = procedure(Self: Pointer;
+    Processor: Pointer; Enabled: LongBool; const Rect: TRect); stdcall;
+  TVideoProcessorSetStreamRect = procedure(Self: Pointer;
+    Processor: Pointer; StreamIndex: Cardinal; Enabled: LongBool;
+    const Rect: TRect); stdcall;
   TVideoProcessorBlt = function(Self: Pointer; Processor, OutputView: Pointer;
     OutputFrame, StreamCount: Cardinal;
     const Streams: TD3D11VideoProcessorStream): HRESULT; stdcall;
@@ -126,9 +139,18 @@ begin
       [AOperation, HResultHex(AResult)]);
 end;
 
-constructor TWindowsD3D11Nv12Converter.Create(const ADevice: ID3D11Device;
+constructor TWindowsD3D11VideoConverter.Create(const ADevice: ID3D11Device;
   const AContext: ID3D11DeviceContext; AWidth, AHeight,
   AFrameRateNumerator, AFrameRateDenominator: Cardinal);
+begin
+  Create(ADevice, AContext, AWidth, AHeight, AWidth, AHeight,
+    AFrameRateNumerator, AFrameRateDenominator, DXGI_FORMAT_NV12);
+end;
+
+constructor TWindowsD3D11VideoConverter.Create(const ADevice: ID3D11Device;
+  const AContext: ID3D11DeviceContext; AInputWidth, AInputHeight,
+  AWidth, AHeight, AFrameRateNumerator, AFrameRateDenominator,
+  AOutputFormat: Cardinal);
 var
   ContentDesc: TD3D11VideoProcessorContentDesc;
   Flags: Cardinal;
@@ -136,6 +158,10 @@ var
   ResetToken: Cardinal;
 begin
   inherited Create;
+  if (AInputWidth = 0) or (AInputHeight = 0) or
+    ((AOutputFormat <> DXGI_FORMAT_NV12) and
+     (AOutputFormat <> DXGI_FORMAT_B8G8R8A8_UNORM)) then
+    raise EWindowsD3D11VideoProcessor.Create('Video conversion input or format is invalid');
   if (not Assigned(ADevice)) or (not Assigned(AContext)) then
     raise EWindowsD3D11VideoProcessor.Create('D3D11 device and context are required');
   if (AWidth = 0) or (AHeight = 0) or ((AWidth and 1) <> 0) or
@@ -147,6 +173,9 @@ begin
   FContext := AContext;
   FWidth := AWidth;
   FHeight := AHeight;
+  FInputWidth := AInputWidth;
+  FInputHeight := AInputHeight;
+  FOutputFormat := AOutputFormat;
   CheckVideoHResult(FDevice.QueryInterface(IID_ID3D11VideoDevice, FVideoDevice),
     'ID3D11Device.QueryInterface(ID3D11VideoDevice)');
   CheckVideoHResult(FContext.QueryInterface(IID_ID3D11VideoContext, FVideoContext),
@@ -156,8 +185,8 @@ begin
   ContentDesc.InputFrameFormat := D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
   ContentDesc.InputFrameRate.Numerator := AFrameRateNumerator;
   ContentDesc.InputFrameRate.Denominator := AFrameRateDenominator;
-  ContentDesc.InputWidth := AWidth;
-  ContentDesc.InputHeight := AHeight;
+  ContentDesc.InputWidth := AInputWidth;
+  ContentDesc.InputHeight := AInputHeight;
   ContentDesc.OutputFrameRate := ContentDesc.InputFrameRate;
   ContentDesc.OutputWidth := AWidth;
   ContentDesc.OutputHeight := AHeight;
@@ -177,11 +206,11 @@ begin
       'The D3D11 video processor does not accept BGRA input');
   Flags := 0;
   CheckVideoHResult(TCheckVideoProcessorFormat(VTableMethod(FEnumerator, 8))(
-    Pointer(FEnumerator), DXGI_FORMAT_NV12, Flags),
-    'ID3D11VideoProcessorEnumerator.CheckVideoProcessorFormat(NV12)');
+    Pointer(FEnumerator), FOutputFormat, Flags),
+    'ID3D11VideoProcessorEnumerator.CheckVideoProcessorFormat(output)');
   if (Flags and D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT) = 0 then
     raise EWindowsD3D11VideoProcessor.Create(
-      'The D3D11 video processor does not produce NV12 output');
+      'The D3D11 video processor does not support the requested output format');
 
   RawObject := nil;
   CheckVideoHResult(TCreateVideoProcessor(VTableMethod(FVideoDevice, 4))(
@@ -189,14 +218,17 @@ begin
     'ID3D11VideoDevice.CreateVideoProcessor');
   Pointer(FProcessor) := RawObject;
 
-  CheckVideoHResult(MFCreateDXGIDeviceManager(ResetToken, FDeviceManager),
-    'MFCreateDXGIDeviceManager');
-  CheckVideoHResult(FDeviceManager.ResetDevice(FDevice, ResetToken),
-    'IMFDXGIDeviceManager.ResetDevice');
+  if FOutputFormat = DXGI_FORMAT_NV12 then
+  begin
+    CheckVideoHResult(MFCreateDXGIDeviceManager(ResetToken, FDeviceManager),
+      'MFCreateDXGIDeviceManager');
+    CheckVideoHResult(FDeviceManager.ResetDevice(FDevice, ResetToken),
+      'IMFDXGIDeviceManager.ResetDevice');
+  end;
 end;
 
-function TWindowsD3D11Nv12Converter.ConvertToNv12Buffer(
-  const ATexture: ID3D11Texture2D): IMFMediaBuffer;
+function TWindowsD3D11VideoConverter.ConvertToTexture(
+  const ATexture: ID3D11Texture2D): ID3D11Texture2D;
 var
   InputDesc: TD3D11VideoProcessorInputViewDesc;
   InputResource: ID3D11Resource;
@@ -209,12 +241,13 @@ var
   RawObject: Pointer;
   SourceDesc: TD3D11Texture2DDesc;
   Stream: TD3D11VideoProcessorStream;
+  SourceRect, DestinationRect: TRect;
 begin
   if not Assigned(ATexture) then
     raise EWindowsD3D11VideoProcessor.Create('D3D11 source texture is unavailable');
   SourceDesc := Default(TD3D11Texture2DDesc);
   ATexture.GetDesc(SourceDesc);
-  if (SourceDesc.Width <> FWidth) or (SourceDesc.Height <> FHeight) or
+  if (SourceDesc.Width <> FInputWidth) or (SourceDesc.Height <> FInputHeight) or
     (SourceDesc.Format <> DXGI_FORMAT_B8G8R8A8_UNORM) then
     raise EWindowsD3D11VideoProcessor.Create(
       'D3D11 source texture does not match the converter configuration');
@@ -224,12 +257,12 @@ begin
   OutputTextureDesc.Height := FHeight;
   OutputTextureDesc.MipLevels := 1;
   OutputTextureDesc.ArraySize := 1;
-  OutputTextureDesc.Format := DXGI_FORMAT_NV12;
+  OutputTextureDesc.Format := FOutputFormat;
   OutputTextureDesc.SampleDesc.Count := 1;
   OutputTextureDesc.Usage := D3D11_USAGE_DEFAULT;
   OutputTextureDesc.BindFlags := D3D11_BIND_RENDER_TARGET;
   CheckVideoHResult(FDevice.CreateTexture2D(OutputTextureDesc, nil,
-    OutputTexture), 'ID3D11Device.CreateTexture2D(NV12)');
+    OutputTexture), 'ID3D11Device.CreateTexture2D(video output)');
 
   InputDesc := Default(TD3D11VideoProcessorInputViewDesc);
   InputDesc.ViewDimension := D3D11_VPIV_DIMENSION_TEXTURE2D;
@@ -251,6 +284,14 @@ begin
     'ID3D11VideoDevice.CreateVideoProcessorOutputView');
   Pointer(OutputView) := RawObject;
 
+  Windows.SetRect(SourceRect, 0, 0, FInputWidth, FInputHeight);
+  Windows.SetRect(DestinationRect, 0, 0, FWidth, FHeight);
+  TVideoProcessorSetOutputTargetRect(VTableMethod(FVideoContext, 13))(
+    Pointer(FVideoContext), Pointer(FProcessor), True, DestinationRect);
+  TVideoProcessorSetStreamRect(VTableMethod(FVideoContext, 30))(
+    Pointer(FVideoContext), Pointer(FProcessor), 0, True, SourceRect);
+  TVideoProcessorSetStreamRect(VTableMethod(FVideoContext, 31))(
+    Pointer(FVideoContext), Pointer(FProcessor), 0, True, DestinationRect);
   TVideoProcessorSetStreamFrameFormat(VTableMethod(FVideoContext, 27))(
     Pointer(FVideoContext), Pointer(FProcessor), 0,
     D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
@@ -263,8 +304,19 @@ begin
     Pointer(FVideoContext), Pointer(FProcessor), Pointer(OutputView), 0, 1,
     Stream), 'ID3D11VideoContext.VideoProcessorBlt');
 
+  Result := OutputTexture;
+end;
+
+function TWindowsD3D11VideoConverter.ConvertToNv12Buffer(
+  const ATexture: ID3D11Texture2D): IMFMediaBuffer;
+var
+  Texture: ID3D11Texture2D;
+begin
+  if FOutputFormat <> DXGI_FORMAT_NV12 then
+    raise EWindowsD3D11VideoProcessor.Create('NV12 buffer requires NV12 output');
+  Texture := ConvertToTexture(ATexture);
   CheckVideoHResult(MFCreateDXGISurfaceBuffer(IID_ID3D11Texture2D,
-    OutputTexture, 0, False, Result), 'MFCreateDXGISurfaceBuffer(NV12)');
+    Texture, 0, False, Result), 'MFCreateDXGISurfaceBuffer(NV12)');
 end;
 
 end.

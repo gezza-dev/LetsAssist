@@ -10,6 +10,7 @@ uses
   LetsAssistCaptureWorker,
   LetsAssistTransportIntf,
   LetsAssistVideoEncoderIntf,
+  LetsAssistVideoFramePreparation,
   SysUtils;
 
 type
@@ -277,6 +278,7 @@ type
   end;
 
   TVideoEncodingStatistics = record
+    Preparation: TVideoFramePreparationStatistics;
     ConfiguredHeight: Cardinal;
     ConfiguredWidth: Cardinal;
     FramesSubmitted: QWord;
@@ -367,6 +369,7 @@ type
     FMaximumWidth: Cardinal;
     FRequestedMaximumHeight: Cardinal;
     FRequestedMaximumWidth: Cardinal;
+    FFrameScaler: IVideoFrameScaler;
     FOutput: IEncodedVideoPacketSink;
     FStatistics: TVideoEncodingStatistics;
     FTargetBitrateBitsPerSecond: Cardinal;
@@ -377,7 +380,7 @@ type
       const AConfigurationOutput: IVideoEncoderConfigurationSink;
       const AOutput: IEncodedVideoPacketSink; AFramesPerSecond,
       ATargetBitrateBitsPerSecond: Cardinal; AMaximumWidth: Cardinal = 1280;
-      AMaximumHeight: Cardinal = 720);
+      AMaximumHeight: Cardinal = 720; const AFrameScaler: IVideoFrameScaler = nil);
     destructor Destroy; override;
     procedure ConsumeFrame(const AFrame: TCaptureFrame);
     procedure ConsumePacket(const APacket: TEncodedVideoPacket);
@@ -1617,140 +1620,6 @@ begin
   end;
 end;
 
-procedure PrepareEncoderFrame(const ASource: TCaptureFrame;
-  AMaximumWidth, AMaximumHeight: Cardinal; out ADestination: TCaptureFrame;
-  out AUsesDestination: Boolean);
-var
-  Channel: Integer;
-  DestinationOffset: QWord;
-  InverseXWeight: QWord;
-  InverseYWeight: QWord;
-  SourceBottomLeftOffset: QWord;
-  SourceBottomRightOffset: QWord;
-  SourceTopLeftOffset: QWord;
-  SourceTopRightOffset: QWord;
-  SourceFrame: TCaptureFrame;
-  SourceWasMaterialized: Boolean;
-  TargetHeight: Cardinal;
-  TargetWidth: Cardinal;
-  WeightBottomLeft: QWord;
-  WeightBottomRight: QWord;
-  WeightedValue: QWord;
-  WeightTopLeft: QWord;
-  WeightTopRight: QWord;
-  X: Cardinal;
-  XFixed: QWord;
-  XLeft: Cardinal;
-  XRight: Cardinal;
-  XWeight: QWord;
-  Y: Cardinal;
-  YBottom: Cardinal;
-  YFixed: QWord;
-  YTop: Cardinal;
-  YWeight: QWord;
-begin
-  if (ASource.Width = 0) or (ASource.Height = 0) or
-    (ASource.Stride < ASource.Width * 4) or
-    not CaptureFrameHasStorage(ASource) then
-    raise EVideoEncoder.Create('Captured BGRA frame geometry is invalid');
-  TargetWidth := ASource.Width;
-  TargetHeight := ASource.Height;
-  if TargetWidth > AMaximumWidth then
-  begin
-    TargetHeight := Cardinal((QWord(TargetHeight) * AMaximumWidth) div
-      TargetWidth);
-    TargetWidth := AMaximumWidth;
-  end;
-  if TargetHeight > AMaximumHeight then
-  begin
-    TargetWidth := Cardinal((QWord(TargetWidth) * AMaximumHeight) div
-      TargetHeight);
-    TargetHeight := AMaximumHeight;
-  end;
-  TargetWidth := TargetWidth and not Cardinal(VIDEO_DIMENSION_ALIGNMENT - 1);
-  TargetHeight := TargetHeight and not Cardinal(VIDEO_DIMENSION_ALIGNMENT - 1);
-  if (TargetWidth < VIDEO_DIMENSION_ALIGNMENT) or
-    (TargetHeight < VIDEO_DIMENSION_ALIGNMENT) then
-    raise EVideoEncoder.Create('Captured frame is too small for H.264');
-  AUsesDestination := (TargetWidth <> ASource.Width) or
-    (TargetHeight <> ASource.Height);
-  if not AUsesDestination then
-    Exit;
-  SourceFrame := ASource;
-  SourceWasMaterialized := Length(SourceFrame.Pixels) = 0;
-  if SourceWasMaterialized then
-    MaterializeCaptureFrame(SourceFrame);
-  if Length(SourceFrame.Pixels) <
-    QWord(SourceFrame.Stride) * SourceFrame.Height then
-  begin
-    if SourceWasMaterialized then
-      ClearCaptureFrame(SourceFrame);
-    raise EVideoEncoder.Create('Captured BGRA frame pixels are truncated');
-  end;
-  ADestination := Default(TCaptureFrame);
-  ADestination.Width := TargetWidth;
-  ADestination.Height := TargetHeight;
-  ADestination.Stride := TargetWidth * 4;
-  ADestination.PixelFormat := ASource.PixelFormat;
-  ADestination.TimestampMilliseconds := ASource.TimestampMilliseconds;
-  SetLength(ADestination.Pixels,
-    QWord(ADestination.Stride) * ADestination.Height);
-  try
-    for Y := 0 to TargetHeight - 1 do
-    begin
-    YFixed := ((QWord(Y) * (SourceFrame.Height - 1)) shl 16) div
-      (TargetHeight - 1);
-    YTop := Cardinal(YFixed shr 16);
-    YBottom := YTop + 1;
-    if YBottom >= SourceFrame.Height then
-      YBottom := SourceFrame.Height - 1;
-    YWeight := YFixed and $FFFF;
-    InverseYWeight := $10000 - YWeight;
-    for X := 0 to TargetWidth - 1 do
-    begin
-      XFixed := ((QWord(X) * (SourceFrame.Width - 1)) shl 16) div
-        (TargetWidth - 1);
-      XLeft := Cardinal(XFixed shr 16);
-      XRight := XLeft + 1;
-      if XRight >= SourceFrame.Width then
-        XRight := SourceFrame.Width - 1;
-      XWeight := XFixed and $FFFF;
-      InverseXWeight := $10000 - XWeight;
-      WeightTopLeft := InverseXWeight * InverseYWeight;
-      WeightTopRight := XWeight * InverseYWeight;
-      WeightBottomLeft := InverseXWeight * YWeight;
-      WeightBottomRight := XWeight * YWeight;
-      SourceTopLeftOffset := QWord(YTop) * SourceFrame.Stride +
-        QWord(XLeft) * 4;
-      SourceTopRightOffset := QWord(YTop) * SourceFrame.Stride +
-        QWord(XRight) * 4;
-      SourceBottomLeftOffset := QWord(YBottom) * SourceFrame.Stride +
-        QWord(XLeft) * 4;
-      SourceBottomRightOffset := QWord(YBottom) * SourceFrame.Stride +
-        QWord(XRight) * 4;
-      DestinationOffset := QWord(Y) * ADestination.Stride + QWord(X) * 4;
-      for Channel := 0 to 3 do
-      begin
-        WeightedValue :=
-          QWord(SourceFrame.Pixels[SourceTopLeftOffset + Channel]) *
-          WeightTopLeft +
-          QWord(SourceFrame.Pixels[SourceTopRightOffset + Channel]) *
-          WeightTopRight +
-          QWord(SourceFrame.Pixels[SourceBottomLeftOffset + Channel]) *
-          WeightBottomLeft +
-          QWord(SourceFrame.Pixels[SourceBottomRightOffset + Channel]) *
-          WeightBottomRight;
-        ADestination.Pixels[DestinationOffset + Channel] :=
-          Byte((WeightedValue + (QWord(1) shl 31)) shr 32);
-      end;
-      end;
-    end;
-  finally
-    if SourceWasMaterialized then
-      ClearCaptureFrame(SourceFrame);
-  end;
-end;
-
 constructor TVideoEncodingPipeline.Create(const AEncoder: IVideoEncoder;
   const AConfiguration: TVideoEncoderConfiguration;
   const AOutput: IEncodedVideoPacketSink);
@@ -1885,7 +1754,7 @@ constructor TAdaptiveVideoEncodingPipeline.Create(
   const AConfigurationOutput: IVideoEncoderConfigurationSink;
   const AOutput: IEncodedVideoPacketSink; AFramesPerSecond,
   ATargetBitrateBitsPerSecond: Cardinal; AMaximumWidth: Cardinal;
-  AMaximumHeight: Cardinal);
+  AMaximumHeight: Cardinal; const AFrameScaler: IVideoFrameScaler);
 begin
   inherited Create;
   if not Assigned(AEncoder) then
@@ -1917,10 +1786,12 @@ begin
   FMaximumHeight := AMaximumHeight;
   FRequestedMaximumWidth := AMaximumWidth;
   FRequestedMaximumHeight := AMaximumHeight;
+  FFrameScaler := AFrameScaler;
 end;
 
 destructor TAdaptiveVideoEncodingPipeline.Destroy;
 begin
+  FFrameScaler := nil;
   FOutput := nil;
   FConfigurationOutput := nil;
   if Assigned(FEncoder) then
@@ -1941,6 +1812,7 @@ procedure TAdaptiveVideoEncodingPipeline.ConsumeFrame(
 var
   Configuration: TVideoEncoderConfiguration;
   EncoderFrame: TCaptureFrame;
+  Preparation: TVideoFramePreparationStatistics;
   BitrateControl: IVideoEncoderBitrateControl;
   KeyFrameControl: IVideoEncoderKeyFrameControl;
   KeyFrameRequested: Boolean;
@@ -1966,9 +1838,16 @@ begin
   finally
     LeaveCriticalSection(FLock);
   end;
-  PrepareEncoderFrame(AFrame, RequestedMaximumWidth,
-    RequestedMaximumHeight, EncoderFrame, UsesPreparedFrame);
   try
+    PrepareEncoderFrame(AFrame, RequestedMaximumWidth,
+      RequestedMaximumHeight, EncoderFrame, UsesPreparedFrame, Preparation,
+      FFrameScaler);
+    EnterCriticalSection(FLock);
+    try
+      AccumulateFramePreparationStatistics(FStatistics.Preparation, Preparation);
+    finally
+      LeaveCriticalSection(FLock);
+    end;
     { Like a key frame, a bitrate change is a rate-control adjustment. Ask the
       encoder to apply it in place and only rebuild when the platform cannot,
       because the rebuild stalls capture and forces a fresh sequence header. }

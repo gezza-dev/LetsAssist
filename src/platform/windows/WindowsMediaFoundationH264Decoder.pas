@@ -64,6 +64,7 @@ type
   private
     FComInitialized: Boolean;
     FConfiguration: TVideoEncoderConfiguration;
+    FOutputWidth, FOutputHeight, FOutputStride: Cardinal;
     FConfigured: Boolean;
     FContext: ID3D11DeviceContext;
     FDevice: ID3D11Device;
@@ -163,7 +164,8 @@ begin
 end;
 
 procedure ConvertNv12ToBgra(ABufferData: PByte; ARowPitch, AWidth,
-  AHeight: Cardinal; out APixels: TBytes; out AStride: Cardinal);
+  AHeight: Cardinal; out APixels: TBytes; out AStride: Cardinal;
+  AStorageHeight: Cardinal);
 var
   Blue: Integer;
   Green: Integer;
@@ -180,9 +182,11 @@ begin
     raise EWindowsMediaFoundationDecoder.Create('NV12 data is unavailable');
   if ARowPitch < AWidth then
     raise EWindowsMediaFoundationDecoder.Create('NV12 row pitch is too small');
+  if AStorageHeight < AHeight then
+    raise EWindowsMediaFoundationDecoder.Create('NV12 storage height is too small');
   AStride := AWidth * 4;
   SetLength(APixels, QWord(AStride) * AHeight);
-  UvBase := ABufferData + QWord(ARowPitch) * AHeight;
+  UvBase := ABufferData + QWord(ARowPitch) * AStorageHeight;
   for Y := 0 to AHeight - 1 do
     for X := 0 to AWidth - 1 do
     begin
@@ -332,7 +336,7 @@ begin
     'ID3D11DeviceContext.Map(NV12 staging)');
   try
     ConvertNv12ToBgra(Mapped.Data, Mapped.RowPitch, FWidth, FHeight,
-      APixels, AStride);
+      APixels, AStride, Desc.Height);
   finally
     FContext.Unmap(StagingResource, 0);
   end;
@@ -411,59 +415,37 @@ var
   OutputIndex: Cardinal;
   OutputSubtype: TGUID;
   OutputType: IMFMediaType;
+  StorageSize: QWord;
   Status: HRESULT;
 begin
-  if FHardwareAccelerationActive then
+  for OutputIndex := 0 to 31 do
   begin
-    OutputIndex := 0;
-    repeat
-      OutputType := nil;
-      Status := FTransform.GetOutputAvailableType(0, OutputIndex, OutputType);
-      if Status < 0 then
-        Break;
-      if (OutputType.GetGUID(MF_MT_SUBTYPE, OutputSubtype) >= 0) and
-        IsEqualGUID(OutputSubtype, MFVideoFormat_NV12) then
-      begin
-        CheckHResult(OutputType.SetUINT32(MF_MT_INTERLACE_MODE,
-          MFVideoInterlace_Progressive),
-          'DXVA output SetUINT32(MF_MT_INTERLACE_MODE)');
-        CheckHResult(OutputType.SetUINT64(MF_MT_FRAME_SIZE,
-          PackRatio(FConfiguration.Width, FConfiguration.Height)),
-          'DXVA output SetUINT64(MF_MT_FRAME_SIZE)');
-        CheckHResult(OutputType.SetUINT64(MF_MT_FRAME_RATE,
-          PackRatio(FConfiguration.FramesPerSecondNumerator,
-          FConfiguration.FramesPerSecondDenominator)),
-          'DXVA output SetUINT64(MF_MT_FRAME_RATE)');
-        CheckHResult(FTransform.SetOutputType(0, OutputType, 0),
-          'IMFTransform.SetOutputType(DXVA NV12)');
-        Exit;
-      end;
-      Inc(OutputIndex);
-    until OutputIndex = 32;
-    raise EWindowsMediaFoundationDecoder.Create(
-      'The D3D11-aware H.264 decoder exposes no NV12 output type');
+    OutputType := nil;
+    Status := FTransform.GetOutputAvailableType(0, OutputIndex, OutputType);
+    if Status < 0 then Break;
+    if (OutputType.GetGUID(MF_MT_SUBTYPE, OutputSubtype) < 0) or
+      not IsEqualGUID(OutputSubtype, MFVideoFormat_NV12) then Continue;
+    { Keep the decoder's storage geometry. A visible 1920x1080 stream can
+      require 1920x1088 storage; replacing that with the visible dimensions
+      rejects the output type or misplaces the NV12 chroma plane. }
+    CheckHResult(OutputType.GetUINT64(MF_MT_FRAME_SIZE, StorageSize),
+      'Decoder output GetUINT64(MF_MT_FRAME_SIZE)');
+    FOutputWidth := Cardinal(StorageSize shr 32);
+    FOutputHeight := Cardinal(StorageSize);
+    if (FOutputWidth < FConfiguration.Width) or
+      (FOutputHeight < FConfiguration.Height) or
+      (FOutputWidth > 16384) or (FOutputHeight > 16384) or
+      ((FOutputWidth and 1) <> 0) or ((FOutputHeight and 1) <> 0) then
+      raise EWindowsMediaFoundationDecoder.Create('Invalid NV12 storage geometry');
+    if OutputType.GetUINT32(MF_MT_DEFAULT_STRIDE, FOutputStride) < 0 then
+      FOutputStride := FOutputWidth;
+    if (FOutputStride < FOutputWidth) or (FOutputStride > 65536) then
+      raise EWindowsMediaFoundationDecoder.Create('Invalid NV12 output stride');
+    CheckHResult(FTransform.SetOutputType(0, OutputType, 0),
+      'IMFTransform.SetOutputType(native NV12)');
+    Exit;
   end;
-
-  CheckHResult(MFCreateMediaType(OutputType), 'MFCreateMediaType(output)');
-  CheckHResult(OutputType.SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video),
-    'Output SetGUID(MF_MT_MAJOR_TYPE)');
-  CheckHResult(OutputType.SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12),
-    'Output SetGUID(MF_MT_SUBTYPE)');
-  CheckHResult(OutputType.SetUINT32(MF_MT_INTERLACE_MODE,
-    MFVideoInterlace_Progressive), 'Output SetUINT32(MF_MT_INTERLACE_MODE)');
-  CheckHResult(OutputType.SetUINT64(MF_MT_FRAME_SIZE,
-    PackRatio(FConfiguration.Width, FConfiguration.Height)),
-    'Output SetUINT64(MF_MT_FRAME_SIZE)');
-  CheckHResult(OutputType.SetUINT64(MF_MT_FRAME_RATE,
-    PackRatio(FConfiguration.FramesPerSecondNumerator,
-    FConfiguration.FramesPerSecondDenominator)),
-    'Output SetUINT64(MF_MT_FRAME_RATE)');
-  CheckHResult(OutputType.SetUINT64(MF_MT_PIXEL_ASPECT_RATIO,
-    PackRatio(1, 1)), 'Output SetUINT64(MF_MT_PIXEL_ASPECT_RATIO)');
-  CheckHResult(OutputType.SetUINT32(MF_MT_DEFAULT_STRIDE,
-    FConfiguration.Width), 'Output SetUINT32(MF_MT_DEFAULT_STRIDE)');
-  CheckHResult(FTransform.SetOutputType(0, OutputType, 0),
-    'IMFTransform.SetOutputType(NV12)');
+  raise EWindowsMediaFoundationDecoder.Create('H.264 decoder exposes no NV12 output type');
 end;
 
 procedure TWindowsMediaFoundationH264Decoder.EnsureInitialized;
@@ -646,15 +628,15 @@ begin
       CheckHResult(Buffer.GetCurrentLength(CurrentLength),
         'IMFMediaBuffer.GetCurrentLength(output)');
       if QWord(CurrentLength) <
-        QWord(Frame.Width) * Frame.Height * 3 div 2 then
+        QWord(FOutputStride) * FOutputHeight * 3 div 2 then
         raise EWindowsMediaFoundationDecoder.Create(
           'NV12 decoder output is truncated');
       BufferData := nil;
       CheckHResult(Buffer.Lock(BufferData, nil, nil),
         'IMFMediaBuffer.Lock(output)');
       try
-        ConvertNv12ToBgra(BufferData, Frame.Width, Frame.Width, Frame.Height,
-          Frame.Pixels, Frame.Stride);
+        ConvertNv12ToBgra(BufferData, FOutputStride, Frame.Width, Frame.Height,
+          Frame.Pixels, Frame.Stride, FOutputHeight);
       finally
         CheckHResult(Buffer.Unlock, 'IMFMediaBuffer.Unlock(output)');
       end;
@@ -689,8 +671,8 @@ begin
     if FHardwareAccelerationActive then
     begin
       TextureDesc := Default(TD3D11Texture2DDesc);
-      TextureDesc.Width := FConfiguration.Width;
-      TextureDesc.Height := FConfiguration.Height;
+      TextureDesc.Width := FOutputWidth;
+      TextureDesc.Height := FOutputHeight;
       TextureDesc.MipLevels := 1;
       TextureDesc.ArraySize := 1;
       TextureDesc.Format := DXGI_FORMAT_NV12;
@@ -707,7 +689,7 @@ begin
     begin
       BufferSize := FOutputInfo.Size;
       if BufferSize = 0 then
-        BufferSize := FConfiguration.Width * FConfiguration.Height * 3 div 2;
+        BufferSize := FOutputStride * FOutputHeight * 3 div 2;
       CheckHResult(MFCreateMemoryBuffer(BufferSize, Buffer),
         'MFCreateMemoryBuffer(output)');
     end;

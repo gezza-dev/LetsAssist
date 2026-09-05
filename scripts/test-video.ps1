@@ -14,8 +14,9 @@ $protocolTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoProtocolTes
 $latestFrameTestExecutable = Join-Path $projectRoot 'artifacts\bin\LatestVideoFrameTests.exe'
 $asyncDecoderTestExecutable = Join-Path $projectRoot 'artifacts\bin\AsyncVideoDecoderTests.exe'
 $staticDesktopTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoStaticDesktopTests.exe'
+$preparationTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoFramePreparationTests.exe'
 
-foreach ($requiredFile in @($testExecutable, $protocolTestExecutable, $latestFrameTestExecutable, $asyncDecoderTestExecutable, $staticDesktopTestExecutable, $cAbiExecutable, $bindingTestExecutable, $d3d11VideoTestExecutable, $d3d11PresenterTestExecutable, $h264TestExecutable)) {
+foreach ($requiredFile in @($testExecutable, $protocolTestExecutable, $latestFrameTestExecutable, $asyncDecoderTestExecutable, $staticDesktopTestExecutable, $preparationTestExecutable, $cAbiExecutable, $bindingTestExecutable, $d3d11VideoTestExecutable, $d3d11PresenterTestExecutable, $h264TestExecutable)) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Video encoding test executable not found: $requiredFile"
     }
@@ -29,6 +30,11 @@ if ($LASTEXITCODE -ne 0) {
 & $staticDesktopTestExecutable '--delivery-only'
 if ($LASTEXITCODE -ne 0) {
     throw 'Static desktop frame delivery tests failed.'
+}
+
+& $preparationTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'GPU frame preparation and visible-size decoding tests failed.'
 }
 
 & $asyncDecoderTestExecutable

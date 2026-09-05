@@ -117,6 +117,23 @@ if ($LASTEXITCODE -ne 0) {
     '-B' `
     '-Mobjfpc' `
     '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\capture')" `
+    "-Fu$(Join-Path $projectRoot 'src\video')" `
+    "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-Fu$commonUnits" `
+    "-Fu$protocolUnits" `
+    "-Fu$securityUnits" `
+    "-Fu$sessionUnits" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\VideoFramePreparationTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'VideoFramePreparationTests build failed.'
+}
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
     "-FU$unitRoot" `
     "-FE$binaryRoot" `

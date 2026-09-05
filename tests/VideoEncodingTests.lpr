@@ -879,10 +879,10 @@ begin
     PipelineInterface.ConsumeFrame(Frame);
     Statistics := Pipeline.Statistics;
     Check((ConfigurationCollector.Count = 2) and
-      (ConfigurationCollector.Configuration.Width = 928) and
+      (ConfigurationCollector.Configuration.Width = 938) and
       (ConfigurationCollector.Configuration.Height = 528),
       'Adaptive pipeline did not send its reduced configuration');
-    Check((Statistics.ConfiguredWidth = 928) and
+    Check((Statistics.ConfiguredWidth = 938) and
       (Statistics.ConfiguredHeight = 528) and
       (Statistics.ResolutionReconfigurations = 1) and
       (Statistics.BitrateReconfigurations = 0) and
