@@ -13,6 +13,7 @@ uses
 
 type
   TLatestFrameVideoEncoderStatistics = record
+    Generation: QWord;
     FramesQueued: QWord;
     FramesReplaced: QWord;
     FramesEncoded: QWord;
@@ -57,6 +58,7 @@ type
     IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl)
   private
     FConfiguration: TVideoEncoderConfiguration;
+    FGeneration: QWord;
     FCumulativeFramesEncoded: QWord;
     FCumulativeFramesQueued: QWord;
     FCumulativeFramesReplaced: QWord;
@@ -210,6 +212,8 @@ begin
     FKeepRecoveryFrame := True;
     ClearCaptureFrame(FRecoveryFrame);
     FStatistics := Default(TLatestFrameVideoEncoderStatistics);
+    Inc(FGeneration);
+    FStatistics.Generation := FGeneration;
   finally
     LeaveCriticalSection(FLock);
   end;

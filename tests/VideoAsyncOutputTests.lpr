@@ -215,7 +215,7 @@ var
   Decoder: IVideoDecoder;
   Decoded: TDecoded;
   DecodedSink: IDecodedVideoFrameSink;
-  Deadline, Started: QWord;
+  Deadline, Started, FirstGeneration: QWord;
   CaptureStats: TCaptureWorkerStatistics;
   ChangeStats: TVideoChangeStatistics;
   EncodingStats: TVideoEncodingStatistics;
@@ -242,6 +242,8 @@ begin
   Packets := TPackets.Create; Sink := Packets;
   try
     Worker.Configure(Config);
+    FirstGeneration := Worker.Statistics.Generation;
+    Check(FirstGeneration > 0, 'Initial encoder generation missing');
     Frame.TimestampMilliseconds := GetTickCount64;
     Started := GetTickCount64;
     Worker.EncodeFrame(Frame,Sink);
@@ -288,6 +290,8 @@ begin
     Worker.Drain(Sink);
     Worker.Reset;
     Worker.Configure(Config);
+    Check(Worker.Statistics.Generation = FirstGeneration + 1,
+      'Encoder rebuild did not advance pressure generation');
     Inc(Frame.TimestampMilliseconds);
     Worker.EncodeFrame(Frame,Sink);
     Check(Packets.WaitForPacket(Frame.TimestampMilliseconds,3000),'Output pump did not survive reconfigure');

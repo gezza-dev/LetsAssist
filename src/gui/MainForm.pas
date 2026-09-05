@@ -484,6 +484,7 @@ type
     FVideoReasonTallyLogged: string;
     FVideoLastSenderCongestionLevel: TVideoCongestionLevel;
     FVideoLastPressureFramesEncoded: QWord;
+    FVideoBitratePressureState: TSenderBitratePressureState;
     FNextVideoFlowTelemetryTick: QWord;
     FVideoSubmissionLogged: Boolean;
     FVideoWireSink: IVideoWireSink;
@@ -2343,6 +2344,7 @@ begin
       SizeOf(FVideoReceiverCongestionReasonCounts), 0);
     FVideoLastSenderCongestionLevel := vclClear;
     FVideoLastPressureFramesEncoded := 0;
+    FVideoBitratePressureState := Default(TSenderBitratePressureState);
     FNextVideoFlowTelemetryTick := 0;
     FVideoLastUiTimerTick := StartTick;
     FVideoMaximumUiTimerGapMilliseconds := 0;
@@ -2668,6 +2670,7 @@ begin
     SizeOf(FVideoReceiverCongestionReasonCounts), 0);
   FVideoLastSenderCongestionLevel := vclClear;
   FVideoLastPressureFramesEncoded := 0;
+  FVideoBitratePressureState := Default(TSenderBitratePressureState);
   FNextVideoFlowTelemetryTick := 0;
   FVideoFirstFrameLogged := False;
   FVideoFailureReported := False;
@@ -3866,6 +3869,7 @@ var
   RecoveryStatistics: TVideoRecoveryStatistics;
   ReceiverCongestionLevel: TVideoCongestionLevel;
   SenderCongestionLevel: TVideoCongestionLevel;
+  BitrateSenderCongestionLevel: TVideoCongestionLevel;
   AdaptationCongestionLevel: TVideoCongestionLevel;
   BackpressureDroppedSinceLastSample: QWord;
   EncoderFramesReplacedSinceLastSample: QWord;
@@ -4255,6 +4259,16 @@ begin
         LatestEncoderStatistics, FVideoLastPressureFramesEncoded, NowTick,
         EncoderFramesReplacedSinceLastSample,
         ProcessResourceStatistics.CpuPercentTenths);
+      BitrateSenderCongestionLevel := ObserveSenderBitratePressure(
+        FVideoBitratePressureState, LatestEncoderStatistics,
+        FVideoLastPressureFramesEncoded, NowTick, EncoderFramesReplacedSinceLastSample,
+        ProcessResourceStatistics.CpuPercentTenths);
+      Log(llInfo, Format('Video sender pressure: pacing %s, bitrate %s, reason %s, '
+        + 'cost samples %d, encoder generation %d',
+        [VideoCongestionLevelName(SenderCongestionLevel),
+        VideoCongestionLevelName(BitrateSenderCongestionLevel),
+        SenderBitratePressureReasonText(FVideoBitratePressureState.Reason),
+        FVideoBitratePressureState.ConsecutiveSamples, LatestEncoderStatistics.Generation]));
       Log(llInfo, Format('Video encoder activity: completed calls %d, completion tick %d, '
         + 'fresh pressure sample %s, call in progress %s, output pump calls %d, '
         + 'submitted/packet timestamp %d/%d',
@@ -4275,7 +4289,7 @@ begin
         synchronous encoder reconfiguration while the sender is already
         draining a frame backlog. }
       AdaptationCongestionLevel := VideoBitrateCongestionLevel(
-        ChangeStatistics.CongestionLevel, SenderCongestionLevel);
+        ChangeStatistics.CongestionLevel, BitrateSenderCongestionLevel);
       FVideoChangeSink.SetExternalCongestionLevel(MaximumCongestionLevel(
         ReceiverCongestionLevel, SenderCongestionLevel));
       ChangeStatistics := FVideoChangeSink.Statistics;
@@ -4370,12 +4384,13 @@ begin
             FVideoBackpressureSink.SetTargetBitrateBitsPerSecond(
               NewTargetBitrate);
           Log(llInfo, Format('Video bitrate adapted: %d -> %d bit/s ' +
-            '(network %s, receiver %s, sender %s)',
+            '(network %s, receiver %s, sender %s, bitrate sender %s)',
             [AdaptationStatistics.CurrentBitrateBitsPerSecond,
             NewTargetBitrate,
             VideoCongestionLevelName(ChangeStatistics.CongestionLevel),
             VideoCongestionLevelName(ReceiverCongestionLevel),
-            VideoCongestionLevelName(SenderCongestionLevel)]));
+            VideoCongestionLevelName(SenderCongestionLevel),
+            VideoCongestionLevelName(BitrateSenderCongestionLevel)]));
           if Assigned(FVideoResolutionController) then
           begin
             ResolutionStatistics := FVideoResolutionController.Statistics;

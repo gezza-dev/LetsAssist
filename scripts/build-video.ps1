@@ -189,4 +189,18 @@ if ($LASTEXITCODE -ne 0) {
     throw 'VideoAsyncOutputTests build failed.'
 }
 
+& $fpc `
+    '-B' `
+    '-Mobjfpc' `
+    '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\capture')" `
+    "-Fu$(Join-Path $projectRoot 'src\video')" `
+    "-Fu$sessionUnits" `
+    "-FU$unitRoot" `
+    "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\VideoSenderPressureTests.lpr')
+if ($LASTEXITCODE -ne 0) {
+    throw 'VideoSenderPressureTests build failed.'
+}
+
 Write-Host "Video encoding artifacts built in $binaryRoot"

@@ -4,6 +4,7 @@ param()
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $asyncOutputTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoAsyncOutputTests.exe'
+$senderPressureTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoSenderPressureTests.exe'
 $testExecutable = Join-Path $projectRoot 'artifacts\bin\VideoEncodingTests.exe'
 $cAbiExecutable = Join-Path $projectRoot 'artifacts\bin\LetsAssistMediaFoundationCAbi.exe'
 $bindingTestExecutable = Join-Path $projectRoot 'artifacts\bin\MediaFoundationBindingTests.exe'
@@ -29,6 +30,14 @@ if (-not (Test-Path -LiteralPath $asyncOutputTestExecutable -PathType Leaf)) {
 & $asyncOutputTestExecutable
 if ($LASTEXITCODE -ne 0) {
     throw 'Asynchronous encoder output tests failed.'
+}
+
+if (-not (Test-Path -LiteralPath $senderPressureTestExecutable -PathType Leaf)) {
+    throw "Sender pressure test executable not found: $senderPressureTestExecutable"
+}
+& $senderPressureTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Sender bitrate pressure tests failed.'
 }
 
 & $latestFrameTestExecutable
