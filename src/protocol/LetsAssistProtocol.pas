@@ -46,7 +46,8 @@ const
     future build can advertise it and older peers simply will not match it. }
   LETSASSIST_CAPABILITY_VIDEO_CODEC_H264: TSessionCapabilities = $200;
   LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC: TSessionCapabilities = $400;
-  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $7FF;
+  LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY: TSessionCapabilities = $800;
+  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $FFF;
 
 type
   { The codec both peers agreed on, expressed independently of the video
@@ -88,8 +89,16 @@ type
     { Diagnostic log lines from the assisted machine, so that one file can
       tell the whole story of a session instead of two that have to be put
       side by side by hand. Text, never pixels and never secrets. }
-    mtLogLines = 25
+    mtLogLines = 25,
+    mtVideoSenderActivity = 26
   );
+
+  { Timestamp is in the sender's video clock, never compared with local time.
+    Idle certifies a live capture loop with no outstanding image to deliver. }
+  TVideoSenderActivity = record
+    Idle: Boolean;
+    LastFrameTimestampMilliseconds: QWord;
+  end;
 
   TVideoReceiverFeedback = record
     DisplayQueueMilliseconds: Word;
@@ -162,6 +171,8 @@ function EncodeVideoControlMessage(AMessageType: TMessageType): TBytes;
 procedure DecodeVideoControlMessage(const AFrame: TProtocolFrame);
 function EncodeVideoReceiverFeedback(const AFeedback: TVideoReceiverFeedback): TBytes;
 function DecodeVideoReceiverFeedback(const AFrame: TProtocolFrame): TVideoReceiverFeedback;
+function EncodeVideoSenderActivity(const AActivity: TVideoSenderActivity): TBytes;
+function DecodeVideoSenderActivity(const AFrame: TProtocolFrame): TVideoSenderActivity;
 function EncodeControlPermissionMessage(AMessageType: TMessageType;
   const AReason: UTF8String = ''): TBytes;
 function DecodeControlPermissionReason(const AFrame: TProtocolFrame): UTF8String;
@@ -708,6 +719,41 @@ begin
     raise EProtocolError.Create('VIDEO_RECEIVER_FEEDBACK CPU is invalid');
 end;
 
+function EncodeVideoSenderActivity(const AActivity: TVideoSenderActivity): TBytes;
+var
+  Payload: TBytes;
+  Index: Integer;
+  Timestamp: QWord;
+begin
+  SetLength(Payload, 9);
+  Payload[0] := Ord(AActivity.Idle);
+  Timestamp := AActivity.LastFrameTimestampMilliseconds;
+  for Index := 8 downto 1 do
+  begin
+    Payload[Index] := Byte(Timestamp);
+    Timestamp := Timestamp shr 8;
+  end;
+  Result := EncodeFrame(mtVideoSenderActivity, Payload);
+end;
+
+function DecodeVideoSenderActivity(const AFrame: TProtocolFrame): TVideoSenderActivity;
+var
+  Index: Integer;
+begin
+  if (AFrame.MessageType <> mtVideoSenderActivity) or
+    (Length(AFrame.Payload) <> 9) then
+    raise EProtocolError.Create('Invalid VIDEO_SENDER_ACTIVITY payload');
+  if AFrame.Payload[0] > 1 then
+    raise EProtocolError.Create('Invalid VIDEO_SENDER_ACTIVITY idle flag');
+  Result := Default(TVideoSenderActivity);
+  Result.Idle := AFrame.Payload[0] = 1;
+  for Index := 1 to 8 do
+    Result.LastFrameTimestampMilliseconds :=
+      (Result.LastFrameTimestampMilliseconds shl 8) or AFrame.Payload[Index];
+  if Result.Idle and (Result.LastFrameTimestampMilliseconds = 0) then
+    raise EProtocolError.Create('Idle sender activity requires a video frame');
+end;
+
 function EncodeControlPermissionMessage(AMessageType: TMessageType;
   const AReason: UTF8String): TBytes;
 begin
@@ -799,6 +845,8 @@ begin
       Result := 'VIDEO_KEYFRAME_REQUEST';
     mtVideoReceiverFeedback:
       Result := 'VIDEO_RECEIVER_FEEDBACK';
+    mtVideoSenderActivity:
+      Result := 'VIDEO_SENDER_ACTIVITY';
     mtLogLines:
       Result := 'LOG_LINES';
   end;
@@ -840,6 +888,8 @@ begin
     AppendCapability('video-codec-h264');
   if (ACapabilities and LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC) <> 0 then
     AppendCapability('video-codec-hevc');
+  if (ACapabilities and LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY) <> 0 then
+    AppendCapability('video-sender-activity');
   UnknownCapabilities := ACapabilities and not LETSASSIST_KNOWN_CAPABILITIES;
   if UnknownCapabilities <> 0 then
     AppendCapability('unknown=0x' + IntToHex(UnknownCapabilities, 16));

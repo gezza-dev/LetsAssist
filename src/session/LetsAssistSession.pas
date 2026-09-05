@@ -51,6 +51,8 @@ type
       const AState: TRemoteCursorState);
     procedure SessionVideoReceiverFeedbackReceived(
       const AFeedback: TVideoReceiverFeedback);
+    procedure SessionVideoSenderActivityReceived(
+      const AActivity: TVideoSenderActivity);
   end;
 
   TSessionController = class(TObject, ILetsAssistTransportObserver)
@@ -141,6 +143,8 @@ type
     procedure SendRemoteCursorState(const AState: TRemoteCursorState);
     procedure SendVideoReceiverFeedback(
       const AFeedback: TVideoReceiverFeedback);
+    procedure SendVideoSenderActivity(const AActivity: TVideoSenderActivity);
+    function CanSendVideoSenderActivity: Boolean;
     procedure AnnounceVideoReceiveReady;
     procedure RequestVideoKeyFrame;
     procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
@@ -260,6 +264,7 @@ begin
       Result := Result or LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
         LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND or
         LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE or
+        LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or
         LETSASSIST_CAPABILITY_VIDEO_CODEC_H264;
     if Assigned(FInputInjector) then
       Result := Result or LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE;
@@ -270,6 +275,7 @@ begin
       Result := Result or LETSASSIST_CAPABILITY_SCREEN_VIEW or
         LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE or
         LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or
+        LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or
         LETSASSIST_CAPABILITY_VIDEO_CODEC_H264;
     Result := Result or LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND;
   end;
@@ -427,6 +433,21 @@ end;
 function TSessionController.CanStartVideoSend: Boolean;
 begin
   Result := CanSendVideo;
+end;
+
+function TSessionController.CanSendVideoSenderActivity: Boolean;
+begin
+  Result := CanSendVideo and
+    ((FLocalCapabilities and LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY) <> 0) and
+    ((FPeerCapabilities and LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY) <> 0);
+end;
+
+procedure TSessionController.SendVideoSenderActivity(
+  const AActivity: TVideoSenderActivity);
+begin
+  if not CanSendVideoSenderActivity then
+    raise EProtocolError.Create('Video sender activity is not negotiated');
+  FTransport.Send(EncodeVideoSenderActivity(AActivity));
 end;
 
 procedure TSessionController.AuthenticationFailed(const ADetail: string);
@@ -1102,6 +1123,19 @@ begin
         DecodeVideoControlMessage(AFrame);
         NotifyMessage(mtVideoKeyFrameRequest,
           'Assistant requested a fresh video key frame');
+      end;
+    mtVideoSenderActivity:
+      begin
+        if (FRole <> arAssistant) or (FState <> ssReady) or
+          not FLocalVideoReceiveReady or
+          ((FLocalCapabilities and LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY) = 0) or
+          ((FPeerCapabilities and LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY) = 0) then
+          raise EProtocolError.Create('Unexpected video sender activity');
+        if Assigned(FObserver) then
+          FObserver.SessionVideoSenderActivityReceived(
+            DecodeVideoSenderActivity(AFrame))
+        else
+          DecodeVideoSenderActivity(AFrame);
       end;
     mtVideoReceiverFeedback:
       begin

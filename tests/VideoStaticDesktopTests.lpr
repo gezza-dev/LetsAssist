@@ -5,8 +5,8 @@ program VideoStaticDesktopTests;
 
 { Behavioral probes for the static-desktop boundaries in 0.3.184.
   Assertions describe the desired result, so unresolved cases intentionally
-  fail. The normal acceptance suite runs --delivery-only, covering the first
-  correction without hiding the remaining watchdog and refinement probes.
+  fail. Acceptance runs --delivery-only and --watchdog-only; the remaining
+  refinement probe is separate until that behavior is implemented.
 
   Production capture worker, change filter, backpressure gate, adaptive
   pipeline and recovery controller are exercised. Capture and encoding are
@@ -15,7 +15,7 @@ program VideoStaticDesktopTests;
 uses
   SysUtils, LetsAssistCaptureIntf, LetsAssistCaptureWorker,
   LetsAssistVideoEncoderIntf, LetsAssistVideoEncodingPipeline,
-  LetsAssistVideoRecovery;
+  LetsAssistVideoRecovery, LetsAssistProtocol;
 
 type
   TProbeSnapshot = record
@@ -669,21 +669,120 @@ end;
 procedure TestIdleWatchdog;
 var
   Recovery: TVideoRecoveryController;
+  Activity: TVideoSenderActivity;
+  Tick: QWord;
   Requested: Boolean;
 begin
   Recovery := TVideoRecoveryController.Create(6000, 10000, 3);
   try
-    Recovery.Observe(1000, 1);
-    Requested := Recovery.Observe(7000, 1);
+    Activity := Default(TVideoSenderActivity);
+    Activity.Idle := True;
+    Activity.LastFrameTimestampMilliseconds := 900000;
+    Recovery.Observe(1000, 1, 900000);
+    Requested := False;
+    for Tick := 2 to 61 do
+    begin
+      Recovery.NoteSenderActivity(Activity, Tick * 1000);
+      Requested := Recovery.Observe(Tick * 1000, 1, 900000) or Requested;
+    end;
     Check(not Requested, 'healthy static desktop does not request recovery',
-      'unchanged decoded count at six seconds; request=' + BoolToStr(Requested, True));
+      'sixty seconds with fresh idle reports and the final image decoded');
+    Check(Recovery.Statistics.HealthyIdleObservations = 60,
+      'healthy silence is observable', 'sixty verified idle observations');
+    Check(not Recovery.Observe(64000, 1, 900000),
+      'idle evidence remains valid at lease boundary', 'three-second lease');
+    Check(not Recovery.Observe(69999, 1, 900000),
+      'expired activity retains stall grace period', 'no premature recovery');
+    Check(Recovery.Observe(70000, 1, 900000),
+      'missing activity eventually triggers recovery', 'six seconds after last verified idle');
+    Check(not Recovery.Observe(79999, 1, 900000),
+      'activity expiry respects cooldown', 'no repeated refresh storm');
+    Check(Recovery.Observe(80000, 1, 900000) and
+      Recovery.Observe(90000, 1, 900000) and
+      not Recovery.Observe(100000, 1, 900000),
+      'idle expiry retries remain bounded', 'three attempts maximum');
     Recovery.Reset;
     Recovery.Observe(1000, 0);
+    Recovery.NoteSenderActivity(Activity, 7000);
     Check(Recovery.Observe(7000, 0), 'missing first frame still triggers recovery',
-      'zero decoded frames at six seconds');
+      'idle report cannot certify an undecoded first image');
+    Recovery.Reset;
+    Recovery.Observe(1000, 1, 899999);
+    Recovery.NoteSenderActivity(Activity, 7000);
+    Check(Recovery.Observe(7000, 1, 899999),
+      'undecoded final frame triggers recovery', 'control report can overtake video');
+    Check(not Recovery.Observe(7100, 2, 900000),
+      'decoded final frame restores progress', 'late output is accepted');
+    Check(not Recovery.Observe(7200, 2, 900000) and Recovery.Statistics.HealthyIdle,
+      'idle can resume after delayed decoding', 'no packet-count equality assumption');
+    Recovery.Reset;
+    Recovery.Observe(1000, 1, 900000);
+    Activity.Idle := False;
+    Recovery.NoteSenderActivity(Activity, 7000);
+    Check(Recovery.Observe(7000, 1, 900000),
+      'active sender with stopped decoding triggers recovery', 'fresh activity is not decoded progress');
+    Recovery.Reset;
+    Recovery.Observe(1000, 1, 900000);
+    Check(Recovery.Observe(7000, 1, 900000),
+      'legacy peer retains recovery', 'no negotiated activity report');
+    Recovery.Reset;
+    Activity.Idle := True;
+    Recovery.Observe(1000, 1, 900000);
+    Recovery.NoteSenderActivity(Activity, 8000);
+    Check(Recovery.Observe(7000, 1, 900000),
+      'future receive tick is not fresh evidence', 'clock discontinuity stays conservative');
+    Recovery.Reset;
+    Check((Recovery.Statistics.SenderActivityReports = 0) and
+      (Recovery.Statistics.HealthyIdleObservations = 0),
+      'new session discards old idle evidence', 'reset clears report state');
   finally
     Recovery.Free;
   end;
+end;
+
+procedure TestSenderIdleCertification;
+var
+  Capture: TCaptureWorkerStatistics;
+  Change: TVideoChangeStatistics;
+  Encoding: TVideoEncodingStatistics;
+  Activity: TVideoSenderActivity;
+
+  function IsIdle: Boolean;
+  begin
+    Activity := BuildVideoSenderActivity(10000, Capture, Change, Encoding, 0);
+    Result := Activity.Idle;
+  end;
+
+begin
+  Capture := Default(TCaptureWorkerStatistics);
+  Change := Default(TVideoChangeStatistics);
+  Encoding := Default(TVideoEncodingStatistics);
+  Capture.State := cwsRunning;
+  Capture.LastCompletedIterationTick := 9900;
+  Change.FramesForwarded := 1;
+  Change.LastChangedTick := 8000;
+  Encoding.LastFrameTimestampMilliseconds := 8000;
+  Encoding.LastPacketTimestampMilliseconds := 8000;
+  Check(IsIdle, 'completed static pipeline certifies idle', 'live capture and encoded final image');
+  Capture.LastCompletedIterationTick := 7999;
+  Check(not IsIdle, 'hung capture cannot certify idle', 'capture loop evidence expires');
+  Capture.LastCompletedIterationTick := 9900;
+  Capture.State := cwsRecovering;
+  Check(not IsIdle, 'recovering capture cannot certify idle', 'only running capture is healthy');
+  Capture.State := cwsRunning;
+  Change.DeliveryPending := True;
+  Check(not IsIdle, 'deferred frame cannot certify idle', 'backpressure or refresh still pending');
+  Change.DeliveryPending := False;
+  Change.LastChangedTick := 9500;
+  Check(not IsIdle, 'recent motion cannot certify idle', 'one quiet second required');
+  Change.LastChangedTick := 8000;
+  Encoding.LastPacketTimestampMilliseconds := 7999;
+  Check(not IsIdle, 'encoder without final output cannot certify idle', 'submitted timestamp ahead of output');
+  Encoding.LastPacketTimestampMilliseconds := 8000;
+  Activity := BuildVideoSenderActivity(10000, Capture, Change, Encoding, 1);
+  Check(not Activity.Idle, 'transport backlog cannot certify idle', 'even one pending byte is outstanding');
+  Encoding.LastFrameTimestampMilliseconds := 0;
+  Check(not IsIdle, 'startup cannot certify idle', 'first image required');
 end;
 
 procedure TestWorkerDeferredDelivery;
@@ -704,12 +803,17 @@ begin
     WaitForCaptureCalls(Worker, 8);
     Check(Fixture.Probe.Snapshot.Frames = 0, 'worker defers a congested first capture',
       'backend emits just once');
+    Check(Fixture.Filter.Statistics.DeliveryPending,
+      'change filter exposes deferred delivery to watchdog', 'congested image remains outstanding');
     Fixture.Pending.Bytes := 0;
     Calls := Worker.Statistics.CaptureCalls;
     WaitForCaptureCalls(Worker, Calls + 8);
     Check((Fixture.Probe.Snapshot.Frames = 1) and
       (Fixture.Probe.Snapshot.LastPixel = 1), 'worker retries after an empty capture',
       'one encoded image after queue drain without another desktop change');
+    Check(not Fixture.Filter.Statistics.DeliveryPending and
+      (Worker.Statistics.LastCompletedIterationTick > 0),
+      'empty capture iterations retain health evidence', 'completed delivery and live capture loop');
   finally
     Worker.StopAndWait;
     Worker.Free;
@@ -780,18 +884,26 @@ end;
 begin
   try
     if (ParamCount > 1) or ((ParamCount = 1) and
-      (ParamStr(1) <> '--delivery-only')) then
-      raise Exception.Create('Usage: VideoStaticDesktopTests [--delivery-only]');
-    TestFinalFrameAfterBackpressure;
-    TestDeferredDelivery;
-    TestSurfaceRetention;
-    TestKeyFrameWithoutNewCapture;
-    TestWorkerDeferredDelivery;
-    TestWorkerSurfaceCleanup;
+      (ParamStr(1) <> '--delivery-only') and
+      (ParamStr(1) <> '--watchdog-only')) then
+      raise Exception.Create('Usage: VideoStaticDesktopTests [--delivery-only|--watchdog-only]');
+    if ParamStr(1) <> '--watchdog-only' then
+    begin
+      TestFinalFrameAfterBackpressure;
+      TestDeferredDelivery;
+      TestSurfaceRetention;
+      TestKeyFrameWithoutNewCapture;
+      TestWorkerDeferredDelivery;
+      TestWorkerSurfaceCleanup;
+    end;
+    if ParamStr(1) <> '--delivery-only' then
+    begin
+      TestIdleWatchdog;
+      TestSenderIdleCertification;
+    end;
     if ParamCount = 0 then
     begin
       TestStaticRefinement;
-      TestIdleWatchdog;
       TestControllerCanRecover;
     end;
     WriteLn(Format('Static desktop behavioral probes: %d passed, %d failed',

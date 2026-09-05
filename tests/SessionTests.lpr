@@ -61,6 +61,8 @@ type
     FCursorState: TRemoteCursorState;
     FVideoFeedback: TVideoReceiverFeedback;
     FVideoFeedbackCount: Cardinal;
+    FSenderActivity: TVideoSenderActivity;
+    FSenderActivityCount: Cardinal;
     FLastMessage: TMessageType;
     FLastMessageDetail: string;
     FState: TSessionState;
@@ -75,6 +77,9 @@ type
       const AState: TRemoteCursorState);
     procedure SessionVideoReceiverFeedbackReceived(
       const AFeedback: TVideoReceiverFeedback);
+    procedure SessionVideoSenderActivityReceived(const AActivity: TVideoSenderActivity);
+    property SenderActivity: TVideoSenderActivity read FSenderActivity;
+    property SenderActivityCount: Cardinal read FSenderActivityCount;
     property ClipboardText: UTF8String read FClipboardText;
     property LogLines: UTF8String read FLogLines;
     property CursorCount: Cardinal read FCursorCount;
@@ -294,6 +299,13 @@ procedure TMockSessionObserver.SessionVideoReceiverFeedbackReceived(
 begin
   FVideoFeedback := AFeedback;
   Inc(FVideoFeedbackCount);
+end;
+
+procedure TMockSessionObserver.SessionVideoSenderActivityReceived(
+  const AActivity: TVideoSenderActivity);
+begin
+  FSenderActivity := AActivity;
+  Inc(FSenderActivityCount);
 end;
 
 procedure TMockVideoObserver.VideoTransportDataReceived(const AData: TBytes);
@@ -602,6 +614,7 @@ begin
        LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
        LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND or
        LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE or
+       LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or
        LETSASSIST_CAPABILITY_VIDEO_CODEC_H264),
       'Receiver advertised unexpected local capabilities');
     Check(ServerSession.PeerCapabilities =
@@ -610,6 +623,7 @@ begin
        LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
        LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE or
        LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or
+       LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or
        LETSASSIST_CAPABILITY_VIDEO_CODEC_H264),
       'Receiver observed unexpected assistant capabilities');
     { Both sides advertise H.264, so the session must agree on it rather than
@@ -689,12 +703,22 @@ begin
       'Assistant requested a key frame before video readiness');
 
     ClientSession.SetVideoObserver(VideoObserver);
+    Check(not ServerSession.CanSendVideoSenderActivity,
+      'Sender activity was enabled before video readiness');
+    Check(not ClientSession.CanSendVideoSenderActivity,
+      'Assistant was allowed to send sender activity');
     ClientSession.AnnounceVideoReceiveReady;
     Check(ServerObserver.LastMessage = mtVideoReceiveReady,
       'Receiver did not observe assistant video readiness');
     ClientSession.SendVideoReceiverFeedback(Default(TVideoReceiverFeedback));
     Check(ServerObserver.VideoFeedbackCount = 1,
       'Receiver did not receive authenticated video feedback');
+    Check(ServerSession.CanSendVideoSenderActivity,
+      'Ready receiver did not negotiate sender activity');
+    ServerSession.SendVideoSenderActivity(Default(TVideoSenderActivity));
+    Check((ClientObserver.SenderActivityCount = 1) and
+      not ClientObserver.SenderActivity.Idle,
+      'Authenticated sender activity was not delivered');
     ClientSession.RequestVideoKeyFrame;
     Check(ServerObserver.LastMessage = mtVideoKeyFrameRequest,
       'Receiver did not observe the authenticated key-frame request');
@@ -1091,6 +1115,15 @@ begin
       'Assistant without video transport advertised screen view');
     Check(not ClientSession.CanRequestControl,
       'Remote control was enabled without receiver support');
+    Check(not ServerSession.CanSendVideoSenderActivity,
+      'Sender activity was enabled without negotiated video support');
+    FailedAsExpected := False;
+    try
+      ServerSession.SendVideoSenderActivity(Default(TVideoSenderActivity));
+    except
+      on EProtocolError do FailedAsExpected := True;
+    end;
+    Check(FailedAsExpected, 'Sender activity bypassed its capability gate');
     FailedAsExpected := False;
     try
       ClientSession.AnnounceVideoReceiveReady;

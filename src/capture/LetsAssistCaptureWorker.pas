@@ -26,6 +26,7 @@ type
     BackendName: string;
     BackendChanges: QWord;
     CaptureCalls: QWord;
+    LastCompletedIterationTick: QWord;
     LastCaptureCallMilliseconds: QWord;
     MaximumCaptureCallMilliseconds: QWord;
     TotalCaptureCallMilliseconds: QWord;
@@ -385,6 +386,12 @@ begin
       IterationStarted := GetTickCount64;
       try
         CaptureOneFrame;
+        EnterCriticalSection(FLock);
+        try
+          FStatistics.LastCompletedIterationTick := GetTickCount64;
+        finally
+          LeaveCriticalSection(FLock);
+        end;
         ConsecutiveErrors := 0;
       except
         on E: ECaptureFrameSink do

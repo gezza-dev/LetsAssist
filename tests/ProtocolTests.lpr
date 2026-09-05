@@ -96,6 +96,8 @@ end;
 
 procedure TestAllMessages;
 var
+  Activity, DecodedActivity: TVideoSenderActivity;
+  InvalidIndex: Integer;
   Decoder: TProtocolDecoder;
   Feedback: TVideoReceiverFeedback;
   DecodedFeedback: TVideoReceiverFeedback;
@@ -109,6 +111,34 @@ begin
     Decoder.Append(Encoded);
     Check(Decoder.TryReadFrame(Frame), 'PONG frame missing');
     Check(DecodeNonce(Frame) = High(QWord), 'PONG nonce mismatch');
+
+    Activity := Default(TVideoSenderActivity);
+    Activity.Idle := True;
+    Activity.LastFrameTimestampMilliseconds := High(QWord);
+    Decoder.Append(EncodeVideoSenderActivity(Activity));
+    Check(Decoder.TryReadFrame(Frame), 'Sender activity frame missing');
+    DecodedActivity := DecodeVideoSenderActivity(Frame);
+    Check(DecodedActivity.Idle and
+      (DecodedActivity.LastFrameTimestampMilliseconds = High(QWord)),
+      'Sender activity timestamp/flag did not round trip');
+    for InvalidIndex := 0 to 3 do
+    begin
+      Frame.MessageType := mtVideoSenderActivity;
+      Frame.Payload := TBytes.Create(1, 0, 0, 0, 0, 0, 0, 0, 1);
+      case InvalidIndex of
+        0: SetLength(Frame.Payload, 8);
+        1: Frame.Payload[0] := 2;
+        2: Frame.Payload[8] := 0;
+        3: Frame.MessageType := mtPing;
+      end;
+      FailedAsExpected := False;
+      try
+        DecodeVideoSenderActivity(Frame);
+      except
+        on EProtocolError do FailedAsExpected := True;
+      end;
+      Check(FailedAsExpected, 'Malformed sender activity accepted');
+    end;
 
     Encoded := EncodeTextMessage(mtDisconnect, 'test complete');
     Decoder.Append(Encoded);

@@ -45,6 +45,8 @@ type
     FAwaitingPasswordEvent: THandle;
     FReadyEvent: THandle;
     FVideoReadyEvent: THandle;
+    FActivityEvent: THandle;
+    FActivity: TVideoSenderActivity;
   public
     constructor Create;
     destructor Destroy; override;
@@ -58,6 +60,7 @@ type
       const AState: TRemoteCursorState);
     procedure SessionVideoReceiverFeedbackReceived(
       const AFeedback: TVideoReceiverFeedback);
+    procedure SessionVideoSenderActivityReceived(const AActivity: TVideoSenderActivity);
     procedure ResetIdle;
     procedure WaitConsentRequest;
     procedure WaitControlGranted;
@@ -66,6 +69,7 @@ type
     procedure WaitAwaitingPassword(const AName: string);
     procedure WaitReady(const AName: string);
     procedure WaitVideoReady;
+    procedure WaitSenderActivity;
     procedure WaitPong;
     procedure WaitDisconnected;
     procedure WaitFailed(const AName: string);
@@ -121,6 +125,7 @@ begin
   FReadyEvent := CreateEvent(nil, True, False, nil);
   FAwaitingPasswordEvent := CreateEvent(nil, True, False, nil);
   FVideoReadyEvent := CreateEvent(nil, True, False, nil);
+  FActivityEvent := CreateEvent(nil, True, False, nil);
   FPongEvent := CreateEvent(nil, True, False, nil);
   FDisconnectedEvent := CreateEvent(nil, True, False, nil);
   FIdleEvent := CreateEvent(nil, True, False, nil);
@@ -129,6 +134,7 @@ end;
 
 destructor TTestSessionObserver.Destroy;
 begin
+  CloseHandle(FActivityEvent);
   CloseHandle(FClipboardEvent);
   CloseHandle(FConsentRequestEvent);
   CloseHandle(FControlGrantedEvent);
@@ -165,6 +171,21 @@ procedure TTestSessionObserver.SessionVideoReceiverFeedbackReceived(
   const AFeedback: TVideoReceiverFeedback);
 begin
   { The focused feedback path is covered by session tests. }
+end;
+
+procedure TTestSessionObserver.SessionVideoSenderActivityReceived(
+  const AActivity: TVideoSenderActivity);
+begin
+  FActivity := AActivity;
+  SetEvent(FActivityEvent);
+end;
+
+procedure TTestSessionObserver.WaitSenderActivity;
+begin
+  if WaitForSingleObject(FActivityEvent, TEST_TIMEOUT_MS) <> WAIT_OBJECT_0 then
+    raise Exception.Create('Sender activity did not arrive over QUIC');
+  if FActivity.Idle or (FActivity.LastFrameTimestampMilliseconds <> 0) then
+    raise Exception.Create('Sender activity was corrupted over QUIC');
 end;
 
 procedure TTestSessionObserver.WaitClipboardText(
@@ -563,6 +584,7 @@ begin
       LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
       LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND or
       LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE or
+      LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or
       LETSASSIST_CAPABILITY_VIDEO_CODEC_H264) then
       raise Exception.Create('Server capability advertisement mismatch');
     if ClientSession.LocalCapabilities <>
@@ -571,6 +593,7 @@ begin
       LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
       LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE or
       LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or
+      LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or
       LETSASSIST_CAPABILITY_VIDEO_CODEC_H264) then
       raise Exception.Create('Client capability advertisement mismatch');
   { Over a real QUIC connection the two sides must reach the same codec, not
@@ -617,6 +640,9 @@ begin
     ClientSession.SetVideoObserver(ClientVideoPipeline);
     ClientSession.AnnounceVideoReceiveReady;
     ServerObserver.WaitVideoReady;
+    ServerSession.SendVideoSenderActivity(Default(TVideoSenderActivity));
+    ClientObserver.WaitSenderActivity;
+    WriteLn('Authenticated sender activity over QUIC: OK');
     ClientSession.RequestVideoKeyFrame;
     ServerObserver.WaitKeyFrameRequest;
     WriteLn('Authenticated video key-frame request: OK');

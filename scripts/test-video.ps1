@@ -32,6 +32,11 @@ if ($LASTEXITCODE -ne 0) {
     throw 'Static desktop frame delivery tests failed.'
 }
 
+& $staticDesktopTestExecutable '--watchdog-only'
+if ($LASTEXITCODE -ne 0) {
+    throw 'Static desktop activity and watchdog tests failed.'
+}
+
 & $preparationTestExecutable
 if ($LASTEXITCODE -ne 0) {
     throw 'GPU frame preparation and visible-size decoding tests failed.'

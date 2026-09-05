@@ -41,6 +41,7 @@ type
   public
     Decoder: IVideoDecoder;
     Width, Height, Frames: Cardinal;
+    LastDecodedTimestamp: QWord;
     procedure ConsumePacket(const APacket: TEncodedVideoPacket);
     procedure ConsumeDecodedFrame(const AFrame: TDecodedVideoFrame);
     procedure SendConfiguration(const AConfiguration: TVideoEncoderConfiguration);
@@ -175,6 +176,7 @@ var
   Pixels: TBytes;
   Stride: Cardinal;
 begin
+  LastDecodedTimestamp := AFrame.TimestampMilliseconds;
   AssertTrue((AFrame.Width = Width) and (AFrame.Height = Height),
     'Decoded dimensions differ from visible dimensions');
   Pixels := AFrame.Pixels;
@@ -208,11 +210,13 @@ begin
     Frame := AFrame; { Borrow source storage; do not erase it at scope exit. }
     for Index := 1 to 4 do
     begin
-      Frame.TimestampMilliseconds := GetTickCount64;
+      Frame.TimestampMilliseconds := 900000 + Index * 41;
       Encoder.EncodeFrame(Frame, SinkIntf);
     end;
     Encoder.Drain(SinkIntf);
     AssertTrue(Sink.Frames = 4, 'Encoder/decoder did not deliver all four images');
+    AssertTrue(Sink.LastDecodedTimestamp = Frame.TimestampMilliseconds,
+      'H.264 output did not preserve the final sender timestamp used by the watchdog');
     if AHardware then
       AssertTrue(Pos('D3D11 BGRA-to-NV12 DXGI input', Encoder.EncoderName) > 0,
         'Hardware encoder unexpectedly used CPU input: ' + Encoder.EncoderName);

@@ -82,12 +82,14 @@ begin
     Check(not Buffer.TryTakeLatest(Frame, Generation),
       'Latest decoded frame was delivered twice');
     Statistics := Buffer.Statistics;
-    Check(not Statistics.HasFrame and (Statistics.FramesDisplayed = 1) and
+    Check((Statistics.LastFrameTimestampMilliseconds = 30) and
+      not Statistics.HasFrame and (Statistics.FramesDisplayed = 1) and
       (Statistics.LastDisplayQueueLatencyMilliseconds < 1000),
       'Latest-frame display queue statistics are invalid');
     Buffer.Clear;
     Statistics := Buffer.Statistics;
     Check((Statistics.FramesReceived = 0) and
+      (Statistics.LastFrameTimestampMilliseconds = 0) and
       (Statistics.FramesDisplayed = 0),
       'Latest-frame statistics were not reset');
 

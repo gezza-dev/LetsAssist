@@ -12,6 +12,7 @@ uses
 type
   TLatestVideoFrameStatistics = record
     FramesReceived: QWord;
+    LastFrameTimestampMilliseconds: QWord;
     FramesReplaced: QWord;
     FramesDisplayed: QWord;
     Generation: QWord;
@@ -25,6 +26,7 @@ type
   private
     FFrame: TDecodedVideoFrame;
     FFramesReceived: QWord;
+    FLastFrameTimestampMilliseconds: QWord;
     FFramesReplaced: QWord;
     FFramesDisplayed: QWord;
     FGeneration: QWord;
@@ -73,6 +75,7 @@ begin
       FFrame.Pixels := Copy(AFrame.Pixels);
     FStoredAtMilliseconds := GetTickCount64;
     Inc(FFramesReceived);
+    FLastFrameTimestampMilliseconds := AFrame.TimestampMilliseconds;
     Inc(FGeneration);
   finally
     LeaveCriticalSection(FLock);
@@ -85,6 +88,7 @@ begin
   try
     ClearDecodedVideoFrame(FFrame);
     FFramesReceived := 0;
+    FLastFrameTimestampMilliseconds := 0;
     FFramesReplaced := 0;
     FFramesDisplayed := 0;
     FGeneration := 0;
@@ -101,6 +105,7 @@ begin
   EnterCriticalSection(FLock);
   try
     Result.FramesReceived := FFramesReceived;
+    Result.LastFrameTimestampMilliseconds := FLastFrameTimestampMilliseconds;
     Result.FramesReplaced := FFramesReplaced;
     Result.FramesDisplayed := FFramesDisplayed;
     Result.Generation := FGeneration;

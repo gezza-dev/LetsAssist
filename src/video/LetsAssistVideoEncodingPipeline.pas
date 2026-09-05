@@ -116,6 +116,8 @@ type
   end;
 
   TVideoChangeStatistics = record
+    DeliveryPending: Boolean;
+    LastChangedTick: QWord;
     FramesForwarded: QWord;
     DuplicateFramesDropped: QWord;
     PeriodicRefreshFrames: QWord;
@@ -223,6 +225,7 @@ type
       thread consumes/replaces it; request flags are protected by FLock. }
     FLatestFrame: TCaptureFrame;
     FDeliveryPending: Boolean;
+    FDeliveryInProgress: Boolean;
     FIdleAfterMilliseconds: Cardinal;
     FIdleFrameIntervalMilliseconds: Cardinal;
     FIdlePacingActive: Boolean;
@@ -1191,6 +1194,7 @@ begin
       local record: that would erase the retained CPU pixels too. }
     Frame := FLatestFrame;
     Frame.TimestampMilliseconds := ATimestampMilliseconds;
+    FDeliveryInProgress := True;
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -1218,6 +1222,7 @@ begin
       end
       else if ForceFrame then
         FForceNextFrame := True;
+      FDeliveryInProgress := False;
       { A request arriving during the output call stays set, even on success. }
     finally
       LeaveCriticalSection(FLock);
@@ -1504,6 +1509,9 @@ begin
   EnterCriticalSection(FLock);
   try
     Result := FStatistics;
+    Result.DeliveryPending := FDeliveryPending or FForceNextFrame or
+      FDeliveryInProgress;
+    Result.LastChangedTick := FLastChangedTick;
   finally
     LeaveCriticalSection(FLock);
   end;

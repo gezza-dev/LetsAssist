@@ -106,7 +106,8 @@ type
     uekMessage,
     uekClipboard,
     uekRemoteCursor,
-    uekVideoReceiverFeedback
+    uekVideoReceiverFeedback,
+    uekVideoSenderActivity
   );
 
   TUiSessionRole = (
@@ -120,6 +121,8 @@ type
     ClipboardText: UTF8String;
     CursorState: TRemoteCursorState;
     VideoFeedback: TVideoReceiverFeedback;
+    VideoSenderActivity: TVideoSenderActivity;
+    ReceivedTick: QWord;
     Detail: string;
     EventKind: TUiEventKind;
     LogLevel: TLogLevel;
@@ -451,6 +454,7 @@ type
     FVideoStartTick: QWord;
     FNextVideoTelemetryTick: QWord;
     FNextVideoFeedbackTick: QWord;
+    FNextVideoSenderActivityTick: QWord;
     FVideoFeedbackRateSnapshot: TVideoRateSnapshot;
     FVideoFeedbackRateSnapshotValid: Boolean;
     FVideoLastCpuPercentTenths: Word;
@@ -598,6 +602,8 @@ type
       const AState: TRemoteCursorState);
     procedure SessionVideoReceiverFeedbackReceived(
       const AFeedback: TVideoReceiverFeedback);
+    procedure SessionVideoSenderActivityReceived(
+      const AActivity: TVideoSenderActivity);
   end;
 
 var
@@ -2661,6 +2667,7 @@ begin
   FVideoFlowTransportSnapshotValid := False;
   FNextVideoTelemetryTick := 0;
   FNextVideoFeedbackTick := 0;
+  FNextVideoSenderActivityTick := 0;
   FVideoFeedbackRateSnapshot := Default(TVideoRateSnapshot);
   FVideoFeedbackRateSnapshotValid := False;
   FVideoLastCpuPercentTenths := 0;
@@ -3353,6 +3360,18 @@ begin
   FQueue.Enqueue(UiEvent);
 end;
 
+procedure TLetsAssistMainForm.SessionVideoSenderActivityReceived(
+  const AActivity: TVideoSenderActivity);
+var
+  UiEvent: TUiEvent;
+begin
+  UiEvent := TUiEvent.Create;
+  UiEvent.EventKind := uekVideoSenderActivity;
+  UiEvent.VideoSenderActivity := AActivity;
+  UiEvent.ReceivedTick := GetTickCount64;
+  FQueue.Enqueue(UiEvent);
+end;
+
 procedure TLetsAssistMainForm.DrainUiEvents;
 const
   LOG_LEVEL_NAMES: array[TLogLevel] of string = (
@@ -3600,6 +3619,11 @@ begin
           if Assigned(FRemoteSessionForm) then
             FRemoteSessionForm.SetRemoteCursorState(FRemoteCursorState);
         end;
+      uekVideoSenderActivity:
+        if (FSessionState = ssReady) and (FSessionRole = urAssistant) and
+          Assigned(FVideoRecoveryController) then
+          FVideoRecoveryController.NoteSenderActivity(
+            UiEvent.VideoSenderActivity, UiEvent.ReceivedTick);
       uekVideoReceiverFeedback:
         begin
           FRemoteVideoFeedback := UiEvent.VideoFeedback;
@@ -3848,6 +3872,8 @@ var
   RateSnapshot: TVideoRateSnapshot;
   RateStatistics: TVideoRateStatistics;
   RecoveryFrameQueued: Boolean;
+  SenderActivity: TVideoSenderActivity;
+  RecoveryStatistics: TVideoRecoveryStatistics;
   ReceiverCongestionLevel: TVideoCongestionLevel;
   SenderCongestionLevel: TVideoCongestionLevel;
   AdaptationCongestionLevel: TVideoCongestionLevel;
@@ -4026,18 +4052,36 @@ begin
     if Assigned(FSession) and (FSessionState = ssReady) then
       FSession.Disconnect('Remote video failed');
   end;
+  if (FSessionState = ssReady) and (FSessionRole = urReceiver) and
+    Assigned(FSession) and Assigned(FVideoCaptureWorker) and
+    Assigned(FVideoChangeSink) and Assigned(FVideoEncodingPipeline) and
+    FSession.CanSendVideoSenderActivity and
+    (NowTick >= FNextVideoSenderActivityTick) then
+  begin
+    SenderActivity := BuildVideoSenderActivity(NowTick,
+      FVideoCaptureWorker.Statistics, FVideoChangeSink.Statistics,
+      FVideoEncodingPipeline.Statistics, FSession.PendingVideoBytes);
+    try
+      FSession.SendVideoSenderActivity(SenderActivity);
+    except
+      on E: Exception do
+        Log(llWarning, 'Video sender activity could not be sent: ' + E.Message);
+    end;
+    FNextVideoSenderActivityTick := NowTick + VIDEO_SENDER_ACTIVITY_INTERVAL_MS;
+  end;
   if (FSessionState = ssReady) and (FSessionRole = urAssistant) and
     Assigned(FSession) and Assigned(FVideoReceivePipeline) and
     Assigned(FVideoRecoveryController) and Assigned(FRemoteFrameBuffer) then
   begin
     LatestFrameStatistics := FRemoteFrameBuffer.Statistics;
     if FVideoRecoveryController.Observe(NowTick,
-      LatestFrameStatistics.FramesReceived) then
+      LatestFrameStatistics.FramesReceived,
+      LatestFrameStatistics.LastFrameTimestampMilliseconds) then
     begin
       try
         FSession.RequestVideoKeyFrame;
         Log(llWarning, Format('Automatic video recovery requested after %d '
-          + 'seconds without a decoded frame',
+          + 'seconds without decoded progress or verified sender idle',
           [VIDEO_RECOVERY_STALL_TIMEOUT_MS div 1000]));
       except
         on E: Exception do
@@ -4181,6 +4225,16 @@ begin
       LatestEncoderStatistics := FVideoLatestFrameEncoder.Statistics;
       BackpressureStatistics := FVideoBackpressureSink.Statistics;
       ChangeStatistics := FVideoChangeSink.Statistics;
+      if Assigned(FVideoCaptureWorker) then
+      begin
+        SenderActivity := BuildVideoSenderActivity(NowTick,
+          FVideoCaptureWorker.Statistics, ChangeStatistics, EncodingStatistics,
+          FSession.PendingVideoBytes);
+        Log(llInfo, Format('Video sender activity: idle %s, last frame timestamp %d, '
+          + 'negotiated %s', [BoolToStr(SenderActivity.Idle, True),
+          SenderActivity.LastFrameTimestampMilliseconds,
+          BoolToStr(FSession.CanSendVideoSenderActivity, True)]));
+      end;
       if BackpressureStatistics.FramesDropped >=
         FVideoLastBackpressureDropped then
         BackpressureDroppedSinceLastSample :=
@@ -4355,6 +4409,16 @@ begin
     begin
       LatestFrameStatistics := FRemoteFrameBuffer.Statistics;
       DisplayedFrameCount := LatestFrameStatistics.FramesDisplayed;
+      if Assigned(FVideoRecoveryController) then
+      begin
+        RecoveryStatistics := FVideoRecoveryController.Statistics;
+        Log(llInfo, Format('Video watchdog: healthy idle %s, activity reports %d, '
+          + 'idle observations %d, recovery requests %d',
+          [BoolToStr(RecoveryStatistics.HealthyIdle, True),
+          RecoveryStatistics.SenderActivityReports,
+          RecoveryStatistics.HealthyIdleObservations,
+          RecoveryStatistics.AutomaticRequestsIssued]));
+      end;
       if Assigned(FRemotePresenterSink) and Assigned(FRemoteSessionForm) then
         DisplayedFrameCount := FRemoteSessionForm.VideoPresenterFramesPresented;
       Log(llInfo, Format('Video decoder mirror: GUI sample age %d ms ' +
