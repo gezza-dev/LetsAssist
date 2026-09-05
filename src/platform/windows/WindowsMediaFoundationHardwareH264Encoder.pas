@@ -17,7 +17,7 @@ uses
 
 type
   TWindowsMediaFoundationHardwareH264Encoder = class(
-    TWindowsMediaFoundationH264Encoder)
+    TWindowsMediaFoundationH264Encoder, IVideoEncoderOutputPump)
   private
     FActivate: IMFActivate;
     FCodecConfiguration: TH264RealtimeCodecConfiguration;
@@ -28,6 +28,7 @@ type
     FDrainComplete: Boolean;
     FEventGenerator: IMFMediaEventGenerator;
     FNeedInputCredits: Cardinal;
+    FOutstandingFrames: QWord;
     FGpuConversionDisabled: Boolean;
     FGpuConversionFailure: string;
     FInitialGpuSurface: ID3D11CaptureFrameSurfaceAccess;
@@ -41,6 +42,7 @@ type
     function PullOutput(const APacketSink: IEncodedVideoPacketSink): Boolean; override;
   public
     destructor Destroy; override;
+    function PumpOutput(const APacketSink: IEncodedVideoPacketSink): Boolean;
     function EncoderName: string; override;
     procedure EncodeFrame(const AFrame: TCaptureFrame;
       const APacketSink: IEncodedVideoPacketSink); override;
@@ -365,13 +367,13 @@ begin
     OutputData.Sample := nil;
   end;
   SendPacket(OutputSample, APacketSink);
+  if FOutstandingFrames > 0 then Dec(FOutstandingFrames);
   Result := True;
 end;
 
 procedure TWindowsMediaFoundationHardwareH264Encoder.EncodeFrame(
   const AFrame: TCaptureFrame; const APacketSink: IEncodedVideoPacketSink);
 var
-  EventType: DWORD;
   InputSample: IMFSample;
 begin
   if not Assigned(APacketSink) then
@@ -390,8 +392,32 @@ begin
   InputSample := CreateInputSample(AFrame);
   CheckHardwareHResult(FTransform.ProcessInput(0, InputSample, 0),
     'Hardware encoder ProcessInput');
-  while GetNextEvent(False, EventType) do
+  Inc(FOutstandingFrames);
+  PumpOutput(APacketSink);
+end;
+
+function TWindowsMediaFoundationHardwareH264Encoder.PumpOutput(
+  const APacketSink: IEncodedVideoPacketSink): Boolean;
+var
+  EventType: DWORD;
+  EventCount: Integer;
+  Started: QWord;
+begin
+  Result := False;
+  if not Assigned(FEventGenerator) or FDrained then Exit;
+  if not Assigned(APacketSink) then
+    raise EArgumentNilException.Create('Encoded packet sink is required');
+  Started := GetTickCount64;
+  EventCount := 0;
+  { Bound event processing between driver calls. A driver call itself cannot
+    be preempted here. Never call ProcessOutput without HAVE_OUTPUT credit. }
+  while (EventCount < 32) and (GetTickCount64 - Started < 4) and
+    GetNextEvent(False, EventType) do
+  begin
     HandleEvent(EventType, APacketSink);
+    Inc(EventCount);
+  end;
+  Result := FOutstandingFrames > 0;
 end;
 
 procedure TWindowsMediaFoundationHardwareH264Encoder.Drain(
@@ -459,6 +485,7 @@ begin
   FConfigured := False;
   FDrained := False;
   FDrainComplete := False;
+  FOutstandingFrames := 0;
   FNeedInputCredits := 0;
   FCodecConfiguration := Default(TH264RealtimeCodecConfiguration);
   FCodecConfigurationSummary := '';

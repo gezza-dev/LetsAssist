@@ -11,7 +11,7 @@ uses
 
 type
   TFallbackVideoEncoder = class(TInterfacedObject, IVideoEncoder,
-    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl)
+    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl, IVideoEncoderOutputPump)
   private
     FActive: IVideoEncoder;
     FConfiguration: TVideoEncoderConfiguration;
@@ -50,6 +50,7 @@ type
     function RequestKeyFrame: Boolean;
     function SetTargetBitrate(ABitsPerSecond: Cardinal): Boolean;
     function RequestFallback(const AReason: string): Boolean;
+    function PumpOutput(const APacketSink: IEncodedVideoPacketSink): Boolean;
     property UsingFallback: Boolean read FUsingFallback;
   end;
 
@@ -303,6 +304,35 @@ begin
         raise;
       SwitchToFallback('primary encoder failure');
       FActive.EncodeFrame(AFrame, APacketSink);
+    end;
+  end;
+end;
+
+function TFallbackVideoEncoder.PumpOutput(
+  const APacketSink: IEncodedVideoPacketSink): Boolean;
+var
+  Pump: IVideoEncoderOutputPump;
+  PendingFallback: Boolean;
+begin
+  Result := False;
+  EnterCriticalSection(FLock);
+  try
+    PendingFallback := FFallbackRequestPending;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if not FConfigured or PendingFallback then Exit;
+  if not Supports(FActive, IVideoEncoderOutputPump, Pump) then Exit;
+  try
+    Result := Pump.PumpOutput(APacketSink);
+  except
+    on E: EVideoEncoder do
+    begin
+      if FUsingFallback then raise;
+      { The next real/forced input performs the existing fallback and supplies
+        the image to the replacement encoder. Do not silently certify idle:
+        the undelivered timestamp still blocks the watchdog's idle proof. }
+      RequestFallback('primary encoder output failure: ' + E.Message);
     end;
   end;
 end;

@@ -32,6 +32,10 @@ type
     MaximumEncoderCallMilliseconds: QWord;
     LastQueueAgeMilliseconds: QWord;
     MaximumQueueAgeMilliseconds: QWord;
+    LastEncoderCompletionTick: QWord;
+    EncoderCallStartedTick: QWord;
+    EncoderCallInProgress: Boolean;
+    OutputPumpCalls: QWord;
     LastError: string;
   end;
 
@@ -467,8 +471,13 @@ var
   QueueAge: QWord;
   WorkStarted: QWord;
   StopRequested: Boolean;
+  OutputPump: IVideoEncoderOutputPump;
+  WaitMilliseconds: Cardinal;
+  OutputPending: Boolean;
 begin
   Frame := Default(TCaptureFrame);
+  WaitMilliseconds := 100;
+  Supports(FEncoder, IVideoEncoderOutputPump, OutputPump);
   try
     try
       FEncoder.Configure(FConfiguration);
@@ -481,12 +490,13 @@ begin
       end;
       RTLEventSetEvent(FReadyEvent);
       repeat
-        RTLEventWaitFor(FWakeEvent, 100);
+        RTLEventWaitFor(FWakeEvent, WaitMilliseconds);
         RTLEventResetEvent(FWakeEvent);
         EnterCriticalSection(FLock);
         try
           StopRequested := FStopRequested;
           DrainRequested := FDrainRequested;
+          PacketSink := FPacketSink;
           HasFrame := FHasPendingFrame and not StopRequested;
           if HasFrame then
           begin
@@ -503,6 +513,13 @@ begin
         if HasFrame then
         begin
           WorkStarted := GetTickCount64;
+          EnterCriticalSection(FLock);
+          try
+            FStatistics.EncoderCallInProgress := True;
+            FStatistics.EncoderCallStartedTick := WorkStarted;
+          finally
+            LeaveCriticalSection(FLock);
+          end;
           if (Frame.TimestampMilliseconds > 0) and
             (Frame.TimestampMilliseconds <= WorkStarted) then
             QueueAge := WorkStarted - Frame.TimestampMilliseconds
@@ -527,6 +544,8 @@ begin
             Inc(FCumulativeFramesEncoded);
             FStatistics.LastEncoderCallMilliseconds :=
               GetTickCount64 - WorkStarted;
+            FStatistics.LastEncoderCompletionTick := GetTickCount64;
+            FStatistics.EncoderCallInProgress := False;
             if FStatistics.LastEncoderCallMilliseconds >
               FStatistics.MaximumEncoderCallMilliseconds then
               FStatistics.MaximumEncoderCallMilliseconds :=
@@ -537,12 +556,23 @@ begin
           finally
             LeaveCriticalSection(FLock);
           end;
-          Continue;
         end;
-        if DrainRequested then
+        if DrainRequested and not HasFrame then
         begin
           FEncoder.Drain(PacketSink);
           Break;
+        end;
+        WaitMilliseconds := 100;
+        if Assigned(OutputPump) and Assigned(PacketSink) then
+        begin
+          OutputPending := OutputPump.PumpOutput(PacketSink);
+          EnterCriticalSection(FLock);
+          try
+            Inc(FStatistics.OutputPumpCalls);
+          finally
+            LeaveCriticalSection(FLock);
+          end;
+          if OutputPending then WaitMilliseconds := 10;
         end;
       until False;
     except
@@ -578,6 +608,7 @@ begin
       ClearCaptureFrame(FPendingFrame);
       FHasPendingFrame := False;
       FPacketSink := nil;
+      FStatistics.EncoderCallInProgress := False;
     finally
       LeaveCriticalSection(FLock);
     end;

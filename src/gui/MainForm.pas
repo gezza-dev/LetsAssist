@@ -73,6 +73,7 @@ uses
   WindowsD3D11FrameScaler,
   LetsAssistVideoProtocol,
   LetsAssistVideoRecovery,
+  LetsAssistVideoSenderPressure,
   LetsAssistVideoSessionPipeline,
   MsQuicCredentialIntf,
   Buttons,
@@ -482,6 +483,7 @@ type
       itself. }
     FVideoReasonTallyLogged: string;
     FVideoLastSenderCongestionLevel: TVideoCongestionLevel;
+    FVideoLastPressureFramesEncoded: QWord;
     FNextVideoFlowTelemetryTick: QWord;
     FVideoSubmissionLogged: Boolean;
     FVideoWireSink: IVideoWireSink;
@@ -704,25 +706,6 @@ begin
     AFeedback.DisplayedFramesPerSecondTenths,
     AFeedback.StaleFramesReplacedSinceLastReport,
     AFeedback.CpuPercentTenths);
-end;
-
-function LocalSenderCongestionLevel(AEncoderCallMilliseconds,
-  AEncoderQueueAgeMilliseconds, AFramesReplacedSinceLastSample,
-  ACpuPercentTenths: QWord):
-  TVideoCongestionLevel;
-begin
-  if (AEncoderCallMilliseconds >= 500) or
-    (AEncoderQueueAgeMilliseconds >= 500) or
-    (AFramesReplacedSinceLastSample >= 10) or
-    (ACpuPercentTenths >= 950) then
-    Result := vclSevere
-  else if (AEncoderCallMilliseconds >= 200) or
-    (AEncoderQueueAgeMilliseconds >= 200) or
-    (AFramesReplacedSinceLastSample >= 3) or
-    (ACpuPercentTenths >= 850) then
-    Result := vclElevated
-  else
-    Result := vclClear;
 end;
 
 function MaximumCongestionLevel(ALeft, ARight: TVideoCongestionLevel):
@@ -2359,6 +2342,7 @@ begin
     FillChar(FVideoReceiverCongestionReasonCounts,
       SizeOf(FVideoReceiverCongestionReasonCounts), 0);
     FVideoLastSenderCongestionLevel := vclClear;
+    FVideoLastPressureFramesEncoded := 0;
     FNextVideoFlowTelemetryTick := 0;
     FVideoLastUiTimerTick := StartTick;
     FVideoMaximumUiTimerGapMilliseconds := 0;
@@ -2683,6 +2667,7 @@ begin
   FillChar(FVideoReceiverCongestionReasonCounts,
     SizeOf(FVideoReceiverCongestionReasonCounts), 0);
   FVideoLastSenderCongestionLevel := vclClear;
+  FVideoLastPressureFramesEncoded := 0;
   FNextVideoFlowTelemetryTick := 0;
   FVideoFirstFrameLogged := False;
   FVideoFailureReported := False;
@@ -4267,10 +4252,21 @@ begin
           FRemoteVideoFeedback);
       FVideoLastReceiverCongestionLevel := ReceiverCongestionLevel;
       SenderCongestionLevel := LocalSenderCongestionLevel(
-        LatestEncoderStatistics.LastEncoderCallMilliseconds,
-        LatestEncoderStatistics.LastQueueAgeMilliseconds,
+        LatestEncoderStatistics, FVideoLastPressureFramesEncoded, NowTick,
         EncoderFramesReplacedSinceLastSample,
         ProcessResourceStatistics.CpuPercentTenths);
+      Log(llInfo, Format('Video encoder activity: completed calls %d, completion tick %d, '
+        + 'fresh pressure sample %s, call in progress %s, output pump calls %d, '
+        + 'submitted/packet timestamp %d/%d',
+        [LatestEncoderStatistics.CumulativeFramesEncoded,
+        LatestEncoderStatistics.LastEncoderCompletionTick,
+        BoolToStr(EncoderPressureSampleFresh(LatestEncoderStatistics,
+          FVideoLastPressureFramesEncoded, NowTick), True),
+        BoolToStr(LatestEncoderStatistics.EncoderCallInProgress, True),
+        LatestEncoderStatistics.OutputPumpCalls,
+        EncodingStatistics.LastFrameTimestampMilliseconds,
+        EncodingStatistics.LastPacketTimestampMilliseconds]));
+      FVideoLastPressureFramesEncoded := LatestEncoderStatistics.CumulativeFramesEncoded;
       { Sender pressure is a local measurement tied to this sample, so it is
         carried forward for the faster receiver-report path to combine with. }
       FVideoLastSenderCongestionLevel := SenderCongestionLevel;

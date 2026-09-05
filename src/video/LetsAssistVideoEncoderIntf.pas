@@ -78,6 +78,15 @@ type
     function SetTargetBitrate(ABitsPerSecond: Cardinal): Boolean;
   end;
 
+  { Optional asynchronous output servicing, called only on the encoder's owner
+    thread. Consume already available events without waiting for a new input or
+    ending the stream. True is a scheduling hint that output is still pending;
+    implementations must bound each call and must not submit duplicate frames. }
+  IVideoEncoderOutputPump = interface
+    ['{B102759E-956D-41AA-AE67-19DCE7B7C258}']
+    function PumpOutput(const APacketSink: IEncodedVideoPacketSink): Boolean;
+  end;
+
   EVideoEncoder = class(Exception);
 
 procedure ClearEncodedVideoPacket(var APacket: TEncodedVideoPacket);

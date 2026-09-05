@@ -3,6 +3,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
+$asyncOutputTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoAsyncOutputTests.exe'
 $testExecutable = Join-Path $projectRoot 'artifacts\bin\VideoEncodingTests.exe'
 $cAbiExecutable = Join-Path $projectRoot 'artifacts\bin\LetsAssistMediaFoundationCAbi.exe'
 $bindingTestExecutable = Join-Path $projectRoot 'artifacts\bin\MediaFoundationBindingTests.exe'
@@ -20,6 +21,14 @@ foreach ($requiredFile in @($testExecutable, $protocolTestExecutable, $latestFra
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Video encoding test executable not found: $requiredFile"
     }
+}
+
+if (-not (Test-Path -LiteralPath $asyncOutputTestExecutable -PathType Leaf)) {
+    throw "Async output test executable not found: $asyncOutputTestExecutable"
+}
+& $asyncOutputTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Asynchronous encoder output tests failed.'
 }
 
 & $latestFrameTestExecutable
