@@ -11,6 +11,7 @@ uses
   LetsAssistTransportIntf,
   LetsAssistTransportPressure,
   LetsAssistTransportQueueEstimate,
+  LetsAssistVideoStartupAdmission,
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoFramePreparation,
   SysUtils;
@@ -106,6 +107,8 @@ type
     FramesDropped: QWord;
     MaximumPendingBytes: QWord;
     PendingBytesBudget: QWord;
+    StartupAdmissionActive: Boolean;
+    StartupAdmissionBudget, StartupAdmissionDrops: QWord;
     { What a drop looked like, rather than only how many there were.
 
       A count says frames were lost; it does not say whether they went one at
@@ -354,9 +357,12 @@ type
     FOutput: ICaptureFrameSink;
     FPendingBytes: TVideoPendingBytesFunction;
     FStatistics: TVideoBackpressureStatistics;
+    FStartupTransport: TVideoTransportStatisticsFunction;
+    FStartupAdmission: TVideoStartupAdmissionState;
   public
     constructor Create(const AOutput: ICaptureFrameSink;
-      APendingBytes: TVideoPendingBytesFunction; AMaximumPendingBytes: QWord);
+      APendingBytes: TVideoPendingBytesFunction; AMaximumPendingBytes: QWord;
+      AStartupTransport: TVideoTransportStatisticsFunction = nil);
     destructor Destroy; override;
     procedure CaptureStarted;
     procedure CaptureStopping;
@@ -1675,7 +1681,7 @@ end;
 
 constructor TBackpressureVideoFrameSink.Create(
   const AOutput: ICaptureFrameSink; APendingBytes: TVideoPendingBytesFunction;
-  AMaximumPendingBytes: QWord);
+  AMaximumPendingBytes: QWord; AStartupTransport: TVideoTransportStatisticsFunction);
 begin
   inherited Create;
   if not Assigned(AOutput) then
@@ -1688,6 +1694,7 @@ begin
   InitCriticalSection(FLock);
   FOutput := AOutput;
   FPendingBytes := APendingBytes;
+  FStartupTransport := AStartupTransport;
   FMaximumPendingBytes := AMaximumPendingBytes;
   FStatistics.PendingBytesBudget := AMaximumPendingBytes;
 end;
@@ -1725,16 +1732,34 @@ end;
 function TBackpressureVideoFrameSink.TryConsumeFrame(
   const AFrame: TCaptureFrame): Boolean;
 var
-  PendingBytes: QWord;
+  PendingBytes, AdmissionBudget: QWord;
+  Transport: TVideoTransportSendStatistics;
 begin
   Result := False;
   PendingBytes := FPendingBytes();
+  if Assigned(FStartupTransport) then
+  begin
+    Transport := FStartupTransport();
+    PendingBytes := Transport.PendingBytes;
+  end;
   EnterCriticalSection(FLock);
   try
+    AdmissionBudget := FMaximumPendingBytes;
+    if Assigned(FStartupTransport) then
+    begin
+      AdmissionBudget := StartupAdmissionBudget(FStartupAdmission,
+        Transport.TimestampMilliseconds, PendingBytes, Transport.CompletedBytes,
+        FMaximumPendingBytes);
+      FStatistics.StartupAdmissionActive := not FStartupAdmission.Finished;
+      FStatistics.StartupAdmissionBudget := AdmissionBudget;
+    end;
     if PendingBytes > FStatistics.MaximumPendingBytes then
       FStatistics.MaximumPendingBytes := PendingBytes;
-    if PendingBytes > FMaximumPendingBytes then
+    if PendingBytes > AdmissionBudget then
     begin
+      if (AdmissionBudget < FMaximumPendingBytes) and
+        (PendingBytes <= FMaximumPendingBytes) then
+        Inc(FStatistics.StartupAdmissionDrops);
       Inc(FStatistics.FramesDropped);
       { The shape of the obstruction, not only its size. Frames are dropped
         while the wire is busy, so a run of them is one thing draining rather

@@ -2,12 +2,15 @@ program VideoTransportPressureTests;
 {$mode objfpc}{$H+}
 {$interfaces com}
 uses SysUtils, LetsAssistTransportPressure, LetsAssistVideoEncodingPipeline,
+  LetsAssistVideoStartupAdmission,
   LetsAssistCaptureWorker, LetsAssistCaptureIntf, LetsAssistTransportIntf,
   LetsAssistTransportQueueEstimate;
 type
   TFixture = class(TInterfacedObject, ICaptureFrameSink)
     Transport: TVideoTransportSendStatistics;
+    Forwarded: Cardinal;
     function ReadTransport: TVideoTransportSendStatistics;
+    function ReadPending: QWord;
     procedure CaptureStarted;
     procedure ConsumeFrame(const AFrame: TCaptureFrame);
     procedure CaptureStopped;
@@ -16,8 +19,10 @@ type
 var Passed: Integer;
 function TFixture.ReadTransport: TVideoTransportSendStatistics;
 begin Result:=Transport; end;
+function TFixture.ReadPending: QWord;
+begin Result:=Transport.PendingBytes; end;
 procedure TFixture.CaptureStarted; begin end;
-procedure TFixture.ConsumeFrame(const AFrame: TCaptureFrame); begin end;
+procedure TFixture.ConsumeFrame(const AFrame: TCaptureFrame); begin Inc(Forwarded); end;
 procedure TFixture.CaptureStopped; begin end;
 procedure TFixture.CaptureFailed(const AMessage: string); begin end;
 procedure Check(AValue: Boolean; const AMessage: string);
@@ -424,6 +429,85 @@ begin
   Check((FastRate=8000000) and (FastCuts=0),'Fast LAN simulation reduced quality');
 end;
 
+procedure CheckStartupAdmission;
+var S: TVideoStartupAdmissionState; B: QWord; I: Integer;
+  Probe: TFixture; Output, FilterRef: ICaptureFrameSink;
+  Filter: TBackpressureVideoFrameSink; Frame: TCaptureFrame;
+begin
+  S:=Default(TVideoStartupAdmissionState);
+  Check(StartupAdmissionBudget(S,1000,0,0,300000)=131072,'Startup allowance not bounded');
+  for I:=1 to 6 do B:=StartupAdmissionBudget(S,1000+I*100,200000,I*100000,300000);
+  Check(B=300000,'Fast busy LAN could not use normal allowance');
+  Check(StartupAdmissionBudget(S,1700,0,600000,300000)=131072,'Idle inherited a fast busy epoch');
+  for I:=8 to 14 do B:=StartupAdmissionBudget(S,1000+I*100,200000,600000+(I-7)*40000,300000);
+  Check(B=140000,'Mobile allowance did not follow fresh completion rate');
+  Check(StartupAdmissionBudget(S,2500,200000,0,300000)=131072,'Counter reset retained high allowance');
+  Check(StartupAdmissionBudget(S,2600,200000,0,75000)=75000,'Startup exceeded reduced profile budget');
+  Check(StartupAdmissionBudget(S,31000,200000,0,300000)=300000,'Startup did not expire');
+  Check(StartupAdmissionBudget(S,32000,0,0,300000)=300000,'Expired startup rearmed');
+  S:=Default(TVideoStartupAdmissionState);
+  B:=StartupAdmissionBudget(S,2000,100000,0,300000);
+  Check(StartupAdmissionBudget(S,1999,100000,0,300000)=300000,'Clock rollback stuck startup');
+  Probe:=TFixture.Create; Output:=Probe;
+  Filter:=TBackpressureVideoFrameSink.Create(Output,@Probe.ReadPending,300000,@Probe.ReadTransport);
+  FilterRef:=Filter; Frame:=Default(TCaptureFrame);
+  try
+    Probe.Transport.TimestampMilliseconds:=1000;
+    Check(Filter.TryConsumeFrame(Frame),'Empty wire blocked first keyframe input');
+    { A whole encoded keyframe can exceed the soft budget; only later raw
+      inputs are rejected until transport drains it. No packet is truncated. }
+    Probe.Transport.PendingBytes:=340000;
+    Probe.Transport.TimestampMilliseconds:=1100;
+    Check(not Filter.TryConsumeFrame(Frame),'Oversized in-flight keyframe admitted more raw work');
+    Probe.Transport.PendingBytes:=150000;
+    Probe.Transport.TimestampMilliseconds:=1200;
+    Check(not Filter.TryConsumeFrame(Frame),'Startup admitted work above temporary budget');
+    Check(Filter.Statistics.StartupAdmissionDrops=1,'Additional startup drop accounting wrong');
+    Probe.Transport.PendingBytes:=0; Probe.Transport.CompletedBytes:=340000;
+    Probe.Transport.TimestampMilliseconds:=1300;
+    Check(Filter.TryConsumeFrame(Frame) and (Probe.Forwarded=2),'Drained keyframe blocked subsequent image');
+    Filter.SetTargetBitrateBitsPerSecond(2000000);
+    Check(Filter.Statistics.PendingBytesBudget=VideoQueueBudgetForBitrate(2000000).BackpressureBytes,
+      'Startup override replaced the normal target budget');
+    Probe.Transport.TimestampMilliseconds:=31000;
+    Check(Filter.TryConsumeFrame(Frame) and not Filter.Statistics.StartupAdmissionActive,
+      'Production admission did not finish its startup period');
+  finally FilterRef:=nil; Output:=nil; end;
+  WriteLn('Startup admission: measured growth, idle/reset, expiry, whole-keyframe drain and raw-frame gating: OK');
+end;
+
+procedure CheckAdmissionLinkModel;
+var OldArea, NewArea, OldDone, NewDone: QWord;
+  procedure Run(Capacity: QWord; Protect: Boolean; out Area, Done: QWord);
+  var State: TVideoStartupAdmissionState; Pending, Drain, Budget: QWord; J: Integer;
+  begin
+    State:=Default(TVideoStartupAdmissionState); Pending:=0; Done:=0; Area:=0;
+    { Fifty-ms whole-frame arrivals, a large first frame, and a 200-ms
+      initial completion delay. Fixed target isolates admission behavior. }
+    for J:=0 to 399 do
+    begin
+      Drain:=0;
+      if J>=4 then Drain:=Capacity div 160;
+      if Drain>Pending then Drain:=Pending;
+      Dec(Pending,Drain); Inc(Done,Drain);
+      Budget:=300000;
+      if Protect then Budget:=StartupAdmissionBudget(State,1000+J*50,Pending,Done,Budget);
+      if Pending<=Budget then
+        if J=0 then Inc(Pending,340000) else Inc(Pending,50000);
+      Inc(Area,Pending);
+    end;
+  end;
+begin
+  Run(3000000,False,OldArea,OldDone); Run(3000000,True,NewArea,NewDone);
+  Check(NewArea*100<OldArea*75,'Mobile model did not substantially reduce queued-byte time');
+  Check(NewDone*100>=OldDone*95,'Mobile admission starved useful link completions');
+  WriteLn('Admission model 3 Mbit/s: queued-byte samples ',OldArea,' -> ',NewArea,
+    ', completed ',OldDone,' -> ',NewDone);
+  Run(20000000,False,OldArea,OldDone); Run(20000000,True,NewArea,NewDone);
+  Check(NewDone*100>=OldDone*95,'Fast LAN model lost more than five percent of completed data');
+  WriteLn('Admission model 20 Mbit/s: completed ',OldDone,' -> ',NewDone);
+end;
+
 procedure CheckStartupPriority;
 var Probe: TFixture; Output, FilterRef: ICaptureFrameSink;
   Filter: TDesktopChangeVideoFrameSink; C: TVideoBitrateAdaptationController;
@@ -615,6 +699,8 @@ begin
 end;
 
 begin
+  CheckAdmissionLinkModel;
+  CheckStartupAdmission;
   CheckStartupPriority;
   CheckAdaptiveStartup;
   CheckMotionQualityMemory;

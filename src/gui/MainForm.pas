@@ -2412,7 +2412,8 @@ begin
     FVideoHealthySamples := 0;
     FVideoBackpressureSink := TBackpressureVideoFrameSink.Create(
       FVideoEncodingPipeline, @FSession.PendingVideoBytes,
-      REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES);
+      REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES,
+      @FSession.VideoTransportSendStatistics);
     FVideoChangeSink := TDesktopChangeVideoFrameSink.Create(
       FVideoBackpressureSink, REMOTE_VIDEO_MAXIMUM_UNCHANGED_SILENCE_MS,
       Profile.FramesPerSecond, Profile.IdleFramesPerSecond, 1000,
@@ -4170,6 +4171,11 @@ begin
     FVideoFlowRateSnapshotValid := True;
     FVideoFlowTransportSnapshot := TransportStatistics;
     FVideoFlowTransportSnapshotValid := True;
+    Log(llInfo, Format('Video startup admission: active %s, budget %d bytes, '
+      + 'additional frame drops %d',
+      [BoolToStr(BackpressureStatistics.StartupAdmissionActive, True),
+      BackpressureStatistics.StartupAdmissionBudget,
+      BackpressureStatistics.StartupAdmissionDrops]));
     { React while the paired transport evidence is still fresh. Ordinary
       adaptation/recovery keeps its five-second cadence below. }
     if Assigned(FVideoBitrateController) and
