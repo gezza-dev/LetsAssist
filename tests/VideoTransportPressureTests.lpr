@@ -360,7 +360,8 @@ begin
 end;
 
 procedure SimulateBoundedLink(ACapacityBits: Cardinal; AFast: Boolean;
-  out AReductions, AFirstFloorTick: QWord; out AFinalRate: Cardinal);
+  out AReductions, AFirstFloorTick: QWord; out AFinalRate: Cardinal;
+  AStartup: Boolean = False);
 var C: TVideoBitrateAdaptationController; S: TTransportPressureState;
   Pending, Completed, Drained, Tick: QWord; I: Integer;
   Level: TVideoCongestionLevel; Hint: Cardinal;
@@ -378,6 +379,12 @@ begin
       if Drained>Pending then Drained:=Pending;
       Dec(Pending,Drained); Inc(Completed,Drained);
       ObserveTransportPressure(S,Tick,Pending,Completed,AFinalRate);
+      if AStartup and (I>0) and (I mod 10=0) then
+      begin
+        if C.TryStartupConvergence(S.Statistics,Tick,1000,AFinalRate) then
+          S:=Default(TTransportPressureState);
+        if (AFinalRate=2000000) and (AFirstFloorTick=0) then AFirstFloorTick:=Tick;
+      end;
       if (I>0) and (I mod 50=0) then
       begin
         Level:=vclClear;
@@ -396,7 +403,8 @@ begin
 end;
 
 procedure CheckInitialConvergenceSimulation;
-var LegacyCuts, FastCuts, LegacyFloor, FastFloor: QWord; LegacyRate, FastRate: Cardinal;
+var LegacyCuts, FastCuts, LegacyFloor, FastFloor, StartupCuts, StartupFloor: QWord;
+  LegacyRate, FastRate, StartupRate: Cardinal;
 begin
   SimulateBoundedLink(1600000,False,LegacyCuts,LegacyFloor,LegacyRate);
   SimulateBoundedLink(1600000,True,FastCuts,FastFloor,FastRate);
@@ -405,8 +413,82 @@ begin
   Check(FastFloor<LegacyFloor,'Fast path reached floor no earlier');
   WriteLn('Bounded 1.6 Mbit/s simulation: legacy ',LegacyCuts,' cuts at ',LegacyFloor,
     ' ms; initial convergence ',FastCuts,' cut at ',FastFloor,' ms');
+  SimulateBoundedLink(1600000,False,StartupCuts,StartupFloor,StartupRate,True);
+  Check((StartupRate=2000000) and (StartupCuts=1) and (StartupFloor<FastFloor),
+    'One-second startup did not precede five-second convergence');
+  WriteLn('One-second adaptive startup: ',StartupCuts,' cut at ',StartupFloor,
+    ' ms (simulation clock starts at 1000 ms)');
+  SimulateBoundedLink(20000000,False,StartupCuts,StartupFloor,StartupRate,True);
+  Check((StartupRate=8000000) and (StartupCuts=0),'Adaptive startup reduced healthy LAN');
   SimulateBoundedLink(20000000,True,FastCuts,FastFloor,FastRate);
   Check((FastRate=8000000) and (FastCuts=0),'Fast LAN simulation reduced quality');
+end;
+
+procedure CheckAdaptiveStartup;
+var C: TVideoBitrateAdaptationController; S: TTransportPressureState;
+  Rate: Cardinal; I: Integer; Completed: QWord;
+  procedure Pair(AStep: QWord);
+  var J: Integer;
+  begin
+    S := Default(TTransportPressureState);
+    Completed := 0;
+    Feed(S,1000,300000,0);
+    for J := 1 to 20 do
+    begin
+      Inc(Completed,AStep);
+      Feed(S,1000+J*100,300000,Completed);
+    end;
+  end;
+begin
+  C := TVideoBitrateAdaptationController.Create(8000000);
+  try
+    Pair(51256); { 4.10048 Mbit/s: just above the former half-target gate. }
+    Check(InitialTransportBitrateTarget(S.Statistics,3000,8000000)=4800000,
+      'Measured 4.1 Mbit/s link rejected despite sustained queue');
+    Check(not C.TryStartupConvergence(S.Statistics,2999,1000,Rate),
+      'Startup used future evidence');
+    Check(not C.TryStartupConvergence(S.Statistics,4501,1000,Rate),
+      'Startup reused stale pair');
+    Check(C.TryStartupConvergence(S.Statistics,3000,1000,Rate) and (Rate=4800000),
+      'Startup did not act after two seconds of evidence');
+    Check(C.Statistics.InitialConvergenceReductions=1,'Startup not counted');
+    Check(not C.TryStartupConvergence(S.Statistics,3100,1000,Rate),
+      'Startup repeated its one-shot adjustment');
+    Check(not C.ObserveAt(vclSevere,0,False,5000,Rate,False),
+      'Ordinary telemetry immediately cut the new startup target');
+    Check(C.ObserveAt(vclSevere,0,False,8000,Rate,False) and (Rate=3600000),
+      'Startup disabled subsequent ordinary protection');
+  finally C.Free; end;
+  C := TVideoBitrateAdaptationController.Create(8000000);
+  try
+    Pair(10000);
+    Check(not C.TryStartupConvergence(S.Statistics,3000,0,Rate),'Missing start tick accepted');
+    S.Statistics.ObservedTick:=62000; S.Statistics.WindowTick:=62000;
+    Check(not C.TryStartupConvergence(S.Statistics,62000,1000,Rate),
+      'Fast startup ran after its sixty-second window');
+    Pair(10000);
+    Check(C.TryStartupConvergence(S.Statistics,3000,1000,Rate) and (Rate=2000000),
+      'Startup ignored profile floor');
+  finally C.Free; end;
+  C := TVideoBitrateAdaptationController.Create(8000000);
+  try
+    Pair(10000); S.Statistics.Reason:=tprNoProgress;
+    Check(not C.TryStartupConvergence(S.Statistics,3000,1000,Rate),
+      'No-progress stall guessed a startup capacity');
+    Pair(100000); { Healthy 8 Mbit/s completion: no startup cut. }
+    Check(not C.TryStartupConvergence(S.Statistics,3000,1000,Rate) and (Rate=8000000),
+      'Healthy LAN lost its full target');
+    Check(C.Statistics.Reductions=0,'Ineligible startup mutated ordinary controller');
+    C.ObserveAt(vclSevere,0,False,5000,Rate,False);
+    Pair(10000); S.Statistics.ObservedTick:=6000; S.Statistics.WindowTick:=6000;
+    Check(not C.TryStartupConvergence(S.Statistics,6000,1000,Rate),
+      'Startup bypassed ordinary reduction cooldown');
+    for I:=1 to 6 do C.ObserveAt(vclClear,0,True,5000+I*5000,Rate,False);
+    S.Statistics.ObservedTick:=40000; S.Statistics.WindowTick:=40000;
+    Check(not C.TryStartupConvergence(S.Statistics,40000,1000,Rate),
+      'Startup activated after a quality recovery');
+  finally C.Free; end;
+  WriteLn('Adaptive startup: two-second measured convergence, LAN, floor, freshness, cooldown, expiry: OK');
 end;
 
 procedure CheckMotionQualityMemory;
@@ -474,6 +556,7 @@ begin
 end;
 
 begin
+  CheckAdaptiveStartup;
   CheckMotionQualityMemory;
   CheckInitialConvergenceEvidence;
   CheckInitialConvergencePolicy;

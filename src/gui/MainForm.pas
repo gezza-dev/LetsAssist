@@ -3838,7 +3838,6 @@ var
   LatestFrameStatistics: TLatestVideoFrameStatistics;
   LatestEncoderStatistics: TLatestFrameVideoEncoderStatistics;
   NewTargetBitrate: Cardinal;
-  InitialConvergenceTarget: Cardinal;
   ControlStatistics: TControlTransportStatistics;
   ControlBusyAge: QWord;
   NewMaximumHeight: Cardinal;
@@ -4171,6 +4170,29 @@ begin
     FVideoFlowRateSnapshotValid := True;
     FVideoFlowTransportSnapshot := TransportStatistics;
     FVideoFlowTransportSnapshotValid := True;
+    { React while the paired transport evidence is still fresh. Ordinary
+      adaptation/recovery keeps its five-second cadence below. }
+    if Assigned(FVideoBitrateController) and
+      (EncodingStatistics.FramesSubmitted > 0) then
+    begin
+      AdaptationStatistics := FVideoBitrateController.Statistics;
+      if FVideoBitrateController.TryStartupConvergence(
+        ChangeStatistics.TransportPressure, NowTick, FVideoStartTick,
+        NewTargetBitrate) then
+      begin
+        FVideoEncodingPipeline.RequestTargetBitrate(NewTargetBitrate);
+        FVideoChangeSink.SetTargetBitrateBitsPerSecond(NewTargetBitrate);
+        if Assigned(FVideoBackpressureSink) then
+          FVideoBackpressureSink.SetTargetBitrateBitsPerSecond(NewTargetBitrate);
+        Log(llInfo, Format('Adaptive video startup: %d -> %d bit/s, '
+          + 'elapsed %d ms, paired completion %d bit/s, qualifying windows %d; '
+          + 'one initial adjustment, queue budgets updated',
+          [AdaptationStatistics.CurrentBitrateBitsPerSecond, NewTargetBitrate,
+          NowTick - FVideoStartTick,
+          ChangeStatistics.TransportPressure.ConvergenceCompletionBitsPerSecond,
+          ChangeStatistics.TransportPressure.ConvergenceWindows]));
+      end;
+    end;
     FNextVideoFlowTelemetryTick := NowTick +
       VIDEO_FLOW_TELEMETRY_INTERVAL_MS;
   end;
@@ -4416,29 +4438,19 @@ begin
       if Assigned(FVideoBitrateController) then
       begin
         AdaptationStatistics := FVideoBitrateController.Statistics;
-        InitialConvergenceTarget := 0;
-        if (BitrateNetworkCongestionLevel = vclSevere) and
-          (AdaptationStatistics.InitialConvergenceReductions = 0) and
-          (AdaptationStatistics.Recoveries = 0) then
-          InitialConvergenceTarget := InitialTransportBitrateTarget(
-            ChangeStatistics.TransportPressure, NowTick,
-            AdaptationStatistics.CurrentBitrateBitsPerSecond);
-        Log(llInfo, Format('Video initial bitrate convergence: candidate %d bit/s, '
+        { The one-second startup path owns fast convergence. This path
+          retains ordinary reductions and the existing recovery cadence. }
+        Log(llInfo, Format('Video initial bitrate convergence: '
           + 'paired completion %d bit/s, qualifying windows %d, fast reductions %d',
-          [InitialConvergenceTarget,
-          ChangeStatistics.TransportPressure.ConvergenceCompletionBitsPerSecond,
+          [ChangeStatistics.TransportPressure.ConvergenceCompletionBitsPerSecond,
           ChangeStatistics.TransportPressure.ConvergenceWindows,
           AdaptationStatistics.InitialConvergenceReductions]));
         if FVideoBitrateController.ObserveAt(
           AdaptationCongestionLevel, BackpressureDroppedSinceLastSample,
           AllowBitrateRecovery, NowTick, NewTargetBitrate, False,
-          InitialConvergenceTarget, SenderActivity.Idle and AllowStaticRecovery) then
+          0, SenderActivity.Idle and AllowStaticRecovery) then
         begin
           FVideoEncodingPipeline.RequestTargetBitrate(NewTargetBitrate);
-          if FVideoBitrateController.Statistics.InitialConvergenceReductions >
-            AdaptationStatistics.InitialConvergenceReductions then
-            Log(llInfo, 'Initial video bitrate convergence: selected a working target '
-              + 'from two sustained transport windows, skipping intermediate cuts');
           if NewTargetBitrate > AdaptationStatistics.CurrentBitrateBitsPerSecond then
           begin
             ConsumeStaticVideoRecovery(FVideoStaticRecoveryState);

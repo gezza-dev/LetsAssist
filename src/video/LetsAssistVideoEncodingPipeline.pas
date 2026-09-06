@@ -193,6 +193,8 @@ type
       AAllowDropReduction: Boolean = True;
       AInitialNetworkTargetBitsPerSecond: Cardinal = 0;
       AStaticRecovery: Boolean = False): Boolean;
+    function TryStartupConvergence(const APressure: TTransportPressureStatistics;
+      ANow, AStartTick: QWord; out ANewBitrateBitsPerSecond: Cardinal): Boolean;
     function Statistics: TVideoBitrateAdaptationStatistics;
   end;
 
@@ -965,6 +967,30 @@ begin
   end;
   ANewBitrateBitsPerSecond := FCurrentBitrateBitsPerSecond;
   Result := ANewBitrateBitsPerSecond <> Previous;
+end;
+
+function TVideoBitrateAdaptationController.TryStartupConvergence(
+  const APressure: TTransportPressureStatistics; ANow, AStartTick: QWord;
+  out ANewBitrateBitsPerSecond: Cardinal): Boolean;
+var Candidate, Ordinary: Cardinal;
+begin
+  Result := False;
+  ANewBitrateBitsPerSecond := FCurrentBitrateBitsPerSecond;
+  { This faster observation path must never collect recovery/drop samples or
+    spend its one-shot allowance after startup or after an idle recovery. }
+  if (AStartTick = 0) or (ANow < AStartTick) or
+    (ANow - AStartTick > 60000) or (FRecoveries > 0) or
+    (FInitialConvergenceReductions > 0) then Exit;
+  Candidate := InitialTransportBitrateTarget(APressure, ANow,
+    FCurrentBitrateBitsPerSecond);
+  if Candidate = 0 then Exit;
+  if Candidate < FMinimumBitrateBitsPerSecond then
+    Candidate := FMinimumBitrateBitsPerSecond;
+  Ordinary := FCurrentBitrateBitsPerSecond - FCurrentBitrateBitsPerSecond div 4;
+  if Ordinary < FMinimumBitrateBitsPerSecond then Ordinary := FMinimumBitrateBitsPerSecond;
+  if Candidate >= Ordinary then Exit;
+  Result := ObserveAt(vclSevere, 0, False, ANow, ANewBitrateBitsPerSecond,
+    False, Candidate);
 end;
 
 function TVideoBitrateAdaptationController.Statistics:

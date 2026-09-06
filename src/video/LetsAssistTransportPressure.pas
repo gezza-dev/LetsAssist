@@ -46,18 +46,19 @@ var Candidate: QWord;
 begin
   Result := 0;
   { A stall alone has no usable rate. Require two stronger, data-bearing
-    windows, a fresh pair and at least a 2:1 mismatch. Completion rate is
+    windows and a fresh pair. Completion rate is
     a working estimate under load, not a measurement of spare link capacity. }
   if not TransportPressureConfirmed(S, ANow) or (S.Reason <> tprSustained) or
     (ANow < S.WindowTick) or (ANow-S.WindowTick > 1500) or
     (S.ConvergenceWindows < 2) or (S.ConvergenceCompletionBitsPerSecond = 0) or
-    (S.ConvergenceCompletionBitsPerSecond > QWord(ACurrentBitsPerSecond) div 2) then Exit;
+    (S.ConvergenceCompletionBitsPerSecond >= ACurrentBitsPerSecond) then Exit;
   { Use the faster of the two windows plus 15%, rounded UP to 100 kbit/s:
     one low window cannot drag the target down to its rate. The controller
     retains its profile floor and only accepts this if below a normal cut. }
   Candidate := S.ConvergenceCompletionBitsPerSecond * 115 div 100;
   Candidate := ((Candidate + 99999) div 100000) * 100000;
-  if (Candidate > 0) and (Candidate < ACurrentBitsPerSecond) then
+  if (Candidate > 0) and
+    (Candidate < ACurrentBitsPerSecond - ACurrentBitsPerSecond div 4) then
     Result := Cardinal(Candidate);
 end;
 procedure ObserveTransportPressure(var S: TTransportPressureState;
