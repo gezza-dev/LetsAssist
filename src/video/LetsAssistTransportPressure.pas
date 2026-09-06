@@ -8,17 +8,22 @@ type
     CompletionBitsPerSecond, QueueResidenceMilliseconds: QWord;
     PendingPermille, BadWindows: Cardinal;
     NoProgressMilliseconds: QWord;
+    ConvergenceWindows: Cardinal;
+    ConvergenceCompletionBitsPerSecond: QWord;
     Reason: TTransportPressureReason;
   end;
   TTransportPressureState = record
     Initialized: Boolean;
     LastTick, LastCompleted, LastPending, LastProgressTick: QWord;
     WindowStart, WindowCompleted, PendingMilliseconds, PendingByteMilliseconds: QWord;
+    PreviousConvergenceRate: QWord;
     Statistics: TTransportPressureStatistics;
   end;
 procedure ObserveTransportPressure(var S: TTransportPressureState;
   ANow, APending, ACompleted: QWord; ATargetBitsPerSecond: Cardinal);
 function TransportPressureConfirmed(const S: TTransportPressureStatistics; ANow: QWord): Boolean;
+function InitialTransportBitrateTarget(const S: TTransportPressureStatistics;
+  ANow: QWord; ACurrentBitsPerSecond: Cardinal): Cardinal;
 function TransportPressureReasonText(AReason: TTransportPressureReason): string;
 implementation
 function TransportPressureReasonText(AReason: TTransportPressureReason): string;
@@ -35,9 +40,29 @@ begin
   Result := (ANow >= S.ObservedTick) and (ANow-S.ObservedTick <= 1500) and
     (S.Reason in [tprSustained,tprNoProgress]);
 end;
+function InitialTransportBitrateTarget(const S: TTransportPressureStatistics;
+  ANow: QWord; ACurrentBitsPerSecond: Cardinal): Cardinal;
+var Candidate: QWord;
+begin
+  Result := 0;
+  { A stall alone has no usable rate. Require two stronger, data-bearing
+    windows, a fresh pair and at least a 2:1 mismatch. Completion rate is
+    a working estimate under load, not a measurement of spare link capacity. }
+  if not TransportPressureConfirmed(S, ANow) or (S.Reason <> tprSustained) or
+    (ANow < S.WindowTick) or (ANow-S.WindowTick > 1500) or
+    (S.ConvergenceWindows < 2) or (S.ConvergenceCompletionBitsPerSecond = 0) or
+    (S.ConvergenceCompletionBitsPerSecond > QWord(ACurrentBitsPerSecond) div 2) then Exit;
+  { Use the faster of the two windows plus 15%, rounded UP to 100 kbit/s:
+    one low window cannot drag the target down to its rate. The controller
+    retains its profile floor and only accepts this if below a normal cut. }
+  Candidate := S.ConvergenceCompletionBitsPerSecond * 115 div 100;
+  Candidate := ((Candidate + 99999) div 100000) * 100000;
+  if (Candidate > 0) and (Candidate < ACurrentBitsPerSecond) then
+    Result := Cardinal(Candidate);
+end;
 procedure ObserveTransportPressure(var S: TTransportPressureState;
   ANow, APending, ACompleted: QWord; ATargetBitsPerSecond: Cardinal);
-var Delta, Elapsed, Completed: QWord; Slow: Boolean;
+var Delta, Elapsed, Completed: QWord; Slow, Strong: Boolean;
 begin
   if not S.Initialized or (ANow < S.LastTick) or (ANow-S.LastTick > 1500) or
     (ACompleted < S.LastCompleted) then
@@ -60,7 +85,12 @@ begin
   S.Statistics.ObservedTick:=ANow;
   S.Statistics.NoProgressMilliseconds:=ANow-S.LastProgressTick;
   if APending=0 then
-  begin S.Statistics.BadWindows:=0;S.Statistics.Reason:=tprClear;end;
+  begin
+    S.Statistics.BadWindows:=0;S.Statistics.Reason:=tprClear;
+    S.Statistics.ConvergenceWindows:=0;
+    S.Statistics.ConvergenceCompletionBitsPerSecond:=0;
+    S.PreviousConvergenceRate:=0;
+  end;
   Elapsed:=ANow-S.WindowStart;
   if Elapsed>=1000 then
   begin
@@ -89,6 +119,23 @@ begin
       else S.Statistics.Reason:=tprObserving;
     end
     else begin S.Statistics.BadWindows:=0;S.Statistics.Reason:=tprClear;end;
+    Strong := Slow and (Completed >= 16384) and
+      (S.Statistics.PendingPermille >= 900) and
+      (S.Statistics.QueueResidenceMilliseconds >= 350);
+    if Strong then
+    begin
+      if S.Statistics.ConvergenceWindows < 2 then Inc(S.Statistics.ConvergenceWindows);
+      S.Statistics.ConvergenceCompletionBitsPerSecond := S.Statistics.CompletionBitsPerSecond;
+      if S.PreviousConvergenceRate > S.Statistics.ConvergenceCompletionBitsPerSecond then
+        S.Statistics.ConvergenceCompletionBitsPerSecond := S.PreviousConvergenceRate;
+      S.PreviousConvergenceRate := S.Statistics.CompletionBitsPerSecond;
+    end
+    else
+    begin
+      S.Statistics.ConvergenceWindows := 0;
+      S.Statistics.ConvergenceCompletionBitsPerSecond := 0;
+      S.PreviousConvergenceRate := 0;
+    end;
     S.WindowStart:=ANow;S.WindowCompleted:=ACompleted;
     S.PendingMilliseconds:=0;S.PendingByteMilliseconds:=0;
   end;

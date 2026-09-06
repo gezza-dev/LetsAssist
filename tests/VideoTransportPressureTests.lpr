@@ -134,10 +134,14 @@ begin
   end;
   Check(TransportPressureConfirmed(Filter.Statistics.TransportPressure,3000),
     'Production capture pacing did not feed transport evidence');
+  Check(InitialTransportBitrateTarget(Filter.Statistics.TransportPressure,3000,8000000)=1000000,
+    'Production capture sampling did not export the convergence pair');
   Check(Interval>42,'Fast pacing protection disappeared');
   Filter.SetTargetBitrateBitsPerSecond(6000000);
   Check(not TransportPressureConfirmed(Filter.Statistics.TransportPressure,3000),
     'New bitrate inherited evidence from old queue budget');
+  Check(InitialTransportBitrateTarget(Filter.Statistics.TransportPressure,3000,6000000)=0,
+    'Target change inherited an initial convergence pair');
   for I:=21 to 41 do
   begin
     Probe.Transport.TimestampMilliseconds:=1000+I*100;
@@ -263,7 +267,152 @@ begin
   FilterRef:=nil; Output:=nil;
 end;
 
+procedure CheckInitialConvergenceEvidence;
+var S: TTransportPressureState; I: Integer; Completed: QWord;
+  procedure Pair(APending, AFirstStep, ASecondStep: QWord);
+  var J: Integer;
+  begin
+    S:=Default(TTransportPressureState); Completed:=0;
+    Feed(S,1000,APending,Completed);
+    for J:=1 to 20 do
+    begin
+      if J<=10 then Inc(Completed,AFirstStep) else Inc(Completed,ASecondStep);
+      Feed(S,1000+J*100,APending,Completed);
+    end;
+  end;
 begin
+  Pair(250000,15000,20000);
+  Check(S.Statistics.ConvergenceWindows=2,'Strong pair did not qualify');
+  Check(S.Statistics.ConvergenceCompletionBitsPerSecond=1600000,
+    'One slower window dominated the working-rate estimate');
+  Check(InitialTransportBitrateTarget(S.Statistics,3000,8000000)=1900000,
+    'Convergence rate margin or upward rounding is wrong');
+  Check(InitialTransportBitrateTarget(S.Statistics,4501,8000000)=0,'Stale pair used');
+  Check(InitialTransportBitrateTarget(S.Statistics,2999,8000000)=0,'Future pair used');
+  for I:=21 to 30 do begin Inc(Completed,40000); Feed(S,1000+I*100,250000,Completed); end;
+  Check(InitialTransportBitrateTarget(S.Statistics,4000,8000000)=3700000,
+    'Improved progress did not replace the old slow pair');
+  Feed(S,4100,0,Completed);
+  Check(InitialTransportBitrateTarget(S.Statistics,4100,8000000)=0,'Drained queue reused pair');
+  Pair(40000,15000,20000);
+  Check(TransportPressureConfirmed(S.Statistics,3000),'Moderate pressure lost');
+  Check(InitialTransportBitrateTarget(S.Statistics,3000,8000000)=0,
+    'Moderate residence caused an aggressive initial reduction');
+  Pair(400000,75000,75000);
+  Check(InitialTransportBitrateTarget(S.Statistics,3000,8000000)=0,
+    'Modest target mismatch triggered fast convergence');
+  Pair(250000,1500,1500);
+  Check(InitialTransportBitrateTarget(S.Statistics,3000,8000000)=0,'Tiny completions inferred capacity');
+  Pair(250000,15000,0);
+  Check(InitialTransportBitrateTarget(S.Statistics,3000,8000000)=0,'Empty completion window bridged a pair');
+  Pair(250000,0,0);
+  Check(S.Statistics.Reason=tprNoProgress,'Stall protection lost');
+  Check(InitialTransportBitrateTarget(S.Statistics,3000,8000000)=0,'Stall without rate guessed capacity');
+  Pair(250000,15000,20000);
+  Feed(S,3100,250000,0);
+  Check(InitialTransportBitrateTarget(S.Statistics,3100,8000000)=0,'Counter reset kept pair');
+  Pair(250000,15000,20000);
+  Feed(S,4600,250000,Completed);
+  Check(InitialTransportBitrateTarget(S.Statistics,4600,8000000)=0,'Sampling gap kept pair');
+end;
+
+procedure CheckInitialConvergencePolicy;
+var C: TVideoBitrateAdaptationController; R: Cardinal; I: Integer;
+begin
+  C:=TVideoBitrateAdaptationController.Create(8000000);
+  try
+    Check(not C.ObserveAt(vclClear,30,False,5000,R,False,1900000),
+      'Rate hint bypassed clear pressure');
+    Check(C.ObserveAt(vclSevere,30,False,10000,R,False,1900000) and (R=2000000),
+      'Initial convergence did not respect profile floor');
+    Check(C.Statistics.InitialConvergenceReductions=1,'Fast reduction not counted');
+    for I:=1 to 6 do C.ObserveAt(vclClear,0,True,10000+I*5000,R,False);
+    Check(R=2800000,'Static/ordinary recovery increment changed');
+    C.ObserveAt(vclSevere,0,False,45000,R,False,1000000);
+    Check(R=2100000,'Fast convergence changed post-recovery motion policy');
+    Check(C.Statistics.InitialConvergenceReductions=1,'Fast convergence repeated');
+  finally C.Free; end;
+  C:=TVideoBitrateAdaptationController.Create(8000000);
+  try
+    C.ObserveAt(vclSevere,0,False,5000,R,False); { No usable rate yet. }
+    Check(R=6000000,'No-progress-only reduction changed');
+    Check(not C.ObserveAt(vclSevere,0,False,6000,R,False,1900000),
+      'Fast convergence bypassed reduction cooldown');
+    Check(C.Statistics.InitialConvergenceReductions=0,'Suppressed attempt consumed convergence');
+    C.ObserveAt(vclSevere,0,False,10000,R,False,1900000);
+    Check(R=2000000,'Later fresh rate could not finish initial convergence');
+  finally C.Free; end;
+  C:=TVideoBitrateAdaptationController.Create(8000000);
+  try
+    C.ObserveAt(vclSevere,0,False,5000,R,False,4000000);
+    Check(R=4000000,'Initial target ignored valid working-rate hint');
+    C.ObserveAt(vclSevere,0,False,10000,R,False,1000000);
+    Check(R=3000000,'Second deep cut was allowed in same session');
+  finally C.Free; end;
+  C:=TVideoBitrateAdaptationController.Create(8000000);
+  try
+    C.ObserveAt(vclSevere,0,False,5000,R,False);
+    for I:=1 to 6 do C.ObserveAt(vclClear,0,True,5000+I*5000,R,False);
+    C.ObserveAt(vclSevere,0,False,40000,R,False,1900000);
+    Check((R=5100000) and (C.Statistics.InitialConvergenceReductions=0),
+      'An unused initial allowance was activated after recovery');
+  finally C.Free; end;
+end;
+
+procedure SimulateBoundedLink(ACapacityBits: Cardinal; AFast: Boolean;
+  out AReductions, AFirstFloorTick: QWord; out AFinalRate: Cardinal);
+var C: TVideoBitrateAdaptationController; S: TTransportPressureState;
+  Pending, Completed, Drained, Tick: QWord; I: Integer;
+  Level: TVideoCongestionLevel; Hint: Cardinal;
+begin
+  C:=TVideoBitrateAdaptationController.Create(8000000);
+  S:=Default(TTransportPressureState); Pending:=0; Completed:=0;
+  AFinalRate:=8000000; AFirstFloorTick:=0;
+  try
+    { Deterministic fluid transport with bounded admission; not a real QUIC
+      or codec replay. The producer and budget follow each controller target. }
+    for I:=0 to 400 do
+    begin
+      Tick:=1000+I*100;
+      Drained:=QWord(ACapacityBits) div 80;
+      if Drained>Pending then Drained:=Pending;
+      Dec(Pending,Drained); Inc(Completed,Drained);
+      ObserveTransportPressure(S,Tick,Pending,Completed,AFinalRate);
+      if (I>0) and (I mod 50=0) then
+      begin
+        Level:=vclClear;
+        if TransportPressureConfirmed(S.Statistics,Tick) then Level:=vclSevere;
+        Hint:=0;
+        if AFast then Hint:=InitialTransportBitrateTarget(S.Statistics,Tick,AFinalRate);
+        if C.ObserveAt(Level,0,False,Tick,AFinalRate,False,Hint) then
+          S:=Default(TTransportPressureState);
+        if (AFinalRate=2000000) and (AFirstFloorTick=0) then AFirstFloorTick:=Tick;
+      end;
+      if Pending < VideoQueueBudgetForBitrate(AFinalRate).BackpressureBytes then
+        Inc(Pending,QWord(AFinalRate) div 80);
+    end;
+    AReductions:=C.Statistics.Reductions;
+  finally C.Free; end;
+end;
+
+procedure CheckInitialConvergenceSimulation;
+var LegacyCuts, FastCuts, LegacyFloor, FastFloor: QWord; LegacyRate, FastRate: Cardinal;
+begin
+  SimulateBoundedLink(1600000,False,LegacyCuts,LegacyFloor,LegacyRate);
+  SimulateBoundedLink(1600000,True,FastCuts,FastFloor,FastRate);
+  Check((LegacyRate=2000000) and (FastRate=2000000),'Constrained-link simulation did not converge');
+  Check((LegacyCuts=5) and (FastCuts=1),'Fast path failed to skip intermediate targets');
+  Check(FastFloor<LegacyFloor,'Fast path reached floor no earlier');
+  WriteLn('Bounded 1.6 Mbit/s simulation: legacy ',LegacyCuts,' cuts at ',LegacyFloor,
+    ' ms; initial convergence ',FastCuts,' cut at ',FastFloor,' ms');
+  SimulateBoundedLink(20000000,True,FastCuts,FastFloor,FastRate);
+  Check((FastRate=8000000) and (FastCuts=0),'Fast LAN simulation reduced quality');
+end;
+
+begin
+  CheckInitialConvergenceEvidence;
+  CheckInitialConvergencePolicy;
+  CheckInitialConvergenceSimulation;
   CheckQueueEstimation;
   CheckQueuePacingIntegration;
   CheckNetworkScenarios;

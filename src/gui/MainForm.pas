@@ -3866,6 +3866,7 @@ var
   LatestFrameStatistics: TLatestVideoFrameStatistics;
   LatestEncoderStatistics: TLatestFrameVideoEncoderStatistics;
   NewTargetBitrate: Cardinal;
+  InitialConvergenceTarget: Cardinal;
   NewMaximumHeight: Cardinal;
   NewMaximumWidth: Cardinal;
   NowTick: QWord;
@@ -4424,11 +4425,29 @@ begin
       if Assigned(FVideoBitrateController) then
       begin
         AdaptationStatistics := FVideoBitrateController.Statistics;
+        InitialConvergenceTarget := 0;
+        if (BitrateNetworkCongestionLevel = vclSevere) and
+          (AdaptationStatistics.InitialConvergenceReductions = 0) and
+          (AdaptationStatistics.Recoveries = 0) then
+          InitialConvergenceTarget := InitialTransportBitrateTarget(
+            ChangeStatistics.TransportPressure, NowTick,
+            AdaptationStatistics.CurrentBitrateBitsPerSecond);
+        Log(llInfo, Format('Video initial bitrate convergence: candidate %d bit/s, '
+          + 'paired completion %d bit/s, qualifying windows %d, fast reductions %d',
+          [InitialConvergenceTarget,
+          ChangeStatistics.TransportPressure.ConvergenceCompletionBitsPerSecond,
+          ChangeStatistics.TransportPressure.ConvergenceWindows,
+          AdaptationStatistics.InitialConvergenceReductions]));
         if FVideoBitrateController.ObserveAt(
           AdaptationCongestionLevel, BackpressureDroppedSinceLastSample,
-          AllowBitrateRecovery, NowTick, NewTargetBitrate, False) then
+          AllowBitrateRecovery, NowTick, NewTargetBitrate, False,
+          InitialConvergenceTarget) then
         begin
           FVideoEncodingPipeline.RequestTargetBitrate(NewTargetBitrate);
+          if FVideoBitrateController.Statistics.InitialConvergenceReductions >
+            AdaptationStatistics.InitialConvergenceReductions then
+            Log(llInfo, 'Initial video bitrate convergence: selected a working target '
+              + 'from two sustained transport windows, skipping intermediate cuts');
           if NewTargetBitrate > AdaptationStatistics.CurrentBitrateBitsPerSecond then
           begin
             ConsumeStaticVideoRecovery(FVideoStaticRecoveryState);

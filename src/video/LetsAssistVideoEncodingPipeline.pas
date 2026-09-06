@@ -150,6 +150,7 @@ type
     Reductions: QWord;
     Recoveries: QWord;
     CooldownSuppressions: QWord;
+    InitialConvergenceReductions: QWord;
     LastChangeTimestampMilliseconds: QWord;
   end;
 
@@ -162,6 +163,7 @@ type
     FCooldownMilliseconds: QWord;
     FReductionCooldownMilliseconds: QWord;
     FCooldownSuppressions: QWord;
+    FInitialConvergenceReductions: QWord;
     FHasChanged: Boolean;
     FLastChangeTimestampMilliseconds: QWord;
     FMinimumBitrateBitsPerSecond: Cardinal;
@@ -181,7 +183,8 @@ type
     function ObserveAt(ALevel: TVideoCongestionLevel;
       ADroppedFramesSinceLastSample: QWord; AAllowRecovery: Boolean;
       ANowMilliseconds: QWord; out ANewBitrateBitsPerSecond: Cardinal;
-      AAllowDropReduction: Boolean = True): Boolean;
+      AAllowDropReduction: Boolean = True;
+      AInitialNetworkTargetBitsPerSecond: Cardinal = 0): Boolean;
     function Statistics: TVideoBitrateAdaptationStatistics;
   end;
 
@@ -808,9 +811,11 @@ end;
 function TVideoBitrateAdaptationController.ObserveAt(
   ALevel: TVideoCongestionLevel; ADroppedFramesSinceLastSample: QWord;
   AAllowRecovery: Boolean; ANowMilliseconds: QWord;
-  out ANewBitrateBitsPerSecond: Cardinal; AAllowDropReduction: Boolean): Boolean;
+  out ANewBitrateBitsPerSecond: Cardinal; AAllowDropReduction: Boolean;
+  AInitialNetworkTargetBitsPerSecond: Cardinal): Boolean;
 var
   Candidate: Cardinal;
+  NetworkCandidate: Cardinal;
   Previous: Cardinal;
   ReduceNow: Boolean;
   RecoverNow: Boolean;
@@ -881,6 +886,21 @@ begin
       FCurrentBitrateBitsPerSecond div 4;
     if Candidate < FMinimumBitrateBitsPerSecond then
       Candidate := FMinimumBitrateBitsPerSecond;
+    { One fast initial network adjustment before any recovery. Later motion
+      after idle refinement retains the existing policy. Local pressure and
+      no-progress-only callers provide no network rate and use the normal cut. }
+    if (ALevel = vclSevere) and (FInitialConvergenceReductions = 0) and
+      (FRecoveries = 0) and (AInitialNetworkTargetBitsPerSecond > 0) then
+    begin
+      NetworkCandidate := AInitialNetworkTargetBitsPerSecond;
+      if NetworkCandidate < FMinimumBitrateBitsPerSecond then
+        NetworkCandidate := FMinimumBitrateBitsPerSecond;
+      if NetworkCandidate < Candidate then
+      begin
+        Candidate := NetworkCandidate;
+        Inc(FInitialConvergenceReductions);
+      end;
+    end;
     FCurrentBitrateBitsPerSecond := Candidate;
     FElevatedSamples := 0;
     FClearSamples := 0;
@@ -915,6 +935,7 @@ begin
   Result.Reductions := FReductions;
   Result.Recoveries := FRecoveries;
   Result.CooldownSuppressions := FCooldownSuppressions;
+  Result.InitialConvergenceReductions := FInitialConvergenceReductions;
   Result.LastChangeTimestampMilliseconds :=
     FLastChangeTimestampMilliseconds;
 end;
