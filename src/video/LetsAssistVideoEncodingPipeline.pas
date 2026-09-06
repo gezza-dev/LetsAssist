@@ -151,6 +151,10 @@ type
     Recoveries: QWord;
     CooldownSuppressions: QWord;
     InitialConvergenceReductions: QWord;
+    StaticBitrateCeiling: Cardinal;
+    StaticBoostBase: Cardinal;
+    StaticRollbacks: QWord;
+    SameRateRefinements: QWord;
     LastChangeTimestampMilliseconds: QWord;
   end;
 
@@ -164,6 +168,9 @@ type
     FReductionCooldownMilliseconds: QWord;
     FCooldownSuppressions: QWord;
     FInitialConvergenceReductions: QWord;
+    FStaticBitrateCeiling, FStaticBoostBase: Cardinal;
+    FStaticRollbacks, FSameRateRefinements: QWord;
+    FRecoveryWasStatic: Boolean;
     FHasChanged: Boolean;
     FLastChangeTimestampMilliseconds: QWord;
     FMinimumBitrateBitsPerSecond: Cardinal;
@@ -184,7 +191,8 @@ type
       ADroppedFramesSinceLastSample: QWord; AAllowRecovery: Boolean;
       ANowMilliseconds: QWord; out ANewBitrateBitsPerSecond: Cardinal;
       AAllowDropReduction: Boolean = True;
-      AInitialNetworkTargetBitsPerSecond: Cardinal = 0): Boolean;
+      AInitialNetworkTargetBitsPerSecond: Cardinal = 0;
+      AStaticRecovery: Boolean = False): Boolean;
     function Statistics: TVideoBitrateAdaptationStatistics;
   end;
 
@@ -812,7 +820,7 @@ function TVideoBitrateAdaptationController.ObserveAt(
   ALevel: TVideoCongestionLevel; ADroppedFramesSinceLastSample: QWord;
   AAllowRecovery: Boolean; ANowMilliseconds: QWord;
   out ANewBitrateBitsPerSecond: Cardinal; AAllowDropReduction: Boolean;
-  AInitialNetworkTargetBitsPerSecond: Cardinal): Boolean;
+  AInitialNetworkTargetBitsPerSecond: Cardinal; AStaticRecovery: Boolean): Boolean;
 var
   Candidate: Cardinal;
   NetworkCandidate: Cardinal;
@@ -830,7 +838,20 @@ begin
       begin
         FElevatedSamples := 0;
         if AAllowRecovery then
-          Inc(FClearSamples)
+        begin
+          { Idle observations cannot establish that a motion rate works. }
+          if FRecoveryWasStatic <> AStaticRecovery then FClearSamples := 0;
+          FRecoveryWasStatic := AStaticRecovery;
+          Inc(FClearSamples);
+          if (FClearSamples >= 6) and not AStaticRecovery and
+            (ADroppedFramesSinceLastSample = 0) then
+          begin
+            FStaticBoostBase := 0;
+            if (FStaticBitrateCeiling > 0) and
+              (FCurrentBitrateBitsPerSecond > FStaticBitrateCeiling) then
+              FStaticBitrateCeiling := FCurrentBitrateBitsPerSecond;
+          end;
+        end
         else
           FClearSamples := 0;
         RecoverNow := AAllowRecovery and (FClearSamples >= 6) and
@@ -901,6 +922,17 @@ begin
         Inc(FInitialConvergenceReductions);
       end;
     end;
+    if FStaticBoostBase > 0 then
+    begin
+      { Confirmed pressure rejected the last idle boost. Return to its base
+        in one existing reduction opportunity; never raise a stronger cut. }
+      if Candidate > FStaticBoostBase then Candidate := FStaticBoostBase;
+      FStaticBitrateCeiling := Candidate;
+      FStaticBoostBase := 0;
+      Inc(FStaticRollbacks);
+    end
+    else if (FStaticBitrateCeiling > 0) and (Candidate < FStaticBitrateCeiling) then
+      FStaticBitrateCeiling := Candidate;
     FCurrentBitrateBitsPerSecond := Candidate;
     FElevatedSamples := 0;
     FClearSamples := 0;
@@ -915,6 +947,16 @@ begin
     if (Candidate < FCurrentBitrateBitsPerSecond) or
       (Candidate > FMaximumBitrateBitsPerSecond) then
       Candidate := FMaximumBitrateBitsPerSecond;
+    if AStaticRecovery and (FStaticBitrateCeiling > 0) and
+      (Candidate > FStaticBitrateCeiling) then
+    begin
+      { The GUI consumes the same one-shot idle opportunity and sends the
+        bounded refinement train without reconfiguring or resetting queues. }
+      Inc(FSameRateRefinements);
+      FClearSamples := 0;
+      Exit(False);
+    end;
+    if AStaticRecovery then FStaticBoostBase := FCurrentBitrateBitsPerSecond;
     FCurrentBitrateBitsPerSecond := Candidate;
     FClearSamples := 0;
     Inc(FRecoveries);
@@ -936,6 +978,10 @@ begin
   Result.Recoveries := FRecoveries;
   Result.CooldownSuppressions := FCooldownSuppressions;
   Result.InitialConvergenceReductions := FInitialConvergenceReductions;
+  Result.StaticBitrateCeiling := FStaticBitrateCeiling;
+  Result.StaticBoostBase := FStaticBoostBase;
+  Result.StaticRollbacks := FStaticRollbacks;
+  Result.SameRateRefinements := FSameRateRefinements;
   Result.LastChangeTimestampMilliseconds :=
     FLastChangeTimestampMilliseconds;
 end;

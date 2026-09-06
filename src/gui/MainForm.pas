@@ -4432,7 +4432,7 @@ begin
         if FVideoBitrateController.ObserveAt(
           AdaptationCongestionLevel, BackpressureDroppedSinceLastSample,
           AllowBitrateRecovery, NowTick, NewTargetBitrate, False,
-          InitialConvergenceTarget) then
+          InitialConvergenceTarget, SenderActivity.Idle and AllowStaticRecovery) then
         begin
           FVideoEncodingPipeline.RequestTargetBitrate(NewTargetBitrate);
           if FVideoBitrateController.Statistics.InitialConvergenceReductions >
@@ -4485,6 +4485,22 @@ begin
             end;
           end;
         end;
+      end;
+      if Assigned(FVideoBitrateController) then
+      begin
+        if FVideoBitrateController.Statistics.SameRateRefinements >
+          AdaptationStatistics.SameRateRefinements then
+        begin
+          ConsumeStaticVideoRecovery(FVideoStaticRecoveryState);
+          FVideoChangeSink.RequestQualityRefresh;
+          Log(llInfo, 'Static video quality recovery: same bitrate, '
+            + 'at most three refresh frames; previous idle boost was followed by pressure');
+        end;
+        AdaptationStatistics := FVideoBitrateController.Statistics;
+        Log(llInfo, Format('Video motion quality memory: static ceiling %d bit/s, '
+          + 'pending boost base %d bit/s, rollbacks %d, same-rate refinements %d',
+          [AdaptationStatistics.StaticBitrateCeiling, AdaptationStatistics.StaticBoostBase,
+          AdaptationStatistics.StaticRollbacks, AdaptationStatistics.SameRateRefinements]));
       end;
       if RateStatisticsValid then
         Log(llInfo, Format('Video rate: capture %d.%d FPS, encoded ' +

@@ -409,7 +409,72 @@ begin
   Check((FastRate=8000000) and (FastCuts=0),'Fast LAN simulation reduced quality');
 end;
 
+procedure CheckMotionQualityMemory;
+var C: TVideoBitrateAdaptationController; Rate: Cardinal;
+  Tick: QWord; I: Integer; Changed: Boolean;
+  function Step(Level: TVideoCongestionLevel; Static, Allow: Boolean;
+    Drops: QWord = 0): Boolean;
+  begin
+    Inc(Tick,5000);
+    Result:=C.ObserveAt(Level,Drops,Allow,Tick,Rate,False,0,Static);
+  end;
 begin
+  C:=TVideoBitrateAdaptationController.Create(8000000);
+  Tick:=1000;
+  try
+    Check(C.ObserveAt(vclSevere,0,False,Tick,Rate,False,2000000),'Set reduced motion target');
+    for I:=1 to 6 do Changed:=Step(vclClear,True,True);
+    Check(Changed and (Rate=2800000),'First static boost was lost');
+    Check(C.Statistics.StaticBoostBase=2000000,'Static boost base not retained');
+    Check(not C.ObserveAt(vclSevere,0,False,Tick+1,Rate,False,0,False),
+      'Rollback bypassed existing reduction cooldown');
+    Check(C.Statistics.StaticRollbacks=0,'Suppressed cut consumed rollback');
+    Check(Step(vclSevere,False,False) and (Rate=2000000),'Rejected boost did not return directly to base');
+    Check((C.Statistics.StaticRollbacks=1) and (C.Statistics.StaticBitrateCeiling=2000000),
+      'Rejected static boost not remembered');
+    for I:=1 to 6 do Changed:=Step(vclClear,True,True);
+    Check(not Changed and (Rate=2000000),'Second idle period repeated the failed boost');
+    Check(C.Statistics.SameRateRefinements=1,'Same-rate refinement not offered');
+    Check((C.Statistics.Recoveries=1) and (C.Statistics.Reductions=2),
+      'Same-rate refinement counted as a bitrate reconfiguration');
+    for I:=1 to 20 do Changed:=Step(vclClear,False,False);
+    Check(C.Statistics.SameRateRefinements=1,'Consumed idle opportunity repeated itself');
+    for I:=1 to 5 do Changed:=Step(vclClear,True,True);
+    Check(not Step(vclClear,True,True,1),'Drop on sixth sample permitted refinement');
+    Check(C.Statistics.SameRateRefinements=1,'Drop failed to cancel static recovery');
+    for I:=1 to 5 do Changed:=Step(vclClear,True,True);
+    Check(not Step(vclClear,False,True),'Motion inherited static clear observations');
+    for I:=1 to 5 do Changed:=Step(vclClear,False,True);
+    Check(Changed and (Rate=2800000),'Static ceiling permanently blocked healthy motion probing');
+    for I:=1 to 6 do Changed:=Step(vclClear,False,True);
+    Check(Changed and (Rate=3600000) and (C.Statistics.StaticBitrateCeiling=2800000),
+      'Sustained healthy motion did not raise learned static ceiling');
+    Check(Step(vclSevere,False,False) and (Rate=2700000),
+      'Later pressure bypassed normal protection');
+    Check(C.Statistics.StaticBitrateCeiling=2700000,'Learned ceiling ignored subsequent lower rate');
+  finally C.Free;end;
+  C:=TVideoBitrateAdaptationController.Create(8000000);
+  Tick:=1000;
+  try
+    Check(Step(vclSevere,False,False) and (Rate=6000000),'Set higher motion baseline');
+    for I:=1 to 6 do Changed:=Step(vclClear,True,True);
+    Check(Rate=6800000,'Higher static boost failed');
+    Check(Step(vclSevere,False,False) and (Rate=5100000),
+      'Static rollback raised a stronger ordinary reduction');
+  finally C.Free;end;
+  C:=TVideoBitrateAdaptationController.Create(8000000);
+  Tick:=1000;
+  try
+    for I:=1 to 30 do Changed:=Step(vclClear,True,True);
+    Check((Rate=8000000) and (C.Statistics.SameRateRefinements=0),
+      'Full-quality LAN gained unnecessary refinement');
+    Check(C.Statistics.StaticBitrateCeiling=0,'Session inherited another session memory');
+  finally C.Free;end;
+  WriteLn('Motion quality memory: failed idle boost rollback, bounded same-rate refresh, active recovery: OK');
+end;
+
+begin
+  CheckMotionQualityMemory;
   CheckInitialConvergenceEvidence;
   CheckInitialConvergencePolicy;
   CheckInitialConvergenceSimulation;

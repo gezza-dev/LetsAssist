@@ -105,7 +105,7 @@ begin
     Inc(Result,Abs(Integer(Source.Pixels[Y*Source.Stride+X*4+C])-
       Integer(Decoded.Pixels[Y*Decoded.Stride+X*4+C])));
 end;
-procedure Run(Hardware: Boolean; GPU: Boolean = False);
+procedure Run(Hardware: Boolean; GPU: Boolean = False; RaiseBitrate: Boolean = True);
 var Base,Encoder: IVideoEncoder; Worker: TLatestFrameVideoEncoder;
   Decoder: IVideoDecoder; P: TPackets; Sink: IEncodedVideoPacketSink;
   D: TPixels; DSink: IDecodedVideoFrameSink; F: TCaptureFrame;
@@ -161,7 +161,7 @@ begin
       F.TimestampMilliseconds:=GetTickCount64;
       if I=24 then
       begin
-        Pipeline.RequestTargetBitrate(1400000);
+        if RaiseBitrate then Pipeline.RequestTargetBitrate(1400000);
         Filter.RequestQualityRefresh;
       end;
       if I<=23 then Filter.ConsumeFrame(F) else Filter.CaptureUnavailable;
@@ -176,7 +176,7 @@ begin
       begin
         Inc(Bytes,Length(Packet.Data));
         FinalError:=ErrorSum(Reference,D.Frame);
-        WriteLn('Refinement hardware=',Hardware,' GPU=',GPU,' step=',I-23,' initial error=',InitialError,
+        WriteLn('Refinement hardware=',Hardware,' GPU=',GPU,' raise=',RaiseBitrate,' step=',I-23,' initial error=',InitialError,
           ' refined error=',FinalError,' packet bytes=',Length(Packet.Data));
       end;
     end;
@@ -185,11 +185,11 @@ begin
     else
       Check(FinalError<=InitialError*1.05,'Software refinement regressed decoded detail by more than 5%');
     Check(Filter.Statistics.QualityRefreshFrames=3,'Refinement train did not finish');
-    Check(Pipeline.Statistics.BitrateReconfigurations=1,'Unexpected bitrate recovery count');
+    Check(Pipeline.Statistics.BitrateReconfigurations=Ord(RaiseBitrate),'Unexpected bitrate recovery count');
     Check(Pipeline.ReadyForStaticRefresh,'Final refinement output left pending');
     for I:=1 to 15 do begin Sleep(100);Filter.CaptureUnavailable;end;
     Check(Filter.Statistics.FramesForwarded=27,'Static refinement became periodic');
-    WriteLn('Quality refinement hardware=',Hardware,' GPU=',GPU,': error reduction ',
+    WriteLn('Quality refinement hardware=',Hardware,' GPU=',GPU,' raise=',RaiseBitrate,': error reduction ',
       (1-FinalError/InitialError)*100:0:1,'%, extra bytes ',Bytes,': OK');
   finally
     Filter.CaptureStopping;Decoder.Reset;ClearCaptureFrame(F);ClearCaptureFrame(Reference);
@@ -200,6 +200,8 @@ begin
   end;
 end;
 begin
-  try Run(False);Run(True);Run(True,True);WriteLn('LetsAssist bounded quality refinement tests: OK');
+  try Run(False);Run(True);Run(True,True);
+    Run(False,False,False);Run(True,False,False);Run(True,True,False);
+    WriteLn('LetsAssist bounded quality refinement tests: OK');
   except on E:Exception do begin WriteLn(E.Message);Halt(1);end;end;
 end.
