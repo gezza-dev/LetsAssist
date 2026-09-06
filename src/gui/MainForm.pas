@@ -28,6 +28,7 @@ uses
   WindowsNetBirdSettings,
   LetsAssistCaptureIntf,
   LetsAssistCaptureActivity,
+  LetsAssistTransportPressure,
   LetsAssistCaptureWorker,
   LetsAssistClipboardSecurity,
   LetsAssistCredentialIntf,
@@ -3860,6 +3861,7 @@ var
   DisplayedFrameCount: QWord;
   AllowBitrateRecovery: Boolean;
   AllowStaticRecovery: Boolean;
+  BitrateNetworkCongestionLevel: TVideoCongestionLevel;
   LatestFrameStatistics: TLatestVideoFrameStatistics;
   LatestEncoderStatistics: TLatestFrameVideoEncoderStatistics;
   NewTargetBitrate: Cardinal;
@@ -4300,8 +4302,23 @@ begin
         receiver queue remains a pacing signal: it must not trigger a
         synchronous encoder reconfiguration while the sender is already
         draining a frame backlog. }
+      { Raw queue watermarks and discarded inputs control fast pacing. Only
+        fresh, sustained completion/queue evidence reduces the network target. }
+      BitrateNetworkCongestionLevel := vclClear;
+      if TransportPressureConfirmed(ChangeStatistics.TransportPressure, NowTick) then
+        BitrateNetworkCongestionLevel := vclSevere;
+      Log(llInfo, Format('Video transport pressure: bitrate %s, reason %s, '
+        + 'window completion %d bit/s, queue residence %d ms, pending %d permille, '
+        + 'bad windows %d, no progress %d ms',
+        [VideoCongestionLevelName(BitrateNetworkCongestionLevel),
+        TransportPressureReasonText(ChangeStatistics.TransportPressure.Reason),
+        ChangeStatistics.TransportPressure.CompletionBitsPerSecond,
+        ChangeStatistics.TransportPressure.QueueResidenceMilliseconds,
+        ChangeStatistics.TransportPressure.PendingPermille,
+        ChangeStatistics.TransportPressure.BadWindows,
+        ChangeStatistics.TransportPressure.NoProgressMilliseconds]));
       AdaptationCongestionLevel := VideoBitrateCongestionLevel(
-        ChangeStatistics.CongestionLevel, BitrateSenderCongestionLevel);
+        BitrateNetworkCongestionLevel, BitrateSenderCongestionLevel);
       FVideoChangeSink.SetExternalCongestionLevel(MaximumCongestionLevel(
         ReceiverCongestionLevel, SenderCongestionLevel));
       ChangeStatistics := FVideoChangeSink.Statistics;
@@ -4405,7 +4422,7 @@ begin
         AdaptationStatistics := FVideoBitrateController.Statistics;
         if FVideoBitrateController.ObserveAt(
           AdaptationCongestionLevel, BackpressureDroppedSinceLastSample,
-          AllowBitrateRecovery, NowTick, NewTargetBitrate) then
+          AllowBitrateRecovery, NowTick, NewTargetBitrate, False) then
         begin
           FVideoEncodingPipeline.RequestTargetBitrate(NewTargetBitrate);
           if NewTargetBitrate > AdaptationStatistics.CurrentBitrateBitsPerSecond then
@@ -4426,13 +4443,14 @@ begin
             FVideoBackpressureSink.SetTargetBitrateBitsPerSecond(
               NewTargetBitrate);
           Log(llInfo, Format('Video bitrate adapted: %d -> %d bit/s ' +
-            '(network %s, receiver %s, sender %s, bitrate sender %s)',
+            '(network %s, receiver %s, sender %s, bitrate sender %s, bitrate network %s)',
             [AdaptationStatistics.CurrentBitrateBitsPerSecond,
             NewTargetBitrate,
             VideoCongestionLevelName(ChangeStatistics.CongestionLevel),
             VideoCongestionLevelName(ReceiverCongestionLevel),
             VideoCongestionLevelName(SenderCongestionLevel),
-            VideoCongestionLevelName(BitrateSenderCongestionLevel)]));
+            VideoCongestionLevelName(BitrateSenderCongestionLevel),
+            VideoCongestionLevelName(BitrateNetworkCongestionLevel)]));
           if Assigned(FVideoResolutionController) then
           begin
             ResolutionStatistics := FVideoResolutionController.Statistics;

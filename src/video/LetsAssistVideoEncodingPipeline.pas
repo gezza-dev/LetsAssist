@@ -9,6 +9,7 @@ uses
   LetsAssistCaptureIntf,
   LetsAssistCaptureWorker,
   LetsAssistTransportIntf,
+  LetsAssistTransportPressure,
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoFramePreparation,
   SysUtils;
@@ -117,6 +118,7 @@ type
   end;
 
   TVideoChangeStatistics = record
+    TransportPressure: TTransportPressureStatistics;
     DeliveryPending: Boolean;
     LastChangedTick: QWord;
     FramesForwarded: QWord;
@@ -177,7 +179,8 @@ type
       out ANewBitrateBitsPerSecond: Cardinal): Boolean; overload;
     function ObserveAt(ALevel: TVideoCongestionLevel;
       ADroppedFramesSinceLastSample: QWord; AAllowRecovery: Boolean;
-      ANowMilliseconds: QWord; out ANewBitrateBitsPerSecond: Cardinal): Boolean;
+      ANowMilliseconds: QWord; out ANewBitrateBitsPerSecond: Cardinal;
+      AAllowDropReduction: Boolean = True): Boolean;
     function Statistics: TVideoBitrateAdaptationStatistics;
   end;
 
@@ -225,6 +228,8 @@ type
     FQualityRefreshRemaining: Cardinal;
     FQualityRefreshDue, FQualityRefreshExpiry: QWord;
     FStaticRefreshReady: TVideoStaticRefreshReadyFunction;
+    FTransportPressure: TTransportPressureState;
+    FPressureTargetBitrate: Cardinal;
     FHasPreviousFrame: Boolean;
     { One owned CPU copy or one immutable GPU snapshot, shared by duplicate
       detection, deferred admission and explicit refresh. Only the capture
@@ -804,7 +809,7 @@ end;
 function TVideoBitrateAdaptationController.ObserveAt(
   ALevel: TVideoCongestionLevel; ADroppedFramesSinceLastSample: QWord;
   AAllowRecovery: Boolean; ANowMilliseconds: QWord;
-  out ANewBitrateBitsPerSecond: Cardinal): Boolean;
+  out ANewBitrateBitsPerSecond: Cardinal; AAllowDropReduction: Boolean): Boolean;
 var
   Candidate: Cardinal;
   Previous: Cardinal;
@@ -843,12 +848,13 @@ begin
   if ADroppedFramesSinceLastSample > 0 then
   begin
     FClearSamples := 0;
+    RecoverNow := False;
     Inc(FDropSamples);
-    { A single sizeable burst is actionable, while isolated one-frame drops
-      need two consecutive samples. The reconfiguration cooldown below keeps
-      either case from starting a bitrate oscillation. }
-    ReduceNow := ReduceNow or (ADroppedFramesSinceLastSample >= 4) or
-      (FDropSamples >= 2);
+    { Legacy callers may use drops as their only pressure signal. The live
+      session requires confirmed transport evidence instead, but drops must
+      still cancel recovery, including its sixth clear sample. }
+    ReduceNow := ReduceNow or (AAllowDropReduction and
+      ((ADroppedFramesSinceLastSample >= 4) or (FDropSamples >= 2)));
   end
   else
     FDropSamples := 0;
@@ -1115,6 +1121,7 @@ begin
       FActiveFrameIntervalMilliseconds;
     FCurrentPacingIntervalMilliseconds := FActiveFrameIntervalMilliseconds;
     FPreviousTransportStatisticsValid := False;
+    FTransportPressure := Default(TTransportPressureState);
     FSmoothedCompletionBytesPerSecond := 0;
     FCongestionCandidateLevel := vclClear;
     FCongestionCandidateSinceTick := 0;
@@ -1336,6 +1343,11 @@ begin
     FCongestionElevatedPendingBytes := Budget.ElevatedBytes;
     FCongestionSeverePendingBytes := Budget.SevereBytes;
     FStatistics.QueueBudget := Budget;
+    if FPressureTargetBitrate <> ABitrateBitsPerSecond then
+    begin
+      FPressureTargetBitrate := ABitrateBitsPerSecond;
+      FTransportPressure := Default(TTransportPressureState);
+    end;
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -1400,6 +1412,8 @@ begin
     EstimatedQueueDelayMilliseconds := 0;
     if Assigned(FTransportStatistics) then
     begin
+      ObserveTransportPressure(FTransportPressure, NowTick, PendingBytes,
+        TransportStatistics.CompletedBytes, FPressureTargetBitrate);
       if FPreviousTransportStatisticsValid and
         (TransportStatistics.TimestampMilliseconds >
         FPreviousTransportStatistics.TimestampMilliseconds) and
@@ -1556,6 +1570,7 @@ begin
   try
     Result := FStatistics;
     Result.QualityRefreshRemaining := FQualityRefreshRemaining;
+    Result.TransportPressure := FTransportPressure.Statistics;
     Result.DeliveryPending := FDeliveryPending or FForceNextFrame or
       FDeliveryInProgress;
     Result.LastChangedTick := FLastChangedTick;

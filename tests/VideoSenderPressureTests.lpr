@@ -64,9 +64,9 @@ begin
   State := Default(TSenderBitratePressureState); S := Sample(0,1,0,0,0);
   Check(ObserveSenderBitratePressure(State,S,0,5000,0,950)=vclSevere,'High CPU delayed');
   Check(State.Reason=sbprCpu,'CPU reason lost');
-  Check(ObserveSenderBitratePressure(State,S,0,10000,10,0)=vclSevere,'Large replacement burst delayed');
-  Check(State.Reason=sbprReplacements,'Replacement reason lost');
-  Check(ObserveSenderBitratePressure(State,S,0,15000,3,0)=vclElevated,'New replacements ignored');
+  Check(ObserveSenderBitratePressure(State,S,0,10000,10,0)=vclClear,'Replacements alone cut bitrate');
+  Check(LocalSenderCongestionLevel(S,0,10000,10,0)=vclSevere,'Replacement pacing lost');
+  Check(ObserveSenderBitratePressure(State,S,0,15000,3,0)=vclClear,'Small replacement burst cut bitrate');
   S.EncoderCallInProgress := True; S.EncoderCallStartedTick := 19000;
   Check(LocalSenderCongestionLevel(S,0,20000,0,0)=vclSevere,'Running raw pacing delay lost');
   Check(ObserveSenderBitratePressure(State,S,0,20000,0,0)=vclClear,'One second in-flight spike cut bitrate');

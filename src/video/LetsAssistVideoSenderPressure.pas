@@ -63,17 +63,11 @@ begin
   AState.LastCompletedCount := AStatistics.CumulativeFramesEncoded;
   AState.Reason := sbprClear;
   Result := vclClear;
-  { Independent current signals are never excused as startup/rebuild cost. }
+  { Critical CPU/running stalls remain independent safeguards. Replacements
+    are a pacing signal, not proof that lowering bitrate will help. }
   if ACpuPercentTenths >= 950 then Result := vclSevere
   else if ACpuPercentTenths >= 850 then Result := vclElevated;
   if Result <> vclClear then AState.Reason := sbprCpu;
-  if (AFramesReplacedSinceLastSample >= 10) or
-    ((AFramesReplacedSinceLastSample >= 3) and (Result = vclClear)) then
-  begin
-    if AFramesReplacedSinceLastSample >= 10 then Result := vclSevere
-    else Result := vclElevated;
-    AState.Reason := sbprReplacements;
-  end;
   if AStatistics.EncoderCallInProgress and
     (AStatistics.EncoderCallStartedTick > 0) and
     (ANowTick >= AStatistics.EncoderCallStartedTick) and

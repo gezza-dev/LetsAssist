@@ -3,6 +3,14 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
+$transportPressureTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoTransportPressureTests.exe'
+if (-not (Test-Path -LiteralPath $transportPressureTestExecutable -PathType Leaf)) {
+    throw "Transport pressure test executable not found: $transportPressureTestExecutable"
+}
+& $transportPressureTestExecutable
+if ($LASTEXITCODE -ne 0) {
+    throw 'Transport bitrate pressure tests failed.'
+}
 $asyncOutputTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoAsyncOutputTests.exe'
 $senderPressureTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoSenderPressureTests.exe'
 $refinementTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoRefinementQualityTests.exe'
