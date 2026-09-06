@@ -177,6 +177,8 @@ type
     FMaximumBitrateBitsPerSecond: Cardinal;
     FReductions: QWord;
     FRecoveries: QWord;
+    function StartupTarget(const APressure: TTransportPressureStatistics;
+      ANow, AStartTick: QWord): Cardinal;
   public
     constructor Create(AMaximumBitrateBitsPerSecond: Cardinal;
       AMinimumBitrateBitsPerSecond: Cardinal = 0;
@@ -195,6 +197,10 @@ type
       AStaticRecovery: Boolean = False): Boolean;
     function TryStartupConvergence(const APressure: TTransportPressureStatistics;
       ANow, AStartTick: QWord; out ANewBitrateBitsPerSecond: Cardinal): Boolean;
+    function ObserveSessionAt(ALevel: TVideoCongestionLevel;
+      ADroppedFrames: QWord; AAllowRecovery: Boolean; ANow, AStartTick: QWord;
+      const APressure: TTransportPressureStatistics; AStaticRecovery: Boolean;
+      out ANewBitrateBitsPerSecond: Cardinal): Boolean;
     function Statistics: TVideoBitrateAdaptationStatistics;
   end;
 
@@ -969,13 +975,11 @@ begin
   Result := ANewBitrateBitsPerSecond <> Previous;
 end;
 
-function TVideoBitrateAdaptationController.TryStartupConvergence(
-  const APressure: TTransportPressureStatistics; ANow, AStartTick: QWord;
-  out ANewBitrateBitsPerSecond: Cardinal): Boolean;
+function TVideoBitrateAdaptationController.StartupTarget(
+  const APressure: TTransportPressureStatistics; ANow, AStartTick: QWord): Cardinal;
 var Candidate, Ordinary: Cardinal;
 begin
-  Result := False;
-  ANewBitrateBitsPerSecond := FCurrentBitrateBitsPerSecond;
+  Result := 0;
   { This faster observation path must never collect recovery/drop samples or
     spend its one-shot allowance after startup or after an idle recovery. }
   if (AStartTick = 0) or (ANow < AStartTick) or
@@ -989,8 +993,33 @@ begin
   Ordinary := FCurrentBitrateBitsPerSecond - FCurrentBitrateBitsPerSecond div 4;
   if Ordinary < FMinimumBitrateBitsPerSecond then Ordinary := FMinimumBitrateBitsPerSecond;
   if Candidate >= Ordinary then Exit;
+  Result := Candidate;
+end;
+
+function TVideoBitrateAdaptationController.TryStartupConvergence(
+  const APressure: TTransportPressureStatistics; ANow, AStartTick: QWord;
+  out ANewBitrateBitsPerSecond: Cardinal): Boolean;
+var Candidate: Cardinal;
+begin
+  Result := False;
+  ANewBitrateBitsPerSecond := FCurrentBitrateBitsPerSecond;
+  Candidate := StartupTarget(APressure, ANow, AStartTick);
+  if Candidate = 0 then Exit;
   Result := ObserveAt(vclSevere, 0, False, ANow, ANewBitrateBitsPerSecond,
     False, Candidate);
+end;
+
+function TVideoBitrateAdaptationController.ObserveSessionAt(
+  ALevel: TVideoCongestionLevel; ADroppedFrames: QWord; AAllowRecovery: Boolean;
+  ANow, AStartTick: QWord; const APressure: TTransportPressureStatistics;
+  AStaticRecovery: Boolean; out ANewBitrateBitsPerSecond: Cardinal): Boolean;
+var Candidate: Cardinal;
+begin
+  { Both schedules consult the same eligibility policy before any queue reset.
+    One observation preserves cooldown/drop/recovery accounting exactly once. }
+  Candidate := StartupTarget(APressure, ANow, AStartTick);
+  Result := ObserveAt(ALevel, ADroppedFrames, AAllowRecovery, ANow,
+    ANewBitrateBitsPerSecond, False, Candidate, AStaticRecovery);
 end;
 
 function TVideoBitrateAdaptationController.Statistics:

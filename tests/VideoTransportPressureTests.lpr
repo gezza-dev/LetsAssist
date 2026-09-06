@@ -424,6 +424,65 @@ begin
   Check((FastRate=8000000) and (FastCuts=0),'Fast LAN simulation reduced quality');
 end;
 
+procedure CheckStartupPriority;
+var Probe: TFixture; Output, FilterRef: ICaptureFrameSink;
+  Filter: TDesktopChangeVideoFrameSink; C: TVideoBitrateAdaptationController;
+  P: TTransportPressureStatistics; Rate: Cardinal; I, Order: Integer;
+begin
+  for Order:=0 to 1 do
+  begin
+    Probe:=TFixture.Create; Output:=Probe;
+    Filter:=TDesktopChangeVideoFrameSink.Create(Output,0,24,10,1000,nil,
+      64000,160000,300000,@Probe.ReadTransport);
+    FilterRef:=Filter;
+    C:=TVideoBitrateAdaptationController.Create(8000000);
+    try
+      Filter.SetTargetBitrateBitsPerSecond(8000000); Filter.CaptureStarted;
+      for I:=0 to 20 do
+      begin
+        Probe.Transport.TimestampMilliseconds:=9000+I*100;
+        Probe.Transport.PendingBytes:=300000;
+        Probe.Transport.CompletedBytes:=I*41466;
+        Filter.RecommendedFrameIntervalMilliseconds;
+      end;
+      P:=Filter.Statistics.TransportPressure;
+      Check(P.ConvergenceWindows=2,'Offset fixture did not create real sink evidence');
+      if Order=0 then
+        Check(C.ObserveSessionAt(vclSevere,3,False,11000,1000,P,False,Rate),
+          'Ordinary deadline missed startup priority')
+      else
+        Check(C.TryStartupConvergence(P,11000,1000,Rate),'Flow deadline missed startup');
+      Check(Rate=3900000,'Offset startup used ordinary six-Mbit target');
+      Filter.SetTargetBitrateBitsPerSecond(Rate);
+      P:=Filter.Statistics.TransportPressure;
+      Check(P.ConvergenceWindows=0,'Real sink target change did not reset evidence');
+      if Order=0 then
+        Check(not C.TryStartupConvergence(P,11024,1000,Rate),'Following flow double-cut')
+      else
+        Check(not C.ObserveSessionAt(vclSevere,3,False,11024,1000,P,False,Rate),
+          'Following ordinary deadline double-cut');
+      Check((Rate=3900000) and (C.Statistics.Reductions=1) and
+        (C.Statistics.InitialConvergenceReductions=1),'Offset schedules counted two changes');
+      Check(C.ObserveSessionAt(vclSevere,0,False,16000,1000,P,False,Rate) and
+        (Rate=2925000),'Subsequent ordinary protection lost');
+    finally C.Free; Filter.CaptureStopping; FilterRef:=nil; Output:=nil; end;
+  end;
+  C:=TVideoBitrateAdaptationController.Create(8000000);
+  try
+    P:=Default(TTransportPressureStatistics);
+    P.ObservedTick:=62000; P.WindowTick:=62000; P.Reason:=tprSustained;
+    P.ConvergenceWindows:=2; P.ConvergenceCompletionBitsPerSecond:=3317304;
+    Check(C.ObserveSessionAt(vclSevere,0,False,62000,1000,P,False,Rate) and
+      (Rate=6000000),'Ordinary route bypassed startup expiry');
+    Check(C.Statistics.InitialConvergenceReductions=0,'Expired startup counted');
+    P.ObservedTick:=63000; P.WindowTick:=63000;
+    Check(not C.ObserveSessionAt(vclSevere,0,False,63000,1000,P,False,Rate),
+      'Ordinary route bypassed cooldown');
+    Check(C.Statistics.CooldownSuppressions=1,'One observation counted cooldown twice');
+  finally C.Free; end;
+  WriteLn('Startup priority: offset deadlines in both orders, real sink reset, expiry, single observation: OK');
+end;
+
 procedure CheckAdaptiveStartup;
 var C: TVideoBitrateAdaptationController; S: TTransportPressureState;
   Rate: Cardinal; I: Integer; Completed: QWord;
@@ -556,6 +615,7 @@ begin
 end;
 
 begin
+  CheckStartupPriority;
   CheckAdaptiveStartup;
   CheckMotionQualityMemory;
   CheckInitialConvergenceEvidence;

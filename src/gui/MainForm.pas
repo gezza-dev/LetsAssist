@@ -4438,19 +4438,29 @@ begin
       if Assigned(FVideoBitrateController) then
       begin
         AdaptationStatistics := FVideoBitrateController.Statistics;
-        { The one-second startup path owns fast convergence. This path
-          retains ordinary reductions and the existing recovery cadence. }
+        { Consult startup eligibility here too: the five-second deadline can
+          precede the next flow tick while paired evidence is available. }
         Log(llInfo, Format('Video initial bitrate convergence: '
           + 'paired completion %d bit/s, qualifying windows %d, fast reductions %d',
           [ChangeStatistics.TransportPressure.ConvergenceCompletionBitsPerSecond,
           ChangeStatistics.TransportPressure.ConvergenceWindows,
           AdaptationStatistics.InitialConvergenceReductions]));
-        if FVideoBitrateController.ObserveAt(
+        if FVideoBitrateController.ObserveSessionAt(
           AdaptationCongestionLevel, BackpressureDroppedSinceLastSample,
-          AllowBitrateRecovery, NowTick, NewTargetBitrate, False,
-          0, SenderActivity.Idle and AllowStaticRecovery) then
+          AllowBitrateRecovery, NowTick, FVideoStartTick,
+          ChangeStatistics.TransportPressure, SenderActivity.Idle and AllowStaticRecovery,
+          NewTargetBitrate) then
         begin
           FVideoEncodingPipeline.RequestTargetBitrate(NewTargetBitrate);
+          if FVideoBitrateController.Statistics.InitialConvergenceReductions >
+            AdaptationStatistics.InitialConvergenceReductions then
+            Log(llInfo, Format('Adaptive video startup: %d -> %d bit/s, '
+              + 'elapsed %d ms, paired completion %d bit/s, qualifying windows %d; '
+              + 'priority over ordinary reduction',
+              [AdaptationStatistics.CurrentBitrateBitsPerSecond, NewTargetBitrate,
+              NowTick - FVideoStartTick,
+              ChangeStatistics.TransportPressure.ConvergenceCompletionBitsPerSecond,
+              ChangeStatistics.TransportPressure.ConvergenceWindows]));
           if NewTargetBitrate > AdaptationStatistics.CurrentBitrateBitsPerSecond then
           begin
             ConsumeStaticVideoRecovery(FVideoStaticRecoveryState);
