@@ -109,6 +109,7 @@ if ($LASTEXITCODE -ne 0) {
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
     "-FU$unitRoot" `
     "-FE$binaryRoot" `
+    "-Fu$(Join-Path $projectRoot 'src\common')" `
     (Join-Path $projectRoot 'tests\WindowsOverlayTests.lpr')
 if ($LASTEXITCODE -ne 0) {
     throw 'WindowsOverlayTests build failed.'

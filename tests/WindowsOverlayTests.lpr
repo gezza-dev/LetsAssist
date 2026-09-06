@@ -2,15 +2,25 @@ program WindowsOverlayTests;
 
 {$mode objfpc}{$H+}
 
-uses SysUtils, Types, Windows, LetsAssistCaptureIntf,
+uses SysUtils, Types, Windows, LetsAssistCaptureIntf, LetsAssistLog,
   LetsAssistCursorProtocol, WindowsSessionIndicator, WindowsRemoteCursorOverlay;
 
 type
+  TDiagnosticLogger = class(TObject, ILogger)
+  public
+    PowerEvents: Integer;
+    procedure Log(ALevel: TLogLevel; const AMessage: string);
+  end;
   TObservation = record
     OriginalProc: Pointer;
     Positions, Paints, Captions: Integer;
   end;
   PObservation = ^TObservation;
+
+procedure TDiagnosticLogger.Log(ALevel: TLogLevel; const AMessage: string);
+begin
+  if Pos('session display state ', AMessage) > 0 then Inc(PowerEvents);
+end;
 
 function NativeSetProcessDpiAwarenessContext(AContext: Pointer): BOOL; stdcall;
   external 'user32.dll' name 'SetProcessDpiAwarenessContext';
@@ -299,11 +309,44 @@ begin
   WriteLn('30 indicator lifetimes with font replacement: no GDI leak: OK');
 end;
 
+procedure CheckDisplayNotifications;
+var
+  Logger: TDiagnosticLogger;
+  Indicator: TWindowsSessionIndicator;
+  Setting: packed record
+    Guid: TGUID;
+    DataLength, State: DWORD;
+  end;
+begin
+  Logger := TDiagnosticLogger.Create;
+  Indicator := TWindowsSessionIndicator.Create(Logger);
+  try
+    Setting.Guid := StringToGUID('{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}');
+    Setting.DataLength := 4;
+    Setting.State := 1;
+    SendMessage(Indicator.Handle, WM_POWERBROADCAST, $8013, LPARAM(@Setting));
+    Setting.State := 0;
+    SendMessage(Indicator.Handle, WM_POWERBROADCAST, $8013, LPARAM(@Setting));
+    Check(Logger.PowerEvents = 2, 'Display state transition was not logged');
+    SendMessage(Indicator.Handle, WM_POWERBROADCAST, $8013, LPARAM(@Setting));
+    Setting.State := 2;
+    Setting.DataLength := 0;
+    SendMessage(Indicator.Handle, WM_POWERBROADCAST, $8013, LPARAM(@Setting));
+    Check(Logger.PowerEvents = 2, 'Duplicate or malformed power notice was logged');
+    Check(not Indicator.Visible, 'Diagnostic notification changed overlay visibility');
+  finally
+    Indicator.Free;
+    Logger.Free;
+  end;
+  WriteLn('Synthetic display power changes: logged once, malformed ignored, no visibility change: OK');
+end;
+
 begin
   Check(NativeSetProcessDpiAwarenessContext(Pointer(PtrInt(-4))),
     'Could not enable per-monitor V2 DPI awareness in native tests');
   CheckLayoutAndPixels;
   CheckNativeOverlays;
   CheckResourceLifetime;
+  CheckDisplayNotifications;
   WriteLn('LetsAssist native overlay tests: OK');
 end.

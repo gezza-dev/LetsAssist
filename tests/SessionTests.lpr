@@ -20,7 +20,7 @@ uses
 type
   TByteArrayList = array of TBytes;
 
-  TMockTransport = class(TObject, ILetsAssistTransport)
+  TMockTransport = class(TObject, ILetsAssistTransport, ILetsAssistDiagnosticTransport)
   private
     FChannelBindingByte: Byte;
     FCapabilityXorMask: Byte;
@@ -32,6 +32,11 @@ type
     FState: TTransportState;
     FStopped: Boolean;
   public
+    DiagnosticBlocked: Boolean;
+    DiagnosticAccepted: Integer;
+    function CanSendDiagnostic: Boolean;
+    function TrySendDiagnostic(const AData: TBytes): Boolean;
+    function ControlSendStatistics: TControlTransportStatistics;
     procedure SetObserver(AObserver: ILetsAssistTransportObserver);
     procedure StartListener(APort: Word);
     procedure Connect(const AHost: string; APort: Word);
@@ -169,6 +174,26 @@ begin
   finally
     Throttle.Free;
   end;
+end;
+
+function TMockTransport.CanSendDiagnostic: Boolean;
+begin
+  Result := not DiagnosticBlocked;
+end;
+
+function TMockTransport.TrySendDiagnostic(const AData: TBytes): Boolean;
+begin
+  Result := not DiagnosticBlocked;
+  if Result then
+  begin
+    Inc(DiagnosticAccepted);
+    Send(AData);
+  end;
+end;
+
+function TMockTransport.ControlSendStatistics: TControlTransportStatistics;
+begin
+  Result := Default(TControlTransportStatistics);
 end;
 
 procedure TMockTransport.SetObserver(AObserver: ILetsAssistTransportObserver);
@@ -563,9 +588,9 @@ begin
   InputInjector := TMockInputInjector.Create;
   InputInjectorInterface := InputInjector;
   ServerSession := TSessionController.Create(ServerTransport, Logger,
-    'receiver', Crypto, ServerVideo, InputInjectorInterface);
+    'receiver', Crypto, ServerVideo, InputInjectorInterface, ServerTransport);
   ClientSession := TSessionController.Create(ClientTransport, Logger,
-    'assistant', Crypto, ClientVideo);
+    'assistant', Crypto, ClientVideo, nil, ClientTransport);
   try
     ServerSession.SetObserver(ServerObserver);
     ClientSession.SetObserver(ClientObserver);
@@ -824,8 +849,22 @@ begin
     Check(ClientObserver.LastMessageDetail = '84',
       'Observed PONG nonce mismatch');
 
+    ServerTransport.DiagnosticBlocked := True;
+    Check(not ServerSession.CanSendLogLines, 'Congested diagnostic path advertised room');
+    Check(not ServerSession.SendLogLines('deferred diagnostic'),
+      'Congested diagnostic data entered the transport');
+    ClientSession.Ping(86);
+    Check(ClientObserver.LastMessageDetail = '86',
+      'Diagnostic congestion blocked essential PING/PONG');
+    ServerTransport.DiagnosticBlocked := False;
+    Check(ServerSession.CanSendLogLines and ServerSession.SendLogLines('resumed diagnostic'),
+      'Drained transport did not resume diagnostic delivery');
+
     ServerTransport.DropPong := True;
     ClientSession.Ping(85);
+    Check(not ClientSession.CanSendLogLines and
+      not ClientSession.SendLogLines('must not queue ahead of heartbeat'),
+      'Pending heartbeat admitted a diagnostic batch');
     Check(ClientSession.CheckHeartbeatTimeout(High(QWord)),
       'Missing PONG did not trigger the heartbeat timeout');
     Check(ClientTransport.Disconnected,

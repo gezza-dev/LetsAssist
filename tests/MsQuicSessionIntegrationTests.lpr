@@ -365,6 +365,7 @@ begin
   if FFailed then
     raise Exception.Create('Session failed while waiting for PONG: ' +
       FFailureDetail);
+  ResetEvent(FPongEvent);
 end;
 
 procedure TTestSessionObserver.WaitDisconnected;
@@ -489,6 +490,7 @@ var
   VideoTransportStatistics: TVideoTransportSendStatistics;
   WaitStarted: QWord;
   Throttled: Boolean;
+  ProxyPort: Integer;
 begin
   ServerLogger := TConsoleLogger.Create;
   ClientLogger := TConsoleLogger.Create;
@@ -516,9 +518,9 @@ begin
       AClientLibraryName);
     ServerSession := TSessionController.Create(ServerTransport,
       ServerLogger, 'integration-server', Crypto, ServerTransport,
-      InputInjectorInterface);
+      InputInjectorInterface, ServerTransport);
     ClientSession := TSessionController.Create(ClientTransport,
-      ClientLogger, 'integration-client', Crypto, ClientTransport);
+      ClientLogger, 'integration-client', Crypto, ClientTransport, nil, ClientTransport);
     ServerSession.SetObserver(ServerObserver);
     ClientSession.SetObserver(ClientObserver);
 
@@ -532,7 +534,9 @@ begin
       password at all and stops once the receiver has identified itself. Only
       then is the secret handed over, which is what a human would be doing at
       this point. }
-    ClientSession.Connect(AHost, APort);
+    ProxyPort := StrToIntDef(SysUtils.GetEnvironmentVariable('LETSASSIST_TEST_PROXY_PORT'), 0);
+    if ProxyPort > 0 then ClientSession.Connect(AHost, ProxyPort)
+    else ClientSession.Connect(AHost, APort);
     ClientObserver.WaitAwaitingPassword('client');
     if not ClientSession.AwaitingTemporaryPassword then
       raise Exception.Create('The assistant reached the password state ' +
@@ -635,6 +639,7 @@ begin
     WriteLn('Permission-gated QUIC remote input: OK');
 
     SetLength(VideoData, 256 * 1024);
+    if ProxyPort > 0 then SetLength(VideoData, 16 * 1024);
     for VideoIndex := 0 to High(VideoData) do
       VideoData[VideoIndex] := Byte((VideoIndex * 31 + 7) and $FF);
     ClientSession.SetVideoObserver(ClientVideoPipeline);
@@ -669,6 +674,21 @@ begin
     VideoEndPacket.Codec := vcH264;
     VideoEndPacket.Flags := [vpfEndOfStream];
     VideoFramer.ConsumePacket(VideoEndPacket);
+    if ProxyPort > 0 then
+    begin
+      if ServerSession.PendingVideoBytes <= 16384 then
+        raise Exception.Create('Constrained-link probe did not establish a video backlog');
+      if ServerSession.CanSendLogLines or ServerSession.SendLogLines('must defer during backlog') then
+        raise Exception.Create('Video backlog admitted diagnostic traffic');
+      WaitStarted := GetTickCount64;
+      ClientSession.Ping(TEST_NONCE);
+      ServerSession.Ping(TEST_NONCE);
+      ClientObserver.WaitPong;
+      ServerObserver.WaitPong;
+      WriteLn('Bidirectional heartbeat under video backlog: ',
+        GetTickCount64 - WaitStarted, ' ms; pending video ',
+        ServerSession.PendingVideoBytes, ' bytes');
+    end;
     WaitStarted := GetTickCount64;
     while (ServerSession.PendingVideoBytes <> 0) and
       (GetTickCount64 - WaitStarted < TEST_TIMEOUT_MS) do
@@ -699,6 +719,31 @@ begin
     ClientSession.Ping(TEST_NONCE);
     ClientObserver.WaitPong;
     WriteLn('PING and PONG: OK');
+
+    if not ServerTransport.ControlSendStatistics.PriorityApplied or
+      not ClientTransport.ControlSendStatistics.PriorityApplied then
+      raise Exception.Create('Essential control priority was not applied on both peers');
+    if ServerSession.SendLogLines(UTF8String(StringOfChar('x', 2048))) then
+      raise Exception.Create('Oversized diagnostic frame was admitted');
+    WaitStarted := GetTickCount64;
+    while not ServerSession.SendLogLines('bounded diagnostic integration probe') do
+    begin
+      if GetTickCount64 - WaitStarted > TEST_TIMEOUT_MS then
+        raise Exception.Create('Diagnostics never resumed after draining');
+      Sleep(1);
+    end;
+    WaitStarted := GetTickCount64;
+    while ServerTransport.ControlSendStatistics.PendingSends <> 0 do
+    begin
+      if GetTickCount64 - WaitStarted > TEST_TIMEOUT_MS then
+        raise Exception.Create('Control sends failed to complete');
+      Sleep(1);
+    end;
+    if (ServerTransport.ControlSendStatistics.PendingBytes <> 0) or
+      (ServerTransport.ControlSendStatistics.CompletedBytes = 0) or
+      (ServerTransport.ControlSendStatistics.FailedSends <> 0) then
+      raise Exception.Create('Control completion accounting is invalid');
+    WriteLn('Control priority, bounded diagnostics and completion accounting: OK');
 
     ServerSession.Disconnect('receiver integration test complete');
     ClientObserver.WaitDisconnected;

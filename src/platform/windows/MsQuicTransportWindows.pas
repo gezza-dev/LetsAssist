@@ -19,7 +19,7 @@ uses
 
 type
   TMsQuicTransportWindows = class(TObject, ILetsAssistTransport,
-    ILetsAssistVideoTransport)
+    ILetsAssistVideoTransport, ILetsAssistDiagnosticTransport)
   private
     FAlpn: TQuicBuffer;
     FAlpnText: AnsiString;
@@ -35,6 +35,7 @@ type
     FLogger: ILogger;
     FObserver: ILetsAssistTransportObserver;
     FPendingSendCount: Integer;
+    FControlStatistics: TControlTransportStatistics;
     FPendingVideoBytes: QWord;
     FPendingVideoSendCount: Integer;
     FVideoCompletedBytes: QWord;
@@ -77,7 +78,9 @@ type
     procedure NotifyData(const AData: TBytes);
     procedure NotifyVideoClosed;
     procedure NotifyVideoData(const AData: TBytes);
-    procedure SendInternal(const AData: TBytes; AFinal: Boolean);
+    function SendInternal(const AData: TBytes; AFinal: Boolean;
+      ADiagnostic: Boolean = False): Boolean;
+    procedure SetControlPriority(AStream: HQUIC);
     procedure SetState(AState: TTransportState; const ADetail: string);
   public
     { Records a fault that escaped an MsQuic event handler. Public because the
@@ -94,6 +97,9 @@ type
     procedure Connect(const AHost: string; APort: Word);
     procedure Send(const AData: TBytes);
     procedure SendFinal(const AData: TBytes);
+    function CanSendDiagnostic: Boolean;
+    function TrySendDiagnostic(const AData: TBytes): Boolean;
+    function ControlSendStatistics: TControlTransportStatistics;
     procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
     procedure OpenVideoSend;
     procedure SendVideo(const AData: TBytes);
@@ -127,6 +133,7 @@ type
   TSendContext = record
     Buffer: TQuicBuffer;
     Data: TBytes;
+    SubmittedTick: QWord;
   end;
 
 function FingerprintBytes(const AFingerprint: string): TBytes;
@@ -628,6 +635,7 @@ begin
           SetState(tsFailed, Format('StreamOpen failed: 0x%.8x', [Result]))
         else
         begin
+          SetControlPriority(FStream);
           FStreamStarted := False;
           SetState(tsConnected,
             'QUIC/TLS connected; certificate awaiting OPAQUE binding');
@@ -653,6 +661,7 @@ begin
         FStreamStarted := True;
         FWaitingForPeerStream := False;
         FApi^.SetCallbackHandler(FStream, Pointer(@StreamCallback), Self);
+        SetControlPriority(FStream);
         SetState(tsConnected, 'QUIC/TLS peer connected');
       end
       else
@@ -1083,16 +1092,31 @@ begin
     QUIC_STREAM_EVENT_SEND_COMPLETE:
       begin
         SendContext := PSendContext(PPointer(PByte(AEvent) + 16)^);
-        if Assigned(SendContext) then
-          Dispose(SendContext);
         RequestShutdown := False;
         EnterCriticalSection(FLock);
         try
           if FPendingSendCount > 0 then
             Dec(FPendingSendCount);
+          if Assigned(SendContext) then
+          begin
+            Dec(FControlStatistics.PendingBytes, Length(SendContext^.Data));
+            if AEvent^.SendComplete.Canceled <> 0 then
+              Inc(FControlStatistics.CanceledSends)
+            else
+            begin
+              Inc(FControlStatistics.CompletedBytes, Length(SendContext^.Data));
+              FControlStatistics.LastCompletionTick := GetTickCount64;
+              if GetTickCount64 - SendContext^.SubmittedTick >
+                FControlStatistics.MaximumSendAgeMilliseconds then
+                FControlStatistics.MaximumSendAgeMilliseconds :=
+                  GetTickCount64 - SendContext^.SubmittedTick;
+            end;
+          end;
+          if FPendingSendCount = 0 then FControlStatistics.BusySinceTick := 0;
         finally
           LeaveCriticalSection(FLock);
         end;
+        if Assigned(SendContext) then Dispose(SendContext);
       end;
     QUIC_STREAM_EVENT_PEER_SEND_SHUTDOWN:
       begin
@@ -1129,21 +1153,44 @@ begin
   SendInternal(AData, True);
 end;
 
-procedure TMsQuicTransportWindows.SendInternal(const AData: TBytes;
-  AFinal: Boolean);
+function TMsQuicTransportWindows.SendInternal(const AData: TBytes;
+  AFinal: Boolean; ADiagnostic: Boolean): Boolean;
 var
   Flags: cuint32;
   SendContext: PSendContext;
   Status: TQuicStatus;
   Stream: HQUIC;
 begin
+  Result := False;
   if Length(AData) = 0 then
     Exit;
+  if ADiagnostic and (Length(AData) > MAX_DIAGNOSTIC_FRAME_BYTES) then Exit;
+  New(SendContext);
+  try
+    SendContext^.Data := Copy(AData);
+  except
+    Dispose(SendContext);
+    raise;
+  end;
+  SendContext^.Buffer.Length := Length(AData);
+  SendContext^.Buffer.Buffer := @SendContext^.Data[0];
+  SendContext^.SubmittedTick := GetTickCount64;
   EnterCriticalSection(FLock);
   try
+    if ADiagnostic and (FDisconnectRequested or not Assigned(FStream) or
+      (FState <> tsConnected) or (FPendingSendCount <> 0) or
+      (FPendingVideoBytes > DIAGNOSTIC_VIDEO_PENDING_LIMIT)) then
+    begin
+      Inc(FControlStatistics.DiagnosticDeferrals);
+      Dispose(SendContext);
+      Exit;
+    end;
     Stream := FStream;
     if not Assigned(Stream) then
+    begin
+      Dispose(SendContext);
       raise EMsQuic.Create('The QUIC stream is not ready');
+    end;
     if FStreamStarted then
       Flags := QUIC_SEND_FLAG_NONE
     else
@@ -1156,15 +1203,17 @@ begin
       Flags := Flags or QUIC_SEND_FLAG_FIN;
       FDisconnectRequested := True;
     end;
+    if FPendingSendCount = 0 then
+      FControlStatistics.BusySinceTick := SendContext^.SubmittedTick;
     Inc(FPendingSendCount);
+    Inc(FControlStatistics.PendingBytes, Length(AData));
+    Inc(FControlStatistics.SubmittedBytes, Length(AData));
+    if FControlStatistics.PendingBytes > FControlStatistics.MaximumPendingBytes then
+      FControlStatistics.MaximumPendingBytes := FControlStatistics.PendingBytes;
   finally
     LeaveCriticalSection(FLock);
   end;
 
-  New(SendContext);
-  SendContext^.Data := Copy(AData);
-  SendContext^.Buffer.Length := Length(SendContext^.Data);
-  SendContext^.Buffer.Buffer := @SendContext^.Data[0];
   Status := FApi^.StreamSend(Stream, @SendContext^.Buffer, 1, Flags,
     SendContext);
   if QuicFailed(Status) then
@@ -1172,6 +1221,9 @@ begin
     EnterCriticalSection(FLock);
     try
       Dec(FPendingSendCount);
+      Dec(FControlStatistics.PendingBytes, Length(AData));
+      Inc(FControlStatistics.FailedSends);
+      if FPendingSendCount = 0 then FControlStatistics.BusySinceTick := 0;
     finally
       LeaveCriticalSection(FLock);
     end;
@@ -1186,6 +1238,54 @@ begin
         'Stream closed while sending: 0x%.8x', [Status]);
     SetState(tsFailed, Format('StreamSend failed: 0x%.8x', [Status]));
     raise EMsQuic.CreateFmt('StreamSend failed: 0x%.8x', [Status]);
+  end;
+  Result := True;
+end;
+
+procedure TMsQuicTransportWindows.SetControlPriority(AStream: HQUIC);
+var
+  Priority: Word;
+  Status: TQuicStatus;
+begin
+  Priority := $FFFF;
+  Status := FApi^.SetParam(AStream, QUIC_PARAM_STREAM_PRIORITY, SizeOf(Priority), @Priority);
+  EnterCriticalSection(FLock);
+  try
+    FControlStatistics.PriorityApplied := not QuicFailed(Status);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if Assigned(FLogger) then
+    FLogger.Log(llInfo, Format('QUIC control priority: 65535, applied %s, status 0x%.8x',
+      [BoolToStr(not QuicFailed(Status), True), Status]));
+end;
+
+function TMsQuicTransportWindows.CanSendDiagnostic: Boolean;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := Assigned(FStream) and (FState = tsConnected) and
+      not FDisconnectRequested and (FPendingSendCount = 0) and
+      (FPendingVideoBytes <= DIAGNOSTIC_VIDEO_PENDING_LIMIT);
+    if not Result then Inc(FControlStatistics.DiagnosticDeferrals);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+function TMsQuicTransportWindows.TrySendDiagnostic(const AData: TBytes): Boolean;
+begin
+  Result := SendInternal(AData, False, True);
+end;
+
+function TMsQuicTransportWindows.ControlSendStatistics: TControlTransportStatistics;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FControlStatistics;
+    Result.PendingSends := FPendingSendCount;
+  finally
+    LeaveCriticalSection(FLock);
   end;
 end;
 
@@ -1240,6 +1340,7 @@ begin
   FWaitingForPeerStream := False;
   FDisconnectRequested := False;
   FPendingSendCount := 0;
+  FControlStatistics := Default(TControlTransportStatistics);
   FPendingVideoBytes := 0;
   FPendingVideoSendCount := 0;
   FVideoObserver := nil;

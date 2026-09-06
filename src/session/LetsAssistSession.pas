@@ -70,6 +70,7 @@ type
     FInputInjector: IRemoteInputInjector;
     FInputSequenceValidator: TInputSequenceValidator;
     FHeartbeat: THeartbeatTracker;
+    FHeartbeatSentTick: QWord;
     FLocalCapabilities: TSessionCapabilities;
     FLocalVideoReceiveReady: Boolean;
     FLocalNonce: TBytes;
@@ -95,6 +96,7 @@ type
     FAwaitingTemporaryPassword: Boolean;
     FTemporaryPassword: TBytes;
     FTransport: ILetsAssistTransport;
+    FDiagnosticTransport: ILetsAssistDiagnosticTransport;
     FVideoTransport: ILetsAssistVideoTransport;
     procedure AuthenticationFailed(const ADetail: string);
     function CodeBytes(const ACode: string): TBytes;
@@ -114,7 +116,8 @@ type
     constructor Create(ATransport: ILetsAssistTransport; ALogger: ILogger;
       const ALocalName: UTF8String; ACrypto: TOpaqueCryptoLibrary;
       AVideoTransport: ILetsAssistVideoTransport = nil;
-      AInputInjector: IRemoteInputInjector = nil);
+      AInputInjector: IRemoteInputInjector = nil;
+      ADiagnosticTransport: ILetsAssistDiagnosticTransport = nil);
     destructor Destroy; override;
     procedure SetObserver(AObserver: ILetsAssistSessionObserver);
     procedure Listen(APort: Word; const ATemporaryPassword: string);
@@ -140,6 +143,7 @@ type
       went; never raises, because it is driven by a timer and a diagnostic
       must not be able to spoil the session it is describing. }
     function SendLogLines(const ALines: UTF8String): Boolean;
+    function CanSendLogLines: Boolean;
     procedure SendRemoteCursorState(const AState: TRemoteCursorState);
     procedure SendVideoReceiverFeedback(
       const AFeedback: TVideoReceiverFeedback);
@@ -209,12 +213,14 @@ implementation
 constructor TSessionController.Create(ATransport: ILetsAssistTransport;
   ALogger: ILogger; const ALocalName: UTF8String;
   ACrypto: TOpaqueCryptoLibrary; AVideoTransport: ILetsAssistVideoTransport;
-  AInputInjector: IRemoteInputInjector);
+  AInputInjector: IRemoteInputInjector;
+  ADiagnosticTransport: ILetsAssistDiagnosticTransport);
 begin
   inherited Create;
   if not Assigned(ATransport) then
     raise EArgumentNilException.Create('Transport is required');
   FTransport := ATransport;
+  FDiagnosticTransport := ADiagnosticTransport;
   FVideoTransport := AVideoTransport;
   FInputInjector := AInputInjector;
   if not Assigned(ACrypto) then
@@ -674,6 +680,9 @@ begin
     raise Exception.Create('The session is not ready');
   if not FHeartbeat.StartPing(ANonce, GetTickCount64) then
     Exit;
+  FHeartbeatSentTick := GetTickCount64;
+  if Assigned(FLogger) then
+    FLogger.Log(llInfo, Format('Heartbeat tx ping: nonce %d, deadline in 15000 ms', [ANonce]));
   NotifyMessage(mtPing, UIntToStr(ANonce));
   FTransport.Send(EncodeNonceMessage(mtPing, ANonce));
 end;
@@ -846,6 +855,11 @@ begin
   if not (FState in [ssReady, ssDisconnecting]) or (Length(ALines) = 0) then
     Exit;
   try
+    if Assigned(FDiagnosticTransport) then
+    begin
+      if FHeartbeat.Pending then Exit;
+      Exit(FDiagnosticTransport.TrySendDiagnostic(EncodeLogLines(ALines)));
+    end;
     FTransport.Send(EncodeLogLines(ALines));
     Result := True;
   except
@@ -854,6 +868,13 @@ begin
         be logged, queued, and sent - or fail to be, and be logged again. }
       Result := False;
   end;
+end;
+
+function TSessionController.CanSendLogLines: Boolean;
+begin
+  Result := (FState = ssReady) and not FHeartbeat.Pending;
+  if Result and Assigned(FDiagnosticTransport) then
+    Result := FDiagnosticTransport.CanSendDiagnostic;
 end;
 
 procedure TSessionController.SendRemoteCursorState(
@@ -980,6 +1001,8 @@ begin
           raise EProtocolError.Create('PING received before authentication');
         Nonce := DecodeNonce(AFrame);
         NotifyMessage(mtPing, UIntToStr(Nonce));
+        if Assigned(FLogger) then
+          FLogger.Log(llInfo, Format('Heartbeat rx ping / tx pong: nonce %d', [Nonce]));
         FTransport.Send(EncodeNonceMessage(mtPong, Nonce));
       end;
     mtPong:
@@ -989,6 +1012,9 @@ begin
         Nonce := DecodeNonce(AFrame);
         if not FHeartbeat.AcceptPong(Nonce) then
           raise EProtocolError.Create('Unexpected PONG nonce');
+        if Assigned(FLogger) then
+          FLogger.Log(llInfo, Format('Heartbeat rx pong: nonce %d, round trip %d ms',
+            [Nonce, GetTickCount64 - FHeartbeatSentTick]));
         NotifyMessage(mtPong, UIntToStr(Nonce));
       end;
     mtDisconnect:

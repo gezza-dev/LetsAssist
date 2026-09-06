@@ -8,7 +8,27 @@ interface
 uses
   SysUtils;
 
+const
+  MAX_DIAGNOSTIC_FRAME_BYTES = 2048;
+  DIAGNOSTIC_VIDEO_PENDING_LIMIT = 16384;
+
 type
+  TControlTransportStatistics = record
+    PendingBytes, PendingSends, SubmittedBytes, CompletedBytes: QWord;
+    CanceledSends, FailedSends, MaximumPendingBytes: QWord;
+    BusySinceTick, LastCompletionTick, MaximumSendAgeMilliseconds: QWord;
+    DiagnosticDeferrals: QWord;
+    PriorityApplied: Boolean;
+  end;
+
+  { Optional: diagnostics must yield to essential traffic, including after
+    shutdown. Admission and reservation are atomic inside the transport. }
+  ILetsAssistDiagnosticTransport = interface
+    function CanSendDiagnostic: Boolean;
+    function TrySendDiagnostic(const AData: TBytes): Boolean;
+    function ControlSendStatistics: TControlTransportStatistics;
+  end;
+
   { Raised where a send was refused because the stream is no longer there.
 
     Named for what happened rather than for who said so, and declared here

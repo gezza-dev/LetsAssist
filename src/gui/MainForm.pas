@@ -280,6 +280,7 @@ type
     { When the next batch may go. A session's log must never be the thing
       competing with the screen for a slow uplink. }
     FLogSendTick: QWord;
+    FDeferredLogBatch: UTF8String;
     FPeerLogPath: string;
     { This session's peer lines, kept for the merged file. The file beside
       them survives a crash; this survives a session. }
@@ -664,9 +665,6 @@ const
     somehow produced more than this has a problem the merged file will not
     help with. }
   PEER_LINE_LIMIT = 50000;
-  { How many batches the closing flush may send before giving up. A peer that
-    has stopped reading must not be able to hold this machine at a teardown. }
-  LOG_FLUSH_BATCH_LIMIT = 8;
   PASSWORD_CLIPBOARD_LIFETIME_MS = 60 * 1000;
   PASSWORD_CLIPBOARD_RETRY_MS = 5 * 1000;
   SECURITY_AUDIT_MAXIMUM_BYTES = 256 * 1024;
@@ -898,7 +896,7 @@ begin
   FRemoteCursorOverlay := TWindowsRemoteCursorOverlay.Create;
   FAutomaticListening := True;
   FNextAutomaticListenTick := 0;
-  FSessionIndicator := TWindowsSessionIndicator.Create;
+  FSessionIndicator := TWindowsSessionIndicator.Create(Self);
   FRemoteSessionForm := TRemoteSessionForm.Create(Self);
   FRemoteSessionForm.OnDisconnectRequested := @RemoteSessionDisconnectRequested;
   FRemoteSessionForm.OnInputCaptureLost := @RemoteSessionInputCaptureLost;
@@ -1066,7 +1064,7 @@ begin
       LocalName := 'LetsAssist-Windows';
     FLocalName := LocalName;
     FSession := TSessionController.Create(FTransport, Self, LocalName,
-      FCrypto, FTransport, FInputInjector);
+      FCrypto, FTransport, FInputInjector, FTransport);
     FSession.SetObserver(Self);
     FEmergencyHotkeyRegistered := RegisterHotKey(Handle,
       EMERGENCY_HOTKEY_ID, EMERGENCY_HOTKEY_MODIFIERS,
@@ -3278,39 +3276,13 @@ begin
   end;
 end;
 
-{ Hands one batch to the session, at most once a second.
-
-  The rate is the whole of the policy. A session's ordinary output is far
-  below it, so in practice every line goes as it is written; a backfill, or a
-  burst, is spread out instead of arriving in front of a video frame. The
-  assisted machine's uplink is the one that has been measured at two megabits
-  and is carrying the screen. }
-{ Everything left in the queue, at once, while there is still a stream to put
-  it on.
-
-  A session closing is exactly when the assisted machine has something worth
-  saying, and the one-batch-a-second rate that keeps the log out of the
-  screen's way would leave the last second of it behind. Bounded, because a
-  peer that has stopped reading must not be able to hold this machine here. }
+{ One small batch per second, only when essential traffic has drained.
+  Keep refused batches locally; do not flood the stream at teardown. }
 procedure TLetsAssistMainForm.FlushPendingLogLines;
-var
-  Batch: UTF8String;
-  Sent: Integer;
 begin
-  if not Assigned(FLogShare) or not Assigned(FSession) then
-    Exit;
-  if FSessionRole <> urReceiver then
-    Exit;
-  for Sent := 1 to LOG_FLUSH_BATCH_LIMIT do
-  begin
-    Batch := FLogShare.TakeBatch(LETSASSIST_MAX_LOG_BATCH_SIZE - 64);
-    if Batch = '' then
-      Exit;
-    Batch := UTF8String(LOG_BATCH_TIME_PREFIX +
-      FormatDateTime(LOG_TIMESTAMP_FORMAT, Now)) + #10 + Batch;
-    if not FSession.SendLogLines(Batch) then
-      Exit;
-  end;
+  { Teardown must not dump diagnostic backlog ahead of essential control.
+    The full file remains local even if no final batch can be delivered. }
+  SendPendingLogLines;
 end;
 
 procedure TLetsAssistMainForm.SendPendingLogLines;
@@ -3326,19 +3298,18 @@ begin
   NowTick := GetTickCount64;
   if NowTick < FLogSendTick then
     Exit;
+  FLogSendTick := NowTick + LOG_SEND_INTERVAL_MS;
+  if not FSession.CanSendLogLines then Exit;
   { Room left for the line that says when this batch was let go, which is
     the only way the far end can compare the two clocks. }
-  Batch := FLogShare.TakeBatch(LETSASSIST_MAX_LOG_BATCH_SIZE - 64);
+  if FDeferredLogBatch = '' then
+    FDeferredLogBatch := FLogShare.TakeBatch(MAX_DIAGNOSTIC_FRAME_BYTES - 128);
+  Batch := FDeferredLogBatch;
   if Batch = '' then
     Exit;
   Batch := UTF8String(LOG_BATCH_TIME_PREFIX +
     FormatDateTime(LOG_TIMESTAMP_FORMAT, Now)) + #10 + Batch;
-  FLogSendTick := NowTick + LOG_SEND_INTERVAL_MS;
-  if not FSession.SendLogLines(Batch) then
-    { Put back is not possible and not wanted: a batch that could not go is
-      one the session was already ending under. The local file still has
-      every line. }
-    ;
+  if FSession.SendLogLines(Batch) then FDeferredLogBatch := '';
 end;
 
 procedure TLetsAssistMainForm.SessionRemoteCursorStateReceived(
@@ -3499,6 +3470,7 @@ begin
               RecordSecurityEvent(saeAssistantSessionReady);
             FNextPingTick := GetTickCount64 +
               LETSASSIST_HEARTBEAT_INTERVAL_MS;
+            FDeferredLogBatch := '';
             if FSessionRole = urAssistant then
             begin
               StartVideoReceive;
@@ -3867,6 +3839,8 @@ var
   LatestEncoderStatistics: TLatestFrameVideoEncoderStatistics;
   NewTargetBitrate: Cardinal;
   InitialConvergenceTarget: Cardinal;
+  ControlStatistics: TControlTransportStatistics;
+  ControlBusyAge: QWord;
   NewMaximumHeight: Cardinal;
   NewMaximumWidth: Cardinal;
   NowTick: QWord;
@@ -4203,6 +4177,23 @@ begin
   if (FSessionState = ssReady) and (FNextVideoTelemetryTick > 0) and
     (NowTick >= FNextVideoTelemetryTick) then
   begin
+    if Assigned(FTransport) then
+    begin
+      ControlStatistics := FTransport.ControlSendStatistics;
+      ControlBusyAge := 0;
+      if (ControlStatistics.BusySinceTick > 0) and
+        (NowTick >= ControlStatistics.BusySinceTick) then
+        ControlBusyAge := NowTick - ControlStatistics.BusySinceTick;
+      Log(llInfo, Format('QUIC control: pending %d bytes/%d sends, submitted/completed %d/%d bytes, '
+        + 'busy %d ms, max send age %d ms, peak %d bytes, canceled/failed %d/%d, '
+        + 'diagnostic deferrals %d, priority applied %s',
+        [ControlStatistics.PendingBytes, ControlStatistics.PendingSends,
+        ControlStatistics.SubmittedBytes, ControlStatistics.CompletedBytes,
+        ControlBusyAge, ControlStatistics.MaximumSendAgeMilliseconds,
+        ControlStatistics.MaximumPendingBytes, ControlStatistics.CanceledSends,
+        ControlStatistics.FailedSends, ControlStatistics.DiagnosticDeferrals,
+        BoolToStr(ControlStatistics.PriorityApplied, True)]));
+    end;
     ProcessResourceStatistics := Default(TProcessResourceStatistics);
     if CaptureCurrentProcessResourceSnapshot(ProcessResourceSnapshot) then
     begin

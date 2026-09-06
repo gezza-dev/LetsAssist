@@ -4,13 +4,16 @@ unit WindowsSessionIndicator;
 
 interface
 
-uses SysUtils, Types, Windows;
+uses SysUtils, Types, Windows, LetsAssistLog;
 
 type
   EWindowsSessionIndicator = class(Exception);
 
   TWindowsSessionIndicator = class
   private
+    FLogger: ILogger;
+    FPowerNotification: THandle;
+    FDisplayState: DWORD;
     FCaptureExcluded: Boolean;
     FControlActive: Boolean;
     FHandle: HWND;
@@ -22,9 +25,11 @@ type
     FScreenWidth: Integer;
     FWidth, FHeight: Integer;
     FText: UnicodeString;
+    procedure DiagnoseMessage(AMessage: UINT; AWParam: WPARAM; ALParam: LPARAM);
+    procedure Diagnostic(const AText: string);
     procedure PaintWindow(ADC: HDC);
   public
-    constructor Create;
+    constructor Create(ALogger: ILogger = nil);
     destructor Destroy; override;
     procedure Hide;
     procedure Show(AControlActive: Boolean);
@@ -52,6 +57,63 @@ const
   INDICATOR_PADDING_X = 12;
   INDICATOR_PADDING_Y = 5;
   WINDOWS_WM_DPICHANGED = $02E0;
+  SESSION_DISPLAY_STATUS: TGUID = '{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}';
+
+type
+  PDisplayPowerSetting = ^TDisplayPowerSetting;
+  TDisplayPowerSetting = packed record
+    Setting: TGUID;
+    DataLength: DWORD;
+    State: DWORD;
+  end;
+
+function NativeRegisterPowerSettingNotification(ARecipient: THandle;
+  const ASetting: TGUID; AFlags: DWORD): THandle; stdcall;
+  external 'user32.dll' name 'RegisterPowerSettingNotification';
+function NativeUnregisterPowerSettingNotification(AHandle: THandle): BOOL; stdcall;
+  external 'user32.dll' name 'UnregisterPowerSettingNotification';
+
+procedure TWindowsSessionIndicator.Diagnostic(const AText: string);
+begin
+  try
+    if Assigned(FLogger) then FLogger.Log(llInfo, 'Display diagnostic: ' + AText);
+  except
+    { Diagnostics in a native window callback must never escape through Win32. }
+  end;
+end;
+
+procedure TWindowsSessionIndicator.DiagnoseMessage(AMessage: UINT;
+  AWParam: WPARAM; ALParam: LPARAM);
+var
+  Setting: PDisplayPowerSetting;
+begin
+  try
+    case AMessage of
+      WM_DISPLAYCHANGE:
+        Diagnostic(Format('WM_DISPLAYCHANGE %dx%d, depth %d',
+          [Word(ALParam), Word(QWord(ALParam) shr 16), AWParam]));
+      WM_POWERBROADCAST:
+        if (AWParam = $8013) and (ALParam <> 0) then
+        begin
+          Setting := PDisplayPowerSetting(Pointer(ALParam));
+          if CompareMem(@Setting^.Setting, @SESSION_DISPLAY_STATUS, SizeOf(TGUID)) and
+            (Setting^.DataLength = SizeOf(DWORD)) and
+            (Setting^.State <> FDisplayState) then
+          begin
+            FDisplayState := Setting^.State;
+            Diagnostic(Format('session display state %d (0 off, 1 on, 2 dimmed)',
+              [FDisplayState]));
+          end;
+        end
+        else Diagnostic(Format('WM_POWERBROADCAST event 0x%x', [AWParam]));
+      WINDOWS_WM_DPICHANGED:
+        Diagnostic(Format('DPI changed to %d', [Word(AWParam)]));
+      WM_SETTINGCHANGE: Diagnostic(Format('settings changed action %d', [AWParam]));
+    end;
+  except
+    { Do not turn a diagnostic failure into a display/window failure. }
+  end;
+end;
 
 function NativeSetLayeredWindowAttributes(AWindow: HWND; AColorKey: COLORREF;
   AAlpha: Byte; AFlags: DWORD): BOOL; stdcall;
@@ -139,6 +201,8 @@ begin
   Indicator := TWindowsSessionIndicator(Pointer(GetWindowLongPtr(AWindow,
     GWLP_USERDATA)));
   if Assigned(Indicator) then
+    Indicator.DiagnoseMessage(AMessage, AWParam, ALParam);
+  if Assigned(Indicator) then
     case AMessage of
       WM_ERASEBKGND: Exit(1);
       WM_GETFONT: Exit(LRESULT(Indicator.FFont));
@@ -178,12 +242,14 @@ begin
   AY := ATopMargin;
 end;
 
-constructor TWindowsSessionIndicator.Create;
+constructor TWindowsSessionIndicator.Create(ALogger: ILogger);
 var
   WindowClass: TWndClassExW;
   ErrorCode: DWORD;
 begin
   inherited Create;
+  FLogger := ALogger;
+  FDisplayState := High(DWORD);
   WindowClass := Default(TWndClassExW);
   WindowClass.cbSize := SizeOf(WindowClass);
   WindowClass.lpfnWndProc := @IndicatorWindowProc;
@@ -209,10 +275,17 @@ begin
   if not NativeSetLayeredWindowAttributes(FHandle, 0, 230, $00000002) then
     raise EWindowsSessionIndicator.Create('Session indicator transparency failed');
   FCaptureExcluded := NativeSetWindowDisplayAffinity(FHandle, $00000011);
+  FPowerNotification := NativeRegisterPowerSettingNotification(FHandle,
+    SESSION_DISPLAY_STATUS, 0);
+  if FPowerNotification = 0 then
+    Diagnostic(Format('power notifications unavailable, error %d', [GetLastError]))
+  else Diagnostic('session display power notifications registered');
 end;
 
 destructor TWindowsSessionIndicator.Destroy;
 begin
+  if FPowerNotification <> 0 then
+    NativeUnregisterPowerSettingNotification(FPowerNotification);
   if FHandle <> 0 then
   begin
     ShowWindow(FHandle, SW_HIDE);
@@ -240,7 +313,10 @@ end;
 procedure TWindowsSessionIndicator.Hide;
 begin
   if (FHandle <> 0) and IsWindowVisible(FHandle) then
+  begin
+    Diagnostic('indicator hidden');
     ShowWindow(FHandle, SW_HIDE);
+  end;
   FVisible := False;
 end;
 
@@ -293,7 +369,11 @@ begin
     MulDiv(INDICATOR_TOP_MARGIN, Dpi, 96), PositionX, PositionY);
   if not ShowOverlayAt(FHandle, PositionX, PositionY, FWidth, FHeight) then Exit;
   if NeedsRedraw then
+  begin
+    Diagnostic(Format('indicator redraw at %d,%d size %dx%d DPI %d',
+      [PositionX, PositionY, FWidth, FHeight, FDpi]));
     RedrawWindow(FHandle, nil, 0, RDW_INVALIDATE or RDW_UPDATENOW or RDW_NOERASE);
+  end;
   FVisible := IsWindowVisible(FHandle);
 end;
 
