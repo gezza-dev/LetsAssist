@@ -29,6 +29,7 @@ uses
   LetsAssistCaptureIntf,
   LetsAssistCaptureActivity,
   LetsAssistTransportPressure,
+  LetsAssistTransportQueueEstimate,
   LetsAssistCaptureWorker,
   LetsAssistClipboardSecurity,
   LetsAssistCredentialIntf,
@@ -4166,9 +4167,9 @@ begin
       FVideoFlowRateSnapshot, FlowRateSnapshot, FlowRateStatistics) then
       Log(llInfo, Format('Video flow 1s: capture/encoded %d.%d/%d.%d FPS, ' +
         'transport submitted/completed %d/%d KiB, canceled %d, pending %d bytes ' +
-        '(%d sends, ideal %d, peak %d), completion EWMA %d kbit/s, queue estimate %d ms ' +
-        '(max %d), budget clear/elevated/severe/drop %d/%d/%d/%d bytes, ' +
-        'pacing %d -> %d ms',
+        '(%d sends, ideal %d, peak %d), completion window %d kbit/s, queue estimate %s ' +
+        '(max %d ms), budget clear/elevated/severe/drop %d/%d/%d/%d bytes, ' +
+        'pacing %d -> %d ms, estimate window %d bytes/%d ms, no progress %d ms',
         [FlowRateStatistics.InputFramesPerSecondTenths div 10,
         FlowRateStatistics.InputFramesPerSecondTenths mod 10,
         FlowRateStatistics.OutputFramesPerSecondTenths div 10,
@@ -4179,15 +4180,18 @@ begin
         TransportStatistics.PendingSends,
         TransportStatistics.IdealSendBufferBytes,
         TransportStatistics.MaximumPendingBytes,
-        ChangeStatistics.SmoothedCompletionBytesPerSecond * 8 div 1000,
-        ChangeStatistics.EstimatedTransportQueueDelayMilliseconds,
+        ChangeStatistics.QueueEstimate.CompletionBytesPerSecond * 8 div 1000,
+        TransportQueueEstimateText(ChangeStatistics.QueueEstimate),
         ChangeStatistics.MaximumEstimatedTransportQueueDelayMilliseconds,
         ChangeStatistics.QueueBudget.ClearBytes,
         ChangeStatistics.QueueBudget.ElevatedBytes,
         ChangeStatistics.QueueBudget.SevereBytes,
         BackpressureStatistics.PendingBytesBudget,
         ChangeStatistics.RecommendedFrameIntervalMilliseconds,
-        ChangeStatistics.TargetFrameIntervalMilliseconds]));
+        ChangeStatistics.TargetFrameIntervalMilliseconds,
+        ChangeStatistics.QueueEstimate.WindowBytes,
+        ChangeStatistics.QueueEstimate.WindowMilliseconds,
+        ChangeStatistics.QueueEstimate.NoProgressMilliseconds]));
     FVideoFlowRateSnapshot := FlowRateSnapshot;
     FVideoFlowRateSnapshotValid := True;
     FVideoFlowTransportSnapshot := TransportStatistics;
@@ -4379,8 +4383,8 @@ begin
       Log(llInfo, Format('Video latency: capture-to-output %d ms (max %d), ' +
         'capture call %d ms (max %d, backend %s, %d changes), ' +
         'encoder call %d ms (max %d), encoder queue age %d ms (max %d), ' +
-        'QUIC pending %d bytes, transport completion %d kbit/s, ' +
-        'estimated queue %d ms (max %d), target %d bit/s (%d changes), ' +
+        'QUIC pending %d bytes, transport completion window %d kbit/s, ' +
+        'estimated queue %s (max %d ms), target %d bit/s (%d changes), ' +
         'resolution %dx%d (%d changes), capture pacing %d ms (%s), ' +
         'network/external pacing %s/%s, duplicate/backpressure/stale-encoder drops %d/%d/%d, ' +
         'key frames dynamic/rebuild %d/%d, ' +
@@ -4396,8 +4400,8 @@ begin
         LatestEncoderStatistics.LastQueueAgeMilliseconds,
         LatestEncoderStatistics.MaximumQueueAgeMilliseconds,
         FSession.PendingVideoBytes,
-        ChangeStatistics.SmoothedCompletionBytesPerSecond * 8 div 1000,
-        ChangeStatistics.EstimatedTransportQueueDelayMilliseconds,
+        ChangeStatistics.QueueEstimate.CompletionBytesPerSecond * 8 div 1000,
+        TransportQueueEstimateText(ChangeStatistics.QueueEstimate),
         ChangeStatistics.MaximumEstimatedTransportQueueDelayMilliseconds,
         EncodingStatistics.TargetBitrateBitsPerSecond,
         EncodingStatistics.BitrateReconfigurations,

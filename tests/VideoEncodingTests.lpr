@@ -1537,7 +1537,7 @@ begin
     Statistics := ChangeFilter.Statistics;
     Check((Statistics.CongestionLevel = vclElevated) and
       (Statistics.TargetFrameIntervalMilliseconds = 46) and
-      (Statistics.SmoothedCompletionBytesPerSecond = 500000) and
+      (Statistics.QueueEstimate.CompletionBytesPerSecond = 500000) and
       (Statistics.EstimatedTransportQueueDelayMilliseconds = 120),
       'Filtered transport estimator statistics are invalid');
     Source.Value.TimestampMilliseconds := 1500;
@@ -1597,23 +1597,27 @@ begin
     Source.Value.PendingBytes := 80000;
     Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 42,
       'Transient severe queue delay incorrectly applied the 18 FPS cap');
-    Source.Value.TimestampMilliseconds := 3400;
-    Source.Value.CompletedBytes := 480000;
+    Source.Value.TimestampMilliseconds := 3300;
+    Source.Value.CompletedBytes := 460000;
+    Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 42,
+      'New measured queue delay bypassed congestion dwell');
+    Source.Value.TimestampMilliseconds := 3600;
+    Source.Value.CompletedBytes := 520000;
     Source.Value.PendingBytes := 80000;
     Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 43,
       'Severe queue delay did not use the elevated pacing guard');
-    Source.Value.TimestampMilliseconds := 3500;
-    Source.Value.CompletedBytes := 500000;
+    Source.Value.TimestampMilliseconds := 3700;
+    Source.Value.CompletedBytes := 540000;
     Source.Value.PendingBytes := 250000;
     Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 44,
       'Strong severe backlog did not begin gradual pacing reduction');
-    Source.Value.TimestampMilliseconds := 3600;
-    Source.Value.CompletedBytes := 520000;
+    Source.Value.TimestampMilliseconds := 3800;
+    Source.Value.CompletedBytes := 560000;
     Source.Value.PendingBytes := 250000;
     Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 45,
       'Strong severe backlog did not continue pacing reduction');
-    Source.Value.TimestampMilliseconds := 3700;
-    Source.Value.CompletedBytes := 540000;
+    Source.Value.TimestampMilliseconds := 3900;
+    Source.Value.CompletedBytes := 580000;
     Source.Value.PendingBytes := 250000;
     Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 46,
       'Strong severe backlog unexpectedly bypassed pacing hysteresis');

@@ -10,6 +10,7 @@ uses
   LetsAssistCaptureWorker,
   LetsAssistTransportIntf,
   LetsAssistTransportPressure,
+  LetsAssistTransportQueueEstimate,
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoFramePreparation,
   SysUtils;
@@ -119,6 +120,7 @@ type
 
   TVideoChangeStatistics = record
     TransportPressure: TTransportPressureStatistics;
+    QueueEstimate: TTransportQueueEstimateStatistics;
     DeliveryPending: Boolean;
     LastChangedTick: QWord;
     FramesForwarded: QWord;
@@ -135,7 +137,6 @@ type
     ReceiverStarvedPacingActive: Boolean;
     CongestionTransitions: QWord;
     MaximumPendingBytes: QWord;
-    SmoothedCompletionBytesPerSecond: QWord;
     EstimatedTransportQueueDelayMilliseconds: QWord;
     MaximumEstimatedTransportQueueDelayMilliseconds: QWord;
     TargetFrameIntervalMilliseconds: Cardinal;
@@ -247,9 +248,7 @@ type
     FOutput: ICaptureFrameSink;
     FPendingBytes: TVideoPendingBytesFunction;
     FTransportStatistics: TVideoTransportStatisticsFunction;
-    FPreviousTransportStatistics: TVideoTransportSendStatistics;
-    FPreviousTransportStatisticsValid: Boolean;
-    FSmoothedCompletionBytesPerSecond: QWord;
+    FQueueEstimate: TTransportQueueEstimateState;
     FCongestionCandidateLevel: TVideoCongestionLevel;
     FCongestionCandidateSinceTick: QWord;
     FCurrentPacingIntervalMilliseconds: Cardinal;
@@ -1120,9 +1119,8 @@ begin
     FStatistics.TargetFrameIntervalMilliseconds :=
       FActiveFrameIntervalMilliseconds;
     FCurrentPacingIntervalMilliseconds := FActiveFrameIntervalMilliseconds;
-    FPreviousTransportStatisticsValid := False;
     FTransportPressure := Default(TTransportPressureState);
-    FSmoothedCompletionBytesPerSecond := 0;
+    FQueueEstimate := Default(TTransportQueueEstimateState);
     FCongestionCandidateLevel := vclClear;
     FCongestionCandidateSinceTick := 0;
   finally
@@ -1347,6 +1345,7 @@ begin
     begin
       FPressureTargetBitrate := ABitrateBitsPerSecond;
       FTransportPressure := Default(TTransportPressureState);
+      FQueueEstimate := Default(TTransportQueueEstimateState);
     end;
   finally
     LeaveCriticalSection(FLock);
@@ -1358,8 +1357,6 @@ function TDesktopChangeVideoFrameSink.RecommendedFrameIntervalMilliseconds:
 var
   CandidateCongestionLevel: TVideoCongestionLevel;
   CandidateDwellMilliseconds: QWord;
-  CompletionBytesDelta: QWord;
-  CompletionBytesPerSecond: QWord;
   CongestionInterval: Cardinal;
   EffectiveCongestionLevel: TVideoCongestionLevel;
   EstimatedQueueDelayMilliseconds: QWord;
@@ -1370,7 +1367,6 @@ var
   PreviousCongestionLevel: TVideoCongestionLevel;
   SeverePacingRequired: Boolean;
   TargetInterval: Cardinal;
-  TransportIntervalMilliseconds: QWord;
   TransportStatistics: TVideoTransportSendStatistics;
 begin
   TransportStatistics := Default(TVideoTransportSendStatistics);
@@ -1414,35 +1410,10 @@ begin
     begin
       ObserveTransportPressure(FTransportPressure, NowTick, PendingBytes,
         TransportStatistics.CompletedBytes, FPressureTargetBitrate);
-      if FPreviousTransportStatisticsValid and
-        (TransportStatistics.TimestampMilliseconds >
-        FPreviousTransportStatistics.TimestampMilliseconds) and
-        (TransportStatistics.CompletedBytes >=
-        FPreviousTransportStatistics.CompletedBytes) then
-      begin
-        TransportIntervalMilliseconds :=
-          TransportStatistics.TimestampMilliseconds -
-          FPreviousTransportStatistics.TimestampMilliseconds;
-        CompletionBytesDelta := TransportStatistics.CompletedBytes -
-          FPreviousTransportStatistics.CompletedBytes;
-        CompletionBytesPerSecond := CompletionBytesDelta * 1000 div
-          TransportIntervalMilliseconds;
-        if CompletionBytesPerSecond > 0 then
-        begin
-          if FSmoothedCompletionBytesPerSecond = 0 then
-            FSmoothedCompletionBytesPerSecond := CompletionBytesPerSecond
-          else
-            FSmoothedCompletionBytesPerSecond :=
-              (FSmoothedCompletionBytesPerSecond * 3 +
-              CompletionBytesPerSecond) div 4;
-        end;
-      end;
-      FPreviousTransportStatistics := TransportStatistics;
-      FPreviousTransportStatisticsValid := True;
+      ObserveTransportQueueEstimate(FQueueEstimate, NowTick, PendingBytes,
+        TransportStatistics.CompletedBytes);
       IdealSendBufferBytes := TransportStatistics.IdealSendBufferBytes;
-      if FSmoothedCompletionBytesPerSecond > 0 then
-        EstimatedQueueDelayMilliseconds := PendingBytes * 1000 div
-          FSmoothedCompletionBytesPerSecond;
+      EstimatedQueueDelayMilliseconds := FQueueEstimate.Statistics.DelayMilliseconds;
       CandidateCongestionLevel := FCongestionLevel;
       { In zero-copy mode MsQuic publishes the amount of application data it
         wants kept pending. Treat one window as elevated pressure and two
@@ -1504,7 +1475,7 @@ begin
       EffectiveCongestionLevel := FCongestionLevel
     else
       EffectiveCongestionLevel := FExternalCongestionLevel;
-    { A queue-delay spike is still actionable for bitrate adaptation, but it
+    { Queue-delay estimates affect pacing, not the separate bitrate classifier. They
       should not immediately clamp capture to 18 FPS when the actual pending
       window is modest. Reserve the severe pacing cap for a strong backlog
       (two ideal windows/the configured severe watermark) or a queue delay
@@ -1549,8 +1520,7 @@ begin
       FStatistics.MaximumPendingBytes := PendingBytes;
     FStatistics.CongestionLevel := FCongestionLevel;
     FStatistics.ExternalCongestionLevel := FExternalCongestionLevel;
-    FStatistics.SmoothedCompletionBytesPerSecond :=
-      FSmoothedCompletionBytesPerSecond;
+
     FStatistics.EstimatedTransportQueueDelayMilliseconds :=
       EstimatedQueueDelayMilliseconds;
     if EstimatedQueueDelayMilliseconds >
@@ -1571,6 +1541,8 @@ begin
     Result := FStatistics;
     Result.QualityRefreshRemaining := FQualityRefreshRemaining;
     Result.TransportPressure := FTransportPressure.Statistics;
+    Result.QueueEstimate := FQueueEstimate.Statistics;
+    Result.EstimatedTransportQueueDelayMilliseconds := FQueueEstimate.Statistics.DelayMilliseconds;
     Result.DeliveryPending := FDeliveryPending or FForceNextFrame or
       FDeliveryInProgress;
     Result.LastChangedTick := FLastChangedTick;

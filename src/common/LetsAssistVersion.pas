@@ -1,4 +1,4 @@
-﻿unit LetsAssistVersion;
+unit LetsAssistVersion;
 
 {$mode objfpc}{$H+}
 
@@ -17,8 +17,8 @@ interface
 const
   LETSASSIST_VERSION_MAJOR = 0;
   LETSASSIST_VERSION_MINOR = 3;
-  LETSASSIST_VERSION_PATCH = 193;
-  LETSASSIST_VERSION = '0.3.193';
+  LETSASSIST_VERSION_PATCH = 194;
+  LETSASSIST_VERSION = '0.3.194';
 
 implementation
 
