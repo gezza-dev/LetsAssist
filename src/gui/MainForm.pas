@@ -74,6 +74,7 @@ uses
   LetsAssistVideoProtocol,
   LetsAssistVideoRecovery,
   LetsAssistVideoSenderPressure,
+  LetsAssistStaticVideoRecovery,
   LetsAssistVideoSessionPipeline,
   MsQuicCredentialIntf,
   Buttons,
@@ -485,6 +486,8 @@ type
     FVideoLastSenderCongestionLevel: TVideoCongestionLevel;
     FVideoLastPressureFramesEncoded: QWord;
     FVideoBitratePressureState: TSenderBitratePressureState;
+    FVideoStaticRecoveryState: TStaticVideoRecoveryState;
+    FRemoteVideoFeedbackReceivedTick: QWord;
     FNextVideoFlowTelemetryTick: QWord;
     FVideoSubmissionLogged: Boolean;
     FVideoWireSink: IVideoWireSink;
@@ -2345,6 +2348,8 @@ begin
     FVideoLastSenderCongestionLevel := vclClear;
     FVideoLastPressureFramesEncoded := 0;
     FVideoBitratePressureState := Default(TSenderBitratePressureState);
+    FVideoStaticRecoveryState := Default(TStaticVideoRecoveryState);
+    FRemoteVideoFeedbackReceivedTick := 0;
     FNextVideoFlowTelemetryTick := 0;
     FVideoLastUiTimerTick := StartTick;
     FVideoMaximumUiTimerGapMilliseconds := 0;
@@ -2414,7 +2419,8 @@ begin
       @FSession.PendingVideoBytes, REMOTE_VIDEO_CONGESTION_CLEAR_BYTES,
       REMOTE_VIDEO_CONGESTION_ELEVATED_BYTES,
       REMOTE_VIDEO_CONGESTION_SEVERE_BYTES,
-      @FSession.VideoTransportSendStatistics);
+      @FSession.VideoTransportSendStatistics,
+      @FVideoEncodingPipeline.ReadyForStaticRefresh);
     FVideoChangeSink.SetTargetBitrateBitsPerSecond(
       Profile.TargetBitrateBitsPerSecond);
     FVideoBackpressureSink.SetTargetBitrateBitsPerSecond(
@@ -2671,6 +2677,8 @@ begin
   FVideoLastSenderCongestionLevel := vclClear;
   FVideoLastPressureFramesEncoded := 0;
   FVideoBitratePressureState := Default(TSenderBitratePressureState);
+  FVideoStaticRecoveryState := Default(TStaticVideoRecoveryState);
+  FRemoteVideoFeedbackReceivedTick := 0;
   FNextVideoFlowTelemetryTick := 0;
   FVideoFirstFrameLogged := False;
   FVideoFailureReported := False;
@@ -3350,6 +3358,7 @@ begin
   UiEvent := TUiEvent.Create;
   UiEvent.EventKind := uekVideoReceiverFeedback;
   UiEvent.VideoFeedback := AFeedback;
+  UiEvent.ReceivedTick := GetTickCount64;
   FQueue.Enqueue(UiEvent);
 end;
 
@@ -3621,6 +3630,7 @@ begin
         begin
           FRemoteVideoFeedback := UiEvent.VideoFeedback;
           FRemoteVideoFeedbackAvailable := True;
+          FRemoteVideoFeedbackReceivedTick := UiEvent.ReceivedTick;
           { The receiver reports every second and the five-second telemetry
             block would discard the reports in between, so a receiver that is
             struggling for four seconds and recovers on the sample boundary
@@ -3849,6 +3859,7 @@ var
   CurrentEncoderName: string;
   DisplayedFrameCount: QWord;
   AllowBitrateRecovery: Boolean;
+  AllowStaticRecovery: Boolean;
   LatestFrameStatistics: TLatestVideoFrameStatistics;
   LatestEncoderStatistics: TLatestFrameVideoEncoderStatistics;
   NewTargetBitrate: Cardinal;
@@ -4219,6 +4230,7 @@ begin
       LatestEncoderStatistics := FVideoLatestFrameEncoder.Statistics;
       BackpressureStatistics := FVideoBackpressureSink.Statistics;
       ChangeStatistics := FVideoChangeSink.Statistics;
+      SenderActivity := Default(TVideoSenderActivity);
       if Assigned(FVideoCaptureWorker) then
       begin
         CaptureStatistics := FVideoCaptureWorker.Statistics;
@@ -4325,7 +4337,27 @@ begin
       end
       else
         FVideoHealthySamples := 0;
-      AllowBitrateRecovery := FVideoHealthySamples >= 1;
+      AllowStaticRecovery := ObserveStaticVideoRecovery(FVideoStaticRecoveryState,
+        NowTick, LatestEncoderStatistics.CumulativeFramesEncoded,
+        ChangeStatistics.LastChangedTick, SenderActivity.Idle,
+        (SenderCongestionLevel = vclClear) and (ReceiverCongestionLevel = vclClear) and
+        (ChangeStatistics.CongestionLevel = vclClear) and
+        (ChangeStatistics.ExternalCongestionLevel = vclClear) and
+        (BackpressureDroppedSinceLastSample = 0) and
+        (EncoderFramesReplacedSinceLastSample = 0) and
+        (FSession.PendingVideoBytes = 0) and FRemoteVideoFeedbackAvailable and
+        (FRemoteVideoFeedbackReceivedTick > 0) and
+        (NowTick >= FRemoteVideoFeedbackReceivedTick) and
+        (NowTick-FRemoteVideoFeedbackReceivedTick <= 3000));
+      { A rate interval may still contain motion although the final image is
+        already delivered and idle. Do not inherit that active recovery streak. }
+      AllowBitrateRecovery := ((FVideoHealthySamples >= 1) and not SenderActivity.Idle)
+        or AllowStaticRecovery;
+      Log(llInfo, Format('Video static refinement: armed %s, idle samples %d, '
+        + 'eligible %s, refresh frames %d, remaining %d',
+        [BoolToStr(FVideoStaticRecoveryState.Armed, True),
+        FVideoStaticRecoveryState.IdleSamples, BoolToStr(AllowStaticRecovery, True),
+        ChangeStatistics.QualityRefreshFrames, ChangeStatistics.QualityRefreshRemaining]));
       Log(llInfo, FramePreparationStatisticsText(EncodingStatistics.Preparation));
       Log(llInfo, Format('Video latency: capture-to-output %d ms (max %d), ' +
         'capture call %d ms (max %d, backend %s, %d changes), ' +
@@ -4376,6 +4408,16 @@ begin
           AllowBitrateRecovery, NowTick, NewTargetBitrate) then
         begin
           FVideoEncodingPipeline.RequestTargetBitrate(NewTargetBitrate);
+          if NewTargetBitrate > AdaptationStatistics.CurrentBitrateBitsPerSecond then
+          begin
+            ConsumeStaticVideoRecovery(FVideoStaticRecoveryState);
+            if SenderActivity.Idle then
+            begin
+              FVideoChangeSink.RequestQualityRefresh;
+              Log(llInfo, 'Static video quality recovery: one higher bitrate step, '
+                + 'at most three refresh frames within five seconds');
+            end;
+          end;
           { The queue watermarks are a latency budget, so they follow the new
             drain rate. Leaving them at the previous byte sizes would let the
             standing queue grow in time exactly when the bitrate drops. }

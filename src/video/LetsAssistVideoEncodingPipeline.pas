@@ -15,6 +15,7 @@ uses
 
 type
   TVideoPendingBytesFunction = function: QWord of object;
+  TVideoStaticRefreshReadyFunction = function: Boolean of object;
   TVideoTransportStatisticsFunction = function:
     TVideoTransportSendStatistics of object;
 
@@ -122,6 +123,8 @@ type
     DuplicateFramesDropped: QWord;
     PeriodicRefreshFrames: QWord;
     ForcedRefreshFrames: QWord;
+    QualityRefreshFrames: QWord;
+    QualityRefreshRemaining: Cardinal;
     PacingTransitions: QWord;
     IdlePacingActive: Boolean;
     RecommendedFrameIntervalMilliseconds: Cardinal;
@@ -219,6 +222,9 @@ type
   private
     FActiveFrameIntervalMilliseconds: Cardinal;
     FForceNextFrame: Boolean;
+    FQualityRefreshRemaining: Cardinal;
+    FQualityRefreshDue, FQualityRefreshExpiry: QWord;
+    FStaticRefreshReady: TVideoStaticRefreshReadyFunction;
     FHasPreviousFrame: Boolean;
     { One owned CPU copy or one immutable GPU snapshot, shared by duplicate
       detection, deferred admission and explicit refresh. Only the capture
@@ -263,7 +269,8 @@ type
       ACongestionClearPendingBytes: QWord = 32768;
       ACongestionElevatedPendingBytes: QWord = 65536;
       ACongestionSeverePendingBytes: QWord = 114688;
-      ATransportStatistics: TVideoTransportStatisticsFunction = nil);
+      ATransportStatistics: TVideoTransportStatisticsFunction = nil;
+      AStaticRefreshReady: TVideoStaticRefreshReadyFunction = nil);
     destructor Destroy; override;
     procedure CaptureStarted;
     procedure CaptureStopping;
@@ -271,6 +278,7 @@ type
     procedure CaptureUnavailable;
     procedure ReleaseCaptureFrames;
     procedure RequestRefreshFrame;
+    procedure RequestQualityRefresh;
     procedure SetExternalCongestionLevel(ALevel: TVideoCongestionLevel);
     { Rescales the congestion watermarks to the latency budget of the current
       target bitrate. Without this the watermarks keep the byte size they had
@@ -395,6 +403,7 @@ type
     procedure RequestMaximumDimensions(AMaximumWidth,
       AMaximumHeight: Cardinal);
     procedure RequestTargetBitrate(ATargetBitrateBitsPerSecond: Cardinal);
+    function ReadyForStaticRefresh: Boolean;
     function Statistics: TVideoEncodingStatistics;
   end;
 
@@ -1011,7 +1020,8 @@ constructor TDesktopChangeVideoFrameSink.Create(
   ACongestionClearPendingBytes: QWord;
   ACongestionElevatedPendingBytes: QWord;
   ACongestionSeverePendingBytes: QWord;
-  ATransportStatistics: TVideoTransportStatisticsFunction);
+  ATransportStatistics: TVideoTransportStatisticsFunction;
+  AStaticRefreshReady: TVideoStaticRefreshReadyFunction);
 begin
   inherited Create;
   if not Assigned(AOutput) then
@@ -1041,6 +1051,7 @@ begin
   FIdleAfterMilliseconds := AIdleAfterMilliseconds;
   FPendingBytes := APendingBytes;
   FTransportStatistics := ATransportStatistics;
+  FStaticRefreshReady := AStaticRefreshReady;
   FCongestionClearPendingBytes := ACongestionClearPendingBytes;
   FCongestionElevatedPendingBytes := ACongestionElevatedPendingBytes;
   FCongestionSeverePendingBytes := ACongestionSeverePendingBytes;
@@ -1136,8 +1147,10 @@ begin
       RememberFrame(AFrame);
       FDeliveryPending := True;
       FLastChangedTick := GetTickCount64;
+      FQualityRefreshRemaining := 0;
     end
     else if not FDeliveryPending and not FForceNextFrame and
+      (FQualityRefreshRemaining = 0) and
       ((FMaximumSilenceMilliseconds = 0) or
        (AFrame.TimestampMilliseconds < FLastForwardedTimestampMilliseconds) or
        (AFrame.TimestampMilliseconds - FLastForwardedTimestampMilliseconds <
@@ -1165,6 +1178,7 @@ begin
     FHasPreviousFrame := False;
     FDeliveryPending := False;
     FForceNextFrame := False;
+    FQualityRefreshRemaining := 0;
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -1173,7 +1187,8 @@ end;
 procedure TDesktopChangeVideoFrameSink.DeliverLatestFrame(
   ATimestampMilliseconds: QWord);
 var
-  ForceFrame, IsRefresh, IsPeriodicRefresh, Accepted: Boolean;
+  ForceFrame, IsRefresh, IsPeriodicRefresh, IsQualityRefresh, Accepted: Boolean;
+  NowTick: QWord;
   Frame: TCaptureFrame;
   Admission: ICaptureFrameSinkAdmission;
 begin
@@ -1183,11 +1198,22 @@ begin
       Exit;
     ForceFrame := FForceNextFrame;
     IsRefresh := not FDeliveryPending;
+    NowTick := GetTickCount64;
+    if (FQualityRefreshRemaining > 0) and
+      ((NowTick > FQualityRefreshExpiry) or (NowTick < FQualityRefreshExpiry-5000)) then
+      FQualityRefreshRemaining := 0;
+    IsQualityRefresh := IsRefresh and not ForceFrame and
+      (FQualityRefreshRemaining > 0) and (NowTick >= FQualityRefreshDue) and
+      (FCongestionLevel = vclClear) and (FExternalCongestionLevel = vclClear);
+    if IsQualityRefresh and Assigned(FPendingBytes) then
+      IsQualityRefresh := FPendingBytes() = 0;
+    if IsQualityRefresh and Assigned(FStaticRefreshReady) then
+      IsQualityRefresh := FStaticRefreshReady();
     IsPeriodicRefresh := (FMaximumSilenceMilliseconds > 0) and IsRefresh and
       (ATimestampMilliseconds >= FLastForwardedTimestampMilliseconds) and
       (ATimestampMilliseconds - FLastForwardedTimestampMilliseconds >=
         FMaximumSilenceMilliseconds);
-    if IsRefresh and not IsPeriodicRefresh and not ForceFrame then
+    if IsRefresh and not IsPeriodicRefresh and not ForceFrame and not IsQualityRefresh then
       Exit;
     FForceNextFrame := False;
     { Borrow storage for the synchronous call. Do not ClearCaptureFrame this
@@ -1215,6 +1241,13 @@ begin
         FDeliveryPending := False;
         FLastForwardedTimestampMilliseconds := ATimestampMilliseconds;
         Inc(FStatistics.FramesForwarded);
+        if IsQualityRefresh then
+        begin
+          Dec(FQualityRefreshRemaining);
+          FQualityRefreshDue := GetTickCount64 + 250;
+          Inc(FStatistics.QualityRefreshFrames);
+        end;
+        if ForceFrame then FQualityRefreshRemaining := 0;
         if IsRefresh and ForceFrame then
           Inc(FStatistics.ForcedRefreshFrames)
         else if IsPeriodicRefresh then
@@ -1238,6 +1271,19 @@ begin
   finally
     LeaveCriticalSection(FLock);
   end;
+end;
+
+procedure TDesktopChangeVideoFrameSink.RequestQualityRefresh;
+begin
+  EnterCriticalSection(FLock);
+  try
+    { One bounded train per bitrate recovery, never periodic idle traffic. }
+    if not FHasPreviousFrame or FDeliveryPending or FForceNextFrame or
+      (FQualityRefreshRemaining > 0) then Exit;
+    FQualityRefreshRemaining := 3;
+    FQualityRefreshDue := GetTickCount64;
+    FQualityRefreshExpiry := FQualityRefreshDue + 5000;
+  finally LeaveCriticalSection(FLock); end;
 end;
 
 procedure TDesktopChangeVideoFrameSink.SetExternalCongestionLevel(
@@ -1509,6 +1555,7 @@ begin
   EnterCriticalSection(FLock);
   try
     Result := FStatistics;
+    Result.QualityRefreshRemaining := FQualityRefreshRemaining;
     Result.DeliveryPending := FDeliveryPending or FForceNextFrame or
       FDeliveryInProgress;
     Result.LastChangedTick := FLastChangedTick;
@@ -2081,6 +2128,16 @@ begin
   finally
     LeaveCriticalSection(FLock);
   end;
+end;
+
+function TAdaptiveVideoEncodingPipeline.ReadyForStaticRefresh: Boolean;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := not FFinished and FConfigured and
+      (FStatistics.LastFrameTimestampMilliseconds > 0) and
+      (FStatistics.LastFrameTimestampMilliseconds = FStatistics.LastPacketTimestampMilliseconds);
+  finally LeaveCriticalSection(FLock); end;
 end;
 
 end.

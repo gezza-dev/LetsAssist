@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $asyncOutputTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoAsyncOutputTests.exe'
 $senderPressureTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoSenderPressureTests.exe'
+$refinementTestExecutable = Join-Path $projectRoot 'artifacts\bin\VideoRefinementQualityTests.exe'
 $testExecutable = Join-Path $projectRoot 'artifacts\bin\VideoEncodingTests.exe'
 $cAbiExecutable = Join-Path $projectRoot 'artifacts\bin\LetsAssistMediaFoundationCAbi.exe'
 $bindingTestExecutable = Join-Path $projectRoot 'artifacts\bin\MediaFoundationBindingTests.exe'
@@ -45,14 +46,17 @@ if ($LASTEXITCODE -ne 0) {
     throw 'Latest decoded video frame test failed.'
 }
 
-& $staticDesktopTestExecutable '--delivery-only'
+& $staticDesktopTestExecutable
 if ($LASTEXITCODE -ne 0) {
-    throw 'Static desktop frame delivery tests failed.'
+    throw 'Static desktop delivery, watchdog and refinement tests failed.'
 }
 
-& $staticDesktopTestExecutable '--watchdog-only'
+if (-not (Test-Path -LiteralPath $refinementTestExecutable -PathType Leaf)) {
+    throw "Quality refinement test executable not found: $refinementTestExecutable"
+}
+& $refinementTestExecutable
 if ($LASTEXITCODE -ne 0) {
-    throw 'Static desktop activity and watchdog tests failed.'
+    throw 'Real codec quality refinement tests failed.'
 }
 
 & $preparationTestExecutable

@@ -3,10 +3,7 @@ program VideoStaticDesktopTests;
 {$mode objfpc}{$H+}
 {$interfaces com}
 
-{ Behavioral probes for the static-desktop boundaries in 0.3.184.
-  Assertions describe the desired result, so unresolved cases intentionally
-  fail. Acceptance runs --delivery-only and --watchdog-only; the remaining
-  refinement probe is separate until that behavior is implemented.
+{ Behavioral tests for static-desktop delivery, watchdog and bounded refinement.
 
   Production capture worker, change filter, backpressure gate, adaptive
   pipeline and recovery controller are exercised. Capture and encoding are
@@ -15,7 +12,7 @@ program VideoStaticDesktopTests;
 uses
   SysUtils, LetsAssistCaptureIntf, LetsAssistCaptureWorker,
   LetsAssistVideoEncoderIntf, LetsAssistVideoEncodingPipeline,
-  LetsAssistVideoRecovery, LetsAssistProtocol;
+  LetsAssistVideoRecovery, LetsAssistProtocol, LetsAssistStaticVideoRecovery;
 
 type
   TProbeSnapshot = record
@@ -588,19 +585,51 @@ begin
   try
     Fixture.Feed(1);
     Fixture.Pipeline.RequestTargetBitrate(8000000);
+    Fixture.Filter.RequestQualityRefresh;
     for Index := 1 to 20 do
       Fixture.Feed(1);
     Snapshot := Fixture.Probe.Snapshot;
-    Check((Snapshot.Bitrate = 8000000) and (Snapshot.Frames > 1),
+    Check((Snapshot.Bitrate = 8000000) and (Snapshot.Frames = 2),
       'scheduled quality recovery refreshes the static image',
       Format('target requested 8000000, encoder target %d, inputs %d',
         [Snapshot.Bitrate, Snapshot.Frames]));
-    Fixture.Filter.RequestRefreshFrame;
-    Fixture.Feed(1);
+    for Index := 1 to 2 do begin Sleep(260); Fixture.Filter.CaptureUnavailable; end;
     Snapshot := Fixture.Probe.Snapshot;
-    Check((Snapshot.Bitrate = 8000000) and (Snapshot.Frames = 2),
-      'explicit refresh applies the scheduled bitrate',
-      'encoder accepts the new target when another input gets through');
+    Check((Snapshot.Bitrate = 8000000) and (Snapshot.Frames = 4) and
+      (Fixture.Filter.Statistics.QualityRefreshFrames = 3),
+      'quality recovery finishes after three spaced inputs', 'no new desktop capture needed');
+    for Index := 1 to 20 do Fixture.Filter.CaptureUnavailable;
+    Check(Fixture.Probe.Snapshot.Frames = 4, 'refinement does not become periodic', 'bounded work');
+    Fixture.Filter.RequestQualityRefresh;
+    Fixture.Feed(2);
+    Sleep(260); Fixture.Filter.CaptureUnavailable;
+    Check((Fixture.Probe.Snapshot.Frames = 5) and
+      (Fixture.Filter.Statistics.QualityRefreshRemaining = 0),
+      'new movement cancels refinement', 'latest changed image takes priority');
+    Fixture.Filter.RequestQualityRefresh;
+    Fixture.Filter.RequestRefreshFrame;
+    Fixture.Filter.CaptureUnavailable;
+    Check((Fixture.Filter.Statistics.QualityRefreshRemaining = 0) and
+      (Fixture.Probe.Snapshot.Frames = 6), 'recovery refresh supersedes refinement', 'no extra train');
+    Fixture.Pending.Bytes := 101;
+    Fixture.Filter.RequestQualityRefresh;
+    Fixture.Filter.CaptureUnavailable;
+    Check((Fixture.Filter.Statistics.QualityRefreshRemaining = 3) and
+      (Fixture.Probe.Snapshot.Frames = 6), 'backpressure defers refinement', 'no dropped attempt counted as delivered');
+    Fixture.Pending.Bytes := 0;
+    Fixture.Filter.CaptureUnavailable;
+    Check(Fixture.Probe.Snapshot.Frames = 7, 'refinement resumes after queue drains', 'one admitted input');
+    Fixture.Filter.SetExternalCongestionLevel(vclSevere);
+    Sleep(260); Fixture.Filter.CaptureUnavailable;
+    Check(Fixture.Probe.Snapshot.Frames = 7, 'external pressure blocks optional work', 'no extra frame');
+    Sleep(5100); Fixture.Filter.CaptureUnavailable;
+    Check((Fixture.Filter.Statistics.QualityRefreshRemaining = 0) and
+      (Fixture.Probe.Snapshot.Frames = 7), 'blocked refinement expires', 'five-second maximum window');
+    Fixture.Filter.RequestQualityRefresh;
+    Fixture.Filter.ReleaseCaptureFrames;
+    Fixture.Filter.CaptureUnavailable;
+    Check(Fixture.Filter.Statistics.QualityRefreshRemaining = 0,
+      'teardown clears quality work', 'no retained old-session refresh');
   finally
     Fixture.Free;
   end;

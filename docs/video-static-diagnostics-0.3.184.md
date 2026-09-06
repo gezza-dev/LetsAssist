@@ -125,9 +125,12 @@ The new cases complement those tests rather than contradicting their results.
 
 Update: [0.3.185 implements item 1](video-static-delivery-0.3.185.md) and
 [0.3.187 implements item 2](static-video-watchdog-0.3.187.md).
-The results above remain the original 0.3.184 observations. Item 3 still has
-a failing desired-behavior probe; the normal acceptance suite runs the corrected
-cases with `--delivery-only` and `--watchdog-only`.
+The results above remain the original 0.3.184 observations.
+[0.3.192 adds bounded recovery of a reduced bitrate during healthy idle](static-quality-recovery-0.3.192.md),
+with up to three static image updates and real encode/decode quality measurements.
+Normal acceptance now runs all static behavioral cases. Recovery uses an explicit
+quality refresh request; requesting a target on the pipeline alone still does not
+instruct the upstream duplicate filter to retransmit an image.
 
 1. Preserve the latest image still requiring delivery across backpressure and
    allow a pending refresh to use it without waiting for a desktop change.

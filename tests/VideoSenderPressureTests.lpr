@@ -1,7 +1,7 @@
 program VideoSenderPressureTests;
 {$mode objfpc}{$H+}
 uses SysUtils, LetsAssistLatestFrameVideoEncoder, LetsAssistVideoEncodingPipeline,
-  LetsAssistVideoSenderPressure;
+  LetsAssistVideoSenderPressure, LetsAssistStaticVideoRecovery;
 var Passed: Integer;
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
@@ -155,9 +155,52 @@ begin
     Check(Controller.ObserveAt(vclClear,4,False,5000,Rate),'Transport drop burst was delayed');
   finally Controller.Free; end;
 end;
+procedure CheckStaticRecovery;
+var S: TStaticVideoRecoveryState; Controller: TVideoBitrateAdaptationController;
+  I: Integer; Rate: Cardinal; Allowed, Changed: Boolean;
+begin
+  S:=Default(TStaticVideoRecoveryState);
+  Controller:=TVideoBitrateAdaptationController.Create(8000000);
+  try
+    Controller.ObserveAt(vclSevere,0,False,5000,Rate);
+    Check(Rate=6000000,'Static recovery fixture must start reduced');
+    ObserveStaticVideoRecovery(S,5000,13,4900,True,True);
+    Check(not S.Armed,'Startup alone armed static recovery');
+    ObserveStaticVideoRecovery(S,10000,113,9900,False,True);
+    Check(S.Armed,'Real movement did not arm recovery');
+    Allowed:=ObserveStaticVideoRecovery(S,15000,113,9900,True,True);
+    Check(not Allowed,'First idle sample inherited active recovery streak');
+    Controller.ObserveAt(vclClear,0,Allowed,15000,Rate);
+    for I:=4 to 9 do
+    begin
+      Allowed:=ObserveStaticVideoRecovery(S,I*5000,113,9900,True,True);
+      Changed:=Controller.ObserveAt(vclClear,0,Allowed,I*5000,Rate);
+      if I<9 then Check(not Changed,'Idle recovery skipped healthy-sample confirmation');
+    end;
+    Check(Changed and (Rate=6800000),'Static recovery did not take one bounded step');
+    ConsumeStaticVideoRecovery(S);
+    for I:=10 to 30 do
+      Check(not ObserveStaticVideoRecovery(S,I*5000,116,9900,True,True),
+        'Refinement inputs or static silence rearmed recovery');
+    ObserveStaticVideoRecovery(S,155000,216,154000,False,True);
+    Check(S.Armed,'New movement cannot rearm after previous refinement');
+    Check(not ObserveStaticVideoRecovery(S,160000,216,154000,True,False),
+      'Congestion/missing feedback permitted static recovery');
+    Check(not ObserveStaticVideoRecovery(S,165000,216,154000,True,True),
+      'Unhealthy sample did not break idle streak');
+    Check(ObserveStaticVideoRecovery(S,170000,216,154000,True,True),
+      'Healthy idle did not become eligible again');
+    Check(not ObserveStaticVideoRecovery(S,190000,216,154000,True,True) and not S.Armed,
+      'Observation gap retained old motion');
+    ObserveStaticVideoRecovery(S,195000,316,194000,False,True);
+    Check(not ObserveStaticVideoRecovery(S,194000,316,193000,True,True) and not S.Armed,
+      'Clock rollback retained recovery opportunity');
+  finally Controller.Free; end;
+  WriteLn('Static recovery: one step after confirmed idle, bounded rearming and pressure: OK');
+end;
 begin
   try
-    CheckIsolatedAndRepeated; CheckIndependentSignals;
+    CheckIsolatedAndRepeated; CheckIndependentSignals; CheckStaticRecovery;
     ReplayPhysical190; CheckControllerIntegration;
     WriteLn('LetsAssist sender bitrate pressure tests: ',Passed,' checks OK');
   except on E: Exception do begin WriteLn(E.Message); Halt(1); end; end;
