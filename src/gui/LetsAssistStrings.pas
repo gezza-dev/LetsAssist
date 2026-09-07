@@ -35,123 +35,104 @@ resourcestring
   { The window and its two pages. }
   StrSettingsButton = 'Settings';
   StrBackButton = 'Back';
-  StrSettingsHint = 'Diagnostics, monitor selection and settings';
-  StrStarting = 'Starting';
-  StrReceiveTitle = 'Receive';
+  StrSettingsHint = 'Connection settings, screen sharing, and diagnostics';
+  StrStarting = 'Starting...';
+  StrReceiveTitle = 'Get help';
   StrCopyIdAndPassword = 'Copy ID and password';
-  StrConnectToTitle = 'Connect to';
+  StrConnectToTitle = 'Provide support';
   StrRemoteIdHint = 'Remote ID or address';
   StrConnectButton = 'Connect';
 
   { Dialling, and the reasons it does not go anywhere. }
-  StrEnterRemoteId = 'Enter the ID or the address of the remote computer';
-  StrSessionAlreadyRunning = 'A session is already running: disconnect ' +
-    'before connecting to another computer';
-  StrOwnNumberDialled = 'That is this computer''s own number: type the ' +
-    'other one';
-  StrLookingForComputer = 'Looking for computer %s';
-  StrRendezvousUnreachable = 'The rendezvous service could not be reached';
-  StrNoAnswerFromComputer = 'No answer from computer %s: check that it is ' +
-    'switched on and that LetsAssist is open';
+  StrEnterRemoteId = 'Enter the remote computer''s ID or address.';
+  StrSessionAlreadyRunning = 'Disconnect from the current session before connecting to another computer.';
+  StrOwnNumberDialled = 'This is your own ID. Enter the ID of the computer you want to connect to.';
+  StrLookingForComputer = 'Finding computer %s...';
+  StrRendezvousUnreachable = 'Unable to reach the connection service. Please try again.';
+  StrNoAnswerFromComputer = 'Computer %s is not responding. Make sure it is on and LetsAssist is running.';
 
   { Proving the password, on both sides. }
-  StrTechnicianAskingPassword = 'A technician is asking for the password';
-  StrCheckingPassword = 'Checking the password';
-  StrPasswordVerified = 'Password verified; looking for the address';
-  StrPasswordRefused = 'Password refused';
-  StrPasswordRefusedWithReason = 'Password refused: %s';
-  StrConnectionAttemptRefused = 'A connection attempt was refused';
-  StrTooManyAttempts = 'Too many attempts: waiting %d s';
-  StrConnectionCancelled = 'Connection cancelled';
-  StrCheckFailed = 'Check failed: %s';
-  StrPasswordFormatWrong = 'The password does not have the expected format';
+  StrTechnicianAskingPassword = 'A support technician is trying to connect.';
+  StrCheckingPassword = 'Verifying password...';
+  StrPasswordVerified = 'Password verified. Establishing the connection...';
+  StrPasswordRefused = 'Password not accepted.';
+  StrPasswordRefusedWithReason = 'Password not accepted: %s';
+  StrConnectionAttemptRefused = 'Connection request denied.';
+  StrTooManyAttempts = 'Too many attempts. Try again in %d seconds.';
+  StrConnectionCancelled = 'Connection canceled.';
+  StrCheckFailed = 'Verification failed: %s';
+  StrPasswordFormatWrong = 'Enter a valid temporary password.';
 
   { The private network. }
-  StrPreparingPrivateNetwork = 'Preparing the private network';
-  StrNetworkCredentialReceived = 'Network credential received from the ' +
-    'technician';
-  StrNoSessionKeyCreated = 'No session key was created: %s';
-  StrConnectingOverPrivateNetwork = 'Connecting over the private network';
-  StrNoSessionRemoteSilent = 'No session: the remote computer did not answer';
-  StrNoTechnicianConnected = 'No technician connected';
+  StrPreparingPrivateNetwork = 'Setting up the private connection...';
+  StrNetworkCredentialReceived = 'Private network credentials received from the support technician.';
+  StrNoSessionKeyCreated = 'Unable to create a session key: %s';
+  StrConnectingOverPrivateNetwork = 'Connecting through the private network...';
+  StrNoSessionRemoteSilent = 'Unable to connect. The remote computer is not responding.';
+  StrNoTechnicianConnected = 'No support technician is connected.';
 
   { Connecting, and what stops it. }
-  StrConnectingTo = 'Connecting to %s';
+  StrConnectingTo = 'Connecting to %s...';
   StrConnectionFailed = 'Connection failed: %s';
-  StrAddressUnusable = 'Address cannot be used: %s';
+  StrAddressUnusable = 'Invalid address: %s';
 
   { The settings panel. }
   StrMenuGeneral = 'General';
   StrMenuNetwork = 'Network';
   StrMenuDiagnostics = 'Diagnostics';
   StrSaveButton = 'Save';
-  StrCheckButton = 'Check';
+  StrCheckButton = 'Verify';
   StrOpenDiagnosticsButton = 'Open diagnostics';
-  StrNetworkPageIntro = 'LetsAssist uses your NetBird account to put the ' +
-    'two computers on the same private network. Your credentials stay ' +
-    'protected on this machine and are never sent to the rendezvous service.';
-  StrSignInMethod = 'Sign-in method';
-  StrTokenDescription = 'Used to create a new key for every session, good ' +
-    'for one use only. In exchange it needs the Admin role: anyone who ' +
-    'stole it would have complete control of the account.';
-  StrSetupKeyDescription = 'The ordinary way. Create it in the NetBird ' +
-    'panel as a reusable, ephemeral key with a restricted group and a short ' +
-    'expiry: the group you give it decides what it is worth if it leaks.';
-  StrManagementServer = 'Management server (empty for the NetBird cloud)';
-  StrGeneralPageIntro = 'How this computer takes part in a session.';
+  StrNetworkPageIntro = 'LetsAssist uses your NetBird account to connect both computers over a private network. Your credentials are protected on this computer and are never sent to the connection service.';
+  StrSignInMethod = 'Authentication method';
+  StrTokenDescription = 'Creates a single-use setup key for each session. Requires a personal access token with the Admin role. Keep this token private: it grants administrative access to your NetBird account.';
+  StrSetupKeyDescription = 'Create a reusable, ephemeral setup key in the NetBird dashboard. Use a short expiration period and assign a group with limited access to restrict what connected devices can reach.';
+  StrManagementServer = 'Management server (leave blank to use NetBird Cloud)';
+  StrGeneralPageIntro = 'Choose what to share and how this computer handles connections.';
   StrMonitorCaption = 'Screen to share';
   StrVideoProfileCaption = 'Video quality';
-  StrTestModeCaption = 'Test mode: accept a connection and ask for control ' +
-    'automatically, without waiting for anyone to click. For development.';
-  StrDiagnosticsPageIntro = 'The session log. Everything else that used to ' +
-    'be here has moved to the other pages or is gone.';
-  StrSavedNoCredential = 'Saved. The chosen method has no key: the two ' +
-    'computers will only be able to connect on the same local network.';
-  StrSavedWillUseToken = 'Saved. The token will be used to create a new key ' +
-    'for every session.';
-  StrSavedWillUseSetupKey = 'Saved. The setup key will be used.';
-  StrNotSaved = 'Not saved: %s';
-  StrCredentialsUnreadable = 'The stored credentials cannot be read on this ' +
-    'computer. Enter them again and save.';
-  StrCheckNotAvailable = 'Checking is not available yet.';
+  StrTestModeCaption = 'Test mode: automatically accept connections and request remote control. For development use only.';
+  StrDiagnosticsPageIntro = 'View session logs and troubleshooting tools.';
+  StrSavedNoCredential = 'Settings saved. No credentials are configured for the selected method. Connections are limited to the local network.';
+  StrSavedWillUseToken = 'Settings saved. A single-use setup key will be created for each session.';
+  StrSavedWillUseSetupKey = 'Settings saved. Connections will use your setup key.';
+  StrNotSaved = 'Unable to save settings: %s';
+  StrCredentialsUnreadable = 'Unable to read the saved credentials on this computer. Reenter them and save your settings.';
+  StrCheckNotAvailable = 'Credential verification is not available yet.';
 
   { Checking the personal access token. Four sentences that are joined with
     spaces, because which of them apply is decided by what NetBird answers -
     and each is whole on its own. }
-  StrCheckAlreadyRunning = 'A check is already running.';
-  StrEnterTokenFirst = 'Enter a token to check first.';
-  StrCheckDidNotStart = 'The check did not start: %s';
-  StrCheckInProgress = 'Checking...';
-  StrCheckReportFailed = 'The check failed: %s';
-  StrTokenValidForAccount = 'The token is valid for the %s account.';
-  StrTokenValid = 'The token is valid.';
-  StrTokenCanMint = 'It can create the session keys.';
-  StrTokenCannotMint = 'It cannot read the account, so it will probably not ' +
-    'be able to create the session keys. An administrator token is needed.';
-  StrOpenAccessWarning = 'Warning: the "%s" rule lets every device reach ' +
-    'every other one.';
+  StrCheckAlreadyRunning = 'Verification is already in progress.';
+  StrEnterTokenFirst = 'Enter a personal access token before verifying it.';
+  StrCheckDidNotStart = 'Unable to start verification: %s';
+  StrCheckInProgress = 'Verifying...';
+  StrCheckReportFailed = 'Verification failed: %s';
+  StrTokenValidForAccount = 'Token verified for account %s.';
+  StrTokenValid = 'Token verified.';
+  StrTokenCanMint = 'This token can create setup keys for your sessions.';
+  StrTokenCannotMint = 'This token cannot access account information and may be unable to create setup keys. Use a token with the Admin role.';
+  StrOpenAccessWarning = 'The "%s" rule allows unrestricted connections between all devices.';
 
   { Asking for the temporary password. }
   StrPasswordPromptCaption = 'Temporary password';
   StrPasswordPromptConnect = 'Connect';
   StrPasswordPromptCancel = 'Cancel';
-  StrPasswordPromptForPeer = 'Enter the temporary password of %s.';
-  StrPasswordPromptForRemote = 'Enter the temporary password of the remote ' +
-    'computer.';
-  StrPasswordAlphabetHint = 'Only lowercase letters and digits are allowed, ' +
-    'except the letter l.';
-  StrPasswordLengthHint = 'The password is 8 characters long.';
+  StrPasswordPromptForPeer = 'Enter the temporary password shown on %s.';
+  StrPasswordPromptForRemote = 'Enter the temporary password shown on the remote computer.';
+  StrPasswordAlphabetHint = 'Use lowercase letters and numbers only. The letter "l" is not allowed.';
+  StrPasswordLengthHint = 'Enter all 8 characters.';
 
   { The window the remote screen is shown in. }
   StrViewerFullScreen = 'Full screen';
-  StrViewerWindow = 'Window';
+  StrViewerWindow = 'Exit full screen';
   StrViewerDisconnect = 'Disconnect';
-  StrViewerHideBar = 'Hide the bar';
-  StrViewerShowBar = 'Show the bar';
-  StrViewerNoVideo = 'No remote video';
+  StrViewerHideBar = 'Hide toolbar';
+  StrViewerShowBar = 'Show toolbar';
+  StrViewerNoVideo = 'Waiting for the remote screen...';
 
   { The development window. }
-  StrDiagnosticsCaption = 'LetsAssist - diagnostics';
+  StrDiagnosticsCaption = 'LetsAssist - Diagnostics';
 
 implementation
 

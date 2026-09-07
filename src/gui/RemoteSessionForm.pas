@@ -67,6 +67,7 @@ type
     FOnRemoteMouseUp: TMouseEvent;
     FOnRemoteMouseWheel: TMouseWheelEvent;
     FLocalCursorPresentationActive: Boolean;
+    FClosingSession: Boolean;
     FRemoteCursorAvailable: Boolean;
     FRemoteCursorOverlay: TObject;
     FRemoteCursorState: TRemoteCursorState;
@@ -128,6 +129,8 @@ type
     procedure ObserveDirectVideoFrame(AWidth, AHeight: Cardinal;
       const AStatus: string; AShowWindow: Boolean);
     procedure ClearLocalCursorPresentation;
+    procedure BeginSessionClose;
+    function RemoteCursorOverlayVisible: Boolean;
     procedure ActivateLocalCursorPresentation;
     procedure SetRemoteCursorState(const AState: TRemoteCursorState);
     procedure SetControlState(AAvailable, APending, AActive: Boolean);
@@ -270,7 +273,7 @@ begin
   Overlay := TWindowsRemoteCursorOverlay(FRemoteCursorOverlay);
   if not Assigned(Overlay) then
     Exit;
-  if FControlActive and FLocalCursorPresentationActive then
+  if FClosingSession or (FControlActive and FLocalCursorPresentationActive) then
   begin
     Overlay.Hide;
     Exit;
@@ -318,9 +321,23 @@ begin
   RefreshRemoteCursorOverlay;
 end;
 
+procedure TRemoteSessionForm.BeginSessionClose;
+begin
+  FClosingSession := True;
+  FLocalCursorPresentationActive := False;
+  FRemoteCursorAvailable := False;
+  TWindowsRemoteCursorOverlay(FRemoteCursorOverlay).Hide;
+  SetPreviewCursor(False);
+end;
+
+function TRemoteSessionForm.RemoteCursorOverlayVisible: Boolean;
+begin
+  Result := TWindowsRemoteCursorOverlay(FRemoteCursorOverlay).Visible;
+end;
+
 procedure TRemoteSessionForm.ActivateLocalCursorPresentation;
 begin
-  if not FControlActive then
+  if FClosingSession or not FControlActive then
     Exit;
   FLocalCursorPresentationActive := True;
   TWindowsRemoteCursorOverlay(FRemoteCursorOverlay).Hide;
@@ -332,10 +349,9 @@ begin
   if ShouldHideLocalPreviewCursor(FControlActive,
     PanelVideo.Width, PanelVideo.Height, FVideoWidth, FVideoHeight, X, Y) then
   begin
-    if FLocalCursorPresentationActive then
-      SetPreviewCursor(False)
-    else
-      SetPreviewCursor(True);
+    { Keep the local pointer visible before the first click. Only input
+      capture, activated by that click, sends movement to the remote peer. }
+    ActivateLocalCursorPresentation;
   end
   else
     SetPreviewCursor(False);
@@ -734,6 +750,7 @@ end;
 procedure TRemoteSessionForm.FormClose(Sender: TObject;
   var CloseAction: TCloseAction);
 begin
+  BeginSessionClose;
   NotifyInputCaptureLost;
   CloseAction := caHide;
   { Nothing here touches the window itself. Leaving full screen changes
@@ -862,6 +879,7 @@ end;
 
 procedure TRemoteSessionForm.ClearVideo(AHideWindow: Boolean);
 begin
+  BeginSessionClose;
   if Assigned(FVideoResizeTimer) then
     FVideoResizeTimer.Enabled := False;
   FLocalCursorPresentationActive := False;
@@ -1087,6 +1105,7 @@ end;
 
 procedure TRemoteSessionForm.ShowRemoteWindow;
 begin
+  FClosingSession := False;
   DoubleBuffered := True;
   if WindowState = wsMinimized then
     WindowState := wsNormal;

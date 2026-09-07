@@ -31,7 +31,7 @@ object RemoteSessionForm: TRemoteSessionForm
       Height = 32
       Top = 8
       Width = 136
-      Caption = 'Schermo intero'
+      Caption = 'Full screen'
       OnClick = ButtonFullScreenClick
       TabOrder = 0
     end
@@ -40,7 +40,7 @@ object RemoteSessionForm: TRemoteSessionForm
       Height = 32
       Top = 8
       Width = 136
-      Caption = 'Richiedi controllo'
+      Caption = 'Request control'
       Enabled = False
       TabOrder = 1
     end
@@ -58,7 +58,7 @@ object RemoteSessionForm: TRemoteSessionForm
       Height = 32
       Top = 8
       Width = 112
-      Caption = 'Disconnetti'
+      Caption = 'Disconnect'
       OnClick = ButtonCloseClick
       TabOrder = 3
     end
@@ -103,7 +103,7 @@ object RemoteSessionForm: TRemoteSessionForm
     AutoSize = False
     BorderSpacing.Left = 8
     BorderSpacing.Right = 8
-    Caption = 'No remote video'
+    Caption = 'Waiting for the remote screen...'
     Layout = tlCenter
   end
 end

@@ -23,6 +23,10 @@ uses
   Forms,
   ExtCtrls,
   LetsAssistStrings,
+  LetsAssistTheme,
+  Graphics,
+  StdCtrls,
+  Windows,
   PasswordPromptForm,
   RemoteSessionForm,
   SettingsPanel,
@@ -181,10 +185,38 @@ var
   Prompt: TPasswordPromptForm;
   Remote: TRemoteSessionForm;
   Settings: TLetsAssistSettingsPanel;
+  Combo: TThemeComboBox;
+  FontHeight, SelectedHeight, RowHeight, I: Integer;
 begin
   Application.Initialize;
   Failures := TStringList.Create;
   try
+    { Query the actual native selected field and popup row, not only the
+      outer control bounds. Repeated font changes exercise DPI-sized text
+      at 150%, 300%, then back down, including handle recreation. }
+    Host := TForm.CreateNew(nil);
+    try
+      Combo := TThemeComboBox.Create(Host);
+      Combo.Parent := Host;
+      Combo.Style := csDropDownList;
+      Combo.Items.Add('Personal access token');
+      Combo.ItemIndex := 0;
+      ApplyTheme(Combo);
+      Realise(Host);
+      for I := 0 to 2 do
+      begin
+        if I = 1 then Combo.Font.Height := -45 else Combo.Font.Height := -23;
+        Application.ProcessMessages;
+        Combo.Canvas.Font.Assign(Combo.Font);
+        FontHeight := Combo.Canvas.TextHeight('Ag');
+        SelectedHeight := SendMessage(Combo.Handle, CB_GETITEMHEIGHT, WPARAM(-1), 0);
+        RowHeight := SendMessage(Combo.Handle, CB_GETITEMHEIGHT, 0, 0);
+        Check((SelectedHeight >= FontHeight) and (RowHeight >= FontHeight),
+          Format('DPI combo clips its font: text %d, field %d, row %d',
+            [FontHeight, SelectedHeight, RowHeight]));
+        Check(Combo.ItemIndex = 0, 'DPI combo lost selection after font change');
+      end;
+    finally Host.Free; end;
     Host := HostForSettings(Settings);
     try
       Realise(Host);

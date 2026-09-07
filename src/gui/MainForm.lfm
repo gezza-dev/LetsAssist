@@ -3,7 +3,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   Height = 742
   Top = 160
   Width = 1184
-  Caption = 'LetsAssist - Windows collaboration test'
+  Caption = 'LetsAssist'
   ClientHeight = 742
   ClientWidth = 1184
   OnCreate = FormCreate
@@ -111,7 +111,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Height = 15
       Top = 24
       Width = 211
-      Caption = 'Temporary password (no lowercase l)'
+      Caption = 'Temporary password'
     end
     object EditReceiverPassword: TEdit
       Left = 344
@@ -155,7 +155,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Width = 43
       Caption = 'Monitor'
     end
-    object ComboMonitor: TComboBox
+    object ComboMonitor: TThemeComboBox
       Left = 80
       Height = 23
       Top = 128
@@ -177,7 +177,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Height = 23
       Top = 164
       Width = 264
-      Caption = 'Test mode: auto accept and request control'
+      Caption = 'Test mode: accept connections and request control automatically'
       Checked = True
       State = cbChecked
       TabOrder = 9
@@ -187,9 +187,9 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Height = 15
       Top = 168
       Width = 70
-      Caption = 'Video profile'
+      Caption = 'Video quality'
     end
-    object ComboVideoProfile: TComboBox
+    object ComboVideoProfile: TThemeComboBox
       Left = 392
       Height = 23
       Top = 164
@@ -260,7 +260,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Height = 30
       Top = 116
       Width = 112
-      Caption = 'Send PING'
+      Caption = 'Send ping'
       OnClick = ButtonPingClick
       TabOrder = 4
     end
@@ -296,7 +296,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Height = 15
       Top = 80
       Width = 269
-      Caption = 'Temporary password (8 letters/digits, no lowercase l)'
+      Caption = 'Temporary password (8 characters)'
     end
     object EditTemporaryPassword: TEdit
       Left = 304

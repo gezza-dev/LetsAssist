@@ -356,11 +356,11 @@ begin
     one field at a time. Two credentials laid out one under the other read as
     two things to fill in, and they are not: they are two ways of doing one
     thing, and the technician picks one. }
-  FMethodCombo := TComboBox.Create(Self);
+  FMethodCombo := TThemeComboBox.Create(Self);
   FMethodCombo.Parent := FNetworkPage;
   FMethodCombo.Style := csDropDownList;
-  FMethodCombo.Items.Add('Setup Key');
-  FMethodCombo.Items.Add('Personal Access Token');
+  FMethodCombo.Items.Add('Setup key');
+  FMethodCombo.Items.Add('Personal access token');
   FMethodCombo.ItemIndex := 0;
   FMethodCombo.OnChange := @MethodChanged;
   StackUnder(FMethodCombo, FNetworkPage, Last, LINE_GAP);

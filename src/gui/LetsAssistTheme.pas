@@ -5,7 +5,18 @@ unit LetsAssistTheme;
 interface
 
 uses
-  Graphics;
+  Graphics, Classes, StdCtrls;
+
+type
+  TThemeComboBox = class(TComboBox)
+  private
+    FUpdatingMetrics: Boolean;
+    procedure UpdateItemMetrics;
+  protected
+    procedure FontChanged(Sender: TObject); override;
+    procedure InitializeWnd; override;
+    procedure ChangeScale(Multiplier, Divider: Integer); override;
+  end;
 
 { The colours the application is painted in, in one place.
 
@@ -63,8 +74,40 @@ implementation
 uses
   Controls,
   ExtCtrls,
-  Forms,
-  StdCtrls;
+  Forms;
+
+procedure TThemeComboBox.UpdateItemMetrics;
+var H: Integer;
+begin
+  if FUpdatingMetrics or not HandleAllocated then Exit;
+  FUpdatingMetrics := True;
+  try
+    Canvas.Font.Assign(Font);
+    H := Canvas.TextHeight('Ag');
+    H := H + (H div 4) + 4;
+    if ItemHeight <> H then ItemHeight := H;
+  finally
+    FUpdatingMetrics := False;
+  end;
+end;
+
+procedure TThemeComboBox.FontChanged(Sender: TObject);
+begin
+  inherited FontChanged(Sender);
+  UpdateItemMetrics;
+end;
+
+procedure TThemeComboBox.InitializeWnd;
+begin
+  inherited InitializeWnd;
+  UpdateItemMetrics;
+end;
+
+procedure TThemeComboBox.ChangeScale(Multiplier, Divider: Integer);
+begin
+  inherited ChangeScale(Multiplier, Divider);
+  UpdateItemMetrics;
+end;
 
 procedure ApplyTheme(AControl: TObject);
 var
@@ -153,4 +196,6 @@ begin
   end;
 end;
 
+initialization
+  RegisterClass(TThemeComboBox);
 end.

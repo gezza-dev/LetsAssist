@@ -103,6 +103,7 @@ var
   Watcher: TDisconnectWatcher;
   FramePixels: TBytes;
   ToggleKey: Word;
+  BeforePointer, AfterPointer: TPoint;
 begin
   Application.Initialize;
   Bitmap := Graphics.TBitmap.Create;
@@ -140,9 +141,14 @@ begin
     RemoteForm.SetControlState(False, False, True);
     Check(RemoteForm.ButtonStopControl.Enabled,
       'Remote session stop-control action was not enabled');
-    RemoteForm.ActivateLocalCursorPresentation;
+    GetCursorPos(BeforePointer);
+    RemoteForm.ImageRemoteVideoMouseMove(RemoteForm.PanelVideo, [],
+      RemoteForm.PanelVideo.Width div 2, RemoteForm.PanelVideo.Height div 2);
+    GetCursorPos(AfterPointer);
+    Check((BeforePointer.X = AfterPointer.X) and (BeforePointer.Y = AfterPointer.Y),
+      'Entering the remote image moved the local pointer');
     Check(RemoteForm.ImageRemoteVideo.Cursor = crArrow,
-      'Native local cursor presentation did not expose the remote arrow');
+      'Local pointer was hidden before the first click');
     CursorState.NormalizedX := 1024;
     CursorState.NormalizedY := 2048;
     CursorState.Shape := rcsHand;
@@ -151,6 +157,12 @@ begin
     Check(RemoteForm.ImageRemoteVideo.Cursor = crHandPoint,
       'Native local cursor presentation did not follow the remote shape');
     RemoteForm.ClearLocalCursorPresentation;
+    RemoteForm.BeginSessionClose;
+    RemoteForm.ClearLocalCursorPresentation;
+    RemoteForm.SetRemoteCursorState(CursorState);
+    Check(not RemoteForm.RemoteCursorOverlayVisible,
+      'A late cursor report exposed the remote cursor during teardown');
+    RemoteForm.ShowRemoteWindow;
     RemoteForm.ButtonFullScreen.Click;
     Check((RemoteForm.BorderStyle = bsNone) and
       (RemoteForm.ButtonFullScreen.Caption = StrViewerWindow),

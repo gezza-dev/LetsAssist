@@ -1076,7 +1076,7 @@ begin
         'Emergency control hotkey unavailable: Ctrl+Alt+Shift+F12');
     Log(llInfo,
       'LetsAssist ' + LETSASSIST_VERSION +
-      ' ready; the settings button is on screen at last');
+      ' ready');
     Log(llInfo, Format('Windows display session: %s',
       [WindowsDisplaySessionKindName]));
     Log(llInfo, Format('Windows build %d; MsQuic/%s TLS backend selected',
@@ -1121,6 +1121,7 @@ begin
   FMyPasswordEdit.Text := FTemporaryPassword;
   UpdateButtons;
   StartListeningAutomatically;
+  ActiveControl := FRemoteIdEdit;
 end;
 
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
@@ -2261,6 +2262,7 @@ end;
 
 procedure TLetsAssistMainForm.ButtonDisconnectClick(Sender: TObject);
 begin
+  if Assigned(FRemoteSessionForm) then FRemoteSessionForm.BeginSessionClose;
   if Assigned(FSession) then
   begin
     StopVideoSession(True);
@@ -3728,7 +3730,7 @@ begin
   if CanSendRemoteInput then
     ButtonAssistantControl.Caption := 'Stop control'
   else if Available and FSession.IsControlRequestPending then
-    ButtonAssistantControl.Caption := 'Control pending'
+    ButtonAssistantControl.Caption := 'Control requested'
   else
     ButtonAssistantControl.Caption := 'Request control';
   if Assigned(FRemoteSessionForm) then
@@ -3741,7 +3743,7 @@ begin
         'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
         True)
     else
-      FRemoteSessionForm.SetSessionState('Remote video unavailable', False);
+      FRemoteSessionForm.SetSessionState('Remote screen unavailable', False);
   end;
 end;
 
