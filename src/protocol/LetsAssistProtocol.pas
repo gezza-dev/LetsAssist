@@ -47,7 +47,8 @@ const
   LETSASSIST_CAPABILITY_VIDEO_CODEC_H264: TSessionCapabilities = $200;
   LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC: TSessionCapabilities = $400;
   LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY: TSessionCapabilities = $800;
-  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $FFF;
+  LETSASSIST_CAPABILITY_LOG_ARCHIVE: TSessionCapabilities = $1000;
+  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $1FFF;
 
 type
   { The codec both peers agreed on, expressed independently of the video

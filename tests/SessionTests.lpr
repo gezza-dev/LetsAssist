@@ -637,6 +637,7 @@ begin
       (LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
        LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE or
        LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
+       LETSASSIST_CAPABILITY_LOG_ARCHIVE or
        LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND or
        LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE or
        LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or
@@ -646,6 +647,7 @@ begin
       (LETSASSIST_CAPABILITY_SCREEN_VIEW or
        LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
        LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
+       LETSASSIST_CAPABILITY_LOG_ARCHIVE or
        LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE or
        LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or
        LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or
@@ -692,6 +694,10 @@ begin
       does not put an empty message on the wire once a second. }
     Check(not ServerSession.SendLogLines(''),
       'An empty log batch was sent');
+    Check(ClientSession.SendLogLines('@LA1|H|0123456789ABCDEF0123456789ABCDEF'),
+      'Collector could not send archive handshake on authenticated diagnostic path');
+    Check(ServerObserver.LogLines = '@LA1|H|0123456789ABCDEF0123456789ABCDEF',
+      'Collector archive handshake was not delivered unchanged');
 
     CursorState := Default(TRemoteCursorState);
     CursorState.Visible := True;

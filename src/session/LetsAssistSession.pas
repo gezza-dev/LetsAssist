@@ -263,7 +263,7 @@ end;
 
 function TSessionController.DetermineLocalCapabilities: TSessionCapabilities;
 begin
-  Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT;
+  Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or LETSASSIST_CAPABILITY_LOG_ARCHIVE;
   if FRole = arReceiver then
   begin
     if Assigned(FVideoTransport) then
@@ -848,6 +848,9 @@ end;
 function TSessionController.SendLogLines(const ALines: UTF8String): Boolean;
 begin
   Result := False;
+  if (Copy(ALines, 1, 5) = '@LA1|') and
+    (((FLocalCapabilities and LETSASSIST_CAPABILITY_LOG_ARCHIVE) = 0) or
+     ((FPeerCapabilities and LETSASSIST_CAPABILITY_LOG_ARCHIVE) = 0)) then Exit;
   { Also while disconnecting. The last thing an assisted machine has to say is
     written in the moments around a session closing, and the stream is usually
     still good for one more batch; if it is not, the attempt costs nothing,
@@ -1277,8 +1280,13 @@ begin
         if FState <> ssReady then
           raise EProtocolError.Create(
             'Log lines received outside a ready session');
+        ClipboardText := DecodeLogLines(AFrame);
+        if (Copy(ClipboardText, 1, 5) = '@LA1|') and
+          (((FLocalCapabilities and LETSASSIST_CAPABILITY_LOG_ARCHIVE) = 0) or
+           ((FPeerCapabilities and LETSASSIST_CAPABILITY_LOG_ARCHIVE) = 0)) then
+          raise EProtocolError.Create('Log archive requires negotiated support');
         if Assigned(FObserver) then
-          FObserver.SessionLogLinesReceived(DecodeLogLines(AFrame));
+          FObserver.SessionLogLinesReceived(ClipboardText);
         ClipboardText := '';
       end;
     mtRemoteCursorState:

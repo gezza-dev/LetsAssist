@@ -54,6 +54,7 @@ type
     destructor Destroy; override;
     procedure Log(ALevel: TLogLevel; const AMessage: string);
     property FileName: string read FFileName;
+    function SnapshotSize: Int64;
   end;
 
 { Writes a fault that nothing else caught to ALogger and then lets the runtime
@@ -103,6 +104,18 @@ begin
   inherited Create;
   FFileName := AFileName;
   InitCriticalSection(FLock);
+end;
+
+function TFileLogger.SnapshotSize: Int64;
+var S: TFileStream;
+begin
+  Result := 0;
+  EnterCriticalSection(FLock);
+  try
+    if not FileExists(FFileName) then Exit;
+    S := TFileStream.Create(FFileName, fmOpenRead or fmShareDenyNone);
+    try Result := S.Size; finally S.Free; end;
+  finally LeaveCriticalSection(FLock); end;
 end;
 
 destructor TFileLogger.Destroy;

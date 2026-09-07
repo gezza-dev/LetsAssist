@@ -589,7 +589,8 @@ begin
       LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND or
       LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE or
       LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or
-      LETSASSIST_CAPABILITY_VIDEO_CODEC_H264) then
+      LETSASSIST_CAPABILITY_VIDEO_CODEC_H264 or
+      LETSASSIST_CAPABILITY_LOG_ARCHIVE) then
       raise Exception.Create('Server capability advertisement mismatch');
     if ClientSession.LocalCapabilities <>
       (LETSASSIST_CAPABILITY_SCREEN_VIEW or
@@ -598,7 +599,8 @@ begin
       LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE or
       LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or
       LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or
-      LETSASSIST_CAPABILITY_VIDEO_CODEC_H264) then
+      LETSASSIST_CAPABILITY_VIDEO_CODEC_H264 or
+      LETSASSIST_CAPABILITY_LOG_ARCHIVE) then
       raise Exception.Create('Client capability advertisement mismatch');
   { Over a real QUIC connection the two sides must reach the same codec, not
     merely advertise compatible bits. }
