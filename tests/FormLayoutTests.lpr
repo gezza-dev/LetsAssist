@@ -203,6 +203,19 @@ begin
     'Centered field changed to multiline input');
 end;
 
+function NativeTextHeight(Edit: TEdit): Integer;
+var DC: HDC; OldFont: HGDIOBJ; Metrics: TTextMetric;
+begin
+  DC := GetDC(Edit.Handle);
+  try
+    OldFont := SelectObject(DC, SendMessage(Edit.Handle, WM_GETFONT, 0, 0));
+    try
+      Check(GetTextMetrics(DC, Metrics), 'Cannot measure startup edit font');
+      Result := Metrics.tmHeight;
+    finally SelectObject(DC, OldFont); end;
+  finally ReleaseDC(Edit.Handle, DC); end;
+end;
+
 { The settings are a panel in the main window, and the main window cannot be
   built here: creating it starts MsQuic, opens the listening port and goes off
   to the rendezvous. So the panel is given a host of exactly the size the shell
@@ -241,6 +254,36 @@ begin
   Application.Initialize;
   Failures := TStringList.Create;
   try
+    { Reproduce 0.3.205's construction order in a parent whose font DPI is
+      already high before either field is created. }
+    for I := 0 to 2 do
+    begin
+      Host := TForm.CreateNew(nil);
+      try
+        case I of
+          0: TargetPPI := 96;
+          1: TargetPPI := 144;
+        else TargetPPI := 288;
+        end;
+        Host.Font.PixelsPerInch := TargetPPI;
+        ReferenceEdit := TEdit.Create(Host);
+        ReferenceEdit.Parent := Host;
+        ReferenceEdit.AutoSize := False;
+        ReferenceEdit.Font.Height := SHELL_ENTRY_FONT_HEIGHT;
+        Field := TCenteredEditField.Create(Host);
+        Field.Parent := Host;
+        ApplyTheme(Host);
+        Check((Field.Edit.Font.PixelsPerInch = ReferenceEdit.Font.PixelsPerInch) and
+          (Field.Edit.Font.Height = ReferenceEdit.Font.Height),
+          Format('Startup font differs from 0.3.205 at %d PPI: old %d/%d, new %d/%d',
+            [TargetPPI, ReferenceEdit.Font.Height, ReferenceEdit.Font.PixelsPerInch,
+             Field.Edit.Font.Height, Field.Edit.Font.PixelsPerInch]));
+        Realise(Host);
+        Check(NativeTextHeight(Field.Edit) = NativeTextHeight(ReferenceEdit),
+          'Native startup text height differs from the 0.3.205 reference');
+        WriteLn(Format('Startup font matches 0.3.205 at %d font PPI: OK', [TargetPPI]));
+      finally Host.Free; end;
+    end;
     Host := TForm.CreateNew(nil);
     try
       Field := TCenteredEditField.Create(Host);

@@ -7,7 +7,7 @@ interface
 uses Classes, Controls, Graphics, StdCtrls;
 
 const
-  CENTERED_FIELD_FONT_HEIGHT = -23;
+  CENTERED_FIELD_FONT_HEIGHT = -19;
 
 type
   { Keep a native single-line edit at its preferred text height, centered in
@@ -19,6 +19,7 @@ type
     procedure UpdateEditLayout;
     procedure EditResized(Sender: TObject);
   protected
+    procedure SetParent(NewParent: TWinControl); override;
     procedure Paint; override;
     procedure Resize; override;
     procedure FontChanged(Sender: TObject); override;
@@ -40,7 +41,6 @@ begin
   inherited Create(AOwner);
   Width := 280;
   Height := SHELL_ENTRY_HEIGHT;
-  Font.Height := CENTERED_FIELD_FONT_HEIGHT;
   TabStop := False;
   FEdit := TEdit.Create(Self);
   FEdit.Parent := Self;
@@ -50,6 +50,20 @@ begin
   FEdit.Color := THEME_FIELD;
   FEdit.OnResize := @EditResized;
   UpdateEditLayout;
+end;
+
+procedure TCenteredEditField.SetParent(NewParent: TWinControl);
+begin
+  inherited SetParent(NewParent);
+  if Assigned(NewParent) and Assigned(FEdit) then
+  begin
+    { Match the original direct TEdit: inherit the real parent font and its
+      PixelsPerInch first, then select the entry height. Choosing a font on
+      this wrapper before parenting froze the inner edit at 96 font PPI. }
+    FEdit.ParentFont := True;
+    FEdit.Font.Height := CENTERED_FIELD_FONT_HEIGHT;
+    UpdateEditLayout;
+  end;
 end;
 
 procedure TCenteredEditField.UpdateEditLayout;
