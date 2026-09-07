@@ -221,6 +221,95 @@ begin
   Check((S.Statistics.Kind=tqeMeasured) and (S.Statistics.DelayMilliseconds=800),
     'Real slow transport estimate was clipped');
 end;
+procedure CheckProgressiveStartup;
+var C: TVideoBitrateAdaptationController; T: TVideoTransportSendStatistics;
+  Tick, Frames: QWord; Rate: Cardinal; I: Integer; Changed: Boolean;
+  P: TTransportPressureStatistics;
+  procedure Reset;
+  begin
+    C:=TVideoBitrateAdaptationController.Create(8000000,2000000,20000,True);
+    T:=Default(TVideoTransportSendStatistics); Tick:=1000; Frames:=0;
+    C.ObserveStartupFlow(T,Frames,Frames,False,True,False,Tick,1000,Rate);
+  end;
+  function Step(Bytes,Pending: QWord; Idle,Healthy,Blocked: Boolean): Boolean;
+  begin
+    Inc(Tick,1000); Inc(T.SubmittedBytes,Bytes); Inc(T.CompletedBytes,Bytes);
+    T.PendingBytes:=Pending;
+    if not Idle then Inc(Frames,20);
+    Result:=C.ObserveStartupFlow(T,Frames,Frames,Idle,Healthy,Blocked,Tick,1000,Rate);
+  end;
+begin
+  Reset;
+  try
+    Check(Rate=2000000,'Progressive initial target must be the existing floor');
+    for I:=1 to 11 do Step(Rate div 8,0,False,True,False);
+    Check((Rate=8000000) and (C.Statistics.ProgressiveStartup.Increases=4),
+      'Application-limited clean LAN must reach ceiling with four bounded probes');
+    Check(C.Statistics.ReductionS=0,'LAN growth introduced reductions');
+    Step(0,400000,False,False,True);
+    Check(Step(0,400000,False,False,True) and (Rate=6750000),
+      'Final ceiling probe must still roll back on sustained congestion');
+    for I:=1 to 20 do Step(1000000,0,False,True,False);
+    Check((Rate=6750000) and (C.Statistics.ProgressiveStartup.Rollbacks=1),
+      'Rejected probe rearmed a growth/cut loop');
+  finally C.Free; end;
+  Reset;
+  try
+    for I:=1 to 4 do Step(150000,150000,False,False,False);
+    Check((Rate=2000000) and C.Statistics.ProgressiveStartup.Finished,
+      'Slow mobile should remain at prudent initial rate');
+  finally C.Free; end;
+  Reset;
+  try
+    for I:=1 to 10 do Step(0,0,True,True,False);
+    Check(Rate=2000000,'Empty idle queue was mistaken for available bandwidth');
+    Step(250000,0,False,True,False);
+    Check(Step(250000,0,False,True,False) and (Rate=3000000),
+      'First motion within startup failed to explore');
+    for I:=1 to 5 do Step(0,0,True,True,False);
+    Check(C.Statistics.ProgressiveStartup.Finished,'Idle after motion failed to end startup');
+    Inc(Tick,90000);
+    for I:=1 to 5 do Step(1000000,0,False,True,False);
+    Check(Rate=3000000,'90-second pause rearmed initial growth');
+  finally C.Free; end;
+  Reset;
+  try
+    Step(250000,0,False,True,False);
+    Inc(Tick,3000);
+    Step(250000,0,False,True,False);
+    Step(250000,0,False,True,False);
+    Check(Rate=2000000,'Stale samples triggered growth across UI gap');
+    Step(250000,0,False,True,False);
+    T.CompletedBytes:=0;
+    C.ObserveStartupFlow(T,Frames,Frames,False,True,False,Tick+1000,1000,Rate);
+    Check(Rate=2000000,'Counter reset was counted as capacity');
+  finally C.Free; end;
+  Reset;
+  try
+    for I:=1 to 32 do Step(1000,0,False,True,False);
+    Check((Rate=2000000) and C.Statistics.ProgressiveStartup.Finished,
+      'Tiny transfers or elapsed startup allowed exploration');
+  finally C.Free; end;
+  Reset;
+  try
+    Step(250000,0,False,True,False);
+    Step(250000,0,False,True,False);
+    P:=Default(TTransportPressureStatistics);
+    Changed:=C.ObserveSessionAt(vclSevere,0,False,Tick+6000,1000,P,False,Rate);
+    Check(Changed and (Rate=2250000) and C.Statistics.ProgressiveStartup.Finished,
+      'Ordinary controller reduction failed to end startup');
+    for I:=1 to 6 do Changed:=C.ObserveAt(vclClear,0,True,Tick+40000+I*5000,Rate,False,0,True);
+    Check(Changed and (Rate=3050000) and (C.Statistics.StaticBoostBase=2250000),
+      'Ending startup broke bounded static recovery');
+  finally C.Free; end;
+  C:=TVideoBitrateAdaptationController.Create(2000000,500000,20000,True);
+  try Check(C.Statistics.CurrentBitrateBitsPerSecond=500000,'Data saver initial target invalid');
+  finally C.Free; end;
+  C:=TVideoBitrateAdaptationController.Create(5000000,1250000,20000,True);
+  try Check(C.Statistics.CurrentBitrateBitsPerSecond=1250000,'Balanced initial target invalid');
+  finally C.Free; end;
+  WriteLn('Progressive startup: fast LAN, slow link, rollback, idle, expiry, resets and ordinary recovery: OK');
+end;
 
 procedure CheckQueuePacingIntegration;
 var Probe: TFixture; Output, FilterRef: ICaptureFrameSink;
@@ -700,6 +789,7 @@ end;
 
 begin
   CheckAdmissionLinkModel;
+  CheckProgressiveStartup;
   CheckStartupAdmission;
   CheckStartupPriority;
   CheckAdaptiveStartup;

@@ -2376,6 +2376,7 @@ procedure TLetsAssistMainForm.StartVideoSend;
 var
   Profile: TVideoProfileConfiguration;
   ProfileName: string;
+  InitialBitrate: Cardinal;
 begin
   if Assigned(FVideoCaptureWorker) then
     Exit;
@@ -2397,13 +2398,14 @@ begin
     FVideoLatestFrameEncoder := TLatestFrameVideoEncoder.Create(
       FVideoFallbackEncoder);
     FVideoEncoder := FVideoLatestFrameEncoder;
-    FVideoEncodingPipeline := TAdaptiveVideoEncodingPipeline.Create(
-      FVideoEncoder, FVideoConfigurationSink, FVideoFramer,
-      Profile.FramesPerSecond, Profile.TargetBitrateBitsPerSecond,
-      Profile.MaxWidth, Profile.MaxHeight, TWindowsD3D11FrameScaler.Create);
     FVideoBitrateController := TVideoBitrateAdaptationController.Create(
       Profile.TargetBitrateBitsPerSecond,
-      Max(300000, Profile.TargetBitrateBitsPerSecond div 4));
+      Max(300000, Profile.TargetBitrateBitsPerSecond div 4), 20000, True);
+    InitialBitrate := FVideoBitrateController.Statistics.CurrentBitrateBitsPerSecond;
+    FVideoEncodingPipeline := TAdaptiveVideoEncodingPipeline.Create(
+      FVideoEncoder, FVideoConfigurationSink, FVideoFramer,
+      Profile.FramesPerSecond, InitialBitrate,
+      Profile.MaxWidth, Profile.MaxHeight, TWindowsD3D11FrameScaler.Create);
     FVideoResolutionController := TVideoResolutionAdaptationController.Create(
       Profile.MaxWidth, Profile.MaxHeight,
       Profile.TargetBitrateBitsPerSecond);
@@ -2423,9 +2425,9 @@ begin
       @FSession.VideoTransportSendStatistics,
       @FVideoEncodingPipeline.ReadyForStaticRefresh);
     FVideoChangeSink.SetTargetBitrateBitsPerSecond(
-      Profile.TargetBitrateBitsPerSecond);
+      InitialBitrate);
     FVideoBackpressureSink.SetTargetBitrateBitsPerSecond(
-      Profile.TargetBitrateBitsPerSecond);
+      InitialBitrate);
     FVideoCaptureSink := FVideoChangeSink;
     FVideoCaptureWorker := TCaptureWorker.Create(FCapture,
       FVideoCaptureSink, Profile.FramesPerSecond, 3);
@@ -2452,9 +2454,9 @@ begin
     Log(llInfo, 'Negotiated video codec: ' +
       NegotiatedVideoCodecName(FSession.NegotiatedVideoCodec));
     Log(llInfo, Format(
-      'Screen video profile %s started with adaptive %d FPS peak/%d FPS idle polling (target %d bit/s, maximum %dx%d) using %s; capture session %s',
+      'Screen video profile %s started with adaptive %d FPS peak/%d FPS idle polling (initial target %d bit/s, ceiling %d bit/s, maximum %dx%d) using %s; capture session %s',
       [ProfileName, Profile.FramesPerSecond, Profile.IdleFramesPerSecond,
-      Profile.TargetBitrateBitsPerSecond, Profile.MaxWidth,
+      InitialBitrate, Profile.TargetBitrateBitsPerSecond, Profile.MaxWidth,
       Profile.MaxHeight, FVideoEncoderNameLogged,
       WindowsDisplaySessionKindName]));
   except
@@ -4182,22 +4184,37 @@ begin
       (EncodingStatistics.FramesSubmitted > 0) then
     begin
       AdaptationStatistics := FVideoBitrateController.Statistics;
-      if FVideoBitrateController.TryStartupConvergence(
-        ChangeStatistics.TransportPressure, NowTick, FVideoStartTick,
-        NewTargetBitrate) then
+      if FVideoBitrateController.ObserveStartupFlow(TransportStatistics,
+        VideoStatistics.FramesCaptured, LatestEncoderStatistics.CumulativeFramesEncoded,
+        ChangeStatistics.IdlePacingActive,
+        (FVideoLastReceiverCongestionLevel = vclClear) and
+        (FVideoLastSenderCongestionLevel = vclClear) and
+        not ChangeStatistics.ReceiverStarvedPacingActive and
+        ((ChangeStatistics.QueueEstimate.Kind <> tqeMeasured) or
+        (ChangeStatistics.QueueEstimate.DelayMilliseconds <= 150)),
+        ChangeStatistics.ReceiverStarvedPacingActive or
+        (FVideoLastReceiverCongestionLevel = vclSevere) or
+        (ChangeStatistics.QueueEstimate.Kind = tqeNoProgress),
+        NowTick, FVideoStartTick, NewTargetBitrate) then
       begin
         FVideoEncodingPipeline.RequestTargetBitrate(NewTargetBitrate);
         FVideoChangeSink.SetTargetBitrateBitsPerSecond(NewTargetBitrate);
         if Assigned(FVideoBackpressureSink) then
           FVideoBackpressureSink.SetTargetBitrateBitsPerSecond(NewTargetBitrate);
-        Log(llInfo, Format('Adaptive video startup: %d -> %d bit/s, '
-          + 'elapsed %d ms, paired completion %d bit/s, qualifying windows %d; '
-          + 'one initial adjustment, queue budgets updated',
+        Log(llInfo, Format('Progressive video startup: %d -> %d bit/s, '
+          + 'elapsed %d ms; queue budgets updated',
           [AdaptationStatistics.CurrentBitrateBitsPerSecond, NewTargetBitrate,
-          NowTick - FVideoStartTick,
-          ChangeStatistics.TransportPressure.ConvergenceCompletionBitsPerSecond,
-          ChangeStatistics.TransportPressure.ConvergenceWindows]));
+          NowTick - FVideoStartTick]));
       end;
+      AdaptationStatistics := FVideoBitrateController.Statistics;
+      Log(llInfo, Format('Video startup exploration: active %s, completion %d bit/s, '
+        + 'healthy/bad windows %d/%d, increases/rollbacks %d/%d',
+        [BoolToStr(not AdaptationStatistics.ProgressiveStartup.Finished, True),
+        AdaptationStatistics.ProgressiveStartup.CompletionBitsPerSecond,
+        AdaptationStatistics.ProgressiveStartup.HealthyWindows,
+        AdaptationStatistics.ProgressiveStartup.BadWindows,
+        AdaptationStatistics.ProgressiveStartup.Increases,
+        AdaptationStatistics.ProgressiveStartup.Rollbacks]));
     end;
     FNextVideoFlowTelemetryTick := NowTick +
       VIDEO_FLOW_TELEMETRY_INTERVAL_MS;

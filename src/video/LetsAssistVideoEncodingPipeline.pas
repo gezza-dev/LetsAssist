@@ -12,6 +12,7 @@ uses
   LetsAssistTransportPressure,
   LetsAssistTransportQueueEstimate,
   LetsAssistVideoStartupAdmission,
+  LetsAssistVideoProgressiveStartup,
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoFramePreparation,
   SysUtils;
@@ -147,6 +148,7 @@ type
   end;
 
   TVideoBitrateAdaptationStatistics = record
+    ProgressiveStartup: TProgressiveVideoStartup;
     CurrentBitrateBitsPerSecond: Cardinal;
     MinimumBitrateBitsPerSecond: Cardinal;
     MaximumBitrateBitsPerSecond: Cardinal;
@@ -163,6 +165,7 @@ type
 
   TVideoBitrateAdaptationController = class
   private
+    FProgressiveStartup: TProgressiveVideoStartup;
     FClearSamples: Cardinal;
     FCurrentBitrateBitsPerSecond: Cardinal;
     FElevatedSamples: Cardinal;
@@ -185,7 +188,11 @@ type
   public
     constructor Create(AMaximumBitrateBitsPerSecond: Cardinal;
       AMinimumBitrateBitsPerSecond: Cardinal = 0;
-      ACooldownMilliseconds: QWord = 20000);
+      ACooldownMilliseconds: QWord = 20000;
+      AProgressiveStartup: Boolean = False);
+    function ObserveStartupFlow(const ATransport: TVideoTransportSendStatistics;
+      ACaptured, AEncoded: QWord; AIdle, AHealthy, ABlocked: Boolean;
+      ANow, AStart: QWord; out ANewBitrate: Cardinal): Boolean;
     function Observe(ALevel: TVideoCongestionLevel;
       ADroppedFramesSinceLastSample: QWord; out ANewBitrateBitsPerSecond:
       Cardinal): Boolean; overload;
@@ -788,7 +795,8 @@ end;
 
 constructor TVideoBitrateAdaptationController.Create(
   AMaximumBitrateBitsPerSecond: Cardinal;
-  AMinimumBitrateBitsPerSecond: Cardinal; ACooldownMilliseconds: QWord);
+  AMinimumBitrateBitsPerSecond: Cardinal; ACooldownMilliseconds: QWord;
+  AProgressiveStartup: Boolean);
 begin
   inherited Create;
   if AMaximumBitrateBitsPerSecond = 0 then
@@ -803,6 +811,9 @@ begin
   FMaximumBitrateBitsPerSecond := AMaximumBitrateBitsPerSecond;
   FMinimumBitrateBitsPerSecond := AMinimumBitrateBitsPerSecond;
   FCurrentBitrateBitsPerSecond := AMaximumBitrateBitsPerSecond;
+  FProgressiveStartup.Enabled := AProgressiveStartup;
+  if AProgressiveStartup then
+    FCurrentBitrateBitsPerSecond := AMinimumBitrateBitsPerSecond;
   FCooldownMilliseconds := ACooldownMilliseconds;
   { Reductions must react to a sustained transport burst faster than the
     recovery path is allowed to climb again. Keep the public cooldown as the
@@ -812,6 +823,26 @@ begin
     FReductionCooldownMilliseconds := 5000
   else
     FReductionCooldownMilliseconds := ACooldownMilliseconds;
+end;
+
+function TVideoBitrateAdaptationController.ObserveStartupFlow(
+  const ATransport: TVideoTransportSendStatistics; ACaptured, AEncoded: QWord;
+  AIdle, AHealthy, ABlocked: Boolean; ANow, AStart: QWord;
+  out ANewBitrate: Cardinal): Boolean;
+begin
+  ANewBitrate := ObserveProgressiveVideoStartup(FProgressiveStartup,
+    ANow, AStart, ATransport.SubmittedBytes, ATransport.CompletedBytes,
+    ACaptured, AEncoded, ATransport.PendingBytes, AIdle, AHealthy, ABlocked,
+    FCurrentBitrateBitsPerSecond, FMinimumBitrateBitsPerSecond,
+    FMaximumBitrateBitsPerSecond);
+  Result := ANewBitrate <> FCurrentBitrateBitsPerSecond;
+  if not Result then Exit;
+  if ANewBitrate > FCurrentBitrateBitsPerSecond then Inc(FRecoveries)
+  else Inc(FReductions);
+  FCurrentBitrateBitsPerSecond := ANewBitrate;
+  FHasChanged := True;
+  FLastChangeTimestampMilliseconds := ANow;
+  FClearSamples := 0; FElevatedSamples := 0; FDropSamples := 0;
 end;
 
 function TVideoBitrateAdaptationController.Observe(
@@ -847,6 +878,10 @@ begin
   ANewBitrateBitsPerSecond := FCurrentBitrateBitsPerSecond;
   ReduceNow := False;
   RecoverNow := False;
+  { Progressive exploration owns growth until it ends; ordinary pressure
+    reductions remain available and terminate it on an actual change. }
+  if FProgressiveStartup.Enabled and not FProgressiveStartup.Finished then
+    AAllowRecovery := False;
   case ALevel of
     vclClear:
       begin
@@ -979,6 +1014,8 @@ begin
   end;
   ANewBitrateBitsPerSecond := FCurrentBitrateBitsPerSecond;
   Result := ANewBitrateBitsPerSecond <> Previous;
+  if Result and FProgressiveStartup.Enabled then
+    FProgressiveStartup.Finished := True;
 end;
 
 function TVideoBitrateAdaptationController.StartupTarget(
@@ -986,6 +1023,7 @@ function TVideoBitrateAdaptationController.StartupTarget(
 var Candidate, Ordinary: Cardinal;
 begin
   Result := 0;
+  if FProgressiveStartup.Enabled then Exit;
   { This faster observation path must never collect recovery/drop samples or
     spend its one-shot allowance after startup or after an idle recovery. }
   if (AStartTick = 0) or (ANow < AStartTick) or
@@ -1032,6 +1070,7 @@ function TVideoBitrateAdaptationController.Statistics:
   TVideoBitrateAdaptationStatistics;
 begin
   Result := Default(TVideoBitrateAdaptationStatistics);
+  Result.ProgressiveStartup := FProgressiveStartup;
   Result.CurrentBitrateBitsPerSecond := FCurrentBitrateBitsPerSecond;
   Result.MinimumBitrateBitsPerSecond := FMinimumBitrateBitsPerSecond;
   Result.MaximumBitrateBitsPerSecond := FMaximumBitrateBitsPerSecond;
