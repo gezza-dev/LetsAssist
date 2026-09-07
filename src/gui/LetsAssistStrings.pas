@@ -39,6 +39,8 @@ resourcestring
   StrStarting = 'Starting...';
   StrReceiveTitle = 'Get help';
   StrCopyIdAndPassword = 'Copy ID and password';
+  StrLocalIdLabel = 'ID';
+  StrLocalPasswordLabel = 'One-time password';
   StrConnectToTitle = 'Provide support';
   StrRemoteIdHint = 'Remote ID or address';
   StrConnectButton = 'Connect';
@@ -118,8 +120,7 @@ resourcestring
   StrPasswordPromptCaption = 'Temporary password';
   StrPasswordPromptConnect = 'Connect';
   StrPasswordPromptCancel = 'Cancel';
-  StrPasswordPromptForPeer = 'Enter the temporary password shown on %s.';
-  StrPasswordPromptForRemote = 'Enter the temporary password shown on the remote computer.';
+  StrPasswordPromptForRemote = 'Enter the One-time password shown on the remote machine';
   StrPasswordAlphabetHint = 'Use lowercase letters and numbers only. The letter "l" is not allowed.';
   StrPasswordLengthHint = 'Enter all 8 characters.';
 

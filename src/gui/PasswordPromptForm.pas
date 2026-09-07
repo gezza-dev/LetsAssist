@@ -73,6 +73,7 @@ begin
   FPromptLabel.Top := 24;
   FPromptLabel.Width := ClientWidth - 48;
   FPromptLabel.WordWrap := True;
+  FPromptLabel.Caption := StrPasswordPromptForRemote;
 
   FPasswordEdit := TEdit.Create(Self);
   FPasswordEdit.Parent := Self;
@@ -185,12 +186,6 @@ begin
   try
     if APreviousProblem <> '' then
       Prompt.FHintLabel.Caption := APreviousProblem;
-    if APeerName <> '' then
-      Prompt.FPromptLabel.Caption :=
-        Format(StrPasswordPromptForPeer, [APeerName])
-    else
-      Prompt.FPromptLabel.Caption :=
-        StrPasswordPromptForRemote;
     { Centred on the window that owns it rather than on the screen: the
       operator's attention is already on the main window, and a dialog that
       lands somewhere else has to be hunted for. }

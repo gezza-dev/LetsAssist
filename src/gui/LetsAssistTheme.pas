@@ -79,7 +79,9 @@ uses
   Forms;
 
 procedure TThemeComboBox.UpdateItemMetrics;
-var H: Integer;
+var
+  H: Integer;
+  NativeBounds: TRect;
 begin
   if FUpdatingMetrics or not HandleAllocated then Exit;
   FUpdatingMetrics := True;
@@ -92,6 +94,17 @@ begin
       unchanged: a recreated handle can have a different selection height. }
     SendMessage(Handle, CB_SETITEMHEIGHT, WPARAM(-1), H);
     SendMessage(Handle, CB_SETITEMHEIGHT, 0, H);
+    { CB_SETITEMHEIGHT can resize the native selected field without updating
+      the LCL bounds used by sibling anchors. Publish its actual outer height
+      so text anchored underneath starts below the visible control. }
+    if GetWindowRect(Handle, NativeBounds) then
+    begin
+      H := NativeBounds.Bottom - NativeBounds.Top;
+      Constraints.SetInterfaceConstraints(0, H, 0, H);
+      Height := H;
+    end;
+    InvalidatePreferredSize;
+    AdjustSize;
   finally
     FUpdatingMetrics := False;
   end;

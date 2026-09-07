@@ -189,6 +189,9 @@ var
   Settings: TLetsAssistSettingsPanel;
   Combo: TThemeComboBox;
   NetworkCombo: TComboBox;
+  MethodDescription: TLabel;
+  NativeComboBounds: TRect;
+  DescriptionPosition: TPoint;
   LogWindow: TLetsAssistDiagnosticsForm;
   LogMemo: TMemo;
   GeneralCombo: TThemeComboBox;
@@ -241,6 +244,12 @@ begin
         if Settings.Components[I] is TComboBox then
           NetworkCombo := TComboBox(Settings.Components[I]);
       Check(Assigned(NetworkCombo), 'Network method selector is missing');
+      MethodDescription := nil;
+      for I := 0 to Settings.ComponentCount - 1 do
+        if (Settings.Components[I] is TLabel) and
+          (TLabel(Settings.Components[I]).AnchorSideTop.Control = NetworkCombo) then
+          MethodDescription := TLabel(Settings.Components[I]);
+      Check(Assigned(MethodDescription), 'Network method description is missing');
       Check((NetworkCombo.Items[0] = 'Personal Access Token') and
         (Settings.CurrentSettings.Preferred = ncPersonalAccessToken),
         'New Network settings must default to Personal Access Token');
@@ -279,6 +288,17 @@ begin
         Check((SelectedHeight >= FontHeight) and (RowHeight >= FontHeight),
           'Actual Network selector clips its text after DPI layout');
         Check(NetworkCombo.ItemIndex = 0, 'DPI layout changed Network authentication');
+        Check(GetWindowRect(NetworkCombo.Handle, NativeComboBounds),
+          'Cannot measure native Network combo bounds');
+        DescriptionPosition.X := MethodDescription.Left;
+        DescriptionPosition.Y := MethodDescription.Top;
+        DescriptionPosition := MethodDescription.Parent.ClientToScreen(DescriptionPosition);
+        Check(DescriptionPosition.Y >= NativeComboBounds.Bottom +
+          MethodDescription.BorderSpacing.Top,
+          Format('Network description overlaps native combo: text top %d, bottom %d, gap %d, LCL top %d height %d description top %d',
+            [DescriptionPosition.Y, NativeComboBounds.Bottom,
+             MethodDescription.BorderSpacing.Top, NetworkCombo.Top,
+             NetworkCombo.Height, MethodDescription.Top]));
       end;
       Host.Hide;
     finally

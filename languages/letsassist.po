@@ -22,6 +22,14 @@ msgstr ""
 msgid "Copy ID and password"
 msgstr ""
 
+#: letsassiststrings:strlocalidlabel
+msgid "ID"
+msgstr ""
+
+#: letsassiststrings:strlocalpasswordlabel
+msgid "One-time password"
+msgstr ""
+
 #: letsassiststrings:strconnecttotitle
 msgid "Provide support"
 msgstr ""
@@ -274,12 +282,8 @@ msgstr ""
 msgid "Cancel"
 msgstr ""
 
-#: letsassiststrings:strpasswordpromptforpeer
-msgid "Enter the temporary password shown on %s."
-msgstr ""
-
 #: letsassiststrings:strpasswordpromptforremote
-msgid "Enter the temporary password shown on the remote computer."
+msgid "Enter the One-time password shown on the remote machine"
 msgstr ""
 
 #: letsassiststrings:strpasswordalphabethint

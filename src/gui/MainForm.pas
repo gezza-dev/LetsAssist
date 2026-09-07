@@ -4861,6 +4861,7 @@ var
   LeftX: Integer;
   RightX: Integer;
   StatusBar: TPanel;
+  FieldLabel: TLabel;
 begin
   Caption := 'LetsAssist ' + LETSASSIST_VERSION;
   BorderStyle := bsSingle;
@@ -4940,7 +4941,7 @@ begin
     carries a promotional panel in the space below; without one, a block
     hanging from the top would leave the window looking unfinished. }
   BlockHeight := 40 + 30 + ENTRY_HEIGHT + ENTRY_GAP + ENTRY_HEIGHT +
-    ENTRY_GAP + 20;
+    ENTRY_GAP + 20 + 24;
   BlockTop := (SHELL_CONTENT_HEIGHT - BlockHeight) div 2;
 
   Divider := TShape.Create(Self);
@@ -4973,10 +4974,21 @@ begin
   FMyIdEdit.Alignment := taCenter;
   FMyIdEdit.TabStop := False;
 
+  FieldLabel := TLabel.Create(Self);
+  FieldLabel.Parent := FHomePanel;
+  FieldLabel.Caption := StrLocalIdLabel;
+  FieldLabel.FocusControl := FMyIdEdit;
+  FieldLabel.AnchorSideLeft.Control := FMyIdEdit;
+  FieldLabel.AnchorSideLeft.Side := asrLeft;
+  FieldLabel.AnchorSideBottom.Control := FMyIdEdit;
+  FieldLabel.AnchorSideBottom.Side := asrTop;
+  FieldLabel.BorderSpacing.Bottom := 6;
+  FieldLabel.Anchors := [akLeft, akBottom];
+
   FMyPasswordEdit := TEdit.Create(Self);
   FMyPasswordEdit.Parent := FHomePanel;
   FMyPasswordEdit.Left := LeftX;
-  FMyPasswordEdit.Top := FMyIdEdit.Top + ENTRY_HEIGHT + ENTRY_GAP;
+  FMyPasswordEdit.Top := FMyIdEdit.Top + ENTRY_HEIGHT + ENTRY_GAP + 24;
   FMyPasswordEdit.Width := ColumnWidth;
   FMyPasswordEdit.Height := ENTRY_HEIGHT;
   FMyPasswordEdit.AutoSize := False;
@@ -4984,6 +4996,17 @@ begin
   FMyPasswordEdit.ReadOnly := True;
   FMyPasswordEdit.Alignment := taCenter;
   FMyPasswordEdit.TabStop := False;
+
+  FieldLabel := TLabel.Create(Self);
+  FieldLabel.Parent := FHomePanel;
+  FieldLabel.Caption := StrLocalPasswordLabel;
+  FieldLabel.FocusControl := FMyPasswordEdit;
+  FieldLabel.AnchorSideLeft.Control := FMyPasswordEdit;
+  FieldLabel.AnchorSideLeft.Side := asrLeft;
+  FieldLabel.AnchorSideBottom.Control := FMyPasswordEdit;
+  FieldLabel.AnchorSideBottom.Side := asrTop;
+  FieldLabel.BorderSpacing.Bottom := 6;
+  FieldLabel.Anchors := [akLeft, akBottom];
 
   FCopyBothLabel := TLabel.Create(Self);
   FCopyBothLabel.Parent := FHomePanel;
