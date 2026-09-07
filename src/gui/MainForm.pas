@@ -3617,6 +3617,10 @@ begin
           if Assigned(FVideoChangeSink) then
           begin
             NoteReceiverCongestion(FRemoteVideoFeedback);
+            if Assigned(FVideoBitrateController) then
+              FVideoBitrateController.NoteStartupReceiverFeedback(
+                GetTickCount64, UiEvent.ReceivedTick,
+                FVideoLastReceiverCongestionLevel = vclClear);
             FVideoChangeSink.SetExternalCongestionLevel(
               MaximumCongestionLevel(FVideoLastReceiverCongestionLevel,
               FVideoLastSenderCongestionLevel));
@@ -4187,13 +4191,12 @@ begin
       if FVideoBitrateController.ObserveStartupFlow(TransportStatistics,
         VideoStatistics.FramesCaptured, LatestEncoderStatistics.CumulativeFramesEncoded,
         ChangeStatistics.IdlePacingActive,
-        (FVideoLastReceiverCongestionLevel = vclClear) and
+        FVideoBitrateController.StartupReceiverReady(NowTick) and
         (FVideoLastSenderCongestionLevel = vclClear) and
         not ChangeStatistics.ReceiverStarvedPacingActive and
         ((ChangeStatistics.QueueEstimate.Kind <> tqeMeasured) or
         (ChangeStatistics.QueueEstimate.DelayMilliseconds <= 150)),
-        ChangeStatistics.ReceiverStarvedPacingActive or
-        (FVideoLastReceiverCongestionLevel = vclSevere) or
+        (TransportStatistics.PendingBytes > 0) and
         (ChangeStatistics.QueueEstimate.Kind = tqeNoProgress),
         NowTick, FVideoStartTick, NewTargetBitrate) then
       begin
@@ -4208,13 +4211,17 @@ begin
       end;
       AdaptationStatistics := FVideoBitrateController.Statistics;
       Log(llInfo, Format('Video startup exploration: active %s, completion %d bit/s, '
-        + 'healthy/bad windows %d/%d, increases/rollbacks %d/%d',
+        + 'healthy/bad windows %d/%d, increases/rollbacks %d/%d, '
+        + 'receiver ready %s, distinct/healthy reports %d/%d',
         [BoolToStr(not AdaptationStatistics.ProgressiveStartup.Finished, True),
         AdaptationStatistics.ProgressiveStartup.CompletionBitsPerSecond,
         AdaptationStatistics.ProgressiveStartup.HealthyWindows,
         AdaptationStatistics.ProgressiveStartup.BadWindows,
         AdaptationStatistics.ProgressiveStartup.Increases,
-        AdaptationStatistics.ProgressiveStartup.Rollbacks]));
+        AdaptationStatistics.ProgressiveStartup.Rollbacks,
+        BoolToStr(FVideoBitrateController.StartupReceiverReady(NowTick), True),
+        AdaptationStatistics.ProgressiveStartup.ReceiverReports,
+        AdaptationStatistics.ProgressiveStartup.ReceiverHealthyReports]));
     end;
     FNextVideoFlowTelemetryTick := NowTick +
       VIDEO_FLOW_TELEMETRY_INTERVAL_MS;

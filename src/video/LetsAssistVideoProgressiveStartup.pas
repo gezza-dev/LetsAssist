@@ -9,11 +9,51 @@ type
     CompletionBitsPerSecond: QWord;
     HealthyWindows, BadWindows, Increases, Rollbacks: Cardinal;
     PreviousBitrate: Cardinal;
+    ReceiverFeedbackTick, ReceiverReports: QWord;
+    ReceiverHealthyReports: Cardinal;
   end;
+procedure NoteProgressiveReceiverFeedback(var S: TProgressiveVideoStartup;
+  ANow, AReceivedTick: QWord; AHealthy: Boolean);
+function ProgressiveReceiverReady(const S: TProgressiveVideoStartup;
+  ANow: QWord): Boolean;
 function ObserveProgressiveVideoStartup(var S: TProgressiveVideoStartup;
   ANow, AStart, ASubmitted, ACompleted, ACaptured, AEncoded, APending: QWord;
   AIdle, AHealthy, ABlocked: Boolean; ACurrent, AMinimum, AMaximum: Cardinal): Cardinal;
 implementation
+procedure NoteProgressiveReceiverFeedback(var S: TProgressiveVideoStartup;
+  ANow, AReceivedTick: QWord; AHealthy: Boolean);
+begin
+  if not S.Enabled or S.Finished then Exit;
+  { Only new received reports are evidence. Re-reading cached feedback on a
+    flow/telemetry tick cannot advance either the recovery streak or counts. }
+  if (AReceivedTick = 0) or (AReceivedTick <= S.ReceiverFeedbackTick) then Exit;
+  if (ANow < AReceivedTick) or (ANow-AReceivedTick > 3000) then
+  begin
+    S.ReceiverHealthyReports := 0; S.HealthyWindows := 0;
+    Exit;
+  end;
+  if (S.ReceiverFeedbackTick = 0) or
+    (AReceivedTick-S.ReceiverFeedbackTick > 3000) then
+  begin
+    S.ReceiverHealthyReports := 0; S.HealthyWindows := 0;
+  end;
+  S.ReceiverFeedbackTick := AReceivedTick;
+  Inc(S.ReceiverReports);
+  if not AHealthy then
+  begin
+    S.ReceiverHealthyReports := 0;
+    S.HealthyWindows := 0;
+  end
+  else if S.ReceiverHealthyReports < 2 then Inc(S.ReceiverHealthyReports);
+end;
+
+function ProgressiveReceiverReady(const S: TProgressiveVideoStartup;
+  ANow: QWord): Boolean;
+begin
+  Result := (S.ReceiverHealthyReports >= 2) and (S.ReceiverFeedbackTick > 0) and
+    (ANow >= S.ReceiverFeedbackTick) and (ANow-S.ReceiverFeedbackTick <= 3000);
+end;
+
 function ObserveProgressiveVideoStartup(var S: TProgressiveVideoStartup;
   ANow, AStart, ASubmitted, ACompleted, ACaptured, AEncoded, APending: QWord;
   AIdle, AHealthy, ABlocked: Boolean; ACurrent, AMinimum, AMaximum: Cardinal): Cardinal;
@@ -65,6 +105,8 @@ begin
     (DoneBytes >= Sent-Sent div 10) and
     (APending <= DoneBytes div Elapsed*150) and
     (APending <= S.Pending+16384);
+  { ABlocked is transport-only. Receiver distress pauses Good observations;
+    it must never become a second network failure by being read twice. }
   Bad := ABlocked or ((APending > 0) and
     ((DoneBytes = 0) or (APending > DoneBytes div Elapsed*350)));
   if Good then Inc(S.HealthyWindows) else S.HealthyWindows := 0;

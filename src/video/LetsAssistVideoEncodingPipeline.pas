@@ -193,6 +193,9 @@ type
     function ObserveStartupFlow(const ATransport: TVideoTransportSendStatistics;
       ACaptured, AEncoded: QWord; AIdle, AHealthy, ABlocked: Boolean;
       ANow, AStart: QWord; out ANewBitrate: Cardinal): Boolean;
+    procedure NoteStartupReceiverFeedback(ANow, AReceivedTick: QWord;
+      AHealthy: Boolean);
+    function StartupReceiverReady(ANow: QWord): Boolean;
     function Observe(ALevel: TVideoCongestionLevel;
       ADroppedFramesSinceLastSample: QWord; out ANewBitrateBitsPerSecond:
       Cardinal): Boolean; overload;
@@ -843,6 +846,17 @@ begin
   FHasChanged := True;
   FLastChangeTimestampMilliseconds := ANow;
   FClearSamples := 0; FElevatedSamples := 0; FDropSamples := 0;
+end;
+
+procedure TVideoBitrateAdaptationController.NoteStartupReceiverFeedback(
+  ANow, AReceivedTick: QWord; AHealthy: Boolean);
+begin
+  NoteProgressiveReceiverFeedback(FProgressiveStartup, ANow, AReceivedTick, AHealthy);
+end;
+
+function TVideoBitrateAdaptationController.StartupReceiverReady(ANow: QWord): Boolean;
+begin
+  Result := ProgressiveReceiverReady(FProgressiveStartup, ANow);
 end;
 
 function TVideoBitrateAdaptationController.Observe(

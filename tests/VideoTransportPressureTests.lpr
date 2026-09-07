@@ -221,6 +221,101 @@ begin
   Check((S.Statistics.Kind=tqeMeasured) and (S.Statistics.DelayMilliseconds=800),
     'Real slow transport estimate was clipped');
 end;
+procedure CheckReceiverAwareStartup;
+var C: TVideoBitrateAdaptationController; T: TVideoTransportSendStatistics;
+  Tick, Frames: QWord; Rate: Cardinal; I: Integer;
+  procedure Reset;
+  begin
+    C:=TVideoBitrateAdaptationController.Create(8000000,2000000,20000,True);
+    T:=Default(TVideoTransportSendStatistics); Tick:=1000; Frames:=0;
+    C.ObserveStartupFlow(T,Frames,Frames,False,False,False,Tick,1000,Rate);
+  end;
+  function Step(Bytes,Pending: QWord; Fresh,Clear,NetworkBlocked: Boolean): Boolean;
+  begin
+    Inc(Tick,1000); Inc(T.SubmittedBytes,Bytes); Inc(T.CompletedBytes,Bytes);
+    T.PendingBytes:=Pending; Inc(Frames,20);
+    if Fresh then C.NoteStartupReceiverFeedback(Tick,Tick,Clear);
+    Result:=C.ObserveStartupFlow(T,Frames,Frames,False,
+      C.StartupReceiverReady(Tick),NetworkBlocked,Tick,1000,Rate);
+  end;
+  procedure GrowOnce;
+  begin
+    Step(250000,0,True,True,False);
+    Step(250000,0,True,True,False);
+    Step(250000,0,True,True,False);
+    Check(Rate=3000000,'Healthy distinct reports failed to permit first probe');
+  end;
+begin
+  Reset;
+  try
+    Check(not C.StartupReceiverReady(Tick),'Missing receiver reports treated as healthy');
+    GrowOnce;
+    { The LAN201 rollback samples completed 312/205 KiB with 0/8657 bytes
+      pending. One cached receiver alarm must not turn them into bad network. }
+    Step(312*1024,0,True,False,False);
+    C.NoteStartupReceiverFeedback(Tick,Tick,False);
+    Step(205*1024,8657,False,False,False);
+    Check((Rate=3000000) and not C.Statistics.ProgressiveStartup.Finished and
+      (C.Statistics.ProgressiveStartup.BadWindows=0),
+      'LAN receiver alarm was counted as two network failures');
+    Check(C.Statistics.ProgressiveStartup.ReceiverReports=4,
+      'Re-reading a cached feedback incremented distinct reports');
+    Step(375000,0,True,True,False);
+    Check(not C.StartupReceiverReady(Tick),'One new clear report resumed growth');
+    C.NoteStartupReceiverFeedback(Tick+1,Tick,True);
+    Check(not C.StartupReceiverReady(Tick+1),'Cached clear report counted twice');
+    Step(375000,0,True,True,False);
+    Check(C.StartupReceiverReady(Tick) and (Rate=3000000),
+      'Receiver recovery bypassed fresh network window requirements');
+    Check(Step(375000,0,True,True,False) and (Rate=4500000),
+      'Healthy LAN did not resume exploration after transient receiver pressure');
+    for I:=1 to 6 do Step(Rate div 8,0,True,True,False);
+    Check(Rate=8000000,'Recovered LAN failed to reach the ceiling within startup');
+  finally C.Free; end;
+  Reset;
+  try
+    GrowOnce;
+    for I:=1 to 27 do Step(250000,0,True,False,False);
+    Check((Rate=3000000) and C.Statistics.ProgressiveStartup.Finished and
+      (C.Statistics.ProgressiveStartup.Rollbacks=0),
+      'Persistent receiver pressure must pause, then expire without a network cut');
+    Inc(Tick,90000);
+    for I:=1 to 4 do Step(1000000,0,True,True,False);
+    Check(Rate=3000000,'Receiver recovery rearmed expired startup after idle');
+  finally C.Free; end;
+  Reset;
+  try
+    GrowOnce;
+    Step(0,200000,True,False,True);
+    Check(Step(0,200000,False,False,True) and (Rate=2000000),
+      'Real transport blockage must still roll back while receiver is unhealthy');
+    Check(C.Statistics.ProgressiveStartup.Rollbacks=1,'Network rollback not recorded');
+  finally C.Free; end;
+  Reset;
+  try
+    GrowOnce;
+    Step(50000,150000,True,True,False);
+    Check(Step(50000,150000,True,True,False) and (Rate=2000000),
+      'Slow-drain evidence lost without the explicit blocked signal');
+  finally C.Free; end;
+  Reset;
+  try
+    Step(250000,0,True,True,False);
+    Step(250000,0,True,True,False);
+    Check(not C.StartupReceiverReady(Tick+3001),'Stale clear reports permit growth');
+    Check(not C.StartupReceiverReady(Tick-1),'Future feedback permits growth');
+    C.NoteStartupReceiverFeedback(Tick+4000,Tick+4000,True);
+    Check(not C.StartupReceiverReady(Tick+4000),'Feedback gap retained old healthy streak');
+    C.NoteStartupReceiverFeedback(Tick+5000,Tick+5000,True);
+    Check(C.StartupReceiverReady(Tick+5000),'Fresh reports did not recover after gap');
+    C.NoteStartupReceiverFeedback(Tick+5001,Tick+4000,False);
+    Check(C.StartupReceiverReady(Tick+5001),'Out-of-order cached report replaced newer evidence');
+    C.NoteStartupReceiverFeedback(Tick+9000,Tick+5001,True);
+    Check(not C.StartupReceiverReady(Tick+9000),'Delayed report treated as current');
+  finally C.Free; end;
+  WriteLn('Receiver-aware startup: LAN201 alarm replay, distinct feedback, pause/resume, expiry and real network rollback: OK');
+end;
+
 procedure CheckProgressiveStartup;
 var C: TVideoBitrateAdaptationController; T: TVideoTransportSendStatistics;
   Tick, Frames: QWord; Rate: Cardinal; I: Integer; Changed: Boolean;
@@ -790,6 +885,7 @@ end;
 begin
   CheckAdmissionLinkModel;
   CheckProgressiveStartup;
+  CheckReceiverAwareStartup;
   CheckStartupAdmission;
   CheckStartupPriority;
   CheckAdaptiveStartup;
