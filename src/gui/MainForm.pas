@@ -54,6 +54,7 @@ uses
   LetsAssistRendezvousPresence,
   SettingsPanel,
   ShellMetrics,
+  CenteredEditField,
   LetsAssistVersion,
   WindowsFaultReport,
   WindowsLocalAddress,
@@ -4846,7 +4847,6 @@ const
     number. }
   ENTRY_HEIGHT = SHELL_ENTRY_HEIGHT;
   ENTRY_GAP = 16;
-  ENTRY_FONT = SHELL_ENTRY_FONT_HEIGHT;
   TITLE_FONT = -21;
   BUTTON_FONT = SHELL_BUTTON_FONT_HEIGHT;
   SIDE_MARGIN = 32;
@@ -4862,6 +4862,7 @@ var
   RightX: Integer;
   StatusBar: TPanel;
   FieldLabel: TLabel;
+  IdField, PasswordField, RemoteField: TCenteredEditField;
 begin
   Caption := 'LetsAssist ' + LETSASSIST_VERSION;
   BorderStyle := bsSingle;
@@ -4962,14 +4963,10 @@ begin
   FReceiveTitle.Left := LeftX;
   FReceiveTitle.Top := BlockTop;
 
-  FMyIdEdit := TEdit.Create(Self);
-  FMyIdEdit.Parent := FHomePanel;
-  FMyIdEdit.Left := LeftX;
-  FMyIdEdit.Top := BlockTop + 70;
-  FMyIdEdit.Width := ColumnWidth;
-  FMyIdEdit.Height := ENTRY_HEIGHT;
-  FMyIdEdit.AutoSize := False;
-  FMyIdEdit.Font.Height := ENTRY_FONT;
+  IdField := TCenteredEditField.Create(Self);
+  IdField.Parent := FHomePanel;
+  IdField.SetBounds(LeftX, BlockTop + 70, ColumnWidth, ENTRY_HEIGHT);
+  FMyIdEdit := IdField.Edit;
   FMyIdEdit.ReadOnly := True;
   FMyIdEdit.Alignment := taCenter;
   FMyIdEdit.TabStop := False;
@@ -4978,21 +4975,17 @@ begin
   FieldLabel.Parent := FHomePanel;
   FieldLabel.Caption := StrLocalIdLabel;
   FieldLabel.FocusControl := FMyIdEdit;
-  FieldLabel.AnchorSideLeft.Control := FMyIdEdit;
+  FieldLabel.AnchorSideLeft.Control := IdField;
   FieldLabel.AnchorSideLeft.Side := asrLeft;
-  FieldLabel.AnchorSideBottom.Control := FMyIdEdit;
+  FieldLabel.AnchorSideBottom.Control := IdField;
   FieldLabel.AnchorSideBottom.Side := asrTop;
   FieldLabel.BorderSpacing.Bottom := 6;
   FieldLabel.Anchors := [akLeft, akBottom];
 
-  FMyPasswordEdit := TEdit.Create(Self);
-  FMyPasswordEdit.Parent := FHomePanel;
-  FMyPasswordEdit.Left := LeftX;
-  FMyPasswordEdit.Top := FMyIdEdit.Top + ENTRY_HEIGHT + ENTRY_GAP + 24;
-  FMyPasswordEdit.Width := ColumnWidth;
-  FMyPasswordEdit.Height := ENTRY_HEIGHT;
-  FMyPasswordEdit.AutoSize := False;
-  FMyPasswordEdit.Font.Height := ENTRY_FONT;
+  PasswordField := TCenteredEditField.Create(Self);
+  PasswordField.Parent := FHomePanel;
+  PasswordField.SetBounds(LeftX, IdField.Top + ENTRY_HEIGHT + ENTRY_GAP + 24, ColumnWidth, ENTRY_HEIGHT);
+  FMyPasswordEdit := PasswordField.Edit;
   FMyPasswordEdit.ReadOnly := True;
   FMyPasswordEdit.Alignment := taCenter;
   FMyPasswordEdit.TabStop := False;
@@ -5001,9 +4994,9 @@ begin
   FieldLabel.Parent := FHomePanel;
   FieldLabel.Caption := StrLocalPasswordLabel;
   FieldLabel.FocusControl := FMyPasswordEdit;
-  FieldLabel.AnchorSideLeft.Control := FMyPasswordEdit;
+  FieldLabel.AnchorSideLeft.Control := PasswordField;
   FieldLabel.AnchorSideLeft.Side := asrLeft;
-  FieldLabel.AnchorSideBottom.Control := FMyPasswordEdit;
+  FieldLabel.AnchorSideBottom.Control := PasswordField;
   FieldLabel.AnchorSideBottom.Side := asrTop;
   FieldLabel.BorderSpacing.Bottom := 6;
   FieldLabel.Anchors := [akLeft, akBottom];
@@ -5015,7 +5008,7 @@ begin
   FCopyBothLabel.Font.Style := [fsUnderline];
   FCopyBothLabel.Cursor := crHandPoint;
   FCopyBothLabel.Left := LeftX;
-  FCopyBothLabel.Top := FMyPasswordEdit.Top +
+  FCopyBothLabel.Top := PasswordField.Top +
     ENTRY_HEIGHT + ENTRY_GAP;
   FCopyBothLabel.OnClick := @CopyBothClicked;
 
@@ -5027,14 +5020,10 @@ begin
   FConnectTitle.Left := RightX;
   FConnectTitle.Top := BlockTop;
 
-  FRemoteIdEdit := TEdit.Create(Self);
-  FRemoteIdEdit.Parent := FHomePanel;
-  FRemoteIdEdit.Left := RightX;
-  FRemoteIdEdit.Top := FMyIdEdit.Top;
-  FRemoteIdEdit.Width := ColumnWidth;
-  FRemoteIdEdit.Height := ENTRY_HEIGHT;
-  FRemoteIdEdit.AutoSize := False;
-  FRemoteIdEdit.Font.Height := ENTRY_FONT;
+  RemoteField := TCenteredEditField.Create(Self);
+  RemoteField.Parent := FHomePanel;
+  RemoteField.SetBounds(RightX, IdField.Top, ColumnWidth, ENTRY_HEIGHT);
+  FRemoteIdEdit := RemoteField.Edit;
   FRemoteIdEdit.Alignment := taCenter;
   FRemoteIdEdit.TextHint := StrRemoteIdHint;
 
@@ -5042,7 +5031,7 @@ begin
   FConnectButton.Parent := FHomePanel;
   FConnectButton.Caption := StrConnectButton;
   FConnectButton.Left := RightX;
-  FConnectButton.Top := FMyPasswordEdit.Top;
+  FConnectButton.Top := PasswordField.Top;
   FConnectButton.Width := ColumnWidth;
   FConnectButton.Height := ENTRY_HEIGHT;
   FConnectButton.Font.Height := BUTTON_FONT;

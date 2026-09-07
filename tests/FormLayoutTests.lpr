@@ -23,6 +23,7 @@ uses
   Forms,
   ExtCtrls,
   DiagnosticsForm,
+  CenteredEditField,
   LetsAssistStrings,
   LetsAssistTheme,
   Graphics,
@@ -166,6 +167,37 @@ begin
   Application.ProcessMessages;
 end;
 
+procedure CheckCenteredText(Field: TCenteredEditField);
+var
+  Bounds: TRect;
+  Origin: TPoint;
+  DC: HDC;
+  OldFont: HGDIOBJ;
+  Metrics: TTextMetric;
+  Position: LRESULT;
+  Above, Below: Integer;
+begin
+  Check(GetWindowRect(Field.Handle, Bounds), 'Cannot measure field frame');
+  DC := GetDC(Field.Edit.Handle);
+  try
+    OldFont := SelectObject(DC, SendMessage(Field.Edit.Handle, WM_GETFONT, 0, 0));
+    try
+      Check(GetTextMetrics(DC, Metrics), 'Cannot measure edit font');
+    finally SelectObject(DC, OldFont); end;
+  finally ReleaseDC(Field.Edit.Handle, DC); end;
+  Position := SendMessage(Field.Edit.Handle, EM_POSFROMCHAR, 0, 0);
+  Check(Position <> -1, 'Native edit did not return a character position');
+  Origin.X := 0;
+  Origin.Y := SmallInt((Position shr 16) and $FFFF);
+  Origin := Field.Edit.ClientToScreen(Origin);
+  Above := Origin.Y - Bounds.Top;
+  Below := Bounds.Bottom - Origin.Y - Metrics.tmHeight;
+  Check((Above >= 0) and (Below >= 0) and (Abs(Above - Below) <= 2),
+    Format('Text not vertically centered: top %d, bottom %d', [Above, Below]));
+  Check((GetWindowLongPtr(Field.Edit.Handle, GWL_STYLE) and ES_MULTILINE) = 0,
+    'Centered field changed to multiline input');
+end;
+
 { The settings are a panel in the main window, and the main window cannot be
   built here: creating it starts MsQuic, opens the listening port and goes off
   to the rendezvous. So the panel is given a host of exactly the size the shell
@@ -198,11 +230,39 @@ var
   AutoAccept: TCheckBox;
   ReferenceEdit, PasswordEdit: TEdit;
   PreviousPPI, TargetPPI: Integer;
+  Field: TCenteredEditField;
   FontHeight, SelectedHeight, RowHeight, I: Integer;
 begin
   Application.Initialize;
   Failures := TStringList.Create;
   try
+    Host := TForm.CreateNew(nil);
+    try
+      Field := TCenteredEditField.Create(Host);
+      Field.Parent := Host;
+      Field.Edit.Text := '123456789';
+      Field.Edit.TextHint := StrRemoteIdHint;
+      Realise(Host);
+      PreviousPPI := 96;
+      for I := 0 to 3 do
+      begin
+        case I of
+          0: TargetPPI := 96;
+          1: TargetPPI := 144;
+          2: TargetPPI := 288;
+        else TargetPPI := 144;
+        end;
+        Host.AutoAdjustLayout(lapAutoAdjustForDPI, PreviousPPI, TargetPPI,
+          Host.Width, MulDiv(Host.Width, TargetPPI, PreviousPPI));
+        PreviousPPI := TargetPPI;
+        Application.ProcessMessages;
+        CheckCenteredText(Field);
+        Field.Edit.ReadOnly := True;
+        CheckCenteredText(Field);
+        Field.Edit.ReadOnly := False;
+        Check(Field.Edit.Text = '123456789', 'DPI layout changed field contents');
+      end;
+    finally Host.Free; end;
     { Query the actual native selected field and popup row, not only the
       outer control bounds. Repeated font changes exercise DPI-sized text
       at 150%, 300%, then back down, including handle recreation. }
