@@ -116,6 +116,17 @@ begin
     end;
     Sender.Free; Collector.Free;
     WriteLn('Durable log archive: complete DEBUG/long/UTF-8 lines, restart, loss, duplicates, hashes, corruption, originals, partial status, safe paths: OK');
+    { A new session must not resume the historical source's prefix. }
+    Source := Root + 'next-session.log';
+    WriteRaw(Source, '2026-09-07 12:10:00.000 [DEBUG] only the new session' + #13#10);
+    Sender := TLogArchive.Create(Root + 'sender', Source);
+    Collector := TLogArchive.Create(Root + 'collector', Local);
+    Sender.SelectSessionSource(Source);
+    Sender.Start(True); Collector.Start(False);
+    Collector.BeginClose(ArchiveFileSize(Local)); Finish;
+    Check(SameBytes(ReadRaw(Collector.PeerFile), ReadRaw(Source)), 'New session received historical backlog');
+    Sender.Free; Collector.Free;
+    WriteLn('New session transfers only its own original file: OK');
   except
     on E: Exception do begin WriteLn(StdErr, E.ClassName, ': ', E.Message); Halt(1); end;
   end;

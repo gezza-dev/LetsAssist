@@ -48,6 +48,7 @@ type
     constructor Create(const ARoot, ASource: string);
     destructor Destroy; override;
     procedure Start(ASender: Boolean);
+    procedure SelectSessionSource(const ASource: string);
     procedure Stop;
     procedure BeginClose(ASize: Int64);
     procedure Receive(const Packet: UTF8String);
@@ -246,6 +247,13 @@ begin
   FConfirmedSize := -1;
   FPeerID := ''; FPeerPath := ''; FReply := ''; FPending := '';
   FVerifiedHash := ''; FSnapshotHash := ''; FLastSend := 0; FLastSnapshot := 0;
+end;
+
+procedure TLogArchive.SelectSessionSource(const ASource: string);
+begin
+  Require(not FActive, 'Cannot replace active session log');
+  FSource := ASource;
+  FSourceID := NewID;
 end;
 
 procedure TLogArchive.Stop;
@@ -587,9 +595,9 @@ begin
   CopyPrefix(FPeerPath, RemotePath, PeerSize);
   LocalDigest := ArchiveHash(LocalPath, LocalSize);
   RemoteDigest := ArchiveHash(RemotePath, PeerSize);
-  Status := 'PARTIAL: final assisted snapshot not confirmed; recovery on next authenticated connection';
+  Status := 'PARTIAL: final assisted snapshot not confirmed; original retained on assisted machine';
   if FPeerFinal and (FVerifiedSize = PeerSize) and (FVerifiedHash = RemoteDigest) then
-    Status := 'COMPLETE THROUGH DECLARED SNAPSHOTS (later connection/application shutdown lines are recovered next connection)';
+    Status := 'COMPLETE THROUGH DECLARED SNAPSHOTS (later shutdown lines remain in the local session file)';
     Result := Base + '.log';
     WriteStreamMerge(LocalPath, RemotePath, Result, Status, LocalLines, PeerLines);
     SaveText(Base + '.manifest', 'status=' + Status + LineEnding +
@@ -604,7 +612,7 @@ begin
       'assisted.sha256=' + RemoteDigest + LineEnding +
       'assisted.verified_bytes=' + IntToStr(FVerifiedSize) + LineEnding +
       'assisted.verified_sha256=' + FVerifiedHash + LineEnding +
-      'scope=full local files through the byte offsets above; may include previous sessions');
+      'scope=current session files through the byte offsets above');
 end;
 
 end.

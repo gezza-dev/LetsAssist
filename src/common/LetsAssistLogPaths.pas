@@ -47,6 +47,9 @@ function LetsAssistLogDirectory: string;
   that are deleted once a merged file exists. }
 function SessionLogPath: string;
 function PeerLogPath: string;
+function NewApplicationLogPath: string;
+function PruneDiagnosticLogs(const ADataRoot, AActiveFile, AApplicationFile: string;
+  ANow: TDateTime): Integer;
 
 { A merged file named for the moment it covers. }
 function MergedLogPath(AWhen: TDateTime): string;
@@ -79,6 +82,64 @@ function ExpiredMergedLogs(const ANames: array of string; ANow: TDateTime;
   AMaxAgeDays: Integer = MERGED_LOG_MAX_AGE_DAYS): TLogFileNames;
 
 implementation
+
+function NewApplicationLogPath: string;
+var G: TGUID; ID: string;
+begin
+  CreateGUID(G);
+  ID := StringReplace(GUIDToString(G), '-', '', [rfReplaceAll]);
+  Result := LetsAssistLogDirectory + 'LetsAssist-application-' +
+    FormatDateTime('yyyymmdd-hhnnss', Now) + '-' + Copy(ID, 2, 32) + '.log';
+end;
+
+function PruneDiagnosticLogs(const ADataRoot, AActiveFile, AApplicationFile: string;
+  ANow: TDateTime): Integer;
+var Root: string;
+  procedure Sweep(const Directory: string; Kind: Integer);
+  var Search: TSearchRec; Path, Name, Ext, Stem: string; Owned: Boolean;
+    I: Integer;
+  begin
+    if FindFirst(Directory + '*', faAnyFile, Search) <> 0 then Exit;
+    try
+      repeat
+        if (Search.Attr and (faDirectory or faSymLink)) <> 0 then Continue;
+        Name := Search.Name; Ext := ExtractFileExt(Name);
+        Owned := False;
+        case Kind of
+          0: Owned := (Name = 'LetsAssist-session.log') or
+            (Name = 'LetsAssist-peer-session.log') or
+            (Name = 'LetsAssist-session-peer.log') or
+            (Name = 'security-events-v1.log') or
+            (Name = 'security-events-v1.log.previous');
+          1: Owned := ((Copy(Name, 1, 18) = 'LetsAssist-merged-') or
+            (Copy(Name, 1, 19) = 'LetsAssist-session-') or
+            (Copy(Name, 1, 23) = 'LetsAssist-application-')) and
+            ((Ext = '.log') or (Ext = '.manifest') or (Ext = '.tmp'));
+          2, 3: begin
+            Stem := Copy(Name, 1, 32);
+            Owned := (Length(Name) > 32) and (Name[33] = '.');
+            for I := 1 to Length(Stem) do
+              if not (Stem[I] in ['0'..'9', 'A'..'F']) then Owned := False;
+            Owned := Owned and ((Ext = '.log') or (Ext = '.verified') or
+              (Ext = '.corrupt') or (Ext = '.txt') or (Ext = '.tmp'));
+          end;
+        end;
+        Path := Directory + Name;
+        if Owned and not SameFileName(ExpandFileName(Path), ExpandFileName(AActiveFile)) and
+          not SameFileName(ExpandFileName(Path), ExpandFileName(AApplicationFile)) and
+          (ANow - FileDateToDateTime(Search.Time) > 30) then
+          if DeleteFile(Path) then Inc(Result);
+      until FindNext(Search) <> 0;
+    finally FindClose(Search); end;
+  end;
+begin
+  Result := 0;
+  Root := IncludeTrailingPathDelimiter(ExpandFileName(ADataRoot));
+  Sweep(Root, 0);
+  Sweep(Root + 'Logs' + DirectorySeparator, 1);
+  Sweep(Root + 'LogArchive' + DirectorySeparator + 'received' + DirectorySeparator, 2);
+  Sweep(Root + 'LogArchive' + DirectorySeparator + 'acks' + DirectorySeparator, 3);
+end;
 
 function LetsAssistDataDirectory: string;
 var

@@ -869,7 +869,7 @@ begin
     that normally holds them dies with the process. The 0.3.102 and 0.3.103
     assistant crashes left no record at all: the only evidence was a fragment
     read off the screen before the window closed. }
-  FCrashLogger := TFileLogger.Create(SessionLogPath);
+  FCrashLogger := TFileLogger.Create(NewApplicationLogPath);
   { Wrapped from the first line, not from the first session.
 
     What is worth reading about a session that went wrong happens before the
@@ -2768,6 +2768,15 @@ procedure TLetsAssistMainForm.SessionStateChanged(AState: TSessionState;
 var
   UiEvent: TUiEvent;
 begin
+  if AState in [ssConnecting, ssNegotiating] then
+    try
+      if FCrashLogger.BeginSession(LetsAssistLogDirectory) then
+        FLogShare.StartSharing(llInfo);
+      FCrashLogger.Log(llInfo, 'Session log: LetsAssist ' + LETSASSIST_VERSION +
+        '; ' + SessionStateName(AState) + ': ' + ADetail);
+    except
+      on E: Exception do FCrashLogger.Log(llWarning, 'Cannot start session log: ' + E.Message);
+    end;
   { The one thing that cannot wait for the window.
 
     Everything else here is queued and drained by the timer, which is right:
@@ -3189,46 +3198,15 @@ end;
   a few milliseconds costs nobody anything, and a machine that runs for weeks
   gets the sweep every time it is started rather than never. }
 procedure TLetsAssistMainForm.SweepOldMergedLogs;
-var
-  Directory: string;
-  Expired: TLogFileNames;
-  Found: array of string;
-  Index: Integer;
-  Removed: Integer;
-  Search: TSearchRec;
+var Removed: Integer;
 begin
-  Directory := LetsAssistLogDirectory;
-  if not DirectoryExists(Directory) then
-    Exit;
-  Found := nil;
   try
-    if FindFirst(Directory + '*', faAnyFile, Search) = 0 then
-      try
-        repeat
-          if (Search.Attr and faDirectory) = 0 then
-          begin
-            SetLength(Found, Length(Found) + 1);
-            Found[High(Found)] := Directory + Search.Name;
-          end;
-        until FindNext(Search) <> 0;
-      finally
-        FindClose(Search);
-      end;
-    Expired := ExpiredMergedLogs(Found, Now);
-    Removed := 0;
-    for Index := 0 to High(Expired) do
-      if DeleteFile(Expired[Index]) then
-        Inc(Removed);
-    if Length(Expired) > 0 then
-      Log(llInfo, Format('Removed %d merged session log(s) older than %d ' +
-        'days, of %d found', [Removed, MERGED_LOG_MAX_AGE_DAYS,
-        Length(Found)]));
+    Removed := PruneDiagnosticLogs(LetsAssistDataDirectory,
+      FCrashLogger.FileName, FCrashLogger.ApplicationFileName, Now);
+    if Removed > 0 then
+      Log(llInfo, Format('Removed %d diagnostic files older than 30 days', [Removed]));
   except
-    on E: Exception do
-      { A directory that could not be read or a file that would not go is not
-        a reason for a launch to fail. }
-      Log(llWarning, 'Old merged session logs could not be swept: ' +
-        E.Message);
+    on E: Exception do Log(llWarning, 'Log retention deferred: ' + E.Message);
   end;
 end;
 
@@ -3354,6 +3332,7 @@ var
   NowTick: QWord;
 begin
   if Assigned(FLogArchive) and FLogArchive.Active then Exit;
+  if not FCrashLogger.SessionActive then Exit;
   if not Assigned(FLogShare) or not Assigned(FSession) then
     Exit;
   { Only the assisted machine sends, and only a ready session carries it. }
@@ -3515,6 +3494,8 @@ begin
               written by what runs above, and a merge taken before them ended
               on 'Connection closed'. }
             WriteMergedLog;
+            FCrashLogger.EndSession;
+            SweepOldMergedLogs;
             if FCloseAfterArchive then
               Application.QueueAsyncCall(@CloseAfterArchive, 0);
           end;
@@ -3537,11 +3518,12 @@ begin
             FNextPingTick := GetTickCount64 +
               LETSASSIST_HEARTBEAT_INTERVAL_MS;
             FDeferredLogBatch := '';
-            if Assigned(FLogArchive) and
+            if Assigned(FLogArchive) and FCrashLogger.SessionActive and
               ((FSession.PeerCapabilities and LETSASSIST_CAPABILITY_LOG_ARCHIVE) <> 0) then
             begin
               EnterCriticalSection(FPeerLogLock);
               try FArchiveInbox.Clear; finally LeaveCriticalSection(FPeerLogLock); end;
+              FLogArchive.SelectSessionSource(FCrashLogger.FileName);
               FLogArchive.Start(FSessionRole = urReceiver);
               FArchiveDeadline := 0; FArchiveTick := 0;
             end;

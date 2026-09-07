@@ -47,6 +47,8 @@ type
   TFileLogger = class(TObject, ILogger)
   private
     FFileName: string;
+    FApplicationFile: string;
+    FSessionActive: Boolean;
     FLock: TRTLCriticalSection;
     function LevelName(ALevel: TLogLevel): string;
   public
@@ -54,7 +56,11 @@ type
     destructor Destroy; override;
     procedure Log(ALevel: TLogLevel; const AMessage: string);
     property FileName: string read FFileName;
+    property ApplicationFileName: string read FApplicationFile;
     function SnapshotSize: Int64;
+    function BeginSession(const ADirectory: string): Boolean;
+    property SessionActive: Boolean read FSessionActive;
+    procedure EndSession;
   end;
 
 { Writes a fault that nothing else caught to ALogger and then lets the runtime
@@ -103,7 +109,36 @@ constructor TFileLogger.Create(const AFileName: string);
 begin
   inherited Create;
   FFileName := AFileName;
+  FApplicationFile := AFileName;
   InitCriticalSection(FLock);
+end;
+
+function TFileLogger.BeginSession(const ADirectory: string): Boolean;
+var G: TGUID; ID, Path: string; S: TFileStream;
+begin
+  Result := False;
+  EnterCriticalSection(FLock);
+  try
+    if FSessionActive then Exit;
+    CreateGUID(G);
+    ID := StringReplace(GUIDToString(G), '-', '', [rfReplaceAll]);
+    ID := Copy(ID, 2, 32);
+    Path := IncludeTrailingPathDelimiter(ADirectory) + 'LetsAssist-session-' +
+      FormatDateTime('yyyymmdd-hhnnss', Now) + '-' + ID + '.log';
+    S := TFileStream.Create(Path, fmCreate); S.Free;
+    FFileName := Path;
+    FSessionActive := True;
+    Result := True;
+  finally LeaveCriticalSection(FLock); end;
+end;
+
+procedure TFileLogger.EndSession;
+begin
+  EnterCriticalSection(FLock);
+  try
+    FSessionActive := False;
+    FFileName := FApplicationFile;
+  finally LeaveCriticalSection(FLock); end;
 end;
 
 function TFileLogger.SnapshotSize: Int64;
