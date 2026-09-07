@@ -177,7 +177,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Height = 23
       Top = 164
       Width = 264
-      Caption = 'Test mode: accept connections and request control automatically'
+      Caption = 'Automatically accept connections and request remote control'
       Checked = True
       State = cbChecked
       TabOrder = 9

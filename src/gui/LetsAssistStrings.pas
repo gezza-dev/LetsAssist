@@ -82,7 +82,7 @@ resourcestring
   StrMenuDiagnostics = 'Diagnostics';
   StrSaveButton = 'Save';
   StrCheckButton = 'Verify';
-  StrOpenDiagnosticsButton = 'Open diagnostics';
+  StrOpenDiagnosticsButton = 'Open log window';
   StrNetworkPageIntro = 'LetsAssist uses your NetBird account to connect both computers over a private network. Your credentials are protected on this computer and are never sent to the connection service.';
   StrSignInMethod = 'Authentication method';
   StrTokenDescription = 'Creates a single-use setup key for each session. Requires a personal access token with the Admin role. Keep this token private: it grants administrative access to your NetBird account.';
@@ -91,7 +91,7 @@ resourcestring
   StrGeneralPageIntro = 'Choose what to share and how this computer handles connections.';
   StrMonitorCaption = 'Screen to share';
   StrVideoProfileCaption = 'Video quality';
-  StrTestModeCaption = 'Test mode: automatically accept connections and request remote control. For development use only.';
+  StrTestModeCaption = 'Automatically accept connections and request remote control. For development use only.';
   StrDiagnosticsPageIntro = 'View session logs and troubleshooting tools.';
   StrSavedNoCredential = 'Settings saved. No credentials are configured for the selected method. Connections are limited to the local network.';
   StrSavedWillUseToken = 'Settings saved. A single-use setup key will be created for each session.';
@@ -132,7 +132,7 @@ resourcestring
   StrViewerNoVideo = 'Waiting for the remote screen...';
 
   { The development window. }
-  StrDiagnosticsCaption = 'LetsAssist - Diagnostics';
+  StrDiagnosticsCaption = 'LetsAssist - Log';
 
 implementation
 

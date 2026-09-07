@@ -359,8 +359,8 @@ begin
   FMethodCombo := TThemeComboBox.Create(Self);
   FMethodCombo.Parent := FNetworkPage;
   FMethodCombo.Style := csDropDownList;
+  FMethodCombo.Items.Add('Personal Access Token');
   FMethodCombo.Items.Add('Setup key');
-  FMethodCombo.Items.Add('Personal access token');
   FMethodCombo.ItemIndex := 0;
   FMethodCombo.OnChange := @MethodChanged;
   StackUnder(FMethodCombo, FNetworkPage, Last, LINE_GAP);
@@ -389,8 +389,8 @@ begin
   FVerifyButton.BorderSpacing.Top := LINE_GAP;
   FVerifyButton.Anchors := [akLeft, akTop];
 
-  FShownCredential := ncSetupKey;
-  ShowCredential(ncSetupKey);
+  FShownCredential := ncPersonalAccessToken;
+  ShowCredential(ncPersonalAccessToken);
 
   Last := AddLabel(FNetworkPage,
     StrManagementServer, FVerifyButton, BLOCK_GAP);
@@ -475,7 +475,7 @@ end;
 procedure TLetsAssistSettingsPanel.MethodChanged(ASender: TObject);
 begin
   StashShownCredential;
-  if FMethodCombo.ItemIndex = 1 then
+  if FMethodCombo.ItemIndex = 0 then
     ShowCredential(ncPersonalAccessToken)
   else
     ShowCredential(ncSetupKey);
@@ -539,7 +539,7 @@ begin
     ACheck.AnchorSideTop.Side := asrTop
   else
     ACheck.AnchorSideTop.Side := asrBottom;
-  ACheck.BorderSpacing.Top := BLOCK_GAP;
+  ACheck.BorderSpacing.Top := 2 * BLOCK_GAP;
   ACheck.Width := 20;
   ACheck.Height := 20;
   ACheck.Visible := True;
@@ -557,7 +557,7 @@ begin
   Caption_.AnchorSideLeft.Side := asrRight;
   Caption_.BorderSpacing.Left := LINE_GAP;
   Caption_.AnchorSideTop.Control := ACheck;
-  Caption_.AnchorSideTop.Side := asrCenter;
+  Caption_.AnchorSideTop.Side := asrTop;
   Caption_.AnchorSideRight.Control := FGeneralPage;
   Caption_.AnchorSideRight.Side := asrRight;
   Caption_.BorderSpacing.Right := SIDE_MARGIN + SCROLLBAR_ALLOWANCE;
@@ -619,9 +619,9 @@ begin
     FSetupKeyValue := Stored.SetupKey;
     FManagementEdit.Text := Stored.ManagementUrl;
     if Stored.Preferred = ncPersonalAccessToken then
-      FMethodCombo.ItemIndex := 1
+      FMethodCombo.ItemIndex := 0
     else
-      FMethodCombo.ItemIndex := 0;
+      FMethodCombo.ItemIndex := 1;
     ShowCredential(Stored.Preferred);
   end;
   FMenu.ItemIndex := Ord(APage);

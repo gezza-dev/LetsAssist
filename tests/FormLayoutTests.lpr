@@ -22,11 +22,13 @@ uses
   Controls,
   Forms,
   ExtCtrls,
+  DiagnosticsForm,
   LetsAssistStrings,
   LetsAssistTheme,
   Graphics,
   StdCtrls,
   Windows,
+  WindowsNetBirdSettings,
   PasswordPromptForm,
   RemoteSessionForm,
   SettingsPanel,
@@ -186,6 +188,13 @@ var
   Remote: TRemoteSessionForm;
   Settings: TLetsAssistSettingsPanel;
   Combo: TThemeComboBox;
+  NetworkCombo: TComboBox;
+  LogWindow: TLetsAssistDiagnosticsForm;
+  LogMemo: TMemo;
+  GeneralCombo: TThemeComboBox;
+  AutoAccept: TCheckBox;
+  ReferenceEdit, PasswordEdit: TEdit;
+  PreviousPPI, TargetPPI: Integer;
   FontHeight, SelectedHeight, RowHeight, I: Integer;
 begin
   Application.Initialize;
@@ -219,8 +228,28 @@ begin
     finally Host.Free; end;
     Host := HostForSettings(Settings);
     try
+      GeneralCombo := TThemeComboBox.Create(Host);
+      GeneralCombo.Style := csDropDownList;
+      GeneralCombo.Items.Add('Quality');
+      Settings.AdoptOnGeneralPage(GeneralCombo, StrVideoProfileCaption);
+      AutoAccept := TCheckBox.Create(Host);
+      Settings.AdoptCheckOnGeneralPage(AutoAccept, StrTestModeCaption);
       Realise(Host);
       Settings.Visible := True;
+      NetworkCombo := nil;
+      for I := 0 to Settings.ComponentCount - 1 do
+        if Settings.Components[I] is TComboBox then
+          NetworkCombo := TComboBox(Settings.Components[I]);
+      Check(Assigned(NetworkCombo), 'Network method selector is missing');
+      Check((NetworkCombo.Items[0] = 'Personal Access Token') and
+        (Settings.CurrentSettings.Preferred = ncPersonalAccessToken),
+        'New Network settings must default to Personal Access Token');
+      NetworkCombo.ItemIndex := 1;
+      NetworkCombo.OnChange(NetworkCombo);
+      Check(Settings.CurrentSettings.Preferred = ncSetupKey,
+        'Second Network choice does not select the setup key');
+      NetworkCombo.ItemIndex := 0;
+      NetworkCombo.OnChange(NetworkCombo);
       { With the longest thing it ever says in it. The status line is empty
         while nothing has happened, and an empty label is one pixel tall: a
         message that wraps would be measured as fitting whatever it collides
@@ -231,21 +260,82 @@ begin
       Settings.EachPage(@CheckPage);
       Check(CheckedPages = 3, 'The settings panel did not offer its pages');
       CheckWithin(Host, 'settings page');
+      Check(AutoAccept.Top - (GeneralCombo.Top + GeneralCombo.Height) >= 28,
+        'Automatic acceptance checkbox is too close to the quality selector');
+      { Exercise the actual Network selector, including LCL DPI layout rather
+        than only font changes on a standalone combo. }
+      PreviousPPI := 96;
+      for I := 0 to 2 do
+      begin
+        if I = 1 then TargetPPI := 288 else TargetPPI := 144;
+        Host.AutoAdjustLayout(lapAutoAdjustForDPI, PreviousPPI, TargetPPI,
+          Host.Width, MulDiv(Host.Width, TargetPPI, PreviousPPI));
+        PreviousPPI := TargetPPI;
+        Application.ProcessMessages;
+        NetworkCombo.Canvas.Font.Assign(NetworkCombo.Font);
+        FontHeight := NetworkCombo.Canvas.TextHeight('Ag');
+        SelectedHeight := SendMessage(NetworkCombo.Handle, CB_GETITEMHEIGHT, WPARAM(-1), 0);
+        RowHeight := SendMessage(NetworkCombo.Handle, CB_GETITEMHEIGHT, 0, 0);
+        Check((SelectedHeight >= FontHeight) and (RowHeight >= FontHeight),
+          'Actual Network selector clips its text after DPI layout');
+        Check(NetworkCombo.ItemIndex = 0, 'DPI layout changed Network authentication');
+      end;
       Host.Hide;
     finally
       Host.Free;
     end;
 
+    LogWindow := TLetsAssistDiagnosticsForm.CreateNew(nil);
+    try
+      LogMemo := TMemo.Create(LogWindow);
+      LogMemo.SetBounds(0, 0, 1800, 1200);
+      LogWindow.AdoptFilling(LogMemo, 16);
+      Realise(LogWindow);
+      PreviousPPI := 96;
+      for I := 0 to 2 do
+      begin
+        if I = 1 then TargetPPI := 288 else TargetPPI := 144;
+        LogWindow.AutoAdjustLayout(lapAutoAdjustForDPI, PreviousPPI, TargetPPI,
+          LogWindow.Width, MulDiv(LogWindow.Width, TargetPPI, PreviousPPI));
+        PreviousPPI := TargetPPI;
+        LogWindow.ClientWidth := 640;
+        LogWindow.ClientHeight := 420;
+        Application.ProcessMessages;
+        Check((LogMemo.Left > 0) and (LogMemo.Top > 0) and
+          (LogMemo.Left + LogMemo.Width < LogWindow.Host.ClientWidth) and
+          (LogMemo.Top + LogMemo.Height < LogWindow.Host.ClientHeight),
+          'Log memo border spills out of its host after resize/DPI layout');
+      end;
+    finally LogWindow.Free; end;
+
     { The dialog that asks for the password. Small and built by hand, which is
       the combination that has already put a control outside its window twice
       in this codebase. }
-    Prompt := TPasswordPromptForm.CreateNew(nil);
+    Host := TForm.CreateNew(nil);
+    Host.Font.Height := -13;
+    ReferenceEdit := TEdit.Create(Host);
+    ReferenceEdit.Parent := Host;
+    ReferenceEdit.AutoSize := False;
+    ReferenceEdit.Height := SHELL_ENTRY_HEIGHT;
+    ReferenceEdit.Font.Height := SHELL_ENTRY_FONT_HEIGHT;
+    Realise(Host);
+    Prompt := TPasswordPromptForm.CreateNew(Host);
     try
       Realise(Prompt);
+      PasswordEdit := nil;
+      for I := 0 to Prompt.ControlCount - 1 do
+        if Prompt.Controls[I] is TEdit then
+          PasswordEdit := TEdit(Prompt.Controls[I]);
+      Check(Assigned(PasswordEdit), 'Password field is missing');
+      Check((PasswordEdit.Font.Height = ReferenceEdit.Font.Height) and
+        (PasswordEdit.Height = ReferenceEdit.Height) and
+        (Prompt.Font.Height = Host.Font.Height),
+        'Password prompt does not match the main form font and entry size');
       CheckWithin(Prompt, 'password prompt');
       Prompt.Hide;
     finally
       Prompt.Free;
+      Host.Free;
     end;
 
     Remote := TRemoteSessionForm.Create(nil);

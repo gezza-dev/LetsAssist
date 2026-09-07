@@ -5,7 +5,7 @@ unit LetsAssistTheme;
 interface
 
 uses
-  Graphics, Classes, StdCtrls;
+  Graphics, Classes, StdCtrls, Controls;
 
 type
   TThemeComboBox = class(TComboBox)
@@ -16,6 +16,8 @@ type
     procedure FontChanged(Sender: TObject); override;
     procedure InitializeWnd; override;
     procedure ChangeScale(Multiplier, Divider: Integer); override;
+    procedure DoAutoAdjustLayout(const AMode: TLayoutAdjustmentPolicy;
+      const AXProportion, AYProportion: Double); override;
   end;
 
 { The colours the application is painted in, in one place.
@@ -72,7 +74,7 @@ procedure ApplyTheme(AControl: TObject);
 implementation
 
 uses
-  Controls,
+  Windows,
   ExtCtrls,
   Forms;
 
@@ -86,6 +88,10 @@ begin
     H := Canvas.TextHeight('Ag');
     H := H + (H div 4) + 4;
     if ItemHeight <> H then ItemHeight := H;
+    { Reapply both native metrics even when the cached LCL item height is
+      unchanged: a recreated handle can have a different selection height. }
+    SendMessage(Handle, CB_SETITEMHEIGHT, WPARAM(-1), H);
+    SendMessage(Handle, CB_SETITEMHEIGHT, 0, H);
   finally
     FUpdatingMetrics := False;
   end;
@@ -106,6 +112,14 @@ end;
 procedure TThemeComboBox.ChangeScale(Multiplier, Divider: Integer);
 begin
   inherited ChangeScale(Multiplier, Divider);
+  UpdateItemMetrics;
+end;
+
+procedure TThemeComboBox.DoAutoAdjustLayout(
+  const AMode: TLayoutAdjustmentPolicy;
+  const AXProportion, AYProportion: Double);
+begin
+  inherited DoAutoAdjustLayout(AMode, AXProportion, AYProportion);
   UpdateItemMetrics;
 end;
 
@@ -197,5 +211,5 @@ begin
 end;
 
 initialization
-  RegisterClass(TThemeComboBox);
+  Classes.RegisterClass(TThemeComboBox);
 end.

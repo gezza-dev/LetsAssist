@@ -13,6 +13,7 @@ uses
   Forms,
   Graphics,
   StdCtrls,
+  ShellMetrics,
   SysUtils;
 
 type
@@ -55,14 +56,11 @@ implementation
 uses
   LCLType;
 
-const
-  PROMPT_FONT_HEIGHT = -15;
-  ENTRY_FONT_HEIGHT = -24;
-
 constructor TPasswordPromptForm.CreateNew(AOwner: TComponent;
   ADummy: Integer);
 begin
   inherited CreateNew(AOwner, ADummy);
+  if AOwner is TCustomForm then Font.Assign(TCustomForm(AOwner).Font);
   BorderStyle := bsDialog;
   Position := poDesigned;
   ClientWidth := 460;
@@ -75,15 +73,14 @@ begin
   FPromptLabel.Top := 24;
   FPromptLabel.Width := ClientWidth - 48;
   FPromptLabel.WordWrap := True;
-  FPromptLabel.Font.Height := PROMPT_FONT_HEIGHT;
 
   FPasswordEdit := TEdit.Create(Self);
   FPasswordEdit.Parent := Self;
   FPasswordEdit.Left := 24;
   FPasswordEdit.Top := 76;
   FPasswordEdit.Width := ClientWidth - 48;
-  FPasswordEdit.Height := 46;
-  FPasswordEdit.Font.Height := ENTRY_FONT_HEIGHT;
+  FPasswordEdit.Height := SHELL_ENTRY_HEIGHT;
+  FPasswordEdit.Font.Height := SHELL_ENTRY_FONT_HEIGHT;
   FPasswordEdit.AutoSize := False;
   FPasswordEdit.PasswordChar := #0;
   { Centred, because what goes in here is eight characters read off another
@@ -101,13 +98,13 @@ begin
   FHintLabel.Top := 130;
   FHintLabel.Width := ClientWidth - 48;
   FHintLabel.WordWrap := True;
-  FHintLabel.Font.Height := PROMPT_FONT_HEIGHT;
 
   FConfirmButton := TButton.Create(Self);
   FConfirmButton.Parent := Self;
   FConfirmButton.Caption := StrPasswordPromptConnect;
   FConfirmButton.Width := 130;
-  FConfirmButton.Height := 38;
+  FConfirmButton.Height := 34;
+  FConfirmButton.Font.Height := SHELL_BUTTON_FONT_HEIGHT;
   FConfirmButton.Left := ClientWidth - 24 - FConfirmButton.Width;
   FConfirmButton.Top := ClientHeight - 24 - FConfirmButton.Height;
   FConfirmButton.Default := True;
@@ -118,7 +115,8 @@ begin
   FCancelButton.Parent := Self;
   FCancelButton.Caption := StrPasswordPromptCancel;
   FCancelButton.Width := 130;
-  FCancelButton.Height := 38;
+  FCancelButton.Height := 34;
+  FCancelButton.Font.Height := SHELL_BUTTON_FONT_HEIGHT;
   FCancelButton.Left := FConfirmButton.Left - 12 - FCancelButton.Width;
   FCancelButton.Top := FConfirmButton.Top;
   FCancelButton.Cancel := True;

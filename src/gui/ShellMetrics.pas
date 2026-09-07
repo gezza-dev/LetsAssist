@@ -14,6 +14,9 @@ interface
 const
   { Design units. The application is not DPI-aware, so Windows scales the
     whole window and these stay as written. }
+  SHELL_ENTRY_FONT_HEIGHT = -19;
+  SHELL_ENTRY_HEIGHT = 40;
+  SHELL_BUTTON_FONT_HEIGHT = -15;
   SHELL_WIDTH = 692;
   SHELL_HEIGHT = 545;
   HEADER_HEIGHT = 56;

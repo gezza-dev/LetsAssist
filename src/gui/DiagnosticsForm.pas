@@ -57,8 +57,9 @@ begin
   FHost.BorderStyle := bsNone;
   { A window of leftovers is going to be crowded, and a scroll box is honest
     about that in a way a clipped layout is not. }
-  FHost.HorzScrollBar.Visible := True;
-  FHost.VertScrollBar.Visible := True;
+  FHost.AutoScroll := False;
+  FHost.HorzScrollBar.Visible := False;
+  FHost.VertScrollBar.Visible := False;
   ApplyTheme(Self);
 end;
 
@@ -86,11 +87,13 @@ begin
   if not Assigned(AControl) then
     Exit;
   AControl.Parent := FHost;
-  AControl.Left := 16;
-  AControl.Top := ATop;
-  AControl.Width := ClientWidth - 40;
-  AControl.Height := ClientHeight - ATop - 16;
-  AControl.Anchors := [akLeft, akTop, akRight, akBottom];
+  { Use the actual host client area, including after DPI changes and resize.
+    The memo provides its own scrolling; an outer scroll box must not expand
+    its virtual canvas to the old memo bounds. }
+  AControl.Anchors := [akLeft, akTop];
+  AControl.BorderSpacing.Around := 16;
+  AControl.BorderSpacing.Top := ATop;
+  AControl.Align := alClient;
   AControl.Visible := True;
 end;
 

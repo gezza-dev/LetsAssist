@@ -4844,11 +4844,11 @@ const
     The window's own size lives in ShellMetrics, because the settings page has
     to fit inside it and the test that checks whether it does needs the same
     number. }
-  ENTRY_HEIGHT = 40;
+  ENTRY_HEIGHT = SHELL_ENTRY_HEIGHT;
   ENTRY_GAP = 16;
-  ENTRY_FONT = -19;
+  ENTRY_FONT = SHELL_ENTRY_FONT_HEIGHT;
   TITLE_FONT = -21;
-  BUTTON_FONT = -15;
+  BUTTON_FONT = SHELL_BUTTON_FONT_HEIGHT;
   SIDE_MARGIN = 32;
 
 procedure TLetsAssistMainForm.BuildMainShell;

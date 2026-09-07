@@ -155,7 +155,7 @@ msgid "Verify"
 msgstr ""
 
 #: letsassiststrings:stropendiagnosticsbutton
-msgid "Open diagnostics"
+msgid "Open log window"
 msgstr ""
 
 #: letsassiststrings:strnetworkpageintro
@@ -191,7 +191,7 @@ msgid "Video quality"
 msgstr ""
 
 #: letsassiststrings:strtestmodecaption
-msgid "Test mode: automatically accept connections and request remote control. For development use only."
+msgid "Automatically accept connections and request remote control. For development use only."
 msgstr ""
 
 #: letsassiststrings:strdiagnosticspageintro
@@ -315,6 +315,6 @@ msgid "Waiting for the remote screen..."
 msgstr ""
 
 #: letsassiststrings:strdiagnosticscaption
-msgid "LetsAssist - Diagnostics"
+msgid "LetsAssist - Log"
 msgstr ""
 
