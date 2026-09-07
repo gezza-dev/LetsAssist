@@ -174,6 +174,7 @@ var
   DC: HDC;
   OldFont: HGDIOBJ;
   Metrics: TTextMetric;
+  HintSize: TSize;
   Position: LRESULT;
   Above, Below: Integer;
 begin
@@ -183,6 +184,10 @@ begin
     OldFont := SelectObject(DC, SendMessage(Field.Edit.Handle, WM_GETFONT, 0, 0));
     try
       Check(GetTextMetrics(DC, Metrics), 'Cannot measure edit font');
+      Check(GetTextExtentPoint32(DC, PChar(Field.Edit.TextHint),
+        Length(Field.Edit.TextHint), HintSize), 'Cannot measure Remote ID hint');
+      Check(HintSize.cx <= Field.Edit.ClientWidth,
+        'Larger field font clips the Remote ID hint');
     finally SelectObject(DC, OldFont); end;
   finally ReleaseDC(Field.Edit.Handle, DC); end;
   Position := SendMessage(Field.Edit.Handle, EM_POSFROMCHAR, 0, 0);
@@ -242,7 +247,10 @@ begin
       Field.Parent := Host;
       Field.Edit.Text := '123456789';
       Field.Edit.TextHint := StrRemoteIdHint;
+      ApplyTheme(Host);
       Realise(Host);
+      Check(Abs(Field.Edit.Font.Height) >= Abs(CENTERED_FIELD_FONT_HEIGHT),
+        'Home field lost its larger font during theme setup');
       PreviousPPI := 96;
       for I := 0 to 3 do
       begin
@@ -256,6 +264,11 @@ begin
           Host.Width, MulDiv(Host.Width, TargetPPI, PreviousPPI));
         PreviousPPI := TargetPPI;
         Application.ProcessMessages;
+        WriteLn(Format('Centered field at %d PPI: frame=%d font=%d inner=%d',
+          [TargetPPI, Field.Height, Field.Edit.Font.Height, Field.Edit.Height]));
+        Check(Abs(Field.Edit.Font.Height) >=
+          MulDiv(Abs(CENTERED_FIELD_FONT_HEIGHT), TargetPPI, 96) - 1,
+          'Home field font did not grow with DPI');
         CheckCenteredText(Field);
         Field.Edit.ReadOnly := True;
         CheckCenteredText(Field);

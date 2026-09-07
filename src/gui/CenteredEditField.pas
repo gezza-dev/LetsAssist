@@ -6,6 +6,9 @@ interface
 
 uses Classes, Controls, Graphics, StdCtrls;
 
+const
+  CENTERED_FIELD_FONT_HEIGHT = -23;
+
 type
   { Keep a native single-line edit at its preferred text height, centered in
     the larger visual field. Windows otherwise top-aligns text in tall edits. }
@@ -37,7 +40,7 @@ begin
   inherited Create(AOwner);
   Width := 280;
   Height := SHELL_ENTRY_HEIGHT;
-  Font.Height := SHELL_ENTRY_FONT_HEIGHT;
+  Font.Height := CENTERED_FIELD_FONT_HEIGHT;
   TabStop := False;
   FEdit := TEdit.Create(Self);
   FEdit.Parent := Self;
