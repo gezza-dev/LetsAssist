@@ -32,6 +32,7 @@ type TChunks = array of TBytes;
 
 var Report: TJSONObject;
   DynamicMode: string;
+  DecodeStream: Boolean;
 
 procedure Check(H: HRESULT; const Step: string);
 begin
@@ -280,7 +281,9 @@ begin
     if not (((W=1920) and (H=1080)) or ((W=3840) and (H=2160))) then raise Exception.Create('Unsupported fixture dimensions');
     F.ReadBuffer(N,4); if N > 1048576 then raise Exception.Create('Header too large');
     SetLength(Header,N); if N>0 then F.ReadBuffer(Header[0],N);
-    F.ReadBuffer(Count,4); if (Count=0) or (Count>64) then raise Exception.Create('Invalid packet count');
+    F.ReadBuffer(Count,4);
+    if (Count=0) or ((not DecodeStream) and (Count>64)) or (Count>2048) then
+      raise Exception.Create('Invalid packet count');
     SetLength(Packets,Count);
     for I := 0 to Integer(Count)-1 do
     begin
@@ -345,7 +348,7 @@ var A: IMFActivate; T: IMFTransform; Attr: IMFAttributes; MT: IMFMediaType;
       if Decoded=0 then begin Report.Add('decoded_coded_width',Integer(CodedW)); Report.Add('decoded_coded_height',Integer(CodedH)); end;
       Stride := CodedW; MT.GetUINT32(MF_MT_DEFAULT_STRIDE,Stride);
       if (Stride < CodedW) or (QWord(Stride)*(Area.Y+H) > QWord(Length(Bytes))) then raise Exception.Create('Unsupported decoded stride');
-      for J := 0 to 3 do
+      if not DecodeStream then for J := 0 to 3 do
       begin
         X := Area.X + W div 4 + (J mod 2)*(W div 2); Y := Area.Y + H div 4 + (J div 2)*(H div 2);
         Expected := 48 + 48*(J mod 2) + 96*(J div 2);
@@ -445,6 +448,7 @@ begin
     Started := GetTickCount64; Deadline := Started+15000;
     if DynamicMode<>'' then Deadline := Started+60000;
     if DynamicMode='long' then Deadline := Started+180000;
+    if DecodeStream then Deadline := Started+120000;
     LastChange := -1;
     I := 0; Credits := 0; Decoded := 0; TotalBytes := 0; Ended := False; Drained := False; ControlsChanged := False;
     while GetTickCount64 < Deadline do
@@ -535,8 +539,17 @@ begin
     end
     else
     begin
-      if Decoded<>Frames then raise Exception.CreateFmt('Expected %d decoded frames, got %d',[Frames,Decoded]);
-      Report.Add('synthetic_pattern_verified',True);
+      if DecodeStream then
+      begin
+        if Decoded<>Length(Input) then raise Exception.Create('Decoded stream frame count mismatch');
+        Report.Add('stream_frame_count_verified',True);
+        Report.Add('synthetic_pattern_verified',False);
+      end
+      else
+      begin
+        if Decoded<>Frames then raise Exception.CreateFmt('Expected %d decoded frames, got %d',[Frames,Decoded]);
+        Report.Add('synthetic_pattern_verified',True);
+      end;
     end;
     Report.Add('success',True);
   finally
@@ -563,6 +576,11 @@ begin
       Check(MFStartup(MF_VERSION,MFSTARTUP_FULL),'MF startup'); StartedMF := True;
       if ParamStr(1)='inventory' then
       begin Report.Add('encoders',Enumerate(True)); Report.Add('decoders',Enumerate(False)); end
+      else if (ParamStr(1)='decode-stream') and (ParamCount=5) then
+      begin
+        DecodeStream := True;
+        Probe(False,StrToInt(ParamStr(2)),0,0,ParamStr(5));
+      end
       else if ((ParamStr(1)='encode') or (ParamStr(1)='decode')) and (ParamCount=5) then
         Probe(ParamStr(1)='encode',StrToInt(ParamStr(2)),StrToInt(ParamStr(3)),StrToInt(ParamStr(4)),ParamStr(5))
       else if (ParamStr(1)='dynamic') and (ParamCount=5) then
