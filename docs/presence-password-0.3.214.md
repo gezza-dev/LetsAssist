@@ -40,8 +40,14 @@ Evidence: `artifacts/presence-password-0.3.214`.
 
 Deployment order: update the cloud Worker before installing 0.3.214 clients;
 the clients require its registration acknowledgement. No schema migration is
-needed. Wrangler currently lacks Cloudflare credentials on this host; online
-deployment awaits login. Local tests are not proof of deployment.
+needed. After the user completed Cloudflare login, the Worker was deployed on
+2026-09-08 as version `9a368818-2620-4e59-9873-a6e975269575` at 100% on
+`rendezvous.letsassist.net`. Previous version for rollback:
+`33417f08-10e2-40d7-85e0-33fc7a3a8cf2`.
+
+The real Windows client smoke test against production verified signed identity
+registration, acknowledgement, peer introduction and bidirectional envelopes.
+Deployment snapshots and smoke-test output are in the evidence directory.
 
 Physical check after deployment: reconnect repeatedly over LAN, verify a new
 password after each session and rejection of the previous password, then switch
