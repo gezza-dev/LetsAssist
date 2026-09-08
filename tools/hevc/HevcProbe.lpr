@@ -22,6 +22,7 @@ const
   GeometricAperture: TGUID = '{66758743-7E5F-400D-980A-AA8596C85696}';
   FixtureMagic: QWord = $3142525043564548; // HEVCPRB1, little endian
   Frames = 8;
+  RateControlMode: TGUID = '{1C0608E9-370C-4710-8A58-CB6181C42423}';
 
 type TChunks = array of TBytes;
   TVideoArea = packed record
@@ -30,6 +31,7 @@ type TChunks = array of TBytes;
   end;
 
 var Report: TJSONObject;
+  DynamicMode: string;
 
 procedure Check(H: HRESULT; const Step: string);
 begin
@@ -44,44 +46,56 @@ begin
     try Result := UTF8Encode(UnicodeString(P)); finally CoTaskMemFree(P); end;
 end;
 
-procedure InspectBitrate(const T: IMFTransform; const Stage: string;
-  Requested: Cardinal);
+procedure InspectProperty(const T: IMFTransform; const Stage: string;
+  const Key: TGUID; Requested: Cardinal; Apply: Boolean);
 var Api: ICodecAPI; Detail: TJSONObject; Value: OleVariant; HR: HRESULT;
   Supported: Boolean;
   procedure ReadValue(const Name: string);
   begin
     Value := Unassigned;
-    HR := Api.GetValue(@CODECAPI_AVEncCommonMeanBitRate,@TVarData(Value));
+    HR := Api.GetValue(@Key,@TVarData(Value));
     Detail.Add(Name+'_hresult',Format('0x%.8x',[Cardinal(HR)]));
     if HR = S_OK then
     begin
       Detail.Add(Name+'_variant_type',Integer(VarType(Value)));
       if VarType(Value)=varLongWord then
-        Detail.Add(Name+'_bps',Int64(TVarData(Value).VLongWord));
+      begin
+        Detail.Add(Name+'_value',Int64(TVarData(Value).VLongWord));
+        if Pos('bitrate_',Stage)=1 then
+          Detail.Add(Name+'_bps',Int64(TVarData(Value).VLongWord));
+      end;
     end;
   end;
 begin
-  Detail := TJSONObject.Create; Report.Add('bitrate_'+Stage,Detail);
+  Detail := TJSONObject.Create; Report.Add(Stage,Detail);
   HR := T.QueryInterface(ICodecAPI,Api);
   Detail.Add('query_interface_hresult',Format('0x%.8x',[Cardinal(HR)]));
   if HR <> S_OK then Exit;
-  HR := Api.IsSupported(@CODECAPI_AVEncCommonMeanBitRate);
+  HR := Api.IsSupported(@Key);
   Supported := HR=S_OK;
   Detail.Add('supported_hresult',Format('0x%.8x',[Cardinal(HR)]));
   Detail.Add('modifiable_hresult',Format('0x%.8x',[
-    Cardinal(Api.IsModifiable(@CODECAPI_AVEncCommonMeanBitRate))]));
+    Cardinal(Api.IsModifiable(@Key))]));
   ReadValue('before');
-  if (Requested<>0) and Supported then
+  if Apply and Supported then
   begin
-    Detail.Add('requested_bps',Int64(Requested));
+    Detail.Add('requested_value',Int64(Requested));
+    if Pos('bitrate_',Stage)=1 then Detail.Add('requested_bps',Int64(Requested));
     Value := Unassigned;
     TVarData(Value).VType := varLongWord;
     TVarData(Value).VLongWord := Requested;
     // IsModifiable is recorded, but this isolated probe also tries SetValue.
-    HR := Api.SetValue(@CODECAPI_AVEncCommonMeanBitRate,@TVarData(Value));
+    HR := Api.SetValue(@Key,@TVarData(Value));
     Detail.Add('set_hresult',Format('0x%.8x',[Cardinal(HR)]));
     ReadValue('after');
   end;
+end;
+
+procedure InspectBitrate(const T: IMFTransform; const Stage: string;
+  Requested: Cardinal);
+begin
+  InspectProperty(T,'bitrate_'+Stage,CODECAPI_AVEncCommonMeanBitRate,
+    Requested,Requested<>0);
 end;
 
 function Metadata(A: IMFActivate; Index: Integer): TJSONObject;
@@ -283,6 +297,8 @@ var A: IMFActivate; T: IMFTransform; Attr: IMFAttributes; MT: IMFMediaType;
   Deadline, Started: QWord; I, Credits, Decoded: Integer; Ended, Drained: Boolean;
   TotalBytes: Int64;
   ControlsChanged: Boolean;
+  FrameCount, LastChange, X, Y: Integer;
+  PacketSizes: TJSONArray;
 
   procedure ReceiveOutput;
   var J,X,Y,Expected: Integer; Stride, AreaBytes, CodedW, CodedH: DWORD;
@@ -369,8 +385,11 @@ begin
       Check(T.SetOutputType(0,MT,0),'HEVC encoder output');
       MT := MediaType(MFVideoFormat_NV12,W,H); MT.SetUINT32(MF_MT_DEFAULT_STRIDE,W);
       Check(T.SetInputType(0,MT,0),'NV12 encoder input');
-      Data := Pattern(W,H); SetLength(Input,Frames);
-      for I := 0 to Frames-1 do Input[I] := Data;
+      Data := Pattern(W,H);
+      FrameCount := Frames;
+      if DynamicMode<>'' then FrameCount := 180;
+      SetLength(Input,FrameCount);
+      for I := 0 to FrameCount-1 do Input[I] := Data;
     end
     else
     begin
@@ -379,24 +398,50 @@ begin
       Check(T.SetInputType(0,MT,0),'HEVC decoder input'); DecoderOutput(T);
     end;
     Report.Add('configured',True);
+    if Encode and (DynamicMode<>'') then
+    begin
+      Report.Add('dynamic_mode',DynamicMode);
+      Report.Add('synthetic_duration_seconds',6);
+      InspectProperty(T,'rate_control',RateControlMode,0,DynamicMode='cbr');
+      if DynamicMode<>'default' then InspectBitrate(T,'initial_explicit',2000000);
+    end;
     if Encode then InspectBitrate(T,'configured',0);
     Check(T.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,0),'begin streaming');
     Check(T.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM,0),'start stream');
     Started := GetTickCount64; Deadline := Started+15000;
+    if DynamicMode<>'' then Deadline := Started+60000;
+    LastChange := -1;
     I := 0; Credits := 0; Decoded := 0; TotalBytes := 0; Ended := False; Drained := False; ControlsChanged := False;
     while GetTickCount64 < Deadline do
     begin
       Pump;
       if (I < Length(Input)) and ((Async=0) or (Credits>0)) then
       begin
-        if Encode and (I=4) and not ControlsChanged then
+        if Encode and (DynamicMode='') and (I=4) and not ControlsChanged then
         begin
           ControlsChanged := True;
           Report.Add('force_keyframe_applied',TryForceH264KeyFrame(T));
           Report.Add('bitrate_change_applied',TrySetH264MeanBitRate(T,3000000));
           InspectBitrate(T,'streaming',3000000);
         end;
-        S := Sample(Input[I],I); HR := T.ProcessInput(0,S,0); S := nil;
+        if Encode and (DynamicMode<>'') then
+        begin
+          if (I<>LastChange) and ((I=60) or (I=120)) then
+          begin
+            LastChange := I;
+            if I=60 then InspectBitrate(T,'increase_frame_60',4000000)
+            else InspectBitrate(T,'decrease_frame_120',1000000);
+          end;
+          // Identical moving texture sequence in each 60-frame phase.
+          // Construct one frame at a time to keep memory bounded at 4K.
+          Data := Copy(Input[I]);
+          for Y := 0 to Integer(H)-1 do
+            for X := 0 to Integer(W)-1 do
+              Data[Y*W+X] := 32 + ((X+((I mod 60)*13)) xor (Y*3)) mod 192;
+          S := Sample(Data,I);
+        end
+        else S := Sample(Input[I],I);
+        HR := T.ProcessInput(0,S,0); S := nil;
         if not IsMediaFoundationResult(HR,MF_E_NOTACCEPTING_VALUE) then
         begin Check(HR,'ProcessInput'); Inc(I); if Async<>0 then Dec(Credits); end;
       end;
@@ -412,7 +457,7 @@ begin
     Report.Add('submitted_samples',I); Report.Add('output_bytes',TotalBytes);
     Report.Add('output_packets',Length(Output)); Report.Add('decoded_frames',Decoded);
     Report.Add('drained',Drained);
-    if not Drained then raise Exception.Create('Streaming did not drain within 15 seconds');
+    if not Drained then raise Exception.Create('Streaming did not drain before the probe deadline');
     if Encode then
     begin
       if Length(Output)=0 then raise Exception.Create('No encoded samples');
@@ -420,7 +465,15 @@ begin
       Async := 0;
       if (MT.GetBlobSize(SequenceHeader,Async)>=0) and (Async>0) and (Async<1048576) then
       begin SetLength(Header,Async); Check(MT.GetBlob(SequenceHeader,@Header[0],Async,Async),'sequence header'); end;
-      SaveFixture(Path,W,H,Header,Output);
+      if DynamicMode='' then SaveFixture(Path,W,H,Header,Output)
+      else
+      begin
+        PacketSizes := TJSONArray.Create; Report.Add('packet_bytes_in_output_order',PacketSizes);
+        for X := 0 to High(Output) do PacketSizes.Add(Length(Output[X]));
+        Report.Add('average_output_bps',TotalBytes*8*30 div FrameCount);
+        Report.Add('phase_attribution','Output order only; delayed packets are not attributed to input phases');
+        if Length(Output)<>FrameCount then raise Exception.Create('Dynamic output packet count mismatch');
+      end;
       Report.Add('encoded_output_produced',True);
       Report.Add('stream_validity','Requires independent decoder test');
     end
@@ -442,7 +495,7 @@ begin
   SetTextCodePage(Output,CP_UTF8);
   Report := TJSONObject.Create; ExitStatus := 0; StartedCOM := False; StartedMF := False;
   try
-    Report.Add('tool','LetsAssist HEVC probe 2');
+    Report.Add('tool','LetsAssist HEVC probe 3');
 {$IFDEF HEVC_PROBE_H264_SELFTEST}
     Report.Add('selftest','H.264 harness test only; not evidence of HEVC support');
 {$ENDIF}
@@ -453,7 +506,14 @@ begin
       begin Report.Add('encoders',Enumerate(True)); Report.Add('decoders',Enumerate(False)); end
       else if ((ParamStr(1)='encode') or (ParamStr(1)='decode')) and (ParamCount=5) then
         Probe(ParamStr(1)='encode',StrToInt(ParamStr(2)),StrToInt(ParamStr(3)),StrToInt(ParamStr(4)),ParamStr(5))
-      else raise Exception.Create('Usage: HevcProbe inventory | encode/decode INDEX WIDTH HEIGHT FIXTURE');
+      else if (ParamStr(1)='dynamic') and (ParamCount=5) then
+      begin
+        DynamicMode := ParamStr(5);
+        if (DynamicMode<>'default') and (DynamicMode<>'initial') and (DynamicMode<>'cbr') then
+          raise Exception.Create('Dynamic mode must be default, initial or cbr');
+        Probe(True,StrToInt(ParamStr(2)),StrToInt(ParamStr(3)),StrToInt(ParamStr(4)),'');
+      end
+      else raise Exception.Create('Usage: HevcProbe inventory | encode/decode INDEX WIDTH HEIGHT FIXTURE | dynamic INDEX WIDTH HEIGHT default/initial/cbr');
     except on E: Exception do begin Report.Add('error',E.Message); ExitStatus := 1; end; end;
     if StartedMF then MFShutdown;
     if StartedCOM then CoUninitialize;

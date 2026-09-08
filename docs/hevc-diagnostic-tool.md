@@ -10,7 +10,7 @@ driver information. The probe needs Windows x64 and system Media Foundation;
 it does not ship an encoder/decoder implementation or require Lazarus on the peer.
 
 Run the CMD launcher on each computer. Each MFT/format is tested in a separate
-child process with a 45-second parent watchdog; timeout, abnormal exit and JSON
+child process with a 90-second parent watchdog; timeout, abnormal exit and JSON
 parse failure are recorded. Collection continues after individual failures.
 No network session, screen capture, persistent configuration, installation or
 Windows service is created. Only synthetic NV12 frames are submitted to codecs.
@@ -77,3 +77,38 @@ Repeat version 2 on GEEKOM before generalizing to its older driver.
 Assistant HEVC extension installation through the official Microsoft Store
 product 9NMZLZ57R3T7 failed with 0x803f8001. Decoder verification on this machine
 remains pending user resolution of Store installation/licensing.
+
+Update: the user installed extension 2.4.110.0. Six local decoder probes and
+four additional probes using GEEKOM v2 streams passed (80 frames total).
+GEEKOM v2 confirmed S_FALSE for streaming bitrate changes on all Intel probes.
+
+## Probe version 3: explicit initial bitrate and dynamic sequence
+
+The CMD launcher now selects DynamicOnly. Each unique hardware registration
+(CLSID/hardware URL) is tested at 1080p and 4K in three fresh-process modes:
+default configuration, explicit 2 Mbps ICodecAPI initialization, and explicit
+CBR plus 2 Mbps initialization. Initialization occurs after media types and
+before BEGIN_STREAMING. CBR value 0 and its GUID come from Windows SDK codecapi.h.
+
+Each mode submits 180 moving synthetic frames at nominal 30 fps, repeating the
+same 60-frame texture sequence three times. At input frame 60 it requests 4 Mbps;
+at frame 120 it requests 1 Mbps. No force-keyframe or encoder rebuild occurs at
+these boundaries. Processing is not paced to wall clock; average_output_bps uses
+the six-second media duration. CPU pattern generation is included in elapsed_ms.
+
+The report records API return codes/readback, aggregate output bytes, packet
+sizes in output order, 180 submitted/output samples and drain completion.
+Delayed output is not assigned to input phases. The dynamic stream is not saved
+or independently decoded, and no interactive latency or picture-quality claim
+is made. Static eight-frame encode/decode commands remain available unchanged.
+The child watchdog is 90 seconds; the streaming loop deadline is 60 seconds.
+
+Assistant results: all six dynamic tests produced 180 packets and drained.
+Initial 2 Mbps and CBR were accepted/read back, but both streaming changes
+returned S_FALSE in every mode. Overall rates were 1,811,672 bps at 1080p and
+1,989,966 bps at 4K, identical across the three modes at each resolution.
+This does not rule out different initialization ordering, other rate control
+modes or device-specific APIs. Repeat v3 on GEEKOM before choosing a strategy.
+
+Package v3 explicitly includes only executable, launchers, README and synthetic
+fixtures, never Reports. No production session codec or binary is changed.

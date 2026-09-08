@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$ReportDirectory = '', [int]$ProbeTimeoutSeconds = 45)
+param([string]$ReportDirectory = '', [int]$ProbeTimeoutSeconds = 90, [switch]$DynamicOnly)
 $ErrorActionPreference = 'Stop'
 if ($ProbeTimeoutSeconds -lt 5 -or $ProbeTimeoutSeconds -gt 120) { throw 'Timeout must be between 5 and 120 seconds.' }
 $exe = Join-Path $PSScriptRoot 'HevcProbe.exe'
@@ -42,6 +42,7 @@ function Invoke-Probe([string[]]$ProbeArguments) {
 
 $report = [ordered]@{
     schema=1; tool='LetsAssist HEVC diagnostics'; createdUtc=[DateTime]::UtcNow.ToString('o')
+    probeVersion=3; dynamicOnly=[bool]$DynamicOnly
     computer=$env:COMPUTERNAME; architecture=$env:PROCESSOR_ARCHITECTURE
     applicationBaseline='0.3.217'; tests=$tests
     scope='Synthetic CPU-NV12 functional probe. No screen capture. Not a D3D11 performance or B-frame conformance test.'
@@ -57,6 +58,19 @@ try {
     $inventory = Invoke-Probe @('inventory')
     if ($inventory.timedOut -or $inventory.exitCode -ne 0 -or -not $inventory.result) { throw 'Codec inventory failed; see probe output.' }
     $report.inventory = $inventory.result
+    $seenHardware = @{}
+    foreach ($encoder in @($inventory.result.encoders | Where-Object { $_.hardware_mft })) {
+        $key = "$($encoder.clsid)|$($encoder.hardware_url)"
+        if ($seenHardware.ContainsKey($key)) { continue }
+        $seenHardware[$key] = $true
+        foreach ($size in @(@(1920,1080),@(3840,2160))) {
+            foreach ($mode in @('default','initial','cbr')) {
+                Write-Host "Dynamic bitrate $mode $($size[0])x$($size[1]): $($encoder.name)"
+                $null = Invoke-Probe @('dynamic',[string]$encoder.index,[string]$size[0],[string]$size[1],$mode)
+            }
+        }
+    }
+    if ($DynamicOnly) { return }
     foreach ($encoder in @($inventory.result.encoders)) {
         foreach ($size in @(@(1920,1080),@(3840,2160))) {
             $w=$size[0]; $h=$size[1]

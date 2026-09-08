@@ -1,11 +1,22 @@
-LetsAssist - Diagnostica H.265/HEVC (strumento separato, versione 2)
+LetsAssist - Diagnostica H.265/HEVC (strumento separato, versione 3)
 
 1. Estrarre TUTTO lo ZIP in una cartella locale.
 2. Preferibilmente chiudere LetsAssist e altre applicazioni che usano la GPU.
 3. Fare doppio clic su Run-HEVC-Diagnostics.cmd. Non servono diritti di amministratore.
-4. Attendere "Diagnostics finished". Normalmente bastano pochi secondi;
-   un codec bloccato viene fermato dopo 45 secondi e le altre prove proseguono.
+4. Attendere "Diagnostics finished". Le prove possono richiedere alcuni minuti;
+   un codec bloccato viene fermato dopo 90 secondi e le altre prove proseguono.
 5. Conservare e condividere la cartella creata dentro Reports. Ripetere sui due peer.
+
+Il launcher v3 esegue soltanto le nuove prove dinamiche sugli encoder hardware,
+evitando registrazioni duplicate. Per ciascuna risoluzione confronta default,
+bitrate iniziale esplicito e CBR esplicito: 180 frame in movimento a 30 fps
+nominali, con richieste 2 -> 4 -> 1 Mbps ogni 60 frame. Nessuna ricostruzione
+dell'encoder. La sequenza viene elaborata alla velocita' consentita dal sistema,
+non viene simulata una connessione di rete. Il bitrate medio usa la durata
+nominale di 6 secondi, non il tempo di esecuzione. I byte per pacchetto sono
+in ordine di uscita e non dimostrano da soli il momento effettivo del cambio.
+I flussi dinamici non sono salvati e non vengono decodificati da questa prova.
+Per ripetere anche la suite statica, avviare lo script PS1 senza -DynamicOnly.
 
 Contenuto del report: Windows, GPU/driver, eventuali pacchetti HEVC visibili
 all'utente corrente, elenco MFT e risultato di ogni prova a 1080p/4K.
