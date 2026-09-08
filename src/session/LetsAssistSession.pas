@@ -1002,6 +1002,13 @@ begin
       end;
     mtPing:
       begin
+        if (FState = ssDisconnecting) and
+          (Length(FSessionKey) = LETSASSIST_SESSION_KEY_SIZE) then
+        begin
+          if Assigned(FLogger) then
+            FLogger.Log(llDebug, 'Ignored late PING during authenticated session shutdown');
+          Exit;
+        end;
         if FState <> ssReady then
           raise EProtocolError.Create('PING received before authentication');
         Nonce := DecodeNonce(AFrame);
@@ -1012,6 +1019,13 @@ begin
       end;
     mtPong:
       begin
+        if (FState = ssDisconnecting) and
+          (Length(FSessionKey) = LETSASSIST_SESSION_KEY_SIZE) then
+        begin
+          if Assigned(FLogger) then
+            FLogger.Log(llDebug, 'Ignored late PONG during authenticated session shutdown');
+          Exit;
+        end;
         if FState <> ssReady then
           raise EProtocolError.Create('PONG received before authentication');
         Nonce := DecodeNonce(AFrame);

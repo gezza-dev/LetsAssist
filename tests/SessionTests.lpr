@@ -550,6 +550,43 @@ begin
   end;
 end;
 
+procedure CheckLateHeartbeats(Session: TSessionController; Transport: TMockTransport);
+var SentBefore: Integer; I: Integer;
+begin
+  SentBefore := Length(Transport.Sent);
+  for I := 1 to 3 do
+  begin
+    Session.TransportDataReceived(EncodeNonceMessage(mtPing, I));
+    Session.TransportDataReceived(EncodeNonceMessage(mtPong, I));
+  end;
+  Check(Session.State = ssDisconnecting, 'Late heartbeat changed shutdown state');
+  Check(Length(Transport.Sent) = SentBefore, 'Late heartbeat sent data during shutdown');
+  Check(not Session.CheckHeartbeatTimeout(High(QWord)),
+    'Late heartbeat restarted the heartbeat timer');
+end;
+
+procedure TestPrematureHeartbeatsRejected;
+var Session: TSessionController; Transport: TMockTransport; Logger: TNullLogger;
+  Crypto: TOpaqueCryptoLibrary; Kind: TMessageType; Closing: Boolean;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
+  Logger := TNullLogger.Create;
+  try
+    for Closing := False to True do
+      for Kind := mtPing to mtPong do
+      begin
+        Transport := TMockTransport.Create;
+        Session := TSessionController.Create(Transport, Logger, 'test', Crypto);
+        try
+          if Closing then Session.TransportStateChanged(tsDisconnecting, 'unauthenticated close');
+          Session.TransportDataReceived(EncodeNonceMessage(Kind, 123));
+          Check(Session.State = ssFailed,
+            'Heartbeat without authenticated session was silently accepted');
+        finally Session.Free; Transport.Free; end;
+      end;
+  finally Logger.Free; Crypto.Free; end;
+end;
+
 procedure TestAuthenticatedNegotiationAndHeartbeat;
 const
   TEMPORARY_PASSWORD = 'a1b2c3d4';
@@ -891,6 +928,8 @@ begin
     ClientSession.TransportDataReceived(EncodeLogLines('late diagnostic packet'));
     Check(ClientObserver.State = ssDisconnecting,
       'Late authenticated diagnostics turned shutdown into failure');
+    CheckLateHeartbeats(ClientSession, ClientTransport);
+    CheckLateHeartbeats(ServerSession, ServerTransport);
     ServerSession.TransportStateChanged(tsIdle,
       'mock authenticated session closed');
     Check(ServerSession.AuthenticationFailureCount = 0,
@@ -1232,6 +1271,7 @@ begin
     TestAuthenticationThrottle;
     WriteLn('LetsAssist authentication throttle tests: OK');
     TestAuthenticatedNegotiationAndHeartbeat;
+    TestPrematureHeartbeatsRejected;
     TestConsentDenied;
     TestWrongTemporaryPassword;
     TestMismatchedTlsChannelBinding;
