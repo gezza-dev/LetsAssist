@@ -217,6 +217,8 @@ var
   Event: TRendezvousEvent;
   Payload: UTF8String;
   Waited: Integer;
+  Registered: Boolean;
+  RegistrationDeadline: QWord;
 begin
   Client := nil;
   try
@@ -243,7 +245,8 @@ begin
         end;
         Continue;
       end;
-      SetState(rpsAttached, '');
+      Registered := False;
+      RegistrationDeadline := GetTickCount64 + 15000;
 
       while not Terminated do
       begin
@@ -256,6 +259,20 @@ begin
           end;
         Event := Client.Poll(POLL_MILLISECONDS);
         case Event.Kind of
+          rekRegistered:
+            begin
+              Registered := True;
+              SetState(rpsAttached, '');
+            end;
+          rekError:
+            begin
+              Publish(Event);
+              if not Registered then
+              begin
+                SetState(rpsWaiting, string(Event.Payload));
+                Break;
+              end;
+            end;
           rekQuiet:
             ;
           rekClosed:
@@ -266,8 +283,19 @@ begin
         else
           Publish(Event);
         end;
+        if not Registered and (GetTickCount64 >= RegistrationDeadline) then
+        begin
+          SetState(rpsWaiting, 'Rendezvous registration was not confirmed');
+          Break;
+        end;
       end;
       Client.Close;
+      Waited := 0;
+      while not Terminated and (Waited < RECONNECT_MILLISECONDS) do
+      begin
+        Sleep(200);
+        Inc(Waited, 200);
+      end;
     end;
   except
     on E: Exception do

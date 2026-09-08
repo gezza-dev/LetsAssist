@@ -286,7 +286,14 @@ export class Endpoint extends DurableObject<Env> {
     // Only one machine of each role at a time. A second assisted machine
     // answering to the same identity would make which one an operator reaches
     // a matter of timing.
-    if (this.counterpart(socket, role) !== null) {
+    const previous = this.counterpart(socket, role);
+    if (previous !== null && role === "receiver") {
+      // Ownership and a fresh signature were verified above. Withdraw the
+      // old role before closing: its delayed close must not affect the new
+      // presence, and queued messages must no longer be relayed from it.
+      previous.serializeAttachment({ id: attached.id });
+      previous.close(1000, "authenticated receiver reconnected");
+    } else if (previous !== null) {
       this.send(socket, { type: "error", reason: `${role} already present` });
       socket.close(1008, `${role} already present`);
       return;
@@ -298,6 +305,11 @@ export class Endpoint extends DurableObject<Env> {
       deviceKey: statement.deviceKey,
       capabilities,
     } satisfies SocketRole);
+
+    // Opt-in keeps older clients, which do not know this message, compatible.
+    if (message.registrationAck === true) {
+      this.send(socket, { type: "registered", id: attached.id });
+    }
 
     const other = this.counterpart(
       socket,

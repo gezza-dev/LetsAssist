@@ -2103,6 +2103,8 @@ begin
     EditReceiverPassword.Text := FTemporaryPassword;
     Log(llInfo,
       'Temporary password regenerated; the previous value is invalid');
+    if Assigned(FMyPasswordEdit) then
+      FMyPasswordEdit.Text := FTemporaryPassword;
     RecordSecurityEvent(saePasswordRotated);
   except
     on E: Exception do
@@ -3485,6 +3487,8 @@ begin
               the assistant when a session ends without the viewer ever having
               opened. }
             RestoreMainWindow;
+            if Assigned(FCrashLogger) and FCrashLogger.SessionActive then
+              ButtonNewPasswordClick(nil);
             ReturnToBeingReachable;
             { Both machines' lines in one file, and last of all.
 

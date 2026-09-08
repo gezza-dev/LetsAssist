@@ -317,17 +317,40 @@ describe("sessions", () => {
     });
   });
 
-  it("refuses a second machine in the same role", async () => {
-    // Two assisted machines answering to one identity would make which one an
-    // operator reaches a matter of timing.
-    const { device, id } = await readyIdentity();
+  it("replaces an obsolete receiver only after fresh owner authentication", async () => {
+    const { device, id, socket: oldReceiver } = await readyIdentity();
+    const assistant = await openSocket(id);
+    const firstRequest = nextMessage(oldReceiver);
+    const firstReady = nextMessage(assistant);
+    await introduce(assistant, await Device.create(), id, "assistant");
+    await firstRequest;
+    await firstReady;
     const second = await openSocket(id);
-    const refusal = nextMessage(second);
-    await introduce(second, device, id, "receiver");
-    expect(await refusal).toEqual({
-      type: "error",
-      reason: "receiver already present",
-    });
+    const messages: ServerMessage[] = [];
+    assistant.addEventListener("message", e => { messages.push(JSON.parse(e.data as string)); });
+    const registered = nextMessage(second);
+    const ready = nextMessage(assistant);
+    const statement = await device.sign("session", `${id}:receiver`);
+    say(second, { type: "hello", role: "receiver", statement, registrationAck: true });
+    expect(await registered).toEqual({ type: "registered", id });
+    expect((await ready).type).toBe("peer-ready");
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const delivered = nextMessage(second);
+    say(assistant, { type: "relay", payload: "after network change" });
+    expect(await delivered).toEqual({ type: "relay", payload: "after network change" });
+    expect(messages.some(m => m.type === "peer-gone")).toBe(false);
+
+    const impostor = await openSocket(id);
+    const refused = nextMessage(impostor);
+    await introduce(impostor, await Device.create(), id, "receiver");
+    expect(await refused).toEqual({ type: "error", reason: "not this identity" });
+    const replay = await openSocket(id);
+    const replayRefused = nextMessage(replay);
+    say(replay, { type: "hello", role: "receiver", statement });
+    expect(await replayRefused).toEqual({ type: "error", reason: "signature already used" });
+    const stillDelivered = nextMessage(second);
+    say(assistant, { type: "relay", payload: "owner still reachable" });
+    expect(await stillDelivered).toEqual({ type: "relay", payload: "owner still reachable" });
   });
 
   it("tells a peer when the other one goes", async () => {

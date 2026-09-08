@@ -22,6 +22,7 @@ export interface HelloMessage {
   statement: SignedStatement;
   /** Opaque to the rendezvous; forwarded to the other peer untouched. */
   capabilities?: string;
+  registrationAck?: boolean;
 }
 
 /** An assistant asking to be put through to an assisted machine. */

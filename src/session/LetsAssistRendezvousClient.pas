@@ -51,6 +51,7 @@ type
   );
 
   TRendezvousEventKind = (
+    rekRegistered,
     { The other peer is attached and the session may begin. }
     rekPeerReady,
     { An assistant is asking for this machine. }
@@ -400,6 +401,7 @@ begin
         Nonce)));
     Hello.Add('type', 'hello');
     Hello.Add('role', Role);
+    Hello.Add('registrationAck', True);
     Hello.Add('statement', Statement);
     Statement := nil;
     if ACapabilities <> '' then
@@ -490,7 +492,10 @@ begin
     end;
     Kind := TJSONObject(Document).Get('type', '');
     Result.Capabilities := TJSONObject(Document).Get('capabilities', '');
-    if Kind = 'relay' then
+    if (Kind = 'registered') and
+      (TJSONObject(Document).Get('id', '') = FIdentity) then
+      Result.Kind := rekRegistered
+    else if Kind = 'relay' then
     begin
       Result.Kind := rekEnvelope;
       Result.Payload := UTF8String(TJSONObject(Document).Get('payload', ''));

@@ -16,6 +16,8 @@ uses
   LetsAssistDeviceSigner,
   LetsAssistRendezvousClient,
   LetsAssistRendezvousIntf,
+  LetsAssistRendezvousPresence,
+  Windows,
   SysUtils;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
@@ -50,6 +52,7 @@ type
     Socket: TStandInSocket;
     SocketInterface: IRendezvousSocket;
     RefuseSocket: Boolean;
+    OpenCount: LongInt;
     constructor Create;
     function Post(const AUrl: string; out AResponse: UTF8String): Integer;
     function OpenSocket(const AUrl: string): IRendezvousSocket;
@@ -96,6 +99,7 @@ begin
   end;
   if Scripted.Count = 0 then
   begin
+    Sleep(10);
     Result := rrTimeout;
     Exit;
   end;
@@ -140,6 +144,7 @@ end;
 
 function TStandInTransport.OpenSocket(const AUrl: string): IRendezvousSocket;
 begin
+  InterlockedIncrement(OpenCount);
   LastUrl := AUrl;
   if RefuseSocket then
     Result := nil
@@ -155,6 +160,45 @@ end;
 function Contains(const AHaystack, ANeedle: string): Boolean;
 begin
   Result := Pos(ANeedle, AHaystack) > 0;
+end;
+
+procedure CheckPresence(ASigner: IRendezvousSigner; const AReply: string;
+  AExpected: TRendezvousPresenceState; ACheckRetry: Boolean);
+var Transport: TStandInTransport; Held: IRendezvousTransport;
+  Presence: TRendezvousPresence; Failure: string; Started: QWord;
+begin
+  Transport := TStandInTransport.Create;
+  Held := Transport;
+  if AReply <> '' then Transport.Socket.Scripted.Add(AReply);
+  Presence := TRendezvousPresence.Create('https://example.invalid',
+    '366193035', rrReceiver, '', Held, ASigner);
+  try
+    Started := GetTickCount64;
+    repeat
+      Sleep(10);
+    until ((InterlockedCompareExchange(Transport.OpenCount, 0, 0) > 0) and
+      (Presence.State(Failure) = AExpected)) or
+      (GetTickCount64 - Started > 2000);
+    Check(Presence.State(Failure) = AExpected, 'Incorrect registration state');
+    Sleep(300);
+    Check(Presence.State(Failure) = AExpected, 'Unconfirmed presence became attached');
+    if ACheckRetry then
+    begin
+      Check(InterlockedCompareExchange(Transport.OpenCount, 0, 0) = 1,
+        'Refused registration retried without backoff');
+      repeat Sleep(20);
+      until (InterlockedCompareExchange(Transport.OpenCount, 0, 0) >= 2) or
+        (GetTickCount64 - Started > 6500);
+      Check(InterlockedCompareExchange(Transport.OpenCount, 0, 0) >= 2,
+        'Refused registration was never retried');
+      Check(GetTickCount64 - Started >= 4900, 'Registration backoff was too short');
+    end;
+  finally
+    Presence.Terminate;
+    Presence.Cancel;
+    Presence.WaitFor;
+    Presence.Free;
+  end;
 end;
 
 procedure Run(const ACryptoLibrary: string);
@@ -174,6 +218,11 @@ begin
     CreateDeviceSigningKey(Crypto, Secret, Public_);
     SignerObject := TLetsAssistDeviceSigner.Create(Crypto, Secret);
     Signer := SignerObject;
+    CheckPresence(Signer, '', rpsConnecting, False);
+    CheckPresence(Signer, '{"type":"registered","id":"366193035"}',
+      rpsAttached, False);
+    CheckPresence(Signer, '{"type":"error","reason":"receiver already present"}',
+      rpsWaiting, True);
     Check(SignerObject.DeviceKey = BytesToBase64(Public_),
       'The signer did not present the public half of its own key');
 
@@ -264,6 +313,14 @@ begin
 
       { Everything the rendezvous can say, and what the session above should
         make of it. }
+      Check(Contains(Transport.Socket.Sent[0], 'registrationAck'),
+        'Client did not request registration confirmation');
+      Transport.Socket.Scripted.Add('{"type":"registered","id":"366193035"}');
+      Event := Client.Poll(10);
+      Check(Event.Kind = rekRegistered, 'Registration confirmation was not recognized');
+      Transport.Socket.Scripted.Add('{"type":"registered","id":"999999999"}');
+      Event := Client.Poll(10);
+      Check(Event.Kind = rekError, 'Wrong identity registration was accepted');
       Transport.Socket.Scripted.Add(
         '{"type":"session-request","capabilities":"view"}');
       Event := Client.Poll(10);

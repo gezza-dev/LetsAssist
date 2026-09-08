@@ -211,6 +211,8 @@ begin
 
     { Nothing should come back from that. A refusal would arrive here as an
       error, and arriving as silence is the whole point. }
+    Event := Receiver.Poll(5000);
+    Check(Event.Kind = rekRegistered, 'Receiver registration was not confirmed');
     Event := Receiver.Poll(1500);
     Check(Event.Kind = rekQuiet,
       'The rendezvous refused the assisted machine: ' +
@@ -227,6 +229,8 @@ begin
       'The assistant capabilities did not arrive: ' + Event.Capabilities);
     WriteLn('Assisted machine received the session request');
 
+    Event := Assistant.Poll(5000);
+    Check(Event.Kind = rekRegistered, 'Assistant registration was not confirmed');
     Event := Assistant.Poll(5000);
     Check(Event.Kind = rekPeerReady,
       'The assistant was not told the machine was there: ' +
