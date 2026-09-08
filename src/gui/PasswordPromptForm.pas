@@ -81,6 +81,7 @@ begin
   FPasswordField.Parent := Self;
   FPasswordField.SetBounds(24, 76, (SHELL_WIDTH - 64 - 32) div 2,
     SHELL_ENTRY_HEIGHT);
+  FPasswordField.AnchorHorizontalCenterTo(Self);
   FPasswordEdit := FPasswordField.Edit;
   FPasswordEdit.PasswordChar := #0;
   { Centred, because what goes in here is eight characters read off another

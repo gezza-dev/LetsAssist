@@ -510,6 +510,8 @@ begin
           (NativeTextHeight(PasswordEdit) = NativeTextHeight(Field.Edit)),
           'Password dialog DPI metrics differ from home field');
         CheckCenteredText(PromptField);
+        Check(Abs(2 * PromptField.Left + PromptField.Width - Prompt.ClientWidth) <= 1,
+          'Password field is not centered in its dialog');
       end;
       CheckWithin(Prompt, 'password prompt');
       Prompt.Hide;
