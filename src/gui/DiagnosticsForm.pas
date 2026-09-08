@@ -29,8 +29,17 @@ type
   TLetsAssistDiagnosticsForm = class(TForm)
   private
     FHost: TScrollBox;
+    FClamping: Boolean;
+    FClampQueued: Boolean;
+    procedure ClampToMonitor;
+    procedure QueueClamp;
+    procedure DeferredClamp(Data: PtrInt);
+  protected
+    procedure DoShow; override;
+    procedure DoOnChangeBounds; override;
   public
     constructor CreateNew(AOwner: TComponent; ADummy: Integer = 0); override;
+    destructor Destroy; override;
     { Reparents a control into this window and places it at AColumn/ATop,
       returning the vertical position the next control should use. }
     function Adopt(AControl: TControl; ALeft, ATop: Integer;
@@ -41,6 +50,41 @@ type
   end;
 
 implementation
+
+uses Types, Windows, LetsAssistWindowGeometry;
+
+procedure TLetsAssistDiagnosticsForm.ClampToMonitor;
+var R: TRect;
+begin
+  if FClamping or not HandleAllocated or (WindowState <> wsNormal) then Exit;
+  FClamping := True;
+  try
+    HandleNeeded;
+    Windows.GetWindowRect(Handle, R);
+    R := FitWindowBounds(R, Monitor.WorkareaRect, 0, 0, 0, 0);
+    Windows.SetWindowPos(Handle, 0, R.Left, R.Top, R.Right - R.Left,
+      R.Bottom - R.Top, SWP_NOZORDER or SWP_NOACTIVATE);
+  finally FClamping := False; end;
+end;
+
+procedure TLetsAssistDiagnosticsForm.DoShow;
+begin inherited DoShow; ClampToMonitor; QueueClamp; end;
+
+procedure TLetsAssistDiagnosticsForm.DoOnChangeBounds;
+begin inherited DoOnChangeBounds; QueueClamp; end;
+
+procedure TLetsAssistDiagnosticsForm.QueueClamp;
+begin
+  if FClamping or FClampQueued or (csDestroying in ComponentState) then Exit;
+  FClampQueued := True;
+  Application.QueueAsyncCall(@DeferredClamp, 0);
+end;
+
+procedure TLetsAssistDiagnosticsForm.DeferredClamp(Data: PtrInt);
+begin FClampQueued := False; ClampToMonitor; end;
+
+destructor TLetsAssistDiagnosticsForm.Destroy;
+begin Application.RemoveAsyncCalls(Self); inherited Destroy; end;
 
 constructor TLetsAssistDiagnosticsForm.CreateNew(AOwner: TComponent;
   ADummy: Integer);

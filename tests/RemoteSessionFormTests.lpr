@@ -11,6 +11,9 @@ uses
   LCLType,
   LetsAssistCursorProtocol,
   LetsAssistStrings,
+  LetsAssistWindowGeometry,
+  Math,
+  Types,
   RemoteSessionForm,
   SysUtils,
   Windows;
@@ -93,6 +96,66 @@ begin
     Viewer.Free;
   end;
   Main.Hide;
+end;
+
+procedure CheckWindowAspect;
+const Widths: array[0..3] of Integer = (1920, 1920, 1080, 3440);
+  Heights: array[0..3] of Integer = (1080, 1200, 1920, 1440);
+var Viewer: TRemoteSessionForm; I, Edge, CX, CY: Integer; R, Work, Before, NativeClient: TRect; Stage: string;
+  procedure Aspect;
+  begin
+    Check(Abs(Int64(Viewer.PanelVideo.Width) * Heights[I] -
+      Int64(Viewer.PanelVideo.Height) * Widths[I]) <= Max(Widths[I], Heights[I]),
+      Format('Viewer has letterbox space at %s: %dx%d for %dx%d outer=%dx%d client=%dx%d status=%d',
+        [Stage, Viewer.PanelVideo.Width, Viewer.PanelVideo.Height, Widths[I], Heights[I], Viewer.Width, Viewer.Height, Viewer.ClientWidth, Viewer.ClientHeight, Viewer.StatusBar.Height]));
+  end;
+begin
+  Viewer := TRemoteSessionForm.Create(nil);
+  try
+    Viewer.ShowRemoteWindow;
+    for I := 0 to High(Widths) do
+    begin
+      Stage := 'new dimensions';
+      Viewer.ObserveDirectVideoFrame(Widths[I], Heights[I], 'Geometry test', False);
+      Application.ProcessMessages; Aspect;
+      Before := Viewer.BoundsRect;
+      Viewer.ObserveDirectVideoFrame(Widths[I], Heights[I], 'Next frame', False);
+      Check(EqualRect(Before, Viewer.BoundsRect), 'An unchanged frame resized the window');
+      for Edge := 1 to 8 do
+      begin
+        Stage := 'edge ' + IntToStr(Edge);
+        Windows.GetWindowRect(Viewer.Handle, R);
+        Windows.GetClientRect(Viewer.Handle, NativeClient);
+        CX := R.Right - R.Left - NativeClient.Right;
+        CY := R.Bottom - R.Top - NativeClient.Bottom + Viewer.StatusBar.Height;
+        R.Right := R.Left + 600; R.Bottom := R.Top + 430;
+        SendMessage(Viewer.Handle, WM_SIZING, Edge, LPARAM(@R));
+        Check(Abs(Int64(R.Right - R.Left - CX) * Heights[I] -
+          Int64(R.Bottom - R.Top - CY) * Widths[I]) <=
+          Max(Widths[I], Heights[I]), 'Native sizing proposal lost the video aspect ratio');
+        Windows.MoveWindow(Viewer.Handle, R.Left, R.Top, R.Right - R.Left, R.Bottom - R.Top, True);
+        Application.ProcessMessages; Aspect;
+      end;
+      Stage := 'fullscreen';
+      Viewer.ButtonFullScreen.Click; Application.ProcessMessages;
+      Viewer.ButtonFullScreen.Click; Application.ProcessMessages; Aspect;
+      Stage := 'maximize';
+      Viewer.WindowState := wsMaximized; Application.ProcessMessages; Aspect;
+      Work := Viewer.Monitor.WorkareaRect;
+      Check((Viewer.Width <= Work.Right - Work.Left) and
+        (Viewer.Height <= Work.Bottom - Work.Top), 'Viewer exceeds monitor work area');
+      Windows.GetWindowRect(Viewer.Handle, R);
+      Check((R.Left >= Work.Left) and (R.Top >= Work.Top) and
+        (R.Right <= Work.Right) and (R.Bottom <= Work.Bottom),
+        'Native viewer frame exceeds monitor work area');
+    end;
+    { Nonprimary origins, restricted work areas and large scaled chrome. }
+    Work := Types.Rect(-1280, 100, 0, 780);
+    R := FitWindowBounds(Types.Rect(-1500, 0, 1000, 2000), Work, 48, 186, 1920, 1080);
+    Check((R.Left >= Work.Left) and (R.Top >= Work.Top) and
+      (R.Right <= Work.Right) and (R.Bottom <= Work.Bottom), 'Scaled fit escapes secondary work area');
+  finally Viewer.Free; end;
+  WriteLn('Viewer aspect ratios, eight resize edges, fullscreen return and work-area fit: OK');
 end;
 
 procedure Run;
@@ -317,6 +380,7 @@ begin
     Bitmap.Free;
   end;
   CheckViewerSurvivesMinimisedMain;
+  CheckWindowAspect;
   WriteLn('LetsAssist dedicated remote session window tests: OK');
 end;
 

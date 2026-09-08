@@ -12,6 +12,7 @@ uses
   Graphics,
   IntfGraphics,
   LCLType,
+  LMessages,
   LetsAssistCursorProtocol,
   LetsAssistStrings,
   LetsAssistTheme,
@@ -56,6 +57,8 @@ type
     FControlActive: Boolean;
     FConsumedEscapeKey: Boolean;
     FFullScreen: Boolean;
+    FFittingWindow: Boolean;
+    FFitQueued: Boolean;
     FNormalBounds: TRect;
     FOnDisconnectRequested: TNotifyEvent;
     FOnInputCaptureLost: TNotifyEvent;
@@ -114,6 +117,14 @@ type
     procedure ExitFullScreen;
     procedure NotifyInputCaptureLost;
     procedure ToggleFullScreen;
+    procedure FitWindowToVideo;
+    procedure DeferredFit(Data: PtrInt);
+    procedure WindowChrome(out CX, CY: Integer);
+    procedure UpdateVideoSize(AWidth, AHeight: Cardinal);
+    procedure WMSizing(var Message: TLMessage);
+  protected
+    procedure CreateWnd; override;
+    procedure DestroyWnd; override;
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -227,13 +238,42 @@ implementation
 
 uses
   LetsAssistCaptureIntf,
+  LetsAssistWindowGeometry,
   LetsAssistRemoteInputCoordinates,
   Math,
+  CommCtrl,
   Windows,
   WindowsRemoteCursorOverlay,
   WindowsCursorState;
 
 {$R *.lfm}
+
+function ViewerSubclass(Wnd: HWND; Msg: UINT; WParam: WPARAM; LParam: LPARAM;
+  SubclassID: UINT_PTR; RefData: DWORD_PTR): LRESULT; stdcall;
+var M: TLMessage;
+begin
+  if (Msg = WM_SIZING) and (RefData <> 0) then
+  begin
+    FillChar(M, SizeOf(M), 0);
+    M.Msg := Msg; M.WParam := WParam; M.LParam := LParam;
+    TRemoteSessionForm(RefData).WMSizing(M);
+    if M.Result <> 0 then Exit(M.Result);
+  end;
+  Result := DefSubclassProc(Wnd, Msg, WParam, LParam);
+end;
+
+procedure TRemoteSessionForm.CreateWnd;
+begin
+  inherited CreateWnd;
+  if not SetWindowSubclass(Handle, @ViewerSubclass, 1, DWORD_PTR(Self)) then
+    RaiseLastOSError;
+end;
+
+procedure TRemoteSessionForm.DestroyWnd;
+begin
+  if HandleAllocated then RemoveWindowSubclass(Handle, @ViewerSubclass, 1);
+  inherited DestroyWnd;
+end;
 
 constructor TRemoteSessionForm.Create(AOwner: TComponent);
 begin
@@ -251,6 +291,7 @@ end;
 
 destructor TRemoteSessionForm.Destroy;
 begin
+  Application.RemoveAsyncCalls(Self);
   ReleaseVideoPresenter;
   FRemoteCursorOverlay.Free;
   inherited Destroy;
@@ -521,8 +562,81 @@ begin
   end;
 end;
 
+procedure TRemoteSessionForm.UpdateVideoSize(AWidth, AHeight: Cardinal);
+begin
+  if (FVideoWidth = AWidth) and (FVideoHeight = AHeight) then Exit;
+  FVideoWidth := AWidth; FVideoHeight := AHeight;
+  FitWindowToVideo;
+end;
+
+procedure TRemoteSessionForm.WindowChrome(out CX, CY: Integer);
+var Outer, Inner: TRect;
+begin
+  HandleNeeded;
+  Windows.GetWindowRect(Handle, Outer);
+  Windows.GetClientRect(Handle, Inner);
+  CX := (Outer.Right - Outer.Left) - (Inner.Right - Inner.Left);
+  CY := (Outer.Bottom - Outer.Top) - (Inner.Bottom - Inner.Top) + FStatusBar.Height;
+end;
+
+procedure TRemoteSessionForm.DeferredFit(Data: PtrInt);
+begin FFitQueued := False; FitWindowToVideo; end;
+
+procedure TRemoteSessionForm.FitWindowToVideo;
+var R, Work: TRect; CX, CY, NativeCX, NativeCY: Integer;
+begin
+  if FFittingWindow or FFullScreen or (FVideoWidth = 0) or
+    (FVideoHeight = 0) or not Assigned(FStatusBar) or
+    (WindowState = wsMinimized) or (csLoading in ComponentState) then Exit;
+  FFittingWindow := True;
+  try
+    Work := Monitor.WorkareaRect;
+    R := BoundsRect;
+    if WindowState = wsMaximized then
+    begin WindowState := wsNormal; R := Work; end;
+    CX := Width - ClientWidth;
+    CY := Height - ClientHeight + FStatusBar.Height;
+    WindowChrome(NativeCX, NativeCY);
+    Dec(Work.Right, Max(0, NativeCX - CX));
+    Dec(Work.Bottom, Max(0, NativeCY - CY));
+    R := FitWindowBounds(R, Work, CX, CY, FVideoWidth, FVideoHeight);
+    SetBounds(R.Left, R.Top, R.Right - R.Left, R.Bottom - R.Top);
+  finally FFittingWindow := False; end;
+end;
+
+procedure TRemoteSessionForm.WMSizing(var Message: TLMessage);
+var R: PRect; CX, CY, W, H: Integer;
+begin
+  if FFullScreen or (FVideoWidth = 0) or (FVideoHeight = 0) or
+    not Assigned(FStatusBar) then Exit;
+  R := PRect(Message.LParam);
+  if R = nil then Exit;
+  WindowChrome(CX, CY);
+  W := Max(1, R^.Right - R^.Left - CX);
+  H := Max(1, R^.Bottom - R^.Top - CY);
+  if Message.WParam in [3, 6] then
+  begin
+    W := Round(H * Double(FVideoWidth) / FVideoHeight);
+    R^.Right := R^.Left + W + CX;
+  end
+  else
+  begin
+    H := Round(W * Double(FVideoHeight) / FVideoWidth);
+    if Message.WParam in [4, 5] then R^.Top := R^.Bottom - H - CY
+    else R^.Bottom := R^.Top + H + CY;
+  end;
+  R^ := FitWindowBounds(R^, Monitor.WorkareaRect, CX, CY, FVideoWidth, FVideoHeight);
+  Message.Result := 1;
+end;
+
 procedure TRemoteSessionForm.FormResize(Sender: TObject);
 begin
+  if not FFittingWindow and not FFitQueued and Assigned(FStatusBar) and
+    not (csDestroying in ComponentState) then
+  begin
+    FFitQueued := True;
+    Application.QueueAsyncCall(@DeferredFit, 0);
+  end;
   PositionOverlay;
   RefreshRemoteCursorOverlay;
   if Assigned(FVideoResizeTimer) and Assigned(FVideoPresenter) and
@@ -556,6 +670,7 @@ begin
   BorderStyle := bsSizeable;
   BoundsRect := FNormalBounds;
   FFullScreen := False;
+  FitWindowToVideo;
   ButtonFullScreen.Caption := StrViewerFullScreen;
 end;
 
@@ -969,8 +1084,7 @@ begin
   ImageRemoteVideo.Stretch := True;
   ImageRemoteVideo.Picture.Assign(APicture);
   ImageRemoteVideo.Visible := True;
-  FVideoWidth := APicture.Width;
-  FVideoHeight := APicture.Height;
+  UpdateVideoSize(APicture.Width, APicture.Height);
   LabelSessionState.Caption := AStatus;
   RefreshRemoteCursorOverlay;
   RefreshPointerCursor;
@@ -989,8 +1103,7 @@ begin
   ImageRemoteVideo.Stretch := True;
   ImageRemoteVideo.Picture.Bitmap.LoadFromIntfImage(AImage);
   ImageRemoteVideo.Visible := True;
-  FVideoWidth := AImage.Width;
-  FVideoHeight := AImage.Height;
+  UpdateVideoSize(AImage.Width, AImage.Height);
   LabelSessionState.Caption := AStatus;
   RefreshRemoteCursorOverlay;
   RefreshPointerCursor;
@@ -1018,8 +1131,7 @@ begin
       Exit;
     end;
     RefreshVideoPresenterStatistics;
-    FVideoWidth := AWidth;
-    FVideoHeight := AHeight;
+    UpdateVideoSize(AWidth, AHeight);
     LabelSessionState.Caption := AStatus;
     RefreshRemoteCursorOverlay;
     RefreshPointerCursor;
@@ -1057,8 +1169,7 @@ begin
     end;
     ImageRemoteVideo.Visible := False;
     RefreshVideoPresenterStatistics;
-    FVideoWidth := AWidth;
-    FVideoHeight := AHeight;
+    UpdateVideoSize(AWidth, AHeight);
     LabelSessionState.Caption := AStatus;
     RefreshRemoteCursorOverlay;
     RefreshPointerCursor;
@@ -1079,8 +1190,7 @@ procedure TRemoteSessionForm.ObserveDirectVideoFrame(AWidth,
   AHeight: Cardinal; const AStatus: string; AShowWindow: Boolean);
 begin
   ImageRemoteVideo.Visible := False;
-  FVideoWidth := AWidth;
-  FVideoHeight := AHeight;
+  UpdateVideoSize(AWidth, AHeight);
   LabelSessionState.Caption := AStatus;
   RefreshVideoPresenterStatistics;
   RefreshRemoteCursorOverlay;
@@ -1110,6 +1220,7 @@ begin
   if WindowState = wsMinimized then
     WindowState := wsNormal;
   Show;
+  FitWindowToVideo;
   BringToFront;
 end;
 

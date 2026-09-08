@@ -241,6 +241,7 @@ var
   NetworkCombo: TComboBox;
   MethodDescription: TLabel;
   NativeComboBounds: TRect;
+  NativeLogBounds: TRect;
   DescriptionPosition: TPoint;
   LogWindow: TLetsAssistDiagnosticsForm;
   LogMemo: TMemo;
@@ -427,12 +428,33 @@ begin
       LogMemo.SetBounds(0, 0, 1800, 1200);
       LogWindow.AdoptFilling(LogMemo, 16);
       Realise(LogWindow);
+      LogWindow.SetBounds(LogWindow.Monitor.WorkareaRect.Left - 200,
+        LogWindow.Monitor.WorkareaRect.Top - 200,
+        LogWindow.Monitor.Width * 2, LogWindow.Monitor.Height * 2);
+      Application.ProcessMessages;
+      Check((LogWindow.Left >= LogWindow.Monitor.WorkareaRect.Left) and
+        (LogWindow.Top >= LogWindow.Monitor.WorkareaRect.Top) and
+        (LogWindow.Left + LogWindow.Width <= LogWindow.Monitor.WorkareaRect.Right) and
+        (LogWindow.Top + LogWindow.Height <= LogWindow.Monitor.WorkareaRect.Bottom),
+        'Oversized log window escapes monitor work area');
+      Windows.GetWindowRect(LogWindow.Handle, NativeLogBounds);
+      Check((NativeLogBounds.Left >= LogWindow.Monitor.WorkareaRect.Left) and
+        (NativeLogBounds.Top >= LogWindow.Monitor.WorkareaRect.Top) and
+        (NativeLogBounds.Right <= LogWindow.Monitor.WorkareaRect.Right) and
+        (NativeLogBounds.Bottom <= LogWindow.Monitor.WorkareaRect.Bottom),
+        'Native log window frame escapes monitor work area');
       PreviousPPI := 96;
       for I := 0 to 2 do
       begin
         if I = 1 then TargetPPI := 288 else TargetPPI := 144;
         LogWindow.AutoAdjustLayout(lapAutoAdjustForDPI, PreviousPPI, TargetPPI,
           LogWindow.Width, MulDiv(LogWindow.Width, TargetPPI, PreviousPPI));
+        Application.ProcessMessages;
+        Check((LogWindow.Left >= LogWindow.Monitor.WorkareaRect.Left) and
+          (LogWindow.Top >= LogWindow.Monitor.WorkareaRect.Top) and
+          (LogWindow.Left + LogWindow.Width <= LogWindow.Monitor.WorkareaRect.Right) and
+          (LogWindow.Top + LogWindow.Height <= LogWindow.Monitor.WorkareaRect.Bottom),
+          'DPI adjustment moved the log window outside the visible work area');
         PreviousPPI := TargetPPI;
         LogWindow.ClientWidth := 640;
         LogWindow.ClientHeight := 420;
