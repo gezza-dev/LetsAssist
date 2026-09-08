@@ -698,10 +698,12 @@ end;
 
 procedure TSessionController.Disconnect(const AReason: UTF8String);
 begin
+  if FState in [ssIdle, ssListening, ssDisconnecting] then Exit;
   if FState in [ssNegotiating, ssAuthenticating, ssAwaitingConsent,
     ssReady] then
   begin
-    SetState(ssDisconnecting, string(AReason));
+    { The transport owns the transition: it serializes this request with
+      shutdown callbacks. Setting session state here could overwrite Idle. }
     FTransport.SendFinal(EncodeTextMessage(mtDisconnect, AReason));
   end
   else

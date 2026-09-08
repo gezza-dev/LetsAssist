@@ -3299,7 +3299,7 @@ begin
         if (Packet <> '') and not FSession.SendLogLines(Packet) then
           FLogArchive.RetryPacket(Packet);
       end;
-      if (FArchiveDeadline <> 0) and
+      if (FSession.State = ssReady) and (FArchiveDeadline <> 0) and
         (FLogArchive.CloseReady or (Tick >= FArchiveDeadline)) then
       begin
         FArchiveDeadline := 0;

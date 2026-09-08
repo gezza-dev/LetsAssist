@@ -32,6 +32,7 @@ type
     FLibrary: TMsQuicLibrary;
     FListener: HQUIC;
     FLock: TRTLCriticalSection;
+    FStateLock: TRTLCriticalSection;
     FLogger: ILogger;
     FObserver: ILetsAssistTransportObserver;
     FPendingSendCount: Integer;
@@ -81,7 +82,7 @@ type
     function SendInternal(const AData: TBytes; AFinal: Boolean;
       ADiagnostic: Boolean = False): Boolean;
     procedure SetControlPriority(AStream: HQUIC);
-    procedure SetState(AState: TTransportState; const ADetail: string);
+    function SetState(AState: TTransportState; const ADetail: string): Boolean;
   public
     { Records a fault that escaped an MsQuic event handler. Public because the
       C callbacks that catch it are plain functions, not methods. }
@@ -118,6 +119,7 @@ implementation
 
 uses
   ctypes,
+  WindowsFaultReport,
   WindowsCertificate;
 
 const
@@ -179,7 +181,7 @@ begin
   try
     if AFault is Exception then
       Description := Exception(AFault).ClassName + ': ' +
-        Exception(AFault).Message
+        Exception(AFault).Message + ' at ' + DescribeFaultLocation(ExceptAddr)
     else if Assigned(AFault) then
       Description := AFault.ClassName
     else
@@ -252,12 +254,14 @@ constructor TMsQuicTransportWindows.Create(ALogger: ILogger;
 begin
   inherited Create;
   InitCriticalSection(FLock);
+  InitCriticalSection(FStateLock);
   FVideoSendContexts := TList.Create;
   FShutdownEvent := CreateEvent(nil, True, False, nil);
   if FShutdownEvent = 0 then
   begin
     FVideoSendContexts.Free;
     FVideoSendContexts := nil;
+    DoneCriticalSection(FStateLock);
     DoneCriticalSection(FLock);
     RaiseLastOSError;
   end;
@@ -268,6 +272,7 @@ begin
     FShutdownEvent := 0;
     FVideoSendContexts.Free;
     FVideoSendContexts := nil;
+    DoneCriticalSection(FStateLock);
     DoneCriticalSection(FLock);
     RaiseLastOSError;
   end;
@@ -288,6 +293,7 @@ begin
     FVideoCallbacksIdleEvent := 0;
     FVideoSendContexts.Free;
     FVideoSendContexts := nil;
+    DoneCriticalSection(FStateLock);
     DoneCriticalSection(FLock);
     raise;
   end;
@@ -309,6 +315,7 @@ begin
   if FVideoCallbacksIdleEvent <> 0 then
     CloseHandle(FVideoCallbacksIdleEvent);
   FVideoSendContexts.Free;
+  DoneCriticalSection(FStateLock);
   DoneCriticalSection(FLock);
   inherited Destroy;
 end;
@@ -351,22 +358,33 @@ begin
   end;
 end;
 
-procedure TMsQuicTransportWindows.SetState(AState: TTransportState;
-  const ADetail: string);
+function TMsQuicTransportWindows.SetState(AState: TTransportState;
+  const ADetail: string): Boolean;
 var
   Observer: ILetsAssistTransportObserver;
 begin
-  EnterCriticalSection(FLock);
+  Result := False;
+  { State and its notification must stay ordered across the UI and QUIC
+    workers. Do not hold the send/accounting lock while notifying observers. }
+  EnterCriticalSection(FStateLock);
   try
-    FState := AState;
-    Observer := FObserver;
+    EnterCriticalSection(FLock);
+    try
+      if (AState = tsDisconnecting) and
+        (FState in [tsIdle, tsListening, tsDisconnecting]) then Exit;
+      FState := AState;
+      Observer := FObserver;
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+    if Assigned(FLogger) then
+      FLogger.Log(llInfo, TransportStateName(AState) + ': ' + ADetail);
+    if Assigned(Observer) then
+      Observer.TransportStateChanged(AState, ADetail);
+    Result := True;
   finally
-    LeaveCriticalSection(FLock);
+    LeaveCriticalSection(FStateLock);
   end;
-  if Assigned(FLogger) then
-    FLogger.Log(llInfo, TransportStateName(AState) + ': ' + ADetail);
-  if Assigned(Observer) then
-    Observer.TransportStateChanged(AState, ADetail);
 end;
 
 procedure TMsQuicTransportWindows.NotifyData(const AData: TBytes);
@@ -552,13 +570,19 @@ begin
   Result := QUIC_STATUS_SUCCESS;
   if AEvent^.EventType <> QUIC_LISTENER_EVENT_NEW_CONNECTION then
     Exit;
-  if Assigned(FConnection) then
-  begin
-    FApi^.ConnectionShutdown(AEvent^.Connection,
-      QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 1);
-    Exit;
+  EnterCriticalSection(FLock);
+  try
+    { A failure return leaves ownership with MsQuic. Returning success without
+      a callback on this new handle violates its listener contract. }
+    if Assigned(FConnection) then
+    begin
+      Result := QUIC_STATUS_ABORTED;
+      Exit;
+    end;
+    FConnection := AEvent^.Connection;
+  finally
+    LeaveCriticalSection(FLock);
   end;
-  FConnection := AEvent^.Connection;
   FWaitingForPeerStream := True;
   ResetEvent(FShutdownEvent);
   FApi^.SetCallbackHandler(FConnection, Pointer(@ConnectionCallback), Self);
@@ -1149,7 +1173,7 @@ end;
 
 procedure TMsQuicTransportWindows.SendFinal(const AData: TBytes);
 begin
-  SetState(tsDisconnecting, 'Local disconnect requested');
+  if not SetState(tsDisconnecting, 'Local disconnect requested') then Exit;
   SendInternal(AData, True);
 end;
 
@@ -1302,7 +1326,7 @@ begin
   end;
   if Assigned(Connection) then
   begin
-    SetState(tsDisconnecting, 'Local disconnect requested');
+    if not SetState(tsDisconnecting, 'Local disconnect requested') then Exit;
     FApi^.ConnectionShutdown(Connection,
       QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
   end;

@@ -35,6 +35,9 @@ begin
     'A fault location did not start with its address: ' + Described);
   Check(Pos('kernel32', LowerCase(Described)) > 0,
     'A fault location did not name the module it falls inside: ' + Described);
+  Check(Pos('+0x', Described) > 0, 'Missing module-relative fault offset');
+  Check(DescribeExceptionCode($C0000420) = 'assertion failure (0xC0000420)',
+    'MsQuic assertion status was not identified');
 
   { An address that belongs to no module still has to describe itself, because
     that is exactly the case worth reporting: a fault on freed or unmapped

@@ -491,6 +491,26 @@ var
   WaitStarted: QWord;
   Throttled: Boolean;
   ProxyPort: Integer;
+  ExtraTransport: TMsQuicTransportWindows;
+  ReconnectIndex: Integer;
+
+  procedure CheckBusyListener;
+  var Started: QWord;
+  begin
+    ExtraTransport := TMsQuicTransportWindows.Create(ClientLogger,
+      AClientLibraryName);
+    try
+      ExtraTransport.Connect(AHost, APort);
+      Started := GetTickCount64;
+      while not (ExtraTransport.State in [tsIdle, tsFailed]) and
+        (GetTickCount64 - Started < TEST_TIMEOUT_MS) do Sleep(10);
+      if not (ExtraTransport.State in [tsIdle, tsFailed]) then
+        raise Exception.Create('Busy listener did not reject extra connection');
+    finally
+      ExtraTransport.Free;
+    end;
+    WriteLn('Additional connection safely rejected: OK');
+  end;
 begin
   ServerLogger := TConsoleLogger.Create;
   ClientLogger := TConsoleLogger.Create;
@@ -747,11 +767,44 @@ begin
       raise Exception.Create('Control completion accounting is invalid');
     WriteLn('Control priority, bounded diagnostics and completion accounting: OK');
 
+    CheckBusyListener;
+    if (ServerSession.State <> ssReady) or (ClientSession.State <> ssReady) then
+      raise Exception.Create('Extra connection disturbed the active session');
+
     ServerSession.Disconnect('receiver integration test complete');
     ClientObserver.WaitDisconnected;
     ServerObserver.WaitIdle('server');
     ClientObserver.WaitIdle('client');
     WriteLn('Receiver-initiated DISCONNECT: OK');
+    for ReconnectIndex := 1 to 3 do
+    begin
+      { Simulate a diagnostic timer that observed Ready before shutdown, but
+        requests its disconnect only after the worker has reported Idle. }
+      ServerSession.Disconnect('late diagnostic drain');
+      ServerTransport.Disconnect;
+      ServerTransport.SendFinal(nil);
+      if (ServerTransport.State <> tsIdle) or (ServerSession.State <> ssIdle) then
+        raise Exception.Create('Late disconnect resurrected a closed session');
+      CheckBusyListener;
+      ResetEvent(ServerObserver.FReadyEvent);
+      ResetEvent(ClientObserver.FReadyEvent);
+      ResetEvent(ClientObserver.FAwaitingPasswordEvent);
+      ResetEvent(ServerObserver.FConsentRequestEvent);
+      ServerSession.Listen(APort, CORRECT_TEMPORARY_PASSWORD);
+      ServerObserver.ResetIdle;
+      ClientSession.Connect(AHost, APort);
+      ClientObserver.ResetIdle;
+      ClientObserver.WaitAwaitingPassword('reconnected client');
+      ClientSession.SupplyTemporaryPassword(CORRECT_TEMPORARY_PASSWORD);
+      ServerObserver.WaitConsentRequest;
+      ServerSession.GrantConsent;
+      ServerObserver.WaitReady('reconnected server');
+      ClientObserver.WaitReady('reconnected client');
+      ClientSession.Disconnect('reconnect regression');
+      ServerObserver.WaitIdle('reconnected server');
+      ClientObserver.WaitIdle('reconnected client');
+    end;
+    WriteLn('Late disconnect and three authenticated reconnects: OK');
   finally
     ClientSession.Free;
     ServerSession.Free;

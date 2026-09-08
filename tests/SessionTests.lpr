@@ -239,6 +239,9 @@ end;
 
 procedure TMockTransport.SendFinal(const AData: TBytes);
 begin
+  FState := tsDisconnecting;
+  if Assigned(FObserver) then
+    FObserver.TransportStateChanged(tsDisconnecting, 'mock final send');
   Send(AData);
   FDisconnected := True;
   FState := tsDisconnecting;

@@ -30,6 +30,7 @@ procedure InstallWindowsFaultReport(ALogger: ILogger);
 
 { The address, and the module it falls inside if it falls inside one. }
 function DescribeFaultLocation(AAddress: Pointer): string;
+function DescribeExceptionCode(ACode: Cardinal): string;
 
 { True when another copy of this application is already running for this
   logged-on user.
@@ -73,7 +74,7 @@ var
   PreviousFilter: TTopLevelExceptionFilter = nil;
   FilterInstalled: Boolean = False;
 
-function DescribeExceptionCode(ACode: DWORD): string;
+function DescribeExceptionCode(ACode: Cardinal): string;
 begin
   { Named where a name exists, because the number alone sends the reader to a
     search engine at the one moment the log is being read in a hurry. }
@@ -88,6 +89,7 @@ begin
     $C00000FD: Result := 'stack overflow';
     $C0000374: Result := 'heap corruption';
     $C0000409: Result := 'stack buffer overrun';
+    $C0000420: Result := 'assertion failure';
     $E06D7363: Result := 'C++ exception';
   else
     Result := 'unnamed';
@@ -111,23 +113,38 @@ begin
   FillChar(Buffer, SizeOf(Buffer), 0);
   if GetModuleFileNameW(Module, @Buffer[0], Length(Buffer)) = 0 then
     Exit;
-  Result := Result + ' in ' + UTF8Encode(WideString(Buffer));
+  Result := Result + ' in ' + UTF8Encode(WideString(Buffer)) +
+    ' +0x' + HexStr(PtrUInt(AAddress) - PtrUInt(Module), 16);
 end;
 
 function FaultFilter(AInfo: PExceptionPointers): LONG; stdcall;
 var
   Target: ILogger;
+  I: Cardinal;
 begin
   Result := EXCEPTION_CONTINUE_SEARCH;
   Target := FaultLogger;
   try
     if Assigned(Target) and Assigned(AInfo) and
       Assigned(AInfo^.ExceptionRecord) then
+    begin
       Target.Log(llError, 'Unhandled Windows exception: ' +
         DescribeExceptionCode(AInfo^.ExceptionRecord^.ExceptionCode) +
         ' at ' + DescribeFaultLocation(
           AInfo^.ExceptionRecord^.ExceptionAddress) +
+        '; thread ' + IntToStr(GetCurrentThreadId) +
+        ', flags 0x' + HexStr(AInfo^.ExceptionRecord^.ExceptionFlags, 8) +
         '; the process is ending');
+      { Record raw exception arguments, never dereference addresses supplied
+        by a damaged process. The module-relative offset survives ASLR. }
+      if AInfo^.ExceptionRecord^.NumberParameters > 0 then
+        for I := 0 to AInfo^.ExceptionRecord^.NumberParameters - 1 do
+        begin
+          if I > High(AInfo^.ExceptionRecord^.ExceptionInformation) then Break;
+          Target.Log(llError, 'Windows exception parameter ' + IntToStr(I) +
+            ': 0x' + HexStr(AInfo^.ExceptionRecord^.ExceptionInformation[I], 16));
+        end;
+    end;
   except
     { The process is already lost. Nothing raised here may make it worse. }
   end;

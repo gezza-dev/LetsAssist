@@ -80,6 +80,8 @@ type
     procedure StartListener(APort: Word);
     procedure Connect(const AHost: string; APort: Word);
     procedure Send(const AData: TBytes);
+    { Publish Disconnecting before sending the final frame. Ignore repeated
+      or late requests after shutdown; never resurrect an Idle connection. }
     procedure SendFinal(const AData: TBytes);
     procedure Disconnect;
     procedure Stop;
