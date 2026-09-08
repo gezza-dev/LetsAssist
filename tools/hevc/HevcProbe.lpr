@@ -375,6 +375,11 @@ begin
     if Encode then
     begin
       ConfigureH264EncoderForRealtime(T,Config); // Generic ICodecAPI controls, no H.264 media types.
+      if DynamicMode='cbr-before' then
+      begin
+        InspectProperty(T,'rate_control_before_types',RateControlMode,0,True);
+        InspectBitrate(T,'initial_before_types',2000000);
+      end;
       Report.Add('controls',DescribeH264RealtimeCodecConfiguration(Config));
       Report.Add('b_frames_bitstream_verified',False);
       Report.Add('force_keyframe_supported',SupportsH264ForcedKeyFrame(T));
@@ -403,7 +408,8 @@ begin
       Report.Add('dynamic_mode',DynamicMode);
       Report.Add('synthetic_duration_seconds',6);
       InspectProperty(T,'rate_control',RateControlMode,0,DynamicMode='cbr');
-      if DynamicMode<>'default' then InspectBitrate(T,'initial_explicit',2000000);
+      if (DynamicMode='initial') or (DynamicMode='cbr') then
+        InspectBitrate(T,'initial_explicit',2000000);
     end;
     if Encode then InspectBitrate(T,'configured',0);
     Check(T.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,0),'begin streaming');
@@ -495,9 +501,12 @@ begin
   SetTextCodePage(Output,CP_UTF8);
   Report := TJSONObject.Create; ExitStatus := 0; StartedCOM := False; StartedMF := False;
   try
-    Report.Add('tool','LetsAssist HEVC probe 3');
+    Report.Add('tool','LetsAssist codec probe 4');
 {$IFDEF HEVC_PROBE_H264_SELFTEST}
+    Report.Add('codec','H264');
     Report.Add('selftest','H.264 harness test only; not evidence of HEVC support');
+{$ELSE}
+    Report.Add('codec','HEVC');
 {$ENDIF}
     try
       Check(CoInitializeEx(nil,COINIT_MULTITHREADED),'COM startup'); StartedCOM := True;
@@ -509,11 +518,12 @@ begin
       else if (ParamStr(1)='dynamic') and (ParamCount=5) then
       begin
         DynamicMode := ParamStr(5);
-        if (DynamicMode<>'default') and (DynamicMode<>'initial') and (DynamicMode<>'cbr') then
-          raise Exception.Create('Dynamic mode must be default, initial or cbr');
+        if (DynamicMode<>'default') and (DynamicMode<>'initial') and
+          (DynamicMode<>'cbr') and (DynamicMode<>'cbr-before') then
+          raise Exception.Create('Dynamic mode must be default, initial, cbr or cbr-before');
         Probe(True,StrToInt(ParamStr(2)),StrToInt(ParamStr(3)),StrToInt(ParamStr(4)),'');
       end
-      else raise Exception.Create('Usage: HevcProbe inventory | encode/decode INDEX WIDTH HEIGHT FIXTURE | dynamic INDEX WIDTH HEIGHT default/initial/cbr');
+      else raise Exception.Create('Usage: HevcProbe inventory | encode/decode INDEX WIDTH HEIGHT FIXTURE | dynamic INDEX WIDTH HEIGHT default/initial/cbr/cbr-before');
     except on E: Exception do begin Report.Add('error',E.Message); ExitStatus := 1; end; end;
     if StartedMF then MFShutdown;
     if StartedCOM then CoUninitialize;

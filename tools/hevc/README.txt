@@ -1,4 +1,4 @@
-LetsAssist - Diagnostica H.265/HEVC (strumento separato, versione 3)
+LetsAssist - Diagnostica H.265/HEVC (strumento separato, versione 4)
 
 1. Estrarre TUTTO lo ZIP in una cartella locale.
 2. Preferibilmente chiudere LetsAssist e altre applicazioni che usano la GPU.
@@ -7,9 +7,11 @@ LetsAssist - Diagnostica H.265/HEVC (strumento separato, versione 3)
    un codec bloccato viene fermato dopo 90 secondi e le altre prove proseguono.
 5. Conservare e condividere la cartella creata dentro Reports. Ripetere sui due peer.
 
-Il launcher v3 esegue soltanto le nuove prove dinamiche sugli encoder hardware,
-evitando registrazioni duplicate. Per ciascuna risoluzione confronta default,
-bitrate iniziale esplicito e CBR esplicito: 180 frame in movimento a 30 fps
+Il launcher v4 confronta HEVC hardware e H.264 hardware/software nello stesso
+strumento, evitando registrazioni duplicate. Include H264ControlProbe.exe,
+compilato dallo stesso sorgente: serve solo come controllo, non prova HEVC.
+Per ogni risoluzione confronta CBR e 2 Mbps impostati prima oppure dopo i
+formati video, sempre prima dell'avvio streaming: 180 frame in movimento a 30 fps
 nominali, con richieste 2 -> 4 -> 1 Mbps ogni 60 frame. Nessuna ricostruzione
 dell'encoder. La sequenza viene elaborata alla velocita' consentita dal sistema,
 non viene simulata una connessione di rete. Il bitrate medio usa la durata

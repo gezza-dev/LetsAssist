@@ -35,6 +35,7 @@ function Invoke-Probe([string[]]$ProbeArguments) {
         try { $parsed = Get-Content -LiteralPath $outFile -Raw -Encoding UTF8 | ConvertFrom-Json }
         catch { $parseError = $_.Exception.Message }
         $result = [ordered]@{arguments=$ProbeArguments; timedOut=$timedOut; exitCode=$process.ExitCode; wallMilliseconds=$watch.ElapsedMilliseconds; result=$parsed; parseError=$parseError; outputFile=(Split-Path $outFile -Leaf)}
+        $result.probeExecutable = Split-Path $exe -Leaf
         $tests.Add($result)
         return $result
     } finally { $process.Dispose() }
@@ -42,7 +43,7 @@ function Invoke-Probe([string[]]$ProbeArguments) {
 
 $report = [ordered]@{
     schema=1; tool='LetsAssist HEVC diagnostics'; createdUtc=[DateTime]::UtcNow.ToString('o')
-    probeVersion=3; dynamicOnly=[bool]$DynamicOnly
+    probeVersion=4; dynamicOnly=[bool]$DynamicOnly
     computer=$env:COMPUTERNAME; architecture=$env:PROCESSOR_ARCHITECTURE
     applicationBaseline='0.3.217'; tests=$tests
     scope='Synthetic CPU-NV12 functional probe. No screen capture. Not a D3D11 performance or B-frame conformance test.'
@@ -58,18 +59,30 @@ try {
     $inventory = Invoke-Probe @('inventory')
     if ($inventory.timedOut -or $inventory.exitCode -ne 0 -or -not $inventory.result) { throw 'Codec inventory failed; see probe output.' }
     $report.inventory = $inventory.result
+    $hevcExe = $exe
+    foreach ($codec in @('HEVC','H264')) {
+    if ($codec -eq 'H264') {
+        $exe = Join-Path $PSScriptRoot 'H264ControlProbe.exe'
+        if (-not (Test-Path -LiteralPath $exe)) { throw 'H264ControlProbe.exe missing; extract the complete v4 package.' }
+        $inventory = Invoke-Probe @('inventory')
+        if ($inventory.timedOut -or $inventory.exitCode -ne 0 -or -not $inventory.result) { throw 'H264 inventory failed.' }
+        $report.h264ControlInventory = $inventory.result
+    }
     $seenHardware = @{}
-    foreach ($encoder in @($inventory.result.encoders | Where-Object { $_.hardware_mft })) {
-        $key = "$($encoder.clsid)|$($encoder.hardware_url)"
+    foreach ($encoder in @($inventory.result.encoders | Where-Object { $_.hardware_mft -or $codec -eq 'H264' })) {
+        $key = "$($encoder.clsid)|$($encoder.hardware_url)|$($encoder.name)"
         if ($seenHardware.ContainsKey($key)) { continue }
         $seenHardware[$key] = $true
         foreach ($size in @(@(1920,1080),@(3840,2160))) {
-            foreach ($mode in @('default','initial','cbr')) {
-                Write-Host "Dynamic bitrate $mode $($size[0])x$($size[1]): $($encoder.name)"
+            foreach ($mode in @('cbr','cbr-before')) {
+                Write-Host "$codec dynamic bitrate $mode $($size[0])x$($size[1]): $($encoder.name)"
                 $null = Invoke-Probe @('dynamic',[string]$encoder.index,[string]$size[0],[string]$size[1],$mode)
             }
         }
     }
+    }
+    $exe = $hevcExe
+    $inventory = @{result=$report.inventory}
     if ($DynamicOnly) { return }
     foreach ($encoder in @($inventory.result.encoders)) {
         foreach ($size in @(@(1920,1080),@(3840,2160))) {

@@ -112,3 +112,33 @@ modes or device-specific APIs. Repeat v3 on GEEKOM before choosing a strategy.
 
 Package v3 explicitly includes only executable, launchers, README and synthetic
 fixtures, never Reports. No production session codec or binary is changed.
+
+## Probe version 4: initialization order and H.264 control
+
+Adds cbr-before: CBR and 2 Mbps are set after the shared realtime controls but
+before output/input media types. The cbr mode retains v3's after-types ordering.
+Both configure before streaming. The six-second moving sequence and bitrate
+change requests are identical. Earlier modes remain available on the CLI.
+
+The build emits HevcProbe.exe and H264ControlProbe.exe from the same source,
+using separate compiler unit directories. The latter selects H.264 subtype and
+Baseline profile rather than HEVC Main; every JSON identifies its codec.
+The launcher inventories each codec independently and runs both orderings at
+1080p/4K on unique hardware registrations, plus H.264 software encoders as a
+control. Encoder indexes belong to their own inventory, never the other codec.
+The report also records the executable for failures without native JSON.
+
+No H.264 control result is evidence of HEVC support. These tests evaluate the
+specific Media Foundation setup, not all APIs offered by a GPU. Production
+codec negotiation and runtime binaries remain unchanged.
+
+The v4 ZIP must include H264ControlProbe.exe in addition to the v3 package
+files. Dynamic streams still are not saved or independently decoded; output
+packet sizes are not sufficient to prove latency, picture quality or keyframes.
+
+Assistant v4 results: Intel HEVC and Intel H.264 both retain 2 Mbps and return
+S_FALSE on the streaming increase/decrease with either initialization order.
+The Windows software H.264 encoder accepts both changes (S_OK), reading back
+4 Mbps and then 1 Mbps. Thus the harness can exercise a successful dynamic API
+change; the Intel result is not specific to HEVC. This does not prove the same
+behavior under all hardware MFT configurations or alternative native APIs.
