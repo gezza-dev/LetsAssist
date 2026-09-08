@@ -20,5 +20,5 @@ Copy-Item "$root/tools/hevc/Run-VPL-Diagnostics.ps1","$root/tools/hevc/Run-VPL-D
 Copy-Item "$root/tools/hevc/VPL-README.txt" "$output/README.txt"
 Copy-Item "$vendor/LICENSE" "$output/Intel-VPL-LICENSE.txt"
 $packageFiles=@('VplProbe.exe','HevcProbe.exe','H264ControlProbe.exe','Run-VPL-Diagnostics.ps1','Run-VPL-Diagnostics.cmd','README.txt','Intel-VPL-LICENSE.txt')
-Compress-Archive -LiteralPath @($packageFiles | ForEach-Object { Join-Path $output $_ }) -DestinationPath "$root/artifacts/LetsAssist-VPL-Diagnostics-v2.zip" -Force
-Write-Host "VPL v2 package: $root/artifacts/LetsAssist-VPL-Diagnostics-v2.zip"
+Compress-Archive -LiteralPath @($packageFiles | ForEach-Object { Join-Path $output $_ }) -DestinationPath "$root/artifacts/LetsAssist-VPL-Diagnostics-v3.zip" -Force
+Write-Host "VPL v3 package: $root/artifacts/LetsAssist-VPL-Diagnostics-v3.zip"

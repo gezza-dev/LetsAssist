@@ -1,77 +1,58 @@
-# Standalone Intel VPL reset diagnostic v2
+# Intel VPL diagnostic v3
 
-Build with scripts/build-vpl-diagnostics.ps1 (PowerShell process execution-policy
-bypass may be needed). Uses g++ and pinned official Intel libvpl headers, revision
-674d015bcb294bc39fa276e99a652ea045423e82. Header source stays in ignored artifacts;
-the MIT license is included in the binary package. No dispatcher/runtime DLL is
-shipped or installed. The executable dynamically loads System32/libvpl.dll.
+Build: scripts/build-vpl-diagnostics.ps1. Package: artifacts/LetsAssist-VPL-Diagnostics-v3.zip.
+Uses pinned Intel libvpl headers at 674d015bcb294bc39fa276e99a652ea045423e82,
+static g++ runtime, dynamic System32/libvpl.dll. No driver or SDK installation.
+The seven-file package is explicit; no Reports, private handoffs or Intel DLLs.
+Production LetsAssist 0.3.217 remains unchanged.
 
-The dispatcher filters for Intel vendor, hardware implementation and requested
-encoder codec, then creates the first matching session. Reports API version and
-every status. It does not claim all Intel devices support these parameters.
+## Matrix and inputs
 
-For each codec (HEVC/AVC) and resolution (1080p/4K), the tool uses CPU NV12,
-AsyncDepth=1, CBR 2 Mbps, GOP reference distance 1, GOP length 1800 and HRD off.
-The GOP must exceed 1500 frames to avoid confusing periodic IDRs with resets.
-It reads back the accepted configuration and requires HRD off/no B-frame pattern.
-Eight owned surfaces outlive session cleanup, including error exits.
+Eight HEVC runs: 1080p/4K x CBR/VBR x simple/complex scene, requested buffer250KB.
+1500 frames, five300-frame phases, target2/4/1/4/1Mbps. VBR MaxKbps follows
+1.25xTargetKbps; CBR keeps v2's configuration. Both requested and actual target,
+maximum, buffer, delay, multiplier, profile/level and GOP parameters are recorded.
+VBR MaxKbps is not asserted as a per-frame or per-half-second ceiling.
 
-Five 300-frame phases use continuous 90 kHz timestamps and repeating synthetic
-striped-rectangle motion. The encoder is drained before each reset. GetVideoParam
-recovers the current parameters, Query tests StartNewSequence OFF, then Reset
-requests 4, 1, 4, then 1 Mbps without closing the encoder. Rejected query/reset
-ends the probe; no fallback rebuild hides that failure.
+Simple scene matches v2. Complex scene scrolls a deterministic dense luma texture
+of pseudo-glyphs and gradients, with neutral chroma. Its60-frame motion cycle
+repeats five times per phase; inputs are identical across rate modes and phases.
+It is a synthetic stress scene, not a real desktop quality benchmark.
 
-Each codec/resolution runs with requested buffers of 1000 and 250 KB (eight
-streams). Snapshots before Init and before/after Query and Reset include target,
-maximum bitrate, buffer size, initial delay, BRC multiplier, rate control,
-profile, level, GOP and async depth. Query output uses independent extension
-storage so it cannot overwrite the input options. Reset still receives the
-requested configuration; GetVideoParam records what the driver actually accepts.
-Positive warnings and target adjustments remain visible but do not abort the
-test if CBR, HRD off, a nonzero bitrate and the requested GOP structure remain.
+CPU NV12, AsyncDepth1, GOP1800, reference distance1, HRDoff. Drain precedes each
+Query/Reset with StartNewSequenceOFF. Query extensions use separate output storage.
+Adjusted targets are logged; unsupported configurations stop without rebuilding.
+The native internal deadline is180 seconds; parent watchdog240 per child.
 
-Reports include API status, 300 output packets per phase, drain time, steady-clock
-Reset microseconds, maximum packet bytes and rate over the last eight nominal
-seconds. Twenty half-second windows per phase report bps and packet count using
-output timestamps. This is nominal encoded media rate, not network throughput.
-Reset time excludes drain/synchronization and is not end-to-end latency.
-IDR counts use runtime FrameType metadata, not independent NAL parsing.
+## Measurements and limitations
 
-Each successful stream is saved as bounded HEVCPRB1 fixture and decoded by the
-installed Media Foundation decoder in a separate process. decode-stream accepts
-up to 2048 packets/64 MiB and validates output dimensions and total frame count.
-It does not compare all pixels or measure decoded quality/GPU acceleration.
-The old eight-frame quadrant test retains its original limits/validation.
+All original encoded bytes are preserved. Each output packet's contiguous zero
+suffix is counted independently of NAL parsing. Report fields include total,
+trailing_zero_bytes, retained_bytes, settled_retained_bps and max_retained_packet_bytes.
+Half-second timestamp windows carry raw, trailing-zero and retained rates; sums
+must reconcile exactly. Retained means raw minus suffix zeros, not pure picture
+payload: headers, other NAL data and any internal padding remain included.
+No padding stripping or arbitrary zero-byte removal is performed.
 
-Run-VPL-Diagnostics.cmd invokes the wrapper. Every owned child has a 240-second
-watchdog; JSON-lines checkpoints survive failures. Missing system VPL or decoder
-is reported rather than installed automatically. Report folders include only
-machine metadata and synthetic streams, not screen captures or credentials.
+This addresses v2 GEEKOM's large zero tails: previous raw-rate tracking mostly
+measured padding for the simple synthetic scene. CBR/VBR and complex-content
+comparison must be assessed separately from visual fidelity and transport latency.
 
-Package explicitly: VplProbe.exe, HevcProbe.exe, H264ControlProbe.exe,
-Run-VPL-Diagnostics.ps1/.cmd, README.txt and Intel-VPL-LICENSE.txt. Never package
-Reports or private handoffs. Production 0.3.217 is unchanged.
+Full original streams are decoded through Media Foundation in isolated children.
+Validation covers frame count, visible dimensions and drain; not pixel equivalence,
+quality, actual GPU decoder use or zero-copy. Fixture bounds:64MiB total,16MiB
+per packet,2048 packets decoder maximum. Over-limit output stops explicitly.
+IDR counts are VPL metadata. Steady-clock reset microseconds exclude logging,
+drain and synchronization. Window rates use nominal media timestamps, not network.
 
-Historical v1 validation (8 September 2026): four encode/reset probes and four complete
-900-frame decoder probes succeeded. HEVC Query/Reset return MFX_ERR_NONE;
-H.264 returns warning 5 (MFX_WRN_INCOMPATIBLE_VIDEO_PARAM), with the requested
-targets read back and effective bitrate changes. The adjusted H.264 parameters
-need further inspection before production integration. All four runs report
-one initial IDR and none in the later phases. A preliminary GOP=600 run produced
-a periodic AVC IDR; the final GOP=1800 run removes that test confound.
+The H264 CLI option remains available but H264 is outside the v3 wrapper matrix.
+Usage: VplProbe.exe hevc 1920 1080 output.hevcprobe 250 cbr|vbr simple|complex.
+Reports are UTF8. Missing runtime/decoder is reported, never installed automatically.
 
 References:
+- https://intel.github.io/libvpl/latest/architecture/VPL_encoding.html
 - https://intel.github.io/libvpl/latest/appendix/VPL_apnds_c.html
-- https://intel.github.io/libvpl/latest/API_ref/VPL_structs_encode.html#mfxExtEncoderResetOption
-- https://intel.github.io/libvpl/latest/API_ref/VPL_func_vid_encode.html
-- https://github.com/intel/libvpl
+- https://intel.github.io/libvpl/latest/API_ref/VPL_structs_encode.html
+- https://www.itu.int/rec/T-REC-H.265
 
-V2 local validation (8 September 2026): all eight 1500-frame encodes and all
-eight full decodes passed. All 800 half-second windows reconcile with phase
-byte/packet totals; fixture hashes match. All streams report IDR counts
-1/0/0/0/0. HEVC at 250 KB settles near 2/4/1/4/1 Mbps (4K low phases ~0.94 Mbps),
-versus ~0.74-0.75 Mbps low phases at 1000 KB. The driver also changes initial
-delay from 500 to 125 KB, so this comparison includes that coupled adjustment.
-These are assistant-machine results, not evidence of GEEKOM behavior.
-Invalid buffer/dimensions are rejected. Production runtime hashes are unchanged.
+Local validation (2026-09-08): eight encodes and eight full1500-frame decodes passed; all800 windows reconcile raw/zero/retained byte counts, fixture hashes match. Simple VBR has no suffix padding locally (~20kbps1080,33-48kbps4K). Complex4K exceeds low targets in both modes (~2.28Mbps at1Mbps target); decoder success does not mean bitrate-control acceptance. Invalid mode/scene rejected. Package entries verified against built files. Production217 hashes unchanged.
