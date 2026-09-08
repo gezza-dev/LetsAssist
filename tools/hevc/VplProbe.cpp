@@ -24,6 +24,13 @@ static void parameters(const char* stage, const mfxVideoParam& p) {
     event(s+"level",p.mfx.CodecLevel);event(s+"gop_size",p.mfx.GopPicSize);
     event(s+"gop_ref_dist",p.mfx.GopRefDist);event(s+"async_depth",p.AsyncDepth);
 }
+static void controls(const char* stage,const mfxExtCodingOption2& c){
+    const std::string s=std::string(stage)+"_";
+    event(s+"max_frame_bytes",c.MaxFrameSize);
+    event(s+"min_qpi",c.MinQPI);event(s+"max_qpi",c.MaxQPI);
+    event(s+"min_qpp",c.MinQPP);event(s+"max_qpp",c.MaxQPP);
+    event(s+"min_qpb",c.MinQPB);event(s+"max_qpb",c.MaxQPB);
+}
 struct Api {
     HMODULE dll = LoadLibraryExW(L"libvpl.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
 #define FN(n) decltype(&n) n = nullptr;
@@ -55,7 +62,7 @@ int main(int argc,char** argv) {
         struct Surface {mfxFrameSurface1 s{};std::vector<mfxU8> data;};
         std::vector<Surface> surfaces(8);
         std::vector<mfxU8> bytes(32*1024*1024);
-        if(argc!=8) throw std::runtime_error("usage_codec_width_height_output_bufferKB_cbrOrVbr_simpleOrComplex");
+        if(argc!=9) throw std::runtime_error("usage_codec_width_height_output_bufferKB_mode_scene_controls");
         const bool hevc=std::string(argv[1])=="hevc";
         if(!hevc && std::string(argv[1])!="h264") throw std::runtime_error("invalid_codec");
         int w=std::stoi(argv[2]), h=std::stoi(argv[3]);
@@ -64,11 +71,14 @@ int main(int argc,char** argv) {
         if(bufferKB!=250 && bufferKB!=1000)throw std::runtime_error("invalid_buffer");
         const std::string mode=argv[6],scene=argv[7];
         if(mode!="cbr" && mode!="vbr")throw std::runtime_error("invalid_rate_control");
-        if(scene!="simple" && scene!="complex")throw std::runtime_error("invalid_scene");
+        if(scene!="simple" && scene!="complex" && scene!="continuous")throw std::runtime_error("invalid_scene");
+        const std::string control=argv[8];
+        if(control!="default" && control!="qp51" && control!="framecap")throw std::runtime_error("invalid_controls");
         const auto rateControl=mode=="vbr"?MFX_RATECONTROL_VBR:MFX_RATECONTROL_CBR;
         const int targets[]={2000,4000,1000,4000,1000};
         const int phaseCount=5;
-        event("probe_version",3);event("hevc",hevc); event("width",w);event("height",h);
+        event("probe_version",4);event("hevc",hevc); event("width",w);event("height",h);
+        event("continuous_scroll",scene=="continuous");event("explicit_qp51",control!="default");
         event("requested_rate_control",rateControl);event("complex_scene",scene=="complex");
         event("requested_buffer_kb",bufferKB);event("expected_frames",phaseCount*300);
         Api a; Session owner{a}; owner.loader=a.MFXLoad();
@@ -88,11 +98,18 @@ int main(int argc,char** argv) {
         f.FrameRateExtN=30;f.FrameRateExtD=1;f.PicStruct=MFX_PICSTRUCT_PROGRESSIVE;
         mfxExtCodingOption coding{};coding.Header.BufferId=MFX_EXTBUFF_CODING_OPTION;coding.Header.BufferSz=sizeof(coding);
         coding.NalHrdConformance=MFX_CODINGOPTION_OFF;coding.VuiNalHrdParameters=MFX_CODINGOPTION_OFF;
-        mfxExtBuffer* initialExt[]={&coding.Header};p.ExtParam=initialExt;p.NumExtParam=1;
+        mfxExtCodingOption2 coding2{};coding2.Header.BufferId=MFX_EXTBUFF_CODING_OPTION2;coding2.Header.BufferSz=sizeof(coding2);
+        if(control!="default")coding2.MaxQPI=coding2.MaxQPP=coding2.MaxQPB=51;
+        if(control=="framecap")coding2.MaxFrameSize=33334;
+        mfxExtBuffer* initialExt[]={&coding.Header,&coding2.Header};p.ExtParam=initialExt;p.NumExtParam=2;
         parameters("initial_requested",p);
+        controls("initial_requested",coding2);
+        {auto queried=p;auto qc=coding;auto qc2=coding2;mfxExtBuffer* ext[]={&qc.Header,&qc2.Header};queried.ExtParam=ext;
+         check(a.MFXVideoENCODE_Query(owner.session,&p,&queried),"query_initial");parameters("initial_queried",queried);controls("initial_queried",qc2);}
         check(a.MFXVideoENCODE_Init(owner.session,&p),"init");owner.initialized=true;
         check(a.MFXVideoENCODE_GetVideoParam(owner.session,&p),"get_initial");
         parameters("initial_accepted",p);
+        controls("initial_accepted",coding2);
         event("hrd",coding.NalHrdConformance);event("gop_ref_dist",p.mfx.GopRefDist);
         event("gop_size",p.mfx.GopPicSize);
         event("initial_target_kbps",p.mfx.TargetKbps);event("initial_rate_control",p.mfx.RateControlMethod);
@@ -103,7 +120,7 @@ int main(int argc,char** argv) {
         validate();
         // Fixed synthetic texture: repeatable scrolling detail, no desktop capture.
         std::vector<mfxU8> texture(w*h);
-        if(scene=="complex")for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+        if(scene!="simple")for(int y=0;y<h;++y)for(int x=0;x<w;++x){
             uint32_t cell=(x/8)*73856093u ^ (y/16)*19349663u;
             cell^=cell>>13;cell*=1274126177u;
             bool ink=(x%8<6 && y%16<12 && ((cell>>((x%8+y%16)%24))&1));
@@ -118,6 +135,7 @@ int main(int argc,char** argv) {
         int phase=0;long long count=0,total=0,idrs=0,settled=0,unassigned=0;
         long long bins[20]{},binPackets[20]{},maxPacket=0;
         long long zeroBins[20]{},zeroTotal=0,zeroSettled=0,maxRetained=0;
+        long long overFrameCap=0;
         unsigned long long fixtureBytes=24;
         auto consume=[&](mfxSyncPoint sync){
             if(!sync)return;
@@ -129,6 +147,7 @@ int main(int argc,char** argv) {
             auto retained=bs.DataLength;
             while(retained && bs.Data[bs.DataOffset+retained-1]==0)--retained;
             const auto zeros=bs.DataLength-retained;
+            if(coding2.MaxFrameSize && bs.DataLength>coding2.MaxFrameSize)++overFrameCap;
             zeroTotal+=zeros;if(retained>maxRetained)maxRetained=retained;
             file.write((const char*)&bs.DataLength,4);file.write((char*)bs.Data+bs.DataOffset,bs.DataLength);if(!file)throw std::runtime_error("output_write");
             ++count;total+=bs.DataLength;if(bs.FrameType&MFX_FRAMETYPE_IDR){++idrs;event("idr_timestamp",bs.TimeStamp);}
@@ -154,26 +173,31 @@ int main(int argc,char** argv) {
                 // Fully drained at previous boundary; query reset against actual parameters.
                 check(a.MFXVideoENCODE_GetVideoParam(owner.session,&p),"get_before_reset");
                 parameters("before_reset",p);
+                controls("before_reset",coding2);
                 p.mfx.TargetKbps=targets[phase];
                 if(mode=="vbr")p.mfx.MaxKbps=targets[phase]*5/4;
                 parameters("reset_requested",p);
+                controls("reset_requested",coding2);
                 mfxExtEncoderResetOption reset{};reset.Header.BufferId=MFX_EXTBUFF_ENCODER_RESET_OPTION;reset.Header.BufferSz=sizeof(reset);reset.StartNewSequence=MFX_CODINGOPTION_OFF;
-                mfxExtBuffer* ext[]={&coding.Header,&reset.Header};p.ExtParam=ext;p.NumExtParam=2;
-                auto queried=p;auto queryCoding=coding;auto queryReset=reset;
-                mfxExtBuffer* queryExt[]={&queryCoding.Header,&queryReset.Header};queried.ExtParam=queryExt;
+                mfxExtBuffer* ext[]={&coding.Header,&coding2.Header,&reset.Header};p.ExtParam=ext;p.NumExtParam=3;
+                auto queried=p;auto queryCoding=coding;auto queryCoding2=coding2;auto queryReset=reset;
+                mfxExtBuffer* queryExt[]={&queryCoding.Header,&queryCoding2.Header,&queryReset.Header};queried.ExtParam=queryExt;
                 check(a.MFXVideoENCODE_Query(owner.session,&p,&queried),"query_reset");
                 parameters("reset_queried",queried);
+                controls("reset_queried",queryCoding2);
                 event("query_start_new_sequence",queryReset.StartNewSequence);
                 if(queryReset.StartNewSequence!=MFX_CODINGOPTION_OFF)throw std::runtime_error("new_sequence_required");
                 auto begin=std::chrono::steady_clock::now();auto status=a.MFXVideoENCODE_Reset(owner.session,&p);
                 const auto resetUs=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count();
                 check(status,"reset");event("reset_us",resetUs);
-                p.ExtParam=initialExt;p.NumExtParam=1;
+                p.ExtParam=initialExt;p.NumExtParam=2;
                 check(a.MFXVideoENCODE_GetVideoParam(owner.session,&p),"get_after_reset");event("accepted_target_kbps",p.mfx.TargetKbps);
                 parameters("reset_accepted",p);validate();
+                controls("reset_accepted",coding2);
             }
             event("target_adjusted",p.mfx.TargetKbps!=targets[phase]);
             count=total=idrs=settled=unassigned=0;
+            overFrameCap=0;
             maxPacket=zeroTotal=zeroSettled=maxRetained=0;for(int b=0;b<20;++b){bins[b]=0;binPackets[b]=0;zeroBins[b]=0;}
             auto phaseBegin=std::chrono::steady_clock::now();
             for(int i=0;i<300;++i){
@@ -181,8 +205,10 @@ int main(int argc,char** argv) {
                 if(!available)throw std::runtime_error("surface_pool_exhausted");
                 auto& v=*available;for(int y=0;y<v.s.Info.Height;++y)memset(v.s.Data.Y+y*v.s.Data.Pitch,48+(y>=h/2?96:0),v.s.Data.Pitch);
                 int left=(i%60)*w/90;for(int y=h/3;y<h*2/3;++y)memset(v.s.Data.Y+y*v.s.Data.Pitch+left,48+(y%16)*10,w/3);
-                if(scene=="complex"){
-                    int shiftX=(i%60)*7%w,shiftY=(i%60)*11%h;
+                if(scene!="simple"){
+                    int motionFrame=scene=="continuous"?phase*300+i:i%60;
+                    if(scene=="complex" && i%60==0 && phase*300+i>0)event("scene_cut_frame",phase*300+i);
+                    int shiftX=motionFrame*7%w,shiftY=motionFrame*11%h;
                     for(int y=0;y<h;++y){auto src=texture.data()+((y+shiftY)%h)*w;auto dst=v.s.Data.Y+y*v.s.Data.Pitch;
                         memcpy(dst,src+shiftX,w-shiftX);memcpy(dst+w-shiftX,src,shiftX);}
                 }
@@ -193,6 +219,7 @@ int main(int argc,char** argv) {
             event("phase",phase);event("drain_ms",GetTickCount64()-drainBegin);event("packets",count);event("bytes",total);event("settled_bps",settled);event("idr_packets",idrs);event("unassigned_timestamps",unassigned);
             event("phase_elapsed_us",std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-phaseBegin).count());
             event("max_packet_bytes",maxPacket);
+            event("packets_over_accepted_frame_cap",overFrameCap);
             event("trailing_zero_bytes",zeroTotal);event("retained_bytes",total-zeroTotal);
             event("settled_retained_bps",settled-zeroSettled);event("max_retained_packet_bytes",maxRetained);
             for(int b=0;b<20;++b){event("window_start_ms",b*500);event("window_bps",bins[b]*16);event("window_packets",binPackets[b]);event("window_trailing_zero_bps",zeroBins[b]*16);event("window_retained_bps",(bins[b]-zeroBins[b])*16);}

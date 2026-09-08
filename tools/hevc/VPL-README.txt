@@ -1,26 +1,31 @@
-LetsAssist - Intel VPL Diagnostics 3 (separato dall'app)
+LetsAssist - Intel VPL Diagnostics 4 (separato dall'app)
 
-Estrarre lo ZIP in una nuova cartella locale e avviare Run-VPL-Diagnostics.cmd.
-Attendere il percorso Reports finale. Le otto prove richiedono diversi minuti.
-Non servono diritti amministratore; watchdog di 240 secondi per processo.
+Estrarre lo ZIP in una nuova cartella e avviare Run-VPL-Diagnostics.cmd.
+Attendere il percorso Reports finale. Le sei prove richiedono diversi minuti.
+Non servono diritti amministratore. Watchdog: 240 secondi per processo.
 
-Confronta HEVC a 1080p e 4K, CBR e VBR, scena semplice e scena complessa.
-Buffer richiesto: 250 KB. Ogni prova comprende 1500 frame NV12 sintetici,
-cinque fasi da 300 frame a 30 fps nominali: 2 -> 4 -> 1 -> 4 -> 1 Mbps.
-In VBR il massimo richiesto e' il 125% del target (2.5/5/1.25/5/1.25 Mbps).
-Il massimo VBR non e' una garanzia di limite per ogni pacchetto o finestra.
-La scena semplice riproduce la v2. La scena complessa scorre una trama fitta
-con dettagli simili a caratteri; entrambe sono deterministiche e ripetibili.
+Sei prove HEVC/VBR in 4K con buffer richiesto di 250 KB:
+- scorrimento continuo della trama, senza ripartenze alle transizioni bitrate;
+- la stessa trama con salti ogni 60 frame, come nella scena complessa v3.
+Ciascuna scena viene provata con controlli predefiniti, QP massimo esplicito51,
+e QP massimo51 insieme a MaxFrameSize=33334 byte.
+QP51 e' un limite consentito, non un QP imposto a ogni fotogramma. Non si assume
+che differisca dal default del driver. Il limite frame non garantisce1Mbps:
+serve a misurare la risposta ai picchi e puo' essere adattato o superato.
 
-Registra parametri richiesti/accettati, reset, IDR e finestre da 500 ms.
-Distingue byte totali, coda di zeri finali e byte rimanenti. Questi ultimi
-comprendono anche intestazioni e non sono una misura della qualita' video.
-Non rimuove alcun byte dai flussi salvati. Non effettua normalizzazione NAL.
-Ogni flusso completo viene decodificato per verificare frame e dimensioni;
-non confronta i pixel con l'originale e non misura la latenza di rete.
+1500 frame per prova, cinque fasi2 -> 4 -> 1 -> 4 -> 1Mbps. VBR MaxKbps125%
+del target. Query, Init e Reset sono verificati con lettura dei parametri
+accettati: QP minimo/massimo, MaxFrameSize, bitrate, buffer e ritardo iniziale.
+Gli eventuali salti di scena sono marcati nel report con il numero di frame.
+Sono conservate le misure raw/zeri finali/byte rimanenti ogni500ms.
+I flussi salvati sono integri; nessun byte viene rimosso.
 
-Usa solo il dispatcher libvpl.dll di System32 e il runtime Intel installato.
-Non installa driver o SDK. Non acquisisce il desktop, non apre sessioni remote
-e non modifica LetsAssist 0.3.217. In caso di errore conserva il report.
-Condividere l'intera cartella Reports: include dati macchina/driver e flussi
-sintetici, nessuna password. H.264 non fa parte della matrice v3.
+Ogni flusso completato viene decodificato per verificare1500frame e dimensioni.
+Non viene effettuato un confronto pixel per pixel o una misura della qualita'.
+Un controllo rifiutato dal driver viene riportato, senza nascondere l'errore
+ricreando l'encoder con impostazioni diverse.
+
+Usa libvpl.dll di System32 e il runtime Intel installato. Non installa driver
+o SDK, non acquisisce il desktop e non modifica LetsAssist0.3.217.
+Condividere l'intera cartella Reports: contiene dati macchina/driver e scene
+sintetiche, nessuna password o connessione remota.

@@ -1,58 +1,51 @@
-# Intel VPL diagnostic v3
+# Intel VPL diagnostic v4
 
-Build: scripts/build-vpl-diagnostics.ps1. Package: artifacts/LetsAssist-VPL-Diagnostics-v3.zip.
-Uses pinned Intel libvpl headers at 674d015bcb294bc39fa276e99a652ea045423e82,
-static g++ runtime, dynamic System32/libvpl.dll. No driver or SDK installation.
-The seven-file package is explicit; no Reports, private handoffs or Intel DLLs.
-Production LetsAssist 0.3.217 remains unchanged.
+Build: scripts/build-vpl-diagnostics.ps1. Output: artifacts/LetsAssist-VPL-Diagnostics-v4.zip.
+Pinned headers674d015bcb294bc39fa276e99a652ea045423e82; system dispatcher/runtime
+only. Seven explicit package files, no Reports/handoffs or Intel DLLs. Production217 unchanged.
 
-## Matrix and inputs
+## Focused matrix
 
-Eight HEVC runs: 1080p/4K x CBR/VBR x simple/complex scene, requested buffer250KB.
-1500 frames, five300-frame phases, target2/4/1/4/1Mbps. VBR MaxKbps follows
-1.25xTargetKbps; CBR keeps v2's configuration. Both requested and actual target,
-maximum, buffer, delay, multiplier, profile/level and GOP parameters are recorded.
-VBR MaxKbps is not asserted as a per-frame or per-half-second ceiling.
+Six HEVC VBR4K runs: continuous/complex x default/qp51/framecap. Buffer250KB,
+five300-frame phases2/4/1/4/1Mbps, VBR maximum125%target.1500frames,30fps nominal.
+Continuous uses global frame index for7px horizontal/11px vertical translations
+of the toroidal synthetic texture. It never resets the translation at a phase
+boundary. Complex retains v3's60-frame sawtooth motion and logs scene_cut_frame.
+Both use the same texture and speed between cuts. Content necessarily differs
+across phases in continuous mode; cross-profile inputs remain deterministic.
 
-Simple scene matches v2. Complex scene scrolls a deterministic dense luma texture
-of pseudo-glyphs and gradients, with neutral chroma. Its60-frame motion cycle
-repeats five times per phase; inputs are identical across rate modes and phases.
-It is a synthetic stress scene, not a real desktop quality benchmark.
+All profiles attach CodingOption2 so default readback is available. qp51 requests
+MaxQPI/P/B51; zero minimum remains automatic. This is a ceiling, not forced QP
+or measured actual frame QP. Default may already be51. framecap adds fixed
+MaxFrameSize33334 bytes (approximately8 times a1Mbps/30fps average frame).
+This is a burst experiment, not a1Mbps transport guarantee or quality recommendation.
+Intel documents MaxFrameSize as a VBR control with possible overshoots.
 
-CPU NV12, AsyncDepth1, GOP1800, reference distance1, HRDoff. Drain precedes each
-Query/Reset with StartNewSequenceOFF. Query extensions use separate output storage.
-Adjusted targets are logged; unsupported configurations stop without rebuilding.
-The native internal deadline is180 seconds; parent watchdog240 per child.
+Initial Query and each reset Query use independent extension output storage.
+Requested, queried and accepted CodingOption2 fields are logged separately.
+Negative API status stops the child, warnings/adjustments remain visible.
+A zero accepted MaxFrameSize means no active limit and is distinguishable from
+zero violations. packets_over_accepted_frame_cap compares raw packet size to the
+accepted nonzero value, assuming the existing one-packet-per-frame probe accounting.
+Snapshot controls are also recorded before/after each Reset.
 
-## Measurements and limitations
+## Retained validation
 
-All original encoded bytes are preserved. Each output packet's contiguous zero
-suffix is counted independently of NAL parsing. Report fields include total,
-trailing_zero_bytes, retained_bytes, settled_retained_bps and max_retained_packet_bytes.
-Half-second timestamp windows carry raw, trailing-zero and retained rates; sums
-must reconcile exactly. Retained means raw minus suffix zeros, not pure picture
-payload: headers, other NAL data and any internal padding remain included.
-No padding stripping or arbitrary zero-byte removal is performed.
+Raw streams remain unchanged; suffix zero counts are observational, not a NAL
+normalizer or pure VCL measure.500ms timestamp windows and phase byte totals
+must reconcile. All successful streams are fully decoded: frame count, visible
+dimensions and drain, not pixel equivalence, objective quality or real-network latency.
+IDR counts are runtime metadata. CPU NV12, AsyncDepth1, HRDoff, GOP1800/refdist1.
+Drain before reset; no fallback rebuild. Native deadline180s; child watchdog240s.
+Fixture bounds64MiB/16MiB per packet; decode helper2048frames maximum.
 
-This addresses v2 GEEKOM's large zero tails: previous raw-rate tracking mostly
-measured padding for the simple synthetic scene. CBR/VBR and complex-content
-comparison must be assessed separately from visual fidelity and transport latency.
-
-Full original streams are decoded through Media Foundation in isolated children.
-Validation covers frame count, visible dimensions and drain; not pixel equivalence,
-quality, actual GPU decoder use or zero-copy. Fixture bounds:64MiB total,16MiB
-per packet,2048 packets decoder maximum. Over-limit output stops explicitly.
-IDR counts are VPL metadata. Steady-clock reset microseconds exclude logging,
-drain and synchronization. Window rates use nominal media timestamps, not network.
-
-The H264 CLI option remains available but H264 is outside the v3 wrapper matrix.
-Usage: VplProbe.exe hevc 1920 1080 output.hevcprobe 250 cbr|vbr simple|complex.
-Reports are UTF8. Missing runtime/decoder is reported, never installed automatically.
+CLI: VplProbe.exe hevc 3840 2160 output.hevcprobe 250 vbr continuous default.
+Actual arguments: codec width height output_path buffer_KB mode scene controls.
+Legacy simple/complex and cbr CLI inputs remain supported; wrapper focuses on VBR4K.
 
 References:
-- https://intel.github.io/libvpl/latest/architecture/VPL_encoding.html
-- https://intel.github.io/libvpl/latest/appendix/VPL_apnds_c.html
+- Pinned api/vpl/mfxstructures.h: mfxExtCodingOption2 MaxFrameSize and QP semantics.
 - https://intel.github.io/libvpl/latest/API_ref/VPL_structs_encode.html
-- https://www.itu.int/rec/T-REC-H.265
+- https://intel.github.io/libvpl/latest/appendix/VPL_apnds_c.html
 
-Local validation (2026-09-08): eight encodes and eight full1500-frame decodes passed; all800 windows reconcile raw/zero/retained byte counts, fixture hashes match. Simple VBR has no suffix padding locally (~20kbps1080,33-48kbps4K). Complex4K exceeds low targets in both modes (~2.28Mbps at1Mbps target); decoder success does not mean bitrate-control acceptance. Invalid mode/scene rejected. Package entries verified against built files. Production217 hashes unchanged.
+Local validation2026-09-08: six encode/full1500-frame decode cases completed,600windows reconcile and sixfixturehashes match. Continuous default lowphases~1.075/1.076Mbps versus cuts~2.281/2.277Mbps. QP51 matches default readback and output. Framecap33334 accepted but exceeded12times continuous/83times cuts; initialframe363423bytes continuous, max454204bytes cuts. No hard cap claim. Zero scene cuts continuous/24marked cuts complex verified. Invalid control rejected, production217hashes unchanged. ZIP sevenentries/hashes/PSsyntax checked.

@@ -4,7 +4,7 @@ if($TimeoutSeconds -lt 5 -or $TimeoutSeconds -gt 300){throw 'Timeout must be 5..
 $directory=Join-Path $PSScriptRoot ('Reports/'+(Get-Date -Format yyyyMMdd-HHmmss)+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force $directory | Out-Null
 $runs=[Collections.Generic.List[object]]::new()
-$report=[ordered]@{version=3;computer=$env:COMPUTERNAME;createdUtc=[datetime]::UtcNow.ToString('o');runs=$runs;scope='Synthetic CPU NV12; system VPL dispatcher; hardware encoding; Media Foundation decoder';targetsKbps=@(2000,4000,1000,4000,1000);phaseFrames=300;nominalFps=30;windowMs=500;requestedBuffersKB=@(250);rateControls=@('cbr','vbr');scenes=@('simple','complex');vbrMaxTargetRatio=1.25}
+$report=[ordered]@{version=4;computer=$env:COMPUTERNAME;createdUtc=[datetime]::UtcNow.ToString('o');runs=$runs;scope='Synthetic CPU NV12; system VPL dispatcher; hardware encoding; Media Foundation decoder';targetsKbps=@(2000,4000,1000,4000,1000);phaseFrames=300;nominalFps=30;windowMs=500;requestedBuffersKB=@(250);rateControls=@('vbr');scenes=@('continuous','complex');controls=@('default','qp51','framecap');vbrMaxTargetRatio=1.25}
 function Invoke-Child([string]$Executable,[string[]]$Arguments,[string]$Name,[bool]$JsonLines){
     $stdout=Join-Path $directory "$Name.json";$stderr=Join-Path $directory "$Name.stderr.txt"
     $quoted=foreach($arg in $Arguments){if($arg.Contains('"')){throw 'Invalid argument'};'"'+$arg+'"'}
@@ -26,13 +26,13 @@ try{
     foreach($codec in @('hevc')){
         $decoder=if($codec -eq 'hevc'){'HevcProbe.exe'}else{'H264ControlProbe.exe'}
         $inventory=Invoke-Child $decoder @('inventory') "$codec-inventory" $false
-        foreach($width in @(1920,3840)){
-          foreach($mode in @('cbr','vbr')){ foreach($scene in @('simple','complex')){ $buffer=250
+        foreach($width in @(3840)){
+          foreach($control in @('default','qp51','framecap')){ foreach($scene in @('continuous','complex')){ $buffer=250; $mode='vbr'
             $height=if($width -eq 1920){1080}else{2160}
-            $name="$codec-$width-$mode-$scene-buffer$buffer"
+            $name="$codec-$width-$mode-$scene-$control-buffer$buffer"
             $fixture=Join-Path $directory "$name.hevcprobe"
-            Write-Host "VPL $codec ${width}x$height $mode / $scene / buffer $buffer KB - encode and repeated reset"
-            $encoded=Invoke-Child 'VplProbe.exe' @($codec,[string]$width,[string]$height,$fixture,[string]$buffer,$mode,$scene) "$name-encode" $true
+            Write-Host "VPL $codec ${width}x$height $mode / $scene / $control / buffer $buffer KB - encode and repeated reset"
+            $encoded=Invoke-Child 'VplProbe.exe' @($codec,[string]$width,[string]$height,$fixture,[string]$buffer,$mode,$scene,$control) "$name-encode" $true
             if(-not $encoded.timedOut -and $encoded.exitCode -eq 0){
                 $encoded.fixtureSha256=(Get-FileHash -LiteralPath $fixture).Hash
                 $encoded.decoderTestSkipped=(@($inventory.result.decoders).Count -eq 0)
