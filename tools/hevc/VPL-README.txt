@@ -1,4 +1,4 @@
-LetsAssist - Intel VPL Diagnostics 1 (separato dall'app)
+LetsAssist - Intel VPL Diagnostics 2 (separato dall'app)
 
 Estrarre tutto lo ZIP in una cartella locale. Chiudere preferibilmente le altre
 applicazioni che usano la GPU. Avviare Run-VPL-Diagnostics.cmd e attendere il
@@ -10,13 +10,19 @@ selezionato dal dispatcher di sistema. Se manca, registra l'errore: non installa
 driver o SDK. Gli header Intel usati nella compilazione sono alla revisione
 674d015bcb294bc39fa276e99a652ea045423e82 di github.com/intel/libvpl.
 
-Per H.264 e HEVC, a 1080p e 4K, codifica 900 immagini sintetiche NV12 in RAM.
-CBR, HRD disabilitato, niente B-frame: richieste 2 -> 4 -> 1 Mbps in tre fasi
+Per H.264 e HEVC, a 1080p e 4K, confronta buffer richiesti di 1000 e 250 KB:
+otto prove, ciascuna con 1500 immagini sintetiche NV12 in RAM.
+CBR, HRD disabilitato, niente B-frame: 2 -> 4 -> 1 -> 4 -> 1 Mbps in cinque fasi
 da 300 frame. Svuota i frame pendenti prima del cambio. Interroga Query con
 StartNewSequence OFF e chiama Reset solo se la query lo permette.
-Registra stato API, target accettato, durata drain/reset, byte e IDR segnalati
-dal runtime. Il bitrate settled usa gli ultimi 8 dei 10 secondi nominali
-di ciascuna fase. Non e' una misura di latenza interattiva.
+Registra parametri richiesti, restituiti da Query ed effettivamente accettati,
+inclusi bitrate, buffer, ritardo iniziale, profilo, livello e moltiplicatore BRC.
+Un bitrate adattato dal driver viene segnalato, senza interrompere la prova
+se rimangono rispettate le condizioni CBR, HRD off e GOP senza B-frame.
+Registra durata del Reset in microsecondi, byte, pacchetto massimo e IDR.
+Misura il bitrate in finestre da 500 ms sui timestamp video, oltre al valore
+settled negli ultimi 8 dei 10 secondi nominali di ogni fase. Queste finestre
+non misurano il throughput di rete o la latenza di una sessione reale.
 
 Salva solo flussi sintetici .hevcprobe e tenta la decodifica completa con il
 decoder Media Foundation disponibile. Il controllo verifica numero di frame
