@@ -9,9 +9,16 @@ uses Classes, SysUtils;
 const
   LOG_ARCHIVE_PREFIX = '@LA1|';
   LOG_ARCHIVE_CHUNK = 768;
+  LOG_ARCHIVE_WINDOW = 8;
   LOG_ARCHIVE_MAX_BYTES = Int64(1024) * 1024 * 1024;
 
 type
+  TArchivePending = record
+    Packet: UTF8String;
+    EndOffset: Int64;
+    LastSend: QWord;
+  end;
+
   TArchiveHashJob = class(TThread)
   private
     FPath: string;
@@ -36,18 +43,22 @@ type
     FSnapshotSize: Int64;
     FConfirmedSize: Int64;
     FSnapshotHash, FVerifiedHash: string;
-    FReply, FPending: UTF8String;
-    FLastSend, FLastSnapshot: QWord;
+    FReply: UTF8String;
+    FPending: array[0..LOG_ARCHIVE_WINDOW - 1] of TArchivePending;
+    FPendingCount, FWindowSize: Integer;
+    FLastSend, FLastSnapshot, FLastCloseSend: QWord;
     FHashJob: TArchiveHashJob;
     FVerifyPacket: UTF8String;
     FCompletingHash: Boolean;
+    procedure ClearPending;
     function CompleteHash: UTF8String;
     function SourceSize: Int64;
+    function OutstandingBytes: Int64;
     procedure PersistAck;
   public
     constructor Create(const ARoot, ASource: string);
     destructor Destroy; override;
-    procedure Start(ASender: Boolean);
+    procedure Start(ASender: Boolean; AWindowSize: Integer = LOG_ARCHIVE_WINDOW);
     procedure SelectSessionSource(const ASource: string);
     procedure Stop;
     procedure BeginClose(ASize: Int64);
@@ -62,6 +73,7 @@ type
     property RemoteClosing: Boolean read FRemoteClosing;
     property PeerFile: string read FPeerPath;
     property VerifiedSize: Int64 read FVerifiedSize;
+    property PendingBytes: Int64 read OutstandingBytes;
   end;
 
 function ArchiveFileSize(const Path: string): Int64;
@@ -228,6 +240,9 @@ begin
   inherited Destroy;
 end;
 
+function TLogArchive.OutstandingBytes: Int64;
+begin Result := FSentEnd - FOffset; end;
+
 function TLogArchive.SourceSize: Int64;
 begin
   Result := ArchiveFileSize(FSource);
@@ -235,18 +250,21 @@ begin
   if FClosing and (Result > FCloseSize) then Result := FCloseSize;
 end;
 
-procedure TLogArchive.Start(ASender: Boolean);
+procedure TLogArchive.Start(ASender: Boolean; AWindowSize: Integer);
 begin
   if Assigned(FHashJob) then begin FHashJob.WaitFor; FreeAndNil(FHashJob); end;
   FVerifyPacket := '';
+  Require((AWindowSize >= 1) and (AWindowSize <= LOG_ARCHIVE_WINDOW), 'Invalid archive window');
+  FWindowSize := AWindowSize;
   FSender := ASender; FActive := True; FBound := False;
   FHello := False; FResumePending := False;
   FHashFailures := 0; FCollector := FLocalCollector;
   FClosing := False; FRemoteClosing := False; FFinalAck := False; FPeerFinal := False;
   FOffset := 0; FSentEnd := 0; FVerifiedSize := 0; FSnapshotSize := -1;
   FConfirmedSize := -1;
-  FPeerID := ''; FPeerPath := ''; FReply := ''; FPending := '';
+  FPeerID := ''; FPeerPath := ''; FReply := ''; ClearPending;
   FVerifiedHash := ''; FSnapshotHash := ''; FLastSend := 0; FLastSnapshot := 0;
+  FLastCloseSend := 0;
 end;
 
 procedure TLogArchive.SelectSessionSource(const ASource: string);
@@ -256,8 +274,15 @@ begin
   FSourceID := NewID;
 end;
 
+procedure TLogArchive.ClearPending;
+var I: Integer;
+begin
+  for I := 0 to High(FPending) do FPending[I].Packet := '';
+  FPendingCount := 0;
+end;
+
 procedure TLogArchive.Stop;
-begin FActive := False; FPending := ''; FReply := ''; end;
+begin FActive := False; ClearPending; FReply := ''; end;
 
 procedure TLogArchive.BeginClose(ASize: Int64);
 begin
@@ -274,7 +299,7 @@ end;
 
 procedure TLogArchive.Receive(const Packet: UTF8String);
 var P: TStringList; Kind, ID, Digest: string; Offset, Count, Have: Int64;
-  Raw: RawByteString; S: TFileStream;
+  Raw: RawByteString; S: TFileStream; I, AckCount: Integer;
   procedure Fields(N: Integer);
   begin Require(P.Count = N, 'Invalid log archive packet'); end;
 begin
@@ -309,17 +334,31 @@ begin
         Fields(4); Offset := StrToInt64(P[3]);
         Require((Offset >= 0) and (Offset <= SourceSize), 'Invalid resume offset');
         if FBound and (Offset = FOffset) then Exit;
-        FBound := True; FOffset := Offset; FPending := ''; FSnapshotSize := -1;
+        { A delayed resume cannot undo an already acknowledged in-flight window.
+          Integrity repair requests arrive after the window has drained. }
+        if (FPendingCount > 0) and (Offset < FOffset) then Exit;
+        if Assigned(FHashJob) then begin FHashJob.WaitFor; FreeAndNil(FHashJob); end;
+        FBound := True; FOffset := Offset; FSentEnd := Offset;
+        ClearPending; FSnapshotSize := -1;
         FConfirmedSize := -1;
         FLastSnapshot := 0;
       end
       else if Kind = 'A' then
       begin
         Fields(4); Offset := StrToInt64(P[3]);
-        if (FPending <> '') and (Offset = FSentEnd) then
+        AckCount := 0;
+        for I := 0 to FPendingCount - 1 do
+          if FPending[I].EndOffset = Offset then AckCount := I + 1;
+        if AckCount > 0 then
         begin
-          FOffset := Offset; FPending := '';
-          if FOffset mod 65536 < LOG_ARCHIVE_CHUNK then PersistAck;
+          Have := FOffset;
+          FOffset := Offset;
+          for I := AckCount to FPendingCount - 1 do
+            FPending[I - AckCount] := FPending[I];
+          for I := FPendingCount - AckCount to FPendingCount - 1 do
+            FPending[I].Packet := '';
+          Dec(FPendingCount, AckCount);
+          if FOffset div 65536 > Have div 65536 then PersistAck;
         end;
       end
       else if Kind = 'V' then
@@ -371,7 +410,7 @@ begin
           finally S.Free; end;
           Inc(Have, Length(Raw));
         end;
-        if Offset + Length(Raw) = Have then
+        if Offset + Length(Raw) <= Have then
           FReply := LOG_ARCHIVE_PREFIX + 'A|' + ID + '|' + IntToStr(Have)
         else FReply := LOG_ARCHIVE_PREFIX + 'R|' + ID + '|' + IntToStr(Have);
       end
@@ -421,6 +460,9 @@ var S: TFileStream; Raw: RawByteString; N: Integer; Limit: Int64;
 begin
   Result := '';
   if not FActive then Exit;
+  { A continuous window of data/ACKs must not starve the closing request. }
+  if FClosing and not FRemoteClosing and (ATick - FLastCloseSend >= 500) then
+  begin FLastCloseSend := ATick; Exit(LOG_ARCHIVE_PREFIX + 'C'); end;
   if Assigned(FHashJob) and FHashJob.Finished then
   begin
     Result := CompleteHash;
@@ -428,8 +470,6 @@ begin
   end;
   if FReply <> '' then
   begin Result := FReply; FReply := ''; Exit; end;
-  if FClosing and not FRemoteClosing and (ATick - FLastSend >= 500) then
-  begin FLastSend := ATick; Exit(LOG_ARCHIVE_PREFIX + 'C'); end;
   if not FSender then
   begin
     if not FBound and (ATick - FLastSend >= 500) then
@@ -443,23 +483,30 @@ begin
     Exit;
   end;
   if not FBound then Exit;
-  if FPending <> '' then
+  { Retransmit the oldest unacknowledged block. The memory window is bounded;
+    admission and packet pacing still belong to the existing control transport. }
+  if (FPendingCount > 0) and (ATick - FPending[0].LastSend >= 500) then
   begin
-    if ATick - FLastSend >= 500 then
-    begin FLastSend := ATick; Result := FPending; end;
-    Exit;
+    FPending[0].LastSend := ATick;
+    Exit(FPending[0].Packet);
   end;
   Limit := SourceSize;
-  if FOffset < Limit then
+  if (FSentEnd < Limit) and (FPendingCount < FWindowSize) then
   begin
-    N := LOG_ARCHIVE_CHUNK; if Limit - FOffset < N then N := Limit - FOffset;
+    N := LOG_ARCHIVE_CHUNK; if Limit - FSentEnd < N then N := Limit - FSentEnd;
     S := TFileStream.Create(FSource, fmOpenRead or fmShareDenyNone);
-    try S.Position := FOffset; SetLength(Raw, N); S.ReadBuffer(Raw[1], N);
+    try S.Position := FSentEnd; SetLength(Raw, N); S.ReadBuffer(Raw[1], N);
     finally S.Free; end;
-    FSentEnd := FOffset + N;
-    FPending := LOG_ARCHIVE_PREFIX + 'D|' + FSourceID + '|' + IntToStr(FOffset) + '|' + Hex(Raw);
-    FLastSend := ATick; Result := FPending; Exit;
+    Result := LOG_ARCHIVE_PREFIX + 'D|' + FSourceID + '|' + IntToStr(FSentEnd) + '|' + Hex(Raw);
+    Inc(FSentEnd, N);
+    FPending[FPendingCount].Packet := Result;
+    FPending[FPendingCount].EndOffset := FSentEnd;
+    FPending[FPendingCount].LastSend := ATick;
+    Inc(FPendingCount);
+    FLastSend := ATick;
+    Exit;
   end;
+  if FPendingCount > 0 then Exit;
   if (ATick - FLastSnapshot < 10000) and
     not (FClosing and not FFinalAck and (ATick - FLastSnapshot >= 500)) then Exit;
   FLastSnapshot := ATick;

@@ -19,6 +19,7 @@ foreach ($testName in @(
     'NetworkCredentialTests',
     'OverlayNetworkTests',
     'LogArchiveTests',
+    'LogArchiveWindowTests',
     'SessionLogTests',
     'LogShareTests',
     'LogMergeTests',
