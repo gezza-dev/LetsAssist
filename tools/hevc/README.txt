@@ -1,22 +1,28 @@
-LetsAssist - Diagnostica H.265/HEVC (strumento separato, versione 4)
+LetsAssist - Diagnostica H.265/HEVC (strumento separato, versione 5)
 
 1. Estrarre TUTTO lo ZIP in una cartella locale.
 2. Preferibilmente chiudere LetsAssist e altre applicazioni che usano la GPU.
 3. Fare doppio clic su Run-HEVC-Diagnostics.cmd. Non servono diritti di amministratore.
 4. Attendere "Diagnostics finished". Le prove possono richiedere alcuni minuti;
-   un codec bloccato viene fermato dopo 90 secondi e le altre prove proseguono.
+   un codec bloccato viene fermato dopo 240 secondi e le altre prove proseguono.
 5. Conservare e condividere la cartella creata dentro Reports. Ripetere sui due peer.
 
-Il launcher v4 confronta HEVC hardware e H.264 hardware/software nello stesso
+Il launcher v5 confronta HEVC hardware e H.264 hardware/software nello stesso
 strumento, evitando registrazioni duplicate. Include H264ControlProbe.exe,
 compilato dallo stesso sorgente: serve solo come controllo, non prova HEVC.
-Per ogni risoluzione confronta CBR e 2 Mbps impostati prima oppure dopo i
-formati video, sempre prima dell'avvio streaming: 180 frame in movimento a 30 fps
-nominali, con richieste 2 -> 4 -> 1 Mbps ogni 60 frame. Nessuna ricostruzione
+La configurazione H.264 e' piu' vicina all'app: profilo non forzato e sul
+software solo GOP impostato tramite ICodecAPI. Rimane un percorso CPU NV12,
+senza la conversione D3D11 dell'app. La sequenza simula un rettangolo a righe
+in movimento su uno sfondo statico: 900 frame a 30 fps nominali,
+con richieste 2 -> 4 -> 1 Mbps ogni 300 frame. Nessuna ricostruzione
 dell'encoder. La sequenza viene elaborata alla velocita' consentita dal sistema,
 non viene simulata una connessione di rete. Il bitrate medio usa la durata
-nominale di 6 secondi, non il tempo di esecuzione. I byte per pacchetto sono
-in ordine di uscita e non dimostrano da soli il momento effettivo del cambio.
+nominale di 30 secondi, non il tempo di esecuzione. I timestamp di uscita
+attribuiscono i byte a tre intervalli di 10 secondi. La misura settled esclude
+i primi 2 secondi di ciascun intervallo. I pacchetti senza timestamp valido
+sono conteggiati separatamente: non vanno attribuiti arbitrariamente alle fasi.
+Questa prova non riproduce il fallback di LetsAssist: nell'app, un cambio
+non supportato causa la ricostruzione dell'encoder con il nuovo bitrate.
 I flussi dinamici non sono salvati e non vengono decodificati da questa prova.
 Per ripetere anche la suite statica, avviare lo script PS1 senza -DynamicOnly.
 

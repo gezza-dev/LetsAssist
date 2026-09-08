@@ -1,7 +1,7 @@
 [CmdletBinding()]
-param([string]$ReportDirectory = '', [int]$ProbeTimeoutSeconds = 90, [switch]$DynamicOnly)
+param([string]$ReportDirectory = '', [int]$ProbeTimeoutSeconds = 240, [switch]$DynamicOnly)
 $ErrorActionPreference = 'Stop'
-if ($ProbeTimeoutSeconds -lt 5 -or $ProbeTimeoutSeconds -gt 120) { throw 'Timeout must be between 5 and 120 seconds.' }
+if ($ProbeTimeoutSeconds -lt 5 -or $ProbeTimeoutSeconds -gt 300) { throw 'Timeout must be between 5 and 300 seconds.' }
 $exe = Join-Path $PSScriptRoot 'HevcProbe.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw 'HevcProbe.exe is missing. Extract the entire diagnostic package first.' }
 if (-not $ReportDirectory) {
@@ -43,7 +43,7 @@ function Invoke-Probe([string[]]$ProbeArguments) {
 
 $report = [ordered]@{
     schema=1; tool='LetsAssist HEVC diagnostics'; createdUtc=[DateTime]::UtcNow.ToString('o')
-    probeVersion=4; dynamicOnly=[bool]$DynamicOnly
+    probeVersion=5; dynamicOnly=[bool]$DynamicOnly
     computer=$env:COMPUTERNAME; architecture=$env:PROCESSOR_ARCHITECTURE
     applicationBaseline='0.3.217'; tests=$tests
     scope='Synthetic CPU-NV12 functional probe. No screen capture. Not a D3D11 performance or B-frame conformance test.'
@@ -74,7 +74,7 @@ try {
         if ($seenHardware.ContainsKey($key)) { continue }
         $seenHardware[$key] = $true
         foreach ($size in @(@(1920,1080),@(3840,2160))) {
-            foreach ($mode in @('cbr','cbr-before')) {
+            foreach ($mode in @('long')) {
                 Write-Host "$codec dynamic bitrate $mode $($size[0])x$($size[1]): $($encoder.name)"
                 $null = Invoke-Probe @('dynamic',[string]$encoder.index,[string]$size[0],[string]$size[1],$mode)
             }

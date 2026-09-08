@@ -142,3 +142,20 @@ The Windows software H.264 encoder accepts both changes (S_OK), reading back
 4 Mbps and then 1 Mbps. Thus the harness can exercise a successful dynamic API
 change; the Intel result is not specific to HEVC. This does not prove the same
 behavior under all hardware MFT configurations or alternative native APIs.
+
+## Probe version 5: production comparison and longer windows
+
+See hevc-production-comparison.md for the source audit and precise differences.
+The launcher now selects long: 900 frames, three ten-second phases. The loop
+deadline is 180 seconds and the parent watchdog defaults to 240 seconds.
+Rates are attributed using output sample timestamps, with separate eight-second
+settled windows excluding each phase's first two seconds. Older CLI modes remain.
+The default long mode uses production-like H.264 configuration and a moving
+striped rectangle rather than the earlier full-screen texture.
+
+Assistant results: six successful long probes, each with 900 packets, 300 per
+phase and no unassigned timestamps. Intel H.264 remains near 2 Mbps throughout;
+Intel HEVC settles near 2 Mbps too. Software H.264 accepts changes but this scene
+uses less than 1 Mbps, so it does not establish tracking of the higher targets.
+Two AVC DX12 probes still reject output configuration. Static fixture tests and
+production runtime hash verification are separate checks. No app change.

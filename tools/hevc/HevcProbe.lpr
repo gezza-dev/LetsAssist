@@ -211,12 +211,13 @@ begin
   raise Exception.Create('No CPU-readable NV12 output type offered');
 end;
 
-function Pull(T: IMFTransform; Encode: Boolean; W,H: DWORD; out Bytes: TBytes): Boolean;
+function Pull(T: IMFTransform; Encode: Boolean; W,H: DWORD; out Bytes: TBytes;
+  out Timestamp: Int64): Boolean;
 var Info: TMftOutputStreamInfo; OutBuf: TMftOutputDataBuffer;
   Owned, Output: IMFSample; B: IMFMediaBuffer; MT: IMFMediaType;
   Flags,N: DWORD; HR: HRESULT; P: PByte;
 begin
-  Result := False; Bytes := nil;
+  Result := False; Bytes := nil; Timestamp := -1;
   Check(T.GetOutputStreamInfo(0, Info), 'output info');
   OutBuf := Default(TMftOutputDataBuffer);
   if (Info.Flags and MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) = 0 then
@@ -240,6 +241,7 @@ begin
     end;
     Check(HR, 'ProcessOutput');
     if not Assigned(Output) then raise Exception.Create('Output sample missing');
+    if Output.GetSampleTime(Timestamp)<0 then Timestamp := -1;
     Check(Output.ConvertToContiguousBuffer(B), 'contiguous output');
     Check(B.GetCurrentLength(N), 'output length');
     if N > 128*1024*1024 then raise Exception.Create('Output exceeds probe limit');
@@ -299,14 +301,31 @@ var A: IMFActivate; T: IMFTransform; Attr: IMFAttributes; MT: IMFMediaType;
   ControlsChanged: Boolean;
   FrameCount, LastChange, X, Y: Integer;
   PacketSizes: TJSONArray;
+  PhaseFrames, Phase, Row, Left: Integer;
+  OutputTime: Int64;
+  PhaseBytes, SettledBytes: array[0..2] of Int64;
+  PhasePackets: array[0..2] of Integer;
+  UnassignedPackets: Integer;
+  PhaseReport: TJSONObject;
 
   procedure ReceiveOutput;
   var J,X,Y,Expected: Integer; Stride, AreaBytes, CodedW, CodedH: DWORD;
     Size: QWord; Area: TVideoArea; HasArea: Boolean;
   begin
-    if not Pull(T,Encode,W,H,Bytes) then Exit;
+    if not Pull(T,Encode,W,H,Bytes,OutputTime) then Exit;
     if Length(Bytes)=0 then Exit;
     Inc(TotalBytes,Length(Bytes));
+    if Encode and (DynamicMode='long') then
+    begin
+      if (OutputTime>=0) and (OutputTime<Int64(FrameCount)*333333) then
+      begin
+        Phase := OutputTime div (Int64(PhaseFrames)*333333);
+        Inc(PhaseBytes[Phase],Length(Bytes)); Inc(PhasePackets[Phase]);
+        if (OutputTime mod (Int64(PhaseFrames)*333333))>=60*333333 then
+          Inc(SettledBytes[Phase],Length(Bytes));
+      end
+      else Inc(UnassignedPackets);
+    end;
     if Encode then
     begin J := Length(Output); SetLength(Output,J+1); Output[J] := Copy(Bytes); end
     else
@@ -357,6 +376,10 @@ var A: IMFActivate; T: IMFTransform; Attr: IMFAttributes; MT: IMFMediaType;
   end;
 
 begin
+  PhaseFrames := 60;
+  if DynamicMode='long' then PhaseFrames := 300;
+  FillChar(PhaseBytes,SizeOf(PhaseBytes),0); FillChar(SettledBytes,SizeOf(SettledBytes),0);
+  FillChar(PhasePackets,SizeOf(PhasePackets),0); UnassignedPackets := 0;
   if not Encode then LoadFixture(Path,W,H,Header,Input);
   if not (((W=1920) and (H=1080)) or ((W=3840) and (H=2160))) then raise Exception.Create('Probe supports 1080p and 4K only');
   Report.Add('width',Integer(W)); Report.Add('height',Integer(H));
@@ -374,7 +397,10 @@ begin
     if Async<>0 then Check(T.QueryInterface(IMFMediaEventGenerator,Gen),'event generator');
     if Encode then
     begin
-      ConfigureH264EncoderForRealtime(T,Config); // Generic ICodecAPI controls, no H.264 media types.
+      Config := Default(TH264RealtimeCodecConfiguration);
+      if (DynamicMode='long') and (ProbeProfile=66) and (AttrText(A,HardwareUrl)='') then
+        TrySetH264GopSize(T,H264_GOP_SIZE_FRAMES,Config.GopSizeAccepted)
+      else ConfigureH264EncoderForRealtime(T,Config);
       if DynamicMode='cbr-before' then
       begin
         InspectProperty(T,'rate_control_before_types',RateControlMode,0,True);
@@ -386,13 +412,15 @@ begin
       Report.Add('bitrate_change_supported',SupportsH264MeanBitRate(T));
       InspectBitrate(T,'before_types',0);
       MT := MediaType(HEVC,W,H); Check(MT.SetUINT32(MF_MT_AVG_BITRATE,2000000),'bitrate');
-      Check(MT.SetUINT32(VideoProfile,ProbeProfile),'profile');
+      if not ((DynamicMode='long') and (ProbeProfile=66)) then
+        Check(MT.SetUINT32(VideoProfile,ProbeProfile),'profile');
       Check(T.SetOutputType(0,MT,0),'HEVC encoder output');
       MT := MediaType(MFVideoFormat_NV12,W,H); MT.SetUINT32(MF_MT_DEFAULT_STRIDE,W);
       Check(T.SetInputType(0,MT,0),'NV12 encoder input');
       Data := Pattern(W,H);
       FrameCount := Frames;
       if DynamicMode<>'' then FrameCount := 180;
+      if DynamicMode='long' then FrameCount := PhaseFrames*3;
       SetLength(Input,FrameCount);
       for I := 0 to FrameCount-1 do Input[I] := Data;
     end
@@ -406,7 +434,7 @@ begin
     if Encode and (DynamicMode<>'') then
     begin
       Report.Add('dynamic_mode',DynamicMode);
-      Report.Add('synthetic_duration_seconds',6);
+      Report.Add('synthetic_duration_seconds',FrameCount div 30);
       InspectProperty(T,'rate_control',RateControlMode,0,DynamicMode='cbr');
       if (DynamicMode='initial') or (DynamicMode='cbr') then
         InspectBitrate(T,'initial_explicit',2000000);
@@ -416,6 +444,7 @@ begin
     Check(T.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM,0),'start stream');
     Started := GetTickCount64; Deadline := Started+15000;
     if DynamicMode<>'' then Deadline := Started+60000;
+    if DynamicMode='long' then Deadline := Started+180000;
     LastChange := -1;
     I := 0; Credits := 0; Decoded := 0; TotalBytes := 0; Ended := False; Drained := False; ControlsChanged := False;
     while GetTickCount64 < Deadline do
@@ -432,15 +461,22 @@ begin
         end;
         if Encode and (DynamicMode<>'') then
         begin
-          if (I<>LastChange) and ((I=60) or (I=120)) then
+          if (I<>LastChange) and ((I=PhaseFrames) or (I=PhaseFrames*2)) then
           begin
             LastChange := I;
-            if I=60 then InspectBitrate(T,'increase_frame_60',4000000)
-            else InspectBitrate(T,'decrease_frame_120',1000000);
+            if I=PhaseFrames then InspectBitrate(T,'increase_frame_'+IntToStr(I),4000000)
+            else InspectBitrate(T,'decrease_frame_'+IntToStr(I),1000000);
           end;
           // Identical moving texture sequence in each 60-frame phase.
           // Construct one frame at a time to keep memory bounded at 4K.
           Data := Copy(Input[I]);
+          if DynamicMode='long' then
+          begin
+            Left := ((I mod 60)*Integer(W)) div 90;
+            for Row := Integer(H) div 3 to (Integer(H)*2 div 3)-1 do
+              FillChar(Data[Row*W+Left],W div 3,48+(Row mod 16)*10);
+          end
+          else
           for Y := 0 to Integer(H)-1 do
             for X := 0 to Integer(W)-1 do
               Data[Y*W+X] := 32 + ((X+((I mod 60)*13)) xor (Y*3)) mod 192;
@@ -477,7 +513,21 @@ begin
         PacketSizes := TJSONArray.Create; Report.Add('packet_bytes_in_output_order',PacketSizes);
         for X := 0 to High(Output) do PacketSizes.Add(Length(Output[X]));
         Report.Add('average_output_bps',TotalBytes*8*30 div FrameCount);
-        Report.Add('phase_attribution','Output order only; delayed packets are not attributed to input phases');
+        if DynamicMode='long' then
+        begin
+          Report.Add('unassigned_timestamp_packets',UnassignedPackets);
+          for Phase := 0 to 2 do
+          begin
+            PhaseReport := TJSONObject.Create; Report.Add('phase_'+IntToStr(Phase),PhaseReport);
+            PhaseReport.Add('packets',PhasePackets[Phase]);
+            PhaseReport.Add('bytes',PhaseBytes[Phase]);
+            PhaseReport.Add('average_bps',PhaseBytes[Phase]*8 div 10);
+            PhaseReport.Add('settled_bps_excluding_first_2_seconds',SettledBytes[Phase]*8 div 8);
+          end;
+        end;
+        if DynamicMode='long' then
+          Report.Add('phase_attribution','Output sample timestamps; 10-second phases, settled window excludes first 2 seconds')
+        else Report.Add('phase_attribution','Output order only; delayed packets are not attributed to input phases');
         if Length(Output)<>FrameCount then raise Exception.Create('Dynamic output packet count mismatch');
       end;
       Report.Add('encoded_output_produced',True);
@@ -501,7 +551,7 @@ begin
   SetTextCodePage(Output,CP_UTF8);
   Report := TJSONObject.Create; ExitStatus := 0; StartedCOM := False; StartedMF := False;
   try
-    Report.Add('tool','LetsAssist codec probe 4');
+    Report.Add('tool','LetsAssist codec probe 5');
 {$IFDEF HEVC_PROBE_H264_SELFTEST}
     Report.Add('codec','H264');
     Report.Add('selftest','H.264 harness test only; not evidence of HEVC support');
@@ -519,7 +569,7 @@ begin
       begin
         DynamicMode := ParamStr(5);
         if (DynamicMode<>'default') and (DynamicMode<>'initial') and
-          (DynamicMode<>'cbr') and (DynamicMode<>'cbr-before') then
+          (DynamicMode<>'cbr') and (DynamicMode<>'cbr-before') and (DynamicMode<>'long') then
           raise Exception.Create('Dynamic mode must be default, initial, cbr or cbr-before');
         Probe(True,StrToInt(ParamStr(2)),StrToInt(ParamStr(3)),StrToInt(ParamStr(4)),'');
       end
