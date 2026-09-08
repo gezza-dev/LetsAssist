@@ -98,6 +98,9 @@ type
     FSigner: IRendezvousSigner;
     FSocket: IRendezvousSocket;
     FTransport: IRendezvousTransport;
+    FCancelLock: TRTLCriticalSection;
+    FCancelled: Boolean;
+    function CancellationRequested: Boolean;
     function BuildQuery(const APurpose, ASubject: string): string;
   public
     constructor Create(const ABaseUrl: string;
@@ -238,6 +241,7 @@ constructor TRendezvousClient.Create(const ABaseUrl: string;
   ATransport: IRendezvousTransport; ASigner: IRendezvousSigner);
 begin
   inherited Create;
+  InitCriticalSection(FCancelLock);
   if not Assigned(ATransport) then
     raise ERendezvousClient.Create('A rendezvous transport is required');
   if not Assigned(ASigner) then
@@ -252,7 +256,15 @@ end;
 destructor TRendezvousClient.Destroy;
 begin
   Close;
+  DoneCriticalSection(FCancelLock);
   inherited Destroy;
+end;
+
+function TRendezvousClient.CancellationRequested: Boolean;
+begin
+  EnterCriticalSection(FCancelLock);
+  try Result := FCancelled;
+  finally LeaveCriticalSection(FCancelLock); end;
 end;
 
 function TRendezvousClient.BuildQuery(const APurpose,
@@ -285,6 +297,7 @@ var
   Wanted: string;
 begin
   Result := icRefused;
+  if CancellationRequested then Exit(icUnreachable);
   FLastError := '';
   Wanted := DigitsOnly(APreferredId);
   if Wanted = '' then
@@ -366,14 +379,27 @@ var
   Role: string;
   Statement: TJSONObject;
   Wanted: string;
+  Opened: IRendezvousSocket;
 begin
   Result := False;
   FLastError := '';
   Close;
 
   Wanted := DigitsOnly(AId);
-  FSocket := FTransport.OpenSocket(FBaseUrl + '/session?id=' +
+  if CancellationRequested then Exit;
+  Opened := FTransport.OpenSocket(FBaseUrl + '/session?id=' +
     PercentEncode(Wanted));
+  EnterCriticalSection(FCancelLock);
+  try
+    if FCancelled then
+    begin
+      if Assigned(Opened) then Opened.Abort;
+      Exit;
+    end;
+    FSocket := Opened;
+  finally
+    LeaveCriticalSection(FCancelLock);
+  end;
   if not Assigned(FSocket) then
   begin
     FLastError := 'The session socket did not open: ' +
@@ -386,6 +412,12 @@ begin
     machine - which is the difference between asking for a session and being
     handed the ones meant for someone else. }
   Role := RoleName(ARole);
+  EnterCriticalSection(FCancelLock);
+  try
+    if FCancelled then Exit;
+  finally
+    LeaveCriticalSection(FCancelLock);
+  end;
   DeviceKey := FSigner.DeviceKey;
   Nonce := FSigner.FreshNonce;
   IssuedAt := UnixMilliseconds;
@@ -406,6 +438,7 @@ begin
     Statement := nil;
     if ACapabilities <> '' then
       Hello.Add('capabilities', ACapabilities);
+    if CancellationRequested then Exit;
     FSocket.SendText(UTF8String(Hello.AsJSON));
   finally
     Statement.Free;
@@ -420,6 +453,7 @@ var
   Message: TJSONObject;
 begin
   Result := False;
+  if CancellationRequested then Exit;
   if not Assigned(FSocket) then
   begin
     FLastError := 'There is no session socket';
@@ -532,18 +566,29 @@ begin
   { Taken into a local first: the owning thread may be closing the socket at
     the same moment, and a reference of our own keeps it alive for the length
     of the call. }
-  Socket := FSocket;
+  EnterCriticalSection(FCancelLock);
+  try
+    FCancelled := True;
+    Socket := FSocket;
+  finally
+    LeaveCriticalSection(FCancelLock);
+  end;
+  FTransport.Cancel;
   if Assigned(Socket) then
     Socket.Abort;
 end;
 
 procedure TRendezvousClient.Close;
+var Socket: IRendezvousSocket;
 begin
-  if Assigned(FSocket) then
-  begin
-    FSocket.Close;
+  EnterCriticalSection(FCancelLock);
+  try
+    Socket := FSocket;
     FSocket := nil;
+  finally
+    LeaveCriticalSection(FCancelLock);
   end;
+  if Assigned(Socket) then Socket.Close;
 end;
 
 end.

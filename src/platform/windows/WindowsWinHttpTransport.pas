@@ -37,6 +37,8 @@ type
     FLastError: string;
     FSession: Pointer;
     FUserAgent: WideString;
+    FCancelled: LongInt;
+    function Cancelled: Boolean;
     procedure Fail(const AWhat: string);
   public
     constructor Create(const AUserAgent: string);
@@ -45,6 +47,7 @@ type
       const ABody: UTF8String; out AResponse: UTF8String): Integer;
     function Post(const AUrl: string; out AResponse: UTF8String): Integer;
     function OpenSocket(const AUrl: string): IRendezvousSocket;
+    procedure Cancel;
     function LastError: string;
   end;
 
@@ -284,6 +287,16 @@ begin
   Result := FLastError;
 end;
 
+procedure TWindowsWinHttpTransport.Cancel;
+begin
+  InterlockedExchange(FCancelled, 1);
+end;
+
+function TWindowsWinHttpTransport.Cancelled: Boolean;
+begin
+  Result := InterlockedCompareExchange(FCancelled, 0, 0) <> 0;
+end;
+
 function TWindowsWinHttpTransport.Send(const AMethod, AUrl, AHeaders: string;
   const ABody: UTF8String; out AResponse: UTF8String): Integer;
 var
@@ -306,6 +319,7 @@ var
 begin
   Result := 0;
   AResponse := '';
+  if Cancelled then Exit;
   Filled := 0;
   FLastError := '';
   if not SplitUrl(AUrl, Host, Port, Path, Secure) then
@@ -334,6 +348,7 @@ begin
     end;
     try
       WinHttpSetTimeouts(Request, 15000, 15000, 15000, 15000);
+      if Cancelled then Exit;
       RequestHeaders := WideString(AHeaders);
       Body := nil;
       BodyLength := 0;
@@ -349,12 +364,14 @@ begin
         Fail('WinHTTP send failed');
         Exit;
       end;
+      if Cancelled then Exit;
       if not WinHttpReceiveResponse(Request, nil) then
       begin
         Fail('WinHTTP receive failed');
         Exit;
       end;
       Status := 0;
+      if Cancelled then Exit;
       StatusSize := SizeOf(Status);
       if not WinHttpQueryHeaders(Request,
         WINHTTP_QUERY_STATUS_CODE or WINHTTP_QUERY_FLAG_NUMBER, nil, @Status,
@@ -364,6 +381,7 @@ begin
         Exit;
       end;
       repeat
+        if Cancelled then Exit;
         Read := 0;
         if not WinHttpReadData(Request, @Chunk[0], Length(Chunk), @Read) then
         begin
@@ -413,6 +431,7 @@ var
 begin
   Result := nil;
   FLastError := '';
+  if Cancelled then Exit;
   if not SplitUrl(AUrl, Host, Port, Path, Secure) then
   begin
     FLastError := 'The rendezvous address could not be understood: ' + AUrl;
@@ -449,8 +468,10 @@ begin
     Exit;
   end;
 
-  if not WinHttpSendRequest(Request, nil, 0, nil, 0, 0, 0) or
-    not WinHttpReceiveResponse(Request, nil) then
+  WinHttpSetTimeouts(Request, 15000, 15000, 15000, 15000);
+  if Cancelled or
+    not WinHttpSendRequest(Request, nil, 0, nil, 0, 0, 0) or
+    Cancelled or not WinHttpReceiveResponse(Request, nil) or Cancelled then
   begin
     Fail('WinHTTP upgrade failed');
     WinHttpCloseHandle(Request);

@@ -53,6 +53,7 @@ uses
   LetsAssistRendezvousClient,
   LetsAssistRendezvousIdentity,
   LetsAssistRendezvousPresence,
+  LetsAssistRetiringThreads,
   SettingsPanel,
   ShellMetrics,
   CenteredEditField,
@@ -239,7 +240,11 @@ type
       Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint;
       var Handled: Boolean);
     procedure TimerUiTimer(Sender: TObject);
+  {$IFDEF LETSASSIST_TEST_ACCESS}
+  public
+  {$ELSE}
   private
+  {$ENDIF}
     FCapture: IScreenCapture;
     FCaptureMetrics: TLocalCaptureMetricsSink;
     FCaptureSink: ICaptureFrameSink;
@@ -418,6 +423,9 @@ type
     FLocalName: UTF8String;
     FRendezvousIdentityTask: TRendezvousIdentityTask;
     FRendezvousPresence: TRendezvousPresence;
+    FRetiringThreads: TRetiringThreads;
+    FBackgroundClosing: Boolean;
+    FRestoreAfterCleanup: Boolean;
     FRendezvousSigningSecret: TBytes;
     FNextAutomaticListenTick: QWord;
     FSessionIndicator: TWindowsSessionIndicator;
@@ -850,6 +858,7 @@ var
   HardwareEncoderError: string;
 begin
   FQueue := TUiEventQueue.Create;
+  FRetiringThreads := TRetiringThreads.Create;
   { The admission runs outside the session and therefore outside the session's
     own throttle. Without one of its own, the rendezvous would be a place to
     guess passwords at full speed from anywhere in the world, which is a good
@@ -1147,8 +1156,18 @@ end;
 
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
+  FBackgroundClosing := True;
   Application.RemoveAsyncCalls(Self);
   TimerUi.Enabled := False;
+  StopRendezvousPresence;
+  if Assigned(FRendezvousIdentityTask) then
+  begin
+    FRendezvousIdentityTask.Cancel;
+    FRetiringThreads.Add(FRendezvousIdentityTask);
+    FRendezvousIdentityTask := nil;
+  end;
+  { All signers borrow FCrypto. Join even on nonstandard destruction paths. }
+  FreeAndNil(FRetiringThreads);
   StopVideoSession(False);
   FreeAndNil(FRemoteSessionForm);
   FreeAndNil(FRemoteCursorOverlay);
@@ -1170,7 +1189,6 @@ begin
   FInputInjector := nil;
   FWindowsInputInjector := nil;
   FreeAndNil(FTransport);
-  FreeAndNil(FCrypto);
   EditReceiverPassword.Clear;
   EditTemporaryPassword.Clear;
   SecureClearString(FTemporaryPassword);
@@ -1198,20 +1216,14 @@ begin
   end;
   FNetBirdHttp := nil;
   FreeAndNil(FAdmission);
+  FreeAndNil(FCrypto);
   FreeAndNil(FAdmissionThrottle);
   FCapture := nil;
   FRemoteFrameSink := nil;
   FRemoteFrameFanout := nil;
   FRemoteFrameBuffer := nil;
-  StopRendezvousPresence;
-  if Assigned(FRendezvousIdentityTask) then
-  begin
-    FRendezvousIdentityTask.WaitFor;
-    FreeAndNil(FRendezvousIdentityTask);
-  end;
   InstallLastResortLogging(nil);
   FreeAndNil(FCrashLogger);
-  DrainUiEvents;
   FQueue.Free;
 end;
 
@@ -2745,7 +2757,8 @@ begin
     { Both ways out of a session arrive here - the operator closing the viewer
       and the session ending on its own - which is why the window is brought
       back here rather than in either of them. }
-    RestoreMainWindow;
+    if (FSessionRole <> urReceiver) and not FBackgroundClosing then
+      RestoreMainWindow;
   end;
   UpdateButtons;
 end;
@@ -3260,7 +3273,28 @@ end;
 procedure TLetsAssistMainForm.ArchiveCloseQuery(Sender: TObject; var CanClose: Boolean);
 begin
   if BeginArchiveDisconnect then
-  begin FCloseAfterArchive := True; CanClose := False; end;
+  begin FCloseAfterArchive := True; CanClose := False; Exit; end;
+  if Assigned(FCrashLogger) and FCrashLogger.SessionActive and Assigned(FSession) then
+  begin
+    FCloseAfterArchive := True;
+    CanClose := False;
+    FSession.Disconnect('Application closing');
+    Exit;
+  end;
+  FBackgroundClosing := True;
+  StopRendezvousPresence;
+  if Assigned(FRendezvousIdentityTask) then
+  begin
+    FRendezvousIdentityTask.Cancel;
+    FRetiringThreads.Add(FRendezvousIdentityTask);
+    FRendezvousIdentityTask := nil;
+  end;
+  CanClose := FRetiringThreads.Pending = 0;
+  if not CanClose then
+  begin
+    UpdateShellStatus('Closing connections...');
+    Enabled := False;
+  end;
 end;
 
 procedure TLetsAssistMainForm.CloseAfterArchive(Data: PtrInt);
@@ -3505,7 +3539,6 @@ begin
               usually happens first; this catches the assisted machine, and
               the assistant when a session ends without the viewer ever having
               opened. }
-            RestoreMainWindow;
             if Assigned(FCrashLogger) and FCrashLogger.SessionActive then
               ButtonNewPasswordClick(nil);
             ReturnToBeingReachable;
@@ -3519,6 +3552,7 @@ begin
             WriteMergedLog;
             FCrashLogger.EndSession;
             SweepOldMergedLogs;
+            FRestoreAfterCleanup := not FCloseAfterArchive;
             if FCloseAfterArchive then
               Application.QueueAsyncCall(@CloseAfterArchive, 0);
           end;
@@ -3534,6 +3568,7 @@ begin
           if (UiEvent.SessionState = ssReady) and
             (PreviousState <> ssReady) then
           begin
+            FRestoreAfterCleanup := False;
             if FSessionRole = urReceiver then
               RecordSecurityEvent(saeReceiverSessionReady)
             else if FSessionRole = urAssistant then
@@ -3954,6 +3989,21 @@ var
   RateStatisticsValid: Boolean;
   UiTimerGap: QWord;
 begin
+  if Assigned(FRetiringThreads) and (FRetiringThreads.Pending = 0) then
+  begin
+    if FBackgroundClosing then
+    begin
+      TimerUi.Enabled := False;
+      Application.QueueAsyncCall(@CloseAfterArchive, 0);
+      Exit;
+    end;
+    if FRestoreAfterCleanup then
+    begin
+      FRestoreAfterCleanup := False;
+      RestoreMainWindow;
+    end;
+  end;
+  if FBackgroundClosing then Exit;
   NowTick := GetTickCount64;
   if (FVideoStartTick > 0) and (FVideoLastUiTimerTick > 0) and
     (NowTick >= FVideoLastUiTimerTick) then
@@ -5490,6 +5540,7 @@ function TLetsAssistMainForm.StartRendezvousPresence(ARole: TRendezvousRole;
 begin
   Result := False;
   StopRendezvousPresence;
+  if FBackgroundClosing then Exit;
   if Length(FRendezvousSigningSecret) = 0 then
   begin
     Log(llWarning, 'This machine has no signing key, so it cannot be ' +
@@ -5513,17 +5564,10 @@ begin
   end;
 end;
 
-{ Asks the connection to end, and does not wait indefinitely for it to.
-
-  The thread may be inside a WinHTTP request, which has a fifteen second
-  deadline of its own and no way to be interrupted from here. Waiting it out
-  made closing the application take longer than the five seconds its own test
-  allows, and would make a person think it had hung. So it is given a moment
-  to notice, and then let go: the process is ending, and Windows takes the
-  thread with it. }
+{ Cancel promptly, retaining ownership until the worker actually exits.
+  The UI timer reaps finished workers and defers application close while a
+  synchronous WinHTTP operation is still returning or timing out. }
 procedure TLetsAssistMainForm.StopRendezvousPresence;
-const
-  PRESENCE_EXIT_TIMEOUT_MS = 1500;
 begin
   if not Assigned(FRendezvousPresence) then
     Exit;
@@ -5534,17 +5578,8 @@ begin
     idle connection is never. It was waited on for a second and a half and
     then abandoned, every time. }
   FRendezvousPresence.Cancel;
-  if WaitForSingleObject(FRendezvousPresence.Handle,
-    PRESENCE_EXIT_TIMEOUT_MS) = WAIT_OBJECT_0 then
-    FreeAndNil(FRendezvousPresence)
-  else
-  begin
-    { Abandoned rather than freed. Freeing an object a running thread is still
-      inside is worse than leaving it to the end of the process. }
-    Log(llWarning, 'The rendezvous connection did not close in time and was ' +
-      'left to end with the process');
-    FRendezvousPresence := nil;
-  end;
+  FRetiringThreads.Add(FRendezvousPresence);
+  FRendezvousPresence := nil;
 end;
 
 { Hands the assisted machine what it needs to join the technician's network.

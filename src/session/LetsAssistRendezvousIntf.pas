@@ -50,6 +50,9 @@ type
     function Post(const AUrl: string; out AResponse: UTF8String): Integer;
     { Opens the session socket, or nil. }
     function OpenSocket(const AUrl: string): IRendezvousSocket;
+    { Permanent cooperative cancellation. A synchronous platform call already
+      in progress may finish at its timeout; no new operation may follow it. }
+    procedure Cancel;
     function LastError: string;
   end;
 

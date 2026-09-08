@@ -190,6 +190,8 @@ end;
 
 procedure TRendezvousPresence.Cancel;
 begin
+  Terminate;
+  FTransport.Cancel;
   EnterCriticalSection(FLock);
   try
     if Assigned(FClient) then
@@ -226,6 +228,7 @@ begin
     EnterCriticalSection(FLock);
     try
       FClient := Client;
+      if Terminated then Client.CancelReceive;
     finally
       LeaveCriticalSection(FLock);
     end;

@@ -17,6 +17,8 @@ uses
   LetsAssistRendezvousClient,
   LetsAssistRendezvousIntf,
   LetsAssistRendezvousPresence,
+  LetsAssistRetiringThreads,
+  LetsAssistRendezvousIdentity,
   Windows,
   SysUtils;
 
@@ -25,6 +27,8 @@ begin
   if not ACondition then
     raise Exception.Create(AMessage);
 end;
+
+var DestroyedTransports: Integer;
 
 type
   { A socket that says what it was told to say, in order. }
@@ -52,10 +56,16 @@ type
     Socket: TStandInSocket;
     SocketInterface: IRendezvousSocket;
     RefuseSocket: Boolean;
+    Cancelled: LongInt;
+    DelayOpen: Boolean;
+    DelayPost: Boolean;
+    PostCount: LongInt;
     OpenCount: LongInt;
     constructor Create;
+    destructor Destroy; override;
     function Post(const AUrl: string; out AResponse: UTF8String): Integer;
     function OpenSocket(const AUrl: string): IRendezvousSocket;
+    procedure Cancel;
     function LastError: string;
   end;
 
@@ -134,9 +144,17 @@ begin
   PostBody := '{"id":"366193035"}';
 end;
 
+destructor TStandInTransport.Destroy;
+begin
+  Inc(DestroyedTransports);
+  inherited Destroy;
+end;
+
 function TStandInTransport.Post(const AUrl: string;
   out AResponse: UTF8String): Integer;
 begin
+  InterlockedIncrement(PostCount);
+  if DelayPost then Sleep(2500);
   LastUrl := AUrl;
   AResponse := PostBody;
   Result := PostStatus;
@@ -145,11 +163,17 @@ end;
 function TStandInTransport.OpenSocket(const AUrl: string): IRendezvousSocket;
 begin
   InterlockedIncrement(OpenCount);
+  if DelayOpen then Sleep(2500);
   LastUrl := AUrl;
   if RefuseSocket then
     Result := nil
   else
     Result := SocketInterface;
+end;
+
+procedure TStandInTransport.Cancel;
+begin
+  InterlockedExchange(Cancelled, 1);
 end;
 
 function TStandInTransport.LastError: string;
@@ -201,6 +225,83 @@ begin
   end;
 end;
 
+procedure CheckCancelledOpen(ASigner: IRendezvousSigner);
+var Transport: TStandInTransport; Held: IRendezvousTransport;
+  Presence: TRendezvousPresence; Retiring: TRetiringThreads;
+  Started, CancelStarted: QWord; I: Integer;
+  Client: TRendezvousClient;
+begin
+  Retiring := TRetiringThreads.Create;
+  try
+    for I := 1 to 3 do
+    begin
+      Transport := TStandInTransport.Create;
+      Transport.DelayOpen := True;
+      Held := Transport;
+      Presence := TRendezvousPresence.Create('https://example.invalid',
+        '366193035', rrReceiver, '', Held, ASigner);
+      Retiring.Add(Presence);
+      Started := GetTickCount64;
+      while (InterlockedCompareExchange(Transport.OpenCount, 0, 0) = 0) and
+        (GetTickCount64 - Started < 2000) do Sleep(1);
+      Presence.Cancel;
+      CancelStarted := GetTickCount64;
+      Check(Retiring.Pending = 1, 'Pending connection lost its owner');
+      Check(GetTickCount64 - CancelStarted < 100,
+        'Shutdown polling blocked the UI thread');
+      Sleep(1600);
+      Check(Retiring.Pending = 1, 'Old timeout abandoned pending worker');
+      repeat Sleep(10);
+      until (Retiring.Pending = 0) or (GetTickCount64 - Started > 5000);
+      Check(Retiring.Pending = 0, 'Cancelled worker did not finish');
+      Check(Transport.Socket.Sent.Count = 0, 'Hello sent after cancelled open');
+      Check(Transport.Socket.Closed, 'Late socket was not aborted');
+      Check(Transport.OpenCount = 1, 'Cancelled presence reconnected');
+      Check(Transport.Cancelled = 1, 'Cancellation did not reach transport');
+    end;
+    Transport := TStandInTransport.Create;
+    Held := Transport;
+    Client := TRendezvousClient.Create('https://example.invalid', Held, ASigner);
+    try
+      Client.CancelReceive;
+      Check(not Client.OpenSession('366193035', rrReceiver, ''),
+        'Cancelled client opened a session');
+      Check(Transport.OpenCount = 0, 'Cancelled client started network work');
+    finally Client.Free; end;
+  finally Retiring.Free; end;
+  WriteLn('Cancel during pending open, repeated retirement and no late hello: OK');
+end;
+
+procedure CheckIdentityCleanup(ASigner: IRendezvousSigner);
+var Transport: TStandInTransport; Held: IRendezvousTransport;
+  Task: TRendezvousIdentityTask; Started: QWord; BeforeDestroyed: Integer;
+  CancelledRun: Boolean;
+begin
+  for CancelledRun := False to True do
+  begin
+    BeforeDestroyed := DestroyedTransports;
+    Transport := TStandInTransport.Create;
+    Held := Transport;
+    Transport.DelayPost := CancelledRun;
+    if CancelledRun then Transport.PostStatus := 403;
+    Task := TRendezvousIdentityTask.Create('https://example.invalid',
+      '366193035', Held, ASigner);
+    try
+      Started := GetTickCount64;
+      while (InterlockedCompareExchange(Transport.PostCount, 0, 0) = 0) and
+        (GetTickCount64 - Started < 2000) do Sleep(1);
+      if CancelledRun then Task.Cancel;
+      while not Task.Finished and (GetTickCount64 - Started < 5000) do Sleep(10);
+      Check(Task.Finished, 'Identity task did not finish');
+      Check(Transport.PostCount = 1, 'Cancelled identity started a fallback claim');
+    finally Task.WaitFor; Task.Free; end;
+    Held := nil;
+    Check(DestroyedTransports = BeforeDestroyed + 1,
+      'Identity early return retained its client/transport');
+  end;
+  WriteLn('Identity success/cancellation release clients and prevent fallback: OK');
+end;
+
 procedure Run(const ACryptoLibrary: string);
 var
   Client: TRendezvousClient;
@@ -218,6 +319,8 @@ begin
     CreateDeviceSigningKey(Crypto, Secret, Public_);
     SignerObject := TLetsAssistDeviceSigner.Create(Crypto, Secret);
     Signer := SignerObject;
+    CheckCancelledOpen(Signer);
+    CheckIdentityCleanup(Signer);
     CheckPresence(Signer, '', rpsConnecting, False);
     CheckPresence(Signer, '{"type":"registered","id":"366193035"}',
       rpsAttached, False);
@@ -402,6 +505,9 @@ begin
       Check(Transport.Socket.Closed, 'Closing the client left the socket open');
 
       Transport.RefuseSocket := True;
+      FreeAndNil(Client);
+      Client := TRendezvousClient.Create('https://example.invalid',
+        TransportInterface, Signer);
       Check(not Client.OpenSession('366193035', rrAssistant, ''),
         'A refused socket was reported as an open session');
       Check(Client.LastError <> '', 'A refused socket carried no reason');

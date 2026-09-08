@@ -52,6 +52,7 @@ type
     constructor Create(const ABaseUrl, APreferredId: string;
       ATransport: IRendezvousTransport; ASigner: IRendezvousSigner);
     destructor Destroy; override;
+    procedure Cancel;
     { The outcome so far. Safe to call from another thread at any time. }
     function Outcome(out AIdentity, AFailure: string):
       TRendezvousIdentityState;
@@ -98,6 +99,8 @@ var
 begin
   Client := nil;
   try
+  try
+    if Terminated then Exit;
     Client := TRendezvousClient.Create(FBaseUrl, FTransport, FSigner);
     { The locator this machine already holds is asked for first, because it is
       written on a note beside the screen and read out over the telephone. }
@@ -123,6 +126,7 @@ begin
             here does asking for a different one make sense. }
           ;
       end;
+    if Terminated then Exit;
     if Client.ClaimIdentity('') = icAssigned then
       Conclude(riAssigned, Client.Identity, '')
     else
@@ -131,7 +135,15 @@ begin
     on E: Exception do
       Conclude(riUnavailable, '', E.ClassName + ': ' + E.Message);
   end;
-  Client.Free;
+  finally
+    Client.Free;
+  end;
+end;
+
+procedure TRendezvousIdentityTask.Cancel;
+begin
+  Terminate;
+  FTransport.Cancel;
 end;
 
 function TRendezvousIdentityTask.Outcome(out AIdentity,
