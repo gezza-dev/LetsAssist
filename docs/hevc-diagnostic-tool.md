@@ -1,0 +1,57 @@
+# Standalone HEVC diagnostics, tool version 1
+
+Build with `powershell -NoProfile -ExecutionPolicy Bypass -File
+scripts/build-hevc-diagnostics.ps1`. Output: `artifacts/hevc-diagnostics`.
+The application, its version and its codec negotiation remain unchanged.
+
+Distribute only HevcProbe.exe, the two launch scripts, README.txt and Fixtures.
+Do not include Reports or developer test folders: reports contain machine and
+driver information. The probe needs Windows x64 and system Media Foundation;
+it does not ship an encoder/decoder implementation or require Lazarus on the peer.
+
+Run the CMD launcher on each computer. Each MFT/format is tested in a separate
+child process with a 45-second parent watchdog; timeout, abnormal exit and JSON
+parse failure are recorded. Collection continues after individual failures.
+No network session, screen capture, persistent configuration, installation or
+Windows service is created. Only synthetic NV12 frames are submitted to codecs.
+
+The tool reports enumeration metadata, activation, CPU-NV12 format acceptance,
+generic ICodecAPI control results, streaming output and drain completion.
+Decoder validation requires eight frames with the expected visible dimensions
+and four synthetic luma quadrants. Cropped coded surfaces (such as 1088 lines
+for a 1080-line visible image) are handled through Media Foundation apertures.
+Failure in this CPU-memory probe is not proof that a D3D11-only path cannot work.
+Hardware-MFT metadata is not a measurement of decoder GPU acceleration.
+
+The `.hevcprobe` fixture is a bounded private test container: 8-byte signature,
+little-endian width/height, sequence-header length/data, packet count and
+length-prefixed access-unit samples. The input parser bounds dimensions, file
+size and allocations. It is not an application wire format or a public HEVC file.
+Included fixtures were generated locally by the Intel HEVC MFT from synthetic
+gray quadrants at 1080p and 4K; no desktop content is included. Decoder testing
+must still validate them independently. B-frame bitstream conformance, forced
+keyframe response, sustained bitrate, D3D11 integration and interactive latency
+remain later evaluation steps. “Applied” reports API acceptance, not those proofs.
+
+## Validation on 8 September 2026
+
+- Native HEVC inventory on the assistant exposes two Intel MFT registration
+  entries with the same CLSID/hardware URL, not evidence of two physical engines.
+  Both entries produce eight samples and drain at 1080p and 4K. No HEVC decoder
+  is enumerated for the tested subtype; no HEVC package appears for this user.
+- Low-latency/B-frame properties and forced-keyframe API are accepted in these
+  probes. A bitrate change is advertised as supported before streaming but is
+  not applied by the probe during streaming; this requires further investigation.
+- A separately compiled H.264 control build exercises the same streaming,
+  fixture and decoder harness. Six encode/decode paths (Intel and software,
+  1080p/4K) reconstruct all eight test frames. These are harness checks, not
+  evidence of HEVC decoding on this machine. An additional DX12 encoder rejects
+  the CPU-format configuration and is reported as such.
+- A deliberately sleeping replacement child is terminated by the five-second
+  test watchdog and its failure report is retained. An invalid fixture signature
+  is rejected before codec activation.
+- No changes to the production application or its five runtime files.
+
+Evidence stays local under `artifacts/hevc-diagnostics`,
+`artifacts/hevc-harness-selftest` and `artifacts/hevc-watchdog-test`.
+Physical GEEKOM execution is pending.
