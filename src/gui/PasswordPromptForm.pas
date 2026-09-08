@@ -71,9 +71,13 @@ begin
 
   FPromptLabel := TLabel.Create(Self);
   FPromptLabel.Parent := Self;
+  FPromptLabel.AutoSize := False;
+  FPromptLabel.Alignment := taCenter;
   FPromptLabel.Left := 24;
   FPromptLabel.Top := 24;
   FPromptLabel.Width := ClientWidth - 48;
+  FPromptLabel.Height := 44;
+  FPromptLabel.Anchors := [akLeft, akTop, akRight];
   FPromptLabel.WordWrap := True;
   FPromptLabel.Caption := StrPasswordPromptForRemote;
 
