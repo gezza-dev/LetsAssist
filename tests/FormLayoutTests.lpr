@@ -249,7 +249,7 @@ var
   AutoAccept: TCheckBox;
   ReferenceEdit, PasswordEdit: TEdit;
   PreviousPPI, TargetPPI: Integer;
-  Field: TCenteredEditField;
+  Field, PromptField: TCenteredEditField;
   FontHeight, SelectedHeight, RowHeight, I: Integer;
 begin
   Application.Initialize;
@@ -471,24 +471,46 @@ begin
       in this codebase. }
     Host := TForm.CreateNew(nil);
     Host.Font.Height := -13;
-    ReferenceEdit := TEdit.Create(Host);
-    ReferenceEdit.Parent := Host;
-    ReferenceEdit.AutoSize := False;
-    ReferenceEdit.Height := SHELL_ENTRY_HEIGHT;
-    ReferenceEdit.Font.Height := SHELL_ENTRY_FONT_HEIGHT;
+    Field := TCenteredEditField.Create(Host);
+    Field.Parent := Host;
+    Field.Width := (SHELL_WIDTH - 64 - 32) div 2;
+    ReferenceEdit := Field.Edit;
     Realise(Host);
     Prompt := TPasswordPromptForm.CreateNew(Host);
     try
       Realise(Prompt);
       PasswordEdit := nil;
+      PromptField := nil;
       for I := 0 to Prompt.ControlCount - 1 do
-        if Prompt.Controls[I] is TEdit then
-          PasswordEdit := TEdit(Prompt.Controls[I]);
+        if Prompt.Controls[I] is TCenteredEditField then
+        begin
+          PromptField := TCenteredEditField(Prompt.Controls[I]);
+          PasswordEdit := PromptField.Edit;
+        end;
       Check(Assigned(PasswordEdit), 'Password field is missing');
       Check((PasswordEdit.Font.Height = ReferenceEdit.Font.Height) and
         (PasswordEdit.Height = ReferenceEdit.Height) and
         (Prompt.Font.Height = Host.Font.Height),
         'Password prompt does not match the main form font and entry size');
+      Check((PromptField.Width = Field.Width) and
+        (PromptField.Height = Field.Height), 'Password field outer size mismatch');
+      PasswordEdit.Text := 'abcdefgh';
+      PreviousPPI := 96;
+      for I := 1 to 2 do
+      begin
+        if I = 1 then TargetPPI := 144 else TargetPPI := 288;
+        Host.AutoAdjustLayout(lapAutoAdjustForDPI, PreviousPPI, TargetPPI,
+          Host.Width, MulDiv(Host.Width, TargetPPI, PreviousPPI));
+        Prompt.AutoAdjustLayout(lapAutoAdjustForDPI, PreviousPPI, TargetPPI,
+          Prompt.Width, MulDiv(Prompt.Width, TargetPPI, PreviousPPI));
+        PreviousPPI := TargetPPI;
+        Application.ProcessMessages;
+        Check((PromptField.Height = Field.Height) and
+          (PromptField.Width = Field.Width) and
+          (NativeTextHeight(PasswordEdit) = NativeTextHeight(Field.Edit)),
+          'Password dialog DPI metrics differ from home field');
+        CheckCenteredText(PromptField);
+      end;
       CheckWithin(Prompt, 'password prompt');
       Prompt.Hide;
     finally

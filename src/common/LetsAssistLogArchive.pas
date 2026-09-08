@@ -66,6 +66,7 @@ type
     function NextPacket(ATick: QWord): UTF8String;
     procedure RetryPacket(const Packet: UTF8String);
     function CloseReady: Boolean;
+    function DeliveredBytes: Int64;
     function SaveBundle(const ALocalSource, ADirectory: string;
       ALocalSize: Int64): string;
     property Active: Boolean read FActive;
@@ -79,10 +80,17 @@ type
 function ArchiveFileSize(const Path: string): Int64;
 function ArchiveHash(const Path: string; Count: Int64): string;
 function IsArchivePacket(const Packet: UTF8String): Boolean;
+function ArchiveDrainDeadline(NowTick, Started, LastProgress: QWord): QWord;
 
 implementation
 
 uses Windows, LetsAssistLogMerge;
+
+function ArchiveDrainDeadline(NowTick, Started, LastProgress: QWord): QWord;
+begin
+  Result := LastProgress + 5000;
+  if Result > Started + 30000 then Result := Started + 30000;
+end;
 
 const MOVEFILE_WRITE_THROUGH = $00000008;
 
@@ -543,6 +551,13 @@ end;
 function TLogArchive.CloseReady: Boolean;
 begin
   if FSender then Result := FFinalAck else Result := FPeerFinal and (FReply = '');
+end;
+
+function TLogArchive.DeliveredBytes: Int64;
+begin
+  if FSender then Result := FOffset
+  else if FPeerPath <> '' then Result := ArchiveFileSize(FPeerPath)
+  else Result := 0;
 end;
 
 procedure TLogArchive.RetryPacket(const Packet: UTF8String);

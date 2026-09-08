@@ -1276,6 +1276,9 @@ begin
       end;
     mtLogLines:
       begin
+        { An authenticated peer can still have diagnostic packets in flight
+          when local shutdown starts. Discard them without changing state. }
+        if (FState = ssDisconnecting) and (Length(FSessionKey) > 0) then Exit;
         { Only where a session is running, and only the log of the machine
           being assisted: an assisted machine has no business collecting the
           technician's. }

@@ -221,7 +221,11 @@ begin
       'Native local cursor presentation did not follow the remote shape');
     RemoteForm.ClearLocalCursorPresentation;
     RemoteForm.BeginSessionClose;
+    RemoteForm.Hide;
+    Windows.SetCursor(Windows.LoadCursor(0, IDC_HAND));
     RemoteForm.ClearLocalCursorPresentation;
+    Check(Windows.GetCursor = Windows.LoadCursor(0, IDC_HAND),
+      'Hidden viewer overwrote the cursor of another control');
     RemoteForm.SetRemoteCursorState(CursorState);
     Check(not RemoteForm.RemoteCursorOverlayVisible,
       'A late cursor report exposed the remote cursor during teardown');

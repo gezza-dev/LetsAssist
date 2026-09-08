@@ -6,6 +6,7 @@ interface
 
 uses
   Classes,
+  CenteredEditField,
   Controls,
   LetsAssistCrypto,
   LetsAssistStrings,
@@ -33,6 +34,7 @@ type
     FConfirmButton: TButton;
     FHintLabel: TLabel;
     FPasswordEdit: TEdit;
+    FPasswordField: TCenteredEditField;
     FPromptLabel: TLabel;
     procedure CancelClicked(ASender: TObject);
     procedure ConfirmClicked(ASender: TObject);
@@ -75,14 +77,11 @@ begin
   FPromptLabel.WordWrap := True;
   FPromptLabel.Caption := StrPasswordPromptForRemote;
 
-  FPasswordEdit := TEdit.Create(Self);
-  FPasswordEdit.Parent := Self;
-  FPasswordEdit.Left := 24;
-  FPasswordEdit.Top := 76;
-  FPasswordEdit.Width := ClientWidth - 48;
-  FPasswordEdit.Height := SHELL_ENTRY_HEIGHT;
-  FPasswordEdit.Font.Height := SHELL_ENTRY_FONT_HEIGHT;
-  FPasswordEdit.AutoSize := False;
+  FPasswordField := TCenteredEditField.Create(Self);
+  FPasswordField.Parent := Self;
+  FPasswordField.SetBounds(24, 76, (SHELL_WIDTH - 64 - 32) div 2,
+    SHELL_ENTRY_HEIGHT);
+  FPasswordEdit := FPasswordField.Edit;
   FPasswordEdit.PasswordChar := #0;
   { Centred, because what goes in here is eight characters read off another
     screen or over the telephone, not prose. }
@@ -126,6 +125,7 @@ begin
   ActiveControl := FPasswordEdit;
   PasswordChanged(nil);
   ApplyTheme(Self);
+  FPasswordEdit.Font.Color := THEME_PROMINENT;
 end;
 
 function TPasswordPromptForm.Password: string;

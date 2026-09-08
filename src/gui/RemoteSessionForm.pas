@@ -402,13 +402,23 @@ procedure TRemoteSessionForm.SetPreviewCursor(AHide: Boolean);
 var
   LocalCursor: TCursor;
   NativeCursor: HCURSOR;
+  PointerPosition: TPoint;
+  PointerWindow: HWND;
+  OverVideo: Boolean;
 begin
+  OverVideo := False;
+  if Visible and PanelVideo.HandleAllocated and GetCursorPos(PointerPosition) then
+  begin
+    PointerWindow := WindowFromPoint(PointerPosition);
+    OverVideo := (PointerWindow = PanelVideo.Handle) or
+      Windows.IsChild(PanelVideo.Handle, PointerWindow);
+  end;
   if AHide then
   begin
     ImageRemoteVideo.Cursor := crNone;
     PanelVideo.Cursor := crNone;
     Cursor := crNone;
-    Windows.SetCursor(0);
+    if OverVideo then Windows.SetCursor(0);
   end
   else
   begin
@@ -437,7 +447,7 @@ begin
     ImageRemoteVideo.Cursor := LocalCursor;
     PanelVideo.Cursor := LocalCursor;
     Cursor := LocalCursor;
-    Windows.SetCursor(NativeCursor);
+    if OverVideo then Windows.SetCursor(NativeCursor);
   end;
 end;
 

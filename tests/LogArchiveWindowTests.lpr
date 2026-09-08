@@ -9,6 +9,8 @@ function Run(Window: Integer; Lose: Boolean): QWord;
 var Sender, Receiver: TLogArchive; Queue: array of TQueued; Tick: QWord;
   I, N, Peak: Integer; P: UTF8String; DroppedData, DroppedAck: Boolean;
   BeforeAck: Int64;
+  LastProgress, DrainDeadline: QWord;
+  Delivered: Int64;
   procedure Schedule(const Packet: UTF8String; ToSender: Boolean);
   var Count: Integer;
   begin
@@ -32,7 +34,19 @@ begin
     for N := 1 to 2400 do
     begin
       Tick := N * 50; Sleep(1);
-      if Tick >= 3000 then Receiver.BeginClose(0);
+      if Tick = 3000 then
+      begin
+        Receiver.BeginClose(0);
+        LastProgress := Tick;
+        Delivered := Receiver.DeliveredBytes;
+      end;
+      if (Window = LOG_ARCHIVE_WINDOW) and (Tick >= 3000) then
+      begin
+        if Receiver.DeliveredBytes > Delivered then
+        begin Delivered := Receiver.DeliveredBytes; LastProgress := Tick; end;
+        DrainDeadline := ArchiveDrainDeadline(Tick, 3000, LastProgress);
+        Check(Tick < DrainDeadline, 'Progressing mobile archive exceeded drain budget');
+      end;
       I := 0;
       while I < Length(Queue) do
         if Queue[I].Due <= Tick then
@@ -77,6 +91,10 @@ end;
 var Baseline, Improved, Recovered: QWord;
 begin
   try
+    Check(ArchiveDrainDeadline(6000, 1000, 1000) = 6000,
+      'Stalled diagnostic drain must stop after five seconds');
+    Check(ArchiveDrainDeadline(29000, 1000, 29000) = 31000,
+      'Diagnostic progress must not extend past thirty seconds');
     CreateGUID(G); Root := IncludeTrailingPathDelimiter(GetTempDir) + 'LetsAssistWindow-' + GUIDToString(G) + DirectorySeparator;
     ForceDirectories(Root); Source := Root + 'source.log'; Local := Root + 'local.log';
     Data := StringOfChar('x', 96 * 1024);

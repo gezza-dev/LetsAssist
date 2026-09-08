@@ -888,6 +888,9 @@ begin
       'Receiver disconnect did not close the transport');
     Check(ClientObserver.State = ssDisconnecting,
       'Peer DISCONNECT did not start graceful shutdown');
+    ClientSession.TransportDataReceived(EncodeLogLines('late diagnostic packet'));
+    Check(ClientObserver.State = ssDisconnecting,
+      'Late authenticated diagnostics turned shutdown into failure');
     ServerSession.TransportStateChanged(tsIdle,
       'mock authenticated session closed');
     Check(ServerSession.AuthenticationFailureCount = 0,

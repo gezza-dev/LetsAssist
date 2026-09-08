@@ -259,6 +259,7 @@ type
     FLocalCursorPresentationLogged: Boolean;
     FPasswordClipboardClearTick: QWord;
     FPasswordClipboardSequence: Cardinal;
+    FPasswordClipboardText: UnicodeString;
     FProcessResourceSnapshot: TProcessResourceSnapshot;
     FProcessResourceSnapshotValid: Boolean;
     FCrypto: TOpaqueCryptoLibrary;
@@ -282,6 +283,8 @@ type
     FLogArchive: TLogArchive;
     FArchiveInbox: TStringList;
     FArchiveDeadline: QWord;
+    FArchiveDrainStarted, FArchiveLastProgress: QWord;
+    FArchiveDeliveredBytes: Int64;
     FArchiveTick: QWord;
     FCloseAfterArchive: Boolean;
     { When the next batch may go. A session's log must never be the thing
@@ -1506,7 +1509,7 @@ begin
   AttemptCompleted := False;
   try
     ShouldClear := ClearWindowsClipboardTextIfUnchanged(
-      UnicodeString(FTemporaryPassword), FPasswordClipboardSequence);
+      FPasswordClipboardText, FPasswordClipboardSequence);
     if ShouldClear then
       Log(llInfo, 'Copied temporary password cleared from the clipboard');
     AttemptCompleted := True;
@@ -1523,6 +1526,7 @@ begin
   begin
     FPasswordClipboardClearTick := 0;
     FPasswordClipboardSequence := 0;
+    FPasswordClipboardText := '';
   end;
 end;
 
@@ -1598,6 +1602,7 @@ begin
     if FDeviceId = '' then
       raise Exception.Create('Local device ID is not available');
     SetWindowsClipboardText(UnicodeString(FDeviceId));
+    FPasswordClipboardText := '';
     FPasswordClipboardClearTick := 0;
     FPasswordClipboardSequence := 0;
     Log(llInfo, 'Local device ID copied to the clipboard');
@@ -1614,6 +1619,7 @@ begin
       raise Exception.Create('Temporary password is not available');
     FPasswordClipboardSequence := SetWindowsClipboardText(
       UnicodeString(FTemporaryPassword));
+    FPasswordClipboardText := UnicodeString(FTemporaryPassword);
     FPasswordClipboardClearTick := GetTickCount64 +
       PASSWORD_CLIPBOARD_LIFETIME_MS;
     RecordSecurityEvent(saePasswordCopied);
@@ -3266,6 +3272,9 @@ begin
     Assigned(FSession) and (FSession.State = ssReady);
   if not Result or (FArchiveDeadline <> 0) then Exit;
   FArchiveDeadline := GetTickCount64 + 5000;
+  FArchiveDrainStarted := GetTickCount64;
+  FArchiveLastProgress := FArchiveDrainStarted;
+  FArchiveDeliveredBytes := FLogArchive.DeliveredBytes;
   FRemoteInputCapture := False;
   if Assigned(FRemoteSessionForm) then
   begin
@@ -3294,6 +3303,16 @@ begin
       for I := 0 to Batch.Count - 1 do FLogArchive.Receive(UTF8String(Batch[I]));
       if FLogArchive.RemoteClosing then BeginArchiveDisconnect;
       Tick := GetTickCount64;
+      if FArchiveDeadline <> 0 then
+      begin
+        if FLogArchive.DeliveredBytes > FArchiveDeliveredBytes then
+        begin
+          FArchiveDeliveredBytes := FLogArchive.DeliveredBytes;
+          FArchiveLastProgress := Tick;
+        end;
+        FArchiveDeadline := ArchiveDrainDeadline(Tick, FArchiveDrainStarted,
+          FArchiveLastProgress);
+      end;
       if (Tick >= FArchiveTick) and FSession.CanSendLogLines then
       begin
         FArchiveTick := Tick + 50;
@@ -5209,8 +5228,20 @@ begin
 end;
 
 procedure TLetsAssistMainForm.CopyBothClicked(ASender: TObject);
+var TextToCopy: UnicodeString;
 begin
-  ButtonCopyPasswordClick(ASender);
+  if (FDeviceId = '') or (FTemporaryPassword = '') then Exit;
+  try
+    TextToCopy := UnicodeString('ID: ' + FDeviceId + LineEnding +
+      'One-time password: ' + FTemporaryPassword);
+    FPasswordClipboardSequence := SetWindowsClipboardText(TextToCopy);
+    FPasswordClipboardText := TextToCopy;
+    FPasswordClipboardClearTick := GetTickCount64 + PASSWORD_CLIPBOARD_LIFETIME_MS;
+    RecordSecurityEvent(saePasswordCopied);
+    Log(llInfo, 'ID and one-time password copied; clipboard clears in 60 seconds if unchanged');
+  except
+    on E: Exception do Log(llError, 'ID and password could not be copied: ' + E.Message);
+  end;
 end;
 
 procedure TLetsAssistMainForm.UpdateShellStatus(const AText: string);
