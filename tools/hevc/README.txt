@@ -1,4 +1,4 @@
-LetsAssist - Diagnostica H.265/HEVC (strumento separato, versione 1)
+LetsAssist - Diagnostica H.265/HEVC (strumento separato, versione 2)
 
 1. Estrarre TUTTO lo ZIP in una cartella locale.
 2. Preferibilmente chiudere LetsAssist e altre applicazioni che usano la GPU.
@@ -18,6 +18,9 @@ La policy PowerShell viene impostata soltanto per il processo del launcher.
 Non e' necessario disattivare protezioni di Windows per usare il pacchetto.
 
 Interpretazione:
+- bitrate_before_types/configured/streaming: HRESULT esatti e valore letto
+  prima e dopo la richiesta. In streaming viene anche tentato SetValue diretto;
+  S_FALSE (0x00000001) non viene considerato un cambio applicato.
 - enumerato: Media Foundation espone quel codec;
 - activated/configured: il componente accetta attivazione e formato richiesto;
 - encoded_output_produced: sono stati prodotti dati compressi;

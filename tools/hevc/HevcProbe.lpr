@@ -1,7 +1,7 @@
 program HevcProbe;
 {$mode objfpc}{$H+}{$interfaces com}{$pointermath on}
 
-uses Classes, SysUtils, ActiveX, Windows, fpjson, MediaFoundationMinimal,
+uses Classes, SysUtils, Variants, ActiveX, Windows, fpjson, MediaFoundationMinimal,
   WindowsMediaFoundationCodecApi;
 
 const
@@ -42,6 +42,46 @@ begin
   Result := ''; P := nil;
   if A.GetAllocatedString(Key, P, N) >= 0 then
     try Result := UTF8Encode(UnicodeString(P)); finally CoTaskMemFree(P); end;
+end;
+
+procedure InspectBitrate(const T: IMFTransform; const Stage: string;
+  Requested: Cardinal);
+var Api: ICodecAPI; Detail: TJSONObject; Value: OleVariant; HR: HRESULT;
+  Supported: Boolean;
+  procedure ReadValue(const Name: string);
+  begin
+    Value := Unassigned;
+    HR := Api.GetValue(@CODECAPI_AVEncCommonMeanBitRate,@TVarData(Value));
+    Detail.Add(Name+'_hresult',Format('0x%.8x',[Cardinal(HR)]));
+    if HR = S_OK then
+    begin
+      Detail.Add(Name+'_variant_type',Integer(VarType(Value)));
+      if VarType(Value)=varLongWord then
+        Detail.Add(Name+'_bps',Int64(TVarData(Value).VLongWord));
+    end;
+  end;
+begin
+  Detail := TJSONObject.Create; Report.Add('bitrate_'+Stage,Detail);
+  HR := T.QueryInterface(ICodecAPI,Api);
+  Detail.Add('query_interface_hresult',Format('0x%.8x',[Cardinal(HR)]));
+  if HR <> S_OK then Exit;
+  HR := Api.IsSupported(@CODECAPI_AVEncCommonMeanBitRate);
+  Supported := HR=S_OK;
+  Detail.Add('supported_hresult',Format('0x%.8x',[Cardinal(HR)]));
+  Detail.Add('modifiable_hresult',Format('0x%.8x',[
+    Cardinal(Api.IsModifiable(@CODECAPI_AVEncCommonMeanBitRate))]));
+  ReadValue('before');
+  if (Requested<>0) and Supported then
+  begin
+    Detail.Add('requested_bps',Int64(Requested));
+    Value := Unassigned;
+    TVarData(Value).VType := varLongWord;
+    TVarData(Value).VLongWord := Requested;
+    // IsModifiable is recorded, but this isolated probe also tries SetValue.
+    HR := Api.SetValue(@CODECAPI_AVEncCommonMeanBitRate,@TVarData(Value));
+    Detail.Add('set_hresult',Format('0x%.8x',[Cardinal(HR)]));
+    ReadValue('after');
+  end;
 end;
 
 function Metadata(A: IMFActivate; Index: Integer): TJSONObject;
@@ -323,6 +363,7 @@ begin
       Report.Add('b_frames_bitstream_verified',False);
       Report.Add('force_keyframe_supported',SupportsH264ForcedKeyFrame(T));
       Report.Add('bitrate_change_supported',SupportsH264MeanBitRate(T));
+      InspectBitrate(T,'before_types',0);
       MT := MediaType(HEVC,W,H); Check(MT.SetUINT32(MF_MT_AVG_BITRATE,2000000),'bitrate');
       Check(MT.SetUINT32(VideoProfile,ProbeProfile),'profile');
       Check(T.SetOutputType(0,MT,0),'HEVC encoder output');
@@ -338,6 +379,7 @@ begin
       Check(T.SetInputType(0,MT,0),'HEVC decoder input'); DecoderOutput(T);
     end;
     Report.Add('configured',True);
+    if Encode then InspectBitrate(T,'configured',0);
     Check(T.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,0),'begin streaming');
     Check(T.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM,0),'start stream');
     Started := GetTickCount64; Deadline := Started+15000;
@@ -352,6 +394,7 @@ begin
           ControlsChanged := True;
           Report.Add('force_keyframe_applied',TryForceH264KeyFrame(T));
           Report.Add('bitrate_change_applied',TrySetH264MeanBitRate(T,3000000));
+          InspectBitrate(T,'streaming',3000000);
         end;
         S := Sample(Input[I],I); HR := T.ProcessInput(0,S,0); S := nil;
         if not IsMediaFoundationResult(HR,MF_E_NOTACCEPTING_VALUE) then
@@ -399,7 +442,7 @@ begin
   SetTextCodePage(Output,CP_UTF8);
   Report := TJSONObject.Create; ExitStatus := 0; StartedCOM := False; StartedMF := False;
   try
-    Report.Add('tool','LetsAssist HEVC probe 1');
+    Report.Add('tool','LetsAssist HEVC probe 2');
 {$IFDEF HEVC_PROBE_H264_SELFTEST}
     Report.Add('selftest','H.264 harness test only; not evidence of HEVC support');
 {$ENDIF}

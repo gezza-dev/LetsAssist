@@ -54,4 +54,26 @@ remain later evaluation steps. “Applied” reports API acceptance, not those p
 
 Evidence stays local under `artifacts/hevc-diagnostics`,
 `artifacts/hevc-harness-selftest` and `artifacts/hevc-watchdog-test`.
-Physical GEEKOM execution is pending.
+GEEKOM execution passed all four Intel encode probes and all six decoder probes
+(48 decoded frames), including both bundled assistant-generated streams.
+The extension encoder timed out at both resolutions; the DX12 encoder rejected
+the CPU-memory output configuration with 0x80041000.
+
+## Probe version 2: bitrate diagnostics
+
+Records ICodecAPI QueryInterface, IsSupported, IsModifiable and GetValue HRESULTs
+before media types, after configuration and during streaming. The existing helper
+result remains separate. A supported property is also tested with direct SetValue
+to 3 Mbps during streaming, followed by readback, even if IsModifiable says false.
+This experiment is confined to the standalone tool.
+
+On the assistant, all four Intel encode probes still produce eight packets and
+drain. Before streaming, IsModifiable returns S_OK; during streaming it returns
+S_FALSE (0x00000001), as does direct SetValue. Readback stays at zero. This does
+not establish actual output bitrate or rule out other initialization/rate-control
+configurations. The eight static frames cannot measure sustained rate adaptation.
+Repeat version 2 on GEEKOM before generalizing to its older driver.
+
+Assistant HEVC extension installation through the official Microsoft Store
+product 9NMZLZ57R3T7 failed with 0x803f8001. Decoder verification on this machine
+remains pending user resolution of Store installation/licensing.
