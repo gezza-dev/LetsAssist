@@ -20,10 +20,12 @@ if(-not(Test-Path "$vpl/.git")){
     if($LASTEXITCODE -ne 0){throw 'VPL header checkout failed'}
 }
 if((git -C $vpl rev-parse HEAD) -ne $vplRevision){throw 'Unexpected VPL header revision'}
-$output=Join-Path $root 'artifacts/ffmpeg-diagnostics'
+& "$PSScriptRoot/build-ffmpeg-qsv-experiment.ps1"
+$output=Join-Path $root 'artifacts/ffmpeg-diagnostics-v2'
 New-Item -ItemType Directory -Force $output | Out-Null
 & g++ -std=c++17 -O2 -static "-I$base/include" "-I$vpl/api/vpl" "$root/tools/hevc/FFmpegProbe.cpp" "-L$base/lib" -lavcodec -lavutil -o "$output/FFmpegProbe.exe"
 if($LASTEXITCODE -ne 0){throw 'FFmpeg diagnostic compilation failed'}
+Copy-Item "$output/FFmpegProbe.exe" "$output/experiment/FFmpegProbe.exe"
 Copy-Item "$base/bin/avcodec-62.dll","$base/bin/avutil-60.dll","$base/bin/swresample-6.dll" $output
 Copy-Item "$base/LICENSE.txt" "$output/FFmpeg-LICENSE.txt"
 if(-not(Test-Path "$vendor/COPYING.GPLv3")){Invoke-WebRequest 'https://raw.githubusercontent.com/FFmpeg/FFmpeg/7ba069f4f1/COPYING.GPLv3' -OutFile "$vendor/COPYING.GPLv3"}
@@ -47,9 +49,17 @@ The separate diagnostic source FFmpegProbe.cpp is included.
 Build command: g++ -std=c++17 -O2 -static -I<ffmpeg>/include -I<libvpl>/api/vpl FFmpegProbe.cpp -L<ffmpeg>/lib -lavcodec -lavutil -o FFmpegProbe.exe
 Intel headers (QSV public frame-pool structure only): https://github.com/intel/libvpl/tree/$vplRevision
 No Intel SDK DLL or RustDesk source is bundled.
+The experiment subfolder is a separate minimal patched FFmpeg build. See its
+BUILD-NOTES.txt, source patch, build recipes and LGPL 2.1 license. It depends on
+the system Intel VPL dispatcher and is not substituted for the BtbN libraries.
 "@ | Set-Content "$output/THIRD-PARTY.txt" -Encoding UTF8
 $files=@('FFmpegProbe.exe','avcodec-62.dll','avutil-60.dll','swresample-6.dll','Run-FFmpeg-Diagnostics.ps1','Run-FFmpeg-Diagnostics.cmd','README.txt','THIRD-PARTY.txt','FFmpeg-LICENSE.txt','GPLv3.txt','LetsAssist-LICENSE.txt','Intel-VPL-LICENSE.txt','FFmpegProbe.cpp')
+$files+=@('experiment/FFmpegProbe.exe','experiment/avcodec-62.dll','experiment/avutil-60.dll','experiment/FFmpeg-LICENSE.txt','experiment/BUILD-NOTES.txt','experiment/qsv-diagnostic-output-buffer.patch','experiment/build-ffmpeg-qsv-experiment.ps1','experiment/configure-ffmpeg-qsv-experiment.sh')
 $files|ForEach-Object {[ordered]@{name=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $output $_)).Hash}}|ConvertTo-Json|Set-Content "$output/package-manifest.json" -Encoding UTF8
 $files+='package-manifest.json'
-Compress-Archive -LiteralPath @($files|ForEach-Object {Join-Path $output $_}) -DestinationPath "$root/artifacts/LetsAssist-FFmpeg-Diagnostics-v1.zip" -Force
-Write-Host "Package: $root/artifacts/LetsAssist-FFmpeg-Diagnostics-v1.zip"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zipPath=Join-Path $root 'artifacts/LetsAssist-FFmpeg-Diagnostics-v2.zip'
+$zipStream=[IO.File]::Open($zipPath,[IO.FileMode]::Create)
+$zip=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create)
+try{foreach($file in $files){$null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $output $file),$file)}}finally{$zip.Dispose();$zipStream.Dispose()}
+Write-Host "Package: $root/artifacts/LetsAssist-FFmpeg-Diagnostics-v2.zip"

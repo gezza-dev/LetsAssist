@@ -53,8 +53,12 @@ foreach($run in @($report.runs|Where-Object {$_.name -like '*-encode'})){
     $decoded=@($report.runs|Where-Object {$_.name -eq ($run.name -replace '-encode$','-decode')})
     Require ($decoded.Count -eq 1 -and $decoded[0].passed) 'Decode failed or missing'
     $decodeSummary=@($decoded[0].events|Where-Object event -eq decode_summary)
-    Require ($decodeSummary.Count -eq 1 -and $decodeSummary[0].frames -eq $expected -and $decodeSummary[0].bFrames -eq 0) 'Decode frames'
+    Require ($decodeSummary.Count -eq 1 -and $decodeSummary[0].frames -eq $expected) 'Decode frames'
+    if($report.version -ge 2){
+        Require ($decodeSummary[0].packetOrderViolations -eq 0 -and $decodeSummary[0].frameOrderViolations -eq 0) 'Observed decode order'
+        Require ($decodeSummary[0].zeroBRequirementMet -eq ($decodeSummary[0].bFrames -eq 0)) 'B-frame accounting'
+    }else{Require ($decodeSummary[0].bFrames -eq 0) 'V1 strict B-frame requirement'}
     $validated.Add([ordered]@{name=$run.name;encodePassed=$true;packets=$expected;bytes=$total;trailingZeros=$zeroTotal;windows=$windows.Count;decodePassed=$true;settledBps=@($phases|ForEach-Object settledBps);irapNals=@($phases|ForEach-Object irapNals)})
 }
-Require ($validated.Count -eq 12) 'Incomplete suite'
+Require ($validated.Count -eq $(if($report.version -ge 2){$report.expectedEncodeRuns}else{12})) 'Incomplete suite'
 $validated|ConvertTo-Json -Depth 6

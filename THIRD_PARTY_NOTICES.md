@@ -13,6 +13,11 @@
   the public QSV frame-pool structure; their license accompanies the diagnostic.
 - No FFmpeg libraries are added to the LetsAssist application distribution by
   this diagnostic work.
+- Diagnostic v2 additionally includes a separate minimal FFmpeg build from the
+  same upstream revision, under LGPL 2.1 or later. Its source patch and build
+  recipes accompany the package in `experiment/`. The patch adds a diagnostic
+  output-allocation option and reports native synchronization/reset results.
+  This build uses the system Intel VPL dispatcher and does not distribute it.
 
 LetsAssist has no final project license yet. The following notices apply only to third-party
 dependencies used by the application and isolated crypto prototype.

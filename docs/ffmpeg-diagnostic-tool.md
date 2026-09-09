@@ -1,5 +1,9 @@
 # Diagnostica FFmpeg/QSV v1
 
+La versione corrente è descritta in [Diagnostica v2](ffmpeg-diagnostic-v2.md).
+Questo documento conserva configurazione e risultati della v1; lo script di
+build ora produce il pacchetto v2.
+
 ## Scopo e decisione architetturale
 
 Il 9 settembre 2026 si valuta FFmpeg/libavcodec come livello codec comune per
