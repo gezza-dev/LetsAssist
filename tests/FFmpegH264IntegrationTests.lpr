@@ -1,7 +1,7 @@
 program FFmpegH264IntegrationTests;
 {$mode objfpc}{$H+}
 {$interfaces com}
-uses SysUtils, LetsAssistLog, D3D11DxgiMinimal, LetsAssistCaptureIntf, LetsAssistVideoEncoderIntf,
+uses SysUtils, Windows, Dynlibs, LetsAssistLog, D3D11DxgiMinimal, LetsAssistCaptureIntf, LetsAssistVideoEncoderIntf,
   LetsAssistVideoDecoderIntf, LetsAssistFFmpegH264Encoder,
   LetsAssistLatestFrameVideoEncoder, LetsAssistFallbackVideoEncoder, WindowsMediaFoundationH264Encoder,
   WindowsMediaFoundationH264Decoder, WindowsH264Bitstream;
@@ -220,6 +220,101 @@ begin
   PS.Decoder:=nil;PS.Frames:=nil;Sink:=nil;FrameSink:=nil;E:=nil;
   WriteLn('PASS missing optional DLL falls back to existing software encoder');
 end;
+procedure NativeTimestampGuards;
+type TOpen = function(W,H,FN,FD,Rate: Cardinal; out Handle: Pointer; Error: PAnsiChar; Capacity: Cardinal): LongInt; cdecl;
+     TSend = function(Handle: Pointer; Pixels: PByte; Bytes: QWord; Stride: Cardinal; Pts: Int64; Key: Cardinal): LongInt; cdecl;
+     TClose = procedure(Handle: Pointer); cdecl;
+     TError = function(Handle: Pointer): PAnsiChar; cdecl;
+     TDrain = function(Handle: Pointer): LongInt; cdecl;
+var Lib: TLibHandle; Handle: Pointer; Open: TOpen; Send: TSend; Close: TClose;
+    ErrorText: TError; Drain: TDrain; Error: array[0..511] of AnsiChar; Pixels: TBytes;
+begin
+  Lib:=Windows.LoadLibraryExW(PWideChar(UnicodeString(ExtractFilePath(ParamStr(0))+
+    'ffmpeg\letsassist_ffmpeg.dll')),0,$00000100 or $00001000);
+  Require(Lib<>NilHandle,'Native guard bridge load');Handle:=nil;
+  try
+    Pointer(Open):=GetProcedureAddress(Lib,'la_ffmpeg_open');Pointer(Send):=GetProcedureAddress(Lib,'la_ffmpeg_send');
+    Pointer(Close):=GetProcedureAddress(Lib,'la_ffmpeg_close');Pointer(ErrorText):=GetProcedureAddress(Lib,'la_ffmpeg_error');
+    Pointer(Drain):=GetProcedureAddress(Lib,'la_ffmpeg_drain');
+    Require(Assigned(Open) and Assigned(Send) and Assigned(Close) and Assigned(ErrorText) and Assigned(Drain),'Native symbols');
+    SetLength(Pixels,640*360*4);FillChar(Pixels[0],Length(Pixels),100);
+    Require(Open(640,360,30,1,2000000,Handle,@Error[0],SizeOf(Error))=0,'Native guard open');
+    Require(Send(Handle,@Pixels[0],Length(Pixels),2560,1000,1)=0,'Native first input');
+    Require(Send(Handle,@Pixels[0],Length(Pixels),2560,1000,0)=-1,'Native duplicate guard removed');
+    Require(Pos('Non-increasing timestamp: pts=1000 last_pts=1000',string(ErrorText(Handle)))>0,'Native duplicate diagnostic');
+    Require(Send(Handle,@Pixels[0],Length(Pixels),2560,999,0)=-1,'Native backwards guard removed');
+    Require(Pos('pts=999 last_pts=1000',string(ErrorText(Handle)))>0,'Native backwards diagnostic');
+    Require(Send(Handle,@Pixels[0],Length(Pixels),2560,-1,0)=-1,'Native negative guard removed');
+    Require(Pos('Negative timestamp',string(ErrorText(Handle)))>0,'Native negative diagnostic');
+    Require(Send(Handle,@Pixels[0],Length(Pixels),2560,1001,2)=-1,'Native key guard removed');
+    Require(Pos('Invalid keyframe flag',string(ErrorText(Handle)))>0,'Native key diagnostic');
+    Close(Handle);Handle:=nil;
+    Require(Open(640,360,30,1,2000000,Handle,@Error[0],SizeOf(Error))=0,'Native drain guard open');
+    Require(Drain(Handle)=0,'Native empty drain');
+    Require(Send(Handle,@Pixels[0],Length(Pixels),2560,1000,0)=-1,'Native drain guard removed');
+    Require(Pos('Encoder is draining',string(ErrorText(Handle)))>0,'Native draining diagnostic');
+  finally if Handle<>nil then Close(Handle);UnloadLibrary(Lib);end;
+  WriteLn('PASS native timestamp/key/state guards remain strict and report exact input/last PTS');
+end;
+procedure TimestampSequence(GPU, Direct: Boolean);
+const Raw: array[0..11] of QWord=(1000,1000,999,1033,1033,91000,91000,90999,91033,91066,91099,91132);
+      Expected: array[0..11] of QWord=(1000,1001,1002,1033,1034,91000,91001,91002,91033,91066,91099,91132);
+var E: TFFmpegH264Encoder; Encoder: IVideoEncoder; F: TCaptureFrame;
+    PS: TPackets; Sink: IEncodedVideoPacketSink; FS: TFrames; Frames: IDecodedVideoFrameSink;
+    Surface: TTestGpuSurface; Desc: TD3D11Texture2DDesc; Feature: TD3DFeatureLevel;
+    Guard: ID3D10Multithread; I, Cycle: Integer; Requested,Accepted,Limit: Cardinal;
+    Initial: record Data: Pointer; Pitch, SlicePitch: Cardinal; end;
+    Logger: TConsoleLogger; C: TVideoEncoderConfiguration; InvalidRejected: Boolean;
+begin
+  Logger:=TConsoleLogger.Create;E:=TFFmpegH264Encoder.Create('',Logger,Direct);Encoder:=E;
+  F:=Default(TCaptureFrame);F.Width:=640;F.Height:=360;F.Stride:=2560;
+  SetLength(F.Pixels,F.Stride*F.Height);FillChar(F.Pixels[0],Length(F.Pixels),100);
+  if GPU then begin
+    Surface:=TTestGpuSurface.Create;F.Surface:=Surface;
+    Require(D3D11CreateDevice(nil,D3D_DRIVER_TYPE_HARDWARE,0,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+      nil,0,D3D11_SDK_VERSION,Surface.Device,Feature,Surface.Context)>=0,'Timestamp GPU device');
+    Require(Supports(Surface.Device,ID3D10Multithread,Guard),'Timestamp multithread interface');
+    Guard.SetMultithreadProtected(True);
+    Desc:=Default(TD3D11Texture2DDesc);Desc.Width:=640;Desc.Height:=360;
+    Desc.MipLevels:=1;Desc.ArraySize:=1;Desc.SampleDesc.Count:=1;
+    Desc.Format:=DXGI_FORMAT_B8G8R8A8_UNORM;Desc.Usage:=D3D11_USAGE_DEFAULT;
+    Desc.BindFlags:=D3D11_BIND_RENDER_TARGET or D3D11_BIND_SHADER_RESOURCE;
+    Initial.Data:=@F.Pixels[0];Initial.Pitch:=F.Stride;Initial.SlicePitch:=0;
+    Require(Surface.Device.CreateTexture2D(Desc,@Initial,Surface.Texture)>=0,'Timestamp texture');
+    F.Pixels:=nil;
+  end;
+  C:=DefaultH264EncoderConfiguration(640,360,30,2000000);
+  for Cycle:=1 to 2 do begin
+    Encoder.Configure(C);FS:=TFrames.Create;Frames:=FS;
+    PS:=TPackets.Create;Sink:=PS;PS.Frames:=Frames;
+    PS.Decoder:=TWindowsMediaFoundationH264Decoder.Create(False);PS.Decoder.Configure(C);
+    SetLength(PS.Expected,Length(Expected));for I:=0 to High(Expected) do PS.Expected[I]:=Expected[I];
+    for I:=0 to High(Raw) do begin
+      if I=3 then begin
+        F.TimestampMilliseconds:=QWord(High(Int64))+1;InvalidRejected:=False;
+        try Encoder.EncodeFrame(F,Sink);except on EVideoEncoder do InvalidRejected:=True;end;
+        Require(InvalidRejected,'Out-of-range timestamp accepted');
+      end;
+      if I=4 then Require(E.SetTargetBitrate(1000000),'Timestamp test bitrate decrease');
+      if I=8 then Require(E.SetTargetBitrate(3000000),'Timestamp test bitrate increase');
+      if I=6 then Require(E.RequestKeyFrame,'Keyframe on repeated timestamp');
+      F.TimestampMilliseconds:=Raw[I];Encoder.EncodeFrame(F,Sink);
+      Require(F.TimestampMilliseconds=Raw[I],'Capture timestamp was mutated');
+    end;
+    Encoder.Drain(Sink);PS.Decoder.Drain(Frames);
+    E.NativeState(Requested,Accepted,Limit);
+    Require((Requested=3000000) and (Accepted=Requested) and (Limit=32),'Timestamp test bitrate lost');
+    Require((PS.Count=12) and (FS.Count=12) and (PS.Keys=2),'Timestamp frame/key accounting');
+    Require(E.InputStatistics.Frames=12,'Timestamp adjustment inserted frames');
+    Require(E.InputStatistics.TimestampAdjustments=5,'Timestamp correction count/reset');
+    Require((E.InputStatistics.LastCaptureTimestamp=Raw[11]) and
+      (E.InputStatistics.LastCodecTimestamp=Expected[11]),'Timestamp counters');
+    if Direct then Require(E.InputStatistics.ReadbackBytes=0,'Timestamp sequence left direct GPU');
+    Encoder.Reset;PS.Decoder:=nil;PS.Frames:=nil;Sink:=nil;Frames:=nil;
+  end;
+  Encoder:=nil;Logger.Free;
+  WriteLn('PASS duplicate/backward timestamps, idle gap, key/rate, reset: GPU=',GPU,' direct=',Direct);
+end;
 procedure DeviceChangeFallback;
 var Primary, Compatibility: TFFmpegH264Encoder; Combined: TFallbackVideoEncoder;
     E: IVideoEncoder; F: TCaptureFrame; C: TVideoEncoderConfiguration;
@@ -322,6 +417,9 @@ begin
 end;
 begin
   try
+    NativeTimestampGuards;
+    TimestampSequence(True,True);TimestampSequence(True,False);TimestampSequence(False,False);
+    if ParamStr(1)='--timestamp-only' then Halt(0);
     RunCase(1920,1080,True,False,True);RunCase(3840,2160,True,False,True);RunCase(1918,1078,True,False,True);
     DeviceChangeFallback;WorkerLifecycle;
     if ParamStr(1)='--direct-only' then Halt(0);

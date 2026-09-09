@@ -80,6 +80,20 @@ struct Timer {
     explicit Timer(uint64_t &value):total(value),started(now_us()) {}
     ~Timer(){total+=now_us()-started;}
 };
+void validate_submission(Encoder *e,int64_t pts,uint32_t key) {
+    const char *reason=nullptr;
+    if(e->draining)reason="Encoder is draining";
+    else if(pts<0)reason="Negative timestamp";
+    else if(pts<=e->last_pts)reason="Non-increasing timestamp";
+    else if(key>1)reason="Invalid keyframe flag";
+    if(reason) {
+        char detail[256];
+        snprintf(detail,sizeof(detail),"%s: pts=%lld last_pts=%lld key=%u draining=%u frames=%llu gpu=%u",
+            reason,(long long)pts,(long long)e->last_pts,key,unsigned(e->draining),
+            (unsigned long long)e->frames,unsigned(e->d3d_frames!=nullptr));
+        throw std::runtime_error(detail);
+    }
+}
 int submit(Encoder *e,int64_t pts,uint32_t key) {
     e->frame->pts=pts;e->frame->pict_type=key?AV_PICTURE_TYPE_I:AV_PICTURE_TYPE_NONE;
     e->frame->flags=key?AV_FRAME_FLAG_KEY:0;
@@ -206,8 +220,9 @@ int la_ffmpeg_open_d3d11(void *device,uint32_t w,uint32_t h,uint32_t fn,uint32_t
 int la_ffmpeg_send_d3d11(void *handle,void *texture,int64_t pts,uint32_t key) {
     auto *e=static_cast<Encoder*>(handle);
     return protect(e,[&]{
-        if(!e->d3d_frames || !texture || e->draining || pts<0 || pts<=e->last_pts || key>1)
-            throw std::runtime_error("Invalid GPU frame, timestamp or state");
+        validate_submission(e,pts,key);
+        if(!e->d3d_frames)throw std::runtime_error("GPU frame supplied to a memory-input encoder");
+        if(!texture)throw std::runtime_error("GPU input texture is missing");
         auto *src=(ID3D11Texture2D*)texture;
         D3D11_TEXTURE2D_DESC desc;src->GetDesc(&desc);
         auto *dc=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)e->d3d_device->data)->hwctx;
@@ -239,8 +254,9 @@ int la_ffmpeg_send(void *handle,const uint8_t *bgra,uint64_t bytes,uint32_t stri
                    int64_t pts,uint32_t key) {
     auto *e=static_cast<Encoder*>(handle);
     return protect(e,[&]{
-        if(e->d3d_frames || e->draining || !bgra || stride<uint32_t(e->codec->width)*4 ||
-           uint64_t(stride)*e->codec->height>bytes || pts<0 || pts<=e->last_pts || key>1)
+        validate_submission(e,pts,key);
+        if(e->d3d_frames || !bgra || stride<uint32_t(e->codec->width)*4 ||
+           uint64_t(stride)*e->codec->height>bytes)
             throw std::runtime_error("Invalid frame, timestamp or encoder state");
         {
             Timer timer(e->prepare_us);
@@ -254,9 +270,10 @@ int la_ffmpeg_send_nv12(void *handle,const uint8_t *nv12,uint64_t bytes,uint32_t
                         int64_t pts,uint32_t key) {
     auto *e=static_cast<Encoder*>(handle);
     return protect(e,[&]{
+        validate_submission(e,pts,key);
         const uint64_t height=e->codec->height;
-        if(e->d3d_frames || e->draining || !nv12 || stride<uint32_t(e->codec->width) ||
-           uint64_t(stride)*(height+height/2)>bytes || pts<0 || pts<=e->last_pts || key>1)
+        if(e->d3d_frames || !nv12 || stride<uint32_t(e->codec->width) ||
+           uint64_t(stride)*(height+height/2)>bytes)
             throw std::runtime_error("Invalid NV12 frame, timestamp or encoder state");
         {
             Timer timer(e->prepare_us);

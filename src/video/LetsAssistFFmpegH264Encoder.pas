@@ -10,6 +10,7 @@ uses SysUtils, Math, Dynlibs, LetsAssistLog, LetsAssistNv12Preparation, LetsAssi
 type
   TFFmpegInputStatistics = record
     Frames, GpuFrames, CpuFrames, GpuFallbacks, ReadbackBytes: QWord;
+    TimestampAdjustments, LastCaptureTimestamp, LastCodecTimestamp: QWord;
     OpenUs, GpuSetupUs, GpuSubmitUs, GpuReadbackUs, CpuMaterializeUs: QWord;
     NativeFrames, BridgePrepareUs, CodecSendUs, CodecReceiveUs: QWord;
   end;
@@ -50,6 +51,7 @@ type
     FMetrics: TMetrics;
     FLock: TRTLCriticalSection;
     FDirectGpu: Boolean;
+    FLastCodecTimestamp: Int64;
     FOpenGpu: TOpenGpu; FSendGpu: TSendGpu;
     FOpen: TOpen; FClose: TClose; FSend: TSend; FReceive: TReceive;
     FRate: TRate; FDrain: TDrain; FState: TState; FError: TError;
@@ -218,10 +220,11 @@ procedure TFFmpegH264Encoder.EncodeFrame(const Frame: TCaptureFrame;
 var CPU: TCaptureFrame; Rate, Key, Stride: Cardinal; Status: LongInt;
     NV12: TBytes; IsNv12: Boolean; Send: TSend; Pixels: PByte; Bytes: QWord;
     Times: TNv12PreparationTimes; Started: QWord; GpuSurface: INv12GpuSurface;
+    CodecTimestamp: Int64;
   function SendInput: LongInt;
   begin
-    if FDirectGpu then Result:=FSendGpu(FHandle,GpuSurface.NativeTexture,Frame.TimestampMilliseconds,Key)
-    else Result:=Send(FHandle,Pixels,Bytes,Stride,Frame.TimestampMilliseconds,Key);
+    if FDirectGpu then Result:=FSendGpu(FHandle,GpuSurface.NativeTexture,CodecTimestamp,Key)
+    else Result:=Send(FHandle,Pixels,Bytes,Stride,CodecTimestamp,Key);
   end;
 begin
   if Sink = nil then raise EVideoEncoder.Create('FFmpeg packet sink is required');
@@ -229,6 +232,16 @@ begin
     (Frame.PixelFormat <> cpfBgra32) or
     (Frame.TimestampMilliseconds > QWord(High(Int64))) then
     raise EVideoEncoder.Create('Invalid FFmpeg capture frame');
+  { Capture/recovery callbacks can share a millisecond or arrive out of order.
+    Preserve their capture metadata, but give the codec a monotonic media PTS.
+    Commit only on accepted input, so EAGAIN retries reuse exactly the same PTS. }
+  CodecTimestamp:=Int64(Frame.TimestampMilliseconds);
+  if CodecTimestamp<=FLastCodecTimestamp then begin
+    if FLastCodecTimestamp=High(Int64) then
+      raise EVideoEncoder.CreateFmt('FFmpeg timestamp range exhausted: capture=%d last_codec=%d',
+        [Frame.TimestampMilliseconds,FLastCodecTimestamp]);
+    CodecTimestamp:=FLastCodecTimestamp+1;
+  end;
   try
   IsNv12 := False;
   if FDirectGpu then
@@ -309,6 +322,17 @@ begin
   end;
   Check(Status);
   if Status <> 0 then raise EVideoEncoder.Create('FFmpeg made no input progress');
+  FLastCodecTimestamp:=CodecTimestamp;
+  FInputStatistics.LastCaptureTimestamp:=Frame.TimestampMilliseconds;
+  FInputStatistics.LastCodecTimestamp:=QWord(CodecTimestamp);
+  if QWord(CodecTimestamp)<>Frame.TimestampMilliseconds then begin
+    Inc(FInputStatistics.TimestampAdjustments);
+    if (FLogger<>nil) and ((FInputStatistics.TimestampAdjustments<=8) or
+      (FInputStatistics.TimestampAdjustments mod 100=0)) then
+      try FLogger.Log(llInfo,Format('FFmpeg timestamp adjusted: capture=%d codec=%d delta=%d ms, count=%d, direct GPU %s',
+        [Frame.TimestampMilliseconds,CodecTimestamp,QWord(CodecTimestamp)-Frame.TimestampMilliseconds,
+         FInputStatistics.TimestampAdjustments,BoolToStr(FDirectGpu,True)]));except end;
+  end;
   Inc(FInputStatistics.Frames);
   if IsNv12 then Inc(FInputStatistics.GpuFrames) else Inc(FInputStatistics.CpuFrames);
   LogState;
@@ -342,6 +366,7 @@ begin
     try LogPerformance(True); except end;
     FClose(FHandle); FHandle := nil;
   end;
+  FLastCodecTimestamp:=-1;
   FPreparation := nil; FGpuDisabled := False; FLastPerformanceLog := 0;
   FInputStatistics := Default(TFFmpegInputStatistics);
   EnterCriticalSection(FLock);
@@ -412,10 +437,10 @@ begin
   N := Max(QWord(1),S.Frames); G := Max(QWord(1),S.GpuFrames); C := Max(QWord(1),S.CpuFrames);
   if FLogger<>nil then
     try
-      FLogger.Log(llInfo,Format('FFmpeg input cumulative: direct GPU %s, frames %d, GPU NV12/CPU BGRA %d/%d, GPU fallbacks %d, readback %d bytes; open %d us; average GPU setup/submit/readback %d/%d/%d us, CPU materialize %d us, bridge prepare/codec send/receive %d/%d/%d us; final %s',
+      FLogger.Log(llInfo,Format('FFmpeg input cumulative: direct GPU %s, frames %d, GPU NV12/CPU BGRA %d/%d, GPU fallbacks %d, readback %d bytes; open %d us; average GPU setup/submit/readback %d/%d/%d us, CPU materialize %d us, bridge prepare/codec send/receive %d/%d/%d us; final %s; timestamp adjustments %d, last capture/codec %d/%d',
         [BoolToStr(FDirectGpu,True),S.Frames,S.GpuFrames,S.CpuFrames,S.GpuFallbacks,S.ReadbackBytes,S.OpenUs,
          S.GpuSetupUs div G,S.GpuSubmitUs div G,S.GpuReadbackUs div G,S.CpuMaterializeUs div C,
-         S.BridgePrepareUs div N,S.CodecSendUs div N,S.CodecReceiveUs div N,BoolToStr(Final,True)]));
+         S.BridgePrepareUs div N,S.CodecSendUs div N,S.CodecReceiveUs div N,BoolToStr(Final,True),S.TimestampAdjustments,S.LastCaptureTimestamp,S.LastCodecTimestamp]));
     except end;
 end;
 
