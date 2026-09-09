@@ -1,0 +1,131 @@
+// Standalone diagnostic. No desktop capture, networking or application integration.
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavutil/avutil.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/hwcontext_qsv.h>
+#include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
+}
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using Clock=std::chrono::steady_clock;
+static long long us(){return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();}
+static void check(int r,const char* where){if(r<0){char s[256];av_strerror(r,s,sizeof(s));throw std::runtime_error(std::string(where)+": "+s);}}
+static std::string quote(const std::string& s){std::string o="\"";for(unsigned char c:s){if(c=='"'||c=='\\')o+='\\';if(c>=32)o+=c;}return o+'"';}
+static void event(const char* key,const std::string& v){std::cout<<"{\"event\":"<<quote(key)<<",\"value\":"<<quote(v)<<"}"<<std::endl;}
+struct Resources {
+    AVCodecContext* c=nullptr; AVFrame* f=av_frame_alloc(); AVFrame* gpu=av_frame_alloc(); AVPacket* p=av_packet_alloc();
+    AVBufferRef* device=nullptr; AVBufferRef* pool=nullptr;
+    ~Resources(){av_packet_free(&p);av_frame_free(&gpu);av_frame_free(&f);avcodec_free_context(&c);av_buffer_unref(&pool);av_buffer_unref(&device);}
+};
+static constexpr uint64_t magic=0x314741494446414cULL;
+template<class T> static void write(std::ofstream& f,T v){f.write(reinterpret_cast<const char*>(&v),sizeof(v));if(!f)throw std::runtime_error("fixture_write");}
+template<class T> static T read(std::ifstream& f){T v{};f.read(reinterpret_cast<char*>(&v),sizeof(v));if(!f)throw std::runtime_error("fixture_truncated");return v;}
+static void option(AVCodecContext* c,const char* k,const char* v){check(av_opt_set(c->priv_data,k,v,0),k);}
+static int irap(const uint8_t* p,int size){int n=0;for(int i=0;i+4<size;++i){int at=-1;if(p[i]==0&&p[i+1]==0){if(p[i+2]==1)at=i+3;else if(p[i+2]==0&&p[i+3]==1)at=i+4;}if(at>=0&&at+1<size){int type=(p[at]>>1)&63;if(type>=16&&type<=23)++n;i=at;}}return n;}
+
+static void decode(const char* path){
+    std::ifstream file(path,std::ios::binary);if(!file)throw std::runtime_error("fixture_open");
+    if(read<uint64_t>(file)!=magic)throw std::runtime_error("fixture_signature");
+    int w=read<uint32_t>(file),h=read<uint32_t>(file),kind=read<uint32_t>(file),expected=read<uint32_t>(file);
+    if((w!=1920&&w!=3840)||h!=w*9/16||(kind!=1&&kind!=2)||expected<150||expected>1500)throw std::runtime_error("fixture_header");
+    Resources r;const AVCodec* codec=avcodec_find_decoder_by_name(kind==1?"hevc":"vp9");if(!codec)throw std::runtime_error("decoder_missing");
+    r.c=avcodec_alloc_context3(codec);r.c->thread_count=4;r.c->pkt_timebase={1,30};r.c->err_recognition=AV_EF_EXPLODE;
+    check(avcodec_open2(r.c,codec,nullptr),"decoder_open");
+    int frames=0,bframes=0,packets=0;uint64_t total=24;std::vector<bool> seen(expected,false);long long begin=us();
+    auto receive=[&](){int ret;while((ret=avcodec_receive_frame(r.c,r.f))>=0){
+        if(r.f->width!=w||r.f->height!=h||r.f->decode_error_flags)throw std::runtime_error("decoded_frame_invalid");
+        if(r.f->pts<0||r.f->pts>=expected||seen[r.f->pts])throw std::runtime_error("decoded_pts_invalid");
+        seen[r.f->pts]=true;++frames;if(r.f->pict_type==AV_PICTURE_TYPE_B)++bframes;av_frame_unref(r.f);
+    }if(ret!=AVERROR(EAGAIN)&&ret!=AVERROR_EOF)check(ret,"decode_receive");return ret;};
+    while(file.peek()!=EOF){
+        int64_t pts=read<int64_t>(file);uint32_t size=read<uint32_t>(file);total+=12ULL+size;
+        if(!size||size>16*1024*1024||total>128*1024*1024||++packets>expected)throw std::runtime_error("fixture_limit");
+        check(av_new_packet(r.p,size),"packet_alloc");file.read(reinterpret_cast<char*>(r.p->data),size);if(!file)throw std::runtime_error("fixture_truncated");
+        r.p->pts=r.p->dts=pts;check(avcodec_send_packet(r.c,r.p),"decode_send");av_packet_unref(r.p);receive();
+    }
+    check(avcodec_send_packet(r.c,nullptr),"decode_drain");if(receive()!=AVERROR_EOF)throw std::runtime_error("decoder_not_drained");
+    if(frames!=expected||packets!=expected||bframes)throw std::runtime_error("decode_count_or_bframes");
+    std::cout<<"{\"event\":\"decode_summary\",\"frames\":"<<frames<<",\"bFrames\":"<<bframes<<",\"elapsedUs\":"<<us()-begin<<",\"success\":true}"<<std::endl;
+}
+
+static void encode(int argc,char** argv){
+    if(argc!=10)throw std::runtime_error("usage: encode qsv-cpu|qsv-upload|vp9 width continuous|complex output framesPerPhase adapterIndex dynamic|fixed bufferKB");
+    std::string mode=argv[2],scene=argv[4];int w=std::stoi(argv[3]),h=w*9/16,phaseFrames=std::stoi(argv[6]),adapter=std::stoi(argv[7]);
+    if((mode!="qsv-cpu"&&mode!="qsv-upload"&&mode!="vp9")||(w!=1920&&w!=3840)||(scene!="continuous"&&scene!="complex")||phaseFrames<30||phaseFrames>300||phaseFrames%30||adapter<0||adapter>15)throw std::runtime_error("invalid_arguments");
+    std::string rates=argv[8];if(rates!="dynamic"&&rates!="fixed")throw std::runtime_error("invalid_rate_test");
+    int bufferKB=std::stoi(argv[9]);if(bufferKB!=250&&bufferKB!=1000)throw std::runtime_error("invalid_buffer");
+    bool qsv=mode!="vp9",upload=mode=="qsv-upload";int expected=phaseFrames*5;
+    Resources r;const AVCodec* codec=avcodec_find_encoder_by_name(qsv?"hevc_qsv":"libvpx-vp9");if(!codec)throw std::runtime_error("encoder_missing");
+    r.c=avcodec_alloc_context3(codec);if(!r.c||!r.f||!r.gpu||!r.p)throw std::runtime_error("allocation");
+    r.c->width=w;r.c->height=h;r.c->time_base={1,30};r.c->framerate={30,1};r.c->gop_size=1800;r.c->max_b_frames=0;
+    r.c->bit_rate=2000000;r.c->rc_max_rate=2500000;r.c->rc_buffer_size=bufferKB*8000;r.c->rc_initial_buffer_occupancy=bufferKB*4000;
+    r.c->strict_std_compliance=FF_COMPLIANCE_UNOFFICIAL;r.c->thread_count=4;
+    r.c->pix_fmt=qsv?(upload?AV_PIX_FMT_QSV:AV_PIX_FMT_NV12):AV_PIX_FMT_YUV420P;
+    if(qsv){
+        AVDictionary* opts=nullptr;av_dict_set(&opts,"child_device_type","d3d11va",0);av_dict_set(&opts,"child_device",std::to_string(adapter).c_str(),0);
+        int ret=av_hwdevice_ctx_create(&r.device,AV_HWDEVICE_TYPE_QSV,"hw",opts,0);av_dict_free(&opts);check(ret,"qsv_d3d11_device");
+        r.c->hw_device_ctx=av_buffer_ref(r.device);
+        if(upload){r.pool=av_hwframe_ctx_alloc(r.device);if(!r.pool)throw std::runtime_error("pool_alloc");
+            auto* pool=reinterpret_cast<AVHWFramesContext*>(r.pool->data);pool->format=AV_PIX_FMT_QSV;pool->sw_format=AV_PIX_FMT_NV12;
+            pool->width=(w+31)&~31;pool->height=(h+31)&~31;pool->initial_pool_size=8;
+            reinterpret_cast<AVQSVFramesContext*>(pool->hwctx)->frame_type=MFX_MEMTYPE_VIDEO_MEMORY_ENCODER_TARGET;
+            check(av_hwframe_ctx_init(r.pool),"qsv_pool_init");r.c->hw_frames_ctx=av_buffer_ref(r.pool);
+        }
+        option(r.c,"async_depth","1");option(r.c,"preset","medium");option(r.c,"gpb","0");option(r.c,"adaptive_i","0");option(r.c,"adaptive_b","0");option(r.c,"look_ahead_depth","0");option(r.c,"profile","main");
+    }else{option(r.c,"deadline","realtime");option(r.c,"cpu-used","8");option(r.c,"lag-in-frames","0");option(r.c,"row-mt","1");option(r.c,"drop-threshold","0");}
+    event("mode",mode);event("scene",scene);event("rate_test",rates);event("ffmpeg_version",av_version_info());event("avcodec_configuration",avcodec_configuration());
+    long long openBegin=us();check(avcodec_open2(r.c,codec,nullptr),"encoder_open");
+    std::cout<<"{\"event\":\"open\",\"elapsedUs\":"<<us()-openBegin<<",\"width\":"<<w<<",\"height\":"<<h<<",\"expectedFrames\":"<<expected<<",\"adapterIndex\":"<<adapter<<"}"<<std::endl;
+    r.f->format=qsv?AV_PIX_FMT_NV12:AV_PIX_FMT_YUV420P;r.f->width=w;r.f->height=h;check(av_frame_get_buffer(r.f,32),"frame_buffer");
+    std::vector<uint8_t> texture(w*h);
+    for(int y=0;y<h;++y)for(int x=0;x<w;++x){uint32_t cell=(x/8)*73856093u^(y/16)*19349663u;cell^=cell>>13;cell*=1274126177u;bool ink=x%8<6&&y%16<12&&((cell>>((x%8+y%16)%24))&1);texture[y*w+x]=ink?32:128+((x/3+y/2)%96);}
+    std::ofstream file(argv[5],std::ios::binary);if(!file)throw std::runtime_error("fixture_open");write(file,magic);write(file,uint32_t(w));write(file,uint32_t(h));write(file,uint32_t(qsv?1:2));write(file,uint32_t(expected));
+    std::vector<long long> submitted(expected),bins((expected+14)/15),zeroBins(bins.size()),phaseBytes(5),phaseZeros(5),phaseMax(5),phaseIrap(5),phaseKeys(5),phaseCount(5),settled(5),latencies,uploads;
+    std::vector<bool> seen(expected,false);long long begin=us(),bytes=0;int packets=0;uint64_t fixtureBytes=24;
+    auto receive=[&](){int ret;while((ret=avcodec_receive_packet(r.c,r.p))>=0){
+        int64_t pts=r.p->pts;if(pts<0||pts>=expected||seen[pts]||!submitted[pts]||r.p->size<=0)throw std::runtime_error("packet_accounting");
+        seen[pts]=true;int ph=pts/phaseFrames,bin=pts/15;long long latency=us()-submitted[pts];latencies.push_back(latency);
+        int zeros=0;while(zeros<r.p->size&&r.p->data[r.p->size-1-zeros]==0)++zeros;
+        int randomAccess=qsv?irap(r.p->data,r.p->size):0;
+        bytes+=r.p->size;bins[bin]+=r.p->size;zeroBins[bin]+=zeros;phaseBytes[ph]+=r.p->size;phaseZeros[ph]+=zeros;phaseMax[ph]=std::max(phaseMax[ph],(long long)r.p->size);phaseIrap[ph]+=randomAccess;phaseKeys[ph]+=!!(r.p->flags&AV_PKT_FLAG_KEY);++phaseCount[ph];
+        if(pts%phaseFrames>=phaseFrames/2)settled[ph]+=r.p->size;
+        fixtureBytes+=12ULL+r.p->size;if(r.p->size>16*1024*1024||fixtureBytes>128*1024*1024)throw std::runtime_error("fixture_limit");
+        write(file,pts);write(file,uint32_t(r.p->size));file.write(reinterpret_cast<const char*>(r.p->data),r.p->size);if(!file)throw std::runtime_error("fixture_write");
+        std::cout<<"{\"event\":\"packet\",\"pts\":"<<pts<<",\"bytes\":"<<r.p->size<<",\"trailingZeros\":"<<zeros<<",\"key\":"<<!!(r.p->flags&AV_PKT_FLAG_KEY)<<",\"irapNals\":"<<randomAccess<<",\"submitToPacketUs\":"<<latency<<"}"<<std::endl;
+        ++packets;av_packet_unref(r.p);
+    }if(ret!=AVERROR(EAGAIN)&&ret!=AVERROR_EOF)check(ret,"encode_receive");return ret;};
+    int targets[]={2000000,4000000,1000000,4000000,1000000};
+    if(rates=="fixed")for(int& target:targets)target=2000000;
+    for(int i=0;i<expected;++i){
+        if(us()-begin>270000000)throw std::runtime_error("encode_deadline");
+        if(i%phaseFrames==0){int ph=i/phaseFrames;r.c->bit_rate=targets[ph];r.c->rc_max_rate=targets[ph]*5/4;
+            std::cout<<"{\"event\":\"rate_request\",\"frame\":"<<i<<",\"targetBps\":"<<r.c->bit_rate<<",\"maxBps\":"<<r.c->rc_max_rate<<",\"bufferBits\":"<<r.c->rc_buffer_size<<",\"driverAcceptanceVerified\":false}"<<std::endl;}
+        check(av_frame_make_writable(r.f),"frame_writable");
+        int motion=scene=="continuous"?i:(i%phaseFrames)%60,shiftX=motion*7%w,shiftY=motion*11%h;
+        for(int y=0;y<h;++y){auto* src=texture.data()+((y+shiftY)%h)*w;auto* dst=r.f->data[0]+y*r.f->linesize[0];memcpy(dst,src+shiftX,w-shiftX);memcpy(dst+w-shiftX,src,shiftX);}
+        for(int p=1;p<(qsv?2:3);++p)for(int y=0;y<h/2;++y)memset(r.f->data[p]+y*r.f->linesize[p],128,qsv?w:w/2);
+        r.f->pts=i;AVFrame* input=r.f;
+        if(upload){av_frame_unref(r.gpu);long long t=us();check(av_hwframe_get_buffer(r.pool,r.gpu,0),"gpu_frame");r.gpu->width=w;r.gpu->height=h;check(av_hwframe_transfer_data(r.gpu,r.f,0),"gpu_upload");r.gpu->pts=i;uploads.push_back(us()-t);input=r.gpu;}
+        submitted[i]=us();int ret=avcodec_send_frame(r.c,input);if(ret==AVERROR(EAGAIN)){receive();ret=avcodec_send_frame(r.c,input);}check(ret,"encode_send");receive();
+    }
+    check(avcodec_send_frame(r.c,nullptr),"encode_drain");if(receive()!=AVERROR_EOF)throw std::runtime_error("encoder_not_drained");
+    if(packets!=expected)throw std::runtime_error("packet_count");
+    for(int ph=0;ph<5;++ph)std::cout<<"{\"event\":\"phase\",\"phase\":"<<ph<<",\"packets\":"<<phaseCount[ph]<<",\"bytes\":"<<phaseBytes[ph]<<",\"settledBps\":"<<settled[ph]*8*30/(phaseFrames-phaseFrames/2)<<",\"trailingZeros\":"<<phaseZeros[ph]<<",\"maxPacketBytes\":"<<phaseMax[ph]<<",\"irapNals\":"<<phaseIrap[ph]<<",\"keyPackets\":"<<phaseKeys[ph]<<"}"<<std::endl;
+    for(size_t b=0;b<bins.size();++b)std::cout<<"{\"event\":\"window\",\"startMs\":"<<b*500<<",\"bps\":"<<bins[b]*16<<",\"trailingZeroBps\":"<<zeroBins[b]*16<<"}"<<std::endl;
+    std::sort(latencies.begin(),latencies.end());std::sort(uploads.begin(),uploads.end());
+    std::cout<<"{\"event\":\"encode_summary\",\"packets\":"<<packets<<",\"bytes\":"<<bytes<<",\"elapsedUs\":"<<us()-begin<<",\"submitToPacketP50Us\":"<<latencies[latencies.size()/2]<<",\"submitToPacketP95Us\":"<<latencies[latencies.size()*95/100]<<",\"uploadP95Us\":"<<(uploads.empty()?0:uploads[uploads.size()*95/100])<<",\"success\":true}"<<std::endl;
+}
+int main(int argc,char** argv){try{av_log_set_level(AV_LOG_DEBUG);if(argc==3&&std::string(argv[1])=="decode")decode(argv[2]);else if(argc>1&&std::string(argv[1])=="encode")encode(argc,argv);else if(argc==2&&std::string(argv[1])=="inventory"){
+    event("ffmpeg_version",av_version_info());event("configuration",avcodec_configuration());event("license",avcodec_license());
+    for(auto name:{"hevc_qsv","h264_qsv","hevc_nvenc","hevc_amf","hevc_vaapi","hevc_videotoolbox","libvpx-vp9"})std::cout<<"{\"event\":\"compiled_encoder\",\"name\":"<<quote(name)<<",\"present\":"<<(avcodec_find_encoder_by_name(name)?"true":"false")<<"}"<<std::endl;
+    AVHWDeviceType type=AV_HWDEVICE_TYPE_NONE;while((type=av_hwdevice_iterate_types(type))!=AV_HWDEVICE_TYPE_NONE)event("compiled_hwdevice",av_hwdevice_get_type_name(type));
+}else throw std::runtime_error("invalid_command");return 0;}catch(const std::exception& e){event("error",e.what());return 1;}}

@@ -1,5 +1,19 @@
 # Third-party notices
 
+## FFmpeg/QSV diagnostic tool (separate from application runtime)
+
+- BtbN FFmpeg LGPL shared build `n8.1.2-51-g7ba069f4f1`, 2026-09-08.
+- FFmpeg libraries report LGPL version 3 or later; the diagnostic ZIP includes
+  the LGPL text and the GPLv3 text it incorporates.
+- Source: <https://github.com/FFmpeg/FFmpeg/tree/7ba069f4f1>
+- Binary build and dependency recipes: <https://github.com/BtbN/FFmpeg-Builds>
+- Pinned archive/hash, runtime configuration and packaging are documented in
+  `docs/ffmpeg-diagnostic-tool.md` and `scripts/build-ffmpeg-diagnostics.ps1`.
+- Intel libvpl headers at `674d015bcb294bc39fa276e99a652ea045423e82` are used for
+  the public QSV frame-pool structure; their license accompanies the diagnostic.
+- No FFmpeg libraries are added to the LetsAssist application distribution by
+  this diagnostic work.
+
 LetsAssist has no final project license yet. The following notices apply only to third-party
 dependencies used by the application and isolated crypto prototype.
 

@@ -3,6 +3,13 @@
 Data: 8 settembre 2026. Baseline fisicamente approvata: 0.3.217, commit
 512957b. Questo documento propone le fasi; non abilita HEVC nell'applicazione.
 
+Aggiornamento 9 settembre: per l'obiettivo multipiattaforma viene valutato prima
+FFmpeg/libavcodec, con QSV e fallback software libvpx, tramite il
+[diagnostico separato](ffmpeg-diagnostic-tool.md). La precedente esclusione di
+librerie distribuite nella prima valutazione è superata per questo strumento.
+Le prove dirette VPL restano il riferimento; nessuna decisione di migrazione
+della produzione è implicita nei risultati dei probe.
+
 Obiettivo: verificare se HEVC riduce i byte trasmessi a parità di nitidezza e
 fluidità, soprattutto in 4K su mobile, senza peggiorare avvio, risposta agli
 input, recupero dopo perdita o consumo a desktop fermo. Il vantaggio va misurato;
