@@ -14,8 +14,12 @@ type
     FWidth, FHeight, FFPSNum, FFPSDen: Cardinal;
     FCom, FMF: Boolean;
     procedure ReleaseDevice;
+    function PrepareTexture(const Frame: TCaptureFrame; FPSNum, FPSDen: Cardinal;
+      out NV12: ID3D11Texture2D; out Times: TNv12PreparationTimes): Boolean;
   public
     destructor Destroy; override;
+    function TryPrepareGpu(const Frame: TCaptureFrame; FPSNum, FPSDen: Cardinal;
+      out Surface: INv12GpuSurface; out Times: TNv12PreparationTimes): Boolean;
     function TryPrepare(const Frame: TCaptureFrame; FPSNum, FPSDen: Cardinal;
       out Pixels: TBytes; out Times: TNv12PreparationTimes): Boolean;
   end;
@@ -25,6 +29,16 @@ implementation
   Submit pending capture copies before handing the texture to the video engine.
   This does not wait for GPU completion; Map below is the readback fence. }
 type TFlushContext = procedure(Self: Pointer); stdcall;
+  TNv12GpuSurface = class(TInterfacedObject, INv12GpuSurface)
+    Device: ID3D11Device;
+    Texture: ID3D11Texture2D;
+    function NativeDevice: Pointer;
+    function NativeTexture: Pointer;
+  end;
+function TNv12GpuSurface.NativeDevice: Pointer;
+begin Result:=Pointer(Device); end;
+function TNv12GpuSurface.NativeTexture: Pointer;
+begin Result:=Pointer(Texture); end;
 function VideoPreparationMicroseconds: QWord;
 var Counter, Frequency: Int64;
 begin
@@ -48,17 +62,15 @@ begin
   if FCom then CoUninitialize;
   inherited Destroy;
 end;
-function TWindowsD3D11Nv12Preparation.TryPrepare(const Frame: TCaptureFrame;
-  FPSNum, FPSDen: Cardinal; out Pixels: TBytes; out Times: TNv12PreparationTimes): Boolean;
+function TWindowsD3D11Nv12Preparation.PrepareTexture(const Frame: TCaptureFrame;
+  FPSNum, FPSDen: Cardinal; out NV12: ID3D11Texture2D; out Times: TNv12PreparationTimes): Boolean;
 var Surface: ID3D11CaptureFrameSurfaceAccess;
     Device: ID3D11Device; Context: ID3D11DeviceContext;
-    Texture, NV12: ID3D11Texture2D; Guard: ID3D10Multithread;
-    Desc, SourceDesc: TD3D11Texture2DDesc;
-    InputResource, OutputResource: ID3D11Resource;
-    Mapped: TD3D11MappedSubresource;
-    Status: HRESULT; Started: QWord; Row: Cardinal;
+    Texture: ID3D11Texture2D; Guard: ID3D10Multithread;
+    SourceDesc: TD3D11Texture2DDesc;
+    Status: HRESULT; Started: QWord;
 begin
-  Result := False; Pixels := nil; Times := Default(TNv12PreparationTimes);
+  Result := False; NV12 := nil; Times := Default(TNv12PreparationTimes);
   if not Assigned(Frame.Surface) or
     not Supports(Frame.Surface, ID3D11CaptureFrameSurfaceAccess, Surface) then Exit;
   if (Frame.Width=0) or (Frame.Height=0) or ((Frame.Width or Frame.Height) and 1<>0) or
@@ -96,11 +108,6 @@ begin
     FFPSNum:=FPSNum; FFPSDen:=FPSDen;
     try
       FConverter:=TWindowsD3D11Nv12Converter.Create(Device,Context,FWidth,FHeight,FPSNum,FPSDen);
-      Desc:=Default(TD3D11Texture2DDesc);
-      Desc.Width:=FWidth; Desc.Height:=FHeight; Desc.MipLevels:=1; Desc.ArraySize:=1;
-      Desc.Format:=DXGI_FORMAT_NV12; Desc.SampleDesc.Count:=1;
-      Desc.Usage:=D3D11_USAGE_STAGING; Desc.CPUAccessFlags:=D3D11_CPU_ACCESS_READ;
-      Check(Device.CreateTexture2D(Desc,nil,FStaging),'Create NV12 staging texture');
     except
       ReleaseDevice; raise;
     end;
@@ -116,11 +123,38 @@ begin
     NV12:=FConverter.ConvertToTexture(Texture);
   finally Guard.Leave; end;
   Times.SubmitUs:=VideoPreparationMicroseconds-Started;
+  Result:=True;
+end;
+function TWindowsD3D11Nv12Preparation.TryPrepareGpu(const Frame: TCaptureFrame;
+  FPSNum, FPSDen: Cardinal; out Surface: INv12GpuSurface; out Times: TNv12PreparationTimes): Boolean;
+var Texture: ID3D11Texture2D; S: TNv12GpuSurface;
+begin
+  Surface:=nil;
+  Result:=PrepareTexture(Frame,FPSNum,FPSDen,Texture,Times);
+  if not Result then Exit;
+  S:=TNv12GpuSurface.Create;Surface:=S;S.Device:=FDevice;S.Texture:=Texture;
+end;
+function TWindowsD3D11Nv12Preparation.TryPrepare(const Frame: TCaptureFrame;
+  FPSNum, FPSDen: Cardinal; out Pixels: TBytes; out Times: TNv12PreparationTimes): Boolean;
+var NV12: ID3D11Texture2D; Desc: TD3D11Texture2DDesc;
+    InputResource,OutputResource: ID3D11Resource; Mapped: TD3D11MappedSubresource;
+    Started: QWord; Row: Cardinal;
+begin
+  Pixels:=nil;
+  Result:=PrepareTexture(Frame,FPSNum,FPSDen,NV12,Times);
+  if not Result then Exit;
+  if FStaging=nil then begin
+    Desc:=Default(TD3D11Texture2DDesc);
+    Desc.Width:=FWidth;Desc.Height:=FHeight;Desc.MipLevels:=1;Desc.ArraySize:=1;
+    Desc.Format:=DXGI_FORMAT_NV12;Desc.SampleDesc.Count:=1;
+    Desc.Usage:=D3D11_USAGE_STAGING;Desc.CPUAccessFlags:=D3D11_CPU_ACCESS_READ;
+    Check(FDevice.CreateTexture2D(Desc,nil,FStaging),'Create NV12 staging texture');
+  end;
   Started:=VideoPreparationMicroseconds;
   InputResource:=NV12; OutputResource:=FStaging;
-  Context.CopyResource(OutputResource,InputResource);
+  FContext.CopyResource(OutputResource,InputResource);
   Mapped:=Default(TD3D11MappedSubresource);
-  Check(Context.Map(OutputResource,0,D3D11_MAP_READ,0,Mapped),'Map NV12 staging texture');
+  Check(FContext.Map(OutputResource,0,D3D11_MAP_READ,0,Mapped),'Map NV12 staging texture');
   try
     if (Mapped.Data=nil) or (Mapped.RowPitch<FWidth) then
       raise EWindowsD3D11VideoProcessor.Create('Invalid NV12 mapped row pitch');
@@ -130,7 +164,7 @@ begin
     for Row:=0 to FHeight+FHeight div 2-1 do
       Move((PByte(Mapped.Data)+QWord(Row)*Mapped.RowPitch)^,
         Pixels[QWord(Row)*FWidth],FWidth);
-  finally Context.Unmap(OutputResource,0); end;
+  finally FContext.Unmap(OutputResource,0); end;
   Times.ReadbackUs:=VideoPreparationMicroseconds-Started;
   Result:=True;
 end;

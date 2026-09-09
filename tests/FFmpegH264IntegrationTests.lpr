@@ -23,6 +23,7 @@ type
     Count: Integer;
     Last: QWord;
     CheckColors: Boolean;
+    ExpectedWidth, ExpectedHeight: Cardinal;
     procedure ConsumeDecodedFrame(const F: TDecodedVideoFrame);
   end;
   TPackets = class(TInterfacedObject, IEncodedVideoPacketSink)
@@ -47,18 +48,27 @@ end;
 procedure TCountPackets.ConsumePacket(const P: TEncodedVideoPacket);
 begin if Length(P.Data)>0 then Inc(Count); end;
 procedure TFrames.ConsumeDecodedFrame(const F: TDecodedVideoFrame);
-var Left, Right, Black, White: SizeInt;
+var Left, Right, Black, White, Marker: SizeInt;
 begin
   ValidateDecodedVideoFrame(F);
+  if ExpectedWidth<>0 then Require((F.Width=ExpectedWidth) and (F.Height=ExpectedHeight),'Decoded crop/geometry');
   if CheckColors then begin
     Left:=SizeInt(F.Height div 2)*F.Stride+(F.Width div 4)*4;
     Right:=SizeInt(F.Height div 2)*F.Stride+(F.Width*3 div 4)*4;
     Require((F.Pixels[Left+2]>F.Pixels[Left]+60) and
       (F.Pixels[Right]>F.Pixels[Right+2]+60),Format('BGRA color order/range: left=%d,%d,%d right=%d,%d,%d',[F.Pixels[Left],F.Pixels[Left+1],F.Pixels[Left+2],F.Pixels[Right],F.Pixels[Right+1],F.Pixels[Right+2]]));
+    Marker:=SizeInt(F.Height div 2)*F.Stride+(F.Width div 2)*4;
+    if (((F.TimestampMilliseconds-1000) div 33) and 1)=0 then
+      Require(F.Pixels[Marker]<80,'Stale GPU surface: dark marker expected')
+    else Require(F.Pixels[Marker]>160,'Stale GPU surface: light marker expected');
     Black:=SizeInt(F.Height div 8)*F.Stride+(F.Width div 4)*4;
     White:=SizeInt(F.Height div 8)*F.Stride+(F.Width*3 div 4)*4;
     Require((F.Pixels[Black]<15) and (F.Pixels[Black+1]<15) and (F.Pixels[Black+2]<15) and
       (F.Pixels[White]>240) and (F.Pixels[White+1]>240) and (F.Pixels[White+2]>240),'Black/white range');
+    Left:=SizeInt(F.Height-2)*F.Stride+4;
+    Right:=SizeInt(F.Height-2)*F.Stride+(F.Width-2)*4;
+    Require((F.Pixels[Left+2]>F.Pixels[Left]+60) and
+      (F.Pixels[Right]>F.Pixels[Right+2]+60),'Aligned texture border/crop colors');
   end;
   Require((Count=0) or (F.TimestampMilliseconds>Last),'Decoded timestamp order');
   Last:=F.TimestampMilliseconds;
@@ -80,7 +90,7 @@ begin
   Inc(Count);
   Decoder.DecodePacket(P,Frames);
 end;
-procedure RunCase(W,H: Cardinal; GPU: Boolean=False; ForceFallback: Boolean=False);
+procedure RunCase(W,H: Cardinal; GPU: Boolean=False; ForceFallback: Boolean=False; Direct: Boolean=False);
 var E: TFFmpegH264Encoder; Encoder: IVideoEncoder; D: IVideoDecoder;
     PS: TPackets; Sink: IEncodedVideoPacketSink; FS: TFrames; FrameSink: IDecodedVideoFrameSink;
     F: TCaptureFrame; C: TVideoEncoderConfiguration; I,X,Y: Integer; Offset: SizeInt;
@@ -89,11 +99,11 @@ var E: TFFmpegH264Encoder; Encoder: IVideoEncoder; D: IVideoDecoder;
     Guard: ID3D10Multithread; Resource, Destination: ID3D11Resource; Uploaded: ID3D11Texture2D; Stats: TFFmpegInputStatistics;
     Initial: record Data: Pointer; Pitch, SlicePitch: Cardinal; end; Source: TBytes; Logger: TConsoleLogger;
 begin
-  Logger:=TConsoleLogger.Create; E:=TFFmpegH264Encoder.Create('',Logger); Encoder:=E;
+  Logger:=TConsoleLogger.Create; E:=TFFmpegH264Encoder.Create('',Logger,Direct); Encoder:=E;
   D:=TWindowsMediaFoundationH264Decoder.Create(False);
   C:=DefaultH264EncoderConfiguration(W,H,30,2000000);
   Encoder.Configure(C);D.Configure(C);
-  FS:=TFrames.Create;FS.CheckColors:=True;FrameSink:=FS;
+  FS:=TFrames.Create;FS.CheckColors:=True;FS.ExpectedWidth:=W;FS.ExpectedHeight:=H;FrameSink:=FS;
   PS:=TPackets.Create;Sink:=PS;PS.Decoder:=D;PS.Frames:=FrameSink;
   SetLength(PS.Expected,90);
   for I:=0 to 89 do PS.Expected[I]:=1000+I*33+I div 3;
@@ -133,7 +143,15 @@ begin
   BeginTick:=GetTickCount64;
   for I:=0 to 89 do begin
     F.TimestampMilliseconds:=PS.Expected[I];
-    if GPU then Surface.Context.CopyResource(Destination,Resource);
+    for Y:=Integer(H div 2)-16 to Integer(H div 2)+15 do
+      for X:=Integer(W div 2)-16 to Integer(W div 2)+15 do begin
+        Offset:=SizeInt(Y)*F.Stride+X*4;
+        if (I and 1)=0 then FillChar(Source[Offset],3,32) else FillChar(Source[Offset],3,220);
+      end;
+    if GPU then begin
+      Surface.Context.UpdateSubresource(Resource,0,nil,@Source[0],F.Stride,0);
+      Surface.Context.CopyResource(Destination,Resource);
+    end;
     if not GPU then F.Pixels[(I*41) mod (W*4)]:=I;
     if I=30 then Require(E.SetTargetBitrate(1000000),'Bitrate down');
     if I=60 then Require(E.SetTargetBitrate(4000000),'Bitrate up');
@@ -151,13 +169,14 @@ begin
   if GPU and not ForceFallback then begin
     Require((Stats.GpuFrames=90) and (Stats.CpuFrames=0) and (Stats.GpuFallbacks=0),'GPU NV12 path');
     Require(Surface.Materializations=0,'Unexpected BGRA materialization');
-    Require(Stats.ReadbackBytes=QWord(W)*H*3 div 2*90,'NV12 readback accounting');
+    if Direct then Require((Stats.ReadbackBytes=0) and (Stats.GpuReadbackUs=0),'Direct GPU must not read back')
+    else Require(Stats.ReadbackBytes=QWord(W)*H*3 div 2*90,'NV12 readback accounting');
   end
   else begin
     Require((Stats.CpuFrames=90) and (Stats.GpuFrames=0),'CPU compatibility path');
     if ForceFallback then Require((Stats.GpuFallbacks=1) and (Surface.Materializations=90),'One-time GPU fallback');
   end;
-  WriteLn('Metrics ',W,'x',H,' GPU=',GPU,' fallback=',ForceFallback,
+  WriteLn('Metrics ',W,'x',H,' GPU=',GPU,' direct=',Direct,' fallback=',ForceFallback,
     ' gpu_submit_us=',Stats.GpuSubmitUs div 90,' gpu_readback_us=',Stats.GpuReadbackUs div 90,
     ' bridge_prepare_us=',Stats.BridgePrepareUs div 90,' codec_send_us=',Stats.CodecSendUs div 90,
     ' codec_receive_us=',Stats.CodecReceiveUs div 90);
@@ -171,8 +190,8 @@ begin
   Require(FS.Count=1,'Fresh decoder recovery');
   Encoder.Reset;Require(not Encoder.IsConfigured,'Reset state');
   Encoder.Configure(C);
-  E.NativeState(Requested,Accepted,Limit);
-  Require(Limit=32,'Reopen');
+  if not Direct then begin E.NativeState(Requested,Accepted,Limit);
+    Require(Limit=32,'Reopen');end;
   Failed:=False;
   F.Surface:=nil;F.Pixels:=Source;F.Stride:=1;
   try Encoder.EncodeFrame(F,Sink);except on EVideoEncoder do Failed:=True;end;
@@ -201,6 +220,57 @@ begin
   PS.Decoder:=nil;PS.Frames:=nil;Sink:=nil;FrameSink:=nil;E:=nil;
   WriteLn('PASS missing optional DLL falls back to existing software encoder');
 end;
+procedure DeviceChangeFallback;
+var Primary, Compatibility: TFFmpegH264Encoder; Combined: TFallbackVideoEncoder;
+    E: IVideoEncoder; F: TCaptureFrame; C: TVideoEncoderConfiguration;
+    PS: TPackets; Sink: IEncodedVideoPacketSink; FS: TFrames; Frames: IDecodedVideoFrameSink;
+    Surface: TTestGpuSurface; Desc: TD3D11Texture2DDesc; Feature: TD3DFeatureLevel;
+    Guard: ID3D10Multithread; I: Integer; Requested,Accepted,Limit: Cardinal;
+    Initial: record Data: Pointer; Pitch, SlicePitch: Cardinal; end;
+    Pixels: TBytes; Logger: TConsoleLogger;
+  procedure NewDevice;
+  begin
+    Surface:=TTestGpuSurface.Create;F.Surface:=Surface;
+    Require(D3D11CreateDevice(nil,D3D_DRIVER_TYPE_HARDWARE,0,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+      nil,0,D3D11_SDK_VERSION,Surface.Device,Feature,Surface.Context)>=0,'Replacement GPU device');
+    Require(Supports(Surface.Device,ID3D10Multithread,Guard),'Replacement multithread interface');
+    Guard.SetMultithreadProtected(True);
+    Require(Surface.Device.CreateTexture2D(Desc,@Initial,Surface.Texture)>=0,'Replacement texture');
+  end;
+begin
+  Logger:=TConsoleLogger.Create;
+  Primary:=TFFmpegH264Encoder.Create('',Logger,True);
+  Compatibility:=TFFmpegH264Encoder.Create('',Logger);
+  Combined:=TFallbackVideoEncoder.Create(Primary,Compatibility);E:=Combined;
+  C:=DefaultH264EncoderConfiguration(640,360,30,2000000);E.Configure(C);
+  FS:=TFrames.Create;Frames:=FS;
+  PS:=TPackets.Create;Sink:=PS;PS.Frames:=Frames;
+  PS.Decoder:=TWindowsMediaFoundationH264Decoder.Create(False);PS.Decoder.Configure(C);
+  SetLength(PS.Expected,12);for I:=0 to 11 do PS.Expected[I]:=1000+I*40;
+  F:=Default(TCaptureFrame);F.Width:=640;F.Height:=360;F.Stride:=2560;
+  SetLength(Pixels,F.Stride*F.Height);FillChar(Pixels[0],Length(Pixels),100);
+  Initial.Data:=@Pixels[0];Initial.Pitch:=F.Stride;Initial.SlicePitch:=0;
+  Desc:=Default(TD3D11Texture2DDesc);Desc.Width:=640;Desc.Height:=360;
+  Desc.MipLevels:=1;Desc.ArraySize:=1;Desc.SampleDesc.Count:=1;
+  Desc.Format:=DXGI_FORMAT_B8G8R8A8_UNORM;Desc.Usage:=D3D11_USAGE_DEFAULT;
+  Desc.BindFlags:=D3D11_BIND_RENDER_TARGET or D3D11_BIND_SHADER_RESOURCE;
+  NewDevice;
+  for I:=0 to 11 do begin
+    if I=4 then Require(Combined.SetTargetBitrate(1000000),'Rate before fallback');
+    if I=6 then NewDevice;
+    F.TimestampMilliseconds:=PS.Expected[I];E.EncodeFrame(F,Sink);
+    if I<6 then Require(not Combined.UsingFallback,'Unexpected early GPU fallback');
+  end;
+  E.Drain(Sink);PS.Decoder.Drain(Frames);
+  Require(Combined.UsingFallback,'Device mismatch did not activate compatibility path');
+  Require((Compatibility.InputStatistics.GpuFrames=6) and
+    (Compatibility.InputStatistics.ReadbackBytes=640*360*3 div 2*6),'Compatibility NV12 accounting');
+  Compatibility.NativeState(Requested,Accepted,Limit);
+  Require((Requested=1000000) and (Accepted=Requested) and (Limit=32),'Fallback lost adaptive bitrate');
+  Require((PS.Count=12) and (FS.Count=12) and (PS.Keys=2),'Fallback continuity/IDR');
+  E.Reset;PS.Decoder:=nil;PS.Frames:=nil;Sink:=nil;Frames:=nil;E:=nil;Logger.Free;
+  WriteLn('PASS device change falls back to NV12 readback with current bitrate and fresh IDR');
+end;
 procedure WorkerLifecycle;
 var Worker: TLatestFrameVideoEncoder; E: IVideoEncoder;
     Collector: TCountPackets; Sink: IEncodedVideoPacketSink;
@@ -210,7 +280,7 @@ var Worker: TLatestFrameVideoEncoder; E: IVideoEncoder;
     Feature: TD3DFeatureLevel; Guard: ID3D10Multithread;
     Initial: record Data: Pointer; Pitch, SlicePitch: Cardinal; end;
 begin
-  Worker:=TLatestFrameVideoEncoder.Create(TFFmpegH264Encoder.Create);
+  Worker:=TLatestFrameVideoEncoder.Create(TFFmpegH264Encoder.Create('',nil,True));
   E:=Worker;
   Collector:=TCountPackets.Create;Sink:=Collector;
   F:=Default(TCaptureFrame);F.Width:=640;F.Height:=360;F.Stride:=2560;
@@ -252,9 +322,12 @@ begin
 end;
 begin
   try
+    RunCase(1920,1080,True,False,True);RunCase(3840,2160,True,False,True);RunCase(1918,1078,True,False,True);
+    DeviceChangeFallback;WorkerLifecycle;
+    if ParamStr(1)='--direct-only' then Halt(0);
     RunCase(1920,1080,True);RunCase(1920,1080);RunCase(3840,2160);
     RunCase(3840,2160,True);RunCase(1918,1078,True);
-    RunCase(640,360,True,True);MissingLibraryFallback;WorkerLifecycle;
+    RunCase(640,360,True,True);MissingLibraryFallback;
     WriteLn('All FFmpeg H264 integration tests passed.');
   except on E: Exception do begin WriteLn(E.ClassName,': ',E.Message);Halt(1);end;end;
 end.

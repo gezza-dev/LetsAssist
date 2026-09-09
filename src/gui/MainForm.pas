@@ -2442,7 +2442,8 @@ begin
     begin
       Log(llInfo, 'Experimental FFmpeg H264 QSV selected; current codec remains available as fallback');
       FVideoFallbackEncoder := TFallbackVideoEncoder.Create(
-        TFFmpegH264Encoder.Create('', Self),
+        TFallbackVideoEncoder.Create(TFFmpegH264Encoder.Create('', Self, True),
+          TFFmpegH264Encoder.Create('', Self)),
         TFallbackVideoEncoder.Create(
           TWindowsMediaFoundationHardwareH264Encoder.Create,
           TWindowsMediaFoundationH264Encoder.Create));

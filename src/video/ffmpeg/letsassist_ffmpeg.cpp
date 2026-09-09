@@ -3,6 +3,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/opt.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/hwcontext_d3d11va.h>
 }
 #include <chrono>
 #include <cstdio>
@@ -16,6 +17,8 @@ namespace {
 struct Encoder {
     AVCodecContext *codec = nullptr;
     AVFrame *frame = nullptr;
+    AVFrame *d3d_frame = nullptr;
+    AVBufferRef *d3d_device = nullptr, *d3d_frames = nullptr;
     AVPacket *packet = nullptr;
     char error[512] = {};
     uint32_t requested = 0, accepted = 0, limit = 0;
@@ -26,6 +29,8 @@ struct Encoder {
         av_packet_free(&packet);
         av_frame_free(&frame);
         avcodec_free_context(&codec);
+        av_frame_free(&d3d_frame);
+        av_buffer_unref(&d3d_frames); av_buffer_unref(&d3d_device);
     }
 };
 thread_local Encoder *active = nullptr;
@@ -109,8 +114,8 @@ void convert(Encoder *e,const uint8_t *src,uint32_t stride) {
     }
 }
 }
-uint32_t la_ffmpeg_abi(void){return 2;}
-int la_ffmpeg_open(uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
+uint32_t la_ffmpeg_abi(void){return 3;}
+static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
                   void **handle,char *error,uint32_t capacity) {
     if(handle)*handle=nullptr;
     if(!handle || !error || !capacity) return -1;
@@ -143,10 +148,35 @@ int la_ffmpeg_open(uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
         throw std::runtime_error("QSV platform device selection not implemented");
 #endif
         AVBufferRef *device=nullptr;
-        int result=av_hwdevice_ctx_create(&device,AV_HWDEVICE_TYPE_QSV,"hw",opts,0);
-        av_dict_free(&opts);
+        int result;
+        if(native_device) {
+            av_dict_free(&opts);
+            e->d3d_device=av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
+            if(!e->d3d_device) throw std::bad_alloc();
+            auto *dc=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)e->d3d_device->data)->hwctx;
+            dc->device=(ID3D11Device*)native_device; dc->device->AddRef();
+            check(av_hwdevice_ctx_init(e->d3d_device),"Capture D3D11 device");
+            result=av_hwdevice_ctx_create_derived(&device,AV_HWDEVICE_TYPE_QSV,e->d3d_device,0);
+        } else {
+            result=av_hwdevice_ctx_create(&device,AV_HWDEVICE_TYPE_QSV,"hw",opts,0);
+            av_dict_free(&opts);
+        }
         if(result<0){av_buffer_unref(&device);check(result,"QSV device");}
         c->hw_device_ctx=device;
+        if(native_device) {
+            e->d3d_frames=av_hwframe_ctx_alloc(e->d3d_device);
+            if(!e->d3d_frames) throw std::bad_alloc();
+            auto *fc=(AVHWFramesContext*)e->d3d_frames->data;
+            fc->format=AV_PIX_FMT_D3D11;fc->sw_format=AV_PIX_FMT_NV12;
+            fc->width=(w+15)&~15;fc->height=(h+15)&~15;fc->initial_pool_size=0;
+            ((AVD3D11VAFramesContext*)fc->hwctx)->BindFlags=D3D11_BIND_RENDER_TARGET;
+            check(av_hwframe_ctx_init(e->d3d_frames),"D3D11 NV12 pool");
+            check(av_hwframe_ctx_create_derived(&c->hw_frames_ctx,AV_PIX_FMT_QSV,
+                device,e->d3d_frames,AV_HWFRAME_MAP_READ|AV_HWFRAME_MAP_DIRECT),"Direct QSV frame mapping");
+            c->pix_fmt=AV_PIX_FMT_QSV;
+            e->d3d_frame=av_frame_alloc();
+            if(!e->d3d_frame) throw std::bad_alloc();
+        }
         option(c,"async_depth","1");option(c,"preset","veryfast");
         option(c,"low_power","1");option(c,"bitrate_limit","0");
         option(c,"adaptive_i","0");option(c,"adaptive_b","0");
@@ -156,7 +186,7 @@ int la_ffmpeg_open(uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
         if(e->limit!=32 || !e->accepted)
             throw std::runtime_error("Driver did not confirm BitrateLimit OFF");
         e->frame->format=c->pix_fmt;e->frame->width=w;e->frame->height=h;
-        check(av_frame_get_buffer(e->frame,32),"Frame allocation");
+        if(!native_device) check(av_frame_get_buffer(e->frame,32),"Frame allocation");
         e->requested=rate;
         *handle=e.release(); return 0;
     }catch(const std::exception &ex){snprintf(error,capacity,"%s",ex.what());}
@@ -164,11 +194,52 @@ int la_ffmpeg_open(uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
     return -1;
 }
 void la_ffmpeg_close(void *handle){delete static_cast<Encoder*>(handle);}
+int la_ffmpeg_open(uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
+                   void **handle,char *error,uint32_t capacity) {
+    return open_encoder(nullptr,w,h,fn,fd,rate,handle,error,capacity);
+}
+int la_ffmpeg_open_d3d11(void *device,uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
+                         void **handle,char *error,uint32_t capacity) {
+    if(!device) { if(handle)*handle=nullptr; if(error && capacity)snprintf(error,capacity,"Missing D3D11 device");return -1; }
+    return open_encoder(device,w,h,fn,fd,rate,handle,error,capacity);
+}
+int la_ffmpeg_send_d3d11(void *handle,void *texture,int64_t pts,uint32_t key) {
+    auto *e=static_cast<Encoder*>(handle);
+    return protect(e,[&]{
+        if(!e->d3d_frames || !texture || e->draining || pts<0 || pts<=e->last_pts || key>1)
+            throw std::runtime_error("Invalid GPU frame, timestamp or state");
+        auto *src=(ID3D11Texture2D*)texture;
+        D3D11_TEXTURE2D_DESC desc;src->GetDesc(&desc);
+        auto *dc=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)e->d3d_device->data)->hwctx;
+        ID3D11Device *owner=nullptr;src->GetDevice(&owner);
+        bool same=owner==dc->device;if(owner)owner->Release();
+        if(!same || desc.Width!=unsigned(e->codec->width) || desc.Height!=unsigned(e->codec->height) ||
+           desc.Format!=DXGI_FORMAT_NV12 || desc.ArraySize!=1 || desc.MipLevels!=1 || desc.SampleDesc.Count!=1)
+            throw std::runtime_error("GPU texture/device does not match the encoder");
+        {
+            Timer timer(e->prepare_us);
+            av_frame_unref(e->frame);av_frame_unref(e->d3d_frame);
+            check(av_hwframe_get_buffer(e->d3d_frames,e->d3d_frame,0),"GPU frame allocation");
+            D3D11_BOX box={0,0,0,desc.Width,desc.Height,1};
+            dc->lock(dc->lock_ctx);
+            dc->device_context->CopySubresourceRegion((ID3D11Texture2D*)e->d3d_frame->data[0],
+                (UINT)(uintptr_t)e->d3d_frame->data[1],0,0,0,src,0,&box);
+            dc->device_context->Flush();
+            dc->unlock(dc->lock_ctx);
+            e->d3d_frame->width=e->codec->width;e->d3d_frame->height=e->codec->height;
+            e->frame->format=AV_PIX_FMT_QSV;
+            e->frame->hw_frames_ctx=av_buffer_ref(e->codec->hw_frames_ctx);
+            if(!e->frame->hw_frames_ctx)throw std::bad_alloc();
+            check(av_hwframe_map(e->frame,e->d3d_frame,AV_HWFRAME_MAP_READ|AV_HWFRAME_MAP_DIRECT),"GPU NV12 to QSV map");
+        }
+        return submit(e,pts,key);
+    });
+}
 int la_ffmpeg_send(void *handle,const uint8_t *bgra,uint64_t bytes,uint32_t stride,
                    int64_t pts,uint32_t key) {
     auto *e=static_cast<Encoder*>(handle);
     return protect(e,[&]{
-        if(e->draining || !bgra || stride<uint32_t(e->codec->width)*4 ||
+        if(e->d3d_frames || e->draining || !bgra || stride<uint32_t(e->codec->width)*4 ||
            uint64_t(stride)*e->codec->height>bytes || pts<0 || pts<=e->last_pts || key>1)
             throw std::runtime_error("Invalid frame, timestamp or encoder state");
         {
@@ -184,7 +255,7 @@ int la_ffmpeg_send_nv12(void *handle,const uint8_t *nv12,uint64_t bytes,uint32_t
     auto *e=static_cast<Encoder*>(handle);
     return protect(e,[&]{
         const uint64_t height=e->codec->height;
-        if(e->draining || !nv12 || stride<uint32_t(e->codec->width) ||
+        if(e->d3d_frames || e->draining || !nv12 || stride<uint32_t(e->codec->width) ||
            uint64_t(stride)*(height+height/2)>bytes || pts<0 || pts<=e->last_pts || key>1)
             throw std::runtime_error("Invalid NV12 frame, timestamp or encoder state");
         {
