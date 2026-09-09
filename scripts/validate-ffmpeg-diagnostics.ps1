@@ -36,6 +36,30 @@ foreach($run in @($report.runs|Where-Object {$_.name -like '*-encode'})){
     }finally{$reader.Dispose()}
     $summary=@($events|Where-Object event -eq encode_summary)
     Require ($summary.Count -eq 1 -and $summary[0].bytes -eq $total -and $summary[0].success) 'Summary'
+    if($report.version -ge 4){
+        Require ($run.controlReadbacks.Count -eq 5 -and $run.controlChecks.Count -eq 5) 'Control snapshot count'
+        $req=@($events|Where-Object event -eq burst_request)
+        Require ($req.Count -eq 1) 'Control request count'
+        $neg=@($run.controlNegotiation)
+        Require ($neg.Count -eq 7 -and $neg[0].stage -eq 'submitted' -and $neg[1].stage -eq 'query' -and $neg[2].stage -eq 'init') 'Native negotiation trace'
+        Require ($neg[0].co2 -eq 1 -and $neg[0].co3 -eq 1 -and $neg[0].maxFrameSize -eq $req[0].maxFrameSize -and $neg[0].maxFrameSizeI -eq $req[0].maxFrameSizeI -and ($req[0].lowDelayBrc -eq 0 -or $neg[0].lowDelayBrc -eq $req[0].lowDelayBrc)) 'Native submitted controls'
+        foreach($n in $neg[3..6]){Require ($n.stage -eq 'reset_input') 'Reset input trace'}
+        foreach($phase in 0..4){
+            $snap=$run.controlReadbacks[$phase];$ck=$run.controlChecks[$phase]
+            Require ($snap.stage -eq $(if($phase -eq 0){'initial'}else{'reset'}) -and $ck.phase -eq $phase) 'Control snapshot stage'
+            $subset=@($packets|Where-Object {[math]::Floor($_.pts/$report.framesPerPhase) -eq $phase})
+            $idrs=@($subset|Where-Object {$_.idrNals -gt 0})
+            Require ($ck.maxFrameBytes -eq ($subset|Measure-Object bytes -Maximum).Maximum -and $ck.maxIdrBytes -eq ($idrs|Measure-Object bytes -Maximum).Maximum) 'Control packet maxima'
+            $over=if($req[0].maxFrameSize -gt 0){@($subset|Where-Object {$_.bytes -gt $req[0].maxFrameSize}).Count}elseif($req[0].maxFrameSizeI -gt 0){@($idrs|Where-Object {$_.bytes -gt $req[0].maxFrameSizeI}).Count}else{$null}
+            Require ($ck.requestedLimitExceededPackets -eq $over -and $ck.readbackKnown -eq ($snap.status -ge 0)) 'Requested cap accounting'
+            if($snap.status -ge 0){
+                $configured=($req[0].maxFrameSize -eq 0 -or $snap.maxFrameSize -eq $req[0].maxFrameSize) -and ($req[0].maxFrameSizeI -eq 0 -or $snap.maxFrameSizeI -eq $req[0].maxFrameSizeI) -and ($req[0].lowDelayBrc -eq 0 -or $snap.lowDelayBrc -eq $req[0].lowDelayBrc)
+                $has=$snap.maxFrameSize -gt 0 -or $snap.maxFrameSizeI -gt 0 -or $snap.maxFrameSizeP -gt 0
+                $over=if($has){@($subset|Where-Object {($snap.maxFrameSize -gt 0 -and $_.bytes -gt $snap.maxFrameSize) -or ($_.idrNals -gt 0 -and $snap.maxFrameSizeI -gt 0 -and $_.bytes -gt $snap.maxFrameSizeI) -or ($_.idrNals -eq 0 -and $snap.maxFrameSizeP -gt 0 -and $_.bytes -gt $snap.maxFrameSizeP)}).Count}else{$null}
+                Require ($ck.configuredAsRequested -eq $configured -and $ck.acceptedLimitAvailable -eq $has -and $ck.acceptedLimitExceededPackets -eq $over) 'Accepted cap accounting'
+            }
+        }
+    }
     $phases=@($events|Where-Object event -eq phase);Require ($phases.Count -eq 5) 'Phases'
     foreach($phase in $phases){
         $subset=@($packets|Where-Object {[math]::Floor($_.pts/$report.framesPerPhase) -eq $phase.phase})
@@ -61,6 +85,10 @@ foreach($run in @($report.runs|Where-Object {$_.name -like '*-encode'})){
     if($report.version -ge 3){
         $samples=@($decoded[0].events|Where-Object event -eq quality_sample)
         $samplePts=@(0..($expected-1)|Where-Object {$_%30 -eq 0 -or $_%$report.framesPerPhase -eq $report.framesPerPhase/2})
+        if($report.version -ge 4){
+            $extra=foreach($at in @(0,[int]($report.framesPerPhase/2),[int]($report.framesPerPhase*2+$report.framesPerPhase/2))){foreach($offset in @(0,1,2,3,5,10,15,30)){if($at+$offset -lt $expected){$at+$offset}}}
+            $samplePts=@(($samplePts+$extra)|Sort-Object -Unique)
+        }
         Require ($samples.Count -eq $samplePts.Count) 'Quality sample count'
         for($i=0;$i -lt $samples.Count;$i++){
             $sample=$samples[$i];Require ($sample.pts -eq $samplePts[$i] -and $sample.pixels -eq $width*$height -and $sample.lumaSse -ge 0 -and $sample.edgePixels -gt 0 -and $sample.edgeAbsoluteError -ge 0) 'Quality sample accounting'

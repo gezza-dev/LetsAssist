@@ -1,7 +1,7 @@
 param()
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-$source=Join-Path $root 'artifacts/ffmpeg-source-v2'
+$source=Join-Path $root 'artifacts/ffmpeg-source-v4'
 $revision='7ba069f4f11d126f52a740156dbab6476a8a865a'
 $bash=Join-Path ${env:ProgramFiles} 'Git/bin/bash.exe'
 if(-not(Test-Path -LiteralPath $bash)){throw 'Git Bash is required for the FFmpeg experiment build'}
@@ -13,7 +13,7 @@ if(-not(Test-Path "$source/.git")){
     if($LASTEXITCODE -ne 0){throw 'FFmpeg source checkout failed'}
 }
 if((git -C $source rev-parse HEAD) -ne $revision){throw 'Unexpected FFmpeg source revision'}
-$patch=Join-Path $root 'tools/hevc/patches/qsv-diagnostic-output-buffer.patch'
+$patch=Join-Path $root 'tools/hevc/patches/qsv-diagnostic-output-buffer-v4.patch'
 foreach($relative in @('libavcodec/qsvenc.c','libavcodec/qsvenc.h','libavcodec/qsvenc_hevc.c')){
     $file=Join-Path $source $relative
     [IO.File]::WriteAllText($file,(Get-Content -LiteralPath $file -Raw).Replace("`r`n","`n"))
@@ -66,7 +66,7 @@ mingw32-make -j8 "SHELL=$shell_path"
 '@ | Set-Content $makeScript -Encoding ASCII
 & $bash $makeScript $source.Replace('\','/') > "$root/artifacts/ffmpeg-v2-make.log" 2>&1
 if($LASTEXITCODE -ne 0){throw 'FFmpeg compilation failed; inspect artifacts/ffmpeg-v2-make.log'}
-$output=Join-Path $root 'artifacts/ffmpeg-diagnostics-v3/experiment'
+$output=Join-Path $root 'artifacts/ffmpeg-diagnostics-v4/experiment'
 New-Item -ItemType Directory -Force $output | Out-Null
 Copy-Item "$source/libavcodec/avcodec-62.dll","$source/libavutil/avutil-60.dll" $output
 Copy-Item "$source/COPYING.LGPLv2.1" "$output/FFmpeg-LICENSE.txt"
@@ -75,11 +75,12 @@ Copy-Item "$PSScriptRoot/build-ffmpeg-qsv-experiment.ps1","$PSScriptRoot/configu
 @"
 ISOLATED DIAGNOSTIC BUILD, NOT THE UNMODIFIED BTBN BUILD.
 Source: https://github.com/FFmpeg/FFmpeg/tree/$revision
-Patch: qsv-diagnostic-output-buffer.patch
+Patch: qsv-diagnostic-output-buffer-v4.patch
 Patch SHA256: $((Get-FileHash -LiteralPath $patch).Hash)
 Changes: HEVC diagnostic packet allocation floor; native SyncOperation error
-propagation; separate GetVideoParam readback after reset. Allocation option 0
-preserves upstream size, 2097152 adds a 2 MiB output buffer without changing BRC.
+propagation; native Query/Init/Reset negotiation and independent GetVideoParam
+rate/CO2/CO3 readbacks at open/reset. Allocation option 0
+preserves upstream size; v4 uses8388608 (8MiB) to measure large keyframes without changing BRC.
 Both paired tests use the same DLLs and build options. Compare within this pair;
 do not attribute every difference from BtbN to the packet-allocation patch.
 Only HEVC QSV encode and software HEVC decode are enabled. LGPL 2.1 or later.

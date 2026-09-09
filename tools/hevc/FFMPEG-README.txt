@@ -1,38 +1,58 @@
-LetsAssist FFmpeg/QSV Diagnostics v3 - Windows x64
+LetsAssist FFmpeg/QSV Diagnostics v4 - Windows x64
 
-Extract the entire ZIP, including experiment, to a local folder. Double-click
-Run-FFmpeg-Diagnostics.cmd. No installation or administrator access is needed.
-Keep the computer awake. Allow about 10-20 minutes on the GEEKOM; slower hardware
-may take longer. Wait for the final Report message, then send the Reports folder.
+Extract the entire ZIP, including the experiment folder, to a local folder.
+Double-click Run-FFmpeg-Diagnostics.cmd. No installation or administrator access
+is required. Keep the computer awake until the final Report message appears.
+Allow approximately 20-35 minutes on the GEEKOM. Send the entire Reports folder,
+including files from any failed tests.
 
-12 HEVC QSV profiles use explicit low_power=1, a 250 KB rate-control buffer,
-and a separate 2 MiB output allocation. The allocation is memory capacity, not
-bytes transmitted per frame. All encodes use the documented experimental build.
-The matrix covers 1080p/4K, medium/veryfast, continuous scrolling/abrupt scene cuts.
-Four additional continuous runs request IDRs halfway through phases 0 and 2.
-Each run encodes 1500 frames at nominal 30 fps with targets 2/4/1/4/1 Mbps.
+This standalone tool tests 4K keyframe size. It generates grayscale images and
+does not capture your desktop, connect to another computer, install drivers,
+or change LetsAssist. No Intel SDK DLL is installed or bundled.
 
-Every completed stream is software-decoded by the separate BtbN library.
-Requested IDRs must arrive on the requested frame. A fresh decoder starts at each
-requested IDR without earlier packets, and must decode the entire remaining stream.
-Counts, B/GPB frames and observed order are reported separately. The driver may
-keep GPB enabled despite gpb=0; this is not hidden or called zero-B compliance.
+WHAT IS TESTED
+Fourteen HEVC QSV runs compare medium and veryfast. Each preset uses seven profiles:
+- Baseline: default frame-size limits and low-delay rate control.
+- Maximum I-frame size of 125,000 bytes.
+- Maximum I-frame size of 250,000 bytes.
+- Low-delay rate control enabled.
+- Maximum I-frame size of 125,000 bytes with low-delay rate control enabled.
+- Maximum frame size of 125,000 bytes for all frames.
+- Maximum frame size of 125,000 bytes with low-delay rate control enabled.
 
-Quality: full-frame luma PSNR and absolute error on reference horizontal edges
-are sampled every 30 frames and halfway through each phase, using the exact
-synthetic reference. Five central 512x256 PGM crop pairs per full decode show
-reference/decoded pixels without scaling. The scene has grayscale pseudo-glyphs;
-these measures are not color accuracy, OCR readability or a real desktop benchmark.
-Recovery metrics are compared with the corresponding full-decode samples.
+All profiles request low_power=1, a 250 KB rate-control buffer, and a separate
+8 MiB output allocation. The larger allocation lets us measure unusually large
+frames; it does not increase the rate-control buffer or set a transmitted budget.
+Each run encodes 1,500 frames of continuous synthetic scrolling. Bitrate targets
+are 2, 4, 1, 4, and 1 Mbps. IDRs are requested at frames 150 and 750, away from
+bitrate changes. Frame-size limits remain fixed across all five phases.
 
-Packet sizes, nominal 500 ms bursts, timing and native bitrate readback remain
-available. Compare quality together with actual bitrate: presets may overshoot.
-The input is unpaced and generated in RAM, not captured from the desktop. No
-network, zero-copy, real-session latency or frame-rate guarantee is implied.
-No packet bytes are removed. VP9 adaptive bitrate remains a separate open issue.
+A 125,000-byte packet represents one second of payload at 1 Mbps before overhead.
+That calculation is not a latency guarantee or a recommended production budget.
+Intel describes these limits as best effort and allows minor overshoots for
+quality. An unspecified P/B-frame limit may inherit the I-frame limit; the actual
+I-frame and P/B-frame limits are reported separately.
 
-The tool does not change LetsAssist, system codecs, drivers or network settings.
-Each child has a 330-second watchdog. Failed tests retain their evidence and the
-suite continues. -Smoke uses 150 frames per run; -AdapterIndex selects the GPU.
-The experiment uses the system Intel VPL dispatcher; no Intel DLL is bundled.
-See THIRD-PARTY.txt and experiment/BUILD-NOTES.txt for sources and licenses.
+HOW TO READ THE RESULTS
+The report separates requested controls, parameters passed to Intel, negotiated
+parameters, and actual packet sizes. Independent CO2/CO3 readbacks run after
+opening the encoder and after each bitrate reset. A missing or failed readback
+means unknown, never assumed acceptance. Adjusted controls and cap exceedances
+remain visible even when encoding, decoding, and recovery succeed.
+
+A separate software decoder checks every frame and starts fresh at each requested
+IDR. Quality measurements compare full-frame luminance and reference edges with
+the exact synthetic source. Extra samples around the first and requested IDRs
+show immediate quality and subsequent recovery. Central 512x256 PGM crop pairs
+retain original pixels for reference/decoded comparison. These are not OCR,
+real-desktop readability, or color-fidelity measurements.
+
+B/GPB counts and observed output order are separate results. Some Intel drivers
+keep GPB enabled despite the request to disable it. A clean decoder restart is
+not a network-loss simulation. Rolling 100/500 ms bursts use nominal 30 fps
+timestamps; encoding is unpaced and timing includes image generation and file I/O.
+
+Each child process has a 330-second watchdog. Failures retain their evidence and
+the suite continues. PowerShell options include -Smoke, -AdapterIndex N,
+-TimeoutSeconds N, and -Controls for a selected subset. The default runs all tests.
+See THIRD-PARTY.txt and experiment/BUILD-NOTES.txt for versions and licenses.

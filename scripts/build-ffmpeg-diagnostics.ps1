@@ -21,7 +21,7 @@ if(-not(Test-Path "$vpl/.git")){
 }
 if((git -C $vpl rev-parse HEAD) -ne $vplRevision){throw 'Unexpected VPL header revision'}
 & "$PSScriptRoot/build-ffmpeg-qsv-experiment.ps1"
-$output=Join-Path $root 'artifacts/ffmpeg-diagnostics-v3'
+$output=Join-Path $root 'artifacts/ffmpeg-diagnostics-v4'
 New-Item -ItemType Directory -Force $output | Out-Null
 & g++ -std=c++17 -O2 -static "-I$base/include" "-I$vpl/api/vpl" "$root/tools/hevc/FFmpegProbe.cpp" "-L$base/lib" -lavcodec -lavutil -o "$output/FFmpegProbe.exe"
 if($LASTEXITCODE -ne 0){throw 'FFmpeg diagnostic compilation failed'}
@@ -54,12 +54,12 @@ BUILD-NOTES.txt, source patch, build recipes and LGPL 2.1 license. It depends on
 the system Intel VPL dispatcher and is not substituted for the BtbN libraries.
 "@ | Set-Content "$output/THIRD-PARTY.txt" -Encoding UTF8
 $files=@('FFmpegProbe.exe','avcodec-62.dll','avutil-60.dll','swresample-6.dll','Run-FFmpeg-Diagnostics.ps1','Run-FFmpeg-Diagnostics.cmd','README.txt','THIRD-PARTY.txt','FFmpeg-LICENSE.txt','GPLv3.txt','LetsAssist-LICENSE.txt','Intel-VPL-LICENSE.txt','FFmpegProbe.cpp')
-$files+=@('experiment/FFmpegProbe.exe','experiment/avcodec-62.dll','experiment/avutil-60.dll','experiment/FFmpeg-LICENSE.txt','experiment/BUILD-NOTES.txt','experiment/qsv-diagnostic-output-buffer.patch','experiment/build-ffmpeg-qsv-experiment.ps1','experiment/configure-ffmpeg-qsv-experiment.sh')
+$files+=@('experiment/FFmpegProbe.exe','experiment/avcodec-62.dll','experiment/avutil-60.dll','experiment/FFmpeg-LICENSE.txt','experiment/BUILD-NOTES.txt','experiment/qsv-diagnostic-output-buffer-v4.patch','experiment/build-ffmpeg-qsv-experiment.ps1','experiment/configure-ffmpeg-qsv-experiment.sh')
 $files|ForEach-Object {[ordered]@{name=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $output $_)).Hash}}|ConvertTo-Json|Set-Content "$output/package-manifest.json" -Encoding UTF8
 $files+='package-manifest.json'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zipPath=Join-Path $root 'artifacts/LetsAssist-FFmpeg-Diagnostics-v3.zip'
+$zipPath=Join-Path $root 'artifacts/LetsAssist-FFmpeg-Diagnostics-v4.zip'
 $zipStream=[IO.File]::Open($zipPath,[IO.FileMode]::Create)
 $zip=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create)
 try{foreach($file in $files){$null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $output $file),$file)}}finally{$zip.Dispose();$zipStream.Dispose()}
-Write-Host "Package: $root/artifacts/LetsAssist-FFmpeg-Diagnostics-v3.zip"
+Write-Host "Package: $root/artifacts/LetsAssist-FFmpeg-Diagnostics-v4.zip"

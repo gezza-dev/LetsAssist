@@ -49,7 +49,12 @@ static void crop(const std::string& path,const uint8_t* data,int stride,int w,in
     if(!f)throw std::runtime_error("crop_write");
 }
 static int idr(const uint8_t* p,int size){int n=0;for(int i=0;i+4<size;++i){int at=-1;if(p[i]==0&&p[i+1]==0){if(p[i+2]==1)at=i+3;else if(p[i+2]==0&&p[i+3]==1)at=i+4;}if(at>=0&&at+1<size){int type=(p[at]>>1)&63;if(type==19||type==20)++n;i=at;}}return n;}
-static void decode(const char* path,const std::string& scene="",int phaseFrames=0,int start=0){
+static bool nearKeyframe(int i,int phaseFrames){
+    for(int at:{0,phaseFrames/2,phaseFrames*2+phaseFrames/2})
+        for(int offset:{0,1,2,3,5,10,15,30})if(i==at+offset)return true;
+    return false;
+}
+static void decode(const char* path,const std::string& scene="",int phaseFrames=0,int start=0,bool dense=false){
     std::ifstream file(path,std::ios::binary);if(!file)throw std::runtime_error("fixture_open");
     if(read<uint64_t>(file)!=magic)throw std::runtime_error("fixture_signature");
     int w=read<uint32_t>(file),h=read<uint32_t>(file),kind=read<uint32_t>(file),expected=read<uint32_t>(file);
@@ -67,7 +72,7 @@ static void decode(const char* path,const std::string& scene="",int phaseFrames=
         if(r.f->pts<0||r.f->pts>=expected||seen[r.f->pts])throw std::runtime_error("decoded_pts_invalid");
         if(r.f->pts!=frames+start)++frameOrder;
         int i=static_cast<int>(r.f->pts);
-        if(quality&&(i%30==0||i%phaseFrames==phaseFrames/2)){
+        if(quality&&(i%30==0||i%phaseFrames==phaseFrames/2||(dense&&nearKeyframe(i,phaseFrames)))){
             if(r.f->format!=AV_PIX_FMT_YUV420P)throw std::runtime_error("quality_pixel_format");
             fillLuma(reference.data(),w,w,h,texture,i,phaseFrames,scene);
             uint64_t sse=0,edgeError=0,edges=0;
@@ -100,7 +105,7 @@ static void decode(const char* path,const std::string& scene="",int phaseFrames=
 }
 
 static void encode(int argc,char** argv){
-    if(argc!=10&&argc!=13&&argc!=14&&argc!=15)throw std::runtime_error("usage: encode mode width scene output phaseFrames adapter rates runtimeBufferKB [initialBufferKB lowPower preset [diagnosticPacketBytes [keyframes]]]");
+    if(argc!=10&&argc!=13&&argc!=14&&argc!=15&&argc!=16)throw std::runtime_error("usage: encode mode width scene output phaseFrames adapter rates runtimeBufferKB [initialBufferKB lowPower preset [diagnosticPacketBytes [keyframes [burstControl]]]]");
     std::string mode=argv[2],scene=argv[4];int w=std::stoi(argv[3]),h=w*9/16,phaseFrames=std::stoi(argv[6]),adapter=std::stoi(argv[7]);
     if((mode!="qsv-cpu"&&mode!="qsv-upload"&&mode!="vp9")||(w!=1920&&w!=3840)||(scene!="continuous"&&scene!="complex")||phaseFrames<30||phaseFrames>300||phaseFrames%30||adapter<0||adapter>15)throw std::runtime_error("invalid_arguments");
     std::string rates=argv[8];if(rates!="dynamic"&&rates!="fixed")throw std::runtime_error("invalid_rate_test");
@@ -108,8 +113,14 @@ static void encode(int argc,char** argv){
     int initialBufferKB=argc>=13?std::stoi(argv[10]):bufferKB;
     std::string lowPower=argc>=13?argv[11]:"auto",preset=argc>=13?argv[12]:"medium";
     int diagnosticPacketBytes=argc>=14?std::stoi(argv[13]):0;
-    std::string keyframes=argc==15?argv[14]:"none";if(keyframes!="none"&&keyframes!="request")throw std::runtime_error("invalid_keyframes");
-    if(diagnosticPacketBytes!=0&&diagnosticPacketBytes!=2097152)throw std::runtime_error("invalid_diagnostic_allocation");
+    std::string keyframes=argc>=15?argv[14]:"none";if(keyframes!="none"&&keyframes!="request")throw std::runtime_error("invalid_keyframes");
+    std::string control=argc==16?argv[15]:"baseline";
+    if(control!="baseline"&&control!="icap125"&&control!="icap250"&&control!="lowdelay"&&control!="icap125-lowdelay"&&control!="allcap125"&&control!="allcap125-lowdelay")throw std::runtime_error("invalid_burst_control");
+    if(mode=="vp9"&&control!="baseline")throw std::runtime_error("burst_control_requires_qsv");
+    int maxI=(control=="icap125"||control=="icap125-lowdelay")?125000:(control=="icap250"?250000:0);
+    int maxAll=(control=="allcap125"||control=="allcap125-lowdelay")?125000:0;bool lowDelay=control=="lowdelay"||control=="icap125-lowdelay"||control=="allcap125-lowdelay";
+    std::cout<<"{\"event\":\"burst_request\",\"profile\":"<<quote(control)<<",\"maxFrameSize\":"<<maxAll<<",\"maxFrameSizeI\":"<<maxI<<",\"lowDelayBrc\":"<<(lowDelay?16:0)<<"}"<<std::endl;
+    if(diagnosticPacketBytes!=0&&diagnosticPacketBytes!=2097152&&diagnosticPacketBytes!=8388608)throw std::runtime_error("invalid_diagnostic_allocation");
     if((initialBufferKB!=250&&initialBufferKB!=1000)||(lowPower!="auto"&&lowPower!="0"&&lowPower!="1")||(preset!="medium"&&preset!="veryfast"))throw std::runtime_error("invalid_profile");
     std::cout<<"{\"event\":\"profile_request\",\"initialBufferKB\":"<<initialBufferKB<<",\"runtimeBufferKB\":"<<bufferKB
         <<",\"lowPower\":"<<quote(lowPower)<<",\"preset\":"<<quote(preset)<<",\"diagnosticPacketBytes\":"<<diagnosticPacketBytes<<",\"gpb\":0}"<<std::endl;
@@ -121,6 +132,9 @@ static void encode(int argc,char** argv){
     r.c->strict_std_compliance=FF_COMPLIANCE_UNOFFICIAL;r.c->thread_count=4;
     r.c->pix_fmt=qsv?(upload?AV_PIX_FMT_QSV:AV_PIX_FMT_NV12):AV_PIX_FMT_YUV420P;
     if(qsv){
+        if(maxI)option(r.c,"max_frame_size_i",std::to_string(maxI).c_str());
+        if(maxAll)option(r.c,"max_frame_size",std::to_string(maxAll).c_str());
+        if(lowDelay)option(r.c,"low_delay_brc","1");
         if(diagnosticPacketBytes)option(r.c,"diagnostic_packet_bytes",std::to_string(diagnosticPacketBytes).c_str());
         AVDictionary* opts=nullptr;av_dict_set(&opts,"child_device_type","d3d11va",0);av_dict_set(&opts,"child_device",std::to_string(adapter).c_str(),0);
         int ret=av_hwdevice_ctx_create(&r.device,AV_HWDEVICE_TYPE_QSV,"hw",opts,0);av_dict_free(&opts);check(ret,"qsv_d3d11_device");
@@ -184,7 +198,7 @@ static void encode(int argc,char** argv){
     std::cout<<"{\"event\":\"encode_order\",\"packetOrderViolations\":"<<packetOrder<<",\"maxInputFrameLead\":"<<maxEncodeLag<<"}"<<std::endl;
     std::cout<<"{\"event\":\"encode_summary\",\"packets\":"<<packets<<",\"bytes\":"<<bytes<<",\"elapsedUs\":"<<us()-begin<<",\"submitToPacketP50Us\":"<<latencies[latencies.size()/2]<<",\"submitToPacketP95Us\":"<<latencies[latencies.size()*95/100]<<",\"uploadP95Us\":"<<(uploads.empty()?0:uploads[uploads.size()*95/100])<<",\"success\":true}"<<std::endl;
 }
-int main(int argc,char** argv){try{av_log_set_level(AV_LOG_DEBUG);if((argc==5||argc==6)&&std::string(argv[1])=="quality")decode(argv[2],argv[3],std::stoi(argv[4]),argc==6?std::stoi(argv[5]):0);else if(argc==3&&std::string(argv[1])=="decode")decode(argv[2]);else if(argc>1&&std::string(argv[1])=="encode")encode(argc,argv);else if(argc==2&&std::string(argv[1])=="inventory"){
+int main(int argc,char** argv){try{av_log_set_level(AV_LOG_DEBUG);if((argc==5||argc==6)&&(std::string(argv[1])=="quality"||std::string(argv[1])=="quality-v4"))decode(argv[2],argv[3],std::stoi(argv[4]),argc==6?std::stoi(argv[5]):0,std::string(argv[1])=="quality-v4");else if(argc==3&&std::string(argv[1])=="decode")decode(argv[2]);else if(argc>1&&std::string(argv[1])=="encode")encode(argc,argv);else if(argc==2&&std::string(argv[1])=="inventory"){
     event("ffmpeg_version",av_version_info());event("configuration",avcodec_configuration());event("license",avcodec_license());
     for(auto name:{"hevc_qsv","h264_qsv","hevc_nvenc","hevc_amf","hevc_vaapi","hevc_videotoolbox","libvpx-vp9"})std::cout<<"{\"event\":\"compiled_encoder\",\"name\":"<<quote(name)<<",\"present\":"<<(avcodec_find_encoder_by_name(name)?"true":"false")<<"}"<<std::endl;
     AVHWDeviceType type=AV_HWDEVICE_TYPE_NONE;while((type=av_hwdevice_iterate_types(type))!=AV_HWDEVICE_TYPE_NONE)event("compiled_hwdevice",av_hwdevice_get_type_name(type));

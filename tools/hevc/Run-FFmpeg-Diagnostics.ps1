@@ -1,12 +1,13 @@
 param([ValidateRange(30,600)][int]$TimeoutSeconds=330,
       [ValidateRange(0,15)][int]$AdapterIndex=0,
+      [ValidateNotNullOrEmpty()][ValidateSet('baseline','icap125','icap250','lowdelay','icap125-lowdelay','allcap125','allcap125-lowdelay')][string[]]$Controls=@('baseline','icap125','icap250','lowdelay','icap125-lowdelay','allcap125','allcap125-lowdelay'),
       [switch]$Smoke)
 $ErrorActionPreference='Stop'
 $directory=Join-Path $PSScriptRoot ('Reports/'+(Get-Date -Format yyyyMMdd-HHmmss)+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force $directory | Out-Null
 $runs=[Collections.Generic.List[object]]::new()
 $frames=if($Smoke){30}else{300}
-$report=[ordered]@{version=3;computer=$env:COMPUTERNAME;createdUtc=[datetime]::UtcNow.ToString('o');runs=$runs;framesPerPhase=$frames;nominalFps=30;adapterIndex=$AdapterIndex;scope='Synthetic unpaced HEVC QSV. VDENC requested, BRC250 KB, independent output2 MiB, medium/veryfast, continuous/cuts, explicit IDR and observed order. Experimental patched FFmpeg is separately identified. Sampled luma PSNR and edge error against synthetic reference, paired crops, explicit IDR and fresh decoder recovery. No capture, network or zero-copy claim.';dynamicTargetsBps=@(2000000,4000000,1000000,4000000,1000000);initialBufferRatio=0.5;maxTargetRatio=1.25;expectedEncodeRuns=12}
+$report=[ordered]@{version=4;computer=$env:COMPUTERNAME;createdUtc=[datetime]::UtcNow.ToString('o');runs=$runs;framesPerPhase=$frames;nominalFps=30;adapterIndex=$AdapterIndex;scope='Synthetic unpaced HEVC QSV. VDENC requested, BRC250 KB, independent output8 MiB, 4K continuous medium/veryfast, fixed frame caps and low-delay BRC, explicit IDR and observed order. Experimental patched FFmpeg is separately identified. Sampled luma PSNR and edge error including dense samples around IDRs against synthetic reference, paired crops, explicit IDR and fresh decoder recovery. No capture, network or zero-copy claim.';dynamicTargetsBps=@(2000000,4000000,1000000,4000000,1000000);initialBufferRatio=0.5;maxTargetRatio=1.25;expectedEncodeRuns=14}
 function Invoke-Probe([string[]]$Arguments,[string]$Name,[string]$RelativeExecutable='FFmpegProbe.exe'){
     $stdout=Join-Path $directory "$Name.jsonl";$stderr=Join-Path $directory "$Name.stderr.txt"
     $quoted=foreach($arg in $Arguments){if($arg.Contains('"')){throw 'Invalid argument'};'"'+$arg+'"'}
@@ -23,7 +24,7 @@ function Invoke-Probe([string[]]$Arguments,[string]$Name,[string]$RelativeExecut
             $result.packetCount=@($events|Where-Object event -eq 'packet').Count
             $result.passed=(-not $timeout -and $p.ExitCode -eq 0)
             if($Arguments[0] -eq 'encode'){$result.passed=$result.passed -and @($events|Where-Object {$_.event -eq 'encode_summary' -and $_.success}).Count -eq 1}
-            if($Arguments[0] -in @('decode','quality')){$result.passed=$result.passed -and @($events|Where-Object {$_.event -eq 'decode_summary' -and $_.success}).Count -eq 1}
+            if($Arguments[0] -in @('decode','quality','quality-v4')){$result.passed=$result.passed -and @($events|Where-Object {$_.event -eq 'decode_summary' -and $_.success}).Count -eq 1}
             if($Arguments[0] -eq 'encode'){
                 $packets=@($events|Where-Object event -eq packet)
                 $result.burstWindows=@(foreach($windowFrames in @(3,15)){
@@ -56,6 +57,29 @@ function Invoke-Probe([string[]]$Arguments,[string]$Name,[string]$RelativeExecut
                 $result.runtimeReadbacks=@([regex]::Matches($log,'LetsAssist reset readback: status=(-?\d+) BufferKB=(\d+) TargetKbps=(\d+) MaxKbps=(\d+) Multiplier=(\d+)')|ForEach-Object {
                     [ordered]@{status=[int]$_.Groups[1].Value;bufferKB=[int]$_.Groups[2].Value;targetKbps=[int]$_.Groups[3].Value;maxKbps=[int]$_.Groups[4].Value;multiplier=[int]$_.Groups[5].Value}
                 })
+                $result.controlReadbacks=@([regex]::Matches($log,'LetsAssist controls readback: stage=(initial|reset) status=(-?\d+) MaxFrameSize=(\d+) MaxFrameSizeI=(\d+) MaxFrameSizeP=(\d+) LowDelayBRC=(\d+) BufferKB=(\d+) TargetKbps=(\d+) MaxKbps=(\d+) Multiplier=(\d+)')|ForEach-Object {
+                    [ordered]@{stage=$_.Groups[1].Value;status=[int]$_.Groups[2].Value;maxFrameSize=[long]$_.Groups[3].Value;maxFrameSizeI=[long]$_.Groups[4].Value;maxFrameSizeP=[long]$_.Groups[5].Value;lowDelayBrc=[int]$_.Groups[6].Value;bufferKB=[int]$_.Groups[7].Value;targetKbps=[int]$_.Groups[8].Value;maxKbps=[int]$_.Groups[9].Value;multiplier=[int]$_.Groups[10].Value}
+                })
+                $result.controlNegotiation=@([regex]::Matches($log,'LetsAssist controls negotiation: stage=(submitted|query|init|reset_input) status=(-?\d+) CO2=(\d+) CO3=(\d+) MaxFrameSize=(\d+) MaxFrameSizeI=(\d+) MaxFrameSizeP=(\d+) LowDelayBRC=(\d+)')|ForEach-Object {
+                    [ordered]@{stage=$_.Groups[1].Value;status=[int]$_.Groups[2].Value;co2=[int]$_.Groups[3].Value;co3=[int]$_.Groups[4].Value;maxFrameSize=[long]$_.Groups[5].Value;maxFrameSizeI=[long]$_.Groups[6].Value;maxFrameSizeP=[long]$_.Groups[7].Value;lowDelayBrc=[int]$_.Groups[8].Value}
+                })
+                $request=$events|Where-Object event -eq burst_request|Select-Object -First 1
+                $result.burstControlRequest=$request
+                $result.controlChecks=@(foreach($phase in 0..4){
+                    $all=@($packets|Where-Object {[math]::Floor($_.pts/[int]$Arguments[5]) -eq $phase})
+                    $idr=@($all|Where-Object {$_.idrNals -gt 0})
+                    $observed=if($result.controlReadbacks.Count -gt $phase){$result.controlReadbacks[$phase]}else{$null}
+                    $known=$null -ne $observed -and $observed.status -ge 0
+                    $configured=if($known){($request.maxFrameSize -eq 0 -or $observed.maxFrameSize -eq $request.maxFrameSize) -and ($request.maxFrameSizeI -eq 0 -or $observed.maxFrameSizeI -eq $request.maxFrameSizeI) -and ($request.lowDelayBrc -eq 0 -or $observed.lowDelayBrc -eq $request.lowDelayBrc)}else{$null}
+                    $requestedOver=if($request.maxFrameSize -gt 0){@($all|Where-Object {$_.bytes -gt $request.maxFrameSize}).Count}elseif($request.maxFrameSizeI -gt 0){@($idr|Where-Object {$_.bytes -gt $request.maxFrameSizeI}).Count}else{$null}
+                    $hasLimit=$known -and ($observed.maxFrameSize -gt 0 -or $observed.maxFrameSizeI -gt 0 -or $observed.maxFrameSizeP -gt 0)
+                    $acceptedOver=if($hasLimit){@($all|Where-Object {
+                        ($observed.maxFrameSize -gt 0 -and $_.bytes -gt $observed.maxFrameSize) -or
+                        ($_.idrNals -gt 0 -and $observed.maxFrameSizeI -gt 0 -and $_.bytes -gt $observed.maxFrameSizeI) -or
+                        ($_.idrNals -eq 0 -and $observed.maxFrameSizeP -gt 0 -and $_.bytes -gt $observed.maxFrameSizeP)
+                    }).Count}else{$null}
+                    [ordered]@{phase=$phase;readbackKnown=$known;configuredAsRequested=$configured;acceptedLimitAvailable=$hasLimit;maxFrameBytes=($all|Measure-Object bytes -Maximum).Maximum;maxIdrBytes=($idr|Measure-Object bytes -Maximum).Maximum;requestedLimitExceededPackets=$requestedOver;acceptedLimitExceededPackets=$acceptedOver}
+                })
             }
         }catch{$result.parseError=$_.Exception.Message;$result.passed=$false}
         $runs.Add($result)
@@ -69,25 +93,26 @@ try{
     $report.packageHashes=@($packageFiles|Where-Object {$_.Extension -in @('.exe','.dll')}|ForEach-Object {[ordered]@{name=$_.FullName.Substring($PSScriptRoot.Length+1);sha256=(Get-FileHash -LiteralPath $_.FullName).Hash}})
     $null=Invoke-Probe @('inventory') 'inventory'
     $cases=@()
-    foreach($width in @(1920,3840)){
-        foreach($preset in @('medium','veryfast')){
-            foreach($scene in @('continuous','complex')){
-                $cases+=,@('qsv-cpu',$width,$scene,'dynamic',250,250,'1',$preset,'experiment',2097152,'none')
-            }
-            $cases+=,@('qsv-cpu',$width,'continuous','dynamic',250,250,'1',$preset,'experiment',2097152,'request')
+    foreach($preset in @('medium','veryfast')){
+        foreach($control in @($Controls|Select-Object -Unique)){
+            $cases+=,@('qsv-cpu',3840,'continuous','dynamic',250,250,'1',$preset,'experiment',8388608,'request',$control)
         }
     }
+    $report.expectedEncodeRuns=$cases.Count
+    $report.controlProfiles=@($Controls|Select-Object -Unique)
     foreach($case in $cases){
-        $name=$case -join '-';$fixture=Join-Path $directory "$name.ffdiag"
+        $name="qsv-3840-$($case[7])-$($case[11])";$fixture=Join-Path $directory "$name.ffdiag"
         $exe=if($case[8] -eq 'experiment'){'experiment/FFmpegProbe.exe'}else{'FFmpegProbe.exe'}
         Write-Host "Testing $name ($($frames*5) frames) ..."
-        $encoded=Invoke-Probe @('encode',[string]$case[0],[string]$case[1],[string]$case[2],$fixture,[string]$frames,[string]$AdapterIndex,[string]$case[3],[string]$case[4],[string]$case[5],[string]$case[6],[string]$case[7],[string]$case[9],[string]$case[10]) "$name-encode" $exe
+        $encoded=Invoke-Probe @('encode',[string]$case[0],[string]$case[1],[string]$case[2],$fixture,[string]$frames,[string]$AdapterIndex,[string]$case[3],[string]$case[4],[string]$case[5],[string]$case[6],[string]$case[7],[string]$case[9],[string]$case[10],[string]$case[11]) "$name-encode" $exe
         if(Test-Path -LiteralPath $fixture){$encoded.fixtureSha256=(Get-FileHash -LiteralPath $fixture).Hash;$encoded.fixtureBytes=(Get-Item -LiteralPath $fixture).Length}
         if($encoded.passed){
-            $decoded=Invoke-Probe @('quality',$fixture,[string]$case[2],[string]$frames) "$name-decode"
+            $matched=@($encoded.controlChecks|Where-Object {$_.configuredAsRequested -eq $true}).Count
+            Write-Host "  Control readback matches: $matched/5 phases. Cap exceedances are reported separately."
+            $decoded=Invoke-Probe @('quality-v4',$fixture,[string]$case[2],[string]$frames) "$name-decode"
             if($case[10] -eq 'request'){
                 foreach($start in @([int]($frames/2),[int]($frames*2+$frames/2))){
-                    $null=Invoke-Probe @('quality',$fixture,[string]$case[2],[string]$frames,[string]$start) "$name-recovery-$start"
+                    $null=Invoke-Probe @('quality-v4',$fixture,[string]$case[2],[string]$frames,[string]$start) "$name-recovery-$start"
                 }
             }
             $summary=$decoded.events|Where-Object event -eq 'decode_summary'
