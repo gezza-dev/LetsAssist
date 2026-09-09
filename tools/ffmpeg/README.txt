@@ -1,4 +1,4 @@
-LetsAssist 0.3.218 - Experimental FFmpeg H.264/QSV integration
+LetsAssist 0.3.219 - Experimental FFmpeg H.264/QSV integration
 
 Extract the complete archive into a new folder. Close any running LetsAssist
 instance before starting this copy. Keep the verified 0.3.217 copy available.
@@ -21,9 +21,11 @@ Scope: H.264 QSV encoding through libavcodec and a versioned C bridge.
 The decoder remains the validated Media Foundation decoder. The existing
 hardware/software encoding path remains available if the optional FFmpeg
 bridge, Intel driver or encoder cannot initialize or later fails.
-BGRA-to-NV12 conversion currently uses CPU memory, including materialization
-of captured GPU frames. Zero-copy, HEVC and FFmpeg software fallback are later
-integration steps. This first version is Windows x64; its C interface exposes
+Captured D3D11 frames are converted to NV12 on the GPU before CPU readback.
+Logs report GPU/CPU input counts and preparation/codec timings. This reduces
+image readback bytes by 62.5%; it is not a zero-copy path. CPU conversion remains
+available if GPU preparation fails. Zero-copy, HEVC and FFmpeg software fallback
+are later steps. This version is Windows x64; its C interface exposes
 no FFmpeg or Windows structures to Pascal.
 
 FFmpeg is in the ffmpeg subfolder and is not installed system-wide.

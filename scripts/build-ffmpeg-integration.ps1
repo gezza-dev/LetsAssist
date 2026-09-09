@@ -1,7 +1,7 @@
 param()
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-$out=Join-Path $root 'artifacts/ffmpeg-integration'
+$out=Join-Path $root 'artifacts/ffmpeg-integration-219'
 $native=Join-Path $out 'ffmpeg'
 $base=Join-Path $root 'artifacts/vendor-ffmpeg/ffmpeg-n8.1.2-51-g7ba069f4f1-win64-lgpl-shared-8.1'
 $validated=Join-Path $root 'artifacts/ffmpeg-validation/v6 shipped archive'

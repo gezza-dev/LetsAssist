@@ -4,6 +4,7 @@ extern "C" {
 #include <libavutil/opt.h>
 #include <libavutil/hwcontext.h>
 }
+#include <chrono>
 #include <cstdio>
 #include <cstdarg>
 #include <cstring>
@@ -20,6 +21,7 @@ struct Encoder {
     uint32_t requested = 0, accepted = 0, limit = 0;
     int64_t last_pts = -1;
     bool draining = false;
+    uint64_t frames=0, prepare_us=0, send_us=0, receive_us=0;
     ~Encoder() {
         av_packet_free(&packet);
         av_frame_free(&frame);
@@ -64,6 +66,27 @@ template<class F> int protect(Encoder *e,F function) noexcept {
     catch(...){snprintf(e->error,sizeof(e->error),"Unexpected native encoder failure");}
     return -1;
 }
+uint64_t now_us() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+struct Timer {
+    uint64_t &total; uint64_t started;
+    explicit Timer(uint64_t &value):total(value),started(now_us()) {}
+    ~Timer(){total+=now_us()-started;}
+};
+int submit(Encoder *e,int64_t pts,uint32_t key) {
+    e->frame->pts=pts;e->frame->pict_type=key?AV_PICTURE_TYPE_I:AV_PICTURE_TYPE_NONE;
+    e->frame->flags=key?AV_FRAME_FLAG_KEY:0;
+    int result;
+    { Timer timer(e->send_us); result=avcodec_send_frame(e->codec,e->frame); }
+    if(result==AVERROR(EAGAIN))return 1;
+    check(result,"Send frame");
+    e->last_pts=pts;
+    ++e->frames;
+    if(e->limit!=32)throw std::runtime_error("Driver changed BitrateLimit");
+    return 0;
+}
 void convert(Encoder *e,const uint8_t *src,uint32_t stride) {
     // Same limited-range BT.601 transform as the existing compatibility encoder.
     // Respect both caller stride and FFmpeg plane alignment.
@@ -86,7 +109,7 @@ void convert(Encoder *e,const uint8_t *src,uint32_t stride) {
     }
 }
 }
-uint32_t la_ffmpeg_abi(void){return 1;}
+uint32_t la_ffmpeg_abi(void){return 2;}
 int la_ffmpeg_open(uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
                   void **handle,char *error,uint32_t capacity) {
     if(handle)*handle=nullptr;
@@ -148,16 +171,39 @@ int la_ffmpeg_send(void *handle,const uint8_t *bgra,uint64_t bytes,uint32_t stri
         if(e->draining || !bgra || stride<uint32_t(e->codec->width)*4 ||
            uint64_t(stride)*e->codec->height>bytes || pts<0 || pts<=e->last_pts || key>1)
             throw std::runtime_error("Invalid frame, timestamp or encoder state");
-        check(av_frame_make_writable(e->frame),"Writable frame");
-        convert(e,bgra,stride);
-        e->frame->pts=pts;e->frame->pict_type=key?AV_PICTURE_TYPE_I:AV_PICTURE_TYPE_NONE;
-        e->frame->flags=key?AV_FRAME_FLAG_KEY:0;
-        int result=avcodec_send_frame(e->codec,e->frame);
-        if(result==AVERROR(EAGAIN))return 1;
-        check(result,"Send frame");
-        e->last_pts=pts;
-        if(e->limit!=32)throw std::runtime_error("Driver changed BitrateLimit");
-        return 0;
+        {
+            Timer timer(e->prepare_us);
+            check(av_frame_make_writable(e->frame),"Writable frame");
+            convert(e,bgra,stride);
+        }
+        return submit(e,pts,key);
+    });
+}
+int la_ffmpeg_send_nv12(void *handle,const uint8_t *nv12,uint64_t bytes,uint32_t stride,
+                        int64_t pts,uint32_t key) {
+    auto *e=static_cast<Encoder*>(handle);
+    return protect(e,[&]{
+        const uint64_t height=e->codec->height;
+        if(e->draining || !nv12 || stride<uint32_t(e->codec->width) ||
+           uint64_t(stride)*(height+height/2)>bytes || pts<0 || pts<=e->last_pts || key>1)
+            throw std::runtime_error("Invalid NV12 frame, timestamp or encoder state");
+        {
+            Timer timer(e->prepare_us);
+            check(av_frame_make_writable(e->frame),"Writable NV12 frame");
+            for(int y=0;y<e->codec->height;y++)
+                memcpy(e->frame->data[0]+y*e->frame->linesize[0],nv12+uint64_t(y)*stride,e->codec->width);
+            const uint8_t *uv=nv12+height*stride;
+            for(int y=0;y<e->codec->height/2;y++)
+                memcpy(e->frame->data[1]+y*e->frame->linesize[1],uv+uint64_t(y)*stride,e->codec->width);
+        }
+        return submit(e,pts,key);
+    });
+}
+int la_ffmpeg_metrics(void *handle,uint64_t *frames,uint64_t *prep,uint64_t *send,uint64_t *receive) {
+    auto *e=static_cast<Encoder*>(handle);
+    return protect(e,[&]{
+        if(!frames || !prep || !send || !receive)throw std::runtime_error("Invalid metrics destination");
+        *frames=e->frames;*prep=e->prepare_us;*send=e->send_us;*receive=e->receive_us;return 0;
     });
 }
 int la_ffmpeg_receive(void *handle,const uint8_t **data,uint32_t *bytes,
@@ -167,7 +213,8 @@ int la_ffmpeg_receive(void *handle,const uint8_t **data,uint32_t *bytes,
         if(!data || !bytes || !pts || !key)throw std::runtime_error("Invalid packet destination");
         *data=nullptr;*bytes=0;*pts=0;*key=0;
         av_packet_unref(e->packet);
-        int result=avcodec_receive_packet(e->codec,e->packet);
+        int result;
+        { Timer timer(e->receive_us); result=avcodec_receive_packet(e->codec,e->packet); }
         if(result==AVERROR(EAGAIN))return 1;
         if(result==AVERROR_EOF)return 2;
         check(result,"Receive packet");

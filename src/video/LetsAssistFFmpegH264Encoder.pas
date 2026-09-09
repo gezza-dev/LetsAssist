@@ -5,9 +5,14 @@ unit LetsAssistFFmpegH264Encoder;
 
 interface
 
-uses SysUtils, Math, Dynlibs, LetsAssistLog, LetsAssistCaptureIntf, LetsAssistVideoEncoderIntf;
+uses SysUtils, Math, Dynlibs, LetsAssistLog, LetsAssistNv12Preparation, LetsAssistCaptureIntf, LetsAssistVideoEncoderIntf;
 
 type
+  TFFmpegInputStatistics = record
+    Frames, GpuFrames, CpuFrames, GpuFallbacks, ReadbackBytes: QWord;
+    OpenUs, GpuSetupUs, GpuSubmitUs, GpuReadbackUs, CpuMaterializeUs: QWord;
+    NativeFrames, BridgePrepareUs, CodecSendUs, CodecReceiveUs: QWord;
+  end;
   TFFmpegH264Encoder = class(TInterfacedObject, IVideoEncoder,
     IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl, IVideoEncoderOutputPump)
   private
@@ -23,6 +28,7 @@ type
       TRate = function(Handle: Pointer; Rate: Cardinal): LongInt; cdecl;
       TDrain = function(Handle: Pointer): LongInt; cdecl;
       TState = function(Handle: Pointer; out Requested, Accepted, Limit: Cardinal): LongInt; cdecl;
+      TMetrics = function(Handle: Pointer; out Frames, PrepUs, SendUs, ReceiveUs: QWord): LongInt; cdecl;
       TError = function(Handle: Pointer): PAnsiChar; cdecl;
   private
     FLibrary: TLibHandle;
@@ -34,9 +40,16 @@ type
     FConfiguration: TVideoEncoderConfiguration;
     FConfigured, FKeyPending: Boolean;
     FPendingRate: Cardinal;
+    FPreparation: INv12Preparation;
+    FGpuDisabled: Boolean;
+    FLastPerformanceLog: QWord;
+    FInputStatistics: TFFmpegInputStatistics;
+    FSendNv12: TSend;
+    FMetrics: TMetrics;
     FLock: TRTLCriticalSection;
     FOpen: TOpen; FClose: TClose; FSend: TSend; FReceive: TReceive;
     FRate: TRate; FDrain: TDrain; FState: TState; FError: TError;
+    procedure LogPerformance(Final: Boolean);
     procedure LogState;
     procedure EnsureOpen;
     procedure Check(Status: LongInt);
@@ -54,12 +67,22 @@ type
     function SetTargetBitrate(BitsPerSecond: Cardinal): Boolean;
     function PumpOutput(const Sink: IEncodedVideoPacketSink): Boolean;
     procedure NativeState(out Requested, Accepted, Limit: Cardinal);
+    function InputStatistics: TFFmpegInputStatistics; { Owner thread only. }
   end;
 
 implementation
 {$IFDEF WINDOWS}
-uses Windows;
+uses Windows, WindowsD3D11Nv12Preparation;
 {$ENDIF}
+
+function PreparationTimeUs: QWord;
+begin
+  {$IFDEF WINDOWS}
+  Result := VideoPreparationMicroseconds;
+  {$ELSE}
+  Result := GetTickCount64 * 1000;
+  {$ENDIF}
+end;
 
 constructor TFFmpegH264Encoder.Create(const LibraryPath: string; const Logger: ILogger);
 begin
@@ -97,6 +120,7 @@ var
   Abi: TAbi;
   Error: array[0..511] of AnsiChar;
   Status: LongInt;
+  Started: QWord;
   function Symbol(const Name: AnsiString): Pointer;
   begin
     Result := GetProcedureAddress(FLibrary, Name);
@@ -117,10 +141,12 @@ begin
       'Cannot load optional FFmpeg bridge or its dependencies: ' + FPath);
     try
       Pointer(Abi) := Symbol('la_ffmpeg_abi');
-      if Abi() <> 1 then raise EVideoEncoder.Create('Unsupported FFmpeg bridge ABI');
+      if Abi() <> 2 then raise EVideoEncoder.Create('Unsupported FFmpeg bridge ABI');
       Pointer(FOpen) := Symbol('la_ffmpeg_open');
       Pointer(FClose) := Symbol('la_ffmpeg_close');
       Pointer(FSend) := Symbol('la_ffmpeg_send');
+      Pointer(FSendNv12) := Symbol('la_ffmpeg_send_nv12');
+      Pointer(FMetrics) := Symbol('la_ffmpeg_metrics');
       Pointer(FReceive) := Symbol('la_ffmpeg_receive');
       Pointer(FRate) := Symbol('la_ffmpeg_bitrate');
       Pointer(FDrain) := Symbol('la_ffmpeg_drain');
@@ -131,9 +157,11 @@ begin
     end;
   end;
   FillChar(Error, SizeOf(Error), 0);
+  Started := PreparationTimeUs;
   Status := FOpen(FConfiguration.Width, FConfiguration.Height,
     FConfiguration.FramesPerSecondNumerator, FConfiguration.FramesPerSecondDenominator,
     FConfiguration.TargetBitrateBitsPerSecond, FHandle, @Error[0], SizeOf(Error));
+  FInputStatistics.OpenUs := PreparationTimeUs - Started;
   if Status <> 0 then raise EVideoEncoder.Create('FFmpeg open: ' + string(PAnsiChar(@Error[0])));
 end;
 
@@ -175,17 +203,59 @@ end;
 
 procedure TFFmpegH264Encoder.EncodeFrame(const Frame: TCaptureFrame;
   const Sink: IEncodedVideoPacketSink);
-var CPU: TCaptureFrame; Rate, Key: Cardinal; Status: LongInt;
+var CPU: TCaptureFrame; Rate, Key, Stride: Cardinal; Status: LongInt;
+    NV12: TBytes; IsNv12: Boolean; Send: TSend; Pixels: PByte; Bytes: QWord;
+    Times: TNv12PreparationTimes; Started: QWord;
 begin
   if Sink = nil then raise EVideoEncoder.Create('FFmpeg packet sink is required');
-  EnsureOpen;
-  CPU := Frame;
-  MaterializeCaptureFrame(CPU);
-  if (CPU.Width <> FConfiguration.Width) or (CPU.Height <> FConfiguration.Height) or
-    (CPU.PixelFormat <> cpfBgra32) or (CPU.Stride < CPU.Width * 4) or
-    (QWord(Length(CPU.Pixels)) < QWord(CPU.Stride) * CPU.Height) or
-    (CPU.TimestampMilliseconds > QWord(High(Int64))) then
+  if (Frame.Width <> FConfiguration.Width) or (Frame.Height <> FConfiguration.Height) or
+    (Frame.PixelFormat <> cpfBgra32) or
+    (Frame.TimestampMilliseconds > QWord(High(Int64))) then
     raise EVideoEncoder.Create('Invalid FFmpeg capture frame');
+  EnsureOpen;
+  IsNv12 := False;
+  if not FGpuDisabled and Assigned(Frame.Surface) then
+  begin
+    try
+      {$IFDEF WINDOWS}
+      if FPreparation = nil then FPreparation := TWindowsD3D11Nv12Preparation.Create;
+      {$ENDIF}
+      if FPreparation <> nil then
+        IsNv12 := FPreparation.TryPrepare(Frame,
+          FConfiguration.FramesPerSecondNumerator, FConfiguration.FramesPerSecondDenominator,
+          NV12, Times);
+    except
+      on E: Exception do
+      begin
+        FGpuDisabled := True; FPreparation := nil;
+        Inc(FInputStatistics.GpuFallbacks);
+        if FLogger <> nil then
+          try FLogger.Log(llWarning, 'FFmpeg GPU NV12 preparation failed; using BGRA CPU input until reconfigure: ' + E.Message);
+          except end;
+      end;
+    end;
+  end;
+  if IsNv12 then
+  begin
+    Stride := Frame.Width; Pixels := @NV12[0]; Bytes := Length(NV12); Send := FSendNv12;
+    Inc(FInputStatistics.GpuSetupUs, Times.SetupUs);
+    Inc(FInputStatistics.GpuSubmitUs, Times.SubmitUs);
+    Inc(FInputStatistics.GpuReadbackUs, Times.ReadbackUs);
+    Inc(FInputStatistics.ReadbackBytes, Bytes);
+  end
+  else
+  begin
+    CPU := Frame;
+    Started := PreparationTimeUs;
+    MaterializeCaptureFrame(CPU);
+    Inc(FInputStatistics.CpuMaterializeUs, PreparationTimeUs-Started);
+    if (CPU.Stride < CPU.Width*4) or
+      (QWord(Length(CPU.Pixels)) < QWord(CPU.Stride)*CPU.Height) then
+      raise EVideoEncoder.Create('Invalid FFmpeg BGRA storage');
+    if (Length(Frame.Pixels)=0) and Assigned(Frame.Surface) then
+      Inc(FInputStatistics.ReadbackBytes,QWord(CPU.Width)*CPU.Height*4);
+    Stride := CPU.Stride; Pixels := @CPU.Pixels[0]; Bytes := Length(CPU.Pixels); Send := FSend;
+  end;
   EnterCriticalSection(FLock);
   try
     Rate := FPendingRate; FPendingRate := 0;
@@ -197,18 +267,19 @@ begin
     FConfiguration.TargetBitrateBitsPerSecond := Rate;
   end;
   ReceivePackets(Sink);
-  Status := FSend(FHandle, @CPU.Pixels[0], Length(CPU.Pixels), CPU.Stride,
-    CPU.TimestampMilliseconds, Key);
+  Status := Send(FHandle, Pixels, Bytes, Stride, Frame.TimestampMilliseconds, Key);
   if Status = 1 then
   begin
     ReceivePackets(Sink);
-    Status := FSend(FHandle, @CPU.Pixels[0], Length(CPU.Pixels), CPU.Stride,
-      CPU.TimestampMilliseconds, Key);
+    Status := Send(FHandle, Pixels, Bytes, Stride, Frame.TimestampMilliseconds, Key);
   end;
   Check(Status);
   if Status <> 0 then raise EVideoEncoder.Create('FFmpeg made no input progress');
+  Inc(FInputStatistics.Frames);
+  if IsNv12 then Inc(FInputStatistics.GpuFrames) else Inc(FInputStatistics.CpuFrames);
   LogState;
   ReceivePackets(Sink);
+  LogPerformance(False);
 end;
 
 procedure TFFmpegH264Encoder.Drain(const Sink: IEncodedVideoPacketSink);
@@ -225,7 +296,13 @@ end;
 
 procedure TFFmpegH264Encoder.Reset;
 begin
-  if FHandle <> nil then begin FClose(FHandle); FHandle := nil; end;
+  if FHandle <> nil then
+  begin
+    try LogPerformance(True); except end;
+    FClose(FHandle); FHandle := nil;
+  end;
+  FPreparation := nil; FGpuDisabled := False; FLastPerformanceLog := 0;
+  FInputStatistics := Default(TFFmpegInputStatistics);
   EnterCriticalSection(FLock);
   try FConfigured := False; FKeyPending := False; FPendingRate := 0;
     FLoggedRequested := 0; FLoggedAccepted := 0;
@@ -268,11 +345,37 @@ begin
   FLoggedRequested := Requested; FLoggedAccepted := Accepted;
   if FLogger <> nil then
     try
-      FLogger.Log(llInfo, Format('FFmpeg H264 QSV: requested_bps=%d accepted_bps=%d BitrateLimit=%d; BGRA CPU input, BRC=250KB',
+      FLogger.Log(llInfo, Format('FFmpeg H264 QSV: requested_bps=%d accepted_bps=%d BitrateLimit=%d; BRC=250KB',
         [Requested, Accepted, Limit]));
     except
       { Diagnostics must not interrupt video encoding. }
     end;
+end;
+
+function TFFmpegH264Encoder.InputStatistics: TFFmpegInputStatistics;
+begin
+  if FHandle <> nil then
+    Check(FMetrics(FHandle,FInputStatistics.NativeFrames,FInputStatistics.BridgePrepareUs,
+      FInputStatistics.CodecSendUs,FInputStatistics.CodecReceiveUs));
+  Result := FInputStatistics;
+end;
+
+procedure TFFmpegH264Encoder.LogPerformance(Final: Boolean);
+var S: TFFmpegInputStatistics; N, G, C: QWord;
+begin
+  if (FHandle=nil) or (FInputStatistics.Frames=0) then Exit;
+  if not Final and (FLastPerformanceLog<>0) and
+    (GetTickCount64-FLastPerformanceLog<5000) then Exit;
+  FLastPerformanceLog := GetTickCount64;
+  S := InputStatistics;
+  N := Max(QWord(1),S.Frames); G := Max(QWord(1),S.GpuFrames); C := Max(QWord(1),S.CpuFrames);
+  if FLogger<>nil then
+    try
+      FLogger.Log(llInfo,Format('FFmpeg input cumulative: frames %d, GPU NV12/CPU BGRA %d/%d, GPU fallbacks %d, readback %d bytes; open %d us; average GPU setup/submit/readback %d/%d/%d us, CPU materialize %d us, bridge prepare/codec send/receive %d/%d/%d us; final %s',
+        [S.Frames,S.GpuFrames,S.CpuFrames,S.GpuFallbacks,S.ReadbackBytes,S.OpenUs,
+         S.GpuSetupUs div G,S.GpuSubmitUs div G,S.GpuReadbackUs div G,S.CpuMaterializeUs div C,
+         S.BridgePrepareUs div N,S.CodecSendUs div N,S.CodecReceiveUs div N,BoolToStr(Final,True)]));
+    except end;
 end;
 
 procedure TFFmpegH264Encoder.NativeState(out Requested, Accepted, Limit: Cardinal);
