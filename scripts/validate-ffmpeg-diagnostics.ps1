@@ -39,6 +39,22 @@ foreach($run in @($report.runs|Where-Object {$_.name -like '*-encode'})){
     if($report.version -ge 5){
         Require ($summary[0].cpuTimeUs -gt 0 -and $summary[0].peakWorkingSetBytes -gt 0) 'CPU/memory metrics missing'
         if($run.arguments[1] -eq 'h264-qsv'){
+            if($report.version -ge 6){
+                $traces=@($run.bitrateLimitTraces)
+                $readbacks=@($traces|Where-Object readback -eq 1)
+                Require ($traces.Count -eq 12 -and $readbacks.Count -eq 5) 'AVC limit trace coverage'
+                Require ($readbacks[0].stage -eq 'initial' -and @($readbacks|Where-Object stage -eq reset).Count -eq 4) 'AVC limit readback stages'
+                Require (@($traces|Where-Object {$_.requested -ne [int]$run.arguments[15] -or $_.present -ne 1 -or $_.status -lt 0}).Count -eq 0) 'AVC limit request/native status'
+                $nativeLog=Get-Content -LiteralPath (Join-Path $ReportDirectory $run.stderrFile) -Raw
+                Require ([regex]::Matches($nativeLog,'LetsAssist AVC limit:').Count -eq $traces.Count) 'AVC native trace count'
+                foreach($trace in $traces){
+                    $expectedLine='stage={0} readback={1} status={2} requested={3} present={4} BitrateLimit={5} TargetKbps={6} MaxKbps={7} BufferKB={8} Multiplier={9}' -f $trace.stage,$trace.readback,$trace.status,$trace.requested,$trace.present,$trace.bitrateLimit,$trace.targetKbps,$trace.maxKbps,$trace.bufferKB,$trace.multiplier
+                    Require ($nativeLog.Contains($expectedLine)) 'AVC native trace values'
+                }
+                foreach($rb in $readbacks){Require ($rb.targetKbps -gt 0 -and $rb.maxKbps -gt 0 -and $rb.bufferKB -eq 250) 'AVC readback rate/buffer'}
+                # ON/OFF acceptance and target compliance are experimental outcomes,
+                # deliberately not requirements for a functionally valid fixture.
+            }
             Require ($run.runtimeReadbacks.Count -eq 4 -and $run.parameterResetLogCount -eq 4) 'H264 QSV reset traces'
             foreach($rb in $run.runtimeReadbacks){Require ($rb.status -ge 0 -and $rb.bufferKB -gt 0 -and $rb.targetKbps -gt 0) 'H264 QSV accepted parameters'}
         }
@@ -141,4 +157,21 @@ foreach($run in @($report.runs|Where-Object {$_.name -like '*-encode'})){
     $validated.Add([ordered]@{name=$run.name;encodePassed=$true;packets=$expected;bytes=$total;trailingZeros=$zeroTotal;windows=$windows.Count;decodePassed=$true;settledBps=@($phases|ForEach-Object settledBps);irapNals=@($phases|ForEach-Object irapNals)})
 }
 Require ($validated.Count -eq $(if($report.version -ge 2){$report.expectedEncodeRuns}else{12})) 'Incomplete suite'
+if($report.version -eq 6){
+    Require ($report.expectedEncodeRuns -eq 12) 'AVC limit matrix size'
+    foreach($width in @(1920,3840)){
+        foreach($scenario in @('continuous','complex','recovery')){
+            $pair=@()
+            foreach($limit in @(1,0)){
+                $name="h264-qsv-$width-limit$limit-$scenario-encode"
+                $match=@($report.runs|Where-Object name -eq $name)
+                Require ($match.Count -eq 1 -and $match[0].arguments[15] -eq [string]$limit) 'AVC limit matrix coverage'
+                $pair+=$match[0]
+            }
+            foreach($index in @(0,1,2,3,5,6,7,8,9,10,11,12,13,14)){
+                Require ($pair[0].arguments[$index] -ceq $pair[1].arguments[$index]) 'AVC limit paired settings differ'
+            }
+        }
+    }
+}
 $validated|ConvertTo-Json -Depth 6

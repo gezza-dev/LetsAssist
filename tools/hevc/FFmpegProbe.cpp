@@ -114,7 +114,7 @@ static void decode(const char* path,const std::string& scene="",int phaseFrames=
 }
 
 static void encode(int argc,char** argv){
-    if(argc!=10&&argc!=13&&argc!=14&&argc!=15&&argc!=16)throw std::runtime_error("usage: encode mode width scene output phaseFrames adapter rates runtimeBufferKB [initialBufferKB lowPower preset [diagnosticPacketBytes [keyframes [burstControl]]]]");
+    if(argc!=10&&argc!=13&&argc!=14&&argc!=15&&argc!=16&&argc!=17)throw std::runtime_error("usage: encode mode width scene output phaseFrames adapter rates runtimeBufferKB [initialBufferKB lowPower preset [diagnosticPacketBytes [keyframes [burstControl [bitrateLimit]]]]]");
     std::string mode=argv[2],scene=argv[4];int w=std::stoi(argv[3]),h=w*9/16,phaseFrames=std::stoi(argv[6]),adapter=std::stoi(argv[7]);
     if((mode!="qsv-cpu"&&mode!="qsv-upload"&&mode!="vp9"&&mode!="h264-qsv"&&mode!="x264"&&mode!="x264-cbr")||(w!=1920&&w!=3840)||(scene!="continuous"&&scene!="complex")||phaseFrames<30||phaseFrames>300||phaseFrames%30||adapter<0||adapter>15)throw std::runtime_error("invalid_arguments");
     std::string rates=argv[8];if(rates!="dynamic"&&rates!="fixed")throw std::runtime_error("invalid_rate_test");
@@ -123,7 +123,11 @@ static void encode(int argc,char** argv){
     std::string lowPower=argc>=13?argv[11]:"auto",preset=argc>=13?argv[12]:"medium";
     int diagnosticPacketBytes=argc>=14?std::stoi(argv[13]):0;
     std::string keyframes=argc>=15?argv[14]:"none";if(keyframes!="none"&&keyframes!="request")throw std::runtime_error("invalid_keyframes");
-    std::string control=argc==16?argv[15]:"baseline";
+    std::string control=argc>=16?argv[15]:"baseline";
+    std::string bitrateLimit=argc==17?argv[16]:"auto";
+    if(bitrateLimit!="auto"&&bitrateLimit!="0"&&bitrateLimit!="1")throw std::runtime_error("invalid_bitrate_limit");
+    if(bitrateLimit!="auto"&&mode!="h264-qsv")throw std::runtime_error("bitrate_limit_requires_h264_qsv");
+    std::cout<<"{\"event\":\"bitrate_limit_request\",\"value\":"<<quote(bitrateLimit)<<"}"<<std::endl;
     if(control!="baseline"&&control!="icap125"&&control!="icap250"&&control!="lowdelay"&&control!="icap125-lowdelay"&&control!="allcap125"&&control!="allcap125-lowdelay")throw std::runtime_error("invalid_burst_control");
     if((mode=="vp9"||(mode=="x264"||mode=="x264-cbr")||mode=="h264-qsv")&&control!="baseline")throw std::runtime_error("burst_control_requires_qsv");
     int maxI=(control=="icap125"||control=="icap125-lowdelay")?125000:(control=="icap250"?250000:0);
@@ -155,6 +159,7 @@ static void encode(int argc,char** argv){
             check(av_hwframe_ctx_init(r.pool),"qsv_pool_init");r.c->hw_frames_ctx=av_buffer_ref(r.pool);
         }
         option(r.c,"async_depth","1");option(r.c,"preset",preset.c_str());if(lowPower!="auto")option(r.c,"low_power",lowPower.c_str());
+        if(bitrateLimit!="auto")option(r.c,"bitrate_limit",bitrateLimit.c_str());
         if(!avc)option(r.c,"gpb","0");option(r.c,"adaptive_i","0");option(r.c,"adaptive_b","0");option(r.c,"look_ahead_depth","0");option(r.c,"profile",avc?"high":"main");
     }else if((mode=="x264"||mode=="x264-cbr")){option(r.c,"preset",preset.c_str());option(r.c,"tune","zerolatency");option(r.c,"forced-idr","1");option(r.c,"x264-params","scenecut=0:repeat-headers=1");}else{option(r.c,"deadline","realtime");option(r.c,"cpu-used","8");option(r.c,"lag-in-frames","0");option(r.c,"row-mt","1");option(r.c,"drop-threshold","0");}
     event("mode",mode);event("scene",scene);event("rate_test",rates);event("ffmpeg_version",av_version_info());event("avcodec_configuration",avcodec_configuration());
