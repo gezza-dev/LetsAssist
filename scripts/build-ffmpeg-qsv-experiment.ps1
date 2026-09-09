@@ -66,7 +66,7 @@ mingw32-make -j8 "SHELL=$shell_path"
 '@ | Set-Content $makeScript -Encoding ASCII
 & $bash $makeScript $source.Replace('\','/') > "$root/artifacts/ffmpeg-v2-make.log" 2>&1
 if($LASTEXITCODE -ne 0){throw 'FFmpeg compilation failed; inspect artifacts/ffmpeg-v2-make.log'}
-$output=Join-Path $root 'artifacts/ffmpeg-diagnostics-v2/experiment'
+$output=Join-Path $root 'artifacts/ffmpeg-diagnostics-v3/experiment'
 New-Item -ItemType Directory -Force $output | Out-Null
 Copy-Item "$source/libavcodec/avcodec-62.dll","$source/libavutil/avutil-60.dll" $output
 Copy-Item "$source/COPYING.LGPLv2.1" "$output/FFmpeg-LICENSE.txt"

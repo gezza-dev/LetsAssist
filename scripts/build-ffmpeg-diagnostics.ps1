@@ -21,7 +21,7 @@ if(-not(Test-Path "$vpl/.git")){
 }
 if((git -C $vpl rev-parse HEAD) -ne $vplRevision){throw 'Unexpected VPL header revision'}
 & "$PSScriptRoot/build-ffmpeg-qsv-experiment.ps1"
-$output=Join-Path $root 'artifacts/ffmpeg-diagnostics-v2'
+$output=Join-Path $root 'artifacts/ffmpeg-diagnostics-v3'
 New-Item -ItemType Directory -Force $output | Out-Null
 & g++ -std=c++17 -O2 -static "-I$base/include" "-I$vpl/api/vpl" "$root/tools/hevc/FFmpegProbe.cpp" "-L$base/lib" -lavcodec -lavutil -o "$output/FFmpegProbe.exe"
 if($LASTEXITCODE -ne 0){throw 'FFmpeg diagnostic compilation failed'}
@@ -58,8 +58,8 @@ $files+=@('experiment/FFmpegProbe.exe','experiment/avcodec-62.dll','experiment/a
 $files|ForEach-Object {[ordered]@{name=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $output $_)).Hash}}|ConvertTo-Json|Set-Content "$output/package-manifest.json" -Encoding UTF8
 $files+='package-manifest.json'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zipPath=Join-Path $root 'artifacts/LetsAssist-FFmpeg-Diagnostics-v2.zip'
+$zipPath=Join-Path $root 'artifacts/LetsAssist-FFmpeg-Diagnostics-v3.zip'
 $zipStream=[IO.File]::Open($zipPath,[IO.FileMode]::Create)
 $zip=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create)
 try{foreach($file in $files){$null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $output $file),$file)}}finally{$zip.Dispose();$zipStream.Dispose()}
-Write-Host "Package: $root/artifacts/LetsAssist-FFmpeg-Diagnostics-v2.zip"
+Write-Host "Package: $root/artifacts/LetsAssist-FFmpeg-Diagnostics-v3.zip"

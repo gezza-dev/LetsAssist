@@ -1,46 +1,38 @@
-LetsAssist FFmpeg/QSV Diagnostics v2 - Windows x64
+LetsAssist FFmpeg/QSV Diagnostics v3 - Windows x64
 
-Extract the entire ZIP, including the experiment subfolder, to a local folder.
-Double-click Run-FFmpeg-Diagnostics.cmd. No installation or administrator access
-is needed. Keep the machine awake and let every test finish, including failures.
-Allow approximately 10-20 minutes on a small PC. Send the entire Reports folder.
+Extract the entire ZIP, including experiment, to a local folder. Double-click
+Run-FFmpeg-Diagnostics.cmd. No installation or administrator access is needed.
+Keep the computer awake. Allow about 10-20 minutes on the GEEKOM; slower hardware
+may take longer. Wait for the final Report message, then send the Reports folder.
 
-This tool generates synthetic images. It does not capture your desktop, connect
-to another peer, change system codecs or modify LetsAssist 0.3.217.
+12 HEVC QSV profiles use explicit low_power=1, a 250 KB rate-control buffer,
+and a separate 2 MiB output allocation. The allocation is memory capacity, not
+bytes transmitted per frame. All encodes use the documented experimental build.
+The matrix covers 1080p/4K, medium/veryfast, continuous scrolling/abrupt scene cuts.
+Four additional continuous runs request IDRs halfway through phases 0 and 2.
+Each run encodes 1500 frames at nominal 30 fps with targets 2/4/1/4/1 Mbps.
 
-WHAT IS TESTED
-12 HEVC QSV encode cases, each with 1500 frames and 2 -> 4 -> 1 -> 4 -> 1 Mbps:
-- BtbN original libraries: 250 KB buffer, 1000 KB buffer, and an attempted
-  1000 -> 250 KB buffer reset before encoding (locally rejected by the driver).
-- Explicit low_power 0/1, medium/veryfast presets with the working 1000 KB buffer.
-- D3D11 upload and repeated scene cuts with low_power 1 / veryfast.
-- Separate experimental libraries: 250 KB and 1000 KB allocation controls,
-  then 250 KB BRC with an independent 2 MiB output allocation.
+Every completed stream is software-decoded by the separate BtbN library.
+Requested IDRs must arrive on the requested frame. A fresh decoder starts at each
+requested IDR without earlier packets, and must decode the entire remaining stream.
+Counts, B/GPB frames and observed order are reported separately. The driver may
+keep GPB enabled despite gpb=0; this is not hidden or called zero-B compliance.
 
-The experiment libraries contain a documented source patch, not production code.
-They add an output allocation option, report native SyncOperation failures and
-read back bitrate parameters after reset. Both allocation settings are compared
-within the same experimental build. The original BtbN libraries remain separate.
-System32/libvpl.dll is required only by the experimental build (already present
-on the two machines used for VPL diagnostics). No Intel DLL is installed/bundled.
+Quality: full-frame luma PSNR and absolute error on reference horizontal edges
+are sampled every 30 frames and halfway through each phase, using the exact
+synthetic reference. Five central 512x256 PGM crop pairs per full decode show
+reference/decoded pixels without scaling. The scene has grayscale pseudo-glyphs;
+these measures are not color accuracy, OCR readability or a real desktop benchmark.
+Recovery metrics are compared with the corresponding full-decode samples.
 
-Every completed stream is decoded with the unchanged FFmpeg software decoder
-library and an updated diagnostic harness. Decode completeness, B-frame count,
-packet order and decoded output order are separate results. GPB frames are not
-automatically treated as corrupt video. GPB=ON despite gpb=0 remains a reported
-configuration mismatch. Observed order is not a full reference-list analysis.
-The decoder uses one thread so frame-threading does not add pipeline delay.
+Packet sizes, nominal 500 ms bursts, timing and native bitrate readback remain
+available. Compare quality together with actual bitrate: presets may overshoot.
+The input is unpaced and generated in RAM, not captured from the desktop. No
+network, zero-copy, real-session latency or frame-rate guarantee is implied.
+No packet bytes are removed. VP9 adaptive bitrate remains a separate open issue.
 
-RESULTS AND LIMITS
-Requested low_power/preset/GPB and initial backend readback are retained. Requests
-may fail or be adjusted. The tool never silently substitutes a software encoder.
-VP9 adaptation remains a separate open issue and is not retested in this matrix.
-Input is generated in RAM; D3D11 includes an explicit upload, not zero-copy capture.
-Encoding is unpaced. 500 ms bitrate windows use media timestamps, not wire traffic.
-Timing includes logging and synthetic workload; no visual-quality comparison or
-remote-desktop performance guarantee is implied. No packet bytes are removed.
-
-Each child has a 330-second watchdog and failure does not stop following tests.
-PowerShell options: -Smoke (150 frames per test), -AdapterIndex N (default 0),
--TimeoutSeconds N (30..600). Keep the complete report even if cases fail.
-Read THIRD-PARTY.txt and experiment/BUILD-NOTES.txt for versions and licenses.
+The tool does not change LetsAssist, system codecs, drivers or network settings.
+Each child has a 330-second watchdog. Failed tests retain their evidence and the
+suite continues. -Smoke uses 150 frames per run; -AdapterIndex selects the GPU.
+The experiment uses the system Intel VPL dispatcher; no Intel DLL is bundled.
+See THIRD-PARTY.txt and experiment/BUILD-NOTES.txt for sources and licenses.

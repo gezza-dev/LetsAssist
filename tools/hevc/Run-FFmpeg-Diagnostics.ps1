@@ -6,7 +6,7 @@ $directory=Join-Path $PSScriptRoot ('Reports/'+(Get-Date -Format yyyyMMdd-HHmmss
 New-Item -ItemType Directory -Force $directory | Out-Null
 $runs=[Collections.Generic.List[object]]::new()
 $frames=if($Smoke){30}else{300}
-$report=[ordered]@{version=2;computer=$env:COMPUTERNAME;createdUtc=[datetime]::UtcNow.ToString('o');runs=$runs;framesPerPhase=$frames;nominalFps=30;adapterIndex=$AdapterIndex;scope='Synthetic unpaced HEVC QSV. Initial/runtime buffer separation, low_power/preset comparison, decode completeness and observed order. Experimental patched FFmpeg is separately identified. No capture, network, pixel quality or zero-copy claim.';dynamicTargetsBps=@(2000000,4000000,1000000,4000000,1000000);initialBufferRatio=0.5;maxTargetRatio=1.25;expectedEncodeRuns=12}
+$report=[ordered]@{version=3;computer=$env:COMPUTERNAME;createdUtc=[datetime]::UtcNow.ToString('o');runs=$runs;framesPerPhase=$frames;nominalFps=30;adapterIndex=$AdapterIndex;scope='Synthetic unpaced HEVC QSV. VDENC requested, BRC250 KB, independent output2 MiB, medium/veryfast, continuous/cuts, explicit IDR and observed order. Experimental patched FFmpeg is separately identified. Sampled luma PSNR and edge error against synthetic reference, paired crops, explicit IDR and fresh decoder recovery. No capture, network or zero-copy claim.';dynamicTargetsBps=@(2000000,4000000,1000000,4000000,1000000);initialBufferRatio=0.5;maxTargetRatio=1.25;expectedEncodeRuns=12}
 function Invoke-Probe([string[]]$Arguments,[string]$Name,[string]$RelativeExecutable='FFmpegProbe.exe'){
     $stdout=Join-Path $directory "$Name.jsonl";$stderr=Join-Path $directory "$Name.stderr.txt"
     $quoted=foreach($arg in $Arguments){if($arg.Contains('"')){throw 'Invalid argument'};'"'+$arg+'"'}
@@ -23,8 +23,24 @@ function Invoke-Probe([string[]]$Arguments,[string]$Name,[string]$RelativeExecut
             $result.packetCount=@($events|Where-Object event -eq 'packet').Count
             $result.passed=(-not $timeout -and $p.ExitCode -eq 0)
             if($Arguments[0] -eq 'encode'){$result.passed=$result.passed -and @($events|Where-Object {$_.event -eq 'encode_summary' -and $_.success}).Count -eq 1}
-            if($Arguments[0] -eq 'decode'){$result.passed=$result.passed -and @($events|Where-Object {$_.event -eq 'decode_summary' -and $_.success}).Count -eq 1}
+            if($Arguments[0] -in @('decode','quality')){$result.passed=$result.passed -and @($events|Where-Object {$_.event -eq 'decode_summary' -and $_.success}).Count -eq 1}
             if($Arguments[0] -eq 'encode'){
+                $packets=@($events|Where-Object event -eq packet)
+                $result.burstWindows=@(foreach($windowFrames in @(3,15)){
+                    $sum=[long]0;$peak=[long]0;$peakStart=0
+                    for($i=0;$i -lt $packets.Count;$i++){
+                        $sum+=$packets[$i].bytes
+                        if($i -ge $windowFrames){$sum-=$packets[$i-$windowFrames].bytes}
+                        if($i -ge $windowFrames-1 -and $sum -gt $peak){$peak=$sum;$peakStart=$i-$windowFrames+1}
+                    }
+                    [ordered]@{nominalDurationMs=$windowFrames*1000/30;maxBytes=$peak;startFrame=$peakStart;nominalBps=$peak*8*30/$windowFrames}
+                })
+                $result.keyframeChecks=@($events|Where-Object event -eq keyframe_request|ForEach-Object {
+                    $request=$_;$packet=$packets|Where-Object pts -eq $request.frame|Select-Object -First 1
+                    [ordered]@{frame=$request.frame;immediateIdr=($null -ne $packet -and $packet.idrNals -gt 0 -and $packet.key -eq 1);bytes=$packet.bytes;submitToPacketUs=$packet.submitToPacketUs}
+                })
+                $result.keyframeRequestsApplied=@($result.keyframeChecks|Where-Object {-not $_.immediateIdr}).Count -eq 0
+                $result.passed=$result.passed -and $result.keyframeRequestsApplied
                 $log=Get-Content -LiteralPath $stderr -Raw
                 $result.initialBackend=[ordered]@{}
                 foreach($key in @('VDENC','GPB','GopRefDist','TargetUsage','RateControlMethod','BufferSizeInKB')){
@@ -41,7 +57,7 @@ function Invoke-Probe([string[]]$Arguments,[string]$Name,[string]$RelativeExecut
                     [ordered]@{status=[int]$_.Groups[1].Value;bufferKB=[int]$_.Groups[2].Value;targetKbps=[int]$_.Groups[3].Value;maxKbps=[int]$_.Groups[4].Value;multiplier=[int]$_.Groups[5].Value}
                 })
             }
-        }catch{$result.parseError=$_.Exception.Message}
+        }catch{$result.parseError=$_.Exception.Message;$result.passed=$false}
         $runs.Add($result)
         return $result
     }finally{if(-not $p.HasExited){$p.Kill();$p.WaitForExit()};$p.Dispose()}
@@ -52,27 +68,28 @@ try{
     $packageFiles=@(Get-ChildItem -LiteralPath $PSScriptRoot -File)+@(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot experiment) -File)
     $report.packageHashes=@($packageFiles|Where-Object {$_.Extension -in @('.exe','.dll')}|ForEach-Object {[ordered]@{name=$_.FullName.Substring($PSScriptRoot.Length+1);sha256=(Get-FileHash -LiteralPath $_.FullName).Hash}})
     $null=Invoke-Probe @('inventory') 'inventory'
-    $cases=@(
-        @('qsv-cpu',3840,'continuous','dynamic',250,250,'auto','medium','upstream',0),
-        @('qsv-cpu',3840,'continuous','dynamic',1000,1000,'auto','medium','upstream',0),
-        @('qsv-cpu',3840,'continuous','dynamic',250,1000,'auto','medium','upstream',0),
-        @('qsv-cpu',3840,'continuous','dynamic',1000,1000,'0','medium','upstream',0),
-        @('qsv-cpu',3840,'continuous','dynamic',1000,1000,'1','medium','upstream',0),
-        @('qsv-cpu',3840,'continuous','dynamic',1000,1000,'0','veryfast','upstream',0),
-        @('qsv-cpu',3840,'continuous','dynamic',1000,1000,'1','veryfast','upstream',0),
-        @('qsv-upload',3840,'continuous','dynamic',1000,1000,'1','veryfast','upstream',0),
-        @('qsv-cpu',3840,'complex','dynamic',1000,1000,'1','veryfast','upstream',0),
-        @('qsv-cpu',3840,'continuous','dynamic',250,250,'auto','medium','experiment',0),
-        @('qsv-cpu',3840,'continuous','dynamic',1000,1000,'auto','medium','experiment',0),
-        @('qsv-cpu',3840,'continuous','dynamic',250,250,'auto','medium','experiment',2097152))
+    $cases=@()
+    foreach($width in @(1920,3840)){
+        foreach($preset in @('medium','veryfast')){
+            foreach($scene in @('continuous','complex')){
+                $cases+=,@('qsv-cpu',$width,$scene,'dynamic',250,250,'1',$preset,'experiment',2097152,'none')
+            }
+            $cases+=,@('qsv-cpu',$width,'continuous','dynamic',250,250,'1',$preset,'experiment',2097152,'request')
+        }
+    }
     foreach($case in $cases){
         $name=$case -join '-';$fixture=Join-Path $directory "$name.ffdiag"
         $exe=if($case[8] -eq 'experiment'){'experiment/FFmpegProbe.exe'}else{'FFmpegProbe.exe'}
         Write-Host "Testing $name ($($frames*5) frames) ..."
-        $encoded=Invoke-Probe @('encode',[string]$case[0],[string]$case[1],[string]$case[2],$fixture,[string]$frames,[string]$AdapterIndex,[string]$case[3],[string]$case[4],[string]$case[5],[string]$case[6],[string]$case[7],[string]$case[9]) "$name-encode" $exe
+        $encoded=Invoke-Probe @('encode',[string]$case[0],[string]$case[1],[string]$case[2],$fixture,[string]$frames,[string]$AdapterIndex,[string]$case[3],[string]$case[4],[string]$case[5],[string]$case[6],[string]$case[7],[string]$case[9],[string]$case[10]) "$name-encode" $exe
         if(Test-Path -LiteralPath $fixture){$encoded.fixtureSha256=(Get-FileHash -LiteralPath $fixture).Hash;$encoded.fixtureBytes=(Get-Item -LiteralPath $fixture).Length}
         if($encoded.passed){
-            $decoded=Invoke-Probe @('decode',$fixture) "$name-decode"
+            $decoded=Invoke-Probe @('quality',$fixture,[string]$case[2],[string]$frames) "$name-decode"
+            if($case[10] -eq 'request'){
+                foreach($start in @([int]($frames/2),[int]($frames*2+$frames/2))){
+                    $null=Invoke-Probe @('quality',$fixture,[string]$case[2],[string]$frames,[string]$start) "$name-recovery-$start"
+                }
+            }
             $summary=$decoded.events|Where-Object event -eq 'decode_summary'
             Write-Host "  Encode passed; decode passed: $($decoded.passed); B frames: $($summary.bFrames); output order violations: $($summary.frameOrderViolations)"
         }else{Write-Host '  Encode failed or timed out; diagnostic evidence retained. Continuing.'}
