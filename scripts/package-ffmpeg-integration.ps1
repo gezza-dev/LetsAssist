@@ -1,0 +1,35 @@
+param()
+$ErrorActionPreference='Stop'
+$root=Split-Path -Parent $PSScriptRoot
+& "$PSScriptRoot/build-ffmpeg-integration.ps1"
+$work=Join-Path $root 'artifacts/ffmpeg-integration'
+$stage=Join-Path $work 'app-source'
+New-Item -ItemType Directory -Force "$stage/src"|Out-Null
+robocopy "$root/src" "$stage/src" /E /R:0 /W:0 /NFL /NDL /NJH /NJS /NP
+if($LASTEXITCODE -ge 8){throw 'Isolated source staging failed'}
+& C:/lazarus/lazbuild.exe -B --build-mode=Release "$stage/src/gui/LetsAssist.lpi" > "$work/app-build.log" 2>&1
+if($LASTEXITCODE -ne 0){throw 'Isolated application build failed'}
+$out=Join-Path $root 'artifacts/LetsAssist-0.3.218-ffmpeg'
+New-Item -ItemType Directory -Force $out,"$out/ffmpeg","$out/sources"|Out-Null
+Copy-Item "$stage/artifacts/bin/LetsAssist.exe" $out
+foreach($name in @('letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll')){
+ Copy-Item "$root/artifacts/bin/$name" $out
+}
+Copy-Item "$work/ffmpeg/*.dll" "$out/ffmpeg"
+Copy-Item "$root/tools/ffmpeg/Start-LetsAssist-FFmpeg.cmd","$root/tools/ffmpeg/Start-LetsAssist-Standard.cmd","$root/tools/ffmpeg/README.txt","$root/LICENSE","$root/THIRD_PARTY_NOTICES.md" $out
+$validated=Join-Path $root 'artifacts/ffmpeg-validation/v6 shipped archive'
+foreach($name in @('ffmpeg-source.tar.gz','x264-source.tar.gz','bitrate-limit-v6.patch','FFmpeg-LICENSE.txt','x264-LICENSE.txt','BUILD-NOTES.txt')){
+ Copy-Item "$validated/experiment/$name" "$out/sources"
+}
+Copy-Item "$validated/GPLv3.txt","$validated/Intel-VPL-LICENSE.txt" "$out/sources"
+& tar -czf "$out/sources/letsassist-source.tar.gz" -C $root src scripts tests tools languages LICENSE THIRD_PARTY_NOTICES.md docs/ffmpeg-integration-0.3.218.md
+if($LASTEXITCODE -ne 0){throw 'Project source archive failed'}
+$files=@('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','Start-LetsAssist-FFmpeg.cmd','Start-LetsAssist-Standard.cmd','README.txt','LICENSE','THIRD_PARTY_NOTICES.md','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-62.dll','ffmpeg/avutil-60.dll','sources/ffmpeg-source.tar.gz','sources/x264-source.tar.gz','sources/bitrate-limit-v6.patch','sources/FFmpeg-LICENSE.txt','sources/x264-LICENSE.txt','sources/BUILD-NOTES.txt','sources/GPLv3.txt','sources/Intel-VPL-LICENSE.txt','sources/letsassist-source.tar.gz')
+$files|ForEach-Object {[ordered]@{name=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $out $_)).Hash}}|ConvertTo-Json|Set-Content "$out/package-manifest.json" -Encoding UTF8
+$files+='package-manifest.json'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zipPath=Join-Path $root 'artifacts/LetsAssist-0.3.218-ffmpeg.zip'
+$stream=[IO.File]::Open($zipPath,[IO.FileMode]::Create)
+$zip=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create)
+try{foreach($file in $files){$null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $out $file),$file)}}finally{$zip.Dispose();$stream.Dispose()}
+Write-Host "Experimental application: $zipPath"

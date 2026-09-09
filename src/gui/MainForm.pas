@@ -94,6 +94,7 @@ uses
   WindowsMediaFoundationH264Encoder,
   WindowsMediaFoundationEncoderDiscovery,
   WindowsMediaFoundationHardwareH264Encoder,
+  LetsAssistFFmpegH264Encoder,
   WindowsPlatformCompatibility,
   WindowsProcessMetrics,
   WindowsCertificate,
@@ -2437,9 +2438,19 @@ begin
     FVideoFramerObject := TVideoPacketFramer.Create(FVideoWireSink);
     FVideoFramer := FVideoFramerObject;
     FVideoConfigurationSink := FVideoFramerObject;
-    FVideoFallbackEncoder := TFallbackVideoEncoder.Create(
-      TWindowsMediaFoundationHardwareH264Encoder.Create,
-      TWindowsMediaFoundationH264Encoder.Create);
+    if SameText(GetEnvironmentVariable('LETSASSIST_VIDEO_BACKEND'), 'ffmpeg-qsv') then
+    begin
+      Log(llInfo, 'Experimental FFmpeg H264 QSV selected; current codec remains available as fallback');
+      FVideoFallbackEncoder := TFallbackVideoEncoder.Create(
+        TFFmpegH264Encoder.Create('', Self),
+        TFallbackVideoEncoder.Create(
+          TWindowsMediaFoundationHardwareH264Encoder.Create,
+          TWindowsMediaFoundationH264Encoder.Create));
+    end
+    else
+      FVideoFallbackEncoder := TFallbackVideoEncoder.Create(
+        TWindowsMediaFoundationHardwareH264Encoder.Create,
+        TWindowsMediaFoundationH264Encoder.Create);
     FVideoLatestFrameEncoder := TLatestFrameVideoEncoder.Create(
       FVideoFallbackEncoder);
     FVideoEncoder := FVideoLatestFrameEncoder;

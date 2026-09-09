@@ -221,6 +221,17 @@ begin
   Result := Assigned(Active) and
     Supports(Active, IVideoEncoderBitrateControl, Control) and
     Control.SetTargetBitrate(ABitsPerSecond);
+  if Result then
+  begin
+    { A later fallback must inherit the current network budget, not the
+      bitrate from the initial configuration. }
+    EnterCriticalSection(FLock);
+    try
+      FConfiguration.TargetBitrateBitsPerSecond := ABitsPerSecond;
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+  end;
 end;
 
 function TFallbackVideoEncoder.RequestFallback(const AReason: string): Boolean;
