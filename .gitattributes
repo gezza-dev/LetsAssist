@@ -1,2 +1,4 @@
 tools/hevc/patches/*.patch text eol=lf whitespace=-blank-at-eol
 scripts/configure-ffmpeg-qsv-experiment.sh text eol=lf
+scripts/configure-ffmpeg-comparison.sh text eol=lf
+scripts/build-x264-diagnostic.sh text eol=lf

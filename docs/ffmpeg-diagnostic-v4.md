@@ -1,6 +1,8 @@
 # FFmpeg/QSV Diagnostics v4: keyframe size controls
 
-This standalone diagnostic leaves LetsAssist 0.3.217 unchanged. Build with
+Superseded by [v5 codec comparison](ffmpeg-diagnostic-v5.md). The v4 package and reports are preserved.
+
+This standalone diagnostic leaves LetsAssist 0.3.217 unchanged. At commit62937ad, build with
 `scripts/build-ffmpeg-diagnostics.ps1`; the output is
 `artifacts/LetsAssist-FFmpeg-Diagnostics-v4.zip`.
 

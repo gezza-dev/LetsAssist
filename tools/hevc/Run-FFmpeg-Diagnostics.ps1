@@ -1,13 +1,13 @@
 param([ValidateRange(30,600)][int]$TimeoutSeconds=330,
       [ValidateRange(0,15)][int]$AdapterIndex=0,
-      [ValidateNotNullOrEmpty()][ValidateSet('baseline','icap125','icap250','lowdelay','icap125-lowdelay','allcap125','allcap125-lowdelay')][string[]]$Controls=@('baseline','icap125','icap250','lowdelay','icap125-lowdelay','allcap125','allcap125-lowdelay'),
+      [ValidateNotNullOrEmpty()][ValidateSet('qsv-cpu','h264-qsv','x264','x264-cbr')][string[]]$Engines=@('qsv-cpu','h264-qsv','x264','x264-cbr'),
       [switch]$Smoke)
 $ErrorActionPreference='Stop'
 $directory=Join-Path $PSScriptRoot ('Reports/'+(Get-Date -Format yyyyMMdd-HHmmss)+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force $directory | Out-Null
 $runs=[Collections.Generic.List[object]]::new()
 $frames=if($Smoke){30}else{300}
-$report=[ordered]@{version=4;computer=$env:COMPUTERNAME;createdUtc=[datetime]::UtcNow.ToString('o');runs=$runs;framesPerPhase=$frames;nominalFps=30;adapterIndex=$AdapterIndex;scope='Synthetic unpaced HEVC QSV. VDENC requested, BRC250 KB, independent output8 MiB, 4K continuous medium/veryfast, fixed frame caps and low-delay BRC, explicit IDR and observed order. Experimental patched FFmpeg is separately identified. Sampled luma PSNR and edge error including dense samples around IDRs against synthetic reference, paired crops, explicit IDR and fresh decoder recovery. No capture, network or zero-copy claim.';dynamicTargetsBps=@(2000000,4000000,1000000,4000000,1000000);initialBufferRatio=0.5;maxTargetRatio=1.25;expectedEncodeRuns=14}
+$report=[ordered]@{version=5;computer=$env:COMPUTERNAME;createdUtc=[datetime]::UtcNow.ToString('o');runs=$runs;framesPerPhase=$frames;nominalFps=30;adapterIndex=$AdapterIndex;scope='Synthetic unpaced comparison: HEVC QSV, H264 QSV, H264 x264 ABR and CBR-style VBV; veryfast is not an equivalent quality preset across implementations. 1080p/4K continuous, cuts, requested IDR. BRC250KB, QSV output8MiB. Same input and nominal targets. CPU encode-loop time includes synthetic filling and JSON/file IO; no capture, network or zero-copy measurement.';dynamicTargetsBps=@(2000000,4000000,1000000,4000000,1000000);initialBufferRatio=0.5;maxTargetRatio=1.25;x264CbrMaxTargetRatio=1.0;expectedEncodeRuns=24}
 function Invoke-Probe([string[]]$Arguments,[string]$Name,[string]$RelativeExecutable='FFmpegProbe.exe'){
     $stdout=Join-Path $directory "$Name.jsonl";$stderr=Join-Path $directory "$Name.stderr.txt"
     $quoted=foreach($arg in $Arguments){if($arg.Contains('"')){throw 'Invalid argument'};'"'+$arg+'"'}
@@ -48,6 +48,12 @@ function Invoke-Probe([string[]]$Arguments,[string]$Name,[string]$RelativeExecut
                     $match=[regex]::Match($log,([regex]::Escape($key)+':\s*([A-Za-z0-9_]+)'))
                     if($match.Success){$result.initialBackend[$key]=$match.Groups[1].Value}
                 }
+                $result.x264Applied=@([regex]::Matches($log,'LetsAssist x264 applied: frame=(\d+) TargetKbps=(\d+) BufferKbits=(\d+) MaxKbps=(\d+) BFrames=(\d+) Lookahead=(\d+)')|ForEach-Object {
+                    [ordered]@{frame=[int]$_.Groups[1].Value;targetKbps=[int]$_.Groups[2].Value;bufferKbits=[int]$_.Groups[3].Value;maxKbps=[int]$_.Groups[4].Value;bFrames=[int]$_.Groups[5].Value;lookahead=[int]$_.Groups[6].Value}
+                })
+                $result.x264Reconfigs=@([regex]::Matches($log,'LetsAssist x264 reconfig: status=(-?\d+) RequestedKbps=(\d+) ActualKbps=(\d+) BufferKbits=(\d+) MaxKbps=(\d+)')|ForEach-Object {
+                    [ordered]@{status=[int]$_.Groups[1].Value;requestedKbps=[int]$_.Groups[2].Value;actualKbps=[int]$_.Groups[3].Value;bufferKbits=[int]$_.Groups[4].Value;maxKbps=[int]$_.Groups[5].Value}
+                })
                 $result.parameterResetLogCount=[regex]::Matches($log,'Parameter change, call msdk reset').Count
                 $result.gpbOffRequestApplied=if($result.initialBackend.Contains('GPB')){$result.initialBackend.GPB -eq 'OFF'}else{$null}
                 $profile=$events|Where-Object event -eq 'profile_request'|Select-Object -First 1
@@ -91,24 +97,31 @@ try{
     $report.os=Get-CimInstance Win32_OperatingSystem|Select-Object Caption,Version,BuildNumber
     $packageFiles=@(Get-ChildItem -LiteralPath $PSScriptRoot -File)+@(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot experiment) -File)
     $report.packageHashes=@($packageFiles|Where-Object {$_.Extension -in @('.exe','.dll')}|ForEach-Object {[ordered]@{name=$_.FullName.Substring($PSScriptRoot.Length+1);sha256=(Get-FileHash -LiteralPath $_.FullName).Hash}})
+    $report.cpu=Get-CimInstance Win32_Processor|Select-Object Name,NumberOfCores,NumberOfLogicalProcessors
     $null=Invoke-Probe @('inventory') 'inventory'
+    $null=Invoke-Probe @('inventory') 'experiment-inventory' 'experiment/FFmpegProbe.exe'
     $cases=@()
-    foreach($preset in @('medium','veryfast')){
-        foreach($control in @($Controls|Select-Object -Unique)){
-            $cases+=,@('qsv-cpu',3840,'continuous','dynamic',250,250,'1',$preset,'experiment',8388608,'request',$control)
+    foreach($engine in @($Engines|Select-Object -Unique)){
+        foreach($width in @(1920,3840)){
+            foreach($scenario in @('continuous','complex','recovery')){
+                $scene=if($scenario -eq 'complex'){'complex'}else{'continuous'}
+                $keys=if($scenario -eq 'recovery'){'request'}else{'none'}
+                $lowPower=if($engine -like 'x264*'){'auto'}else{'1'}
+                $allocation=if($engine -like 'x264*'){0}else{8388608}
+                $cases+=,@($engine,$width,$scene,'dynamic',250,250,$lowPower,'veryfast','experiment',$allocation,$keys,'baseline',$scenario)
+            }
         }
     }
     $report.expectedEncodeRuns=$cases.Count
-    $report.controlProfiles=@($Controls|Select-Object -Unique)
+    $report.engines=@($Engines|Select-Object -Unique)
     foreach($case in $cases){
-        $name="qsv-3840-$($case[7])-$($case[11])";$fixture=Join-Path $directory "$name.ffdiag"
+        $name="$($case[0])-$($case[1])-$($case[12])";$fixture=Join-Path $directory "$name.ffdiag"
         $exe=if($case[8] -eq 'experiment'){'experiment/FFmpegProbe.exe'}else{'FFmpegProbe.exe'}
         Write-Host "Testing $name ($($frames*5) frames) ..."
         $encoded=Invoke-Probe @('encode',[string]$case[0],[string]$case[1],[string]$case[2],$fixture,[string]$frames,[string]$AdapterIndex,[string]$case[3],[string]$case[4],[string]$case[5],[string]$case[6],[string]$case[7],[string]$case[9],[string]$case[10],[string]$case[11]) "$name-encode" $exe
         if(Test-Path -LiteralPath $fixture){$encoded.fixtureSha256=(Get-FileHash -LiteralPath $fixture).Hash;$encoded.fixtureBytes=(Get-Item -LiteralPath $fixture).Length}
         if($encoded.passed){
-            $matched=@($encoded.controlChecks|Where-Object {$_.configuredAsRequested -eq $true}).Count
-            Write-Host "  Control readback matches: $matched/5 phases. Cap exceedances are reported separately."
+            Write-Host "  Encoding completed; checking full decode and requested recovery."
             $decoded=Invoke-Probe @('quality-v4',$fixture,[string]$case[2],[string]$frames) "$name-decode"
             if($case[10] -eq 'request'){
                 foreach($start in @([int]($frames/2),[int]($frames*2+$frames/2))){

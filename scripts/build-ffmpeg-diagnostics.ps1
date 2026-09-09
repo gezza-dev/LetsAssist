@@ -20,10 +20,10 @@ if(-not(Test-Path "$vpl/.git")){
     if($LASTEXITCODE -ne 0){throw 'VPL header checkout failed'}
 }
 if((git -C $vpl rev-parse HEAD) -ne $vplRevision){throw 'Unexpected VPL header revision'}
-& "$PSScriptRoot/build-ffmpeg-qsv-experiment.ps1"
-$output=Join-Path $root 'artifacts/ffmpeg-diagnostics-v4'
+& "$PSScriptRoot/build-ffmpeg-comparison.ps1"
+$output=Join-Path $root 'artifacts/ffmpeg-diagnostics-v5'
 New-Item -ItemType Directory -Force $output | Out-Null
-& g++ -std=c++17 -O2 -static "-I$base/include" "-I$vpl/api/vpl" "$root/tools/hevc/FFmpegProbe.cpp" "-L$base/lib" -lavcodec -lavutil -o "$output/FFmpegProbe.exe"
+& g++ -std=c++17 -O2 -static "-I$base/include" "-I$vpl/api/vpl" "$root/tools/hevc/FFmpegProbe.cpp" "-L$base/lib" -lavcodec -lavutil -lpsapi -o "$output/FFmpegProbe.exe"
 if($LASTEXITCODE -ne 0){throw 'FFmpeg diagnostic compilation failed'}
 Copy-Item "$output/FFmpegProbe.exe" "$output/experiment/FFmpegProbe.exe"
 Copy-Item "$base/bin/avcodec-62.dll","$base/bin/avutil-60.dll","$base/bin/swresample-6.dll" $output
@@ -46,20 +46,25 @@ Pinned build release: https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobui
 FFmpeg license/configuration are also emitted by FFmpegProbe inventory.
 This package uses dynamic linking; replacement libraries must preserve the ABI.
 The separate diagnostic source FFmpegProbe.cpp is included.
-Build command: g++ -std=c++17 -O2 -static -I<ffmpeg>/include -I<libvpl>/api/vpl FFmpegProbe.cpp -L<ffmpeg>/lib -lavcodec -lavutil -o FFmpegProbe.exe
+Build command: g++ -std=c++17 -O2 -static -I<ffmpeg>/include -I<libvpl>/api/vpl FFmpegProbe.cpp -L<ffmpeg>/lib -lavcodec -lavutil -lpsapi -o FFmpegProbe.exe
 Intel headers (QSV public frame-pool structure only): https://github.com/intel/libvpl/tree/$vplRevision
 No Intel SDK DLL or RustDesk source is bundled.
 The experiment subfolder is a separate minimal patched FFmpeg build. See its
-BUILD-NOTES.txt, source patch, build recipes and LGPL 2.1 license. It depends on
+BUILD-NOTES.txt, source patch, build recipes and GPL license. It depends on
 the system Intel VPL dispatcher and is not substituted for the BtbN libraries.
 "@ | Set-Content "$output/THIRD-PARTY.txt" -Encoding UTF8
+Copy-Item "$root/artifacts/vendor-x264/COPYING" "$output/experiment/x264-LICENSE.txt"
+git -C "$root/artifacts/vendor-x264" archive --format=tar.gz --output="$output/experiment/x264-source.tar.gz" 0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee
+if($LASTEXITCODE -ne 0){throw 'x264 source archive failed'}
+git -C "$root/artifacts/ffmpeg-source-v5" archive --format=tar.gz --output="$output/experiment/ffmpeg-source.tar.gz" 7ba069f4f11d126f52a740156dbab6476a8a865a
+if($LASTEXITCODE -ne 0){throw 'FFmpeg source archive failed'}
 $files=@('FFmpegProbe.exe','avcodec-62.dll','avutil-60.dll','swresample-6.dll','Run-FFmpeg-Diagnostics.ps1','Run-FFmpeg-Diagnostics.cmd','README.txt','THIRD-PARTY.txt','FFmpeg-LICENSE.txt','GPLv3.txt','LetsAssist-LICENSE.txt','Intel-VPL-LICENSE.txt','FFmpegProbe.cpp')
-$files+=@('experiment/FFmpegProbe.exe','experiment/avcodec-62.dll','experiment/avutil-60.dll','experiment/FFmpeg-LICENSE.txt','experiment/BUILD-NOTES.txt','experiment/qsv-diagnostic-output-buffer-v4.patch','experiment/build-ffmpeg-qsv-experiment.ps1','experiment/configure-ffmpeg-qsv-experiment.sh')
+$files+=@('experiment/FFmpegProbe.exe','experiment/avcodec-62.dll','experiment/avutil-60.dll','experiment/FFmpeg-LICENSE.txt','experiment/BUILD-NOTES.txt','experiment/codec-comparison-v5.patch','experiment/build-ffmpeg-comparison.ps1','experiment/configure-ffmpeg-comparison.sh','experiment/build-x264-diagnostic.sh','experiment/x264-LICENSE.txt','experiment/x264-source.tar.gz','experiment/ffmpeg-source.tar.gz')
 $files|ForEach-Object {[ordered]@{name=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $output $_)).Hash}}|ConvertTo-Json|Set-Content "$output/package-manifest.json" -Encoding UTF8
 $files+='package-manifest.json'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zipPath=Join-Path $root 'artifacts/LetsAssist-FFmpeg-Diagnostics-v4.zip'
+$zipPath=Join-Path $root 'artifacts/LetsAssist-FFmpeg-Diagnostics-v5.zip'
 $zipStream=[IO.File]::Open($zipPath,[IO.FileMode]::Create)
 $zip=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create)
 try{foreach($file in $files){$null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $output $file),$file)}}finally{$zip.Dispose();$zipStream.Dispose()}
-Write-Host "Package: $root/artifacts/LetsAssist-FFmpeg-Diagnostics-v4.zip"
+Write-Host "Package: $root/artifacts/LetsAssist-FFmpeg-Diagnostics-v5.zip"

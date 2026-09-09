@@ -21,7 +21,7 @@ foreach($run in @($report.runs|Where-Object {$_.name -like '*-encode'})){
         Require ($reader.ReadUInt64() -eq [uint64]0x314741494446414c) 'Signature'
         $width=$reader.ReadUInt32();$height=$reader.ReadUInt32();$codec=$reader.ReadUInt32();$count=$reader.ReadUInt32()
         Require ($width -eq [int]$run.arguments[2] -and $height -eq $width*9/16 -and $count -eq $expected) 'Header'
-        Require ($codec -eq $(if($run.arguments[1] -eq 'vp9'){2}else{1})) 'Codec'
+        Require ($codec -eq $(if($run.arguments[1] -eq 'vp9'){2}elseif($run.arguments[1] -in @('h264-qsv','x264','x264-cbr')){3}else{1})) 'Codec'
         $seen=@{};$total=[long]0;$zeroTotal=[long]0
         foreach($packet in $packets){
             $pts=$reader.ReadInt64();$size=$reader.ReadUInt32()
@@ -36,7 +36,26 @@ foreach($run in @($report.runs|Where-Object {$_.name -like '*-encode'})){
     }finally{$reader.Dispose()}
     $summary=@($events|Where-Object event -eq encode_summary)
     Require ($summary.Count -eq 1 -and $summary[0].bytes -eq $total -and $summary[0].success) 'Summary'
-    if($report.version -ge 4){
+    if($report.version -ge 5){
+        Require ($summary[0].cpuTimeUs -gt 0 -and $summary[0].peakWorkingSetBytes -gt 0) 'CPU/memory metrics missing'
+        if($run.arguments[1] -eq 'h264-qsv'){
+            Require ($run.runtimeReadbacks.Count -eq 4 -and $run.parameterResetLogCount -eq 4) 'H264 QSV reset traces'
+            foreach($rb in $run.runtimeReadbacks){Require ($rb.status -ge 0 -and $rb.bufferKB -gt 0 -and $rb.targetKbps -gt 0) 'H264 QSV accepted parameters'}
+        }
+        if($run.arguments[1] -like 'x264*'){
+            $changes=@($run.x264Reconfigs)
+            Require ($changes.Count -eq 8) 'x264 reconfiguration count'
+            Require (@($changes|Where-Object status -ne 0).Count -eq 0) 'x264 reconfig return'
+            $applied=@($run.x264Applied);Require ($applied.Count -eq 5) 'x264 applied count'
+            $targets=@(2000,4000,1000,4000,1000)
+            $ratio=if($run.arguments[1] -eq 'x264-cbr'){1.0}else{1.25}
+            for($j=0;$j -lt 5;$j++){
+                $actual=$applied[$j]
+                Require ($actual.frame -eq $j*$report.framesPerPhase -and $actual.targetKbps -eq $targets[$j] -and $actual.bufferKbits -eq 2000 -and $actual.maxKbps -eq $targets[$j]*$ratio -and $actual.bFrames -eq 0 -and $actual.lookahead -eq 0) 'x264 applied parameters'
+            }
+        }
+    }
+    if($report.version -ge 4 -and $run.arguments[1] -in @('qsv-cpu','qsv-upload')){
         Require ($run.controlReadbacks.Count -eq 5 -and $run.controlChecks.Count -eq 5) 'Control snapshot count'
         $req=@($events|Where-Object event -eq burst_request)
         Require ($req.Count -eq 1) 'Control request count'
@@ -117,7 +136,7 @@ foreach($run in @($report.runs|Where-Object {$_.name -like '*-encode'})){
             Require ($rq.Count -eq $fq.Count) 'Recovery quality sample count'
             for($j=0;$j -lt $rq.Count;$j++){Require ($rq[$j].pts -eq $fq[$j].pts -and $rq[$j].lumaSse -eq $fq[$j].lumaSse -and $rq[$j].edgeAbsoluteError -eq $fq[$j].edgeAbsoluteError) 'Recovery quality differs'}
         }
-        Require (($packets|Measure-Object irapNals -Sum).Sum -eq 1+$wanted) 'Unexpected random access frame'
+        Require ((@($packets|Where-Object {$_.irapNals -gt 0}).Count) -eq 1+$wanted) 'Unexpected random access frame'
     }
     $validated.Add([ordered]@{name=$run.name;encodePassed=$true;packets=$expected;bytes=$total;trailingZeros=$zeroTotal;windows=$windows.Count;decodePassed=$true;settledBps=@($phases|ForEach-Object settledBps);irapNals=@($phases|ForEach-Object irapNals)})
 }

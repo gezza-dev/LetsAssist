@@ -1,0 +1,267 @@
+diff --git a/libavcodec/libx264.c b/libavcodec/libx264.c
+index b688d4f..8f738b5 100644
+--- a/libavcodec/libx264.c
++++ b/libavcodec/libx264.c
+@@ -63,6 +63,8 @@ typedef struct X264Opaque {
+ 
+ typedef struct X264Context {
+     AVClass        *class;
++    int diagnostic_pending;
++    int diagnostic_snapshot_done;
+     x264_param_t    params;
+     x264_t         *enc;
+     x264_picture_t  pic;
+@@ -192,6 +194,16 @@ static int encode_nals(AVCodecContext *ctx, AVPacket *pkt,
+     return 1;
+ }
+ 
++static void diagnostic_reconfig(AVCodecContext *ctx, X264Context *x4)
++{
++    x4->diagnostic_pending = 1;
++    int status = x264_encoder_reconfig(x4->enc, &x4->params);
++    x264_param_t actual;
++    x264_encoder_parameters(x4->enc, &actual);
++    av_log(ctx, AV_LOG_INFO, "LetsAssist x264 reconfig: status=%d RequestedKbps=%d ActualKbps=%d BufferKbits=%d MaxKbps=%d\n",
++           status, x4->params.rc.i_bitrate, actual.rc.i_bitrate,
++           actual.rc.i_vbv_buffer_size, actual.rc.i_vbv_max_bitrate);
++}
+ static void reconfig_encoder(AVCodecContext *ctx, const AVFrame *frame)
+ {
+     X264Context *x4 = ctx->priv_data;
+@@ -202,45 +214,45 @@ static void reconfig_encoder(AVCodecContext *ctx, const AVFrame *frame)
+         if (x4->params.b_interlaced && x4->params.b_tff != !!(frame->flags & AV_FRAME_FLAG_TOP_FIELD_FIRST)) {
+ 
+             x4->params.b_tff = !!(frame->flags & AV_FRAME_FLAG_TOP_FIELD_FIRST);
+-            x264_encoder_reconfig(x4->enc, &x4->params);
++            diagnostic_reconfig(ctx, x4);
+         }
+         if (x4->params.vui.i_sar_height*ctx->sample_aspect_ratio.num != ctx->sample_aspect_ratio.den * x4->params.vui.i_sar_width) {
+             x4->params.vui.i_sar_height = ctx->sample_aspect_ratio.den;
+             x4->params.vui.i_sar_width  = ctx->sample_aspect_ratio.num;
+-            x264_encoder_reconfig(x4->enc, &x4->params);
++            diagnostic_reconfig(ctx, x4);
+         }
+ 
+         if (x4->params.rc.i_vbv_buffer_size != ctx->rc_buffer_size / 1000 ||
+             x4->params.rc.i_vbv_max_bitrate != ctx->rc_max_rate    / 1000) {
+             x4->params.rc.i_vbv_buffer_size = ctx->rc_buffer_size / 1000;
+             x4->params.rc.i_vbv_max_bitrate = ctx->rc_max_rate    / 1000;
+-            x264_encoder_reconfig(x4->enc, &x4->params);
++            diagnostic_reconfig(ctx, x4);
+         }
+ 
+         if (x4->params.rc.i_rc_method == X264_RC_ABR &&
+             x4->params.rc.i_bitrate != ctx->bit_rate / 1000) {
+             x4->params.rc.i_bitrate = ctx->bit_rate / 1000;
+-            x264_encoder_reconfig(x4->enc, &x4->params);
++            diagnostic_reconfig(ctx, x4);
+         }
+ 
+         if (x4->crf >= 0 &&
+             x4->params.rc.i_rc_method == X264_RC_CRF &&
+             x4->params.rc.f_rf_constant != x4->crf) {
+             x4->params.rc.f_rf_constant = x4->crf;
+-            x264_encoder_reconfig(x4->enc, &x4->params);
++            diagnostic_reconfig(ctx, x4);
+         }
+ 
+         if (x4->params.rc.i_rc_method == X264_RC_CQP &&
+             x4->cqp >= 0 &&
+             x4->params.rc.i_qp_constant != x4->cqp) {
+             x4->params.rc.i_qp_constant = x4->cqp;
+-            x264_encoder_reconfig(x4->enc, &x4->params);
++            diagnostic_reconfig(ctx, x4);
+         }
+ 
+         if (x4->crf_max >= 0 &&
+             x4->params.rc.f_rf_constant_max != x4->crf_max) {
+             x4->params.rc.f_rf_constant_max = x4->crf_max;
+-            x264_encoder_reconfig(x4->enc, &x4->params);
++            diagnostic_reconfig(ctx, x4);
+         }
+     }
+ 
+@@ -285,7 +297,7 @@ static void reconfig_encoder(AVCodecContext *ctx, const AVFrame *frame)
+ 
+         if (fpa_type != x4->params.i_frame_packing) {
+             x4->params.i_frame_packing = fpa_type;
+-            x264_encoder_reconfig(x4->enc, &x4->params);
++            diagnostic_reconfig(ctx, x4);
+         }
+     }
+ }
+@@ -625,6 +637,15 @@ static int X264_frame(AVCodecContext *ctx, AVPacket *pkt, const AVFrame *frame,
+         if (x264_encoder_encode(x4->enc, &nal, &nnal, pic_in, &pic_out) < 0)
+             return AVERROR_EXTERNAL;
+ 
++        if (nnal && (x4->diagnostic_pending || !x4->diagnostic_snapshot_done)) {
++            x264_param_t actual;
++            x264_encoder_parameters(x4->enc, &actual);
++            av_log(ctx, AV_LOG_INFO, "LetsAssist x264 applied: frame=%"PRId64" TargetKbps=%d BufferKbits=%d MaxKbps=%d BFrames=%d Lookahead=%d\n",
++                   pic_out.i_pts, actual.rc.i_bitrate, actual.rc.i_vbv_buffer_size,
++                   actual.rc.i_vbv_max_bitrate, actual.i_bframe, actual.rc.i_lookahead);
++            x4->diagnostic_pending = 0;
++            x4->diagnostic_snapshot_done = 1;
++        }
+         if (nnal && (ctx->flags & AV_CODEC_FLAG_RECON_FRAME)) {
+             AVCodecInternal *avci = ctx->internal;
+ 
+diff --git a/libavcodec/qsvenc.c b/libavcodec/qsvenc.c
+index fc1b879..989f994 100644
+--- a/libavcodec/qsvenc.c
++++ b/libavcodec/qsvenc.c
+@@ -1414,6 +1414,43 @@ static int qsv_retrieve_enc_av1_params(AVCodecContext *avctx, QSVEncContext *q)
+     return 0;
+ }
+ 
++static void letsassist_controls_input(AVCodecContext *avctx, QSVEncContext *q, const char *stage, int status)
++{
++    const mfxExtCodingOption2 *co2 = NULL;
++    const mfxExtCodingOption3 *co3 = NULL;
++    int i;
++    if (avctx->codec_id != AV_CODEC_ID_HEVC)
++        return;
++    for (i = 0; i < q->param.NumExtParam; i++) {
++        const mfxExtBuffer *ext = q->param.ExtParam[i];
++        if (ext->BufferId == MFX_EXTBUFF_CODING_OPTION2)
++            co2 = (const mfxExtCodingOption2 *)ext;
++        if (ext->BufferId == MFX_EXTBUFF_CODING_OPTION3)
++            co3 = (const mfxExtCodingOption3 *)ext;
++    }
++    av_log(avctx, AV_LOG_INFO, "LetsAssist controls negotiation: stage=%s status=%d CO2=%d CO3=%d MaxFrameSize=%u MaxFrameSizeI=%u MaxFrameSizeP=%u LowDelayBRC=%u\n",
++           stage, status, co2 != NULL, co3 != NULL, co2 ? co2->MaxFrameSize : 0,
++           co3 ? co3->MaxFrameSizeI : 0, co3 ? co3->MaxFrameSizeP : 0, co3 ? co3->LowDelayBRC : 0);
++}
++
++static void letsassist_controls_readback(AVCodecContext *avctx, QSVEncContext *q, const char *stage)
++{
++    mfxVideoParam observed = { 0 };
++    mfxExtCodingOption2 co2 = { .Header.BufferId = MFX_EXTBUFF_CODING_OPTION2, .Header.BufferSz = sizeof(co2) };
++    mfxExtCodingOption3 co3 = { .Header.BufferId = MFX_EXTBUFF_CODING_OPTION3, .Header.BufferSz = sizeof(co3) };
++    mfxExtBuffer *ext[] = { (mfxExtBuffer *)&co2, (mfxExtBuffer *)&co3 };
++    mfxStatus status;
++    if (avctx->codec_id != AV_CODEC_ID_HEVC)
++        return;
++    observed.ExtParam = ext;
++    observed.NumExtParam = FF_ARRAY_ELEMS(ext);
++    status = MFXVideoENCODE_GetVideoParam(q->session, &observed);
++    av_log(avctx, AV_LOG_INFO, "LetsAssist controls readback: stage=%s status=%d MaxFrameSize=%u MaxFrameSizeI=%u MaxFrameSizeP=%u LowDelayBRC=%u BufferKB=%u TargetKbps=%u MaxKbps=%u Multiplier=%u\n",
++           stage, status, co2.MaxFrameSize, co3.MaxFrameSizeI, co3.MaxFrameSizeP,
++           co3.LowDelayBRC, observed.mfx.BufferSizeInKB, observed.mfx.TargetKbps,
++           observed.mfx.MaxKbps, observed.mfx.BRCParamMultiplier);
++}
++
+ static int qsv_retrieve_enc_params(AVCodecContext *avctx, QSVEncContext *q)
+ {
+     AVCPBProperties *cpb_props;
+@@ -1503,6 +1540,8 @@ static int qsv_retrieve_enc_params(AVCodecContext *avctx, QSVEncContext *q)
+         return ff_qsv_print_error(avctx, ret,
+                                   "Error calling GetVideoParam");
+ 
++    letsassist_controls_readback(avctx, q, "initial");
++
+     q->packet_size = q->param.mfx.BufferSizeInKB * q->param.mfx.BRCParamMultiplier * 1000;
+ 
+     if (!extradata.SPSBufSize || (need_pps && !extradata.PPSBufSize)
+@@ -1787,7 +1826,9 @@ int ff_qsv_enc_init(AVCodecContext *avctx, QSVEncContext *q)
+     }
+ #endif
+ 
++    letsassist_controls_input(avctx, q, "submitted", 0);
+     ret = MFXVideoENCODE_Query(q->session, &q->param, &q->param);
++    letsassist_controls_input(avctx, q, "query", ret);
+     if (ret == MFX_WRN_PARTIAL_ACCELERATION) {
+         av_log(avctx, AV_LOG_WARNING, "Encoder will work with partial HW acceleration\n");
+     } else if (ret < 0) {
+@@ -1814,6 +1855,7 @@ int ff_qsv_enc_init(AVCodecContext *avctx, QSVEncContext *q)
+     }
+ 
+     ret = MFXVideoENCODE_Init(q->session, &q->param);
++    letsassist_controls_input(avctx, q, "init", ret);
+     if (ret < 0)
+         return ff_qsv_print_error(avctx, ret,
+                                   "Error initializing the encoder");
+@@ -2485,7 +2527,8 @@ static int encode_frame(AVCodecContext *avctx, QSVEncContext *q,
+         }
+     }
+ 
+-    ret = av_new_packet(&pkt.pkt, q->packet_size);
++    av_log(avctx, AV_LOG_DEBUG, "LetsAssist packet allocation: %d bytes; BRC-derived: %d bytes\n", FFMAX(q->packet_size, q->diagnostic_packet_bytes), q->packet_size);
++    ret = av_new_packet(&pkt.pkt, FFMAX(q->packet_size, q->diagnostic_packet_bytes));
+     if (ret < 0) {
+         av_log(avctx, AV_LOG_ERROR, "Error allocating the output packet\n");
+         return ret;
+@@ -2628,9 +2671,18 @@ static int update_parameters(AVCodecContext *avctx, QSVEncContext *q,
+     }
+ 
+     av_log(avctx, AV_LOG_DEBUG, "Parameter change, call msdk reset.\n");
++    letsassist_controls_input(avctx, q, "reset_input", 0);
+     ret = MFXVideoENCODE_Reset(q->session, &q->param);
+     if (ret < 0)
+         return ff_qsv_print_error(avctx, ret, "Error during resetting");
++    {
++        letsassist_controls_readback(avctx, q, "reset");
++        mfxVideoParam observed = { 0 };
++        mfxStatus observed_status = MFXVideoENCODE_GetVideoParam(q->session, &observed);
++        av_log(avctx, AV_LOG_INFO, "LetsAssist reset readback: status=%d BufferKB=%u TargetKbps=%u MaxKbps=%u Multiplier=%u\n",
++               observed_status, observed.mfx.BufferSizeInKB, observed.mfx.TargetKbps,
++               observed.mfx.MaxKbps, observed.mfx.BRCParamMultiplier);
++    }
+ 
+     return 0;
+ }
+@@ -2660,6 +2712,18 @@ int ff_qsv_encode(AVCodecContext *avctx, QSVEncContext *q,
+         do {
+             ret = MFXVideoCORE_SyncOperation(q->session, *qpkt.sync, 1000);
+         } while (ret == MFX_WRN_IN_EXECUTION);
++        if (ret < 0) {
++            av_log(avctx, AV_LOG_ERROR, "LetsAssist SyncOperation status=%d capacity=%u length=%u\n",
++                   ret, qpkt.bs->MaxLength, qpkt.bs->DataLength);
++            av_packet_unref(&qpkt.pkt);
++            if (qpkt.bs->NumExtParam && qpkt.bs->ExtParam) {
++                av_freep(&qpkt.bs->ExtParam[0]);
++                av_freep(&qpkt.bs->ExtParam);
++            }
++            av_freep(&qpkt.bs);
++            av_freep(&qpkt.sync);
++            return ff_qsv_print_error(avctx, ret, "Diagnostic SyncOperation failure");
++        }
+ 
+         qpkt.pkt.dts  = av_rescale_q(qpkt.bs->DecodeTimeStamp, (AVRational){1, 90000}, avctx->time_base);
+         qpkt.pkt.pts  = av_rescale_q(qpkt.bs->TimeStamp,       (AVRational){1, 90000}, avctx->time_base);
+diff --git a/libavcodec/qsvenc.h b/libavcodec/qsvenc.h
+index 4bc77f2..984355e 100644
+--- a/libavcodec/qsvenc.h
++++ b/libavcodec/qsvenc.h
+@@ -161,6 +161,7 @@ typedef struct QSVEncContext {
+     QSVSession internal_qs;
+ 
+     int packet_size;
++    int diagnostic_packet_bytes;
+     int width_align;
+     int height_align;
+ 
+diff --git a/libavcodec/qsvenc_h264.c b/libavcodec/qsvenc_h264.c
+index 7d39338..74002af 100644
+--- a/libavcodec/qsvenc_h264.c
++++ b/libavcodec/qsvenc_h264.c
+@@ -100,6 +100,7 @@ static av_cold int qsv_enc_close(AVCodecContext *avctx)
+ #define OFFSET(x) offsetof(QSVH264EncContext, x)
+ #define VE AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_ENCODING_PARAM
+ static const AVOption options[] = {
++    { "diagnostic_packet_bytes", "LetsAssist diagnostic output allocation floor (0 = upstream)", OFFSET(qsv.diagnostic_packet_bytes), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 16777216, VE },
+     QSV_COMMON_OPTS
+     QSV_OPTION_RDO
+     QSV_OPTION_MAX_FRAME_SIZE
+diff --git a/libavcodec/qsvenc_hevc.c b/libavcodec/qsvenc_hevc.c
+index ae3981f..b1a2750 100644
+--- a/libavcodec/qsvenc_hevc.c
++++ b/libavcodec/qsvenc_hevc.c
+@@ -304,6 +304,7 @@ static av_cold int qsv_enc_close(AVCodecContext *avctx)
+ #define OFFSET(x) offsetof(QSVHEVCEncContext, x)
+ #define VE AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_ENCODING_PARAM
+ static const AVOption options[] = {
++    { "diagnostic_packet_bytes", "LetsAssist diagnostic output allocation floor (0 = upstream)", OFFSET(qsv.diagnostic_packet_bytes), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 16777216, VE },
+     QSV_COMMON_OPTS
+     QSV_OPTION_RDO
+     QSV_OPTION_MAX_FRAME_SIZE

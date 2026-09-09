@@ -1,8 +1,8 @@
 # Diagnostica FFmpeg/QSV v1
 
-La versione corrente è descritta in [Diagnostica v2](ffmpeg-diagnostic-v2.md).
+La versione corrente è descritta in [Diagnostica v5](ffmpeg-diagnostic-v5.md).
 Questo documento conserva configurazione e risultati della v1; lo script di
-build ora produce il pacchetto v2.
+build ora produce il pacchetto v5.
 
 ## Scopo e decisione architetturale
 
