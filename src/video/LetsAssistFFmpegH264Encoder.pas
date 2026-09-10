@@ -60,6 +60,7 @@ type
     FOpenGpu: TOpenGpu; FSendGpu: TSendGpu;
     FOpen: TOpen; FClose: TClose; FSend: TSend; FReceive: TReceive;
     FRate: TRate; FDrain: TDrain; FState: TState; FError: TError;
+    FLowPower: TDrain;
     procedure LogPerformance(Final: Boolean);
     procedure LogState;
     procedure EnsureOpen(Device: Pointer = nil);
@@ -171,6 +172,7 @@ begin
       Pointer(FReceive) := Symbol('la_ffmpeg_receive');
       Pointer(FRate) := Symbol('la_ffmpeg_bitrate');
       Pointer(FDrain) := Symbol('la_ffmpeg_drain');
+      Pointer(FLowPower) := GetProcedureAddress(FLibrary, 'la_ffmpeg_low_power');
       Pointer(FState) := Symbol('la_ffmpeg_state');
       Pointer(FError) := Symbol('la_ffmpeg_error');
     except
@@ -425,7 +427,7 @@ begin
 end;
 
 procedure TFFmpegH264Encoder.LogState;
-var Requested, Accepted, Limit: Cardinal;
+var Requested, Accepted, Limit: Cardinal; Mode: LongInt;
 begin
   Check(FState(FHandle, Requested, Accepted, Limit));
   if (Requested = FLoggedRequested) and (Accepted = FLoggedAccepted) then Exit;
@@ -434,8 +436,10 @@ begin
     try
       if FSoftware then
         FLogger.Log(llInfo,Format('FFmpeg x264 software: requested_bps=%d accepted_bps=%d; CBR VBV=250KB; B-frames/lookahead=0/0', [Requested,Accepted]))
-      else if FCodec=vcHevc then
-        FLogger.Log(llInfo,Format('FFmpeg H265 QSV: requested_bps=%d accepted_bps=%d; BRC=250KB; BitrateLimit not applicable', [Requested,Accepted]))
+      else if FCodec=vcHevc then begin
+        Mode:=-1;if Assigned(FLowPower) then Mode:=FLowPower(FHandle);
+        FLogger.Log(llInfo,Format('FFmpeg H265 QSV: requested_bps=%d accepted_bps=%d; BRC=250KB; low_power=auto, runtime VDENC=%d (-1 unknown, 0 off, 1 on)', [Requested,Accepted,Mode]));
+      end
       else FLogger.Log(llInfo, Format('FFmpeg H264 QSV: requested_bps=%d accepted_bps=%d BitrateLimit=%d; BRC=250KB',
         [Requested, Accepted, Limit]));
     except

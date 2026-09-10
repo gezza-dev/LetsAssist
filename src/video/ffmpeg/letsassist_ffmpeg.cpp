@@ -28,6 +28,7 @@ struct Encoder {
     bool draining = false;
     bool hevc = false;
     bool software = false;
+    int low_power = -1;
     uint64_t frames=0, prepare_us=0, send_us=0, receive_us=0;
     ~Encoder() {
         av_packet_free(&packet);
@@ -46,6 +47,11 @@ void log_callback(void *, int level, const char *format, va_list args) {
     if (!active) return;
     char line[2048];
     vsnprintf(line, sizeof(line), format, args);
+    if (strncmp(line,"VDENC: ",7)==0) {
+        // Expose the runtime choice without changing the stable bridge ABI.
+        active->low_power = strncmp(line+7,"ON",2)==0 ? 1 :
+            (strncmp(line+7,"OFF",3)==0 ? 0 : -1);
+    }
     char stage[32]; int readback, status, requested, present;
     unsigned limit, target, maximum, buffer, multiplier;
     unsigned maxFrame,maxI,maxP,lowDelay;
@@ -218,7 +224,7 @@ static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,ui
             if(!e->d3d_frame) throw std::bad_alloc();
         }
         option(c,"async_depth","1");option(c,"preset","veryfast");
-        option(c,"low_power","1");
+        option(c,"low_power",hevc?"-1":"1");
         if(hevc){option(c,"gpb","0");option(c,"forced_idr","1");}else option(c,"bitrate_limit","0");
         option(c,"adaptive_i","0");option(c,"adaptive_b","0");
         option(c,"look_ahead_depth","0");option(c,"profile",hevc?"main":"high");
@@ -366,6 +372,9 @@ int la_ffmpeg_drain(void *handle) {
         if(result!=AVERROR_EOF)check(result,"Drain");
         e->draining=true;return 0;
     });
+}
+int la_ffmpeg_low_power(void *handle) {
+    return handle ? static_cast<Encoder*>(handle)->low_power : -1;
 }
 int la_ffmpeg_state(void *handle,uint32_t *requested,uint32_t *accepted,uint32_t *limit) {
     auto *e=static_cast<Encoder*>(handle);

@@ -36,6 +36,8 @@ LA_EXPORT int la_ffmpeg_receive(void *handle, const uint8_t **data, uint32_t *by
     int64_t *timestamp_ms, uint32_t *keyframe);
 LA_EXPORT int la_ffmpeg_bitrate(void *handle, uint32_t bitrate);
 LA_EXPORT int la_ffmpeg_drain(void *handle);
+/* Runtime VDENC report: -1 unknown, 0 off, 1 on. ABI v3 optional extension. */
+LA_EXPORT int la_ffmpeg_low_power(void *handle);
 LA_EXPORT int la_ffmpeg_state(void *handle, uint32_t *requested_bps,
     uint32_t *accepted_bps, uint32_t *native_limit);
 LA_EXPORT const char *la_ffmpeg_error(void *handle);

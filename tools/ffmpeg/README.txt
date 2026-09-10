@@ -1,4 +1,4 @@
-LetsAssist 0.3.227 - automatic FFmpeg video
+LetsAssist 0.3.228 - automatic FFmpeg video
 
 Extract the ZIP into a separate folder on each computer and close older instances.
 Run LetsAssist.exe directly on BOTH peers. Without video environment overrides,
@@ -41,3 +41,7 @@ movement and long pauses. Test one peer in H.264/x264 mode for compatibility.
 After Disconnect, allow log cleanup to finish. Progressing diagnostic transfers
 can now run for up to 120 seconds; five seconds without progress ends the wait.
 Keep the validated 0.3.224 package and previous 0.3.225/226 packages for rollback.
+
+HEVC now uses low_power=-1 (automatic); logs report the runtime VDENC choice.
+The separate portable EXE embeds only the application and eight runtime DLLs.
+Matching sources and licenses remain in this full release package.
