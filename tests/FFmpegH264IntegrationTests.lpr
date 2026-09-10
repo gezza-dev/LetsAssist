@@ -35,16 +35,18 @@ type
     Recovery, First: TEncodedVideoPacket;
     procedure ConsumePacket(const P: TEncodedVideoPacket);
   end;
+function TestSoftware: Boolean;
+begin Result:=Pos('--x264',ParamStr(1))=1;end;
 function TestCodec: TVideoCodec;
 begin if Pos('--hevc',ParamStr(1))=1 then Result:=vcHevc else Result:=vcH264;end;
 function ExpectedLimit: Cardinal;
-begin if TestCodec=vcHevc then Result:=0 else Result:=32;end;
+begin if (TestCodec=vcHevc) or TestSoftware then Result:=0 else Result:=32;end;
 function TestConfiguration(W,H,Fps,Rate: Cardinal): TVideoEncoderConfiguration;
 begin Result:=DefaultH264EncoderConfiguration(W,H,Fps,Rate);Result.Codec:=TestCodec;end;
 function NewDecoder: IVideoDecoder;
 begin
-  if (TestCodec=vcHevc) or (ParamStr(1)='--decode-gpu') or (ParamStr(1)='--decode-software') then
-    Result:=TFFmpegH264Decoder.Create('',nil,nil,(ParamStr(1)='--decode-gpu') or (ParamStr(1)='--hevc-gpu'),False)
+  if TestSoftware or (TestCodec=vcHevc) or (ParamStr(1)='--decode-gpu') or (ParamStr(1)='--decode-software') then
+    Result:=TFFmpegH264Decoder.Create('',nil,nil,(ParamStr(1)='--decode-gpu') or (ParamStr(1)='--hevc-gpu') or (ParamStr(1)='--x264-gpu'),False)
   else Result:=TWindowsMediaFoundationH264Decoder.Create(False);
 end;
 procedure Require(B: Boolean; const S: string);
@@ -144,7 +146,7 @@ var E: TFFmpegH264Encoder; Encoder: IVideoEncoder; D: IVideoDecoder;
     Guard: ID3D10Multithread; Resource, Destination: ID3D11Resource; Uploaded: ID3D11Texture2D; Stats: TFFmpegInputStatistics;
     Initial: record Data: Pointer; Pitch, SlicePitch: Cardinal; end; Source: TBytes; Logger: TConsoleLogger;
 begin
-  Logger:=TConsoleLogger.Create; E:=TFFmpegH264Encoder.Create('',Logger,Direct,TestCodec); Encoder:=E;
+  Logger:=TConsoleLogger.Create; E:=TFFmpegH264Encoder.Create('',Logger,Direct,TestCodec,TestSoftware); Encoder:=E;
   D:=NewDecoder;
   C:=TestConfiguration(W,H,30,2000000);
   Encoder.Configure(C);D.Configure(C);
@@ -335,11 +337,13 @@ end;
 procedure MissingLibraryFallback;
 var E: IVideoEncoder; F: TCaptureFrame; C: TVideoEncoderConfiguration;
     PS: TPackets; Sink: IEncodedVideoPacketSink; FS: TFrames;
-    FrameSink: IDecodedVideoFrameSink; Fallback: TFallbackVideoEncoder; I: Integer;
+    FrameSink: IDecodedVideoFrameSink; Fallback: TFallbackVideoEncoder; I: Integer; Compatibility: IVideoEncoder;
 begin
   C:=TestConfiguration(640,360,30,1000000);
+  if TestSoftware then Compatibility:=TFFmpegH264Encoder.Create('',nil,False,vcH264,True)
+  else Compatibility:=TWindowsMediaFoundationH264Encoder.Create;
   Fallback:=TFallbackVideoEncoder.Create(TFFmpegH264Encoder.Create(
-    ExtractFilePath(ParamStr(0))+'missing-ffmpeg.dll'),TWindowsMediaFoundationH264Encoder.Create);
+    ExtractFilePath(ParamStr(0))+'missing-ffmpeg.dll'),Compatibility);
   E:=Fallback;E.Configure(C);
   FS:=TFrames.Create;FrameSink:=FS;PS:=TPackets.Create;Sink:=PS;
   PS.Decoder:=NewDecoder;PS.Decoder.Configure(C);PS.Frames:=FrameSink;
@@ -398,7 +402,7 @@ var E: TFFmpegH264Encoder; Encoder: IVideoEncoder; F: TCaptureFrame;
     Initial: record Data: Pointer; Pitch, SlicePitch: Cardinal; end;
     Logger: TConsoleLogger; C: TVideoEncoderConfiguration; InvalidRejected: Boolean;
 begin
-  Logger:=TConsoleLogger.Create;E:=TFFmpegH264Encoder.Create('',Logger,Direct,TestCodec);Encoder:=E;
+  Logger:=TConsoleLogger.Create;E:=TFFmpegH264Encoder.Create('',Logger,Direct,TestCodec,TestSoftware);Encoder:=E;
   F:=Default(TCaptureFrame);F.Width:=640;F.Height:=360;F.Stride:=2560;
   SetLength(F.Pixels,F.Stride*F.Height);FillChar(F.Pixels[0],Length(F.Pixels),100);
   if GPU then begin
@@ -467,7 +471,7 @@ var Primary, Compatibility: TFFmpegH264Encoder; Combined: TFallbackVideoEncoder;
 begin
   Logger:=TConsoleLogger.Create;
   Primary:=TFFmpegH264Encoder.Create('',Logger,True,TestCodec);
-  Compatibility:=TFFmpegH264Encoder.Create('',Logger,False,TestCodec);
+  Compatibility:=TFFmpegH264Encoder.Create('',Logger,False,TestCodec,TestSoftware);
   Combined:=TFallbackVideoEncoder.Create(Primary,Compatibility);E:=Combined;
   C:=TestConfiguration(640,360,30,2000000);E.Configure(C);
   FS:=TFrames.Create;Frames:=FS;
@@ -507,7 +511,7 @@ var Worker: TLatestFrameVideoEncoder; E: IVideoEncoder;
     Feature: TD3DFeatureLevel; Guard: ID3D10Multithread;
     Initial: record Data: Pointer; Pitch, SlicePitch: Cardinal; end;
 begin
-  Worker:=TLatestFrameVideoEncoder.Create(TFFmpegH264Encoder.Create('',nil,True,TestCodec));
+  Worker:=TLatestFrameVideoEncoder.Create(TFFmpegH264Encoder.Create('',nil,not TestSoftware,TestCodec,TestSoftware));
   E:=Worker;
   Collector:=TCountPackets.Create;Sink:=Collector;
   F:=Default(TCaptureFrame);F.Width:=640;F.Height:=360;F.Stride:=2560;
@@ -549,6 +553,12 @@ begin
 end;
 begin
   try
+    if TestSoftware then begin
+      TimestampSequence(True,False);TimestampSequence(False,False);
+      RunCase(1920,1080,True);RunCase(3840,2160,True);RunCase(1918,1078,True);RunCase(640,360);
+      MissingLibraryFallback;DeviceChangeFallback;WorkerLifecycle;
+      WriteLn('x264 integration tests passed: ',ParamStr(1));Halt(0);
+    end;
     if TestCodec=vcHevc then begin
       HevcDecoderRecovery;
       Require((ProbeFFmpegHevc(nil) and 7)=7,'Local HEVC initialization probe');

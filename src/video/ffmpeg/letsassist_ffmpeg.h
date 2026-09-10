@@ -14,6 +14,8 @@ extern "C" {
    Returned packet memory is borrowed until the next receive or close.
    Error buffers are caller-owned UTF-8. No C++ exceptions cross the ABI. */
 LA_EXPORT uint32_t la_ffmpeg_abi(void);
+LA_EXPORT int la_ffmpeg_open_x264(uint32_t width,uint32_t height,uint32_t fps_num,
+    uint32_t fps_den,uint32_t bitrate,void **handle,char *error,uint32_t capacity);
 /* Codec selector: 0 H.264, 1 HEVC. Null device uses memory input. */
 LA_EXPORT int la_ffmpeg_open_codec(uint32_t codec,void *device,uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,void **handle,char *error,uint32_t capacity);
 LA_EXPORT int la_ffmpeg_open(uint32_t width, uint32_t height, uint32_t fps_num,

@@ -1,4 +1,4 @@
-LetsAssist 0.3.224 - experimental FFmpeg H.264 and H.265/HEVC
+LetsAssist 0.3.225 - experimental FFmpeg H.264 and H.265/HEVC
 
 Extract this ZIP into a separate folder on each computer.
 Close the application before switching launchers.
@@ -34,3 +34,10 @@ No handoff files, private test registry, credentials or session logs are include
 Diagnostic logs now use negotiated lossless zlib block compression. Older peers
 retain the original transfer format. Packet limits and video priority remain.
 Drain logs distinguish completion from timeout; merged logs remain plain text.
+
+Start-LetsAssist-x264.cmd forces H.264 software encoding through FFmpeg libx264.
+Use it on the assisted computer to test software encoding; use the normal
+FFmpeg launcher on the assistant for H.264 GPU decoding. x264 uses veryfast,
+zerolatency, four threads and CBR-style VBV, without filler or B-frames.
+It is also the next H.264 fallback after FFmpeg QSV. It cannot encode HEVC.
+The current shared FFmpeg libraries still require system libvpl.dll to load.

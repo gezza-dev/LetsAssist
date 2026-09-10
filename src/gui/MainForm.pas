@@ -2447,6 +2447,7 @@ var
   Profile: TVideoProfileConfiguration;
   ProfileName: string;
   InitialBitrate: Cardinal;
+  RawEncoder: IVideoEncoder;
 begin
   if Assigned(FVideoCaptureWorker) then
     Exit;
@@ -2462,6 +2463,11 @@ begin
     FVideoFramerObject := TVideoPacketFramer.Create(FVideoWireSink);
     FVideoFramer := FVideoFramerObject;
     FVideoConfigurationSink := FVideoFramerObject;
+    if SameText(GetEnvironmentVariable('LETSASSIST_VIDEO_BACKEND'),'ffmpeg-x264') then
+    begin
+      Log(llInfo,'Forced FFmpeg x264 software encoding selected');
+      RawEncoder:=TFFmpegH264Encoder.Create('',Self,False,vcH264,True);
+    end else begin
     if SessionVideoCodec=vcHevc then
     begin
       Log(llInfo,'Experimental HEVC selected; FFmpeg QSV GPU/memory input, no H.264 MFT fallback within HEVC stream');
@@ -2475,16 +2481,18 @@ begin
       FVideoFallbackEncoder := TFallbackVideoEncoder.Create(
         TFallbackVideoEncoder.Create(TFFmpegH264Encoder.Create('', Self, True),
           TFFmpegH264Encoder.Create('', Self)),
+        TFallbackVideoEncoder.Create(TFFmpegH264Encoder.Create('',Self,False,vcH264,True),
         TFallbackVideoEncoder.Create(
           TWindowsMediaFoundationHardwareH264Encoder.Create,
-          TWindowsMediaFoundationH264Encoder.Create));
+          TWindowsMediaFoundationH264Encoder.Create)));
     end
     else
       FVideoFallbackEncoder := TFallbackVideoEncoder.Create(
         TWindowsMediaFoundationHardwareH264Encoder.Create,
         TWindowsMediaFoundationH264Encoder.Create);
-    FVideoLatestFrameEncoder := TLatestFrameVideoEncoder.Create(
-      FVideoFallbackEncoder);
+    RawEncoder:=FVideoFallbackEncoder;
+    end;
+    FVideoLatestFrameEncoder := TLatestFrameVideoEncoder.Create(RawEncoder);
     FVideoEncoder := FVideoLatestFrameEncoder;
     FVideoBitrateController := TVideoBitrateAdaptationController.Create(
       Profile.TargetBitrateBitsPerSecond,

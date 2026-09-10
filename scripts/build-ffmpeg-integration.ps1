@@ -1,7 +1,7 @@
 param([switch]$DirectOnly, [switch]$TimestampOnly)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-$out=Join-Path $root 'artifacts/ffmpeg-integration-223'
+$out=Join-Path $root 'artifacts/ffmpeg-integration-225'
 $native=Join-Path $out 'ffmpeg'
 $base=Join-Path $root 'artifacts/vendor-ffmpeg/ffmpeg-n8.1.2-51-g7ba069f4f1-win64-lgpl-shared-8.1'
 $validated=Join-Path $root 'artifacts/ffmpeg-validation/v6 shipped archive'
@@ -24,7 +24,7 @@ if($LASTEXITCODE -ne 0){throw 'FFmpeg Pascal integration build failed'}
 if($TimestampOnly){& "$out/FFmpegH264IntegrationTests.exe" --timestamp-only}elseif($DirectOnly){& "$out/FFmpegH264IntegrationTests.exe" --direct-only}else{& "$out/FFmpegH264IntegrationTests.exe"}
 if($LASTEXITCODE -ne 0){throw 'FFmpeg integration tests failed'}
 if(-not $DirectOnly -and -not $TimestampOnly){
- foreach($mode in @('--decode-gpu','--decode-software','--hevc-gpu','--hevc-software')){
+ foreach($mode in @('--decode-gpu','--decode-software','--hevc-gpu','--hevc-software','--x264-gpu','--x264-software')){
   & "$out/FFmpegH264IntegrationTests.exe" $mode
   if($LASTEXITCODE -ne 0){throw "FFmpeg decoder integration failed: $mode"}
  }
