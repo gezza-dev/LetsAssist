@@ -93,7 +93,9 @@ uses Windows, LetsAssistLogMerge, LetsAssistLogCompression;
 function ArchiveDrainDeadline(NowTick, Started, LastProgress: QWord): QWord;
 begin
   Result := LastProgress + 5000;
-  if Result > Started + 30000 then Result := Started + 30000;
+  { Allow a progressing mobile transfer to finish without keeping a stalled
+    connection alive. CloseReady still ends the drain immediately. }
+  if Result > Started + 120000 then Result := Started + 120000;
 end;
 
 const MOVEFILE_WRITE_THROUGH = $00000008;

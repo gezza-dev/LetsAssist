@@ -88,13 +88,17 @@ begin
     raise Exception.Create('Delayed archive did not finish');
   finally Sender.Free; Receiver.Free; end;
 end;
-var Baseline, Improved, Recovered: QWord;
+var Baseline, Improved, Recovered, LongTransfer: QWord;
 begin
   try
     Check(ArchiveDrainDeadline(6000, 1000, 1000) = 6000,
       'Stalled diagnostic drain must stop after five seconds');
-    Check(ArchiveDrainDeadline(29000, 1000, 29000) = 31000,
-      'Diagnostic progress must not extend past thirty seconds');
+    Check(ArchiveDrainDeadline(29000, 1000, 29000) = 34000,
+      'Progressing diagnostic drain must continue beyond thirty seconds');
+    Check(ArchiveDrainDeadline(65000, 1000, 60000) = 65000,
+      'A later stall must still stop after five seconds');
+    Check(ArchiveDrainDeadline(119000, 1000, 119000) = 121000,
+      'Diagnostic progress must not extend past two minutes');
     CreateGUID(G); Root := IncludeTrailingPathDelimiter(GetTempDir) + 'LetsAssistWindow-' + GUIDToString(G) + DirectorySeparator;
     ForceDirectories(Root); Source := Root + 'source.log'; Local := Root + 'local.log';
     Data := StringOfChar('x', 96 * 1024);
@@ -106,6 +110,12 @@ begin
     Recovered := Run(LOG_ARCHIVE_WINDOW, True);
     Check(Recovered < Baseline, 'Window loss recovery slower than stop-and-wait baseline');
     Check(Run(LOG_ARCHIVE_WINDOW,True,True)*2<Improved,'Compression did not reduce mobile duration');
+    Data := StringOfChar('x', 512 * 1024);
+    FileStream := TFileStream.Create(Source, fmCreate);
+    try FileStream.WriteBuffer(Data[1], Length(Data)); finally FileStream.Free; end;
+    LongTransfer := Run(LOG_ARCHIVE_WINDOW, True);
+    Check(LongTransfer > 33000, 'Large archive did not exercise the former deadline');
+    Check(LongTransfer < 123000, 'Large archive exceeded the new deadline');
     WriteLn('Mobile latency/admission, bounded window, packet and ACK loss, exact originals: OK');
   except on E: Exception do begin WriteLn(StdErr,E.Message); Halt(1); end; end;
 end.
