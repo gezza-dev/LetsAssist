@@ -1,43 +1,43 @@
-LetsAssist 0.3.225 - experimental FFmpeg H.264 and H.265/HEVC
+LetsAssist 0.3.227 - automatic FFmpeg video
 
-Extract this ZIP into a separate folder on each computer.
-Close the application before switching launchers.
+Extract the ZIP into a separate folder on each computer and close older instances.
+Run LetsAssist.exe directly on BOTH peers. Without video environment overrides,
+it automatically selects the compatible codec and prefers hardware acceleration.
+Start-LetsAssist-Auto.cmd explicitly selects automatic mode even if environment
+variables were previously configured.
 
-Start-LetsAssist-HEVC.cmd: enable experimental HEVC on BOTH peers.
-Start-LetsAssist-FFmpeg.cmd: select the existing FFmpeg H.264 path.
-Start-LetsAssist-Standard.cmd: select the standard compatibility backend.
+Automatic selection:
+- HEVC when the assisted peer passes encoder initialization and the assistant
+  passes hardware or software decoder initialization; otherwise H.264.
+- H.264 encoding: QSV GPU input -> QSV memory input -> x264 -> MFT compatibility.
+- FFmpeg decoding: D3D11VA GPU -> software, with final MFT compatibility for H.264.
+- The actual selected codec and fallback events are recorded in the session logs.
 
-HEVC is negotiated only when the assisted computer can initialize its encoder
-and the assistant can initialize a decoder. Otherwise H.264 is selected.
-Older H.264 peers remain compatible. No live HEVC-to-H.264 downgrade is made:
-if all HEVC backends fail during video, reconnect using the H.264 launcher.
+Diagnostic launchers (optional):
+Start-LetsAssist-HEVC.cmd: request HEVC, subject to peer capability negotiation.
+Start-LetsAssist-FFmpeg.cmd: select H.264 with FFmpeg hardware preference.
+Start-LetsAssist-x264.cmd: force H.264 software encoding (no encoder fallback).
+Start-LetsAssist-Standard.cmd: force the previous H.264 MFT compatibility path.
 
-Test LAN first, then mobile: drag immediately after connecting, continue,
-pause at least 90 seconds, resume, switch windowed/fullscreen and reconnect.
-For a compatibility check, start one peer with the H.264 launcher.
-Keep the validated 0.3.222 package available for comparison.
+HEVC cannot change to H.264 during an active video stream. If all HEVC encoder
+backends fail, reconnect using the H.264 launcher. HDR/Main10 are not supported.
+The capability probe does not guarantee every resolution or driver state.
+This package supports Windows x64, QSV encoding and D3D11VA decoding; other GPU
+encoder backends and operating systems have not been added yet.
 
-HEVC encoder: FFmpeg QSV Main 8-bit, D3D11 input, memory-input fallback.
-HEVC decoder: FFmpeg D3D11VA hardware, then FFmpeg software if needed.
-H.264 retains its FFmpeg GPU/software and final MFT compatibility paths.
-HEVC never falls back to an H.264 MFT. HDR/Main10 are not supported here.
-Hardware decoded surfaces stay on the GPU unless a consumer requests readback.
-Merged logs record negotiation, bitrate acceptance, modes and fallback events.
+A private Intel VPL dispatcher is included in ffmpeg/libvpl.dll. No installation
+or System32 changes are required. Hardware acceleration still requires suitable
+GPU drivers. Software x264 does not require a separately installed Intel VPL
+package. The FFmpeg path does not use Microsoft HEVC Video Extensions.
 
-This is an isolated Windows x64 experimental package. Matching private DLLs
-are loaded from the ffmpeg folder. No system-wide installation is made.
-The FFmpeg build includes GPL x264 and depends on system libvpl.dll for QSV.
-Microsoft HEVC Video Extensions are not used by this FFmpeg path.
-Matching source archives, patch, licenses and build recipes are included.
+The x264 preset is veryfast/zerolatency, four threads, without B-frames/lookahead
+or filler. GPU capture may still prepare pixels before readback to the CPU.
+FFmpeg/x264 source archives, patch, licenses and build recipes are included,
+as are the exact MIT-licensed private VPL dispatcher source and license.
 No handoff files, private test registry, credentials or session logs are included.
 
-Diagnostic logs now use negotiated lossless zlib block compression. Older peers
-retain the original transfer format. Packet limits and video priority remain.
-Drain logs distinguish completion from timeout; merged logs remain plain text.
-
-Start-LetsAssist-x264.cmd forces H.264 software encoding through FFmpeg libx264.
-Use it on the assisted computer to test software encoding; use the normal
-FFmpeg launcher on the assistant for H.264 GPU decoding. x264 uses veryfast,
-zerolatency, four threads and CBR-style VBV, without filler or B-frames.
-It is also the next H.264 fallback after FFmpeg QSV. It cannot encode HEVC.
-The current shared FFmpeg libraries still require system libvpl.dll to load.
+For the physical test, run automatic mode on both peers, then check LAN/mobile,
+movement and long pauses. Test one peer in H.264/x264 mode for compatibility.
+After Disconnect, allow log cleanup to finish. Progressing diagnostic transfers
+can now run for up to 120 seconds; five seconds without progress ends the wait.
+Keep the validated 0.3.224 package and previous 0.3.225/226 packages for rollback.

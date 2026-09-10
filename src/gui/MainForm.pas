@@ -96,6 +96,7 @@ uses
   WindowsMediaFoundationHardwareH264Encoder,
   LetsAssistFFmpegH264Encoder,
   LetsAssistFFmpegH264Decoder,
+  LetsAssistVideoBackendPolicy,
   WindowsPlatformCompatibility,
   WindowsProcessMetrics,
   WindowsCertificate,
@@ -446,6 +447,7 @@ type
     FVideoAsyncDecoder: TAsyncVideoDecoder;
     FVideoAsyncDecoderKeyFrameRequests: QWord;
     FVideoDecoderNameLogged: string;
+    FVideoBackendPolicy: TVideoBackendPolicy;
     FVideoDecoder: IVideoDecoder;
     FVideoEncoder: IVideoEncoder;
     FVideoFallbackEncoder: TFallbackVideoEncoder;
@@ -1098,9 +1100,16 @@ begin
       LocalName := 'LetsAssist-Windows';
     FLocalName := LocalName;
     HevcCapabilities:=0;
-    if SameText(GetEnvironmentVariable('LETSASSIST_VIDEO_CODEC'),'hevc') and
-      SameText(GetEnvironmentVariable('LETSASSIST_VIDEO_BACKEND'),'ffmpeg-qsv') and
-      SameText(GetEnvironmentVariable('LETSASSIST_VIDEO_DECODER'),'ffmpeg') then
+    FVideoBackendPolicy:=ResolveVideoBackendPolicy(
+      GetEnvironmentVariable('LETSASSIST_VIDEO_CODEC'),
+      GetEnvironmentVariable('LETSASSIST_VIDEO_BACKEND'),
+      GetEnvironmentVariable('LETSASSIST_VIDEO_DECODER'));
+    Log(llInfo,Format('Video selection: FFmpeg encoder %s, decoder %s, forced x264 %s, HEVC probe %s',
+      [BoolToStr(FVideoBackendPolicy.UseFFmpegEncoder,True),
+       BoolToStr(FVideoBackendPolicy.UseFFmpegDecoder,True),
+       BoolToStr(FVideoBackendPolicy.ForceSoftware,True),
+       BoolToStr(FVideoBackendPolicy.ProbeHEVC,True)]));
+    if FVideoBackendPolicy.ProbeHEVC then
       HevcCapabilities:=ProbeFFmpegHevc(Self);
     FSession := TSessionController.Create(FTransport, Self, LocalName,
       FCrypto, FTransport, FInputInjector, FTransport,
@@ -2370,9 +2379,9 @@ begin
       decoding is now preferred. The decoder falls back to the CPU path on its
       own if D3D11 or DXVA is unavailable, and reports which path is active
       through DecoderName. }
-    if SameText(GetEnvironmentVariable('LETSASSIST_VIDEO_DECODER'), 'ffmpeg') then
+    if FVideoBackendPolicy.UseFFmpegDecoder then
     begin
-      Log(llInfo, 'Experimental FFmpeg H.264 decoder selected; MFT compatibility fallback available');
+      Log(llInfo, 'FFmpeg decoder selected; hardware preferred, software fallback available');
       FVideoAsyncDecoder := TAsyncVideoDecoder.Create(
         TFFmpegH264Decoder.Create('', Self, TWindowsMediaFoundationH264Decoder.Create(True)));
     end
@@ -2463,7 +2472,7 @@ begin
     FVideoFramerObject := TVideoPacketFramer.Create(FVideoWireSink);
     FVideoFramer := FVideoFramerObject;
     FVideoConfigurationSink := FVideoFramerObject;
-    if SameText(GetEnvironmentVariable('LETSASSIST_VIDEO_BACKEND'),'ffmpeg-x264') then
+    if FVideoBackendPolicy.ForceSoftware then
     begin
       Log(llInfo,'Forced FFmpeg x264 software encoding selected');
       RawEncoder:=TFFmpegH264Encoder.Create('',Self,False,vcH264,True);
@@ -2475,7 +2484,7 @@ begin
         TFFmpegH264Encoder.Create('',Self,True,vcHevc),
         TFFmpegH264Encoder.Create('',Self,False,vcHevc));
     end
-    else if SameText(GetEnvironmentVariable('LETSASSIST_VIDEO_BACKEND'), 'ffmpeg-qsv') then
+    else if FVideoBackendPolicy.UseFFmpegEncoder then
     begin
       Log(llInfo, 'Experimental FFmpeg H264 QSV selected; current codec remains available as fallback');
       FVideoFallbackEncoder := TFallbackVideoEncoder.Create(

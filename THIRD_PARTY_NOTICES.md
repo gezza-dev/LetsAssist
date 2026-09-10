@@ -1,5 +1,15 @@
 # Third-party notices
 
+## Private Intel VPL dispatcher in application packages from 0.3.227
+
+- Source: https://github.com/intel/libvpl/tree/674d015bcb294bc39fa276e99a652ea045423e82
+- License: MIT; full text in sources/Intel-VPL-LICENSE.txt.
+- Built from source by scripts/build-private-vpl.ps1 and distributed as
+  ffmpeg/libvpl.dll alongside FFmpeg, with sources/libvpl-source.tar.gz.
+- This dispatcher discovers driver implementations; GPU drivers are not bundled.
+- Windows system libraries/UCRT remain OS dependencies. Compiler runtimes are
+  linked statically; no system dispatcher is copied into the package.
+
 ## FFmpeg/QSV diagnostic tool (separate from application runtime)
 
 - BtbN FFmpeg LGPL shared build `n8.1.2-51-g7ba069f4f1`, 2026-09-08.
