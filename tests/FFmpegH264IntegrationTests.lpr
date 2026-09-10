@@ -2,9 +2,9 @@ program FFmpegH264IntegrationTests;
 {$mode objfpc}{$H+}
 {$interfaces com}
 uses SysUtils, Windows, Dynlibs, LetsAssistLog, D3D11DxgiMinimal, LetsAssistCaptureIntf, LetsAssistVideoEncoderIntf,
-  LetsAssistVideoDecoderIntf, LetsAssistFFmpegH264Encoder,
+  LetsAssistVideoDecoderIntf, LetsAssistFFmpegH264Encoder, LetsAssistFFmpegH264Decoder, LetsAssistAsyncVideoDecoder,
   LetsAssistLatestFrameVideoEncoder, LetsAssistFallbackVideoEncoder, WindowsMediaFoundationH264Encoder,
-  WindowsMediaFoundationH264Decoder, WindowsH264Bitstream;
+  WindowsMediaFoundationH264Decoder, WindowsH264Bitstream, WindowsD3D11VideoPresenter;
 type
   TTestGpuSurface = class(TInterfacedObject, ICaptureFrameSurface, ID3D11CaptureFrameSurfaceAccess)
     Device: ID3D11Device; Context: ID3D11DeviceContext; Texture: ID3D11Texture2D;
@@ -23,19 +23,39 @@ type
     Count: Integer;
     Last: QWord;
     CheckColors: Boolean;
+    Retained: TDecodedVideoFrame;
     ExpectedWidth, ExpectedHeight: Cardinal;
-    procedure ConsumeDecodedFrame(const F: TDecodedVideoFrame);
+    procedure ConsumeDecodedFrame(const Input: TDecodedVideoFrame);
   end;
   TPackets = class(TInterfacedObject, IEncodedVideoPacketSink)
     Decoder: IVideoDecoder;
     Frames: IDecodedVideoFrameSink;
     Count, Keys: Integer;
     Expected: array of QWord;
-    Recovery: TEncodedVideoPacket;
+    Recovery, First: TEncodedVideoPacket;
     procedure ConsumePacket(const P: TEncodedVideoPacket);
   end;
+function NewDecoder: IVideoDecoder;
+begin
+  if (ParamStr(1)='--decode-gpu') or (ParamStr(1)='--decode-software') then
+    Result:=TFFmpegH264Decoder.Create('',nil,nil,ParamStr(1)='--decode-gpu',False)
+  else Result:=TWindowsMediaFoundationH264Decoder.Create(False);
+end;
 procedure Require(B: Boolean; const S: string);
 begin if not B then raise Exception.Create(S); end;
+procedure PresentRetainedSurface(const Frame: TDecodedVideoFrame);
+var Window: HWND; Presenter: TWindowsD3D11VideoPresenter;
+begin
+  Window:=CreateWindowEx(0,'STATIC','LetsAssist decoder integration test',WS_OVERLAPPEDWINDOW,
+    0,0,640,480,0,0,HInstance,nil);
+  Require(Window<>0,'Hidden presenter test window');
+  Presenter:=TWindowsD3D11VideoPresenter.Create;
+  try
+    Require(Presenter.PresentD3D11Surface(Window,Frame.Surface,Frame.Width,Frame.Height),'FFmpeg GPU presenter interface');
+    Require(Presenter.PresentLastFrame(Window),'Retained GPU presentation');
+    WriteLn('PASS retained GPU surface -> D3D11 presenter, shared bridge=',Presenter.SharedBridgeActive);
+  finally Presenter.Free;DestroyWindow(Window);end;
+end;
 function TTestGpuSurface.BackendName: string;begin Result:='synthetic D3D11 texture';end;
 function TTestGpuSurface.GetD3D11Device: ID3D11Device;begin Result:=Device;end;
 function TTestGpuSurface.GetD3D11Context: ID3D11DeviceContext;begin Result:=Context;end;
@@ -47,9 +67,12 @@ begin
 end;
 procedure TCountPackets.ConsumePacket(const P: TEncodedVideoPacket);
 begin if Length(P.Data)>0 then Inc(Count); end;
-procedure TFrames.ConsumeDecodedFrame(const F: TDecodedVideoFrame);
-var Left, Right, Black, White, Marker: SizeInt;
+procedure TFrames.ConsumeDecodedFrame(const Input: TDecodedVideoFrame);
+var Left, Right, Black, White, Marker: SizeInt; F: TDecodedVideoFrame;
 begin
+  F:=Input;
+  if (Retained.Width=0) and Assigned(F.Surface) then Retained:=F;
+  if Assigned(F.Surface) then begin F.Surface.Materialize(F.Pixels,F.Stride);F.Surface:=nil;end;
   ValidateDecodedVideoFrame(F);
   if ExpectedWidth<>0 then Require((F.Width=ExpectedWidth) and (F.Height=ExpectedHeight),'Decoded crop/geometry');
   if CheckColors then begin
@@ -82,6 +105,7 @@ begin
   Require(P.TimestampMilliseconds=Expected[Count],'Input/packet timestamp mismatch');
   Require(AnalyzeH264Bitstream(P.Data,Info) and (Info.Format=hbfAnnexB),'AnnexB');
   if Count=0 then Require(Info.HasSequenceParameterSet and Info.HasPictureParameterSet and Info.HasIdr,'Initial SPS/PPS/IDR');
+  if Count=0 then begin First:=P;First.Data:=Copy(P.Data);end;
   if vpfKeyFrame in P.Flags then begin
     Require(Info.HasIdr,'Key flag without IDR');
     Inc(Keys);
@@ -100,7 +124,7 @@ var E: TFFmpegH264Encoder; Encoder: IVideoEncoder; D: IVideoDecoder;
     Initial: record Data: Pointer; Pitch, SlicePitch: Cardinal; end; Source: TBytes; Logger: TConsoleLogger;
 begin
   Logger:=TConsoleLogger.Create; E:=TFFmpegH264Encoder.Create('',Logger,Direct); Encoder:=E;
-  D:=TWindowsMediaFoundationH264Decoder.Create(False);
+  D:=NewDecoder;
   C:=DefaultH264EncoderConfiguration(W,H,30,2000000);
   Encoder.Configure(C);D.Configure(C);
   FS:=TFrames.Create;FS.CheckColors:=True;FS.ExpectedWidth:=W;FS.ExpectedHeight:=H;FrameSink:=FS;
@@ -184,7 +208,14 @@ begin
   Require((PS.Count=90) and (FS.Count=90) and (PS.Keys=2),'Frame/key accounting');
   Require(FS.Last=PS.Expected[89],'Decoded last timestamp');
   Require(Length(PS.Recovery.Data)>0,'Requested IDR was not immediate');
-  D.Reset;D.Configure(C);
+  if ParamStr(1)='--decode-gpu' then Require(Pos('D3D11VA GPU',D.DecoderName)>0,'Hardware decode required');
+  D.Reset;PS.Decoder:=nil;D:=nil;
+  if Assigned(FS.Retained.Surface) then begin
+    PresentRetainedSurface(FS.Retained);
+    FS.Retained.Surface.Materialize(FS.Retained.Pixels,FS.Retained.Stride);
+    Require(FS.Retained.Pixels[SizeInt(H div 2)*FS.Retained.Stride+(W div 2)*4]<80,'Retained surface overwritten after reset');
+  end;
+  D:=NewDecoder;PS.Decoder:=D;D.Configure(C);
   FS.Count:=0;FS.Last:=0;
   D.DecodePacket(PS.Recovery,FrameSink);D.Drain(FrameSink);
   Require(FS.Count=1,'Fresh decoder recovery');
@@ -197,8 +228,56 @@ begin
   try Encoder.EncodeFrame(F,Sink);except on EVideoEncoder do Failed:=True;end;
   Require(Failed,'Invalid stride accepted');
   Encoder.Reset;
-  WriteLn('PASS ',W,'x',H,' encode/MF decode, timestamps, IDR recovery, rates, reopen; elapsed_ms=',GetTickCount64-BeginTick);
+  WriteLn('PASS ',W,'x',H,' encode/decode, timestamps, IDR recovery, rates, reopen; elapsed_ms=',GetTickCount64-BeginTick);
   PS.Decoder:=nil;PS.Frames:=nil;Sink:=nil;FrameSink:=nil;D:=nil;Encoder:=nil;Logger.Free;
+end;
+procedure DecoderFallbackAndRecovery;
+var D: IVideoDecoder; E: IVideoEncoder; F: TCaptureFrame;
+    C: TVideoEncoderConfiguration; FS: TFrames; Sink: IDecodedVideoFrameSink;
+    PS: TPackets; Packets: IEncodedVideoPacketSink; P: TEncodedVideoPacket;
+    I: Integer; RecoveryRequired: Boolean;
+begin
+  C:=DefaultH264EncoderConfiguration(640,360,30,1000000);
+  { Real MFT software bitstream -> missing FFmpeg DLL -> MFT compatibility. }
+  D:=TFFmpegH264Decoder.Create(ExtractFilePath(ParamStr(0))+'missing-decoder.dll',nil,
+    TWindowsMediaFoundationH264Decoder.Create(False));D.Configure(C);
+  FS:=TFrames.Create;Sink:=FS;PS:=TPackets.Create;Packets:=PS;PS.Decoder:=D;PS.Frames:=Sink;
+  SetLength(PS.Expected,3);for I:=0 to 2 do PS.Expected[I]:=1000+I*40;
+  E:=TWindowsMediaFoundationH264Encoder.Create;E.Configure(C);
+  F:=Default(TCaptureFrame);F.Width:=640;F.Height:=360;F.Stride:=2560;
+  SetLength(F.Pixels,F.Stride*F.Height);FillChar(F.Pixels[0],Length(F.Pixels),90);
+  for I:=0 to 2 do begin F.TimestampMilliseconds:=PS.Expected[I];E.EncodeFrame(F,Packets);end;
+  E.Drain(Packets);D.Drain(Sink);
+  Require((FS.Count=3) and (Pos('Media Foundation',D.DecoderName)>0),'Missing decoder DLL compatibility');
+  { Feed the same standard encoder IDR to both native decoders. }
+  for I:=0 to 1 do begin
+    D:=TFFmpegH264Decoder.Create('',nil,nil,I=0,False);D.Configure(C);FS.Count:=0;
+    D.DecodePacket(PS.First,Sink);D.Drain(Sink);Require(FS.Count=1,'Standard MFT stream -> FFmpeg');D.Reset;
+  end;
+  { A broken reference packet changes backend but cannot be replayed there.
+    Recovery must be explicit; the next SPS/PPS/IDR starts the software path. }
+  D:=TFFmpegH264Decoder.Create;D.Configure(C);FS.Count:=0;
+  D.DecodePacket(PS.First,Sink);Require(FS.Count=1,'Initial hardware frame');
+  P:=Default(TEncodedVideoPacket);P.TimestampMilliseconds:=2000;
+  SetLength(P.Data,5);P.Data[3]:=1;P.Data[4]:=$65;
+  RecoveryRequired:=False;
+  try D.DecodePacket(P,Sink);except on EVideoDecoderRecoveryNeeded do RecoveryRequired:=True;end;
+  Require(RecoveryRequired,'Malformed reference chain did not require IDR after replacement');
+  P:=PS.First;P.TimestampMilliseconds:=3000;D.DecodePacket(P,Sink);D.Drain(Sink);
+  Require((FS.Count=2) and (Pos('software',D.DecoderName)>0),'Software fallback did not recover on IDR');
+  D:=nil;
+  for I:=1 to 3 do begin
+    FS.Count:=0;FS.Retained:=Default(TDecodedVideoFrame);
+    D:=TAsyncVideoDecoder.Create(TFFmpegH264Decoder.Create('',nil,nil,True,False));
+    D.Configure(C);D.DecodePacket(PS.First,Sink);D.Drain(Sink);
+    Require(FS.Count=1,'Worker-owned GPU decode');D.Reset;D:=nil;
+    Require(Assigned(FS.Retained.Surface),'Worker returned CPU instead of GPU');
+    PresentRetainedSurface(FS.Retained);
+    FS.Retained.Surface.Materialize(FS.Retained.Pixels,FS.Retained.Stride);
+  end;
+  WriteLn('PASS three worker GPU decode/drain/reset cycles with cross-thread retained presentation/readback');
+  D:=nil;PS.Decoder:=nil;PS.Frames:=nil;E:=nil;Packets:=nil;Sink:=nil;
+  WriteLn('PASS missing decoder DLL, MFT encoder interoperability, malformed packet and software recovery');
 end;
 procedure MissingLibraryFallback;
 var E: IVideoEncoder; F: TCaptureFrame; C: TVideoEncoderConfiguration;
@@ -210,7 +289,7 @@ begin
     ExtractFilePath(ParamStr(0))+'missing-ffmpeg.dll'),TWindowsMediaFoundationH264Encoder.Create);
   E:=Fallback;E.Configure(C);
   FS:=TFrames.Create;FrameSink:=FS;PS:=TPackets.Create;Sink:=PS;
-  PS.Decoder:=TWindowsMediaFoundationH264Decoder.Create(False);PS.Decoder.Configure(C);PS.Frames:=FrameSink;
+  PS.Decoder:=NewDecoder;PS.Decoder.Configure(C);PS.Frames:=FrameSink;
   SetLength(PS.Expected,3);for I:=0 to 2 do PS.Expected[I]:=1000+I*40;
   F:=Default(TCaptureFrame);F.Width:=640;F.Height:=360;F.Stride:=2560;
   SetLength(F.Pixels,F.Stride*F.Height);FillChar(F.Pixels[0],Length(F.Pixels),90);
@@ -287,7 +366,7 @@ begin
   for Cycle:=1 to 2 do begin
     Encoder.Configure(C);FS:=TFrames.Create;Frames:=FS;
     PS:=TPackets.Create;Sink:=PS;PS.Frames:=Frames;
-    PS.Decoder:=TWindowsMediaFoundationH264Decoder.Create(False);PS.Decoder.Configure(C);
+    PS.Decoder:=NewDecoder;PS.Decoder.Configure(C);
     SetLength(PS.Expected,Length(Expected));for I:=0 to High(Expected) do PS.Expected[I]:=Expected[I];
     for I:=0 to High(Raw) do begin
       if I=3 then begin
@@ -340,7 +419,7 @@ begin
   C:=DefaultH264EncoderConfiguration(640,360,30,2000000);E.Configure(C);
   FS:=TFrames.Create;Frames:=FS;
   PS:=TPackets.Create;Sink:=PS;PS.Frames:=Frames;
-  PS.Decoder:=TWindowsMediaFoundationH264Decoder.Create(False);PS.Decoder.Configure(C);
+  PS.Decoder:=NewDecoder;PS.Decoder.Configure(C);
   SetLength(PS.Expected,12);for I:=0 to 11 do PS.Expected[I]:=1000+I*40;
   F:=Default(TCaptureFrame);F.Width:=640;F.Height:=360;F.Stride:=2560;
   SetLength(Pixels,F.Stride*F.Height);FillChar(Pixels[0],Length(Pixels),100);
@@ -417,6 +496,13 @@ begin
 end;
 begin
   try
+    if (ParamStr(1)='--decode-gpu') or (ParamStr(1)='--decode-software') then begin
+      TimestampSequence(True,True);
+      RunCase(1920,1080,True,False,True);RunCase(3840,2160,True,False,True);RunCase(1918,1078,True,False,True);
+      MissingLibraryFallback;
+      if ParamStr(1)='--decode-gpu' then DecoderFallbackAndRecovery;
+      WriteLn('FFmpeg decoder integration tests passed: ',ParamStr(1));Halt(0);
+    end;
     NativeTimestampGuards;
     TimestampSequence(True,True);TimestampSequence(True,False);TimestampSequence(False,False);
     if ParamStr(1)='--timestamp-only' then Halt(0);

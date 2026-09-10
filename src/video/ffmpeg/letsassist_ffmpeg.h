@@ -35,6 +35,22 @@ LA_EXPORT int la_ffmpeg_drain(void *handle);
 LA_EXPORT int la_ffmpeg_state(void *handle, uint32_t *requested_bps,
     uint32_t *accepted_bps, uint32_t *native_limit);
 LA_EXPORT const char *la_ffmpeg_error(void *handle);
+/* Independent decoder ABI v1; encoder ABI v3 stays unchanged.
+   Handles are single-owner-thread. A received picture is owned by the caller
+   and may outlive the decoder. Keep this DLL loaded until all pictures are freed.
+   GPU getters borrow COM pointers for the lifetime of the picture; no MFT is used.
+   BGRA materialization is optional and performs a readback for GPU pictures. */
+LA_EXPORT uint32_t la_ffmpeg_decoder_abi(void);
+LA_EXPORT int la_ffmpeg_decoder_open(uint32_t w,uint32_t h,uint32_t gpu,void **handle,char *error,uint32_t capacity);
+LA_EXPORT void la_ffmpeg_decoder_close(void *handle);
+LA_EXPORT const char *la_ffmpeg_decoder_error(void *handle);
+LA_EXPORT int la_ffmpeg_decoder_send(void *handle,const uint8_t *data,uint32_t bytes,int64_t pts);
+LA_EXPORT int la_ffmpeg_decoder_receive(void *handle,void **picture,uint32_t *w,uint32_t *h,int64_t *pts,uint32_t *gpu);
+LA_EXPORT int la_ffmpeg_decoder_drain(void *handle);
+LA_EXPORT int la_ffmpeg_decoder_metrics(void *handle,uint64_t *gpu,uint64_t *cpu,uint64_t *readbacks);
+LA_EXPORT void la_ffmpeg_picture_free(void *picture);
+LA_EXPORT int la_ffmpeg_picture_gpu(void *picture,void **device,void **context,void **texture,uint32_t *slice);
+LA_EXPORT int la_ffmpeg_picture_bgra(void *picture,uint8_t *dst,uint64_t bytes,uint32_t stride,char *error,uint32_t capacity);
 #ifdef __cplusplus
 }
 #endif

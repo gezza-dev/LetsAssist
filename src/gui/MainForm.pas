@@ -95,6 +95,7 @@ uses
   WindowsMediaFoundationEncoderDiscovery,
   WindowsMediaFoundationHardwareH264Encoder,
   LetsAssistFFmpegH264Encoder,
+  LetsAssistFFmpegH264Decoder,
   WindowsPlatformCompatibility,
   WindowsProcessMetrics,
   WindowsCertificate,
@@ -2361,8 +2362,15 @@ begin
       decoding is now preferred. The decoder falls back to the CPU path on its
       own if D3D11 or DXVA is unavailable, and reports which path is active
       through DecoderName. }
-    FVideoAsyncDecoder := TAsyncVideoDecoder.Create(
-      TWindowsMediaFoundationH264Decoder.Create(True));
+    if SameText(GetEnvironmentVariable('LETSASSIST_VIDEO_DECODER'), 'ffmpeg') then
+    begin
+      Log(llInfo, 'Experimental FFmpeg H.264 decoder selected; MFT compatibility fallback available');
+      FVideoAsyncDecoder := TAsyncVideoDecoder.Create(
+        TFFmpegH264Decoder.Create('', Self, TWindowsMediaFoundationH264Decoder.Create(True)));
+    end
+    else
+      FVideoAsyncDecoder := TAsyncVideoDecoder.Create(
+        TWindowsMediaFoundationH264Decoder.Create(True));
     FVideoAsyncDecoderKeyFrameRequests := 0;
     FVideoDecoderNameLogged := '';
     FVideoDecoder := FVideoAsyncDecoder;
@@ -2535,7 +2543,7 @@ var
   Configured: Boolean;
   ChangeStatistics: TVideoChangeStatistics;
   Deadline: QWord;
-  DecodeOverflowRequests: QWord;
+  DecodeOverflowRequests, DecodeBackendRequests: QWord;
   DisplayedFrameCount: QWord;
   DurationMilliseconds: QWord;
   EncodingStatistics: TVideoEncodingStatistics;
@@ -2644,19 +2652,23 @@ begin
       milliseconds of each one. A summary that contradicts the lines above it
       is worse than one that says nothing, because it is believed. }
     DecodeOverflowRequests := 0;
+    DecodeBackendRequests := 0;
     if Assigned(FVideoAsyncDecoder) then
-      DecodeOverflowRequests := FVideoAsyncDecoder.Statistics.KeyFrameRequests;
+    begin
+      DecodeBackendRequests := FVideoAsyncDecoder.Statistics.BackendRecoveryRequests;
+      DecodeOverflowRequests := FVideoAsyncDecoder.Statistics.KeyFrameRequests - DecodeBackendRequests;
+    end;
     Log(llInfo, Format('Video session summary: duration %d ms, decoded %d, '
       + 'displayed %d, max display queue %d ms, stale decoder/presenter '
       + 'replacements %d/%d, key-frame requests: stall recovery %d, decode '
-      + 'overflow %d',
+      + 'overflow %d, decoder backend recovery %d',
       [DurationMilliseconds, LatestFrameStatistics.FramesReceived,
       DisplayedFrameCount,
       LatestFrameStatistics.MaximumDisplayQueueLatencyMilliseconds,
       LatestFrameStatistics.FramesReplaced,
       PresenterReplacedCount,
       RecoveryStatistics.AutomaticRequestsIssued,
-      DecodeOverflowRequests]));
+      DecodeOverflowRequests, DecodeBackendRequests]));
   end;
   if AGraceful and Configured and Assigned(FSession) and
     (FSessionState = ssReady) then
@@ -4231,15 +4243,16 @@ begin
         AsyncDecoderStatistics.KeyFrameRequests;
       try
         FSession.RequestVideoKeyFrame;
-        Log(llWarning, Format('Assistant decode queue overflowed; %d packets '
-          + 'discarded and a key frame requested (queue age max %d ms, '
+        Log(llWarning, Format('Assistant decoder recovery: overflow/backend discards %d/%d; '
+          + 'key frame requested (queue age max %d ms, '
           + 'decode call max %d ms)',
           [AsyncDecoderStatistics.PacketsDroppedOnOverflow,
+          AsyncDecoderStatistics.PacketsDroppedOnBackendRecovery,
           AsyncDecoderStatistics.MaximumQueueAgeMilliseconds,
           AsyncDecoderStatistics.MaximumDecodeCallMilliseconds]));
       except
         on E: Exception do
-          Log(llError, 'Decode overflow key-frame request failed: ' +
+          Log(llError, 'Decoder recovery key-frame request failed: ' +
             E.Message);
       end;
     end;

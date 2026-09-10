@@ -51,6 +51,9 @@ type
   end;
 
   EVideoDecoder = class(Exception);
+  { The decoder has prepared a replacement backend but cannot reuse the old
+    reference chain. The async owner drops queued deltas and requests an IDR. }
+  EVideoDecoderRecoveryNeeded = class(EVideoDecoder);
 
 procedure ClearDecodedVideoFrame(var AFrame: TDecodedVideoFrame);
 procedure ValidateDecodedVideoFrame(const AFrame: TDecodedVideoFrame);

@@ -13,6 +13,8 @@ extern "C" {
 #include <mutex>
 #include <stdexcept>
 
+void la_ffmpeg_decoder_log_line(int level,const char *format,va_list args);
+
 namespace {
 struct Encoder {
     AVCodecContext *codec = nullptr;
@@ -37,7 +39,8 @@ thread_local Encoder *active = nullptr;
 struct Scope { Encoder *previous; Scope(Encoder *e):previous(active){active=e;}
     ~Scope(){active=previous;} };
 std::once_flag logging;
-void log_callback(void *, int, const char *format, va_list args) {
+void log_callback(void *, int level, const char *format, va_list args) {
+    la_ffmpeg_decoder_log_line(level,format,args);
     if (!active) return;
     char line[2048];
     vsnprintf(line, sizeof(line), format, args);
@@ -128,6 +131,7 @@ void convert(Encoder *e,const uint8_t *src,uint32_t stride) {
     }
 }
 }
+void la_ffmpeg_initialize_logging(){std::call_once(logging,[]{av_log_set_callback(log_callback);});}
 uint32_t la_ffmpeg_abi(void){return 3;}
 static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
                   void **handle,char *error,uint32_t capacity) {
@@ -141,7 +145,7 @@ static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,ui
             throw std::runtime_error("Invalid encoder configuration");
         if(avcodec_version()>>16 != 62 || avutil_version()>>16 != 60)
             throw std::runtime_error("Unsupported FFmpeg ABI");
-        std::call_once(logging,[]{av_log_set_callback(log_callback);});
+        la_ffmpeg_initialize_logging();
         auto e=std::make_unique<Encoder>(); Scope scope(e.get());
         const auto *codec=avcodec_find_encoder_by_name("h264_qsv");
         if(!codec)throw std::runtime_error("H264 QSV encoder unavailable");

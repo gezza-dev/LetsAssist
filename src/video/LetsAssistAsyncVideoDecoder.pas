@@ -18,6 +18,8 @@ type
     PacketsDroppedOnOverflow: QWord;
     PacketsSkippedAwaitingKeyFrame: QWord;
     KeyFrameRequests: QWord;
+    BackendRecoveryRequests: QWord;
+    PacketsDroppedOnBackendRecovery: QWord;
     MaximumQueuedCommands: Cardinal;
     MaximumQueuedBytes: QWord;
     LastQueueAgeMilliseconds: QWord;
@@ -89,9 +91,9 @@ type
     procedure CheckWorkerError;
     procedure ClearQueue;
     { Caller must hold FLock. }
-    procedure DiscardBacklog;
+    procedure DiscardBacklog(AForBackendRecovery: Boolean = False);
     { Caller must hold FLock. }
-    procedure DiscardBacklogAndAwaitKeyFrame;
+    procedure DiscardBacklogAndAwaitKeyFrame(AForBackendRecovery: Boolean = False);
     function DequeueCommand(out ACommand: TAsyncVideoDecoderCommand): Boolean;
     procedure EnqueueCommand(const ACommand: TAsyncVideoDecoderCommand;
       ACommandBytes: QWord);
@@ -294,7 +296,7 @@ end;
   other reason needs exactly that.
 
   Caller must hold FLock. }
-procedure TAsyncVideoDecoder.DiscardBacklog;
+procedure TAsyncVideoDecoder.DiscardBacklog(AForBackendRecovery: Boolean);
 var
   Command: PAsyncVideoDecoderCommand;
   Index: Integer;
@@ -308,7 +310,8 @@ begin
       Dec(FQueuedBytes, Length(Command^.Packet.Data))
     else
       FQueuedBytes := 0;
-    Inc(FStatistics.PacketsDroppedOnOverflow);
+    if AForBackendRecovery then Inc(FStatistics.PacketsDroppedOnBackendRecovery)
+    else Inc(FStatistics.PacketsDroppedOnOverflow);
     Inc(FLostPacketsSinceLastReport);
     ClearEncodedVideoPacket(Command^.Packet);
     Dispose(Command);
@@ -317,13 +320,14 @@ begin
 end;
 
 { Caller must hold FLock. }
-procedure TAsyncVideoDecoder.DiscardBacklogAndAwaitKeyFrame;
+procedure TAsyncVideoDecoder.DiscardBacklogAndAwaitKeyFrame(AForBackendRecovery: Boolean);
 begin
-  DiscardBacklog;
+  DiscardBacklog(AForBackendRecovery);
   if not FAwaitingKeyFrame then
   begin
     FAwaitingKeyFrame := True;
     Inc(FStatistics.KeyFrameRequests);
+    if AForBackendRecovery then Inc(FStatistics.BackendRecoveryRequests);
   end;
 end;
 
@@ -485,6 +489,17 @@ begin
         try
           ExecuteCommand(Command);
         except
+          on E: EVideoDecoderRecoveryNeeded do
+          begin
+            EnterCriticalSection(FLock);
+            try
+              DiscardBacklogAndAwaitKeyFrame(True);
+              Inc(FStatistics.PacketsDroppedOnBackendRecovery);
+              Inc(FLostPacketsSinceLastReport);
+            finally
+              LeaveCriticalSection(FLock);
+            end;
+          end;
           on E: Exception do
           begin
             EnterCriticalSection(FLock);

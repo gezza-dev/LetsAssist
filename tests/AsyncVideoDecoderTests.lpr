@@ -18,6 +18,7 @@ type
     FLock: TRTLCriticalSection;
   public
     BlockMilliseconds: Cardinal;
+    RecoveryTimestamp: QWord;
     ConfigureCount: Cardinal;
     DecodedTimestamps: array of QWord;
     DrainCount: Cardinal;
@@ -81,6 +82,8 @@ begin
   finally
     LeaveCriticalSection(FLock);
   end;
+  if (RecoveryTimestamp<>0) and (APacket.TimestampMilliseconds=RecoveryTimestamp) then
+    raise EVideoDecoderRecoveryNeeded.Create('Injected backend replacement');
   if Delay > 0 then
     Sleep(Delay);
   EnterCriticalSection(FLock);
@@ -838,8 +841,32 @@ begin
   end;
 end;
 
+procedure TestBackendReplacementRequestsKeyFrame;
+var Inner: TRecordingDecoder; InnerRef,D: IVideoDecoder; A: TAsyncVideoDecoder;
+    Sink: IDecodedVideoFrameSink; P: TEncodedVideoPacket; Deadline: QWord;
+begin
+  Inner:=TRecordingDecoder.Create;InnerRef:=Inner;Inner.RecoveryTimestamp:=80;
+  Sink:=TCountingFrameSink.Create;A:=TAsyncVideoDecoder.Create(InnerRef);D:=A;
+  D.Configure(DefaultConfiguration);
+  P:=MakePacket(40,True);D.DecodePacket(P,Sink);WaitForDecodedCount(Inner,1,'Initial decode');
+  P:=MakePacket(80,False);D.DecodePacket(P,Sink);
+  Deadline:=GetTickCount64+5000;
+  while not A.AwaitingKeyFrame and (GetTickCount64<Deadline) do Sleep(5);
+  Check(A.AwaitingKeyFrame,'Backend replacement did not request recovery');
+  Check(A.Statistics.LastError='','Recoverable replacement poisoned worker');
+  Check(A.Statistics.KeyFrameRequests=1,'Expected one keyframe request');
+  Check(A.Statistics.BackendRecoveryRequests=1,'Recovery was mislabeled as queue overflow');
+  Check(A.Statistics.PacketsDroppedOnOverflow=0,'Backend failure counted as overflow');
+  P:=MakePacket(120,False);D.DecodePacket(P,Sink);
+  P:=MakePacket(160,True);D.DecodePacket(P,Sink);
+  WaitForDecodedCount(Inner,2,'Replacement did not resume on IDR');
+  WaitForKeyFrameRecovery(A,'Replacement recovery remained pending');
+  Check(Inner.DecodedTimestampAt(1)=160,'Delta was decoded into a broken chain');
+  D.Drain(Sink);D.Reset;D:=nil;Sink:=nil;InnerRef:=nil;
+end;
 begin
   try
+    TestBackendReplacementRequestsKeyFrame;
     TestDecodeDoesNotBlockCaller;
     TestPacketOrderIsPreserved;
     TestOverflowDropsBacklogAndAwaitsKeyFrame;
