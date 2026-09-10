@@ -1,7 +1,7 @@
 param([string]$RuntimeDirectory='',[string]$OutputName='LetsAssist-0.3.228-portable')
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-if($RuntimeDirectory -eq ''){$RuntimeDirectory=Join-Path $root 'artifacts/LetsAssist-0.3.228-ffmpeg'}
+if($RuntimeDirectory -eq ''){$RuntimeDirectory=Join-Path $root 'artifacts/LetsAssist-0.3.228'}
 $runtime=(Resolve-Path -LiteralPath $RuntimeDirectory).Path
 if($OutputName -notmatch '^[A-Za-z0-9.-]+$'){throw 'Invalid output name'}
 $work=Join-Path $root "artifacts/$OutputName-build"

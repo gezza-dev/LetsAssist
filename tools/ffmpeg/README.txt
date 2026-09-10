@@ -1,4 +1,4 @@
-LetsAssist 0.3.228 - automatic FFmpeg video
+LetsAssist 0.3.228 - validated reference release
 
 Extract the ZIP into a separate folder on each computer and close older instances.
 Run LetsAssist.exe directly on BOTH peers. Without video environment overrides,

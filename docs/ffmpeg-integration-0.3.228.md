@@ -38,3 +38,13 @@ Physical test: run the single portable EXE on both peers, test HEVC sessions
 with MacBook and GEEKOM, and inspect VDENC reports and merged completion. A
 second launch should reuse the extracted files. Keep the validated 0.3.227
 package for rollback; the portable cache is separate from that installation.
+
+## Validated reference release
+The user approved 0.3.228 after MacBook LAN/mobile and GEEKOM LAN sessions.
+Both assisted caches matched all nine original runtime files by size and SHA-256.
+All three sessions used HEVC QSV auto (VDENC OFF), with dynamic bitrate changes,
+no encoder rebuilds and complete declared diagnostic snapshots.
+The current distribution is LetsAssist-0.3.228.zip and
+LetsAssist-0.3.228-portable.exe. scripts/package-release.ps1 builds both and
+refreshes artifacts/bin, preserving the required ffmpeg DLL subdirectory.
+The earlier experimental packages remain local rollback archives.

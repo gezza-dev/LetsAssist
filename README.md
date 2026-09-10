@@ -1,5 +1,14 @@
 # LetsAssist
 
+The validated reference release is **0.3.228**. HEVC QSV uses automatic
+`low_power=-1`; H.264 remains available through the established fallback chain.
+The Windows runtime is in `artifacts/bin/LetsAssist.exe`, with companion DLLs
+in that directory and its `ffmpeg` subdirectory. Launch the EXE directly.
+Release packages are `artifacts/LetsAssist-0.3.228.zip` (complete distribution
+with sources and licenses) and `artifacts/LetsAssist-0.3.228-portable.exe`
+(self-extracting runtime). Build both with `scripts/package-release.ps1`.
+Earlier version descriptions below document the project's development history.
+
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 

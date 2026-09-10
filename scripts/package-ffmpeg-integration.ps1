@@ -1,4 +1,4 @@
-param([switch]$ReuseValidatedCodec)
+param([switch]$ReuseValidatedCodec, [switch]$ReuseValidatedApp)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 if(-not $ReuseValidatedCodec){& "$PSScriptRoot/build-ffmpeg-integration.ps1"}
@@ -9,9 +9,15 @@ $stage=Join-Path $work 'app-source'
 New-Item -ItemType Directory -Force "$stage/src"|Out-Null
 robocopy "$root/src" "$stage/src" /E /R:0 /W:0 /NFL /NDL /NJH /NJS /NP
 if($LASTEXITCODE -ge 8){throw 'Isolated source staging failed'}
-& C:/lazarus/lazbuild.exe -B --build-mode=Release "$stage/src/gui/LetsAssist.lpi" > "$work/app-build.log" 2>&1
-if($LASTEXITCODE -ne 0){throw 'Isolated application build failed'}
-$out=Join-Path $root 'artifacts/LetsAssist-0.3.228-ffmpeg'
+if(-not $ReuseValidatedApp){
+ & C:/lazarus/lazbuild.exe -B --build-mode=Release "$stage/src/gui/LetsAssist.lpi" > "$work/app-build.log" 2>&1
+ if($LASTEXITCODE -ne 0){throw 'Isolated application build failed'}
+}else{
+ $validatedApp=Join-Path $root 'artifacts/LetsAssist-0.3.228-ffmpeg'
+ $appManifest=Get-Content "$validatedApp/package-manifest.json" -Raw|ConvertFrom-Json
+ if((Get-FileHash "$stage/artifacts/bin/LetsAssist.exe").Hash -ne ($appManifest|Where-Object name -eq 'LetsAssist.exe').sha256){throw 'Validated application changed'}
+}
+$out=Join-Path $root 'artifacts/LetsAssist-0.3.228'
 New-Item -ItemType Directory -Force $out,"$out/ffmpeg","$out/sources"|Out-Null
 Copy-Item "$stage/artifacts/bin/LetsAssist.exe" $out
 foreach($name in @('letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll')){
@@ -45,8 +51,13 @@ $files=@('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msqui
 $files|ForEach-Object {[ordered]@{name=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $out $_)).Hash}}|ConvertTo-Json|Set-Content "$out/package-manifest.json" -Encoding UTF8
 $files+='package-manifest.json'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zipPath=Join-Path $root 'artifacts/LetsAssist-0.3.228-ffmpeg.zip'
+$zipPath=Join-Path $root 'artifacts/LetsAssist-0.3.228.zip'
 $stream=[IO.File]::Open($zipPath,[IO.FileMode]::Create)
 $zip=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create)
 try{foreach($file in $files){$null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $out $file),$file)}}finally{$zip.Dispose();$stream.Dispose()}
-Write-Host "Experimental application: $zipPath"
+$bin=Join-Path $root 'artifacts/bin'
+New-Item -ItemType Directory -Force "$bin/ffmpeg"|Out-Null
+foreach($name in @('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','ffmpeg/libvpl.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-62.dll','ffmpeg/avutil-60.dll')){
+ Copy-Item (Join-Path $out $name) (Join-Path $bin $name)
+}
+Write-Host "Release package: $zipPath; runtime: $bin"
