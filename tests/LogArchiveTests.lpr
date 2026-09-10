@@ -49,7 +49,7 @@ begin
   if (P <> '') and not Lose then
   begin
     Collector.Receive(P);
-    if Copy(P, 1, 7) = '@LA1|D|' then Collector.Receive(P);
+    if (Copy(P,1,7)='@LA1|D|') or (Copy(P,1,7)='@LA1|Z|') then Collector.Receive(P);
   end;
 end;
 
@@ -76,7 +76,7 @@ begin
       'SHA256 empty known vector failed');
     Sender := TLogArchive.Create(Root + 'sender', Source);
     Collector := TLogArchive.Create(Root + 'collector', Local);
-    Sender.Start(True); Collector.Start(False); Tick := 10000;
+    Sender.Start(True,LOG_ARCHIVE_WINDOW,ParamStr(1)='--compressed'); Collector.Start(False,LOG_ARCHIVE_WINDOW,ParamStr(1)='--compressed'); Tick := 10000;
     DropResume := True;
     for I := 1 to 50 do Step(False);
     Check((ArchiveFileSize(Collector.PeerFile) > 0) and
@@ -88,7 +88,7 @@ begin
     WriteRaw(Source, '2026-09-07 12:00:02.000 [ERROR] crash tail recovered after restart' + #13#10, True);
     Sender := TLogArchive.Create(Root + 'sender', Source);
     Collector := TLogArchive.Create(Root + 'collector', Local);
-    Sender.Start(True); Collector.Start(False);
+    Sender.Start(True,LOG_ARCHIVE_WINDOW,ParamStr(1)='--compressed'); Collector.Start(False,LOG_ARCHIVE_WINDOW,ParamStr(1)='--compressed');
     DropResume := True;
     Collector.BeginClose(ArchiveFileSize(Local)); Finish;
     Check(SameBytes(ReadRaw(Collector.PeerFile), ReadRaw(Source)), 'Restart/loss/duplicates changed original bytes');
@@ -102,7 +102,7 @@ begin
     { Corrupt a persisted prefix: final verification must preserve it and retry. }
     Sender := TLogArchive.Create(Root + 'sender', Source);
     Collector := TLogArchive.Create(Root + 'collector', Local);
-    Sender.Start(True); Collector.Start(False);
+    Sender.Start(True,LOG_ARCHIVE_WINDOW,ParamStr(1)='--compressed'); Collector.Start(False,LOG_ARCHIVE_WINDOW,ParamStr(1)='--compressed');
     for I := 1 to 10 do Step(False);
     Duplicate := Data; Duplicate[1] := 'X'; WriteRaw(Collector.PeerFile, Duplicate);
     DropResume := True;
@@ -122,7 +122,7 @@ begin
     Sender := TLogArchive.Create(Root + 'sender', Source);
     Collector := TLogArchive.Create(Root + 'collector', Local);
     Sender.SelectSessionSource(Source);
-    Sender.Start(True); Collector.Start(False);
+    Sender.Start(True,LOG_ARCHIVE_WINDOW,ParamStr(1)='--compressed'); Collector.Start(False,LOG_ARCHIVE_WINDOW,ParamStr(1)='--compressed');
     Collector.BeginClose(ArchiveFileSize(Local)); Finish;
     Check(SameBytes(ReadRaw(Collector.PeerFile), ReadRaw(Source)), 'New session received historical backlog');
     Sender.Free; Collector.Free;

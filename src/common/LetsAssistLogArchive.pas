@@ -38,6 +38,8 @@ type
     FHello, FResumePending: Boolean;
     FHashFailures: Integer;
     FSender, FActive, FBound, FClosing, FRemoteClosing: Boolean;
+    FCompression: Boolean;
+    FRawBytes, FPayloadBytes, FCompressedBlocks, FRawBlocks: QWord;
     FFinalAck, FPeerFinal: Boolean;
     FOffset, FSentEnd, FCloseSize, FVerifiedSize: Int64;
     FSnapshotSize: Int64;
@@ -58,7 +60,9 @@ type
   public
     constructor Create(const ARoot, ASource: string);
     destructor Destroy; override;
-    procedure Start(ASender: Boolean; AWindowSize: Integer = LOG_ARCHIVE_WINDOW);
+    procedure Start(ASender: Boolean; AWindowSize: Integer = LOG_ARCHIVE_WINDOW;
+      ACompression: Boolean = False);
+    function TransferStatistics: string;
     procedure SelectSessionSource(const ASource: string);
     procedure Stop;
     procedure BeginClose(ASize: Int64);
@@ -84,7 +88,7 @@ function ArchiveDrainDeadline(NowTick, Started, LastProgress: QWord): QWord;
 
 implementation
 
-uses Windows, LetsAssistLogMerge;
+uses Windows, LetsAssistLogMerge, LetsAssistLogCompression;
 
 function ArchiveDrainDeadline(NowTick, Started, LastProgress: QWord): QWord;
 begin
@@ -258,12 +262,13 @@ begin
   if FClosing and (Result > FCloseSize) then Result := FCloseSize;
 end;
 
-procedure TLogArchive.Start(ASender: Boolean; AWindowSize: Integer);
+procedure TLogArchive.Start(ASender: Boolean; AWindowSize: Integer; ACompression: Boolean);
 begin
   if Assigned(FHashJob) then begin FHashJob.WaitFor; FreeAndNil(FHashJob); end;
   FVerifyPacket := '';
   Require((AWindowSize >= 1) and (AWindowSize <= LOG_ARCHIVE_WINDOW), 'Invalid archive window');
   FWindowSize := AWindowSize;
+  FCompression:=ACompression;FRawBytes:=0;FPayloadBytes:=0;FCompressedBlocks:=0;FRawBlocks:=0;
   FSender := ASender; FActive := True; FBound := False;
   FHello := False; FResumePending := False;
   FHashFailures := 0; FCollector := FLocalCollector;
@@ -400,9 +405,15 @@ begin
         FBound := True; Exit;
       end;
       Require(FBound and (ID = FPeerID), 'Unknown peer archive');
-      if Kind = 'D' then
+      if (Kind = 'D') or (Kind = 'Z') then
       begin
-        Fields(5); Offset := StrToInt64(P[3]); Raw := Unhex(P[4]);
+        if Kind='Z' then begin
+          Require(FCompression,'Log compression was not negotiated');Fields(6);
+          Count:=StrToInt64(P[4]);
+          Require((Count>0) and (Count<=LOG_COMPRESSED_MAX_RAW),'Invalid expanded log size');
+          Raw:=DecompressLogBlock(Unhex(P[5]),Count);
+        end else begin Fields(5);Raw:=Unhex(P[4]);end;
+        Offset := StrToInt64(P[3]);
         Require((Offset >= 0) and (Length(Raw) > 0) and
           (Offset <= LOG_ARCHIVE_MAX_BYTES - Length(Raw)), 'Invalid chunk range');
         Have := ArchiveFileSize(FPeerPath);
@@ -417,6 +428,9 @@ begin
             Require(FlushFileBuffers(S.Handle), 'Cannot flush received log');
           finally S.Free; end;
           Inc(Have, Length(Raw));
+          Inc(FRawBytes,Length(Raw));
+          if Kind='Z' then begin Inc(FCompressedBlocks);Inc(FPayloadBytes,Length(P[5]) div 2);end
+          else begin Inc(FRawBlocks);Inc(FPayloadBytes,Length(Raw));end;
         end;
         if Offset + Length(Raw) <= Have then
           FReply := LOG_ARCHIVE_PREFIX + 'A|' + ID + '|' + IntToStr(Have)
@@ -464,7 +478,7 @@ begin
 end;
 
 function TLogArchive.NextPacket(ATick: QWord): UTF8String;
-var S: TFileStream; Raw: RawByteString; N: Integer; Limit: Int64;
+var S: TFileStream; Raw, OriginalRaw, PackedData: RawByteString; N: Integer; Limit: Int64;
 begin
   Result := '';
   if not FActive then Exit;
@@ -501,11 +515,30 @@ begin
   Limit := SourceSize;
   if (FSentEnd < Limit) and (FPendingCount < FWindowSize) then
   begin
-    N := LOG_ARCHIVE_CHUNK; if Limit - FSentEnd < N then N := Limit - FSentEnd;
+    N := LOG_ARCHIVE_CHUNK;
+    if FCompression then begin if FClosing then N:=LOG_COMPRESSED_MAX_RAW else N:=4096;end;
+    if Limit - FSentEnd < N then N := Limit - FSentEnd;
     S := TFileStream.Create(FSource, fmOpenRead or fmShareDenyNone);
     try S.Position := FSentEnd; SetLength(Raw, N); S.ReadBuffer(Raw[1], N);
     finally S.Free; end;
-    Result := LOG_ARCHIVE_PREFIX + 'D|' + FSourceID + '|' + IntToStr(FSentEnd) + '|' + Hex(Raw);
+    OriginalRaw:=Raw;PackedData:='';
+    if FCompression then repeat
+      PackedData:=CompressLogBlock(Raw);
+      if (Length(PackedData)<=LOG_ARCHIVE_CHUNK) or (N<=LOG_ARCHIVE_CHUNK) then Break;
+      N:=N div 2;SetLength(Raw,N);
+    until False;
+    if FCompression and (Length(PackedData)<Length(Raw)) and
+      (Length(PackedData)<=LOG_ARCHIVE_CHUNK) then begin
+      Result:=LOG_ARCHIVE_PREFIX+'Z|'+FSourceID+'|'+IntToStr(FSentEnd)+'|'+IntToStr(N)+'|'+Hex(PackedData);
+      Inc(FCompressedBlocks);Inc(FPayloadBytes,Length(PackedData));
+    end else begin
+      { Incompressible input retains the old packet size and wire command. }
+      N:=LOG_ARCHIVE_CHUNK;if Limit-FSentEnd<N then N:=Limit-FSentEnd;
+      Raw:=Copy(OriginalRaw,1,N);
+      Result := LOG_ARCHIVE_PREFIX + 'D|' + FSourceID + '|' + IntToStr(FSentEnd) + '|' + Hex(Raw);
+      Inc(FRawBlocks);Inc(FPayloadBytes,N);
+    end;
+    Inc(FRawBytes,N);
     Inc(FSentEnd, N);
     FPending[FPendingCount].Packet := Result;
     FPending[FPendingCount].EndOffset := FSentEnd;
@@ -546,6 +579,12 @@ begin
   finally
     FreeAndNil(FHashJob); FVerifyPacket := '';
   end;
+end;
+
+function TLogArchive.TransferStatistics: string;
+begin
+  Result:=Format('compression %s, original/payload bytes %d/%d, compressed/raw blocks %d/%d, delivered %d, pending %d',
+    [BoolToStr(FCompression,True),FRawBytes,FPayloadBytes,FCompressedBlocks,FRawBlocks,DeliveredBytes,PendingBytes]);
 end;
 
 function TLogArchive.CloseReady: Boolean;

@@ -3405,7 +3405,13 @@ begin
         (FLogArchive.CloseReady or (Tick >= FArchiveDeadline)) then
       begin
         FArchiveDeadline := 0;
-        FSession.Disconnect('Remote desktop stopped; diagnostic drain finished');
+        if FLogArchive.CloseReady then begin
+          Log(llInfo, 'Diagnostic drain completed: ' + FLogArchive.TransferStatistics);
+          FSession.Disconnect('Remote desktop stopped; diagnostic drain completed');
+        end else begin
+          Log(llWarning, 'Diagnostic drain deadline reached; original logs retained: ' + FLogArchive.TransferStatistics);
+          FSession.Disconnect('Remote desktop stopped; diagnostic drain deadline reached');
+        end;
       end;
     except
       on E: Exception do
@@ -3629,7 +3635,9 @@ begin
               EnterCriticalSection(FPeerLogLock);
               try FArchiveInbox.Clear; finally LeaveCriticalSection(FPeerLogLock); end;
               FLogArchive.SelectSessionSource(FCrashLogger.FileName);
-              FLogArchive.Start(FSessionRole = urReceiver);
+              FLogArchive.Start(FSessionRole = urReceiver, LOG_ARCHIVE_WINDOW,
+                (FSession.PeerCapabilities and LETSASSIST_CAPABILITY_LOG_COMPRESSION) <> 0);
+              Log(llInfo, 'Diagnostic transfer started: ' + FLogArchive.TransferStatistics);
               FArchiveDeadline := 0; FArchiveTick := 0;
             end;
             if FSessionRole = urAssistant then

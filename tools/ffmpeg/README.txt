@@ -1,4 +1,4 @@
-LetsAssist 0.3.223 - experimental FFmpeg H.264 and H.265/HEVC
+LetsAssist 0.3.224 - experimental FFmpeg H.264 and H.265/HEVC
 
 Extract this ZIP into a separate folder on each computer.
 Close the application before switching launchers.
@@ -30,3 +30,7 @@ The FFmpeg build includes GPL x264 and depends on system libvpl.dll for QSV.
 Microsoft HEVC Video Extensions are not used by this FFmpeg path.
 Matching source archives, patch, licenses and build recipes are included.
 No handoff files, private test registry, credentials or session logs are included.
+
+Diagnostic logs now use negotiated lossless zlib block compression. Older peers
+retain the original transfer format. Packet limits and video priority remain.
+Drain logs distinguish completion from timeout; merged logs remain plain text.

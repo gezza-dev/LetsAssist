@@ -267,7 +267,7 @@ end;
 
 function TSessionController.DetermineLocalCapabilities: TSessionCapabilities;
 begin
-  Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or LETSASSIST_CAPABILITY_LOG_ARCHIVE;
+  Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or LETSASSIST_CAPABILITY_LOG_ARCHIVE or LETSASSIST_CAPABILITY_LOG_COMPRESSION;
   if Assigned(FVideoTransport) and (((FRole=arReceiver) and FHevcEncode) or
     ((FRole<>arReceiver) and FHevcDecode)) then
     Result:=Result or LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC;

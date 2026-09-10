@@ -48,7 +48,8 @@ const
   LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC: TSessionCapabilities = $400;
   LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY: TSessionCapabilities = $800;
   LETSASSIST_CAPABILITY_LOG_ARCHIVE: TSessionCapabilities = $1000;
-  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $1FFF;
+  LETSASSIST_CAPABILITY_LOG_COMPRESSION: TSessionCapabilities = $2000;
+  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $3FFF;
 
 type
   { The codec both peers agreed on, expressed independently of the video
@@ -891,6 +892,8 @@ begin
     AppendCapability('video-codec-hevc');
   if (ACapabilities and LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY) <> 0 then
     AppendCapability('video-sender-activity');
+  if (ACapabilities and LETSASSIST_CAPABILITY_LOG_COMPRESSION) <> 0 then
+    AppendCapability('log-compression-zlib');
   UnknownCapabilities := ACapabilities and not LETSASSIST_KNOWN_CAPABILITIES;
   if UnknownCapabilities <> 0 then
     AppendCapability('unknown=0x' + IntToHex(UnknownCapabilities, 16));

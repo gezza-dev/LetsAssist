@@ -18,6 +18,8 @@ foreach ($testName in @(
     'AdmissionTests',
     'NetworkCredentialTests',
     'OverlayNetworkTests',
+    'LogCompressionTests',
+    'LogArchiveCompressionTransferTests',
     'LogArchiveTests',
     'LogArchiveWindowTests',
     'SessionLogTests',
@@ -37,3 +39,6 @@ foreach ($testName in @(
         throw "$testName failed."
     }
 }
+
+& (Join-Path $projectRoot "artifacts/bin/LogArchiveTests.exe") --compressed
+if ($LASTEXITCODE -ne 0) { throw "Compressed LogArchiveTests failed." }

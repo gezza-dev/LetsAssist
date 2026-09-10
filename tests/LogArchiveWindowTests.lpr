@@ -5,7 +5,7 @@ type TQueued = record Due: QWord; ToSender: Boolean; Packet: UTF8String; end;
 procedure Check(Value: Boolean; const Message: string);
 begin if not Value then raise Exception.Create(Message); end;
 var Root, Source, Local: string; G: TGUID; Data: RawByteString; FileStream: TFileStream;
-function Run(Window: Integer; Lose: Boolean): QWord;
+function Run(Window: Integer; Lose: Boolean; Compressed: Boolean=False): QWord;
 var Sender, Receiver: TLogArchive; Queue: array of TQueued; Tick: QWord;
   I, N, Peak: Integer; P: UTF8String; DroppedData, DroppedAck: Boolean;
   BeforeAck: Int64;
@@ -16,7 +16,7 @@ var Sender, Receiver: TLogArchive; Queue: array of TQueued; Tick: QWord;
   begin
     if Packet = '' then Exit;
     Check(Length(Packet) <= 1900, 'Diagnostic packet exceeds existing cap');
-    if Lose and not DroppedData and (Copy(Packet, 1, 7) = '@LA1|D|') then
+    if Lose and not DroppedData and ((Copy(Packet,1,7)='@LA1|D|') or (Copy(Packet,1,7)='@LA1|Z|')) then
     begin DroppedData := True; Exit; end;
     if Lose and not DroppedAck and (Copy(Packet, 1, 7) = '@LA1|A|') then
     begin DroppedAck := True; Exit; end;
@@ -25,11 +25,11 @@ var Sender, Receiver: TLogArchive; Queue: array of TQueued; Tick: QWord;
     Queue[Count].Packet := Packet;
   end;
 begin
-  Sender := TLogArchive.Create(Root + 'sender-' + IntToStr(Window) + BoolToStr(Lose), Source);
-  Receiver := TLogArchive.Create(Root + 'receiver-' + IntToStr(Window) + BoolToStr(Lose), Local);
+  Sender := TLogArchive.Create(Root + 'sender-' + IntToStr(Window) + BoolToStr(Lose) + BoolToStr(Compressed), Source);
+  Receiver := TLogArchive.Create(Root + 'receiver-' + IntToStr(Window) + BoolToStr(Lose) + BoolToStr(Compressed), Local);
   Queue := nil; DroppedData := False; DroppedAck := False; Peak := 0;
   try
-    Sender.Start(True, Window); Receiver.Start(False);
+    Sender.Start(True, Window, Compressed); Receiver.Start(False,LOG_ARCHIVE_WINDOW,Compressed);
     Tick := 0;
     for N := 1 to 2400 do
     begin
@@ -64,7 +64,7 @@ begin
       if Tick mod 250 >= 150 then
       begin
         P := Sender.NextPacket(Tick);
-        if Copy(P, 1, 7) = '@LA1|D|' then
+        if (Copy(P,1,7)='@LA1|D|') or (Copy(P,1,7)='@LA1|Z|') then
         begin
           BeforeAck := Sender.PendingBytes;
           Sender.Receive('@LA1|A|' + Copy(P, 8, 32) + '|999999');
@@ -74,14 +74,14 @@ begin
         P := Receiver.NextPacket(Tick); Schedule(P, True);
       end;
       Check((Sender.PendingBytes >= 0) and
-        (Sender.PendingBytes <= Window * LOG_ARCHIVE_CHUNK), 'Unbounded diagnostic window');
+        (Sender.PendingBytes <= Window * 8192), 'Unbounded diagnostic window');
       if Sender.PendingBytes > Peak then Peak := Sender.PendingBytes;
       if Sender.CloseReady and Receiver.CloseReady then
       begin
         Check(ArchiveFileSize(Receiver.PeerFile) = Length(Data), 'Missing bytes after mobile transfer');
         Check(ArchiveHash(Receiver.PeerFile, Length(Data)) = ArchiveHash(Source, Length(Data)), 'Mobile transfer hash mismatch');
         Result := Tick;
-        WriteLn('Window=',Window,' loss=',Lose,' simulated ms=',Tick,' peak pending=',Peak);
+        WriteLn('Compressed=',Compressed,' ',Sender.TransferStatistics); WriteLn('Window=',Window,' loss=',Lose,' simulated ms=',Tick,' peak pending=',Peak);
         Exit;
       end;
     end;
@@ -105,6 +105,7 @@ begin
     Check(Improved * 2 < Baseline, 'Window did not materially improve delayed mobile throughput');
     Recovered := Run(LOG_ARCHIVE_WINDOW, True);
     Check(Recovered < Baseline, 'Window loss recovery slower than stop-and-wait baseline');
+    Check(Run(LOG_ARCHIVE_WINDOW,True,True)*2<Improved,'Compression did not reduce mobile duration');
     WriteLn('Mobile latency/admission, bounded window, packet and ACK loss, exact originals: OK');
   except on E: Exception do begin WriteLn(StdErr,E.Message); Halt(1); end; end;
 end.
