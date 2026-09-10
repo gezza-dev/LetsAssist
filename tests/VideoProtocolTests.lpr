@@ -50,7 +50,7 @@ begin
   Check(Hex = EXPECTED_HEX, 'Video configuration wire vector mismatch');
 end;
 
-procedure TestFragmentationAndCoalescing;
+procedure TestFragmentationAndCoalescing(Codec: TVideoCodec);
 var
   Collector: TWireCollector;
   CollectorInterface: IVideoWireSink;
@@ -70,16 +70,17 @@ begin
   FramerObject := TVideoPacketFramer.Create(CollectorInterface);
   Framer := FramerObject;
   Configuration := DefaultH264EncoderConfiguration(320, 240, 30, 500000);
+  Configuration.Codec:=Codec;
   FramerObject.SendConfiguration(Configuration);
   FramePacket := Default(TEncodedVideoPacket);
-  FramePacket.Codec := vcH264;
+  FramePacket.Codec := Codec;
   FramePacket.Flags := [vpfKeyFrame];
   FramePacket.TimestampMilliseconds := 33;
   FramePacket.DurationMilliseconds := 33;
   FramePacket.Data := TBytes.Create(0, 0, 0, 1, $67, $42, 0, $1E);
   Framer.ConsumePacket(FramePacket);
   EndPacket := Default(TEncodedVideoPacket);
-  EndPacket.Codec := vcH264;
+  EndPacket.Codec := Codec;
   EndPacket.Flags := [vpfEndOfStream];
   Framer.ConsumePacket(EndPacket);
   Check(FramerObject.NextSequence = 3, 'Video framer sequence is invalid');
@@ -99,6 +100,7 @@ begin
       Configuration := DecodeVideoConfiguration(Message);
       Check((Configuration.Width = 320) and (Configuration.Height = 240),
         'Decoded video configuration mismatch');
+      Check(Message.Codec=Codec,'Wire codec lost');
       Validator.Accept(Message);
     finally
       ClearVideoWireMessage(Message);
@@ -110,6 +112,7 @@ begin
       Check((Message.Sequence = 1) and (Message.TimestampMilliseconds = 33),
         'Frame metadata mismatch');
       Check(Length(Message.Payload) = 8, 'Frame payload size mismatch');
+      Check(Message.Codec=Codec,'Wire codec lost');
       Validator.Accept(Message);
     finally
       ClearVideoWireMessage(Message);
@@ -118,6 +121,7 @@ begin
     try
       Check((Message.MessageType = vwmtEndOfStream) and
         (Message.Sequence = 2), 'End-of-stream metadata mismatch');
+      Check(Message.Codec=Codec,'Wire codec lost');
       Validator.Accept(Message);
     finally
       ClearVideoWireMessage(Message);
@@ -160,6 +164,30 @@ begin
   finally
     ClearVideoWireMessage(Message);
     Validator.Free;
+  end;
+end;
+
+procedure TestCodecChangeRejected;
+var C: TVideoEncoderConfiguration; Parser: TVideoStreamParser;
+    V: TVideoStreamStateValidator; M: TVideoWireMessage;
+    Rejected: Boolean; T: TVideoWireMessageType;
+begin
+  for T:=Low(TVideoWireMessageType) to High(TVideoWireMessageType) do begin
+    Parser:=TVideoStreamParser.Create;V:=TVideoStreamStateValidator.Create;
+    try
+      C:=DefaultH264EncoderConfiguration(320,240,30,500000);C.Codec:=vcHevc;
+      Parser.Append(EncodeVideoConfiguration(C,0));Check(Parser.TryRead(M),'HEVC configuration');
+      V.Accept(M);ClearVideoWireMessage(M);
+      M:=Default(TVideoWireMessage);M.MessageType:=T;M.Codec:=vcH264;M.Sequence:=1;
+      if T=vwmtFrame then M.Payload:=TBytes.Create(1)
+      else if T=vwmtConfiguration then begin
+        C.Codec:=vcH264;Parser.Append(EncodeVideoConfiguration(C,1));
+        Check(Parser.TryRead(M),'Replacement configuration');
+      end;
+      Rejected:=False;
+      try V.Accept(M);except on EVideoWireProtocol do Rejected:=True;end;
+      Check(Rejected,'Midstream codec change accepted');
+    finally ClearVideoWireMessage(M);V.Free;Parser.Free;end;
   end;
 end;
 
@@ -256,10 +284,12 @@ end;
 begin
   try
     TestConfigurationVector;
-    TestFragmentationAndCoalescing;
+    TestFragmentationAndCoalescing(vcH264);
+    TestFragmentationAndCoalescing(vcHevc);
     TestMidstreamReconfiguration;
     TestMalformedHeader;
     TestStateRejection;
+    TestCodecChangeRejected;
     WriteLn('LetsAssist video wire protocol tests: OK');
   except
     on E: Exception do

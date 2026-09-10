@@ -11,7 +11,8 @@ uses
 
 type
   TVideoCodec = (
-    vcH264
+    vcH264,
+    vcHevc
   );
 
   TVideoPacketFlag = (

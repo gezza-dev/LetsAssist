@@ -26,6 +26,7 @@ struct Encoder {
     uint32_t requested = 0, accepted = 0, limit = 0;
     int64_t last_pts = -1;
     bool draining = false;
+    bool hevc = false;
     uint64_t frames=0, prepare_us=0, send_us=0, receive_us=0;
     ~Encoder() {
         av_packet_free(&packet);
@@ -46,6 +47,10 @@ void log_callback(void *, int level, const char *format, va_list args) {
     vsnprintf(line, sizeof(line), format, args);
     char stage[32]; int readback, status, requested, present;
     unsigned limit, target, maximum, buffer, multiplier;
+    unsigned maxFrame,maxI,maxP,lowDelay;
+    if(active->hevc && sscanf(line,"LetsAssist controls readback: stage=%31s status=%d MaxFrameSize=%u MaxFrameSizeI=%u MaxFrameSizeP=%u LowDelayBRC=%u BufferKB=%u TargetKbps=%u MaxKbps=%u Multiplier=%u",
+       stage,&status,&maxFrame,&maxI,&maxP,&lowDelay,&buffer,&target,&maximum,&multiplier)==10 && status>=0)
+        active->accepted=target*multiplier*1000;
     // The experimental DLL is pinned and ships the matching native patch.
     // Only independent GetVideoParam records count as accepted parameters.
     if (sscanf(line, "LetsAssist AVC limit: stage=%31s readback=%d status=%d requested=%d present=%d BitrateLimit=%u TargetKbps=%u MaxKbps=%u BufferKB=%u Multiplier=%u",
@@ -106,7 +111,7 @@ int submit(Encoder *e,int64_t pts,uint32_t key) {
     check(result,"Send frame");
     e->last_pts=pts;
     ++e->frames;
-    if(e->limit!=32)throw std::runtime_error("Driver changed BitrateLimit");
+    if(!e->hevc && e->limit!=32)throw std::runtime_error("Driver changed BitrateLimit");
     return 0;
 }
 void convert(Encoder *e,const uint8_t *src,uint32_t stride) {
@@ -134,7 +139,7 @@ void convert(Encoder *e,const uint8_t *src,uint32_t stride) {
 void la_ffmpeg_initialize_logging(){std::call_once(logging,[]{av_log_set_callback(log_callback);});}
 uint32_t la_ffmpeg_abi(void){return 3;}
 static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
-                  void **handle,char *error,uint32_t capacity) {
+                  void **handle,char *error,uint32_t capacity,bool hevc=false) {
     if(handle)*handle=nullptr;
     if(!handle || !error || !capacity) return -1;
     error[0]=0;
@@ -147,8 +152,9 @@ static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,ui
             throw std::runtime_error("Unsupported FFmpeg ABI");
         la_ffmpeg_initialize_logging();
         auto e=std::make_unique<Encoder>(); Scope scope(e.get());
-        const auto *codec=avcodec_find_encoder_by_name("h264_qsv");
-        if(!codec)throw std::runtime_error("H264 QSV encoder unavailable");
+        e->hevc=hevc;
+        const auto *codec=avcodec_find_encoder_by_name(hevc?"hevc_qsv":"h264_qsv");
+        if(!codec)throw std::runtime_error("Requested QSV encoder unavailable");
         e->codec=avcodec_alloc_context3(codec);
         e->frame=av_frame_alloc();e->packet=av_packet_alloc();
         if(!e->codec || !e->frame || !e->packet)throw std::bad_alloc();
@@ -186,7 +192,8 @@ static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,ui
             if(!e->d3d_frames) throw std::bad_alloc();
             auto *fc=(AVHWFramesContext*)e->d3d_frames->data;
             fc->format=AV_PIX_FMT_D3D11;fc->sw_format=AV_PIX_FMT_NV12;
-            fc->width=(w+15)&~15;fc->height=(h+15)&~15;fc->initial_pool_size=0;
+            unsigned alignment=hevc?31:15;
+            fc->width=(w+alignment)&~alignment;fc->height=(h+alignment)&~alignment;fc->initial_pool_size=0;
             ((AVD3D11VAFramesContext*)fc->hwctx)->BindFlags=D3D11_BIND_RENDER_TARGET;
             check(av_hwframe_ctx_init(e->d3d_frames),"D3D11 NV12 pool");
             check(av_hwframe_ctx_create_derived(&c->hw_frames_ctx,AV_PIX_FMT_QSV,
@@ -196,13 +203,14 @@ static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,ui
             if(!e->d3d_frame) throw std::bad_alloc();
         }
         option(c,"async_depth","1");option(c,"preset","veryfast");
-        option(c,"low_power","1");option(c,"bitrate_limit","0");
+        option(c,"low_power","1");
+        if(hevc){option(c,"gpb","0");option(c,"forced_idr","1");}else option(c,"bitrate_limit","0");
         option(c,"adaptive_i","0");option(c,"adaptive_b","0");
-        option(c,"look_ahead_depth","0");option(c,"profile","high");
+        option(c,"look_ahead_depth","0");option(c,"profile",hevc?"main":"high");
         option(c,"diagnostic_packet_bytes","8388608");
         check(avcodec_open2(c,codec,nullptr),"Encoder open");
-        if(e->limit!=32 || !e->accepted)
-            throw std::runtime_error("Driver did not confirm BitrateLimit OFF");
+        if((!hevc && e->limit!=32) || !e->accepted)
+            throw std::runtime_error("Driver did not confirm encoding parameters");
         e->frame->format=c->pix_fmt;e->frame->width=w;e->frame->height=h;
         if(!native_device) check(av_frame_get_buffer(e->frame,32),"Frame allocation");
         e->requested=rate;
@@ -212,6 +220,11 @@ static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,ui
     return -1;
 }
 void la_ffmpeg_close(void *handle){delete static_cast<Encoder*>(handle);}
+int la_ffmpeg_open_codec(uint32_t codec,void *device,uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
+                        void **handle,char *error,uint32_t capacity) {
+    if(codec>1){if(handle)*handle=nullptr;if(error && capacity)snprintf(error,capacity,"Unknown video codec");return -1;}
+    return open_encoder(device,w,h,fn,fd,rate,handle,error,capacity,codec==1);
+}
 int la_ffmpeg_open(uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
                    void **handle,char *error,uint32_t capacity) {
     return open_encoder(nullptr,w,h,fn,fd,rate,handle,error,capacity);

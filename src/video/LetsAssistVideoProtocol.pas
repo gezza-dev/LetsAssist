@@ -57,6 +57,7 @@ type
 
   TVideoStreamStateValidator = class
   private
+    FCodec: TVideoCodec;
     FConfigured: Boolean;
     FExpectedSequence: QWord;
     FFinished: Boolean;
@@ -69,6 +70,7 @@ type
   TVideoPacketFramer = class(TInterfacedObject, IEncodedVideoPacketSink,
     IVideoEncoderConfigurationSink)
   private
+    FCodec: TVideoCodec;
     FConfigurationSent: Boolean;
     FFinished: Boolean;
     FNextSequence: QWord;
@@ -200,10 +202,13 @@ begin
     raise EVideoWireProtocol.CreateFmt(
       'Unexpected video sequence: expected %d, received %d',
       [FExpectedSequence, AMessage.Sequence]);
+  if FConfigured and (AMessage.Codec<>FCodec) then
+    raise EVideoWireProtocol.Create('Video codec changed within the stream');
   case AMessage.MessageType of
     vwmtConfiguration:
       begin
         DecodeVideoConfiguration(AMessage);
+        FCodec:=AMessage.Codec;
         FConfigured := True;
       end;
     vwmtFrame:
@@ -388,6 +393,8 @@ var
 begin
   if FFinished then
     raise EVideoWireProtocol.Create('Video stream is already finished');
+  if FConfigurationSent and (FCodec<>AConfiguration.Codec) then
+    raise EVideoWireProtocol.Create('Video codec cannot change within a stream');
   Data := EncodeVideoConfiguration(AConfiguration, FNextSequence);
   try
     FOutput.ConsumeVideoWireData(Data);
@@ -398,6 +405,7 @@ begin
   end;
   Inc(FNextSequence);
   FConfigurationSent := True;
+  FCodec := AConfiguration.Codec;
 end;
 
 procedure TVideoPacketFramer.ConsumePacket(
@@ -408,6 +416,8 @@ var
 begin
   if not FConfigurationSent then
     raise EVideoWireProtocol.Create('Video configuration must be sent first');
+  if APacket.Codec<>FCodec then
+    raise EVideoWireProtocol.Create('Encoded packet codec differs from configuration');
   if FFinished then
     raise EVideoWireProtocol.Create('Video stream is already finished');
   Message := Default(TVideoWireMessage);

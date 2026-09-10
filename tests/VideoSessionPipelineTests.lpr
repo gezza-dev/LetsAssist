@@ -96,8 +96,9 @@ begin
   Result := Configured;
 end;
 
-procedure TestValidFragmentedStream;
+procedure TestValidFragmentedStream(Codec: TVideoCodec);
 var
+  Configuration: TVideoEncoderConfiguration;
   Collector: TWireCollector;
   CollectorIntf: IVideoWireSink;
   Decoder: TMockDecoder;
@@ -115,24 +116,23 @@ begin
   CollectorIntf := Collector;
   FramerObject := TVideoPacketFramer.Create(CollectorIntf);
   Framer := FramerObject;
-  FramerObject.SendConfiguration(
-    DefaultH264EncoderConfiguration(320, 240, 30, 500000));
-  FramerObject.SendConfiguration(
-    DefaultH264EncoderConfiguration(320, 240, 30, 400000));
+  Configuration:=DefaultH264EncoderConfiguration(320,240,30,500000);
+  Configuration.Codec:=Codec;FramerObject.SendConfiguration(Configuration);
+  Configuration.TargetBitrateBitsPerSecond:=400000;FramerObject.SendConfiguration(Configuration);
   FramePacket := Default(TEncodedVideoPacket);
-  FramePacket.Codec := vcH264;
+  FramePacket.Codec := Codec;
   FramePacket.Flags := [vpfKeyFrame];
   FramePacket.Data := TBytes.Create(0, 0, 0, 1, $65, 1, 2, 3);
   Framer.ConsumePacket(FramePacket);
   EndPacket := Default(TEncodedVideoPacket);
-  EndPacket.Codec := vcH264;
+  EndPacket.Codec := Codec;
   EndPacket.Flags := [vpfEndOfStream];
   Framer.ConsumePacket(EndPacket);
 
   Decoder := TMockDecoder.Create;
   DecoderIntf := Decoder;
   FrameSink := TFrameSink.Create;
-  Pipeline := TSessionVideoReceivePipeline.Create(DecoderIntf, FrameSink);
+  Pipeline := TSessionVideoReceivePipeline.Create(DecoderIntf, FrameSink, Codec);
   try
     SetLength(OneByte, 1);
     for Index := 0 to High(Collector.Data) do
@@ -193,9 +193,28 @@ begin
   end;
 end;
 
+procedure TestUnnegotiatedCodec;
+var Decoder: TMockDecoder; DecoderIntf: IVideoDecoder;
+    Sink: IDecodedVideoFrameSink; Pipeline: TSessionVideoReceivePipeline;
+    C: TVideoEncoderConfiguration; Codec: TVideoCodec;
+begin
+  for Codec:=Low(TVideoCodec) to High(TVideoCodec) do begin
+    Decoder:=TMockDecoder.Create;DecoderIntf:=Decoder;Sink:=TFrameSink.Create;
+    Pipeline:=TSessionVideoReceivePipeline.Create(DecoderIntf,Sink,Codec);
+    try
+      C:=DefaultH264EncoderConfiguration(320,240,30,500000);
+      if Codec=vcH264 then C.Codec:=vcHevc;
+      Pipeline.VideoTransportDataReceived(EncodeVideoConfiguration(C,0));
+      Check(Pipeline.Failed and (Decoder.ConfigureCount=0),'Unnegotiated codec reached decoder');
+    finally Pipeline.Free;DecoderIntf:=nil;Sink:=nil;end;
+  end;
+end;
+
 begin
   try
-    TestValidFragmentedStream;
+    TestUnnegotiatedCodec;
+    TestValidFragmentedStream(vcH264);
+    TestValidFragmentedStream(vcHevc);
     TestProtocolFailuresStayInsideCallback;
     WriteLn('LetsAssist video session pipeline tests: OK');
   except

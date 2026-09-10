@@ -5,7 +5,7 @@ $validated=Join-Path $root 'artifacts/ffmpeg-validation/v6 shipped archive'
 $manifest=Get-Content "$validated/package-manifest.json" -Raw|ConvertFrom-Json
 $archive='experiment/ffmpeg-source.tar.gz'
 if((Get-FileHash "$validated/$archive").Hash -ne ($manifest|Where-Object name -eq $archive).sha256){throw 'Validated source archive changed'}
-$source=Join-Path $root 'artifacts/ffmpeg-source-decoder-222'
+$source=Join-Path $root 'artifacts/ffmpeg-source-decoder-223'
 if(-not(Test-Path "$source/configure")){
  New-Item -ItemType Directory -Force $source|Out-Null
  & tar -xzf "$validated/$archive" -C $source
@@ -35,7 +35,7 @@ $s=(Get-Content $config -Raw).Replace('-latomic','-latomic -Wl,-Bstatic -lwinpth
 [IO.File]::WriteAllText($config,$s.Replace("`r`n","`n"))
 & $bash "$PSScriptRoot/make-ffmpeg-decoder.sh" $source.Replace('\','/') > "$root/artifacts/ffmpeg-decoder-make.log" 2>&1
 if($LASTEXITCODE -ne 0){throw 'FFmpeg decoder compilation failed'}
-$out=Join-Path $root 'artifacts/ffmpeg-decoder-libraries-222'
+$out=Join-Path $root 'artifacts/ffmpeg-decoder-libraries-223'
 New-Item -ItemType Directory -Force $out|Out-Null
 Copy-Item "$source/libavcodec/avcodec-62.dll","$source/libavutil/avutil-60.dll" $out
 @('avcodec-62.dll','avutil-60.dll')|ForEach-Object {[ordered]@{name=$_;sha256=(Get-FileHash "$out/$_").Hash}}|ConvertTo-Json|Set-Content "$out/manifest.json"

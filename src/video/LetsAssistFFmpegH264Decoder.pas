@@ -13,6 +13,7 @@ type
   public
     LibraryHandle: TLibHandle;
     Open: function(W,H,Gpu: Cardinal; out Handle: Pointer; Error: PAnsiChar; Capacity: Cardinal): LongInt; cdecl;
+    OpenCodec: function(Codec,W,H,Gpu: Cardinal; out Handle: Pointer; Error: PAnsiChar; Capacity: Cardinal): LongInt; cdecl;
     Close: procedure(Handle: Pointer); cdecl;
     Send: function(Handle: Pointer; Data: PByte; Bytes: Cardinal; Pts: Int64): LongInt; cdecl;
     Receive: function(Handle: Pointer; out Picture: Pointer; out W,H: Cardinal; out Pts: Int64; out Gpu: Cardinal): LongInt; cdecl;
@@ -26,6 +27,9 @@ type
     destructor Destroy; override;
   end;
 
+function ProbeFFmpegHevc(const Logger: ILogger): Cardinal;
+
+type
   TFFmpegH264Decoder = class(TInterfacedObject, IVideoDecoder)
   private
     FModule: TFFmpegDecoderModule;
@@ -64,6 +68,22 @@ implementation
 
 uses Windows, D3D11DxgiMinimal;
 
+function ProbeFFmpegHevc(const Logger: ILogger): Cardinal;
+type TProbe = function(Error: PAnsiChar; Capacity: Cardinal): Cardinal; cdecl;
+var Lib: TLibHandle; Probe: TProbe; Error: array[0..511] of AnsiChar; Path: string;
+begin
+  Result:=0;Path:=ExtractFilePath(ParamStr(0))+'ffmpeg'+DirectorySeparator+'letsassist_ffmpeg.dll';
+  Lib:=LoadLibraryExW(PWideChar(UnicodeString(Path)),0,$100 or $1000);
+  if Lib=NilHandle then begin if Logger<>nil then Logger.Log(llWarning,'HEVC unavailable: optional FFmpeg libraries could not load; using H.264');Exit;end;
+  try
+    Pointer(Probe):=GetProcedureAddress(Lib,'la_ffmpeg_probe_hevc');
+    if not Assigned(Probe) then Exit;
+    FillChar(Error,SizeOf(Error),0);Result:=Probe(@Error[0],SizeOf(Error));
+    if Logger<>nil then Logger.Log(llInfo,Format('HEVC initialization probe: encoder %s, GPU decoder %s, software decoder %s; %s',
+      [BoolToStr((Result and 1)<>0,True),BoolToStr((Result and 2)<>0,True),BoolToStr((Result and 4)<>0,True),string(PAnsiChar(@Error[0]))]));
+  finally UnloadLibrary(Lib);end;
+end;
+
 type
   EFFmpegDecodeNative = class(EVideoDecoder);
   TFFmpegDecodedSurface = class(TInterfacedObject, IDecodedVideoFrameSurface,
@@ -99,6 +119,7 @@ begin
   Pointer(Abi):=Symbol('la_ffmpeg_decoder_abi');
   if Abi()<>1 then raise EFFmpegDecodeNative.Create('Unsupported FFmpeg decoder ABI');
   Pointer(Open):=Symbol('la_ffmpeg_decoder_open');Pointer(Close):=Symbol('la_ffmpeg_decoder_close');
+  Pointer(OpenCodec):=Symbol('la_ffmpeg_decoder_open_codec');
   Pointer(Send):=Symbol('la_ffmpeg_decoder_send');Pointer(Receive):=Symbol('la_ffmpeg_decoder_receive');
   Pointer(Drain):=Symbol('la_ffmpeg_decoder_drain');Pointer(Error):=Symbol('la_ffmpeg_decoder_error');
   Pointer(FreePicture):=Symbol('la_ffmpeg_picture_free');Pointer(GpuPicture):=Symbol('la_ffmpeg_picture_gpu');
@@ -169,9 +190,11 @@ var Error: array[0..511] of AnsiChar; Status: LongInt;
 begin
   if FHandle<>nil then Exit;
   if FModule=nil then begin FModule:=TFFmpegDecoderModule.Create(FPath);FModuleRef:=FModule;end;
-  Status:=FModule.Open(FConfiguration.Width,FConfiguration.Height,Ord(FMode=0),FHandle,@Error[0],SizeOf(Error));
+  Status:=FModule.OpenCodec(Ord(FConfiguration.Codec),FConfiguration.Width,FConfiguration.Height,Ord(FMode=0),FHandle,@Error[0],SizeOf(Error));
   if Status<>0 then raise EFFmpegDecodeNative.Create('FFmpeg decoder open: '+string(PAnsiChar(@Error[0])));
   if FMode=0 then SetName('FFmpeg H.264 D3D11VA GPU decoder') else SetName('FFmpeg H.264 software decoder');
+  if FConfiguration.Codec=vcHevc then
+    if FMode=0 then SetName('FFmpeg H.265 D3D11VA GPU decoder') else SetName('FFmpeg H.265 software decoder');
   if FLogger<>nil then FLogger.Log(llInfo,'Video decoder active: '+DecoderName);
 end;
 procedure TFFmpegH264Decoder.LogMetrics(Final: Boolean);
@@ -193,8 +216,9 @@ begin
   if not FAllowFallback then raise EFFmpegDecodeNative.Create(Reason);
   CloseNative;Inc(FMode);
   if (FModule=nil) and (FMode=1) then Inc(FMode); { Missing DLL cannot provide software either. }
-  if (FMode>2) or ((FMode=2) and (FCompatibility=nil)) then raise EFFmpegDecodeNative.Create(Reason);
+  if (FMode>2) or ((FMode=2) and ((FCompatibility=nil) or (FConfiguration.Codec<>vcH264))) then raise EFFmpegDecodeNative.Create(Reason);
   if FMode=2 then begin FCompatibility.Configure(FConfiguration);SetName('Compatibility H.264 decoder');end
+  else if FConfiguration.Codec=vcHevc then SetName('FFmpeg H.265 software decoder (initializing)')
   else SetName('FFmpeg H.264 software decoder (initializing)');
   if FLogger<>nil then FLogger.Log(llWarning,'Video decoder fallback: '+Reason+'; selected '+DecoderName);
 end;
@@ -227,7 +251,7 @@ procedure TFFmpegH264Decoder.DecodePacket(const Packet: TEncodedVideoPacket; con
 var Status: LongInt; Before: QWord;
 begin
   if not FConfigured or FDrained or (Sink=nil) then raise EVideoDecoder.Create('Invalid FFmpeg decoder state/sink');
-  if (Packet.Codec<>vcH264) or (Length(Packet.Data)>16777216) or
+  if (Packet.Codec<>FConfiguration.Codec) or (Length(Packet.Data)>16777216) or
     (Packet.TimestampMilliseconds>QWord(High(Int64))) then raise EVideoDecoder.Create('Invalid H.264 packet');
   if Length(Packet.Data)=0 then begin if vpfEndOfStream in Packet.Flags then Drain(Sink);Exit;end;
   Before:=FFrames;

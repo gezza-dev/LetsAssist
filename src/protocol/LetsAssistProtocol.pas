@@ -41,9 +41,9 @@ const
   LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND: TSessionCapabilities = $80;
   LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE: TSessionCapabilities = $100;
   { Video codecs are advertised as capabilities so peers agree on one instead
-    of assuming it. A build only sets the bit for a codec it can both produce
-    and consume; the bit of a codec it cannot yet handle is reserved here so a
-    future build can advertise it and older peers simply will not match it. }
+    of assuming it. Capabilities describe the current role: capture peers must
+    produce the codec, viewing peers must consume it. Older peers ignore HEVC
+    unless they explicitly advertised the reserved bit. }
   LETSASSIST_CAPABILITY_VIDEO_CODEC_H264: TSessionCapabilities = $200;
   LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC: TSessionCapabilities = $400;
   LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY: TSessionCapabilities = $800;

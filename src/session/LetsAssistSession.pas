@@ -72,6 +72,7 @@ type
     FHeartbeat: THeartbeatTracker;
     FHeartbeatSentTick: QWord;
     FLocalCapabilities: TSessionCapabilities;
+    FHevcEncode, FHevcDecode: Boolean;
     FLocalVideoReceiveReady: Boolean;
     FLocalNonce: TBytes;
     FLocalName: UTF8String;
@@ -117,7 +118,8 @@ type
       const ALocalName: UTF8String; ACrypto: TOpaqueCryptoLibrary;
       AVideoTransport: ILetsAssistVideoTransport = nil;
       AInputInjector: IRemoteInputInjector = nil;
-      ADiagnosticTransport: ILetsAssistDiagnosticTransport = nil);
+      ADiagnosticTransport: ILetsAssistDiagnosticTransport = nil;
+      AHevcEncode: Boolean = False; AHevcDecode: Boolean = False);
     destructor Destroy; override;
     procedure SetObserver(AObserver: ILetsAssistSessionObserver);
     procedure Listen(APort: Word; const ATemporaryPassword: string);
@@ -214,12 +216,14 @@ constructor TSessionController.Create(ATransport: ILetsAssistTransport;
   ALogger: ILogger; const ALocalName: UTF8String;
   ACrypto: TOpaqueCryptoLibrary; AVideoTransport: ILetsAssistVideoTransport;
   AInputInjector: IRemoteInputInjector;
-  ADiagnosticTransport: ILetsAssistDiagnosticTransport);
+  ADiagnosticTransport: ILetsAssistDiagnosticTransport;
+  AHevcEncode: Boolean; AHevcDecode: Boolean);
 begin
   inherited Create;
   if not Assigned(ATransport) then
     raise EArgumentNilException.Create('Transport is required');
   FTransport := ATransport;
+  FHevcEncode:=AHevcEncode;FHevcDecode:=AHevcDecode;
   FDiagnosticTransport := ADiagnosticTransport;
   FVideoTransport := AVideoTransport;
   FInputInjector := AInputInjector;
@@ -264,6 +268,9 @@ end;
 function TSessionController.DetermineLocalCapabilities: TSessionCapabilities;
 begin
   Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or LETSASSIST_CAPABILITY_LOG_ARCHIVE;
+  if Assigned(FVideoTransport) and (((FRole=arReceiver) and FHevcEncode) or
+    ((FRole<>arReceiver) and FHevcDecode)) then
+    Result:=Result or LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC;
   if FRole = arReceiver then
   begin
     if Assigned(FVideoTransport) then

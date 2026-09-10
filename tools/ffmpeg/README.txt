@@ -1,24 +1,32 @@
-LetsAssist 0.3.222 - experimental FFmpeg H.264 encoding and decoding
+LetsAssist 0.3.223 - experimental FFmpeg H.264 and H.265/HEVC
 
 Extract this ZIP into a separate folder on each computer.
-Use Start-LetsAssist-FFmpeg.cmd on BOTH peers for the complete FFmpeg path.
-Use Start-LetsAssist-Standard.cmd to return to the existing standard backend.
-Close the application before switching launchers. Older packages remain usable.
+Close the application before switching launchers.
 
-Test LAN first: drag a window, switch between windowed and fullscreen mode,
-pause for at least 90 seconds, resume, disconnect and reconnect. Then repeat
-on mobile. Review the merged session logs for decoder mode and fallback events.
+Start-LetsAssist-HEVC.cmd: enable experimental HEVC on BOTH peers.
+Start-LetsAssist-FFmpeg.cmd: select the existing FFmpeg H.264 path.
+Start-LetsAssist-Standard.cmd: select the standard compatibility backend.
 
-Encoder: FFmpeg H.264 QSV, D3D11 GPU surface input, BitrateLimit OFF.
-Decoder: FFmpeg H.264 D3D11VA hardware, then FFmpeg software if unavailable;
-Media Foundation remains the final compatibility fallback. Hardware output
-stays on the GPU for presentation, but the GUI mirror or GDI compatibility path
-can request a readback. Logs count GPU/software frames and those readbacks.
-A decoder replacement during video requests a fresh keyframe.
+HEVC is negotiated only when the assisted computer can initialize its encoder
+and the assistant can initialize a decoder. Otherwise H.264 is selected.
+Older H.264 peers remain compatible. No live HEVC-to-H.264 downgrade is made:
+if all HEVC backends fail during video, reconnect using the H.264 launcher.
 
-This is an isolated Windows x64 experimental package, not an HEVC release.
-Private FFmpeg DLLs are loaded from the ffmpeg subfolder. Use the matching
-bridge and libraries supplied together. No system-wide installation is made.
+Test LAN first, then mobile: drag immediately after connecting, continue,
+pause at least 90 seconds, resume, switch windowed/fullscreen and reconnect.
+For a compatibility check, start one peer with the H.264 launcher.
+Keep the validated 0.3.222 package available for comparison.
+
+HEVC encoder: FFmpeg QSV Main 8-bit, D3D11 input, memory-input fallback.
+HEVC decoder: FFmpeg D3D11VA hardware, then FFmpeg software if needed.
+H.264 retains its FFmpeg GPU/software and final MFT compatibility paths.
+HEVC never falls back to an H.264 MFT. HDR/Main10 are not supported here.
+Hardware decoded surfaces stay on the GPU unless a consumer requests readback.
+Merged logs record negotiation, bitrate acceptance, modes and fallback events.
+
+This is an isolated Windows x64 experimental package. Matching private DLLs
+are loaded from the ffmpeg folder. No system-wide installation is made.
 The FFmpeg build includes GPL x264 and depends on system libvpl.dll for QSV.
+Microsoft HEVC Video Extensions are not used by this FFmpeg path.
 Matching source archives, patch, licenses and build recipes are included.
 No handoff files, private test registry, credentials or session logs are included.

@@ -842,7 +842,7 @@ begin
   end;
 end;
 
-procedure TestAdaptiveResolutionReconfiguration;
+procedure TestAdaptiveResolutionReconfiguration(Codec: TVideoCodec);
 var
   Collector: TPacketCollector;
   CollectorInterface: IEncodedVideoPacketSink;
@@ -860,7 +860,7 @@ begin
   ConfigurationCollector := TConfigurationCollector.Create;
   ConfigurationSink := ConfigurationCollector;
   Pipeline := TAdaptiveVideoEncodingPipeline.Create(Encoder,
-    ConfigurationSink, CollectorInterface, 10, 2000000, 1280, 720);
+    ConfigurationSink, CollectorInterface, 10, 2000000, 1280, 720, nil, Codec);
   PipelineInterface := Pipeline;
   Frame := Default(TCaptureFrame);
   try
@@ -877,6 +877,7 @@ begin
     Pipeline.RequestMaximumDimensions(960, 528);
     Frame.TimestampMilliseconds := 1100;
     PipelineInterface.ConsumeFrame(Frame);
+    Check(ConfigurationCollector.Configuration.Codec=Codec,'Codec lost during adaptive resize');
     Statistics := Pipeline.Statistics;
     Check((ConfigurationCollector.Count = 2) and
       (ConfigurationCollector.Configuration.Width = 938) and
@@ -1953,7 +1954,8 @@ begin
     TestDataSaverDownscale;
     TestBalancedFullScreenDownscale;
     TestAdaptiveBitrateReconfiguration;
-    TestAdaptiveResolutionReconfiguration;
+    TestAdaptiveResolutionReconfiguration(vcH264);
+    TestAdaptiveResolutionReconfiguration(vcHevc);
     TestAdaptiveKeyFrameRequest;
     TestDynamicKeyFrameAvoidsReconfiguration;
     TestDynamicBitrateAvoidsReconfiguration;

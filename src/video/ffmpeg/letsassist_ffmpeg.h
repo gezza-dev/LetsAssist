@@ -14,6 +14,8 @@ extern "C" {
    Returned packet memory is borrowed until the next receive or close.
    Error buffers are caller-owned UTF-8. No C++ exceptions cross the ABI. */
 LA_EXPORT uint32_t la_ffmpeg_abi(void);
+/* Codec selector: 0 H.264, 1 HEVC. Null device uses memory input. */
+LA_EXPORT int la_ffmpeg_open_codec(uint32_t codec,void *device,uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,void **handle,char *error,uint32_t capacity);
 LA_EXPORT int la_ffmpeg_open(uint32_t width, uint32_t height, uint32_t fps_num,
     uint32_t fps_den, uint32_t bitrate, void **handle, char *error, uint32_t capacity);
 LA_EXPORT void la_ffmpeg_close(void *handle);
@@ -41,7 +43,10 @@ LA_EXPORT const char *la_ffmpeg_error(void *handle);
    GPU getters borrow COM pointers for the lifetime of the picture; no MFT is used.
    BGRA materialization is optional and performs a readback for GPU pictures. */
 LA_EXPORT uint32_t la_ffmpeg_decoder_abi(void);
+/* Initialization probe: bit 0 encode, bit 1 GPU decode, bit 2 software decode. */
+LA_EXPORT uint32_t la_ffmpeg_probe_hevc(char *error,uint32_t capacity);
 LA_EXPORT int la_ffmpeg_decoder_open(uint32_t w,uint32_t h,uint32_t gpu,void **handle,char *error,uint32_t capacity);
+LA_EXPORT int la_ffmpeg_decoder_open_codec(uint32_t codec,uint32_t w,uint32_t h,uint32_t gpu,void **handle,char *error,uint32_t capacity);
 LA_EXPORT void la_ffmpeg_decoder_close(void *handle);
 LA_EXPORT const char *la_ffmpeg_decoder_error(void *handle);
 LA_EXPORT int la_ffmpeg_decoder_send(void *handle,const uint8_t *data,uint32_t bytes,int64_t pts);

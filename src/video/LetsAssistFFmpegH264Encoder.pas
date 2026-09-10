@@ -19,6 +19,7 @@ type
   private
     type
       TAbi = function: Cardinal; cdecl;
+      TOpenCodec = function(Codec: Cardinal; Device: Pointer; W,H,FN,FD,Rate: Cardinal; out Handle: Pointer; Error: PAnsiChar; Capacity: Cardinal): LongInt; cdecl;
       TOpen = function(W,H,FN,FD,Rate: Cardinal; out Handle: Pointer;
         Error: PAnsiChar; Capacity: Cardinal): LongInt; cdecl;
       TOpenGpu = function(Device: Pointer; W,H,FN,FD,Rate: Cardinal; out Handle: Pointer; Error: PAnsiChar; Capacity: Cardinal): LongInt; cdecl;
@@ -51,6 +52,8 @@ type
     FMetrics: TMetrics;
     FLock: TRTLCriticalSection;
     FDirectGpu: Boolean;
+    FCodec: TVideoCodec;
+    FOpenCodec: TOpenCodec;
     FLastCodecTimestamp: Int64;
     FOpenGpu: TOpenGpu; FSendGpu: TSendGpu;
     FOpen: TOpen; FClose: TClose; FSend: TSend; FReceive: TReceive;
@@ -61,7 +64,7 @@ type
     procedure Check(Status: LongInt);
     function ReceivePackets(const Sink: IEncodedVideoPacketSink): LongInt;
   public
-    constructor Create(const LibraryPath: string = ''; const Logger: ILogger = nil; DirectGpu: Boolean = False);
+    constructor Create(const LibraryPath: string = ''; const Logger: ILogger = nil; DirectGpu: Boolean = False; Codec: TVideoCodec = vcH264);
     destructor Destroy; override;
     function EncoderName: string;
     procedure Configure(const Configuration: TVideoEncoderConfiguration);
@@ -90,11 +93,12 @@ begin
   {$ENDIF}
 end;
 
-constructor TFFmpegH264Encoder.Create(const LibraryPath: string; const Logger: ILogger; DirectGpu: Boolean);
+constructor TFFmpegH264Encoder.Create(const LibraryPath: string; const Logger: ILogger; DirectGpu: Boolean; Codec: TVideoCodec);
 begin
   inherited Create;
   InitCriticalSection(FLock);
   FLogger := Logger; FDirectGpu := DirectGpu;
+  FCodec:=Codec;
   FPath := LibraryPath;
   if FPath = '' then
     FPath := ExtractFilePath(ParamStr(0)) + 'ffmpeg' + DirectorySeparator +
@@ -113,6 +117,7 @@ end;
 function TFFmpegH264Encoder.EncoderName: string;
 begin
   Result := 'FFmpeg H.264 QSV (experimental, BitrateLimit OFF)';
+  if FCodec=vcHevc then Result:='FFmpeg H.265 QSV (experimental, Main 8-bit)';
   if FDirectGpu then Result:=Result+' GPU surface input' else Result:=Result+' CPU-memory input';
 end;
 
@@ -150,6 +155,7 @@ begin
       Pointer(Abi) := Symbol('la_ffmpeg_abi');
       if Abi() <> 3 then raise EVideoEncoder.Create('Unsupported FFmpeg bridge ABI');
       Pointer(FOpen) := Symbol('la_ffmpeg_open');
+      Pointer(FOpenCodec) := Symbol('la_ffmpeg_open_codec');
       Pointer(FOpenGpu) := Symbol('la_ffmpeg_open_d3d11');
       Pointer(FSendGpu) := Symbol('la_ffmpeg_send_d3d11');
       Pointer(FClose) := Symbol('la_ffmpeg_close');
@@ -167,7 +173,11 @@ begin
   end;
   FillChar(Error, SizeOf(Error), 0);
   Started := PreparationTimeUs;
-  if FDirectGpu then
+  if FCodec=vcHevc then
+    Status:=FOpenCodec(Ord(FCodec),Device,FConfiguration.Width,FConfiguration.Height,
+      FConfiguration.FramesPerSecondNumerator,FConfiguration.FramesPerSecondDenominator,
+      FConfiguration.TargetBitrateBitsPerSecond,FHandle,@Error[0],SizeOf(Error))
+  else if FDirectGpu then
     Status := FOpenGpu(Device,FConfiguration.Width,FConfiguration.Height,
       FConfiguration.FramesPerSecondNumerator,FConfiguration.FramesPerSecondDenominator,
       FConfiguration.TargetBitrateBitsPerSecond,FHandle,@Error[0],SizeOf(Error))
@@ -182,6 +192,7 @@ end;
 procedure TFFmpegH264Encoder.Configure(const Configuration: TVideoEncoderConfiguration);
 begin
   ValidateVideoEncoderConfiguration(Configuration);
+  if Configuration.Codec<>FCodec then raise EVideoEncoder.Create('FFmpeg encoder codec does not match configuration');
   Reset;
   FConfiguration := Configuration;
   EnterCriticalSection(FLock);
@@ -202,7 +213,7 @@ begin
     if (Bytes = 0) or (Bytes > 16777216) or (Data = nil) or (Timestamp < 0) then
       raise EVideoEncoder.Create('Invalid FFmpeg packet');
     Packet := Default(TEncodedVideoPacket);
-    Packet.Codec := vcH264;
+    Packet.Codec := FCodec;
     if Key <> 0 then Include(Packet.Flags, vpfKeyFrame);
     Packet.TimestampMilliseconds := Timestamp;
     Packet.DurationMilliseconds := Max(1,
@@ -411,7 +422,9 @@ begin
   FLoggedRequested := Requested; FLoggedAccepted := Accepted;
   if FLogger <> nil then
     try
-      FLogger.Log(llInfo, Format('FFmpeg H264 QSV: requested_bps=%d accepted_bps=%d BitrateLimit=%d; BRC=250KB',
+      if FCodec=vcHevc then
+        FLogger.Log(llInfo,Format('FFmpeg H265 QSV: requested_bps=%d accepted_bps=%d; BRC=250KB; BitrateLimit not applicable', [Requested,Accepted]))
+      else FLogger.Log(llInfo, Format('FFmpeg H264 QSV: requested_bps=%d accepted_bps=%d BitrateLimit=%d; BRC=250KB',
         [Requested, Accepted, Limit]));
     except
       { Diagnostics must not interrupt video encoding. }

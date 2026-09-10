@@ -81,15 +81,15 @@ void bgra(const AVFrame *f,uint8_t *dst,uint32_t stride) {
 
 extern "C" {
 LA_EXPORT uint32_t la_ffmpeg_decoder_abi(){return 1;}
-LA_EXPORT int la_ffmpeg_decoder_open(uint32_t w,uint32_t h,uint32_t gpu,void **out,char *err,uint32_t cap){
+LA_EXPORT int la_ffmpeg_decoder_open_codec(uint32_t codec,uint32_t w,uint32_t h,uint32_t gpu,void **out,char *err,uint32_t cap){
     if(out)*out=nullptr;
     return guarded(err,cap,[&]{
-        if(!out || !w || !h || w>8192 || h>8192 || gpu>1)throw std::runtime_error("Invalid decoder configuration");
+        if(!out || !w || !h || w>8192 || h>8192 || gpu>1 || codec>1)throw std::runtime_error("Invalid decoder configuration");
         la_ffmpeg_initialize_logging();
         if(avcodec_version()>>16!=62 || avutil_version()>>16!=60)throw std::runtime_error("Unsupported FFmpeg ABI");
         auto d=std::make_unique<Decoder>();d->width=w;d->height=h;d->hardware=gpu!=0;
-        const AVCodec *c=avcodec_find_decoder(AV_CODEC_ID_H264);
-        if(!c)throw std::runtime_error("FFmpeg H.264 decoder unavailable");
+        const AVCodec *c=avcodec_find_decoder(codec?AV_CODEC_ID_HEVC:AV_CODEC_ID_H264);
+        if(!c)throw std::runtime_error("Requested FFmpeg video decoder unavailable");
         d->codec=avcodec_alloc_context3(c);
         if(!d->codec || !d->packet)throw std::bad_alloc();
         d->codec->width=w;d->codec->height=h;d->codec->pkt_timebase={1,1000};
@@ -101,7 +101,7 @@ LA_EXPORT int la_ffmpeg_decoder_open(uint32_t w,uint32_t h,uint32_t gpu,void **o
             bool available=false;
             for(int i=0;;++i){const auto hw=avcodec_get_hw_config(c,i);if(!hw)break;
                 if(hw->pix_fmt==AV_PIX_FMT_D3D11 && (hw->methods&AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX))available=true;}
-            if(!available)throw std::runtime_error("This FFmpeg library lacks H.264 D3D11VA hardware decoding");
+            if(!available)throw std::runtime_error("This FFmpeg library lacks the requested D3D11VA hardware decoder");
             checked(av_hwdevice_ctx_create(&d->device,AV_HWDEVICE_TYPE_D3D11VA,nullptr,nullptr,0),"Create D3D11VA device");
             auto dc=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)d->device->data)->hwctx;
             ID3D10Multithread *guard=nullptr;
@@ -113,9 +113,21 @@ LA_EXPORT int la_ffmpeg_decoder_open(uint32_t w,uint32_t h,uint32_t gpu,void **o
             d->codec->get_format=choose_gpu;
             d->codec->extra_hw_frames=12; // Bounded presenter/mirror retention.
         }
-        checked(avcodec_open2(d->codec,c,nullptr),"Open H.264 decoder");
+        checked(avcodec_open2(d->codec,c,nullptr),"Open video decoder");
         *out=d.release();return 0;
     });
+}
+LA_EXPORT int la_ffmpeg_decoder_open(uint32_t w,uint32_t h,uint32_t gpu,void **out,char *err,uint32_t cap){
+    return la_ffmpeg_decoder_open_codec(0,w,h,gpu,out,err,cap);
+}
+LA_EXPORT uint32_t la_ffmpeg_probe_hevc(char *error,uint32_t cap){
+    if(error && cap)error[0]=0;
+    uint32_t bits=0;void *handle=nullptr;char detail[512]={};
+    if(la_ffmpeg_open_codec(1,nullptr,640,360,30,1,2000000,&handle,detail,sizeof(detail))==0){bits|=1;la_ffmpeg_close(handle);}
+    else if(error && cap)snprintf(error,cap,"HEVC encoder: %s",detail);
+    if(la_ffmpeg_decoder_open_codec(1,640,360,1,&handle,detail,sizeof(detail))==0){bits|=2;la_ffmpeg_decoder_close(handle);}
+    if(la_ffmpeg_decoder_open_codec(1,640,360,0,&handle,detail,sizeof(detail))==0){bits|=4;la_ffmpeg_decoder_close(handle);}
+    return bits;
 }
 LA_EXPORT void la_ffmpeg_decoder_close(void *h){delete static_cast<Decoder*>(h);}
 LA_EXPORT const char *la_ffmpeg_decoder_error(void *h){return h?static_cast<Decoder*>(h)->error:"Missing decoder";}

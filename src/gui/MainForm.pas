@@ -605,6 +605,7 @@ type
     procedure StartLocalCaptureTest;
     procedure StartVideoReceive;
     procedure StartVideoSend;
+    function SessionVideoCodec: TVideoCodec;
     procedure StopVideoSession(AGraceful: Boolean);
     procedure UpdateButtons;
   protected
@@ -851,6 +852,7 @@ var
   InputSender: IWindowsInputSender;
   LibraryName: string;
   LocalName: UTF8String;
+  HevcCapabilities: Cardinal;
   DeviceCredential: IMsQuicCredentialSource;
   PlatformCompatibility: TWindowsCompatibility;
   HardwareEncoderCount: DWORD;
@@ -1095,8 +1097,14 @@ begin
     if LocalName = '' then
       LocalName := 'LetsAssist-Windows';
     FLocalName := LocalName;
+    HevcCapabilities:=0;
+    if SameText(GetEnvironmentVariable('LETSASSIST_VIDEO_CODEC'),'hevc') and
+      SameText(GetEnvironmentVariable('LETSASSIST_VIDEO_BACKEND'),'ffmpeg-qsv') and
+      SameText(GetEnvironmentVariable('LETSASSIST_VIDEO_DECODER'),'ffmpeg') then
+      HevcCapabilities:=ProbeFFmpegHevc(Self);
     FSession := TSessionController.Create(FTransport, Self, LocalName,
-      FCrypto, FTransport, FInputInjector, FTransport);
+      FCrypto, FTransport, FInputInjector, FTransport,
+      (HevcCapabilities and 1)<>0,(HevcCapabilities and 6)<>0);
     FSession.SetObserver(Self);
     FEmergencyHotkeyRegistered := RegisterHotKey(Handle,
       EMERGENCY_HOTKEY_ID, EMERGENCY_HOTKEY_MODIFIERS,
@@ -2375,7 +2383,7 @@ begin
     FVideoDecoderNameLogged := '';
     FVideoDecoder := FVideoAsyncDecoder;
     FVideoReceivePipeline := TSessionVideoReceivePipeline.Create(
-      FVideoDecoder, FRemoteFrameSink);
+      FVideoDecoder, FRemoteFrameSink, SessionVideoCodec);
     FVideoRecoveryController := TVideoRecoveryController.Create(
       VIDEO_RECOVERY_STALL_TIMEOUT_MS, VIDEO_RECOVERY_COOLDOWN_MS,
       VIDEO_RECOVERY_MAXIMUM_CONSECUTIVE_REQUESTS);
@@ -2426,6 +2434,14 @@ begin
   end;
 end;
 
+function TLetsAssistMainForm.SessionVideoCodec: TVideoCodec;
+begin
+  case FSession.NegotiatedVideoCodec of
+    nvcH264: Result:=vcH264;
+    nvcHevc: Result:=vcHevc;
+  else raise EVideoEncoder.Create('No common video codec');end;
+end;
+
 procedure TLetsAssistMainForm.StartVideoSend;
 var
   Profile: TVideoProfileConfiguration;
@@ -2446,7 +2462,14 @@ begin
     FVideoFramerObject := TVideoPacketFramer.Create(FVideoWireSink);
     FVideoFramer := FVideoFramerObject;
     FVideoConfigurationSink := FVideoFramerObject;
-    if SameText(GetEnvironmentVariable('LETSASSIST_VIDEO_BACKEND'), 'ffmpeg-qsv') then
+    if SessionVideoCodec=vcHevc then
+    begin
+      Log(llInfo,'Experimental HEVC selected; FFmpeg QSV GPU/memory input, no H.264 MFT fallback within HEVC stream');
+      FVideoFallbackEncoder:=TFallbackVideoEncoder.Create(
+        TFFmpegH264Encoder.Create('',Self,True,vcHevc),
+        TFFmpegH264Encoder.Create('',Self,False,vcHevc));
+    end
+    else if SameText(GetEnvironmentVariable('LETSASSIST_VIDEO_BACKEND'), 'ffmpeg-qsv') then
     begin
       Log(llInfo, 'Experimental FFmpeg H264 QSV selected; current codec remains available as fallback');
       FVideoFallbackEncoder := TFallbackVideoEncoder.Create(
@@ -2470,7 +2493,7 @@ begin
     FVideoEncodingPipeline := TAdaptiveVideoEncodingPipeline.Create(
       FVideoEncoder, FVideoConfigurationSink, FVideoFramer,
       Profile.FramesPerSecond, InitialBitrate,
-      Profile.MaxWidth, Profile.MaxHeight, TWindowsD3D11FrameScaler.Create);
+      Profile.MaxWidth, Profile.MaxHeight, TWindowsD3D11FrameScaler.Create, SessionVideoCodec);
     FVideoResolutionController := TVideoResolutionAdaptationController.Create(
       Profile.MaxWidth, Profile.MaxHeight,
       Profile.TargetBitrateBitsPerSecond);
@@ -4708,11 +4731,12 @@ begin
       end;
       if RateStatisticsValid then
         Log(llInfo, Format('Video rate: capture %d.%d FPS, encoded ' +
-          '%d.%d FPS, H.264 payload %d kbit/s, capture session %s',
+          '%d.%d FPS, %s payload %d kbit/s, capture session %s',
           [RateStatistics.InputFramesPerSecondTenths div 10,
           RateStatistics.InputFramesPerSecondTenths mod 10,
           RateStatistics.OutputFramesPerSecondTenths div 10,
           RateStatistics.OutputFramesPerSecondTenths mod 10,
+          NegotiatedVideoCodecName(FSession.NegotiatedVideoCodec),
           RateStatistics.PayloadBitrateBitsPerSecond div 1000,
           WindowsDisplaySessionKindName]));
       FVideoRateSnapshot := RateSnapshot;

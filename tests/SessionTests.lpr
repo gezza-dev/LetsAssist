@@ -587,6 +587,40 @@ begin
   finally Logger.Free; Crypto.Free; end;
 end;
 
+procedure TestHevcRoleNegotiation;
+const Password='a1b2c3d4';
+var Crypto: TOpaqueCryptoLibrary; Logger: TNullLogger;
+    ServerTransport,ClientTransport: TMockTransport;
+    ServerVideo,ClientVideo: TMockVideoTransport;
+    ServerSession,ClientSession: TSessionController;
+    CaseIndex: Integer; Expected: TNegotiatedVideoCodec;
+begin
+  Crypto:=TOpaqueCryptoLibrary.Create(CryptoLibraryName);Logger:=TNullLogger.Create;
+  try
+    for CaseIndex:=0 to 3 do begin
+      ServerTransport:=TMockTransport.Create;ClientTransport:=TMockTransport.Create;
+      ServerVideo:=TMockVideoTransport.Create;ClientVideo:=TMockVideoTransport.Create;
+      ServerTransport.SetPeer(ClientTransport);ClientTransport.SetPeer(ServerTransport);
+      { Case 0: correct roles. 1/2: old or unavailable sender/viewer.
+        Case 3: HEVC available exclusively in the wrong roles. }
+      ServerSession:=TSessionController.Create(ServerTransport,Logger,'receiver',Crypto,
+        ServerVideo,nil,ServerTransport,CaseIndex in [0,2],CaseIndex=3);
+      ClientSession:=TSessionController.Create(ClientTransport,Logger,'assistant',Crypto,
+        ClientVideo,nil,ClientTransport,CaseIndex=3,CaseIndex in [0,1]);
+      try
+        ConnectPair(ServerSession,ClientSession,ServerTransport,ClientTransport,Password,Password);
+        ServerSession.GrantConsent;
+        if CaseIndex=0 then Expected:=nvcHevc else Expected:=nvcH264;
+        Check((ServerSession.NegotiatedVideoCodec=Expected) and
+          (ClientSession.NegotiatedVideoCodec=Expected),'Role-aware HEVC negotiation failed');
+      finally
+        ClientSession.Free;ServerSession.Free;
+        ClientTransport.Free;ServerTransport.Free;ClientVideo.Free;ServerVideo.Free;
+      end;
+    end;
+  finally Logger.Free;Crypto.Free;end;
+end;
+
 procedure TestAuthenticatedNegotiationAndHeartbeat;
 const
   TEMPORARY_PASSWORD = 'a1b2c3d4';
@@ -1271,6 +1305,7 @@ begin
     TestAuthenticationThrottle;
     WriteLn('LetsAssist authentication throttle tests: OK');
     TestAuthenticatedNegotiationAndHeartbeat;
+    TestHevcRoleNegotiation;
     TestPrematureHeartbeatsRejected;
     TestConsentDenied;
     TestWrongTemporaryPassword;

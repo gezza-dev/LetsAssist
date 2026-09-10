@@ -30,15 +30,21 @@ type
   TPackets = class(TInterfacedObject, IEncodedVideoPacketSink)
     Decoder: IVideoDecoder;
     Frames: IDecodedVideoFrameSink;
-    Count, Keys: Integer;
+    Count, Keys, RequestedKeyIndex: Integer;
     Expected: array of QWord;
     Recovery, First: TEncodedVideoPacket;
     procedure ConsumePacket(const P: TEncodedVideoPacket);
   end;
+function TestCodec: TVideoCodec;
+begin if Pos('--hevc',ParamStr(1))=1 then Result:=vcHevc else Result:=vcH264;end;
+function ExpectedLimit: Cardinal;
+begin if TestCodec=vcHevc then Result:=0 else Result:=32;end;
+function TestConfiguration(W,H,Fps,Rate: Cardinal): TVideoEncoderConfiguration;
+begin Result:=DefaultH264EncoderConfiguration(W,H,Fps,Rate);Result.Codec:=TestCodec;end;
 function NewDecoder: IVideoDecoder;
 begin
-  if (ParamStr(1)='--decode-gpu') or (ParamStr(1)='--decode-software') then
-    Result:=TFFmpegH264Decoder.Create('',nil,nil,ParamStr(1)='--decode-gpu',False)
+  if (TestCodec=vcHevc) or (ParamStr(1)='--decode-gpu') or (ParamStr(1)='--decode-software') then
+    Result:=TFFmpegH264Decoder.Create('',nil,nil,(ParamStr(1)='--decode-gpu') or (ParamStr(1)='--hevc-gpu'),False)
   else Result:=TWindowsMediaFoundationH264Decoder.Create(False);
 end;
 procedure Require(B: Boolean; const S: string);
@@ -98,16 +104,31 @@ begin
   Inc(Count);
 end;
 procedure TPackets.ConsumePacket(const P: TEncodedVideoPacket);
-var Info: TH264BitstreamInfo;
+var Info: TH264BitstreamInfo; I, N: Integer; VPS, SPS, PPS, IDR, AnnexB: Boolean;
 begin
   if (vpfEndOfStream in P.Flags) and (Length(P.Data)=0) then Exit;
   Require(Count<Length(Expected),'Extra packet');
   Require(P.TimestampMilliseconds=Expected[Count],'Input/packet timestamp mismatch');
-  Require(AnalyzeH264Bitstream(P.Data,Info) and (Info.Format=hbfAnnexB),'AnnexB');
-  if Count=0 then Require(Info.HasSequenceParameterSet and Info.HasPictureParameterSet and Info.HasIdr,'Initial SPS/PPS/IDR');
+  Require(P.Codec=TestCodec,'Packet codec');
+  if P.Codec=vcHevc then begin
+    VPS:=False;SPS:=False;PPS:=False;IDR:=False;AnnexB:=False;
+    for I:=0 to Length(P.Data)-5 do
+      if (P.Data[I]=0) and (P.Data[I+1]=0) and (P.Data[I+2]=1) then begin
+        AnnexB:=True;N:=(P.Data[I+3] shr 1) and 63;
+        case N of 32:VPS:=True;33:SPS:=True;34:PPS:=True;19,20:IDR:=True;end;
+      end;
+    Require(AnnexB,'HEVC Annex B');
+    if Count=0 then Require(VPS and SPS and PPS and IDR,'Initial HEVC VPS/SPS/PPS/IDR');
+  end else begin
+    Require(AnalyzeH264Bitstream(P.Data,Info) and (Info.Format=hbfAnnexB),'AnnexB');
+    IDR:=Info.HasIdr;
+    if Count=0 then Require(Info.HasSequenceParameterSet and Info.HasPictureParameterSet and IDR,'Initial SPS/PPS/IDR');
+  end;
   if Count=0 then begin First:=P;First.Data:=Copy(P.Data);end;
+  if Count=RequestedKeyIndex then Require(IDR and (vpfKeyFrame in P.Flags),'Requested IDR must be immediate');
   if vpfKeyFrame in P.Flags then begin
-    Require(Info.HasIdr,'Key flag without IDR');
+    Require(IDR,'Key flag without IDR');
+    WriteLn('IDR packet index=',Count,' codec=',Ord(P.Codec));
     Inc(Keys);
     if Count=45 then Recovery:=P;
   end;
@@ -123,12 +144,12 @@ var E: TFFmpegH264Encoder; Encoder: IVideoEncoder; D: IVideoDecoder;
     Guard: ID3D10Multithread; Resource, Destination: ID3D11Resource; Uploaded: ID3D11Texture2D; Stats: TFFmpegInputStatistics;
     Initial: record Data: Pointer; Pitch, SlicePitch: Cardinal; end; Source: TBytes; Logger: TConsoleLogger;
 begin
-  Logger:=TConsoleLogger.Create; E:=TFFmpegH264Encoder.Create('',Logger,Direct); Encoder:=E;
+  Logger:=TConsoleLogger.Create; E:=TFFmpegH264Encoder.Create('',Logger,Direct,TestCodec); Encoder:=E;
   D:=NewDecoder;
-  C:=DefaultH264EncoderConfiguration(W,H,30,2000000);
+  C:=TestConfiguration(W,H,30,2000000);
   Encoder.Configure(C);D.Configure(C);
   FS:=TFrames.Create;FS.CheckColors:=True;FS.ExpectedWidth:=W;FS.ExpectedHeight:=H;FrameSink:=FS;
-  PS:=TPackets.Create;Sink:=PS;PS.Decoder:=D;PS.Frames:=FrameSink;
+  PS:=TPackets.Create;Sink:=PS;PS.Decoder:=D;PS.Frames:=FrameSink;PS.RequestedKeyIndex:=45;
   SetLength(PS.Expected,90);
   for I:=0 to 89 do PS.Expected[I]:=1000+I*33+I div 3;
   F:=Default(TCaptureFrame);F.Width:=W;F.Height:=H;F.Stride:=W*4+32;
@@ -183,7 +204,7 @@ begin
     Encoder.EncodeFrame(F,Sink);
     if I in [0,30,60] then begin
       E.NativeState(Requested,Accepted,Limit);
-      Require((Requested=Accepted) and (Limit=32),'Native bitrate acceptance');
+      Require((Requested=Accepted) and (Limit=ExpectedLimit),'Native bitrate acceptance');
       WriteLn('Native ',W,' frame=',I,' requested=',Requested,' accepted=',Accepted,' limit=',Limit);
     end;
   end;
@@ -205,10 +226,10 @@ begin
     ' bridge_prepare_us=',Stats.BridgePrepareUs div 90,' codec_send_us=',Stats.CodecSendUs div 90,
     ' codec_receive_us=',Stats.CodecReceiveUs div 90);
   WriteLn('Counts packets=',PS.Count,' frames=',FS.Count,' keys=',PS.Keys);
-  Require((PS.Count=90) and (FS.Count=90) and (PS.Keys=2),'Frame/key accounting');
+  Require((PS.Count=90) and (FS.Count=90) and ((PS.Keys=2) or ((TestCodec=vcHevc) and (PS.Keys=3))),'Frame/key accounting');
   Require(FS.Last=PS.Expected[89],'Decoded last timestamp');
   Require(Length(PS.Recovery.Data)>0,'Requested IDR was not immediate');
-  if ParamStr(1)='--decode-gpu' then Require(Pos('D3D11VA GPU',D.DecoderName)>0,'Hardware decode required');
+  if (ParamStr(1)='--decode-gpu') or (ParamStr(1)='--hevc-gpu') then Require(Pos('D3D11VA GPU',D.DecoderName)>0,'Hardware decode required');
   D.Reset;PS.Decoder:=nil;D:=nil;
   if Assigned(FS.Retained.Surface) then begin
     PresentRetainedSurface(FS.Retained);
@@ -222,7 +243,7 @@ begin
   Encoder.Reset;Require(not Encoder.IsConfigured,'Reset state');
   Encoder.Configure(C);
   if not Direct then begin E.NativeState(Requested,Accepted,Limit);
-    Require(Limit=32,'Reopen');end;
+    Require(Limit=ExpectedLimit,'Reopen');end;
   Failed:=False;
   F.Surface:=nil;F.Pixels:=Source;F.Stride:=1;
   try Encoder.EncodeFrame(F,Sink);except on EVideoEncoder do Failed:=True;end;
@@ -237,7 +258,7 @@ var D: IVideoDecoder; E: IVideoEncoder; F: TCaptureFrame;
     PS: TPackets; Packets: IEncodedVideoPacketSink; P: TEncodedVideoPacket;
     I: Integer; RecoveryRequired: Boolean;
 begin
-  C:=DefaultH264EncoderConfiguration(640,360,30,1000000);
+  C:=TestConfiguration(640,360,30,1000000);
   { Real MFT software bitstream -> missing FFmpeg DLL -> MFT compatibility. }
   D:=TFFmpegH264Decoder.Create(ExtractFilePath(ParamStr(0))+'missing-decoder.dll',nil,
     TWindowsMediaFoundationH264Decoder.Create(False));D.Configure(C);
@@ -279,12 +300,44 @@ begin
   D:=nil;PS.Decoder:=nil;PS.Frames:=nil;E:=nil;Packets:=nil;Sink:=nil;
   WriteLn('PASS missing decoder DLL, MFT encoder interoperability, malformed packet and software recovery');
 end;
+procedure HevcDecoderRecovery;
+var E: IVideoEncoder; D,Compatibility: IVideoDecoder; C: TVideoEncoderConfiguration;
+    F: TCaptureFrame; P: TEncodedVideoPacket; FS: TFrames;
+    Frames: IDecodedVideoFrameSink; PS: TPackets; Packets: IEncodedVideoPacketSink;
+    Rejected: Boolean;
+begin
+  C:=TestConfiguration(640,360,30,2000000);
+  E:=TFFmpegH264Encoder.Create('',nil,False,vcHevc);E.Configure(C);
+  FS:=TFrames.Create;Frames:=FS;PS:=TPackets.Create;Packets:=PS;
+  PS.Frames:=Frames;PS.Decoder:=NewDecoder;PS.Decoder.Configure(C);
+  SetLength(PS.Expected,1);PS.Expected[0]:=1000;
+  F:=Default(TCaptureFrame);F.Width:=640;F.Height:=360;F.Stride:=2560;
+  SetLength(F.Pixels,F.Stride*F.Height);FillChar(F.Pixels[0],Length(F.Pixels),90);
+  F.TimestampMilliseconds:=1000;E.EncodeFrame(F,Packets);E.Drain(Packets);
+  Compatibility:=TWindowsMediaFoundationH264Decoder.Create(False);
+  D:=TFFmpegH264Decoder.Create(ExtractFilePath(ParamStr(0))+'missing-decoder.dll',nil,Compatibility);
+  D.Configure(C);Rejected:=False;
+  try D.DecodePacket(PS.First,Frames);except on EVideoDecoder do Rejected:=True;end;
+  Require(Rejected and not Compatibility.IsConfigured,'HEVC must not fall back to H264 MFT');
+  D:=TFFmpegH264Decoder.Create('',nil,Compatibility);D.Configure(C);FS.Count:=0;
+  D.DecodePacket(PS.First,Frames);
+  P:=Default(TEncodedVideoPacket);P.Codec:=vcHevc;P.TimestampMilliseconds:=2000;
+  P.Data:=TBytes.Create(0,0,0,1,$26,1);
+  Rejected:=False;
+  try D.DecodePacket(P,Frames);except on EVideoDecoderRecoveryNeeded do Rejected:=True;end;
+  Require(Rejected,'HEVC corrupt packet must request a new reference chain');
+  P:=PS.First;P.TimestampMilliseconds:=3000;D.DecodePacket(P,Frames);D.Drain(Frames);
+  Require((FS.Count=2) and (Pos('H.265 software',D.DecoderName)>0) and
+    not Compatibility.IsConfigured,'HEVC software IDR recovery');
+  D:=nil;PS.Decoder:=nil;PS.Frames:=nil;Packets:=nil;Frames:=nil;E:=nil;
+  WriteLn('PASS HEVC corrupt packet -> software IDR recovery; missing DLL never selects H264 MFT');
+end;
 procedure MissingLibraryFallback;
 var E: IVideoEncoder; F: TCaptureFrame; C: TVideoEncoderConfiguration;
     PS: TPackets; Sink: IEncodedVideoPacketSink; FS: TFrames;
     FrameSink: IDecodedVideoFrameSink; Fallback: TFallbackVideoEncoder; I: Integer;
 begin
-  C:=DefaultH264EncoderConfiguration(640,360,30,1000000);
+  C:=TestConfiguration(640,360,30,1000000);
   Fallback:=TFallbackVideoEncoder.Create(TFFmpegH264Encoder.Create(
     ExtractFilePath(ParamStr(0))+'missing-ffmpeg.dll'),TWindowsMediaFoundationH264Encoder.Create);
   E:=Fallback;E.Configure(C);
@@ -345,7 +398,7 @@ var E: TFFmpegH264Encoder; Encoder: IVideoEncoder; F: TCaptureFrame;
     Initial: record Data: Pointer; Pitch, SlicePitch: Cardinal; end;
     Logger: TConsoleLogger; C: TVideoEncoderConfiguration; InvalidRejected: Boolean;
 begin
-  Logger:=TConsoleLogger.Create;E:=TFFmpegH264Encoder.Create('',Logger,Direct);Encoder:=E;
+  Logger:=TConsoleLogger.Create;E:=TFFmpegH264Encoder.Create('',Logger,Direct,TestCodec);Encoder:=E;
   F:=Default(TCaptureFrame);F.Width:=640;F.Height:=360;F.Stride:=2560;
   SetLength(F.Pixels,F.Stride*F.Height);FillChar(F.Pixels[0],Length(F.Pixels),100);
   if GPU then begin
@@ -362,10 +415,10 @@ begin
     Require(Surface.Device.CreateTexture2D(Desc,@Initial,Surface.Texture)>=0,'Timestamp texture');
     F.Pixels:=nil;
   end;
-  C:=DefaultH264EncoderConfiguration(640,360,30,2000000);
+  C:=TestConfiguration(640,360,30,2000000);
   for Cycle:=1 to 2 do begin
     Encoder.Configure(C);FS:=TFrames.Create;Frames:=FS;
-    PS:=TPackets.Create;Sink:=PS;PS.Frames:=Frames;
+    PS:=TPackets.Create;Sink:=PS;PS.Frames:=Frames;PS.RequestedKeyIndex:=6;
     PS.Decoder:=NewDecoder;PS.Decoder.Configure(C);
     SetLength(PS.Expected,Length(Expected));for I:=0 to High(Expected) do PS.Expected[I]:=Expected[I];
     for I:=0 to High(Raw) do begin
@@ -382,8 +435,8 @@ begin
     end;
     Encoder.Drain(Sink);PS.Decoder.Drain(Frames);
     E.NativeState(Requested,Accepted,Limit);
-    Require((Requested=3000000) and (Accepted=Requested) and (Limit=32),'Timestamp test bitrate lost');
-    Require((PS.Count=12) and (FS.Count=12) and (PS.Keys=2),'Timestamp frame/key accounting');
+    Require((Requested=3000000) and (Accepted=Requested) and (Limit=ExpectedLimit),'Timestamp test bitrate lost');
+    Require((PS.Count=12) and (FS.Count=12) and ((PS.Keys=2) or ((TestCodec=vcHevc) and (PS.Keys=3))),Format('Timestamp frame/key accounting: packets=%d frames=%d keys=%d',[PS.Count,FS.Count,PS.Keys]));
     Require(E.InputStatistics.Frames=12,'Timestamp adjustment inserted frames');
     Require(E.InputStatistics.TimestampAdjustments=5,'Timestamp correction count/reset');
     Require((E.InputStatistics.LastCaptureTimestamp=Raw[11]) and
@@ -413,10 +466,10 @@ var Primary, Compatibility: TFFmpegH264Encoder; Combined: TFallbackVideoEncoder;
   end;
 begin
   Logger:=TConsoleLogger.Create;
-  Primary:=TFFmpegH264Encoder.Create('',Logger,True);
-  Compatibility:=TFFmpegH264Encoder.Create('',Logger);
+  Primary:=TFFmpegH264Encoder.Create('',Logger,True,TestCodec);
+  Compatibility:=TFFmpegH264Encoder.Create('',Logger,False,TestCodec);
   Combined:=TFallbackVideoEncoder.Create(Primary,Compatibility);E:=Combined;
-  C:=DefaultH264EncoderConfiguration(640,360,30,2000000);E.Configure(C);
+  C:=TestConfiguration(640,360,30,2000000);E.Configure(C);
   FS:=TFrames.Create;Frames:=FS;
   PS:=TPackets.Create;Sink:=PS;PS.Frames:=Frames;
   PS.Decoder:=NewDecoder;PS.Decoder.Configure(C);
@@ -440,7 +493,7 @@ begin
   Require((Compatibility.InputStatistics.GpuFrames=6) and
     (Compatibility.InputStatistics.ReadbackBytes=640*360*3 div 2*6),'Compatibility NV12 accounting');
   Compatibility.NativeState(Requested,Accepted,Limit);
-  Require((Requested=1000000) and (Accepted=Requested) and (Limit=32),'Fallback lost adaptive bitrate');
+  Require((Requested=1000000) and (Accepted=Requested) and (Limit=ExpectedLimit),'Fallback lost adaptive bitrate');
   Require((PS.Count=12) and (FS.Count=12) and (PS.Keys=2),'Fallback continuity/IDR');
   E.Reset;PS.Decoder:=nil;PS.Frames:=nil;Sink:=nil;Frames:=nil;E:=nil;Logger.Free;
   WriteLn('PASS device change falls back to NV12 readback with current bitrate and fresh IDR');
@@ -454,7 +507,7 @@ var Worker: TLatestFrameVideoEncoder; E: IVideoEncoder;
     Feature: TD3DFeatureLevel; Guard: ID3D10Multithread;
     Initial: record Data: Pointer; Pitch, SlicePitch: Cardinal; end;
 begin
-  Worker:=TLatestFrameVideoEncoder.Create(TFFmpegH264Encoder.Create('',nil,True));
+  Worker:=TLatestFrameVideoEncoder.Create(TFFmpegH264Encoder.Create('',nil,True,TestCodec));
   E:=Worker;
   Collector:=TCountPackets.Create;Sink:=Collector;
   F:=Default(TCaptureFrame);F.Width:=640;F.Height:=360;F.Stride:=2560;
@@ -472,7 +525,7 @@ begin
   Require(Surface.Device.CreateTexture2D(Desc,@Initial,Surface.Texture)>=0,'Worker GPU texture');
   F.Pixels:=nil;
   for Cycle:=1 to 3 do begin
-    E.Configure(DefaultH264EncoderConfiguration(640,360,30,2000000));
+    E.Configure(TestConfiguration(640,360,30,2000000));
     for I:=0 to 3 do begin
       F.TimestampMilliseconds:=1000+I*40;
       E.EncodeFrame(F,Sink);
@@ -496,6 +549,14 @@ begin
 end;
 begin
   try
+    if TestCodec=vcHevc then begin
+      HevcDecoderRecovery;
+      Require((ProbeFFmpegHevc(nil) and 7)=7,'Local HEVC initialization probe');
+      TimestampSequence(True,True);
+      RunCase(1920,1080,True,False,True);RunCase(3840,2160,True,False,True);RunCase(1918,1078,True,False,True);
+      RunCase(640,360,False,False,False);DeviceChangeFallback;WorkerLifecycle;
+      WriteLn('HEVC codec integration tests passed: ',ParamStr(1));Halt(0);
+    end;
     if (ParamStr(1)='--decode-gpu') or (ParamStr(1)='--decode-software') then begin
       TimestampSequence(True,True);
       RunCase(1920,1080,True,False,True);RunCase(3840,2160,True,False,True);RunCase(1918,1078,True,False,True);

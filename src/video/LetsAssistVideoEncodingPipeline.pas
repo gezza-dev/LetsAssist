@@ -420,6 +420,7 @@ type
     FRequestedMaximumHeight: Cardinal;
     FRequestedMaximumWidth: Cardinal;
     FFrameScaler: IVideoFrameScaler;
+    FCodec: TVideoCodec;
     FOutput: IEncodedVideoPacketSink;
     FStatistics: TVideoEncodingStatistics;
     FTargetBitrateBitsPerSecond: Cardinal;
@@ -430,7 +431,8 @@ type
       const AConfigurationOutput: IVideoEncoderConfigurationSink;
       const AOutput: IEncodedVideoPacketSink; AFramesPerSecond,
       ATargetBitrateBitsPerSecond: Cardinal; AMaximumWidth: Cardinal = 1280;
-      AMaximumHeight: Cardinal = 720; const AFrameScaler: IVideoFrameScaler = nil);
+      AMaximumHeight: Cardinal = 720; const AFrameScaler: IVideoFrameScaler = nil;
+      ACodec: TVideoCodec = vcH264);
     destructor Destroy; override;
     procedure ConsumeFrame(const AFrame: TCaptureFrame);
     procedure ConsumePacket(const APacket: TEncodedVideoPacket);
@@ -1996,7 +1998,7 @@ constructor TAdaptiveVideoEncodingPipeline.Create(
   const AConfigurationOutput: IVideoEncoderConfigurationSink;
   const AOutput: IEncodedVideoPacketSink; AFramesPerSecond,
   ATargetBitrateBitsPerSecond: Cardinal; AMaximumWidth: Cardinal;
-  AMaximumHeight: Cardinal; const AFrameScaler: IVideoFrameScaler);
+  AMaximumHeight: Cardinal; const AFrameScaler: IVideoFrameScaler; ACodec: TVideoCodec);
 begin
   inherited Create;
   if not Assigned(AEncoder) then
@@ -2029,6 +2031,7 @@ begin
   FRequestedMaximumWidth := AMaximumWidth;
   FRequestedMaximumHeight := AMaximumHeight;
   FFrameScaler := AFrameScaler;
+  FCodec:=ACodec;
 end;
 
 destructor TAdaptiveVideoEncodingPipeline.Destroy;
@@ -2144,6 +2147,7 @@ begin
         Configuration := DefaultH264EncoderConfiguration(AFrame.Width,
           AFrame.Height, FFramesPerSecond, FTargetBitrateBitsPerSecond);
       try
+        Configuration.Codec:=FCodec;
         FEncoder.Configure(Configuration);
         FConfigurationOutput.SendConfiguration(Configuration);
         EnterCriticalSection(FLock);

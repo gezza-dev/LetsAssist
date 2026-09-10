@@ -26,6 +26,7 @@ type
     ILetsAssistVideoTransportObserver)
   private
     FDecoder: IVideoDecoder;
+    FCodec: TVideoCodec;
     FErrorDetail: string;
     FFrameSink: IDecodedVideoFrameSink;
     FLock: TRTLCriticalSection;
@@ -36,7 +37,7 @@ type
     procedure ProcessMessage(var AMessage: TVideoWireMessage);
   public
     constructor Create(const ADecoder: IVideoDecoder;
-      const AFrameSink: IDecodedVideoFrameSink);
+      const AFrameSink: IDecodedVideoFrameSink; ACodec: TVideoCodec = vcH264);
     destructor Destroy; override;
     procedure VideoTransportDataReceived(const AData: TBytes);
     procedure VideoTransportClosed;
@@ -87,7 +88,7 @@ begin
 end;
 
 constructor TSessionVideoReceivePipeline.Create(const ADecoder: IVideoDecoder;
-  const AFrameSink: IDecodedVideoFrameSink);
+  const AFrameSink: IDecodedVideoFrameSink; ACodec: TVideoCodec);
 begin
   inherited Create;
   if not Assigned(ADecoder) then
@@ -96,6 +97,7 @@ begin
     raise EArgumentNilException.Create('Decoded frame sink is required');
   FDecoder := ADecoder;
   FFrameSink := AFrameSink;
+  FCodec:=ACodec;
   InitCriticalSection(FLock);
   FParser := TVideoStreamParser.Create;
   FValidator := TVideoStreamStateValidator.Create;
@@ -124,6 +126,7 @@ var
   Configuration: TVideoEncoderConfiguration;
   Packet: TEncodedVideoPacket;
 begin
+  if AMessage.Codec<>FCodec then raise EVideoWireProtocol.Create('Video codec differs from the negotiated codec');
   FValidator.Accept(AMessage);
   case AMessage.MessageType of
     vwmtConfiguration:
