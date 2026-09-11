@@ -242,6 +242,9 @@ var
   RecentField: TCenteredComboField;
   ComboRect: TRect;
   ComboOrigin: TPoint;
+  ComboInfo: TComboBoxInfo;
+  InnerEditRect, TextRect: TRect;
+  TextOrigin: TPoint;
   NetworkCombo: TComboBox;
   MethodDescription: TLabel;
   NativeComboBounds: TRect;
@@ -294,6 +297,20 @@ begin
           (ComboRect.Right-ComboRect.Left=RecentField.ClientWidth) and
           (ComboRect.Bottom-ComboRect.Top=RecentField.ClientHeight),
           'Native combo must match all four frame edges');
+        FillChar(ComboInfo, SizeOf(ComboInfo), 0);
+        ComboInfo.cbSize := SizeOf(ComboInfo);
+        Check(GetComboBoxInfo(RecentField.Combo.Handle, @ComboInfo), 'Missing combo edit');
+        Check(GetWindowRect(ComboInfo.hwndItem, InnerEditRect), 'Missing edit bounds');
+        SendMessage(ComboInfo.hwndItem, EM_GETRECT, 0, LPARAM(@TextRect));
+        TextOrigin := Types.Point(0, 0);
+        Windows.ClientToScreen(ComboInfo.hwndItem, TextOrigin);
+        WriteLn(Format('Combo edit: top=%d height=%d text top=%d bottom=%d',
+          [InnerEditRect.Top-ComboRect.Top, InnerEditRect.Bottom-InnerEditRect.Top,
+           TextOrigin.Y+TextRect.Top-ComboRect.Top, TextOrigin.Y+TextRect.Bottom-ComboRect.Top]));
+        Check(Abs(InnerEditRect.Top+InnerEditRect.Bottom-ComboRect.Top-ComboRect.Bottom)<=1,
+          'Embedded edit is not vertically centered');
+        Check(Abs(2*TextOrigin.Y+TextRect.Top+TextRect.Bottom-ComboRect.Top-ComboRect.Bottom)<=2,
+          'Combo text area is not vertically centered');
         Check(SendMessage(RecentField.Combo.Handle, CB_GETITEMHEIGHT, 0, 0)>=Abs(RecentField.Combo.Font.Height),
           'Recent target dropdown rows clip the font');
       end;

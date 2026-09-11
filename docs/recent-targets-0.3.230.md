@@ -37,3 +37,11 @@ per-user recent-target history are preserved.
 
 FormLayoutTests checks the actual native window edges on a shown form at
 100%, 150%, 300%, and back to 100%, along with font scaling and typed text.
+
+## 0.3.232: vertically centered editable text
+
+The embedded Windows edit uses the actual font's text metrics for its height
+and is centered within the unchanged full-height combo. Font inheritance,
+dropdown arrow dimensions and history behavior are preserved. The layout suite
+checks both the embedded edit and its native text formatting rectangle at
+100%, 150%, 300% and back to 100%.

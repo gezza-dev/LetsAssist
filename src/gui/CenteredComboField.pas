@@ -92,6 +92,11 @@ procedure TCenteredComboField.UpdateComboLayout;
 {$IFDEF WINDOWS}
 var
   NativeBounds: TRect;
+  Info: TComboBoxInfo;
+  TextMetrics: TTextMetric;
+  DC: HDC;
+  PreviousFont: HGDIOBJ;
+  EditHeight: Integer;
   SelectionHeight, Delta: Integer;
 {$ENDIF}
 begin
@@ -116,6 +121,38 @@ begin
     end;
     {$ENDIF}
     FCombo.SetBounds(0, 0, ClientWidth, ClientHeight);
+    {$IFDEF WINDOWS}
+    if FCombo.HandleAllocated then
+    begin
+      { A tall selection item also stretches the embedded single-line EDIT,
+        whose text stays top-aligned. Keep that edit at one text line and
+        center it independently of the full-height combo and arrow button. }
+      FillChar(Info, SizeOf(Info), 0);
+      Info.cbSize := SizeOf(Info);
+      if GetComboBoxInfo(FCombo.Handle, @Info) and (Info.hwndItem <> 0) then
+      begin
+        DC := GetDC(Info.hwndItem);
+        if DC <> 0 then
+        try
+          PreviousFont := SelectObject(DC, SendMessage(Info.hwndItem, WM_GETFONT, 0, 0));
+          try
+            if GetTextMetrics(DC, TextMetrics) then
+            begin
+              EditHeight := TextMetrics.tmHeight;
+              SetWindowPos(Info.hwndItem, 0, Info.rcItem.Left,
+                (ClientHeight - EditHeight) div 2,
+                Info.rcItem.Right - Info.rcItem.Left, EditHeight,
+                SWP_NOZORDER or SWP_NOACTIVATE);
+            end;
+          finally
+            SelectObject(DC, PreviousFont);
+          end;
+        finally
+          ReleaseDC(Info.hwndItem, DC);
+        end;
+      end;
+    end;
+    {$ENDIF}
   finally
     FUpdatingLayout := False;
   end;
