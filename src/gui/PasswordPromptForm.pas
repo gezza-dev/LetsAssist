@@ -110,7 +110,8 @@ begin
   FConfirmButton.Width := 130;
   FConfirmButton.Height := 34;
   FConfirmButton.Font.Height := SHELL_BUTTON_FONT_HEIGHT;
-  FConfirmButton.Left := ClientWidth - 24 - FConfirmButton.Width;
+  FConfirmButton.Anchors := [akTop];
+  FConfirmButton.AnchorParallel(akRight, 0, FPasswordField);
   FConfirmButton.Top := ClientHeight - 24 - FConfirmButton.Height;
   FConfirmButton.Default := True;
   FConfirmButton.Enabled := False;
@@ -122,7 +123,8 @@ begin
   FCancelButton.Width := 130;
   FCancelButton.Height := 34;
   FCancelButton.Font.Height := SHELL_BUTTON_FONT_HEIGHT;
-  FCancelButton.Left := FConfirmButton.Left - 12 - FCancelButton.Width;
+  FCancelButton.Anchors := [akTop];
+  FCancelButton.AnchorToNeighbour(akRight, 12, FConfirmButton);
   FCancelButton.Top := FConfirmButton.Top;
   FCancelButton.Cancel := True;
   FCancelButton.OnClick := @CancelClicked;

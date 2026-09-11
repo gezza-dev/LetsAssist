@@ -64,3 +64,11 @@ layout updates. Text is centered within the editable area beside the dropdown
 button. The existing vertical centering, padding and outer size are preserved.
 The form suite passes; a local native character-position probe confirms the
 horizontal placement of a nine-digit ID at 100%, 150%, 300% and back to 100%.
+
+## 0.3.235: password dialog button alignment
+
+Connect is anchored to the right edge of the one-time password field. Cancel
+follows Connect with the existing 12-unit gap. Both buttons retain their
+130-by-34 design size and vertical position. The form suite passes; a local
+layout probe confirms alignment and unchanged scaled dimensions/gap at 100%,
+150% and 300%.
