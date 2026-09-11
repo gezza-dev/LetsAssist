@@ -148,6 +148,7 @@ var
   DC: HDC;
   PreviousFont: HGDIOBJ;
   EditHeight: Integer;
+  EditStyle: PtrInt;
   SelectionHeight, Delta: Integer;
 {$ENDIF}
 begin
@@ -182,6 +183,17 @@ begin
       Info.cbSize := SizeOf(Info);
       if GetComboBoxInfo(FCombo.Handle, @Info) and (Info.hwndItem <> 0) then
       begin
+        { The combo has no LCL Alignment property; center its native edit
+          without changing the dropdown list or replacing the editable field. }
+        EditStyle := GetWindowLongPtr(Info.hwndItem, GWL_STYLE);
+        if (EditStyle and (ES_CENTER or ES_RIGHT)) <> ES_CENTER then
+        begin
+          SetWindowLongPtr(Info.hwndItem, GWL_STYLE,
+            (EditStyle and not PtrInt(ES_CENTER or ES_RIGHT)) or ES_CENTER);
+          SetWindowPos(Info.hwndItem, 0, 0, 0, 0, 0,
+            SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_FRAMECHANGED);
+          Windows.InvalidateRect(Info.hwndItem, nil, True);
+        end;
         DC := GetDC(Info.hwndItem);
         if DC <> 0 then
         try

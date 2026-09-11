@@ -56,3 +56,11 @@ outer dimensions remain unchanged.
 FormLayoutTests now enables the common-controls visual styles used by the app.
 A pixel check reproduces the white bands before the fix and passes afterward
 at 100%, 150%, 300% and back to 100%, including focus and dropdown open/close.
+
+## 0.3.234: horizontally centered input
+
+The embedded edit now uses ES_CENTER, applied after native handle creation and
+layout updates. Text is centered within the editable area beside the dropdown
+button. The existing vertical centering, padding and outer size are preserved.
+The form suite passes; a local native character-position probe confirms the
+horizontal placement of a nine-digit ID at 100%, 150%, 300% and back to 100%.
