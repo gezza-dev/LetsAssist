@@ -1,4 +1,4 @@
-LetsAssist 0.3.228 - validated reference release
+LetsAssist 0.3.229 - AMD/NVIDIA hardware encoding
 
 Extract the ZIP into a separate folder on each computer and close older instances.
 Run LetsAssist.exe directly on BOTH peers. Without video environment overrides,
@@ -9,7 +9,7 @@ variables were previously configured.
 Automatic selection:
 - HEVC when the assisted peer passes encoder initialization and the assistant
   passes hardware or software decoder initialization; otherwise H.264.
-- H.264 encoding: QSV GPU input -> QSV memory input -> x264 -> MFT compatibility.
+- H.264 encoding: matching GPU encoder -> hardware memory input -> x264 -> MFT compatibility.
 - FFmpeg decoding: D3D11VA GPU -> software, with final MFT compatibility for H.264.
 - The actual selected codec and fallback events are recorded in the session logs.
 
@@ -40,8 +40,12 @@ For the physical test, run automatic mode on both peers, then check LAN/mobile,
 movement and long pauses. Test one peer in H.264/x264 mode for compatibility.
 After Disconnect, allow log cleanup to finish. Progressing diagnostic transfers
 can now run for up to 120 seconds; five seconds without progress ends the wait.
-Keep the validated 0.3.224 package and previous 0.3.225/226 packages for rollback.
+Keep the validated 0.3.228 package for rollback.
 
-HEVC now uses low_power=-1 (automatic); logs report the runtime VDENC choice.
+Intel HEVC QSV uses low_power=-1; its logs report the runtime VDENC choice.
 The separate portable EXE embeds only the application and eight runtime DLLs.
 Matching sources and licenses remain in this full release package.
+
+AMD AMF and NVIDIA NVENC are now included alongside Intel QSV for H.264/HEVC.
+Automatic GPU input follows the capture adapter. Driver support is required.
+Physical validation on AMD/NVIDIA remains pending. 0.3.228 is the validated rollback.

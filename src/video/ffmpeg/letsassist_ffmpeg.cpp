@@ -23,11 +23,13 @@ struct Encoder {
     AVBufferRef *d3d_device = nullptr, *d3d_frames = nullptr;
     AVPacket *packet = nullptr;
     char error[512] = {};
+    char backend_error[256] = {};
     uint32_t requested = 0, accepted = 0, limit = 0;
     int64_t last_pts = -1;
     bool draining = false;
     bool hevc = false;
     bool software = false;
+    unsigned backend = 1; // 1 QSV, 2 AMF, 3 NVENC; software uses 0
     int low_power = -1;
     uint64_t frames=0, prepare_us=0, send_us=0, receive_us=0;
     ~Encoder() {
@@ -47,6 +49,11 @@ void log_callback(void *, int level, const char *format, va_list args) {
     if (!active) return;
     char line[2048];
     vsnprintf(line, sizeof(line), format, args);
+    if(level<=AV_LOG_ERROR)snprintf(active->backend_error,sizeof(active->backend_error),"%.255s",line);
+    unsigned hardware_rate;
+    if ((active->backend==2 && sscanf(line,"LetsAssist AMF applied: bitrate=%u",&hardware_rate)==1) ||
+        (active->backend==3 && sscanf(line,"LetsAssist NVENC applied: bitrate=%u",&hardware_rate)==1))
+        active->accepted=hardware_rate;
     if (strncmp(line,"VDENC: ",7)==0) {
         // Expose the runtime choice without changing the stable bridge ABI.
         active->low_power = strncmp(line+7,"ON",2)==0 ? 1 :
@@ -123,7 +130,9 @@ int submit(Encoder *e,int64_t pts,uint32_t key) {
     check(result,"Send frame");
     e->last_pts=pts;
     ++e->frames;
-    if(!e->hevc && !e->software && e->limit!=32)throw std::runtime_error("Driver changed BitrateLimit");
+    if(!e->hevc && !e->software && e->backend==1 && e->limit!=32)throw std::runtime_error("Driver changed BitrateLimit");
+    if(e->backend==3 && e->accepted!=e->requested)
+        throw std::runtime_error("NVENC did not apply the requested bitrate");
     if(e->software && e->accepted!=(e->requested/1000)*1000)
         throw std::runtime_error("x264 did not confirm the requested low-delay CBR parameters");
     return 0;
@@ -153,7 +162,7 @@ void convert(Encoder *e,const uint8_t *src,uint32_t stride) {
 void la_ffmpeg_initialize_logging(){std::call_once(logging,[]{av_log_set_callback(log_callback);});}
 uint32_t la_ffmpeg_abi(void){return 3;}
 static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
-                  void **handle,char *error,uint32_t capacity,bool hevc=false,bool software=false) {
+                  void **handle,char *error,uint32_t capacity,bool hevc=false,bool software=false,unsigned backend=1) {
     if(handle)*handle=nullptr;
     if(!handle || !error || !capacity) return -1;
     error[0]=0;
@@ -168,8 +177,11 @@ static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,ui
         auto e=std::make_unique<Encoder>(); Scope scope(e.get());
         e->hevc=hevc;
         e->software=software;
-        const auto *codec=avcodec_find_encoder_by_name(software?"libx264":(hevc?"hevc_qsv":"h264_qsv"));
-        if(!codec)throw std::runtime_error("Requested QSV encoder unavailable");
+        e->backend=software?0:backend;
+        const char *name=software?"libx264":backend==2?(hevc?"hevc_amf":"h264_amf"):
+            backend==3?(hevc?"hevc_nvenc":"h264_nvenc"):(hevc?"hevc_qsv":"h264_qsv");
+        const auto *codec=avcodec_find_encoder_by_name(name);
+        if(!codec)throw std::runtime_error("Requested FFmpeg encoder unavailable");
         e->codec=avcodec_alloc_context3(codec);
         e->frame=av_frame_alloc();e->packet=av_packet_alloc();
         if(!e->codec || !e->frame || !e->packet)throw std::bad_alloc();
@@ -185,6 +197,40 @@ static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,ui
             option(c,"preset","veryfast");option(c,"tune","zerolatency");
             option(c,"profile","high");option(c,"forced-idr","1");
             option(c,"x264-params","scenecut=0:repeat-headers=1:rc-lookahead=0:sync-lookahead=0:bframes=0:sliced-threads=1");
+        } else if(backend!=1) {
+            c->rc_max_rate=rate;c->flags|=AV_CODEC_FLAG_LOW_DELAY;
+            if(native_device){
+                e->d3d_device=av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
+                if(!e->d3d_device)throw std::bad_alloc();
+                auto *dc=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)e->d3d_device->data)->hwctx;
+                dc->device=(ID3D11Device*)native_device;dc->device->AddRef();
+                check(av_hwdevice_ctx_init(e->d3d_device),"Capture D3D11 device");
+                c->hw_device_ctx=av_buffer_ref(e->d3d_device);
+                e->d3d_frames=av_hwframe_ctx_alloc(e->d3d_device);
+                if(!c->hw_device_ctx || !e->d3d_frames)throw std::bad_alloc();
+                auto *fc=(AVHWFramesContext*)e->d3d_frames->data;
+                fc->format=AV_PIX_FMT_D3D11;fc->sw_format=AV_PIX_FMT_NV12;
+                fc->width=(w+31)&~31;fc->height=(h+31)&~31;fc->initial_pool_size=0;
+                ((AVD3D11VAFramesContext*)fc->hwctx)->BindFlags=D3D11_BIND_RENDER_TARGET;
+                check(av_hwframe_ctx_init(e->d3d_frames),"D3D11 NV12 pool");
+                c->hw_frames_ctx=av_buffer_ref(e->d3d_frames);
+                e->d3d_frame=av_frame_alloc();
+                if(!c->hw_frames_ctx || !e->d3d_frame)throw std::bad_alloc();
+                c->pix_fmt=AV_PIX_FMT_D3D11;
+            }
+            option(c,"profile",hevc?"main":"high");
+            option(c,"rc","cbr");
+            if(backend==2){
+                option(c,"usage","ultralowlatency");option(c,"quality","speed");
+                option(c,"preanalysis","0");option(c,"forced_idr","1");
+                option(c,hevc?"skip_frame":"frame_skipping","0");
+                option(c,"preencode","0");
+                if(!hevc)option(c,"bf","0");
+            }else{
+                option(c,"preset","p1");option(c,"tune","ull");
+                option(c,"zerolatency","1");option(c,"rc-lookahead","0");
+                option(c,"delay","0");option(c,"forced-idr","1");
+            }
         } else {
         AVDictionary *opts=nullptr;
 #ifdef _WIN32
@@ -230,8 +276,15 @@ static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,ui
         option(c,"look_ahead_depth","0");option(c,"profile",hevc?"main":"high");
         option(c,"diagnostic_packet_bytes","8388608");
         }
-        check(avcodec_open2(c,codec,nullptr),"Encoder open");
-        if(!software && ((!hevc && e->limit!=32) || !e->accepted))
+        int opened=avcodec_open2(c,codec,nullptr);
+        if(opened<0 && e->backend_error[0]){
+            char detail[384];snprintf(detail,sizeof(detail),"%s open (%d): %s",name,opened,e->backend_error);
+            throw std::runtime_error(detail);
+        }
+        check(opened,"Encoder open");
+        if(backend!=1 && !software && c->has_b_frames)
+            throw std::runtime_error("Hardware encoder enabled reordered B-frames");
+        if(!software && backend==1 && ((!hevc && e->limit!=32) || !e->accepted))
             throw std::runtime_error("Driver did not confirm encoding parameters");
         e->frame->format=c->pix_fmt;e->frame->width=w;e->frame->height=h;
         if(!native_device) check(av_frame_get_buffer(e->frame,32),"Frame allocation");
@@ -242,6 +295,63 @@ static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,ui
     return -1;
 }
 void la_ffmpeg_close(void *handle){delete static_cast<Encoder*>(handle);}
+const char *la_ffmpeg_encoder_name(void *handle){
+    auto *e=static_cast<Encoder*>(handle);
+    return e && e->codec && e->codec->codec ? e->codec->codec->name : "unopened";
+}
+uint32_t la_ffmpeg_backend_available(uint32_t backend,uint32_t codec){
+    if(backend<1 || backend>3 || codec>1)return 0;
+    const char *name=backend==1?(codec?"hevc_qsv":"h264_qsv"):
+        backend==2?(codec?"hevc_amf":"h264_amf"):(codec?"hevc_nvenc":"h264_nvenc");
+    return avcodec_find_encoder_by_name(name)!=nullptr;
+}
+static unsigned vendor_backend(unsigned vendor){
+    return vendor==0x8086?1:vendor==0x1002?2:vendor==0x10de?3:0;
+}
+static unsigned capture_backend(void *device){
+    if(!device)return 0;
+    IDXGIDevice *dx=nullptr;IDXGIAdapter *adapter=nullptr;DXGI_ADAPTER_DESC desc={};
+    unsigned result=0;
+    if(SUCCEEDED(static_cast<ID3D11Device*>(device)->QueryInterface(__uuidof(IDXGIDevice),(void**)&dx))){
+        if(SUCCEEDED(dx->GetAdapter(&adapter))){
+            if(SUCCEEDED(adapter->GetDesc(&desc)))result=vendor_backend(desc.VendorId);
+            adapter->Release();
+        }
+        dx->Release();
+    }
+    return result;
+}
+int la_ffmpeg_open_hardware(uint32_t backend,uint32_t codec,void *device,uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
+                           void **handle,char *error,uint32_t capacity){
+    if(handle)*handle=nullptr;
+    if(!handle || !error || !capacity)return -1;
+    error[0]=0;
+    if(backend>3 || codec>1){snprintf(error,capacity,"Invalid backend or codec");return -1;}
+    // Explicit diagnostic override must apply to both capability probing and live open.
+    if(!backend){
+        char setting[64]={};GetEnvironmentVariableA("LETSASSIST_VIDEO_ENCODER",setting,sizeof(setting));
+        if(_stricmp(setting,"ffmpeg-qsv")==0)backend=1;
+        else if(_stricmp(setting,"ffmpeg-amf")==0)backend=2;
+        else if(_stricmp(setting,"ffmpeg-nvenc")==0)backend=3;
+    }
+    unsigned vendor=capture_backend(device);
+    if(device){
+        if(!vendor || (backend && backend!=vendor)){
+            snprintf(error,capacity,"Capture GPU does not match the requested encoder; memory input required");return -1;
+        }
+        backend=vendor;
+    }
+    if(backend)return open_encoder(device,w,h,fn,fd,rate,handle,error,capacity,codec==1,false,backend);
+    // Memory-input fallback can use another installed GPU. Probe actual opens,
+    // not just the presence of codec wrappers in libavcodec.
+    char errors[512]={},detail[192]={};
+    for(unsigned candidate=1;candidate<=3;++candidate){
+        if(open_encoder(nullptr,w,h,fn,fd,rate,handle,detail,sizeof(detail),codec==1,false,candidate)==0)return 0;
+        size_t used=strlen(errors);
+        snprintf(errors+used,sizeof(errors)-used,"%s%s: %.140s",used?"; ":"",candidate==1?"QSV":candidate==2?"AMF":"NVENC",detail);
+    }
+    snprintf(error,capacity,"%s",errors);return -1;
+}
 int la_ffmpeg_open_x264(uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,
                        void **handle,char *error,uint32_t capacity) {
     return open_encoder(nullptr,w,h,fn,fd,rate,handle,error,capacity,false,true);
@@ -285,10 +395,12 @@ int la_ffmpeg_send_d3d11(void *handle,void *texture,int64_t pts,uint32_t key) {
             dc->device_context->Flush();
             dc->unlock(dc->lock_ctx);
             e->d3d_frame->width=e->codec->width;e->d3d_frame->height=e->codec->height;
-            e->frame->format=AV_PIX_FMT_QSV;
-            e->frame->hw_frames_ctx=av_buffer_ref(e->codec->hw_frames_ctx);
-            if(!e->frame->hw_frames_ctx)throw std::bad_alloc();
-            check(av_hwframe_map(e->frame,e->d3d_frame,AV_HWFRAME_MAP_READ|AV_HWFRAME_MAP_DIRECT),"GPU NV12 to QSV map");
+            if(e->backend==1){
+                e->frame->format=AV_PIX_FMT_QSV;
+                e->frame->hw_frames_ctx=av_buffer_ref(e->codec->hw_frames_ctx);
+                if(!e->frame->hw_frames_ctx)throw std::bad_alloc();
+                check(av_hwframe_map(e->frame,e->d3d_frame,AV_HWFRAME_MAP_READ|AV_HWFRAME_MAP_DIRECT),"GPU NV12 to QSV map");
+            }else check(av_frame_ref(e->frame,e->d3d_frame),"D3D11 encoder frame");
         }
         return submit(e,pts,key);
     });
@@ -359,7 +471,7 @@ int la_ffmpeg_bitrate(void *handle,uint32_t rate) {
     auto *e=static_cast<Encoder*>(handle);
     return protect(e,[&]{
         if(e->draining || !valid_rate(rate))throw std::runtime_error("Invalid bitrate/state");
-        e->codec->bit_rate=rate;e->codec->rc_max_rate=e->software?rate:uint64_t(rate)*5/4;
+        e->codec->bit_rate=rate;e->codec->rc_max_rate=(e->software || e->backend!=1)?rate:uint64_t(rate)*5/4;
         e->requested=rate;return 0;
     });
 }

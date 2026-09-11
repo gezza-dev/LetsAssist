@@ -14,7 +14,8 @@ begin
   { Empty settings select the automatic path. Explicit compatibility settings
     remain available for diagnostics and installations without FFmpeg. }
   Result.UseFFmpegEncoder := (Encoder = '') or SameText(Encoder, 'auto') or
-    SameText(Encoder, 'ffmpeg-qsv') or SameText(Encoder, 'ffmpeg-x264');
+    SameText(Encoder, 'ffmpeg-qsv') or SameText(Encoder, 'ffmpeg-x264') or
+    SameText(Encoder, 'ffmpeg-amf') or SameText(Encoder, 'ffmpeg-nvenc');
   Result.UseFFmpegDecoder := (Decoder = '') or SameText(Decoder, 'auto') or
     SameText(Decoder, 'ffmpeg');
   Result.ForceSoftware := SameText(Encoder, 'ffmpeg-x264');

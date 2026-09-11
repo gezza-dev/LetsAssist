@@ -19,6 +19,7 @@ type
   private
     type
       TAbi = function: Cardinal; cdecl;
+      TOpenHardware = function(Backend, Codec: Cardinal; Device: Pointer; W,H,FN,FD,Rate: Cardinal; out Handle: Pointer; Error: PAnsiChar; Capacity: Cardinal): LongInt; cdecl;
       TOpenCodec = function(Codec: Cardinal; Device: Pointer; W,H,FN,FD,Rate: Cardinal; out Handle: Pointer; Error: PAnsiChar; Capacity: Cardinal): LongInt; cdecl;
       TOpen = function(W,H,FN,FD,Rate: Cardinal; out Handle: Pointer;
         Error: PAnsiChar; Capacity: Cardinal): LongInt; cdecl;
@@ -61,6 +62,8 @@ type
     FOpen: TOpen; FClose: TClose; FSend: TSend; FReceive: TReceive;
     FRate: TRate; FDrain: TDrain; FState: TState; FError: TError;
     FLowPower: TDrain;
+    FOpenHardware: TOpenHardware;
+    FNativeName: TError;
     procedure LogPerformance(Final: Boolean);
     procedure LogState;
     procedure EnsureOpen(Device: Pointer = nil);
@@ -121,9 +124,10 @@ end;
 
 function TFFmpegH264Encoder.EncoderName: string;
 begin
-  Result := 'FFmpeg H.264 QSV (experimental, BitrateLimit OFF)';
+  Result := 'FFmpeg H.264 automatic hardware';
   if FSoftware then Result:='FFmpeg H.264 x264 software (veryfast, zerolatency, CBR VBV)';
-  if FCodec=vcHevc then Result:='FFmpeg H.265 QSV (experimental, Main 8-bit)';
+  if FCodec=vcHevc then Result:='FFmpeg H.265 automatic hardware (Main 8-bit)';
+  if (FHandle<>nil) and Assigned(FNativeName) then Result:='FFmpeg '+string(FNativeName(FHandle));
   if FDirectGpu then Result:=Result+' GPU surface input' else Result:=Result+' CPU-memory input';
 end;
 
@@ -161,6 +165,8 @@ begin
       Pointer(Abi) := Symbol('la_ffmpeg_abi');
       if Abi() <> 3 then raise EVideoEncoder.Create('Unsupported FFmpeg bridge ABI');
       Pointer(FOpen) := Symbol('la_ffmpeg_open');
+      Pointer(FOpenHardware) := GetProcedureAddress(FLibrary,'la_ffmpeg_open_hardware');
+      Pointer(FNativeName) := GetProcedureAddress(FLibrary,'la_ffmpeg_encoder_name');
       if FSoftware then Pointer(FOpenSoftware):=Symbol('la_ffmpeg_open_x264');
       Pointer(FOpenCodec) := Symbol('la_ffmpeg_open_codec');
       Pointer(FOpenGpu) := Symbol('la_ffmpeg_open_d3d11');
@@ -185,6 +191,10 @@ begin
     Status:=FOpenSoftware(FConfiguration.Width,FConfiguration.Height,
       FConfiguration.FramesPerSecondNumerator,FConfiguration.FramesPerSecondDenominator,
       FConfiguration.TargetBitrateBitsPerSecond,FHandle,@Error[0],SizeOf(Error))
+  else if Assigned(FOpenHardware) then
+    Status:=FOpenHardware(0,Ord(FCodec),Device,FConfiguration.Width,FConfiguration.Height,
+      FConfiguration.FramesPerSecondNumerator,FConfiguration.FramesPerSecondDenominator,
+      FConfiguration.TargetBitrateBitsPerSecond,FHandle,@Error[0],SizeOf(Error))
   else if FCodec=vcHevc then
     Status:=FOpenCodec(Ord(FCodec),Device,FConfiguration.Width,FConfiguration.Height,
       FConfiguration.FramesPerSecondNumerator,FConfiguration.FramesPerSecondDenominator,
@@ -199,6 +209,7 @@ begin
     FConfiguration.TargetBitrateBitsPerSecond, FHandle, @Error[0], SizeOf(Error));
   FInputStatistics.OpenUs := PreparationTimeUs - Started;
   if Status <> 0 then raise EVideoEncoder.Create('FFmpeg open: ' + string(PAnsiChar(@Error[0])));
+  if FLogger<>nil then FLogger.Log(llInfo,'Video encoder active: '+EncoderName);
 end;
 
 procedure TFFmpegH264Encoder.Configure(const Configuration: TVideoEncoderConfiguration);
@@ -436,6 +447,10 @@ begin
     try
       if FSoftware then
         FLogger.Log(llInfo,Format('FFmpeg x264 software: requested_bps=%d accepted_bps=%d; CBR VBV=250KB; B-frames/lookahead=0/0', [Requested,Accepted]))
+      else if Assigned(FNativeName) and
+        ((Pos('_amf',string(FNativeName(FHandle)))>0) or (Pos('_nvenc',string(FNativeName(FHandle)))>0)) then
+        FLogger.Log(llInfo,Format('FFmpeg %s: requested_bps=%d accepted_bps=%d (0 pending driver confirmation); CBR, B-frames/lookahead=0/0',
+          [string(FNativeName(FHandle)),Requested,Accepted]))
       else if FCodec=vcHevc then begin
         Mode:=-1;if Assigned(FLowPower) then Mode:=FLowPower(FHandle);
         FLogger.Log(llInfo,Format('FFmpeg H265 QSV: requested_bps=%d accepted_bps=%d; BRC=250KB; low_power=auto, runtime VDENC=%d (-1 unknown, 0 off, 1 on)', [Requested,Accepted,Mode]));

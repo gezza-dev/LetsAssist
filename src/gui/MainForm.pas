@@ -2479,14 +2479,14 @@ begin
     end else begin
     if SessionVideoCodec=vcHevc then
     begin
-      Log(llInfo,'Experimental HEVC selected; FFmpeg QSV GPU/memory input, no H.264 MFT fallback within HEVC stream');
+      Log(llInfo,'HEVC selected; FFmpeg automatic hardware GPU/memory input, no H.264 MFT fallback within HEVC stream');
       FVideoFallbackEncoder:=TFallbackVideoEncoder.Create(
         TFFmpegH264Encoder.Create('',Self,True,vcHevc),
         TFFmpegH264Encoder.Create('',Self,False,vcHevc));
     end
     else if FVideoBackendPolicy.UseFFmpegEncoder then
     begin
-      Log(llInfo, 'Experimental FFmpeg H264 QSV selected; current codec remains available as fallback');
+      Log(llInfo, 'FFmpeg H264 automatic hardware selected; x264 and compatibility encoders remain available as fallback');
       FVideoFallbackEncoder := TFallbackVideoEncoder.Create(
         TFallbackVideoEncoder.Create(TFFmpegH264Encoder.Create('', Self, True),
           TFFmpegH264Encoder.Create('', Self)),
@@ -4179,7 +4179,7 @@ begin
       FVideoFirstFrameLogged := True;
       if Assigned(FVideoLatestFrameEncoder) then
         FVideoLatestFrameEncoder.ReleaseRecoveryFrame;
-      Log(llInfo, Format('First H.264 packet produced: %dx%d, %d bytes',
+      Log(llInfo, Format('First encoded video packet produced: %dx%d, %d bytes',
         [EncodingStatistics.ConfiguredWidth,
         EncodingStatistics.ConfiguredHeight,
         EncodingStatistics.BytesProduced]));

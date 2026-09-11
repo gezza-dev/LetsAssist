@@ -123,7 +123,7 @@ LA_EXPORT int la_ffmpeg_decoder_open(uint32_t w,uint32_t h,uint32_t gpu,void **o
 LA_EXPORT uint32_t la_ffmpeg_probe_hevc(char *error,uint32_t cap){
     if(error && cap)error[0]=0;
     uint32_t bits=0;void *handle=nullptr;char detail[512]={};
-    if(la_ffmpeg_open_codec(1,nullptr,640,360,30,1,2000000,&handle,detail,sizeof(detail))==0){bits|=1;la_ffmpeg_close(handle);}
+    if(la_ffmpeg_open_hardware(0,1,nullptr,640,360,30,1,2000000,&handle,detail,sizeof(detail))==0){bits|=1;la_ffmpeg_close(handle);}
     else if(error && cap)snprintf(error,cap,"HEVC encoder: %s",detail);
     if(la_ffmpeg_decoder_open_codec(1,640,360,1,&handle,detail,sizeof(detail))==0){bits|=2;la_ffmpeg_decoder_close(handle);}
     if(la_ffmpeg_decoder_open_codec(1,640,360,0,&handle,detail,sizeof(detail))==0){bits|=4;la_ffmpeg_decoder_close(handle);}

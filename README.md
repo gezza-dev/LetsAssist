@@ -6,7 +6,9 @@ The Windows runtime is in `artifacts/bin/LetsAssist.exe`, with companion DLLs
 in that directory and its `ffmpeg` subdirectory. Launch the EXE directly.
 Release packages are `artifacts/LetsAssist-0.3.228.zip` (complete distribution
 with sources and licenses) and `artifacts/LetsAssist-0.3.228-portable.exe`
-(self-extracting runtime). Build both with `scripts/package-release.ps1`.
+(self-extracting runtime). The next development build, **0.3.229**, adds AMD AMF
+and NVIDIA NVENC; vendor hardware validation is pending. Build the current
+development packages and refresh the runtime with `scripts/package-release.ps1`.
 Earlier version descriptions below document the project's development history.
 
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and

@@ -55,3 +55,11 @@ distributed in the pinned NuGet package and must accompany any future distributa
 
 The full, exact Rust dependency graph and package checksums are recorded in
 `native/crypto/Cargo.lock`. Distributable license-text packaging must be reviewed before any release.
+
+### AMD AMF and NVIDIA encoder headers (0.3.229)
+The FFmpeg build enables AMD AMF and NVIDIA NVENC using pinned header packages:
+AMF v1.4.36 (MIT, LICENSE.txt) and FFmpeg nv-codec-headers n12.0.16.1
+(per-file MIT license notices). The full distribution includes these headers,
+AMD's license and the nv-codec-headers README in sources/encoder-headers.tar.gz
+and the accompanying sources/* notice files. GPU driver libraries are loaded
+at runtime from the user's driver installation and are not redistributed.

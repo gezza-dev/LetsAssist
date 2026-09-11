@@ -20,6 +20,8 @@ begin
   Check('hevc','','mft',True,False,False,False);
   Check('hevc','mft','',False,True,False,False);
   Check('HEVC','FFMPEG-QSV','FFMPEG',True,True,False,True);
+  Check('hevc','ffmpeg-amf','ffmpeg',True,True,False,True);
+  Check('hevc','ffmpeg-nvenc','ffmpeg',True,True,False,True);
   Check('unknown','unknown','unknown',False,False,False,False);
   WriteLn('Automatic, forced codec/software, compatibility and conflicting overrides: OK');
 end.

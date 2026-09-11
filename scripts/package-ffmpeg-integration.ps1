@@ -2,8 +2,8 @@ param([switch]$ReuseValidatedCodec, [switch]$ReuseValidatedApp)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 if(-not $ReuseValidatedCodec){& "$PSScriptRoot/build-ffmpeg-integration.ps1"}
-$codecWork=Join-Path $root 'artifacts/ffmpeg-integration-228'
-$work=Join-Path $root 'artifacts/ffmpeg-integration-228'
+$codecWork=Join-Path $root 'artifacts/ffmpeg-integration-229'
+$work=Join-Path $root 'artifacts/ffmpeg-integration-229'
 & "$PSScriptRoot/build-private-vpl.ps1"
 $stage=Join-Path $work 'app-source'
 New-Item -ItemType Directory -Force "$stage/src"|Out-Null
@@ -17,16 +17,16 @@ if(-not $ReuseValidatedApp){
  $appManifest=Get-Content "$validatedApp/package-manifest.json" -Raw|ConvertFrom-Json
  if((Get-FileHash "$stage/artifacts/bin/LetsAssist.exe").Hash -ne ($appManifest|Where-Object name -eq 'LetsAssist.exe').sha256){throw 'Validated application changed'}
 }
-$out=Join-Path $root 'artifacts/LetsAssist-0.3.228'
+$out=Join-Path $root 'artifacts/LetsAssist-0.3.229'
 New-Item -ItemType Directory -Force $out,"$out/ffmpeg","$out/sources"|Out-Null
 Copy-Item "$stage/artifacts/bin/LetsAssist.exe" $out
 foreach($name in @('letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll')){
  Copy-Item "$root/artifacts/bin/$name" $out
 }
-$codecManifest=Get-Content "$root/artifacts/LetsAssist-0.3.225-ffmpeg/package-manifest.json" -Raw|ConvertFrom-Json
-foreach($entry in $codecManifest|Where-Object name -like 'ffmpeg/*'){
+$codecManifest=Get-Content "$codecWork/runtime-manifest.json" -Raw|ConvertFrom-Json
+foreach($entry in $codecManifest){
  $source=Join-Path $codecWork $entry.name
- if($ReuseValidatedCodec -and ($entry.name -ne 'ffmpeg/letsassist_ffmpeg.dll') -and (Get-FileHash $source).Hash -ne $entry.sha256){throw 'Validated codec changed'}
+ if((Get-FileHash $source).Hash -ne $entry.sha256){throw 'Tested codec changed'}
  Copy-Item $source "$out/ffmpeg"
 }
 Copy-Item "$root/artifacts/ffmpeg-integration-227/ffmpeg/libvpl.dll" "$out/ffmpeg"
@@ -45,13 +45,18 @@ Decoder acceleration is D3D11VA through libavcodec, not Media Foundation.
 Reproduction: project scripts/build-ffmpeg-decoder-libraries.ps1 and
 configure-ffmpeg-decoder.sh, included in letsassist-source.tar.gz.
 '@
-& tar -czf "$out/sources/letsassist-source.tar.gz" -C $root src scripts tests tools languages LICENSE THIRD_PARTY_NOTICES.md docs/ffmpeg-integration-0.3.225.md docs/ffmpeg-integration-0.3.226.md docs/ffmpeg-integration-0.3.227.md docs/ffmpeg-integration-0.3.228.md
+& tar -czf "$out/sources/letsassist-source.tar.gz" -C $root src scripts tests tools languages LICENSE THIRD_PARTY_NOTICES.md docs/ffmpeg-integration-0.3.225.md docs/ffmpeg-integration-0.3.226.md docs/ffmpeg-integration-0.3.227.md docs/ffmpeg-integration-0.3.228.md docs/ffmpeg-integration-0.3.229.md
 if($LASTEXITCODE -ne 0){throw 'Project source archive failed'}
-$files=@('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','Start-LetsAssist-Auto.cmd','Start-LetsAssist-x264.cmd','Start-LetsAssist-HEVC.cmd','Start-LetsAssist-FFmpeg.cmd','Start-LetsAssist-Standard.cmd','README.txt','LICENSE','THIRD_PARTY_NOTICES.md','ffmpeg/libvpl.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-62.dll','ffmpeg/avutil-60.dll','sources/libvpl-source.tar.gz','sources/ffmpeg-source.tar.gz','sources/x264-source.tar.gz','sources/bitrate-limit-v6.patch','sources/FFmpeg-LICENSE.txt','sources/x264-LICENSE.txt','sources/BUILD-NOTES.txt','sources/GPLv3.txt','sources/Intel-VPL-LICENSE.txt','sources/letsassist-source.tar.gz')
+Copy-Item "$root/artifacts/vendor-amf-1.4.36/LICENSE.txt" "$out/sources/AMF-LICENSE.txt"
+Copy-Item "$root/artifacts/vendor-nv-codec-12.0/README" "$out/sources/NV-CODEC-README.txt"
+& tar -czf "$out/sources/encoder-headers.tar.gz" -C "$root/artifacts/vendor-encoder-headers" include lib
+if($LASTEXITCODE -ne 0){throw 'Header source archive failed'}
+Add-Content "$out/sources/BUILD-NOTES.txt" -Value '0.3.229: also run scripts/patch-ffmpeg-multivendor.ps1 after the v6 patch; configure includes AMF/NVENC with the pinned headers supplied in encoder-headers.tar.gz. Full reproduction: scripts/build-ffmpeg-decoder-libraries.ps1, prepare-vendor-headers.ps1 and configure-ffmpeg-decoder.sh. AMF v1.4.36 (16f7d73e0b45c473e903e46981ed0b91efc4c091), nv-codec-headers n12.0.16.1 (451da99614412a7f9526ef301a5ee0c7a6f9ad76).'
+$files=@('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','Start-LetsAssist-Auto.cmd','Start-LetsAssist-x264.cmd','Start-LetsAssist-HEVC.cmd','Start-LetsAssist-FFmpeg.cmd','Start-LetsAssist-Standard.cmd','README.txt','LICENSE','THIRD_PARTY_NOTICES.md','ffmpeg/libvpl.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-62.dll','ffmpeg/avutil-60.dll','sources/libvpl-source.tar.gz','sources/ffmpeg-source.tar.gz','sources/x264-source.tar.gz','sources/bitrate-limit-v6.patch','sources/FFmpeg-LICENSE.txt','sources/x264-LICENSE.txt','sources/BUILD-NOTES.txt','sources/GPLv3.txt','sources/Intel-VPL-LICENSE.txt','sources/letsassist-source.tar.gz','sources/AMF-LICENSE.txt','sources/NV-CODEC-README.txt','sources/encoder-headers.tar.gz')
 $files|ForEach-Object {[ordered]@{name=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $out $_)).Hash}}|ConvertTo-Json|Set-Content "$out/package-manifest.json" -Encoding UTF8
 $files+='package-manifest.json'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zipPath=Join-Path $root 'artifacts/LetsAssist-0.3.228.zip'
+$zipPath=Join-Path $root 'artifacts/LetsAssist-0.3.229.zip'
 $stream=[IO.File]::Open($zipPath,[IO.FileMode]::Create)
 $zip=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create)
 try{foreach($file in $files){$null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $out $file),$file)}}finally{$zip.Dispose();$stream.Dispose()}
