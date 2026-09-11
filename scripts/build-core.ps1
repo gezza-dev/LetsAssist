@@ -27,6 +27,7 @@ New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
 foreach ($testName in @(
     'ProtocolTests',
     'VideoBackendPolicyTests',
+    'RecentTargetsTests',
     'SessionTests',
     'HeartbeatTests',
     'EndpointTests',

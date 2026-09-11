@@ -8,6 +8,7 @@ foreach ($testName in @(
     'SessionTests',
     'HeartbeatTests',
     'EndpointTests',
+    'RecentTargetsTests',
     'ProcessMetricsTests',
     'IdentityStoreTests',
     'ClipboardSecurityTests',

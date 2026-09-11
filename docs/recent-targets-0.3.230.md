@@ -1,0 +1,28 @@
+# Recent remote targets — 0.3.230
+
+The home remote-ID/address field is an editable native dropdown. It retains the
+home field font inheritance and centers the control at its preferred height;
+the other ID/password fields are unchanged. Initial focus and manual typing,
+pasting, and the default Connect button remain available. Selecting a previous
+target only fills the field. Automatic completion is disabled to avoid changing
+manually typed targets.
+
+After validation and the active-session/self-ID checks, starting a connection
+attempt adds the target to the front of the history. Network/authentication
+failure does not remove that attempted target. The list keeps ten entries;
+case-insensitive duplicates move to the front, outer whitespace is trimmed and
+nine-digit IDs with spaces are normalized. Addresses retain their ports/IPv6
+syntax. Empty and control-character entries are excluded.
+
+History is stored per user in %LOCALAPPDATA%/LetsAssist/recent-targets.txt,
+independently of the executable/cache version. Startup leaves the input empty
+with its hint; it does not initiate a connection or preselect an old peer.
+Only IDs/addresses are saved, never passwords. A temporary file and atomic
+replacement preserve the previous file if a write fails. History I/O errors
+are logged and do not prevent connection attempts. Reads are bounded to 64 KB.
+
+Targeted checks cover MRU order/limit/deduplication, IPv6 and formatted IDs,
+persistence/replacement and malformed entries. The form layout tests exercise
+editable dropdown geometry and row height at 100%, 150%, 300% and back to 100%,
+including matching the existing home-field font and retaining typed text.
+Media Foundation and all codec binaries remain unchanged from 0.3.229.

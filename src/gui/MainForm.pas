@@ -57,6 +57,8 @@ uses
   SettingsPanel,
   ShellMetrics,
   CenteredEditField,
+  CenteredComboField,
+  LetsAssistRecentTargets,
   LetsAssistVersion,
   WindowsFaultReport,
   WindowsLocalAddress,
@@ -315,7 +317,7 @@ type
     FMyIdEdit: TEdit;
     FMyPasswordEdit: TEdit;
     FReceiveTitle: TLabel;
-    FRemoteIdEdit: TEdit;
+    FRemoteIdEdit: TComboBox;
     FSettingsButton: TButton;
     FShellStatusLabel: TLabel;
     FRemoteCursorAvailable: Boolean;
@@ -548,6 +550,7 @@ type
     procedure ConnectClicked(ASender: TObject);
     procedure CopyBothClicked(ASender: TObject);
     procedure SettingsClicked(ASender: TObject);
+    procedure RememberRemoteTarget(const Target: string);
     procedure ShowHomePage;
     procedure ShowDiagnosticsClicked(ASender: TObject);
     procedure StartListeningAutomatically;
@@ -5060,7 +5063,8 @@ var
   RightX: Integer;
   StatusBar: TPanel;
   FieldLabel: TLabel;
-  IdField, PasswordField, RemoteField: TCenteredEditField;
+  IdField, PasswordField: TCenteredEditField;
+  RemoteField: TCenteredComboField;
 begin
   Caption := 'LetsAssist ' + LETSASSIST_VERSION;
   BorderStyle := bsSingle;
@@ -5218,12 +5222,19 @@ begin
   FConnectTitle.Left := RightX;
   FConnectTitle.Top := BlockTop;
 
-  RemoteField := TCenteredEditField.Create(Self);
+  RemoteField := TCenteredComboField.Create(Self);
   RemoteField.Parent := FHomePanel;
   RemoteField.SetBounds(RightX, IdField.Top, ColumnWidth, ENTRY_HEIGHT);
-  FRemoteIdEdit := RemoteField.Edit;
-  FRemoteIdEdit.Alignment := taCenter;
+  FRemoteIdEdit := RemoteField.Combo;
   FRemoteIdEdit.TextHint := StrRemoteIdHint;
+  try
+    LoadRecentTargets(ExtractFilePath(NetBirdSettingsPath) + 'recent-targets.txt',
+      FRemoteIdEdit.Items);
+  except
+    on E: Exception do Log(llWarning, 'Could not load recent connections: ' + E.Message);
+  end;
+  FRemoteIdEdit.ItemIndex := -1;
+  FRemoteIdEdit.Text := '';
 
   FConnectButton := TButton.Create(Self);
   FConnectButton.Parent := FHomePanel;
@@ -6850,6 +6861,20 @@ end;
   identity is the one this application will publish once a rendezvous service
   exists to resolve it; until then it can only be reported honestly rather
   than silently failing to connect. }
+procedure TLetsAssistMainForm.RememberRemoteTarget(const Target: string);
+var CurrentText: string;
+begin
+  CurrentText := FRemoteIdEdit.Text;
+  try
+    RememberTarget(FRemoteIdEdit.Items, Target);
+    FRemoteIdEdit.Text := CurrentText;
+    SaveRecentTargets(ExtractFilePath(NetBirdSettingsPath) + 'recent-targets.txt',
+      FRemoteIdEdit.Items);
+  except
+    on E: Exception do Log(llWarning, 'Could not save recent connections: ' + E.Message);
+  end;
+end;
+
 procedure TLetsAssistMainForm.ConnectClicked(ASender: TObject);
 var
   Digits: Integer;
@@ -6902,6 +6927,7 @@ begin
       itself is opened directly to it as it always was. }
     FSessionRole := urAssistant;
     AbandonAdmission('a new connection was started');
+    RememberRemoteTarget(Target);
     SecureClearString(FAdmittedPassword);
     if StartRendezvousPresence(rrAssistant, Target) then
     begin
@@ -6939,6 +6965,7 @@ begin
       raise Exception.Create('MsQuic transport is not available');
     RemoteEndpoint := ParseRemoteEndpoint(Target,
       ParsePort(EditRemotePort.Text, 'Remote port'));
+    RememberRemoteTarget(Target);
     FSessionRole := urAssistant;
     FSession.Connect(RemoteEndpoint.Host, RemoteEndpoint.Port);
   except

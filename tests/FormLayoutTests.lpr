@@ -24,6 +24,7 @@ uses
   ExtCtrls,
   DiagnosticsForm,
   CenteredEditField,
+  CenteredComboField,
   LetsAssistStrings,
   LetsAssistTheme,
   Graphics,
@@ -238,6 +239,7 @@ var
   Remote: TRemoteSessionForm;
   Settings: TLetsAssistSettingsPanel;
   Combo: TThemeComboBox;
+  RecentField: TCenteredComboField;
   NetworkCombo: TComboBox;
   MethodDescription: TLabel;
   NativeComboBounds: TRect;
@@ -255,6 +257,38 @@ begin
   Application.Initialize;
   Failures := TStringList.Create;
   try
+    Host := TForm.CreateNew(nil);
+    try
+      Host.ClientWidth := 640; Host.ClientHeight := 160;
+      Field := TCenteredEditField.Create(Host); Field.Parent := Host;
+      Field.SetBounds(8, 8, 280, SHELL_ENTRY_HEIGHT);
+      RecentField := TCenteredComboField.Create(Host); RecentField.Parent := Host;
+      RecentField.SetBounds(304, 8, 280, SHELL_ENTRY_HEIGHT);
+      RecentField.Combo.Items.Add('123456789');
+      RecentField.Combo.Text := '[2001:db8::1]:45820';
+      ApplyTheme(Host);
+      PreviousPPI := 96;
+      for I := 0 to 3 do
+      begin
+        case I of 0: TargetPPI:=96; 1: TargetPPI:=144; 2: TargetPPI:=288; else TargetPPI:=96; end;
+        Host.AutoAdjustLayout(lapAutoAdjustForDPI, PreviousPPI, TargetPPI,
+          Host.Width, MulDiv(Host.Width, TargetPPI, PreviousPPI));
+        PreviousPPI := TargetPPI;
+        RecentField.Combo.HandleNeeded;
+        Application.ProcessMessages;
+        WriteLn(Format('Recent combo DPI %d: field %d, top %d, height %d, font %d', [TargetPPI, RecentField.ClientHeight, RecentField.Combo.Top, RecentField.Combo.Height, RecentField.Combo.Font.Height]));
+        Check(RecentField.Combo.Style=csDropDown, 'Recent targets must remain editable');
+        Check(RecentField.Combo.Text='[2001:db8::1]:45820', 'DPI changed manually entered target');
+        Check(RecentField.Combo.Font.Height=Field.Edit.Font.Height, 'Recent target font differs from home fields');
+        Check((RecentField.Combo.Top>=0) and
+          (RecentField.Combo.Top+RecentField.Combo.Height<=RecentField.ClientHeight),
+          'Recent target control extends beyond the field');
+        Check(Abs(2*RecentField.Combo.Top+RecentField.Combo.Height-RecentField.ClientHeight)<=1,
+          'Recent target control is not vertically centered');
+        Check(SendMessage(RecentField.Combo.Handle, CB_GETITEMHEIGHT, 0, 0)>=Abs(RecentField.Combo.Font.Height),
+          'Recent target dropdown rows clip the font');
+      end;
+    finally Host.Free; end;
     { Reproduce 0.3.205's construction order in a parent whose font DPI is
       already high before either field is created. }
     for I := 0 to 2 do
@@ -273,7 +307,12 @@ begin
         ReferenceEdit.Font.Height := SHELL_ENTRY_FONT_HEIGHT;
         Field := TCenteredEditField.Create(Host);
         Field.Parent := Host;
+        RecentField := TCenteredComboField.Create(Host);
+        RecentField.Parent := Host;
         ApplyTheme(Host);
+        Check((RecentField.Combo.Font.PixelsPerInch=ReferenceEdit.Font.PixelsPerInch) and
+          (RecentField.Combo.Font.Height=ReferenceEdit.Font.Height),
+          'Recent target startup font differs from the original home font');
         Check((Field.Edit.Font.PixelsPerInch = ReferenceEdit.Font.PixelsPerInch) and
           (Field.Edit.Font.Height = ReferenceEdit.Font.Height),
           Format('Startup font differs from 0.3.205 at %d PPI: old %d/%d, new %d/%d',

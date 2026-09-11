@@ -1,4 +1,4 @@
-LetsAssist 0.3.229 - AMD/NVIDIA hardware encoding
+LetsAssist 0.3.230 - recent remote connections
 
 Extract the ZIP into a separate folder on each computer and close older instances.
 Run LetsAssist.exe directly on BOTH peers. Without video environment overrides,
@@ -49,3 +49,6 @@ Matching sources and licenses remain in this full release package.
 AMD AMF and NVIDIA NVENC are now included alongside Intel QSV for H.264/HEVC.
 Automatic GPU input follows the capture adapter. Driver support is required.
 Physical validation on AMD/NVIDIA remains pending. 0.3.228 is the validated rollback.
+
+The Remote ID or address field is editable and offers the ten most recently used
+connection targets. History persists per user; passwords are never saved there.
