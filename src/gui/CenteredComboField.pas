@@ -33,18 +33,69 @@ type
 
 implementation
 
-uses ShellMetrics {$IFDEF WINDOWS}, Windows{$ENDIF};
+uses Types, ShellMetrics {$IFDEF WINDOWS}, Windows{$ENDIF};
 
 type
   TFieldComboBox = class(TComboBox)
+  private
+    {$IFDEF WINDOWS}
+    procedure PaintEditPadding(ADC: HDC);
+    {$ENDIF}
   protected
     procedure InitializeWnd; override;
     procedure WndProc(var Message: TLMessage); override;
   end;
 
+{$IFDEF WINDOWS}
+procedure TFieldComboBox.PaintEditPadding(ADC: HDC);
+var
+  Info: TComboBoxInfo;
+  EditRect, Area: TRect;
+  Background: HBRUSH;
+  SavedDC, Border: Integer;
+begin
+  if ADC = 0 then Exit;
+  FillChar(Info, SizeOf(Info), 0);
+  Info.cbSize := SizeOf(Info);
+  if not GetComboBoxInfo(Handle, @Info) or
+    not GetWindowRect(Info.hwndItem, EditRect) then Exit;
+  MapWindowPoints(0, Handle, EditRect, 2);
+  { The themed native combo paints exposed space around the shortened EDIT
+    white. Fill only that space, keeping the left border's thickness on all
+    sides and leaving the native edit and arrow untouched. }
+  Border := Info.rcItem.Left;
+  Area := Types.Rect(Border, Border, Info.rcItem.Right, ClientHeight - Border);
+  SavedDC := SaveDC(ADC);
+  Background := CreateSolidBrush(ColorToRGB(Color));
+  try
+    ExcludeClipRect(ADC, EditRect.Left, EditRect.Top, EditRect.Right, EditRect.Bottom);
+    Windows.FillRect(ADC, Area, Background);
+  finally
+    DeleteObject(Background);
+    RestoreDC(ADC, SavedDC);
+  end;
+end;
+{$ENDIF}
+
 procedure TFieldComboBox.WndProc(var Message: TLMessage);
+{$IFDEF WINDOWS}
+var DC: HDC;
+{$ENDIF}
 begin
   inherited WndProc(Message);
+  {$IFDEF WINDOWS}
+  if Message.Msg = LM_PAINT then
+  begin
+    DC := TLMPaint(Message).DC;
+    if DC <> 0 then PaintEditPadding(DC)
+    else
+    begin
+      DC := GetDC(Handle);
+      try PaintEditPadding(DC);
+      finally ReleaseDC(Handle, DC); end;
+    end;
+  end;
+  {$ENDIF}
   if ((Message.Msg = LM_SETFONT) or (Message.Msg = LM_SIZE)) and (Parent is TCenteredComboField) then
     TCenteredComboField(Parent).UpdateComboLayout;
 end;

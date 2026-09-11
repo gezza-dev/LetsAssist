@@ -45,3 +45,14 @@ and is centered within the unchanged full-height combo. Font inheritance,
 dropdown arrow dimensions and history behavior are preserved. The layout suite
 checks both the embedded edit and its native text formatting rectangle at
 100%, 150%, 300% and back to 100%.
+
+## 0.3.233: consistent border thickness
+
+Windows visual styles paint the space exposed above and below the centered
+edit white. The combo now paints that padding with its field color, preserving
+the native left border's thickness on the top and bottom. The edit, arrow and
+outer dimensions remain unchanged.
+
+FormLayoutTests now enables the common-controls visual styles used by the app.
+A pixel check reproduces the white bands before the fix and passes afterward
+at 100%, 150%, 300% and back to 100%, including focus and dropdown open/close.

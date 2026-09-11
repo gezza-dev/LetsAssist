@@ -1,6 +1,7 @@
 program FormLayoutTests;
 
 {$mode objfpc}{$H+}
+{$IFDEF WINDOWS}{$R FormLayoutTests.rc}{$ENDIF}
 
 { Do the controls fit inside the windows they belong to?
 
@@ -245,6 +246,9 @@ var
   ComboInfo: TComboBoxInfo;
   InnerEditRect, TextRect: TRect;
   TextOrigin: TPoint;
+  ComboImage: Graphics.TBitmap;
+
+  ComboDC: HDC;
   NetworkCombo: TComboBox;
   MethodDescription: TLabel;
   NativeComboBounds: TRect;
@@ -313,6 +317,28 @@ begin
           'Combo text area is not vertically centered');
         Check(SendMessage(RecentField.Combo.Handle, CB_GETITEMHEIGHT, 0, 0)>=Abs(RecentField.Combo.Font.Height),
           'Recent target dropdown rows clip the font');
+        RecentField.Combo.SetFocus;
+        RecentField.Combo.DroppedDown := True;
+        Application.ProcessMessages;
+        RecentField.Combo.DroppedDown := False;
+        RecentField.Combo.Repaint;
+        Application.ProcessMessages;
+        ComboImage := Graphics.TBitmap.Create;
+
+        try
+          ComboImage.SetSize(RecentField.ClientWidth, RecentField.ClientHeight);
+          ComboImage.PixelFormat := pf24bit;
+          ComboDC := GetDC(RecentField.Combo.Handle);
+          try
+            BitBlt(ComboImage.Canvas.Handle, 0, 0, ComboImage.Width, ComboImage.Height,
+              ComboDC, 0, 0, SRCCOPY);
+          finally ReleaseDC(RecentField.Combo.Handle, ComboDC); end;
+          WriteLn(Format('Item bounds %d,%d,%d,%d; colors top %x field %x', [ComboInfo.rcItem.Left,ComboInfo.rcItem.Top,ComboInfo.rcItem.Right,ComboInfo.rcItem.Bottom,ColorToRGB(ComboImage.Canvas.Pixels[ComboImage.Width div 2, ComboInfo.rcItem.Left+1]), ColorToRGB(THEME_FIELD)]));
+          Check(ColorToRGB(ComboImage.Canvas.Pixels[ComboImage.Width div 2, ComboInfo.rcItem.Left+1])=
+            ColorToRGB(THEME_FIELD), 'White band above combo text');
+          Check(ColorToRGB(ComboImage.Canvas.Pixels[ComboImage.Width div 2, ComboImage.Height-ComboInfo.rcItem.Left-2])=
+            ColorToRGB(THEME_FIELD), 'White band below combo text');
+        finally ComboImage.Free; end;
       end;
     finally Host.Free; end;
     { Reproduce 0.3.205's construction order in a parent whose font DPI is
