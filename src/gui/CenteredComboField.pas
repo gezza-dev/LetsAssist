@@ -4,14 +4,13 @@ unit CenteredComboField;
 
 interface
 
-uses Classes, Controls, Graphics, StdCtrls, LetsAssistTheme, CenteredEditField;
+uses Classes, Controls, Graphics, StdCtrls, LMessages, LetsAssistTheme, CenteredEditField;
 
 const
   RECENT_TARGET_DROPDOWN_COUNT = 10;
 
 type
-  { Keep a native single-line edit at its preferred text height, centered in
-    the larger visual field. Windows otherwise top-aligns text in tall edits. }
+  { The native combo occupies the entire field, including its drop-down button. }
   TCenteredComboField = class(TCustomControl)
   private
     FCombo: TComboBox;
@@ -34,7 +33,28 @@ type
 
 implementation
 
-uses ShellMetrics;
+uses ShellMetrics {$IFDEF WINDOWS}, Windows{$ENDIF};
+
+type
+  TFieldComboBox = class(TComboBox)
+  protected
+    procedure InitializeWnd; override;
+    procedure WndProc(var Message: TLMessage); override;
+  end;
+
+procedure TFieldComboBox.WndProc(var Message: TLMessage);
+begin
+  inherited WndProc(Message);
+  if ((Message.Msg = LM_SETFONT) or (Message.Msg = LM_SIZE)) and (Parent is TCenteredComboField) then
+    TCenteredComboField(Parent).UpdateComboLayout;
+end;
+
+procedure TFieldComboBox.InitializeWnd;
+begin
+  inherited InitializeWnd;
+  if Parent is TCenteredComboField then
+    TCenteredComboField(Parent).UpdateComboLayout;
+end;
 
 constructor TCenteredComboField.Create(AOwner: TComponent);
 begin
@@ -42,10 +62,10 @@ begin
   Width := 280;
   Height := SHELL_ENTRY_HEIGHT;
   TabStop := False;
-  FCombo := TComboBox.Create(Self);
+  FCombo := TFieldComboBox.Create(Self);
   FCombo.Parent := Self;
-  FCombo.BorderStyle := bsNone;
-  FCombo.AutoSize := True;
+  FCombo.BorderStyle := bsSingle;
+  FCombo.AutoSize := False;
   FCombo.Style := csDropDown;
   FCombo.AutoComplete := False;
   FCombo.DropDownCount := RECENT_TARGET_DROPDOWN_COUNT;
@@ -69,18 +89,33 @@ begin
 end;
 
 procedure TCenteredComboField.UpdateComboLayout;
-var W, H, Inset: Integer;
+{$IFDEF WINDOWS}
+var
+  NativeBounds: TRect;
+  SelectionHeight, Delta: Integer;
+{$ENDIF}
 begin
   if FUpdatingLayout or not Assigned(FCombo) then Exit;
   FUpdatingLayout := True;
   try
-    W := 0;
-    H := 0;
-    FCombo.GetPreferredSize(W, H);
-    if H <= 0 then H := FCombo.Height;
-    Inset := 2;
-    FCombo.SetBounds(Inset, (ClientHeight - H) div 2,
-      ClientWidth - 2 * Inset, H);
+    {$IFDEF WINDOWS}
+    if FCombo.HandleAllocated then
+    begin
+      { Win32 derives the closed combo height from its selection item, ignoring
+        ordinary height requests. Measure its actual chrome instead of assuming
+        a fixed border thickness at every DPI. Popup rows keep their font size. }
+      if GetWindowRect(FCombo.Handle, NativeBounds) then
+      begin
+        Delta := ClientHeight - (NativeBounds.Bottom - NativeBounds.Top);
+        SelectionHeight := SendMessage(FCombo.Handle, CB_GETITEMHEIGHT,
+          WPARAM(-1), 0) + Delta;
+        if (Delta <> 0) and (SelectionHeight > 0) then
+          SendMessage(FCombo.Handle, CB_SETITEMHEIGHT, WPARAM(-1), SelectionHeight);
+      end;
+      FCombo.Constraints.SetInterfaceConstraints(0, ClientHeight, 0, ClientHeight);
+    end;
+    {$ENDIF}
+    FCombo.SetBounds(0, 0, ClientWidth, ClientHeight);
   finally
     FUpdatingLayout := False;
   end;

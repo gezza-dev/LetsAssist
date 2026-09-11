@@ -26,3 +26,14 @@ persistence/replacement and malformed entries. The form layout tests exercise
 editable dropdown geometry and row height at 100%, 150%, 300% and back to 100%,
 including matching the existing home-field font and retaining typed text.
 Media Foundation and all codec binaries remain unchanged from 0.3.229.
+
+## 0.3.231: full-size editable combo
+
+The native editable combo now fills all four edges of its enclosing field.
+On Windows the selection item height is adjusted using the measured native
+window height, including after font changes and native resize notifications.
+The dropdown retains normal text-sized rows. The existing entry font and
+per-user recent-target history are preserved.
+
+FormLayoutTests checks the actual native window edges on a shown form at
+100%, 150%, 300%, and back to 100%, along with font scaling and typed text.

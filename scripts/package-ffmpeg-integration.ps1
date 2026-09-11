@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 if(-not $ReuseValidatedCodec){& "$PSScriptRoot/build-ffmpeg-integration.ps1"}
 $codecWork=Join-Path $root 'artifacts/ffmpeg-integration-229'
-$work=Join-Path $root 'artifacts/release-230'
+$work=Join-Path $root 'artifacts/release-231'
 & "$PSScriptRoot/build-private-vpl.ps1"
 $stage=Join-Path $work 'app-source'
 New-Item -ItemType Directory -Force "$stage/src"|Out-Null
@@ -17,7 +17,7 @@ if(-not $ReuseValidatedApp){
  $appManifest=Get-Content "$validatedApp/package-manifest.json" -Raw|ConvertFrom-Json
  if((Get-FileHash "$stage/artifacts/bin/LetsAssist.exe").Hash -ne ($appManifest|Where-Object name -eq 'LetsAssist.exe').sha256){throw 'Validated application changed'}
 }
-$out=Join-Path $root 'artifacts/LetsAssist-0.3.230'
+$out=Join-Path $root 'artifacts/LetsAssist-0.3.231'
 New-Item -ItemType Directory -Force $out,"$out/ffmpeg","$out/sources"|Out-Null
 Copy-Item "$stage/artifacts/bin/LetsAssist.exe" $out
 foreach($name in @('letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll')){
@@ -56,7 +56,7 @@ $files=@('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msqui
 $files|ForEach-Object {[ordered]@{name=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $out $_)).Hash}}|ConvertTo-Json|Set-Content "$out/package-manifest.json" -Encoding UTF8
 $files+='package-manifest.json'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zipPath=Join-Path $root 'artifacts/LetsAssist-0.3.230.zip'
+$zipPath=Join-Path $root 'artifacts/LetsAssist-0.3.231.zip'
 $stream=[IO.File]::Open($zipPath,[IO.FileMode]::Create)
 $zip=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create)
 try{foreach($file in $files){$null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $out $file),$file)}}finally{$zip.Dispose();$stream.Dispose()}

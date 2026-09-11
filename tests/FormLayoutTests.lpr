@@ -18,7 +18,7 @@ program FormLayoutTests;
 
 uses
   Interfaces,
-  Classes,
+  Classes, Types,
   Controls,
   Forms,
   ExtCtrls,
@@ -240,6 +240,8 @@ var
   Settings: TLetsAssistSettingsPanel;
   Combo: TThemeComboBox;
   RecentField: TCenteredComboField;
+  ComboRect: TRect;
+  ComboOrigin: TPoint;
   NetworkCombo: TComboBox;
   MethodDescription: TLabel;
   NativeComboBounds: TRect;
@@ -267,6 +269,8 @@ begin
       RecentField.Combo.Items.Add('123456789');
       RecentField.Combo.Text := '[2001:db8::1]:45820';
       ApplyTheme(Host);
+      Host.Show;
+      Application.ProcessMessages;
       PreviousPPI := 96;
       for I := 0 to 3 do
       begin
@@ -280,11 +284,16 @@ begin
         Check(RecentField.Combo.Style=csDropDown, 'Recent targets must remain editable');
         Check(RecentField.Combo.Text='[2001:db8::1]:45820', 'DPI changed manually entered target');
         Check(RecentField.Combo.Font.Height=Field.Edit.Font.Height, 'Recent target font differs from home fields');
-        Check((RecentField.Combo.Top>=0) and
-          (RecentField.Combo.Top+RecentField.Combo.Height<=RecentField.ClientHeight),
-          'Recent target control extends beyond the field');
-        Check(Abs(2*RecentField.Combo.Top+RecentField.Combo.Height-RecentField.ClientHeight)<=1,
-          'Recent target control is not vertically centered');
+        Check((RecentField.Combo.Top=0) and (RecentField.Combo.Left=0) and
+          (RecentField.Combo.Height=RecentField.ClientHeight) and
+          (RecentField.Combo.Width=RecentField.ClientWidth), 'Combo must fill its frame');
+        Check(GetWindowRect(RecentField.Combo.Handle, ComboRect), 'Missing native combo');
+        ComboOrigin := RecentField.ClientToScreen(Types.Point(0, 0));
+        WriteLn(Format('Native %d,%d %dx%d expected %d,%d %dx%d', [ComboRect.Left, ComboRect.Top, ComboRect.Right-ComboRect.Left, ComboRect.Bottom-ComboRect.Top, ComboOrigin.X, ComboOrigin.Y, RecentField.ClientWidth, RecentField.ClientHeight]));
+        Check((ComboRect.Left=ComboOrigin.X) and (ComboRect.Top=ComboOrigin.Y) and
+          (ComboRect.Right-ComboRect.Left=RecentField.ClientWidth) and
+          (ComboRect.Bottom-ComboRect.Top=RecentField.ClientHeight),
+          'Native combo must match all four frame edges');
         Check(SendMessage(RecentField.Combo.Handle, CB_GETITEMHEIGHT, 0, 0)>=Abs(RecentField.Combo.Font.Height),
           'Recent target dropdown rows clip the font');
       end;
