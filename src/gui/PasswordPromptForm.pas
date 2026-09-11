@@ -6,7 +6,8 @@ interface
 
 uses
   Classes,
-  CenteredEditField,
+  GuiLayout,
+  ExtCtrls,
   Controls,
   LetsAssistCrypto,
   LetsAssistStrings,
@@ -24,25 +25,26 @@ type
     against: an address that is not listening, or a peer that speaks something
     else, would have the operator type a secret into the void.
 
-    Built in code rather than from a form file because it is four controls and
-    a size, and the sizes here are deliberate - the entry is large and its
-    text is large, which is exactly what a person copying an eight-character
-    code off another screen needs. }
+    The view is loaded from a standard LCL form resource. }
   TPasswordPromptForm = class(TForm)
-  private
     FCancelButton: TButton;
     FConfirmButton: TButton;
     FHintLabel: TLabel;
     FPasswordEdit: TEdit;
-    FPasswordField: TCenteredEditField;
+    FPasswordField: TPanel;
     FPromptLabel: TLabel;
     procedure CancelClicked(ASender: TObject);
     procedure ConfirmClicked(ASender: TObject);
     procedure PasswordChanged(ASender: TObject);
     procedure PromptKeyDown(ASender: TObject; var AKey: Word;
       AShift: TShiftState);
+    procedure GuiShown(Sender: TObject);
+    procedure GuiResized(Sender: TObject);
+  protected
+    procedure DoAutoAdjustLayout(const AMode: TLayoutAdjustmentPolicy;
+      const AXProportion, AYProportion: Double); override;
   public
-    constructor CreateNew(AOwner: TComponent; ADummy: Integer = 0); override;
+    constructor Create(AOwner: TComponent); override;
     function Password: string;
   end;
 
@@ -55,84 +57,33 @@ function AskTemporaryPassword(AOwnerForm: TCustomForm;
 
 implementation
 
+{$R *.lfm}
+
 uses
   LCLType;
 
-constructor TPasswordPromptForm.CreateNew(AOwner: TComponent;
-  ADummy: Integer);
+constructor TPasswordPromptForm.Create(AOwner: TComponent);
 begin
-  inherited CreateNew(AOwner, ADummy);
-  if AOwner is TCustomForm then Font.Assign(TCustomForm(AOwner).Font);
-  BorderStyle := bsDialog;
-  Position := poDesigned;
-  ClientWidth := 460;
-  ClientHeight := 250;
-  Caption := StrPasswordPromptCaption;
-
-  FPromptLabel := TLabel.Create(Self);
-  FPromptLabel.Parent := Self;
-  FPromptLabel.AutoSize := False;
-  FPromptLabel.Alignment := taCenter;
-  FPromptLabel.Left := 24;
-  FPromptLabel.Top := 24;
-  FPromptLabel.Width := ClientWidth - 48;
-  FPromptLabel.Height := 44;
-  FPromptLabel.Anchors := [akLeft, akTop, akRight];
-  FPromptLabel.WordWrap := True;
-  FPromptLabel.Caption := StrPasswordPromptForRemote;
-
-  FPasswordField := TCenteredEditField.Create(Self);
-  FPasswordField.Parent := Self;
-  FPasswordField.SetBounds(24, 76, (SHELL_WIDTH - 64 - 32) div 2,
-    SHELL_ENTRY_HEIGHT);
-  FPasswordField.AnchorHorizontalCenterTo(Self);
-  FPasswordEdit := FPasswordField.Edit;
-  FPasswordEdit.PasswordChar := #0;
-  { Centred, because what goes in here is eight characters read off another
-    screen or over the telephone, not prose. }
-  FPasswordEdit.Alignment := taCenter;
-  FPasswordEdit.OnChange := @PasswordChanged;
-  FPasswordEdit.OnKeyDown := @PromptKeyDown;
-
-  { The rule is stated where it is needed rather than discovered by being
-    refused. Without it the window accepted anything, closed, and left the
-    session waiting for a password that had already been rejected. }
-  FHintLabel := TLabel.Create(Self);
-  FHintLabel.Parent := Self;
-  FHintLabel.Left := 24;
-  FHintLabel.Top := 130;
-  FHintLabel.Width := ClientWidth - 48;
-  FHintLabel.WordWrap := True;
-
-  FConfirmButton := TButton.Create(Self);
-  FConfirmButton.Parent := Self;
-  FConfirmButton.Caption := StrPasswordPromptConnect;
-  FConfirmButton.Width := 130;
-  FConfirmButton.Height := 34;
-  FConfirmButton.Font.Height := SHELL_BUTTON_FONT_HEIGHT;
-  FConfirmButton.Anchors := [akTop];
-  FConfirmButton.AnchorParallel(akRight, 0, FPasswordField);
-  FConfirmButton.Top := ClientHeight - 24 - FConfirmButton.Height;
-  FConfirmButton.Default := True;
-  FConfirmButton.Enabled := False;
-  FConfirmButton.OnClick := @ConfirmClicked;
-
-  FCancelButton := TButton.Create(Self);
-  FCancelButton.Parent := Self;
-  FCancelButton.Caption := StrPasswordPromptCancel;
-  FCancelButton.Width := 130;
-  FCancelButton.Height := 34;
-  FCancelButton.Font.Height := SHELL_BUTTON_FONT_HEIGHT;
-  FCancelButton.Anchors := [akTop];
-  FCancelButton.AnchorToNeighbour(akRight, 12, FConfirmButton);
-  FCancelButton.Top := FConfirmButton.Top;
-  FCancelButton.Cancel := True;
-  FCancelButton.OnClick := @CancelClicked;
-
-  ActiveControl := FPasswordEdit;
+  inherited Create(AOwner);
   PasswordChanged(nil);
-  ApplyTheme(Self);
-  FPasswordEdit.Font.Color := THEME_PROMINENT;
+end;
+
+procedure TPasswordPromptForm.GuiShown(Sender: TObject);
+begin
+  GuiResized(nil);
+  if FPasswordEdit.CanFocus then FPasswordEdit.SetFocus;
+end;
+procedure TPasswordPromptForm.GuiResized(Sender: TObject);
+begin
+  if not Assigned(FPasswordEdit) then Exit;
+  FPasswordField.Left := (ClientWidth - FPasswordField.Width) div 2;
+  CenterEdit(FPasswordEdit, FPasswordField);
+end;
+procedure TPasswordPromptForm.DoAutoAdjustLayout(const AMode: TLayoutAdjustmentPolicy;
+  const AXProportion, AYProportion: Double);
+begin
+  inherited DoAutoAdjustLayout(AMode, AXProportion, AYProportion);
+  GuiResized(nil);
 end;
 
 function TPasswordPromptForm.Password: string;
@@ -189,7 +140,7 @@ var
   Prompt: TPasswordPromptForm;
 begin
   Result := '';
-  Prompt := TPasswordPromptForm.CreateNew(AOwnerForm);
+  Prompt := TPasswordPromptForm.Create(AOwnerForm);
   try
     if APreviousProblem <> '' then
       Prompt.FHintLabel.Caption := APreviousProblem;

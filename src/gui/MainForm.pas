@@ -11,6 +11,7 @@ uses
   Clipbrd,
   Controls,
   ExtCtrls,
+  ComCtrls,
   Forms,
   GraphType,
   Graphics,
@@ -56,8 +57,7 @@ uses
   LetsAssistRetiringThreads,
   SettingsPanel,
   ShellMetrics,
-  CenteredEditField,
-  CenteredComboField,
+  GuiLayout,
   LetsAssistRecentTargets,
   LetsAssistVersion,
   LetsAssistListeningPort,
@@ -162,6 +162,62 @@ type
     ComboVideoProfile: TComboBox;
     MemoLog: TMemo;
     TimerUi: TTimer;
+    HeaderPanel: TPanel;
+    SettingsButton: TButton;
+    StatusPanel: TPanel;
+    StatusLabel: TLabel;
+    SettingsPanel: TPanel;
+    SettingsMenu: TListBox;
+    SettingsContent: TPanel;
+    NetworkFooter: TPanel;
+    FooterRule: TShape;
+    NetworkStatus: TLabel;
+    SaveNetworkButton: TButton;
+    SettingsPages: TNotebook;
+    GeneralTab: TPage;
+    GeneralScroll: TScrollBox;
+    GeneralIntro: TLabel;
+    PortLabel: TLabel;
+    ListeningPortEdit: TEdit;
+    ListeningPortField: TPanel;
+    SavePortButton: TButton;
+    PortStatus: TLabel;
+    MonitorLabel: TLabel;
+    QualityLabel: TLabel;
+    AutoAcceptLabel: TLabel;
+    NetworkTab: TPage;
+    NetworkScroll: TScrollBox;
+    NetworkIntro: TLabel;
+    MethodLabel: TLabel;
+    MethodCombo: TComboBox;
+    MethodDescription: TLabel;
+    CredentialEdit: TEdit;
+    CredentialField: TPanel;
+    VerifyButton: TButton;
+    ManagementLabel: TLabel;
+    ManagementEdit: TEdit;
+    ManagementField: TPanel;
+    DiagnosticsTab: TPage;
+    DiagnosticsScroll: TScrollBox;
+    DiagnosticsIntro: TLabel;
+    OpenLogButton: TButton;
+    HomePanel: TPanel;
+    ColumnDivider: TShape;
+    ReceiveTitle: TLabel;
+    LocalIdLabel: TLabel;
+    IdField: TPanel;
+    LocalIdEdit: TEdit;
+    LocalPasswordLabel: TLabel;
+    LocalPasswordField: TPanel;
+    LocalPasswordEdit: TEdit;
+    CopyDetailsLabel: TLabel;
+    ConnectTitle: TLabel;
+    RemoteField: TPanel;
+    RemoteCombo: TComboBox;
+    ConnectButton: TButton;
+
+    procedure GuiShown(Sender: TObject);
+    procedure GuiResized(Sender: TObject);
     procedure DisconnectAssistantSession(Sender: TObject);
     procedure RemoteSessionDisconnectRequested(ASender: TObject);
     procedure StartListening(Sender: TObject);
@@ -217,6 +273,8 @@ type
     FRemotePresenterTargetRebindsLogged: QWord;
     FRemotePresentationFailureLogged: Boolean;
     FRemoteFirstFrameLogged: Boolean;
+    FGuiComboLayout: TEditableComboLayout;
+    FGuiUpdating: Boolean;
     FConnectButton: TButton;
     FConnectTitle: TLabel;
     FCopyBothLabel: TLabel;
@@ -546,6 +604,8 @@ type
     procedure StopVideoSession(AGraceful: Boolean);
     procedure UpdateButtons;
   protected
+    procedure DoAutoAdjustLayout(const AMode: TLayoutAdjustmentPolicy;
+      const AXProportion, AYProportion: Double); override;
     procedure WndProc(var TheMessage: TLMessage); override;
   public
     procedure Log(ALevel: TLogLevel; const AMessage: string);
@@ -863,6 +923,8 @@ begin
   { Assigned after the list has been filled and the first screen configured,
     so that filling it is not itself read as somebody choosing. }
   ComboMonitor.OnChange := @MonitorSelectionChanged;
+  FDiagnostics := TLetsAssistDiagnosticsForm.Create(Self);
+  MemoLog := FDiagnostics.LogMemo;
   MemoLog.Clear;
   if not FRemoteCursorOverlay.CaptureExcluded then
     Log(llWarning,
@@ -1068,6 +1130,7 @@ end;
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
   FBackgroundClosing := True;
+  FreeAndNil(FGuiComboLayout);
   Application.RemoveAsyncCalls(Self);
   TimerUi.Enabled := False;
   StopRendezvousPresence;
@@ -3269,21 +3332,10 @@ begin
             if FSessionRole = urAssistant then
             begin
               StartVideoReceive;
-              { The assistant asked for this session and typed the one-time
-                password to get in, so the viewer opens straight away with
-                control asked for - there is nothing further to decide on this
-                side. It opens here rather than waiting for the first frame,
-                so a session that is slow to produce video still shows a
-                window instead of nothing. }
+              { The viewer is shown at its final size when the first video frame
+                supplies the remote aspect ratio. Keep Home available while waiting. }
               if Assigned(FRemoteSessionForm) then
-              begin
                 FRemoteSessionForm.ShowRemoteWindow;
-                { Out of the way. The viewer is the window the operator is
-                  working in for as long as the session lasts, and this one
-                  behind it is only somewhere for their own mouse to land by
-                  mistake. It comes back when the viewer goes. }
-                WindowState := wsMinimized;
-              end;
               if Assigned(FSession) and FSession.CanRequestControl then
               begin
                 Log(llInfo, 'Requesting remote control');
@@ -3456,7 +3508,7 @@ begin
     if Available and (FSessionRole = urAssistant) and
       (FSessionState = ssReady) and Assigned(FVideoReceivePipeline) then
       FRemoteSessionForm.SetSessionState(
-        'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+        'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
         True)
     else
       FRemoteSessionForm.SetSessionState('Remote screen unavailable', False);
@@ -4544,213 +4596,28 @@ begin
     FCrashLogger.Log(llError, Detail);
 end;
 
-{ The main window is built here rather than in the form file, for the same
-  reason the password prompt is: what matters about it is a small set of
-  deliberate sizes. The identity and the remote address are the two things a
-  person reads or types under pressure, often copying digits off another
-  screen or dictating them over a telephone, so their fields are 52 pixels
-  tall with a 26-pixel font instead of the default's cramped 21 and 12. A form
-  designer would let those drift back to the default on the next edit. }
-const
-  { Measured, not guessed. Enumerating the top-level windows of both
-    applications on this display gives the reference a window rect of
-    1390x1141 physical pixels; the first attempt here measured 2742x2311 -
-    almost exactly double.
-
-    The cause was scaling the sizes twice. The LCL already rescales a form and
-    its children for the running display's dpi, so values set in code are in
-    the same design units as the form file, and multiplying them by the dpi
-    ratio first put every size through the factor a second time. The window
-    reported 1368x1130 of itself and was right: those are design units, and
-    the framework then doubled them.
-
-    So these are plain design units and nothing multiplies them here. The
-    chrome accounts for the difference between the window rect and the client
-    area: 6 pixels horizontally, about 51 vertically at this scaling.
-
-    The window's own size lives in ShellMetrics, because the settings page has
-    to fit inside it and the test that checks whether it does needs the same
-    number. }
-  ENTRY_HEIGHT = SHELL_ENTRY_HEIGHT;
-  ENTRY_GAP = 16;
-  TITLE_FONT = -21;
-  BUTTON_FONT = SHELL_BUTTON_FONT_HEIGHT;
-  SIDE_MARGIN = 32;
-
+{ Bind the designed LCL view to the validated application handlers. }
 procedure TLetsAssistMainForm.BuildMainShell;
-var
-  BlockHeight: Integer;
-  BlockTop: Integer;
-  ColumnWidth: Integer;
-  Divider: TShape;
-  Header: TPanel;
-  LeftX: Integer;
-  RightX: Integer;
-  StatusBar: TPanel;
-  FieldLabel: TLabel;
-  IdField, PasswordField: TCenteredEditField;
-  RemoteField: TCenteredComboField;
 begin
   Caption := 'LetsAssist ' + LETSASSIST_VERSION;
-  BorderStyle := bsSingle;
-  Position := poScreenCenter;
-  ClientWidth := SHELL_WIDTH;
-  ClientHeight := SHELL_HEIGHT;
-  Color := THEME_WINDOW;
 
-  Header := TPanel.Create(Self);
-  Header.Parent := Self;
-  Header.Align := alTop;
-  Header.Height := HEADER_HEIGHT;
-  Header.BevelOuter := bvNone;
-  Header.Color := THEME_CHROME;
-  Header.ParentColor := False;
-
-  { Aligned rather than placed.
-
-    It used to compute its left edge from the shell width and then anchor to
-    the right. The header is not yet that wide when its children are made, so
-    the right margin the anchor remembered was measured against a narrower
-    panel and pushed the button off the edge of the window - which is why
-    there was no gear to click at all. Letting the layout place it removes the
-    arithmetic and the timing together.
-
-    A button rather than a speed button, for the reason the toolbar tab in the
-    session window taught: a speed button has no window of its own and is at
-    the mercy of whatever repaints over it. }
-  FSettingsButton := TButton.Create(Self);
-  FSettingsButton.Parent := Header;
-  FSettingsButton.Caption := StrSettingsButton;
-  FSettingsButton.Width := 150;
-  FSettingsButton.Align := alRight;
-  FSettingsButton.BorderSpacing.Around := (HEADER_HEIGHT - 34) div 2;
-  FSettingsButton.BorderSpacing.Right := SIDE_MARGIN;
+  FHomePanel := HomePanel;
+  FSettingsButton := SettingsButton;
+  FShellStatusLabel := StatusLabel;
+  FReceiveTitle := ReceiveTitle;
+  FConnectTitle := ConnectTitle;
+  FCopyBothLabel := CopyDetailsLabel;
+  FMyIdEdit := LocalIdEdit;
+  FMyPasswordEdit := LocalPasswordEdit;
+  FRemoteIdEdit := RemoteCombo;
+  FConnectButton := ConnectButton;
   FSettingsButton.OnClick := @SettingsClicked;
-  FSettingsButton.Hint := StrSettingsHint;
-  FSettingsButton.ShowHint := True;
-
-  StatusBar := TPanel.Create(Self);
-  StatusBar.Parent := Self;
-  StatusBar.Align := alBottom;
-  StatusBar.Height := STATUS_HEIGHT;
-  StatusBar.BevelOuter := bvNone;
-  StatusBar.Color := THEME_CHROME;
-  StatusBar.ParentColor := False;
-
-  FShellStatusLabel := TLabel.Create(Self);
-  FShellStatusLabel.Parent := StatusBar;
-  FShellStatusLabel.Left := SIDE_MARGIN;
-  FShellStatusLabel.Top := (STATUS_HEIGHT - 16) div 2;
-  FShellStatusLabel.Caption := StrStarting;
-
-  { Two pages share the space between the header and the status bar, and only
-    one of them is up at a time. The settings used to be a window of their own;
-    a window has to be placed, raised and closed, and while it was up there
-    were two LetsAssist windows on screen for someone who had opened one. }
-  FHomePanel := TPanel.Create(Self);
-  FHomePanel.Parent := Self;
-  FHomePanel.Align := alClient;
-  FHomePanel.BevelOuter := bvNone;
-  FHomePanel.Color := THEME_SURFACE;
-  FHomePanel.ParentColor := False;
-
-  FSettings := TLetsAssistSettingsPanel.Create(Self);
-  FSettings.Parent := Self;
-  FSettings.Align := alClient;
+  FConnectButton.OnClick := @ConnectClicked;
+  FCopyBothLabel.OnClick := @CopyBothClicked;
+  FSettings := TLetsAssistSettingsPanel.CreateBound(Self, SettingsPanel);
   FSettings.OnShowDiagnostics := @ShowDiagnosticsClicked;
   FSettings.OnVerifyToken := @VerifyTokenRequested;
-
-  ColumnWidth := (SHELL_WIDTH - 2 * SIDE_MARGIN - 32) div 2;
-  LeftX := SIDE_MARGIN;
-  RightX := SHELL_WIDTH - SIDE_MARGIN - ColumnWidth;
-
-  { The two columns are centred in what is left between the header and the
-    status bar, rather than pinned under the header. The reference window
-    carries a promotional panel in the space below; without one, a block
-    hanging from the top would leave the window looking unfinished. }
-  BlockHeight := 40 + 30 + ENTRY_HEIGHT + ENTRY_GAP + ENTRY_HEIGHT +
-    ENTRY_GAP + 20 + 24;
-  BlockTop := (SHELL_CONTENT_HEIGHT - BlockHeight) div 2;
-
-  Divider := TShape.Create(Self);
-  Divider.Parent := FHomePanel;
-  Divider.Shape := stRectangle;
-  Divider.Pen.Color := clSilver;
-  Divider.Brush.Color := clSilver;
-  Divider.Width := 1;
-  Divider.Height := BlockHeight;
-  Divider.Left := SHELL_WIDTH div 2;
-  Divider.Top := BlockTop;
-
-  FReceiveTitle := TLabel.Create(Self);
-  FReceiveTitle.Parent := FHomePanel;
-  FReceiveTitle.Caption := StrReceiveTitle;
-  FReceiveTitle.Font.Height := TITLE_FONT;
-  FReceiveTitle.Font.Style := [fsBold];
-  FReceiveTitle.Left := LeftX;
-  FReceiveTitle.Top := BlockTop;
-
-  IdField := TCenteredEditField.Create(Self);
-  IdField.Parent := FHomePanel;
-  IdField.SetBounds(LeftX, BlockTop + 70, ColumnWidth, ENTRY_HEIGHT);
-  FMyIdEdit := IdField.Edit;
-  FMyIdEdit.ReadOnly := True;
-  FMyIdEdit.Alignment := taCenter;
-  FMyIdEdit.TabStop := False;
-
-  FieldLabel := TLabel.Create(Self);
-  FieldLabel.Parent := FHomePanel;
-  FieldLabel.Caption := StrLocalIdLabel;
-  FieldLabel.FocusControl := FMyIdEdit;
-  FieldLabel.AnchorSideLeft.Control := IdField;
-  FieldLabel.AnchorSideLeft.Side := asrLeft;
-  FieldLabel.AnchorSideBottom.Control := IdField;
-  FieldLabel.AnchorSideBottom.Side := asrTop;
-  FieldLabel.BorderSpacing.Bottom := 6;
-  FieldLabel.Anchors := [akLeft, akBottom];
-
-  PasswordField := TCenteredEditField.Create(Self);
-  PasswordField.Parent := FHomePanel;
-  PasswordField.SetBounds(LeftX, IdField.Top + ENTRY_HEIGHT + ENTRY_GAP + 24, ColumnWidth, ENTRY_HEIGHT);
-  FMyPasswordEdit := PasswordField.Edit;
-  FMyPasswordEdit.ReadOnly := True;
-  FMyPasswordEdit.Alignment := taCenter;
-  FMyPasswordEdit.TabStop := False;
-
-  FieldLabel := TLabel.Create(Self);
-  FieldLabel.Parent := FHomePanel;
-  FieldLabel.Caption := StrLocalPasswordLabel;
-  FieldLabel.FocusControl := FMyPasswordEdit;
-  FieldLabel.AnchorSideLeft.Control := PasswordField;
-  FieldLabel.AnchorSideLeft.Side := asrLeft;
-  FieldLabel.AnchorSideBottom.Control := PasswordField;
-  FieldLabel.AnchorSideBottom.Side := asrTop;
-  FieldLabel.BorderSpacing.Bottom := 6;
-  FieldLabel.Anchors := [akLeft, akBottom];
-
-  FCopyBothLabel := TLabel.Create(Self);
-  FCopyBothLabel.Parent := FHomePanel;
-  FCopyBothLabel.Caption := StrCopyIdAndPassword;
-  FCopyBothLabel.Font.Color := THEME_LINK;
-  FCopyBothLabel.Font.Style := [fsUnderline];
-  FCopyBothLabel.Cursor := crHandPoint;
-  FCopyBothLabel.Left := LeftX;
-  FCopyBothLabel.Top := PasswordField.Top +
-    ENTRY_HEIGHT + ENTRY_GAP;
-  FCopyBothLabel.OnClick := @CopyBothClicked;
-
-  FConnectTitle := TLabel.Create(Self);
-  FConnectTitle.Parent := FHomePanel;
-  FConnectTitle.Caption := StrConnectToTitle;
-  FConnectTitle.Font.Height := TITLE_FONT;
-  FConnectTitle.Font.Style := [fsBold];
-  FConnectTitle.Left := RightX;
-  FConnectTitle.Top := BlockTop;
-
-  RemoteField := TCenteredComboField.Create(Self);
-  RemoteField.Parent := FHomePanel;
-  RemoteField.SetBounds(RightX, IdField.Top, ColumnWidth, ENTRY_HEIGHT);
-  FRemoteIdEdit := RemoteField.Combo;
+  FGuiComboLayout := TEditableComboLayout.Create(RemoteCombo, RemoteField);
   FRemoteIdEdit.TextHint := StrRemoteIdHint;
   try
     LoadRecentTargets(ExtractFilePath(NetBirdSettingsPath) + 'recent-targets.txt',
@@ -4760,63 +4627,50 @@ begin
   end;
   FRemoteIdEdit.ItemIndex := -1;
   FRemoteIdEdit.Text := '';
-
-  FConnectButton := TButton.Create(Self);
-  FConnectButton.Parent := FHomePanel;
-  FConnectButton.Caption := StrConnectButton;
-  FConnectButton.Left := RightX;
-  FConnectButton.Top := PasswordField.Top;
-  FConnectButton.Width := ColumnWidth;
-  FConnectButton.Height := ENTRY_HEIGHT;
-  FConnectButton.Font.Height := BUTTON_FONT;
-  FConnectButton.Default := True;
-  FConnectButton.OnClick := @ConnectClicked;
-
-  { Painted last, so that everything built above is reached and nothing added
-    later is left pale. }
-  ApplyTheme(Self);
-  { The two things a person actually reads off this screen, given the one
-    colour that stands out from ordinary text. }
-  FMyIdEdit.Font.Color := THEME_PROMINENT;
-  FMyPasswordEdit.Font.Color := THEME_PROMINENT;
+  ShowHomePage;
+  GuiResized(nil);
 end;
 
-{ Place the retained settings controls and log viewer in their current pages. }
-procedure TLetsAssistMainForm.ArrangeSettingsAndDiagnostics;
-var
-  NextTop: Integer;
+procedure TLetsAssistMainForm.GuiShown(Sender: TObject);
 begin
-  FDiagnostics := TLetsAssistDiagnosticsForm.CreateNew(Self);
-  { The remote-screen preview is gone rather than moved: the picture belongs
-    in the remote session window, and a second live copy of it cost a full
-    frame conversion per tick for no one's benefit. It is deleted from the
-    form file rather than freed here, so the compiler - not a grep - is what
-    guarantees nothing still points at it. }
-  { The three choices that are a person's rather than a developer's go to the
-    settings, where somebody will look for them. They are adopted, not
-    rebuilt: this form still owns them and every handler that reads them keeps
-    working - only their parent changes. }
-  FSettings.AdoptOnGeneralPage(ComboMonitor, StrMonitorCaption);
-  FSettings.AdoptOnGeneralPage(ComboVideoProfile, StrVideoProfileCaption);
-  { Its own caption goes: Windows draws a themed check box's text in the
-    theme's colour, which on a dark panel is dark on dark, and the setting was
-    there and unreadable. The words are a label beside it now. }
-  CheckAutoAcceptConsent.Caption := '';
-  FSettings.AdoptCheckOnGeneralPage(CheckAutoAcceptConsent,
-    StrTestModeCaption);
-
-  NextTop := 16;
-  FDiagnostics.AdoptFilling(MemoLog, NextTop);
+  GuiResized(nil);
+  if Assigned(FRemoteIdEdit) and FRemoteIdEdit.CanFocus then FRemoteIdEdit.SetFocus;
 end;
 
-{ The button swaps the two pages, and the diagnostics moved behind them.
+procedure TLetsAssistMainForm.DoAutoAdjustLayout(
+  const AMode: TLayoutAdjustmentPolicy; const AXProportion, AYProportion: Double);
+begin
+  inherited DoAutoAdjustLayout(AMode, AXProportion, AYProportion);
+  GuiResized(nil);
+end;
 
-  It used to open the diagnostics directly, which was the arrangement while
-  there was nothing else to put there. There is now: a technician's own
-  NetBird credentials, which belong in settings and not on a bench page.
+procedure TLetsAssistMainForm.GuiResized(Sender: TObject);
+begin
+  if FGuiUpdating or (csLoading in ComponentState) or not HandleAllocated or
+    not Assigned(FGuiComboLayout) then Exit;
+  FGuiUpdating := True;
+  try
+    AutoAcceptLabel.BorderSpacing.Left := Round(6 * PixelsPerInch / 96);
+    ListeningPortField.Width := SavePortButton.Width;
+    CenterEdit(ListeningPortEdit, ListeningPortField);
+    CenterEdit(CredentialEdit, CredentialField);
+    CenterEdit(ManagementEdit, ManagementField);
+    CenterEdit(LocalIdEdit, IdField);
+    CenterEdit(LocalPasswordEdit, LocalPasswordField);
+    FitChoiceCombo(ComboMonitor);
+    FitChoiceCombo(ComboVideoProfile);
+    FitChoiceCombo(MethodCombo);
+    FGuiComboLayout.Update;
+  finally FGuiUpdating := False; end;
+end;
 
-  The same button goes back, so there is no way to reach the settings and not
-  find the way out of them again. }
+procedure TLetsAssistMainForm.ArrangeSettingsAndDiagnostics;
+begin
+  { All controls already belong to their designed page. The log memo is owned
+    by the diagnostics form and the main controller keeps its existing alias. }
+  GuiResized(nil);
+end;
+
 procedure TLetsAssistMainForm.SettingsClicked(ASender: TObject);
 begin
   if FSettings.Visible then
@@ -6541,7 +6395,7 @@ begin
       else
       begin
         FRemoteSessionForm.ObserveDirectVideoFrame(Frame.Width, Frame.Height,
-          'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
           not FRemoteFirstFrameLogged);
         PresentedAccelerated := True;
       end;
@@ -6552,7 +6406,7 @@ begin
       if Assigned(Frame.Surface) then
         PresentedAccelerated := FRemoteSessionForm.SetVideoSurface(
           Frame.Surface, Frame.Width, Frame.Height,
-          'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
           not FRemoteFirstFrameLogged);
       if not PresentedAccelerated then
       begin
@@ -6560,7 +6414,7 @@ begin
           Frame.Surface.Materialize(Frame.Pixels, Frame.Stride);
         PresentedAccelerated := FRemoteSessionForm.SetVideoPixels(Frame.Pixels,
           Frame.Width, Frame.Height, Frame.Stride,
-          'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
           not FRemoteFirstFrameLogged);
       end;
       if PresentedAccelerated and not FRemoteAcceleratedPresentationLogged then
@@ -6599,14 +6453,14 @@ begin
       IntfImage.SetRawImage(RawImage, False);
       if Assigned(FRemoteSessionForm) and FRemoteSessionForm.Visible then
         FRemoteSessionForm.SetVideoImage(IntfImage,
-          'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
           False)
       else if Assigned(FRemoteSessionForm) then
         { The session window opens on its own now, so this is the narrow case
           of a frame arriving before it is up: show it and bring the window
           with it. }
         FRemoteSessionForm.SetVideoImage(IntfImage,
-          'Remote session active - F13/F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
           True);
     except
       { This path became load-bearing only when a Remote Desktop session

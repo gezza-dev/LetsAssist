@@ -28,6 +28,9 @@ type
     ImageRemoteVideo: TImage;
     LabelSessionState: TLabel;
     PanelVideo: TPanel;
+    ToolbarPanel: TPanel;
+    ViewerStatusPanel: TPanel;
+    CollapseButton: TButton;
     procedure ButtonCloseClick(Sender: TObject);
     procedure ButtonFullScreenClick(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
@@ -56,6 +59,7 @@ type
     FFullScreen: Boolean;
     FFittingWindow: Boolean;
     FFitQueued: Boolean;
+    FInitialWindowSized: Boolean;
     FNormalBounds: TRect;
     FOnDisconnectRequested: TNotifyEvent;
     FOnInputCaptureLost: TNotifyEvent;
@@ -124,6 +128,7 @@ type
     procedure DestroyWnd; override;
   public
     constructor Create(AOwner: TComponent); override;
+    procedure AfterConstruction; override;
     destructor Destroy; override;
     procedure ClearVideo(AHideWindow: Boolean);
     { Turns the D3D11 presenter off for this window, so decoded frames reach
@@ -236,6 +241,7 @@ implementation
 uses
   LetsAssistCaptureIntf,
   LetsAssistWindowGeometry,
+  GuiViewerGeometry,
   LetsAssistRemoteInputCoordinates,
   Math,
   CommCtrl,
@@ -284,6 +290,23 @@ begin
     belongs with. }
   OnUTF8KeyPress := @FormTextTyped;
   BuildOverlayToolbar;
+end;
+
+procedure TRemoteSessionForm.AfterConstruction;
+var Work: TRect; W, H: Integer;
+begin
+  inherited AfterConstruction;
+  { Select the assistant monitor while hidden. The first frame determines
+    the final aspect ratio before the window becomes visible. }
+  if Owner is TCustomForm then
+    Work := TCustomForm(Owner).Monitor.WorkareaRect
+  else
+    Work := Monitor.WorkareaRect;
+  W := Max(1, Work.Width * 9 div 10);
+  H := Max(1, Work.Height * 4 div 5);
+  Position := poDesigned;
+  SetBounds(Work.Left + (Work.Width - W) div 2,
+    Work.Top + (Work.Height - H) div 2, W, H);
 end;
 
 destructor TRemoteSessionForm.Destroy;
@@ -606,7 +629,18 @@ begin
     WindowChrome(NativeCX, NativeCY);
     Dec(Work.Right, Max(0, NativeCX - CX));
     Dec(Work.Bottom, Max(0, NativeCY - CY));
-    R := FitWindowBounds(R, Work, CX, CY, FVideoWidth, FVideoHeight);
+    if not FInitialWindowSized then
+    begin
+      R := InitialViewerBounds(Monitor.WorkareaRect, Max(CX, NativeCX),
+        Max(CY, NativeCY), FVideoWidth, FVideoHeight);
+      { LCL bounds may exclude part of the native nonclient frame. Reserve
+        margins around the actual window, not just its logical rectangle. }
+      Dec(R.Right, Max(0, NativeCX - CX));
+      Dec(R.Bottom, Max(0, NativeCY - CY));
+      FInitialWindowSized := True;
+    end
+    else
+      R := FitWindowBounds(R, Work, CX, CY, FVideoWidth, FVideoHeight);
     SetBounds(R.Left, R.Top, R.Right - R.Left, R.Bottom - R.Top);
   finally FFittingWindow := False; end;
 end;
@@ -752,58 +786,16 @@ begin
 end;
 
 procedure TRemoteSessionForm.BuildOverlayToolbar;
-var
-  ButtonWidth: Integer;
-  NextLeft: Integer;
 begin
-  { The designed top strip is gone: the picture now runs from the title bar to
-    the status line, edge to edge. }
-
-  FStatusBar := TPanel.Create(Self);
-  FStatusBar.Parent := Self;
-  FStatusBar.Align := alBottom;
-  FStatusBar.Height := 30;
-  FStatusBar.BevelOuter := bvNone;
-  FStatusBar.Color := THEME_CHROME;
-  FStatusBar.ParentColor := False;
-  LabelSessionState.Parent := FStatusBar;
-  LabelSessionState.Align := alClient;
-  LabelSessionState.Layout := tlCenter;
-
-  FOverlay := TPanel.Create(Self);
-  FOverlay.Parent := PanelVideo;
-  FOverlay.Height := OVERLAY_HEIGHT;
-  FOverlay.BevelOuter := bvNone;
-  FOverlay.Color := THEME_SURFACE;
-  FOverlay.ParentColor := False;
-  FOverlay.Anchors := [akTop];
-
-  NextLeft := OVERLAY_PADDING;
-  ButtonWidth := WidestOverlayButton([StrViewerFullScreen, StrViewerWindow,
-    StrViewerDisconnect]);
-  NextLeft := StyleOverlayButton(ButtonFullScreen, StrViewerFullScreen, NextLeft,
-    ButtonWidth);
-  NextLeft := StyleOverlayButton(ButtonClose, StrViewerDisconnect, NextLeft,
-    ButtonWidth);
-  FOverlay.Width := NextLeft;
-
-  { A TButton rather than a TSpeedButton: a speed button has no window of its
-    own, so the video image - which repaints continuously and covers the whole
-    panel - painted over it and nothing ever painted it back. The tab appeared
-    only when the video stopped, which is exactly when it was least useful. }
-  FCollapseButton := TButton.Create(Self);
-  FCollapseButton.Parent := PanelVideo;
-  FCollapseButton.Width := COLLAPSE_WIDTH;
-  FCollapseButton.Height := COLLAPSE_HEIGHT;
-  FCollapseButton.Anchors := [akTop];
+  FStatusBar := ViewerStatusPanel;
+  FOverlay := ToolbarPanel;
+  FCollapseButton := CollapseButton;
   FCollapseButton.OnClick := @CollapseClicked;
-  FCollapseButton.ShowHint := True;
-
+  ButtonFullScreen.Caption := StrViewerFullScreen;
+  ButtonClose.Caption := StrViewerDisconnect;
   FOverlayVisible := True;
   SetOverlayVisible(True);
   PositionOverlay;
-  { The video panel keeps its own black: a remote screen is what this window
-    is for, and anything painted around it should disappear beside it. }
   ApplyTheme(Self);
   PanelVideo.Color := clBlack;
 end;
@@ -814,7 +806,7 @@ begin
     Exit;
   FOverlay.Left := (PanelVideo.Width - FOverlay.Width) div 2;
   FOverlay.Top := 0;
-  FCollapseButton.Left := (PanelVideo.Width - COLLAPSE_WIDTH) div 2;
+  FCollapseButton.Left := (PanelVideo.Width - FCollapseButton.Width) div 2;
   if FOverlayVisible then
     FCollapseButton.Top := FOverlay.Height
   else
@@ -887,14 +879,10 @@ begin
   NotifyInputCaptureLost;
 end;
 
-{ F13 exists because the assistant is often reached over Remote Desktop from a
-  Mac, where macOS claims F1-F12 for its own functions and F11 never arrives.
-  F11 is kept alongside it: on that path it cannot fire anyway, and on a plain
-  Windows keyboard — which usually has no F13 at all — it is the only one that
-  can. Either key toggles; neither is forwarded to the assisted machine. }
+{ F11 is the only local fullscreen shortcut. }
 function IsFullScreenToggleKey(AKey: Word): Boolean;
 begin
-  Result := (AKey = VK_F11) or (AKey = VK_F13);
+  Result := AKey = VK_F11;
 end;
 
 procedure TRemoteSessionForm.FormKeyDown(Sender: TObject; var Key: Word;
@@ -1024,6 +1012,7 @@ begin
   FVideoPresenterMaximumPresentMilliseconds := 0;
   FVideoWidth := 0;
   FVideoHeight := 0;
+  FInitialWindowSized := False;
   LabelSessionState.Caption := StrViewerNoVideo;
   if AHideWindow then
   begin
@@ -1207,13 +1196,17 @@ end;
 
 procedure TRemoteSessionForm.ShowRemoteWindow;
 begin
+  if (FVideoWidth = 0) or (FVideoHeight = 0) then Exit;
   FClosingSession := False;
   DoubleBuffered := True;
   if WindowState = wsMinimized then
     WindowState := wsNormal;
+  FitWindowToVideo;
   Show;
   FitWindowToVideo;
   BringToFront;
+  if Owner is TCustomForm then
+    TCustomForm(Owner).WindowState := wsMinimized;
 end;
 
 end.

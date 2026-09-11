@@ -48,3 +48,8 @@ LetsAssistNetBird.h
 # Cloudflare Worker build products
 cloud/rendezvous/node_modules/
 cloud/rendezvous/.wrangler/
+
+# Private local handoff and test history
+*HANDOFF*
+*handoff*
+REGISTRO_TEST_LOCALE.txt

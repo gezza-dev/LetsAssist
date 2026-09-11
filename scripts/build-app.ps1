@@ -78,26 +78,6 @@ if ($LASTEXITCODE -ne 0) {
     throw 'RemoteSessionFormTests build failed.'
 }
 
-& $fpc `
-    '-B' `
-    '-Mobjfpc' `
-    '-Sh' `
-    '-dLCL' `
-    '-dLCLwin32' `
-    "-Fu$(Join-Path $projectRoot 'src\gui')" `
-    "-Fu$(Join-Path $projectRoot 'src\capture')" `
-    "-Fu$(Join-Path $projectRoot 'src\input')" `
-    "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
-    "-Fu$(Join-Path $projectRoot 'src\video')" `
-    "-Fu$(Join-Path $projectRoot 'src\common')" `
-    '-FuC:\lazarus\lcl\units\x86_64-win64\win32' `
-    '-FuC:\lazarus\lcl\units\x86_64-win64' `
-    '-FuC:\lazarus\components\lazutils\lib\x86_64-win64' `
-    '-FuC:\lazarus\packager\units\x86_64-win64' `
-    "-FU$unitRoot" `
-    "-FE$binaryRoot" `
-    (Join-Path $projectRoot 'tests\FormLayoutTests.lpr')
-if ($LASTEXITCODE -ne 0) {
-    throw 'FormLayoutTests build failed.'
-}
+& $lazbuild --build-all (Join-Path $projectRoot 'tests\FormLayoutTests.lpi')
+if ($LASTEXITCODE -ne 0) { throw 'FormLayoutTests build failed.' }
 Write-Host "LetsAssist application built in $binaryRoot"

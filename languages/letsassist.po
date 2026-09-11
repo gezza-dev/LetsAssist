@@ -190,6 +190,34 @@ msgstr ""
 msgid "Choose what to share and how this computer handles connections."
 msgstr ""
 
+#: letsassiststrings:strlisteningport
+msgid "Listening port (UDP)"
+msgstr ""
+
+#: letsassiststrings:strsaveport
+msgid "Save port"
+msgstr ""
+
+#: letsassiststrings:strportrestarthint
+msgid "Changes take effect the next time you start LetsAssist."
+msgstr ""
+
+#: letsassiststrings:strportsaved
+msgid "Port saved. Restart LetsAssist to use it."
+msgstr ""
+
+#: letsassiststrings:strportinvalid
+msgid "Enter a port from 1 to 65535."
+msgstr ""
+
+#: letsassiststrings:strportreaderror
+msgid "Could not read the saved port: %s"
+msgstr ""
+
+#: letsassiststrings:strportsaveerror
+msgid "Could not save the port: %s"
+msgstr ""
+
 #: letsassiststrings:strmonitorcaption
 msgid "Screen to share"
 msgstr ""

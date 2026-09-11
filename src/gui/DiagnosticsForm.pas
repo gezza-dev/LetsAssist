@@ -27,6 +27,8 @@ type
     for a phase of the project that is ending. Monitor selection is the one
     that stays, and it will move to a settings page of its own. }
   TLetsAssistDiagnosticsForm = class(TForm)
+    LogHost: TScrollBox;
+    LogMemo: TMemo;
   private
     FHost: TScrollBox;
     FClamping: Boolean;
@@ -38,7 +40,7 @@ type
     procedure DoShow; override;
     procedure DoOnChangeBounds; override;
   public
-    constructor CreateNew(AOwner: TComponent; ADummy: Integer = 0); override;
+    constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     { Reparents a control into this window and places it at AColumn/ATop,
       returning the vertical position the next control should use. }
@@ -50,6 +52,8 @@ type
   end;
 
 implementation
+
+{$R *.lfm}
 
 uses Types, Windows, LetsAssistWindowGeometry;
 
@@ -86,25 +90,10 @@ begin FClampQueued := False; ClampToMonitor; end;
 destructor TLetsAssistDiagnosticsForm.Destroy;
 begin Application.RemoveAsyncCalls(Self); inherited Destroy; end;
 
-constructor TLetsAssistDiagnosticsForm.CreateNew(AOwner: TComponent;
-  ADummy: Integer);
+constructor TLetsAssistDiagnosticsForm.Create(AOwner: TComponent);
 begin
-  inherited CreateNew(AOwner, ADummy);
-  Caption := StrDiagnosticsCaption;
-  BorderStyle := bsSizeable;
-  Position := poScreenCenter;
-  ClientWidth := 1020;
-  ClientHeight := 700;
-  FHost := TScrollBox.Create(Self);
-  FHost.Parent := Self;
-  FHost.Align := alClient;
-  FHost.BorderStyle := bsNone;
-  { A window of leftovers is going to be crowded, and a scroll box is honest
-    about that in a way a clipped layout is not. }
-  FHost.AutoScroll := False;
-  FHost.HorzScrollBar.Visible := False;
-  FHost.VertScrollBar.Visible := False;
-  ApplyTheme(Self);
+  inherited Create(AOwner);
+  FHost := LogHost;
 end;
 
 function TLetsAssistDiagnosticsForm.Adopt(AControl: TControl;

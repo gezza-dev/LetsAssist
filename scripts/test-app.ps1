@@ -30,7 +30,10 @@ foreach ($requiredFile in @(
     }
 }
 
-& $formLayoutTest
+$taskOriginalLocal = $env:LOCALAPPDATA
+$taskFixture = Join-Path $projectRoot ('artifacts/form-layout-data-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory $taskFixture | Out-Null
+try { $env:LOCALAPPDATA = $taskFixture; & $formLayoutTest } finally { $env:LOCALAPPDATA = $taskOriginalLocal }
 if ($LASTEXITCODE -ne 0) {
     throw 'LetsAssist form layout tests failed.'
 }

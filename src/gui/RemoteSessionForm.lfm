@@ -1,60 +1,66 @@
 object RemoteSessionForm: TRemoteSessionForm
-  Left = 240
-  Height = 720
-  Top = 120
-  Width = 1120
-  Caption = 'LetsAssist - Remote assistance'
-  ClientHeight = 720
-  ClientWidth = 1120
-  DoubleBuffered = True
+  Left = 180
+  Top = 100
+  Width = 960
+  Height = 570
+  ClientWidth = 960
+  ClientHeight = 570
+  Position = poScreenCenter
+  Color = clBlack
+  Font.Height = -13
+  Font.Color = 14473428
   KeyPreview = True
+  DoubleBuffered = True
+  Caption = 'LetsAssist - Remote assistance'
+  ShowInTaskBar = stAlways
   OnClose = FormClose
   OnDeactivate = FormDeactivate
   OnKeyDown = FormKeyDown
   OnKeyUp = FormKeyUp
   OnResize = FormResize
-  Position = poScreenCenter
-  ShowInTaskBar = stAlways
-  LCLVersion = '3.8.0.0'
-  object ButtonFullScreen: TButton
-    Left = 8
-    Height = 32
-    Top = 8
-    Width = 136
-    Caption = 'Full screen'
-    OnClick = ButtonFullScreenClick
-    TabOrder = 0
-  end
-  object ButtonClose: TButton
-    Left = 448
-    Height = 32
-    Top = 8
-    Width = 112
-    Caption = 'Disconnect'
-    OnClick = ButtonCloseClick
-    TabOrder = 3
+  object ViewerStatusPanel: TPanel
+    Left = 0
+    Top = 540
+    Width = 960
+    Height = 30
+    BevelOuter = bvNone
+    Caption = ''
+    Color = 1512466
+    ParentColor = False
+    Align = alBottom
+    object LabelSessionState: TLabel
+      Left = 8
+      Top = 0
+      Width = 944
+      Height = 30
+      Align = alClient
+      BorderSpacing.Left = 8
+      AutoSize = False
+      Layout = tlCenter
+      Caption = 'Waiting for the remote screen...'
+    end
   end
   object PanelVideo: TPanel
     Left = 0
-    Height = 640
-    Top = 48
-    Width = 1120
-    Align = alClient
+    Top = 0
+    Width = 960
+    Height = 540
     BevelOuter = bvNone
+    Caption = ''
     Color = clBlack
+    ParentColor = False
+    Align = alClient
     OnMouseDown = ImageRemoteVideoMouseDown
     OnMouseLeave = ImageRemoteVideoMouseLeave
     OnMouseMove = ImageRemoteVideoMouseMove
     OnMouseUp = ImageRemoteVideoMouseUp
     OnMouseWheel = ImageRemoteVideoMouseWheel
-    TabOrder = 1
     object ImageRemoteVideo: TImage
       Left = 0
-      Height = 640
       Top = 0
-      Width = 1120
+      Width = 960
+      Height = 540
       Align = alClient
-      AntialiasingMode = amOn
       Center = True
       Proportional = True
       Stretch = True
@@ -64,17 +70,46 @@ object RemoteSessionForm: TRemoteSessionForm
       OnMouseUp = ImageRemoteVideoMouseUp
       OnMouseWheel = ImageRemoteVideoMouseWheel
     end
-  end
-  object LabelSessionState: TLabel
-    Left = 0
-    Height = 32
-    Top = 688
-    Width = 1120
-    Align = alBottom
-    AutoSize = False
-    BorderSpacing.Left = 8
-    BorderSpacing.Right = 8
-    Caption = 'Waiting for the remote screen...'
-    Layout = tlCenter
+    object ToolbarPanel: TPanel
+      Left = 311
+      Top = 0
+      Width = 338
+      Height = 44
+      BevelOuter = bvNone
+      Caption = ''
+      Color = 2762018
+      ParentColor = False
+      Anchors = [akTop]
+      AnchorSideLeft.Control = PanelVideo
+      AnchorSideLeft.Side = asrCenter
+      object ButtonFullScreen: TButton
+        Left = 6
+        Top = 6
+        Width = 160
+        Height = 32
+        Caption = 'Full screen'
+        OnClick = ButtonFullScreenClick
+      end
+      object ButtonClose: TButton
+        Left = 172
+        Top = 6
+        Width = 160
+        Height = 32
+        Caption = 'Disconnect'
+        OnClick = ButtonCloseClick
+      end
+    end
+    object CollapseButton: TButton
+      Left = 454
+      Top = 44
+      Width = 52
+      Height = 18
+      Caption = '^'
+      Anchors = [akTop]
+      AnchorSideLeft.Control = PanelVideo
+      AnchorSideLeft.Side = asrCenter
+      Hint = 'Hide toolbar'
+      ShowHint = True
+    end
   end
 end

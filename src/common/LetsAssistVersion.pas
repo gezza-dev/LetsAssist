@@ -16,9 +16,9 @@ interface
   which is what caught 0.3.144 announcing itself on the wire as 0.3.143. }
 const
   LETSASSIST_VERSION_MAJOR = 0;
-  LETSASSIST_VERSION_MINOR = 3;
-  LETSASSIST_VERSION_PATCH = 236;
-  LETSASSIST_VERSION = '0.3.236';
+  LETSASSIST_VERSION_MINOR = 4;
+  LETSASSIST_VERSION_PATCH = 0;
+  LETSASSIST_VERSION = '0.4.0';
 
 implementation
 

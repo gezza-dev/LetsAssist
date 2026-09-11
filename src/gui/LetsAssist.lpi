@@ -3,6 +3,7 @@
   <ProjectOptions>
     <Version Value="12"/>
     <General>
+      <SessionStorage Value="InProjectDir"/>
       <Flags>
         <MainUnitHasUsesSectionForAllUnits Value="False"/>
       </Flags>
@@ -41,15 +42,18 @@
         <Filename Value="MainForm.pas"/>
         <IsPartOfProject Value="True"/>
         <ComponentName Value="LetsAssistMainForm"/>
-        <HasResources Value="True"/>
+        <HasResources Value="True"/><ResourceBaseClass Value="Form"/>
       </Unit>
       <Unit>
         <Filename Value="RemoteSessionForm.pas"/>
         <IsPartOfProject Value="True"/>
         <ComponentName Value="RemoteSessionForm"/>
-        <HasResources Value="True"/>
+        <HasResources Value="True"/><ResourceBaseClass Value="Form"/>
       </Unit>
-    </Units>
+    <Unit><Filename Value="PasswordPromptForm.pas"/><IsPartOfProject Value="True"/><ComponentName Value="PasswordPromptForm"/><HasResources Value="True"/><ResourceBaseClass Value="Form"/></Unit>
+<Unit><Filename Value="DiagnosticsForm.pas"/><IsPartOfProject Value="True"/><ComponentName Value="LetsAssistDiagnosticsForm"/><HasResources Value="True"/><ResourceBaseClass Value="Form"/></Unit>
+<Unit><Filename Value="SettingsPanel.pas"/><IsPartOfProject Value="True"/></Unit>
+<Unit><Filename Value="GuiLayout.pas"/><IsPartOfProject Value="True"/></Unit></Units>
   </ProjectOptions>
   <CompilerOptions>
     <Version Value="11"/>
@@ -59,7 +63,7 @@
     </Target>
     <SearchPaths>
       <IncludeFiles Value="$(ProjOutDir)"/>
-      <OtherUnitFiles Value="..\capture;..\common;..\input;..\protocol;..\security;..\session;..\video;..\transport\msquic;..\platform\windows;..\platform\netbird"/>
+      <OtherUnitFiles Value="../capture;../common;../input;../protocol;../security;../session;../video;../transport/msquic;../platform/windows;../platform/netbird"/>
       <UnitOutputDirectory Value="..\..\artifacts\units\gui\$(TargetCPU)-$(TargetOS)"/>
     </SearchPaths>
     <CodeGeneration>

@@ -76,6 +76,7 @@ begin
   Application.ProcessMessages;
   Viewer := TRemoteSessionForm.Create(Main);
   try
+    if Viewer.VideoWidth = 0 then Viewer.ObserveDirectVideoFrame(1920, 1080, 'Fixture video dimensions', False);
     Viewer.ShowRemoteWindow;
     Application.ProcessMessages;
     Main.WindowState := wsMinimized;
@@ -112,6 +113,7 @@ var Viewer: TRemoteSessionForm; I, Edge, CX, CY: Integer; R, Work, Before, Nativ
 begin
   Viewer := TRemoteSessionForm.Create(nil);
   try
+    if Viewer.VideoWidth = 0 then Viewer.ObserveDirectVideoFrame(1920, 1080, 'Fixture video dimensions', False);
     Viewer.ShowRemoteWindow;
     for I := 0 to High(Widths) do
     begin
@@ -220,6 +222,7 @@ begin
     RemoteForm.SetRemoteCursorState(CursorState);
     Check(not RemoteForm.RemoteCursorOverlayVisible,
       'A late cursor report exposed the remote cursor during teardown');
+    if RemoteForm.VideoWidth = 0 then RemoteForm.ObserveDirectVideoFrame(1920, 1080, 'Fixture video dimensions', False);
     RemoteForm.ShowRemoteWindow;
     RemoteForm.ButtonFullScreen.Click;
     Check((RemoteForm.BorderStyle = bsNone) and
@@ -248,24 +251,22 @@ begin
     Check(not RemoteForm.SetVideoSurface(nil, 2304, 1440, 'test', False),
       'Direct surface presentation was accepted after being disabled');
 
-    { The assistant is often reached over Remote Desktop from a Mac, where
-      macOS claims F1-F12 and F11 never arrives. F13 must toggle, F11 must keep
-      working for plain Windows keyboards that have no F13, and neither may
-      reach the assisted machine as remote input. }
-    ToggleKey := VK_F13;
-    RemoteForm.FormKeyDown(nil, ToggleKey, []);
-    Check(RemoteForm.BorderStyle = bsNone,
-      'F13 did not enter full screen');
-    Check(ToggleKey = 0,
-      'F13 was forwarded to the assisted machine instead of being consumed');
-    ToggleKey := VK_F13;
-    RemoteForm.FormKeyDown(nil, ToggleKey, []);
-    Check(RemoteForm.BorderStyle = bsSizeable,
-      'F13 did not leave full screen');
+    { F11 toggles locally and must not reach the assisted machine.
+      The integration-specific suite also verifies that F13 no longer toggles. }
     ToggleKey := VK_F11;
     RemoteForm.FormKeyDown(nil, ToggleKey, []);
     Check(RemoteForm.BorderStyle = bsNone,
-      'F11 stopped toggling full screen when F13 was added');
+      'F11 did not enter full screen');
+    Check(ToggleKey = 0,
+      'F11 was forwarded to the assisted machine instead of being consumed');
+    ToggleKey := VK_F11;
+    RemoteForm.FormKeyDown(nil, ToggleKey, []);
+    Check(RemoteForm.BorderStyle = bsSizeable,
+      'F11 did not leave full screen');
+    ToggleKey := VK_F11;
+    RemoteForm.FormKeyDown(nil, ToggleKey, []);
+    Check(RemoteForm.BorderStyle = bsNone,
+      'F11 failed to enter full screen a second time');
     ToggleKey := VK_F11;
     RemoteForm.FormKeyDown(nil, ToggleKey, []);
     Check(RemoteForm.BorderStyle = bsSizeable,
@@ -329,8 +330,9 @@ begin
         inside the close changed BorderStyle, the LCL recreated the window
         handle mid-close, and the window came back windowed and blank while
         the session stayed up. }
-      RemoteForm.ShowRemoteWindow;
-      ToggleKey := VK_F13;
+      if RemoteForm.VideoWidth = 0 then RemoteForm.ObserveDirectVideoFrame(1920, 1080, 'Fixture video dimensions', False);
+    RemoteForm.ShowRemoteWindow;
+      ToggleKey := VK_F11;
       RemoteForm.FormKeyDown(nil, ToggleKey, []);
       Check(RemoteForm.BorderStyle = bsNone,
         'The viewer did not enter full screen before the close was tested');
@@ -351,14 +353,16 @@ begin
       RemoteForm.ClearVideo(True);
       Check(RemoteForm.BorderStyle = bsSizeable,
         'The viewer stayed borderless after the session ended');
-      RemoteForm.ShowRemoteWindow;
+      if RemoteForm.VideoWidth = 0 then RemoteForm.ObserveDirectVideoFrame(1920, 1080, 'Fixture video dimensions', False);
+    RemoteForm.ShowRemoteWindow;
       RemoteForm.Close;
       Check(Watcher.Requests = 3,
         'Closing the viewer window from its title bar did not ask for the ' +
         'session to end');
       { The session teardown hides the window rather than closing it, so
         ending a session must not itself look like another request. }
-      RemoteForm.ShowRemoteWindow;
+      if RemoteForm.VideoWidth = 0 then RemoteForm.ObserveDirectVideoFrame(1920, 1080, 'Fixture video dimensions', False);
+    RemoteForm.ShowRemoteWindow;
       RemoteForm.ClearVideo(True);
       Check(Watcher.Requests = 3,
         'Tearing the session down was mistaken for a disconnect request');

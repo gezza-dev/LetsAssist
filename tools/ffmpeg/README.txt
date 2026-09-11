@@ -1,4 +1,4 @@
-LetsAssist 0.3.236 - recent remote connections
+LetsAssist 0.4.0 - validated Lazarus GUI
 
 Extract the ZIP into a separate folder on each computer and close older instances.
 Run LetsAssist.exe directly on BOTH peers. Without video environment overrides,
@@ -23,7 +23,7 @@ HEVC cannot change to H.264 during an active video stream. If all HEVC encoder
 backends fail, reconnect using the H.264 launcher. HDR/Main10 are not supported.
 The capability probe does not guarantee every resolution or driver state.
 This package supports Windows x64, QSV encoding and D3D11VA decoding; other GPU
-encoder backends and operating systems have not been added yet.
+encoder backends AMF/NVENC are present but hardware validation is pending. Native builds for other operating systems remain pending.
 
 A private Intel VPL dispatcher is included in ffmpeg/libvpl.dll. No installation
 or System32 changes are required. Hardware acceleration still requires suitable
