@@ -25,11 +25,8 @@ type
   TRemoteSessionForm = class(TForm)
     ButtonClose: TButton;
     ButtonFullScreen: TButton;
-    ButtonRequestKeyFrame: TButton;
-    ButtonStopControl: TButton;
     ImageRemoteVideo: TImage;
     LabelSessionState: TLabel;
-    PanelToolbar: TPanel;
     PanelVideo: TPanel;
     procedure ButtonCloseClick(Sender: TObject);
     procedure ButtonFullScreenClick(Sender: TObject);
@@ -761,8 +758,6 @@ var
 begin
   { The designed top strip is gone: the picture now runs from the title bar to
     the status line, edge to edge. }
-  PanelToolbar.Visible := False;
-  PanelToolbar.Height := 0;
 
   FStatusBar := TPanel.Create(Self);
   FStatusBar.Parent := Self;
@@ -791,14 +786,6 @@ begin
   NextLeft := StyleOverlayButton(ButtonClose, StrViewerDisconnect, NextLeft,
     ButtonWidth);
   FOverlay.Width := NextLeft;
-  { Two commands that are not the operator's to give. Control is asked for by
-    the session itself the moment the viewer opens, and a bench command was
-    never theirs; both keep working for the code that enables and clicks them,
-    and neither takes room on a toolbar that floats over the picture. }
-  ButtonRequestKeyFrame.Parent := FOverlay;
-  ButtonRequestKeyFrame.Visible := False;
-  ButtonStopControl.Parent := FOverlay;
-  ButtonStopControl.Visible := False;
 
   { A TButton rather than a TSpeedButton: a speed button has no window of its
     own, so the video image - which repaints continuously and covers the whole
@@ -1064,10 +1051,6 @@ begin
   if FControlActive and not AActive then
     NotifyInputCaptureLost;
   FControlActive := AActive;
-  { The action is off the toolbar, so there is no caption to keep in step with
-    anything. Whether it may be used still matters: the diagnostics page can
-    reach it, and so can the code that clicks it. }
-  ButtonStopControl.Enabled := AActive or AAvailable;
   if not AActive then
   begin
     FLocalCursorPresentationActive := False;
@@ -1079,7 +1062,6 @@ procedure TRemoteSessionForm.SetSessionState(const AText: string;
   AConnected: Boolean);
 begin
   LabelSessionState.Caption := AText;
-  ButtonRequestKeyFrame.Enabled := AConnected;
 end;
 
 procedure TRemoteSessionForm.SetVideoPicture(APicture: TGraphic;

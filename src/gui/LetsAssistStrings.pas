@@ -91,6 +91,13 @@ resourcestring
   StrSetupKeyDescription = 'Create a reusable, ephemeral setup key in the NetBird dashboard. Use a short expiration period and assign a group with limited access to restrict what connected devices can reach.';
   StrManagementServer = 'Management server (leave blank to use NetBird Cloud)';
   StrGeneralPageIntro = 'Choose what to share and how this computer handles connections.';
+  StrListeningPort = 'Listening port (UDP)';
+  StrSavePort = 'Save port';
+  StrPortRestartHint = 'Changes take effect the next time you start LetsAssist.';
+  StrPortSaved = 'Port saved. Restart LetsAssist to use it.';
+  StrPortInvalid = 'Enter a port from 1 to 65535.';
+  StrPortReadError = 'Could not read the saved port: %s';
+  StrPortSaveError = 'Could not save the port: %s';
   StrMonitorCaption = 'Screen to share';
   StrVideoProfileCaption = 'Video quality';
   StrTestModeCaption = 'Automatically accept connections and request remote control. For development use only.';

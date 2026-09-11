@@ -16,52 +16,23 @@ object RemoteSessionForm: TRemoteSessionForm
   Position = poScreenCenter
   ShowInTaskBar = stAlways
   LCLVersion = '3.8.0.0'
-  object PanelToolbar: TPanel
-    Left = 0
-    Height = 48
-    Top = 0
-    Width = 1120
-    Align = alTop
-    BevelOuter = bvNone
-    ClientHeight = 48
-    ClientWidth = 1120
+  object ButtonFullScreen: TButton
+    Left = 8
+    Height = 32
+    Top = 8
+    Width = 136
+    Caption = 'Full screen'
+    OnClick = ButtonFullScreenClick
     TabOrder = 0
-    object ButtonFullScreen: TButton
-      Left = 8
-      Height = 32
-      Top = 8
-      Width = 136
-      Caption = 'Full screen'
-      OnClick = ButtonFullScreenClick
-      TabOrder = 0
-    end
-    object ButtonStopControl: TButton
-      Left = 152
-      Height = 32
-      Top = 8
-      Width = 136
-      Caption = 'Request control'
-      Enabled = False
-      TabOrder = 1
-    end
-    object ButtonRequestKeyFrame: TButton
-      Left = 296
-      Height = 32
-      Top = 8
-      Width = 144
-      Caption = 'Request key frame'
-      Enabled = False
-      TabOrder = 2
-    end
-    object ButtonClose: TButton
-      Left = 448
-      Height = 32
-      Top = 8
-      Width = 112
-      Caption = 'Disconnect'
-      OnClick = ButtonCloseClick
-      TabOrder = 3
-    end
+  end
+  object ButtonClose: TButton
+    Left = 448
+    Height = 32
+    Top = 8
+    Width = 112
+    Caption = 'Disconnect'
+    OnClick = ButtonCloseClick
+    TabOrder = 3
   end
   object PanelVideo: TPanel
     Left = 0

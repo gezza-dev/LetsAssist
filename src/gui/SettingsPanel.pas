@@ -12,6 +12,7 @@ uses
   Graphics,
   LetsAssistStrings,
   LetsAssistTheme,
+  LetsAssistListeningPort,
   StdCtrls,
   SysUtils,
   WindowsNetBirdSettings;
@@ -49,6 +50,9 @@ type
     FGeneralPage: TScrollBox;
     { Where the next thing adopted onto the general page goes under. }
     FGeneralLast: TControl;
+    FListeningPortEdit: TEdit;
+    FSavePortButton: TButton;
+    FPortStatus: TLabel;
     FFooter: TPanel;
     FManagementEdit: TEdit;
     FMenu: TListBox;
@@ -73,6 +77,7 @@ type
     FTokenValue: string;
     FShownCredential: TNetBirdCredential;
     procedure BuildFooter;
+    procedure SavePortClicked(ASender: TObject);
     procedure BuildGeneralPage;
     procedure BuildNetworkPage;
     procedure BuildDiagnosticsPage;
@@ -128,6 +133,7 @@ type
 
 { Where the settings live, beside the device identity. }
 function NetBirdSettingsPath: string;
+function ListeningPortSettingsPath: string;
 
 implementation
 
@@ -148,6 +154,11 @@ begin
   Result := IncludeTrailingPathDelimiter(
     GetEnvironmentVariable('LOCALAPPDATA')) + 'LetsAssist' +
     DirectorySeparator + 'netbird-v1.txt';
+end;
+
+function ListeningPortSettingsPath: string;
+begin
+  Result := ExtractFilePath(NetBirdSettingsPath) + 'listening-port.txt';
 end;
 
 constructor TLetsAssistSettingsPanel.Create(AOwner: TComponent);
@@ -190,16 +201,19 @@ begin
   FGeneralPage.Parent := FContent;
   FGeneralPage.Align := alClient;
   FGeneralPage.BorderStyle := bsNone;
+  FGeneralPage.HorzScrollBar.Visible := False;
 
   FNetworkPage := TScrollBox.Create(Self);
   FNetworkPage.Parent := FContent;
   FNetworkPage.Align := alClient;
   FNetworkPage.BorderStyle := bsNone;
+  FNetworkPage.HorzScrollBar.Visible := False;
 
   FDiagnosticsPage := TScrollBox.Create(Self);
   FDiagnosticsPage.Parent := FContent;
   FDiagnosticsPage.Align := alClient;
   FDiagnosticsPage.BorderStyle := bsNone;
+  FDiagnosticsPage.HorzScrollBar.Visible := False;
   FDiagnosticsPage.Visible := False;
 
   BuildGeneralPage;
@@ -336,9 +350,49 @@ end;
   Empty until the main window hands its three controls over, which is why the
   page carries its explanation and nothing else of its own. }
 procedure TLetsAssistSettingsPanel.BuildGeneralPage;
+var Last: TControl;
 begin
   FGeneralLast := AddLabel(FGeneralPage, StrGeneralPageIntro, FGeneralPage,
     SIDE_MARGIN);
+  Last := AddLabel(FGeneralPage, StrListeningPort, FGeneralLast, BLOCK_GAP);
+  FListeningPortEdit := AddEdit(FGeneralPage, Last);
+  FListeningPortEdit.Name := 'ListeningPortEdit';
+  FListeningPortEdit.MaxLength := 5;
+  FListeningPortEdit.NumbersOnly := True;
+  FListeningPortEdit.Text := IntToStr(DEFAULT_LETSASSIST_PORT);
+  FSavePortButton := TButton.Create(Self);
+  FSavePortButton.Parent := FGeneralPage;
+  FSavePortButton.Name := 'SaveListeningPortButton';
+  FSavePortButton.Caption := StrSavePort;
+  FSavePortButton.SetBounds(0, 0, BUTTON_WIDTH, BUTTON_HEIGHT);
+  StackUnder(FSavePortButton, FGeneralPage, FListeningPortEdit, LINE_GAP);
+  FSavePortButton.Anchors := [akLeft, akTop];
+  FSavePortButton.OnClick := @SavePortClicked;
+  FPortStatus := AddLabel(FGeneralPage,
+    StrPortRestartHint, FSavePortButton, LINE_GAP);
+  FGeneralLast := FPortStatus;
+  try
+    FListeningPortEdit.Text := IntToStr(LoadListeningPort(ListeningPortSettingsPath));
+  except
+    on E: Exception do FPortStatus.Caption := Format(StrPortReadError, [E.Message]);
+  end;
+end;
+
+procedure TLetsAssistSettingsPanel.SavePortClicked(ASender: TObject);
+var Port: Word;
+begin
+  if not TryParseListeningPort(FListeningPortEdit.Text, Port) then
+  begin
+    FPortStatus.Caption := StrPortInvalid;
+    Exit;
+  end;
+  try
+    SaveListeningPort(ListeningPortSettingsPath, Port);
+    FListeningPortEdit.Text := IntToStr(Port);
+    FPortStatus.Caption := StrPortSaved;
+  except
+    on E: Exception do FPortStatus.Caption := Format(StrPortSaveError, [E.Message]);
+  end;
 end;
 
 procedure TLetsAssistSettingsPanel.BuildNetworkPage;

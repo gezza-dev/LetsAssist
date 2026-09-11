@@ -1,4 +1,4 @@
-LetsAssist 0.3.235 - recent remote connections
+LetsAssist 0.3.236 - recent remote connections
 
 Extract the ZIP into a separate folder on each computer and close older instances.
 Run LetsAssist.exe directly on BOTH peers. Without video environment overrides,

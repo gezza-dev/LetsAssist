@@ -192,18 +192,9 @@ begin
     CursorState.Width := 32;
     CursorState.Height := 32;
     RemoteForm.SetRemoteCursorState(CursorState);
-    { The control action is no longer on the toolbar, so there is no caption
-      to check. Whether it may be used still is: the diagnostics page reaches
-      the same action, and so does the code that clicks it. }
     RemoteForm.SetControlState(True, False, False);
-    Check(RemoteForm.ButtonStopControl.Enabled,
-      'Remote session request-control action was not enabled');
     RemoteForm.SetControlState(False, True, False);
-    Check(not RemoteForm.ButtonStopControl.Enabled,
-      'Remote session control action was usable while a request was pending');
     RemoteForm.SetControlState(False, False, True);
-    Check(RemoteForm.ButtonStopControl.Enabled,
-      'Remote session stop-control action was not enabled');
     GetCursorPos(BeforePointer);
     RemoteForm.ImageRemoteVideoMouseMove(RemoteForm.PanelVideo, [],
       RemoteForm.PanelVideo.Width div 2, RemoteForm.PanelVideo.Height div 2);
@@ -282,7 +273,7 @@ begin
     { The remote desktop owns the window: nothing is docked permanently above
       the picture, the status line sits at the bottom, and the actions float
       over the video behind a tab that hides them. }
-    Check(not RemoteForm.PanelToolbar.Visible,
+    Check(not Assigned(RemoteForm.FindComponent('PanelToolbar')),
       'The designed toolbar strip still takes a band off the top of the video');
     Check(RemoteForm.PanelVideo.Align = alClient,
       'The video panel no longer fills the window');
@@ -296,12 +287,12 @@ begin
       'The session actions were not moved onto the floating toolbar');
     Check(RemoteForm.OverlayToolbar.Parent = RemoteForm.PanelVideo,
       'The floating toolbar does not sit over the video');
-    Check(not RemoteForm.ButtonRequestKeyFrame.Visible,
+    Check(not Assigned(RemoteForm.FindComponent('ButtonRequestKeyFrame')),
       'The bench key-frame command is still on the operator toolbar');
     { Control is asked for by the session the moment the viewer opens. An
       action that repeats what has already happened is one more thing over the
       picture for the operator to read and decide about. }
-    Check(not RemoteForm.ButtonStopControl.Visible,
+    Check(not Assigned(RemoteForm.FindComponent('ButtonStopControl')),
       'The control action is still on the operator toolbar');
     Check(RemoteForm.ButtonClose.Left < RemoteForm.OverlayToolbar.Width,
       'The toolbar is wider than the actions left on it');
@@ -377,7 +368,7 @@ begin
     end;
     RemoteForm.ClearVideo(True);
     Check((RemoteForm.ImageRemoteVideo.Picture.Width = 0) and
-      not RemoteForm.ButtonStopControl.Enabled and not RemoteForm.Visible,
+      not RemoteForm.RemoteCursorOverlayVisible and not RemoteForm.Visible,
       'Remote session window did not clear and hide safely');
   finally
     RemoteForm.Free;

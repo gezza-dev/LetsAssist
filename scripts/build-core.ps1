@@ -28,6 +28,7 @@ foreach ($testName in @(
     'ProtocolTests',
     'VideoBackendPolicyTests',
     'RecentTargetsTests',
+    'ListeningPortTests',
     'SessionTests',
     'HeartbeatTests',
     'EndpointTests',

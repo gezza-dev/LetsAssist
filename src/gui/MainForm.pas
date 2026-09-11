@@ -60,6 +60,7 @@ uses
   CenteredComboField,
   LetsAssistRecentTargets,
   LetsAssistVersion,
+  LetsAssistListeningPort,
   WindowsFaultReport,
   WindowsLocalAddress,
   WindowsProtectedSecret,
@@ -155,79 +156,16 @@ type
     function Dequeue: TUiEvent;
   end;
 
-  TLocalCaptureMetricsSink = class(TInterfacedObject, ICaptureFrameSink)
-  private
-    FBytes: QWord;
-    FFrames: QWord;
-    FHeight: Cardinal;
-    FLock: TRTLCriticalSection;
-    FWidth: Cardinal;
-  public
-    constructor Create;
-    destructor Destroy; override;
-    procedure ConsumeFrame(const AFrame: TCaptureFrame);
-    procedure Snapshot(out AFrames, ABytes: QWord; out AWidth,
-      AHeight: Cardinal);
-  end;
-
   TLetsAssistMainForm = class(TForm, ILogger, ILetsAssistSessionObserver)
-    ButtonAcceptConsent: TButton;
-    ButtonConnect: TButton;
-    ButtonCopyDeviceId: TButton;
-    ButtonCopyPassword: TButton;
-    ButtonDisconnect: TButton;
-    ButtonListen: TButton;
-    ButtonNewPassword: TButton;
-    ButtonPing: TButton;
-    ButtonReceiveDisconnect: TButton;
-    ButtonReceiverControl: TButton;
-    ButtonReceiverDenyControl: TButton;
-    ButtonRequestKeyFrame: TButton;
-    ButtonRejectConsent: TButton;
-    ButtonStopListening: TButton;
-    ButtonTestCapture: TButton;
-    ButtonAssistantControl: TButton;
-    ButtonSendClipboard: TButton;
     CheckAutoAcceptConsent: TCheckBox;
     ComboMonitor: TComboBox;
     ComboVideoProfile: TComboBox;
-    EditHost: TEdit;
-    EditListenPort: TEdit;
-    EditRemotePort: TEdit;
-    EditReceiverDeviceId: TEdit;
-    EditReceiverPassword: TEdit;
-    EditTemporaryPassword: TEdit;
-    GroupConnect: TGroupBox;
-    GroupReceive: TGroupBox;
-    LabelHost: TLabel;
-    LabelListenPort: TLabel;
-    LabelRemotePort: TLabel;
-    LabelReceiverDeviceId: TLabel;
-    LabelReceiverPassword: TLabel;
-    LabelStatus: TLabel;
-    LabelTemporaryPassword: TLabel;
-    LabelMonitor: TLabel;
-    LabelVideoProfile: TLabel;
     MemoLog: TMemo;
     TimerUi: TTimer;
-    procedure ButtonAcceptConsentClick(Sender: TObject);
-    procedure ButtonConnectClick(Sender: TObject);
-    procedure ButtonCopyDeviceIdClick(Sender: TObject);
-    procedure ButtonCopyPasswordClick(Sender: TObject);
-    procedure ButtonDisconnectClick(Sender: TObject);
+    procedure DisconnectAssistantSession(Sender: TObject);
     procedure RemoteSessionDisconnectRequested(ASender: TObject);
-    procedure ButtonListenClick(Sender: TObject);
-    procedure ButtonNewPasswordClick(Sender: TObject);
-    procedure ButtonPingClick(Sender: TObject);
-    procedure ButtonReceiveDisconnectClick(Sender: TObject);
-    procedure ButtonReceiverControlClick(Sender: TObject);
-    procedure ButtonReceiverDenyControlClick(Sender: TObject);
-    procedure ButtonRequestKeyFrameClick(Sender: TObject);
-    procedure ButtonRejectConsentClick(Sender: TObject);
-    procedure ButtonStopListeningClick(Sender: TObject);
-    procedure ButtonTestCaptureClick(Sender: TObject);
-    procedure ButtonAssistantControlClick(Sender: TObject);
-    procedure ButtonSendClipboardClick(Sender: TObject);
+    procedure StartListening(Sender: TObject);
+    procedure RotateOneTimePassword(Sender: TObject);
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -251,10 +189,7 @@ type
   private
   {$ENDIF}
     FCapture: IScreenCapture;
-    FCaptureMetrics: TLocalCaptureMetricsSink;
-    FCaptureSink: ICaptureFrameSink;
-    FCaptureTestDeadline: QWord;
-    FCaptureWorker: TCaptureWorker;
+    FListeningPort: Word;
     FConsentExpiryTick: QWord;
     FDeviceId: string;
     FDeviceKeyIdentity: string;
@@ -518,7 +453,6 @@ type
     FNextVideoFlowTelemetryTick: QWord;
     FVideoSubmissionLogged: Boolean;
     FVideoWireSink: IVideoWireSink;
-    function ParsePort(const AValue, AFieldName: string): Word;
     function SelectedVideoProfileConfiguration: TVideoProfileConfiguration;
     function SelectedMonitorRegion: TCaptureRegion;
     function AttachedDisplayRegions: TCaptureRegionArray;
@@ -532,7 +466,6 @@ type
     procedure ClearCopiedPassword(AOnlyIfExpired: Boolean);
     procedure DrainUiEvents;
     procedure EmergencyStopControl;
-    procedure FinishLocalCaptureTest;
     function MapVirtualKeyToHid(AKey: Word; AIsPress: Boolean;
       out AUsageId: Word): Boolean;
     function NormalizeRemotePoint(Sender: TObject; X, Y: Integer;
@@ -546,7 +479,7 @@ type
       AAction: TRemoteInputAction);
     procedure SendPing;
     procedure BuildMainShell;
-    procedure MoveBenchControlsToDiagnostics;
+    procedure ArrangeSettingsAndDiagnostics;
     procedure ConnectClicked(ASender: TObject);
     procedure CopyBothClicked(ASender: TObject);
     procedure SettingsClicked(ASender: TObject);
@@ -607,7 +540,6 @@ type
     procedure SendLocalCursorState;
     procedure UpdateRemoteControlCursorOverlay;
     procedure UpdateSessionIndicator;
-    procedure StartLocalCaptureTest;
     procedure StartVideoReceive;
     procedure StartVideoSend;
     function SessionVideoCodec: TVideoCodec;
@@ -654,7 +586,6 @@ implementation
 {$R *.lfm}
 
 const
-  CAPTURE_TEST_DURATION_MS = 2000;
   CONSENT_TIMEOUT_MS = 60 * 1000;
   { How long an identity is given to answer before the operator is told that
     nobody did. Long enough for a machine that is asleep or on a slow network
@@ -766,45 +697,6 @@ begin
   inherited Create;
   InitCriticalSection(FLock);
   FItems := TList.Create;
-end;
-
-constructor TLocalCaptureMetricsSink.Create;
-begin
-  inherited Create;
-  InitCriticalSection(FLock);
-end;
-
-destructor TLocalCaptureMetricsSink.Destroy;
-begin
-  DoneCriticalSection(FLock);
-  inherited Destroy;
-end;
-
-procedure TLocalCaptureMetricsSink.ConsumeFrame(const AFrame: TCaptureFrame);
-begin
-  EnterCriticalSection(FLock);
-  try
-    Inc(FFrames);
-    Inc(FBytes, CaptureFrameByteCount(AFrame));
-    FWidth := AFrame.Width;
-    FHeight := AFrame.Height;
-  finally
-    LeaveCriticalSection(FLock);
-  end;
-end;
-
-procedure TLocalCaptureMetricsSink.Snapshot(out AFrames, ABytes: QWord;
-  out AWidth, AHeight: Cardinal);
-begin
-  EnterCriticalSection(FLock);
-  try
-    AFrames := FFrames;
-    ABytes := FBytes;
-    AWidth := FWidth;
-    AHeight := FHeight;
-  finally
-    LeaveCriticalSection(FLock);
-  end;
 end;
 
 destructor TUiEventQueue.Destroy;
@@ -949,15 +841,14 @@ begin
   FRemoteSessionForm.OnRemoteMouseMove := @ImageRemoteScreenMouseMove;
   FRemoteSessionForm.OnRemoteMouseUp := @ImageRemoteScreenMouseUp;
   FRemoteSessionForm.OnRemoteMouseWheel := @ImageRemoteScreenMouseWheel;
-  FRemoteSessionForm.ButtonStopControl.OnClick :=
-    @ButtonAssistantControlClick;
-  FRemoteSessionForm.ButtonRequestKeyFrame.OnClick :=
-    @ButtonRequestKeyFrameClick;
   FSessionRole := urNone;
   FSessionState := ssIdle;
-  EditHost.Text := '127.0.0.1';
-  EditListenPort.Text := '45820';
-  EditRemotePort.Text := '45820';
+  FListeningPort := DEFAULT_LETSASSIST_PORT;
+  try
+    FListeningPort := LoadListeningPort(ListeningPortSettingsPath);
+  except
+    on E: Exception do Log(llWarning, 'Using the default listening port: ' + E.Message);
+  end;
   ComboVideoProfile.Items.Clear;
   ComboVideoProfile.Items.Add(VideoQualityProfileName(vqpQuality));
   ComboVideoProfile.Items.Add(VideoQualityProfileName(vqpBalanced));
@@ -1082,8 +973,6 @@ begin
       end;
     end;
     FTemporaryPassword := FCrypto.GenerateTemporaryPassword;
-    EditReceiverDeviceId.Text := FDeviceId;
-    EditReceiverPassword.Text := FTemporaryPassword;
     if Assigned(FMyIdEdit) then
       FMyIdEdit.Text := FDeviceId;
     if Assigned(FMyPasswordEdit) then
@@ -1168,7 +1057,7 @@ begin
   Log(llInfo, Format('Main window: %dx%d at %d dpi (%d%% scaling)',
     [ClientWidth, ClientHeight, Screen.PixelsPerInch,
     MulDiv(Screen.PixelsPerInch, 100, 96)]));
-  MoveBenchControlsToDiagnostics;
+  ArrangeSettingsAndDiagnostics;
   FMyIdEdit.Text := FDeviceId;
   FMyPasswordEdit.Text := FTemporaryPassword;
   UpdateButtons;
@@ -1204,15 +1093,12 @@ begin
     UnregisterHotKey(Handle, EMERGENCY_HOTKEY_ID);
     FEmergencyHotkeyRegistered := False;
   end;
-  FinishLocalCaptureTest;
   if Assigned(FSession) then
     FSession.SetObserver(nil);
   FreeAndNil(FSession);
   FInputInjector := nil;
   FWindowsInputInjector := nil;
   FreeAndNil(FTransport);
-  EditReceiverPassword.Clear;
-  EditTemporaryPassword.Clear;
   SecureClearString(FTemporaryPassword);
   SecureClearString(FAdmittedPassword);
   SecureClearBytes(FAdmissionSessionKey);
@@ -1345,7 +1231,7 @@ var
   Attached: TCaptureRegionArray;
   Chosen: TCaptureRegion;
 begin
-  if Assigned(FCaptureWorker) or Assigned(FVideoCaptureWorker) then
+  if Assigned(FVideoCaptureWorker) then
     raise Exception.Create('Cannot change monitor while capture is active');
   FConfiguringMonitor := True;
   try
@@ -1493,7 +1379,7 @@ var
   Chosen: TCaptureRegion;
 begin
   if FConfiguringMonitor or (Length(FMonitorRegions) = 0) or
-    Assigned(FCaptureWorker) or Assigned(FVideoCaptureWorker) then
+    Assigned(FVideoCaptureWorker) then
     Exit;
   if (ComboMonitor.ItemIndex < 0) or
     (ComboMonitor.ItemIndex >= Length(FMonitorRegions)) then
@@ -1614,133 +1500,12 @@ begin
   inherited WndProc(TheMessage);
 end;
 
-procedure TLetsAssistMainForm.ButtonAssistantControlClick(Sender: TObject);
-begin
-  try
-    if FSession.CanSendRemoteInput then
-    begin
-      FRemoteInputCapture := False;
-      FSession.RevokeControl('Assistant stopped remote control');
-    end
-    else
-      FSession.RequestControl;
-  except
-    on E: Exception do Log(llError, E.Message);
-  end;
-  UpdateButtons;
-end;
-
-procedure TLetsAssistMainForm.ButtonCopyDeviceIdClick(Sender: TObject);
-begin
-  try
-    if FDeviceId = '' then
-      raise Exception.Create('Local device ID is not available');
-    SetWindowsClipboardText(UnicodeString(FDeviceId));
-    FPasswordClipboardText := '';
-    FPasswordClipboardClearTick := 0;
-    FPasswordClipboardSequence := 0;
-    Log(llInfo, 'Local device ID copied to the clipboard');
-  except
-    on E: Exception do
-      Log(llError, 'Local device ID was not copied: ' + E.Message);
-  end;
-end;
-
-procedure TLetsAssistMainForm.ButtonCopyPasswordClick(Sender: TObject);
-begin
-  try
-    if FTemporaryPassword = '' then
-      raise Exception.Create('Temporary password is not available');
-    FPasswordClipboardSequence := SetWindowsClipboardText(
-      UnicodeString(FTemporaryPassword));
-    FPasswordClipboardText := UnicodeString(FTemporaryPassword);
-    FPasswordClipboardClearTick := GetTickCount64 +
-      PASSWORD_CLIPBOARD_LIFETIME_MS;
-    RecordSecurityEvent(saePasswordCopied);
-    Log(llInfo,
-      'Temporary password copied; clipboard clears in 60 seconds if unchanged');
-  except
-    on E: Exception do
-      Log(llError, 'Temporary password was not copied: ' + E.Message);
-  end;
-end;
-
-procedure TLetsAssistMainForm.ButtonSendClipboardClick(Sender: TObject);
-var
-  ClipboardText: UTF8String;
-begin
-  try
-    ClipboardText := UTF8String(Clipboard.AsText);
-    FSession.SendClipboardText(ClipboardText);
-  except
-    on E: Exception do
-      Log(llError, 'Clipboard text was not sent: ' + E.Message);
-  end;
-  if Length(ClipboardText) > 0 then
-  begin
-    UniqueString(ClipboardText);
-    FillChar(ClipboardText[1], Length(ClipboardText), 0);
-  end;
-end;
-
-procedure TLetsAssistMainForm.ButtonReceiverControlClick(Sender: TObject);
-begin
-  try
-    if FSession.CanReceiveRemoteInput then
-      FSession.RevokeControl('Receiver disabled remote control')
-    else
-    begin
-      FSession.GrantControl;
-      LogRemoteInputPrivilegeBoundary;
-    end;
-  except
-    on E: Exception do Log(llError, E.Message);
-  end;
-  UpdateButtons;
-end;
-
 procedure TLetsAssistMainForm.LogRemoteInputPrivilegeBoundary;
 begin
   Log(llWarning, 'Windows may block remote input to elevated applications, ' +
     'UAC prompts, and the secure desktop; control remains granted');
 end;
 
-procedure TLetsAssistMainForm.ButtonReceiverDenyControlClick(Sender: TObject);
-begin
-  try
-    FSession.DenyControl('Receiver denied remote control');
-  except
-    on E: Exception do Log(llError, E.Message);
-  end;
-  UpdateButtons;
-end;
-
-procedure TLetsAssistMainForm.ButtonRequestKeyFrameClick(Sender: TObject);
-begin
-  if not Assigned(FSession) then
-    Exit;
-  try
-    FSession.RequestVideoKeyFrame;
-  except
-    on E: Exception do
-      Log(llError, 'Cannot request a video key frame: ' + E.Message);
-  end;
-end;
-
-{ Which shift, which control, which alt.
-
-  The key handler is given the undifferentiated VK_SHIFT, VK_CONTROL or
-  VK_MENU, and the difference is not decoration: AltGr is left Control plus
-  right Alt, and without the right-hand one the third level of a European
-  layout - the at sign, the hash, the square brackets, the euro - cannot be
-  typed on the assisted machine at all.
-
-  The side is resolved when the key goes down and remembered until it comes
-  up. It cannot be resolved again on the way up: by the time a key release is
-  handled, that key's own state already reads as not pressed, so asking again
-  would answer `left` for a key that went down on the right - and send a
-  release for a key that was never pressed while the one that was stays down
-  on the other machine. }
 function TLetsAssistMainForm.MapVirtualKeyToHid(AKey: Word;
   AIsPress: Boolean; out AUsageId: Word): Boolean;
 var
@@ -2074,17 +1839,6 @@ begin
   end;
 end;
 
-function TLetsAssistMainForm.ParsePort(const AValue,
-  AFieldName: string): Word;
-var
-  Parsed: Integer;
-begin
-  Parsed := StrToInt(Trim(AValue));
-  if (Parsed < 1) or (Parsed > 65535) then
-    raise EConvertError.Create(AFieldName + ' must be between 1 and 65535');
-  Result := Parsed;
-end;
-
 function TLetsAssistMainForm.SelectedVideoProfileConfiguration:
   TVideoProfileConfiguration;
 var
@@ -2098,7 +1852,7 @@ begin
   Result := VideoQualityProfileConfiguration(Profile);
 end;
 
-procedure TLetsAssistMainForm.ButtonListenClick(Sender: TObject);
+procedure TLetsAssistMainForm.StartListening(Sender: TObject);
 begin
   FAutomaticListening := True;
   try
@@ -2111,7 +1865,7 @@ begin
       [FSelectedCaptureRegion.Width, FSelectedCaptureRegion.Height,
       FSelectedCaptureRegion.Left, FSelectedCaptureRegion.Top]));
     FSessionRole := urReceiver;
-    FSession.Listen(ParsePort(EditListenPort.Text, 'Listen port'),
+    FSession.Listen(FListeningPort,
       FTemporaryPassword);
   except
     on E: Exception do
@@ -2122,7 +1876,7 @@ begin
   end;
 end;
 
-procedure TLetsAssistMainForm.ButtonNewPasswordClick(Sender: TObject);
+procedure TLetsAssistMainForm.RotateOneTimePassword(Sender: TObject);
 var
   NewPassword: string;
 begin
@@ -2136,11 +1890,9 @@ begin
     NewPassword := FCrypto.GenerateReplacementTemporaryPassword(
       FTemporaryPassword);
     ClearCopiedPassword(False);
-    EditReceiverPassword.Clear;
     SecureClearString(FTemporaryPassword);
     FTemporaryPassword := NewPassword;
     NewPassword := '';
-    EditReceiverPassword.Text := FTemporaryPassword;
     Log(llInfo,
       'Temporary password regenerated; the previous value is invalid');
     if Assigned(FMyPasswordEdit) then
@@ -2152,148 +1904,6 @@ begin
   end;
   SecureClearString(NewPassword);
   UpdateButtons;
-end;
-
-procedure TLetsAssistMainForm.ButtonStopListeningClick(Sender: TObject);
-begin
-  { Stopping deliberately means stopping. Without this the timer would put the
-    listener straight back and the button would appear not to work. }
-  FAutomaticListening := False;
-  try
-    if not Assigned(FSession) then
-      raise Exception.Create('Session is not available');
-    FSession.StopListening;
-  except
-    on E: Exception do
-      Log(llError, E.Message);
-  end;
-end;
-
-procedure TLetsAssistMainForm.ButtonReceiveDisconnectClick(Sender: TObject);
-begin
-  if Assigned(FSession) then
-  begin
-    if BeginArchiveDisconnect then Exit;
-    StopVideoSession(True);
-    FSession.Disconnect('Receiver requested disconnect');
-  end;
-end;
-
-procedure TLetsAssistMainForm.ButtonTestCaptureClick(Sender: TObject);
-begin
-  if Assigned(FCaptureWorker) then
-    FinishLocalCaptureTest
-  else
-    StartLocalCaptureTest;
-end;
-
-procedure TLetsAssistMainForm.StartLocalCaptureTest;
-begin
-  try
-    ConfigureSelectedMonitor;
-    if not Assigned(FCapture) then
-      raise Exception.Create('Screen capture is not available');
-    FCaptureMetrics := TLocalCaptureMetricsSink.Create;
-    FCaptureSink := FCaptureMetrics;
-    FCaptureWorker := TCaptureWorker.Create(FCapture, FCaptureSink, 15, 3);
-    FCaptureTestDeadline := GetTickCount64 + CAPTURE_TEST_DURATION_MS;
-    FCaptureWorker.StartCapture;
-    ButtonTestCapture.Caption := 'Stop capture test';
-    Log(llInfo, 'Local capture worker test started at 15 FPS; frames remain local');
-  except
-    on E: Exception do
-    begin
-      Log(llError, E.Message);
-      FinishLocalCaptureTest;
-    end;
-  end;
-  UpdateButtons;
-end;
-
-procedure TLetsAssistMainForm.FinishLocalCaptureTest;
-var
-  Bytes: QWord;
-  Frames: QWord;
-  CaptureHeight: Cardinal;
-  Statistics: TCaptureWorkerStatistics;
-  CaptureWidth: Cardinal;
-begin
-  Frames := 0;
-  Bytes := 0;
-  CaptureWidth := 0;
-  CaptureHeight := 0;
-  if Assigned(FCaptureWorker) then
-  begin
-    FCaptureWorker.StopAndWait;
-    Statistics := FCaptureWorker.Statistics;
-    if Assigned(FCaptureMetrics) then
-      FCaptureMetrics.Snapshot(Frames, Bytes, CaptureWidth, CaptureHeight);
-    if Statistics.State = cwsFailed then
-      Log(llError, 'Local capture worker failed: ' + Statistics.LastError)
-    else
-      Log(llInfo, Format('Local capture test via %s: %d frames, %dx%d BGRA, ' +
-        '%d bytes processed, %d unavailable, %d recoveries; frames discarded',
-        [Statistics.BackendName, Frames, CaptureWidth, CaptureHeight, Bytes,
-        Statistics.FramesUnavailable, Statistics.RecoveryAttempts]));
-  end;
-  FreeAndNil(FCaptureWorker);
-  FCaptureSink := nil;
-  FCaptureMetrics := nil;
-  FCaptureTestDeadline := 0;
-  ButtonTestCapture.Caption := 'Test local capture';
-  UpdateButtons;
-end;
-
-procedure TLetsAssistMainForm.ButtonAcceptConsentClick(Sender: TObject);
-begin
-  try
-    if not Assigned(FSession) then
-      raise Exception.Create('Session is not available');
-    FConsentExpiryTick := 0;
-    FSession.GrantConsent;
-  except
-    on E: Exception do
-      Log(llError, E.Message);
-  end;
-end;
-
-procedure TLetsAssistMainForm.ButtonRejectConsentClick(Sender: TObject);
-begin
-  try
-    if not Assigned(FSession) then
-      raise Exception.Create('Session is not available');
-    FConsentExpiryTick := 0;
-    FSession.DenyConsent('Receiver rejected the session');
-  except
-    on E: Exception do
-      Log(llError, E.Message);
-  end;
-end;
-
-procedure TLetsAssistMainForm.ButtonConnectClick(Sender: TObject);
-var
-  RemoteEndpoint: TRemoteEndpoint;
-begin
-  try
-    if not Assigned(FSession) then
-      raise Exception.Create('MsQuic transport is not available');
-    RemoteEndpoint := ParseRemoteEndpoint(EditHost.Text,
-      ParsePort(EditRemotePort.Text, 'Remote port'));
-    EditRemotePort.Text := IntToStr(RemoteEndpoint.Port);
-    FSessionRole := urAssistant;
-    FSession.Connect(RemoteEndpoint.Host, RemoteEndpoint.Port);
-  except
-    on E: Exception do
-    begin
-      FSessionRole := urNone;
-      Log(llError, E.Message);
-    end;
-  end;
-end;
-
-procedure TLetsAssistMainForm.ButtonPingClick(Sender: TObject);
-begin
-  SendPing;
 end;
 
 procedure TLetsAssistMainForm.SendPing;
@@ -2321,10 +1931,10 @@ begin
   if not (FSession.State in [ssNegotiating, ssAwaitingPassword,
     ssAuthenticating, ssAwaitingConsent, ssReady]) then
     Exit;
-  ButtonDisconnectClick(nil);
+  DisconnectAssistantSession(nil);
 end;
 
-procedure TLetsAssistMainForm.ButtonDisconnectClick(Sender: TObject);
+procedure TLetsAssistMainForm.DisconnectAssistantSession(Sender: TObject);
 begin
   if Assigned(FRemoteSessionForm) then FRemoteSessionForm.BeginSessionClose;
   if Assigned(FSession) then
@@ -2464,8 +2074,6 @@ begin
   if Assigned(FVideoCaptureWorker) then
     Exit;
   try
-    if Assigned(FCaptureWorker) then
-      FinishLocalCaptureTest;
     Profile := SelectedVideoProfileConfiguration;
     ProfileName := ComboVideoProfile.Text;
     if ProfileName = '' then
@@ -3613,7 +3221,7 @@ begin
               the assistant when a session ends without the viewer ever having
               opened. }
             if Assigned(FCrashLogger) and FCrashLogger.SessionActive then
-              ButtonNewPasswordClick(nil);
+              RotateOneTimePassword(nil);
             ReturnToBeingReachable;
             { Both machines' lines in one file, and last of all.
 
@@ -3632,8 +3240,6 @@ begin
           if (UiEvent.SessionState = ssAwaitingPassword) and
             (PreviousState <> ssAwaitingPassword) then
             PromptForTemporaryPassword;
-          LabelStatus.Caption := 'Status: ' +
-            SessionStateName(UiEvent.SessionState) + ' - ' + UiEvent.Detail;
           FSessionShellStatus := SessionStateName(UiEvent.SessionState) +
             ' - ' + UiEvent.Detail;
           FShellStatusHoldTick := 0;
@@ -3825,7 +3431,6 @@ var
   CanRequestRemoteControl: Boolean;
   CanSendRemoteInput: Boolean;
   ControlRequestPending: Boolean;
-  RetryDelayMs: QWord;
 begin
   Available := Assigned(FSession);
   CanRequestRemoteControl := False;
@@ -3837,86 +3442,13 @@ begin
     CanSendRemoteInput := FSession.CanSendRemoteInput;
     ControlRequestPending := FSession.IsControlRequestPending;
   end;
-  if Available then
-    RetryDelayMs := FSession.AuthenticationRetryDelayMs
-  else
-    RetryDelayMs := 0;
-  ButtonAcceptConsent.Enabled := Available and
-    not CheckAutoAcceptConsent.Checked and (FSessionRole = urReceiver) and
-    FSession.CanGrantConsent;
-  ButtonListen.Enabled := Available and (RetryDelayMs = 0) and
-    (FSessionState in [ssIdle, ssFailed]);
-  ButtonCopyDeviceId.Enabled := FDeviceId <> '';
-  ButtonCopyPassword.Enabled := Available and
-    (FTemporaryPassword <> '') and
-    (FSessionState in [ssIdle, ssListening, ssFailed]);
-  ButtonNewPassword.Enabled := Available and (FSessionState = ssIdle);
   ComboVideoProfile.Enabled := Available and
     not Assigned(FVideoCaptureWorker) and
     (FSessionRole <> urAssistant) and
     (FSessionState in [ssIdle, ssListening, ssFailed]);
-  { Listening belongs here, and its absence was the whole of why a second
-    monitor could not be chosen.
-
-    What must not happen is a change of monitor under a running capture, and
-    the two tests above are what prevent it - ConfigureSelectedMonitor refuses
-    outright if either worker exists. The state was a third guard that guarded
-    nothing and cost the feature: this machine starts listening by itself
-    within milliseconds of the window opening, so the list was disabled before
-    anybody could reach it and stayed that way for the rest of the run.
-
-    The video profile on the line above always allowed it, which is what makes
-    this an oversight rather than a decision. }
-  ComboMonitor.Enabled := not Assigned(FCaptureWorker) and
-    not Assigned(FVideoCaptureWorker) and
+  { Monitor selection is available while listening, but never during capture. }
+  ComboMonitor.Enabled := not Assigned(FVideoCaptureWorker) and
     (FSessionState in [ssIdle, ssListening, ssFailed]);
-  if RetryDelayMs > 0 then
-    ButtonListen.Caption := Format('Retry in %d s',
-      [(RetryDelayMs + 999) div 1000])
-  else
-    ButtonListen.Caption := 'Start listening';
-  ButtonStopListening.Enabled := Available and
-    (FSessionRole = urReceiver) and (FSessionState = ssListening);
-  ButtonTestCapture.Enabled := Assigned(FCaptureWorker) or
-    (not Assigned(FVideoCaptureWorker) and Assigned(FCapture) and
-    (FSessionRole <> urAssistant) and
-    (FSessionState in [ssIdle, ssListening, ssReady]));
-  ButtonReceiveDisconnect.Enabled := Available and
-    (FSessionRole = urReceiver) and
-    (FSessionState in [ssNegotiating, ssAuthenticating, ssAwaitingConsent,
-      ssReady]);
-  ButtonRejectConsent.Enabled := Available and
-    not CheckAutoAcceptConsent.Checked and (FSessionRole = urReceiver) and
-    FSession.CanGrantConsent;
-  ButtonConnect.Enabled := Available and (FSessionState in [ssIdle, ssFailed]);
-  ButtonPing.Enabled := Available and (FSessionState = ssReady);
-  ButtonRequestKeyFrame.Enabled := Available and
-    (FSessionRole = urAssistant) and (FSessionState = ssReady) and
-    Assigned(FVideoReceivePipeline);
-  ButtonSendClipboard.Enabled := Available and (FSessionState = ssReady);
-  ButtonDisconnect.Enabled := Available and
-    (FSessionRole = urAssistant) and
-    (FSessionState in [ssConnecting, ssNegotiating, ssAuthenticating,
-      ssAwaitingConsent, ssReady]);
-  ButtonReceiverControl.Enabled := Available and
-    (FSessionRole = urReceiver) and
-    (FSession.CanGrantControl or FSession.CanReceiveRemoteInput);
-  if Available and FSession.CanReceiveRemoteInput then
-    ButtonReceiverControl.Caption := 'Disable control'
-  else
-    ButtonReceiverControl.Caption := 'Enable control';
-  ButtonReceiverDenyControl.Enabled := Available and
-    not CheckAutoAcceptConsent.Checked and (FSessionRole = urReceiver) and
-    FSession.CanGrantControl;
-  ButtonAssistantControl.Enabled := Available and
-    (FSessionRole = urAssistant) and
-    (FSession.CanRequestControl or FSession.CanSendRemoteInput);
-  if CanSendRemoteInput then
-    ButtonAssistantControl.Caption := 'Stop control'
-  else if Available and FSession.IsControlRequestPending then
-    ButtonAssistantControl.Caption := 'Control requested'
-  else
-    ButtonAssistantControl.Caption := 'Request control';
   if Assigned(FRemoteSessionForm) then
   begin
     FRemoteSessionForm.SetControlState(CanRequestRemoteControl,
@@ -4134,13 +3666,6 @@ begin
   if (FPasswordClipboardClearTick > 0) and
     (NowTick >= FPasswordClipboardClearTick) then
     ClearCopiedPassword(True);
-  if Assigned(FCaptureWorker) then
-  begin
-    CaptureStatistics := FCaptureWorker.Statistics;
-    if (CaptureStatistics.State = cwsFailed) or
-      (GetTickCount64 >= FCaptureTestDeadline) then
-      FinishLocalCaptureTest;
-  end;
   if Assigned(FVideoCaptureWorker) then
   begin
     VideoStatistics := FVideoCaptureWorker.Statistics;
@@ -5256,9 +4781,8 @@ begin
   FMyPasswordEdit.Font.Color := THEME_PROMINENT;
 end;
 
-{ The bench controls are moved, not rebuilt. The main form still owns them and
-  every handler they already had keeps working; only their parent changes. }
-procedure TLetsAssistMainForm.MoveBenchControlsToDiagnostics;
+{ Place the retained settings controls and log viewer in their current pages. }
+procedure TLetsAssistMainForm.ArrangeSettingsAndDiagnostics;
 var
   NextTop: Integer;
 begin
@@ -5282,45 +4806,6 @@ begin
     StrTestModeCaption);
 
   NextTop := 16;
-  { Everything the old bench still declares and this window no longer shows.
-    They keep working where code touches them - the listening port is read
-    every time the assisted machine says where it can be reached - and simply
-    have nowhere to be seen, which for a command the application now gives
-    itself is the correct amount of visibility. }
-  LabelListenPort.Visible := False;
-  EditListenPort.Visible := False;
-  ButtonListen.Visible := False;
-  ButtonStopListening.Visible := False;
-  LabelMonitor.Visible := False;
-  LabelVideoProfile.Visible := False;
-  ButtonTestCapture.Visible := False;
-  ButtonPing.Visible := False;
-  ButtonRequestKeyFrame.Visible := False;
-  ButtonSendClipboard.Visible := False;
-  ButtonAcceptConsent.Visible := False;
-  ButtonRejectConsent.Visible := False;
-  ButtonReceiverControl.Visible := False;
-  ButtonReceiverDenyControl.Visible := False;
-  ButtonAssistantControl.Visible := False;
-  ButtonReceiveDisconnect.Visible := False;
-  ButtonDisconnect.Visible := False;
-  LabelStatus.Visible := False;
-  LabelHost.Visible := False;
-  EditHost.Visible := False;
-  LabelRemotePort.Visible := False;
-  EditRemotePort.Visible := False;
-  LabelTemporaryPassword.Visible := False;
-  EditTemporaryPassword.Visible := False;
-  LabelReceiverDeviceId.Visible := False;
-  EditReceiverDeviceId.Visible := False;
-  LabelReceiverPassword.Visible := False;
-  EditReceiverPassword.Visible := False;
-  ButtonCopyDeviceId.Visible := False;
-  ButtonCopyPassword.Visible := False;
-  ButtonNewPassword.Visible := False;
-  ButtonConnect.Visible := False;
-  GroupReceive.Visible := False;
-  GroupConnect.Visible := False;
   FDiagnostics.AdoptFilling(MemoLog, NextTop);
 end;
 
@@ -5499,7 +4984,7 @@ begin
   if FSessionState <> ssIdle then
     Exit;
   try
-    ButtonListenClick(nil);
+    StartListening(nil);
   except
     on E: Exception do
       Log(llWarning, 'Automatic listening did not start: ' + E.Message);
@@ -5603,7 +5088,6 @@ begin
             Log(llError, 'The assigned identity could not be stored, so it ' +
               'will be asked for again next time: ' + E.Message);
         end;
-        EditReceiverDeviceId.Text := FDeviceId;
         if Assigned(FMyIdEdit) then
           FMyIdEdit.Text := FDeviceId;
       end
@@ -6183,16 +5667,7 @@ var
 begin
   if not Assigned(FOverlay) or not Assigned(FRendezvousPresence) then
     Exit;
-  try
-    ListenPort := ParsePort(EditListenPort.Text, 'Listen port');
-  except
-    on E: Exception do
-    begin
-      Log(llWarning, 'The listening port could not be read, so the private ' +
-        'network cannot be offered: ' + E.Message);
-      Exit;
-    end;
-  end;
+  ListenPort := FListeningPort;
   if not FOverlay.ListenThrough(ListenPort) then
   begin
     Log(llWarning, 'The private network was joined but the relay would not ' +
@@ -6558,7 +6033,7 @@ begin
     changes - which is exactly why the password had to move ahead of it. }
   Log(llInfo, 'The password was proved; offering ' + Reachable);
   FRendezvousPresence.SendEnvelope(UTF8String('address ' + Reachable + ' ' +
-    Trim(EditListenPort.Text)));
+    IntToStr(FListeningPort)));
 end;
 
 { An assistant is asking for this machine. It is answered with a challenge,
@@ -6777,7 +6252,7 @@ begin
           try
             Endpoint := ParseRemoteEndpoint(
               StringReplace(Host, ' ', ':', []),
-              ParsePort(EditRemotePort.Text, 'Remote port'));
+              DEFAULT_LETSASSIST_PORT);
             Log(llInfo, Format('Identity resolved to %s:%d',
               [Endpoint.Host, Endpoint.Port]));
             FreeAndNil(FAdmission);
@@ -6964,7 +6439,7 @@ begin
     if not Assigned(FSession) then
       raise Exception.Create('MsQuic transport is not available');
     RemoteEndpoint := ParseRemoteEndpoint(Target,
-      ParsePort(EditRemotePort.Text, 'Remote port'));
+      DEFAULT_LETSASSIST_PORT);
     RememberRemoteTarget(Target);
     FSessionRole := urAssistant;
     FSession.Connect(RemoteEndpoint.Host, RemoteEndpoint.Port);

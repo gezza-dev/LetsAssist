@@ -250,6 +250,9 @@ var
 
   ComboDC: HDC;
   NetworkCombo: TComboBox;
+  ListeningPortEdit: TEdit;
+  SavePortButton: TButton;
+  PreviousPortText: string;
   MethodDescription: TLabel;
   NativeComboBounds: TRect;
   NativeLogBounds: TRect;
@@ -447,6 +450,16 @@ begin
       Settings.AdoptCheckOnGeneralPage(AutoAccept, StrTestModeCaption);
       Realise(Host);
       Settings.Visible := True;
+      ListeningPortEdit := TEdit(Settings.FindComponent('ListeningPortEdit'));
+      SavePortButton := TButton(Settings.FindComponent('SaveListeningPortButton'));
+      Check(Assigned(ListeningPortEdit) and Assigned(SavePortButton), 'Listening port settings are missing');
+      Check(ListeningPortEdit.Visible and not ListeningPortEdit.ReadOnly,
+        'Listening port must be visible and editable');
+      PreviousPortText := ListeningPortEdit.Text;
+      ListeningPortEdit.Text := '0';
+      SavePortButton.Click;
+      Check(ListeningPortEdit.Text = '0', 'Invalid port must stay available for correction');
+      ListeningPortEdit.Text := PreviousPortText;
       NetworkCombo := nil;
       for I := 0 to Settings.ComponentCount - 1 do
         if Settings.Components[I] is TComboBox then
@@ -490,6 +503,7 @@ begin
         PreviousPPI := TargetPPI;
         Application.ProcessMessages;
         NetworkCombo.Canvas.Font.Assign(NetworkCombo.Font);
+        Settings.EachPage(@CheckPage);
         FontHeight := NetworkCombo.Canvas.TextHeight('Ag');
         SelectedHeight := SendMessage(NetworkCombo.Handle, CB_GETITEMHEIGHT, WPARAM(-1), 0);
         RowHeight := SendMessage(NetworkCombo.Handle, CB_GETITEMHEIGHT, 0, 0);
