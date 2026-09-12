@@ -1,24 +1,29 @@
 # LetsAssist
 
-The validated reference release is **0.4.4**, including administrator restart,
-the compact clickable elevation banner and the updated password dialog. The maintained Lazarus project is
-`src/gui/LetsAssist.lpi`: Home, Settings, password, log and remote-viewer layouts
-are stored in standard LCL `.lfm` resources. No separate integration project or
-custom IDE component package is required. See [GUI release notes](docs/gui-0.4.0.md).
+The validated reference release is **0.4.5**, including shared file transfer,
+administrator restart, the compact elevation banner and updated password dialog.
+The maintained Lazarus project is `src/gui/LetsAssist.lpi`. Layouts use standard
+LCL `.lfm` resources, with no custom IDE package required.
+
+Open **File transfer** from the remote desktop toolbar. One window runs on the
+assisted computer, so both users see the same selection, queue and progress.
+It supports bidirectional multi-file copying, automatic destination refresh,
+file-size columns and numbered copies when names collide. See the
+[file-transfer release notes](docs/file-transfer-0.4.5.md).
 
 The Windows runtime is `artifacts/bin/LetsAssist.exe`, with DLLs beside it and in
-`ffmpeg/`. Distribution files are `artifacts/LetsAssist-0.4.4.zip` (including sources
-and licenses) and `artifacts/LetsAssist-0.4.4-portable.exe` (self-extracting runtime).
-Use 0.4.4 on both peers: ALPN is version-specific.
-Build packages with `scripts/package-release.ps1 -ReuseValidatedCodec` when the
-validated codec artifacts are available locally. Codec selection is unchanged;
-AMD/NVIDIA hardware validation and native Linux/macOS builds remain pending.
-The user has validated **0.4.4**, with a compact administrator restart banner directly below the title bar, above the Settings header, including after restore. See [banner layout](docs/banner-layout-0.4.4.md). See [administrator restart](docs/admin-restart-0.4.3.md). The [logging and settings changes](docs/log-settings-0.4.2.md) in 0.4.2 have passed the user's two-peer validation.
-Earlier descriptions below document the project's development history.
+`ffmpeg/`. Distribution files are `artifacts/LetsAssist-0.4.5.zip` (including sources
+and licenses) and `artifacts/LetsAssist-0.4.5-portable.exe` (self-extracting runtime).
+Use **0.4.5 on both peers**: ALPN is version-specific. Build with
+`scripts/package-release.ps1 -ReuseValidatedCodec` when validated codec artifacts
+are available locally. AMD/NVIDIA hardware validation and native Linux/macOS
+builds remain pending.
 
-An experimental [file transfer preview](docs/file-transfer-preview.md) is available
-on the file-transfer branch. It retains version 0.4.4 and uses separate
-`LetsAssist-0.4.4-files-preview` packages pending two-peer physical validation.
+Earlier release notes: [GUI](docs/gui-0.4.0.md),
+[logging/settings](docs/log-settings-0.4.2.md),
+[administrator restart](docs/admin-restart-0.4.3.md),
+[banner layout](docs/banner-layout-0.4.4.md).
+The descriptions below document the project's development history.
 
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.

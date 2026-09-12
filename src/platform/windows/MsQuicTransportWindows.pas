@@ -14,14 +14,16 @@ uses
   MsQuicApi,
   MsQuicCredentialIntf,
   MsQuicTypes,
+  MsQuicFileChannel,
   SysUtils,
   Windows;
 
 type
   TMsQuicTransportWindows = class(TObject, ILetsAssistTransport,
-    ILetsAssistVideoTransport, ILetsAssistDiagnosticTransport)
+    ILetsAssistVideoTransport, ILetsAssistDiagnosticTransport, ILetsAssistFileTransport)
   private
     FAlpn: TQuicBuffer;
+    FFiles: TMsQuicFileChannel;
     FAlpnText: AnsiString;
     FApi: PMsQuicApiTable;
     FConfiguration: HQUIC;
@@ -100,6 +102,9 @@ type
     procedure SendFinal(const AData: TBytes);
     function CanSendDiagnostic: Boolean;
     function TrySendDiagnostic(const AData: TBytes): Boolean;
+    function TrySendFile(const Data: TBytes): Boolean;
+    procedure SetFileHandler(Handler: TFilePacketHandler);
+    procedure SetFileForeground(Foreground: Boolean);
     function ControlSendStatistics: TControlTransportStatistics;
     procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
     procedure OpenVideoSend;
@@ -282,9 +287,11 @@ begin
   try
     FLibrary.Load(ALibraryName);
     FApi := FLibrary.ApiTable;
+    FFiles := TMsQuicFileChannel.Create(FApi, FLogger);
     FRegistration := FLibrary.OpenRegistration('LetsAssist');
     FState := tsIdle;
   except
+    FreeAndNil(FFiles);
     FLibrary.Free;
     FLibrary := nil;
     CloseHandle(FShutdownEvent);
@@ -305,6 +312,7 @@ begin
   SetVideoObserver(nil);
   Stop;
   ReleaseOutstandingVideoSends;
+  FreeAndNil(FFiles);
   if Assigned(FLibrary) then
   begin
     FLibrary.CloseRegistration(FRegistration);
@@ -478,11 +486,12 @@ begin
   ASettings := Default(TQuicSettings);
   ASettings.IsSetFlags := QUIC_SETTINGS_IS_SET_HANDSHAKE_IDLE_TIMEOUT or
     QUIC_SETTINGS_IS_SET_IDLE_TIMEOUT or
-    QUIC_SETTINGS_IS_SET_PEER_BIDI_STREAM_COUNT or
+    QUIC_SETTINGS_IS_SET_PEER_BIDI_STREAM_COUNT or (QWord(1) shl 19) or
     QUIC_SETTINGS_IS_SET_SEND_BUFFERING_ENABLED;
   ASettings.HandshakeIdleTimeoutMs := HANDSHAKE_TIMEOUT_MS;
   ASettings.IdleTimeoutMs := IDLE_TIMEOUT_MS;
   ASettings.PeerBidiStreamCount := 2;
+  ASettings.PeerUnidiStreamCount := 1;
   ASettings.BooleanFlags := ASettings.BooleanFlags and not Byte(1);
 end;
 
@@ -679,7 +688,9 @@ begin
         SetState(tsIdle, 'Connection closed');
       end;
     QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED:
-      if FWaitingForPeerStream then
+      if (AEvent^.EventFlags and 1) <> 0 then
+        FFiles.Accept(HQUIC(AEvent^.EventPointer))
+      else if FWaitingForPeerStream then
       begin
         FStream := HQUIC(AEvent^.EventPointer);
         FStreamStarted := True;
@@ -863,6 +874,7 @@ var
   Connection: HQUIC;
   Status: TQuicStatus;
   VideoStream: HQUIC;
+  Priority: Word;
 begin
   EnterCriticalSection(FLock);
   try
@@ -878,6 +890,8 @@ begin
   Status := FApi^.StreamOpen(Connection, QUIC_STREAM_OPEN_FLAG_NONE,
     Pointer(@VideoStreamCallback), Self, VideoStream);
   CheckStatus('Video StreamOpen', Status);
+  Priority:=32768;
+  FApi^.SetParam(VideoStream,QUIC_PARAM_STREAM_PRIORITY,SizeOf(Priority),@Priority);
   EnterCriticalSection(FLock);
   try
     FVideoStream := VideoStream;
@@ -1284,6 +1298,15 @@ begin
       [BoolToStr(not QuicFailed(Status), True), Status]));
 end;
 
+function TMsQuicTransportWindows.TrySendFile(const Data:TBytes):Boolean;
+begin
+  Result:=(FState=tsConnected) and not FDisconnectRequested;
+  if Result then Result:=FFiles.Send(FConnection,Data);
+end;
+procedure TMsQuicTransportWindows.SetFileHandler(Handler:TFilePacketHandler);
+begin FFiles.OnPacket:=Handler; end;
+procedure TMsQuicTransportWindows.SetFileForeground(Foreground:Boolean);
+begin FFiles.SetPriority(Foreground); end;
 function TMsQuicTransportWindows.CanSendDiagnostic: Boolean;
 begin
   EnterCriticalSection(FLock);
@@ -1334,6 +1357,7 @@ end;
 
 procedure TMsQuicTransportWindows.CloseSessionHandles;
 begin
+  if Assigned(FFiles) then FFiles.Close;
   if Assigned(FListener) then
   begin
     FApi^.ListenerStop(FListener);

@@ -2,7 +2,9 @@ unit FileTransferDisk;
 {$mode objfpc}{$H+}
 interface
 uses Classes, SysUtils, LazFileUtils, LazUTF8, fpjson, sha1;
-const FILE_BLOCK = 768;
+const FILE_BLOCK = 32768;
+  FILE_IO_BATCH = 1024*1024;
+  FILE_WINDOW = 8*1024*1024;
 type
   { Reference counted disk state: a detached job may finish safely after the
     window/session closes. Workers never access forms or the transport. }
@@ -122,8 +124,8 @@ constructor TDiskWorker.Create(AJob: TDiskJob);
 begin inherited Create(True); FreeOnTerminate:=True; FJob:=AJob; Start; end;
 procedure TDiskWorker.Execute;
 var J: TDiskJob; F: TTransferFile; S: TSearchRec; A: TJSONArray;
-  O, Entry: TJSONObject; Index, N, Code: Integer; More: Boolean;
-  C: Char; Root, TempName: string; Digest: TSHA1Digest; G: TGUID;
+  O, Entry: TJSONObject; Index, N, Code, SuffixAt, SuffixValue, FirstSuffix, DigitIndex: Integer; More: Boolean;
+  C: Char; Root, TempName, OriginalPath, Stem, Extension, Candidate, SuffixText: string; Digest: TSHA1Digest; G: TGUID;
   {$ifdef windows}H: THandle;{$else}H: cint;{$endif}
 begin
   J:=FJob; F:=J.FileState;
@@ -137,6 +139,8 @@ begin
             try
               O.Add('items',A); Index:=0; More:=False;
               if J.Path='' then begin
+                Root:=ExcludeTrailingPathDelimiter(GetUserDir);
+                if FilePathAllowed(Root) then A.Add(TJSONObject.Create(['name',Root,'dir',True,'home',True]));
                 {$ifdef windows}
                 for C:='A' to 'Z' do begin
                   Root:=C+':\';
@@ -155,6 +159,7 @@ begin
                     if (S.Name='.') or (S.Name='..') then Continue;
                     if Index<J.Offset then begin Inc(Index); Continue; end;
                     Entry:=TJSONObject.Create(['name',S.Name,'dir',(S.Attr and faDirectory)<>0]);
+                    if (S.Attr and faDirectory)=0 then Entry.Add('size',S.Size);
                     if (Length(O.AsJSON)+Length(Entry.AsJSON)>1600) then begin Entry.Free; More:=True; Break; end;
                     A.Add(Entry); Inc(Index);
                   until FindNextUTF8(S)<>0;
@@ -173,7 +178,6 @@ begin
         doOpenWrite:
           begin
             if not FilePathAllowed(J.Path) then raise Exception.Create('Only local filesystem paths are supported.');
-            if FileExistsUTF8(J.Path) or DirectoryExistsUTF8(J.Path) then raise Exception.Create('Choose a new filename. Existing files are never overwritten.');
             F.Path:=J.Path; CreateGUID(G);
             TempName:=J.Path+'.'+Copy(GUIDToString(G),2,36)+'.letsassist-part';
             {$ifdef windows}
@@ -188,7 +192,7 @@ begin
           end;
         doRead:
           begin
-            SetLength(J.Output,FILE_BLOCK); N:=F.Stream.Read(J.Output[1],FILE_BLOCK);
+            SetLength(J.Output,FILE_IO_BATCH); N:=F.Stream.Read(J.Output[1],FILE_IO_BATCH);
             SetLength(J.Output,N);
             if N>0 then SHA1Update(F.Hash,J.Output[1],N);
             Inc(F.Position,N);
@@ -196,7 +200,7 @@ begin
           end;
         doWrite:
           begin
-            if (Length(J.Data)=0) or (Length(J.Data)>FILE_BLOCK) or
+            if (Length(J.Data)=0) or (Length(J.Data)>FILE_IO_BATCH) or
               (F.Position+Length(J.Data)>F.Size) then raise Exception.Create('Invalid file block.');
             F.Stream.WriteBuffer(J.Data[1],Length(J.Data));
             SHA1Update(F.Hash,J.Data[1],Length(J.Data)); Inc(F.Position,Length(J.Data));
@@ -211,13 +215,42 @@ begin
             {$else}if fpFsync(F.Stream.Handle)<>0 then raise Exception.Create('Cannot flush received file.');{$endif}
             FreeAndNil(F.Stream);
             if InterlockedCompareExchange(J.FCancelled,0,0)<>0 then Exit;
-            {$ifdef windows}
-            if not MoveFileW(PWideChar(UTF8Decode(F.Temporary)),PWideChar(UTF8Decode(F.Path))) then
-              raise Exception.Create('Cannot finalize file; destination may already exist.');
-            {$else}
-            if fpLink(PChar(F.Temporary),PChar(F.Path))<>0 then raise Exception.Create('Cannot finalize file.');
-            DeleteFileUTF8(F.Temporary);
-            {$endif}
+            OriginalPath:=F.Path; Extension:=ExtractFileExt(ExtractFileName(OriginalPath));
+            if Extension=ExtractFileName(OriginalPath) then Extension:='';
+            Stem:=Copy(OriginalPath,1,Length(OriginalPath)-Length(Extension)); Index:=0; FirstSuffix:=1;
+            { Keep the requested name if available. On collision, continue an
+              existing numeric suffix rather than nesting another suffix. }
+            SuffixAt:=LastDelimiter('(',Stem);
+            if (SuffixAt>Length(ExtractFilePath(OriginalPath))+2) and
+              (Stem[SuffixAt-1]=' ') and (Stem[Length(Stem)]=')') then begin
+              SuffixText:=Copy(Stem,SuffixAt+1,Length(Stem)-SuffixAt-1);
+              for DigitIndex:=1 to Length(SuffixText) do
+                if not (SuffixText[DigitIndex] in ['0'..'9']) then begin SuffixText:=''; Break; end;
+              if TryStrToInt(SuffixText,SuffixValue) and (SuffixValue>0) and (SuffixValue<High(Integer)) then begin
+                FirstSuffix:=SuffixValue+1; Stem:=Copy(Stem,1,SuffixAt-2);
+              end;
+            end;
+            repeat
+              if InterlockedCompareExchange(J.FCancelled,0,0)<>0 then Exit;
+              if Index=0 then Candidate:=OriginalPath
+              else Candidate:=Stem+' ('+IntToStr(Index)+')'+Extension;
+              if not FilePathAllowed(Candidate) then raise Exception.Create('Destination filename is not supported.');
+              { Claim the final name atomically. A concurrent copy or local file
+                creation may win any candidate; never replace its contents. }
+              {$ifdef windows}
+              if MoveFileW(PWideChar(UTF8Decode(F.Temporary)),PWideChar(UTF8Decode(Candidate))) then Break;
+              Code:=GetLastError;
+              if not (Code in [ERROR_FILE_EXISTS,ERROR_ALREADY_EXISTS]) and
+                not FileExistsUTF8(Candidate) and not DirectoryExistsUTF8(Candidate) then
+                raise Exception.Create('Cannot finalize received file.');
+              {$else}
+              if fpLink(PChar(F.Temporary),PChar(Candidate))=0 then begin DeleteFileUTF8(F.Temporary); Break; end;
+              if fpGetErrno<>ESysEEXIST then raise Exception.Create('Cannot finalize received file.');
+              {$endif}
+              if Index=High(Integer) then raise Exception.Create('No available destination filename.');
+              if Index=0 then Index:=FirstSuffix else Inc(Index);
+            until False;
+            F.Path:=Candidate;
             F.Temporary:='';
           end;
       end;

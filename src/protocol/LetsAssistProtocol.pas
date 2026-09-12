@@ -50,7 +50,9 @@ const
   LETSASSIST_CAPABILITY_LOG_ARCHIVE: TSessionCapabilities = $1000;
   LETSASSIST_CAPABILITY_LOG_COMPRESSION: TSessionCapabilities = $2000;
   LETSASSIST_CAPABILITY_FILE_TRANSFER: TSessionCapabilities = $4000;
-  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $7FFF;
+  LETSASSIST_CAPABILITY_FILE_TRANSFER_V2: TSessionCapabilities = $8000;
+  LETSASSIST_CAPABILITY_FILE_TRANSFER_SHARED: TSessionCapabilities = $10000;
+  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $1FFFF;
 
 type
   { The codec both peers agreed on, expressed independently of the video
@@ -900,6 +902,10 @@ begin
     AppendCapability('log-compression-zlib');
   if (ACapabilities and LETSASSIST_CAPABILITY_FILE_TRANSFER) <> 0 then
     AppendCapability('file-transfer');
+  if (ACapabilities and LETSASSIST_CAPABILITY_FILE_TRANSFER_V2) <> 0 then
+    AppendCapability('files-v2');
+  if (ACapabilities and LETSASSIST_CAPABILITY_FILE_TRANSFER_SHARED) <> 0 then
+    AppendCapability('files-shared');
   UnknownCapabilities := ACapabilities and not LETSASSIST_KNOWN_CAPABILITIES;
   if UnknownCapabilities <> 0 then
     AppendCapability('unknown=0x' + IntToHex(UnknownCapabilities, 16));

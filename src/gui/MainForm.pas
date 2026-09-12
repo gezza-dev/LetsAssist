@@ -173,7 +173,6 @@ type
     HeaderArea: TPanel;
     ElevationBanner: TPanel;
     ElevationLabel: TLabel;
-    FilesButton: TButton;
     FFiles: TFileTransferForm;
     SettingsButton: TButton;
     StatusPanel: TPanel;
@@ -237,6 +236,7 @@ type
     procedure GuiShown(Sender: TObject);
     procedure FilesClicked(Sender: TObject);
     procedure FileMessageReceived(const AMessage: UTF8String);
+    procedure FilePriority(Foreground:Boolean);
     procedure FileActivity(const AMessage: UTF8String);
     function SendFilePacket(const AMessage: UTF8String): Boolean;
     procedure GuiResized(Sender: TObject);
@@ -1080,11 +1080,12 @@ begin
       HevcCapabilities:=ProbeFFmpegHevc(Self);
     FSession := TSessionController.Create(FTransport, Self, LocalName,
       FCrypto, FTransport, FInputInjector, FTransport,
-      (HevcCapabilities and 1)<>0,(HevcCapabilities and 6)<>0);
+      (HevcCapabilities and 1)<>0,(HevcCapabilities and 6)<>0,FTransport);
     FSession.SetObserver(Self);
     FFiles := TFileTransferForm.Create(Self);
     FFiles.OnSendPacket := @SendFilePacket;
     FFiles.OnActivity := @FileActivity;
+    FFiles.OnPriority := @FilePriority;
     FSession.OnFileMessage := @FileMessageReceived;
     FRemoteSessionForm.ButtonFiles.OnClick := @FilesClicked;
     FEmergencyHotkeyRegistered := RegisterHotKey(Handle,
@@ -2621,13 +2622,15 @@ end;
 procedure TLetsAssistMainForm.FileMessageReceived(const AMessage: UTF8String);
 var E: TUiEvent;
 begin
-  if InterlockedIncrement(FPendingFileMessages) > 32 then
+  if InterlockedIncrement(FPendingFileMessages) > 512 then
   begin InterlockedDecrement(FPendingFileMessages); Exit; end;
   E := TUiEvent.Create; E.EventKind := uekFileMessage; E.Detail := AMessage;
   E.FileEpoch := InterlockedCompareExchange(FFileEpoch, 0, 0);
   FQueue.Enqueue(E);
 end;
 
+procedure TLetsAssistMainForm.FilePriority(Foreground:Boolean);
+begin if Assigned(FTransport) then FTransport.SetFileForeground(Foreground); end;
 procedure TLetsAssistMainForm.FileActivity(const AMessage: UTF8String);
 begin
   Log(llInfo, 'File transfer: ' + AMessage);
@@ -2980,7 +2983,7 @@ begin
         if Assigned(FFiles) and Assigned(FSession) and
           (UiEvent.FileEpoch = InterlockedCompareExchange(FFileEpoch, 0, 0)) then
         begin
-          FFiles.SetConnection(FSession.FilesNegotiated, FSession.PeerName, FLocalName);
+          FFiles.SetConnection(FSession.FilesNegotiated, FSession.PeerName, FLocalName, FSessionRole=urReceiver);
           FFiles.ReceivePacket(UiEvent.Detail);
         end;
       end;
@@ -3460,9 +3463,8 @@ begin
   DrainUiEvents;
   if Assigned(FFiles) and Assigned(FSession) then
   begin
-    FFiles.SetConnection(FSession.FilesNegotiated, FSession.PeerName, FLocalName);
-    FilesButton.Enabled := FSession.FilesNegotiated;
-    FRemoteSessionForm.ButtonFiles.Enabled := FilesButton.Enabled;
+    FFiles.SetConnection(FSession.FilesNegotiated, FSession.PeerName, FLocalName, FSessionRole=urReceiver);
+    FRemoteSessionForm.ButtonFiles.Enabled := FSession.FilesNegotiated;
   end;
   RenderLatestRemoteFrame;
   if Assigned(FRemoteSessionForm) then

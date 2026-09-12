@@ -12,6 +12,9 @@ object FileTransferForm: TFileTransferForm
   Font.Height = -13
   Font.Color = 14473428
   OnResize = FormResize
+  OnActivate = FocusChanged
+  OnDeactivate = FocusChanged
+  OnHide = FocusChanged
   object Footer: TPanel
     Align = alBottom
     Width = 980
@@ -52,17 +55,9 @@ object FileTransferForm: TFileTransferForm
       Caption = 'Cancel transfer'
       OnClick = CancelClicked
     end
-    object RevokeButton: TButton
-      Left = 182
-      Top = 76
-      Width = 210
-      Height = 28
-      Caption = 'Revoke remote file access'
-      OnClick = RevokeClicked
-    end
   end
   object RemotePanel: TPanel
-    Align = alLeft
+    Align = alClient
     Width = 430
     BevelOuter = bvNone
     object RemoteLabel: TLabel
@@ -70,7 +65,7 @@ object FileTransferForm: TFileTransferForm
       Height = 38
       AutoSize = False
       Layout = tlCenter
-      Caption = 'Remote computer'
+      Caption = 'Technician computer'
       BorderSpacing.Around = 6
     end
     object RemotePathLabel: TLabel
@@ -80,12 +75,35 @@ object FileTransferForm: TFileTransferForm
       WordWrap = True
       BorderSpacing.Around = 6
     end
+    object RemoteHeader: THeaderControl
+      Align = alTop
+      Top = 44
+      Height = 24
+      BorderSpacing.Left = 6
+      BorderSpacing.Right = 6
+      OnSectionResize = HeaderResized
+      Sections = <
+        item
+          Text = 'Name'
+          Width = 300
+        end
+        item
+          Text = 'Size'
+          Width = 110
+          Alignment = taRightJustify
+        end>
+    end
     object RemoteTree: TTreeView
       Align = alClient
       BorderSpacing.Around = 6
       ReadOnly = True
       MultiSelect = True
+      MultiSelectStyle = [msControlSelect, msShiftSelect, msVisibleOnly]
+      RowSelect = True
+      Hint = 'Ctrl+click to select files; Shift+click to select a range.'
+      ShowHint = True
       OnChange = TreeChanged
+      OnAdvancedCustomDrawItem = DrawFileColumns
       HideSelection = False
       OnExpanding = TreeExpanding
       OnDeletion = TreeDeletion
@@ -122,8 +140,8 @@ object FileTransferForm: TFileTransferForm
     end
   end
   object LocalPanel: TPanel
-    Align = alClient
-    Left = 550
+    Align = alLeft
+    Left = 0
     Width = 430
     BevelOuter = bvNone
     object LocalLabel: TLabel
@@ -131,7 +149,7 @@ object FileTransferForm: TFileTransferForm
       Height = 38
       AutoSize = False
       Layout = tlCenter
-      Caption = 'This computer'
+      Caption = 'Assisted computer'
       BorderSpacing.Around = 6
     end
     object LocalPathLabel: TLabel
@@ -141,20 +159,39 @@ object FileTransferForm: TFileTransferForm
       WordWrap = True
       BorderSpacing.Around = 6
     end
+    object LocalHeader: THeaderControl
+      Align = alTop
+      Top = 44
+      Height = 24
+      BorderSpacing.Left = 6
+      BorderSpacing.Right = 6
+      OnSectionResize = HeaderResized
+      Sections = <
+        item
+          Text = 'Name'
+          Width = 300
+        end
+        item
+          Text = 'Size'
+          Width = 110
+          Alignment = taRightJustify
+        end>
+    end
     object LocalTree: TTreeView
       Align = alClient
       BorderSpacing.Around = 6
       ReadOnly = True
       MultiSelect = True
+      MultiSelectStyle = [msControlSelect, msShiftSelect, msVisibleOnly]
+      RowSelect = True
+      Hint = 'Ctrl+click to select files; Shift+click to select a range.'
+      ShowHint = True
       OnChange = TreeChanged
+      OnAdvancedCustomDrawItem = DrawFileColumns
       HideSelection = False
       OnExpanding = TreeExpanding
       OnDeletion = TreeDeletion
     end
-  end
-  object SaveDialog: TSaveDialog
-    Options = [ofPathMustExist, ofEnableSizing]
-    Title = 'Save received file as'
   end
   object PollTimer: TTimer
     Enabled = False

@@ -48,6 +48,8 @@ type
     FActivityEvent: THandle;
     FActivity: TVideoSenderActivity;
   public
+    FileCount:LongInt;
+    procedure FileReceived(const Packet:UTF8String);
     constructor Create;
     destructor Destroy; override;
     procedure SessionStateChanged(AState: TSessionState;
@@ -115,6 +117,11 @@ type
     procedure Verify(const AExpectedData: TBytes);
   end;
 
+procedure TTestSessionObserver.FileReceived(const Packet:UTF8String);
+begin
+  if Packet<>StringOfChar('f',45000) then begin FFailed:=True; FFailureDetail:='File payload differs'; end;
+  InterlockedIncrement(FileCount);
+end;
 constructor TTestSessionObserver.Create;
 begin
   inherited Create;
@@ -538,9 +545,12 @@ begin
       AClientLibraryName);
     ServerSession := TSessionController.Create(ServerTransport,
       ServerLogger, 'integration-server', Crypto, ServerTransport,
-      InputInjectorInterface, ServerTransport);
+      InputInjectorInterface, ServerTransport,False,False,ServerTransport);
     ClientSession := TSessionController.Create(ClientTransport,
-      ClientLogger, 'integration-client', Crypto, ClientTransport, nil, ClientTransport);
+      ClientLogger, 'integration-client', Crypto, ClientTransport, nil, ClientTransport,False,False,ClientTransport);
+    ServerSession.DiagnosticLogSharingEnabled:=True;
+    ServerSession.OnFileMessage:=@ServerObserver.FileReceived;
+    ClientSession.OnFileMessage:=@ClientObserver.FileReceived;
     ServerSession.SetObserver(ServerObserver);
     ClientSession.SetObserver(ClientObserver);
 
@@ -610,7 +620,7 @@ begin
       LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE or
       LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or
       LETSASSIST_CAPABILITY_VIDEO_CODEC_H264 or
-      LETSASSIST_CAPABILITY_LOG_ARCHIVE) then
+      LETSASSIST_CAPABILITY_LOG_ARCHIVE or LETSASSIST_CAPABILITY_LOG_COMPRESSION or LETSASSIST_CAPABILITY_FILE_TRANSFER_SHARED) then
       raise Exception.Create('Server capability advertisement mismatch');
     if ClientSession.LocalCapabilities <>
       (LETSASSIST_CAPABILITY_SCREEN_VIEW or
@@ -620,7 +630,7 @@ begin
       LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or
       LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or
       LETSASSIST_CAPABILITY_VIDEO_CODEC_H264 or
-      LETSASSIST_CAPABILITY_LOG_ARCHIVE) then
+      LETSASSIST_CAPABILITY_LOG_ARCHIVE or LETSASSIST_CAPABILITY_LOG_COMPRESSION or LETSASSIST_CAPABILITY_FILE_TRANSFER_SHARED) then
       raise Exception.Create('Client capability advertisement mismatch');
   { Over a real QUIC connection the two sides must reach the same codec, not
     merely advertise compatible bits. }
@@ -640,6 +650,24 @@ begin
     ServerSession.SendClipboardText('server clipboard');
     ClientObserver.WaitClipboardText('server clipboard');
     WriteLn('Bidirectional consent-gated clipboard text: OK');
+    ServerTransport.SetFileForeground(True); ClientTransport.SetFileForeground(True);
+    for VideoIndex:=1 to 256 do begin
+      WaitStarted:=GetTickCount64;
+      while not ServerSession.SendFileMessage(StringOfChar('f',45000)) do begin
+        if GetTickCount64-WaitStarted>TEST_TIMEOUT_MS then raise Exception.Create('File send stalled'); Sleep(1);
+      end;
+      while not ClientSession.SendFileMessage(StringOfChar('f',45000)) do begin
+        if GetTickCount64-WaitStarted>TEST_TIMEOUT_MS then raise Exception.Create('Reverse file send stalled'); Sleep(1);
+      end;
+    end;
+    WaitStarted:=GetTickCount64;
+    while (InterlockedCompareExchange(ServerObserver.FileCount,0,0)<256) or
+      (InterlockedCompareExchange(ClientObserver.FileCount,0,0)<256) do begin
+      if GetTickCount64-WaitStarted>TEST_TIMEOUT_MS then raise Exception.Create('File receive stalled'); Sleep(1);
+    end;
+    if ServerObserver.FFailed or ClientObserver.FFailed then raise Exception.Create('File payload differs');
+    ServerTransport.SetFileForeground(False); ClientTransport.SetFileForeground(False);
+    WriteLn('Dedicated file streams: 11.52 MB in each direction, priority changes and payload integrity OK');
 
     ClientSession.RequestControl;
     ServerObserver.WaitControlRequest;
@@ -800,6 +828,14 @@ begin
       ServerSession.GrantConsent;
       ServerObserver.WaitReady('reconnected server');
       ClientObserver.WaitReady('reconnected client');
+      ServerObserver.FileCount:=0; ClientObserver.FileCount:=0;
+      if not ServerSession.SendFileMessage(StringOfChar('f',45000)) or
+        not ClientSession.SendFileMessage(StringOfChar('f',45000)) then raise Exception.Create('Reconnected file stream not ready');
+      WaitStarted:=GetTickCount64;
+      while (InterlockedCompareExchange(ServerObserver.FileCount,0,0)=0) or
+        (InterlockedCompareExchange(ClientObserver.FileCount,0,0)=0) do begin
+        if GetTickCount64-WaitStarted>TEST_TIMEOUT_MS then raise Exception.Create('File channel did not reconnect'); Sleep(1);
+      end;
       ClientSession.Disconnect('reconnect regression');
       ServerObserver.WaitIdle('reconnected server');
       ClientObserver.WaitIdle('reconnected client');

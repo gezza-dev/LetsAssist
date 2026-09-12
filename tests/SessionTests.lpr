@@ -20,7 +20,7 @@ uses
 type
   TByteArrayList = array of TBytes;
 
-  TMockTransport = class(TObject, ILetsAssistTransport, ILetsAssistDiagnosticTransport)
+  TMockTransport = class(TObject, ILetsAssistTransport, ILetsAssistDiagnosticTransport, ILetsAssistFileTransport)
   private
     FChannelBindingByte: Byte;
     FCapabilityXorMask: Byte;
@@ -31,6 +31,11 @@ type
     FSent: TByteArrayList;
     FState: TTransportState;
     FStopped: Boolean;
+  public
+    FileHandler:TFilePacketHandler;
+    function TrySendFile(const Data:TBytes):Boolean;
+    procedure SetFileHandler(Handler:TFilePacketHandler);
+    procedure SetFileForeground(Foreground:Boolean);
   public
     DiagnosticBlocked: Boolean;
     DiagnosticAccepted: Integer;
@@ -621,6 +626,18 @@ begin
   finally Logger.Free;Crypto.Free;end;
 end;
 
+procedure TMockTransport.SetFileHandler(Handler:TFilePacketHandler);
+begin FileHandler:=Handler; end;
+procedure TMockTransport.SetFileForeground(Foreground:Boolean);
+begin end;
+function TMockTransport.TrySendFile(const Data:TBytes):Boolean;
+var Decoder:TProtocolDecoder; Frame:TProtocolFrame;
+begin
+  Result:=not DiagnosticBlocked; if not Result then Exit;
+  Decoder:=TProtocolDecoder.Create;
+  try Decoder.Append(Data); if Decoder.TryReadFrame(Frame) and Assigned(FPeer.FileHandler) then FPeer.FileHandler(DecodeTextPayload(Frame));
+  finally Decoder.Free; end;
+end;
 procedure TestFileCapability;
 var Crypto:TOpaqueCryptoLibrary; Logger:TNullLogger;
   R,T:TMockTransport; Receiver,Technician:TSessionController;
@@ -631,8 +648,8 @@ begin
     for Enabled:=0 to 1 do begin
       R:=TMockTransport.Create; T:=TMockTransport.Create; R.SetPeer(T); T.SetPeer(R);
       RO:=TMockSessionObserver.Create; TO_:=TMockSessionObserver.Create;
-      Receiver:=TSessionController.Create(R,Logger,'receiver',Crypto,nil,nil,R);
-      Technician:=TSessionController.Create(T,Logger,'technician',Crypto,nil,nil,T);
+      Receiver:=TSessionController.Create(R,Logger,'receiver',Crypto,nil,nil,R,False,False,R);
+      Technician:=TSessionController.Create(T,Logger,'technician',Crypto,nil,nil,T,False,False,T);
       try
         Receiver.OnFileMessage:=@RO.SessionLogLinesReceived;
         if Enabled=1 then Technician.OnFileMessage:=@TO_.SessionLogLinesReceived;
@@ -646,10 +663,12 @@ begin
         Check(Receiver.SendFileMessage('{"op":"access"}')=(Enabled=1),'File message negotiation bypass');
         if Enabled=1 then begin
           Check(TO_.LogLines='{"op":"access"}','File packet not delivered');
+          Check(Receiver.SendFileMessage(StringOfChar('x',45000)),'Large file packet rejected');
+          Check(Copy(TO_.LogLines,Length(TO_.LogLines)-44999,45000)=StringOfChar('x',45000),'Large file packet truncated');
           R.DiagnosticBlocked:=True;
           Check(not Receiver.SendFileMessage('{}'),'Files bypassed transport backpressure');
           R.DiagnosticBlocked:=False;
-          Check(not Receiver.SendFileMessage(StringOfChar('x',1901)),'Oversized file packet admitted');
+          Check(not Receiver.SendFileMessage(StringOfChar('x',60001)),'Oversized file packet admitted');
         end;
         Receiver.Disconnect('test');
         RO.SessionLogLinesReceived('');

@@ -13,6 +13,12 @@ const
   DIAGNOSTIC_VIDEO_PENDING_LIMIT = 16384;
 
 type
+  TFilePacketHandler = procedure(const Packet: UTF8String) of object;
+  ILetsAssistFileTransport = interface
+    function TrySendFile(const Data: TBytes): Boolean;
+    procedure SetFileHandler(Handler: TFilePacketHandler);
+    procedure SetFileForeground(Foreground: Boolean);
+  end;
   TControlTransportStatistics = record
     PendingBytes, PendingSends, SubmittedBytes, CompletedBytes: QWord;
     CanceledSends, FailedSends, MaximumPendingBytes: QWord;

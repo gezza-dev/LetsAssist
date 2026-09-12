@@ -297,9 +297,14 @@ begin
       'The control action is still on the operator toolbar');
     Check(RemoteForm.ButtonClose.Left < RemoteForm.OverlayToolbar.Width,
       'The toolbar is wider than the actions left on it');
+    Check((RemoteForm.ButtonFullScreen.Left + RemoteForm.ButtonFullScreen.Width < RemoteForm.ButtonFiles.Left) and
+      (RemoteForm.ButtonFiles.Left + RemoteForm.ButtonFiles.Width < RemoteForm.ButtonClose.Left),
+      'File transfer must be between Full screen and Disconnect');
     { A pair, not two buttons that happen to be next to each other. Sized to
       their own captions they came out different lengths, which reads as an
       accident. }
+    Check((RemoteForm.ButtonFiles.Width = RemoteForm.ButtonFullScreen.Width) and
+      (RemoteForm.ButtonFiles.Height = RemoteForm.ButtonFullScreen.Height), 'File button dimensions differ');
     Check(RemoteForm.ButtonFullScreen.Width = RemoteForm.ButtonClose.Width,
       'The two toolbar actions are not the same width');
     Check(RemoteForm.ButtonFullScreen.Height = RemoteForm.ButtonClose.Height,

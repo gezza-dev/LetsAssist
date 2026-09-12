@@ -58,18 +58,6 @@ object LetsAssistMainForm: TLetsAssistMainForm
         ShowHint = True
         TabOrder = 0
       end
-      object FilesButton: TButton
-        Left = 440
-        Top = 14
-        Width = 150
-        Height = 42
-        Align = alRight
-        BorderSpacing.Around = 14
-        Caption = 'File transfer'
-        Enabled = False
-        OnClick = FilesClicked
-        TabOrder = 1
-      end
     end
     object ElevationBanner: TPanel
       Left = 0

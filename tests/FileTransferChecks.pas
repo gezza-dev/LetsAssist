@@ -6,28 +6,40 @@ implementation
 uses Classes, SysUtils, Forms, Graphics, FileTransferForm, FileTransferDisk,
   LazFileUtils, fpjson, jsonparser, sha1, ComCtrls, Controls;
 type
+  TTreeGesture = class(TTreeView);
   TTestFileForm=class(TFileTransferForm)
   public
-    AllowFiles, AllowReceive: Boolean;
+    AllowFiles, AllowReceive, UseSelectedDestination, LastPriority: Boolean;
     Destination: string;
     Peer: TTestFileForm;
-    BlockTraffic, CorruptHash: Boolean;
+    BlockTraffic, CorruptHash, CreateCollisionOnAccept, HoldEnd: Boolean;
     protected
-      function ApproveAccess: Boolean; override;
+
       function ApproveIncoming(const AName:string; ASize:Int64; out APath:string):Boolean; override;
     public
       function Deliver(const Packet:UTF8String):Boolean;
+      procedure PriorityChanged(Foreground:Boolean);
   end;
-function TTestFileForm.ApproveAccess:Boolean; begin Result:=AllowFiles; end;
+
 function TTestFileForm.ApproveIncoming(const AName:string; ASize:Int64; out APath:string):Boolean;
-begin APath:=Destination; Result:=AllowReceive; end;
+begin
+  if UseSelectedDestination then Exit(inherited ApproveIncoming(AName,ASize,APath));
+  APath:=Destination; Result:=AllowReceive;
+end;
+procedure TTestFileForm.PriorityChanged(Foreground:Boolean);
+begin LastPriority:=Foreground; end;
 function TTestFileForm.Deliver(const Packet:UTF8String):Boolean;
-var O:TJSONObject;
+var O:TJSONObject; Collision:TFileStream; Marker:AnsiString;
 begin
   Result:=not BlockTraffic;
   if Result then begin
     O:=GetJSON(Packet) as TJSONObject;
     try
+      if HoldEnd and (O.Get('op','')='end') then begin Result:=False; Exit; end;
+      if CreateCollisionOnAccept and (O.Get('op','')='accept') then begin
+        CreateCollisionOnAccept:=False; Marker:='keep'; Collision:=TFileStream.Create(Destination,fmCreate);
+        try Collision.WriteBuffer(Marker[1],Length(Marker)); finally Collision.Free; end;
+      end;
       if CorruptHash and (O.Get('op','')='end') then O.Strings['hash']:='bad-hash';
       Peer.ReceivePacket(O.AsJSON);
     finally O.Free; end;
@@ -46,12 +58,45 @@ begin
   Stop:=GetTickCount64+15000;
   repeat
     Pump(A,B,1);
-    if (A.FTransferID='') and (B.FTransferID='') and (A.FOutgoing.Count=0) and (B.FOutgoing.Count=0) then Exit;
+    if (A.FTransferID='') and (B.FTransferID='') and (A.FDownloadID='') and (B.FDownloadID='') and (A.FTransfers.Count=0) and (B.FTransfers.Count=0) and (A.FOutgoing.Count=0) and (B.FOutgoing.Count=0) then Exit;
   until GetTickCount64>Stop;
   raise Exception.Create('File transfer timeout in test: '+A.StatusLabel.Caption+' / '+B.StatusLabel.Caption);
 end;
+procedure CheckRefreshed(A,B:TTestFileForm; Tree:TTreeView; const Path:string; ExpectedSize:Int64);
+var Deadline:QWord; Node:TTreeNode; D:TFileNode;
+begin
+  Deadline:=GetTickCount64+5000;
+  repeat
+    Pump(A,B,1); Node:=Tree.Items.GetFirstNode;
+    while Assigned(Node) do begin
+      D:=TFileNode(Node.Data);
+      if Assigned(D) and (D.Path=Path) then begin
+        Check(D.Size=ExpectedSize,'File listing size mismatch'); Exit;
+      end;
+      Node:=Node.GetNext;
+    end;
+  until GetTickCount64>Deadline;
+  raise Exception.Create('Destination did not refresh automatically: '+Path);
+end;
+procedure CheckMultipleSelection(Tree:TTreeView);
+var FirstNode,LastNode:TTreeNode; R:TRect;
+  procedure ClickNode(Node:TTreeNode; Shift:TShiftState);
+  begin
+    R:=Node.DisplayRect(True);
+    TTreeGesture(Tree).MouseDown(mbLeft,Shift,R.Left+4,(R.Top+R.Bottom) div 2);
+    TTreeGesture(Tree).MouseUp(mbLeft,Shift,R.Left+4,(R.Top+R.Bottom) div 2);
+  end;
+begin
+  FirstNode:=Tree.Items.GetFirstNode; LastNode:=FirstNode.GetNextSibling;
+  Tree.SetFocus; Application.ProcessMessages;
+  ClickNode(FirstNode,[]); ClickNode(LastNode,[ssCtrl]);
+  Check(Tree.SelectionCount=2,'Ctrl selection did not retain both files');
+  ClickNode(FirstNode,[]); ClickNode(LastNode,[ssShift]);
+  Check(Tree.SelectionCount=2,'Shift range selection failed');
+end;
 procedure RunFileTransferChecks;
 var A,B:TTestFileForm; Base,Source,Dest,UnicodeFile:string; S:TFileStream;
+  TargetDir,OtherDir:string;
   Bytes:array[0..10239]of Byte; I:Integer; G:TGUID; Shot:TBitmap; PNG:TPortableNetworkGraphic;
   J:TDiskJob; F:TTransferFile; Deadline:QWord; SourceHash:string; D:TFileNode; Node:TTreeNode; O:TJSONObject; OldPPI:Integer; Search:TSearchRec;
 begin
@@ -64,12 +109,23 @@ begin
   try
     A.Peer:=B; B.Peer:=A; A.OnSendPacket:=@A.Deliver; B.OnSendPacket:=@B.Deliver;
     A.AllowFiles:=True; B.AllowFiles:=True; A.AllowReceive:=True; B.AllowReceive:=True; B.Destination:=Dest;
-    A.SetConnection(True,'Remote test peer','Local test peer'); B.SetConnection(True,'Local test peer','Remote test peer');
-    A.OpenBrowser; Pump(A,B,100);
+    A.SetConnection(True,'Technician test peer','Assisted test peer',True); B.SetConnection(True,'Local test peer','Remote test peer');
+    B.OpenBrowser; Pump(A,B,100);
+    Check(A.Visible and not B.Visible,'File browser must open only on the assisted peer');
     Check(A.FRemoteAllowed,'permission negotiation failed');
     Check(A.RemoteTree.Items.Count>0,'remote roots missing');
     Check(A.LocalTree.Items.Count>0,'local roots missing');
-    Check(A.RemotePanel.Left<A.LocalPanel.Left,'remote/local order');
+    Check(Assigned(A.LocalTree.Selected) and A.LocalTree.Selected.Expanded,'Local Home not expanded');
+    Check(Assigned(A.RemoteTree.Selected) and A.RemoteTree.Selected.Expanded,'Remote Home not expanded');
+    Check(A.SelectedDirectory(A.LocalTree)=ExcludeTrailingPathDelimiter(GetUserDir),'Local default not Home');
+    Check(A.SelectedDirectory(A.RemoteTree)=ExcludeTrailingPathDelimiter(GetUserDir),'Remote default not peer Home');
+    Check(A.FindComponent('SaveDialog')=nil,'Save dialog still exists');
+    Check((A.LocalHeader.Sections.Count=2) and (A.RemoteHeader.Sections.Count=2),'Missing file columns');
+    A.OnPriority:=@A.PriorityChanged; B.OnPriority:=@B.PriorityChanged;
+    A.FForeground:=False; A.Show; A.BringToFront; Pump(A,B,10);
+    Check(A.LastPriority and B.LastPriority,'Foreground file priority not applied on both peers');
+    A.Hide; Pump(A,B,10); Check(not A.LastPriority and not B.LastPriority,'Background file priority not restored'); A.OpenBrowser;
+    Check(A.LocalPanel.Left<A.RemotePanel.Left,'remote/local order');
     Check(Abs(A.RemotePanel.Width-A.LocalPanel.Width)<=2,'halves differ');
     Shot:=A.GetFormImage; PNG:=TPortableNetworkGraphic.Create;
     try PNG.Assign(Shot); PNG.SaveToFile(ExtractFilePath(ParamStr(0))+'../file-transfer-layout.png'); finally PNG.Free; Shot.Free; end;
@@ -78,6 +134,28 @@ begin
     Check(SHA1Print(SHA1File(Dest))=SourceHash,'received bytes differ');
     CreateGUID(G); A.StartSending(Source,GUIDToString(G)); WaitTransfer(A,B);
     Check(SHA1Print(SHA1File(Dest))=SourceHash,'existing file overwritten');
+    Check(SHA1Print(SHA1File(Base+'\received (1).bin'))=SourceHash,'First numbered copy missing');
+    CreateGUID(G); A.StartSending(Source,GUIDToString(G)); WaitTransfer(A,B);
+    Check(SHA1Print(SHA1File(Base+'\received (2).bin'))=SourceHash,'Second numbered copy missing');
+    ForceDirectoriesUTF8(Base+'\received (3).bin');
+    CreateGUID(G); A.StartSending(Source,GUIDToString(G)); WaitTransfer(A,B);
+    Check(SHA1Print(SHA1File(Base+'\received (4).bin'))=SourceHash,'Directory collision not skipped');
+    B.Destination:=Base+'\DOCET_v.3.26.03.57 (1).exe';
+    CreateGUID(G); A.StartSending(Source,GUIDToString(G)); WaitTransfer(A,B);
+    Check(FileExistsUTF8(B.Destination),'Available numbered name changed');
+    CreateGUID(G); A.StartSending(Source,GUIDToString(G)); WaitTransfer(A,B);
+    Check(SHA1Print(SHA1File(Base+'\DOCET_v.3.26.03.57 (2).exe'))=SourceHash,'Numbered suffix did not advance to 2');
+    CreateGUID(G); A.StartSending(Source,GUIDToString(G)); WaitTransfer(A,B);
+    Check(SHA1Print(SHA1File(Base+'\DOCET_v.3.26.03.57 (3).exe'))=SourceHash,'Occupied next suffix not skipped');
+    Check(not FileExistsUTF8(Base+'\DOCET_v.3.26.03.57 (1) (1).exe'),'Nested suffix created');
+    B.Destination:=Base+'\LICENSE';
+    CreateGUID(G); A.StartSending(Source,GUIDToString(G)); WaitTransfer(A,B);
+    CreateGUID(G); A.StartSending(Source,GUIDToString(G)); WaitTransfer(A,B);
+    Check(SHA1Print(SHA1File(Base+'\LICENSE (1)'))=SourceHash,'Extensionless duplicate name incorrect');
+    B.Destination:=Base+'\race.bin'; B.CreateCollisionOnAccept:=True;
+    CreateGUID(G); A.StartSending(Source,GUIDToString(G)); WaitTransfer(A,B);
+    Check(SHA1Print(SHA1File(Base+'\race (1).bin'))=SourceHash,'Late collision did not choose another name');
+    S:=TFileStream.Create(B.Destination,fmOpenRead); try Check(S.Size=4,'Late collision original overwritten'); finally S.Free; end;
     B.Destination:=Base+'\rejected.bin'; B.AllowReceive:=False;
     CreateGUID(G); A.StartSending(Source,GUIDToString(G)); WaitTransfer(A,B);
     Check(not FileExistsUTF8(B.Destination),'rejected file created'); B.AllowReceive:=True;
@@ -112,7 +190,8 @@ begin
     A.LocalTree.Items.Clear;
     D:=TFileNode.Create; D.Path:=Source; Node:=A.LocalTree.Items.AddObject(nil,'source',D); Node.MultiSelected:=True;
     D:=TFileNode.Create; D.Path:=Base+'\empty.bin'; Node:=A.LocalTree.Items.AddObject(nil,'empty',D); Node.MultiSelected:=True;
-    A.SendClicked(nil); Check(A.FTransfers.Count=2,'Multi-selection not queued'); A.CancelClicked(nil);
+    Application.ProcessMessages; CheckMultipleSelection(A.LocalTree);
+    A.ReceiveClicked(nil); Check(A.FTransfers.Count=2,'Multi-selection not queued'); A.CancelClicked(nil);
     Check(A.FTransfers.Count=0,'Cancel did not clear pending queue');
     OldPPI:=A.PixelsPerInch;
     for I:=1 to 3 do begin
@@ -125,15 +204,47 @@ begin
     B.Destination:=Base+'\canceled.bin'; A.BlockTraffic:=True;
     CreateGUID(G); A.StartSending(Source,GUIDToString(G)); Pump(A,B,25); A.CancelClicked(nil);
     A.BlockTraffic:=False; Pump(A,B,30); Check(not FileExistsUTF8(B.Destination),'canceled file created');
-    B.Destination:=Base+'\partial.bin';
+    B.Destination:=Base+'\partial.bin'; A.HoldEnd:=True; { Keep finalization pending for deterministic cancellation. }
     CreateGUID(G); A.StartSending(Source,GUIDToString(G));
     Deadline:=GetTickCount64+5000;
     repeat Pump(A,B,1); until (Assigned(B.FFile) and (B.FFile.Position>0)) or (GetTickCount64>Deadline);
     Check(Assigned(B.FFile) and (B.FFile.Position>0),'Partial copy did not start');
-    B.CancelClicked(nil); Pump(A,B,40);
+    B.CancelClicked(nil); Pump(A,B,10); A.HoldEnd:=False; Pump(A,B,40);
     Check(not FileExistsUTF8(B.Destination),'Canceled partial copy finalized');
     Check(FindFirstUTF8(Base+'\*.letsassist-part',faAnyFile,Search)<>0,'Temporary copy not cleaned up');
-    B.RevokeClicked(nil); Pump(A,B,10); Check(not A.FRemoteAllowed,'revocation ignored');
+    A.UseSelectedDestination:=True; B.UseSelectedDestination:=True;
+    TargetDir:=Base+'\selected'; OtherDir:=Base+'\other'; ForceDirectoriesUTF8(TargetDir); ForceDirectoriesUTF8(OtherDir);
+    A.LocalTree.Items.Clear; A.RemoteTree.Items.Clear;
+    D:=TFileNode.Create; D.Path:=Source; Node:=A.LocalTree.Items.AddObject(nil,'source',D); Node.MultiSelected:=True;
+    D:=TFileNode.Create; D.Path:=TargetDir; D.IsDirectory:=True; Node:=A.RemoteTree.Items.AddObject(nil,'destination',D); A.RemoteTree.Selected:=Node;
+    A.ReceiveClicked(nil);
+    D:=TFileNode.Create; D.Path:=OtherDir; D.IsDirectory:=True; Node:=A.RemoteTree.Items.AddObject(nil,'changed destination',D); A.RemoteTree.Selected:=Node;
+    WaitTransfer(A,B);
+    Check(FileExistsUTF8(TargetDir+'\source.bin'),'Send ignored destination snapshot');
+    Check(not FileExistsUTF8(OtherDir+'\source.bin'),'Send followed changed destination');
+    CheckRefreshed(A,B,A.RemoteTree,TargetDir+'\source.bin',SizeOf(Bytes));
+    Check(A.SelectedDirectory(A.RemoteTree)=OtherDir,'Refresh changed selection outside destination');
+    A.LocalTree.Items.Clear; A.RemoteTree.Items.Clear;
+    D:=TFileNode.Create; D.Path:=Source; Node:=A.RemoteTree.Items.AddObject(nil,'remote source',D); Node.MultiSelected:=True;
+    D:=TFileNode.Create; D.Path:=OtherDir; D.IsDirectory:=True; Node:=A.LocalTree.Items.AddObject(nil,'download destination',D); A.LocalTree.Selected:=Node;
+    A.FAllowed:=False; { A requested download needs no reverse browsing grant. }
+    A.SendClicked(nil); WaitTransfer(A,B);
+    Check(SHA1Print(SHA1File(OtherDir+'\source.bin'))=SourceHash,'Receive ignored selected directory');
+    CheckRefreshed(A,B,A.LocalTree,OtherDir+'\source.bin',SizeOf(Bytes));
+    ForceDirectoriesUTF8(OtherDir+'\denied');
+    CreateGUID(G); B.StartSending(Source,GUIDToString(G),OtherDir+'\denied'); WaitTransfer(A,B);
+    Check(not FileExistsUTF8(OtherDir+'\denied\source.bin'),'Unsolicited write accepted without session permission');
+    { More than two flow-control windows: catches ACK/deferred-write deadlocks. }
+    S:=TFileStream.Create(Base+'\large.bin',fmCreate);
+    try for I:=1 to 2048 do S.WriteBuffer(Bytes,SizeOf(Bytes)); finally S.Free; end;
+    Deadline:=GetTickCount64; CreateGUID(G); A.StartSending(Base+'\large.bin',GUIDToString(G),TargetDir); WaitTransfer(A,B);
+    Check(SHA1Print(SHA1File(TargetDir+'\large.bin'))=SHA1Print(SHA1File(Base+'\large.bin')),'Pipelined 20 MB transfer differs');
+    WriteLn('PASS selected destinations, Home expansion, foreground priority, unauthorized write refusal; 20 MB pipeline ms=',GetTickCount64-Deadline);
+    A.Hide; B.OpenBrowser; Pump(A,B,20);
+    Check(A.Visible and not B.Visible,'Reopen created a second file window');
+    Check(Pos('Assisted computer:',A.LocalLabel.Caption)=1,'Left peer label ambiguous');
+    Check(Pos('Technician computer:',A.RemoteLabel.Caption)=1,'Right peer label ambiguous');
+    Check(A.FindComponent('RevokeButton')=nil,'Revocation button still exists');
     A.SetConnection(False,'',''); B.SetConnection(False,'','');
     Check(not A.PollTimer.Enabled and not B.PollTimer.Enabled,'timers survive disconnect');
     Check(not B.FAllowed,'consent survives disconnect');
@@ -146,7 +257,7 @@ begin
     Deadline:=GetTickCount64+5000;
     while (FileJobsPending>0) and (GetTickCount64<Deadline) do Sleep(1);
     Check(FileJobsPending=0,'Disk jobs remain after disconnect');
-    WriteLn('PASS file transfer: two-peer consent, roots, byte integrity, reverse direction, overwrite refusal, rejected offer, corrupt digest, cancellation, revocation and disconnect.');
+    WriteLn('PASS file transfer: shared window, roots, size columns, destination refresh in both directions, byte integrity, numbered duplicates, concurrent destination creation, cancellation and disconnect.');
   finally A.Free; B.Free; end;
 end;
 end.

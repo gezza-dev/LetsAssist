@@ -101,7 +101,9 @@ type
     FTemporaryPassword: TBytes;
     FTransport: ILetsAssistTransport;
     FDiagnosticTransport: ILetsAssistDiagnosticTransport;
+    FFileTransport: ILetsAssistFileTransport;
     FVideoTransport: ILetsAssistVideoTransport;
+    procedure FilePacketReceived(const Packet: UTF8String);
     procedure AuthenticationFailed(const ADetail: string);
     function CodeBytes(const ACode: string): TBytes;
     function DetermineLocalCapabilities: TSessionCapabilities;
@@ -122,7 +124,8 @@ type
       AVideoTransport: ILetsAssistVideoTransport = nil;
       AInputInjector: IRemoteInputInjector = nil;
       ADiagnosticTransport: ILetsAssistDiagnosticTransport = nil;
-      AHevcEncode: Boolean = False; AHevcDecode: Boolean = False);
+      AHevcEncode: Boolean = False; AHevcDecode: Boolean = False;
+      AFileTransport: ILetsAssistFileTransport = nil);
     destructor Destroy; override;
     procedure SetObserver(AObserver: ILetsAssistSessionObserver);
     procedure Listen(APort: Word; const ATemporaryPassword: string);
@@ -225,12 +228,14 @@ constructor TSessionController.Create(ATransport: ILetsAssistTransport;
   ACrypto: TOpaqueCryptoLibrary; AVideoTransport: ILetsAssistVideoTransport;
   AInputInjector: IRemoteInputInjector;
   ADiagnosticTransport: ILetsAssistDiagnosticTransport;
-  AHevcEncode: Boolean; AHevcDecode: Boolean);
+  AHevcEncode: Boolean; AHevcDecode: Boolean; AFileTransport: ILetsAssistFileTransport);
 begin
   inherited Create;
   if not Assigned(ATransport) then
     raise EArgumentNilException.Create('Transport is required');
   FTransport := ATransport;
+  FFileTransport := AFileTransport;
+  if Assigned(FFileTransport) then FFileTransport.SetFileHandler(@FilePacketReceived);
   FHevcEncode:=AHevcEncode;FHevcDecode:=AHevcDecode;
   FDiagnosticTransport := ADiagnosticTransport;
   FVideoTransport := AVideoTransport;
@@ -250,6 +255,7 @@ end;
 
 destructor TSessionController.Destroy;
 begin
+  if Assigned(FFileTransport) then FFileTransport.SetFileHandler(nil);
   if Assigned(FVideoTransport) then
     FVideoTransport.ResetVideo;
   FTransport.SetObserver(nil);
@@ -276,8 +282,8 @@ end;
 function TSessionController.DetermineLocalCapabilities: TSessionCapabilities;
 begin
   Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT;
-  if Assigned(FOnFileMessage) and Assigned(FDiagnosticTransport) then
-    Result := Result or LETSASSIST_CAPABILITY_FILE_TRANSFER;
+  if Assigned(FOnFileMessage) and Assigned(FFileTransport) then
+    Result := Result or LETSASSIST_CAPABILITY_FILE_TRANSFER_SHARED;
   { Only the receiver opts in. The assistant always supports collection. }
   if (FRole = arAssistant) or FDiagnosticLogSharingEnabled then
     Result := Result or LETSASSIST_CAPABILITY_LOG_ARCHIVE or LETSASSIST_CAPABILITY_LOG_COMPRESSION;
@@ -867,19 +873,23 @@ end;
   called from a timer, not from anything a person did, and a diagnostic that
   threw at the moment a session was closing would be the one thing capable of
   spoiling the log it exists to produce. }
+procedure TSessionController.FilePacketReceived(const Packet:UTF8String);
+begin
+  if FilesNegotiated and (Length(Packet)<=60000) and Assigned(FOnFileMessage) then FOnFileMessage(Packet);
+end;
 function TSessionController.FilesNegotiated: Boolean;
 begin
   Result := (FState = ssReady) and
-    ((FLocalCapabilities and FPeerCapabilities and LETSASSIST_CAPABILITY_FILE_TRANSFER) <> 0);
+    ((FLocalCapabilities and FPeerCapabilities and LETSASSIST_CAPABILITY_FILE_TRANSFER_SHARED) <> 0);
 end;
 
 function TSessionController.SendFileMessage(const AMessage: UTF8String): Boolean;
 begin
   Result := False;
-  if not FilesNegotiated or not Assigned(FDiagnosticTransport) or FHeartbeat.Pending or
-    (Length(AMessage) = 0) or (Length(AMessage) > 1900) then Exit;
+  if not FilesNegotiated or not Assigned(FFileTransport) or
+    (Length(AMessage) = 0) or (Length(AMessage) > 60000) then Exit;
   try
-    Result := FDiagnosticTransport.TrySendDiagnostic(EncodeTextMessage(mtFileTransfer, AMessage));
+    Result := FFileTransport.TrySendFile(EncodeTextMessage(mtFileTransfer, AMessage));
   except
     Result := False;
   end;
@@ -1332,16 +1342,7 @@ begin
           'Remote clipboard text received (%d UTF-8 bytes)',
           [Length(ClipboardText)]));
       end;
-    mtFileTransfer:
-      begin
-        if not FilesNegotiated then Exit;
-        if (Length(AFrame.Payload) = 0) or (Length(AFrame.Payload) > 1900) then
-          raise EProtocolError.Create('Invalid file message length');
-        SetLength(ClipboardText, Length(AFrame.Payload));
-        Move(AFrame.Payload[0], ClipboardText[1], Length(ClipboardText));
-        ClipboardText := DecodeTextPayload(AFrame);
-        if Assigned(FOnFileMessage) then FOnFileMessage(ClipboardText);
-      end;
+    mtFileTransfer: Exit; { V2 uses its dedicated stream exclusively. }
     mtLogLines:
       begin
         if not DiagnosticLogsNegotiated then Exit;
