@@ -621,6 +621,46 @@ begin
   finally Logger.Free;Crypto.Free;end;
 end;
 
+procedure TestFileCapability;
+var Crypto:TOpaqueCryptoLibrary; Logger:TNullLogger;
+  R,T:TMockTransport; Receiver,Technician:TSessionController;
+  RO,TO_:TMockSessionObserver; Enabled:Integer;
+begin
+  Crypto:=TOpaqueCryptoLibrary.Create(CryptoLibraryName); Logger:=TNullLogger.Create;
+  try
+    for Enabled:=0 to 1 do begin
+      R:=TMockTransport.Create; T:=TMockTransport.Create; R.SetPeer(T); T.SetPeer(R);
+      RO:=TMockSessionObserver.Create; TO_:=TMockSessionObserver.Create;
+      Receiver:=TSessionController.Create(R,Logger,'receiver',Crypto,nil,nil,R);
+      Technician:=TSessionController.Create(T,Logger,'technician',Crypto,nil,nil,T);
+      try
+        Receiver.OnFileMessage:=@RO.SessionLogLinesReceived;
+        if Enabled=1 then Technician.OnFileMessage:=@TO_.SessionLogLinesReceived;
+        Check(not Receiver.SendFileMessage('{}'),'File packet sent before authentication');
+        Receiver.TransportDataReceived(EncodeTextMessage(mtFileTransfer,'{}'));
+        Check(RO.LogLines='','Pre-authentication file data dispatched');
+        ConnectPair(Receiver,Technician,R,T,'a1b2c3d4','a1b2c3d4');
+        Check(not Technician.SendFileMessage('{}'),'File packet sent before session consent');
+        Receiver.GrantConsent;
+        Check(Receiver.FilesNegotiated=(Enabled=1),'File capability negotiation failed');
+        Check(Receiver.SendFileMessage('{"op":"access"}')=(Enabled=1),'File message negotiation bypass');
+        if Enabled=1 then begin
+          Check(TO_.LogLines='{"op":"access"}','File packet not delivered');
+          R.DiagnosticBlocked:=True;
+          Check(not Receiver.SendFileMessage('{}'),'Files bypassed transport backpressure');
+          R.DiagnosticBlocked:=False;
+          Check(not Receiver.SendFileMessage(StringOfChar('x',1901)),'Oversized file packet admitted');
+        end;
+        Receiver.Disconnect('test');
+        RO.SessionLogLinesReceived('');
+        Receiver.TransportDataReceived(EncodeTextMessage(mtFileTransfer,'{}'));
+        Check(RO.LogLines='','Late file packet dispatched');
+        Check(not Receiver.SendFileMessage('{}'),'File packet sent after disconnect');
+      finally Technician.Free; Receiver.Free; RO.Free; TO_.Free; R.Free; T.Free; end;
+    end;
+  finally Logger.Free; Crypto.Free; end;
+  WriteLn('PASS file capability: authentication, session consent, support negotiation, size bounds, transport backpressure and late packets.');
+end;
 procedure TestDiagnosticLogConsent;
 var Crypto: TOpaqueCryptoLibrary; Logger: TNullLogger;
   Receiver, Technician: TSessionController; R, T: TMockTransport;
@@ -1348,6 +1388,7 @@ begin
     TestAuthenticationThrottle;
     WriteLn('LetsAssist authentication throttle tests: OK');
     TestDiagnosticLogConsent;
+    TestFileCapability;
     TestAuthenticatedNegotiationAndHeartbeat;
     TestHevcRoleNegotiation;
     TestPrematureHeartbeatsRejected;

@@ -1,0 +1,164 @@
+object FileTransferForm: TFileTransferForm
+  Left = 180
+  Top = 120
+  Width = 980
+  Height = 620
+  ClientWidth = 980
+  ClientHeight = 620
+  Caption = 'LetsAssist - File transfer'
+  Position = poScreenCenter
+  ShowInTaskBar = stAlways
+  Color = 2762018
+  Font.Height = -13
+  Font.Color = 14473428
+  OnResize = FormResize
+  object Footer: TPanel
+    Align = alBottom
+    Width = 980
+    Height = 200
+    BevelOuter = bvNone
+    object StatusLabel: TLabel
+      Left = 10
+      Top = 4
+      Width = 960
+      Height = 32
+      Anchors = [akLeft, akTop, akRight]
+      AutoSize = False
+      Layout = tlCenter
+      Caption = 'No file transfer in progress.'
+      BorderSpacing.Around = 6
+    end
+    object Progress: TProgressBar
+      Left = 10
+      Top = 44
+      Width = 960
+      Height = 20
+      Anchors = [akLeft, akTop, akRight]
+      BorderSpacing.Around = 6
+      Max = 100
+    end
+    object PendingList: TListBox
+      Left = 10
+      Top = 112
+      Width = 960
+      Height = 78
+      Anchors = [akLeft, akTop, akRight, akBottom]
+    end
+    object CancelButton: TButton
+      Left = 10
+      Top = 76
+      Width = 160
+      Height = 28
+      Caption = 'Cancel transfer'
+      OnClick = CancelClicked
+    end
+    object RevokeButton: TButton
+      Left = 182
+      Top = 76
+      Width = 210
+      Height = 28
+      Caption = 'Revoke remote file access'
+      OnClick = RevokeClicked
+    end
+  end
+  object RemotePanel: TPanel
+    Align = alLeft
+    Width = 430
+    BevelOuter = bvNone
+    object RemoteLabel: TLabel
+      Align = alTop
+      Height = 38
+      AutoSize = False
+      Layout = tlCenter
+      Caption = 'Remote computer'
+      BorderSpacing.Around = 6
+    end
+    object RemotePathLabel: TLabel
+      Align = alBottom
+      Height = 40
+      AutoSize = False
+      WordWrap = True
+      BorderSpacing.Around = 6
+    end
+    object RemoteTree: TTreeView
+      Align = alClient
+      BorderSpacing.Around = 6
+      ReadOnly = True
+      MultiSelect = True
+      OnChange = TreeChanged
+      HideSelection = False
+      OnExpanding = TreeExpanding
+      OnDeletion = TreeDeletion
+    end
+  end
+  object ActionPanel: TPanel
+    Align = alLeft
+    Left = 430
+    Width = 120
+    BevelOuter = bvNone
+    object SendButton: TButton
+      Left = 5
+      Top = 140
+      Width = 110
+      Height = 34
+      Caption = '< Send'
+      OnClick = SendClicked
+    end
+    object ReceiveButton: TButton
+      Left = 5
+      Top = 190
+      Width = 110
+      Height = 34
+      Caption = 'Receive >'
+      OnClick = ReceiveClicked
+    end
+    object RefreshButton: TButton
+      Left = 5
+      Top = 250
+      Width = 110
+      Height = 34
+      Caption = 'Refresh'
+      OnClick = RefreshClicked
+    end
+  end
+  object LocalPanel: TPanel
+    Align = alClient
+    Left = 550
+    Width = 430
+    BevelOuter = bvNone
+    object LocalLabel: TLabel
+      Align = alTop
+      Height = 38
+      AutoSize = False
+      Layout = tlCenter
+      Caption = 'This computer'
+      BorderSpacing.Around = 6
+    end
+    object LocalPathLabel: TLabel
+      Align = alBottom
+      Height = 40
+      AutoSize = False
+      WordWrap = True
+      BorderSpacing.Around = 6
+    end
+    object LocalTree: TTreeView
+      Align = alClient
+      BorderSpacing.Around = 6
+      ReadOnly = True
+      MultiSelect = True
+      OnChange = TreeChanged
+      HideSelection = False
+      OnExpanding = TreeExpanding
+      OnDeletion = TreeDeletion
+    end
+  end
+  object SaveDialog: TSaveDialog
+    Options = [ofPathMustExist, ofEnableSizing]
+    Title = 'Save received file as'
+  end
+  object PollTimer: TTimer
+    Enabled = False
+    Interval = 15
+    OnTimer = Poll
+  end
+end

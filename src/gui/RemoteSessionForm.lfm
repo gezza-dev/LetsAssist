@@ -73,7 +73,7 @@ object RemoteSessionForm: TRemoteSessionForm
     object ToolbarPanel: TPanel
       Left = 311
       Top = 0
-      Width = 338
+      Width = 464
       Height = 44
       BevelOuter = bvNone
       Caption = ''
@@ -97,6 +97,14 @@ object RemoteSessionForm: TRemoteSessionForm
         Height = 32
         Caption = 'Disconnect'
         OnClick = ButtonCloseClick
+      end
+      object ButtonFiles: TButton
+        Left = 338
+        Top = 6
+        Width = 120
+        Height = 32
+        Caption = 'File transfer'
+        Enabled = False
       end
     end
     object CollapseButton: TButton

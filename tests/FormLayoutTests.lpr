@@ -6,7 +6,7 @@ uses Interfaces, Classes, SysUtils, Types, Forms, Controls, StdCtrls,
   PasswordPromptForm, DiagnosticsForm, LetsAssistListeningPort,
   WindowsNetBirdSettings, GuiLayout, GuiViewerGeometry, RemoteSessionForm, Windows,
   LetsAssistDiagnosticSettings, LetsAssistSettingsStore, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit,
-  LetsAssistSession;
+  LetsAssistSession, FileTransferChecks;
 
 type
   TDesignAccess = class(TLetsAssistMainForm);
@@ -413,6 +413,7 @@ begin
     Application.Initialize;
     TestViewerSizing;
     Run;
+    RunFileTransferChecks;
   except
     on E: Exception do begin WriteLn('FAIL: ', E.Message); Halt(1); end;
   end;

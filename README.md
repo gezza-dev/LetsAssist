@@ -16,6 +16,10 @@ AMD/NVIDIA hardware validation and native Linux/macOS builds remain pending.
 The user has validated **0.4.4**, with a compact administrator restart banner directly below the title bar, above the Settings header, including after restore. See [banner layout](docs/banner-layout-0.4.4.md). See [administrator restart](docs/admin-restart-0.4.3.md). The [logging and settings changes](docs/log-settings-0.4.2.md) in 0.4.2 have passed the user's two-peer validation.
 Earlier descriptions below document the project's development history.
 
+An experimental [file transfer preview](docs/file-transfer-preview.md) is available
+on the file-transfer branch. It retains version 0.4.4 and uses separate
+`LetsAssist-0.4.4-files-preview` packages pending two-peer physical validation.
+
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
 Free Pascal.
 

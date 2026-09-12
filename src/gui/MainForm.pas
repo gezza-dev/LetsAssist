@@ -113,7 +113,8 @@ uses
   WindowsRemoteCursorOverlay,
   WindowsRemoteInputInjector,
   WindowsScreenCaptureFactory,
-  WindowsSessionIndicator;
+  WindowsSessionIndicator,
+  FileTransferForm, FileTransferDisk;
 
 type
   TCaptureRegionArray = array of TCaptureRegion;
@@ -125,7 +126,8 @@ type
     uekClipboard,
     uekRemoteCursor,
     uekVideoReceiverFeedback,
-    uekVideoSenderActivity
+    uekVideoSenderActivity,
+    uekFileMessage
   );
 
   TUiSessionRole = (
@@ -141,6 +143,7 @@ type
     VideoFeedback: TVideoReceiverFeedback;
     VideoSenderActivity: TVideoSenderActivity;
     ReceivedTick: QWord;
+    FileEpoch: LongInt;
     Detail: string;
     EventKind: TUiEventKind;
     LogLevel: TLogLevel;
@@ -170,6 +173,8 @@ type
     HeaderArea: TPanel;
     ElevationBanner: TPanel;
     ElevationLabel: TLabel;
+    FilesButton: TButton;
+    FFiles: TFileTransferForm;
     SettingsButton: TButton;
     StatusPanel: TPanel;
     StatusLabel: TLabel;
@@ -230,6 +235,10 @@ type
     ConnectButton: TButton;
 
     procedure GuiShown(Sender: TObject);
+    procedure FilesClicked(Sender: TObject);
+    procedure FileMessageReceived(const AMessage: UTF8String);
+    procedure FileActivity(const AMessage: UTF8String);
+    function SendFilePacket(const AMessage: UTF8String): Boolean;
     procedure GuiResized(Sender: TObject);
     procedure DisconnectAssistantSession(Sender: TObject);
     procedure RemoteSessionDisconnectRequested(ASender: TObject);
@@ -352,6 +361,8 @@ type
     FIdentityStorePath: string;
     FAdmission: TAdmissionExchange;
     FDrainingRendezvous: Boolean;
+    FFileEpoch: LongInt;
+    FPendingFileMessages: LongInt;
     { When to give up on an identity that is not answering, and what was
       dialled, so the operator can be told which. }
     FDialDeadlineTick: QWord;
@@ -1071,6 +1082,11 @@ begin
       FCrypto, FTransport, FInputInjector, FTransport,
       (HevcCapabilities and 1)<>0,(HevcCapabilities and 6)<>0);
     FSession.SetObserver(Self);
+    FFiles := TFileTransferForm.Create(Self);
+    FFiles.OnSendPacket := @SendFilePacket;
+    FFiles.OnActivity := @FileActivity;
+    FSession.OnFileMessage := @FileMessageReceived;
+    FRemoteSessionForm.ButtonFiles.OnClick := @FilesClicked;
     FEmergencyHotkeyRegistered := RegisterHotKey(Handle,
       EMERGENCY_HOTKEY_ID, EMERGENCY_HOTKEY_MODIFIERS,
       EMERGENCY_HOTKEY_VIRTUAL_KEY);
@@ -1159,6 +1175,8 @@ begin
   end;
   if Assigned(FSession) then
     FSession.SetObserver(nil);
+  if Assigned(FSession) then FSession.OnFileMessage := nil;
+  FreeAndNil(FFiles);
   FreeAndNil(FSession);
   FInputInjector := nil;
   FWindowsInputInjector := nil;
@@ -2518,6 +2536,7 @@ procedure TLetsAssistMainForm.SessionStateChanged(AState: TSessionState;
 var
   UiEvent: TUiEvent;
 begin
+  if AState <> ssReady then InterlockedIncrement(FFileEpoch);
   if AState in [ssConnecting, ssNegotiating] then
     try
       if FCrashLogger.BeginSession(LetsAssistLogDirectory) then
@@ -2587,6 +2606,33 @@ end;
   arrives on the receive thread, and putting a session's worth of log lines
   through the user interface queue would make the log compete with the thing
   it is describing. }
+procedure TLetsAssistMainForm.FilesClicked(Sender: TObject);
+begin
+
+  if Assigned(FFiles) and Assigned(FSession) and FSession.FilesNegotiated then
+    FFiles.OpenBrowser;
+end;
+
+function TLetsAssistMainForm.SendFilePacket(const AMessage: UTF8String): Boolean;
+begin
+  Result := Assigned(FSession) and FSession.SendFileMessage(AMessage);
+end;
+
+procedure TLetsAssistMainForm.FileMessageReceived(const AMessage: UTF8String);
+var E: TUiEvent;
+begin
+  if InterlockedIncrement(FPendingFileMessages) > 32 then
+  begin InterlockedDecrement(FPendingFileMessages); Exit; end;
+  E := TUiEvent.Create; E.EventKind := uekFileMessage; E.Detail := AMessage;
+  E.FileEpoch := InterlockedCompareExchange(FFileEpoch, 0, 0);
+  FQueue.Enqueue(E);
+end;
+
+procedure TLetsAssistMainForm.FileActivity(const AMessage: UTF8String);
+begin
+  Log(llInfo, 'File transfer: ' + AMessage);
+end;
+
 procedure TLetsAssistMainForm.SessionLogLinesReceived(const ALines: UTF8String);
 begin
   if not Assigned(FSession) or not FSession.DiagnosticLogsNegotiated then Exit;
@@ -2777,7 +2823,8 @@ begin
     FRetiringThreads.Add(FRendezvousIdentityTask);
     FRendezvousIdentityTask := nil;
   end;
-  CanClose := FRetiringThreads.Pending = 0;
+  if Assigned(FFiles) then FFiles.SetConnection(False, '', '');
+  CanClose := (FRetiringThreads.Pending = 0) and (FileJobsPending = 0);
   if not CanClose then
   begin
     UpdateShellStatus('Closing connections...');
@@ -2927,11 +2974,23 @@ begin
   while Assigned(UiEvent) do
   begin
     case UiEvent.EventKind of
+      uekFileMessage:
+      begin
+        InterlockedDecrement(FPendingFileMessages);
+        if Assigned(FFiles) and Assigned(FSession) and
+          (UiEvent.FileEpoch = InterlockedCompareExchange(FFileEpoch, 0, 0)) then
+        begin
+          FFiles.SetConnection(FSession.FilesNegotiated, FSession.PeerName, FLocalName);
+          FFiles.ReceivePacket(UiEvent.Detail);
+        end;
+      end;
       uekLog:
         MemoLog.Lines.Add(FormatDateTime('hh:nn:ss.zzz', Now) + ' [' +
           LOG_LEVEL_NAMES[UiEvent.LogLevel] + '] ' + UiEvent.Detail);
       uekState:
         begin
+          if Assigned(FFiles) and (UiEvent.SessionState <> ssReady) then
+            FFiles.SetConnection(False, '', '');
           PreviousState := FSessionState;
           WasReady := PreviousState = ssReady;
           { A session that has begun to close is the assisted machine's last
@@ -3373,7 +3432,7 @@ var
   RateStatisticsValid: Boolean;
   UiTimerGap: QWord;
 begin
-  if Assigned(FRetiringThreads) and (FRetiringThreads.Pending = 0) then
+  if Assigned(FRetiringThreads) and (FRetiringThreads.Pending = 0) and (FileJobsPending = 0) then
   begin
     if FBackgroundClosing then
     begin
@@ -3399,6 +3458,12 @@ begin
   end;
   FVideoLastUiTimerTick := NowTick;
   DrainUiEvents;
+  if Assigned(FFiles) and Assigned(FSession) then
+  begin
+    FFiles.SetConnection(FSession.FilesNegotiated, FSession.PeerName, FLocalName);
+    FilesButton.Enabled := FSession.FilesNegotiated;
+    FRemoteSessionForm.ButtonFiles.Enabled := FilesButton.Enabled;
+  end;
   RenderLatestRemoteFrame;
   if Assigned(FRemoteSessionForm) then
   begin
@@ -4349,7 +4414,7 @@ end;
 
 function TLetsAssistMainForm.CanRestartElevated: Boolean;
 begin
-  Result := FElevationKnown and not FElevated and not FElevationBusy and
+  Result := (FileJobsPending = 0) and FElevationKnown and not FElevated and not FElevationBusy and
     not FBackgroundClosing and not FRestoreAfterCleanup and
     (FSessionState in [ssIdle, ssListening, ssFailed]) and
     (FDialDeadlineTick = 0) and (FArchiveDeadline = 0) and

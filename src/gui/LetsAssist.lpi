@@ -53,7 +53,9 @@
     <Unit><Filename Value="PasswordPromptForm.pas"/><IsPartOfProject Value="True"/><ComponentName Value="PasswordPromptForm"/><HasResources Value="True"/><ResourceBaseClass Value="Form"/></Unit>
 <Unit><Filename Value="DiagnosticsForm.pas"/><IsPartOfProject Value="True"/><ComponentName Value="LetsAssistDiagnosticsForm"/><HasResources Value="True"/><ResourceBaseClass Value="Form"/></Unit>
 <Unit><Filename Value="SettingsPanel.pas"/><IsPartOfProject Value="True"/></Unit>
-<Unit><Filename Value="GuiLayout.pas"/><IsPartOfProject Value="True"/></Unit></Units>
+<Unit><Filename Value="GuiLayout.pas"/><IsPartOfProject Value="True"/></Unit>
+<Unit><Filename Value="FileTransferForm.pas"/><IsPartOfProject Value="True"/><ComponentName Value="FileTransferForm"/><HasResources Value="True"/><ResourceBaseClass Value="Form"/></Unit>
+<Unit><Filename Value="FileTransferDisk.pas"/><IsPartOfProject Value="True"/></Unit></Units>
   </ProjectOptions>
   <CompilerOptions>
     <Version Value="11"/>

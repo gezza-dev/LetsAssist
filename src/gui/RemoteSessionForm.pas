@@ -24,6 +24,7 @@ uses
 type
   TRemoteSessionForm = class(TForm)
     ButtonClose: TButton;
+    ButtonFiles: TButton;
     ButtonFullScreen: TButton;
     ImageRemoteVideo: TImage;
     LabelSessionState: TLabel;

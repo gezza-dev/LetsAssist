@@ -55,8 +55,10 @@ type
       const AActivity: TVideoSenderActivity);
   end;
 
+  TFileMessageEvent = procedure(const AMessage: UTF8String) of object;
   TSessionController = class(TObject, ILetsAssistTransportObserver)
   private
+    FOnFileMessage: TFileMessageEvent;
     FDecoder: TProtocolDecoder;
     FAuthenticationContext: TBytes;
     FAuthenticationThrottle: TAuthenticationThrottle;
@@ -147,6 +149,9 @@ type
       must not be able to spoil the session it is describing. }
     function SendLogLines(const ALines: UTF8String): Boolean;
     function CanSendLogLines: Boolean;
+    function FilesNegotiated: Boolean;
+    function SendFileMessage(const AMessage: UTF8String): Boolean;
+    property OnFileMessage: TFileMessageEvent read FOnFileMessage write FOnFileMessage;
     function DiagnosticLogsNegotiated: Boolean;
     property DiagnosticLogSharingEnabled: Boolean read FDiagnosticLogSharingEnabled write FDiagnosticLogSharingEnabled;
     procedure SendRemoteCursorState(const AState: TRemoteCursorState);
@@ -271,6 +276,8 @@ end;
 function TSessionController.DetermineLocalCapabilities: TSessionCapabilities;
 begin
   Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT;
+  if Assigned(FOnFileMessage) and Assigned(FDiagnosticTransport) then
+    Result := Result or LETSASSIST_CAPABILITY_FILE_TRANSFER;
   { Only the receiver opts in. The assistant always supports collection. }
   if (FRole = arAssistant) or FDiagnosticLogSharingEnabled then
     Result := Result or LETSASSIST_CAPABILITY_LOG_ARCHIVE or LETSASSIST_CAPABILITY_LOG_COMPRESSION;
@@ -860,6 +867,24 @@ end;
   called from a timer, not from anything a person did, and a diagnostic that
   threw at the moment a session was closing would be the one thing capable of
   spoiling the log it exists to produce. }
+function TSessionController.FilesNegotiated: Boolean;
+begin
+  Result := (FState = ssReady) and
+    ((FLocalCapabilities and FPeerCapabilities and LETSASSIST_CAPABILITY_FILE_TRANSFER) <> 0);
+end;
+
+function TSessionController.SendFileMessage(const AMessage: UTF8String): Boolean;
+begin
+  Result := False;
+  if not FilesNegotiated or not Assigned(FDiagnosticTransport) or FHeartbeat.Pending or
+    (Length(AMessage) = 0) or (Length(AMessage) > 1900) then Exit;
+  try
+    Result := FDiagnosticTransport.TrySendDiagnostic(EncodeTextMessage(mtFileTransfer, AMessage));
+  except
+    Result := False;
+  end;
+end;
+
 function TSessionController.SendLogLines(const ALines: UTF8String): Boolean;
 begin
   Result := False;
@@ -1306,6 +1331,16 @@ begin
         NotifyMessage(mtClipboardText, Format(
           'Remote clipboard text received (%d UTF-8 bytes)',
           [Length(ClipboardText)]));
+      end;
+    mtFileTransfer:
+      begin
+        if not FilesNegotiated then Exit;
+        if (Length(AFrame.Payload) = 0) or (Length(AFrame.Payload) > 1900) then
+          raise EProtocolError.Create('Invalid file message length');
+        SetLength(ClipboardText, Length(AFrame.Payload));
+        Move(AFrame.Payload[0], ClipboardText[1], Length(ClipboardText));
+        ClipboardText := DecodeTextPayload(AFrame);
+        if Assigned(FOnFileMessage) then FOnFileMessage(ClipboardText);
       end;
     mtLogLines:
       begin

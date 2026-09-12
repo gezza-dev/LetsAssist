@@ -49,7 +49,8 @@ const
   LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY: TSessionCapabilities = $800;
   LETSASSIST_CAPABILITY_LOG_ARCHIVE: TSessionCapabilities = $1000;
   LETSASSIST_CAPABILITY_LOG_COMPRESSION: TSessionCapabilities = $2000;
-  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $3FFF;
+  LETSASSIST_CAPABILITY_FILE_TRANSFER: TSessionCapabilities = $4000;
+  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $7FFF;
 
 type
   { The codec both peers agreed on, expressed independently of the video
@@ -92,7 +93,8 @@ type
       tell the whole story of a session instead of two that have to be put
       side by side by hand. Text, never pixels and never secrets. }
     mtLogLines = 25,
-    mtVideoSenderActivity = 26
+    mtVideoSenderActivity = 26,
+    mtFileTransfer = 27
   );
 
   { Timestamp is in the sender's video clock, never compared with local time.
@@ -851,6 +853,8 @@ begin
       Result := 'VIDEO_SENDER_ACTIVITY';
     mtLogLines:
       Result := 'LOG_LINES';
+    mtFileTransfer:
+      Result := 'FILE_TRANSFER';
   end;
 end;
 
@@ -894,6 +898,8 @@ begin
     AppendCapability('video-sender-activity');
   if (ACapabilities and LETSASSIST_CAPABILITY_LOG_COMPRESSION) <> 0 then
     AppendCapability('log-compression-zlib');
+  if (ACapabilities and LETSASSIST_CAPABILITY_FILE_TRANSFER) <> 0 then
+    AppendCapability('file-transfer');
   UnknownCapabilities := ACapabilities and not LETSASSIST_KNOWN_CAPABILITIES;
   if UnknownCapabilities <> 0 then
     AppendCapability('unknown=0x' + IntToHex(UnknownCapabilities, 16));
