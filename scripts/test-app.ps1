@@ -85,7 +85,12 @@ function Invoke-ApplicationStartup {
             -WorkingDirectory $binaryRoot `
             -WindowStyle Hidden `
             -PassThru
-        Start-Sleep -Seconds 2
+        # Hardware discovery can take longer than two seconds on a busy machine.
+        $taskStartupDeadline = [DateTime]::UtcNow.AddSeconds(30)
+        do {
+            Start-Sleep -Milliseconds 100
+            $startedProcess.Refresh()
+        } while (-not $startedProcess.HasExited -and $startedProcess.MainWindowHandle -eq 0 -and [DateTime]::UtcNow -lt $taskStartupDeadline)
         $startedProcess.Refresh()
         if ($startedProcess.HasExited) {
             throw "LetsAssist exited during startup with code $($startedProcess.ExitCode)"

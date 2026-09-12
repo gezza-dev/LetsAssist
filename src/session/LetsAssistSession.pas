@@ -72,6 +72,7 @@ type
     FHeartbeat: THeartbeatTracker;
     FHeartbeatSentTick: QWord;
     FLocalCapabilities: TSessionCapabilities;
+    FDiagnosticLogSharingEnabled: Boolean;
     FHevcEncode, FHevcDecode: Boolean;
     FLocalVideoReceiveReady: Boolean;
     FLocalNonce: TBytes;
@@ -146,6 +147,8 @@ type
       must not be able to spoil the session it is describing. }
     function SendLogLines(const ALines: UTF8String): Boolean;
     function CanSendLogLines: Boolean;
+    function DiagnosticLogsNegotiated: Boolean;
+    property DiagnosticLogSharingEnabled: Boolean read FDiagnosticLogSharingEnabled write FDiagnosticLogSharingEnabled;
     procedure SendRemoteCursorState(const AState: TRemoteCursorState);
     procedure SendVideoReceiverFeedback(
       const AFeedback: TVideoReceiverFeedback);
@@ -267,7 +270,10 @@ end;
 
 function TSessionController.DetermineLocalCapabilities: TSessionCapabilities;
 begin
-  Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or LETSASSIST_CAPABILITY_LOG_ARCHIVE or LETSASSIST_CAPABILITY_LOG_COMPRESSION;
+  Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT;
+  { Only the receiver opts in. The assistant always supports collection. }
+  if (FRole = arAssistant) or FDiagnosticLogSharingEnabled then
+    Result := Result or LETSASSIST_CAPABILITY_LOG_ARCHIVE or LETSASSIST_CAPABILITY_LOG_COMPRESSION;
   if Assigned(FVideoTransport) and (((FRole=arReceiver) and FHevcEncode) or
     ((FRole<>arReceiver) and FHevcDecode)) then
     Result:=Result or LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC;
@@ -857,6 +863,7 @@ end;
 function TSessionController.SendLogLines(const ALines: UTF8String): Boolean;
 begin
   Result := False;
+  if not DiagnosticLogsNegotiated then Exit;
   if (Copy(ALines, 1, 5) = '@LA1|') and
     (((FLocalCapabilities and LETSASSIST_CAPABILITY_LOG_ARCHIVE) = 0) or
      ((FPeerCapabilities and LETSASSIST_CAPABILITY_LOG_ARCHIVE) = 0)) then Exit;
@@ -882,9 +889,14 @@ begin
   end;
 end;
 
+function TSessionController.DiagnosticLogsNegotiated: Boolean;
+begin
+  Result := (FLocalCapabilities and FPeerCapabilities and LETSASSIST_CAPABILITY_LOG_ARCHIVE) <> 0;
+end;
+
 function TSessionController.CanSendLogLines: Boolean;
 begin
-  Result := (FState = ssReady) and not FHeartbeat.Pending;
+  Result := DiagnosticLogsNegotiated and (FState = ssReady) and not FHeartbeat.Pending;
   if Result and Assigned(FDiagnosticTransport) then
     Result := FDiagnosticTransport.CanSendDiagnostic;
 end;
@@ -1297,6 +1309,7 @@ begin
       end;
     mtLogLines:
       begin
+        if not DiagnosticLogsNegotiated then Exit;
         { An authenticated peer can still have diagnostic packets in flight
           when local shutdown starts. Discard them without changing state. }
         if (FState = ssDisconnecting) and (Length(FSessionKey) > 0) then Exit;

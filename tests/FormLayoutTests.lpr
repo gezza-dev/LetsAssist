@@ -4,7 +4,8 @@ program FormLayoutTests;
 uses Interfaces, Classes, SysUtils, Types, Forms, Controls, StdCtrls,
   ExtCtrls, Graphics, LResources, LCLType, MainForm, SettingsPanel,
   PasswordPromptForm, DiagnosticsForm, LetsAssistListeningPort,
-  WindowsNetBirdSettings, GuiLayout, GuiViewerGeometry, RemoteSessionForm, Windows;
+  WindowsNetBirdSettings, GuiLayout, GuiViewerGeometry, RemoteSessionForm, Windows,
+  LetsAssistDiagnosticSettings, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit;
 
 type
   TDesignAccess = class(TLetsAssistMainForm);
@@ -117,6 +118,8 @@ var Main: TLetsAssistMainForm; Prompt: TPasswordPromptForm;
   Log: TLetsAssistDiagnosticsForm; E: TNotifyEvent; Values: TNetBirdSettings;
   H: TControl; P: TPoint; A: TRect; OldPPI, TargetPPI, I: Integer;
   PageHeight, FooterHeight, ScrollRange: Integer;
+  DiagnosticPath, SessionPath: string; Files: TSearchRec; LogCount: Integer;
+  TextLines: TStringList;
 begin
   Main := ResourceMain(True);
   try
@@ -131,6 +134,41 @@ begin
 
   Main := TGuiMainFixture.Create(nil);
   try
+    DiagnosticPath := LetsAssistDataDirectory + 'diagnostics-v1.txt';
+    Check(not Main.SendDiagnosticLogsCheck.Checked, 'Diagnostic sharing default is not off');
+    Main.DiagnosticSharingLabelClicked(nil);
+    Check(LoadDiagnosticSharing(DiagnosticPath), 'Diagnostic opt-in did not persist');
+    Main.DiagnosticSharingLabelClicked(nil);
+    Check(not LoadDiagnosticSharing(DiagnosticPath), 'Diagnostic opt-out did not persist');
+    TextLines := TStringList.Create;
+    try
+      TextLines.Text := 'unrecognized'; TextLines.SaveToFile(DiagnosticPath);
+      Check(not LoadDiagnosticSharing(DiagnosticPath), 'Invalid preference enabled sharing');
+      SaveDiagnosticSharing(DiagnosticPath, False);
+      ForceDirectories(LetsAssistLogDirectory);
+      Main.FCrashLogger := TFileLogger.Create(NewApplicationLogPath);
+      Main.RecordSecurityEvent(saeApplicationStarted);
+      Check(Main.FCrashLogger.BeginSession(LetsAssistLogDirectory), 'Local session log failed');
+      SessionPath := Main.FCrashLogger.FileName;
+      Main.RecordSecurityEvent(saePasswordRotated);
+      Main.WriteMergedLog;
+      Main.FCrashLogger.EndSession;
+      Main.RecordSecurityEvent(saeSessionClosed);
+      FreeAndNil(Main.FCrashLogger);
+      TextLines.LoadFromFile(SessionPath);
+      Check(Pos('password_rotated', TextLines.Text) > 0, 'Security event lost from session log');
+      LogCount := 0;
+      if FindFirst(LetsAssistLogDirectory + '*', faAnyFile, Files) = 0 then
+      try
+        repeat
+          if (Files.Attr and faDirectory) = 0 then Inc(LogCount);
+        until FindNext(Files) <> 0;
+      finally SysUtils.FindClose(Files); end;
+      Check(LogCount = 2, 'Disabled sharing generated extra log files');
+      Check(not DirectoryExists(LetsAssistDataDirectory + 'LogArchive'), 'Disabled sharing created an archive');
+      Check(not FileExists(LetsAssistDataDirectory + 'security-events-v1.log'), 'Separate security log created');
+    finally TextLines.Free; end;
+    WriteLn('PASS diagnostic settings: default off, persistence, invalid fail closed, exactly two local logs, security retained.');
     Main.FListeningPort := DEFAULT_LETSASSIST_PORT;
     Main.Show;
     Main.GuiShown(nil);

@@ -61,6 +61,7 @@ uses
   LetsAssistRecentTargets,
   LetsAssistVersion,
   LetsAssistListeningPort,
+  LetsAssistDiagnosticSettings,
   WindowsFaultReport,
   WindowsLocalAddress,
   WindowsProtectedSecret,
@@ -87,6 +88,7 @@ uses
   MsQuicCredentialIntf,
   Buttons,
   DiagnosticsForm,
+  Dialogs,
   MsQuicTransportWindows,
   PasswordPromptForm,
   Math,
@@ -201,6 +203,12 @@ type
     DiagnosticsScroll: TScrollBox;
     DiagnosticsIntro: TLabel;
     OpenLogButton: TButton;
+    SendDiagnosticLogsCheck: TCheckBox;
+    SendDiagnosticLogsLabel: TLabel;
+    DiagnosticSharingNote: TLabel;
+    procedure DiagnosticSharingChanged(Sender: TObject);
+    procedure DiagnosticSharingLabelClicked(Sender: TObject);
+  published
     HomePanel: TPanel;
     ColumnDivider: TShape;
     ReceiveTitle: TLabel;
@@ -284,6 +292,7 @@ type
       everything first. }
     FLogShare: TLetsAssistLogShare;
     FLogArchive: TLogArchive;
+    FSessionLogsShared: Boolean;
     FArchiveInbox: TStringList;
     FArchiveDeadline: QWord;
     FArchiveDrainStarted, FArchiveLastProgress: QWord;
@@ -334,7 +343,6 @@ type
       choosing, and without this the two would call each other. }
     FConfiguringMonitor: Boolean;
     FSelectedCaptureRegion: TCaptureRegion;
-    FSecurityAudit: TFileSecurityAuditLog;
     FAutomaticListening: Boolean;
     FIdentityStorePath: string;
     FAdmission: TAdmissionExchange;
@@ -687,7 +695,7 @@ const
   PEER_LINE_LIMIT = 50000;
   PASSWORD_CLIPBOARD_LIFETIME_MS = 60 * 1000;
   PASSWORD_CLIPBOARD_RETRY_MS = 5 * 1000;
-  SECURITY_AUDIT_MAXIMUM_BYTES = 256 * 1024;
+
   { Bootstrap watermarks only. They are replaced by the latency-derived budget
     (VideoQueueBudgetForBitrate) as soon as the profile bitrate is known, and
     rescaled again on every bitrate adaptation. }
@@ -859,12 +867,6 @@ begin
   FPeerLines := TStringList.Create;
   FArchiveInbox := TStringList.Create;
   OnCloseQuery := @ArchiveCloseQuery;
-  try
-    FLogArchive := TLogArchive.Create(IncludeTrailingPathDelimiter(LetsAssistDataDirectory) +
-      'LogArchive', FCrashLogger.FileName);
-  except
-    on E: Exception do FCrashLogger.Log(llWarning, 'Durable logs unavailable: ' + E.Message);
-  end;
   FLogShare := TLetsAssistLogShare.Create(FCrashLogger);
   FLogShare.StartSharing(llInfo);
   Application.OnException := @HandleUnhandledException;
@@ -1021,19 +1023,7 @@ begin
     else if not StartRendezvousPresence(rrReceiver, DigitsOnly(FDeviceId)) then
       Log(llWarning, 'This machine could not attach to the rendezvous and ' +
         'cannot be reached by its number until it does');
-    try
-      FSecurityAudit := TFileSecurityAuditLog.Create(
-        IncludeTrailingPathDelimiter(IdentityDirectory) + 'LetsAssist' +
-        DirectorySeparator + 'security-events-v1.log',
-        SECURITY_AUDIT_MAXIMUM_BYTES);
-      RecordSecurityEvent(saeApplicationStarted);
-    except
-      on E: Exception do
-      begin
-        FreeAndNil(FSecurityAudit);
-        Log(llWarning, 'Local security audit is unavailable: ' + E.Message);
-      end;
-    end;
+    RecordSecurityEvent(saeApplicationStarted);
     FTemporaryPassword := FCrypto.GenerateTemporaryPassword;
     if Assigned(FMyIdEdit) then
       FMyIdEdit.Text := FDeviceId;
@@ -1150,7 +1140,6 @@ begin
   if FSessionState = ssReady then
     RecordSecurityEvent(saeSessionClosed);
   RecordSecurityEvent(saeApplicationStopped);
-  FreeAndNil(FSecurityAudit);
   if FEmergencyHotkeyRegistered then
   begin
     UnregisterHotKey(Handle, EMERGENCY_HOTKEY_ID);
@@ -1535,20 +1524,9 @@ begin
   UpdateButtons;
 end;
 
-procedure TLetsAssistMainForm.RecordSecurityEvent(
-  AEvent: TSecurityAuditEvent);
+procedure TLetsAssistMainForm.RecordSecurityEvent(AEvent: TSecurityAuditEvent);
 begin
-  if not Assigned(FSecurityAudit) then
-    Exit;
-  try
-    FSecurityAudit.RecordEvent(AEvent);
-  except
-    on E: Exception do
-    begin
-      FreeAndNil(FSecurityAudit);
-      Log(llWarning, 'Local security audit was disabled: ' + E.Message);
-    end;
-  end;
+  Log(llInfo, 'Security event: ' + SecurityAuditEventName(AEvent));
 end;
 
 procedure TLetsAssistMainForm.WndProc(var TheMessage: TLMessage);
@@ -2604,9 +2582,10 @@ var
   SentAt: TDateTime;
   Stripped: string;
 begin
+  if not Assigned(FSession) or not FSession.DiagnosticLogsNegotiated then Exit;
   if IsArchivePacket(ALines) then
   begin
-    if not Assigned(FLogArchive) or not Assigned(FSession) or
+    if not Assigned(FSession) or
       ((FSession.PeerCapabilities and LETSASSIST_CAPABILITY_LOG_ARCHIVE) = 0) then Exit;
     EnterCriticalSection(FPeerLogLock);
     try
@@ -2671,6 +2650,7 @@ var
   Buffer: TStringList;
   When: TDateTime;
 begin
+  if not FSessionLogsShared then Exit;
   if Assigned(FLogArchive) and FLogArchive.Active then
   begin
     try
@@ -3130,6 +3110,7 @@ var
   Batch: UTF8String;
   NowTick: QWord;
 begin
+  if not FSessionLogsShared then Exit;
   if Assigned(FLogArchive) and FLogArchive.Active then Exit;
   if not FCrashLogger.SessionActive then Exit;
   if not Assigned(FLogShare) or not Assigned(FSession) then
@@ -3295,6 +3276,7 @@ begin
               on 'Connection closed'. }
             WriteMergedLog;
             FCrashLogger.EndSession;
+            FSessionLogsShared := False;
             SweepOldMergedLogs;
             FRestoreAfterCleanup := not FCloseAfterArchive;
             if FCloseAfterArchive then
@@ -3318,7 +3300,12 @@ begin
             FNextPingTick := GetTickCount64 +
               LETSASSIST_HEARTBEAT_INTERVAL_MS;
             FDeferredLogBatch := '';
-            if Assigned(FLogArchive) and FCrashLogger.SessionActive and
+            FSessionLogsShared := FSession.DiagnosticLogsNegotiated;
+            if FSessionLogsShared and not Assigned(FLogArchive) then
+            try
+              FLogArchive := TLogArchive.Create(LetsAssistDataDirectory + 'LogArchive', FCrashLogger.FileName);
+            except on E: Exception do Log(llWarning, 'Diagnostic archive unavailable: ' + E.Message); end;
+            if FSessionLogsShared and Assigned(FLogArchive) and FCrashLogger.SessionActive and
               ((FSession.PeerCapabilities and LETSASSIST_CAPABILITY_LOG_ARCHIVE) <> 0) then
             begin
               EnterCriticalSection(FPeerLogLock);
@@ -3485,6 +3472,8 @@ var
   ControlRequestPending: Boolean;
 begin
   Available := Assigned(FSession);
+  SendDiagnosticLogsCheck.Enabled := not Available or (FSession.State in [ssIdle, ssListening, ssFailed]);
+  SendDiagnosticLogsLabel.Enabled := SendDiagnosticLogsCheck.Enabled;
   CanRequestRemoteControl := False;
   CanSendRemoteInput := False;
   ControlRequestPending := False;
@@ -4597,6 +4586,31 @@ begin
 end;
 
 { Bind the designed LCL view to the validated application handlers. }
+procedure TLetsAssistMainForm.DiagnosticSharingLabelClicked(Sender: TObject);
+begin
+  if SendDiagnosticLogsCheck.Enabled then
+    SendDiagnosticLogsCheck.Checked := not SendDiagnosticLogsCheck.Checked;
+end;
+
+procedure TLetsAssistMainForm.DiagnosticSharingChanged(Sender: TObject);
+begin
+  try
+    SaveDiagnosticSharing(LetsAssistDataDirectory + 'diagnostics-v1.txt',
+      SendDiagnosticLogsCheck.Checked);
+    if Assigned(FSession) then
+      FSession.DiagnosticLogSharingEnabled := SendDiagnosticLogsCheck.Checked;
+  except
+    on E: Exception do
+    begin
+      SendDiagnosticLogsCheck.OnChange := nil;
+      SendDiagnosticLogsCheck.Checked := not SendDiagnosticLogsCheck.Checked;
+      SendDiagnosticLogsCheck.OnChange := @DiagnosticSharingChanged;
+      MessageDlg('Unable to save diagnostic preferences: ' + E.Message,
+        mtError, [mbOK], 0);
+    end;
+  end;
+end;
+
 procedure TLetsAssistMainForm.BuildMainShell;
 begin
   Caption := 'LetsAssist ' + LETSASSIST_VERSION;
@@ -4615,6 +4629,11 @@ begin
   FConnectButton.OnClick := @ConnectClicked;
   FCopyBothLabel.OnClick := @CopyBothClicked;
   FSettings := TLetsAssistSettingsPanel.CreateBound(Self, SettingsPanel);
+  try SendDiagnosticLogsCheck.Checked := LoadDiagnosticSharing(LetsAssistDataDirectory + 'diagnostics-v1.txt');
+  except SendDiagnosticLogsCheck.Checked := False; end;
+  if Assigned(FSession) then FSession.DiagnosticLogSharingEnabled := SendDiagnosticLogsCheck.Checked;
+  SendDiagnosticLogsCheck.OnChange := @DiagnosticSharingChanged;
+  SendDiagnosticLogsLabel.OnClick := @DiagnosticSharingLabelClicked;
   FSettings.OnShowDiagnostics := @ShowDiagnosticsClicked;
   FSettings.OnVerifyToken := @VerifyTokenRequested;
   FGuiComboLayout := TEditableComboLayout.Create(RemoteCombo, RemoteField);
@@ -4650,6 +4669,7 @@ begin
     not Assigned(FGuiComboLayout) then Exit;
   FGuiUpdating := True;
   try
+    SendDiagnosticLogsLabel.BorderSpacing.Left := Round(6 * PixelsPerInch / 96);
     AutoAcceptLabel.BorderSpacing.Left := Round(6 * PixelsPerInch / 96);
     ListeningPortField.Width := SavePortButton.Width;
     CenterEdit(ListeningPortEdit, ListeningPortField);

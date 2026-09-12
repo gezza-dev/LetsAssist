@@ -621,6 +621,48 @@ begin
   finally Logger.Free;Crypto.Free;end;
 end;
 
+procedure TestDiagnosticLogConsent;
+var Crypto: TOpaqueCryptoLibrary; Logger: TNullLogger;
+  Receiver, Technician: TSessionController; R, T: TMockTransport;
+  RO, TO_: TMockSessionObserver; ReceiverChoice, TechnicianChoice: Integer;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
+  Logger := TNullLogger.Create;
+  try
+    for ReceiverChoice := 0 to 1 do
+      for TechnicianChoice := 0 to 1 do
+      begin
+        R := TMockTransport.Create; T := TMockTransport.Create;
+        R.SetPeer(T); T.SetPeer(R);
+        RO := TMockSessionObserver.Create; TO_ := TMockSessionObserver.Create;
+        Receiver := TSessionController.Create(R, Logger, 'receiver', Crypto);
+        Technician := TSessionController.Create(T, Logger, 'technician', Crypto);
+        try
+          Check(not Receiver.DiagnosticLogSharingEnabled, 'Diagnostic default is not off');
+          Receiver.DiagnosticLogSharingEnabled := ReceiverChoice = 1;
+          Technician.DiagnosticLogSharingEnabled := TechnicianChoice = 1;
+          Receiver.SetObserver(RO); Technician.SetObserver(TO_);
+          ConnectPair(Receiver, Technician, R, T, 'a1b2c3d4', 'a1b2c3d4');
+          Receiver.GrantConsent;
+          Check((Receiver.State = ssReady) and (Technician.State = ssReady), 'Consent broke session');
+          Check(Receiver.DiagnosticLogsNegotiated = (ReceiverChoice = 1), 'Receiver choice not respected');
+          Check(Technician.DiagnosticLogsNegotiated = (ReceiverChoice = 1), 'Technician preference affected consent');
+          Check(Receiver.SendLogLines('diagnostic line') = (ReceiverChoice = 1), 'Legacy log bypassed consent');
+          Check(Technician.SendLogLines('@LA1|H|0123456789ABCDEF0123456789ABCDEF') = (ReceiverChoice = 1), 'Archive bypassed consent');
+          if ReceiverChoice = 0 then
+          begin
+            Technician.TransportDataReceived(EncodeLogLines('unsolicited legacy'));
+            Receiver.TransportDataReceived(EncodeLogLines('@LA1|H|0123456789ABCDEF0123456789ABCDEF'));
+            Check((RO.LogLines = '') and (TO_.LogLines = ''), 'Disabled receiver dispatched logs');
+            Check((Receiver.State = ssReady) and (Technician.State = ssReady), 'Unsolicited logs broke session');
+          end;
+        finally
+          Technician.Free; Receiver.Free; TO_.Free; RO.Free; T.Free; R.Free;
+        end;
+      end;
+  finally Logger.Free; Crypto.Free; end;
+  WriteLn('PASS diagnostic log consent: default off, receiver authority, technician preference ignored, raw/archive ingress blocked.');
+end;
 procedure TestAuthenticatedNegotiationAndHeartbeat;
 const
   TEMPORARY_PASSWORD = 'a1b2c3d4';
@@ -666,6 +708,7 @@ begin
   ClientSession := TSessionController.Create(ClientTransport, Logger,
     'assistant', Crypto, ClientVideo, nil, ClientTransport);
   try
+    ServerSession.DiagnosticLogSharingEnabled := True;
     ServerSession.SetObserver(ServerObserver);
     ClientSession.SetObserver(ClientObserver);
     ConnectPair(ServerSession, ClientSession, ServerTransport,
@@ -1304,6 +1347,7 @@ begin
   try
     TestAuthenticationThrottle;
     WriteLn('LetsAssist authentication throttle tests: OK');
+    TestDiagnosticLogConsent;
     TestAuthenticatedNegotiationAndHeartbeat;
     TestHevcRoleNegotiation;
     TestPrematureHeartbeatsRejected;

@@ -1,4 +1,4 @@
-LetsAssist 0.4.0 - validated Lazarus GUI
+LetsAssist 0.4.1 - validated Lazarus GUI
 
 Extract the ZIP into a separate folder on each computer and close older instances.
 Run LetsAssist.exe directly on BOTH peers. Without video environment overrides,
@@ -52,3 +52,5 @@ Physical validation on AMD/NVIDIA remains pending. 0.3.228 is the validated roll
 
 The Remote ID or address field is editable and offers the ten most recently used
 connection targets. History persists per user; passwords are never saved there.
+
+0.4.1: Diagnostic log sharing is off by default. Enable it on the assisted computer in Settings > Diagnostics before connecting. The technician's own preference does not affect collection.

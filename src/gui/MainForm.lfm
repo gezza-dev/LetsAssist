@@ -19,7 +19,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   OnKeyUp = FormKeyUp
   OnShow = GuiShown
   OnResize = GuiResized
-  Caption = 'LetsAssist 0.4.0'
+  Caption = 'LetsAssist 0.4.1'
   object HeaderPanel: TPanel
     Left = 0
     Height = 70
@@ -640,6 +640,53 @@ object LetsAssistMainForm: TLetsAssistMainForm
               BorderSpacing.Top = 25
               BorderSpacing.Right = 35
               Caption = 'View session logs and troubleshooting tools.'
+              WordWrap = True
+            end
+            object SendDiagnosticLogsCheck: TCheckBox
+              AnchorSideLeft.Control = DiagnosticsScroll
+              AnchorSideTop.Control = OpenLogButton
+              AnchorSideTop.Side = asrBottom
+              Left = 25
+              Top = 155
+              Width = 21
+              Height = 20
+              BorderSpacing.Left = 25
+              BorderSpacing.Top = 28
+              TabOrder = 1
+            end
+            object SendDiagnosticLogsLabel: TLabel
+              AnchorSideLeft.Control = SendDiagnosticLogsCheck
+              AnchorSideLeft.Side = asrBottom
+              AnchorSideTop.Control = SendDiagnosticLogsCheck
+              AnchorSideRight.Control = DiagnosticsScroll
+              AnchorSideRight.Side = asrBottom
+              Left = 54
+              Top = 155
+              Width = 445
+              Height = 20
+              Anchors = [akTop, akLeft, akRight]
+              BorderSpacing.Left = 8
+              BorderSpacing.Right = 35
+              Caption = 'Send diagnostic logs to the technician.'
+              FocusControl = SendDiagnosticLogsCheck
+              WordWrap = True
+              Cursor = crHandPoint
+            end
+            object DiagnosticSharingNote: TLabel
+              AnchorSideLeft.Control = DiagnosticsScroll
+              AnchorSideTop.Control = SendDiagnosticLogsLabel
+              AnchorSideTop.Side = asrBottom
+              AnchorSideRight.Control = DiagnosticsScroll
+              AnchorSideRight.Side = asrBottom
+              Left = 25
+              Top = 190
+              Width = 474
+              Height = 63
+              Anchors = [akTop, akLeft, akRight]
+              BorderSpacing.Left = 25
+              BorderSpacing.Top = 15
+              BorderSpacing.Right = 35
+              Caption = 'Applies only when someone connects to this computer. Choose before starting a session. Saved automatically. Local logs are always kept.'
               WordWrap = True
             end
             object OpenLogButton: TButton
