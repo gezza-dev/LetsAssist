@@ -8,6 +8,7 @@ interface
 uses
   Classes,
   Windows,
+  WindowsElevation,
   Clipbrd,
   Controls,
   ExtCtrls,
@@ -166,6 +167,9 @@ type
     MemoLog: TMemo;
     TimerUi: TTimer;
     HeaderPanel: TPanel;
+    ElevationBanner: TPanel;
+    ElevationLabel: TLabel;
+    ElevationButton: TButton;
     SettingsButton: TButton;
     StatusPanel: TPanel;
     StatusLabel: TLabel;
@@ -432,6 +436,11 @@ type
     FRendezvousPresence: TRendezvousPresence;
     FRetiringThreads: TRetiringThreads;
     FBackgroundClosing: Boolean;
+    FElevated: Boolean;
+    FElevationKnown: Boolean;
+    FElevationBusy: Boolean;
+    FElevationClosing: Boolean;
+    FElevationRestart: TElevationRestart;
     FRestoreAfterCleanup: Boolean;
     FRendezvousSigningSecret: TBytes;
     FNextAutomaticListenTick: QWord;
@@ -546,6 +555,9 @@ type
       AAction: TRemoteInputAction);
     procedure SendPing;
     procedure BuildMainShell;
+    function CanRestartElevated: Boolean;
+    procedure UpdateElevationBanner;
+    procedure ElevationClicked(Sender: TObject);
     procedure ArrangeSettingsAndDiagnostics;
     procedure ConnectClicked(ASender: TObject);
     procedure CopyBothClicked(ASender: TObject);
@@ -1184,6 +1196,8 @@ begin
   InstallLastResortLogging(nil);
   FreeAndNil(FCrashLogger);
   FQueue.Free;
+  if Assigned(FElevationRestart) and FElevationClosing then FElevationRestart.Accept;
+  FreeAndNil(FElevationRestart);
 end;
 
 { The screens this machine has, and the list a person chooses one from.
@@ -2737,6 +2751,15 @@ end;
 { Stop remote control before a bounded diagnostic drain on application close. }
 procedure TLetsAssistMainForm.ArchiveCloseQuery(Sender: TObject; var CanClose: Boolean);
 begin
+  if FElevationClosing and not FBackgroundClosing and not CanRestartElevated then
+  begin
+    FElevationClosing := False;
+    FreeAndNil(FElevationRestart);
+    CanClose := False;
+    UpdateElevationBanner;
+    MessageDlg('Restart postponed', 'A session or background operation has started. Finish it before restarting as administrator.', mtInformation, [mbOK], 0);
+    Exit;
+  end;
   if BeginArchiveDisconnect then
   begin FCloseAfterArchive := True; CanClose := False; Exit; end;
   if Assigned(FCrashLogger) and FCrashLogger.SessionActive and Assigned(FSession) then
@@ -3184,6 +3207,7 @@ var
   ControlRequestPending: Boolean;
 begin
   Available := Assigned(FSession);
+  UpdateElevationBanner;
   SendDiagnosticLogsCheck.Enabled := not Available or (FSession.State in [ssIdle, ssListening, ssFailed]);
   SendDiagnosticLogsLabel.Enabled := SendDiagnosticLogsCheck.Enabled;
   CanRequestRemoteControl := False;
@@ -3364,6 +3388,7 @@ begin
     end;
   end;
   if FBackgroundClosing then Exit;
+  UpdateElevationBanner;
   NowTick := GetTickCount64;
   if (FVideoStartTick > 0) and (FVideoLastUiTimerTick > 0) and
     (NowTick >= FVideoLastUiTimerTick) then
@@ -4322,9 +4347,88 @@ begin
   end;
 end;
 
+function TLetsAssistMainForm.CanRestartElevated: Boolean;
+begin
+  Result := FElevationKnown and not FElevated and not FElevationBusy and
+    not FBackgroundClosing and not FRestoreAfterCleanup and
+    (FSessionState in [ssIdle, ssListening, ssFailed]) and
+    (FDialDeadlineTick = 0) and (FArchiveDeadline = 0) and
+    not Assigned(FNetBirdCheck) and not Assigned(FNetBirdMint) and
+    not Assigned(FRendezvousIdentityTask) and not Assigned(FVideoCaptureWorker);
+  if Assigned(FSession) then Result := Result and (FSession.State in [ssIdle, ssListening, ssFailed]);
+  if Assigned(FCrashLogger) then Result := Result and not FCrashLogger.SessionActive;
+  if Assigned(FLogArchive) then Result := Result and not FLogArchive.Active;
+  if Assigned(FRetiringThreads) then Result := Result and (FRetiringThreads.Pending = 0);
+  { Once the archive is inactive, any late inbox packet belongs to a closed
+    transfer. It must not permanently disable an otherwise idle restart. }
+end;
+
+procedure TLetsAssistMainForm.UpdateElevationBanner;
+var Available: Boolean;
+begin
+  if not Assigned(ElevationBanner) then Exit;
+  ElevationBanner.Visible := FElevationKnown and not FElevated;
+  Available := CanRestartElevated and not FElevationClosing;
+  ElevationLabel.Enabled := Available;
+  ElevationButton.Enabled := Available;
+  if Available then ElevationBanner.Cursor := crHandPoint
+  else ElevationBanner.Cursor := crDefault;
+end;
+
+procedure TLetsAssistMainForm.ElevationClicked(Sender: TObject);
+var Prepared: Boolean; Failure: string;
+begin
+  if not CanRestartElevated or FElevationClosing then Exit;
+  FElevationBusy := True;
+  UpdateElevationBanner;
+  Prepared := False;
+  FElevationRestart := TElevationRestart.Create;
+  try
+    try Prepared := FElevationRestart.Request(Handle, Failure);
+    except on E: Exception do Failure := E.Message; end;
+  finally
+    FElevationBusy := False;
+    UpdateElevationBanner;
+  end;
+  if not Prepared then
+  begin
+    FreeAndNil(FElevationRestart);
+    if Failure = '' then Log(llInfo, 'Administrator restart cancelled by the user')
+    else Log(llWarning, 'Administrator restart not performed: ' + Failure);
+    if Failure <> '' then MessageDlg('Administrator restart', Failure, mtError, [mbOK], 0);
+    Exit;
+  end;
+  { UAC may have been open while a connection arrived. Recheck live controller
+    state before closing anything, and check again in OnCloseQuery. }
+  if not CanRestartElevated then
+  begin
+    FreeAndNil(FElevationRestart);
+    MessageDlg('Restart postponed', 'A session or background operation has started. Finish it before restarting as administrator.', mtInformation, [mbOK], 0);
+    Exit;
+  end;
+  FElevationClosing := True;
+  UpdateElevationBanner;
+  Log(llInfo, 'Administrator restart prepared; closing the current instance cleanly');
+  Close;
+end;
+
 procedure TLetsAssistMainForm.BuildMainShell;
 begin
   Caption := 'LetsAssist ' + LETSASSIST_VERSION;
+  try
+    FElevated := ProcessIsElevated;
+    FElevationKnown := True;
+  except
+    FElevationKnown := False;
+  end;
+  if FElevationKnown then
+    Log(llInfo, 'Privilege mode: ' + BoolToStr(FElevated, 'administrator', 'user'))
+  else Log(llWarning, 'Privilege mode could not be determined; administrator restart disabled');
+  ElevationBanner.OnClick := @ElevationClicked;
+  ElevationLabel.OnClick := @ElevationClicked;
+  ElevationButton.OnClick := @ElevationClicked;
+  ElevationBanner.Top := HeaderPanel.Top + HeaderPanel.Height;
+  UpdateElevationBanner;
 
   FHomePanel := HomePanel;
   FSettingsButton := SettingsButton;
@@ -4375,11 +4479,26 @@ begin
 end;
 
 procedure TLetsAssistMainForm.GuiResized(Sender: TObject);
+var TextBounds: TRect; Padding, TextWidth: Integer; BannerText: UnicodeString;
 begin
   if FGuiUpdating or (csLoading in ComponentState) or not HandleAllocated or
     not Assigned(FGuiComboLayout) then Exit;
   FGuiUpdating := True;
   try
+    if Assigned(ElevationBanner) then
+    begin
+      Padding := Round(16 * PixelsPerInch / 96);
+      TextWidth := Max(1, ElevationBanner.ClientWidth - ElevationButton.Width - Padding * 3);
+      Canvas.Font.Assign(ElevationLabel.Font);
+      Windows.SetRect(TextBounds, 0, 0, TextWidth, 0);
+      BannerText := UTF8Decode(ElevationLabel.Caption);
+      Windows.DrawTextW(Canvas.Handle, PWideChar(BannerText), Length(BannerText), TextBounds,
+        DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
+      ElevationBanner.Height := Max(ElevationButton.Height, TextBounds.Bottom) + Padding * 2;
+      ElevationLabel.SetBounds(Padding, Padding, TextWidth, ElevationBanner.Height - Padding * 2);
+      ElevationButton.Left := ElevationBanner.ClientWidth - Padding - ElevationButton.Width;
+      ElevationButton.Top := (ElevationBanner.Height - ElevationButton.Height) div 2;
+    end;
     SendDiagnosticLogsLabel.BorderSpacing.Left := Round(6 * PixelsPerInch / 96);
     AutoAcceptLabel.BorderSpacing.Left := Round(6 * PixelsPerInch / 96);
     ListeningPortField.Width := SavePortButton.Width;

@@ -5,7 +5,8 @@ uses Interfaces, Classes, SysUtils, Types, Forms, Controls, StdCtrls,
   ExtCtrls, Graphics, LResources, LCLType, MainForm, SettingsPanel,
   PasswordPromptForm, DiagnosticsForm, LetsAssistListeningPort,
   WindowsNetBirdSettings, GuiLayout, GuiViewerGeometry, RemoteSessionForm, Windows,
-  LetsAssistDiagnosticSettings, LetsAssistSettingsStore, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit;
+  LetsAssistDiagnosticSettings, LetsAssistSettingsStore, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit,
+  LetsAssistSession;
 
 type
   TDesignAccess = class(TLetsAssistMainForm);
@@ -120,7 +121,8 @@ var Main: TLetsAssistMainForm; Prompt: TPasswordPromptForm;
   H: TControl; P: TPoint; A: TRect; OldPPI, TargetPPI, I: Integer;
   PageHeight, FooterHeight, ScrollRange: Integer;
   DiagnosticPath, SessionPath: string; Files: TSearchRec; LogCount: Integer;
-  TextLines: TStringList;
+  TextLines: TStringList; State: TSessionState; Bounds: TRect;
+  BannerText: UnicodeString; Shot: Graphics.TBitmap; PNG: TPortableNetworkGraphic;
 begin
   Main := ResourceMain(True);
   try
@@ -135,6 +137,36 @@ begin
 
   Main := TGuiMainFixture.Create(nil);
   try
+    Main.FElevationKnown := True;
+    Main.FElevated := False;
+    for State := Low(TSessionState) to High(TSessionState) do
+    begin
+      Main.FSessionState := State;
+      Main.UpdateElevationBanner;
+      Check(Main.CanRestartElevated = (State in [ssIdle, ssListening, ssFailed]), 'Elevation allowed in an active state');
+      if not Main.CanRestartElevated then
+      begin
+        Main.ElevationClicked(nil);
+        Check(not Assigned(Main.FElevationRestart), 'Busy click attempted UAC');
+      end;
+    end;
+    Main.FSessionState := ssIdle;
+    Main.FArchiveInbox := TStringList.Create;
+    try
+      Main.FArchiveInbox.Add('late packet from an already closed archive');
+      Check(Main.CanRestartElevated, 'Stale diagnostic packet blocked idle restart');
+    finally FreeAndNil(Main.FArchiveInbox); end;
+    Main.FArchiveDeadline := 1;
+    Check(not Main.CanRestartElevated, 'Elevation allowed during diagnostic drain');
+    Main.FArchiveDeadline := 0;
+    Main.FBackgroundClosing := True;
+    Check(not Main.CanRestartElevated, 'Elevation allowed during shutdown');
+    Main.FBackgroundClosing := False;
+    Main.FElevated := True; Main.UpdateElevationBanner;
+    Check(not Main.ElevationBanner.Visible and not Main.CanRestartElevated, 'Elevated process still offers restart');
+    Main.FElevated := False; Main.UpdateElevationBanner;
+    Check(Main.ElevationBanner.Visible and Main.ElevationButton.Enabled, 'Idle user-mode banner unavailable');
+    WriteLn('PASS elevation banner: idle-only gating, active click no-op, drain/shutdown blocked, hidden when elevated.');
     DiagnosticPath := LetsAssistDataDirectory + 'diagnostics-v1.txt';
     Check(not Main.SendDiagnosticLogsCheck.Checked, 'Diagnostic sharing default is not off');
     Main.DiagnosticSharingLabelClicked(nil);
@@ -150,6 +182,7 @@ begin
       Main.FCrashLogger := TFileLogger.Create(NewApplicationLogPath);
       Main.RecordSecurityEvent(saeApplicationStarted);
       Check(Main.FCrashLogger.BeginSession(LetsAssistLogDirectory), 'Local session log failed');
+      Check(not Main.CanRestartElevated, 'Elevation allowed with an open session log');
       SessionPath := Main.FCrashLogger.FileName;
       Main.RecordSecurityEvent(saePasswordRotated);
       Main.FinalizeDiagnosticLogs;
@@ -242,6 +275,25 @@ begin
         Main.GuiResized(nil);
         Prompt.GuiResized(nil);
         Application.ProcessMessages;
+        Check(Main.ElevationBanner.Top = Main.HeaderPanel.Top + Main.HeaderPanel.Height, 'Banner not below header');
+        Check(Main.HomePanel.Top = Main.ElevationBanner.Top + Main.ElevationBanner.Height, 'Home overlaps banner');
+        Check(Main.ElevationLabel.Left + Main.ElevationLabel.Width < Main.ElevationButton.Left, 'Banner text overlaps button');
+        Check(Abs(Main.ElevationLabel.Font.Height - Main.Font.Height) <= 1, 'Banner font not scaled with main font');
+        Main.Canvas.Font.Assign(Main.ElevationLabel.Font);
+        Windows.SetRect(Bounds, 0, 0, Main.ElevationLabel.Width, 0);
+        BannerText := UTF8Decode(Main.ElevationLabel.Caption);
+        Windows.DrawTextW(Main.Canvas.Handle, PWideChar(BannerText), Length(BannerText), Bounds,
+          DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
+        Check(Bounds.Bottom <= Main.ElevationLabel.Height, 'Banner text clipped vertically');
+        if TargetPPI = 96 then
+        begin
+          Shot := Main.GetFormImage;
+          PNG := TPortableNetworkGraphic.Create;
+          try
+            PNG.Assign(Shot);
+            PNG.SaveToFile(ExtractFilePath(ParamStr(0)) + '..' + DirectorySeparator + 'elevation-banner-100.png');
+          finally PNG.Free; Shot.Free; end;
+        end;
         WriteLn('DPI ', TargetPPI, ': main font=', Main.LocalIdEdit.Font.Height,
           ' password font=', Prompt.FPasswordEdit.Font.Height);
         Check(Abs(Main.LocalIdEdit.Font.Height - Prompt.FPasswordEdit.Font.Height) <= 1,

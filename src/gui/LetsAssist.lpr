@@ -5,11 +5,15 @@ program LetsAssist;
 uses
   Interfaces,
   Forms,
+  WindowsElevation,
   MainForm;
 
 {$R *.res}
 
+var StartupStatus: Integer;
 begin
+  StartupStatus := PrepareElevatedStartup;
+  if StartupStatus <> 0 then Halt(StartupStatus);
   RequireDerivedFormResource := True;
   Application.Scaled := True;
   { The main window owns the taskbar button, rather than a hidden window

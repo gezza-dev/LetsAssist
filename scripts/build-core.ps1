@@ -35,6 +35,7 @@ foreach ($testName in @(
     'ProcessMetricsTests',
     'IdentityStoreTests',
     'UnifiedSettingsTests',
+    'ElevationTests',
     'ClipboardSecurityTests',
     'LastResortLogTests',
     'WindowsFaultReportTests',
@@ -55,7 +56,9 @@ foreach ($testName in @(
     'DisplayPreferenceTests',
     'LogPathsTests'
 )) {
-    & $fpc `
+    $testOptions = @()
+    if ($testName -eq 'ElevationTests') { $testOptions += '-dLETSASSIST_ELEVATION_TEST' }
+    & $fpc @testOptions `
         '-B' `
         '-Mobjfpc' `
         '-Sh' `
