@@ -1,0 +1,229 @@
+unit LetsAssistSettingsStore;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses Classes, SysUtils;
+
+{ Existing component parsers retain their validation and secret protection.
+  Legacy paths identify sections; the application enables one shared store. }
+procedure EnableUnifiedSettings(const Directory: string);
+function UnifiedSettings(const LegacyPath: string): Boolean;
+function SettingsExist(const LegacyPath: string): Boolean;
+procedure ReadSettings(const LegacyPath: string; Lines: TStrings);
+procedure WriteSettings(const LegacyPath: string; Lines: TStrings;
+  CreateOnly: Boolean = False);
+
+implementation
+
+uses fpjson, jsonparser {$IFDEF WINDOWS}, Windows{$ENDIF};
+
+const
+  Names: array[0..6] of string = ('identity-v2.txt', 'identity-v1.txt',
+    'netbird-v1.txt', 'display-v1.txt', 'listening-port.txt',
+    'recent-targets.txt', 'diagnostics-v1.txt');
+  Sections: array[0..6] of string = ('identity', 'legacyIdentity', 'netbird',
+    'display', 'listeningPort', 'recentTargets', 'diagnosticLogs');
+  Fields: array[0..6] of string = (
+    'format|locator|keyIdentity|signingSecret', 'format|locator',
+    'format|personalAccessTokenProtected|setupKeyProtected|managementUrl|preferred',
+    'selection', 'port', '', 'sharing');
+var Root: string; Lock: TRTLCriticalSection;
+
+function SectionIndex(const Path: string): Integer;
+var I: Integer;
+begin
+  Result := -1;
+  for I := Low(Names) to High(Names) do
+    if SameText(ExtractFileName(Path), Names[I]) then Exit(I);
+end;
+
+function UnifiedSettings(const LegacyPath: string): Boolean;
+begin
+  Result := (Root <> '') and (SectionIndex(LegacyPath) >= 0) and
+    SameFileName(IncludeTrailingPathDelimiter(ExpandFileName(ExtractFileDir(LegacyPath))), Root);
+end;
+
+function LoadDocument(const Directory: string): TJSONObject;
+var S: TFileStream; D: TJSONData;
+begin
+  if not FileExists(Directory + 'settings.json') then
+  begin
+    Result := TJSONObject.Create;
+    Result.Add('schemaVersion', 1);
+    Exit;
+  end;
+  S := TFileStream.Create(Directory + 'settings.json', fmOpenRead or fmShareDenyWrite);
+  try
+    if S.Size > 1024 * 1024 then raise EInOutError.Create('Settings file exceeds the size limit');
+    D := GetJSON(S);
+  finally S.Free; end;
+  if not (D is TJSONObject) then
+  begin D.Free; raise EInOutError.Create('Settings must be a JSON object'); end;
+  Result := TJSONObject(D);
+  if Result.Get('schemaVersion', 0) <> 1 then
+  begin Result.Free; raise EInOutError.Create('Unsupported settings schema'); end;
+end;
+
+procedure Commit(const Directory: string; D: TJSONObject);
+var Temp: string; ID: TGUID; S: TFileStream; Data: UTF8String;
+begin
+  if not ForceDirectories(Directory) then raise EInOutError.Create('Cannot create settings directory');
+  CreateGUID(ID); Temp := Directory + 'settings.json.' + GUIDToString(ID) + '.tmp';
+  try
+    Data := D.FormatJSON;
+    S := TFileStream.Create(Temp, fmCreate);
+    try
+      if Length(Data) > 0 then S.WriteBuffer(Data[1], Length(Data));
+      {$IFDEF WINDOWS}if not FlushFileBuffers(S.Handle) then RaiseLastOSError;{$ENDIF}
+    finally S.Free; end;
+    {$IFDEF WINDOWS}
+    if not MoveFileExW(PWideChar(UTF8Decode(Temp)),
+      PWideChar(UTF8Decode(Directory + 'settings.json')),
+      MOVEFILE_REPLACE_EXISTING or $00000008) then RaiseLastOSError;
+    {$ELSE}
+    if not RenameFile(Temp, Directory + 'settings.json') then RaiseLastOSError;
+    {$ENDIF}
+  finally if FileExists(Temp) then SysUtils.DeleteFile(Temp); end;
+end;
+
+function EncodeSection(Index: Integer; Lines: TStrings): TJSONData;
+var Keys: TStringList; O: TJSONObject; A: TJSONArray; I: Integer;
+begin
+  if Index = 5 then
+  begin
+    A := TJSONArray.Create;
+    for I := 0 to Lines.Count - 1 do A.Add(Lines[I]);
+    Exit(A);
+  end;
+  Keys := TStringList.Create;
+  O := TJSONObject.Create;
+  try
+    Keys.Delimiter := '|'; Keys.StrictDelimiter := True; Keys.DelimitedText := Fields[Index];
+    if Lines.Count > Keys.Count then raise EInOutError.Create('Unsupported legacy settings format');
+    for I := 0 to Lines.Count - 1 do O.Add(Keys[I], Lines[I]);
+    Result := O; O := nil;
+  finally O.Free; Keys.Free; end;
+end;
+
+procedure DecodeSection(Index: Integer; D: TJSONData; Lines: TStrings);
+var Keys: TStringList; I: Integer; V: TJSONData;
+begin
+  Lines.Clear;
+  if D = nil then Exit;
+  if Index = 5 then
+  begin
+    if not (D is TJSONArray) then raise EInOutError.Create('Invalid recent targets settings');
+    for I := 0 to D.Count - 1 do
+    begin
+      if D.Items[I].JSONType <> jtString then raise EInOutError.Create('Invalid target value');
+      Lines.Add(D.Items[I].AsString);
+    end;
+    Exit;
+  end;
+  if not (D is TJSONObject) then raise EInOutError.Create('Invalid settings section');
+  Keys := TStringList.Create;
+  try
+    Keys.Delimiter := '|'; Keys.StrictDelimiter := True; Keys.DelimitedText := Fields[Index];
+    for I := 0 to Keys.Count - 1 do
+    begin
+      V := TJSONObject(D).Find(Keys[I]);
+      if V = nil then Break;
+      if V.JSONType <> jtString then raise EInOutError.Create('Invalid settings value');
+      Lines.Add(V.AsString);
+    end;
+  finally Keys.Free; end;
+end;
+
+procedure EnableUnifiedSettings(const Directory: string);
+var D: TJSONObject; L: TStringList; I: Integer; Dir, Backup, Path: string;
+  Changed: Boolean; S: TFileStream;
+begin
+  EnterCriticalSection(Lock);
+  try
+    Dir := IncludeTrailingPathDelimiter(ExpandFileName(Directory));
+    D := LoadDocument(Dir);
+    L := TStringList.Create;
+    try
+      Changed := not FileExists(Dir + 'settings.json');
+      for I := Low(Names) to High(Names) do
+        if (D.Find(Sections[I]) = nil) and FileExists(Dir + Names[I]) then
+        begin
+          S := TFileStream.Create(Dir + Names[I], fmOpenRead or fmShareDenyWrite);
+          try
+            if S.Size > 65536 then raise EInOutError.Create('Legacy settings exceed the size limit');
+            L.LoadFromStream(S);
+          finally S.Free; end;
+          D.Add(Sections[I], EncodeSection(I, L)); Changed := True;
+        end;
+      if Changed then Commit(Dir, D);
+      { Commit every section before moving any original. Restarting after an
+        interrupted migration always prefers the committed JSON. Backups are
+        local and retain the original protected bytes for a manual rollback. }
+      Backup := Dir + 'settings-migration-backup' + DirectorySeparator;
+      for I := Low(Names) to High(Names) do
+      begin
+        Path := Dir + Names[I];
+        if not FileExists(Path) then Continue;
+        if not ForceDirectories(Backup) then raise EInOutError.Create('Cannot back up legacy settings');
+        if FileExists(Backup + Names[I] + '.bak') then
+          raise EInOutError.Create('Legacy settings reappeared after migration; backup retained');
+        if not RenameFile(Path, Backup + Names[I] + '.bak') then RaiseLastOSError;
+      end;
+      Root := Dir;
+    finally L.Free; D.Free; end;
+  finally LeaveCriticalSection(Lock); end;
+end;
+
+function SettingsExist(const LegacyPath: string): Boolean;
+var D: TJSONObject;
+begin
+  if not UnifiedSettings(LegacyPath) then Exit(FileExists(LegacyPath));
+  EnterCriticalSection(Lock);
+  try
+    D := LoadDocument(Root);
+    try Result := D.Find(Sections[SectionIndex(LegacyPath)]) <> nil;
+    finally D.Free; end;
+  finally LeaveCriticalSection(Lock); end;
+end;
+
+procedure ReadSettings(const LegacyPath: string; Lines: TStrings);
+var D: TJSONObject;
+begin
+  if not UnifiedSettings(LegacyPath) then begin Lines.LoadFromFile(LegacyPath); Exit; end;
+  EnterCriticalSection(Lock);
+  try
+    D := LoadDocument(Root);
+    try DecodeSection(SectionIndex(LegacyPath), D.Find(Sections[SectionIndex(LegacyPath)]), Lines);
+    finally D.Free; end;
+  finally LeaveCriticalSection(Lock); end;
+end;
+
+procedure WriteSettings(const LegacyPath: string; Lines: TStrings; CreateOnly: Boolean);
+var D: TJSONObject; Index: Integer; Value: TJSONData;
+begin
+  if not UnifiedSettings(LegacyPath) then
+  begin
+    if CreateOnly and FileExists(LegacyPath) then raise EInOutError.Create('Settings already exist');
+    Lines.SaveToFile(LegacyPath); Exit;
+  end;
+  EnterCriticalSection(Lock);
+  try
+    D := LoadDocument(Root);
+    try
+      Index := SectionIndex(LegacyPath);
+      if CreateOnly and (D.Find(Sections[Index]) <> nil) then
+        raise EInOutError.Create('Settings already exist');
+      Value := EncodeSection(Index, Lines);
+      D.Delete(Sections[Index]); D.Add(Sections[Index], Value);
+      Commit(Root, D);
+    finally D.Free; end;
+  finally LeaveCriticalSection(Lock); end;
+end;
+
+initialization
+  InitCriticalSection(Lock);
+finalization
+  DoneCriticalSection(Lock);
+end.

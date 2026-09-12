@@ -64,6 +64,8 @@ type
 
 implementation
 
+uses LetsAssistSettingsStore;
+
 const
   IDENTITY_FILE_HEADER = 'LETSASSIST-IDENTITY-1';
   IDENTITY_FILE_HEADER_V2 = 'LETSASSIST-IDENTITY-2';
@@ -101,11 +103,11 @@ var
 begin
   ALocator := '';
   Result := False;
-  if (FLegacyFileName = '') or not FileExists(FLegacyFileName) then
+  if (FLegacyFileName = '') or not SettingsExist(FLegacyFileName) then
     Exit;
   Lines := TStringList.Create;
   try
-    Lines.LoadFromFile(FLegacyFileName);
+    ReadSettings(FLegacyFileName, Lines);
     if (Lines.Count <> 2) or (Lines[0] <> IDENTITY_FILE_HEADER) then
       Exit;
     try
@@ -125,7 +127,7 @@ var
   Lines: TStringList;
 begin
   AIdentity := Default(TDeviceIdentity);
-  if not FileExists(FFileName) then
+  if not SettingsExist(FFileName) then
   begin
     { An installation that predates the split keeps the identifier its user
       already knows; only the key identity is new. }
@@ -134,7 +136,7 @@ begin
   end;
   Lines := TStringList.Create;
   try
-    Lines.LoadFromFile(FFileName);
+    ReadSettings(FFileName, Lines);
     { Version 2 is three lines; version 3 adds a signing key. Both are read,
       because a machine that has been through an older build still holds a
       number somebody has written down.
@@ -190,11 +192,13 @@ begin
     Lines.Add(NormalizedId);
     Lines.Add(LowerCase(AIdentity.KeyIdentity));
     Lines.Add(AIdentity.SigningSecret);
+    if UnifiedSettings(FFileName) then
+    begin WriteSettings(FFileName, Lines, True); Exit; end;
     Lines.SaveToFile(TemporaryFileName);
   finally
     Lines.Free;
   end;
-  if FileExists(FFileName) then
+  if SettingsExist(FFileName) then
   begin
     DeleteFile(TemporaryFileName);
     raise ELetsAssistIdentityStore.Create(
@@ -240,6 +244,8 @@ begin
     Lines.Add(NormalizedId);
     Lines.Add(LowerCase(Existing.KeyIdentity));
     Lines.Add(Secret);
+    if UnifiedSettings(FFileName) then
+    begin WriteSettings(FFileName, Lines, False); Exit; end;
     Lines.SaveToFile(TemporaryFileName);
   finally
     Lines.Free;
@@ -282,6 +288,8 @@ begin
     Lines.Add(NormalizeDeviceId(Existing.RendezvousLocator));
     Lines.Add(LowerCase(Existing.KeyIdentity));
     Lines.Add(ASigningSecret);
+    if UnifiedSettings(FFileName) then
+    begin WriteSettings(FFileName, Lines, False); Exit; end;
     Lines.SaveToFile(TemporaryFileName);
   finally
     Lines.Free;

@@ -34,6 +34,7 @@ foreach ($testName in @(
     'EndpointTests',
     'ProcessMetricsTests',
     'IdentityStoreTests',
+    'UnifiedSettingsTests',
     'ClipboardSecurityTests',
     'LastResortLogTests',
     'WindowsFaultReportTests',

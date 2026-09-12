@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 if(-not $ReuseValidatedCodec){& "$PSScriptRoot/build-ffmpeg-integration.ps1"}
 $codecWork=Join-Path $root 'artifacts/ffmpeg-integration-229'
-$work=Join-Path $root 'artifacts/release-0.4.1'
+$work=Join-Path $root 'artifacts/release-0.4.2'
 & "$PSScriptRoot/build-private-vpl.ps1"
 $stage=Join-Path $work 'app-source'
 New-Item -ItemType Directory -Force "$stage/src"|Out-Null
@@ -17,7 +17,7 @@ if(-not $ReuseValidatedApp){
  $appManifest=Get-Content "$validatedApp/package-manifest.json" -Raw|ConvertFrom-Json
  if((Get-FileHash "$stage/artifacts/bin/LetsAssist.exe").Hash -ne ($appManifest|Where-Object name -eq 'LetsAssist.exe').sha256){throw 'Validated application changed'}
 }
-$out=Join-Path $root 'artifacts/LetsAssist-0.4.1'
+$out=Join-Path $root 'artifacts/LetsAssist-0.4.2'
 New-Item -ItemType Directory -Force $out,"$out/ffmpeg","$out/sources"|Out-Null
 Copy-Item "$stage/artifacts/bin/LetsAssist.exe" $out
 foreach($name in @('letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll')){
@@ -45,7 +45,7 @@ Decoder acceleration is D3D11VA through libavcodec, not Media Foundation.
 Reproduction: project scripts/build-ffmpeg-decoder-libraries.ps1 and
 configure-ffmpeg-decoder.sh, included in letsassist-source.tar.gz.
 '@
-& tar -czf "$out/sources/letsassist-source.tar.gz" -C $root src scripts tests tools languages LICENSE THIRD_PARTY_NOTICES.md docs/ffmpeg-integration-0.3.225.md docs/ffmpeg-integration-0.3.226.md docs/ffmpeg-integration-0.3.227.md docs/ffmpeg-integration-0.3.228.md docs/ffmpeg-integration-0.3.229.md docs/recent-targets-0.3.230.md docs/settings-cleanup-0.3.236.md docs/gui-0.4.0.md docs/diagnostic-consent-0.4.1.md
+& tar -czf "$out/sources/letsassist-source.tar.gz" -C $root src scripts tests tools languages LICENSE THIRD_PARTY_NOTICES.md docs/ffmpeg-integration-0.3.225.md docs/ffmpeg-integration-0.3.226.md docs/ffmpeg-integration-0.3.227.md docs/ffmpeg-integration-0.3.228.md docs/ffmpeg-integration-0.3.229.md docs/recent-targets-0.3.230.md docs/settings-cleanup-0.3.236.md docs/gui-0.4.0.md docs/diagnostic-consent-0.4.1.md docs/log-settings-0.4.2.md
 if($LASTEXITCODE -ne 0){throw 'Project source archive failed'}
 Copy-Item "$root/artifacts/vendor-amf-1.4.36/LICENSE.txt" "$out/sources/AMF-LICENSE.txt"
 Copy-Item "$root/artifacts/vendor-nv-codec-12.0/README" "$out/sources/NV-CODEC-README.txt"
@@ -56,7 +56,7 @@ $files=@('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msqui
 $files|ForEach-Object {[ordered]@{name=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $out $_)).Hash}}|ConvertTo-Json|Set-Content "$out/package-manifest.json" -Encoding UTF8
 $files+='package-manifest.json'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zipPath=Join-Path $root 'artifacts/LetsAssist-0.4.1.zip'
+$zipPath=Join-Path $root 'artifacts/LetsAssist-0.4.2.zip'
 $stream=[IO.File]::Open($zipPath,[IO.FileMode]::Create)
 $zip=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create)
 try{foreach($file in $files){$null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $out $file),$file)}}finally{$zip.Dispose();$stream.Dispose()}

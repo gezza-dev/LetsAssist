@@ -7,7 +7,7 @@ procedure RememberTarget(Items: TStrings; const Target: string);
 procedure LoadRecentTargets(const FileName: string; Items: TStrings);
 procedure SaveRecentTargets(const FileName: string; Items: TStrings);
 implementation
-{$IFDEF WINDOWS}uses Windows;{$ENDIF}
+uses LetsAssistSettingsStore {$IFDEF WINDOWS}, Windows{$ENDIF};
 function CleanTarget(const Value: string): string;
 var I, Digits: Integer; OnlyDigits: Boolean;
 begin
@@ -37,14 +37,17 @@ procedure LoadRecentTargets(const FileName: string; Items: TStrings);
 var Lines: TStringList; Stream: TFileStream; I: Integer;
 begin
   Items.Clear;
-  if not FileExists(FileName) then Exit;
+  if not SettingsExist(FileName) then Exit;
   Lines := TStringList.Create;
   try
+    if UnifiedSettings(FileName) then ReadSettings(FileName, Lines)
+    else begin
     Stream := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
     try
       if Stream.Size > 65536 then Exit;
       Lines.LoadFromStream(Stream);
     finally Stream.Free; end;
+    end;
     for I := Lines.Count-1 downto 0 do RememberTarget(Items, Lines[I]);
   finally Lines.Free; end;
 end;
@@ -57,6 +60,8 @@ begin
   Lines := TStringList.Create;
   try
     for I := Items.Count-1 downto 0 do RememberTarget(Lines, Items[I]);
+    if UnifiedSettings(FileName) then
+    begin WriteSettings(FileName, Lines); Exit; end;
     Lines.SaveToFile(TempName);
     {$IFDEF WINDOWS}
     if not MoveFileExW(PWideChar(UTF8Decode(TempName)), PWideChar(UTF8Decode(FileName)),

@@ -13,8 +13,7 @@ Use 0.4.0 on both peers: version-specific ALPN does not connect to 0.3.x builds.
 Build packages with `scripts/package-release.ps1 -ReuseValidatedCodec` when the
 validated codec artifacts are available locally. Codec selection is unchanged;
 AMD/NVIDIA hardware validation and native Linux/macOS builds remain pending.
-The current development build is **0.4.1**, adding assisted-peer opt-in for
-diagnostic log sharing (off by default). See [diagnostic consent](docs/diagnostic-consent-0.4.1.md).
+The current development build is **0.4.2**: diagnostic transfers preserve the assisted log filename with an `-assisted` suffix, without merged files; local preferences migrate to `settings.json`. See [logging and settings](docs/log-settings-0.4.2.md).
 Earlier descriptions below document the project's development history.
 
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and

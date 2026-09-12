@@ -64,6 +64,44 @@ begin
   raise Exception.Create('Archive transfer did not complete');
 end;
 
+procedure TestNames;
+const ID = '0123456789ABCDEF0123456789ABCDEF';
+var C: TLogArchive; Name: string; Rejected: Boolean; Search: TSearchRec;
+  Count: Integer;
+begin
+  C := TLogArchive.Create(Root + 'names', Local);
+  try
+    C.Start(False);
+    for Name in ['../outside.log', 'C:outside.log', 'a\b.log',
+      'a/b.log', '.log', 'a.log.exe', 'a|b.log', 'a b.log'] do
+    begin
+      Rejected := False;
+      try C.Receive('@LA1|B|' + ID + '|' + Name);
+      except on E: Exception do Rejected := True; end;
+      Check(Rejected, 'Unsafe original filename accepted');
+    end;
+    C.Receive('@LA1|B|' + ID + '|valid.log');
+    C.Receive('@LA1|B|' + ID + '|valid.log');
+    Rejected := False;
+    try C.Receive('@LA1|B|' + ID + '|changed.log');
+    except on E: Exception do Rejected := True; end;
+    Check(Rejected, 'Original filename changed mid-session');
+  finally C.Free; end;
+  Count := 0;
+  if FindFirst(Root + 'bundles' + DirectorySeparator + '*', faAnyFile, Search) = 0 then
+  try
+    repeat
+      if (Search.Attr and faDirectory) = 0 then
+      begin
+        Inc(Count);
+        Check((Search.Name = 'source-assisted.log') or
+          (Search.Name = 'source-assisted.manifest'), 'Unexpected merged or duplicate log');
+      end;
+    until FindNext(Search) <> 0;
+  finally FindClose(Search); end;
+  Check(Count = 2, 'Expected only the original assisted log and manifest');
+end;
+
 begin
   try
     CreateGUID(G); Root := IncludeTrailingPathDelimiter(GetTempDir) + 'LetsAssistArchive-' + GUIDToString(G);
@@ -81,8 +119,8 @@ begin
     for I := 1 to 50 do Step(False);
     Check((ArchiveFileSize(Collector.PeerFile) > 0) and
       (ArchiveFileSize(Collector.PeerFile) < Length(Data)), 'Did not create a resumable prefix');
-    Bundle := Collector.SaveBundle(Local, Root + 'bundles', ArchiveFileSize(Local));
-    Check(Pos('PARTIAL', ReadRaw(Bundle)) > 0, 'Interrupted merge claimed completeness');
+    Bundle := Collector.SaveReceivedLog(Root + 'bundles');
+    Check(Pos('PARTIAL', ReadRaw(ChangeFileExt(Bundle, '.manifest'))) > 0, 'Interrupted transfer claimed completeness');
     Sender.Free; Collector.Free;
     Data := Data + '2026-09-07 12:00:02.000 [ERROR] crash tail recovered after restart' + #13#10;
     WriteRaw(Source, '2026-09-07 12:00:02.000 [ERROR] crash tail recovered after restart' + #13#10, True);
@@ -93,11 +131,13 @@ begin
     Collector.BeginClose(ArchiveFileSize(Local)); Finish;
     Check(SameBytes(ReadRaw(Collector.PeerFile), ReadRaw(Source)), 'Restart/loss/duplicates changed original bytes');
     Check(Collector.VerifiedSize = Length(Data), 'Final checksum did not cover entire log');
-    Bundle := Collector.SaveBundle(Local, Root + 'bundles', ArchiveFileSize(Local));
-    Check(Pos('COMPLETE THROUGH DECLARED SNAPSHOTS', ReadRaw(Bundle)) > 0, 'Final snapshot not complete');
+    Bundle := Collector.SaveReceivedLog(Root + 'bundles');
+    Check(Pos('COMPLETE THROUGH DECLARED SNAPSHOTS', ReadRaw(ChangeFileExt(Bundle, '.manifest'))) > 0, 'Final snapshot not complete');
+    Check(ExtractFileName(Bundle) = 'source-assisted.log', 'Original name was not retained');
     Check(FileExists(ChangeFileExt(Bundle, '.manifest')), 'Missing completeness manifest');
-    Check(SameBytes(ReadRaw(ChangeFileExt(Bundle, '') + '-assisted.log'), ReadRaw(Source)), 'Original assisted copy is not exact');
+    Check(SameBytes(ReadRaw(Bundle), ReadRaw(Source)), 'Original assisted copy is not exact');
     Check(ArchiveFileSize(Source) > 300000, 'Source log was deleted or changed');
+    TestNames;
     Sender.Free; Collector.Free;
     { Corrupt a persisted prefix: final verification must preserve it and retry. }
     Sender := TLogArchive.Create(Root + 'sender', Source);

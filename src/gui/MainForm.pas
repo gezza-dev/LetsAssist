@@ -62,6 +62,7 @@ uses
   LetsAssistVersion,
   LetsAssistListeningPort,
   LetsAssistDiagnosticSettings,
+  LetsAssistSettingsStore,
   WindowsFaultReport,
   WindowsLocalAddress,
   WindowsProtectedSecret,
@@ -623,12 +624,10 @@ type
       const ADetail: string);
     procedure SessionClipboardTextReceived(const AText: UTF8String);
     procedure SessionLogLinesReceived(const ALines: UTF8String);
-    procedure AppendPeerLog(const AText: UTF8String);
     procedure TickLogArchive;
     procedure ArchiveCloseQuery(Sender: TObject; var CanClose: Boolean);
     procedure CloseAfterArchive(Data: PtrInt);
     function BeginArchiveDisconnect: Boolean;
-    procedure SendPendingLogLines;
     procedure FlushPendingLogLines;
     procedure NoteReceiverCongestion(const AFeedback: TVideoReceiverFeedback);
     { The two measurements, written with the rest of the periodic telemetry
@@ -636,7 +635,7 @@ type
     procedure LogVideoMeasurements(
       const AEncoding: TVideoEncodingStatistics;
       const ABackpressure: TVideoBackpressureStatistics);
-    procedure WriteMergedLog;
+    procedure FinalizeDiagnosticLogs;
     procedure SweepOldMergedLogs;
     procedure SessionRemoteCursorStateReceived(
       const AState: TRemoteCursorState);
@@ -881,6 +880,7 @@ begin
     looking for them would find them by accident; they are now somewhere
     nobody would guess, so the log has to say where. }
   Log(llInfo, 'Session logs are kept in ' + LetsAssistLogDirectory);
+  EnableUnifiedSettings(LetsAssistDataDirectory);
   SweepOldMergedLogs;
   if AnotherInstanceIsRunning then
     Log(llWarning, 'Another copy of LetsAssist is already running for this ' +
@@ -1155,10 +1155,9 @@ begin
   SecureClearString(FAdmittedPassword);
   SecureClearBytes(FAdmissionSessionKey);
   ForgetNetworkCredential;
-  { A last chance at the merged file, for the session that was still closing
-    when the window was closed. A merge already written costs nothing here:
-    the lines it would use have been cleared with it. }
-  WriteMergedLog;
+  { Preserve the received snapshot if the session was still closing.
+    An archive already finalized is inactive and is not exported twice. }
+  FinalizeDiagnosticLogs;
   LeaveOverlay;
   if Assigned(FLogShare) then
   begin
@@ -1347,7 +1346,7 @@ begin
     Lines := TStringList.Create;
     try
       Lines.Add(FormatRememberedDisplay(FSelectedCaptureRegion));
-      Lines.SaveToFile(DisplayPreferencePath);
+      WriteSettings(DisplayPreferencePath, Lines);
     finally
       Lines.Free;
     end;
@@ -1372,12 +1371,12 @@ var
   Lines: TStringList;
   Remembered: TCaptureRegion;
 begin
-  if not FileExists(DisplayPreferencePath) then
+  if not SettingsExist(DisplayPreferencePath) then
     Exit;
   Lines := TStringList.Create;
   try
     try
-      Lines.LoadFromFile(DisplayPreferencePath);
+      ReadSettings(DisplayPreferencePath, Lines);
     except
       on E: Exception do
       begin
@@ -2574,252 +2573,38 @@ end;
   arrives on the receive thread, and putting a session's worth of log lines
   through the user interface queue would make the log compete with the thing
   it is describing. }
-procedure TLetsAssistMainForm.SessionLogLinesReceived(
-  const ALines: UTF8String);
-var
-  Offset: Int64;
-  Remainder: UTF8String;
-  SentAt: TDateTime;
-  Stripped: string;
+procedure TLetsAssistMainForm.SessionLogLinesReceived(const ALines: UTF8String);
 begin
   if not Assigned(FSession) or not FSession.DiagnosticLogsNegotiated then Exit;
-  if IsArchivePacket(ALines) then
-  begin
-    if not Assigned(FSession) or
-      ((FSession.PeerCapabilities and LETSASSIST_CAPABILITY_LOG_ARCHIVE) = 0) then Exit;
-    EnterCriticalSection(FPeerLogLock);
-    try
-      if (Length(ALines) <= 1900) and (FArchiveInbox.Count < 32) then
-        FArchiveInbox.Add(string(ALines));
-    finally LeaveCriticalSection(FPeerLogLock); end;
-    Exit;
-  end;
-  { Only the technician collects, and only what the assisted machine sends.
-    An assisted machine has no business keeping the technician's log, and a
-    peer that sent one would be doing something this end never asked for. }
-  if FSessionRole <> urAssistant then
-    Exit;
-  Remainder := ALines;
-  { The moment the batch left the other machine, which is the only way the two
-    clocks can be compared. A peer older than 0.3.156 sends none, and the
-    merge then says so rather than pretending to an order it cannot know. }
-  if ParseBatchSentAt(string(ALines), SentAt, Stripped) then
-  begin
-    Remainder := UTF8String(Stripped);
-    Offset := ObservedClockOffsetMs(SentAt, Now);
-    EnterCriticalSection(FPeerLogLock);
-    try
-      { The smallest seen, not the latest: every measurement carries one
-        trip's latency and whatever the batch waited, and the smallest is the
-        one least inflated by both. }
-      if (not FPeerOffsetMeasured) or (Offset < FPeerOffsetMs) then
-        FPeerOffsetMs := Offset;
-      FPeerOffsetMeasured := True;
-    finally
-      LeaveCriticalSection(FPeerLogLock);
-    end;
-  end;
-  if Length(Remainder) = 0 then
-    Exit;
-  AppendPeerLog(Remainder);
+  { Only the archive protocol carries an authenticated original filename and
+    a verifiable snapshot. Legacy raw batches are no longer collected. }
+  if not IsArchivePacket(ALines) then Exit;
   EnterCriticalSection(FPeerLogLock);
   try
-    if Assigned(FPeerLines) and (FPeerLines.Count < PEER_LINE_LIMIT) then
-      FPeerLines.AddText(string(Remainder));
-  finally
-    LeaveCriticalSection(FPeerLogLock);
-  end;
+    if (Length(ALines) <= 1900) and (FArchiveInbox.Count < 32) then
+      FArchiveInbox.Add(string(ALines));
+  finally LeaveCriticalSection(FPeerLogLock); end;
 end;
 
-{ Both machines' lines in one file, in the order things happened.
-
-  Written at the end of a session rather than as the lines arrive, because a
-  file in append order cannot have a line inserted into its middle - and the
-  peer's lines arrive late by a batch and a backfill. }
-procedure TLetsAssistMainForm.WriteMergedLog;
-var
-  Assisted: TStringList;
-  Index: Integer;
-  Local: TStringList;
-  LocalLines: array of string;
-  Measured: string;
-  Merged: TMergedLogLines;
-  Path: string;
-  PeerLines: array of string;
-  Source: TFileStream;
-  Buffer: TStringList;
-  When: TDateTime;
+procedure TLetsAssistMainForm.FinalizeDiagnosticLogs;
+var Path: string;
 begin
   if not FSessionLogsShared then Exit;
-  if Assigned(FLogArchive) and FLogArchive.Active then
-  begin
-    try
-      if not FLogArchive.Sender then
-      begin
-        Path := FLogArchive.SaveBundle(FCrashLogger.FileName, LetsAssistLogDirectory,
-          FCrashLogger.SnapshotSize);
-        Log(llInfo, 'Durable merged log and originals written: ' + ExtractFileName(Path));
-      end;
-    except
-      on E: Exception do Log(llWarning, 'Durable merged log incomplete; originals retained: ' + E.Message);
-    end;
-    FLogArchive.Stop;
-    FArchiveDeadline := 0;
-    Exit;
-  end;
-  { Said on the way in, not only on the way out.
-
-    The 0.3.161 session produced no merged file and none of the reasons below
-    either, which left nothing to tell whether this was reached at all. One
-    line here would have settled it in a moment.
-
-    That session was put down to the machine being busy with a build at the
-    time. Some of it was; the `Screen video failed` in it was not, and was the
-    aborted-send race that 0.3.167 corrected. An explanation that covers part
-    of the evidence is worth recording as such, because the next reader will
-    otherwise stop looking where it stopped. }
-  Log(llInfo, 'Merging the two session logs');
-  if not Assigned(FPeerLines) then
-  begin
-    Log(llWarning, 'No merged session log: no room was kept for the ' +
-      'assisted machine''s lines');
-    Exit;
-  end;
-  EnterCriticalSection(FPeerLogLock);
+  if not Assigned(FLogArchive) or not FLogArchive.Active then Exit;
   try
-    if FPeerLines.Count = 0 then
+    if not FLogArchive.Sender then
     begin
-      { Said rather than passed over. A session where the other machine sent
-        nothing is ordinary - it may be too old to send, or the session may
-        have failed before it could - but a merged file that is simply absent,
-        with nothing anywhere saying why, is how this went unnoticed for a
-        whole version. }
-      Log(llInfo, 'No merged session log: the assisted machine sent no lines');
-      Exit;
+      Path := FLogArchive.SaveReceivedLog(LetsAssistLogDirectory);
+      if Path <> '' then
+        Log(llInfo, 'Assisted session log saved: ' + ExtractFileName(Path));
     end;
-    Assisted := TStringList.Create;
-    Assisted.Assign(FPeerLines);
-  finally
-    LeaveCriticalSection(FPeerLogLock);
+  except
+    on E: Exception do Log(llWarning, 'Diagnostic export incomplete; received data retained: ' + E.Message);
   end;
-  Local := TStringList.Create;
-  Buffer := TStringList.Create;
-  try
-    try
-      if FileExists(FCrashLogger.FileName) then
-      begin
-        { Read without denying anybody else the right to write.
-
-          LoadFromFile asks for fmShareDenyWrite, and this application's own
-          logger has that same file open for writing many times a second - the
-          teardown that runs just before this is one of the chattiest moments
-          there is. The two collided, the read raised a sharing violation, and
-          the merged file of the 0.3.160 session was never written and never
-          missed, because the failure was swallowed here in silence. }
-        Source := TFileStream.Create(FCrashLogger.FileName,
-          fmOpenRead or fmShareDenyNone);
-        try
-          Local.LoadFromStream(Source);
-        finally
-          Source.Free;
-        end;
-      end;
-    except
-      on E: Exception do
-      begin
-        { A merged file is a convenience and its absence must not be reported
-          as a session that went wrong - but it must be reported. }
-        Log(llWarning, 'No merged session log: this machine''s own log ' +
-          'could not be read: ' + E.Message);
-        Exit;
-      end;
-    end;
-    { Every line this machine still holds, and no longer only those from the
-      stretch the other machine covers.
-
-      It used to take only from the peer's first timestamp onward, because the
-      local file held every session this installation had ever run and
-      dragging all of it into one merged file would have been absurd. That
-      premise is gone: the file is deleted once a merged file holds it, so
-      what it contains is already exactly one merged file's worth - the
-      session, and whatever happened since the last one.
-
-      Keeping both the trim and the deletion is what would lose lines. The
-      trim decides they are not worth carrying and the deletion then destroys
-      them, so the part of a run before the other machine said anything - the
-      overlay coming up, a password proved, a dial nobody answered - existed
-      nowhere afterwards. Between the two, the deletion is the one that was
-      asked for; the trim is the one that has stopped being true.
-
-      It costs almost nothing. An idle hour of this application is a handful
-      of lines: between 08:52 and 12:12 on 4 September it wrote eighteen. }
-    for Index := 0 to Local.Count - 1 do
-      Buffer.Add(Local[Index]);
-    { A line with no timestamp at the head of the file is the tail of a
-      message whose beginning went with the last merged file. }
-    while (Buffer.Count > 0) and
-      (not ParseLogTimestamp(Buffer[0], When)) do
-      Buffer.Delete(0);
-
-    SetLength(LocalLines, Buffer.Count);
-    for Index := 0 to Buffer.Count - 1 do
-      LocalLines[Index] := Buffer[Index];
-    SetLength(PeerLines, Assisted.Count);
-    for Index := 0 to Assisted.Count - 1 do
-      PeerLines[Index] := Assisted[Index];
-    Merged := MergeLogs(LocalLines, PeerLines, FPeerOffsetMs);
-    { Made again here rather than trusted from launch: hours may have passed
-      and somebody may have tidied the directory away in between. }
-    EnsureDirectory(LetsAssistLogDirectory);
-    Path := MergedLogPath(Now);
-    { Cleared once written, so the safety net at shutdown has nothing to write
-      twice. }
-    try
-      if FPeerOffsetMeasured then
-      Measured := ''
-    else
-      Measured := ', not measured';
-    Buffer.Text := MergedLogHeader(FPeerOffsetMs, FPeerOffsetMeasured,
-        Length(Merged) - Assisted.Count, Assisted.Count) +
-        '# LEGACY PARTIAL: peer log delivery is not verified.' + LineEnding +
-        FormatMergedLog(Merged);
-      Buffer.SaveToFile(Path);
-      EnterCriticalSection(FPeerLogLock);
-      try FPeerLines.Clear; finally LeaveCriticalSection(FPeerLogLock); end;
-      Log(llInfo, Format('Merged session log written: %s (%d lines from ' +
-        'this machine, %d from the assisted one, clock offset %d ms%s)',
-        [ExtractFileName(Path), Length(Merged) - Assisted.Count,
-        Assisted.Count, FPeerOffsetMs, Measured]));
-      { Only now, and only because the file above is on the disk.
-
-        The two working files exist to be folded into this one, and once
-        that has happened they are two copies of a story already told
-        better. Deleted here rather than at any earlier point, so that a
-        merge which failed for any reason leaves both of them exactly where
-        they were - the evidence is worth more than the tidiness. }
-      { Keep sources: a successful legacy merge does not certify completeness. }
-    except
-      on E: Exception do
-        Log(llWarning, 'The merged session log could not be written: ' +
-          E.Message);
-    end;
-  finally
-    Assisted.Free;
-    Local.Free;
-    Buffer.Free;
-  end;
+  FLogArchive.Stop;
+  FArchiveDeadline := 0;
 end;
 
-{ What the machine being helped just reported, and which rule read it that way.
-
-  Said when it changes rather than every second. The receiver reports once a
-  second for the length of a session, and a line each time would bury the
-  change among the repetitions; a line at each change gives the shape of the
-  session in a dozen lines, with the numbers that produced it.
-
-  The counting is the other half. A session where one rule speaks eighty times
-  and the rest never is a session where one threshold is doing all the work,
-  and that is not visible in a sequence of transitions - only in the tally. }
 procedure TLetsAssistMainForm.NoteReceiverCongestion(
   const AFeedback: TVideoReceiverFeedback);
 var
@@ -2949,44 +2734,6 @@ begin
   end;
 end;
 
-{ Appends the peer's lines exactly as they arrived.
-
-  Not through a logger: these lines already carry the timestamp and level of
-  the machine that wrote them, and stamping them again with this machine's
-  clock would put two times on one line and leave neither trustworthy. }
-procedure TLetsAssistMainForm.AppendPeerLog(const AText: UTF8String);
-var
-  Payload: UTF8String;
-  Stream: TFileStream;
-begin
-  if (FPeerLogPath = '') or (Length(AText) = 0) then
-    Exit;
-  Payload := AText;
-  if Payload[Length(Payload)] <> #10 then
-    Payload := Payload + UTF8String(LineEnding);
-  EnterCriticalSection(FPeerLogLock);
-  try
-    try
-      if FileExists(FPeerLogPath) then
-        Stream := TFileStream.Create(FPeerLogPath,
-          fmOpenWrite or fmShareDenyNone)
-      else
-        Stream := TFileStream.Create(FPeerLogPath,
-          fmCreate or fmShareDenyNone);
-      try
-        Stream.Seek(0, soEnd);
-        Stream.WriteBuffer(Payload[1], Length(Payload));
-      finally
-        Stream.Free;
-      end;
-    except
-      { Diagnostics must never be what brings a session down. }
-    end;
-  finally
-    LeaveCriticalSection(FPeerLogLock);
-  end;
-end;
-
 { Stop remote control before a bounded diagnostic drain on application close. }
 procedure TLetsAssistMainForm.ArchiveCloseQuery(Sender: TObject; var CanClose: Boolean);
 begin
@@ -3090,7 +2837,7 @@ begin
         Log(llWarning, 'Durable log transfer paused; originals retained: ' + E.Message);
         { A malformed diagnostic or local I/O failure must not kill the desktop. }
         Closing := (FArchiveDeadline <> 0) or FLogArchive.RemoteClosing;
-        WriteMergedLog;
+        FinalizeDiagnosticLogs;
         if Closing then
           FSession.Disconnect('Diagnostic transfer unavailable');
       end;
@@ -3102,37 +2849,6 @@ procedure TLetsAssistMainForm.FlushPendingLogLines;
 begin
   { Teardown must not dump diagnostic backlog ahead of essential control.
     The full file remains local even if no final batch can be delivered. }
-  SendPendingLogLines;
-end;
-
-procedure TLetsAssistMainForm.SendPendingLogLines;
-var
-  Batch: UTF8String;
-  NowTick: QWord;
-begin
-  if not FSessionLogsShared then Exit;
-  if Assigned(FLogArchive) and FLogArchive.Active then Exit;
-  if not FCrashLogger.SessionActive then Exit;
-  if not Assigned(FLogShare) or not Assigned(FSession) then
-    Exit;
-  { Only the assisted machine sends, and only a ready session carries it. }
-  if (FSessionRole <> urReceiver) or (FSessionState <> ssReady) then
-    Exit;
-  NowTick := GetTickCount64;
-  if NowTick < FLogSendTick then
-    Exit;
-  FLogSendTick := NowTick + LOG_SEND_INTERVAL_MS;
-  if not FSession.CanSendLogLines then Exit;
-  { Room left for the line that says when this batch was let go, which is
-    the only way the far end can compare the two clocks. }
-  if FDeferredLogBatch = '' then
-    FDeferredLogBatch := FLogShare.TakeBatch(MAX_DIAGNOSTIC_FRAME_BYTES - 128);
-  Batch := FDeferredLogBatch;
-  if Batch = '' then
-    Exit;
-  Batch := UTF8String(LOG_BATCH_TIME_PREFIX +
-    FormatDateTime(LOG_TIMESTAMP_FORMAT, Now)) + #10 + Batch;
-  if FSession.SendLogLines(Batch) then FDeferredLogBatch := '';
 end;
 
 procedure TLetsAssistMainForm.SessionRemoteCursorStateReceived(
@@ -3267,14 +2983,10 @@ begin
             if Assigned(FCrashLogger) and FCrashLogger.SessionActive then
               RotateOneTimePassword(nil);
             ReturnToBeingReachable;
-            { Both machines' lines in one file, and last of all.
-
-              Written before the teardown at first, which cost it the very
-              lines worth keeping: this machine's own summary of the session,
-              the relay counters and the withdrawal of the keys are all
-              written by what runs above, and a merge taken before them ended
-              on 'Connection closed'. }
-            WriteMergedLog;
+            { Export the received assisted snapshot, then return the local
+              logger to the application file. The manifest states the exact
+              verified offset; later assisted shutdown lines remain local. }
+            FinalizeDiagnosticLogs;
             FCrashLogger.EndSession;
             FSessionLogsShared := False;
             SweepOldMergedLogs;
@@ -3697,7 +3409,6 @@ begin
   DrainRendezvousPresence;
   MaintainOverlay;
   TickLogArchive;
-  SendPendingLogLines;
   if (FDialDeadlineTick > 0) and (NowTick >= FDialDeadlineTick) then
     GiveUpOnUnansweredDial;
   if (FShellStatusHoldTick > 0) and (NowTick >= FShellStatusHoldTick) then

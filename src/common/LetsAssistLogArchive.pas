@@ -34,7 +34,7 @@ type
     Files, not packets in memory, are the durable source of truth. }
   TLogArchive = class
   private
-    FRoot, FSource, FSourceID, FCollector, FLocalCollector, FPeerID, FPeerPath: string;
+    FRoot, FSource, FSourceID, FCollector, FLocalCollector, FPeerID, FPeerPath, FPeerName: string;
     FHello, FResumePending: Boolean;
     FHashFailures: Integer;
     FSender, FActive, FBound, FClosing, FRemoteClosing: Boolean;
@@ -71,8 +71,7 @@ type
     procedure RetryPacket(const Packet: UTF8String);
     function CloseReady: Boolean;
     function DeliveredBytes: Int64;
-    function SaveBundle(const ALocalSource, ADirectory: string;
-      ALocalSize: Int64): string;
+    function SaveReceivedLog(const ADirectory: string): string;
     property Active: Boolean read FActive;
     property Sender: Boolean read FSender;
     property RemoteClosing: Boolean read FRemoteClosing;
@@ -88,7 +87,18 @@ function ArchiveDrainDeadline(NowTick, Started, LastProgress: QWord): QWord;
 
 implementation
 
-uses Windows, LetsAssistLogMerge, LetsAssistLogCompression;
+uses Windows, LetsAssistLogCompression;
+
+function SafeLogName(const Name: string): Boolean;
+var C: Char;
+begin
+  Result := (Length(Name) > 4) and (Length(Name) <= 180) and
+    (ExtractFileExt(Name) = '.log') and (Pos('..', Name) = 0);
+  if not Result then Exit;
+  for C in Name do
+    if not (C in ['a'..'z', 'A'..'Z', '0'..'9', '-', '_', '.']) then Exit(False);
+  Result := not (Name[1] in ['.', '-']);
+end;
 
 function ArchiveDrainDeadline(NowTick, Started, LastProgress: QWord): QWord;
 begin
@@ -277,7 +287,7 @@ begin
   FClosing := False; FRemoteClosing := False; FFinalAck := False; FPeerFinal := False;
   FOffset := 0; FSentEnd := 0; FVerifiedSize := 0; FSnapshotSize := -1;
   FConfirmedSize := -1;
-  FPeerID := ''; FPeerPath := ''; FReply := ''; ClearPending;
+  FPeerID := ''; FPeerPath := ''; FPeerName := ''; FReply := ''; ClearPending;
   FVerifiedHash := ''; FSnapshotHash := ''; FLastSend := 0; FLastSnapshot := 0;
   FLastCloseSend := 0;
 end;
@@ -338,7 +348,7 @@ begin
         Require(not FHello or (FCollector = P[2]), 'Collector changed mid-session');
         FHello := True;
         FCollector := P[2];
-        FReply := LOG_ARCHIVE_PREFIX + 'B|' + FSourceID;
+        FReply := LOG_ARCHIVE_PREFIX + 'B|' + FSourceID + '|' + ExtractFileName(FSource);
         Exit;
       end;
       Require(P.Count >= 3, 'Missing source ID');
@@ -394,9 +404,12 @@ begin
       Require(SafeID(ID), 'Invalid peer archive ID');
       if Kind = 'B' then
       begin
-        Fields(3);
+        Fields(4);
+        Require(SafeLogName(P[3]), 'Invalid peer log filename');
+        Require((FPeerName = '') or (FPeerName = P[3]), 'Peer changed log filename');
         if (FPeerID <> '') and (FPeerID <> ID) then
           raise Exception.Create('Peer changed archive ID mid-session');
+        FPeerName := P[3];
         FPeerID := ID;
         ForceDirectories(FRoot + 'received');
         FPeerPath := FRoot + 'received' + DirectorySeparator + ID + '.log';
@@ -621,101 +634,36 @@ begin
     MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH), 'Cannot commit original log');
 end;
 
-procedure WriteStreamMerge(const LocalPath, RemotePath, Dest, Status: string;
-  out LocalLines, PeerLines: Int64);
-var A, B: TextFile; ABuf, BBuf: array[0..65535] of Byte;
-  LA, LB, Prefix: RawByteString; TA, TB, T: TDateTime;
-  HasA, HasB, OwnA, OwnB, UseA: Boolean; S: TFileStream;
-  procedure Emit(const Raw: RawByteString);
-  begin if Length(Raw) > 0 then S.WriteBuffer(Raw[1], Length(Raw)); end;
-  procedure ReadNext(var F: TextFile; out Line: RawByteString;
-    var Stamp: TDateTime; out HasLine, Own: Boolean);
-  var D: TDateTime;
-  begin
-    HasLine := not EOF(F);
-    if not HasLine then Exit;
-    ReadLn(F, Line);
-    Own := ParseLogTimestamp(string(Copy(Line, 1, LOG_TIMESTAMP_LENGTH)), D);
-    if Own then Stamp := D;
-  end;
-begin
-  LocalLines := 0; PeerLines := 0; TA := 0; TB := 0;
-  AssignFile(A, LocalPath); SetTextBuf(A, ABuf); Reset(A);
-  try
-    AssignFile(B, RemotePath); SetTextBuf(B, BBuf); Reset(B);
-    try
-      S := TFileStream.Create(Dest + '.tmp', fmCreate);
-      try
-        Emit('# LetsAssist merged log archive' + LineEnding + '# ' + Status + LineEnding +
-          '# Original timestamps; clock offset NOT measured. Use the manifest for counts and hashes.' + LineEnding);
-        ReadNext(A, LA, TA, HasA, OwnA); ReadNext(B, LB, TB, HasB, OwnB);
-        while HasA or HasB do
-        begin
-          UseA := HasA and (not HasB or (TA <= TB));
-          if UseA then T := TA else T := TB;
-          if T > 0 then Prefix := RawByteString(FormatDateTime(LOG_TIMESTAMP_FORMAT, T))
-          else Prefix := StringOfChar(' ', LOG_TIMESTAMP_LENGTH);
-          if UseA then
-          begin
-            Emit(Prefix + ' [ASSISTANT]');
-            if OwnA then Emit(Copy(LA, LOG_TIMESTAMP_LENGTH + 1, Length(LA)))
-            else begin Emit(' '); Emit(LA); end;
-            Inc(LocalLines); ReadNext(A, LA, TA, HasA, OwnA);
-          end
-          else
-          begin
-            Emit(Prefix + ' [ASSISTED] ');
-            if OwnB then Emit(Copy(LB, LOG_TIMESTAMP_LENGTH + 1, Length(LB)))
-            else begin Emit(' '); Emit(LB); end;
-            Inc(PeerLines); ReadNext(B, LB, TB, HasB, OwnB);
-          end;
-          Emit(LineEnding);
-        end;
-        Require(FlushFileBuffers(S.Handle), 'Cannot flush merged log');
-      finally S.Free; end;
-    finally CloseFile(B); end;
-  finally CloseFile(A); end;
-  Require(MoveFileEx(PChar(Dest + '.tmp'), PChar(Dest),
-    MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH), 'Cannot commit merged log');
-end;
-
-function TLogArchive.SaveBundle(const ALocalSource, ADirectory: string;
-  ALocalSize: Int64): string;
-var Base, LocalPath, RemotePath, Status, LocalDigest, RemoteDigest: string;
-  LocalSize, PeerSize: Int64;
-  LocalLines, PeerLines: Int64;
+function TLogArchive.SaveReceivedLog(const ADirectory: string): string;
+var Status, Digest, Manifest: string; Size: Int64;
 begin
   Result := '';
-  if FSender then Exit;
+  if FSender or (FPeerName = '') or not FileExists(FPeerPath) then Exit;
+  Require(SafeLogName(FPeerName), 'Invalid peer log filename');
   ForceDirectories(ADirectory);
-  Base := IncludeTrailingPathDelimiter(ADirectory) + 'LetsAssist-merged-' +
-    FormatDateTime('yyyymmdd-hhnnss-zzz', Now) + '-' + Copy(NewID, 1, 8);
-  LocalPath := Base + '-assistant.log'; RemotePath := Base + '-assisted.log';
-  LocalSize := ALocalSize; PeerSize := ArchiveFileSize(FPeerPath);
-  Require((LocalSize >= 0) and (LocalSize <= LOG_ARCHIVE_MAX_BYTES),
-    'Local archive exceeds safety limit; source retained');
-  CopyPrefix(ALocalSource, LocalPath, LocalSize);
-  CopyPrefix(FPeerPath, RemotePath, PeerSize);
-  LocalDigest := ArchiveHash(LocalPath, LocalSize);
-  RemoteDigest := ArchiveHash(RemotePath, PeerSize);
+  Result := IncludeTrailingPathDelimiter(ADirectory) +
+    ChangeFileExt(FPeerName, '') + '-assisted.log';
+  Manifest := ChangeFileExt(Result, '.manifest');
+  { Never replace an unrelated transfer with a peer-selected filename. }
+  if FileExists(Result) then
+    Require(Pos('assisted.source=' + FPeerID + LineEnding, ReadText(Manifest) + LineEnding) > 0,
+      'Received log filename already belongs to another transfer');
+  Size := ArchiveFileSize(FPeerPath);
+  Require(Size <= LOG_ARCHIVE_MAX_BYTES, 'Received archive exceeds safety limit');
+  CopyPrefix(FPeerPath, Result, Size);
+  Digest := ArchiveHash(Result, Size);
   Status := 'PARTIAL: final assisted snapshot not confirmed; original retained on assisted machine';
-  if FPeerFinal and (FVerifiedSize = PeerSize) and (FVerifiedHash = RemoteDigest) then
+  if FPeerFinal and (FVerifiedSize = Size) and (FVerifiedHash = Digest) then
     Status := 'COMPLETE THROUGH DECLARED SNAPSHOTS (later shutdown lines remain in the local session file)';
-    Result := Base + '.log';
-    WriteStreamMerge(LocalPath, RemotePath, Result, Status, LocalLines, PeerLines);
-    SaveText(Base + '.manifest', 'status=' + Status + LineEnding +
-      'assistant.file=' + ExtractFileName(LocalPath) + LineEnding +
-      'assistant.bytes=' + IntToStr(LocalSize) + LineEnding +
-      'assistant.lines=' + IntToStr(LocalLines) + LineEnding +
-      'assistant.sha256=' + LocalDigest + LineEnding +
-      'assisted.file=' + ExtractFileName(RemotePath) + LineEnding +
-      'assisted.source=' + FPeerID + LineEnding +
-      'assisted.bytes=' + IntToStr(PeerSize) + LineEnding +
-      'assisted.lines=' + IntToStr(PeerLines) + LineEnding +
-      'assisted.sha256=' + RemoteDigest + LineEnding +
-      'assisted.verified_bytes=' + IntToStr(FVerifiedSize) + LineEnding +
-      'assisted.verified_sha256=' + FVerifiedHash + LineEnding +
-      'scope=current session files through the byte offsets above');
+  SaveText(Manifest, 'status=' + Status + LineEnding +
+    'assisted.original_file=' + FPeerName + LineEnding +
+    'assisted.file=' + ExtractFileName(Result) + LineEnding +
+    'assisted.source=' + FPeerID + LineEnding +
+    'assisted.bytes=' + IntToStr(Size) + LineEnding +
+    'assisted.sha256=' + Digest + LineEnding +
+    'assisted.verified_bytes=' + IntToStr(FVerifiedSize) + LineEnding +
+    'assisted.verified_sha256=' + FVerifiedHash + LineEnding +
+    'scope=current assisted session through the byte offsets above');
 end;
 
 end.

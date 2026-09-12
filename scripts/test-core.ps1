@@ -12,6 +12,7 @@ foreach ($testName in @(
     'ListeningPortTests',
     'ProcessMetricsTests',
     'IdentityStoreTests',
+    'UnifiedSettingsTests',
     'ClipboardSecurityTests',
     'LastResortLogTests',
     'WindowsFaultReportTests',

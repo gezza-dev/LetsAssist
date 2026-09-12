@@ -19,7 +19,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
   OnKeyUp = FormKeyUp
   OnShow = GuiShown
   OnResize = GuiResized
-  Caption = 'LetsAssist 0.4.1'
+  Caption = 'LetsAssist 0.4.2'
   object HeaderPanel: TPanel
     Left = 0
     Height = 70

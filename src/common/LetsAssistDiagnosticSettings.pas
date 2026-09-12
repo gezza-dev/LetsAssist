@@ -10,21 +10,23 @@ function LoadDiagnosticSharing(const FileName: string): Boolean;
 procedure SaveDiagnosticSharing(const FileName: string; Enabled: Boolean);
 
 implementation
-
-uses Classes {$IFDEF WINDOWS}, Windows{$ENDIF};
+uses LetsAssistSettingsStore, Classes {$IFDEF WINDOWS}, Windows{$ENDIF};
 
 function LoadDiagnosticSharing(const FileName: string): Boolean;
 var Lines: TStringList; Stream: TFileStream;
 begin
   Result := False;
-  if not FileExists(FileName) then Exit;
+  if not SettingsExist(FileName) then Exit;
   Lines := TStringList.Create;
   try
+    if UnifiedSettings(FileName) then ReadSettings(FileName, Lines)
+    else begin
     Stream := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
     try
       if Stream.Size > 64 then Exit;
       Lines.LoadFromStream(Stream);
     finally Stream.Free; end;
+    end;
     if Lines.Count = 1 then
       Result := Lines[0] = 'enabled';
   finally Lines.Free; end;
@@ -41,6 +43,8 @@ begin
   Lines := TStringList.Create;
   try
     if Enabled then Lines.Add('enabled') else Lines.Add('disabled');
+    if UnifiedSettings(FileName) then
+    begin WriteSettings(FileName, Lines); Exit; end;
     Lines.SaveToFile(TempName);
     {$IFDEF WINDOWS}
     if not MoveFileExW(PWideChar(UTF8Decode(TempName)), PWideChar(UTF8Decode(FileName)),

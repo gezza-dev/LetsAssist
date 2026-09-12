@@ -5,7 +5,7 @@ uses Interfaces, Classes, SysUtils, Types, Forms, Controls, StdCtrls,
   ExtCtrls, Graphics, LResources, LCLType, MainForm, SettingsPanel,
   PasswordPromptForm, DiagnosticsForm, LetsAssistListeningPort,
   WindowsNetBirdSettings, GuiLayout, GuiViewerGeometry, RemoteSessionForm, Windows,
-  LetsAssistDiagnosticSettings, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit;
+  LetsAssistDiagnosticSettings, LetsAssistSettingsStore, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit;
 
 type
   TDesignAccess = class(TLetsAssistMainForm);
@@ -19,6 +19,7 @@ begin
   { Exercise normal LCL construction/scaling, substituting only the process
     startup event. Never start network/capture or touch real device identity. }
   OnDestroy := nil;
+  EnableUnifiedSettings(LetsAssistDataDirectory);
   BuildMainShell;
 end;
 
@@ -142,7 +143,7 @@ begin
     Check(not LoadDiagnosticSharing(DiagnosticPath), 'Diagnostic opt-out did not persist');
     TextLines := TStringList.Create;
     try
-      TextLines.Text := 'unrecognized'; TextLines.SaveToFile(DiagnosticPath);
+      TextLines.Text := 'unrecognized'; WriteSettings(DiagnosticPath, TextLines);
       Check(not LoadDiagnosticSharing(DiagnosticPath), 'Invalid preference enabled sharing');
       SaveDiagnosticSharing(DiagnosticPath, False);
       ForceDirectories(LetsAssistLogDirectory);
@@ -151,7 +152,7 @@ begin
       Check(Main.FCrashLogger.BeginSession(LetsAssistLogDirectory), 'Local session log failed');
       SessionPath := Main.FCrashLogger.FileName;
       Main.RecordSecurityEvent(saePasswordRotated);
-      Main.WriteMergedLog;
+      Main.FinalizeDiagnosticLogs;
       Main.FCrashLogger.EndSession;
       Main.RecordSecurityEvent(saeSessionClosed);
       FreeAndNil(Main.FCrashLogger);
@@ -193,7 +194,7 @@ begin
       'Settings navigation failed');
     Main.ListeningPortEdit.Text := '0';
     Main.SavePortButton.Click;
-    Check(not FileExists(ListeningPortSettingsPath), 'Invalid port was saved');
+    Check(not SettingsExist(ListeningPortSettingsPath), 'Invalid port was saved');
     Main.ListeningPortEdit.Text := '45821';
     Main.SavePortButton.Click;
     Check(LoadListeningPort(ListeningPortSettingsPath) = 45821,

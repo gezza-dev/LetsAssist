@@ -76,6 +76,7 @@ function NetBirdCredentialName(AValue: TNetBirdCredential): string;
 implementation
 
 uses
+  LetsAssistSettingsStore,
   Base64,
   Classes,
   WindowsProtectedSecret;
@@ -187,12 +188,12 @@ var
 begin
   ASettings := Default(TNetBirdSettings);
   Result := False;
-  if not FileExists(FFileName) then
+  if not SettingsExist(FFileName) then
     Exit;
   Lines := TStringList.Create;
   try
     try
-      Lines.LoadFromFile(FFileName);
+      ReadSettings(FFileName, Lines);
       if (Lines.Count < 3) or (Lines[0] <> SETTINGS_FILE_HEADER) then
         Exit;
       ASettings.PersonalAccessToken := Unwrap(Lines[1]);
@@ -240,6 +241,8 @@ begin
     Lines.Add(Wrap(Trim(ASettings.SetupKey)));
     Lines.Add(Trim(ASettings.ManagementUrl));
     Lines.Add(NetBirdCredentialName(ASettings.Preferred));
+    if UnifiedSettings(FFileName) then
+    begin WriteSettings(FFileName, Lines); Exit; end;
     Lines.SaveToFile(TemporaryFileName);
   finally
     Lines.Free;

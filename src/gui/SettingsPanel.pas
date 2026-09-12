@@ -44,7 +44,7 @@ type
 function NetBirdSettingsPath: string;
 function ListeningPortSettingsPath: string;
 implementation
-uses ComCtrls;
+uses ComCtrls, LetsAssistSettingsStore;
 function NetBirdSettingsPath: string;
 begin
   Result := IncludeTrailingPathDelimiter(
@@ -289,7 +289,7 @@ begin
     be read back is a different thing, and the technician is the only one who
     can do anything about it. Saying so is what was missing when a credential
     was stored, confirmed, and quietly gone by the next start. }
-  if (not Readable) and FileExists(NetBirdSettingsPath) then
+  if (not Readable) and SettingsExist(NetBirdSettingsPath) then
     ReportStatus(StrCredentialsUnreadable)
   else
     ReportStatus('');

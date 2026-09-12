@@ -13,8 +13,7 @@ function LoadListeningPort(const FileName: string): Word;
 procedure SaveListeningPort(const FileName: string; Port: Word);
 
 implementation
-
-uses Classes {$IFDEF WINDOWS}, Windows{$ENDIF};
+uses LetsAssistSettingsStore, Classes {$IFDEF WINDOWS}, Windows{$ENDIF};
 
 function TryParseListeningPort(const Text: string; out Port: Word): Boolean;
 var Value: string; Number, I: Integer;
@@ -35,14 +34,17 @@ function LoadListeningPort(const FileName: string): Word;
 var Lines: TStringList; Stream: TFileStream; Port: Word;
 begin
   Result := DEFAULT_LETSASSIST_PORT;
-  if not FileExists(FileName) then Exit;
+  if not SettingsExist(FileName) then Exit;
   Lines := TStringList.Create;
   try
+    if UnifiedSettings(FileName) then ReadSettings(FileName, Lines)
+    else begin
     Stream := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
     try
       if Stream.Size > 64 then Exit;
       Lines.LoadFromStream(Stream);
     finally Stream.Free; end;
+    end;
     if (Lines.Count = 1) and TryParseListeningPort(Lines[0], Port) then
       Result := Port;
   finally Lines.Free; end;
@@ -59,6 +61,8 @@ begin
   Lines := TStringList.Create;
   try
     Lines.Add(IntToStr(Port));
+    if UnifiedSettings(FileName) then
+    begin WriteSettings(FileName, Lines); Exit; end;
     Lines.SaveToFile(TempName);
     {$IFDEF WINDOWS}
     if not MoveFileExW(PWideChar(UTF8Decode(TempName)), PWideChar(UTF8Decode(FileName)),
