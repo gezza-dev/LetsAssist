@@ -34,9 +34,9 @@ object LetsAssistMainForm: TLetsAssistMainForm
     object HeaderPanel: TPanel
       Left = 0
       Height = 70
-      Top = 0
+      Top = 41
       Width = 865
-      Align = alTop
+      Align = alBottom
       BevelOuter = bvNone
       ClientHeight = 70
       ClientWidth = 865
@@ -61,10 +61,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
     end
     object ElevationBanner: TPanel
       Left = 0
-      Top = 70
+      Top = 0
       Width = 865
       Height = 41
-      Align = alBottom
+      Align = alTop
       BevelOuter = bvNone
       Color = 13498367
       ParentBackground = False
@@ -73,7 +73,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       object ElevationLabel: TLabel
         Left = 20
         Top = 4
-        Width = 670
+        Width = 825
         Height = 33
         AutoSize = False
         WordWrap = True
@@ -83,16 +83,6 @@ object LetsAssistMainForm: TLetsAssistMainForm
         Font.Height = -16
         ParentFont = False
         Cursor = crHandPoint
-      end
-      object ElevationButton: TButton
-        Left = 715
-        Top = 4
-        Width = 130
-        Height = 33
-        Caption = 'Restart'
-        Hint = 'Restart as administrator when no session or background operation is active'
-        ShowHint = True
-        TabOrder = 0
       end
     end
   end

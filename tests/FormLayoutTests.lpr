@@ -165,7 +165,7 @@ begin
     Main.FElevated := True; Main.UpdateElevationBanner;
     Check(not Main.ElevationBanner.Visible and not Main.CanRestartElevated, 'Elevated process still offers restart');
     Main.FElevated := False; Main.UpdateElevationBanner;
-    Check(Main.ElevationBanner.Visible and Main.ElevationButton.Enabled, 'Idle user-mode banner unavailable');
+    Check(Main.ElevationBanner.Visible and Main.ElevationLabel.Enabled, 'Idle user-mode banner unavailable');
     WriteLn('PASS elevation banner: idle-only gating, active click no-op, drain/shutdown blocked, hidden when elevated.');
     DiagnosticPath := LetsAssistDataDirectory + 'diagnostics-v1.txt';
     Check(not Main.SendDiagnosticLogsCheck.Checked, 'Diagnostic sharing default is not off');
@@ -282,7 +282,7 @@ begin
         Main.GuiResized(nil);
         Prompt.GuiResized(nil);
         Application.ProcessMessages;
-        Check(Main.ElevationBanner.Top = Main.HeaderPanel.Top + Main.HeaderPanel.Height, 'Banner not below header');
+        Check(Main.ElevationBanner.Top = 0, 'Banner not directly below title bar');
         { At 300% on a smaller physical monitor Windows may constrain the
           window width, requiring a second text line. Preserve that line. }
         Check(Main.ElevationBanner.Height < Round(66 * TargetPPI / 96), 'Banner is not compact');
@@ -296,18 +296,20 @@ begin
           Main.HeaderPanel.SendToBack;
           Main.HeaderArea.Realign;
           Main.GuiResized(nil);
-          Check(Main.HeaderPanel.Top = 0, 'Header moved below banner after restore');
-          Check(Main.ElevationBanner.Top = Main.HeaderPanel.Height, 'Banner moved above header after restore');
+          Check(Main.HeaderPanel.Top = Main.ElevationBanner.Height, 'Header not below banner after restore');
+          Check(Main.ElevationBanner.Top = 0, 'Banner moved away from title bar after restore');
         end;
         Main.FElevated := True;
         Main.UpdateElevationBanner;
         Check(Main.HeaderArea.Height = Main.HeaderPanel.Height, 'Hidden banner left empty space');
+        Check(Main.HeaderPanel.Top = 0, 'Hidden banner left space above header');
         Main.FElevated := False;
         Main.UpdateElevationBanner;
-        Check(Main.ElevationBanner.Top = Main.HeaderPanel.Height, 'Showing banner changed header order');
+        Check(Main.ElevationBanner.Top = 0, 'Showing banner changed header order');
+        Check(Main.HeaderPanel.Top = Main.ElevationBanner.Height, 'Showing banner overlaps header');
         WriteLn('PASS compact banner restore at DPI ', TargetPPI, ': height=', Main.ElevationBanner.Height);
-        Check(Main.HomePanel.Top = Main.ElevationBanner.Top + Main.ElevationBanner.Height, 'Home overlaps banner');
-        Check(Main.ElevationLabel.Left + Main.ElevationLabel.Width < Main.ElevationButton.Left, 'Banner text overlaps button');
+        Check(Main.HomePanel.Top = Main.HeaderArea.Top + Main.HeaderArea.Height, 'Home overlaps header area');
+        Check(Main.ElevationLabel.Left + Main.ElevationLabel.Width <= Main.ElevationBanner.ClientWidth, 'Banner text exceeds banner width');
         Check(Abs(Main.ElevationLabel.Font.Height - Main.Font.Height) <= 1, 'Banner font not scaled with main font');
         Main.Canvas.Font.Assign(Main.ElevationLabel.Font);
         Windows.SetRect(Bounds, 0, 0, Main.ElevationLabel.Width, 0);
@@ -323,6 +325,13 @@ begin
           Main.IdField.ClientHeight) <= 2, 'Main text centering');
         Check(Abs(Prompt.FPasswordEdit.Top * 2 + Prompt.FPasswordEdit.Height -
           Prompt.FPasswordField.ClientHeight) <= 2, 'Password text centering');
+        Check(Abs(Prompt.FConfirmButton.Top - Prompt.FPasswordField.Top -
+          Prompt.FPasswordField.Height - Round(38 * TargetPPI / 96)) <= 2,
+          'Password button gap is not half the previous spacing');
+        Check(Prompt.FCancelButton.Top = Prompt.FConfirmButton.Top,
+          'Password buttons are not aligned');
+        Check(Prompt.FHintLabel.Top >= Prompt.FConfirmButton.Top + Prompt.FConfirmButton.Height,
+          'Password hint overlaps buttons');
         Check(Main.RemoteCombo.Height = Main.RemoteField.ClientHeight,
           'Remote combo height differs from its frame');
         Main.SettingsButton.Click;

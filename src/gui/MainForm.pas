@@ -170,7 +170,6 @@ type
     HeaderArea: TPanel;
     ElevationBanner: TPanel;
     ElevationLabel: TLabel;
-    ElevationButton: TButton;
     SettingsButton: TButton;
     StatusPanel: TPanel;
     StatusLabel: TLabel;
@@ -4372,7 +4371,6 @@ begin
   ElevationBanner.Visible := FElevationKnown and not FElevated;
   Available := CanRestartElevated and not FElevationClosing;
   ElevationLabel.Enabled := Available;
-  ElevationButton.Enabled := Available;
   if Available then ElevationBanner.Cursor := crHandPoint
   else ElevationBanner.Cursor := crDefault;
   if VisibilityChanged then GuiResized(nil);
@@ -4429,7 +4427,6 @@ begin
   else Log(llWarning, 'Privilege mode could not be determined; administrator restart disabled');
   ElevationBanner.OnClick := @ElevationClicked;
   ElevationLabel.OnClick := @ElevationClicked;
-  ElevationButton.OnClick := @ElevationClicked;
   UpdateElevationBanner;
 
   FHomePanel := HomePanel;
@@ -4491,21 +4488,16 @@ begin
     begin
       Padding := Round(16 * PixelsPerInch / 96);
       VerticalPadding := Max(1, Round(3 * PixelsPerInch / 96));
-      Canvas.Font.Assign(ElevationButton.Font);
-      ElevationButton.Height := Max(Round(26 * PixelsPerInch / 96),
-        Canvas.TextHeight(ElevationButton.Caption) + Round(8 * PixelsPerInch / 96));
-      TextWidth := Max(1, ElevationBanner.ClientWidth - ElevationButton.Width - Padding * 3);
+      TextWidth := Max(1, ElevationBanner.ClientWidth - Padding * 2);
       Canvas.Font.Assign(ElevationLabel.Font);
       Windows.SetRect(TextBounds, 0, 0, TextWidth, 0);
       BannerText := UTF8Decode(ElevationLabel.Caption);
       Windows.DrawTextW(Canvas.Handle, PWideChar(BannerText), Length(BannerText), TextBounds,
         DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
-      ElevationBanner.Height := Max(ElevationButton.Height, TextBounds.Bottom) + VerticalPadding * 2;
+      ElevationBanner.Height := Max(Round(26 * PixelsPerInch / 96), TextBounds.Bottom) + VerticalPadding * 2;
       if ElevationBanner.Visible then HeaderArea.Height := HeaderPanel.Height + ElevationBanner.Height
       else HeaderArea.Height := HeaderPanel.Height;
       ElevationLabel.SetBounds(Padding, VerticalPadding, TextWidth, ElevationBanner.Height - VerticalPadding * 2);
-      ElevationButton.Left := ElevationBanner.ClientWidth - Padding - ElevationButton.Width;
-      ElevationButton.Top := (ElevationBanner.Height - ElevationButton.Height) div 2;
     end;
     SendDiagnosticLogsLabel.BorderSpacing.Left := Round(6 * PixelsPerInch / 96);
     AutoAcceptLabel.BorderSpacing.Left := Round(6 * PixelsPerInch / 96);

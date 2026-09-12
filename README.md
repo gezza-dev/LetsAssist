@@ -1,19 +1,19 @@
 # LetsAssist
 
-The validated reference release is **0.4.0**, promoting the user-validated GUI integration 7
-on top of the 0.3.236 engine. The maintained Lazarus project is
+The validated reference release is **0.4.4**, including administrator restart,
+the compact clickable elevation banner and the updated password dialog. The maintained Lazarus project is
 `src/gui/LetsAssist.lpi`: Home, Settings, password, log and remote-viewer layouts
 are stored in standard LCL `.lfm` resources. No separate integration project or
 custom IDE component package is required. See [GUI release notes](docs/gui-0.4.0.md).
 
 The Windows runtime is `artifacts/bin/LetsAssist.exe`, with DLLs beside it and in
-`ffmpeg/`. Distribution files are `artifacts/LetsAssist-0.4.0.zip` (including sources
-and licenses) and `artifacts/LetsAssist-0.4.0-portable.exe` (self-extracting runtime).
-Use 0.4.0 on both peers: version-specific ALPN does not connect to 0.3.x builds.
+`ffmpeg/`. Distribution files are `artifacts/LetsAssist-0.4.4.zip` (including sources
+and licenses) and `artifacts/LetsAssist-0.4.4-portable.exe` (self-extracting runtime).
+Use 0.4.4 on both peers: ALPN is version-specific.
 Build packages with `scripts/package-release.ps1 -ReuseValidatedCodec` when the
 validated codec artifacts are available locally. Codec selection is unchanged;
 AMD/NVIDIA hardware validation and native Linux/macOS builds remain pending.
-The current development build is **0.4.4**, with a compact administrator restart banner that stays below the Settings header after restore. See [banner layout](docs/banner-layout-0.4.4.md). See [administrator restart](docs/admin-restart-0.4.3.md). The [logging and settings changes](docs/log-settings-0.4.2.md) in 0.4.2 have passed the user's two-peer validation.
+The user has validated **0.4.4**, with a compact administrator restart banner directly below the title bar, above the Settings header, including after restore. See [banner layout](docs/banner-layout-0.4.4.md). See [administrator restart](docs/admin-restart-0.4.3.md). The [logging and settings changes](docs/log-settings-0.4.2.md) in 0.4.2 have passed the user's two-peer validation.
 Earlier descriptions below document the project's development history.
 
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and
