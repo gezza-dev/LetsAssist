@@ -13,7 +13,7 @@ Use 0.4.0 on both peers: version-specific ALPN does not connect to 0.3.x builds.
 Build packages with `scripts/package-release.ps1 -ReuseValidatedCodec` when the
 validated codec artifacts are available locally. Codec selection is unchanged;
 AMD/NVIDIA hardware validation and native Linux/macOS builds remain pending.
-The current development build is **0.4.3**, adding an idle-only administrator restart banner. See [administrator restart](docs/admin-restart-0.4.3.md). The [logging and settings changes](docs/log-settings-0.4.2.md) in 0.4.2 have passed the user's two-peer validation.
+The current development build is **0.4.4**, with a compact administrator restart banner that stays below the Settings header after restore. See [banner layout](docs/banner-layout-0.4.4.md). See [administrator restart](docs/admin-restart-0.4.3.md). The [logging and settings changes](docs/log-settings-0.4.2.md) in 0.4.2 have passed the user's two-peer validation.
 Earlier descriptions below document the project's development history.
 
 LetsAssist is a modular remote-assistance project written primarily in Object Pascal with Lazarus and

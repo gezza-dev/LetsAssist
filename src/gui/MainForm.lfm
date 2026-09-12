@@ -19,69 +19,81 @@ object LetsAssistMainForm: TLetsAssistMainForm
   OnKeyUp = FormKeyUp
   OnShow = GuiShown
   OnResize = GuiResized
-  Caption = 'LetsAssist 0.4.3'
-  object HeaderPanel: TPanel
+  Caption = 'LetsAssist 0.4.4'
+  object HeaderArea: TPanel
     Left = 0
-    Height = 70
     Top = 0
     Width = 865
+    Height = 111
     Align = alTop
     BevelOuter = bvNone
-    ClientHeight = 70
-    ClientWidth = 865
     Color = 1512466
     ParentBackground = False
     ParentColor = False
     TabOrder = 0
-    object SettingsButton: TButton
-      Left = 623
-      Height = 42
-      Hint = 'Connection settings, screen sharing, and diagnostics'
-      Top = 14
-      Width = 188
-      Align = alRight
-      BorderSpacing.Right = 40
-      BorderSpacing.Around = 14
-      Caption = 'Settings'
-      ParentShowHint = False
-      ShowHint = True
+    object HeaderPanel: TPanel
+      Left = 0
+      Height = 70
+      Top = 0
+      Width = 865
+      Align = alTop
+      BevelOuter = bvNone
+      ClientHeight = 70
+      ClientWidth = 865
+      Color = 1512466
+      ParentBackground = False
+      ParentColor = False
       TabOrder = 0
+      object SettingsButton: TButton
+        Left = 623
+        Height = 42
+        Hint = 'Connection settings, screen sharing, and diagnostics'
+        Top = 14
+        Width = 188
+        Align = alRight
+        BorderSpacing.Right = 40
+        BorderSpacing.Around = 14
+        Caption = 'Settings'
+        ParentShowHint = False
+        ShowHint = True
+        TabOrder = 0
+      end
     end
-  end
-  object ElevationBanner: TPanel
-    Left = 0
-    Top = 70
-    Width = 865
-    Height = 76
-    Align = alTop
-    BevelOuter = bvNone
-    Color = 13498367
-    ParentBackground = False
-    ParentColor = False
-    TabOrder = 4
-    object ElevationLabel: TLabel
-      Left = 20
-      Top = 14
-      Width = 670
-      Height = 48
-      AutoSize = False
-      WordWrap = True
-      Layout = tlCenter
-      Caption = 'LetsAssist is running without administrator privileges. Click here to restart as administrator.'
-      Font.Color = 1973790
-      Font.Height = -16
-      ParentFont = False
-      Cursor = crHandPoint
-    end
-    object ElevationButton: TButton
-      Left = 715
-      Top = 17
-      Width = 130
-      Height = 42
-      Caption = 'Restart'
-      Hint = 'Restart as administrator when no session or background operation is active'
-      ShowHint = True
-      TabOrder = 0
+    object ElevationBanner: TPanel
+      Left = 0
+      Top = 70
+      Width = 865
+      Height = 41
+      Align = alBottom
+      BevelOuter = bvNone
+      Color = 13498367
+      ParentBackground = False
+      ParentColor = False
+      TabOrder = 1
+      object ElevationLabel: TLabel
+        Left = 20
+        Top = 4
+        Width = 670
+        Height = 33
+        AutoSize = False
+        WordWrap = True
+        Layout = tlCenter
+        Caption = 'LetsAssist is running without administrator privileges. Click here to restart as administrator.'
+        Font.Color = 1973790
+        Font.Height = -16
+        ParentFont = False
+        Cursor = crHandPoint
+      end
+      object ElevationButton: TButton
+        Left = 715
+        Top = 4
+        Width = 130
+        Height = 33
+        Caption = 'Restart'
+        Hint = 'Restart as administrator when no session or background operation is active'
+        ShowHint = True
+        TabOrder = 0
+      end
     end
   end
   object StatusPanel: TPanel

@@ -121,7 +121,7 @@ var Main: TLetsAssistMainForm; Prompt: TPasswordPromptForm;
   H: TControl; P: TPoint; A: TRect; OldPPI, TargetPPI, I: Integer;
   PageHeight, FooterHeight, ScrollRange: Integer;
   DiagnosticPath, SessionPath: string; Files: TSearchRec; LogCount: Integer;
-  TextLines: TStringList; State: TSessionState; Bounds: TRect;
+  TextLines: TStringList; State: TSessionState; Bounds: TRect; Cycle: Integer;
   BannerText: UnicodeString; Shot: Graphics.TBitmap; PNG: TPortableNetworkGraphic;
 begin
   Main := ResourceMain(True);
@@ -259,6 +259,13 @@ begin
       'Back did not restore Home');
     WriteLn('PASS: real GUI bindings, Connect/Copy handlers, settings persistence,');
     WriteLn('      active port unchanged, credential switching, Home/Settings/Back.');
+    Main.GuiResized(nil);
+    Shot := Main.GetFormImage;
+    PNG := TPortableNetworkGraphic.Create;
+    try
+      PNG.Assign(Shot);
+      PNG.SaveToFile(ExtractFilePath(ParamStr(0)) + '..' + DirectorySeparator + 'elevation-banner-compact.png');
+    finally PNG.Free; Shot.Free; end;
     Prompt := TPasswordPromptForm.Create(nil);
     try
       Prompt.Show;
@@ -276,6 +283,29 @@ begin
         Prompt.GuiResized(nil);
         Application.ProcessMessages;
         Check(Main.ElevationBanner.Top = Main.HeaderPanel.Top + Main.HeaderPanel.Height, 'Banner not below header');
+        { At 300% on a smaller physical monitor Windows may constrain the
+          window width, requiring a second text line. Preserve that line. }
+        Check(Main.ElevationBanner.Height < Round(66 * TargetPPI / 96), 'Banner is not compact');
+        for Cycle := 1 to 3 do
+        begin
+          Main.WindowState := wsMinimized;
+          Application.ProcessMessages;
+          Main.RestoreMainWindow;
+          Application.ProcessMessages;
+          Main.ElevationBanner.BringToFront;
+          Main.HeaderPanel.SendToBack;
+          Main.HeaderArea.Realign;
+          Main.GuiResized(nil);
+          Check(Main.HeaderPanel.Top = 0, 'Header moved below banner after restore');
+          Check(Main.ElevationBanner.Top = Main.HeaderPanel.Height, 'Banner moved above header after restore');
+        end;
+        Main.FElevated := True;
+        Main.UpdateElevationBanner;
+        Check(Main.HeaderArea.Height = Main.HeaderPanel.Height, 'Hidden banner left empty space');
+        Main.FElevated := False;
+        Main.UpdateElevationBanner;
+        Check(Main.ElevationBanner.Top = Main.HeaderPanel.Height, 'Showing banner changed header order');
+        WriteLn('PASS compact banner restore at DPI ', TargetPPI, ': height=', Main.ElevationBanner.Height);
         Check(Main.HomePanel.Top = Main.ElevationBanner.Top + Main.ElevationBanner.Height, 'Home overlaps banner');
         Check(Main.ElevationLabel.Left + Main.ElevationLabel.Width < Main.ElevationButton.Left, 'Banner text overlaps button');
         Check(Abs(Main.ElevationLabel.Font.Height - Main.Font.Height) <= 1, 'Banner font not scaled with main font');
@@ -285,15 +315,6 @@ begin
         Windows.DrawTextW(Main.Canvas.Handle, PWideChar(BannerText), Length(BannerText), Bounds,
           DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
         Check(Bounds.Bottom <= Main.ElevationLabel.Height, 'Banner text clipped vertically');
-        if TargetPPI = 96 then
-        begin
-          Shot := Main.GetFormImage;
-          PNG := TPortableNetworkGraphic.Create;
-          try
-            PNG.Assign(Shot);
-            PNG.SaveToFile(ExtractFilePath(ParamStr(0)) + '..' + DirectorySeparator + 'elevation-banner-100.png');
-          finally PNG.Free; Shot.Free; end;
-        end;
         WriteLn('DPI ', TargetPPI, ': main font=', Main.LocalIdEdit.Font.Height,
           ' password font=', Prompt.FPasswordEdit.Font.Height);
         Check(Abs(Main.LocalIdEdit.Font.Height - Prompt.FPasswordEdit.Font.Height) <= 1,

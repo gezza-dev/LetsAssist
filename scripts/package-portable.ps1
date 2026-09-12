@@ -1,7 +1,7 @@
-param([string]$RuntimeDirectory='',[string]$OutputName='LetsAssist-0.4.3-portable')
+param([string]$RuntimeDirectory='',[string]$OutputName='LetsAssist-0.4.4-portable')
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-if($RuntimeDirectory -eq ''){$RuntimeDirectory=Join-Path $root 'artifacts/LetsAssist-0.4.3'}
+if($RuntimeDirectory -eq ''){$RuntimeDirectory=Join-Path $root 'artifacts/LetsAssist-0.4.4'}
 $runtime=(Resolve-Path -LiteralPath $RuntimeDirectory).Path
 if($OutputName -notmatch '^[A-Za-z0-9.-]+$'){throw 'Invalid output name'}
 $work=Join-Path $root "artifacts/$OutputName-build"
@@ -41,7 +41,7 @@ foreach($name in $names){
 }
 $text=($entries|ConvertTo-Json -Compress);$algorithm=[Security.Cryptography.SHA256]::Create()
 try{$fingerprint=[BitConverter]::ToString($algorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))).Replace('-','')}finally{$algorithm.Dispose()}
-$buildName='0.4.3-'+$fingerprint.Substring(0,16)
+$buildName='0.4.4-'+$fingerprint.Substring(0,16)
 $header+='};';$header+="static const wchar_t* BuildName=L`"$buildName`";"
 [IO.File]::WriteAllLines("$work/portable_manifest.h",$header)
 [IO.File]::WriteAllLines("$work/payload.rc",$rc)

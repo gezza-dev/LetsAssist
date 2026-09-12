@@ -167,6 +167,7 @@ type
     MemoLog: TMemo;
     TimerUi: TTimer;
     HeaderPanel: TPanel;
+    HeaderArea: TPanel;
     ElevationBanner: TPanel;
     ElevationLabel: TLabel;
     ElevationButton: TButton;
@@ -4364,15 +4365,17 @@ begin
 end;
 
 procedure TLetsAssistMainForm.UpdateElevationBanner;
-var Available: Boolean;
+var Available, VisibilityChanged: Boolean;
 begin
   if not Assigned(ElevationBanner) then Exit;
+  VisibilityChanged := ElevationBanner.Visible <> (FElevationKnown and not FElevated);
   ElevationBanner.Visible := FElevationKnown and not FElevated;
   Available := CanRestartElevated and not FElevationClosing;
   ElevationLabel.Enabled := Available;
   ElevationButton.Enabled := Available;
   if Available then ElevationBanner.Cursor := crHandPoint
   else ElevationBanner.Cursor := crDefault;
+  if VisibilityChanged then GuiResized(nil);
 end;
 
 procedure TLetsAssistMainForm.ElevationClicked(Sender: TObject);
@@ -4427,7 +4430,6 @@ begin
   ElevationBanner.OnClick := @ElevationClicked;
   ElevationLabel.OnClick := @ElevationClicked;
   ElevationButton.OnClick := @ElevationClicked;
-  ElevationBanner.Top := HeaderPanel.Top + HeaderPanel.Height;
   UpdateElevationBanner;
 
   FHomePanel := HomePanel;
@@ -4479,23 +4481,29 @@ begin
 end;
 
 procedure TLetsAssistMainForm.GuiResized(Sender: TObject);
-var TextBounds: TRect; Padding, TextWidth: Integer; BannerText: UnicodeString;
+var TextBounds: TRect; Padding, VerticalPadding, TextWidth: Integer; BannerText: UnicodeString;
 begin
   if FGuiUpdating or (csLoading in ComponentState) or not HandleAllocated or
-    not Assigned(FGuiComboLayout) then Exit;
+    not Assigned(FGuiComboLayout) or (WindowState = wsMinimized) then Exit;
   FGuiUpdating := True;
   try
     if Assigned(ElevationBanner) then
     begin
       Padding := Round(16 * PixelsPerInch / 96);
+      VerticalPadding := Max(1, Round(3 * PixelsPerInch / 96));
+      Canvas.Font.Assign(ElevationButton.Font);
+      ElevationButton.Height := Max(Round(26 * PixelsPerInch / 96),
+        Canvas.TextHeight(ElevationButton.Caption) + Round(8 * PixelsPerInch / 96));
       TextWidth := Max(1, ElevationBanner.ClientWidth - ElevationButton.Width - Padding * 3);
       Canvas.Font.Assign(ElevationLabel.Font);
       Windows.SetRect(TextBounds, 0, 0, TextWidth, 0);
       BannerText := UTF8Decode(ElevationLabel.Caption);
       Windows.DrawTextW(Canvas.Handle, PWideChar(BannerText), Length(BannerText), TextBounds,
         DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
-      ElevationBanner.Height := Max(ElevationButton.Height, TextBounds.Bottom) + Padding * 2;
-      ElevationLabel.SetBounds(Padding, Padding, TextWidth, ElevationBanner.Height - Padding * 2);
+      ElevationBanner.Height := Max(ElevationButton.Height, TextBounds.Bottom) + VerticalPadding * 2;
+      if ElevationBanner.Visible then HeaderArea.Height := HeaderPanel.Height + ElevationBanner.Height
+      else HeaderArea.Height := HeaderPanel.Height;
+      ElevationLabel.SetBounds(Padding, VerticalPadding, TextWidth, ElevationBanner.Height - VerticalPadding * 2);
       ElevationButton.Left := ElevationBanner.ClientWidth - Padding - ElevationButton.Width;
       ElevationButton.Top := (ElevationBanner.Height - ElevationButton.Height) div 2;
     end;
