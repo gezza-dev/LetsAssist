@@ -20,15 +20,15 @@ implementation
 uses fpjson, jsonparser {$IFDEF WINDOWS}, Windows{$ENDIF};
 
 const
-  Names: array[0..6] of string = ('identity-v2.txt', 'identity-v1.txt',
+  Names: array[0..7] of string = ('identity-v2.txt', 'identity-v1.txt',
     'netbird-v1.txt', 'display-v1.txt', 'listening-port.txt',
-    'recent-targets.txt', 'diagnostics-v1.txt');
-  Sections: array[0..6] of string = ('identity', 'legacyIdentity', 'netbird',
-    'display', 'listeningPort', 'recentTargets', 'diagnosticLogs');
-  Fields: array[0..6] of string = (
+    'recent-targets.txt', 'diagnostics-v1.txt', 'wallpaper-recovery.txt');
+  Sections: array[0..7] of string = ('identity', 'legacyIdentity', 'netbird',
+    'display', 'listeningPort', 'recentTargets', 'diagnosticLogs', 'wallpaperRecovery');
+  Fields: array[0..7] of string = (
     'format|locator|keyIdentity|signingSecret', 'format|locator',
     'format|personalAccessTokenProtected|setupKeyProtected|managementUrl|preferred',
-    'selection', 'port', '', 'sharing');
+    'selection', 'port', '', 'sharing', 'restoreEnabled');
 var Root: string; Lock: TRTLCriticalSection;
 
 function SectionIndex(const Path: string): Integer;

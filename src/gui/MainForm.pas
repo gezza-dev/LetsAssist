@@ -114,7 +114,7 @@ uses
   WindowsRemoteInputInjector,
   WindowsScreenCaptureFactory,
   WindowsSessionIndicator,
-  FileTransferForm, FileTransferDisk;
+  FileTransferForm, FileTransferDisk, WindowsDesktopWallpaper;
 
 type
   TCaptureRegionArray = array of TCaptureRegion;
@@ -127,6 +127,7 @@ type
     uekRemoteCursor,
     uekVideoReceiverFeedback,
     uekVideoSenderActivity,
+    uekWallpaperMessage,
     uekFileMessage
   );
 
@@ -234,6 +235,10 @@ type
     ConnectButton: TButton;
 
     procedure GuiShown(Sender: TObject);
+    procedure WallpaperClicked(Sender: TObject);
+    procedure WallpaperMessageReceived(const AMessage: UTF8String);
+    procedure ApplyWallpaperMessage(const AMessage: string);
+    procedure RestoreWallpaper;
     procedure FilesClicked(Sender: TObject);
     procedure FileMessageReceived(const AMessage: UTF8String);
     procedure FilePriority(Foreground:Boolean);
@@ -266,6 +271,10 @@ type
   {$ELSE}
   private
   {$ENDIF}
+    FWallpaper: TDesktopWallpaperGuard;
+    FWallpaperPending: QWord;
+    FWallpaperRestoreRetry: QWord;
+    FPendingWallpaperMessages: LongInt;
     FCapture: IScreenCapture;
     FListeningPort: Word;
     FConsentExpiryTick: QWord;
@@ -904,6 +913,8 @@ begin
     nobody would guess, so the log has to say where. }
   Log(llInfo, 'Session logs are kept in ' + LetsAssistLogDirectory);
   EnableUnifiedSettings(LetsAssistDataDirectory);
+  try FWallpaper := TDesktopWallpaperGuard.Create(LetsAssistDataDirectory);
+  except on E: Exception do Log(llWarning, 'Wallpaper recovery unavailable: ' + E.Message); end;
   SweepOldMergedLogs;
   if AnotherInstanceIsRunning then
     Log(llWarning, 'Another copy of LetsAssist is already running for this ' +
@@ -1086,6 +1097,8 @@ begin
     FFiles.OnSendPacket := @SendFilePacket;
     FFiles.OnActivity := @FileActivity;
     FFiles.OnPriority := @FilePriority;
+    FSession.OnWallpaperMessage := @WallpaperMessageReceived;
+    FRemoteSessionForm.HideWallpaperItem.OnClick := @WallpaperClicked;
     FSession.OnFileMessage := @FileMessageReceived;
     FRemoteSessionForm.ButtonFiles.OnClick := @FilesClicked;
     FEmergencyHotkeyRegistered := RegisterHotKey(Handle,
@@ -1162,6 +1175,7 @@ begin
   { All signers borrow FCrypto. Join even on nonstandard destruction paths. }
   FreeAndNil(FRetiringThreads);
   StopVideoSession(False);
+  FreeAndNil(FWallpaper);
   FreeAndNil(FRemoteSessionForm);
   FreeAndNil(FRemoteCursorOverlay);
   FreeAndNil(FSessionIndicator);
@@ -1176,6 +1190,7 @@ begin
   end;
   if Assigned(FSession) then
     FSession.SetObserver(nil);
+  if Assigned(FSession) then FSession.OnWallpaperMessage := nil;
   if Assigned(FSession) then FSession.OnFileMessage := nil;
   FreeAndNil(FFiles);
   FreeAndNil(FSession);
@@ -2607,6 +2622,70 @@ end;
   arrives on the receive thread, and putting a session's worth of log lines
   through the user interface queue would make the log compete with the thing
   it is describing. }
+procedure TLetsAssistMainForm.WallpaperClicked(Sender: TObject);
+var Command: UTF8String;
+begin
+  if not Assigned(FSession) or (FWallpaperPending <> 0) then Exit;
+  if FRemoteSessionForm.HideWallpaperItem.Checked then Command := 'show' else Command := 'hide';
+  if FSession.SendWallpaperMessage(Command) then
+  begin
+    FWallpaperPending := GetTickCount64;
+    FRemoteSessionForm.HideWallpaperItem.Enabled := False;
+  end;
+end;
+procedure TLetsAssistMainForm.WallpaperMessageReceived(const AMessage: UTF8String);
+var E: TUiEvent;
+begin
+  if InterlockedIncrement(FPendingWallpaperMessages) > 8 then
+  begin InterlockedDecrement(FPendingWallpaperMessages); Exit; end;
+  E := TUiEvent.Create; E.EventKind := uekWallpaperMessage; E.Detail := AMessage;
+  E.FileEpoch := InterlockedCompareExchange(FFileEpoch, 0, 0);
+  FQueue.Enqueue(E);
+end;
+procedure TLetsAssistMainForm.RestoreWallpaper;
+var WasHidden: Boolean;
+begin
+  FWallpaperPending := 0;
+  if Assigned(FRemoteSessionForm) then FRemoteSessionForm.HideWallpaperItem.Checked := False;
+  if not Assigned(FWallpaper) or (GetTickCount64 < FWallpaperRestoreRetry) then Exit;
+  WasHidden := FWallpaper.Hidden;
+  try
+    FWallpaper.Restore;
+    FWallpaperRestoreRetry := 0;
+    if WasHidden then Log(llInfo, 'Desktop wallpaper session override restored');
+  except on E: Exception do
+    begin
+      FWallpaperRestoreRetry := GetTickCount64 + 10000;
+      Log(llWarning, 'Wallpaper restore deferred: ' + E.Message);
+    end;
+  end;
+end;
+procedure TLetsAssistMainForm.ApplyWallpaperMessage(const AMessage: string);
+var Reply: UTF8String;
+begin
+  if not Assigned(FSession) or not FSession.WallpaperNegotiated then Exit;
+  if FSessionRole = urReceiver then
+  begin
+    if not FSession.CanReceiveRemoteInput then Exit;
+    Reply := 'error';
+    try
+      if not Assigned(FWallpaper) then raise Exception.Create('Wallpaper control unavailable');
+      if AMessage = 'hide' then FWallpaper.Hide
+      else if AMessage = 'show' then FWallpaper.Restore else Exit;
+      if FWallpaper.Hidden then Reply := 'hidden' else Reply := 'visible';
+      Log(llInfo, 'Desktop wallpaper session override: ' + Reply);
+    except on E: Exception do Log(llWarning, 'Wallpaper change failed: ' + E.Message); end;
+    FSession.SendWallpaperMessage(Reply);
+  end
+  else if FSessionRole = urAssistant then
+  begin
+    FWallpaperPending := 0;
+    if AMessage = 'hidden' then FRemoteSessionForm.HideWallpaperItem.Checked := True
+    else if AMessage = 'visible' then FRemoteSessionForm.HideWallpaperItem.Checked := False
+    else if AMessage = 'error' then
+      MessageDlg('The remote computer could not change the desktop wallpaper.', mtWarning, [mbOK], 0);
+  end;
+end;
 procedure TLetsAssistMainForm.FilesClicked(Sender: TObject);
 begin
 
@@ -2977,6 +3056,12 @@ begin
   while Assigned(UiEvent) do
   begin
     case UiEvent.EventKind of
+      uekWallpaperMessage:
+      begin
+        InterlockedDecrement(FPendingWallpaperMessages);
+        if UiEvent.FileEpoch = InterlockedCompareExchange(FFileEpoch, 0, 0) then
+          ApplyWallpaperMessage(UiEvent.Detail);
+      end;
       uekFileMessage:
       begin
         InterlockedDecrement(FPendingFileMessages);
@@ -2994,6 +3079,7 @@ begin
         begin
           if Assigned(FFiles) and (UiEvent.SessionState <> ssReady) then
             FFiles.SetConnection(False, '', '');
+          if UiEvent.SessionState <> ssReady then RestoreWallpaper;
           PreviousState := FSessionState;
           WasReady := PreviousState = ssReady;
           { A session that has begun to close is the assisted machine's last
@@ -3465,6 +3551,14 @@ begin
   begin
     FFiles.SetConnection(FSession.FilesNegotiated, FSession.PeerName, FLocalName, FSessionRole=urReceiver);
     FRemoteSessionForm.ButtonFiles.Enabled := FSession.FilesNegotiated;
+  end;
+  if Assigned(FSession) and Assigned(FRemoteSessionForm) then
+  begin
+    if (FWallpaperPending <> 0) and (GetTickCount64 - FWallpaperPending > 10000) then
+    begin FWallpaperPending := 0; Log(llWarning, 'Wallpaper command confirmation timed out'); end;
+    FRemoteSessionForm.HideWallpaperItem.Enabled := FSession.WallpaperNegotiated and
+      FSession.CanSendRemoteInput and (FWallpaperPending = 0);
+    if FSession.State <> ssReady then RestoreWallpaper;
   end;
   RenderLatestRemoteFrame;
   if Assigned(FRemoteSessionForm) then

@@ -680,6 +680,53 @@ begin
   finally Logger.Free; Crypto.Free; end;
   WriteLn('PASS file capability: authentication, session consent, support negotiation, size bounds, transport backpressure and late packets.');
 end;
+procedure TestWallpaperCapability;
+var Crypto: TOpaqueCryptoLibrary; Logger: TNullLogger;
+  R, T: TMockTransport; Receiver, Technician: TSessionController;
+  RO, TO_: TMockSessionObserver; Enabled: Integer;
+  Injector: IRemoteInputInjector;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName); Logger := TNullLogger.Create;
+  try
+    for Enabled := 0 to 1 do begin
+      R := TMockTransport.Create; T := TMockTransport.Create; R.SetPeer(T); T.SetPeer(R);
+      RO := TMockSessionObserver.Create; TO_ := TMockSessionObserver.Create;
+      Injector := TMockInputInjector.Create;
+      Receiver := TSessionController.Create(R, Logger, 'receiver', Crypto, nil, Injector, R);
+      Technician := TSessionController.Create(T, Logger, 'technician', Crypto, nil, nil, T);
+      try
+        Receiver.OnWallpaperMessage := @RO.SessionLogLinesReceived;
+        if Enabled = 1 then Technician.OnWallpaperMessage := @TO_.SessionLogLinesReceived;
+        Receiver.TransportDataReceived(EncodeTextMessage(mtDesktopWallpaper, 'hide'));
+        Check(RO.LogLines = '', 'Wallpaper request admitted before authentication');
+        ConnectPair(Receiver, Technician, R, T, 'a1b2c3d4', 'a1b2c3d4');
+        Check(not Technician.SendWallpaperMessage('hide'), 'Wallpaper request admitted before consent');
+        Receiver.GrantConsent;
+        Check(Receiver.WallpaperNegotiated = (Enabled = 1), 'Wallpaper capability mismatch');
+        Check(not Technician.SendWallpaperMessage('hide'), 'Wallpaper request admitted before control grant');
+        Receiver.TransportDataReceived(EncodeTextMessage(mtDesktopWallpaper, 'hide'));
+        Check(RO.LogLines = '', 'Incoming wallpaper request bypassed control grant');
+        Technician.RequestControl; Receiver.GrantControl;
+        Check(Technician.SendWallpaperMessage('hide') = (Enabled = 1), 'Negotiated wallpaper request failed');
+        if Enabled = 1 then begin
+          Check(RO.LogLines = 'hide', 'Wallpaper request not delivered');
+          Check(Receiver.SendWallpaperMessage('hidden'), 'Wallpaper response failed');
+          Check(TO_.LogLines = 'hidden', 'Wallpaper response not delivered');
+        end;
+        Check(not Receiver.SendWallpaperMessage('hide'), 'Receiver sent a wallpaper request');
+        Check(not Technician.SendWallpaperMessage('hidden'), 'Assistant forged wallpaper state');
+        RO.FLogLines := '';
+        Receiver.TransportDataReceived(EncodeTextMessage(mtDesktopWallpaper, StringOfChar('x', 17)));
+        Receiver.TransportDataReceived(EncodeTextMessage(mtDesktopWallpaper, 'invalid'));
+        Check(RO.LogLines = '', 'Invalid wallpaper payload admitted');
+        Receiver.Disconnect('wallpaper test');
+        Receiver.TransportDataReceived(EncodeTextMessage(mtDesktopWallpaper, 'hide'));
+        Check(RO.LogLines = '', 'Late wallpaper request dispatched');
+      finally Technician.Free; Receiver.Free; RO.Free; TO_.Free; R.Free; T.Free; Injector := nil; end;
+    end;
+  finally Logger.Free; Crypto.Free; end;
+  WriteLn('PASS wallpaper protocol: capability, authentication, consent, control grant, roles, bounds and late messages.');
+end;
 procedure TestDiagnosticLogConsent;
 var Crypto: TOpaqueCryptoLibrary; Logger: TNullLogger;
   Receiver, Technician: TSessionController; R, T: TMockTransport;
@@ -1408,6 +1455,7 @@ begin
     WriteLn('LetsAssist authentication throttle tests: OK');
     TestDiagnosticLogConsent;
     TestFileCapability;
+    TestWallpaperCapability;
     TestAuthenticatedNegotiationAndHeartbeat;
     TestHevcRoleNegotiation;
     TestPrematureHeartbeatsRejected;

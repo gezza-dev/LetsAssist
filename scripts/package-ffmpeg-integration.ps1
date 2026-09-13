@@ -4,8 +4,8 @@ $root=Split-Path -Parent $PSScriptRoot
 if(-not $ReuseValidatedCodec){& "$PSScriptRoot/build-ffmpeg-integration.ps1"}
 $codecWork=Join-Path $root 'artifacts/ffmpeg-integration-229'
 if($ArtifactLabel -and $ArtifactLabel -notmatch '^[A-Za-z0-9.-]+$'){throw 'Invalid artifact label'}
-$releaseName='LetsAssist-0.4.5'
-$workName='release-0.4.5'
+$releaseName='LetsAssist-0.4.6'
+$workName='release-0.4.6'
 if($ArtifactLabel){$releaseName+='-'+$ArtifactLabel;$workName+='-'+$ArtifactLabel}
 $work=Join-Path $root "artifacts/$workName"
 & "$PSScriptRoot/build-private-vpl.ps1"
@@ -49,7 +49,7 @@ Decoder acceleration is D3D11VA through libavcodec, not Media Foundation.
 Reproduction: project scripts/build-ffmpeg-decoder-libraries.ps1 and
 configure-ffmpeg-decoder.sh, included in letsassist-source.tar.gz.
 '@
-& tar -czf "$out/sources/letsassist-source.tar.gz" -C $root src scripts tests tools languages LICENSE THIRD_PARTY_NOTICES.md docs/ffmpeg-integration-0.3.225.md docs/ffmpeg-integration-0.3.226.md docs/ffmpeg-integration-0.3.227.md docs/ffmpeg-integration-0.3.228.md docs/ffmpeg-integration-0.3.229.md docs/recent-targets-0.3.230.md docs/settings-cleanup-0.3.236.md docs/gui-0.4.0.md docs/diagnostic-consent-0.4.1.md docs/log-settings-0.4.2.md docs/admin-restart-0.4.3.md docs/banner-layout-0.4.4.md docs/file-transfer-0.4.5.md
+& tar -czf "$out/sources/letsassist-source.tar.gz" -C $root src scripts tests tools languages LICENSE THIRD_PARTY_NOTICES.md docs/ffmpeg-integration-0.3.225.md docs/ffmpeg-integration-0.3.226.md docs/ffmpeg-integration-0.3.227.md docs/ffmpeg-integration-0.3.228.md docs/ffmpeg-integration-0.3.229.md docs/recent-targets-0.3.230.md docs/settings-cleanup-0.3.236.md docs/gui-0.4.0.md docs/diagnostic-consent-0.4.1.md docs/log-settings-0.4.2.md docs/admin-restart-0.4.3.md docs/banner-layout-0.4.4.md docs/file-transfer-0.4.5.md docs/control-actions-0.4.6.md
 if($LASTEXITCODE -ne 0){throw 'Project source archive failed'}
 Copy-Item "$root/artifacts/vendor-amf-1.4.36/LICENSE.txt" "$out/sources/AMF-LICENSE.txt"
 Copy-Item "$root/artifacts/vendor-nv-codec-12.0/README" "$out/sources/NV-CODEC-README.txt"

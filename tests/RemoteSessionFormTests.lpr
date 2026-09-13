@@ -283,8 +283,8 @@ begin
       (RemoteForm.LabelSessionState.Parent = RemoteForm.StatusBar),
       'The session status is not shown in a status bar at the bottom');
     Check(Assigned(RemoteForm.OverlayToolbar) and
-      (RemoteForm.ButtonFullScreen.Parent = RemoteForm.OverlayToolbar) and
-      (RemoteForm.ButtonClose.Parent = RemoteForm.OverlayToolbar),
+      (RemoteForm.ButtonFullScreen.Parent = RemoteForm.ControlToolbar) and
+      (RemoteForm.ButtonClose.Parent = RemoteForm.ControlToolbar),
       'The session actions were not moved onto the floating toolbar');
     Check(RemoteForm.OverlayToolbar.Parent = RemoteForm.PanelVideo,
       'The floating toolbar does not sit over the video');
@@ -297,9 +297,10 @@ begin
       'The control action is still on the operator toolbar');
     Check(RemoteForm.ButtonClose.Left < RemoteForm.OverlayToolbar.Width,
       'The toolbar is wider than the actions left on it');
-    Check((RemoteForm.ButtonFullScreen.Left + RemoteForm.ButtonFullScreen.Width < RemoteForm.ButtonFiles.Left) and
-      (RemoteForm.ButtonFiles.Left + RemoteForm.ButtonFiles.Width < RemoteForm.ButtonClose.Left),
-      'File transfer must be between Full screen and Disconnect');
+    Check((RemoteForm.ButtonFullScreen.Index < RemoteForm.ButtonFiles.Index) and
+      (RemoteForm.ButtonFiles.Index < RemoteForm.ButtonActions.Index) and
+      (RemoteForm.ButtonActions.Index < RemoteForm.ButtonClose.Index),
+      'Toolbar actions have the wrong order');
     { A pair, not two buttons that happen to be next to each other. Sized to
       their own captions they came out different lengths, which reads as an
       accident. }
@@ -309,16 +310,33 @@ begin
       'The two toolbar actions are not the same width');
     Check(RemoteForm.ButtonFullScreen.Height = RemoteForm.ButtonClose.Height,
       'The two toolbar actions are not the same height');
-    Check(RemoteForm.OverlayVisible and RemoteForm.OverlayToolbar.Visible,
-      'The toolbar did not start out shown');
+    Check(RemoteForm.ControlToolbar.Flat and RemoteForm.ControlToolbar.List and
+      RemoteForm.ControlToolbar.ShowCaptions and (RemoteForm.ToolbarImages.Count = 4),
+      'Flat toolbar captions or icons are missing');
+    Check(not RemoteForm.HideWallpaperItem.Checked and not RemoteForm.HideWallpaperItem.AutoCheck,
+      'Wallpaper must start off and wait for remote confirmation');
+    Check((RemoteForm.ActionsMenu.Items.Count = 2) and
+      (RemoteForm.SendSasItem.Caption = 'Send Ctrl-Alt-Canc') and
+      not RemoteForm.SendSasItem.Enabled,
+      'Secure attention must remain visible and disabled until service integration');
+
+    Check(not RemoteForm.OverlayVisible and not RemoteForm.OverlayToolbar.Visible and
+      (RemoteForm.CollapseTabPanel.Top = 0), 'The toolbar must start collapsed');
+    RemoteForm.OverlayCollapseButton.Click;
+    Check(RemoteForm.OverlayVisible, 'The initial tab did not expand the toolbar');
+    Application.ProcessMessages;
+    Check((RemoteForm.ButtonClose.Top + RemoteForm.ButtonClose.Height <= RemoteForm.ControlToolbar.Height) and
+      (RemoteForm.OverlayToolbar.Left >= 0) and
+      (RemoteForm.OverlayToolbar.Left + RemoteForm.OverlayToolbar.Width <= RemoteForm.PanelVideo.Width),
+      'A toolbar action is clipped after resizing');
     RemoteForm.OverlayCollapseButton.Click;
     Check(not RemoteForm.OverlayVisible and
       not RemoteForm.OverlayToolbar.Visible and
-      (RemoteForm.OverlayCollapseButton.Top = 0),
+      (RemoteForm.CollapseTabPanel.Top = 0),
       'The toolbar did not collapse out of the way');
     RemoteForm.OverlayCollapseButton.Click;
     Check(RemoteForm.OverlayVisible and RemoteForm.OverlayToolbar.Visible and
-      (RemoteForm.OverlayCollapseButton.Top = RemoteForm.OverlayToolbar.Height),
+      (RemoteForm.CollapseTabPanel.Top = RemoteForm.OverlayToolbar.Height),
       'The toolbar did not come back from its tab');
     { Closing the viewer ends the session. It was renamed to Disconnect in
       0.3.110 without changing what it did, so the operator disconnected, the
@@ -337,6 +355,7 @@ begin
         the session stayed up. }
       if RemoteForm.VideoWidth = 0 then RemoteForm.ObserveDirectVideoFrame(1920, 1080, 'Fixture video dimensions', False);
     RemoteForm.ShowRemoteWindow;
+      Check(not RemoteForm.OverlayVisible, 'Reopening the viewer must collapse the toolbar');
       ToggleKey := VK_F11;
       RemoteForm.FormKeyDown(nil, ToggleKey, []);
       Check(RemoteForm.BorderStyle = bsNone,

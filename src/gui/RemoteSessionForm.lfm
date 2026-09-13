@@ -50,6 +50,7 @@ object RemoteSessionForm: TRemoteSessionForm
     Color = clBlack
     ParentColor = False
     Align = alClient
+    OnResize = FormResize
     OnMouseDown = ImageRemoteVideoMouseDown
     OnMouseLeave = ImageRemoteVideoMouseLeave
     OnMouseMove = ImageRemoteVideoMouseMove
@@ -71,56 +72,98 @@ object RemoteSessionForm: TRemoteSessionForm
       OnMouseWheel = ImageRemoteVideoMouseWheel
     end
     object ToolbarPanel: TPanel
-      Left = 311
+      Left = 168
       Top = 0
-      Width = 504
+      Width = 624
       Height = 44
       BevelOuter = bvNone
-      Caption = ''
-      Color = 2762018
+      Color = clWhite
       ParentColor = False
       Anchors = [akTop]
-      AnchorSideLeft.Control = PanelVideo
-      AnchorSideLeft.Side = asrCenter
-      object ButtonFullScreen: TButton
-        Left = 6
-        Top = 6
-        Width = 160
-        Height = 32
-        Caption = 'Full screen'
-        TabOrder = 0
-        OnClick = ButtonFullScreenClick
-      end
-      object ButtonFiles: TButton
-        Left = 172
-        Top = 6
-        Width = 160
-        Height = 32
-        Caption = 'File transfer'
-        Enabled = False
-        TabOrder = 1
-      end
-      object ButtonClose: TButton
-        Left = 338
-        Top = 6
-        Width = 160
-        Height = 32
-        Caption = 'Disconnect'
-        TabOrder = 2
-        OnClick = ButtonCloseClick
+      object ControlToolbar: TToolBar
+        Align = alClient
+        ButtonHeight = 42
+        ButtonWidth = 150
+        Flat = True
+        List = True
+        ShowCaptions = True
+        EdgeBorders = []
+        Color = clWhite
+        ParentColor = False
+        ParentFont = False
+        Font.Color = 5718040
+        Font.Height = -13
+        Images = ToolbarImages
+        ImagesWidth = 24
+        object ButtonFullScreen: TToolButton
+          Caption = 'Full screen'
+          ImageIndex = 0
+          OnClick = ButtonFullScreenClick
+        end
+        object ButtonFiles: TToolButton
+          Caption = 'File transfer'
+          ImageIndex = 1
+          Enabled = False
+        end
+        object ButtonActions: TToolButton
+          Caption = 'Control actions ▾'
+          ImageIndex = 2
+          DropdownMenu = ActionsMenu
+        end
+        object ButtonClose: TToolButton
+          Caption = 'Disconnect'
+          ImageIndex = 3
+          OnClick = ButtonCloseClick
+        end
       end
     end
-    object CollapseButton: TButton
+    object CollapseTabPanel: TPanel
       Left = 454
       Top = 44
       Width = 52
       Height = 18
-      Caption = '^'
-      Anchors = [akTop]
-      AnchorSideLeft.Control = PanelVideo
-      AnchorSideLeft.Side = asrCenter
-      Hint = 'Hide toolbar'
-      ShowHint = True
+      BevelOuter = bvNone
+      Color = clWhite
+      ParentColor = False
+      object CollapseButton: TSpeedButton
+        Align = alClient
+        Width = 52
+        Height = 18
+        Caption = '▴'
+        Flat = True
+        ParentFont = False
+        Font.Color = 5718040
+        Font.Height = -16
+        Hint = 'Hide toolbar'
+        ShowHint = True
+      end
     end
+  end
+  object ActionsMenu: TPopupMenu
+    object HideWallpaperItem: TMenuItem
+      Caption = 'Hide desktop wallpaper'
+      Checked = False
+      AutoCheck = False
+      Enabled = False
+    end
+    object SendSasItem: TMenuItem
+      Caption = 'Send Ctrl-Alt-Canc'
+      Enabled = False
+    end
+  end
+  object ToolbarImages: TImageList
+    Height = 24
+    Scaled = True
+    Width = 24
+    Bitmap = {
+      4C7A040000001800000018000000D20000000000000078DAED58C111C02008EB
+      18DDA4A374FF49E8DFF3448DC1C3E6919F84562162CCECB283F03EB7D5C0E265
+      F147EC0B83BFCCC5E067E4A87131CEB7752EEC9EB0C37AFD049D8AD04156DE5A
+      0E56DF97DA92491B99FACEBA8FBC3B4F3D2C44CD6E68BD79B31B9AC38B4773F4
+      C4F6FE23A2D96C7E741614BFF8C5CF7D6BAD4414BF20647F17AEA87FEF4DA8FE
+      12549F82EA53F529C873CEC23F9AD3EB6FD4BF61F2B7D6F5FA50B33E5554FCAE
+      FFDFC98F7E5B86FD4135248A1FF569D13D466367F56A66FDA82FCDF0ED5778F7
+      7F9DD33ED194A1E9
+    }
   end
 end

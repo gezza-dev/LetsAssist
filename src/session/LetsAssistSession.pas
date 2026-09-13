@@ -58,6 +58,7 @@ type
   TFileMessageEvent = procedure(const AMessage: UTF8String) of object;
   TSessionController = class(TObject, ILetsAssistTransportObserver)
   private
+    FOnWallpaperMessage: TFileMessageEvent;
     FOnFileMessage: TFileMessageEvent;
     FDecoder: TProtocolDecoder;
     FAuthenticationContext: TBytes;
@@ -152,6 +153,9 @@ type
       must not be able to spoil the session it is describing. }
     function SendLogLines(const ALines: UTF8String): Boolean;
     function CanSendLogLines: Boolean;
+    function WallpaperNegotiated: Boolean;
+    function SendWallpaperMessage(const AMessage: UTF8String): Boolean;
+    property OnWallpaperMessage: TFileMessageEvent read FOnWallpaperMessage write FOnWallpaperMessage;
     function FilesNegotiated: Boolean;
     function SendFileMessage(const AMessage: UTF8String): Boolean;
     property OnFileMessage: TFileMessageEvent read FOnFileMessage write FOnFileMessage;
@@ -282,6 +286,7 @@ end;
 function TSessionController.DetermineLocalCapabilities: TSessionCapabilities;
 begin
   Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT;
+  if Assigned(FOnWallpaperMessage) then Result := Result or LETSASSIST_CAPABILITY_DESKTOP_WALLPAPER;
   if Assigned(FOnFileMessage) and Assigned(FFileTransport) then
     Result := Result or LETSASSIST_CAPABILITY_FILE_TRANSFER_SHARED;
   { Only the receiver opts in. The assistant always supports collection. }
@@ -877,6 +882,23 @@ procedure TSessionController.FilePacketReceived(const Packet:UTF8String);
 begin
   if FilesNegotiated and (Length(Packet)<=60000) and Assigned(FOnFileMessage) then FOnFileMessage(Packet);
 end;
+function TSessionController.WallpaperNegotiated: Boolean;
+begin
+  Result := (FState = ssReady) and
+    ((FLocalCapabilities and FPeerCapabilities and LETSASSIST_CAPABILITY_DESKTOP_WALLPAPER) <> 0);
+end;
+function TSessionController.SendWallpaperMessage(const AMessage: UTF8String): Boolean;
+begin
+  Result := False;
+  if not WallpaperNegotiated then Exit;
+  if FRole = arAssistant then
+  begin
+    if not CanSendRemoteInput or not ((AMessage = 'hide') or (AMessage = 'show')) then Exit;
+  end
+  else if not ((AMessage = 'hidden') or (AMessage = 'visible') or (AMessage = 'error')) then Exit;
+  try FTransport.Send(EncodeTextMessage(mtDesktopWallpaper, AMessage)); Result := True;
+  except Result := False; end;
+end;
 function TSessionController.FilesNegotiated: Boolean;
 begin
   Result := (FState = ssReady) and
@@ -1341,6 +1363,17 @@ begin
         NotifyMessage(mtClipboardText, Format(
           'Remote clipboard text received (%d UTF-8 bytes)',
           [Length(ClipboardText)]));
+      end;
+    mtDesktopWallpaper:
+      begin
+        if not WallpaperNegotiated or (Length(AFrame.Payload) > 16) then Exit;
+        ClipboardText := DecodeTextPayload(AFrame);
+        if FRole = arReceiver then
+        begin
+          if not CanReceiveRemoteInput or not ((ClipboardText = 'hide') or (ClipboardText = 'show')) then Exit;
+        end
+        else if not ((ClipboardText = 'hidden') or (ClipboardText = 'visible') or (ClipboardText = 'error')) then Exit;
+        if Assigned(FOnWallpaperMessage) then FOnWallpaperMessage(ClipboardText);
       end;
     mtFileTransfer: Exit; { V2 uses its dedicated stream exclusively. }
     mtLogLines:
