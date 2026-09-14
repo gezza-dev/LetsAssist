@@ -38,10 +38,14 @@ type
     ButtonDisplay: TToolButton;
     DisplayMenu: TPopupMenu;
     VideoQualityMenu, QualityItem, BalancedItem, DataSaverItem: TMenuItem;
+    QualityMonitorItem: TMenuItem;
+    QualityMonitorPanel: TPanel;
+    QualityMonitorNames, QualityMonitorValues: TLabel;
     ActionsMenu: TPopupMenu;
     SendSasItem: TMenuItem;
     HideWallpaperItem: TMenuItem;
     ToolbarImages: TImageList;
+    procedure QualityMonitorClicked(Sender: TObject);
     procedure ButtonCloseClick(Sender: TObject);
     procedure ButtonFullScreenClick(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
@@ -115,6 +119,10 @@ type
     FVideoPresenterResizeCount: QWord;
     FVideoResizeTimer: TTimer;
     FVideoWidth: Cardinal;
+    FQualityTick, FQualityBytes, FQualityFrames: QWord;
+    FQualitySampleValid: Boolean;
+    procedure PositionQualityMonitor;
+    procedure ResetQualityMonitor;
     procedure ApplyPointerCursor(X, Y: Integer);
     procedure RefreshRemoteCursorOverlay;
     procedure SetPreviewCursor(AHide: Boolean);
@@ -157,6 +165,8 @@ type
     procedure ActivateLocalCursorPresentation;
     procedure SetRemoteCursorState(const AState: TRemoteCursorState);
     procedure SetVideoQualitySelection(Index: Integer);
+    function QualityMonitorSampleDue(ANow: QWord): Boolean;
+    procedure UpdateQualityMonitor(ANow, ABytes, AFrames: QWord; const ACodec: string);
     procedure SetControlState(AAvailable, APending, AActive: Boolean);
     procedure SetSessionState(const AText: string; AConnected: Boolean);
     procedure SetVideoImage(AImage: TLazIntfImage; const AStatus: string;
@@ -259,7 +269,7 @@ uses
   CommCtrl,
   Windows,
   WindowsRemoteCursorOverlay,
-  WindowsCursorState;
+  WindowsCursorState, LetsAssistSettingsStore, LetsAssistLogPaths, Dialogs;
 
 {$R *.lfm}
 
@@ -291,6 +301,7 @@ begin
 end;
 
 constructor TRemoteSessionForm.Create(AOwner: TComponent);
+var Values: TStringList; Path: string;
 begin
   inherited Create(AOwner);
   FRemoteCursorOverlay := TWindowsRemoteCursorOverlay.Create;
@@ -302,6 +313,105 @@ begin
     belongs with. }
   OnUTF8KeyPress := @FormTextTyped;
   BuildOverlayToolbar;
+  QualityMonitorNames.Caption := 'Speed' + LineEnding + 'FPS' + LineEnding + 'Bitrate' + LineEnding + 'Codec';
+  ResetQualityMonitor;
+  Values := TStringList.Create;
+  try
+    Path := LetsAssistDataDirectory + 'quality-monitor-v1.txt';
+    try
+      if UnifiedSettings(Path) then begin
+        ReadSettings(Path, Values);
+        QualityMonitorItem.Checked := (Values.Count = 1) and (Values[0] = '1');
+      end;
+    except QualityMonitorItem.Checked := False; end;
+  finally Values.Free; end;
+end;
+
+procedure TRemoteSessionForm.ResetQualityMonitor;
+begin
+  FQualitySampleValid := False;
+  FQualityTick := 0; FQualityBytes := 0; FQualityFrames := 0;
+  QualityMonitorValues.Caption := '-- kB/s' + LineEnding + '--' + LineEnding + '-- kbit/s' + LineEnding + '--';
+end;
+
+procedure TRemoteSessionForm.QualityMonitorClicked(Sender: TObject);
+var Values: TStringList; Path: string;
+begin
+  Values := TStringList.Create;
+  try
+    if QualityMonitorItem.Checked then Values.Add('0') else Values.Add('1');
+    try
+      Path := LetsAssistDataDirectory + 'quality-monitor-v1.txt';
+      if not UnifiedSettings(Path) then EnableUnifiedSettings(LetsAssistDataDirectory);
+      WriteSettings(Path, Values);
+    except
+      on E: Exception do begin
+        MessageDlg('Unable to save the quality monitor setting: ' + E.Message, mtError, [mbOK], 0);
+        Exit;
+      end;
+    end;
+    QualityMonitorItem.Checked := not QualityMonitorItem.Checked;
+    ResetQualityMonitor;
+    PositionQualityMonitor;
+  finally Values.Free; end;
+end;
+
+procedure TRemoteSessionForm.PositionQualityMonitor;
+var Padding, LabelWidth, ValueWidth, LineHeight, TopEdge: Integer;
+  DisplayLeft, DisplayTop, DisplayWidth, DisplayHeight, W, H: Integer;
+begin
+  if not Assigned(QualityMonitorPanel) then Exit;
+  CalculatePreviewDisplayRect(PanelVideo.ClientWidth, PanelVideo.ClientHeight,
+    FVideoWidth, FVideoHeight, DisplayLeft, DisplayTop, DisplayWidth, DisplayHeight);
+  if (DisplayWidth < 1) or (DisplayHeight < 1) then begin
+    QualityMonitorPanel.Visible := False;
+    Exit;
+  end;
+  Padding := Max(4, MulDiv(12, PixelsPerInch, 96));
+  Canvas.Font.Assign(QualityMonitorPanel.Font);
+  LabelWidth := Canvas.TextWidth('Bitrate');
+  ValueWidth := Canvas.TextWidth('99999.9 kbit/s');
+  LineHeight := Canvas.TextHeight('Ag');
+  W := Min(DisplayWidth, LabelWidth + ValueWidth + 3*Padding);
+  H := Min(DisplayHeight, 4*LineHeight + 2*Padding);
+  TopEdge := DisplayTop + Padding;
+  if FOverlayVisible then TopEdge := Max(TopEdge,FOverlay.Height + Padding);
+  { Use the displayed image bounds (excluding letterboxing), and one atomic
+    bounds update. The LFM does not also anchor this panel to the right. }
+  QualityMonitorPanel.SetBounds(Max(DisplayLeft,DisplayLeft+DisplayWidth-W-Padding),
+    Max(DisplayTop,Min(TopEdge,DisplayTop+DisplayHeight-H)),W,H);
+  QualityMonitorNames.SetBounds(Padding,Padding,LabelWidth,4*LineHeight);
+  QualityMonitorValues.SetBounds(LabelWidth+2*Padding,Padding,
+    Max(0,QualityMonitorPanel.Width-LabelWidth-3*Padding),4*LineHeight);
+  QualityMonitorPanel.Visible := QualityMonitorItem.Checked and not FClosingSession and (FVideoWidth > 0);
+  if QualityMonitorPanel.Visible then QualityMonitorPanel.BringToFront;
+  if Assigned(FOverlay) and FOverlayVisible then FOverlay.BringToFront;
+  if Assigned(CollapseTabPanel) then CollapseTabPanel.BringToFront;
+end;
+
+function TRemoteSessionForm.QualityMonitorSampleDue(ANow: QWord): Boolean;
+begin
+  Result := QualityMonitorItem.Checked and Visible and not FClosingSession and
+    ((not FQualitySampleValid) or (ANow < FQualityTick) or (ANow-FQualityTick >= 1000));
+end;
+
+procedure TRemoteSessionForm.UpdateQualityMonitor(ANow, ABytes, AFrames: QWord; const ACodec: string);
+var Seconds, BytesPerSecond, FramesPerSecond: Double; Rates: string; Numbers: TFormatSettings;
+begin
+  if not QualityMonitorItem.Checked then Exit;
+  Numbers := DefaultFormatSettings; Numbers.DecimalSeparator := '.';
+  Rates := '-- kB/s' + LineEnding + '--' + LineEnding + '-- kbit/s';
+  if FQualitySampleValid and (ANow > FQualityTick) and
+    (ABytes >= FQualityBytes) and (AFrames >= FQualityFrames) then begin
+    Seconds := (ANow-FQualityTick)/1000.0;
+    BytesPerSecond := (ABytes-FQualityBytes)/Seconds;
+    FramesPerSecond := (AFrames-FQualityFrames)/Seconds;
+    Rates := Format('%.1f kB/s', [BytesPerSecond/1000.0], Numbers) + LineEnding +
+      Format('%.1f', [FramesPerSecond], Numbers) + LineEnding + Format('%.1f kbit/s', [BytesPerSecond*8/1000.0], Numbers);
+  end;
+  FQualitySampleValid := True; FQualityTick := ANow;
+  FQualityBytes := ABytes; FQualityFrames := AFrames;
+  QualityMonitorValues.Caption := Rates + LineEnding + ACodec;
 end;
 
 procedure TRemoteSessionForm.AfterConstruction;
@@ -397,6 +507,8 @@ end;
 procedure TRemoteSessionForm.BeginSessionClose;
 begin
   FClosingSession := True;
+  QualityMonitorPanel.Visible := False;
+  ResetQualityMonitor;
   FLocalCursorPresentationActive := False;
   FRemoteCursorAvailable := False;
   TWindowsRemoteCursorOverlay(FRemoteCursorOverlay).Hide;
@@ -609,6 +721,7 @@ begin
   if (FVideoWidth = AWidth) and (FVideoHeight = AHeight) then Exit;
   FVideoWidth := AWidth; FVideoHeight := AHeight;
   FitWindowToVideo;
+  PositionQualityMonitor;
 end;
 
 procedure TRemoteSessionForm.WindowChrome(out CX, CY: Integer);
@@ -713,6 +826,7 @@ begin
   BorderStyle := bsNone;
   WindowState := wsMaximized;
   ButtonFullScreen.Caption := StrViewerWindow;
+  PositionOverlay;
 end;
 
 procedure TRemoteSessionForm.ExitFullScreen;
@@ -725,6 +839,7 @@ begin
   FFullScreen := False;
   FitWindowToVideo;
   ButtonFullScreen.Caption := StrViewerFullScreen;
+  PositionOverlay;
 end;
 
 { The form has no canvas to measure with until it has a handle, and this runs
@@ -817,6 +932,7 @@ begin
     CollapseTabPanel.Top := FOverlay.Height
   else
     CollapseTabPanel.Top := 0;
+  PositionQualityMonitor;
 end;
 
 procedure TRemoteSessionForm.SetOverlayVisible(AVisible: Boolean);
@@ -1211,6 +1327,7 @@ procedure TRemoteSessionForm.ShowRemoteWindow;
 begin
   if (FVideoWidth = 0) or (FVideoHeight = 0) then Exit;
   FClosingSession := False;
+  PositionQualityMonitor;
   if not Visible then SetOverlayVisible(False);
   DoubleBuffered := True;
   if WindowState = wsMinimized then

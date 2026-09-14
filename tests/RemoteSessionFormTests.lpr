@@ -11,6 +11,8 @@ uses
   LCLType,
   LetsAssistCursorProtocol,
   LetsAssistStrings,
+  LetsAssistSettingsStore, LetsAssistLogPaths,
+  LetsAssistRemoteInputCoordinates,
   LetsAssistWindowGeometry,
   Math,
   Types,
@@ -22,6 +24,98 @@ procedure Check(ACondition: Boolean; const AMessage: string);
 begin
   if not ACondition then
     raise Exception.Create(AMessage);
+end;
+
+procedure CheckQualityMonitor;
+var Viewer, Reopened: TRemoteSessionForm; Picture, Shot: Graphics.TBitmap;
+  SavedLocal, Fixture: string; ID: TGUID; Key: Word; Aspect: Integer;
+  procedure CheckImageBounds;
+  var X,Y,W,H: Integer; R: Types.TRect;
+  begin
+    Application.ProcessMessages;
+    CalculatePreviewDisplayRect(Viewer.PanelVideo.ClientWidth,Viewer.PanelVideo.ClientHeight,
+      Picture.Width,Picture.Height,X,Y,W,H);
+    R := Viewer.QualityMonitorPanel.BoundsRect;
+    Check((R.Left >= X) and (R.Top >= Y) and (R.Right <= X+W) and (R.Bottom <= Y+H),
+      'Quality monitor extends beyond the displayed desktop');
+  end;
+begin
+  SavedLocal := SysUtils.GetEnvironmentVariable('LOCALAPPDATA'); CreateGUID(ID);
+  Fixture := GetTempDir + 'LetsAssist-quality-' + GUIDToString(ID);
+  SetEnvironmentVariable('LOCALAPPDATA',PChar(Fixture));
+  try
+    EnableUnifiedSettings(LetsAssistDataDirectory);
+    Viewer := TRemoteSessionForm.Create(nil); Picture := Graphics.TBitmap.Create;
+    try
+      Check(not Viewer.QualityMonitorItem.Checked, 'Quality monitor default is not off');
+      Picture.SetSize(1280,720); Picture.Canvas.Brush.Color := $706050;
+      Picture.Canvas.FillRect(Types.Rect(0,0,1280,720));
+      Viewer.SetVideoPicture(Picture,'Quality monitor fixture',True);
+      Viewer.QualityMonitorItem.Click;
+      Check(Viewer.QualityMonitorPanel.Visible, 'Quality monitor toggle did not show overlay');
+      Check(FileExists(LetsAssistDataDirectory+'settings.json') and
+        not FileExists(LetsAssistDataDirectory+'quality-monitor-v1.txt'), 'Quality monitor did not use JSON');
+      Viewer.UpdateQualityMonitor(1000,100000,10,'H.265/HEVC');
+      Check(Pos('-- kB/s',Viewer.QualityMonitorValues.Caption) > 0, 'First monitor sample fabricated a rate');
+      Viewer.UpdateQualityMonitor(2000,120000,34,'H.265/HEVC');
+      Check(Viewer.QualityMonitorValues.Caption = '20.0 kB/s'+LineEnding+'24.0'+LineEnding+
+        '160.0 kbit/s'+LineEnding+'H.265/HEVC', 'Quality monitor rate calculation is wrong');
+      Check(not Viewer.QualityMonitorSampleDue(2500) and Viewer.QualityMonitorSampleDue(3000),
+        'Quality monitor sampling is not throttled');
+      Application.ProcessMessages;
+      Shot := Viewer.GetFormImage;
+      try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../quality-monitor.bmp'); finally Shot.Free; end;
+      Viewer.OverlayCollapseButton.Click;
+      Check(Viewer.QualityMonitorPanel.Top >= Viewer.OverlayToolbar.Height,
+        'Expanded toolbar overlaps the quality monitor');
+      Key := VK_F11; Viewer.FormKeyDown(Viewer,Key,[]);
+      Check(Viewer.QualityMonitorPanel.Left+Viewer.QualityMonitorPanel.Width <= Viewer.PanelVideo.ClientWidth,
+        'Fullscreen quality monitor exceeds viewport');
+      for Aspect := 0 to 3 do begin
+        case Aspect of
+          0: Picture.SetSize(1440,1080);
+          1: Picture.SetSize(720,1280);
+          2: Picture.SetSize(3440,1440);
+          3: Picture.SetSize(1280,720);
+        end;
+        Viewer.SetVideoPicture(Picture,'Quality monitor aspect fixture',True);
+        CheckImageBounds;
+        Viewer.OverlayCollapseButton.Click;
+        CheckImageBounds;
+        Viewer.OverlayCollapseButton.Click;
+        CheckImageBounds;
+      end;
+      Shot := Viewer.GetFormImage;
+      try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../quality-monitor-fullscreen.bmp');
+      finally Shot.Free; end;
+      Key := VK_F11; Viewer.FormKeyDown(Viewer,Key,[]);
+      CheckImageBounds;
+      Viewer.AutoAdjustLayout(lapAutoAdjustForDPI,Viewer.PixelsPerInch,288,0,0);
+      Viewer.FormResize(nil);
+      CheckImageBounds;
+      Check(Viewer.QualityMonitorPanel.Top+Viewer.QualityMonitorPanel.Height <= Viewer.PanelVideo.ClientHeight,
+        'Scaled monitor exceeds viewport');
+      Viewer.UpdateQualityMonitor(3000,120000,34,'H.265/HEVC');
+      Check(Pos('0.0 kB/s'+LineEnding+'0.0',Viewer.QualityMonitorValues.Caption)=1,
+        'Idle quality monitor retained stale activity');
+      Viewer.UpdateQualityMonitor(4000,0,0,'H.264');
+      Check(Pos('-- kB/s',Viewer.QualityMonitorValues.Caption)=1, 'Reset counters caused underflow');
+      Viewer.ClearVideo(True);
+      Check(not Viewer.QualityMonitorPanel.Visible and not Viewer.QualityMonitorSampleDue(5000),
+        'Closed session left monitor active');
+      Reopened := TRemoteSessionForm.Create(nil);
+      try
+        Check(Reopened.QualityMonitorItem.Checked, 'Quality monitor setting was not restored');
+        Check(Pos('-- kB/s',Reopened.QualityMonitorValues.Caption)=1,'New viewer retained session metrics');
+        Reopened.QualityMonitorItem.Click;
+        Check(not Reopened.QualityMonitorItem.Checked,'Monitor disable failed');
+      finally Reopened.Free; end;
+      Reopened := TRemoteSessionForm.Create(nil);
+      try Check(not Reopened.QualityMonitorItem.Checked,'Disabled preference was not restored');
+      finally Reopened.Free; end;
+    finally Picture.Free; Viewer.Free; end;
+  finally SetEnvironmentVariable('LOCALAPPDATA',PChar(SavedLocal)); end;
+  WriteLn('PASS quality monitor: measured rates, idle/reset, JSON preference, close/reopen, fullscreen and scaling.');
 end;
 
 type
@@ -420,6 +514,7 @@ begin
   end;
   CheckViewerSurvivesMinimisedMain;
   CheckWindowAspect;
+  CheckQualityMonitor;
   WriteLn('LetsAssist dedicated remote session window tests: OK');
 end;
 

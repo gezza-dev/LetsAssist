@@ -827,6 +827,8 @@ begin
     Check(Statistics.PacketsDroppedOnOverflow = 2,
       Format('The displaced backlog was counted as %d lost packets rather ' +
         'than 2', [Statistics.PacketsDroppedOnOverflow]));
+    Check(Statistics.BytesReceived = 4 * 64,
+      'Received video bytes excluded packets discarded locally');
     Check(not Async.AwaitingKeyFrame,
       'A key frame that was in hand left the chain marked broken');
 

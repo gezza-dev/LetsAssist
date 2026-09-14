@@ -71,6 +71,40 @@ object RemoteSessionForm: TRemoteSessionForm
       OnMouseUp = ImageRemoteVideoMouseUp
       OnMouseWheel = ImageRemoteVideoMouseWheel
     end
+    object QualityMonitorPanel: TPanel
+      Left = 716
+      Top = 12
+      Width = 232
+      Height = 100
+      Anchors = [akTop, akLeft]
+      BevelOuter = bvNone
+      Color = 2105376
+      ParentColor = False
+      ParentBackground = False
+      Font.Color = 15132390
+      Font.Height = -13
+      ParentFont = False
+      Visible = False
+      ShowHint = True
+      Hint = 'Received video payload and displayed frames, averaged over the last second. Excludes file transfers and transport overhead.'
+      object QualityMonitorNames: TLabel
+        Left = 12
+        Top = 10
+        Width = 72
+        Height = 80
+        AutoSize = False
+        Alignment = taRightJustify
+        Caption = 'Speed'
+      end
+      object QualityMonitorValues: TLabel
+        Left = 94
+        Top = 10
+        Width = 126
+        Height = 80
+        AutoSize = False
+        Caption = '--'
+      end
+    end
     object ToolbarPanel: TPanel
       Left = 103
       Top = 0
@@ -145,6 +179,12 @@ object RemoteSessionForm: TRemoteSessionForm
     end
   end
   object DisplayMenu: TPopupMenu
+    object QualityMonitorItem: TMenuItem
+      Caption = 'Quality monitor'
+      AutoCheck = False
+      Checked = False
+      OnClick = QualityMonitorClicked
+    end
     object VideoQualityMenu: TMenuItem
       Caption = 'Video quality'
       Enabled = False

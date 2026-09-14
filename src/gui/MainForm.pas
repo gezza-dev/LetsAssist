@@ -3666,6 +3666,18 @@ begin
   if Assigned(FRemoteSessionForm) then
   begin
     FRemoteSessionForm.RefreshVideoPresenterStatistics;
+    if Assigned(FSession) and (FSession.State = ssReady) and
+      (FSessionRole = urAssistant) and Assigned(FVideoAsyncDecoder) and
+      Assigned(FRemoteFrameBuffer) and FRemoteSessionForm.QualityMonitorSampleDue(NowTick) then
+    begin
+      AsyncDecoderStatistics := FVideoAsyncDecoder.Statistics;
+      LatestFrameStatistics := FRemoteFrameBuffer.Statistics;
+      DisplayedFrameCount := LatestFrameStatistics.FramesDisplayed;
+      if Assigned(FRemotePresenterSink) then
+        DisplayedFrameCount := FRemoteSessionForm.VideoPresenterFramesPresented;
+      FRemoteSessionForm.UpdateQualityMonitor(NowTick, AsyncDecoderStatistics.BytesReceived,
+        DisplayedFrameCount, NegotiatedVideoCodecName(FSession.NegotiatedVideoCodec));
+    end;
     FRemoteSessionForm.RefreshPointerCursor;
     if FRemoteSessionForm.VideoPresenterResizeCount >
       FRemotePresenterResizeCountLogged then

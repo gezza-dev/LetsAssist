@@ -13,6 +13,7 @@ uses
 
 type
   TAsyncVideoDecoderStatistics = record
+    BytesReceived: QWord; { Encoded video payload, including locally dropped packets. }
     CommandsQueued: QWord;
     PacketsDecoded: QWord;
     PacketsDroppedOnOverflow: QWord;
@@ -617,6 +618,7 @@ begin
   EnterCriticalSection(FLock);
   try
     FFrameSink := AFrameSink;
+    Inc(FStatistics.BytesReceived, Length(APacket.Data));
     Overflow := (Cardinal(FCommands.Count) >= AdmissibleQueuedCommands) or
       (FQueuedBytes + QWord(Length(APacket.Data)) > FMaximumQueuedBytes);
     if Overflow then

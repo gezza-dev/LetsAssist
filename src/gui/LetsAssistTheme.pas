@@ -178,7 +178,7 @@ begin
   Name := TControl(AControl).Name;
   { Video, white viewer toolbar, LED and privilege banner have semantic colors. }
   if (Name = 'ToolbarPanel') or (Name = 'CollapseTabPanel') or
-    (Name = 'ElevationBanner') then Exit;
+    (Name = 'ElevationBanner') or (Name = 'QualityMonitorPanel') then Exit;
   Chrome := (Name = 'HeaderArea') or (Name = 'HeaderPanel') or
     (Name = 'StatusPanel') or (Name = 'SettingsIconArea') or (Name = 'ViewerStatusPanel');
   if AControl is TEdit then
