@@ -842,6 +842,79 @@ begin
   end;
 end;
 
+procedure TestLiveVideoProfile;
+var
+  Collector: TPacketCollector;
+  CollectorInterface: IEncodedVideoPacketSink;
+  ConfigurationCollector: TConfigurationCollector;
+  ConfigurationSink: IVideoEncoderConfigurationSink;
+  Encoder: IVideoEncoder;
+  Frame: TCaptureFrame;
+  Pipeline: TAdaptiveVideoEncodingPipeline;
+  PipelineInterface: ICaptureFrameSink;
+  Statistics: TVideoEncodingStatistics;
+  Limits: TVideoBitrateAdaptationController;
+begin
+  Limits := TVideoBitrateAdaptationController.Create(8000000, 2000000);
+  try
+    Check(Limits.SetProfileLimits(2000000, 500000) = 2000000, 'Data saver exceeded its ceiling');
+    Check(Limits.SetProfileLimits(8000000, 2000000) = 2000000, 'Quality raised bitrate before network recovery');
+  finally Limits.Free; end;
+  Encoder := TDeterministicEncoder.Create;
+  Collector := TPacketCollector.Create;
+  CollectorInterface := Collector;
+  ConfigurationCollector := TConfigurationCollector.Create;
+  ConfigurationSink := ConfigurationCollector;
+  Pipeline := TAdaptiveVideoEncodingPipeline.Create(Encoder,
+    ConfigurationSink, CollectorInterface, 10, 2000000, 1280, 720);
+  PipelineInterface := Pipeline;
+  Frame := Default(TCaptureFrame);
+  try
+    Frame.Width := 1920;
+    Frame.Height := 1080;
+    Frame.Stride := Frame.Width * 4;
+    Frame.PixelFormat := cpfBgra32;
+    Frame.TimestampMilliseconds := 1000;
+    SetLength(Frame.Pixels, Frame.Stride * Frame.Height);
+    PipelineInterface.ConsumeFrame(Frame);
+    Pipeline.RequestProfile(VideoQualityProfileConfiguration(vqpDataSaver), 1500000);
+    Frame.TimestampMilliseconds := 1100;
+    PipelineInterface.ConsumeFrame(Frame);
+    Check((ConfigurationCollector.Configuration.Width = 1280) and
+      (ConfigurationCollector.Configuration.Height = 720) and
+      (ConfigurationCollector.Configuration.FramesPerSecondNumerator = 12),
+      'Live Data saver profile did not apply dimensions and FPS together');
+    Statistics := Pipeline.Statistics;
+    Check((ConfigurationCollector.Count = 2) and
+      (ConfigurationCollector.Configuration.TargetBitrateBitsPerSecond =
+        1500000),
+      'Adaptive pipeline did not send the revised bitrate configuration');
+    Check((Statistics.TargetBitrateBitsPerSecond = 1500000) and
+      (Statistics.ResolutionReconfigurations = 1) and
+      (Collector.FFramePackets = 2),
+      'Adaptive pipeline bitrate reconfiguration statistics are invalid');
+    Pipeline.RequestProfile(VideoQualityProfileConfiguration(vqpBalanced), 1500000);
+    Frame.TimestampMilliseconds := 1200;
+    PipelineInterface.ConsumeFrame(Frame);
+    Check((ConfigurationCollector.Configuration.Width = 1920) and
+      (ConfigurationCollector.Configuration.FramesPerSecondNumerator = 20),
+      'Balanced profile did not restore dimensions and FPS');
+    Pipeline.RequestProfile(VideoQualityProfileConfiguration(vqpQuality), 1500000);
+    Frame.TimestampMilliseconds := 1300;
+    PipelineInterface.ConsumeFrame(Frame);
+    Check((ConfigurationCollector.Configuration.FramesPerSecondNumerator = 24) and
+      (ConfigurationCollector.Configuration.TargetBitrateBitsPerSecond = 1500000),
+      'Quality profile did not preserve the adaptive bitrate');
+  finally
+    ClearCaptureFrame(Frame);
+    PipelineInterface := nil;
+    Pipeline := nil;
+    ConfigurationSink := nil;
+    CollectorInterface := nil;
+    Encoder := nil;
+  end;
+end;
+
 procedure TestAdaptiveResolutionReconfiguration(Codec: TVideoCodec);
 var
   Collector: TPacketCollector;
@@ -1396,6 +1469,9 @@ begin
     ChangeFilter.CaptureStarted;
     Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 100,
       'Desktop activity pacing did not start at the active rate');
+    ChangeFilter.SetProfileFrameRates(20, 4);
+    Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 50, 'Live active FPS did not update');
+    ChangeFilter.SetProfileFrameRates(10, 2);
     Sleep(30);
     Check(ChangeFilter.RecommendedFrameIntervalMilliseconds = 500,
       'Desktop activity pacing did not enter the idle rate');
@@ -1954,6 +2030,7 @@ begin
     TestDataSaverDownscale;
     TestBalancedFullScreenDownscale;
     TestAdaptiveBitrateReconfiguration;
+    TestLiveVideoProfile;
     TestAdaptiveResolutionReconfiguration(vcH264);
     TestAdaptiveResolutionReconfiguration(vcHevc);
     TestAdaptiveKeyFrameRequest;

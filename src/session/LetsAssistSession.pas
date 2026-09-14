@@ -58,6 +58,7 @@ type
   TFileMessageEvent = procedure(const AMessage: UTF8String) of object;
   TSessionController = class(TObject, ILetsAssistTransportObserver)
   private
+    FOnVideoQualityMessage: TFileMessageEvent;
     FOnWallpaperMessage: TFileMessageEvent;
     FOnFileMessage: TFileMessageEvent;
     FDecoder: TProtocolDecoder;
@@ -153,6 +154,9 @@ type
       must not be able to spoil the session it is describing. }
     function SendLogLines(const ALines: UTF8String): Boolean;
     function CanSendLogLines: Boolean;
+    function VideoQualityNegotiated: Boolean;
+    function SendVideoQualityMessage(const AMessage: UTF8String): Boolean;
+    property OnVideoQualityMessage: TFileMessageEvent read FOnVideoQualityMessage write FOnVideoQualityMessage;
     function WallpaperNegotiated: Boolean;
     function SendWallpaperMessage(const AMessage: UTF8String): Boolean;
     property OnWallpaperMessage: TFileMessageEvent read FOnWallpaperMessage write FOnWallpaperMessage;
@@ -286,6 +290,7 @@ end;
 function TSessionController.DetermineLocalCapabilities: TSessionCapabilities;
 begin
   Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT;
+  if Assigned(FOnVideoQualityMessage) then Result := Result or LETSASSIST_CAPABILITY_VIDEO_QUALITY;
   if Assigned(FOnWallpaperMessage) then Result := Result or LETSASSIST_CAPABILITY_DESKTOP_WALLPAPER;
   if Assigned(FOnFileMessage) and Assigned(FFileTransport) then
     Result := Result or LETSASSIST_CAPABILITY_FILE_TRANSFER_SHARED;
@@ -882,6 +887,23 @@ procedure TSessionController.FilePacketReceived(const Packet:UTF8String);
 begin
   if FilesNegotiated and (Length(Packet)<=60000) and Assigned(FOnFileMessage) then FOnFileMessage(Packet);
 end;
+function ValidVideoQualityMessage(const S: UTF8String; Request: Boolean): Boolean;
+begin
+  if Request then Result := (S = 'quality') or (S = 'balanced') or (S = 'data-saver')
+  else Result := (S = 'ok:quality') or (S = 'ok:balanced') or (S = 'ok:data-saver') or (S = 'error');
+end;
+function TSessionController.VideoQualityNegotiated: Boolean;
+begin
+  Result := (FState = ssReady) and
+    ((FLocalCapabilities and FPeerCapabilities and LETSASSIST_CAPABILITY_VIDEO_QUALITY) <> 0);
+end;
+function TSessionController.SendVideoQualityMessage(const AMessage: UTF8String): Boolean;
+begin
+  Result := False;
+  if not VideoQualityNegotiated or not ValidVideoQualityMessage(AMessage, FRole = arAssistant) then Exit;
+  try FTransport.Send(EncodeTextMessage(mtVideoQuality, AMessage)); Result := True;
+  except Result := False; end;
+end;
 function TSessionController.WallpaperNegotiated: Boolean;
 begin
   Result := (FState = ssReady) and
@@ -1363,6 +1385,13 @@ begin
         NotifyMessage(mtClipboardText, Format(
           'Remote clipboard text received (%d UTF-8 bytes)',
           [Length(ClipboardText)]));
+      end;
+    mtVideoQuality:
+      begin
+        if not VideoQualityNegotiated or (Length(AFrame.Payload) > 16) then Exit;
+        ClipboardText := DecodeTextPayload(AFrame);
+        if not ValidVideoQualityMessage(ClipboardText, FRole = arReceiver) then Exit;
+        if Assigned(FOnVideoQualityMessage) then FOnVideoQualityMessage(ClipboardText);
       end;
     mtDesktopWallpaper:
       begin

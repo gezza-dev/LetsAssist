@@ -43,38 +43,40 @@ type
   dark in some places and pale in others by accident rather than by
   intention. }
 
-const
+var
   { The window behind everything. }
-  THEME_WINDOW = TColor($1F1B18);
+  THEME_WINDOW: TColor = $1F1B18;
   { A page or a panel sitting on the window. Slightly lighter, so that an
     edge is visible without a line being drawn for it. }
-  THEME_SURFACE = TColor($2A2522);
+  THEME_SURFACE: TColor = $2A2522;
   { The header and the status strip, which frame the page rather than being
     part of it. }
-  THEME_CHROME = TColor($171412);
+  THEME_CHROME: TColor = $171412;
   { Ordinary text. Not white: a lower contrast is easier to sit in front of,
     and this is still far above what is legible. }
-  THEME_TEXT = TColor($DCD8D4);
+  THEME_TEXT: TColor = $DCD8D4;
   { Text that is present but not the point - hints, explanations, the status
     line when it has nothing to say. }
-  THEME_MUTED = TColor($A09A94);
+  THEME_MUTED: TColor = $A09A94;
   { What can be clicked through: the copy link, and anything else that behaves
     like it. }
-  THEME_LINK = TColor($E0A868);
+  THEME_LINK: TColor = $E0A868;
   { Where something is typed or read back. }
-  THEME_FIELD = TColor($332D29);
+  THEME_FIELD: TColor = $332D29;
   { The nine digits and the password, which are the two things on the home
     page a person actually reads off the screen. }
-  THEME_PROMINENT = TColor($F0ECE8);
+  THEME_PROMINENT: TColor = $F0ECE8;
 
 { Paints a control and everything under it. Applied after a page is built, so
   that a control added later is not left behind. }
 procedure ApplyTheme(AControl: TObject);
+function SetApplicationTheme(Mode: Integer): Boolean;
+function ApplicationThemeIsLight: Boolean;
 
 implementation
 
 uses
-  Windows,
+  Windows, Registry, SysUtils, ComCtrls,
   ExtCtrls,
   Forms;
 
@@ -136,93 +138,95 @@ begin
   UpdateItemMetrics;
 end;
 
-procedure ApplyTheme(AControl: TObject);
-var
-  Chosen: Integer;
-  Container: TWinControl;
-  Index: Integer;
+var LightTheme: Boolean = False;
+function ApplicationThemeIsLight: Boolean;
+begin Result := LightTheme; end;
+function SetApplicationTheme(Mode: Integer): Boolean;
+var Light: Boolean; R: TRegistry;
 begin
-  { Ordered from the most specific to the least: a TEdit is a TWinControl and
-    would otherwise be painted as a panel. }
+  Light := Mode = 0;
+  if Mode = 2 then
+  begin
+    R := TRegistry.Create(KEY_READ);
+    try
+      R.RootKey := HKEY_CURRENT_USER;
+      try
+      if R.OpenKeyReadOnly('Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') and
+        R.ValueExists('AppsUseLightTheme') then Light := R.ReadInteger('AppsUseLightTheme') <> 0;
+      except Light := False; end;
+    finally R.Free; end;
+  end;
+  Result := Light <> LightTheme; LightTheme := Light;
+  if Light then
+  begin
+    THEME_WINDOW := $D8D8D8; THEME_SURFACE := $DEDEDE; THEME_CHROME := $484848;
+    THEME_TEXT := $262626; THEME_MUTED := $595959; THEME_LINK := $8D5100;
+    THEME_FIELD := $F6F6F6; THEME_PROMINENT := $151515;
+  end
+  else
+  begin
+    THEME_WINDOW := $1F1B18; THEME_SURFACE := $2A2522; THEME_CHROME := $171412;
+    THEME_TEXT := $DCD8D4; THEME_MUTED := $A09A94; THEME_LINK := $E0A868;
+    THEME_FIELD := $332D29; THEME_PROMINENT := $F0ECE8;
+  end;
+end;
+procedure ApplyTheme(AControl: TObject);
+var Container: TWinControl; I: Integer; Name: string; Chrome: Boolean;
+begin
+  if not (AControl is TControl) then Exit;
+  Name := TControl(AControl).Name;
+  { Video, white viewer toolbar, LED and privilege banner have semantic colors. }
+  if (Name = 'ToolbarPanel') or (Name = 'CollapseTabPanel') or
+    (Name = 'ElevationBanner') then Exit;
+  Chrome := (Name = 'HeaderArea') or (Name = 'HeaderPanel') or
+    (Name = 'StatusPanel') or (Name = 'SettingsIconArea') or (Name = 'ViewerStatusPanel');
   if AControl is TEdit then
-  begin
-    TEdit(AControl).Color := THEME_FIELD;
-    TEdit(AControl).Font.Color := THEME_TEXT;
-  end
+  begin TEdit(AControl).Color := THEME_FIELD; TEdit(AControl).Font.Color := THEME_TEXT; end
   else if AControl is TMemo then
-  begin
-    TMemo(AControl).Color := THEME_FIELD;
-    TMemo(AControl).Font.Color := THEME_TEXT;
-  end
+  begin TMemo(AControl).Color := THEME_FIELD; TMemo(AControl).Font.Color := THEME_TEXT; end
   else if AControl is TListBox then
-  begin
-    TListBox(AControl).Color := THEME_SURFACE;
-    TListBox(AControl).Font.Color := THEME_TEXT;
-  end
+  begin TListBox(AControl).Color := THEME_SURFACE; TListBox(AControl).Font.Color := THEME_TEXT; end
   else if AControl is TComboBox then
   begin
-    { Drawn by this application rather than by the system.
-
-      A themed drop-down list is painted by Windows, which ignores the colour
-      it is given exactly as a button does - and a white rectangle in the
-      middle of a dark page is the one thing this whole unit exists to remove.
-      Owner-draw hands the painting to the LCL, which uses the control's own
-      colour and font. The selected index is put back afterwards: changing the
-      style recreates the handle. }
-    if TComboBox(AControl).Style = csDropDownList then
-    begin
-      Chosen := TComboBox(AControl).ItemIndex;
-      TComboBox(AControl).Style := csOwnerDrawFixed;
-      TComboBox(AControl).ItemIndex := Chosen;
-    end;
-    TComboBox(AControl).Color := THEME_FIELD;
-    TComboBox(AControl).Font.Color := THEME_TEXT;
+    TComboBox(AControl).Color := THEME_FIELD; TComboBox(AControl).Font.Color := THEME_TEXT;
   end
-  else if AControl is TCheckBox then
-    TCheckBox(AControl).Font.Color := THEME_TEXT
+  else if AControl is TTreeView then
+  begin TTreeView(AControl).Color := THEME_FIELD; TTreeView(AControl).Font.Color := THEME_TEXT; end
+  else if AControl is TListView then
+  begin TListView(AControl).Color := THEME_FIELD; TListView(AControl).Font.Color := THEME_TEXT; end
+  else if AControl is TRadioButton then TRadioButton(AControl).Font.Color := THEME_TEXT
+  else if AControl is TCheckBox then TCheckBox(AControl).Font.Color := THEME_TEXT
   else if AControl is TLabel then
   begin
-    { Everything except a label already painted in one of this unit's own
-      colours, which is how a deliberate one - the copy link - keeps what it
-      was given.
-
-      Written the other way round at first, as "only a label still set to
-      clWindowText", and the LCL does not leave them all at that value: the
-      page titles came out black on a dark panel, which is invisible rather
-      than merely wrong. Naming what to keep is safer than trying to name
-      everything to change. }
-    if (TLabel(AControl).Font.Color <> THEME_LINK) and
-      (TLabel(AControl).Font.Color <> THEME_MUTED) then
-      TLabel(AControl).Font.Color := THEME_TEXT;
+    TLabel(AControl).Font.Color := THEME_TEXT;
+    if Name = 'CopyDetailsLabel' then TLabel(AControl).Font.Color := THEME_LINK;
+    if (Name = 'StatusLabel') or (Name = 'ViewerStatusLabel') then TLabel(AControl).Font.Color := $DCD8D4;
   end
   else if AControl is TScrollBox then
-  begin
-    TScrollBox(AControl).Color := THEME_SURFACE;
-    TScrollBox(AControl).ParentColor := False;
-  end
+  begin TScrollBox(AControl).Color := THEME_SURFACE; TScrollBox(AControl).ParentColor := False; end
   else if AControl is TPanel then
   begin
-    { A panel that was already given the chrome colour keeps it: the header
-      and the status strip are meant to be darker than the page. }
-    if TPanel(AControl).Color <> THEME_CHROME then
-      TPanel(AControl).Color := THEME_SURFACE;
+    TPanel(AControl).Color := THEME_SURFACE;
+    if Chrome then TPanel(AControl).Color := THEME_CHROME
+    else if Name = 'PanelVideo' then TPanel(AControl).Color := clBlack
+    else if (Pos('Field', Name) > 0) then TPanel(AControl).Color := THEME_FIELD
+    else if Pos('Section', Name) = 1 then
+    begin
+      if LightTheme then TPanel(AControl).Color := $EEEEEE else TPanel(AControl).Color := $332D29;
+    end;
     TPanel(AControl).Font.Color := THEME_TEXT;
+    if Chrome then TPanel(AControl).Font.Color := $DCD8D4;
     TPanel(AControl).ParentColor := False;
   end
   else if AControl is TCustomForm then
-  begin
-    TCustomForm(AControl).Color := THEME_WINDOW;
-    TCustomForm(AControl).Font.Color := THEME_TEXT;
-  end;
-
+  begin TCustomForm(AControl).Color := THEME_WINDOW; TCustomForm(AControl).Font.Color := THEME_TEXT; end;
   if AControl is TWinControl then
   begin
     Container := TWinControl(AControl);
-    for Index := 0 to Container.ControlCount - 1 do
-      ApplyTheme(Container.Controls[Index]);
+    for I := 0 to Container.ControlCount - 1 do ApplyTheme(Container.Controls[I]);
   end;
+  TControl(AControl).Invalidate;
 end;
-
 initialization
   Classes.RegisterClass(TThemeComboBox);
 end.

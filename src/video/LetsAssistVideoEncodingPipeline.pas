@@ -15,7 +15,7 @@ uses
   LetsAssistVideoProgressiveStartup,
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoFramePreparation,
-  SysUtils;
+  SysUtils, Math;
 
 type
   TVideoPendingBytesFunction = function: QWord of object;
@@ -190,6 +190,7 @@ type
       AMinimumBitrateBitsPerSecond: Cardinal = 0;
       ACooldownMilliseconds: QWord = 20000;
       AProgressiveStartup: Boolean = False);
+    function SetProfileLimits(AMaximum, AMinimum: Cardinal): Cardinal;
     function ObserveStartupFlow(const ATransport: TVideoTransportSendStatistics;
       ACaptured, AEncoded: QWord; AIdle, AHealthy, ABlocked: Boolean;
       ANow, AStart: QWord; out ANewBitrate: Cardinal): Boolean;
@@ -313,6 +314,7 @@ type
     procedure ConsumeFrame(const AFrame: TCaptureFrame);
     procedure CaptureUnavailable;
     procedure ReleaseCaptureFrames;
+    procedure SetProfileFrameRates(AActive, AIdle: Cardinal);
     procedure RequestRefreshFrame;
     procedure RequestQualityRefresh;
     procedure SetExternalCongestionLevel(ALevel: TVideoCongestionLevel);
@@ -414,6 +416,7 @@ type
     FEncoder: IVideoEncoder;
     FFinished: Boolean;
     FFramesPerSecond: Cardinal;
+    FRequestedFramesPerSecond: Cardinal;
     FLock: TRTLCriticalSection;
     FMaximumHeight: Cardinal;
     FMaximumWidth: Cardinal;
@@ -443,6 +446,7 @@ type
     procedure RequestKeyFrame;
     procedure RequestMaximumDimensions(AMaximumWidth,
       AMaximumHeight: Cardinal);
+    procedure RequestProfile(const AProfile: TVideoProfileConfiguration; ABitrate: Cardinal);
     procedure RequestTargetBitrate(ATargetBitrateBitsPerSecond: Cardinal);
     function ReadyForStaticRefresh: Boolean;
     function Statistics: TVideoEncodingStatistics;
@@ -830,6 +834,19 @@ begin
     FReductionCooldownMilliseconds := ACooldownMilliseconds;
 end;
 
+function TVideoBitrateAdaptationController.SetProfileLimits(AMaximum, AMinimum: Cardinal): Cardinal;
+begin
+  if (AMinimum = 0) or (AMaximum < AMinimum) then
+    raise EArgumentOutOfRangeException.Create('Invalid video profile bitrate limits');
+  FMaximumBitrateBitsPerSecond := AMaximum;
+  FMinimumBitrateBitsPerSecond := AMinimum;
+  FCurrentBitrateBitsPerSecond := Min(FCurrentBitrateBitsPerSecond, AMaximum);
+  { Do not force a bandwidth jump when the user raises the quality ceiling. }
+  FMinimumBitrateBitsPerSecond := Min(AMinimum, FCurrentBitrateBitsPerSecond);
+  FStaticBitrateCeiling := 0; FStaticBoostBase := 0; FRecoveryWasStatic := False;
+  FClearSamples := 0; FElevatedSamples := 0; FDropSamples := 0;
+  Result := FCurrentBitrateBitsPerSecond;
+end;
 function TVideoBitrateAdaptationController.ObserveStartupFlow(
   const ATransport: TVideoTransportSendStatistics; ACaptured, AEncoded: QWord;
   AIdle, AHealthy, ABlocked: Boolean; ANow, AStart: QWord;
@@ -1451,6 +1468,18 @@ begin
   end;
 end;
 
+procedure TDesktopChangeVideoFrameSink.SetProfileFrameRates(AActive, AIdle: Cardinal);
+begin
+  if (AActive = 0) or (AIdle = 0) or (AIdle > AActive) then
+    raise EArgumentOutOfRangeException.Create('Invalid video profile frame rates');
+  EnterCriticalSection(FLock);
+  try
+    FActiveFrameIntervalMilliseconds := (1000 + AActive - 1) div AActive;
+    FIdleFrameIntervalMilliseconds := (1000 + AIdle - 1) div AIdle;
+    FCurrentPacingIntervalMilliseconds := FActiveFrameIntervalMilliseconds;
+    FForceNextFrame := True;
+  finally LeaveCriticalSection(FLock); end;
+end;
 procedure TDesktopChangeVideoFrameSink.RequestRefreshFrame;
 begin
   EnterCriticalSection(FLock);
@@ -2024,6 +2053,7 @@ begin
   FConfigurationOutput := AConfigurationOutput;
   FOutput := AOutput;
   FFramesPerSecond := AFramesPerSecond;
+  FRequestedFramesPerSecond := AFramesPerSecond;
   FTargetBitrateBitsPerSecond := ATargetBitrateBitsPerSecond;
   FRequestedTargetBitrateBitsPerSecond := ATargetBitrateBitsPerSecond;
   FMaximumWidth := AMaximumWidth;
@@ -2065,6 +2095,7 @@ var
   RequestedMaximumWidth: Cardinal;
   PacketSink: IEncodedVideoPacketSink;
   RequestedTargetBitrate: Cardinal;
+  RequestedFramesPerSecond: Cardinal;
   WasBitrateReconfiguration: Boolean;
   WasKeyFrameReconfiguration: Boolean;
   WasResolutionReconfiguration: Boolean;
@@ -2075,6 +2106,7 @@ begin
   EncoderFrame := Default(TCaptureFrame);
   EnterCriticalSection(FLock);
   try
+    RequestedFramesPerSecond := FRequestedFramesPerSecond;
     RequestedTargetBitrate := FRequestedTargetBitrateBitsPerSecond;
     RequestedMaximumWidth := FRequestedMaximumWidth;
     RequestedMaximumHeight := FRequestedMaximumHeight;
@@ -2127,7 +2159,8 @@ begin
     end;
     WasResolutionReconfiguration := FConfigured and
       ((RequestedMaximumWidth <> FMaximumWidth) or
-      (RequestedMaximumHeight <> FMaximumHeight));
+      (RequestedMaximumHeight <> FMaximumHeight) or
+      (RequestedFramesPerSecond <> FFramesPerSecond));
     if WasBitrateReconfiguration or WasKeyFrameReconfiguration or
       WasResolutionReconfiguration then
     begin
@@ -2137,6 +2170,7 @@ begin
     FTargetBitrateBitsPerSecond := RequestedTargetBitrate;
     FMaximumWidth := RequestedMaximumWidth;
     FMaximumHeight := RequestedMaximumHeight;
+    FFramesPerSecond := RequestedFramesPerSecond;
     if not FConfigured then
     begin
       if UsesPreparedFrame then
@@ -2293,6 +2327,19 @@ begin
   end;
 end;
 
+procedure TAdaptiveVideoEncodingPipeline.RequestProfile(const AProfile: TVideoProfileConfiguration; ABitrate: Cardinal);
+begin
+  if (AProfile.FramesPerSecond = 0) or (AProfile.MaxWidth = 0) or
+    (AProfile.MaxHeight = 0) or (ABitrate = 0) then
+    raise EArgumentOutOfRangeException.Create('Invalid video profile');
+  EnterCriticalSection(FLock);
+  try
+    FRequestedFramesPerSecond := AProfile.FramesPerSecond;
+    FRequestedMaximumWidth := AProfile.MaxWidth;
+    FRequestedMaximumHeight := AProfile.MaxHeight;
+    FRequestedTargetBitrateBitsPerSecond := ABitrate;
+  finally LeaveCriticalSection(FLock); end;
+end;
 procedure TAdaptiveVideoEncodingPipeline.RequestTargetBitrate(
   ATargetBitrateBitsPerSecond: Cardinal);
 begin

@@ -6,7 +6,7 @@ uses Interfaces, Classes, SysUtils, Types, Forms, Controls, StdCtrls,
   PasswordPromptForm, DiagnosticsForm, LetsAssistListeningPort,
   WindowsNetBirdSettings, GuiLayout, GuiViewerGeometry, RemoteSessionForm, Windows,
   LetsAssistDiagnosticSettings, LetsAssistSettingsStore, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit,
-  LetsAssistSession, FileTransferChecks;
+  LetsAssistSession, FileTransferChecks, LetsAssistTheme;
 
 type
   TDesignAccess = class(TLetsAssistMainForm);
@@ -137,6 +137,24 @@ begin
 
   Main := TGuiMainFixture.Create(nil);
   try
+    Main.ThemeLightLabel.OnClick(Main.ThemeLightLabel);
+    Check(ApplicationThemeIsLight and (Main.HomePanel.Color <> Main.HeaderPanel.Color),
+      'Light theme is missing its two distinct surfaces');
+    Check(Main.LocalIdEdit.Color = THEME_FIELD, 'Light theme missed main input fields');
+    TextLines := TStringList.Create;
+    try
+      ReadSettings(LetsAssistDataDirectory + 'theme-v1.txt', TextLines);
+      Check((TextLines.Count = 1) and (TextLines[0] = '0'), 'Theme selection was not saved');
+      Check(not FileExists(LetsAssistDataDirectory + 'theme-v1.txt'), 'Theme created a legacy TXT file');
+    finally TextLines.Free; end;
+    Main.ThemeSystem.Checked := True;
+    Main.ThemeDark.Checked := True;
+    Check(not ApplicationThemeIsLight, 'Dark theme was not restored');
+    Check((Main.ThemeLightLabel.Font.Color = THEME_TEXT) and
+      (Main.ThemeDarkLabel.Font.Color = THEME_TEXT) and
+      (Main.ThemeSystemLabel.Font.Color = THEME_TEXT), 'Theme radio labels do not use the dark palette');
+    Check(Main.ThemeLight.Parent.Name = 'SectionTheme', 'Theme has no settings section');
+    WriteLn('PASS light/dark/system selection, field palette and JSON persistence.');
     Main.FElevationKnown := True;
     Main.FElevated := False;
     for State := Low(TSessionState) to High(TSessionState) do

@@ -137,7 +137,6 @@ begin
   FFooter.Visible := FMenu.ItemIndex = 1;
   FitChoiceCombo(FMethodCombo);
   FitChoiceCombo(Owner.FindComponent('ComboMonitor') as TComboBox);
-  FitChoiceCombo(Owner.FindComponent('ComboVideoProfile') as TComboBox);
 end;
 
 procedure TLetsAssistSettingsPanel.SavePortClicked(ASender: TObject);

@@ -727,6 +727,50 @@ begin
   finally Logger.Free; Crypto.Free; end;
   WriteLn('PASS wallpaper protocol: capability, authentication, consent, control grant, roles, bounds and late messages.');
 end;
+procedure TestVideoQualityCapability;
+var Crypto: TOpaqueCryptoLibrary; Logger: TNullLogger;
+  R, T: TMockTransport; Receiver, Technician: TSessionController;
+  RO, TO_: TMockSessionObserver; Enabled: Integer;
+  Injector: IRemoteInputInjector;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName); Logger := TNullLogger.Create;
+  try
+    for Enabled := 0 to 1 do begin
+      R := TMockTransport.Create; T := TMockTransport.Create; R.SetPeer(T); T.SetPeer(R);
+      RO := TMockSessionObserver.Create; TO_ := TMockSessionObserver.Create;
+      Injector := TMockInputInjector.Create;
+      Receiver := TSessionController.Create(R, Logger, 'receiver', Crypto, nil, Injector, R);
+      Technician := TSessionController.Create(T, Logger, 'technician', Crypto, nil, nil, T);
+      try
+        Receiver.OnVideoQualityMessage := @RO.SessionLogLinesReceived;
+        if Enabled = 1 then Technician.OnVideoQualityMessage := @TO_.SessionLogLinesReceived;
+        Receiver.TransportDataReceived(EncodeTextMessage(mtVideoQuality, 'balanced'));
+        Check(RO.LogLines = '', 'VideoQuality request admitted before authentication');
+        ConnectPair(Receiver, Technician, R, T, 'a1b2c3d4', 'a1b2c3d4');
+        Check(not Technician.SendVideoQualityMessage('balanced'), 'VideoQuality request admitted before consent');
+        Receiver.GrantConsent;
+        Check(Receiver.VideoQualityNegotiated = (Enabled = 1), 'VideoQuality capability mismatch');
+
+        Check(Technician.SendVideoQualityMessage('balanced') = (Enabled = 1), 'Negotiated video quality request failed');
+        if Enabled = 1 then begin
+          Check(RO.LogLines = 'balanced', 'VideoQuality request not delivered');
+          Check(Receiver.SendVideoQualityMessage('ok:balanced'), 'VideoQuality response failed');
+          Check(TO_.LogLines = 'ok:balanced', 'VideoQuality response not delivered');
+        end;
+        Check(not Receiver.SendVideoQualityMessage('balanced'), 'Receiver sent a video quality request');
+        Check(not Technician.SendVideoQualityMessage('ok:balanced'), 'Assistant forged video quality state');
+        RO.FLogLines := '';
+        Receiver.TransportDataReceived(EncodeTextMessage(mtVideoQuality, StringOfChar('x', 17)));
+        Receiver.TransportDataReceived(EncodeTextMessage(mtVideoQuality, 'invalid'));
+        Check(RO.LogLines = '', 'Invalid video quality payload admitted');
+        Receiver.Disconnect('video quality test');
+        Receiver.TransportDataReceived(EncodeTextMessage(mtVideoQuality, 'balanced'));
+        Check(RO.LogLines = '', 'Late video quality request dispatched');
+      finally Technician.Free; Receiver.Free; RO.Free; TO_.Free; R.Free; T.Free; Injector := nil; end;
+    end;
+  finally Logger.Free; Crypto.Free; end;
+  WriteLn('PASS video quality protocol: capability, authentication, consent, roles, bounds and late messages.');
+end;
 procedure TestDiagnosticLogConsent;
 var Crypto: TOpaqueCryptoLibrary; Logger: TNullLogger;
   Receiver, Technician: TSessionController; R, T: TMockTransport;
@@ -1456,6 +1500,7 @@ begin
     TestDiagnosticLogConsent;
     TestFileCapability;
     TestWallpaperCapability;
+    TestVideoQualityCapability;
     TestAuthenticatedNegotiationAndHeartbeat;
     TestHevcRoleNegotiation;
     TestPrematureHeartbeatsRejected;

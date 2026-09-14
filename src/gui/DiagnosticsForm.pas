@@ -93,6 +93,7 @@ begin Application.RemoveAsyncCalls(Self); inherited Destroy; end;
 constructor TLetsAssistDiagnosticsForm.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
+  ApplyTheme(Self);
   FHost := LogHost;
 end;
 

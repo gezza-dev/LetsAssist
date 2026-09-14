@@ -72,9 +72,9 @@ object RemoteSessionForm: TRemoteSessionForm
       OnMouseWheel = ImageRemoteVideoMouseWheel
     end
     object ToolbarPanel: TPanel
-      Left = 168
+      Left = 103
       Top = 0
-      Width = 624
+      Width = 754
       Height = 44
       BevelOuter = bvNone
       Color = clWhite
@@ -110,6 +110,11 @@ object RemoteSessionForm: TRemoteSessionForm
           ImageIndex = 2
           DropdownMenu = ActionsMenu
         end
+        object ButtonDisplay: TToolButton
+          Caption = 'Display settings ▾'
+          ImageIndex = 4
+          DropdownMenu = DisplayMenu
+        end
         object ButtonClose: TToolButton
           Caption = 'Disconnect'
           ImageIndex = 3
@@ -139,6 +144,28 @@ object RemoteSessionForm: TRemoteSessionForm
       end
     end
   end
+  object DisplayMenu: TPopupMenu
+    object VideoQualityMenu: TMenuItem
+      Caption = 'Video quality'
+      Enabled = False
+      object QualityItem: TMenuItem
+        Caption = 'Quality'
+        RadioItem = True
+        GroupIndex = 1
+        Checked = True
+      end
+      object BalancedItem: TMenuItem
+        Caption = 'Balanced'
+        RadioItem = True
+        GroupIndex = 1
+      end
+      object DataSaverItem: TMenuItem
+        Caption = 'Data saver'
+        RadioItem = True
+        GroupIndex = 1
+      end
+    end
+  end
   object ActionsMenu: TPopupMenu
     object HideWallpaperItem: TMenuItem
       Caption = 'Hide desktop wallpaper'
@@ -156,14 +183,15 @@ object RemoteSessionForm: TRemoteSessionForm
     Scaled = True
     Width = 24
     Bitmap = {
-      4C7A040000001800000018000000D20000000000000078DAED58C111C02008EB
-      18DDA4A374FF49E8DFF3448DC1C3E6919F84562162CCECB283F03EB7D5C0E265
-      F147EC0B83BFCCC5E067E4A87131CEB7752EEC9EB0C37AFD049D8AD04156DE5A
-      0E56DF97DA92491B99FACEBA8FBC3B4F3D2C44CD6E68BD79B31B9AC38B4773F4
-      C4F6FE23A2D96C7E741614BFF8C5CF7D6BAD4414BF20647F17AEA87FEF4DA8FE
-      12549F82EA53F529C873CEC23F9AD3EB6FD4BF61F2B7D6F5FA50B33E5554FCAE
-      FFDFC98F7E5B86FD4135248A1FF569D13D466367F56A66FDA82FCDF0ED5778F7
-      7F9DD33ED194A1E9
+      4C7A050000001800000018000000F00000000000000078DAED99C111C3200C04
+      53463A4929EEBF12E5919F873198E3E488D9C7FD60656349C039225EB1918ECF
+      3B5A72715DFC8C7571F0CFB11C7C478C16CBF17DAFBE8BBB2662B35ADFA14F65
+      F44157DC560C57DD9F7B4BA5DEE8ECEFAEFDA8B7E751C328EBECA6E65BEFECA6
+      C6E8CD57638CCC1D7D47A567BBF9EA59103E7CF8DEBBD64A65F111AA7E2F5C91
+      FFBD3B21F585C84F447E929F08CFB90AFF6ECC5E7DABFE8D937F356ED4879AF5
+      A9B2E63FF5FE4FF2D567ABB03E6A0FC9E2AB3EADBAC6EADCD97E3533FEAE2FED
+      F0ED5778F79CD3F6FE7FF4CFFE24FE337CF8F0F9BFE3F54FAADD7F9DEB815FF5
+      D317B18E807B
     }
   end
 end

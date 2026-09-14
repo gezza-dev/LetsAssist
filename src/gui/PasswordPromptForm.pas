@@ -65,6 +65,7 @@ uses
 constructor TPasswordPromptForm.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
+  ApplyTheme(Self);
   PasswordChanged(nil);
 end;
 

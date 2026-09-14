@@ -1,9 +1,11 @@
 # LetsAssist
 
-The validated reference release is **0.4.6**, including shared file transfer,
+The validated reference release is **0.4.7**, including shared file transfer,
 administrator restart, the compact elevation banner and updated password dialog.
-It also includes the flat remote toolbar and optional desktop wallpaper hiding.
-See the [control actions release notes](docs/control-actions-0.4.6.md).
+It also includes the flat remote toolbar, optional desktop wallpaper hiding,
+live video quality selection, Light/Dark/Follow system themes, redesigned Settings
+and a status indicator combining local peer discovery with rendezvous availability.
+See the [0.4.7 release notes](docs/release-0.4.7.md).
 The maintained Lazarus project is `src/gui/LetsAssist.lpi`. Layouts use standard
 LCL `.lfm` resources, with no custom IDE package required.
 
@@ -14,9 +16,9 @@ file-size columns and numbered copies when names collide. See the
 [file-transfer release notes](docs/file-transfer-0.4.5.md).
 
 The Windows runtime is `artifacts/bin/LetsAssist.exe`, with DLLs beside it and in
-`ffmpeg/`. Distribution files are `artifacts/LetsAssist-0.4.6.zip` (including sources
-and licenses) and `artifacts/LetsAssist-0.4.6-portable.exe` (self-extracting runtime).
-Use **0.4.6 on both peers**: ALPN is version-specific. Build with
+`ffmpeg/`. Distribution files are `artifacts/LetsAssist-0.4.7.zip` (including sources
+and licenses) and `artifacts/LetsAssist-0.4.7-portable.exe` (self-extracting runtime).
+Use **0.4.7 on both peers**: ALPN is version-specific. Build with
 `scripts/package-release.ps1 -ReuseValidatedCodec` when validated codec artifacts
 are available locally. AMD/NVIDIA hardware validation and native Linux/macOS
 builds remain pending.

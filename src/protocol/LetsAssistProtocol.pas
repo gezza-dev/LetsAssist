@@ -51,9 +51,10 @@ const
   LETSASSIST_CAPABILITY_LOG_COMPRESSION: TSessionCapabilities = $2000;
   LETSASSIST_CAPABILITY_FILE_TRANSFER: TSessionCapabilities = $4000;
   LETSASSIST_CAPABILITY_FILE_TRANSFER_V2: TSessionCapabilities = $8000;
+  LETSASSIST_CAPABILITY_VIDEO_QUALITY: TSessionCapabilities = $40000;
   LETSASSIST_CAPABILITY_DESKTOP_WALLPAPER: TSessionCapabilities = $20000;
   LETSASSIST_CAPABILITY_FILE_TRANSFER_SHARED: TSessionCapabilities = $10000;
-  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $3FFFF;
+  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $7FFFF;
 
 type
   { The codec both peers agreed on, expressed independently of the video
@@ -98,7 +99,8 @@ type
     mtLogLines = 25,
     mtVideoSenderActivity = 26,
     mtFileTransfer = 27,
-    mtDesktopWallpaper = 28
+    mtDesktopWallpaper = 28,
+    mtVideoQuality = 29
   );
 
   { Timestamp is in the sender's video clock, never compared with local time.
@@ -857,6 +859,7 @@ begin
       Result := 'VIDEO_SENDER_ACTIVITY';
     mtLogLines:
       Result := 'LOG_LINES';
+    mtVideoQuality: Result := 'VIDEO_QUALITY';
     mtDesktopWallpaper: Result := 'DESKTOP_WALLPAPER';
     mtFileTransfer:
       Result := 'FILE_TRANSFER';
@@ -911,6 +914,8 @@ begin
     AppendCapability('files-shared');
   if (ACapabilities and LETSASSIST_CAPABILITY_DESKTOP_WALLPAPER) <> 0 then
     AppendCapability('desktop-wallpaper');
+  if (ACapabilities and LETSASSIST_CAPABILITY_VIDEO_QUALITY) <> 0 then
+    AppendCapability('video-quality');
   UnknownCapabilities := ACapabilities and not LETSASSIST_KNOWN_CAPABILITIES;
   if UnknownCapabilities <> 0 then
     AppendCapability('unknown=0x' + IntToHex(UnknownCapabilities, 16));

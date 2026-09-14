@@ -35,6 +35,9 @@ type
     ControlToolbar: TToolBar;
     CollapseTabPanel: TPanel;
     ButtonActions: TToolButton;
+    ButtonDisplay: TToolButton;
+    DisplayMenu: TPopupMenu;
+    VideoQualityMenu, QualityItem, BalancedItem, DataSaverItem: TMenuItem;
     ActionsMenu: TPopupMenu;
     SendSasItem: TMenuItem;
     HideWallpaperItem: TMenuItem;
@@ -153,6 +156,7 @@ type
     function RemoteCursorOverlayVisible: Boolean;
     procedure ActivateLocalCursorPresentation;
     procedure SetRemoteCursorState(const AState: TRemoteCursorState);
+    procedure SetVideoQualitySelection(Index: Integer);
     procedure SetControlState(AAvailable, APending, AActive: Boolean);
     procedure SetSessionState(const AText: string; AConnected: Boolean);
     procedure SetVideoImage(AImage: TLazIntfImage; const AStatus: string;
@@ -788,8 +792,9 @@ begin
     Exit;
   { Keep every action accessible when a small viewer needs multiple rows. }
   CellWidth := Max(ControlToolbar.ButtonWidth, ButtonActions.Width);
-  Columns := EnsureRange((PanelVideo.ClientWidth - 4) div Max(1, CellWidth), 1, 4);
-  Rows := (4 + Columns - 1) div Columns;
+  Columns := EnsureRange((PanelVideo.ClientWidth - 4) div Max(1, CellWidth), 1, 5);
+  Rows := (5 + Columns - 1) div Columns;
+  ControlToolbar.DisableAlign;
   ControlToolbar.BeginUpdate;
   try
     { LCL orders wrapped tools by their coordinates. Restore the logical row
@@ -797,11 +802,13 @@ begin
     ButtonFullScreen.SetBounds(0, 0, ControlToolbar.ButtonWidth, ControlToolbar.ButtonHeight);
     ButtonFiles.SetBounds(CellWidth, 0, ControlToolbar.ButtonWidth, ControlToolbar.ButtonHeight);
     ButtonActions.SetBounds(CellWidth * 2, 0, ButtonActions.Width, ControlToolbar.ButtonHeight);
-    ButtonClose.SetBounds(CellWidth * 3, 0, ControlToolbar.ButtonWidth, ControlToolbar.ButtonHeight);
+    ButtonDisplay.SetBounds(CellWidth * 3, 0, ControlToolbar.ButtonWidth, ControlToolbar.ButtonHeight);
+    ButtonClose.SetBounds(CellWidth * 4, 0, ControlToolbar.ButtonWidth, ControlToolbar.ButtonHeight);
     FOverlay.Width := Min(PanelVideo.ClientWidth, Columns * CellWidth + 4);
     FOverlay.Height := Rows * ControlToolbar.ButtonHeight + 2;
   finally
     ControlToolbar.EndUpdate;
+    ControlToolbar.EnableAlign;
   end;
   FOverlay.Left := (PanelVideo.Width - FOverlay.Width) div 2;
   FOverlay.Top := 0;
@@ -1033,6 +1040,12 @@ begin
     SetPreviewCursor(False);
 end;
 
+procedure TRemoteSessionForm.SetVideoQualitySelection(Index: Integer);
+begin
+  QualityItem.Checked := Index = 0;
+  BalancedItem.Checked := Index = 1;
+  DataSaverItem.Checked := Index = 2;
+end;
 procedure TRemoteSessionForm.SetControlState(AAvailable, APending,
   AActive: Boolean);
 begin

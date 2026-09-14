@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 foreach ($testName in @(
     'ProtocolTests',
+    'LanDiscoveryTests',
     'SessionTests',
     'HeartbeatTests',
     'EndpointTests',

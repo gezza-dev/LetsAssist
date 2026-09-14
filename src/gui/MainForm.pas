@@ -65,7 +65,7 @@ uses
   LetsAssistDiagnosticSettings,
   LetsAssistSettingsStore,
   WindowsFaultReport,
-  WindowsLocalAddress,
+  WindowsLocalAddress, WindowsNetworkAvailability,
   WindowsProtectedSecret,
   WindowsWinHttpTransport,
   LetsAssistProtocol,
@@ -127,6 +127,7 @@ type
     uekRemoteCursor,
     uekVideoReceiverFeedback,
     uekVideoSenderActivity,
+    uekVideoQualityMessage,
     uekWallpaperMessage,
     uekFileMessage
   );
@@ -167,7 +168,6 @@ type
   TLetsAssistMainForm = class(TForm, ILogger, ILetsAssistSessionObserver)
     CheckAutoAcceptConsent: TCheckBox;
     ComboMonitor: TComboBox;
-    ComboVideoProfile: TComboBox;
     MemoLog: TMemo;
     TimerUi: TTimer;
     HeaderPanel: TPanel;
@@ -175,11 +175,16 @@ type
     ElevationBanner: TPanel;
     ElevationLabel: TLabel;
     FFiles: TFileTransferForm;
-    SettingsButton: TButton;
+    SettingsButton: TSpeedButton;
+    SettingsIconArea: TPanel;
+    SettingsIconBackground, SettingsDivider: TShape;
     StatusPanel: TPanel;
     StatusLabel: TLabel;
+    ConnectionLed: TShape;
     SettingsPanel: TPanel;
     SettingsMenu: TListBox;
+    ThemeLight, ThemeDark, ThemeSystem: TRadioButton;
+    ThemeLightLabel, ThemeDarkLabel, ThemeSystemLabel: TLabel;
     SettingsContent: TPanel;
     NetworkFooter: TPanel;
     FooterRule: TShape;
@@ -195,7 +200,6 @@ type
     SavePortButton: TButton;
     PortStatus: TLabel;
     MonitorLabel: TLabel;
-    QualityLabel: TLabel;
     AutoAcceptLabel: TLabel;
     NetworkTab: TPage;
     NetworkScroll: TScrollBox;
@@ -235,6 +239,9 @@ type
     ConnectButton: TButton;
 
     procedure GuiShown(Sender: TObject);
+    procedure VideoQualityClicked(Sender: TObject);
+    procedure VideoQualityMessageReceived(const AMessage: UTF8String);
+    procedure ApplyVideoQualityMessage(const AMessage: string);
     procedure WallpaperClicked(Sender: TObject);
     procedure WallpaperMessageReceived(const AMessage: UTF8String);
     procedure ApplyWallpaperMessage(const AMessage: string);
@@ -244,6 +251,10 @@ type
     procedure FilePriority(Foreground:Boolean);
     procedure FileActivity(const AMessage: UTF8String);
     function SendFilePacket(const AMessage: UTF8String): Boolean;
+    procedure SettingsIconPaint(Sender: TObject);
+    procedure SettingsIconEnter(Sender: TObject);
+    procedure SettingsIconLeave(Sender: TObject);
+    procedure SettingsMenuDrawItem(Control: TWinControl; Index: Integer; ARect: TRect; State: TOwnerDrawState);
     procedure GuiResized(Sender: TObject);
     procedure DisconnectAssistantSession(Sender: TObject);
     procedure RemoteSessionDisconnectRequested(ASender: TObject);
@@ -271,6 +282,9 @@ type
   {$ELSE}
   private
   {$ENDIF}
+    FVideoQualityProfile, FRequestedVideoQuality: TVideoQualityProfile;
+    FVideoQualityPending: QWord;
+    FPendingVideoQualityMessages: LongInt;
     FWallpaper: TDesktopWallpaperGuard;
     FWallpaperPending: QWord;
     FWallpaperRestoreRetry: QWord;
@@ -343,7 +357,11 @@ type
     FMyPasswordEdit: TEdit;
     FReceiveTitle: TLabel;
     FRemoteIdEdit: TComboBox;
-    FSettingsButton: TButton;
+    FSettingsButton: TSpeedButton;
+    FSettingsIconHovered: Boolean;
+    FThemePoll: QWord;
+    FThemeMode: Integer;
+    FNetworkAvailability: TNetworkAvailabilityMonitor;
     FShellStatusLabel: TLabel;
     FRemoteCursorAvailable: Boolean;
     FRemoteCursorState: TRemoteCursorState;
@@ -581,6 +599,10 @@ type
     procedure ArrangeSettingsAndDiagnostics;
     procedure ConnectClicked(ASender: TObject);
     procedure CopyBothClicked(ASender: TObject);
+    procedure UpdateConnectionLed;
+    procedure ThemeChanged(Sender: TObject);
+    procedure ThemeCaptionClicked(Sender: TObject);
+    procedure RefreshApplicationTheme;
     procedure SettingsClicked(ASender: TObject);
     procedure RememberRemoteTarget(const Target: string);
     procedure ShowHomePage;
@@ -945,11 +967,7 @@ begin
   except
     on E: Exception do Log(llWarning, 'Using the default listening port: ' + E.Message);
   end;
-  ComboVideoProfile.Items.Clear;
-  ComboVideoProfile.Items.Add(VideoQualityProfileName(vqpQuality));
-  ComboVideoProfile.Items.Add(VideoQualityProfileName(vqpBalanced));
-  ComboVideoProfile.Items.Add(VideoQualityProfileName(vqpDataSaver));
-  ComboVideoProfile.ItemIndex := Ord(vqpQuality);
+  FVideoQualityProfile := vqpQuality;
   PopulateMonitorList;
   { Between building the list and configuring the capture, so that the screen
     chosen last time is the one this run starts on rather than one it changes
@@ -1097,6 +1115,10 @@ begin
     FFiles.OnSendPacket := @SendFilePacket;
     FFiles.OnActivity := @FileActivity;
     FFiles.OnPriority := @FilePriority;
+    FSession.OnVideoQualityMessage := @VideoQualityMessageReceived;
+    FRemoteSessionForm.QualityItem.OnClick := @VideoQualityClicked;
+    FRemoteSessionForm.BalancedItem.OnClick := @VideoQualityClicked;
+    FRemoteSessionForm.DataSaverItem.OnClick := @VideoQualityClicked;
     FSession.OnWallpaperMessage := @WallpaperMessageReceived;
     FRemoteSessionForm.HideWallpaperItem.OnClick := @WallpaperClicked;
     FSession.OnFileMessage := @FileMessageReceived;
@@ -1148,6 +1170,7 @@ begin
       Log(llError, E.Message);
   end;
   BuildMainShell;
+  FNetworkAvailability := TNetworkAvailabilityMonitor.Create;
   Log(llInfo, Format('Main window: %dx%d at %d dpi (%d%% scaling)',
     [ClientWidth, ClientHeight, Screen.PixelsPerInch,
     MulDiv(Screen.PixelsPerInch, 100, 96)]));
@@ -1161,6 +1184,7 @@ end;
 
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
+  FreeAndNil(FNetworkAvailability);
   FBackgroundClosing := True;
   FreeAndNil(FGuiComboLayout);
   Application.RemoveAsyncCalls(Self);
@@ -1190,6 +1214,7 @@ begin
   end;
   if Assigned(FSession) then
     FSession.SetObserver(nil);
+  if Assigned(FSession) then FSession.OnVideoQualityMessage := nil;
   if Assigned(FSession) then FSession.OnWallpaperMessage := nil;
   if Assigned(FSession) then FSession.OnFileMessage := nil;
   FreeAndNil(FFiles);
@@ -1927,19 +1952,8 @@ begin
   end;
 end;
 
-function TLetsAssistMainForm.SelectedVideoProfileConfiguration:
-  TVideoProfileConfiguration;
-var
-  Profile: TVideoQualityProfile;
-begin
-  if (ComboVideoProfile.ItemIndex < Ord(Low(TVideoQualityProfile))) or
-    (ComboVideoProfile.ItemIndex > Ord(High(TVideoQualityProfile))) then
-    Profile := vqpQuality
-  else
-    Profile := TVideoQualityProfile(ComboVideoProfile.ItemIndex);
-  Result := VideoQualityProfileConfiguration(Profile);
-end;
-
+function TLetsAssistMainForm.SelectedVideoProfileConfiguration: TVideoProfileConfiguration;
+begin Result := VideoQualityProfileConfiguration(FVideoQualityProfile); end;
 procedure TLetsAssistMainForm.StartListening(Sender: TObject);
 begin
   FAutomaticListening := True;
@@ -2163,9 +2177,7 @@ begin
     Exit;
   try
     Profile := SelectedVideoProfileConfiguration;
-    ProfileName := ComboVideoProfile.Text;
-    if ProfileName = '' then
-    ProfileName := VideoQualityProfileName(vqpQuality);
+    ProfileName := VideoQualityProfileName(FVideoQualityProfile);
     FSession.StartVideoSend;
     FVideoWireSink := TSessionVideoWireSink.Create(FSession);
     FVideoFramerObject := TVideoPacketFramer.Create(FVideoWireSink);
@@ -2622,6 +2634,82 @@ end;
   arrives on the receive thread, and putting a session's worth of log lines
   through the user interface queue would make the log compete with the thing
   it is describing. }
+function VideoQualityWireName(Profile: TVideoQualityProfile): UTF8String;
+begin
+  case Profile of
+    vqpBalanced: Result := 'balanced';
+    vqpDataSaver: Result := 'data-saver';
+  else Result := 'quality'; end;
+end;
+procedure TLetsAssistMainForm.VideoQualityClicked(Sender: TObject);
+begin
+  if not Assigned(FSession) or (FVideoQualityPending <> 0) then Exit;
+  if Sender = FRemoteSessionForm.BalancedItem then FRequestedVideoQuality := vqpBalanced
+  else if Sender = FRemoteSessionForm.DataSaverItem then FRequestedVideoQuality := vqpDataSaver
+  else FRequestedVideoQuality := vqpQuality;
+  if FRequestedVideoQuality = FVideoQualityProfile then Exit;
+  if FSession.SendVideoQualityMessage(VideoQualityWireName(FRequestedVideoQuality)) then
+  begin
+    FVideoQualityPending := GetTickCount64;
+    FRemoteSessionForm.VideoQualityMenu.Enabled := False;
+  end;
+end;
+procedure TLetsAssistMainForm.VideoQualityMessageReceived(const AMessage: UTF8String);
+var E: TUiEvent;
+begin
+  if InterlockedIncrement(FPendingVideoQualityMessages) > 8 then
+  begin InterlockedDecrement(FPendingVideoQualityMessages); Exit; end;
+  E := TUiEvent.Create; E.EventKind := uekVideoQualityMessage; E.Detail := AMessage;
+  E.FileEpoch := InterlockedCompareExchange(FFileEpoch, 0, 0);
+  FQueue.Enqueue(E);
+end;
+procedure TLetsAssistMainForm.ApplyVideoQualityMessage(const AMessage: string);
+var Profile: TVideoQualityProfile; Configuration: TVideoProfileConfiguration;
+  Bitrate: Cardinal; Resolution: TVideoResolutionAdaptationController;
+begin
+  if not Assigned(FSession) or not FSession.VideoQualityNegotiated then Exit;
+  if FSessionRole = urReceiver then
+  begin
+    if AMessage = 'quality' then Profile := vqpQuality
+    else if AMessage = 'balanced' then Profile := vqpBalanced
+    else if AMessage = 'data-saver' then Profile := vqpDataSaver else Exit;
+    try
+      if not Assigned(FVideoEncodingPipeline) or not Assigned(FVideoBitrateController) or
+        not Assigned(FVideoChangeSink) then raise Exception.Create('Video sender is not ready');
+      Configuration := VideoQualityProfileConfiguration(Profile);
+      Resolution := TVideoResolutionAdaptationController.Create(Configuration.MaxWidth,
+        Configuration.MaxHeight, Configuration.TargetBitrateBitsPerSecond);
+      FVideoResolutionController.Free; FVideoResolutionController := Resolution;
+      Bitrate := FVideoBitrateController.SetProfileLimits(Configuration.TargetBitrateBitsPerSecond,
+        Max(300000, Configuration.TargetBitrateBitsPerSecond div 4));
+      FVideoEncodingPipeline.RequestProfile(Configuration, Bitrate);
+      FVideoChangeSink.SetProfileFrameRates(Configuration.FramesPerSecond, Configuration.IdleFramesPerSecond);
+      FVideoChangeSink.SetTargetBitrateBitsPerSecond(Bitrate);
+      FVideoBackpressureSink.SetTargetBitrateBitsPerSecond(Bitrate);
+      FVideoQualityProfile := Profile;
+      Log(llInfo, Format('Remote video quality %s requested: peak %d FPS, idle %d FPS, ceiling %d bit/s, maximum %dx%d',
+        [VideoQualityProfileName(Profile), Configuration.FramesPerSecond, Configuration.IdleFramesPerSecond,
+        Configuration.TargetBitrateBitsPerSecond, Configuration.MaxWidth, Configuration.MaxHeight]));
+      FSession.SendVideoQualityMessage('ok:' + VideoQualityWireName(Profile));
+    except on E: Exception do
+      begin Log(llWarning, 'Video quality change failed: ' + E.Message); FSession.SendVideoQualityMessage('error'); end;
+    end;
+  end
+  else if (FSessionRole = urAssistant) and (FVideoQualityPending <> 0) then
+  begin
+    if AMessage = 'ok:' + VideoQualityWireName(FRequestedVideoQuality) then
+    begin
+      FVideoQualityProfile := FRequestedVideoQuality;
+      FRemoteSessionForm.SetVideoQualitySelection(Ord(FVideoQualityProfile));
+      FVideoQualityPending := 0;
+    end
+    else if AMessage = 'error' then
+    begin
+      FVideoQualityPending := 0;
+      MessageDlg('The remote computer could not change the video quality.', mtWarning, [mbOK], 0);
+    end;
+  end;
+end;
 procedure TLetsAssistMainForm.WallpaperClicked(Sender: TObject);
 var Command: UTF8String;
 begin
@@ -3056,6 +3144,12 @@ begin
   while Assigned(UiEvent) do
   begin
     case UiEvent.EventKind of
+      uekVideoQualityMessage:
+      begin
+        InterlockedDecrement(FPendingVideoQualityMessages);
+        if UiEvent.FileEpoch = InterlockedCompareExchange(FFileEpoch, 0, 0) then
+          ApplyVideoQualityMessage(UiEvent.Detail);
+      end;
       uekWallpaperMessage:
       begin
         InterlockedDecrement(FPendingWallpaperMessages);
@@ -3079,7 +3173,12 @@ begin
         begin
           if Assigned(FFiles) and (UiEvent.SessionState <> ssReady) then
             FFiles.SetConnection(False, '', '');
-          if UiEvent.SessionState <> ssReady then RestoreWallpaper;
+          if UiEvent.SessionState <> ssReady then
+          begin
+            RestoreWallpaper;
+            FVideoQualityProfile := vqpQuality; FVideoQualityPending := 0;
+            FRemoteSessionForm.SetVideoQualitySelection(Ord(vqpQuality));
+          end;
           PreviousState := FSessionState;
           WasReady := PreviousState = ssReady;
           { A session that has begun to close is the assisted machine's last
@@ -3367,10 +3466,6 @@ begin
     CanSendRemoteInput := FSession.CanSendRemoteInput;
     ControlRequestPending := FSession.IsControlRequestPending;
   end;
-  ComboVideoProfile.Enabled := Available and
-    not Assigned(FVideoCaptureWorker) and
-    (FSessionRole <> urAssistant) and
-    (FSessionState in [ssIdle, ssListening, ssFailed]);
   { Monitor selection is available while listening, but never during capture. }
   ComboMonitor.Enabled := not Assigned(FVideoCaptureWorker) and
     (FSessionState in [ssIdle, ssListening, ssFailed]);
@@ -3554,6 +3649,10 @@ begin
   end;
   if Assigned(FSession) and Assigned(FRemoteSessionForm) then
   begin
+    if (FVideoQualityPending <> 0) and (GetTickCount64 - FVideoQualityPending > 10000) then
+    begin FVideoQualityPending := 0; Log(llWarning, 'Video quality command confirmation timed out'); end;
+    FRemoteSessionForm.VideoQualityMenu.Enabled := FSession.VideoQualityNegotiated and
+      (FSessionRole = urAssistant) and (FVideoQualityPending = 0);
     if (FWallpaperPending <> 0) and (GetTickCount64 - FWallpaperPending > 10000) then
     begin FWallpaperPending := 0; Log(llWarning, 'Wallpaper command confirmation timed out'); end;
     FRemoteSessionForm.HideWallpaperItem.Enabled := FSession.WallpaperNegotiated and
@@ -3592,6 +3691,12 @@ begin
   MaintainAutomaticListening;
   CollectRendezvousIdentity;
   ReportRendezvousPresence;
+  UpdateConnectionLed;
+  if GetTickCount64 >= FThemePoll then
+  begin
+    FThemePoll := GetTickCount64 + 2000;
+    if (FThemeMode = 2) and SetApplicationTheme(2) then RefreshApplicationTheme;
+  end;
   DrainRendezvousPresence;
   MaintainOverlay;
   TickLogArchive;
@@ -4575,6 +4680,7 @@ begin
 end;
 
 procedure TLetsAssistMainForm.BuildMainShell;
+var ThemeSettings: TStringList;
 begin
   Caption := 'LetsAssist ' + LETSASSIST_VERSION;
   try
@@ -4621,6 +4727,28 @@ begin
   end;
   FRemoteIdEdit.ItemIndex := -1;
   FRemoteIdEdit.Text := '';
+  FThemeMode := 1;
+  ThemeSettings := TStringList.Create;
+  try
+    try
+      ReadSettings(LetsAssistDataDirectory + 'theme-v1.txt', ThemeSettings);
+      if ThemeSettings.Count > 0 then FThemeMode := EnsureRange(StrToIntDef(ThemeSettings[0], 1), 0, 2);
+    except FThemeMode := 1; end;
+  finally ThemeSettings.Free; end;
+  ThemeLight.Checked := FThemeMode = 0;
+  ThemeDark.Checked := FThemeMode = 1;
+  ThemeSystem.Checked := FThemeMode = 2;
+  ThemeLightLabel.OnClick := @ThemeCaptionClicked;
+  ThemeDarkLabel.OnClick := @ThemeCaptionClicked;
+  ThemeSystemLabel.OnClick := @ThemeCaptionClicked;
+  ThemeLight.AccessibleName := 'Light';
+  ThemeDark.AccessibleName := 'Dark';
+  ThemeSystem.AccessibleName := 'Follow system';
+  ThemeLight.OnChange := @ThemeChanged;
+  ThemeDark.OnChange := @ThemeChanged;
+  ThemeSystem.OnChange := @ThemeChanged;
+  SetApplicationTheme(FThemeMode);
+  RefreshApplicationTheme;
   ShowHomePage;
   GuiResized(nil);
 end;
@@ -4669,7 +4797,6 @@ begin
     CenterEdit(LocalIdEdit, IdField);
     CenterEdit(LocalPasswordEdit, LocalPasswordField);
     FitChoiceCombo(ComboMonitor);
-    FitChoiceCombo(ComboVideoProfile);
     FitChoiceCombo(MethodCombo);
     FGuiComboLayout.Update;
   finally FGuiUpdating := False; end;
@@ -4682,6 +4809,95 @@ begin
   GuiResized(nil);
 end;
 
+procedure TLetsAssistMainForm.SettingsIconEnter(Sender: TObject);
+begin
+  FSettingsIconHovered := True;
+  SettingsButton.Invalidate;
+end;
+
+procedure TLetsAssistMainForm.SettingsIconLeave(Sender: TObject);
+begin
+  FSettingsIconHovered := False;
+  SettingsButton.Invalidate;
+end;
+
+procedure TLetsAssistMainForm.SettingsIconPaint(Sender: TObject);
+var D, X, Y, Radius, I: Integer;
+begin
+  { Paint after the native speed-button renderer so neither its hover nor
+    pressed state can replace the circular dark surface with a light square. }
+  with SettingsButton.Canvas do
+  begin
+    Brush.Style := bsSolid;
+    Pen.Style := psSolid;
+    Brush.Color := SettingsIconArea.Color;
+    FillRect(SettingsButton.ClientRect);
+    D := Min(SettingsButton.Width, SettingsButton.Height) - 2;
+    X := (SettingsButton.Width - D) div 2;
+    Y := (SettingsButton.Height - D) div 2;
+    Brush.Color := SettingsIconBackground.Brush.Color;
+    if FSettingsIconHovered or SettingsPanel.Visible then Brush.Color := TColor($48423E);
+    Pen.Color := SettingsIconBackground.Pen.Color;
+    Ellipse(X, Y, X + D, Y + D);
+    Radius := Max(1, Round(D / 22));
+    Brush.Color := $DCD8D4;
+    Pen.Color := $DCD8D4;
+    X := SettingsButton.Width div 2;
+    for I := -1 to 1 do
+    begin
+      Y := SettingsButton.Height div 2 + I * (D div 5);
+      Ellipse(X - Radius, Y - Radius, X + Radius + 1, Y + Radius + 1);
+    end;
+  end;
+end;
+procedure TLetsAssistMainForm.SettingsMenuDrawItem(Control: TWinControl;
+  Index: Integer; ARect: TRect; State: TOwnerDrawState);
+var Padding, CaptionHeight: Integer;
+begin
+  with SettingsMenu.Canvas do
+  begin
+    Brush.Color := SettingsMenu.Color;
+    FillRect(ARect);
+    Font.Assign(SettingsMenu.Font);
+    if odSelected in State then Font.Color := THEME_LINK;
+    CaptionHeight := TextHeight('Ag');
+    Padding := CaptionHeight;
+    TextOut(ARect.Left + Padding, ARect.Top + (ARect.Bottom - ARect.Top - CaptionHeight) div 2,
+      SettingsMenu.Items[Index]);
+    if (odFocused in State) and SettingsMenu.Focused then DrawFocusRect(ARect);
+  end;
+end;
+procedure TLetsAssistMainForm.RefreshApplicationTheme;
+var I: Integer;
+begin
+  for I := 0 to Screen.FormCount - 1 do ApplyTheme(Screen.Forms[I]);
+  ApplyTheme(Self);
+  SettingsButton.Invalidate;
+end;
+procedure TLetsAssistMainForm.ThemeCaptionClicked(Sender: TObject);
+var Radio: TRadioButton;
+begin
+  if not (Sender is TLabel) then Exit;
+  Radio := TLabel(Sender).FocusControl as TRadioButton;
+  Radio.Checked := True;
+  if Radio.CanFocus then Radio.SetFocus;
+end;
+procedure TLetsAssistMainForm.ThemeChanged(Sender: TObject);
+var Values: TStringList;
+begin
+  if not (Sender is TRadioButton) or not TRadioButton(Sender).Checked then Exit;
+  if Sender = ThemeLight then FThemeMode := 0
+  else if Sender = ThemeDark then FThemeMode := 1
+  else FThemeMode := 2;
+  Values := TStringList.Create;
+  try
+    Values.Add(IntToStr(FThemeMode));
+    try WriteSettings(LetsAssistDataDirectory + 'theme-v1.txt', Values);
+    except on E: Exception do Log(llWarning, 'Could not save theme: ' + E.Message); end;
+  finally Values.Free; end;
+  SetApplicationTheme(FThemeMode);
+  RefreshApplicationTheme;
+end;
 procedure TLetsAssistMainForm.SettingsClicked(ASender: TObject);
 begin
   if FSettings.Visible then
@@ -4692,7 +4908,8 @@ begin
     { General first: it is where the choices a person makes actually are, and
       the credentials are a thing done once. }
     FSettings.ShowPage(spGeneral);
-    FSettingsButton.Caption := StrBackButton;
+    FSettingsButton.Hint := 'Back to connection';
+    FSettingsButton.Invalidate;
   end;
 end;
 
@@ -4701,7 +4918,8 @@ begin
   FSettings.Visible := False;
   FHomePanel.Visible := True;
   FHomePanel.BringToFront;
-  FSettingsButton.Caption := StrSettingsButton;
+  FSettingsButton.Hint := 'Settings';
+  FSettingsButton.Invalidate;
 end;
 
 procedure TLetsAssistMainForm.ShowDiagnosticsClicked(ASender: TObject);
@@ -4785,6 +5003,35 @@ end;
   anybody produced five minutes of silence in the log and one unchanging line
   on screen. The state is polled rather than pushed because the connection
   lives on its own thread and nothing else about it is allowed to reach in. }
+procedure TLetsAssistMainForm.UpdateConnectionLed;
+var LanReady, RendezvousReady: Boolean; Failure: string; LedColor: TColor;
+begin
+  LanReady := Assigned(FNetworkAvailability) and FNetworkAvailability.Available;
+  RendezvousReady := Assigned(FRendezvousPresence) and
+    (FRendezvousPresence.State(Failure) = rpsAttached);
+  if not LanReady then
+  begin
+    LedColor := TColor($4757D9);
+    ConnectionLed.Hint := 'No reachable LetsAssist peer on the local network; rendezvous unavailable';
+    if RendezvousReady then
+    begin
+      LedColor := TColor($E6AD46);
+      ConnectionLed.Hint := 'No reachable LetsAssist peer on the local network; rendezvous connected';
+    end;
+  end
+  else if RendezvousReady then
+  begin
+    LedColor := TColor($63BD48);
+    ConnectionLed.Hint := 'LetsAssist peer reachable on the local network; rendezvous connected';
+  end
+  else
+  begin
+    LedColor := TColor($329FE5);
+    ConnectionLed.Hint := 'LetsAssist peer reachable on the local network; rendezvous unavailable';
+  end;
+  ConnectionLed.Brush.Color := LedColor;
+  ConnectionLed.Pen.Color := LedColor;
+end;
 procedure TLetsAssistMainForm.ReportRendezvousPresence;
 var
   Failure: string;

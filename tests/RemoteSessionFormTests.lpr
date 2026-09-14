@@ -299,7 +299,8 @@ begin
       'The toolbar is wider than the actions left on it');
     Check((RemoteForm.ButtonFullScreen.Index < RemoteForm.ButtonFiles.Index) and
       (RemoteForm.ButtonFiles.Index < RemoteForm.ButtonActions.Index) and
-      (RemoteForm.ButtonActions.Index < RemoteForm.ButtonClose.Index),
+      (RemoteForm.ButtonActions.Index < RemoteForm.ButtonDisplay.Index) and
+      (RemoteForm.ButtonDisplay.Index + 1 = RemoteForm.ButtonClose.Index),
       'Toolbar actions have the wrong order');
     { A pair, not two buttons that happen to be next to each other. Sized to
       their own captions they came out different lengths, which reads as an
@@ -311,8 +312,15 @@ begin
     Check(RemoteForm.ButtonFullScreen.Height = RemoteForm.ButtonClose.Height,
       'The two toolbar actions are not the same height');
     Check(RemoteForm.ControlToolbar.Flat and RemoteForm.ControlToolbar.List and
-      RemoteForm.ControlToolbar.ShowCaptions and (RemoteForm.ToolbarImages.Count = 4),
+      RemoteForm.ControlToolbar.ShowCaptions and (RemoteForm.ToolbarImages.Count = 5),
       'Flat toolbar captions or icons are missing');
+    Check((RemoteForm.ButtonDisplay.DropdownMenu = RemoteForm.DisplayMenu) and
+      (RemoteForm.VideoQualityMenu.Count = 3), 'Video quality submenu is missing');
+    Check(RemoteForm.QualityItem.Checked, 'Quality must be selected initially');
+    RemoteForm.SetVideoQualitySelection(2);
+    Check(RemoteForm.DataSaverItem.Checked and not RemoteForm.QualityItem.Checked and
+      not RemoteForm.BalancedItem.Checked, 'Video quality selection is not exclusive');
+    RemoteForm.SetVideoQualitySelection(0);
     Check(not RemoteForm.HideWallpaperItem.Checked and not RemoteForm.HideWallpaperItem.AutoCheck,
       'Wallpaper must start off and wait for remote confirmation');
     Check((RemoteForm.ActionsMenu.Items.Count = 2) and
@@ -329,6 +337,14 @@ begin
       (RemoteForm.OverlayToolbar.Left >= 0) and
       (RemoteForm.OverlayToolbar.Left + RemoteForm.OverlayToolbar.Width <= RemoteForm.PanelVideo.Width),
       'A toolbar action is clipped after resizing');
+    RemoteForm.AutoAdjustLayout(lapAutoAdjustForDPI, 96, 288, 0, 0);
+    Application.ProcessMessages;
+    Check((RemoteForm.ButtonDisplay.Top < RemoteForm.ButtonClose.Top) or
+      ((RemoteForm.ButtonDisplay.Top = RemoteForm.ButtonClose.Top) and
+       (RemoteForm.ButtonDisplay.Left < RemoteForm.ButtonClose.Left)),
+      '300% scaling moved Display settings after Disconnect');
+    RemoteForm.AutoAdjustLayout(lapAutoAdjustForDPI, 288, 96, 0, 0);
+    Application.ProcessMessages;
     RemoteForm.OverlayCollapseButton.Click;
     Check(not RemoteForm.OverlayVisible and
       not RemoteForm.OverlayToolbar.Visible and
