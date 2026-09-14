@@ -44,7 +44,7 @@ type
 function NetBirdSettingsPath: string;
 function ListeningPortSettingsPath: string;
 implementation
-uses ComCtrls, LetsAssistSettingsStore;
+uses ComCtrls, LetsAssistSettingsStore, GuiPageScrollBar;
 function NetBirdSettingsPath: string;
 begin
   Result := IncludeTrailingPathDelimiter(
@@ -74,6 +74,9 @@ begin
   FDiagnosticsPage := Component('DiagnosticsScroll') as TScrollBox;
   FGeneralPage := Component('GeneralScroll') as TScrollBox;
   FNetworkPage := Component('NetworkScroll') as TScrollBox;
+  TPageScrollBar.CreateBound(Self, FGeneralPage, Component('GeneralScrollTrack') as TPaintBox);
+  TPageScrollBar.CreateBound(Self, FNetworkPage, Component('NetworkScrollTrack') as TPaintBox);
+  TPageScrollBar.CreateBound(Self, FDiagnosticsPage, Component('DiagnosticsScrollTrack') as TPaintBox);
   FListeningPortEdit := Component('ListeningPortEdit') as TEdit;
   FManagementEdit := Component('ManagementEdit') as TEdit;
   FCredentialEdit := Component('CredentialEdit') as TEdit;

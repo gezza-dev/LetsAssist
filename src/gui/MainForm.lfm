@@ -272,7 +272,16 @@ object LetsAssistMainForm: TLetsAssistMainForm
         Align = alClient
         TabOrder = 0
         object GeneralTab: TPage
+          object GeneralScrollTrack: TPaintBox
+            Align = alRight
+            Width = 21
+            Color = 2762018
+            ParentColor = False
+          end
           object GeneralScroll: TScrollBox
+            AutoScroll = False
+            VertScrollBar.Visible = False
+            TabStop = True
             Left = 0
             Height = 476
             Top = 0
@@ -288,10 +297,23 @@ object LetsAssistMainForm: TLetsAssistMainForm
             ParentBackground = False
             ParentColor = False
             TabOrder = 0
-            object GeneralIntro: TLabel
+            object GeneralContent: TPanel
+              Left = 0
+              Top = 0
+              Width = 500
+              Height = 1
+              Anchors = [akLeft, akTop, akRight]
               AnchorSideLeft.Control = GeneralScroll
-              AnchorSideTop.Control = GeneralScroll
               AnchorSideRight.Control = GeneralScroll
+              AnchorSideRight.Side = asrBottom
+              AutoSize = True
+              BevelOuter = bvNone
+              ParentColor = True
+              ParentBackground = False
+            object GeneralIntro: TLabel
+              AnchorSideLeft.Control = GeneralContent
+              AnchorSideTop.Control = GeneralContent
+              AnchorSideRight.Control = GeneralContent
               AnchorSideRight.Side = asrBottom
               Left = 25
               Height = 21
@@ -305,10 +327,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
               WordWrap = True
             end
             object SectionTheme: TPanel
-              AnchorSideLeft.Control = GeneralScroll
+              AnchorSideLeft.Control = GeneralContent
               AnchorSideTop.Control = GeneralIntro
               AnchorSideTop.Side = asrBottom
-              AnchorSideRight.Control = GeneralScroll
+              AnchorSideRight.Control = GeneralContent
               AnchorSideRight.Side = asrBottom
               Anchors = [akLeft, akTop, akRight]
               BorderSpacing.Left = 18
@@ -416,10 +438,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
               end
               end
             object SectionConnection: TPanel
-              AnchorSideLeft.Control = GeneralScroll
+              AnchorSideLeft.Control = GeneralContent
               AnchorSideTop.Control = SectionTheme
               AnchorSideTop.Side = asrBottom
-              AnchorSideRight.Control = GeneralScroll
+              AnchorSideRight.Control = GeneralContent
               AnchorSideRight.Side = asrBottom
               Anchors = [akLeft, akTop, akRight]
               BorderSpacing.Left = 18
@@ -537,10 +559,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
               end
               end
             object SectionDisplay: TPanel
-              AnchorSideLeft.Control = GeneralScroll
+              AnchorSideLeft.Control = GeneralContent
               AnchorSideTop.Control = SectionConnection
               AnchorSideTop.Side = asrBottom
-              AnchorSideRight.Control = GeneralScroll
+              AnchorSideRight.Control = GeneralContent
               AnchorSideRight.Side = asrBottom
               Anchors = [akLeft, akTop, akRight]
               BorderSpacing.Left = 18
@@ -605,10 +627,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
               end
               end
             object SectionConsent: TPanel
-              AnchorSideLeft.Control = GeneralScroll
+              AnchorSideLeft.Control = GeneralContent
               AnchorSideTop.Control = SectionDisplay
               AnchorSideTop.Side = asrBottom
-              AnchorSideRight.Control = GeneralScroll
+              AnchorSideRight.Control = GeneralContent
               AnchorSideRight.Side = asrBottom
               Anchors = [akLeft, akTop, akRight]
               BorderSpacing.Left = 18
@@ -670,10 +692,20 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 WordWrap = True
               end
               end
+            end
           end
         end
         object NetworkTab: TPage
+          object NetworkScrollTrack: TPaintBox
+            Align = alRight
+            Width = 21
+            Color = 2762018
+            ParentColor = False
+          end
           object NetworkScroll: TScrollBox
+            AutoScroll = False
+            VertScrollBar.Visible = False
+            TabStop = True
             Left = 0
             Height = 445
             Top = 0
@@ -687,10 +719,23 @@ object LetsAssistMainForm: TLetsAssistMainForm
             ParentBackground = False
             ParentColor = False
             TabOrder = 0
-            object NetworkIntro: TLabel
+            object NetworkContent: TPanel
+              Left = 0
+              Top = 0
+              Width = 500
+              Height = 1
+              Anchors = [akLeft, akTop, akRight]
               AnchorSideLeft.Control = NetworkScroll
-              AnchorSideTop.Control = NetworkScroll
               AnchorSideRight.Control = NetworkScroll
+              AnchorSideRight.Side = asrBottom
+              AutoSize = True
+              BevelOuter = bvNone
+              ParentColor = True
+              ParentBackground = False
+            object NetworkIntro: TLabel
+              AnchorSideLeft.Control = NetworkContent
+              AnchorSideTop.Control = NetworkContent
+              AnchorSideRight.Control = NetworkContent
               AnchorSideRight.Side = asrBottom
               Left = 25
               Height = 68
@@ -704,10 +749,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
               WordWrap = True
             end
             object SectionAuthentication: TPanel
-              AnchorSideLeft.Control = NetworkScroll
+              AnchorSideLeft.Control = NetworkContent
               AnchorSideTop.Control = NetworkIntro
               AnchorSideTop.Side = asrBottom
-              AnchorSideRight.Control = NetworkScroll
+              AnchorSideRight.Control = NetworkContent
               AnchorSideRight.Side = asrBottom
               Anchors = [akLeft, akTop, akRight]
               BorderSpacing.Left = 18
@@ -851,10 +896,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
               end
               end
             object SectionServer: TPanel
-              AnchorSideLeft.Control = NetworkScroll
+              AnchorSideLeft.Control = NetworkContent
               AnchorSideTop.Control = SectionAuthentication
               AnchorSideTop.Side = asrBottom
-              AnchorSideRight.Control = NetworkScroll
+              AnchorSideRight.Control = NetworkContent
               AnchorSideRight.Side = asrBottom
               Anchors = [akLeft, akTop, akRight]
               BorderSpacing.Left = 18
@@ -937,10 +982,20 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 end
               end
               end
+            end
           end
         end
         object DiagnosticsTab: TPage
+          object DiagnosticsScrollTrack: TPaintBox
+            Align = alRight
+            Width = 21
+            Color = 2762018
+            ParentColor = False
+          end
           object DiagnosticsScroll: TScrollBox
+            AutoScroll = False
+            VertScrollBar.Visible = False
+            TabStop = True
             Left = 0
             Height = 445
             Top = 0
@@ -954,10 +1009,23 @@ object LetsAssistMainForm: TLetsAssistMainForm
             ParentBackground = False
             ParentColor = False
             TabOrder = 0
-            object DiagnosticsIntro: TLabel
+            object DiagnosticsContent: TPanel
+              Left = 0
+              Top = 0
+              Width = 500
+              Height = 1
+              Anchors = [akLeft, akTop, akRight]
               AnchorSideLeft.Control = DiagnosticsScroll
-              AnchorSideTop.Control = DiagnosticsScroll
               AnchorSideRight.Control = DiagnosticsScroll
+              AnchorSideRight.Side = asrBottom
+              AutoSize = True
+              BevelOuter = bvNone
+              ParentColor = True
+              ParentBackground = False
+            object DiagnosticsIntro: TLabel
+              AnchorSideLeft.Control = DiagnosticsContent
+              AnchorSideTop.Control = DiagnosticsContent
+              AnchorSideRight.Control = DiagnosticsContent
               AnchorSideRight.Side = asrBottom
               Left = 25
               Height = 34
@@ -971,10 +1039,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
               WordWrap = True
             end
             object SectionLogs: TPanel
-              AnchorSideLeft.Control = DiagnosticsScroll
+              AnchorSideLeft.Control = DiagnosticsContent
               AnchorSideTop.Control = DiagnosticsIntro
               AnchorSideTop.Side = asrBottom
-              AnchorSideRight.Control = DiagnosticsScroll
+              AnchorSideRight.Control = DiagnosticsContent
               AnchorSideRight.Side = asrBottom
               Anchors = [akLeft, akTop, akRight]
               BorderSpacing.Left = 18
@@ -1019,10 +1087,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
               end
               end
             object SectionSharing: TPanel
-              AnchorSideLeft.Control = DiagnosticsScroll
+              AnchorSideLeft.Control = DiagnosticsContent
               AnchorSideTop.Control = SectionLogs
               AnchorSideTop.Side = asrBottom
-              AnchorSideRight.Control = DiagnosticsScroll
+              AnchorSideRight.Control = DiagnosticsContent
               AnchorSideRight.Side = asrBottom
               Anchors = [akLeft, akTop, akRight]
               BorderSpacing.Left = 18
@@ -1097,6 +1165,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 WordWrap = True
               end
               end
+            end
           end
         end
       end
@@ -1118,7 +1187,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
     object ColumnDivider: TShape
       Left = 432
       Height = 282
-      Top = 144
+      Top = 103
       Width = 1
       Brush.Color = clSilver
       Pen.Color = clSilver
@@ -1126,7 +1195,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
     object ReceiveTitle: TLabel
       Left = 40
       Height = 36
-      Top = 144
+      Top = 103
       Width = 102
       Caption = 'Get help'
       Font.Color = 14473428
@@ -1139,7 +1208,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       AnchorSideBottom.Control = IdField
       Left = 40
       Height = 21
-      Top = 202
+      Top = 161
       Width = 15
       Anchors = [akLeft, akBottom]
       BorderSpacing.Bottom = 8
@@ -1149,7 +1218,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
     object IdField: TPanel
       Left = 40
       Height = 50
-      Top = 231
+      Top = 190
       Width = 372
       BevelOuter = bvLowered
       ClientHeight = 50
@@ -1188,7 +1257,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       AnchorSideBottom.Control = LocalPasswordField
       Left = 40
       Height = 21
-      Top = 302
+      Top = 261
       Width = 137
       Anchors = [akLeft, akBottom]
       BorderSpacing.Bottom = 8
@@ -1198,7 +1267,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
     object LocalPasswordField: TPanel
       Left = 40
       Height = 50
-      Top = 331
+      Top = 290
       Width = 372
       BevelOuter = bvLowered
       ClientHeight = 50
@@ -1236,7 +1305,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Cursor = crHandPoint
       Left = 40
       Height = 20
-      Top = 401
+      Top = 360
       Width = 149
       Caption = 'Copy ID and password'
       Font.Color = 14723176
@@ -1246,7 +1315,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
     object ConnectTitle: TLabel
       Left = 452
       Height = 36
-      Top = 144
+      Top = 103
       Width = 196
       Caption = 'Provide support'
       Font.Color = 14473428
@@ -1257,7 +1326,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
     object RemoteField: TPanel
       Left = 452
       Height = 50
-      Top = 231
+      Top = 190
       Width = 372
       BevelOuter = bvNone
       ClientHeight = 50
@@ -1287,7 +1356,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
     object ConnectButton: TButton
       Left = 452
       Height = 50
-      Top = 331
+      Top = 290
       Width = 372
       Caption = 'Connect'
       Default = True

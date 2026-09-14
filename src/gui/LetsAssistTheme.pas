@@ -38,7 +38,8 @@ type
 
   What this cannot reach is worth knowing. Windows draws a themed button
   itself and ignores the colour it is given, so buttons keep the shade the
-  system paints them; the same is true of the scroll bars inside a page.
+  system paints them. Settings pages use a separate track with the page color
+  and a thumb rendered by the platform theme.
   Setting a colour they will not honour would only produce a window that is
   dark in some places and pale in others by accident rather than by
   intention. }

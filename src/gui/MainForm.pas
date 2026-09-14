@@ -193,6 +193,9 @@ type
     SettingsPages: TNotebook;
     GeneralTab: TPage;
     GeneralScroll: TScrollBox;
+    GeneralScrollTrack: TPaintBox;
+    NetworkScrollTrack: TPaintBox;
+    DiagnosticsScrollTrack: TPaintBox;
     GeneralIntro: TLabel;
     PortLabel: TLabel;
     ListeningPortEdit: TEdit;

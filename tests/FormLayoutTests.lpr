@@ -27,6 +27,70 @@ end;
 procedure Check(AValue: Boolean; const AMessage: string);
 begin if not AValue then raise Exception.Create(AMessage); end;
 
+procedure TestSettingsScroll(Main: TLetsAssistMainForm);
+var OldHeight, Before, Mode, I, PageWidth: Integer; Handled: Boolean; Key: Word; Shot: Graphics.TBitmap;
+begin
+  OldHeight := Main.ClientHeight;
+  Main.ClientHeight := 360;
+  Main.SettingsButton.Click;
+  Main.SettingsMenu.ItemIndex := 0;
+  Main.SettingsMenu.OnSelectionChange(nil, True);
+  Application.ProcessMessages; Sleep(70); Application.ProcessMessages;
+  Check(Main.GeneralScrollTrack.Visible, 'Settings scroll track missing');
+  Check(not Main.GeneralScroll.VertScrollBar.Visible, 'Native track still visible');
+  Before := Main.ThemeLight.Parent.ClientToScreen(Types.Point(0,0)).Y;
+  Handled := False;
+  Main.GeneralScroll.OnMouseWheel(Main.GeneralScroll, [], -120, Types.Point(0,0), Handled);
+  Check((GetWindowLongPtr(Main.GeneralScroll.Handle, GWL_STYLE) and WS_VSCROLL) = 0,
+    'Native scrollbar reappeared during wheel scrolling');
+  Check(Handled and (Main.GeneralScroll.Controls[0].Top < 0) and
+    (Main.ThemeLight.Parent.ClientToScreen(Types.Point(0,0)).Y < Before), 'Settings wheel did not move content');
+  Key := VK_END;
+  Main.GeneralScroll.OnKeyDown(Main.GeneralScroll, Key, []);
+  Check(Main.GeneralScroll.Controls[0].Top < 0, 'Settings End key failed');
+  Key := VK_HOME;
+  Main.GeneralScroll.OnKeyDown(Main.GeneralScroll, Key, []);
+  Check(Main.GeneralScroll.Controls[0].Top = 0, 'Settings Home key failed');
+  Main.GeneralScrollTrack.OnMouseDown(Main.GeneralScrollTrack, mbLeft, [],
+    Main.GeneralScrollTrack.Width div 2, Main.GeneralScrollTrack.Width + 2);
+  Main.GeneralScrollTrack.OnMouseMove(Main.GeneralScrollTrack, [ssLeft],
+    Main.GeneralScrollTrack.Width div 2, Main.GeneralScrollTrack.Height div 2);
+  Check((GetWindowLongPtr(Main.GeneralScroll.Handle, GWL_STYLE) and WS_VSCROLL) = 0,
+    'Native scrollbar reappeared while dragging');
+  Main.GeneralScrollTrack.OnMouseUp(Main.GeneralScrollTrack, mbLeft, [], 0,0);
+  Check(Main.GeneralScroll.Controls[0].Top < 0, 'Settings thumb drag failed');
+  PageWidth := Main.GeneralScroll.ClientWidth;
+  for I := 0 to 19 do begin
+    Handled := False;
+    Main.GeneralScroll.OnMouseWheel(Main.GeneralScroll, [], 120*(2*(I mod 2)-1), Types.Point(0,0), Handled);
+    Application.ProcessMessages; Sleep(55); Application.ProcessMessages;
+    Check((GetWindowLongPtr(Main.GeneralScroll.Handle, GWL_STYLE) and (WS_VSCROLL or WS_HSCROLL)) = 0,
+      'Native scrollbar returned after scroll/range refresh');
+    Check((Main.GeneralScroll.VertScrollBar.Range = 0) and (Main.GeneralScroll.ClientWidth = PageWidth),
+      'Scrolling allocated a native range or changed page width');
+  end;
+  for Mode := 0 to 1 do begin
+    if Mode = 0 then Main.ThemeLight.Checked := True else Main.ThemeDark.Checked := True;
+    Key := VK_HOME; Main.GeneralScroll.OnKeyDown(Main.GeneralScroll, Key, []);
+    Application.ProcessMessages; Sleep(70); Application.ProcessMessages;
+    Shot := Main.GetFormImage;
+    try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../settings-scroll-'+IntToStr(Mode)+'.bmp');
+    finally Shot.Free; end;
+  end;
+  Main.SettingsButton.Click;
+  Main.ClientHeight := OldHeight;
+  Main.SettingsButton.Click;
+  Main.SettingsMenu.ItemIndex := 2;
+  Main.SettingsMenu.OnSelectionChange(nil, True);
+  Application.ProcessMessages; Sleep(70); Application.ProcessMessages;
+  Check(not Main.DiagnosticsScrollTrack.Visible, 'Unneeded Diagnostics scrollbar remains visible');
+  Main.SettingsMenu.ItemIndex := 0;
+  Main.SettingsMenu.OnSelectionChange(nil, True);
+  Main.SettingsButton.Click;
+  Application.ProcessMessages;
+  WriteLn('PASS Settings page track: wheel, Home/End, thumb drag and live themes.');
+end;
+
 procedure TestViewerSizing;
 const Widths: array[0..5] of Integer = (800, 1366, 1920, 3840, 1920, 3440);
   Heights: array[0..5] of Integer = (560, 728, 1040, 2080, 1040, 1400);
@@ -240,6 +304,7 @@ begin
     E := @Main.CopyBothClicked;
     Check(TMethod(E).Code = TMethod(Main.CopyDetailsLabel.OnClick).Code,
       'Copy does not use the validated handler');
+    TestSettingsScroll(Main);
     Main.SettingsButton.Click;
     Check(Main.SettingsPanel.Visible and not Main.HomePanel.Visible,
       'Settings navigation failed');
