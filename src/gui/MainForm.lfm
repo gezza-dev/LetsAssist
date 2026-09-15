@@ -326,9 +326,143 @@ object LetsAssistMainForm: TLetsAssistMainForm
               Caption = 'Choose what to share and how this computer handles connections.'
               WordWrap = True
             end
-            object SectionTheme: TPanel
+            object SectionConsent: TPanel
               AnchorSideLeft.Control = GeneralContent
               AnchorSideTop.Control = GeneralIntro
+              AnchorSideTop.Side = asrBottom
+              AnchorSideRight.Control = GeneralContent
+              AnchorSideRight.Side = asrBottom
+              Anchors = [akLeft, akTop, akRight]
+              BorderSpacing.Left = 18
+              BorderSpacing.Right = 18
+              BorderSpacing.Top = 18
+              BorderSpacing.Bottom = 18
+              ChildSizing.TopBottomSpacing = 18
+              AutoSize = True
+              BevelOuter = bvNone
+              Color = 3353897
+              ParentColor = False
+              ParentBackground = False
+              Width = 610
+              Height = 160
+              object SectionConsentTitle: TLabel
+                AnchorSideLeft.Control = SectionConsent
+                AnchorSideTop.Control = SectionConsent
+                BorderSpacing.Left = 18
+                BorderSpacing.Top = 16
+                Left = 18
+                Top = 16
+                Caption = 'Connection approval'
+                Font.Style = [fsBold]
+                ParentFont = False
+                Font.Height = -16
+              end
+              object CheckAutoAcceptConsent: TCheckBox
+                AnchorSideLeft.Control = SectionConsent
+                AnchorSideTop.Control = SectionConsentTitle
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = SectionConsent
+                AnchorSideRight.Side = asrBottom
+                Left = 25
+                Height = 20
+                Top = 330
+                Width = 21
+                BorderSpacing.Left = 18
+                BorderSpacing.Top = 35
+                BorderSpacing.Right = 0
+                Checked = True
+                State = cbChecked
+                TabOrder = 3
+              end
+              object AutoAcceptLabel: TLabel
+                AnchorSideLeft.Control = CheckAutoAcceptConsent
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = CheckAutoAcceptConsent
+                AnchorSideRight.Control = SectionConsent
+                AnchorSideRight.Side = asrBottom
+                Left = 54
+                Height = 42
+                Top = 413
+                Width = 537
+                Anchors = [akTop, akLeft, akRight]
+                BorderSpacing.Left = 8
+                BorderSpacing.Right = 18
+                Caption = 'Automatically accept connections and request remote control.'
+                FocusControl = CheckAutoAcceptConsent
+                WordWrap = True
+              end
+              end
+            object SectionDisplay: TPanel
+              AnchorSideLeft.Control = GeneralContent
+              AnchorSideTop.Control = SectionConsent
+              AnchorSideTop.Side = asrBottom
+              AnchorSideRight.Control = GeneralContent
+              AnchorSideRight.Side = asrBottom
+              Anchors = [akLeft, akTop, akRight]
+              BorderSpacing.Left = 18
+              BorderSpacing.Right = 18
+              BorderSpacing.Top = 18
+              BorderSpacing.Bottom = 18
+              ChildSizing.TopBottomSpacing = 18
+              AutoSize = True
+              BevelOuter = bvNone
+              Color = 3353897
+              ParentColor = False
+              ParentBackground = False
+              Width = 610
+              Height = 160
+              object SectionDisplayTitle: TLabel
+                AnchorSideLeft.Control = SectionDisplay
+                AnchorSideTop.Control = SectionDisplay
+                BorderSpacing.Left = 18
+                BorderSpacing.Top = 16
+                Left = 18
+                Top = 16
+                Caption = 'Screen sharing'
+                Font.Style = [fsBold]
+                ParentFont = False
+                Font.Height = -16
+              end
+              object MonitorLabel: TLabel
+                AnchorSideLeft.Control = SectionDisplay
+                AnchorSideTop.Control = SectionDisplayTitle
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = SectionDisplay
+                AnchorSideRight.Side = asrBottom
+                Left = 25
+                Height = 21
+                Top = 230
+                Width = 593
+                Anchors = [akTop, akLeft, akRight]
+                BorderSpacing.Left = 18
+                BorderSpacing.Top = 18
+                BorderSpacing.Right = 18
+                Caption = 'Screen to share'
+              end
+              object ComboMonitor: TComboBox
+                AnchorSideLeft.Control = SectionDisplay
+                AnchorSideTop.Control = MonitorLabel
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = SectionDisplay
+                AnchorSideRight.Side = asrBottom
+                Left = 25
+                Height = 36
+                Top = 259
+                Width = 593
+                Anchors = [akTop, akLeft, akRight]
+                BorderSpacing.Left = 18
+                BorderSpacing.Top = 8
+                BorderSpacing.Right = 18
+                Color = 3353897
+                ItemHeight = 30
+                Style = csOwnerDrawFixed
+                TabOrder = 2
+                Text = 'Screen 1 — 1920 × 1080'
+              end
+              end
+            object SectionTheme: TPanel
+              AnchorSideLeft.Control = GeneralContent
+              AnchorSideTop.Control = SectionDisplay
               AnchorSideTop.Side = asrBottom
               AnchorSideRight.Control = GeneralContent
               AnchorSideRight.Side = asrBottom
@@ -558,140 +692,6 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 WordWrap = True
               end
               end
-            object SectionDisplay: TPanel
-              AnchorSideLeft.Control = GeneralContent
-              AnchorSideTop.Control = SectionConnection
-              AnchorSideTop.Side = asrBottom
-              AnchorSideRight.Control = GeneralContent
-              AnchorSideRight.Side = asrBottom
-              Anchors = [akLeft, akTop, akRight]
-              BorderSpacing.Left = 18
-              BorderSpacing.Right = 18
-              BorderSpacing.Top = 18
-              BorderSpacing.Bottom = 18
-              ChildSizing.TopBottomSpacing = 18
-              AutoSize = True
-              BevelOuter = bvNone
-              Color = 3353897
-              ParentColor = False
-              ParentBackground = False
-              Width = 610
-              Height = 160
-              object SectionDisplayTitle: TLabel
-                AnchorSideLeft.Control = SectionDisplay
-                AnchorSideTop.Control = SectionDisplay
-                BorderSpacing.Left = 18
-                BorderSpacing.Top = 16
-                Left = 18
-                Top = 16
-                Caption = 'Screen sharing'
-                Font.Style = [fsBold]
-                ParentFont = False
-                Font.Height = -16
-              end
-              object MonitorLabel: TLabel
-                AnchorSideLeft.Control = SectionDisplay
-                AnchorSideTop.Control = SectionDisplayTitle
-                AnchorSideTop.Side = asrBottom
-                AnchorSideRight.Control = SectionDisplay
-                AnchorSideRight.Side = asrBottom
-                Left = 25
-                Height = 21
-                Top = 230
-                Width = 593
-                Anchors = [akTop, akLeft, akRight]
-                BorderSpacing.Left = 18
-                BorderSpacing.Top = 18
-                BorderSpacing.Right = 18
-                Caption = 'Screen to share'
-              end
-              object ComboMonitor: TComboBox
-                AnchorSideLeft.Control = SectionDisplay
-                AnchorSideTop.Control = MonitorLabel
-                AnchorSideTop.Side = asrBottom
-                AnchorSideRight.Control = SectionDisplay
-                AnchorSideRight.Side = asrBottom
-                Left = 25
-                Height = 36
-                Top = 259
-                Width = 593
-                Anchors = [akTop, akLeft, akRight]
-                BorderSpacing.Left = 18
-                BorderSpacing.Top = 8
-                BorderSpacing.Right = 18
-                Color = 3353897
-                ItemHeight = 30
-                Style = csOwnerDrawFixed
-                TabOrder = 2
-                Text = 'Screen 1 — 1920 × 1080'
-              end
-              end
-            object SectionConsent: TPanel
-              AnchorSideLeft.Control = GeneralContent
-              AnchorSideTop.Control = SectionDisplay
-              AnchorSideTop.Side = asrBottom
-              AnchorSideRight.Control = GeneralContent
-              AnchorSideRight.Side = asrBottom
-              Anchors = [akLeft, akTop, akRight]
-              BorderSpacing.Left = 18
-              BorderSpacing.Right = 18
-              BorderSpacing.Top = 18
-              BorderSpacing.Bottom = 18
-              ChildSizing.TopBottomSpacing = 18
-              AutoSize = True
-              BevelOuter = bvNone
-              Color = 3353897
-              ParentColor = False
-              ParentBackground = False
-              Width = 610
-              Height = 160
-              object SectionConsentTitle: TLabel
-                AnchorSideLeft.Control = SectionConsent
-                AnchorSideTop.Control = SectionConsent
-                BorderSpacing.Left = 18
-                BorderSpacing.Top = 16
-                Left = 18
-                Top = 16
-                Caption = 'Connection approval'
-                Font.Style = [fsBold]
-                ParentFont = False
-                Font.Height = -16
-              end
-              object CheckAutoAcceptConsent: TCheckBox
-                AnchorSideLeft.Control = SectionConsent
-                AnchorSideTop.Control = SectionConsentTitle
-                AnchorSideTop.Side = asrBottom
-                AnchorSideRight.Control = SectionConsent
-                AnchorSideRight.Side = asrBottom
-                Left = 25
-                Height = 20
-                Top = 330
-                Width = 21
-                BorderSpacing.Left = 18
-                BorderSpacing.Top = 35
-                BorderSpacing.Right = 0
-                Checked = True
-                State = cbChecked
-                TabOrder = 3
-              end
-              object AutoAcceptLabel: TLabel
-                AnchorSideLeft.Control = CheckAutoAcceptConsent
-                AnchorSideLeft.Side = asrBottom
-                AnchorSideTop.Control = CheckAutoAcceptConsent
-                AnchorSideRight.Control = SectionConsent
-                AnchorSideRight.Side = asrBottom
-                Left = 54
-                Height = 42
-                Top = 413
-                Width = 537
-                Anchors = [akTop, akLeft, akRight]
-                BorderSpacing.Left = 8
-                BorderSpacing.Right = 18
-                Caption = 'Automatically accept connections and request remote control.'
-                FocusControl = CheckAutoAcceptConsent
-                WordWrap = True
-              end
-              end
             end
           end
         end
@@ -798,33 +798,54 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 Font.Style = [fsBold]
                 ParentFont = False
               end
-              object MethodCombo: TComboBox
+              object MethodToken: TRadioButton
+                Checked = True
                 AnchorSideLeft.Control = SectionAuthentication
                 AnchorSideTop.Control = MethodLabel
                 AnchorSideTop.Side = asrBottom
-                AnchorSideRight.Control = SectionAuthentication
-                AnchorSideRight.Side = asrBottom
-                Left = 25
-                Height = 32
-                Top = 156
-                Width = 474
-                Anchors = [akTop, akLeft, akRight]
                 BorderSpacing.Left = 18
-                BorderSpacing.Top = 8
-                BorderSpacing.Right = 18
-                Color = 3353897
-                ItemHeight = 30
-                ItemIndex = 0
-                Items.Strings = (
-                'Personal Access Token'
-                'Setup key'
-                )
-                Style = csOwnerDrawFixed
+                BorderSpacing.Top = 12
+                AutoSize = True
+                Caption = ''
+                Width = 24
+                Height = 24
                 TabOrder = 0
+              end
+              object MethodTokenLabel: TLabel
+                AnchorSideLeft.Control = MethodToken
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = MethodToken
+                AnchorSideTop.Side = asrCenter
+                BorderSpacing.Left = 8
+                Caption = 'Personal Access Token'
+                FocusControl = MethodToken
+                Cursor = crHandPoint
+              end
+              object MethodSetupKey: TRadioButton
+                AnchorSideLeft.Control = SectionAuthentication
+                AnchorSideTop.Control = MethodToken
+                AnchorSideTop.Side = asrBottom
+                BorderSpacing.Left = 18
+                BorderSpacing.Top = 12
+                AutoSize = True
+                Caption = ''
+                Width = 24
+                Height = 24
+                TabOrder = 1
+              end
+              object MethodSetupKeyLabel: TLabel
+                AnchorSideLeft.Control = MethodSetupKey
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = MethodSetupKey
+                AnchorSideTop.Side = asrCenter
+                BorderSpacing.Left = 8
+                Caption = 'Setup key'
+                FocusControl = MethodSetupKey
+                Cursor = crHandPoint
               end
               object MethodDescription: TLabel
                 AnchorSideLeft.Control = SectionAuthentication
-                AnchorSideTop.Control = MethodCombo
+                AnchorSideTop.Control = MethodSetupKey
                 AnchorSideTop.Side = asrBottom
                 AnchorSideRight.Control = SectionAuthentication
                 AnchorSideRight.Side = asrBottom
@@ -854,7 +875,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 BorderSpacing.Top = 8
                 BorderSpacing.Right = 18
                 Color = 3353897
-                TabOrder = 1
+                TabOrder = 2
                 BevelOuter = bvLowered
                 ParentBackground = False
                 ParentColor = False
@@ -892,7 +913,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 BorderSpacing.Top = 8
                 BorderSpacing.Right = 18
                 Caption = 'Verify'
-                TabOrder = 2
+                TabOrder = 3
               end
               end
             object SectionServer: TPanel

@@ -14,7 +14,8 @@ type
     FPortStatus, FStatusLabel, FMethodDescription: TLabel;
     FFooter: TPanel;
     FMenu: TListBox;
-    FMethodCombo: TComboBox;
+    FMethodToken, FMethodSetupKey: TRadioButton;
+    FUpdatingMethod: Boolean;
     FSettings: TWindowsNetBirdSettings;
     FOnShowDiagnostics, FOnVerifyToken: TNotifyEvent;
     FSetupKeyValue, FTokenValue: string;
@@ -23,6 +24,7 @@ type
     procedure DiagnosticsClicked(ASender: TObject);
     procedure MenuChanged(ASender: TObject; AUser: Boolean);
     procedure MethodChanged(ASender: TObject);
+    procedure MethodLabelClicked(ASender: TObject);
     procedure CheckCaptionClicked(ASender: TObject);
     procedure StashShownCredential;
     procedure ShowCredential(AValue: TNetBirdCredential);
@@ -85,13 +87,19 @@ begin
   FMethodDescription := Component('MethodDescription') as TLabel;
   FFooter := Component('NetworkFooter') as TPanel;
   FMenu := Component('SettingsMenu') as TListBox;
-  FMethodCombo := Component('MethodCombo') as TComboBox;
+  FMethodToken := Component('MethodToken') as TRadioButton;
+  FMethodSetupKey := Component('MethodSetupKey') as TRadioButton;
+  FMethodToken.AccessibleName := 'Personal Access Token';
+  FMethodSetupKey.AccessibleName := 'Setup key';
+  (Component('MethodTokenLabel') as TLabel).OnClick := @MethodLabelClicked;
+  (Component('MethodSetupKeyLabel') as TLabel).OnClick := @MethodLabelClicked;
   FSettings := TWindowsNetBirdSettings.Create(NetBirdSettingsPath);
   FDiagnosticsButton.OnClick := @DiagnosticsClicked;
   FSavePortButton.OnClick := @SavePortClicked;
   FSaveButton.OnClick := @SaveClicked;
   FVerifyButton.OnClick := @VerifyClicked;
-  FMethodCombo.OnChange := @MethodChanged;
+  FMethodToken.OnChange := @MethodChanged;
+  FMethodSetupKey.OnChange := @MethodChanged;
   FMenu.OnSelectionChange := @MenuChanged;
   with Component('AutoAcceptLabel') as TLabel do
   begin
@@ -114,7 +122,10 @@ begin
     Unbind only while the owner is alive; never dereference dead controls. }
   if Assigned(Owner) and not (csDestroying in Owner.ComponentState) then
   begin
-    if Assigned(FMethodCombo) then FMethodCombo.OnChange := nil;
+    if Assigned(FMethodToken) then FMethodToken.OnChange := nil;
+    if Assigned(FMethodSetupKey) then FMethodSetupKey.OnChange := nil;
+    (Owner.FindComponent('MethodTokenLabel') as TLabel).OnClick := nil;
+    (Owner.FindComponent('MethodSetupKeyLabel') as TLabel).OnClick := nil;
     if Assigned(FMenu) then FMenu.OnSelectionChange := nil;
     if Assigned(FDiagnosticsButton) then FDiagnosticsButton.OnClick := nil;
     if Assigned(FSavePortButton) then FSavePortButton.OnClick := nil;
@@ -138,7 +149,6 @@ begin
   if FMenu.ItemIndex < 0 then Exit;
   (Owner.FindComponent('SettingsPages') as TNotebook).PageIndex := FMenu.ItemIndex;
   FFooter.Visible := FMenu.ItemIndex = 1;
-  FitChoiceCombo(FMethodCombo);
   FitChoiceCombo(Owner.FindComponent('ComboMonitor') as TComboBox);
 end;
 
@@ -180,6 +190,11 @@ end;
 
 procedure TLetsAssistSettingsPanel.ShowCredential(AValue: TNetBirdCredential);
 begin
+  FUpdatingMethod := True;
+  try
+    FMethodToken.Checked := AValue = ncPersonalAccessToken;
+    FMethodSetupKey.Checked := AValue = ncSetupKey;
+  finally FUpdatingMethod := False; end;
   FShownCredential := AValue;
   FVerifyButton.Enabled := AValue = ncPersonalAccessToken;
   case AValue of
@@ -202,11 +217,20 @@ end;
 
 procedure TLetsAssistSettingsPanel.MethodChanged(ASender: TObject);
 begin
+  if FUpdatingMethod or not (ASender is TRadioButton) or not TRadioButton(ASender).Checked then Exit;
   StashShownCredential;
-  if FMethodCombo.ItemIndex = 0 then
+  if FMethodToken.Checked then
     ShowCredential(ncPersonalAccessToken)
   else
     ShowCredential(ncSetupKey);
+end;
+
+procedure TLetsAssistSettingsPanel.MethodLabelClicked(ASender: TObject);
+var Choice: TRadioButton;
+begin
+  Choice := (ASender as TLabel).FocusControl as TRadioButton;
+  Choice.Checked := True;
+  if Choice.CanFocus then Choice.SetFocus;
 end;
 
 
@@ -279,10 +303,6 @@ begin
     FTokenValue := Stored.PersonalAccessToken;
     FSetupKeyValue := Stored.SetupKey;
     FManagementEdit.Text := Stored.ManagementUrl;
-    if Stored.Preferred = ncPersonalAccessToken then
-      FMethodCombo.ItemIndex := 0
-    else
-      FMethodCombo.ItemIndex := 1;
     ShowCredential(Stored.Preferred);
   end;
   FMenu.ItemIndex := Ord(APage);

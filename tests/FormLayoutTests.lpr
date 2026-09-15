@@ -308,6 +308,10 @@ begin
     Main.SettingsButton.Click;
     Check(Main.SettingsPanel.Visible and not Main.HomePanel.Visible,
       'Settings navigation failed');
+    Check((TControl(Main.FindComponent('SectionConsent')).Top < TControl(Main.FindComponent('SectionDisplay')).Top) and
+      (TControl(Main.FindComponent('SectionDisplay')).Top < TControl(Main.FindComponent('SectionTheme')).Top) and
+      (TControl(Main.FindComponent('SectionTheme')).Top < TControl(Main.FindComponent('SectionConnection')).Top),
+      'General sections are not in the requested order');
     Main.ListeningPortEdit.Text := '0';
     Main.SavePortButton.Click;
     Check(not SettingsExist(ListeningPortSettingsPath), 'Invalid port was saved');
@@ -321,14 +325,24 @@ begin
     Main.SettingsMenu.OnSelectionChange(nil, True);
     Application.ProcessMessages;
     Check(Main.SettingsPages.PageIndex = 1, 'Network page did not open');
-    Check(Main.MethodDescription.Top >= Main.MethodCombo.Top + Main.MethodCombo.Height,
+    Check(Main.MethodToken.Checked and not Main.MethodSetupKey.Checked, 'Token is not the default method');
+    Check((Main.MethodTokenLabel.Font.Color = THEME_TEXT) and (Main.MethodSetupKeyLabel.Font.Color = THEME_TEXT),
+      'Authentication radio labels do not follow the theme');
+    Shot := Main.GetFormImage;
+    try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../network-radio.bmp'); finally Shot.Free; end;
+    Check(Main.MethodDescription.Top >= Main.MethodSetupKey.Top + Main.MethodSetupKey.Height,
       'Network explanation overlaps combo');
-    Main.MethodCombo.ItemIndex := 0;
-    Main.MethodCombo.OnChange(nil);
+    Main.MethodTokenLabel.OnClick(Main.MethodTokenLabel);
+
     Main.CredentialEdit.Text := 'fixture-token';
-    Main.MethodCombo.ItemIndex := 1;
-    Main.MethodCombo.OnChange(nil);
+    Main.MethodSetupKeyLabel.OnClick(Main.MethodSetupKeyLabel);
+
     Main.CredentialEdit.Text := 'fixture-key';
+    Main.MethodTokenLabel.OnClick(Main.MethodTokenLabel);
+    Check((Main.CredentialEdit.Text = 'fixture-token') and Main.VerifyButton.Enabled,
+      'Switching back lost the token or Verify state');
+    Main.MethodSetupKeyLabel.OnClick(Main.MethodSetupKeyLabel);
+    Check(Main.CredentialEdit.Text = 'fixture-key', 'Switching back lost the setup key');
     Check(not Main.VerifyButton.Enabled, 'Setup key verification is enabled');
     Main.SaveNetworkButton.Click;
     with TWindowsNetBirdSettings.Create(NetBirdSettingsPath) do
@@ -436,7 +450,7 @@ begin
           'Network status crosses Save left edge');
         Check(Main.NetworkStatus.Top + Main.NetworkStatus.Height <= Main.NetworkFooter.ClientHeight,
           'Network status extends past footer');
-        Check(Main.MethodDescription.Top >= Main.MethodCombo.Top + Main.MethodCombo.Height,
+        Check(Main.MethodDescription.Top >= Main.MethodSetupKey.Top + Main.MethodSetupKey.Height,
           'Scaled authentication explanation overlaps combo');
         Check(Main.ListeningPortField.Width = Main.SavePortButton.Width,
           'Listening port field width differs from Save port');

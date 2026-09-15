@@ -208,7 +208,8 @@ type
     NetworkScroll: TScrollBox;
     NetworkIntro: TLabel;
     MethodLabel: TLabel;
-    MethodCombo: TComboBox;
+    MethodToken, MethodSetupKey: TRadioButton;
+    MethodTokenLabel, MethodSetupKeyLabel: TLabel;
     MethodDescription: TLabel;
     CredentialEdit: TEdit;
     CredentialField: TPanel;
@@ -4812,7 +4813,6 @@ begin
     CenterEdit(LocalIdEdit, IdField);
     CenterEdit(LocalPasswordEdit, LocalPasswordField);
     FitChoiceCombo(ComboMonitor);
-    FitChoiceCombo(MethodCombo);
     FGuiComboLayout.Update;
   finally FGuiUpdating := False; end;
 end;
