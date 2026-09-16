@@ -1,0 +1,180 @@
+unit LetsAssistProxySettings;
+{$mode objfpc}{$H+}
+interface
+uses Classes, SysUtils, LetsAssistProxy;
+type
+ TProxyMode = (pmDirect, pmSystem, pmManual);
+ TProxyType = (ptHttps, ptHttp, ptSocks5);
+ TProxySettings = record Mode: TProxyMode; ProxyType:TProxyType; Host, Port, UserName, Password, PasswordProtected: string; Authenticate, SkipTLSVerify: Boolean;
+   SystemCredentialProxy,SystemUserName,SystemPassword,SystemPasswordProtected:string;
+ end;
+function LoadProxySettings(const Path: string): TProxySettings;
+procedure SaveProxySettings(const Path: string; const Value: TProxySettings);
+function ManualProxyURL(const Host, Port: string; ProxyType:TProxyType=ptHttp): string;
+function SystemProxyURL: string;
+function SelectSystemProxy(AutoDetect: Boolean; const ConfigURL, Proxy, Bypass: string): string;
+procedure InitializeProxySettings(const Path: string);
+implementation
+uses LetsAssistProxyCredentials, LetsAssistSettingsStore {$IFDEF WINDOWS}, Windows{$ENDIF};
+function ManualProxyURL(const Host, Port: string; ProxyType:TProxyType): string;
+begin
+ case ProxyType of ptHttps:Result:='https://';ptHttp:Result:='http://';ptSocks5:Result:='socks5://';end;
+ Result:=Result+Trim(Host)+':'+Trim(Port);
+ ProxyAuthority(Result);
+end;
+function LoadProxySettings(const Path: string): TProxySettings;
+var L: TStringList;
+begin
+ Result:=Default(TProxySettings);Result.Mode:=pmDirect;Result.ProxyType:=ptHttps;Result.Port:='';
+ if not SettingsExist(Path) then Exit;
+ L:=TStringList.Create;
+ try
+  ReadSettings(Path,L);
+  Result.ProxyType:=ptHttp; // Files written before proxy types always meant HTTP.
+  if L.Count=0 then Exit;
+  if L[0]='direct' then Result.Mode:=pmDirect
+  else if L[0]='system' then Result.Mode:=pmSystem
+  else if L[0]='manual' then Result.Mode:=pmManual
+  else raise EConvertError.Create('Unknown proxy mode');
+  if L.Count>1 then Result.Host:=L[1];if L.Count>2 then Result.Port:=L[2];
+  if L.Count>3 then Result.Authenticate:=L[3]='1';
+  if L.Count>4 then Result.UserName:=L[4];
+  if L.Count>5 then Result.PasswordProtected:=L[5];
+  if L.Count>6 then begin
+    if L[6]='https' then Result.ProxyType:=ptHttps
+    else if L[6]='socks5' then Result.ProxyType:=ptSocks5
+    else if L[6]<>'http' then raise EConvertError.Create('Unknown proxy type');
+  end;
+  if L.Count>7 then begin
+    if (L[7]<>'0') and (L[7]<>'1') then raise EConvertError.Create('Invalid proxy certificate verification setting');
+    Result.SkipTLSVerify:=L[7]='0';
+  end;
+  if not Result.Authenticate then begin Result.UserName:='';Result.PasswordProtected:='';end;
+  if L.Count>8 then Result.SystemCredentialProxy:=L[8];
+  if L.Count>9 then Result.SystemUserName:=L[9];
+  if L.Count>10 then Result.SystemPasswordProtected:=L[10];
+  if Result.Mode=pmManual then ManualProxyURL(Result.Host,Result.Port,Result.ProxyType);
+ finally L.Free;end;
+end;
+procedure SaveProxySettings(const Path: string; const Value: TProxySettings);
+const Modes: array[TProxyMode] of string=('direct','system','manual');
+ Types:array[TProxyType] of string=('https','http','socks5');
+var L:TStringList; Blob,UserName,SystemBlob:string;Auth:Boolean;
+begin
+ if Value.Mode=pmManual then ManualProxyURL(Value.Host,Value.Port,Value.ProxyType);
+ if Value.Mode=pmSystem then SystemProxyURL;
+ // Retain the manual configuration independently of the active routing mode.
+ Blob:='';UserName:='';Auth:=(Value.UserName<>'') or (Value.Password<>'');
+ if Auth then begin
+   UserName:=Value.UserName;
+   ValidateProxyCredentials(Value.UserName,Value.Password);
+   if (Value.ProxyType=ptSocks5) and ((Length(Value.UserName)>255) or (Length(Value.Password)>255)) then raise EConvertError.Create('SOCKS5 usernames and passwords cannot exceed 255 bytes.');
+   Blob:=ProtectProxyPassword(Value.Password);
+ end;
+ SystemBlob:='';
+ if (Value.SystemUserName<>'') or (Value.SystemPassword<>'') then begin
+   ValidateProxyCredentials(Value.SystemUserName,Value.SystemPassword);
+   if Value.SystemCredentialProxy='' then raise EConvertError.Create('Detect a system proxy before saving credentials.');
+   ProxyAuthority(Value.SystemCredentialProxy);
+   SystemBlob:=ProtectProxyPassword(Value.SystemPassword);
+ end;
+ L:=TStringList.Create;
+ try L.Add(Modes[Value.Mode]);L.Add(Trim(Value.Host));L.Add(Trim(Value.Port));if Auth then L.Add('1') else L.Add('0');L.Add(UserName);L.Add(Blob);L.Add(Types[Value.ProxyType]);if Value.SkipTLSVerify then L.Add('0') else L.Add('1');
+ L.Add(Value.SystemCredentialProxy);L.Add(Value.SystemUserName);L.Add(SystemBlob);WriteSettings(Path,L);
+ finally L.Free;end;
+end;
+{$IFDEF WINDOWS}
+{$push}{$packrecords c}
+type TUserProxy = record AutoDetect: BOOL; ConfigURL, Proxy, Bypass: PWideChar; end;
+{$pop}
+function WinHttpGetIEProxyConfigForCurrentUser(var Config:TUserProxy):BOOL;stdcall;external 'winhttp.dll';
+{$ENDIF}
+function SelectSystemProxy(AutoDetect: Boolean; const ConfigURL, Proxy, Bypass: string): string;
+var Raw: string;
+begin
+ Result := '';
+ if Trim(ConfigURL)<>'' then Exit('pac+'+ValidatePACURL(ConfigURL));
+ Raw := Trim(Proxy);
+ if Raw = '' then begin
+  if AutoDetect then Result:='wpad+';
+  Exit;
+ end;
+ if (Pos('=',Raw)>0) or (Pos(';',Raw)>0) or (Trim(Bypass)<>'') then
+  raise EConvertError.Create('Windows proxy lists and bypass rules are not supported yet. Select Manual HTTP proxy.');
+ if Copy(Raw,1,7)<>'http://' then Raw:='http://'+Raw;
+ ProxyAuthority(Raw); Result:=Raw;
+ if AutoDetect then Result:='wpad+'+Raw;
+end;
+function SystemProxyURL:string;
+{$IFDEF WINDOWS}
+var C:TUserProxy;
+{$ENDIF}
+begin
+ Result:='';
+ {$IFDEF WINDOWS}
+ FillChar(C,SizeOf(C),0);
+ if not WinHttpGetIEProxyConfigForCurrentUser(C) then begin
+  if GetLastError=ERROR_FILE_NOT_FOUND then Exit;
+  raise EConvertError.Create('Could not read Windows proxy settings');
+ end;
+ try
+  Result:=SelectSystemProxy(C.AutoDetect, UTF8Encode(WideString(C.ConfigURL)),
+    UTF8Encode(WideString(C.Proxy)), UTF8Encode(WideString(C.Bypass)));
+ finally
+  if C.ConfigURL<>nil then GlobalFree(HGLOBAL(C.ConfigURL));
+  if C.Proxy<>nil then GlobalFree(HGLOBAL(C.Proxy));
+  if C.Bypass<>nil then GlobalFree(HGLOBAL(C.Bypass));
+ end;
+ {$ELSE}
+ raise EConvertError.Create('System proxy discovery is not available on this platform yet');
+ {$ENDIF}
+end;
+procedure InitializeProxySettings(const Path:string);
+var S:TProxySettings; URL,PAC:string;
+begin
+ {$IFDEF WINDOWS}
+ SetEnvironmentVariableW('LETSASSIST_PROXY_ERROR','');
+ SetEnvironmentVariableW('LETSASSIST_PROXY_SKIP_TLS_VERIFY','');
+ SetEnvironmentVariableW('LETSASSIST_PROXY_CREDENTIAL_SCOPE','');
+ if SettingsExist(Path) then begin
+ SetEnvironmentVariableW('LETSASSIST_PROXY_USERNAME','');
+ SetEnvironmentVariableW('LETSASSIST_PROXY_PASSWORD_PROTECTED','');end;
+ {$ENDIF}
+ // Legacy launchers apply only until an explicit preference has been saved.
+ if not SettingsExist(Path) and ProxyConfigured then begin
+  if SysUtils.GetEnvironmentVariable('LETSASSIST_PAC_URL')='wpad' then
+   ProxyAuthority(SysUtils.GetEnvironmentVariable('LETSASSIST_HTTP_PROXY'))
+  else if SysUtils.GetEnvironmentVariable('LETSASSIST_PAC_URL')<>'' then ValidatePACURL(SysUtils.GetEnvironmentVariable('LETSASSIST_PAC_URL')) else ProxyAuthority(SysUtils.GetEnvironmentVariable('LETSASSIST_HTTP_PROXY'));Exit;
+ end;
+ S:=LoadProxySettings(Path);URL:='';
+ case S.Mode of pmManual:URL:=ManualProxyURL(S.Host,S.Port,S.ProxyType);pmSystem:URL:=SystemProxyURL;end;
+ if (S.Mode=pmManual) and S.Authenticate then begin
+   S.Password:=UnprotectProxyPassword(S.PasswordProtected);
+   ValidateProxyCredentials(S.UserName,S.Password);
+   {$IFDEF WINDOWS}
+   if not SetEnvironmentVariableW('LETSASSIST_PROXY_USERNAME',PWideChar(UTF8Decode(S.UserName))) then RaiseLastOSError;
+   if not SetEnvironmentVariableW('LETSASSIST_PROXY_PASSWORD_PROTECTED',PWideChar(UTF8Decode(S.PasswordProtected))) then RaiseLastOSError;
+   {$ENDIF}
+ end;
+ if (S.Mode=pmSystem) and (S.SystemUserName<>'') then begin
+   ProxyAuthority(S.SystemCredentialProxy);
+   if S.SystemCredentialProxy='' then raise EConvertError.Create('Missing system proxy credential scope');
+   S.SystemPassword:=UnprotectProxyPassword(S.SystemPasswordProtected);
+   ValidateProxyCredentials(S.SystemUserName,S.SystemPassword);
+   {$IFDEF WINDOWS}
+   SetEnvironmentVariableW('LETSASSIST_PROXY_CREDENTIAL_SCOPE',PWideChar(UTF8Decode(S.SystemCredentialProxy)));
+   SetEnvironmentVariableW('LETSASSIST_PROXY_USERNAME',PWideChar(UTF8Decode(S.SystemUserName)));
+   SetEnvironmentVariableW('LETSASSIST_PROXY_PASSWORD_PROTECTED',PWideChar(UTF8Decode(S.SystemPasswordProtected)));
+   {$ENDIF}
+ end;
+ PAC:='';if Copy(URL,1,4)='pac+' then begin PAC:=Copy(URL,5,MaxInt);URL:='';end;
+ if Copy(URL,1,5)='wpad+' then begin PAC:='wpad';URL:=Copy(URL,6,MaxInt);end;
+ {$IFDEF WINDOWS}
+ if (S.Mode=pmManual) and (S.ProxyType=ptHttps) and S.SkipTLSVerify then
+   if not SetEnvironmentVariableW('LETSASSIST_PROXY_SKIP_TLS_VERIFY','1') then RaiseLastOSError;
+ if not SetEnvironmentVariableW('LETSASSIST_PAC_URL',PWideChar(UTF8Decode(PAC))) then RaiseLastOSError;
+ if not SetEnvironmentVariableW('LETSASSIST_HTTP_PROXY',PWideChar(UTF8Decode(URL))) then RaiseLastOSError;
+ if not SetEnvironmentVariableW('LETSASSIST_PROXY_RESOLVED','1') then RaiseLastOSError;
+ {$ENDIF}
+end;
+end.

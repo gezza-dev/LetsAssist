@@ -1,0 +1,34 @@
+services:
+  tls:
+    image: haproxy@sha256:0666a2c2f41d341084ed2da85392b48cdcd766adfa28231f31305724ed5c6ea5
+    container_name: letsassist-https-test
+    network_mode: host
+    restart: "no"
+    # Read the private PEM mounted from DSM, then use only unprivileged ports.
+    user: "0:0"
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - ./generated:/certs:ro
+    depends_on:
+      - squid
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+  squid:
+    image: ubuntu/squid:6.6-24.04_beta
+    container_name: letsassist-https-backend-test
+    network_mode: host
+    restart: "no"
+    volumes:
+      - ./squid.conf:/etc/squid/squid.conf:ro
+      - ./generated/users:/etc/squid/users:ro
+      - https_squid_logs:/var/log/squid
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+volumes:
+  https_squid_logs:

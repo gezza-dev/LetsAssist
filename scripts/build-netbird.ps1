@@ -22,6 +22,8 @@ if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
 
 New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
 
+& "$PSScriptRoot/prepare-netbird-proxy.ps1"
+
 $library = Join-Path $binaryRoot 'LetsAssistNetBird.dll'
 Push-Location $bridgeRoot
 try {

@@ -1,0 +1,87 @@
+LETSASSIST - LABORATORIO HTTPS SELF-SIGNED SU SYNOLOGY
+
+Ingresso HTTPS: 192.168.178.3:3130, consentito solo al PC192.168.178.54.
+Il progetto contiene HAProxy (TLS) e Squid autenticato su127.0.0.1:3131.
+Non modifica i precedenti progetti Squid, SOCKS5, PAC/WPAD o Windows.
+Il certificato e' valido per l'IP del NAS, self-signed, durata90giorni.
+
+1. PREPARAZIONE SU WINDOWS
+Estrarre lo ZIP; avviare Prepare-Lab.cmd. Non occorrono privilegi admin.
+Viene creata la cartella generated con proxy.pem (certificato+chiave privata),
+proxy.crt (solo certificato) e users (hash della password).
+Conservare la password mostrata. Username: letsassist-lab.
+Le credenziali sono NUOVE: non usare quelle dei precedenti laboratori.
+Un secondo avvio non sovrascrive la cartella generated.
+Non installare proxy.crt tra i certificati attendibili di Windows: in questa
+prova deve rimanere non attendibile. Non condividere proxy.pem con i log.
+
+2. CONTAINER MANAGER
+Creare sul NAS docker/letsassist-https-test. Copiarvi:
+  compose.yaml
+  haproxy.cfg
+  squid.conf
+  generated (cartella completa)
+Container Manager > Progetto > Crea: nome letsassist-https-test, percorso
+della nuova cartella e file Compose esistente. Avviare entrambi i container.
+Non occorre avviare il vecchio Squid3129: questo laboratorio e' autonomo.
+Non aggiungere mappature di porte: entrambi usano la rete host.
+Se il firewall DSM e' attivo, consentire TCP3130 solo da192.168.178.54.
+Non esporre la3131 alla rete e non creare regole sul router.
+In caso di porta occupata o errore nei log, conservare il messaggio prima
+di modificare configurazioni o interrompere altri servizi.
+
+3. CURL - CERTIFICATO NON ATTENDIBILE
+Dal PC assistente eseguire (curl chiede la password del NUOVO laboratorio):
+
+curl.exe --noproxy localhost --proxy https://192.168.178.3:3130 --proxy-user letsassist-lab --connect-timeout 10 --max-time 30 --verbose --output NUL https://example.com/
+
+Atteso: errore di verifica del certificato del proxy. Nessun HTTP200.
+Un errore 'connection refused' non verifica il certificato: il server non
+e' raggiungibile e va controllato prima di continuare.
+
+Ripetere disattivando SOLO la verifica del certificato del proxy:
+
+curl.exe --noproxy localhost --proxy https://192.168.178.3:3130 --proxy-user letsassist-lab --proxy-insecure --connect-timeout 10 --max-time 30 --verbose --output NUL https://example.com/
+
+Attesi: CONNECT200, poi HTTP200 dalla destinazione.
+Non aggiungere -k/--insecure: disabiliterebbe anche la verifica della
+destinazione e non e' necessario per questa prova.
+
+4. LETSASSIST - CHECKBOX
+Usare il nuovo portable proxy-types-preview, che corregge anche il log.
+Assistente > Settings > Proxy > Manual proxy:
+  Proxy type: Https
+  Server address: 192.168.178.3
+  Port: 3130 (digitare il valore)
+  Username: letsassist-lab
+  Password: quella appena generata
+MacBook su hotspot: Direct connection.
+
+A. Verify proxy TLS certificate SELEZIONATA:
+   Save, chiudere e riavviare LetsAssist.
+   Atteso: rendezvous/collegamento rifiutato a causa del certificato.
+B. Stessa checkbox NON SELEZIONATA:
+   Save, chiudere e riavviare LetsAssist.
+   Atteso: rendezvous raggiungibile e collegamento riuscito.
+   Fare trascinamento, pausa e almeno due disconnessioni/riconnessioni.
+C. Riselezionare la checkbox, Save e riavviare:
+   Atteso: collegamento nuovamente rifiutato. Dimostra che il controllo
+   viene ripristinato e non resta disattivato dopo il primo successo.
+D. Facoltativo: con checkbox non selezionata, password errata -> rifiuto
+   autenticazione; arresto progetto -> connessione fallita, nessun bypass.
+
+Il log iniziale deve riportare explicit HTTPS proxy e lo stato enabled /
+disabled by user della verifica del proxy. La verifica TLS delle destinazioni
+resta attiva. Il LED rosso non dimostra un'assenza generale di Internet.
+Abilitare l'invio diagnostico sull'assistito e annotare gli orari delle prove.
+Non attivare le vecchie regole Proxy-Strict: non comprendono la porta3130.
+
+5. RIPRISTINO
+Ripristinare in LetsAssist la precedente configurazione e Save/riavviare.
+Arrestare il progetto letsassist-https-test; i vecchi laboratori restano
+indipendenti. Se eliminato, rimuovere anche generated dal NAS e dal PC.
+Non sono stati installati certificati, servizi o impostazioni di sistema.
+
+Le prove automatiche del certificato/helper e dell'isolamento TLS di
+LetsAssist sono state eseguite localmente. L'avvio dei container sul NAS
+e le sessioni reali di questo laboratorio restano da verificare.

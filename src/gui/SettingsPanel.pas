@@ -2,9 +2,15 @@ unit SettingsPanel;
 {$mode objfpc}{$H+}
 interface
 uses Classes, Controls, ExtCtrls, Forms, Graphics, StdCtrls, SysUtils,
-  LetsAssistStrings, LetsAssistListeningPort, WindowsNetBirdSettings, GuiLayout;
+  LetsAssistStrings, LetsAssistListeningPort, WindowsNetBirdSettings, GuiLayout, LetsAssistProxySettings;
 type
-  TSettingsPage = (spGeneral, spNetwork, spDiagnostics);
+  TSystemProxyDetection=class(TThread)
+  protected
+    procedure Execute;override;
+  public
+    ProxyURL,Failure:string;
+  end;
+  TSettingsPage = (spGeneral, spNetwork, spProxy, spDiagnostics);
   TLetsAssistSettingsPanel = class(TComponent)
   private
     FView: TPanel;
@@ -16,8 +22,26 @@ type
     FMenu: TListBox;
     FMethodToken, FMethodSetupKey: TRadioButton;
     FUpdatingMethod: Boolean;
+    FProxyDirect, FProxySystem, FProxyManual: TRadioButton;
+    FProxyHost, FProxyPort, FProxyUser, FProxyPassword: TEdit;
+    FProxyType: TComboBox;
+    FProxyVerifyCertificate:TCheckBox;
+    FProxyStatus: TLabel;
+    FProxyDraft:TProxySettings;
+    FShownSystem,FShownDirect,FUpdatingProxy,FSystemDetected:Boolean;
+    FDetectedProxy:string;
+    FDetection:TSystemProxyDetection;
+    FDetectionTimer:TTimer;
+    procedure StashProxy;
+    procedure DisplayProxy;
+    procedure DetectProxy;
+    procedure DetectionTick(Sender:TObject);
+    procedure ProxyChanged(Sender: TObject);
+    procedure ProxyLabelClicked(Sender: TObject);
+    procedure SaveProxyClicked(Sender: TObject);
+  private
     FSettings: TWindowsNetBirdSettings;
-    FOnShowDiagnostics, FOnVerifyToken: TNotifyEvent;
+    FOnShowDiagnostics, FOnVerifyToken, FOnProxySaving, FOnProxySaved: TNotifyEvent;
     FSetupKeyValue, FTokenValue: string;
     FShownCredential: TNetBirdCredential;
     procedure SavePortClicked(ASender: TObject);
@@ -40,13 +64,27 @@ type
     function CurrentSettings: TNetBirdSettings;
     procedure ReportStatus(const AText: string);
     property Visible: Boolean read GetVisible write SetVisible;
+    property OnProxySaving:TNotifyEvent read FOnProxySaving write FOnProxySaving;
+    property OnProxySaved:TNotifyEvent read FOnProxySaved write FOnProxySaved;
     property OnShowDiagnostics: TNotifyEvent read FOnShowDiagnostics write FOnShowDiagnostics;
     property OnVerifyToken: TNotifyEvent read FOnVerifyToken write FOnVerifyToken;
   end;
 function NetBirdSettingsPath: string;
 function ListeningPortSettingsPath: string;
+{$IFDEF LETSASSIST_TEST_ACCESS}
+var SystemProxyDetectionTestEnabled:Boolean;SystemProxyDetectionTestURL:string;
+{$ENDIF}
 implementation
-uses ComCtrls, LetsAssistSettingsStore, GuiPageScrollBar;
+uses LetsAssistProxyCredentials, ComCtrls, LetsAssistSettingsStore, GuiPageScrollBar,
+  WindowsPACResolver, LetsAssistProxy, LetsAssistRendezvousIdentity;
+procedure TSystemProxyDetection.Execute;
+begin
+ {$IFDEF LETSASSIST_TEST_ACCESS}
+ if SystemProxyDetectionTestEnabled then begin ProxyURL:=SystemProxyDetectionTestURL;Exit;end;
+ {$ENDIF}
+ try ProxyURL:=DetectSystemProxy(LETSASSIST_RENDEZVOUS_URL);
+ except on E:Exception do Failure:=E.Message;end;
+end;
 function NetBirdSettingsPath: string;
 begin
   Result := IncludeTrailingPathDelimiter(
@@ -61,6 +99,7 @@ end;
 
 
 constructor TLetsAssistSettingsPanel.CreateBound(AOwner: TComponent; AView: TPanel);
+var ProxySettings: TProxySettings;
   function Component(const AName: string): TComponent;
   begin
     Result := AOwner.FindComponent(AName);
@@ -76,6 +115,61 @@ begin
   FDiagnosticsPage := Component('DiagnosticsScroll') as TScrollBox;
   FGeneralPage := Component('GeneralScroll') as TScrollBox;
   FNetworkPage := Component('NetworkScroll') as TScrollBox;
+  TPageScrollBar.CreateBound(Self, Component('ProxyScroll') as TScrollBox, Component('ProxyScrollTrack') as TPaintBox);
+  FProxyDirect := Component('ProxyDirect') as TRadioButton;
+  FProxySystem := Component('ProxySystem') as TRadioButton;
+  FProxyManual := Component('ProxyManual') as TRadioButton;
+  FProxyHost := Component('ProxyHost') as TEdit;
+  FProxyPort := Component('ProxyPort') as TEdit;
+  FProxyStatus := Component('ProxyStatus') as TLabel;
+  FProxyUser:=Component('ProxyUser') as TEdit;
+  FProxyPassword:=Component('ProxyPassword') as TEdit;
+  FProxyType:=Component('ProxyType') as TComboBox;
+  FProxyVerifyCertificate:=Component('ProxyVerifyCertificate') as TCheckBox;
+  with Component('ProxyVerifyCertificateLabel') as TLabel do begin
+    OnClick:=@CheckCaptionClicked; Tag:=PtrInt(FProxyVerifyCertificate);
+  end;
+  FProxyDirect.Checked := True;
+  ProxySettings:=Default(TProxySettings);ProxySettings.ProxyType:=ptHttps;
+  try
+    ProxySettings := LoadProxySettings(ExtractFilePath(NetBirdSettingsPath) + 'proxy-v1.txt');
+    FProxyHost.Text := ProxySettings.Host; FProxyPort.Text := ProxySettings.Port;
+    FProxyDirect.Checked := ProxySettings.Mode = pmDirect;
+    FProxySystem.Checked := ProxySettings.Mode = pmSystem;
+    FProxyManual.Checked := ProxySettings.Mode = pmManual;
+    FProxyUser.Text:=ProxySettings.UserName;
+    FProxyVerifyCertificate.Checked:=not ProxySettings.SkipTLSVerify;
+    case ProxySettings.ProxyType of
+      ptHttp: FProxyType.ItemIndex:=0;
+      ptHttps: FProxyType.ItemIndex:=1;
+      ptSocks5: FProxyType.ItemIndex:=2;
+    end;
+    if ProxySettings.Authenticate then FProxyPassword.Text:=UnprotectProxyPassword(ProxySettings.PasswordProtected);
+    if not SettingsExist(ExtractFilePath(NetBirdSettingsPath) + 'proxy-v1.txt') and
+      (GetEnvironmentVariable('LETSASSIST_HTTP_PROXY') <> '') then
+      FProxyStatus.Caption := 'A launcher is configuring the proxy for this run. Save your preference here to replace it immediately.';
+  except on E: Exception do FProxyStatus.Caption := 'Could not load proxy settings: ' + E.Message; end;
+  FProxyDraft:=ProxySettings;
+  FProxyDraft.Password:=FProxyPassword.Text;
+  try FProxyDraft.SystemPassword:=UnprotectProxyPassword(FProxyDraft.SystemPasswordProtected);
+  except on E:Exception do FProxyStatus.Caption:=E.Message;end;
+  FShownSystem:=FProxySystem.Checked;
+  FShownDirect:=FProxyDirect.Checked;
+  FDetectionTimer:=TTimer.Create(Self);FDetectionTimer.Enabled:=False;
+  FDetectionTimer.Interval:=200;FDetectionTimer.OnTimer:=@DetectionTick;
+  FProxyDirect.OnChange := @ProxyChanged;
+  FProxySystem.OnChange := @ProxyChanged;
+  FProxyManual.OnChange := @ProxyChanged;
+  FProxyType.OnChange := @ProxyChanged;
+  (Component('ProxyDirectLabel') as TLabel).OnClick := @ProxyLabelClicked;
+  (Component('ProxySystemLabel') as TLabel).OnClick := @ProxyLabelClicked;
+  (Component('ProxyManualLabel') as TLabel).OnClick := @ProxyLabelClicked;
+  FProxyDirect.AccessibleName := 'Direct connection';
+  FProxySystem.AccessibleName := 'Use system proxy';
+  FProxyManual.AccessibleName := 'Manual proxy';
+  (Component('SaveProxyButton') as TButton).OnClick := @SaveProxyClicked;
+  DisplayProxy;ProxyChanged(nil);
+  if FShownSystem then begin DisplayProxy;DetectProxy;end;
   TPageScrollBar.CreateBound(Self, FGeneralPage, Component('GeneralScrollTrack') as TPaintBox);
   TPageScrollBar.CreateBound(Self, FNetworkPage, Component('NetworkScrollTrack') as TPaintBox);
   TPageScrollBar.CreateBound(Self, FDiagnosticsPage, Component('DiagnosticsScrollTrack') as TPaintBox);
@@ -118,6 +212,8 @@ end;
 
 destructor TLetsAssistSettingsPanel.Destroy;
 begin
+  if Assigned(FDetectionTimer) then FDetectionTimer.Enabled:=False;
+  if Assigned(FDetection) then begin FDetection.WaitFor;FreeAndNil(FDetection);end;
   { A form can destroy its visual children before its owned components.
     Unbind only while the owner is alive; never dereference dead controls. }
   if Assigned(Owner) and not (csDestroying in Owner.ComponentState) then
@@ -140,6 +236,107 @@ end;
 
 function TLetsAssistSettingsPanel.GetVisible: Boolean;
 begin Result := FView.Visible; end;
+procedure TLetsAssistSettingsPanel.ProxyChanged(Sender: TObject);
+begin
+ if FUpdatingProxy then Exit;
+ // Radio controls may report the unchecked half of a selection transition.
+ if not (FProxyDirect.Checked or FProxySystem.Checked or FProxyManual.Checked) then Exit;
+ if (FShownSystem<>FProxySystem.Checked) or (FShownDirect<>FProxyDirect.Checked) then begin
+   StashProxy;FShownSystem:=FProxySystem.Checked;FShownDirect:=FProxyDirect.Checked;DisplayProxy;
+   if FShownSystem then DetectProxy;
+ end;
+ case FProxyType.ItemIndex of
+  0: FProxyPort.TextHint:='80';
+  1: FProxyPort.TextHint:='443';
+  2: FProxyPort.TextHint:='1080';
+ end;
+ FProxyHost.Enabled:=not FProxyDirect.Checked; FProxyPort.Enabled:=FProxyHost.Enabled;
+ FProxyHost.ReadOnly:=not FProxyManual.Checked;FProxyPort.ReadOnly:=not FProxyManual.Checked;
+ FProxyType.Enabled:=FProxyManual.Checked;
+ FProxyUser.Enabled:=FProxyManual.Checked or (FShownSystem and FSystemDetected and (FDetectedProxy<>''));
+ FProxyPassword.Enabled:=FProxyUser.Enabled;
+ FProxyVerifyCertificate.Enabled:=FProxyManual.Checked and (FProxyType.ItemIndex=1);
+ (Owner.FindComponent('ProxyVerifyCertificateLabel') as TLabel).Enabled:=FProxyVerifyCertificate.Enabled;
+end;
+procedure TLetsAssistSettingsPanel.StashProxy;
+begin
+ if FShownDirect then Exit; // Empty Direct controls are presentation, not saved settings.
+ if FShownSystem then begin
+   if FSystemDetected and (FDetectedProxy<>'') then begin
+     FProxyDraft.SystemCredentialProxy:=FDetectedProxy;
+     FProxyDraft.SystemUserName:=Trim(FProxyUser.Text);FProxyDraft.SystemPassword:=FProxyPassword.Text;
+   end;
+ end else begin
+   FProxyDraft.Host:=Trim(FProxyHost.Text);FProxyDraft.Port:=Trim(FProxyPort.Text);
+   case FProxyType.ItemIndex of 0:FProxyDraft.ProxyType:=ptHttp;1:FProxyDraft.ProxyType:=ptHttps;2:FProxyDraft.ProxyType:=ptSocks5;end;
+   FProxyDraft.UserName:=Trim(FProxyUser.Text);FProxyDraft.Password:=FProxyPassword.Text;
+   FProxyDraft.SkipTLSVerify:=not FProxyVerifyCertificate.Checked;
+ end;
+end;
+procedure TLetsAssistSettingsPanel.DisplayProxy;
+var Authority:string;P:Integer;
+begin
+ FUpdatingProxy:=True;
+ try
+ if FShownDirect then begin
+   FProxyType.ItemIndex:=0;
+   FProxyHost.Text:='';FProxyPort.Text:='';FProxyUser.Text:='';FProxyPassword.Text:='';
+   FProxyVerifyCertificate.Checked:=True;
+ end else if FShownSystem then begin
+   FProxyType.ItemIndex:=0;FProxyHost.Text:='';FProxyPort.Text:='';FProxyUser.Text:='';FProxyPassword.Text:='';
+   FProxyVerifyCertificate.Checked:=True;
+   if FSystemDetected and (FDetectedProxy<>'') then begin
+     Authority:=ProxyAuthority(FDetectedProxy);P:=LastDelimiter(':',Authority);
+     FProxyHost.Text:=Copy(Authority,1,P-1);FProxyPort.Text:=Copy(Authority,P+1,MaxInt);
+     if SameText(FDetectedProxy,FProxyDraft.SystemCredentialProxy) then begin
+       FProxyUser.Text:=FProxyDraft.SystemUserName;FProxyPassword.Text:=FProxyDraft.SystemPassword;
+     end;
+   end;
+ end else begin
+   FProxyHost.Text:=FProxyDraft.Host;FProxyPort.Text:=FProxyDraft.Port;
+   case FProxyDraft.ProxyType of ptHttp:FProxyType.ItemIndex:=0;ptHttps:FProxyType.ItemIndex:=1;ptSocks5:FProxyType.ItemIndex:=2;end;
+   FProxyUser.Text:=FProxyDraft.UserName;FProxyPassword.Text:=FProxyDraft.Password;
+   FProxyVerifyCertificate.Checked:=not FProxyDraft.SkipTLSVerify;
+ end;
+ finally FUpdatingProxy:=False;end;
+end;
+procedure TLetsAssistSettingsPanel.DetectProxy;
+begin
+ if Assigned(FDetection) then Exit;
+ StashProxy;FSystemDetected:=False;FDetectedProxy:='';DisplayProxy;
+ FProxyStatus.Caption:='Detecting system proxy for the rendezvous...';
+ FDetection:=TSystemProxyDetection.Create(True);FDetection.FreeOnTerminate:=False;FDetection.Start;
+ FDetectionTimer.Enabled:=True;ProxyChanged(nil);
+end;
+procedure TLetsAssistSettingsPanel.DetectionTick(Sender:TObject);
+begin
+ if not Assigned(FDetection) or not FDetection.Finished then Exit;
+ FDetectionTimer.Enabled:=False;
+ if FShownSystem then begin
+   FSystemDetected:=FDetection.Failure='';FDetectedProxy:=FDetection.ProxyURL;
+   if not FSystemDetected then FProxyStatus.Caption:='System proxy detection failed: '+FDetection.Failure
+   else if FDetectedProxy='' then FProxyStatus.Caption:='Rendezvous: Direct connection. PAC may select a proxy for other destinations.'
+   else FProxyStatus.Caption:='Proxy shown for the rendezvous. Credentials apply only to this proxy address and port.';
+   DisplayProxy;ProxyChanged(nil);
+ end;
+ FreeAndNil(FDetection);
+end;
+procedure TLetsAssistSettingsPanel.ProxyLabelClicked(Sender: TObject);
+begin ((Sender as TLabel).FocusControl as TRadioButton).Checked := True; end;
+procedure TLetsAssistSettingsPanel.SaveProxyClicked(Sender: TObject);
+var S: TProxySettings;
+begin
+  StashProxy;S:=FProxyDraft; S.Mode := pmDirect;
+  if FProxySystem.Checked then S.Mode := pmSystem;
+  if FProxyManual.Checked then S.Mode := pmManual;
+  try
+    if FShownSystem and Assigned(FDetection) then raise EConvertError.Create('Wait for system proxy detection to finish.');
+    if Assigned(FOnProxySaving) then FOnProxySaving(Self);
+    SaveProxySettings(ExtractFilePath(NetBirdSettingsPath) + 'proxy-v1.txt', S);
+    FProxyStatus.Caption := 'Proxy settings saved. Applying changes...';
+    if Assigned(FOnProxySaved) then FOnProxySaved(Self);
+  except on E: Exception do FProxyStatus.Caption := 'Proxy settings were not saved: ' + E.Message; end;
+end;
 procedure TLetsAssistSettingsPanel.SetVisible(AValue: Boolean);
 begin FView.Visible := AValue; end;
 procedure TLetsAssistSettingsPanel.BringToFront;
@@ -149,7 +346,10 @@ begin
   if FMenu.ItemIndex < 0 then Exit;
   (Owner.FindComponent('SettingsPages') as TNotebook).PageIndex := FMenu.ItemIndex;
   FFooter.Visible := FMenu.ItemIndex = 1;
+  (Owner.FindComponent('ProxyFooter') as TPanel).Visible := FMenu.ItemIndex = 2;
   FitChoiceCombo(Owner.FindComponent('ComboMonitor') as TComboBox);
+  FitChoiceCombo(FProxyType);
+  if (FMenu.ItemIndex=2) and FShownSystem then DetectProxy;
 end;
 
 procedure TLetsAssistSettingsPanel.SavePortClicked(ASender: TObject);

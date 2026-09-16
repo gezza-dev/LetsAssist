@@ -1,0 +1,11 @@
+Image: serjs/go-socks5-proxy
+Pinned Linux amd64 digest:
+sha256:847fa485f52f4d99668584b620a89acebfe86bc6f2ac1acb6f4dc6b6cb8cbcd0
+Registry metadata inspected 2026-09-16; image creation2025-10-09.
+Source revision: 3c8d31b9e9f67b9ecee2b7ad6868ecd44e6b4eeb
+https://github.com/serjs/socks5-server/tree/3c8d31b9e9f67b9ecee2b7ad6868ecd44e6b4eeb
+https://raw.githubusercontent.com/serjs/socks5-server/3c8d31b9e9f67b9ecee2b7ad6868ecd44e6b4eeb/server.go
+The image is downloaded by Container Manager, not redistributed in this ZIP.
+Metadata license: MIT. Image user:65532. Entrypoint:/socks5.
+Configured supported options: REQUIRE_AUTH, PROXY_USER, PROXY_PASSWORD,
+PROXY_LISTEN_IP, PROXY_PORT, ALLOWED_IPS. No custom server implementation.

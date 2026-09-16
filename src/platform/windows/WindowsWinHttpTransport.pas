@@ -5,7 +5,7 @@ unit WindowsWinHttpTransport;
 interface
 
 uses
-  Classes,
+  Classes, WindowsProxyAdapter,
   LetsAssistHttpIntf,
   LetsAssistRendezvousIntf,
   SysUtils;
@@ -36,8 +36,12 @@ type
   private
     FLastError: string;
     FSession: Pointer;
+    FAdapter:IWindowsProxyAdapter;
     FUserAgent: WideString;
+    FPACURL, FStaticProxy, FCredentialScope: string;
+    FProxyUser, FProxyPassword: WideString;
     FCancelled: LongInt;
+    function ConfigureRequest(Request: Pointer; const URL: string): Boolean;
     function Cancelled: Boolean;
     procedure Fail(const AWhat: string);
   public
@@ -54,7 +58,7 @@ type
 implementation
 
 uses
-  Windows;
+  Windows, LetsAssistProxy, WindowsPACResolver, LetsAssistProxyCredentials;
 
 const
   WINHTTP = 'winhttp.dll';
@@ -86,6 +90,8 @@ const
 type
   TWinHttpBufferType = DWORD;
 
+function WinHttpSetCredentials(Request: Pointer; Target, Scheme: DWORD;
+  UserName, Password: PWideChar; Params: Pointer): BOOL; stdcall; external WINHTTP;
 function WinHttpOpen(AUserAgent: PWideChar; AAccessType: DWORD;
   AProxy, AProxyBypass: PWideChar; AFlags: DWORD): Pointer; stdcall;
   external WINHTTP name 'WinHttpOpen';
@@ -162,6 +168,7 @@ type
   TWinHttpWebSocket = class(TInterfacedObject, IRendezvousSocket)
   private
     FArrived: PRTLEvent;
+    FAdapter:IWindowsProxyAdapter;
     FClosing: Boolean;
     FConnect: Pointer;
     FEnded: Boolean;
@@ -248,16 +255,64 @@ begin
 end;
 
 constructor TWindowsWinHttpTransport.Create(const AUserAgent: string);
+var ProxyName: WideString; UserName, Password: string;
 begin
   inherited Create;
   FUserAgent := WideString(AUserAgent);
   { Automatic proxy discovery, because the machine that most needs this to
     work is the one whose owner cannot be asked what their proxy is. }
-  FSession := WinHttpOpen(PWideChar(FUserAgent),
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nil, nil, 0);
+  FPACURL := SysUtils.GetEnvironmentVariable('LETSASSIST_PAC_URL');
+  FStaticProxy:=SysUtils.GetEnvironmentVariable('LETSASSIST_HTTP_PROXY');
+  FCredentialScope:=SysUtils.GetEnvironmentVariable('LETSASSIST_PROXY_CREDENTIAL_SCOPE');
+  LoadRuntimeProxyCredentials(UserName,Password);
+  FProxyUser:=UTF8Decode(UserName); FProxyPassword:=UTF8Decode(Password);
+  ProxyName := UTF8Decode(ProxyAuthority(FStaticProxy));
+  if (Pos('https://',LowerCase(FStaticProxy))=1) or (Pos('socks5://',LowerCase(FStaticProxy))=1) then begin
+    FAdapter:=OpenWindowsProxyAdapter;
+    ProxyName:=UTF8Decode(FAdapter.Authority);
+    FProxyUser:='letsassist'; FProxyPassword:=UTF8Decode(FAdapter.Token);
+  end;
+  if ProxyName <> '' then
+    FSession := WinHttpOpen(PWideChar(FUserAgent), 3 { NAMED_PROXY },
+      PWideChar(ProxyName), nil, 0)
+  else
+  if (FPACURL<>'') or (SysUtils.GetEnvironmentVariable('LETSASSIST_PROXY_RESOLVED') = '1') then
+    FSession := WinHttpOpen(PWideChar(FUserAgent), 1 { NO_PROXY }, nil, nil, 0)
+  else
+    FSession := WinHttpOpen(PWideChar(FUserAgent),
+      WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nil, nil, 0);
   if FSession = nil then
     raise EWinHttpTransport.CreateFmt('WinHTTP session failed: %s',
       [SysErrorMessage(GetLastError)]);
+  WinHttpSetTimeouts(FSession,15000,15000,15000,15000);
+end;
+
+function TWindowsWinHttpTransport.ConfigureRequest(Request:Pointer;const URL:string):Boolean;
+{$push}{$packrecords c}
+type TProxyInfo=record AccessType:DWORD;Proxy,Bypass:PWideChar;end;
+{$pop}
+var I:TProxyInfo;P:WideString;Policy:DWORD;SelectedProxy:string;
+begin
+ Result:=False;
+ try
+ SelectedProxy:=FStaticProxy;
+ if FPACURL<>'' then SelectedProxy:=ResolvePACProxy(FSession,FPACURL,URL,FStaticProxy);
+ if (FProxyUser<>'') and ((FCredentialScope='') or SameText(FCredentialScope,SelectedProxy)) then begin
+   // PROXY target keeps credentials out of origin requests and TLS tunnels.
+   if not WinHttpSetCredentials(Request,1 {PROXY},1 {BASIC},PWideChar(FProxyUser),PWideChar(FProxyPassword),nil) then begin Fail('Proxy credentials could not be applied');Exit;end;
+ end;
+ if FPACURL='' then Exit(True);
+  P:=UTF8Decode(ProxyAuthority(SelectedProxy));
+  if Cancelled then Exit;
+  FillChar(I,SizeOf(I),0);I.AccessType:=1;
+  if P<>'' then begin I.AccessType:=3;I.Proxy:=PWideChar(P);end;
+  if not WinHttpSetOption(Request,38 {PROXY},@I,SizeOf(I)) then begin Fail('PAC request proxy failed');Exit;end;
+  // A redirect cannot reuse routing chosen for another destination.
+  // Return 3xx to the caller; current service endpoints need no redirects.
+  Policy:=0;
+  if not WinHttpSetOption(Request,88 {REDIRECT_POLICY},@Policy,SizeOf(Policy)) then begin Fail('PAC redirect policy failed');Exit;end;
+  Result:=True;
+ except on E:Exception do FLastError:=E.Message;end;
 end;
 
 destructor TWindowsWinHttpTransport.Destroy;
@@ -347,6 +402,7 @@ begin
       Exit;
     end;
     try
+      if not ConfigureRequest(Request,AUrl) then Exit;
       WinHttpSetTimeouts(Request, 15000, 15000, 15000, 15000);
       if Cancelled then Exit;
       RequestHeaders := WideString(AHeaders);
@@ -379,6 +435,14 @@ begin
       begin
         Fail('WinHTTP status query failed');
         Exit;
+      end;
+      if (Status=502) and Assigned(FAdapter) then begin
+        FLastError:='Proxy connection failed. Check the proxy address, availability and TLS certificate.';
+        Result:=502;Exit;
+      end;
+      if Status=407 then begin
+        FLastError:='Proxy authentication failed (HTTP 407). Check the proxy username and password.';
+        Result:=407; Exit;
       end;
       repeat
         if Cancelled then Exit;
@@ -457,6 +521,10 @@ begin
     Exit;
   end;
 
+  if not ConfigureRequest(Request,AUrl) then begin
+    WinHttpCloseHandle(Request);WinHttpCloseHandle(Connect);Exit;
+  end;
+
   { The request has to be marked as an upgrade before it is sent; afterwards
     is too late, and WinHttpWebSocketCompleteUpgrade would refuse it. }
   if not WinHttpSetOption(Request, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nil,
@@ -496,8 +564,11 @@ begin
   end;
   if Status <> 101 then
   begin
-    FLastError := Format('The rendezvous refused the session socket: HTTP %d',
-      [Status]);
+    if Status=407 then
+      FLastError:='Proxy authentication failed (HTTP 407). Check the proxy username and password.'
+    else if (Status=502) and Assigned(FAdapter) then
+      FLastError:='Proxy connection failed. Check the proxy address, availability and TLS certificate.'
+    else FLastError := Format('The rendezvous refused the session socket: HTTP %d', [Status]);
     WinHttpCloseHandle(Request);
     WinHttpCloseHandle(Connect);
     Exit;
@@ -512,6 +583,7 @@ begin
     Exit;
   end;
   Result := TWinHttpWebSocket.Create(Connect, Request, Socket);
+  (Result as TWinHttpWebSocket).FAdapter:=FAdapter;
 end;
 
 constructor TWinHttpSocketReader.Create(AOwner: TWinHttpWebSocket);

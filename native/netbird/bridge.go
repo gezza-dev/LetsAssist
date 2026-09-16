@@ -28,6 +28,7 @@ import (
 	"unsafe"
 
 	"github.com/netbirdio/netbird/client/embed"
+	"github.com/netbirdio/netbird/util/letsassistproxy"
 )
 
 const (
@@ -84,6 +85,8 @@ type relay struct {
 	fromOverlay uint64
 	dropped     uint64
 	countLock   sync.Mutex
+	probe       pathProbe
+	probeStop   chan struct{}
 
 	done sync.WaitGroup
 }
@@ -133,6 +136,9 @@ func (r *relay) overlayToLocal() {
 		if err != nil {
 			return
 		}
+		if r.handleProbe(buffer[:read], from) {
+			continue
+		}
 		r.targetLock.Lock()
 		if !r.overlayFixed {
 			r.overlayTarget = from
@@ -152,6 +158,9 @@ func (r *relay) overlayToLocal() {
 }
 
 func (r *relay) stop() {
+	if r.probeStop != nil {
+		close(r.probeStop)
+	}
 	r.local.Close()
 	r.overlay.Close()
 	r.done.Wait()
@@ -198,7 +207,7 @@ func la_netbird_string_free(value *C.char) {
 //
 //export la_netbird_version
 func la_netbird_version() *C.char {
-	return C.CString("letsassist-netbird-bridge/0.1")
+	return C.CString("letsassist-netbird-bridge/0.4-proxy-types")
 }
 
 // la_netbird_open builds an embedded client without starting it. Userspace
@@ -211,6 +220,10 @@ func la_netbird_open(deviceName, setupKey, managementURL, configPath, statePath 
 		return resultInvalidArgs
 	}
 	*handle = 0
+	if err := letsassistproxy.ValidateConfiguration(); err != nil {
+		recordFailure(err)
+		return resultInvalidArgs
+	}
 
 	// ConfigPath is what makes an enrolment persistent: NetBird's own comment
 	// says the config is held in memory and not persisted when it is empty,
@@ -225,6 +238,12 @@ func la_netbird_open(deviceName, setupKey, managementURL, configPath, statePath 
 		ManagementURL: C.GoString(managementURL),
 		ConfigPath:    C.GoString(configPath),
 		StatePath:     C.GoString(statePath),
+	}
+	if letsassistproxy.Configured() {
+		// Readiness is checked before any application datagram is sent.
+		// Ensure NetBird opens peer paths eagerly rather than waiting for traffic.
+		lazy := false
+		opts.LazyConnectionEnabled = &lazy
 	}
 	if opts.DeviceName == "" {
 		recordFailure(fmt.Errorf("device name is required"))
@@ -544,10 +563,23 @@ func la_netbird_relay_start(handle C.uint64_t, localBind, localTarget, overlayBi
 		return resultRelayFailed
 	}
 	*boundPort = C.int(bound.Port)
+	if built.overlayFixed && letsassistproxy.Configured() {
+		if err := built.probe.init(); err != nil {
+			local.Close()
+			overlay.Close()
+			recordFailure(err)
+			return resultRelayFailed
+		}
+		built.probeStop = make(chan struct{})
+	}
 
 	built.done.Add(2)
 	go built.localToOverlay()
 	go built.overlayToLocal()
+	if built.probeStop != nil {
+		built.done.Add(1)
+		go built.probePath()
+	}
 	found.relay = built
 	recordFailure(nil)
 	return resultOk
@@ -576,9 +608,9 @@ func la_netbird_relay_stats(handle C.uint64_t) *C.char {
 	}
 	r.targetLock.Unlock()
 	return C.CString(fmt.Sprintf(
-		"local=%s overlay=%s to-overlay=%d from-overlay=%d dropped=%d local-peer=%s overlay-peer=%s",
+		"local=%s overlay=%s to-overlay=%d from-overlay=%d dropped=%d local-peer=%s overlay-peer=%s probe-ready=%t",
 		r.local.LocalAddr().String(), r.overlay.LocalAddr().String(),
-		toOverlay, fromOverlay, dropped, localTarget, overlayTarget))
+		toOverlay, fromOverlay, dropped, localTarget, overlayTarget, r.probe.ready()))
 }
 
 //export la_netbird_relay_stop

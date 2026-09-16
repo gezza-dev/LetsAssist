@@ -1,0 +1,92 @@
+LETSASSIST - LABORATORIO WPAD LOCALE
+
+SCOPO
+Prova WPAD sul solo PC assistente Windows. Non richiede Windows Server,
+Node.js o Go installati sul PC di prova. Squid resta sul NAS192.168.178.3:3128.
+Il PAC viene servito dal laboratorio locale, non dal container PAC sulla8080.
+
+COSA CAMBIA
+- Un processo temporaneo LetsAssist-WPAD-Lab.exe, avviato nascosto.
+- Listener SOLO127.0.0.1: DNS UDP/TCP53 e HTTP80. Non accessibili dalla LAN.
+- Una regola DNS NRPT locale, esclusivamente per wpad.fritz.box.
+- Aggiornamento delle cache DNS/WinHTTP locali.
+Non cambia DNS delle schede, DHCP, file hosts, router, NAS, firewall o
+impostazioni proxy di Windows. Non installa servizi o avvio automatico.
+La regola NRPT rimane dopo un riavvio del PC, mentre il processo termina:
+in quel caso eseguire Disable, poi Enable se si vuole riprendere la prova.
+Mantenere questa cartella nello stesso percorso fino al ripristino.
+
+PRIMA DI COMINCIARE
+Estrarre TUTTO lo ZIP in una cartella locale, per esempio:
+C:\LetsAssist-WPAD-Local-Lab
+Chiudere LetsAssist sul PC assistente. Tenere Squid avviato sul NAS.
+Aprire PowerShell COME AMMINISTRATORE con lo stesso account Windows e:
+cd C:\LetsAssist-WPAD-Local-Lab
+
+PIANO (NON MODIFICA NULLA)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\WPAD-Lab.ps1 -Mode Plan
+
+ATTIVAZIONE
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\WPAD-Lab.ps1 -Mode Enable
+Se53 o80 sono occupate, l'attivazione fallisce e ripristina quanto creato.
+Non arrestare altri servizi per liberarle senza identificarli prima.
+
+IMPOSTAZIONI MANUALI PER LA PROVA
+Windows > Rete e Internet > Proxy:
+- Rileva automaticamente impostazioni: attivo.
+- Usa script di configurazione: disattivo.
+- Proxy manuale: disattivo.
+Annotare le impostazioni precedenti se si intende modificarle: gli script
+non le toccano e quindi non possono ripristinare modifiche fatte a mano.
+Con rilevamento automatico attivo anche altre applicazioni su QUESTO PC
+possono usare il PAC di laboratorio durante la prova.
+
+VERIFICA
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\WPAD-Lab.ps1 -Mode Verify
+Il comando deve confermare, nell'ordine:
+- Regola e processo appartenenti a questa attivazione.
+- DNS di sistema: wpad.fritz.box ->127.0.0.1.
+- WinHTTP scopre http://wpad.fritz.box/wpad.dat.
+- Risoluzione WPAD nativa: proxy192.168.178.3:3128.
+Non considera sufficiente il download HTTP: esegue anche il PAC via WinHTTP.
+Se compare un errore di cache, attendere almeno30secondi dall'attivazione,
+poi eseguire RefreshCache e ripetere Verify:
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\WPAD-Lab.ps1 -Mode RefreshCache
+Microsoft limita reset WinHTTP ripetuti a meno di30secondi di distanza.
+Se una policy aziendale impedisce la regola locale, la verifica fallisce:
+non vengono modificate policy preesistenti per aggirare il problema.
+
+SESSIONE LETSASSIST
+Usare0.4.10-proxy-wpad-preview su entrambi i peer.
+Assistente: Settings > Proxy > Use system proxy, Save, chiudere/riaprire.
+Assistito mobile: Direct connection.
+Provare collegamento, trascinamento e2-3riconnessioni.
+Poi disconnettere, arrestare Squid e ritentare: deve fallire senza
+collegamento diretto alternativo. Riavviare Squid e riprovare.
+Non occorre abilitare le regole firewall per questa prima prova.
+Nel log dell'app cercare Proxy mode: Windows automatic detection (WPAD).
+
+STATO E RIPRISTINO
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\WPAD-Lab.ps1 -Mode Status
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\WPAD-Lab.ps1 -Mode Disable
+Disable rimuove SOLO la regola con identificativo di questo laboratorio,
+ferma SOLO il processo registrato (controllando percorso e ora di avvio),
+aggiorna le cache e rimuove lab-state.json. I log restano per l'analisi.
+Per tornare alla prova PAC precedente riabilitare manualmente in Windows
+lo script http://192.168.178.3:8080/proxy.pac e riavviare LetsAssist.
+Non cancellare o spostare la cartella prima di aver eseguito Disable.
+
+FILE DA CONSERVARE IN CASO DI ERRORE
+server.log, server.stdout.log, lab-state.json e l'output di Verify.
+Se Disable segnala che una regola/processo e' stato modificato, non lo
+rimuove alla cieca: conservare lo stato per individuare il residuo preciso.
+
+VERIFICHE E LIMITI
+Il pacchetto viene provato con test DNS UDP/TCP e HTTP su loopback e con
+controlli degli script. L'attivazione NRPT e la scoperta WPAD completa
+richiedono privilegi amministrativi e vanno confermate con Verify sul PC.
+Non viene modificato il codice o il numero di versione di LetsAssist.
+
+FONTI
+https://learn.microsoft.com/en-us/powershell/module/dnsclient/add-dnsclientnrptrule
+https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpresetautoproxy

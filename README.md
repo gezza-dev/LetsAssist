@@ -1,6 +1,6 @@
 # LetsAssist
 
-The validated reference release is **0.4.10**, including shared file transfer,
+The validated reference release is **0.5.0**, including shared file transfer,
 administrator restart, the compact elevation banner and updated password dialog.
 It also includes the flat remote toolbar, optional desktop wallpaper hiding,
 live video quality selection, Light/Dark/Follow system themes, redesigned Settings
@@ -11,7 +11,12 @@ Display settings > Quality monitor optionally shows received video speed, displa
 FPS, measured video bitrate and the negotiated codec, with a saved preference.
 General sections now follow the connection approval, screen sharing, theme and
 connection order. Network authentication uses two radio buttons.
-See the [0.4.10 release notes](docs/release-0.4.10.md).
+The dedicated Proxy page supports manual HTTP, HTTPS and SOCKS5, and Windows
+system proxy settings including PAC/WPAD. Proxy changes apply on Save without
+restarting the app, once sessions and pending transfers have finished.
+System proxy credentials are separate from Manual credentials and bound to the
+detected proxy; passwords use Windows DPAPI protection.
+See the [0.5.0 release notes](docs/release-0.5.0.md).
 The maintained Lazarus project is `src/gui/LetsAssist.lpi`. Layouts use standard
 LCL `.lfm` resources, with no custom IDE package required.
 
@@ -22,9 +27,9 @@ file-size columns and numbered copies when names collide. See the
 [file-transfer release notes](docs/file-transfer-0.4.5.md).
 
 The Windows runtime is `artifacts/bin/LetsAssist.exe`, with DLLs beside it and in
-`ffmpeg/`. Distribution files are `artifacts/LetsAssist-0.4.10.zip` (including sources
-and licenses) and `artifacts/LetsAssist-0.4.10-portable.exe` (self-extracting runtime).
-Use **0.4.10 on both peers**: ALPN is version-specific. Build with
+`ffmpeg/`. Distribution files are `artifacts/LetsAssist-0.5.0.zip` (including sources
+and licenses) and `artifacts/LetsAssist-0.5.0-portable.exe` (self-extracting runtime).
+Use **0.5.0 on both peers**: ALPN is version-specific. Build with
 `scripts/package-release.ps1 -ReuseValidatedCodec` when validated codec artifacts
 are available locally. AMD/NVIDIA hardware validation and native Linux/macOS
 builds remain pending.

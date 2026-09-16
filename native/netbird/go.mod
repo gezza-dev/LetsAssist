@@ -2,6 +2,10 @@ module github.com/LetsAssistProject/letsassist/native/netbird
 
 go 1.25.5
 
+// Generated from the pinned module plus the tracked proxy overlay.
+// Run scripts/prepare-netbird-proxy.ps1 before building.
+replace github.com/netbirdio/netbird => ../../artifacts/netbird-proxy-source
+
 // NetBird's own go.mod carries these replacements, and a module's replace
 // directives do not apply when it is imported as a dependency - only the main
 // module's do. Without them the build fails on pion/ice, which NetBird pins to

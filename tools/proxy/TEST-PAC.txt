@@ -1,0 +1,63 @@
+LETSASSIST 0.4.10 - PAC PREVIEW
+
+Installare questa anteprima su entrambi i peer. Numero versione invariato.
+Non serve modificare il progetto Squid o il progetto PAC sul NAS.
+
+PC ASSISTENTE (192.168.178.54)
+1. Chiudere LetsAssist.
+2. Windows > Impostazioni > Rete e Internet > Proxy:
+   annotare le impostazioni precedenti per poterle ripristinare;
+   abilitare Usa script di configurazione con indirizzo:
+   http://192.168.178.3:8080/proxy.pac
+   Per questa prova disabilitare il proxy manuale di Windows.
+   Il PAC esplicito ha precedenza su Rileva automaticamente impostazioni.
+   Questa impostazione Windows riguarda anche le altre app che la usano.
+3. Avviare LetsAssist.exe oppure il nuovo eseguibile portable.
+   Settings > Proxy > Use system proxy > Save; chiudere e riavviare l'app.
+   Non utilizzare Start-LetsAssist-Proxy.cmd: e' il vecchio test manuale.
+
+PC ASSISTITO SU HOTSPOT
+Usare la stessa anteprima, Settings > Proxy > Direct connection.
+Non impostare il PAC del NAS sul MacBook su hotspot: non e' raggiungibile
+da quella rete. Riavviare dopo eventuali modifiche ai settings.
+
+PROVE
+1. Con entrambi i container attivi, collegarsi e provare trascinamento.
+2. Disconnettere e riconnettere 2-3 volte senza chiudere i client.
+3. Disconnettere, arrestare solo Squid, quindi ritentare: la connessione
+   tramite proxy deve fallire. Riavviare Squid e ritentare.
+4. Conservare i log per la verifica di rendezvous, gRPC e WebSocket relay.
+   Il download PAC compare nei log nginx; i tunnel nei log Squid.
+
+Non servono regole firewall per la prima prova funzionale.
+Per la prova rigorosa successiva usare lo script contenuto in QUESTA
+anteprima: consente NAS TCP3128 e TCP8080, oltre al loopback; i vecchi
+script consentivano solo3128. Le regole si riferiscono al percorso esatto
+di LetsAssist.exe, non al launcher portable. I comandi sono:
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Proxy-Test-Firewall.ps1 -Mode Plan
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Proxy-Test-Firewall.ps1 -Mode Enable
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Proxy-Test-Firewall.ps1 -Mode Status
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Proxy-Test-Firewall.ps1 -Mode Disable
+Enable/Disable richiedono PowerShell amministrativo. Questo intervento
+non ha modificato le regole del firewall o il proxy di Windows.
+
+LIMITI DI QUESTA ANTEPRIMA
+- PAC esplicito HTTP/HTTPS, eseguito dall'API WinHTTP del sistema.
+- Ogni destinazione viene risolta prima della richiesta/dial: un proxy HTTP
+  oppure DIRECT esplicito. Un errore PAC non attiva un fallback diretto.
+- Per HTTPS/WSS/gRPC usare regole basate sull'host; il comportamento del
+  percorso URL nello script dipende dalla normalizzazione WinHTTP.
+- Nessuna autenticazione proxy o failover tra una lista di proxy.
+- Per il rilevamento automatico WPAD consultare TEST-WPAD.txt.
+- I redirect HTTP nei percorsi WinHTTP vengono restituiti al chiamante
+  senza seguirli usando il proxy della vecchia destinazione.
+- Gli indirizzi loopback seguono anche le regole implicite di Windows.
+- NetBird resta in modalita' relay WebSocket quando PAC e' configurato,
+  anche se una destinazione specifica restituisce DIRECT.
+- Modifiche alla configurazione Windows richiedono il riavvio di LetsAssist;
+  download/cache/esecuzione PAC sono gestiti da WinHTTP.
+
+RIPRISTINO
+Ripristinare le precedenti impostazioni proxy di Windows. In LetsAssist
+scegliere Direct connection oppure Manual HTTP proxy e riavviare.
+Se attivate, rimuovere le regole dal medesimo percorso con -Mode Disable.

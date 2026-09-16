@@ -6,7 +6,7 @@ uses Interfaces, Classes, SysUtils, Types, Forms, Controls, StdCtrls,
   PasswordPromptForm, DiagnosticsForm, LetsAssistListeningPort,
   WindowsNetBirdSettings, GuiLayout, GuiViewerGeometry, RemoteSessionForm, Windows,
   LetsAssistDiagnosticSettings, LetsAssistSettingsStore, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit,
-  LetsAssistSession, FileTransferChecks, LetsAssistTheme;
+  LetsAssistSession, FileTransferChecks, LetsAssistTheme, LetsAssistProxySettings;
 
 type
   TDesignAccess = class(TLetsAssistMainForm);
@@ -26,6 +26,16 @@ end;
 
 procedure Check(AValue: Boolean; const AMessage: string);
 begin if not AValue then raise Exception.Create(AMessage); end;
+
+procedure WaitSystemProxy(Main:TLetsAssistMainForm);
+var Started:QWord;
+begin
+ Started:=GetTickCount64;
+ while not Main.ProxyUser.Enabled do begin
+   Application.ProcessMessages;Sleep(20);
+   Check(GetTickCount64-Started<5000,'System proxy fixture detection timed out');
+ end;
+end;
 
 procedure TestSettingsScroll(Main: TLetsAssistMainForm);
 var OldHeight, Before, Mode, I, PageWidth: Integer; Handled: Boolean; Key: Word; Shot: Graphics.TBitmap;
@@ -80,7 +90,7 @@ begin
   Main.SettingsButton.Click;
   Main.ClientHeight := OldHeight;
   Main.SettingsButton.Click;
-  Main.SettingsMenu.ItemIndex := 2;
+  Main.SettingsMenu.ItemIndex := 3;
   Main.SettingsMenu.OnSelectionChange(nil, True);
   Application.ProcessMessages; Sleep(70); Application.ProcessMessages;
   Check(not Main.DiagnosticsScrollTrack.Visible, 'Unneeded Diagnostics scrollbar remains visible');
@@ -325,6 +335,81 @@ begin
     Main.SettingsMenu.OnSelectionChange(nil, True);
     Application.ProcessMessages;
     Check(Main.SettingsPages.PageIndex = 1, 'Network page did not open');
+    Main.SettingsMenu.ItemIndex := 2;
+    Main.SettingsMenu.OnSelectionChange(nil, True);
+    Application.ProcessMessages;
+    Check(Main.SettingsPages.PageIndex = 2, 'Proxy page did not open');
+    Check(Main.SettingsMenu.Items[2] = 'Proxy', 'Proxy navigation label missing');
+    Check(not Main.ProxyHost.Enabled and not Main.ProxyPort.Enabled, 'Direct mode enables proxy fields');
+    Main.ProxyManualLabel.OnClick(Main.ProxyManualLabel);
+    Check(Main.ProxyHost.Enabled and Main.ProxyPort.Enabled, 'Manual mode fields disabled');
+    Check(Main.ProxyUser.Enabled and Main.ProxyPassword.Enabled, 'Credentials not enabled');
+    Check(Main.ProxyType.Items.CommaText='Http,Https,Socks5', 'Proxy type order mismatch');
+    Check(Main.ProxyVerifyCertificate.Checked,'Proxy verification is not on by default');
+    Main.ProxyType.ItemIndex:=0;Main.ProxyType.OnChange(Main.ProxyType);
+    Check(not Main.ProxyVerifyCertificate.Enabled,'HTTP enables TLS checkbox');
+    Main.ProxyType.ItemIndex:=1;Main.ProxyType.OnChange(Main.ProxyType);
+    Check(Main.ProxyVerifyCertificate.Enabled,'HTTPS disables TLS checkbox');
+    Check(Main.ProxyUser.Parent=Main.ProxyUserField, 'Proxy user parent');
+    Check(Main.ProxyUserField.Parent=Main.SectionProxyServer, 'Credentials outside server section');
+    Check(Main.ProxyPassword.PasswordChar<>#0, 'Proxy password is visible');
+    Main.ProxyHost.Text := '192.168.178.3'; Main.ProxyPort.Text := '0';
+    Main.SaveProxyButton.Click;
+    Check(not SettingsExist(LetsAssistDataDirectory+'proxy-v1.txt'), 'Invalid proxy persisted');
+    Main.ProxyPort.Text := '3128';
+    Main.FSessionState:=ssReady;Main.SaveProxyButton.Click;
+    Check(not SettingsExist(LetsAssistDataDirectory+'proxy-v1.txt'),'Active session proxy settings were saved');
+    Check(Pos('Disconnect',Main.ProxyStatus.Caption)>0,'Active proxy change rejection missing');
+    Main.FSessionState:=ssIdle;Main.SaveProxyButton.Click;
+    Check(LoadProxySettings(LetsAssistDataDirectory+'proxy-v1.txt').Mode = pmManual, 'Proxy mode not saved');
+    Check(Pos('Applying',Main.ProxyStatus.Caption)>0, 'Apply instruction missing');
+    Check(Main.FProxyApplyPending,'Proxy apply was not queued');
+    Main.ApplyPendingProxy;
+    Check(not Main.FProxyApplyPending and not Main.FProxyApplyFailed,'Proxy apply failed');
+    Check(Pos('https://',SysUtils.GetEnvironmentVariable('LETSASSIST_HTTP_PROXY'))=1,'HTTPS was not applied');
+    Main.ThemeLight.Checked := True; Application.ProcessMessages;
+    Shot := Main.GetFormImage;
+    try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../proxy-light.bmp'); finally Shot.Free; end;
+    Main.ThemeDark.Checked := True; Application.ProcessMessages;
+    Check(Main.ProxyManualLabel.Font.Color = THEME_TEXT, 'Proxy label theme mismatch');
+    Shot := Main.GetFormImage;
+    try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../proxy-dark.bmp'); finally Shot.Free; end;
+    Main.ProxyUser.Text:='lab-user'; Main.ProxyPassword.Text:='fixture-password';
+    Main.ProxyContent.Top:=-Main.SectionProxyServer.Top+18; Application.ProcessMessages;
+    Shot:=Main.GetFormImage;
+    try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../proxy-auth-dark.bmp');finally Shot.Free;end;
+    Main.ThemeLight.Checked:=True; Application.ProcessMessages;
+    Main.ProxyContent.Top:=-Main.SectionProxyServer.Top+18;
+    Shot:=Main.GetFormImage;
+    try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../proxy-auth-light.bmp');finally Shot.Free;end;
+    Main.ThemeDark.Checked:=True;Main.ProxyContent.Top:=0;
+    SystemProxyDetectionTestEnabled:=True;SystemProxyDetectionTestURL:='http://system.fixture:3129';
+    Main.ProxySystem.Checked:=True;
+    WaitSystemProxy(Main);
+    Check(Main.ProxyHost.ReadOnly and Main.ProxyPort.ReadOnly and not Main.ProxyType.Enabled,'System endpoint is editable');
+    Check((Main.ProxyHost.Text='system.fixture') and (Main.ProxyPort.Text='3129'),'System endpoint not shown');
+    Check((Main.ProxyUser.Text='') and (Main.ProxyPassword.Text=''),'Manual credentials leaked into System');
+    Main.ProxyUser.Text:='system-user';Main.ProxyPassword.Text:='system-password';
+    Main.ProxyManual.Checked:=True;
+    Check((Main.ProxyUser.Text='lab-user') and (Main.ProxyPassword.Text='fixture-password'),'Manual credentials lost on switch');
+    Main.ProxySystem.Checked:=True;
+    WaitSystemProxy(Main);
+    Check((Main.ProxyUser.Text='system-user') and (Main.ProxyPassword.Text='system-password'),'System credentials lost on switch');
+    Main.ProxyManual.Checked:=True;
+    Main.ProxyVerifyCertificate.Checked:=False;
+    Main.ProxyDirect.Checked := True; Main.SaveProxyButton.Click;Main.ApplyPendingProxy;
+    Check((Main.ProxyHost.Text='') and (Main.ProxyPort.Text='') and (Main.ProxyUser.Text='') and
+      (Main.ProxyPassword.Text='') and (Main.ProxyType.ItemIndex=0) and Main.ProxyVerifyCertificate.Checked,
+      'Direct controls did not return to defaults');
+    Check(LoadProxySettings(LetsAssistDataDirectory+'proxy-v1.txt').UserName='lab-user','Direct erased saved manual credentials');
+    Main.ProxyManual.Checked:=True;
+    Check((Main.ProxyHost.Text='192.168.178.3') and (Main.ProxyUser.Text='lab-user') and
+      (Main.ProxyPassword.Text='fixture-password') and not Main.ProxyVerifyCertificate.Checked,
+      'Manual settings not restored after Direct');
+    Main.ProxyDirect.Checked:=True;
+    Check(SysUtils.GetEnvironmentVariable('LETSASSIST_HTTP_PROXY')='','Direct was not applied');
+    Main.SettingsMenu.ItemIndex := 1; Main.SettingsMenu.OnSelectionChange(nil,True);
+    Application.ProcessMessages;
     Check(Main.MethodToken.Checked and not Main.MethodSetupKey.Checked, 'Token is not the default method');
     Check((Main.MethodTokenLabel.Font.Color = THEME_TEXT) and (Main.MethodSetupKeyLabel.Font.Color = THEME_TEXT),
       'Authentication radio labels do not follow the theme');
@@ -465,6 +550,25 @@ begin
           Main.ManagementField.ClientHeight) <= 2, 'Management server vertical centering');
         Check(Main.VerifyButton.Top >= Main.CredentialField.Top + Main.CredentialField.Height,
           'Verify button overlaps credential frame');
+        Main.SettingsMenu.ItemIndex := 2; Main.SettingsMenu.OnSelectionChange(nil,True);
+        Application.ProcessMessages; Main.GuiResized(nil);
+        Check(Main.ProxyFooter.Visible and not Main.NetworkFooter.Visible, 'Proxy footer visibility');
+        Check(Abs(Main.ProxyHost.Top * 2 + Main.ProxyHost.Height - Main.ProxyHostField.ClientHeight) <= 2,
+          'Proxy host vertical centering');
+        Check(Main.ProxyHostField.Top >= Main.ProxyHostLabel.Top + Main.ProxyHostLabel.Height,
+          'Proxy host label overlap');
+        Check(Main.ProxyPortField.Top >= Main.ProxyPortLabel.Top + Main.ProxyPortLabel.Height,
+          'Proxy port label overlap');
+        Check(Main.ProxyUserField.Height=Main.ProxyHostField.Height, 'Proxy username height mismatch');
+        Check(Main.ProxyVerifyCertificate.Top>=Main.ProxyPasswordField.Top+Main.ProxyPasswordField.Height,'Certificate checkbox overlaps password');
+        Check(Main.ProxyType.Width=Main.ProxyPortField.Width, 'Proxy type/port widths differ');
+        Check(Main.ProxyType.Color=Main.ProxyHost.Color, 'Proxy type field color differs');
+        Check(Main.ProxyHostLabel.Top>=Main.ProxyType.Top+Main.ProxyType.Height, 'Proxy type overlaps server label');
+        Check(Main.ProxyUserLabel.Top>=Main.ProxyPortField.Top+Main.ProxyPortField.Height, 'Proxy port overlaps username label');
+        Check(Main.ProxyPasswordField.Height=Main.ProxyHostField.Height, 'Proxy password height mismatch');
+        Check(Abs(Main.ProxyPassword.Top*2+Main.ProxyPassword.Height-Main.ProxyPasswordField.ClientHeight)<=4, 'Proxy password not centered');
+        Shot := Main.GetFormImage;
+        try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../proxy-dpi-'+IntToStr(TargetPPI)+'.bmp');finally Shot.Free;end;
         WriteLn('PASS settings fields at DPI ', TargetPPI, ': centered; port/button width=',
           Main.ListeningPortField.Width);
         Main.SettingsButton.Click;

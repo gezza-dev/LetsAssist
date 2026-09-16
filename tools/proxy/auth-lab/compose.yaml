@@ -1,0 +1,19 @@
+services:
+  squid:
+    image: ubuntu/squid:6.6-24.04_beta
+    container_name: letsassist-proxy-auth-test
+    restart: "no"
+    network_mode: host
+    volumes:
+      - ./squid.conf:/etc/squid/squid.conf:ro
+      - ./users:/etc/squid/users:ro
+      - squid_auth_logs:/var/log/squid
+    environment:
+      TZ: Europe/Rome
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+volumes:
+  squid_auth_logs:

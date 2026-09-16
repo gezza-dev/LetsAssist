@@ -63,11 +63,11 @@ uses
   LetsAssistVersion,
   LetsAssistListeningPort,
   LetsAssistDiagnosticSettings,
-  LetsAssistSettingsStore,
+  LetsAssistSettingsStore, LetsAssistProxySettings, LetsAssistProxy,
   WindowsFaultReport,
   WindowsLocalAddress, WindowsNetworkAvailability,
   WindowsProtectedSecret,
-  WindowsWinHttpTransport,
+  WindowsWinHttpTransport, WindowsProxyAdapter,
   LetsAssistProtocol,
   LetsAssistProcessMetrics,
   LetsAssistSecurityAudit,
@@ -191,6 +191,20 @@ type
     NetworkStatus: TLabel;
     SaveNetworkButton: TButton;
     SettingsPages: TNotebook;
+    ProxyTab: TPage;
+    ProxyFooter: TPanel;
+    ProxyFooterRule: TShape;
+    ProxyScroll: TScrollBox;
+    ProxyScrollTrack: TPaintBox;
+    ProxyContent, SectionProxyMode, SectionProxyServer, ProxyHostField, ProxyPortField, ProxyUserField, ProxyPasswordField: TPanel;
+    ProxyDirect, ProxySystem, ProxyManual: TRadioButton;
+    ProxyModeTitle, ProxyDirectLabel, ProxySystemLabel, ProxyManualLabel, ProxyServerTitle, ProxyHostLabel, ProxyPortLabel, ProxyHelp, ProxyStatus, ProxyUserLabel, ProxyPasswordLabel: TLabel;
+    ProxyType: TComboBox;
+    ProxyVerifyCertificate:TCheckBox;
+    ProxyVerifyCertificateLabel:TLabel;
+    ProxyTypeLabel:TLabel;
+    ProxyHost, ProxyPort, ProxyUser, ProxyPassword: TEdit;
+    SaveProxyButton: TButton;
     GeneralTab: TPage;
     GeneralScroll: TScrollBox;
     GeneralScrollTrack: TPaintBox;
@@ -429,6 +443,7 @@ type
       where no credential was exchanged and every machine without the
       library. }
     FOverlay: TOverlayNetwork;
+    FProxyApplyPending,FProxyApplyFailed,FProxyStatusWatch:Boolean;
     { The technician's side of the wait. The address on the local network
       arrives first and is kept here rather than dialled, because the overlay
       address is worth a few seconds' wait and the local one is worth having
@@ -439,6 +454,9 @@ type
     FOverlayPeerAddress: string;
     FOverlayPeerPort: Word;
     FOverlayDeadlineTick: QWord;
+    FOverlayPrepareDeadlineTick: QWord;
+    FOverlayPrepareReported: string;
+    FOverlayPreparedPort: Integer;
     { When to stop holding a private network open for a session that has not
       come. Zero whenever there is nothing to wait for. }
     FOverlayIdleDeadlineTick: QWord;
@@ -629,6 +647,8 @@ type
     procedure OfferOverlayAddress;
     procedure ReceiveOverlayOffer(const AEnvelope: UTF8String);
     procedure DialThroughOverlay;
+    function ProxyOverlayPrepared: Boolean;
+    procedure AbortOverlayPreparation(const AReason: string);
     procedure DialTheLocalAddress(const AReason: string);
     procedure HoldLocalAddress(const AHost: string; APort: Word);
     procedure LeaveOverlay;
@@ -657,6 +677,10 @@ type
     function StartRendezvousPresence(ARole: TRendezvousRole;
       const AIdentity: string): Boolean;
     procedure StopRendezvousPresence;
+    procedure ProxySaving(Sender:TObject);
+    procedure ProxySaved(Sender:TObject);
+    procedure ApplyPendingProxy;
+    procedure LogProxyConfiguration;
     procedure DrainRendezvousPresence;
     procedure UpdateShellStatus(const AText: string);
     procedure PromptForTemporaryPassword;
@@ -939,6 +963,14 @@ begin
     nobody would guess, so the log has to say where. }
   Log(llInfo, 'Session logs are kept in ' + LetsAssistLogDirectory);
   EnableUnifiedSettings(LetsAssistDataDirectory);
+  try InitializeProxySettings(LetsAssistDataDirectory + 'proxy-v1.txt');
+  except on E: Exception do
+  begin
+    Windows.SetEnvironmentVariableW('LETSASSIST_PAC_URL', '');
+    Windows.SetEnvironmentVariableW('LETSASSIST_PROXY_ERROR', PWideChar(UTF8Decode(E.Message)));
+    Windows.SetEnvironmentVariableW('LETSASSIST_HTTP_PROXY', 'invalid-proxy-configuration');
+    Log(llError, 'Proxy settings require attention in Settings > Proxy: ' + E.Message);
+  end; end;
   try FWallpaper := TDesktopWallpaperGuard.Create(LetsAssistDataDirectory);
   except on E: Exception do Log(llWarning, 'Wallpaper recovery unavailable: ' + E.Message); end;
   SweepOldMergedLogs;
@@ -1099,6 +1131,7 @@ begin
     if LocalName = '' then
       LocalName := 'LetsAssist-Windows';
     FLocalName := LocalName;
+    LogProxyConfiguration;
     HevcCapabilities:=0;
     FVideoBackendPolicy:=ResolveVideoBackendPolicy(
       GetEnvironmentVariable('LETSASSIST_VIDEO_CODEC'),
@@ -2042,6 +2075,11 @@ end;
 
 procedure TLetsAssistMainForm.DisconnectAssistantSession(Sender: TObject);
 begin
+  if FOverlayPrepareDeadlineTick <> 0 then
+  begin
+    AbortOverlayPreparation('Connection cancelled');
+    Exit;
+  end;
   if Assigned(FRemoteSessionForm) then FRemoteSessionForm.BeginSessionClose;
   if Assigned(FSession) then
   begin
@@ -3273,8 +3311,7 @@ begin
             PromptForTemporaryPassword;
           FSessionShellStatus := SessionStateName(UiEvent.SessionState) +
             ' - ' + UiEvent.Detail;
-          FShellStatusHoldTick := 0;
-          UpdateShellStatus(FSessionShellStatus);
+          RestoreShellStatus;
           if (UiEvent.SessionState = ssReady) and
             (PreviousState <> ssReady) then
           begin
@@ -3705,6 +3742,7 @@ begin
   UpdateRemoteControlCursorOverlay;
   UpdateSessionIndicator;
   MaintainAutomaticListening;
+  ApplyPendingProxy;
   CollectRendezvousIdentity;
   ReportRendezvousPresence;
   UpdateConnectionLed;
@@ -4632,7 +4670,8 @@ end;
 function TLetsAssistMainForm.CanRestartElevated: Boolean;
 begin
   Result := (FileJobsPending = 0) and FElevationKnown and not FElevated and not FElevationBusy and
-    not FBackgroundClosing and not FRestoreAfterCleanup and
+    not FBackgroundClosing and not FRestoreAfterCleanup and not FProxyApplyPending and
+    not FProxyApplyFailed and
     (FSessionState in [ssIdle, ssListening, ssFailed]) and
     (FDialDeadlineTick = 0) and (FArchiveDeadline = 0) and
     not Assigned(FNetBirdCheck) and not Assigned(FNetBirdMint) and
@@ -4733,6 +4772,8 @@ begin
   SendDiagnosticLogsLabel.OnClick := @DiagnosticSharingLabelClicked;
   FSettings.OnShowDiagnostics := @ShowDiagnosticsClicked;
   FSettings.OnVerifyToken := @VerifyTokenRequested;
+  FSettings.OnProxySaving:=@ProxySaving;
+  FSettings.OnProxySaved:=@ProxySaved;
   FGuiComboLayout := TEditableComboLayout.Create(RemoteCombo, RemoteField);
   FRemoteIdEdit.TextHint := StrRemoteIdHint;
   try
@@ -4810,9 +4851,14 @@ begin
     CenterEdit(ListeningPortEdit, ListeningPortField);
     CenterEdit(CredentialEdit, CredentialField);
     CenterEdit(ManagementEdit, ManagementField);
+    CenterEdit(ProxyHost, ProxyHostField);
+    CenterEdit(ProxyPort, ProxyPortField);
+    CenterEdit(ProxyUser, ProxyUserField);
+    CenterEdit(ProxyPassword, ProxyPasswordField);
     CenterEdit(LocalIdEdit, IdField);
     CenterEdit(LocalPasswordEdit, LocalPasswordField);
     FitChoiceCombo(ComboMonitor);
+    FitChoiceCombo(ProxyType);
     FGuiComboLayout.Update;
   finally FGuiUpdating := False; end;
 end;
@@ -5057,6 +5103,10 @@ begin
   State := FRendezvousPresence.State(Failure);
   if (State = FPresenceStateLogged) and (Failure = FPresenceFailureLogged) then
     Exit;
+  if FProxyStatusWatch then begin
+    if State=rpsAttached then begin ProxyStatus.Caption:='Proxy settings applied. Rendezvous connected.';FProxyStatusWatch:=False;end
+    else if (State=rpsWaiting) and (Failure<>'') then begin ProxyStatus.Caption:='Proxy settings applied. '+Failure;FProxyStatusWatch:=False;end;
+  end;
   FPresenceStateLogged := State;
   FPresenceFailureLogged := Failure;
   case State of
@@ -5097,6 +5147,17 @@ end;
 procedure TLetsAssistMainForm.RestoreShellStatus;
 begin
   FShellStatusHoldTick := 0;
+  { Listening remains true for the UDP transport while the assisted peer
+    joins NetBird. Show the pending operation instead of that resting state. }
+  if (FSessionRole = urReceiver) and
+    (FSessionState in [ssIdle, ssListening]) and Assigned(FOverlay) and
+    FOverlayExpected then
+  begin
+    if FOverlay.State = ovsJoining then
+    begin UpdateShellStatus(StrPreparingPrivateNetwork); Exit; end;
+    if (FOverlay.State = ovsJoined) and (FOverlayIdleDeadlineTick <> 0) then
+    begin UpdateShellStatus(StrWaitingForTechnician); Exit; end;
+  end;
   if FSessionShellStatus <> '' then
     UpdateShellStatus(FSessionShellStatus);
 end;
@@ -5236,7 +5297,7 @@ function TLetsAssistMainForm.StartRendezvousPresence(ARole: TRendezvousRole;
 begin
   Result := False;
   StopRendezvousPresence;
-  if FBackgroundClosing then Exit;
+  if FBackgroundClosing or FProxyApplyPending or FProxyApplyFailed then Exit;
   if Length(FRendezvousSigningSecret) = 0 then
   begin
     Log(llWarning, 'This machine has no signing key, so it cannot be ' +
@@ -5263,6 +5324,84 @@ end;
 { Cancel promptly, retaining ownership until the worker actually exits.
   The UI timer reaps finished workers and defers application close while a
   synchronous WinHTTP operation is still returning or timing out. }
+procedure TLetsAssistMainForm.LogProxyConfiguration;
+begin
+    if GetEnvironmentVariable('LETSASSIST_PAC_URL')='wpad' then
+      Log(llInfo, 'Proxy mode: Windows automatic detection (WPAD); static Windows proxy or DIRECT only when no configuration is discovered')
+    else if GetEnvironmentVariable('LETSASSIST_PAC_URL')<>'' then
+      Log(llInfo, 'Proxy mode: explicit Windows PAC; per-destination routing for WinHTTP, NetBird gRPC and WebSocket relay')
+    else if ProxyConfigured then begin
+      if Pos('socks5://',GetEnvironmentVariable('LETSASSIST_HTTP_PROXY'))=1 then
+        Log(llInfo, 'Proxy mode: explicit SOCKS5 proxy for WinHTTP, NetBird gRPC and WebSocket relay')
+      else if Pos('https://',GetEnvironmentVariable('LETSASSIST_HTTP_PROXY'))=1 then begin
+        Log(llInfo, 'Proxy mode: explicit HTTPS proxy for WinHTTP, NetBird gRPC and WebSocket relay');
+        if GetEnvironmentVariable('LETSASSIST_PROXY_SKIP_TLS_VERIFY')='1' then
+          Log(llInfo, 'Proxy TLS certificate verification: disabled by user; destination TLS verification remains enabled')
+        else Log(llInfo, 'Proxy TLS certificate verification: enabled');
+      end else
+        Log(llInfo, 'Proxy mode: explicit HTTP proxy for WinHTTP, NetBird gRPC and WebSocket relay');
+    end;
+  if not ProxyConfigured then Log(llInfo,'Proxy mode: direct connection');
+end;
+
+procedure TLetsAssistMainForm.ProxySaving(Sender:TObject);
+begin
+ if FProxyApplyPending then raise Exception.Create('Proxy changes are still being applied. Please wait.');
+ if FBackgroundClosing or FRestoreAfterCleanup or (FileJobsPending<>0) or
+    not (FSessionState in [ssIdle,ssListening,ssFailed]) or
+    (FDialDeadlineTick<>0) or (FArchiveDeadline<>0) or Assigned(FOverlay) or
+    Assigned(FNetBirdCheck) or Assigned(FNetBirdMint) or Assigned(FVideoCaptureWorker) then
+   raise Exception.Create('Disconnect the session and wait for pending operations before changing the proxy.');
+ if Assigned(FSession) and not (FSession.State in [ssIdle,ssListening,ssFailed]) then
+   raise Exception.Create('Disconnect the session before changing the proxy.');
+ if Assigned(FAdmission) and (FAdmission.Step in [adsAwaitingPeer,adsAwaitingPassword]) then
+   raise Exception.Create('Finish or cancel the connection attempt before changing the proxy.');
+ if Assigned(FLogArchive) and FLogArchive.Active then raise Exception.Create('Wait for diagnostic transfers to finish.');
+ if Assigned(FCrashLogger) and FCrashLogger.SessionActive then raise Exception.Create('Wait for session cleanup to finish.');
+ if Assigned(FRetiringThreads) and (FRetiringThreads.Pending<>0) then raise Exception.Create('Wait for pending operations to finish.');
+end;
+
+procedure TLetsAssistMainForm.ProxySaved(Sender:TObject);
+begin
+ FProxyApplyPending:=True;
+ FProxyStatusWatch:=True;
+ StopRendezvousPresence;
+ if Assigned(FRendezvousIdentityTask) then begin
+   FRendezvousIdentityTask.Cancel;
+   FRetiringThreads.Add(FRendezvousIdentityTask);
+   FRendezvousIdentityTask:=nil;
+ end;
+ Log(llInfo,'Proxy settings saved; retiring previous connections before applying changes');
+ UpdateConnectionLed;
+end;
+
+procedure TLetsAssistMainForm.ApplyPendingProxy;
+begin
+ if not FProxyApplyPending or FBackgroundClosing then Exit;
+ if Assigned(FRetiringThreads) and (FRetiringThreads.Pending<>0) then Exit;
+ if not (FSessionState in [ssIdle,ssListening,ssFailed]) or Assigned(FOverlay) then Exit;
+ FNetBirdHttp:=nil;
+ FProxyApplyPending:=False;
+ try
+   InitializeProxySettings(LetsAssistDataDirectory+'proxy-v1.txt');
+   ConfigureNativeProxy;
+   FProxyApplyFailed:=False;
+   LogProxyConfiguration;
+   ProxyStatus.Caption:='Proxy settings applied. Reconnecting...';
+   Log(llInfo,'Proxy settings applied without restarting the application');
+   if FDeviceId<>'' then begin
+     if not StartRendezvousPresence(rrReceiver,DigitsOnly(FDeviceId)) then
+       ProxyStatus.Caption:='Proxy settings applied, but the rendezvous connection could not be started.';
+   end
+   else StartRendezvousIdentity(FRendezvousSigningSecret);
+ except on E:Exception do begin
+   FProxyApplyFailed:=True;
+   ProxyStatus.Caption:='Proxy settings saved, but could not be applied: '+E.Message;
+   Log(llError,ProxyStatus.Caption);
+ end;end;
+ UpdateConnectionLed;
+end;
+
 procedure TLetsAssistMainForm.StopRendezvousPresence;
 begin
   if not Assigned(FRendezvousPresence) then
@@ -5590,6 +5729,7 @@ procedure TLetsAssistMainForm.VerifyTokenRequested(ASender: TObject);
 var
   Typed: TNetBirdSettings;
 begin
+  if FProxyApplyPending or FProxyApplyFailed then begin FSettings.ReportStatus('Apply valid proxy settings first.');Exit;end;
   if Assigned(FNetBirdCheck) then
   begin
     FSettings.ReportStatus(StrCheckAlreadyRunning);
@@ -5773,11 +5913,16 @@ begin
           end;
       end;
   end;
+  if (FShellStatusHoldTick = 0) and (FSessionRole = urReceiver) and
+    (FSessionState in [ssIdle, ssListening]) and Assigned(FOverlay) then
+    RestoreShellStatus;
   if not FOverlayFallbackHeld then
     Exit;
   if Assigned(FOverlay) and (FOverlay.State = ovsJoined) and
     (FOverlayPeerAddress <> '') then
-    DialThroughOverlay
+  begin
+    if ProxyOverlayPrepared then DialThroughOverlay;
+  end
   else if not FOverlayExpected then
     DialTheLocalAddress('this machine has no private network to meet on')
   else if (FOverlayDeadlineTick > 0) and
@@ -5845,12 +5990,64 @@ end;
 
 { The technician's end. What MsQuic is given is a loopback port; what is on
   the other side of it is the assisted machine's overlay address. }
+function TLetsAssistMainForm.ProxyOverlayPrepared: Boolean;
+var Paths, Description: string; Taken: TDateTime; Ready: Boolean;
+begin
+  Result := True;
+  if not ProxyConfigured then Exit;
+  Result := False;
+  if FOverlayPrepareDeadlineTick = 0 then
+  begin
+    FOverlayPrepareDeadlineTick := GetTickCount64 + 30000;
+    FOverlayPrepareReported := '';
+    Log(llInfo, 'Preparing proxy peer path before QUIC; deadline 30 seconds');
+    UpdateShellStatus('Preparing connection through proxy...');
+  end;
+  if FOverlayPreparedPort = 0 then
+    if not FOverlay.DialThrough(FOverlayPeerAddress, FOverlayPeerPort,
+      FOverlayPreparedPort) then
+    begin
+      AbortOverlayPreparation('The proxy path probe could not start: ' + FOverlay.Failure);
+      Exit;
+    end;
+  Paths := FOverlay.PeerPaths(Taken);
+  Ready := OverlayPeerPathReady(Paths, FOverlayPeerAddress, Description);
+  if (Taken = 0) or (Abs(Now - Taken) * 86400 > 5) then
+  begin Ready := False; Description := 'awaiting fresh peer status'; end;
+  if Description <> FOverlayPrepareReported then
+  begin
+    FOverlayPrepareReported := Description;
+    Log(llInfo, 'Proxy peer preparation: ' + Description);
+  end;
+  if GetTickCount64 >= FOverlayPrepareDeadlineTick then
+  begin
+    AbortOverlayPreparation('The proxy connection to the remote computer was not ready within 30 seconds');
+    Exit;
+  end;
+  if not Ready then Exit;
+  if Pos('probe-ready=true', FOverlay.RelayStats) = 0 then Exit;
+  Log(llInfo, 'Proxy end-to-end path verified (1200-byte round trip); starting QUIC');
+  FOverlayPrepareDeadlineTick := 0;
+  Result := True;
+end;
+
+procedure TLetsAssistMainForm.AbortOverlayPreparation(const AReason: string);
+begin
+  Log(llWarning, AReason);
+  AbandonAdmission(AReason);
+  LeaveOverlay;
+  FSessionRole := urNone;
+  ReturnToBeingReachable;
+  HoldShellStatus(AReason);
+end;
+
 procedure TLetsAssistMainForm.DialThroughOverlay;
 var
   LocalPort: Integer;
 begin
-  if not FOverlay.DialThrough(FOverlayPeerAddress, FOverlayPeerPort,
-    LocalPort) then
+  LocalPort := FOverlayPreparedPort;
+  if (LocalPort = 0) and not FOverlay.DialThrough(FOverlayPeerAddress,
+    FOverlayPeerPort, LocalPort) then
   begin
     DialTheLocalAddress('the relay would not start: ' + FOverlay.Failure);
     Exit;
@@ -5879,6 +6076,11 @@ var
   Host: string;
   Port: Word;
 begin
+  if ProxyConfigured then
+  begin
+    AbortOverlayPreparation('Proxy connection failed: ' + AReason);
+    Exit;
+  end;
   Host := FOverlayFallbackHost;
   Port := FOverlayFallbackPort;
   FOverlayFallbackHeld := False;
@@ -5906,6 +6108,9 @@ end;
 procedure TLetsAssistMainForm.HoldLocalAddress(const AHost: string;
   APort: Word);
 begin
+  FOverlayPreparedPort := 0;
+  FOverlayPrepareDeadlineTick := 0;
+  FOverlayPrepareReported := '';
   FOverlayFallbackHost := AHost;
   FOverlayFallbackPort := APort;
   FOverlayFallbackHeld := True;
@@ -5924,6 +6129,9 @@ var
   MintFailure: string;
   MintNotice: string;
 begin
+  FOverlayPreparedPort := 0;
+  FOverlayPrepareDeadlineTick := 0;
+  FOverlayPrepareReported := '';
   FOverlayFallbackHeld := False;
   FOverlayFallbackHost := '';
   FOverlayFallbackPort := 0;
@@ -6484,6 +6692,7 @@ var
   RemoteEndpoint: TRemoteEndpoint;
   Target: string;
 begin
+  if FProxyApplyPending or FProxyApplyFailed then begin UpdateShellStatus('Apply valid proxy settings before connecting.');Exit;end;
   Target := Trim(FRemoteIdEdit.Text);
   if Target = '' then
   begin

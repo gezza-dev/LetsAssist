@@ -231,6 +231,9 @@ begin
   NetBirdRelayStats := TNetBirdRelayStats(Resolve('la_netbird_relay_stats'));
   NetBirdPeers := TNetBirdPeers(Resolve('la_netbird_peers'));
   NetBirdRelayStop := TNetBirdRelayStop(Resolve('la_netbird_relay_stop'));
+  if ((GetEnvironmentVariable('LETSASSIST_HTTP_PROXY') <> '') or (GetEnvironmentVariable('LETSASSIST_PAC_URL') <> '')) and
+    (Pos('/0.4-proxy-types', Version) = 0) then
+    raise ENetBirdBridge.Create('Proxy mode requires the updated NetBird bridge');
 end;
 
 destructor TLetsAssistNetBirdBridge.Destroy;

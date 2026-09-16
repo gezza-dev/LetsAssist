@@ -169,6 +169,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Items.Strings = (
       'General'
       'Network'
+      'Proxy'
       'Diagnostics'
       )
       Font.Height = -18
@@ -252,6 +253,62 @@ object LetsAssistMainForm: TLetsAssistMainForm
           AnchorSideTop.Control = NetworkFooter
           AnchorSideTop.Side = asrCenter
           AnchorSideRight.Control = NetworkFooter
+          AnchorSideRight.Side = asrBottom
+          Left = 478
+          Height = 42
+          Top = 26
+          Width = 150
+          Anchors = [akTop, akRight]
+          BorderSpacing.Right = 25
+          Caption = 'Save'
+          TabOrder = 0
+        end
+      end
+      object ProxyFooter: TPanel
+        Left = 0
+        Height = 95
+        Top = 476
+        Width = 653
+        Align = alBottom
+        BevelOuter = bvNone
+        Color = 2762018
+        ParentBackground = False
+        ParentColor = False
+        TabOrder = 1
+        Visible = False
+        object ProxyFooterRule: TShape
+          Left = 0
+          Height = 1
+          Top = 0
+          Width = 653
+          Align = alTop
+          Brush.Color = clSilver
+          Pen.Color = clSilver
+        end
+        object ProxyStatus: TLabel
+          AnchorSideLeft.Control = ProxyFooter
+          AnchorSideTop.Control = ProxyFooter
+          AnchorSideRight.Control = SaveProxyButton
+          AnchorSideRight.Side = asrTop
+          AnchorSideBottom.Control = ProxyFooter
+          AnchorSideBottom.Side = asrBottom
+          Left = 25
+          Height = 75
+          Top = 10
+          Width = 435
+          Anchors = [akTop, akLeft, akRight, akBottom]
+          AutoSize = False
+          BorderSpacing.Left = 25
+          BorderSpacing.Top = 10
+          BorderSpacing.Right = 18
+          BorderSpacing.Bottom = 10
+          Layout = tlCenter
+          WordWrap = True
+        end
+        object SaveProxyButton: TButton
+          AnchorSideTop.Control = ProxyFooter
+          AnchorSideTop.Side = asrCenter
+          AnchorSideRight.Control = ProxyFooter
           AnchorSideRight.Side = asrBottom
           Left = 478
           Height = 42
@@ -1002,6 +1059,382 @@ object LetsAssistMainForm: TLetsAssistMainForm
                   TabOrder = 0
                 end
               end
+              end
+            end
+          end
+        end
+        object ProxyTab: TPage
+          object ProxyScrollTrack: TPaintBox
+            Align = alRight
+            Width = 21
+            Color = 2762018
+            ParentColor = False
+          end
+          object ProxyScroll: TScrollBox
+            AutoScroll = False
+            VertScrollBar.Visible = False
+            HorzScrollBar.Visible = False
+            Align = alClient
+            BorderStyle = bsNone
+            TabStop = True
+            object ProxyContent: TPanel
+              Width = 600
+              Height = 1
+              Anchors = [akLeft, akTop, akRight]
+              AnchorSideLeft.Control = ProxyScroll
+              AnchorSideRight.Control = ProxyScroll
+              AnchorSideRight.Side = asrBottom
+              AutoSize = True
+              BevelOuter = bvNone
+              ParentColor = True
+              object SectionProxyMode: TPanel
+                  ParentBackground = False
+                AnchorSideLeft.Control = ProxyContent
+                AnchorSideTop.Control = ProxyContent
+                AnchorSideRight.Control = ProxyContent
+                AnchorSideRight.Side = asrBottom
+                Anchors = [akLeft, akTop, akRight]
+                BorderSpacing.Around = 18
+                ChildSizing.TopBottomSpacing = 18
+                AutoSize = True
+                BevelOuter = bvNone
+                ParentColor = False
+                Color = 3353897
+                Width = 564
+                Height = 180
+                object ProxyModeTitle: TLabel
+                  AnchorSideLeft.Control = SectionProxyMode
+                  AnchorSideTop.Control = SectionProxyMode
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 16
+                  Left = 18
+                  Top = 16
+                  Caption = 'Connection mode'
+                  Font.Style = [fsBold]
+                  Font.Height = -16
+                  ParentFont = False
+                end
+                object ProxyDirect: TRadioButton
+                  AnchorSideLeft.Control = SectionProxyMode
+                  AnchorSideTop.Control = ProxyModeTitle
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 12
+                  AutoSize = True
+                  Caption = ''
+                  TabOrder = 0
+                end
+                object ProxyDirectLabel: TLabel
+                  AnchorSideLeft.Control = ProxyDirect
+                  AnchorSideLeft.Side = asrBottom
+                  AnchorSideTop.Control = ProxyDirect
+                  AnchorSideTop.Side = asrCenter
+                  BorderSpacing.Left = 8
+                  Caption = 'Direct connection'
+                  FocusControl = ProxyDirect
+                  Cursor = crHandPoint
+                end
+                object ProxySystem: TRadioButton
+                  AnchorSideLeft.Control = SectionProxyMode
+                  AnchorSideTop.Control = ProxyDirect
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 12
+                  AutoSize = True
+                  Caption = ''
+                  TabOrder = 1
+                end
+                object ProxySystemLabel: TLabel
+                  AnchorSideLeft.Control = ProxySystem
+                  AnchorSideLeft.Side = asrBottom
+                  AnchorSideTop.Control = ProxySystem
+                  AnchorSideTop.Side = asrCenter
+                  BorderSpacing.Left = 8
+                  Caption = 'Use system proxy'
+                  FocusControl = ProxySystem
+                  Cursor = crHandPoint
+                end
+                object ProxyManual: TRadioButton
+                  AnchorSideLeft.Control = SectionProxyMode
+                  AnchorSideTop.Control = ProxySystem
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 12
+                  AutoSize = True
+                  Caption = ''
+                  TabOrder = 2
+                end
+                object ProxyManualLabel: TLabel
+                  AnchorSideLeft.Control = ProxyManual
+                  AnchorSideLeft.Side = asrBottom
+                  AnchorSideTop.Control = ProxyManual
+                  AnchorSideTop.Side = asrCenter
+                  BorderSpacing.Left = 8
+                  Caption = 'Manual proxy'
+                  FocusControl = ProxyManual
+                  Cursor = crHandPoint
+                end
+              end
+              object SectionProxyServer: TPanel
+                  ParentBackground = False
+                AnchorSideLeft.Control = ProxyContent
+                AnchorSideTop.Control = SectionProxyMode
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = ProxyContent
+                AnchorSideRight.Side = asrBottom
+                Anchors = [akLeft, akTop, akRight]
+                BorderSpacing.Around = 18
+                ChildSizing.TopBottomSpacing = 18
+                AutoSize = True
+                BevelOuter = bvNone
+                ParentColor = False
+                Color = 3353897
+                Width = 564
+                Height = 230
+                object ProxyServerTitle: TLabel
+                  AnchorSideLeft.Control = SectionProxyServer
+                  AnchorSideTop.Control = SectionProxyServer
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 16
+                  Left = 18
+                  Top = 16
+                  Caption = 'Proxy server'
+                  Font.Style = [fsBold]
+                  Font.Height = -16
+                  ParentFont = False
+                end
+                object ProxyTypeLabel: TLabel
+                  AnchorSideLeft.Control = SectionProxyServer
+                  AnchorSideTop.Control = ProxyServerTitle
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 12
+                  Caption = 'Proxy type'
+                end
+                object ProxyType: TComboBox
+                  AnchorSideLeft.Control = SectionProxyServer
+                  AnchorSideTop.Control = ProxyTypeLabel
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 8
+                  Width = 150
+                  Height = 40
+                  Color = 3353897
+                  ItemHeight = 30
+                  Style = csOwnerDrawFixed
+                  ItemIndex = 0
+                  Items.Strings = (
+                    'Http'
+                    'Https'
+                    'Socks5'
+                  )
+                  Text = 'Http'
+                  TabOrder = 0
+                end
+                object ProxyHostLabel: TLabel
+                  AnchorSideLeft.Control = SectionProxyServer
+                  AnchorSideTop.Control = ProxyType
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 12
+                  Caption = 'Server address'
+                end
+                object ProxyHostField: TPanel
+                  ParentBackground = False
+                  ParentColor = False
+                  Color = 3353897
+                  AnchorSideLeft.Control = SectionProxyServer
+                  AnchorSideTop.Control = ProxyHostLabel
+                  AnchorSideTop.Side = asrBottom
+                  AnchorSideRight.Control = SectionProxyServer
+                  AnchorSideRight.Side = asrBottom
+                  Anchors = [akLeft, akTop, akRight]
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Right = 18
+                  BorderSpacing.Top = 8
+                  Height = 40
+                  Width = 510
+                  BevelOuter = bvLowered
+                  object ProxyHost: TEdit
+                    AnchorSideLeft.Control = ProxyHostField
+                    AnchorSideTop.Control = ProxyHostField
+                    AnchorSideTop.Side = asrCenter
+                    AnchorSideRight.Control = ProxyHostField
+                    AnchorSideRight.Side = asrBottom
+                    Anchors = [akTop, akLeft, akRight]
+                    ParentFont = True
+                    Color = 3353897
+                    TabOrder = 0
+                    BorderSpacing.Left = 8
+                    BorderSpacing.Right = 8
+                    BorderStyle = bsNone
+                    AutoSize = True
+                    Height = 24
+                    Width = 480
+                    TextHint = 'proxy.example.com or 192.168.178.3'
+                  end
+                end
+                object ProxyPortLabel: TLabel
+                  AnchorSideLeft.Control = SectionProxyServer
+                  AnchorSideTop.Control = ProxyHostField
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 12
+                  Caption = 'Port'
+                end
+                object ProxyPortField: TPanel
+                  ParentBackground = False
+                  ParentColor = False
+                  Color = 3353897
+                  AnchorSideLeft.Control = SectionProxyServer
+                  AnchorSideTop.Control = ProxyPortLabel
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 8
+                  Height = 40
+                  Width = 150
+                  BevelOuter = bvLowered
+                  object ProxyPort: TEdit
+                    AnchorSideLeft.Control = ProxyPortField
+                    AnchorSideTop.Control = ProxyPortField
+                    AnchorSideTop.Side = asrCenter
+                    AnchorSideRight.Control = ProxyPortField
+                    AnchorSideRight.Side = asrBottom
+                    Anchors = [akTop, akLeft, akRight]
+                    ParentFont = True
+                    Color = 3353897
+                    TabOrder = 0
+                    BorderSpacing.Left = 8
+                    BorderSpacing.Right = 8
+                    BorderStyle = bsNone
+                    AutoSize = True
+                    Height = 24
+                    Width = 140
+                    TextHint = '80'
+                  end
+                end
+                object ProxyUserLabel: TLabel
+                  AnchorSideLeft.Control = SectionProxyServer
+                  AnchorSideTop.Control = ProxyPortField
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 12
+                  Caption = 'Username'
+                end
+                object ProxyUserField: TPanel
+                  ParentBackground = False
+                  ParentColor = False
+                  Color = 3353897
+                  AnchorSideLeft.Control = SectionProxyServer
+                  AnchorSideTop.Control = ProxyUserLabel
+                  AnchorSideTop.Side = asrBottom
+                  AnchorSideRight.Control = SectionProxyServer
+                  AnchorSideRight.Side = asrBottom
+                  Anchors = [akLeft, akTop, akRight]
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Right = 18
+                  BorderSpacing.Top = 8
+                  Height = 40
+                  Width = 510
+                  BevelOuter = bvLowered
+                  object ProxyUser: TEdit
+                    AnchorSideLeft.Control = ProxyUserField
+                    AnchorSideTop.Control = ProxyUserField
+                    AnchorSideTop.Side = asrCenter
+                    AnchorSideRight.Control = ProxyUserField
+                    AnchorSideRight.Side = asrBottom
+                    Anchors = [akTop, akLeft, akRight]
+                    ParentFont = True
+                    Color = 3353897
+                    TabOrder = 0
+                    BorderSpacing.Left = 8
+                    BorderSpacing.Right = 8
+                    BorderStyle = bsNone
+                    AutoSize = True
+                    Height = 24
+                    Width = 480
+                    TextHint = ''
+                  end
+                end
+                object ProxyPasswordLabel: TLabel
+                  AnchorSideLeft.Control = SectionProxyServer
+                  AnchorSideTop.Control = ProxyUserField
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 12
+                  Caption = 'Password'
+                end
+                object ProxyPasswordField: TPanel
+                  ParentBackground = False
+                  ParentColor = False
+                  Color = 3353897
+                  AnchorSideLeft.Control = SectionProxyServer
+                  AnchorSideTop.Control = ProxyPasswordLabel
+                  AnchorSideTop.Side = asrBottom
+                  AnchorSideRight.Control = SectionProxyServer
+                  AnchorSideRight.Side = asrBottom
+                  Anchors = [akLeft, akTop, akRight]
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Right = 18
+                  BorderSpacing.Top = 8
+                  Height = 40
+                  Width = 510
+                  BevelOuter = bvLowered
+                  object ProxyPassword: TEdit
+                    AnchorSideLeft.Control = ProxyPasswordField
+                    AnchorSideTop.Control = ProxyPasswordField
+                    AnchorSideTop.Side = asrCenter
+                    AnchorSideRight.Control = ProxyPasswordField
+                    AnchorSideRight.Side = asrBottom
+                    Anchors = [akTop, akLeft, akRight]
+                    ParentFont = True
+                    Color = 3353897
+                    TabOrder = 0
+                    BorderSpacing.Left = 8
+                    BorderSpacing.Right = 8
+                    BorderStyle = bsNone
+                    AutoSize = True
+                    Height = 24
+                    Width = 480
+                    PasswordChar = '*'
+                    TextHint = ''
+                  end
+                end
+                object ProxyVerifyCertificate: TCheckBox
+                  AnchorSideLeft.Control = SectionProxyServer
+                  AnchorSideTop.Control = ProxyPasswordField
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 16
+                  AutoSize = True
+                  Caption = ''
+                  Checked = True
+                  State = cbChecked
+                  TabOrder = 5
+                end
+                object ProxyVerifyCertificateLabel: TLabel
+                  AnchorSideLeft.Control = ProxyVerifyCertificate
+                  AnchorSideLeft.Side = asrBottom
+                  AnchorSideTop.Control = ProxyVerifyCertificate
+                  AnchorSideTop.Side = asrCenter
+                  BorderSpacing.Left = 8
+                  Caption = 'Verify proxy TLS certificate'
+                  FocusControl = ProxyVerifyCertificate
+                  Cursor = crHandPoint
+                end
+              end
+              object ProxyHelp: TLabel
+                AnchorSideLeft.Control = ProxyContent
+                AnchorSideTop.Control = SectionProxyServer
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = ProxyContent
+                AnchorSideRight.Side = asrBottom
+                Anchors = [akLeft, akTop, akRight]
+                BorderSpacing.Left = 18
+                BorderSpacing.Right = 18
+                BorderSpacing.Top = 12
+                WordWrap = True
+                Caption = 'Direct mode shows empty fields and default options; saved Manual settings reappear when Manual is selected. Click Save to apply changes without restarting LetsAssist. Disconnect any active session first. System mode detects the proxy for the rendezvous and displays its address in read-only fields. Reopen this page to refresh detection. Optional credentials are stored separately and used only for that proxy address and port. PAC/WPAD may select different routes for other destinations. Manual mode supports HTTP, HTTPS, and SOCKS5 proxies. Leave both credential fields blank if authentication is not required. Clear "Verify proxy TLS certificate" to allow an untrusted or self-signed HTTPS proxy certificate. The password is protected for your Windows account. Proxy failover lists, static bypass rules, and NTLM/Negotiate are not supported yet.'
               end
             end
           end

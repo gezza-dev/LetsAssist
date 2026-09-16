@@ -223,8 +223,24 @@ begin
   WriteLn('Overlay path description: OK');
 end;
 
+procedure RunProxyReadiness;
+var Description: string;
+const Ready = 'ip=100.1.2.3 status=Connected path=relayed candidates=none via=rels://relay:443 tx=0 rx=0';
+begin
+  Check(OverlayPeerPathReady(Ready, '100.1.2.3', Description), 'WebSocket relay without ICE was rejected');
+  Check(not OverlayPeerPathReady(Ready, '100.1.2.30', Description), 'Different peer satisfied readiness');
+  Check(not OverlayPeerPathReady(Ready, '', Description), 'Empty target accepted');
+  Check(not OverlayPeerPathReady('', '100.1.2.3', Description), 'Empty snapshot accepted');
+  Check(not OverlayPeerPathReady(StringReplace(Ready, 'Connected', 'Connecting', []), '100.1.2.3', Description), 'Connecting peer accepted');
+  Check(not OverlayPeerPathReady(StringReplace(Ready, 'rels://relay:443', 'none', []), '100.1.2.3', Description), 'Missing relay accepted');
+  Check(not OverlayPeerPathReady(StringReplace(Ready, 'path=relayed', 'path=direct', []), '100.1.2.3', Description), 'Direct path accepted in proxy mode');
+  Check(not OverlayPeerPathReady(Ready + LineEnding + 'ip=100.1.2.30 status=Connecting path=direct', '100.1.2.30', Description), 'Old connected peer masked current connecting peer');
+  WriteLn('Proxy peer readiness: target-specific relay status, no ICE requirement, disconnected and missing states: OK');
+end;
+
 begin
   try
+    RunProxyReadiness;
     RunStatusReading;
     RunIdleGiveUp;
     RunPathSettling;

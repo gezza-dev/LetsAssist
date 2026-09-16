@@ -68,6 +68,7 @@ resourcestring
   { The private network. }
   StrPreparingPrivateNetwork = 'Setting up the private connection...';
   StrNetworkCredentialReceived = 'Private network credentials received from the support technician.';
+  StrWaitingForTechnician = 'Waiting for the technician to connect...';
   StrNoSessionKeyCreated = 'Unable to create a session key: %s';
   StrConnectingOverPrivateNetwork = 'Connecting through the private network...';
   StrNoSessionRemoteSilent = 'Unable to connect. The remote computer is not responding.';

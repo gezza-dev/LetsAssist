@@ -1,0 +1,68 @@
+LETSASSIST - LABORATORIO SOCKS5 SU SYNOLOGY DS720+
+
+Non modifica LetsAssist, Squid, PAC/WPAD o le impostazioni di Windows.
+NAS: 192.168.178.3. PC assistente consentito: 192.168.178.54.
+Porta TCP: 1080. Autenticazione username/password obbligatoria.
+
+1. PREPARARE SU WINDOWS
+Estrarre lo ZIP in una cartella locale, poi avviare Prepare-Lab.cmd.
+Non occorrono privilegi amministrativi. Lo script crea proxy.env e mostra
+username e password casuale. Conservare la password per curl e LetsAssist.
+Un secondo avvio rifiuta di sovrascrivere credenziali gia' presenti.
+proxy.env contiene la password in chiaro, necessaria al container: usare
+solo queste credenziali usa e getta e non allegare il file ai log.
+
+2. CREARE IL PROGETTO SUL NAS
+In File Station creare /docker/letsassist-socks5-test (normalmente la
+cartella fisica e' /volume1/docker/letsassist-socks5-test).
+Copiarvi SOLO compose.yaml e proxy.env.
+Container Manager > Progetto > Crea:
+  Nome: letsassist-socks5-test
+  Percorso: la cartella appena creata
+  Origine: file compose.yaml esistente
+Compilare/avviare il progetto. Non eliminare o reimpostare Squid.
+Nei log del container deve comparire l'ascolto su 192.168.178.3:1080.
+Il container usa la rete host: non aggiungere mappature di porte.
+Se la porta risulta gia' occupata, non fermare servizi NAS sconosciuti;
+usare una porta libera modificando PROXY_PORT e i comandi di prova.
+Se il firewall DSM blocca la porta, consentire TCP1080 solo da192.168.178.54.
+Non sono necessarie regole sul router o modifiche agli altri dispositivi.
+
+3. PROVA CURL DAL PC ASSISTENTE
+In PowerShell eseguire la seguente riga; curl richiede la password:
+
+curl.exe --noproxy localhost --proxy socks5h://192.168.178.3:1080 --proxy-user letsassist-lab --connect-timeout 10 --max-time 30 --verbose --output NUL https://example.com/
+
+Usare la password generata al punto1. Durante la digitazione puo' non
+apparire alcun carattere: e' normale. socks5h delega la risoluzione del
+nome al proxy. Attesi: SOCKS5 request granted e HTTP200 dalla destinazione.
+Non disabilitare la verifica TLS e non attivare le vecchie regole firewall
+Proxy-Strict (non comprendono questa porta).
+Ripetere con una password errata: deve fallire l'autenticazione.
+Arrestare letsassist-socks5-test e riprovare: deve fallire la connessione.
+Riavviare il container e verificare nuovamente il successo.
+
+4. PROVA LETSASSIST
+Usare il portable proxy-types-preview aggiornato su entrambi i peer.
+Sul PC assistente: Settings > Proxy > Manual proxy:
+  Proxy type: Socks5
+  Server address: 192.168.178.3
+  Port: 1080 (digitarlo; il suggerimento non e' un valore salvato)
+  Username: letsassist-lab
+  Password: quella generata
+La checkbox TLS non si applica a SOCKS5. Save, chiudere e riavviare.
+MacBook su hotspot: Direct connection, salvare/riavviare se necessario.
+Provare collegamento, trascinamento, pausa e almeno due riconnessioni.
+Per l'analisi completa abilitare l'invio diagnostico sull'assistito.
+Annotare gli orari di arresto/riavvio del proxy per distinguere nei log
+gli errori provocati intenzionalmente da eventuali anomalie.
+
+5. RIPRISTINO
+In LetsAssist ripristinare la modalita' precedente, Save e riavviare.
+Arrestare il progetto letsassist-socks5-test. E' indipendente da Squid.
+Se non serve piu', eliminarlo e cancellare le copie del suo proxy.env.
+Nessun certificato, servizio Windows o impostazione proxy di sistema
+viene installato da questo laboratorio.
+
+Il pacchetto e' preparato e controllato localmente. L'avvio del container
+sul NAS e le prove di rete reali restano da eseguire.

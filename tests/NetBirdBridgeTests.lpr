@@ -63,7 +63,7 @@ begin
     { Loading the library starts the Go runtime. If the two runtimes were
       going to collide, the first call across the boundary is where it would
       show. }
-    Check(Bridge.Version = 'letsassist-netbird-bridge/0.1',
+    Check(Bridge.Version = 'letsassist-netbird-bridge/0.4-proxy-types',
       'The bridge reported an unexpected identity: ' + Bridge.Version);
     WriteLn('Go and FPC runtimes coexist: OK (', Bridge.Version, ')');
 

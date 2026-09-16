@@ -213,6 +213,9 @@ function OverlayHasBeenIdleTooLong(AIdleDeadlineTick, ANowTick: QWord;
   settled peer is `Connected`. }
 function OverlayPathHasSettled(const APathLine: string): Boolean;
 
+function OverlayPeerPathReady(const APaths, APeerAddress: string;
+  out ADescription: string): Boolean;
+
 { The same question of a whole report, which carries one line per peer.
 
   False when there is no peer in it at all: nothing has settled, because
@@ -267,6 +270,32 @@ function OverlayHasBeenIdleTooLong(AIdleDeadlineTick, ANowTick: QWord;
 begin
   Result := (AIdleDeadlineTick > 0) and not ASessionUnderway and
     (ANowTick >= AIdleDeadlineTick);
+end;
+
+function OverlayPeerPathReady(const APaths, APeerAddress: string;
+  out ADescription: string): Boolean;
+var Lines, Fields: TStringList; Line: string;
+begin
+  Result := False;
+  ADescription := 'peer not reported';
+  if APeerAddress = '' then Exit;
+  Lines := TStringList.Create; Fields := TStringList.Create;
+  try
+    Lines.Text := APaths;
+    Fields.Delimiter := ' '; Fields.StrictDelimiter := True;
+    for Line in Lines do
+    begin
+      Fields.DelimitedText := Trim(Line);
+      if Fields.Values['ip'] <> APeerAddress then Continue;
+      ADescription := OverlayPathsDescription(Line);
+      { A WebSocket relay has no ICE candidate pair. Check its own address,
+        not candidates=none and not the state of an unrelated old peer. }
+      Result := (Fields.Values['status'] = 'Connected') and
+        (Fields.Values['path'] = 'relayed') and
+        (Fields.Values['via'] <> '') and (Fields.Values['via'] <> 'none');
+      Exit;
+    end;
+  finally Fields.Free; Lines.Free; end;
 end;
 
 function OverlayPathHasSettled(const APathLine: string): Boolean;
