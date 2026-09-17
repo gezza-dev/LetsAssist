@@ -27,6 +27,9 @@ type
     FProxyType: TComboBox;
     FProxyVerifyCertificate:TCheckBox;
     FProxyStatus: TLabel;
+
+
+  private
     FProxyDraft:TProxySettings;
     FShownSystem,FShownDirect,FUpdatingProxy,FSystemDetected:Boolean;
     FDetectedProxy:string;

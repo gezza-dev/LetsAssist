@@ -2,8 +2,9 @@ $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $fixture=Join-Path $root 'artifacts/portable-fixture-runtime'
 New-Item -ItemType Directory -Force "$fixture/ffmpeg"|Out-Null
-$release=Join-Path $root 'artifacts/LetsAssist-0.5.0'
+$release=Join-Path $root 'artifacts/LetsAssist-0.5.1'
 Copy-Item "$release/*.dll" $fixture
+Copy-Item "$release/cloudflared.exe" $fixture
 Copy-Item "$release/ffmpeg/*.dll" "$fixture/ffmpeg"
 & g++ -O2 -static -municode -mwindows "$root/tests/PortableChild.cpp" -lshell32 -o "$fixture/LetsAssist.exe"
 if($LASTEXITCODE -ne 0){throw 'Fixture build failed'}

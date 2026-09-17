@@ -211,6 +211,7 @@ begin
 
   Main := TGuiMainFixture.Create(nil);
   try
+    Check(Main.FindComponent('CheckQuickRendezvous')=nil,'Manual rendezvous checkbox still present');
     Main.ThemeLightLabel.OnClick(Main.ThemeLightLabel);
     Check(ApplicationThemeIsLight and (Main.HomePanel.Color <> Main.HeaderPanel.Color),
       'Light theme is missing its two distinct surfaces');
@@ -564,6 +565,7 @@ begin
         Check(Main.ProxyType.Width=Main.ProxyPortField.Width, 'Proxy type/port widths differ');
         Check(Main.ProxyType.Color=Main.ProxyHost.Color, 'Proxy type field color differs');
         Check(Main.ProxyHostLabel.Top>=Main.ProxyType.Top+Main.ProxyType.Height, 'Proxy type overlaps server label');
+        Check(Main.PortLabel.Top>=Main.QuickRendezvousStatus.Top+Main.QuickRendezvousStatus.Height,'Quick rendezvous description overlaps port');
         Check(Main.ProxyUserLabel.Top>=Main.ProxyPortField.Top+Main.ProxyPortField.Height, 'Proxy port overlaps username label');
         Check(Main.ProxyPasswordField.Height=Main.ProxyHostField.Height, 'Proxy password height mismatch');
         Check(Abs(Main.ProxyPassword.Top*2+Main.ProxyPassword.Height-Main.ProxyPasswordField.ClientHeight)<=4, 'Proxy password not centered');

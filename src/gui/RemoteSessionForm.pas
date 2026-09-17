@@ -166,7 +166,7 @@ type
     procedure SetRemoteCursorState(const AState: TRemoteCursorState);
     procedure SetVideoQualitySelection(Index: Integer);
     function QualityMonitorSampleDue(ANow: QWord): Boolean;
-    procedure UpdateQualityMonitor(ANow, ABytes, AFrames: QWord; const ACodec: string);
+    procedure UpdateQualityMonitor(ANow, ABytes, AFrames: QWord; const ACodec, ANetBird: string);
     procedure SetControlState(AAvailable, APending, AActive: Boolean);
     procedure SetSessionState(const AText: string; AConnected: Boolean);
     procedure SetVideoImage(AImage: TLazIntfImage; const AStatus: string;
@@ -313,7 +313,7 @@ begin
     belongs with. }
   OnUTF8KeyPress := @FormTextTyped;
   BuildOverlayToolbar;
-  QualityMonitorNames.Caption := 'Speed' + LineEnding + 'FPS' + LineEnding + 'Bitrate' + LineEnding + 'Codec';
+  QualityMonitorNames.Caption := 'Speed' + LineEnding + 'FPS' + LineEnding + 'Bitrate' + LineEnding + 'Codec' + LineEnding + 'NetBird';
   ResetQualityMonitor;
   Values := TStringList.Create;
   try
@@ -331,7 +331,7 @@ procedure TRemoteSessionForm.ResetQualityMonitor;
 begin
   FQualitySampleValid := False;
   FQualityTick := 0; FQualityBytes := 0; FQualityFrames := 0;
-  QualityMonitorValues.Caption := '-- kB/s' + LineEnding + '--' + LineEnding + '-- kbit/s' + LineEnding + '--';
+  QualityMonitorValues.Caption := '-- Mbps' + LineEnding + '--' + LineEnding + '-- Mbps' + LineEnding + '--' + LineEnding + '--';
 end;
 
 procedure TRemoteSessionForm.QualityMonitorClicked(Sender: TObject);
@@ -369,20 +369,20 @@ begin
   end;
   Padding := Max(4, MulDiv(12, PixelsPerInch, 96));
   Canvas.Font.Assign(QualityMonitorPanel.Font);
-  LabelWidth := Canvas.TextWidth('Bitrate');
-  ValueWidth := Canvas.TextWidth('99999.9 kbit/s');
+  LabelWidth := Canvas.TextWidth('NetBird');
+  ValueWidth := Max(Canvas.TextWidth('999.99 Mbps'), Canvas.TextWidth('Disconnected'));
   LineHeight := Canvas.TextHeight('Ag');
   W := Min(DisplayWidth, LabelWidth + ValueWidth + 3*Padding);
-  H := Min(DisplayHeight, 4*LineHeight + 2*Padding);
+  H := Min(DisplayHeight, 5*LineHeight + 2*Padding);
   TopEdge := DisplayTop + Padding;
   if FOverlayVisible then TopEdge := Max(TopEdge,FOverlay.Height + Padding);
   { Use the displayed image bounds (excluding letterboxing), and one atomic
     bounds update. The LFM does not also anchor this panel to the right. }
   QualityMonitorPanel.SetBounds(Max(DisplayLeft,DisplayLeft+DisplayWidth-W-Padding),
     Max(DisplayTop,Min(TopEdge,DisplayTop+DisplayHeight-H)),W,H);
-  QualityMonitorNames.SetBounds(Padding,Padding,LabelWidth,4*LineHeight);
+  QualityMonitorNames.SetBounds(Padding,Padding,LabelWidth,5*LineHeight);
   QualityMonitorValues.SetBounds(LabelWidth+2*Padding,Padding,
-    Max(0,QualityMonitorPanel.Width-LabelWidth-3*Padding),4*LineHeight);
+    Max(0,QualityMonitorPanel.Width-LabelWidth-3*Padding),5*LineHeight);
   QualityMonitorPanel.Visible := QualityMonitorItem.Checked and not FClosingSession and (FVideoWidth > 0);
   if QualityMonitorPanel.Visible then QualityMonitorPanel.BringToFront;
   if Assigned(FOverlay) and FOverlayVisible then FOverlay.BringToFront;
@@ -395,23 +395,23 @@ begin
     ((not FQualitySampleValid) or (ANow < FQualityTick) or (ANow-FQualityTick >= 1000));
 end;
 
-procedure TRemoteSessionForm.UpdateQualityMonitor(ANow, ABytes, AFrames: QWord; const ACodec: string);
+procedure TRemoteSessionForm.UpdateQualityMonitor(ANow, ABytes, AFrames: QWord; const ACodec, ANetBird: string);
 var Seconds, BytesPerSecond, FramesPerSecond: Double; Rates: string; Numbers: TFormatSettings;
 begin
   if not QualityMonitorItem.Checked then Exit;
   Numbers := DefaultFormatSettings; Numbers.DecimalSeparator := '.';
-  Rates := '-- kB/s' + LineEnding + '--' + LineEnding + '-- kbit/s';
+  Rates := '-- Mbps' + LineEnding + '--' + LineEnding + '-- Mbps';
   if FQualitySampleValid and (ANow > FQualityTick) and
     (ABytes >= FQualityBytes) and (AFrames >= FQualityFrames) then begin
     Seconds := (ANow-FQualityTick)/1000.0;
     BytesPerSecond := (ABytes-FQualityBytes)/Seconds;
     FramesPerSecond := (AFrames-FQualityFrames)/Seconds;
-    Rates := Format('%.1f kB/s', [BytesPerSecond/1000.0], Numbers) + LineEnding +
-      Format('%.1f', [FramesPerSecond], Numbers) + LineEnding + Format('%.1f kbit/s', [BytesPerSecond*8/1000.0], Numbers);
+    Rates := Format('%.2f Mbps', [BytesPerSecond*8/1000000.0], Numbers) + LineEnding +
+      Format('%.1f', [FramesPerSecond], Numbers) + LineEnding + Format('%.2f Mbps', [BytesPerSecond*8/1000000.0], Numbers);
   end;
   FQualitySampleValid := True; FQualityTick := ANow;
   FQualityBytes := ABytes; FQualityFrames := AFrames;
-  QualityMonitorValues.Caption := Rates + LineEnding + ACodec;
+  QualityMonitorValues.Caption := Rates + LineEnding + ACodec + LineEnding + ANetBird;
 end;
 
 procedure TRemoteSessionForm.AfterConstruction;

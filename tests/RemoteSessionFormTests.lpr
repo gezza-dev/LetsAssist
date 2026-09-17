@@ -55,11 +55,11 @@ begin
       Check(Viewer.QualityMonitorPanel.Visible, 'Quality monitor toggle did not show overlay');
       Check(FileExists(LetsAssistDataDirectory+'settings.json') and
         not FileExists(LetsAssistDataDirectory+'quality-monitor-v1.txt'), 'Quality monitor did not use JSON');
-      Viewer.UpdateQualityMonitor(1000,100000,10,'H.265/HEVC');
-      Check(Pos('-- kB/s',Viewer.QualityMonitorValues.Caption) > 0, 'First monitor sample fabricated a rate');
-      Viewer.UpdateQualityMonitor(2000,120000,34,'H.265/HEVC');
-      Check(Viewer.QualityMonitorValues.Caption = '20.0 kB/s'+LineEnding+'24.0'+LineEnding+
-        '160.0 kbit/s'+LineEnding+'H.265/HEVC', 'Quality monitor rate calculation is wrong');
+      Viewer.UpdateQualityMonitor(1000,100000,10,'H.265/HEVC','Relayed');
+      Check(Pos('-- Mbps',Viewer.QualityMonitorValues.Caption) > 0, 'First monitor sample fabricated a rate');
+      Viewer.UpdateQualityMonitor(2000,120000,34,'H.265/HEVC','Direct');
+      Check(Viewer.QualityMonitorValues.Caption = '0.16 Mbps'+LineEnding+'24.0'+LineEnding+
+        '0.16 Mbps'+LineEnding+'H.265/HEVC'+LineEnding+'Direct', 'Quality monitor rate calculation is wrong');
       Check(not Viewer.QualityMonitorSampleDue(2500) and Viewer.QualityMonitorSampleDue(3000),
         'Quality monitor sampling is not throttled');
       Application.ProcessMessages;
@@ -95,18 +95,18 @@ begin
       CheckImageBounds;
       Check(Viewer.QualityMonitorPanel.Top+Viewer.QualityMonitorPanel.Height <= Viewer.PanelVideo.ClientHeight,
         'Scaled monitor exceeds viewport');
-      Viewer.UpdateQualityMonitor(3000,120000,34,'H.265/HEVC');
-      Check(Pos('0.0 kB/s'+LineEnding+'0.0',Viewer.QualityMonitorValues.Caption)=1,
+      Viewer.UpdateQualityMonitor(3000,120000,34,'H.265/HEVC','Direct');
+      Check(Pos('0.00 Mbps'+LineEnding+'0.0',Viewer.QualityMonitorValues.Caption)=1,
         'Idle quality monitor retained stale activity');
-      Viewer.UpdateQualityMonitor(4000,0,0,'H.264');
-      Check(Pos('-- kB/s',Viewer.QualityMonitorValues.Caption)=1, 'Reset counters caused underflow');
+      Viewer.UpdateQualityMonitor(4000,0,0,'H.264','Unknown');
+      Check(Pos('-- Mbps',Viewer.QualityMonitorValues.Caption)=1, 'Reset counters caused underflow');
       Viewer.ClearVideo(True);
       Check(not Viewer.QualityMonitorPanel.Visible and not Viewer.QualityMonitorSampleDue(5000),
         'Closed session left monitor active');
       Reopened := TRemoteSessionForm.Create(nil);
       try
         Check(Reopened.QualityMonitorItem.Checked, 'Quality monitor setting was not restored');
-        Check(Pos('-- kB/s',Reopened.QualityMonitorValues.Caption)=1,'New viewer retained session metrics');
+        Check(Pos('-- Mbps',Reopened.QualityMonitorValues.Caption)=1,'New viewer retained session metrics');
         Reopened.QualityMonitorItem.Click;
         Check(not Reopened.QualityMonitorItem.Checked,'Monitor disable failed');
       finally Reopened.Free; end;

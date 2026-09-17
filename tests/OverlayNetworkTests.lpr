@@ -240,6 +240,12 @@ end;
 
 begin
   try
+    Check(OverlayPeerConnectionLabel('ip=100.1.2.3 status=Connected path=relayed candidates=none', '100.1.2.3') = 'Relayed', 'Relay without ICE must be reported');
+    Check(OverlayPeerConnectionLabel('ip=100.1.2.3 status=Connected path=direct standby-relay=active', '100.1.2.3') = 'Direct', 'Standby relay is not the active path');
+    Check(OverlayPeerConnectionLabel('ip=100.1.2.3 status=Connecting path=direct', '100.1.2.3') = 'Connecting', 'Connecting is not Direct');
+    Check(OverlayPeerConnectionLabel('ip=100.1.2.3 status=Idle path=relayed', '100.1.2.3') = 'Disconnected', 'Idle is not Relayed');
+    Check(OverlayPeerConnectionLabel('ip=100.1.2.30 status=Connected path=direct', '100.1.2.3') = 'Unknown', 'Unrelated peer must not be used');
+    Check(OverlayPeerConnectionLabel('', '100.1.2.3') = 'Unknown', 'Missing snapshot must be unknown');
     RunProxyReadiness;
     RunStatusReading;
     RunIdleGiveUp;

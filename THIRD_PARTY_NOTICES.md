@@ -63,3 +63,11 @@ AMF v1.4.36 (MIT, LICENSE.txt) and FFmpeg nv-codec-headers n12.0.16.1
 AMD's license and the nv-codec-headers README in sources/encoder-headers.tar.gz
 and the accompanying sources/* notice files. GPU driver libraries are loaded
 at runtime from the user's driver installation and are not redistributed.
+
+### Experimental Quick Tunnel rendezvous
+
+- cloudflared 2026.9.1: https://github.com/cloudflare/cloudflared/tree/2026.9.1
+  (Apache-2.0). Included only in the Quick Tunnel preview, with its license.
+- gorilla/websocket v1.5.3: https://github.com/gorilla/websocket/tree/v1.5.3
+  (BSD-2-Clause). Used by the local experimental rendezvous server in the Go
+  bridge. Its license is included in the preview's sources directory.

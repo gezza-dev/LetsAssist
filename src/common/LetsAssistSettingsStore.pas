@@ -147,6 +147,7 @@ begin
     L := TStringList.Create;
     try
       Changed := not FileExists(Dir + 'settings.json');
+      if D.Find('rendezvous')<>nil then begin D.Delete('rendezvous');Changed:=True;end;
       for I := Low(Names) to High(Names) do
         if (D.Find(Sections[I]) = nil) and FileExists(Dir + Names[I]) then
         begin

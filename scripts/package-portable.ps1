@@ -1,7 +1,7 @@
-param([string]$RuntimeDirectory='',[string]$OutputName='LetsAssist-0.5.0-portable')
+param([string]$RuntimeDirectory='',[string]$OutputName='LetsAssist-0.5.1-portable')
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-if($RuntimeDirectory -eq ''){$RuntimeDirectory=Join-Path $root 'artifacts/LetsAssist-0.5.0'}
+if($RuntimeDirectory -eq ''){$RuntimeDirectory=Join-Path $root 'artifacts/LetsAssist-0.5.1'}
 $runtime=(Resolve-Path -LiteralPath $RuntimeDirectory).Path
 if($OutputName -notmatch '^[A-Za-z0-9.-]+$'){throw 'Invalid output name'}
 $work=Join-Path $root "artifacts/$OutputName-build"
@@ -29,6 +29,7 @@ public static class PortableCompression {
 }
 $names=@('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-62.dll','ffmpeg/avutil-60.dll','ffmpeg/libvpl.dll')
 $manifest=Get-Content "$runtime/package-manifest.json" -Raw|ConvertFrom-Json
+if(@($manifest|Where-Object name -eq 'cloudflared.exe').Count -eq 1){$names+='cloudflared.exe'}
 $entries=@();$index=100;$rc=@();$header=@('static const Entry Entries[] = {')
 foreach($name in $names){
  $path=Join-Path $runtime $name;$hash=(Get-FileHash $path).Hash
@@ -41,7 +42,7 @@ foreach($name in $names){
 }
 $text=($entries|ConvertTo-Json -Compress);$algorithm=[Security.Cryptography.SHA256]::Create()
 try{$fingerprint=[BitConverter]::ToString($algorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))).Replace('-','')}finally{$algorithm.Dispose()}
-$buildName='0.5.0-'+$fingerprint.Substring(0,16)
+$buildName='0.5.1-'+$fingerprint.Substring(0,16)
 $header+='};';$header+="static const wchar_t* BuildName=L`"$buildName`";"
 [IO.File]::WriteAllLines("$work/portable_manifest.h",$header)
 [IO.File]::WriteAllLines("$work/payload.rc",$rc)

@@ -55,6 +55,7 @@ uses
   LetsAssistRendezvousClient,
   LetsAssistRendezvousIdentity,
   LetsAssistRendezvousPresence,
+  LetsAssistRendezvousIntf, LetsAssistRendezvousRouter, WindowsQuickRendezvous,
   LetsAssistRetiringThreads,
   SettingsPanel,
   ShellMetrics,
@@ -167,6 +168,8 @@ type
 
   TLetsAssistMainForm = class(TForm, ILogger, ILetsAssistSessionObserver)
     CheckAutoAcceptConsent: TCheckBox;
+
+    QuickRendezvousStatus:TLabel;
     ComboMonitor: TComboBox;
     MemoLog: TMemo;
     TimerUi: TTimer;
@@ -443,6 +446,7 @@ type
       where no credential was exchanged and every machine without the
       library. }
     FOverlay: TOverlayNetwork;
+    FSessionUsesOverlay: Boolean;
     FProxyApplyPending,FProxyApplyFailed,FProxyStatusWatch:Boolean;
     { The technician's side of the wait. The address on the local network
       arrives first and is kept here rather than dialled, because the overlay
@@ -493,7 +497,9 @@ type
     FSessionKeys: TSessionKeys;
     FLocalName: UTF8String;
     FRendezvousIdentityTask: TRendezvousIdentityTask;
-    FRendezvousPresence: TRendezvousPresence;
+    FRendezvousPresence: TRendezvousRouter;
+    FQuickRendezvous:Boolean;
+    FRouteLogged:string;
     FRetiringThreads: TRetiringThreads;
     FBackgroundClosing: Boolean;
     FElevated: Boolean;
@@ -647,6 +653,7 @@ type
     procedure OfferOverlayAddress;
     procedure ReceiveOverlayOffer(const AEnvelope: UTF8String);
     procedure DialThroughOverlay;
+    function QualityMonitorNetBird: string;
     function ProxyOverlayPrepared: Boolean;
     procedure AbortOverlayPreparation(const AReason: string);
     procedure DialTheLocalAddress(const AReason: string);
@@ -1106,6 +1113,7 @@ begin
     A number that has been given away in the meantime is found out by
     attaching, which is refused, and asked for again then. }
     FRendezvousSigningSecret := Copy(SigningSecret);
+    Log(llInfo,'Rendezvous policy: Direct prefers Quick Tunnel + encrypted ntfy; proxy uses Named Tunnel; automatic Named fallback');
     if FDeviceId = '' then
       StartRendezvousIdentity(SigningSecret)
     else if not StartRendezvousPresence(rrReceiver, DigitsOnly(FDeviceId)) then
@@ -3714,7 +3722,8 @@ begin
       if Assigned(FRemotePresenterSink) then
         DisplayedFrameCount := FRemoteSessionForm.VideoPresenterFramesPresented;
       FRemoteSessionForm.UpdateQualityMonitor(NowTick, AsyncDecoderStatistics.BytesReceived,
-        DisplayedFrameCount, NegotiatedVideoCodecName(FSession.NegotiatedVideoCodec));
+        DisplayedFrameCount, NegotiatedVideoCodecName(FSession.NegotiatedVideoCodec),
+        QualityMonitorNetBird);
     end;
     FRemoteSessionForm.RefreshPointerCursor;
     if FRemoteSessionForm.VideoPresenterResizeCount >
@@ -5051,7 +5060,7 @@ begin
     session, and tearing down a good connection to build the same one costs a
     gap in reachability and one more thread that would not close in time. }
   if Assigned(FRendezvousPresence) and (FPresenceRole = rrReceiver) and
-    (FPresenceIdentity = DigitsOnly(FDeviceId)) then
+    (FPresenceIdentity = DigitsOnly(FDeviceId)) and not FRendezvousPresence.NeedsListenerRefresh then
     Exit;
   if not StartRendezvousPresence(rrReceiver, DigitsOnly(FDeviceId)) then
     Log(llWarning, 'This machine could not attach to the rendezvous and ' +
@@ -5100,6 +5109,10 @@ var
 begin
   if not Assigned(FRendezvousPresence) then
     Exit;
+  if FRouteLogged<>FRendezvousPresence.RouteDescription then begin
+    FRouteLogged:=FRendezvousPresence.RouteDescription;
+    if FRouteLogged<>'' then Log(llInfo,'Rendezvous route: '+FRouteLogged);
+  end;
   State := FRendezvousPresence.State(Failure);
   if (State = FPresenceStateLogged) and (Failure = FPresenceFailureLogged) then
     Exit;
@@ -5294,6 +5307,7 @@ end;
 
 function TLetsAssistMainForm.StartRendezvousPresence(ARole: TRendezvousRole;
   const AIdentity: string): Boolean;
+var Transport,NamedTransport:IRendezvousTransport;Signer:IRendezvousSigner;ProxySettings:TProxySettings;
 begin
   Result := False;
   StopRendezvousPresence;
@@ -5305,10 +5319,19 @@ begin
     Exit;
   end;
   try
-    FRendezvousPresence := TRendezvousPresence.Create(
+    Signer:=TLetsAssistDeviceSigner.Create(FCrypto, FRendezvousSigningSecret);
+    ProxySettings:=LoadProxySettings(LetsAssistDataDirectory+'proxy-v1.txt');
+    FQuickRendezvous:=(ProxySettings.Mode=pmDirect) and not ProxyConfigured;
+    NamedTransport:=TWindowsWinHttpTransport.Create('LetsAssist/' + LETSASSIST_VERSION);
+    Transport:=nil;
+    if FQuickRendezvous then begin
+      try Transport:=TQuickRendezvousTransport.Create(ARole,AIdentity,Signer.DeviceKey);
+      except on E:Exception do Log(llWarning,'Quick Tunnel unavailable; using Named Tunnel: '+E.Message);end;
+    end;
+    FRendezvousPresence := TRendezvousRouter.Create(
       LETSASSIST_RENDEZVOUS_URL, AIdentity, ARole, '',
-      TWindowsWinHttpTransport.Create('LetsAssist/' + LETSASSIST_VERSION),
-      TLetsAssistDeviceSigner.Create(FCrypto, FRendezvousSigningSecret));
+      Transport,NamedTransport,Signer);
+    FRouteLogged:='';
     FPresenceRole := ARole;
     FPresenceIdentity := AIdentity;
     FPresenceStateLogged := rpsWaiting;
@@ -6041,6 +6064,18 @@ begin
   HoldShellStatus(AReason);
 end;
 
+function TLetsAssistMainForm.QualityMonitorNetBird: string;
+var Paths: string; Taken: TDateTime;
+begin
+  Result := 'Not used';
+  if not FSessionUsesOverlay then Exit;
+  Result := 'Unknown';
+  if not Assigned(FOverlay) then Exit;
+  Paths := FOverlay.PeerPaths(Taken);
+  if (Taken = 0) or ((Now - Taken) * 86400 > 10) then Exit;
+  Result := OverlayPeerConnectionLabel(Paths, FOverlayPeerAddress);
+end;
+
 procedure TLetsAssistMainForm.DialThroughOverlay;
 var
   LocalPort: Integer;
@@ -6058,6 +6093,7 @@ begin
     '127.0.0.1:%d', [FOverlayPeerAddress, FOverlayPeerPort, LocalPort]));
   UpdateShellStatus(StrConnectingOverPrivateNetwork);
   try
+    FSessionUsesOverlay := True;
     FSession.Connect('127.0.0.1', LocalPort);
   except
     on E: Exception do
@@ -6076,6 +6112,7 @@ var
   Host: string;
   Port: Word;
 begin
+  FSessionUsesOverlay := False;
   if ProxyConfigured then
   begin
     AbortOverlayPreparation('Proxy connection failed: ' + AReason);
@@ -6108,6 +6145,7 @@ end;
 procedure TLetsAssistMainForm.HoldLocalAddress(const AHost: string;
   APort: Word);
 begin
+  FSessionUsesOverlay := False;
   FOverlayPreparedPort := 0;
   FOverlayPrepareDeadlineTick := 0;
   FOverlayPrepareReported := '';
@@ -6129,6 +6167,7 @@ var
   MintFailure: string;
   MintNotice: string;
 begin
+  FSessionUsesOverlay := False;
   FOverlayPreparedPort := 0;
   FOverlayPrepareDeadlineTick := 0;
   FOverlayPrepareReported := '';
@@ -6751,7 +6790,8 @@ begin
         attached somewhere else, and waiting for ever looks exactly like
         working. }
       FDialTarget := Target;
-      FDialDeadlineTick := GetTickCount64 + DIAL_ANSWER_TIMEOUT_MS;
+      if FQuickRendezvous then FDialDeadlineTick:=GetTickCount64+45000
+      else FDialDeadlineTick := GetTickCount64 + DIAL_ANSWER_TIMEOUT_MS;
       UpdateShellStatus(Format(StrLookingForComputer, [Target]));
     end
     else

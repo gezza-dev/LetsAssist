@@ -240,7 +240,34 @@ function OverlayPathsHaveSettled(const APaths: string): Boolean;
   address together with which of the two things it is. }
 function OverlayPathsDescription(const APaths: string): string;
 
+function OverlayPeerConnectionLabel(const APaths, APeerAddress: string): string;
+
 implementation
+
+function OverlayPeerConnectionLabel(const APaths, APeerAddress: string): string;
+var Lines, Fields: TStringList; Line: string;
+begin
+  Result := 'Unknown';
+  if APeerAddress = '' then Exit;
+  Lines := TStringList.Create; Fields := TStringList.Create;
+  try
+    Lines.Text := APaths;
+    Fields.Delimiter := ' '; Fields.StrictDelimiter := True;
+    for Line in Lines do begin
+      Fields.DelimitedText := Trim(Line);
+      if Fields.Values['ip'] <> APeerAddress then Continue;
+      case Fields.Values['status'] of
+        'Connecting': Result := 'Connecting';
+        'Idle': Result := 'Disconnected';
+        'Connected': case Fields.Values['path'] of
+          'direct': Result := 'Direct';
+          'relayed': Result := 'Relayed';
+        end;
+      end;
+      Exit;
+    end;
+  finally Fields.Free; Lines.Free; end;
+end;
 
 function OverlayAddressFromStatus(const AStatus: string): string;
 var

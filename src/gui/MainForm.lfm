@@ -659,9 +659,22 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 ParentFont = False
                 Font.Height = -16
               end
-              object PortLabel: TLabel
+              object QuickRendezvousStatus: TLabel
                 AnchorSideLeft.Control = SectionConnection
                 AnchorSideTop.Control = SectionConnectionTitle
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = SectionConnection
+                AnchorSideRight.Side = asrBottom
+                Anchors = [akLeft, akTop, akRight]
+                BorderSpacing.Left = 18
+                BorderSpacing.Right = 18
+                BorderSpacing.Top = 8
+                WordWrap = True
+                Caption = 'Rendezvous is selected automatically: Quick Tunnel for Direct connections, Named Tunnel with a proxy or when Quick Tunnel is unavailable.'
+              end
+              object PortLabel: TLabel
+                AnchorSideLeft.Control = SectionConnection
+                AnchorSideTop.Control = QuickRendezvousStatus
                 AnchorSideTop.Side = asrBottom
                 AnchorSideRight.Control = SectionConnection
                 AnchorSideRight.Side = asrBottom

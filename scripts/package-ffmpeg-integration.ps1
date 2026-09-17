@@ -1,11 +1,14 @@
-param([switch]$ReuseValidatedCodec, [switch]$ReuseValidatedApp, [string]$ArtifactLabel='')
+param([switch]$ReuseValidatedCodec, [switch]$ReuseValidatedApp, [string]$ArtifactLabel='', [switch]$IncludeQuickTunnel=$true)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
+if($IncludeQuickTunnel){
+ & "$PSScriptRoot/prepare-quick-tunnel.ps1"
+}
 if(-not $ReuseValidatedCodec){& "$PSScriptRoot/build-ffmpeg-integration.ps1"}
 $codecWork=Join-Path $root 'artifacts/ffmpeg-integration-229'
 if($ArtifactLabel -and $ArtifactLabel -notmatch '^[A-Za-z0-9.-]+$'){throw 'Invalid artifact label'}
-$releaseName='LetsAssist-0.5.0'
-$workName='release-0.5.0'
+$releaseName='LetsAssist-0.5.1'
+$workName='release-0.5.1'
 if($ArtifactLabel){$releaseName+='-'+$ArtifactLabel;$workName+='-'+$ArtifactLabel}
 $work=Join-Path $root "artifacts/$workName"
 & "$PSScriptRoot/build-private-vpl.ps1"
@@ -49,7 +52,7 @@ Decoder acceleration is D3D11VA through libavcodec, not Media Foundation.
 Reproduction: project scripts/build-ffmpeg-decoder-libraries.ps1 and
 configure-ffmpeg-decoder.sh, included in letsassist-source.tar.gz.
 '@
-& tar -czf "$out/sources/letsassist-source.tar.gz" -C $root src scripts tests tools languages native/netbird LICENSE THIRD_PARTY_NOTICES.md docs/ffmpeg-integration-0.3.225.md docs/ffmpeg-integration-0.3.226.md docs/ffmpeg-integration-0.3.227.md docs/ffmpeg-integration-0.3.228.md docs/ffmpeg-integration-0.3.229.md docs/recent-targets-0.3.230.md docs/settings-cleanup-0.3.236.md docs/gui-0.4.0.md docs/diagnostic-consent-0.4.1.md docs/log-settings-0.4.2.md docs/admin-restart-0.4.3.md docs/banner-layout-0.4.4.md docs/file-transfer-0.4.5.md docs/control-actions-0.4.6.md docs/release-0.4.7.md docs/release-0.4.8.md docs/release-0.4.9.md docs/release-0.4.10.md docs/release-0.5.0.md
+& tar -czf "$out/sources/letsassist-source.tar.gz" -C $root src scripts tests tools languages native/netbird LICENSE THIRD_PARTY_NOTICES.md docs/ffmpeg-integration-0.3.225.md docs/ffmpeg-integration-0.3.226.md docs/ffmpeg-integration-0.3.227.md docs/ffmpeg-integration-0.3.228.md docs/ffmpeg-integration-0.3.229.md docs/recent-targets-0.3.230.md docs/settings-cleanup-0.3.236.md docs/gui-0.4.0.md docs/diagnostic-consent-0.4.1.md docs/log-settings-0.4.2.md docs/admin-restart-0.4.3.md docs/banner-layout-0.4.4.md docs/file-transfer-0.4.5.md docs/control-actions-0.4.6.md docs/release-0.4.7.md docs/release-0.4.8.md docs/release-0.4.9.md docs/release-0.4.10.md docs/release-0.5.0.md docs/release-0.5.1.md docs/quick-rendezvous-preview.md
 if($LASTEXITCODE -ne 0){throw 'Project source archive failed'}
 Copy-Item "$root/artifacts/vendor-amf-1.4.36/LICENSE.txt" "$out/sources/AMF-LICENSE.txt"
 Copy-Item "$root/artifacts/vendor-nv-codec-12.0/README" "$out/sources/NV-CODEC-README.txt"
@@ -73,6 +76,12 @@ Copy-Item "$root/tools/proxy/TEST-PROXY-LIVE.txt" $out
 $files+='TEST-PROXY-LIVE.txt'
 Copy-Item "$root/tools/proxy/TEST-SYSTEM-PROXY-AUTH.txt" $out
 $files+='TEST-SYSTEM-PROXY-AUTH.txt'
+if($IncludeQuickTunnel){
+ Copy-Item "$root/artifacts/cloudflared-2026.9.1/cloudflared.exe" $out
+ Copy-Item "$root/artifacts/cloudflared-2026.9.1/cloudflared-LICENSE.txt","$root/artifacts/cloudflared-2026.9.1/gorilla-websocket-LICENSE.txt" "$out/sources"
+ Copy-Item "$root/docs/quick-rendezvous-preview.md" "$out/QUICK-RENDEZVOUS.md"
+ $files+=@('cloudflared.exe','sources/cloudflared-LICENSE.txt','sources/gorilla-websocket-LICENSE.txt','QUICK-RENDEZVOUS.md')
+}
 $files|ForEach-Object {[ordered]@{name=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $out $_)).Hash}}|ConvertTo-Json|Set-Content "$out/package-manifest.json" -Encoding UTF8
 $files+='package-manifest.json'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -85,4 +94,5 @@ New-Item -ItemType Directory -Force "$bin/ffmpeg"|Out-Null
 foreach($name in @('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','ffmpeg/libvpl.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-62.dll','ffmpeg/avutil-60.dll')){
  Copy-Item (Join-Path $out $name) (Join-Path $bin $name)
 }
+if($IncludeQuickTunnel){Copy-Item "$out/cloudflared.exe" $bin}
 Write-Host "Release package: $zipPath; runtime: $bin"

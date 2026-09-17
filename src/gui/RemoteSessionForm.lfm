@@ -75,7 +75,7 @@ object RemoteSessionForm: TRemoteSessionForm
       Left = 716
       Top = 12
       Width = 232
-      Height = 100
+      Height = 120
       Anchors = [akTop, akLeft]
       BevelOuter = bvNone
       Color = 2105376
@@ -86,21 +86,21 @@ object RemoteSessionForm: TRemoteSessionForm
       ParentFont = False
       Visible = False
       ShowHint = True
-      Hint = 'Received video payload and displayed frames, averaged over the last second. Excludes file transfers and transport overhead.'
+      Hint = 'Received video payload (Speed and Bitrate in Mbps) and displayed frames, averaged over the last second. Excludes file transfers and transport overhead.'
       object QualityMonitorNames: TLabel
         Left = 12
         Top = 10
         Width = 72
-        Height = 80
+        Height = 100
         AutoSize = False
         Alignment = taRightJustify
-        Caption = 'Speed'
+        Caption = 'Speed'#10'FPS'#10'Bitrate'#10'Codec'#10'NetBird'
       end
       object QualityMonitorValues: TLabel
         Left = 94
         Top = 10
         Width = 126
-        Height = 80
+        Height = 100
         AutoSize = False
         Caption = '--'
       end

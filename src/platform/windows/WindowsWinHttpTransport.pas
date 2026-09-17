@@ -41,11 +41,12 @@ type
     FPACURL, FStaticProxy, FCredentialScope: string;
     FProxyUser, FProxyPassword: WideString;
     FCancelled: LongInt;
+    FMaxResponse:Integer;
     function ConfigureRequest(Request: Pointer; const URL: string): Boolean;
     function Cancelled: Boolean;
     procedure Fail(const AWhat: string);
   public
-    constructor Create(const AUserAgent: string);
+    constructor Create(const AUserAgent: string; ALocalOnly:Boolean=False; AMaxResponse:Integer=0);
     destructor Destroy; override;
     function Send(const AMethod, AUrl, AHeaders: string;
       const ABody: UTF8String; out AResponse: UTF8String): Integer;
@@ -254,17 +255,19 @@ begin
   Result := AHost <> '';
 end;
 
-constructor TWindowsWinHttpTransport.Create(const AUserAgent: string);
+constructor TWindowsWinHttpTransport.Create(const AUserAgent: string; ALocalOnly:Boolean; AMaxResponse:Integer);
 var ProxyName: WideString; UserName, Password: string;
 begin
   inherited Create;
+  FMaxResponse:=AMaxResponse;
   FUserAgent := WideString(AUserAgent);
   { Automatic proxy discovery, because the machine that most needs this to
     work is the one whose owner cannot be asked what their proxy is. }
   FPACURL := SysUtils.GetEnvironmentVariable('LETSASSIST_PAC_URL');
   FStaticProxy:=SysUtils.GetEnvironmentVariable('LETSASSIST_HTTP_PROXY');
   FCredentialScope:=SysUtils.GetEnvironmentVariable('LETSASSIST_PROXY_CREDENTIAL_SCOPE');
-  LoadRuntimeProxyCredentials(UserName,Password);
+  if ALocalOnly then begin FPACURL:='';FStaticProxy:='';FCredentialScope:='';UserName:='';Password:='';end
+  else LoadRuntimeProxyCredentials(UserName,Password);
   FProxyUser:=UTF8Decode(UserName); FProxyPassword:=UTF8Decode(Password);
   ProxyName := UTF8Decode(ProxyAuthority(FStaticProxy));
   if (Pos('https://',LowerCase(FStaticProxy))=1) or (Pos('socks5://',LowerCase(FStaticProxy))=1) then begin
@@ -276,7 +279,7 @@ begin
     FSession := WinHttpOpen(PWideChar(FUserAgent), 3 { NAMED_PROXY },
       PWideChar(ProxyName), nil, 0)
   else
-  if (FPACURL<>'') or (SysUtils.GetEnvironmentVariable('LETSASSIST_PROXY_RESOLVED') = '1') then
+  if ALocalOnly or (FPACURL<>'') or (SysUtils.GetEnvironmentVariable('LETSASSIST_PROXY_RESOLVED') = '1') then
     FSession := WinHttpOpen(PWideChar(FUserAgent), 1 { NO_PROXY }, nil, nil, 0)
   else
     FSession := WinHttpOpen(PWideChar(FUserAgent),
@@ -454,6 +457,8 @@ begin
         end;
         if Read > 0 then
         begin
+          if (FMaxResponse>0) and (Filled+Int64(Read)>FMaxResponse) then
+          begin FLastError:='HTTP response exceeds the configured limit';Result:=0;Exit;end;
           { Copied by length, never as a C string. The buffer carries no
             terminator, and reading one answer as if it had one truncated it
             at whatever byte happened to be zero - which the rendezvous, whose
