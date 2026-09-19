@@ -328,6 +328,7 @@ end;
 
 procedure TSessionController.ResetAuthentication;
 begin
+  FAwaitingTemporaryPassword := False;
   FHeartbeat.Reset;
   DisableInputInjector;
   FInputSequenceValidator.Reset;
@@ -594,7 +595,7 @@ begin
   if FRole <> arAssistant then
     raise Exception.Create(
       'Only an assistant supplies a temporary password');
-  if not FAwaitingTemporaryPassword then
+  if not AwaitingTemporaryPassword then
     raise Exception.Create(
       'The session is not waiting for a temporary password');
   if ATemporaryPassword = '' then
@@ -607,7 +608,8 @@ end;
 
 function TSessionController.AwaitingTemporaryPassword: Boolean;
 begin
-  Result := FAwaitingTemporaryPassword;
+  Result := FAwaitingTemporaryPassword and (FRole=arAssistant) and
+    (FState=ssAwaitingPassword);
 end;
 
 function TSessionController.PeerName: UTF8String;

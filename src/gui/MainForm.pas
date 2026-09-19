@@ -51,7 +51,7 @@ uses
   LetsAssistLogPaths,
   LetsAssistLogShare,
   LetsAssistTheme,
-  LetsAssistDeviceSigner,
+  LetsAssistDeviceSigner, LetsAssistLanIdentity,
   LetsAssistRendezvousClient,
   LetsAssistRendezvousIdentity,
   LetsAssistRendezvousPresence,
@@ -383,6 +383,8 @@ type
     FThemePoll: QWord;
     FThemeMode: Integer;
     FNetworkAvailability: TNetworkAvailabilityMonitor;
+    FLanLookupPending:Boolean;
+    FLanCertificatePin:string;
     FShellStatusLabel: TLabel;
     FRemoteCursorAvailable: Boolean;
     FRemoteCursorState: TRemoteCursorState;
@@ -626,6 +628,8 @@ type
     procedure UpdateElevationBanner;
     procedure ElevationClicked(Sender: TObject);
     procedure ArrangeSettingsAndDiagnostics;
+    procedure PollLanIdentity;
+    procedure BeginPublicIdDial(const Target:string);
     procedure ConnectClicked(ASender: TObject);
     procedure CopyBothClicked(ASender: TObject);
     procedure UpdateConnectionLed;
@@ -692,6 +696,7 @@ type
     procedure LogProxyConfiguration;
     procedure DrainRendezvousPresence;
     procedure UpdateShellStatus(const AText: string);
+    function PasswordPromptStillValid:Boolean;
     procedure PromptForTemporaryPassword;
     procedure RenderLatestRemoteFrame;
     procedure HandleUnhandledException(ASender: TObject; AException: Exception);
@@ -1119,7 +1124,7 @@ begin
     A number that has been given away in the meantime is found out by
     attaching, which is refused, and asked for again then. }
     FRendezvousSigningSecret := Copy(SigningSecret);
-    Log(llInfo,'Rendezvous policy: Nostr primary; ntfy full-channel backup; both honor proxy settings; no Cloudflare Tunnel');
+    Log(llInfo,'Rendezvous policy: LAN ID discovery first without proxy; Nostr primary public service; ntfy backup; proxy settings honored; no Cloudflare Tunnel');
     if FDeviceId = '' then
       StartRendezvousIdentity(SigningSecret)
     else if not StartRendezvousPresence(rrReceiver, DigitsOnly(FDeviceId)) then
@@ -1221,7 +1226,10 @@ begin
       Log(llError, E.Message);
   end;
   BuildMainShell;
-  FNetworkAvailability := TNetworkAvailabilityMonitor.Create;
+  if Assigned(FCrypto) and Assigned(DeviceCredential) and (Length(FRendezvousSigningSecret)>0) then
+    FNetworkAvailability := TNetworkAvailabilityMonitor.Create(FCrypto,
+      TLetsAssistDeviceSigner.Create(FCrypto,FRendezvousSigningSecret),DeviceCredential.Sha256Fingerprint)
+  else FNetworkAvailability := TNetworkAvailabilityMonitor.Create;
   Log(llInfo, Format('Main window: %dx%d at %d dpi (%d%% scaling)',
     [ClientWidth, ClientHeight, Screen.PixelsPerInch,
     MulDiv(Screen.PixelsPerInch, 100, 96)]));
@@ -3760,6 +3768,7 @@ begin
   ApplyPendingProxy;
   CollectRendezvousIdentity;
   ReportRendezvousPresence;
+  PollLanIdentity;
   UpdateConnectionLed;
   if GetTickCount64 >= FThemePoll then
   begin
@@ -5062,6 +5071,8 @@ end;
 procedure TLetsAssistMainForm.ReturnToBeingReachable;
 begin
   FDialDeadlineTick := 0;
+  FLanCertificatePin:='';FLanLookupPending:=False;
+  if Assigned(FNetworkAvailability) then FNetworkAvailability.CancelLookup;
   if FDeviceId = '' then
     Exit;
   { Already there. The assisted machine reaches this at the end of every
@@ -6758,6 +6769,62 @@ begin
   end;
 end;
 
+procedure TLetsAssistMainForm.BeginPublicIdDial(const Target:string);
+begin
+    if StartRendezvousPresence(rrAssistant, Target) then
+    begin
+      { Ready before the offer can arrive. The assisted machine answers the
+        introduction with a challenge, and an answer that lands with nothing
+        to receive it is an answer thrown away. }
+      FAdmission := TAdmissionExchange.Create(FCrypto, adAssistant,
+        FLocalName);
+      { Bounded. Nobody answers when the other machine is switched off, or is
+        attached somewhere else, and waiting for ever looks exactly like
+        working. }
+      FDialTarget := Target;
+      if FPublicRendezvous then FDialDeadlineTick:=GetTickCount64+45000
+      else FDialDeadlineTick := GetTickCount64 + DIAL_ANSWER_TIMEOUT_MS;
+      UpdateShellStatus(Format(StrLookingForComputer, [Target]));
+    end
+    else
+    begin
+      FSessionRole := urNone;
+      UpdateShellStatus(StrRendezvousUnreachable);
+    end;
+end;
+
+procedure TLetsAssistMainForm.PollLanIdentity;
+var Host,Pin:string;Port:Word;Status:Integer;
+begin
+  if not Assigned(FNetworkAvailability) then Exit;
+  if not FBackgroundClosing and not FProxyApplyPending and not FProxyApplyFailed and
+    not ProxyConfigured and Assigned(FSession) and (FSession.State=ssListening) and
+    not Assigned(FAdmission) and not Assigned(FOverlay) and
+    (FSessionRole<>urAssistant) then FNetworkAvailability.SetListeningPort(FListeningPort)
+  else FNetworkAvailability.SetListeningPort(0);
+  if not FLanLookupPending then Exit;
+  if FBackgroundClosing or FProxyApplyPending or FProxyApplyFailed or ProxyConfigured or
+    not Assigned(FSession) or not (FSession.State in [ssIdle,ssListening,ssFailed]) then begin
+    FLanLookupPending:=False;FNetworkAvailability.CancelLookup;Exit;
+  end;
+  Status:=FNetworkAvailability.Lookup(Host,Pin,Port);
+  if Status<0 then Exit;
+  FLanLookupPending:=False;FNetworkAvailability.CancelLookup;
+  if Status=0 then begin
+    Log(llInfo,'LAN ID discovery timed out; continuing with public rendezvous');
+    BeginPublicIdDial(FDialTarget);Exit;
+  end;
+  try
+    FLanCertificatePin:=Pin;FSessionRendezvous:='LAN';FSessionUsesOverlay:=False;
+    FSessionRole:=urAssistant;
+    Log(llInfo,Format('LAN ID discovery verified; connecting directly to %s:%d',[Host,Port]));
+    FSession.Connect(Host,Port);
+  except on E:Exception do begin
+    Log(llWarning,'LAN connection failed: '+E.Message);FSessionRole:=urNone;
+    ReturnToBeingReachable;
+  end;end;
+end;
+
 procedure TLetsAssistMainForm.ConnectClicked(ASender: TObject);
 var
   Digits: Integer;
@@ -6766,6 +6833,7 @@ var
   Target: string;
 begin
   if FProxyApplyPending or FProxyApplyFailed then begin UpdateShellStatus('Apply valid proxy settings before connecting.');Exit;end;
+  if FLanLookupPending then begin UpdateShellStatus('Local network lookup is still in progress.');Exit;end;
   Target := Trim(FRemoteIdEdit.Text);
   if Target = '' then
   begin
@@ -6817,26 +6885,15 @@ begin
     SecureClearBytes(FAdmissionSessionKey);
     RememberRemoteTarget(Target);
     SecureClearString(FAdmittedPassword);
-    if StartRendezvousPresence(rrAssistant, Target) then
-    begin
-      { Ready before the offer can arrive. The assisted machine answers the
-        introduction with a challenge, and an answer that lands with nothing
-        to receive it is an answer thrown away. }
-      FAdmission := TAdmissionExchange.Create(FCrypto, adAssistant,
-        FLocalName);
-      { Bounded. Nobody answers when the other machine is switched off, or is
-        attached somewhere else, and waiting for ever looks exactly like
-        working. }
-      FDialTarget := Target;
-      if FPublicRendezvous then FDialDeadlineTick:=GetTickCount64+45000
-      else FDialDeadlineTick := GetTickCount64 + DIAL_ANSWER_TIMEOUT_MS;
-      UpdateShellStatus(Format(StrLookingForComputer, [Target]));
-    end
-    else
-    begin
-      FSessionRole := urNone;
-      UpdateShellStatus(StrRendezvousUnreachable);
-    end;
+    FLanCertificatePin:='';
+    if not ProxyConfigured and Assigned(FNetworkAvailability) then begin
+      try
+        StopRendezvousPresence;FDialTarget:=Target;FDialDeadlineTick:=0;
+        FNetworkAvailability.BeginLookup(Target);FLanLookupPending:=True;
+        UpdateShellStatus(Format('Looking for computer %s on the local network...',[Target]));
+        Log(llInfo,'LAN ID discovery started');
+      except on E:Exception do begin Log(llWarning,'LAN discovery unavailable: '+E.Message);BeginPublicIdDial(Target);end;end;
+    end else BeginPublicIdDial(Target);
     Exit;
   end;
   { Pressing Connect during a session used to tear that session down from the
@@ -6852,6 +6909,7 @@ begin
   try
     if not Assigned(FSession) then
       raise Exception.Create('MsQuic transport is not available');
+    FLanCertificatePin:='';
     RemoteEndpoint := ParseRemoteEndpoint(Target,
       DEFAULT_LETSASSIST_PORT);
     RememberRemoteTarget(Target);
@@ -6872,11 +6930,24 @@ end;
   operator is asked for a secret that has something to authenticate against.
   Cancelling ends the attempt rather than leaving a half-open connection
   waiting for a password that is not coming. }
+function TLetsAssistMainForm.PasswordPromptStillValid:Boolean;
+begin
+  Result:=not FBackgroundClosing and Assigned(FSession) and
+    (FSessionRole=urAssistant) and FSession.AwaitingTemporaryPassword;
+end;
+
 procedure TLetsAssistMainForm.PromptForTemporaryPassword;
 var
   Problem: string;
   TypedPassword: string;
 begin
+  if FLanCertificatePin<>'' then begin
+    if not Assigned(FTransport) or not LanCertificateMatches(FLanCertificatePin,FTransport.AuthenticationChannelBinding) then begin
+      Log(llError,'LAN identity certificate mismatch; connection rejected before password entry');
+      FSession.Disconnect('LAN identity verification failed');Exit;
+    end;
+    Log(llInfo,'LAN identity certificate verified');
+  end;
   { Already answered. An identity was dialled, the password was typed once and
     proved over the rendezvous before this machine was told where to connect;
     asking again for the secret somebody has just read out over the telephone
@@ -6901,7 +6972,13 @@ begin
   while Assigned(FSession) and FSession.AwaitingTemporaryPassword do
   begin
     TypedPassword := AskTemporaryPassword(Self, string(FSession.PeerName),
-      Problem);
+      Problem,@PasswordPromptStillValid);
+    if not PasswordPromptStillValid then begin
+      SecureClearString(TypedPassword);
+      Log(llInfo,'Password entry dismissed because the connection attempt ended');
+      HoldShellStatus('The connection ended before password entry was completed. Please connect again.');
+      Exit;
+    end;
     if TypedPassword = '' then
     begin
       Log(llInfo, 'Connection cancelled before the temporary password was ' +
@@ -6917,10 +6994,16 @@ begin
     end;
     try
       FSession.SupplyTemporaryPassword(TypedPassword);
+      SecureClearString(TypedPassword);
       Exit;
     except
       on E: Exception do
       begin
+        SecureClearString(TypedPassword);
+        if not PasswordPromptStillValid then begin
+          Log(llInfo,'Password entry interrupted because the connection is no longer awaiting authentication');
+          Exit;
+        end;
         Problem := E.Message;
         Log(llError, 'The temporary password was not accepted for sending: ' +
           E.Message);

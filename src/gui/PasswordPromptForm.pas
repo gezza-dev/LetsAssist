@@ -19,6 +19,7 @@ uses
   SysUtils;
 
 type
+  TPasswordPromptValid = function:Boolean of object;
   { The temporary password is asked for here rather than on the main page, and
     only once the peer has answered, agreed a protocol version and sent its
     authentication nonce. Before that moment there is nothing to authenticate
@@ -27,12 +28,14 @@ type
 
     The view is loaded from a standard LCL form resource. }
   TPasswordPromptForm = class(TForm)
+    ValidityTimer:TTimer;
     FCancelButton: TButton;
     FConfirmButton: TButton;
     FHintLabel: TLabel;
     FPasswordEdit: TEdit;
     FPasswordField: TPanel;
     FPromptLabel: TLabel;
+    procedure CheckValidity(Sender:TObject);
     procedure CancelClicked(ASender: TObject);
     procedure ConfirmClicked(ASender: TObject);
     procedure PasswordChanged(ASender: TObject);
@@ -44,6 +47,7 @@ type
     procedure DoAutoAdjustLayout(const AMode: TLayoutAdjustmentPolicy;
       const AXProportion, AYProportion: Double); override;
   public
+    StillValid:TPasswordPromptValid;
     constructor Create(AOwner: TComponent); override;
     function Password: string;
   end;
@@ -53,7 +57,8 @@ type
   authenticated, so the person can see they are answering the machine they
   meant to reach. }
 function AskTemporaryPassword(AOwnerForm: TCustomForm;
-  const APeerName: string; const APreviousProblem: string = ''): string;
+  const APeerName: string; const APreviousProblem: string = '';
+  AStillValid:TPasswordPromptValid=nil): string;
 
 implementation
 
@@ -127,7 +132,15 @@ end;
 
 procedure TPasswordPromptForm.ConfirmClicked(ASender: TObject);
 begin
+  if Assigned(StillValid) and not StillValid() then begin ModalResult:=mrCancel;Exit;end;
   ModalResult := mrOk;
+end;
+
+procedure TPasswordPromptForm.CheckValidity(Sender:TObject);
+begin
+  if Assigned(StillValid) and not StillValid() then begin
+    FPasswordEdit.Clear;ModalResult:=mrCancel;
+  end;
 end;
 
 procedure TPasswordPromptForm.CancelClicked(ASender: TObject);
@@ -136,13 +149,14 @@ begin
 end;
 
 function AskTemporaryPassword(AOwnerForm: TCustomForm;
-  const APeerName, APreviousProblem: string): string;
+  const APeerName, APreviousProblem: string;AStillValid:TPasswordPromptValid): string;
 var
   Prompt: TPasswordPromptForm;
 begin
   Result := '';
   Prompt := TPasswordPromptForm.Create(AOwnerForm);
   try
+    Prompt.StillValid:=AStillValid;Prompt.ValidityTimer.Enabled:=Assigned(AStillValid);
     if APreviousProblem <> '' then
       Prompt.FHintLabel.Caption := APreviousProblem;
     { Centred on the window that owns it rather than on the screen: the

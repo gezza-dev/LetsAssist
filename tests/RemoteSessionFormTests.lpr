@@ -67,6 +67,9 @@ begin
       Check(Viewer.QualityMonitorValues.Caption = '24.0'+LineEnding+'0.16 Mbps'+LineEnding+'H.265/HEVC'+LineEnding+'Direct'+LineEnding+'Nostr'+LineEnding+'NO/YES', 'Quality monitor rate calculation is wrong');
       Check(not Viewer.QualityMonitorSampleDue(2500) and Viewer.QualityMonitorSampleDue(3000),
         'Quality monitor sampling is not throttled');
+      Viewer.UpdateQualityMonitor(2500,120000,34,'H.265/HEVC','Not used','LAN','NO/NO');
+      Check(Pos('LAN'+LineEnding+'NO/NO',Viewer.QualityMonitorValues.Caption)>0,
+        'LAN rendezvous status was not displayed');
       Application.ProcessMessages;
       Shot := Viewer.GetFormImage;
       try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../quality-monitor.bmp'); finally Shot.Free; end;

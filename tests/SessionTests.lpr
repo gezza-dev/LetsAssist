@@ -541,6 +541,19 @@ begin
     Check(ServerObserver.State = ssAwaitingConsent,
       'The receiver did not authenticate a connection made from a stopped ' +
       'listener');
+    { A second connection expires while the operator is still typing. The
+      automatic listener must not inherit the assistant's pending prompt. }
+    ServerSession.TransportStateChanged(tsIdle,'fixture close');
+    ClientSession.TransportStateChanged(tsIdle,'fixture close');
+    ServerSession.Listen(45820,TEMPORARY_PASSWORD);
+    ClientSession.Connect('127.0.0.1',45820);
+    ServerTransport.EmitConnected;ClientTransport.EmitConnected;
+    Check(ClientSession.AwaitingTemporaryPassword,'Fixture did not await password');
+    ClientSession.TransportStateChanged(tsDisconnecting,'expired');
+    Check(not ClientSession.AwaitingTemporaryPassword,'Closing session still awaits password');
+    ClientSession.TransportStateChanged(tsIdle,'expired');
+    ClientSession.Listen(45821,TEMPORARY_PASSWORD);
+    Check(not ClientSession.AwaitingTemporaryPassword,'Listener retained stale password prompt');
   finally
     ClientSession.Free;
     ServerSession.Free;

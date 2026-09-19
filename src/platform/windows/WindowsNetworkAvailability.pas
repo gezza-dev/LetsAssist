@@ -1,18 +1,27 @@
 unit WindowsNetworkAvailability;
 {$mode objfpc}{$H+}
 interface
-uses Classes, SyncObjs, LetsAssistLanDiscovery;
+uses Classes, SyncObjs, LetsAssistLanDiscovery, LetsAssistLanIdentity,
+  LetsAssistCrypto,LetsAssistRendezvousClient;
 type
   TNetworkAvailabilityMonitor = class(TThread)
   private
     FWake: TEvent;
     FAvailable: LongInt;
+    FLock:TRTLCriticalSection;
+    FIdentity:TLanIdentity;
+    FQuery:string;
+    FNextQuery:QWord;
   protected
     procedure Execute; override;
   public
-    constructor Create;
+    constructor Create(C:TOpaqueCryptoLibrary=nil;Signer:IRendezvousSigner=nil;const Fingerprint:string='');
     destructor Destroy; override;
     function Available: Boolean;
+    procedure SetListeningPort(Port:Word);
+    procedure BeginLookup(const ID:string);
+    procedure CancelLookup;
+    function Lookup(out Host,Fingerprint:string;out Port:Word):Integer;
   end;
 function LocalNetworkAvailable: Boolean;
 implementation
@@ -85,10 +94,14 @@ begin
 end;
 function LocalNetworkAvailable: Boolean;
 begin Result := Length(LocalInterfaces) <> 0; end;
-constructor TNetworkAvailabilityMonitor.Create;
+constructor TNetworkAvailabilityMonitor.Create(C:TOpaqueCryptoLibrary;Signer:IRendezvousSigner;const Fingerprint:string);
 begin
   inherited Create(True);
   FreeOnTerminate := False;
+  InitCriticalSection(FLock);
+  if Assigned(C) and Assigned(Signer) then
+    try FIdentity:=TLanIdentity.Create(C,Signer,Fingerprint);
+    except FIdentity:=nil;end;
   FWake := TEvent.Create(nil, True, False, '');
   Start;
 end;
@@ -98,6 +111,8 @@ begin
   Terminate;
   FWake.SetEvent;
   WaitFor;
+  FIdentity.Free;
+  DoneCriticalSection(FLock);
   FWake.Free;
   inherited Destroy;
 end;
@@ -105,7 +120,7 @@ end;
 procedure TNetworkAvailabilityMonitor.Execute;
 var S: TSocket; Wsa: TWSAData; BindAddress, Source, Destination: sockaddr_in;
   Nonblocking: u_long; Option: Integer; SourceSize, Received, I, Budget: Integer;
-  Packet, Reply: AnsiString; Bytes: array[0..255] of AnsiChar;
+  Packet, Reply: AnsiString; Bytes: array[0..1023] of AnsiChar;
   Interfaces: TLanInterfaces; Discovery: TLanDiscovery; NextRound, Now: QWord;
   procedure Send(Address: Cardinal; const Data: AnsiString);
   begin
@@ -145,6 +160,13 @@ begin
                 Send(Interfaces[I].Address or not Interfaces[I].Mask, Packet);
               NextRound := Now + LAN_DISCOVERY_INTERVAL;
             end;
+            EnterCriticalSection(FLock);
+            try
+              if Assigned(FIdentity) and FIdentity.Pending(Now) and (Now>=FNextQuery) then begin
+                for I:=0 to High(Interfaces) do Send(Interfaces[I].Address or not Interfaces[I].Mask,FQuery);
+                FNextQuery:=Now+500;
+              end;
+            finally LeaveCriticalSection(FLock);end;
             for Budget := 1 to 64 do
             begin
               SourceSize := SizeOf(Source);
@@ -153,11 +175,20 @@ begin
               if (Source.sin_family <> AF_INET) or
                 (ntohs(Source.sin_port) <> LAN_DISCOVERY_PORT) then Continue;
               SetString(Packet, PAnsiChar(@Bytes[0]), Received);
+              if Copy(Packet,1,7)=LAN_ID_PREFIX then begin
+                if IsLocalLanPeer(Interfaces,Source.sin_addr.S_addr) then begin
+                  EnterCriticalSection(FLock);
+                  try if Assigned(FIdentity) then Send(Source.sin_addr.S_addr,FIdentity.Receive(Source.sin_addr.S_addr,Packet,Now));
+                  finally LeaveCriticalSection(FLock);end;
+                end;
+                Continue;
+              end;
               Reply := Discovery.Receive(Source.sin_addr.S_addr, Packet, Now);
               Send(Source.sin_addr.S_addr, Reply);
             end;
             InterlockedExchange(FAvailable, Ord(Discovery.Available(Now)));
             FWake.WaitFor(100);
+            FWake.ResetEvent;
           end;
         end;
         closesocket(S); S := INVALID_SOCKET;
@@ -175,4 +206,36 @@ begin
 end;
 function TNetworkAvailabilityMonitor.Available: Boolean;
 begin Result := InterlockedCompareExchange(FAvailable, 0, 0) <> 0; end;
+procedure TNetworkAvailabilityMonitor.SetListeningPort(Port:Word);
+begin
+ EnterCriticalSection(FLock);try if Assigned(FIdentity) then FIdentity.Port:=Port;
+ finally LeaveCriticalSection(FLock);end;
+end;
+procedure TNetworkAvailabilityMonitor.BeginLookup(const ID:string);
+begin
+ EnterCriticalSection(FLock);
+ try
+  if not Assigned(FIdentity) then raise Exception.Create('LAN identity discovery unavailable');
+  FQuery:=FIdentity.BeginLookup(ID,GetTickCount64);FNextQuery:=0;
+ finally LeaveCriticalSection(FLock);end;FWake.SetEvent;
+end;
+procedure TNetworkAvailabilityMonitor.CancelLookup;
+begin
+ EnterCriticalSection(FLock);try if Assigned(FIdentity) then FIdentity.Cancel;
+ finally LeaveCriticalSection(FLock);end;
+end;
+function TNetworkAvailabilityMonitor.Lookup(out Host,Fingerprint:string;out Port:Word):Integer;
+var A:in_addr;
+begin
+ Result:=0;Host:='';Fingerprint:='';Port:=0;
+ EnterCriticalSection(FLock);
+ try
+  if not Assigned(FIdentity) then Exit;
+  if FIdentity.FoundPort>0 then begin
+   A.S_addr:=FIdentity.FoundAddress;Host:=string(inet_ntoa(A));Port:=FIdentity.FoundPort;
+   Fingerprint:=FIdentity.FoundFingerprint;Exit(1);
+  end;
+  if FIdentity.Pending(GetTickCount64) then Result:=-1;
+ finally LeaveCriticalSection(FLock);end;
+end;
 end.

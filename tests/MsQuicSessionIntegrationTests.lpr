@@ -568,6 +568,12 @@ begin
     if ProxyPort > 0 then ClientSession.Connect(AHost, ProxyPort)
     else ClientSession.Connect(AHost, APort);
     ClientObserver.WaitAwaitingPassword('client');
+    if SysUtils.GetEnvironmentVariable('LETSASSIST_TEST_DELAY_PASSWORD')='1' then begin
+      WriteLn('Waiting 35 seconds before password entry (real QUIC idle regression)...');
+      Sleep(35000);
+      if ClientSession.State<>ssAwaitingPassword then
+        raise Exception.Create('Connection expired during password entry');
+    end;
     if not ClientSession.AwaitingTemporaryPassword then
       raise Exception.Create('The assistant reached the password state ' +
         'without actually waiting for one');
@@ -613,7 +619,7 @@ begin
     ClientObserver.WaitReady('client');
     WriteLn('HELLO and PROTOCOL_VERSION: OK');
     if ServerSession.LocalCapabilities <>
-      (LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
+      (LETSASSIST_CAPABILITY_PROXY_STATUS or LETSASSIST_CAPABILITY_SCREEN_CAPTURE or
       LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE or
       LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
       LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND or
@@ -623,7 +629,7 @@ begin
       LETSASSIST_CAPABILITY_LOG_ARCHIVE or LETSASSIST_CAPABILITY_LOG_COMPRESSION or LETSASSIST_CAPABILITY_FILE_TRANSFER_SHARED) then
       raise Exception.Create('Server capability advertisement mismatch');
     if ClientSession.LocalCapabilities <>
-      (LETSASSIST_CAPABILITY_SCREEN_VIEW or
+      (LETSASSIST_CAPABILITY_PROXY_STATUS or LETSASSIST_CAPABILITY_SCREEN_VIEW or
       LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
       LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
       LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE or

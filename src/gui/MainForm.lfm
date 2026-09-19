@@ -670,7 +670,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 BorderSpacing.Right = 18
                 BorderSpacing.Top = 8
                 WordWrap = True
-                Caption = 'Rendezvous uses Nostr by default and ntfy as a backup. Both connections follow your proxy settings.'
+                Caption = 'Local ID connections use LAN discovery first. Otherwise, rendezvous uses Nostr with ntfy as a backup. Proxy connections use public rendezvous.'
               end
               object PortLabel: TLabel
                 AnchorSideLeft.Control = SectionConnection

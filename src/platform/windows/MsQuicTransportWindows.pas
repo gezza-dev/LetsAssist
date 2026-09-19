@@ -130,7 +130,9 @@ uses
 const
   ALPN_VALUE = 'letsassist-' + LETSASSIST_VERSION;
   HANDSHAKE_TIMEOUT_MS = 10000;
-  IDLE_TIMEOUT_MS = 30000;
+  { Direct LAN/IP sessions ask for the password after QUIC connects. Allow
+    human entry time; authenticated sessions retain their application heartbeat. }
+  IDLE_TIMEOUT_MS = 120000;
   SHUTDOWN_WAIT_MS = 5000;
   MAX_PENDING_VIDEO_BYTES = 16 * 1024 * 1024;
   MAX_PENDING_VIDEO_SENDS = 64;

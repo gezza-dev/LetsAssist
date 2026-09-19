@@ -9,11 +9,18 @@ uses Interfaces, Classes, SysUtils, Types, Forms, Controls, StdCtrls,
   LetsAssistSession, FileTransferChecks, LetsAssistTheme, LetsAssistProxySettings;
 
 type
+  TPasswordValidityFixture=class
+    Valid:Boolean;
+    function IsValid:Boolean;
+  end;
   TDesignAccess = class(TLetsAssistMainForm);
   TGuiMainFixture = class(TLetsAssistMainForm)
   protected
     procedure DoCreate; override;
   end;
+
+function TPasswordValidityFixture.IsValid:Boolean;
+begin Result:=Valid;end;
 
 procedure TGuiMainFixture.DoCreate;
 begin
@@ -191,6 +198,7 @@ end;
 
 procedure Run;
 var Main: TLetsAssistMainForm; Prompt: TPasswordPromptForm;
+  Validity:TPasswordValidityFixture;
   Log: TLetsAssistDiagnosticsForm; E: TNotifyEvent; Values: TNetBirdSettings;
   H: TControl; P: TPoint; A: TRect; OldPPI, TargetPPI, I: Integer;
   PageHeight, FooterHeight, ScrollRange: Integer;
@@ -611,6 +619,17 @@ begin
     Prompt.FCancelButton.Click;
     Check(Prompt.ModalResult = mrCancel, 'Cancel failed');
   finally Prompt.Free; end;
+  Validity:=TPasswordValidityFixture.Create;
+  try
+    Check(AskTemporaryPassword(nil,'expired','',@Validity.IsValid)='',
+      'Expired connection did not dismiss password dialog');
+    Prompt:=TPasswordPromptForm.Create(nil);
+    try
+      Prompt.StillValid:=@Validity.IsValid;Prompt.FPasswordEdit.Text:='ab12cd34';
+      Prompt.ConfirmClicked(nil);
+      Check(Prompt.ModalResult=mrCancel,'Expired dialog accepted password');
+    finally Prompt.Free;end;
+  finally Validity.Free;end;
   Log := TLetsAssistDiagnosticsForm.Create(nil);
   try
     Log.Show;

@@ -23,6 +23,7 @@ type
     function Receive(Address: Cardinal; const Packet: string; Now: QWord): string;
     function Available(Now: QWord): Boolean;
   end;
+function IsLocalLanPeer(const Interfaces:TLanInterfaces;Address:Cardinal):Boolean;
 implementation
 function NewToken: string;
 var G: TGUID;
@@ -40,18 +41,20 @@ begin
 end;
 constructor TLanDiscovery.Create;
 begin inherited Create; FIdentity := NewToken; end;
-function TLanDiscovery.IsLocalPeer(Address: Cardinal): Boolean;
+function IsLocalLanPeer(const Interfaces:TLanInterfaces;Address:Cardinal):Boolean;
 var I: Integer;
 begin
   Result := False;
-  for I := 0 to High(FInterfaces) do
-    if Address = FInterfaces[I].Address then Exit; { Same computer, all instances. }
-  for I := 0 to High(FInterfaces) do
-    if (FInterfaces[I].Mask <> 0) and
-      ((Address and FInterfaces[I].Mask) = (FInterfaces[I].Address and FInterfaces[I].Mask)) and
-      ((Address and not FInterfaces[I].Mask) <> 0) and
-      ((Address or FInterfaces[I].Mask) <> High(Cardinal)) then Exit(True);
+  for I := 0 to High(Interfaces) do
+    if Address = Interfaces[I].Address then Exit; { Same computer, all instances. }
+  for I := 0 to High(Interfaces) do
+    if (Interfaces[I].Mask <> 0) and
+      ((Address and Interfaces[I].Mask) = (Interfaces[I].Address and Interfaces[I].Mask)) and
+      ((Address and not Interfaces[I].Mask) <> 0) and
+      ((Address or Interfaces[I].Mask) <> High(Cardinal)) then Exit(True);
 end;
+function TLanDiscovery.IsLocalPeer(Address:Cardinal):Boolean;
+begin Result:=IsLocalLanPeer(FInterfaces,Address);end;
 function TLanDiscovery.BeginRound(const Interfaces: TLanInterfaces): string;
 var I: Integer; Changed: Boolean;
 begin
