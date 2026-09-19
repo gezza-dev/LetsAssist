@@ -10,10 +10,11 @@ type
  TRendezvousRouter=class(TThread)
  private
   FLock:TRTLCriticalSection;
-  FPrimary,FNamed:TRendezvousPresence;
-  FNamedTransport:IRendezvousTransport;
+  FPrimary,FBackup:TRendezvousPresence;
+  FBackupTransport:IRendezvousTransport;
   FSigner:IRendezvousSigner;
   FBase,FID,FCaps,FFailure,FDescription:string;
+  FDeliveredBinding:string;
   FRole:TRendezvousRole;
   FState:TRendezvousPresenceState;
   FEvents:array of TRoutedEvent;
@@ -22,10 +23,12 @@ type
   FSelected:Integer;
   FPending:array[1..2] of Boolean;
   FPendingEvent:array[1..2] of TRendezvousEvent;
-  FLocked,FQuick,FFellBack:Boolean;
+  FLocked,FPrimaryEnabled,FFellBack:Boolean;
   FStarted:QWord;
+  FSelectedAt:QWord;
+  FAuthenticationStarted:Boolean;
   FProbeTimeout:Cardinal;
-  procedure StartNamed;
+  procedure StartBackup;
   procedure ReceiveFrom(P:TRendezvousPresence;Route:Integer);
   procedure AcceptPending;
   procedure Publish(const E:TRendezvousEvent);
@@ -35,7 +38,7 @@ type
   procedure Execute;override;
  public
   constructor Create(const Base,ID:string;Role:TRendezvousRole;const Caps:string;
-   Primary,Named:IRendezvousTransport;Signer:IRendezvousSigner;ProbeTimeout:Cardinal=8000);
+   Primary,Backup:IRendezvousTransport;Signer:IRendezvousSigner;ProbeTimeout:Cardinal=8000);
   destructor Destroy;override;
   procedure Cancel;
   procedure SendEnvelope(const Payload:UTF8String);
@@ -43,27 +46,28 @@ type
   function State(out Failure:string):TRendezvousPresenceState;
   function RouteDescription:string;
   function NeedsListenerRefresh:Boolean;
+  function AdmissionBinding:string;
  end;
 implementation
 constructor TRendezvousRouter.Create(const Base,ID:string;Role:TRendezvousRole;const Caps:string;
- Primary,Named:IRendezvousTransport;Signer:IRendezvousSigner;ProbeTimeout:Cardinal);
+ Primary,Backup:IRendezvousTransport;Signer:IRendezvousSigner;ProbeTimeout:Cardinal);
 begin
  inherited Create(True);FreeOnTerminate:=False;InitCriticalSection(FLock);
  FBase:=Base;FID:=ID;FCaps:=Caps;FRole:=Role;FSigner:=Signer;
- FQuick:=Assigned(Primary);FNamedTransport:=Named;FProbeTimeout:=ProbeTimeout;
+ FPrimaryEnabled:=Assigned(Primary);FBackupTransport:=Backup;FProbeTimeout:=ProbeTimeout;
  FState:=rpsConnecting;FStarted:=GetTickCount64;
- if FQuick then FPrimary:=TRendezvousPresence.Create(Base,ID,Role,Caps,Primary,Signer);
- if not FQuick or (Role=rrReceiver) then StartNamed;
- if not FQuick then FSelected:=2;
+ if FPrimaryEnabled then FPrimary:=TRendezvousPresence.Create(Base,ID,Role,Caps,Primary,Signer);
+ if not FPrimaryEnabled or (Role=rrReceiver) then StartBackup;
+ if not FPrimaryEnabled then FSelected:=2;
  Start;
 end;
 destructor TRendezvousRouter.Destroy;
 begin inherited Destroy;DoneCriticalSection(FLock);end;
-procedure TRendezvousRouter.StartNamed;
+procedure TRendezvousRouter.StartBackup;
 begin
- if Assigned(FNamed) then Exit;
- FNamed:=TRendezvousPresence.Create(FBase,FID,FRole,FCaps,FNamedTransport,FSigner);
- FNamedTransport:=nil;
+ if Assigned(FBackup) then Exit;
+ FBackup:=TRendezvousPresence.Create(FBase,FID,FRole,FCaps,FBackupTransport,FSigner);
+ FBackupTransport:=nil;
 end;
 procedure TRendezvousRouter.Cancel;
 begin Terminate;end;
@@ -79,7 +83,7 @@ begin
  EnterCriticalSection(FLock);
  try
   E:=Default(TRendezvousEvent);Result:=Length(FEvents)>0;if not Result then Exit;
-  E:=FEvents[0].Event;FDeliveredEpoch:=FEvents[0].Epoch;for I:=1 to High(FEvents) do FEvents[I-1]:=FEvents[I];SetLength(FEvents,Length(FEvents)-1);
+  E:=FEvents[0].Event;FDeliveredEpoch:=FEvents[0].Epoch;FDeliveredBinding:=E.Binding;for I:=1 to High(FEvents) do FEvents[I-1]:=FEvents[I];SetLength(FEvents,Length(FEvents)-1);
  finally LeaveCriticalSection(FLock);end;
 end;
 procedure TRendezvousRouter.SendEnvelope(const Payload:UTF8String);
@@ -95,15 +99,18 @@ function TRendezvousRouter.State(out Failure:string):TRendezvousPresenceState;
 begin EnterCriticalSection(FLock);try Result:=FState;Failure:=FFailure;finally LeaveCriticalSection(FLock);end;end;
 function TRendezvousRouter.RouteDescription:string;
 begin EnterCriticalSection(FLock);try Result:=FDescription;finally LeaveCriticalSection(FLock);end;end;
+function TRendezvousRouter.AdmissionBinding:string;
+begin EnterCriticalSection(FLock);try Result:=FDeliveredBinding;finally LeaveCriticalSection(FLock);end;end;
 function TRendezvousRouter.NeedsListenerRefresh:Boolean;
-begin EnterCriticalSection(FLock);try Result:=FQuick and FFellBack;finally LeaveCriticalSection(FLock);end;end;
+begin EnterCriticalSection(FLock);try Result:=FPrimaryEnabled and FFellBack;finally LeaveCriticalSection(FLock);end;end;
 procedure TRendezvousRouter.FallBack(const Reason:string);
 begin
  EnterCriticalSection(FLock);try FFellBack:=True;finally LeaveCriticalSection(FLock);end;
  if Assigned(FPrimary) then FPrimary.Cancel;
- StartNamed;
+ StartBackup;
  EnterCriticalSection(FLock);
- try FSelected:=2;FDescription:='Named Tunnel fallback: '+Reason;
+ try FSelected:=2;FLocked:=False;FAuthenticationStarted:=False;Inc(FEpoch);
+  FDescription:='ntfy fallback: '+Reason;
  finally LeaveCriticalSection(FLock);end;
 end;
 procedure TRendezvousRouter.ReceiveFrom(P:TRendezvousPresence;Route:Integer);
@@ -116,23 +123,29 @@ begin
   EnterCriticalSection(FLock);
   try
    if (FRole=rrReceiver) and (E.Kind=rekSessionRequest) and FLocked and (FSelected<>Route) then begin
-    FPending[Route]:=True;FPendingEvent[Route]:=E;
+    if not FAuthenticationStarted and (GetTickCount64-FSelectedAt>=6000) then begin
+     FLocked:=False;FSelected:=0;Inc(FEpoch);
+    end else begin FPending[Route]:=True;FPendingEvent[Route]:=E;end;
    end;
    if E.Kind=rekPeerGone then FPending[Route]:=False;
    if not FLocked and
       (((FRole=rrReceiver) and (E.Kind=rekSessionRequest)) or
        ((FRole=rrAssistant) and (E.Kind in [rekPeerReady,rekEnvelope]))) then begin
-    FSelected:=Route;FLocked:=True;Inc(FEpoch);
-    if Route=1 then FDescription:='Quick Tunnel + ntfy selected'
-    else FDescription:='Named Tunnel selected';
+    FSelected:=Route;FLocked:=True;FAuthenticationStarted:=False;FSelectedAt:=GetTickCount64;Inc(FEpoch);
+    if Route=1 then FDescription:='Nostr selected'
+    else FDescription:='ntfy selected';
    end;
    Accept:=(FSelected=Route) and (E.Kind<>rekRegistered);
+   if Accept and (E.Kind=rekEnvelope) and
+      (((FRole=rrAssistant) and (Pos('admit-',string(E.Payload))=1)) or
+       (Pos('admit-request ',string(E.Payload))=1) or
+       (Pos('admit-response ',string(E.Payload))=1)) then FAuthenticationStarted:=True;
    // Preserve the standard identity-ownership recovery while idle, including
-   // when Quick is healthy but the Named standby needs a registered identity.
+   // when Nostr is healthy but the backup standby needs a registered identity.
    if not FLocked and (Route=2) and (E.Kind=rekError) and
       (Pos('not this identity',string(E.Payload))>0) then Accept:=True;
    if Accept and (FRole=rrReceiver) and (E.Kind=rekPeerGone) then begin
-    FLocked:=False;FSelected:=0;Inc(FEpoch);
+    FLocked:=False;FAuthenticationStarted:=False;FSelected:=0;Inc(FEpoch);
    end;
   finally LeaveCriticalSection(FLock);end;
   if Accept then Publish(E);
@@ -146,21 +159,21 @@ begin
  if Route=0 then Exit;
  EnterCriticalSection(FLock);
  try
-  FPending[Route]:=False;E:=FPendingEvent[Route];FSelected:=Route;FLocked:=True;Inc(FEpoch);
-  if Route=1 then FDescription:='Quick Tunnel + ntfy selected' else FDescription:='Named Tunnel selected';
+  FPending[Route]:=False;E:=FPendingEvent[Route];FSelected:=Route;FLocked:=True;FAuthenticationStarted:=False;FSelectedAt:=GetTickCount64;Inc(FEpoch);
+  if Route=1 then FDescription:='Nostr selected' else FDescription:='ntfy selected';
  finally LeaveCriticalSection(FLock);end;
  Publish(E);
 end;
 procedure TRendezvousRouter.Snapshot;
 var S,NS:TRendezvousPresenceState;Why,NWhy,Desc:string;
 begin
- S:=rpsWaiting;Why:='Rendezvous unavailable';Desc:='Named Tunnel';
- if Assigned(FNamed) then begin NS:=FNamed.State(NWhy);S:=NS;Why:=NWhy;end;
+ S:=rpsWaiting;Why:='Rendezvous unavailable';Desc:='ntfy';
+ if Assigned(FBackup) then begin NS:=FBackup.State(NWhy);S:=NS;Why:=NWhy;end;
  if Assigned(FPrimary) and not FFellBack then begin
   if (FSelected<>2) then begin
-   S:=FPrimary.State(Why);Desc:='Quick Tunnel + ntfy';
-   if (FRole=rrReceiver) and not FLocked and (S<>rpsAttached) and Assigned(FNamed) and (NS=rpsAttached) then begin
-    S:=NS;Why:=NWhy;Desc:='Named Tunnel available; Quick Tunnel pending';
+   S:=FPrimary.State(Why);Desc:='Nostr';
+   if (FRole=rrReceiver) and not FLocked and (S<>rpsAttached) and Assigned(FBackup) and (NS=rpsAttached) then begin
+    S:=NS;Why:=NWhy;Desc:='ntfy available; Nostr pending';
    end;
   end;
  end;
@@ -174,13 +187,14 @@ begin
  try
   try
    while not Terminated do begin
-    ReceiveFrom(FPrimary,1);ReceiveFrom(FNamed,2);
+    ReceiveFrom(FPrimary,1);ReceiveFrom(FBackup,2);
     AcceptPending;
-    if FQuick and not FFellBack and (not FLocked or (FSelected=2)) and Assigned(FPrimary) then begin
+    if (FRole=rrAssistant) and FPrimaryEnabled and not FFellBack and
+       not FAuthenticationStarted and Assigned(FPrimary) then begin
      S:=FPrimary.State(Why);
      if S=rpsWaiting then FallBack(Why)
      else if (FRole=rrAssistant) and (GetTickCount64-FStarted>=FProbeTimeout) then
-      FallBack('Quick peer did not answer within the discovery deadline');
+      FallBack('Nostr peer did not answer within the discovery deadline');
     end;
     if FFellBack and Assigned(FPrimary) and FPrimary.Finished then begin
      FPrimary.WaitFor;FreeAndNil(FPrimary);
@@ -195,7 +209,7 @@ begin
      finally LeaveCriticalSection(FLock);end;
      if Payload.Payload='' then Break;
      if (Payload.Epoch<>FEpoch) or not FLocked or (Payload.Route<>FSelected) then Continue;
-     P:=nil;if Payload.Route=1 then P:=FPrimary else if Payload.Route=2 then P:=FNamed;
+     P:=nil;if Payload.Route=1 then P:=FPrimary else if Payload.Route=2 then P:=FBackup;
      if Assigned(P) then P.SendEnvelope(Payload.Payload);
     until False;
     Snapshot;Sleep(20);
@@ -205,9 +219,9 @@ begin
   end;end;
  finally
   if Assigned(FPrimary) then FPrimary.Cancel;
-  if Assigned(FNamed) then FNamed.Cancel;
+  if Assigned(FBackup) then FBackup.Cancel;
   if Assigned(FPrimary) then begin FPrimary.WaitFor;FreeAndNil(FPrimary);end;
-  if Assigned(FNamed) then begin FNamed.WaitFor;FreeAndNil(FNamed);end;
+  if Assigned(FBackup) then begin FBackup.WaitFor;FreeAndNil(FBackup);end;
  end;
 end;
 end.

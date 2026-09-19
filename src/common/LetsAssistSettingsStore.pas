@@ -28,7 +28,7 @@ const
   Fields: array[0..10] of string = (
     'format|locator|keyIdentity|signingSecret', 'format|locator',
     'format|personalAccessTokenProtected|setupKeyProtected|managementUrl|preferred',
-    'selection', 'port', '', 'sharing', 'restoreEnabled', 'mode', 'enabled', 'mode|host|port|authenticate|username|passwordProtected|type|verifyCertificate|systemCredentialProxy|systemUsername|systemPasswordProtected');
+    'selection', 'port', '', 'sharing', 'restoreEnabled', 'mode', 'enabled', 'mode|host|port|authenticate|username|passwordProtected|type|verifyCertificate|systemCredentialProxy|systemUsername|systemPasswordProtected|manualProfiles');
 var Root: string; Lock: TRTLCriticalSection;
 
 function SectionIndex(const Path: string): Integer;
@@ -102,7 +102,9 @@ begin
   try
     Keys.Delimiter := '|'; Keys.StrictDelimiter := True; Keys.DelimitedText := Fields[Index];
     if Lines.Count > Keys.Count then raise EInOutError.Create('Unsupported legacy settings format');
-    for I := 0 to Lines.Count - 1 do O.Add(Keys[I], Lines[I]);
+    for I := 0 to Lines.Count - 1 do
+      if (Index=10) and (Keys[I]='manualProfiles') then O.Add(Keys[I],GetJSON(Lines[I]))
+      else O.Add(Keys[I], Lines[I]);
     Result := O; O := nil;
   finally O.Free; Keys.Free; end;
 end;
@@ -130,6 +132,10 @@ begin
     begin
       V := TJSONObject(D).Find(Keys[I]);
       if V = nil then Break;
+      if (Index=10) and (Keys[I]='manualProfiles') then begin
+        if not(V is TJSONObject) then raise EInOutError.Create('Invalid manual proxy profiles');
+        Lines.Add(V.AsJSON);Continue;
+      end;
       if V.JSONType <> jtString then raise EInOutError.Create('Invalid settings value');
       Lines.Add(V.AsString);
     end;

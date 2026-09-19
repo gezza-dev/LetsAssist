@@ -1,0 +1,89 @@
+unit PublicRendezvousFixture;
+{$mode objfpc}{$H+}
+interface
+uses Classes,SysUtils,fpjson,jsonparser,LetsAssistRendezvousIntf,LetsAssistHttpIntf;
+function FixtureTransport:IRendezvousTransport;
+function UnreachableTransport:IRendezvousTransport;
+procedure FixtureReorderNext;
+implementation
+type
+ TSocket=class(TInterfacedObject,IRendezvousSocket)
+ private FQueue:TStringList;FClosed:Boolean;
+ public
+  Topic:string;
+  constructor Create(const Value:string);destructor Destroy;override;
+  procedure SendText(const S:UTF8String);
+  function ReceiveText(T:Cardinal;out S:UTF8String):TRendezvousReceive;
+  procedure Close;procedure Abort;function LastError:string;
+ end;
+ TTransport=class(TInterfacedObject,IRendezvousTransport,IHttpClient)
+ public
+  Dead:Boolean;
+  function Post(const U:string;out R:UTF8String):Integer;
+  function Send(const M,U,H:string;const B:UTF8String;out R:UTF8String):Integer;
+  function OpenSocket(const U:string):IRendezvousSocket;
+  procedure Cancel;function LastError:string;
+ end;
+var Lock:TRTLCriticalSection;Sockets:TList;Dropped,Reorder:Boolean;Held:string;
+procedure FixtureReorderNext;
+begin EnterCriticalSection(Lock);try Reorder:=True;Held:='';finally LeaveCriticalSection(Lock);end;end;
+function TopicOf(const URL:string):string;
+var I:Integer;
+begin I:=Pos('://',URL);Result:=Copy(URL,I+3,MaxInt);I:=Pos('/',Result);Result:=Copy(Result,I+1,MaxInt);
+ I:=Pos('/',Result);if I>0 then Result:=Copy(Result,1,I-1);end;
+constructor TSocket.Create(const Value:string);
+var O:TJSONObject;
+begin inherited Create;Topic:=Value;FQueue:=TStringList.Create;
+ O:=TJSONObject.Create(['event','open','topic',Topic]);try FQueue.Add(O.AsJSON);finally O.Free;end;
+ EnterCriticalSection(Lock);try Sockets.Add(Self);finally LeaveCriticalSection(Lock);end;end;
+destructor TSocket.Destroy;
+begin EnterCriticalSection(Lock);try Sockets.Remove(Self);finally LeaveCriticalSection(Lock);end;FQueue.Free;inherited Destroy;end;
+procedure TSocket.SendText(const S:UTF8String);begin end;
+function TSocket.ReceiveText(T:Cardinal;out S:UTF8String):TRendezvousReceive;
+var N:QWord;
+begin
+ N:=GetTickCount64+T;S:='';repeat
+  EnterCriticalSection(Lock);try
+   if FClosed then Exit(rrClosed);
+   if FQueue.Count>0 then begin S:=UTF8String(FQueue[0]);FQueue.Delete(0);Exit(rrMessage);end;
+  finally LeaveCriticalSection(Lock);end;
+  Sleep(2);
+ until GetTickCount64>=N;Result:=rrTimeout;
+end;
+procedure TSocket.Close;begin Abort;end;
+procedure TSocket.Abort;begin EnterCriticalSection(Lock);try FClosed:=True;finally LeaveCriticalSection(Lock);end;end;
+function TSocket.LastError:string;begin Result:='';end;
+function TTransport.Post(const U:string;out R:UTF8String):Integer;begin R:='';Result:=0;end;
+function TTransport.Send(const M,U,H:string;const B:UTF8String;out R:UTF8String):Integer;
+var D:TJSONData;O:TJSONObject;I:Integer;Topic,Raw:string;Socket:TSocket;Drop:Boolean;
+begin
+ if Dead then Exit(0);
+ if (M<>'POST') or (Pos('Cache: no',H)=0) or (Pos('Firebase: no',H)=0) then raise Exception.Create('Unsafe ntfy publication headers');
+ Topic:=TopicOf(U);D:=GetJSON(string(B));
+ try
+  EnterCriticalSection(Lock);try
+   Drop:=(TJSONObject(D).Get('kind','')='data') and not Dropped;if Drop then Dropped:=True;
+   O:=TJSONObject.Create(['event','message','topic',Topic,'message',string(B)]);
+   try Raw:=O.AsJSON;R:=UTF8String(Raw);finally O.Free;end;
+   if Reorder and (TJSONObject(D).Get('kind','')='data') then begin
+    if Held='' then begin Held:=Raw;Drop:=True;end
+    else begin Reorder:=False;end;
+   end;
+   if not Drop then for I:=0 to Sockets.Count-1 do begin Socket:=TSocket(Sockets[I]);
+    if (Socket.Topic=Topic) and not Socket.FClosed then begin Socket.FQueue.Add(Raw);Socket.FQueue.Add(Raw);
+     if (Held<>'') and not Reorder then Socket.FQueue.Add(Held);end;
+   end;
+   if not Reorder then Held:='';
+  finally LeaveCriticalSection(Lock);end;
+ finally D.Free;end;Result:=200;
+end;
+function TTransport.OpenSocket(const U:string):IRendezvousSocket;
+begin if Dead then Result:=nil else Result:=TSocket.Create(TopicOf(U));end;
+procedure TTransport.Cancel;begin end;
+function TTransport.LastError:string;begin Result:='fixture unavailable';end;
+function FixtureTransport:IRendezvousTransport;begin Result:=TTransport.Create;end;
+function UnreachableTransport:IRendezvousTransport;
+var T:TTransport;begin T:=TTransport.Create;T.Dead:=True;Result:=T;end;
+initialization InitCriticalSection(Lock);Sockets:=TList.Create;
+finalization Sockets.Free;DoneCriticalSection(Lock);
+end.

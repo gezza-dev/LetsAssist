@@ -231,6 +231,8 @@ function SessionStateName(AState: TSessionState): string;
 
 implementation
 
+uses LetsAssistProxy;
+
 constructor TSessionController.Create(ATransport: ILetsAssistTransport;
   ALogger: ILogger; const ALocalName: UTF8String;
   ACrypto: TOpaqueCryptoLibrary; AVideoTransport: ILetsAssistVideoTransport;
@@ -289,7 +291,8 @@ end;
 
 function TSessionController.DetermineLocalCapabilities: TSessionCapabilities;
 begin
-  Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT;
+  Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or LETSASSIST_CAPABILITY_PROXY_STATUS;
+  if ProxyConfigured then Result:=Result or LETSASSIST_CAPABILITY_PROXY_ENABLED;
   if Assigned(FOnVideoQualityMessage) then Result := Result or LETSASSIST_CAPABILITY_VIDEO_QUALITY;
   if Assigned(FOnWallpaperMessage) then Result := Result or LETSASSIST_CAPABILITY_DESKTOP_WALLPAPER;
   if Assigned(FOnFileMessage) and Assigned(FFileTransport) then

@@ -95,6 +95,9 @@ object FileTransferForm: TFileTransferForm
     end
     object RemoteTree: TTreeView
       Align = alClient
+      Font.Color = 14473428
+      ParentFont = False
+      Options = [tvoAutoItemHeight, tvoKeepCollapsedNodes, tvoShowButtons, tvoShowLines, tvoShowRoot, tvoToolTips]
       BorderSpacing.Around = 6
       ReadOnly = True
       MultiSelect = True
@@ -179,6 +182,9 @@ object FileTransferForm: TFileTransferForm
     end
     object LocalTree: TTreeView
       Align = alClient
+      Font.Color = 14473428
+      ParentFont = False
+      Options = [tvoAutoItemHeight, tvoKeepCollapsedNodes, tvoShowButtons, tvoShowLines, tvoShowRoot, tvoToolTips]
       BorderSpacing.Around = 6
       ReadOnly = True
       MultiSelect = True

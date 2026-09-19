@@ -42,7 +42,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       ClientWidth = 865
       Color = 1512466
       ParentBackground = False
-      ParentColor = False
+      ParentColor = True
       TabOrder = 0
       object SettingsIconArea: TPanel
         Align = alRight
@@ -53,7 +53,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
         BorderSpacing.Bottom = 14
         BevelOuter = bvNone
         Color = 1512466
-        ParentColor = False
+        ParentColor = True
         ParentBackground = False
         TabOrder = 0
         object SettingsIconBackground: TShape
@@ -659,7 +659,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 ParentFont = False
                 Font.Height = -16
               end
-              object QuickRendezvousStatus: TLabel
+              object PublicRendezvousStatus: TLabel
                 AnchorSideLeft.Control = SectionConnection
                 AnchorSideTop.Control = SectionConnectionTitle
                 AnchorSideTop.Side = asrBottom
@@ -670,11 +670,11 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 BorderSpacing.Right = 18
                 BorderSpacing.Top = 8
                 WordWrap = True
-                Caption = 'Rendezvous is selected automatically: Quick Tunnel for Direct connections, Named Tunnel with a proxy or when Quick Tunnel is unavailable.'
+                Caption = 'Rendezvous uses Nostr by default and ntfy as a backup. Both connections follow your proxy settings.'
               end
               object PortLabel: TLabel
                 AnchorSideLeft.Control = SectionConnection
-                AnchorSideTop.Control = QuickRendezvousStatus
+                AnchorSideTop.Control = PublicRendezvousStatus
                 AnchorSideTop.Side = asrBottom
                 AnchorSideRight.Control = SectionConnection
                 AnchorSideRight.Side = asrBottom

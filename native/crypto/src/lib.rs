@@ -15,6 +15,34 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use zeroize::{Zeroize, Zeroizing};
+mod rendezvous;
+
+/// Bounded, versioned JSON interface for public rendezvous cryptography.
+/// # Safety
+/// Input and output follow the same ownership rules as la_seal.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn la_rendezvous_transform(
+    input: *const u8,
+    length: usize,
+    output: *mut LaCryptoBuffer,
+) -> i32 {
+    ffi_status(|| unsafe {
+        if reset_output(output).is_err() {
+            return STATUS_INVALID_ARGUMENT;
+        }
+        let bytes = match input_bytes(input, length, 32768, false) {
+            Ok(v) => v,
+            Err(s) => return s,
+        };
+        match rendezvous::transform(bytes) {
+            Ok(v) => match write_output(output, v.as_bytes()) {
+                Ok(()) => STATUS_OK,
+                Err(s) => s,
+            },
+            Err(()) => STATUS_INVALID_MESSAGE,
+        }
+    })
+}
 
 const ABI_VERSION: u32 = 4;
 

@@ -192,7 +192,10 @@ begin
     TComboBox(AControl).Color := THEME_FIELD; TComboBox(AControl).Font.Color := THEME_TEXT;
   end
   else if AControl is TTreeView then
-  begin TTreeView(AControl).Color := THEME_FIELD; TTreeView(AControl).Font.Color := THEME_TEXT; end
+  begin
+    TTreeView(AControl).Options:=TTreeView(AControl).Options-[tvoThemedDraw];
+    TTreeView(AControl).Color := THEME_FIELD; TTreeView(AControl).Font.Color := THEME_TEXT;
+  end
   else if AControl is TListView then
   begin TListView(AControl).Color := THEME_FIELD; TListView(AControl).Font.Color := THEME_TEXT; end
   else if AControl is TRadioButton then TRadioButton(AControl).Font.Color := THEME_TEXT

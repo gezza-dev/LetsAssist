@@ -20,7 +20,7 @@ begin
     if Result[I] in ['0'..'9'] then Inc(Digits)
     else if Result[I] <> ' ' then OnlyDigits := False;
   end;
-  if OnlyDigits and (Digits = 9) then
+  if OnlyDigits and (Digits in [9,12]) then
     Result := StringReplace(Result, ' ', '', [rfReplaceAll]);
 end;
 procedure RememberTarget(Items: TStrings; const Target: string);

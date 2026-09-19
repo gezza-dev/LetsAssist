@@ -71,3 +71,15 @@ at runtime from the user's driver installation and are not redistributed.
 - gorilla/websocket v1.5.3: https://github.com/gorilla/websocket/tree/v1.5.3
   (BSD-2-Clause). Used by the local experimental rendezvous server in the Go
   bridge. Its license is included in the preview's sources directory.
+
+## Public rendezvous native support (0.5.2 preview)
+
+- rust-secp256k1 0.31.1 and secp256k1-sys 0.11.0 (CC0-1.0), with
+  upstream libsecp256k1 (MIT): https://github.com/rust-bitcoin/rust-secp256k1
+- serde_json 1.0.149 (MIT OR Apache-2.0): https://github.com/serde-rs/json
+- Integrated in letsassist_crypto.dll, not additional runtime DLLs. Exact
+  transitive versions/checksums are in native/crypto/Cargo.lock.
+- License texts for the compiled Rust dependency graph accompany the preview
+  in sources/CRYPTO-DEPENDENCIES.txt.
+- Cloudflared is not included or used by the 0.5.2 runtime. Its older notice
+  above describes the retained historical packages only.

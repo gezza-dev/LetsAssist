@@ -46,6 +46,11 @@ type
     HideWallpaperItem: TMenuItem;
     ToolbarImages: TImageList;
     procedure QualityMonitorClicked(Sender: TObject);
+    procedure QualityMonitorMouseDown(Sender: TObject; Button: TMouseButton;
+      Shift: TShiftState; X, Y: Integer);
+    procedure QualityMonitorMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+    procedure QualityMonitorMouseUp(Sender: TObject; Button: TMouseButton;
+      Shift: TShiftState; X, Y: Integer);
     procedure ButtonCloseClick(Sender: TObject);
     procedure ButtonFullScreenClick(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
@@ -121,6 +126,10 @@ type
     FVideoWidth: Cardinal;
     FQualityTick, FQualityBytes, FQualityFrames: QWord;
     FQualitySampleValid: Boolean;
+    FQualityDragging, FQualityMoved: Boolean;
+    FQualityDragOffset: TPoint;
+    FQualityPositionX, FQualityPositionY: Double;
+    procedure EndQualityDrag;
     procedure PositionQualityMonitor;
     procedure ResetQualityMonitor;
     procedure ApplyPointerCursor(X, Y: Integer);
@@ -166,7 +175,7 @@ type
     procedure SetRemoteCursorState(const AState: TRemoteCursorState);
     procedure SetVideoQualitySelection(Index: Integer);
     function QualityMonitorSampleDue(ANow: QWord): Boolean;
-    procedure UpdateQualityMonitor(ANow, ABytes, AFrames: QWord; const ACodec, ANetBird: string);
+    procedure UpdateQualityMonitor(ANow, ABytes, AFrames: QWord; const ACodec, ANetBird: string; const ARendezvous:string='--'; const AProxy:string='--/--');
     procedure SetControlState(AAvailable, APending, AActive: Boolean);
     procedure SetSessionState(const AText: string; AConnected: Boolean);
     procedure SetVideoImage(AImage: TLazIntfImage; const AStatus: string;
@@ -265,7 +274,7 @@ uses
   LetsAssistWindowGeometry,
   GuiViewerGeometry,
   LetsAssistRemoteInputCoordinates,
-  Math,
+  Math, Types,
   CommCtrl,
   Windows,
   WindowsRemoteCursorOverlay,
@@ -313,7 +322,7 @@ begin
     belongs with. }
   OnUTF8KeyPress := @FormTextTyped;
   BuildOverlayToolbar;
-  QualityMonitorNames.Caption := 'Speed' + LineEnding + 'FPS' + LineEnding + 'Bitrate' + LineEnding + 'Codec' + LineEnding + 'NetBird';
+  QualityMonitorNames.Caption := 'FPS' + LineEnding + 'Bitrate' + LineEnding + 'Codec' + LineEnding + 'NetBird' + LineEnding + 'Rendezvous' + LineEnding + 'Proxy (Assisted/Technician)';
   ResetQualityMonitor;
   Values := TStringList.Create;
   try
@@ -331,7 +340,7 @@ procedure TRemoteSessionForm.ResetQualityMonitor;
 begin
   FQualitySampleValid := False;
   FQualityTick := 0; FQualityBytes := 0; FQualityFrames := 0;
-  QualityMonitorValues.Caption := '-- Mbps' + LineEnding + '--' + LineEnding + '-- Mbps' + LineEnding + '--' + LineEnding + '--';
+  QualityMonitorValues.Caption := '--' + LineEnding + '-- Mbps' + LineEnding + '--' + LineEnding + '--' + LineEnding + '--' + LineEnding + '--/--';
 end;
 
 procedure TRemoteSessionForm.QualityMonitorClicked(Sender: TObject);
@@ -358,35 +367,94 @@ end;
 
 procedure TRemoteSessionForm.PositionQualityMonitor;
 var Padding, LabelWidth, ValueWidth, LineHeight, TopEdge: Integer;
-  DisplayLeft, DisplayTop, DisplayWidth, DisplayHeight, W, H: Integer;
+  DisplayLeft, DisplayTop, DisplayWidth, DisplayHeight, W, H, X, Y: Integer;
 begin
   if not Assigned(QualityMonitorPanel) then Exit;
   CalculatePreviewDisplayRect(PanelVideo.ClientWidth, PanelVideo.ClientHeight,
     FVideoWidth, FVideoHeight, DisplayLeft, DisplayTop, DisplayWidth, DisplayHeight);
   if (DisplayWidth < 1) or (DisplayHeight < 1) then begin
+    EndQualityDrag;
     QualityMonitorPanel.Visible := False;
     Exit;
   end;
   Padding := Max(4, MulDiv(12, PixelsPerInch, 96));
   Canvas.Font.Assign(QualityMonitorPanel.Font);
-  LabelWidth := Canvas.TextWidth('NetBird');
+  LabelWidth := Canvas.TextWidth('Proxy (Assisted/Technician)');
   ValueWidth := Max(Canvas.TextWidth('999.99 Mbps'), Canvas.TextWidth('Disconnected'));
   LineHeight := Canvas.TextHeight('Ag');
   W := Min(DisplayWidth, LabelWidth + ValueWidth + 3*Padding);
-  H := Min(DisplayHeight, 5*LineHeight + 2*Padding);
+  H := Min(DisplayHeight, 6*LineHeight + 2*Padding);
   TopEdge := DisplayTop + Padding;
   if FOverlayVisible then TopEdge := Max(TopEdge,FOverlay.Height + Padding);
   { Use the displayed image bounds (excluding letterboxing), and one atomic
     bounds update. The LFM does not also anchor this panel to the right. }
-  QualityMonitorPanel.SetBounds(Max(DisplayLeft,DisplayLeft+DisplayWidth-W-Padding),
-    Max(DisplayTop,Min(TopEdge,DisplayTop+DisplayHeight-H)),W,H);
-  QualityMonitorNames.SetBounds(Padding,Padding,LabelWidth,5*LineHeight);
+  X:=Max(DisplayLeft,DisplayLeft+DisplayWidth-W-Padding);
+  Y:=Max(DisplayTop,Min(TopEdge,DisplayTop+DisplayHeight-H));
+  if FQualityMoved then begin
+    X:=DisplayLeft+Round(FQualityPositionX*(DisplayWidth-W));
+    Y:=DisplayTop+Round(FQualityPositionY*(DisplayHeight-H));
+  end;
+  QualityMonitorPanel.SetBounds(X,Y,W,H);
+  QualityMonitorNames.SetBounds(Padding,Padding,LabelWidth,6*LineHeight);
   QualityMonitorValues.SetBounds(LabelWidth+2*Padding,Padding,
-    Max(0,QualityMonitorPanel.Width-LabelWidth-3*Padding),5*LineHeight);
+    Max(0,QualityMonitorPanel.Width-LabelWidth-3*Padding),6*LineHeight);
   QualityMonitorPanel.Visible := QualityMonitorItem.Checked and not FClosingSession and (FVideoWidth > 0);
+  if not QualityMonitorPanel.Visible then EndQualityDrag;
+  { A layered child is composed by Windows over both GDI and D3D video.
+    No screen readback or video-frame copy is needed for this overlay. }
+  QualityMonitorPanel.HandleNeeded;
+  if (GetWindowLongPtr(QualityMonitorPanel.Handle,GWL_EXSTYLE) and $80000)=0 then begin
+    SetWindowLongPtr(QualityMonitorPanel.Handle,GWL_EXSTYLE,
+      GetWindowLongPtr(QualityMonitorPanel.Handle,GWL_EXSTYLE) or $80000);
+    if not SetLayeredWindowAttributes(QualityMonitorPanel.Handle,0,210,2) then
+      SetWindowLongPtr(QualityMonitorPanel.Handle,GWL_EXSTYLE,
+        GetWindowLongPtr(QualityMonitorPanel.Handle,GWL_EXSTYLE) and not $80000);
+  end;
   if QualityMonitorPanel.Visible then QualityMonitorPanel.BringToFront;
   if Assigned(FOverlay) and FOverlayVisible then FOverlay.BringToFront;
   if Assigned(CollapseTabPanel) then CollapseTabPanel.BringToFront;
+end;
+
+procedure TRemoteSessionForm.EndQualityDrag;
+begin
+  FQualityDragging:=False;
+  if Assigned(QualityMonitorPanel) and (GetCaptureControl=QualityMonitorPanel) then
+    SetCaptureControl(nil);
+end;
+
+procedure TRemoteSessionForm.QualityMonitorMouseDown(Sender:TObject;
+  Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
+var P:TPoint;
+begin
+  if (Button<>mbLeft) or FClosingSession then Exit;
+  NotifyInputCaptureLost;
+  P:=QualityMonitorPanel.ScreenToClient(TControl(Sender).ClientToScreen(Types.Point(X,Y)));
+  FQualityDragOffset:=P;FQualityDragging:=True;
+  SetCaptureControl(QualityMonitorPanel);
+end;
+
+procedure TRemoteSessionForm.QualityMonitorMouseMove(Sender:TObject;
+  Shift:TShiftState;X,Y:Integer);
+var P:TPoint;DX,DY,DW,DH,RX,RY:Integer;
+begin
+  if not FQualityDragging then Exit;
+  if not (ssLeft in Shift) or not (GetCaptureControl=QualityMonitorPanel) then begin EndQualityDrag;Exit;end;
+  P:=PanelVideo.ScreenToClient(TControl(Sender).ClientToScreen(Types.Point(X,Y)));
+  CalculatePreviewDisplayRect(PanelVideo.ClientWidth,PanelVideo.ClientHeight,
+    FVideoWidth,FVideoHeight,DX,DY,DW,DH);
+  RX:=Max(0,DW-QualityMonitorPanel.Width);RY:=Max(0,DH-QualityMonitorPanel.Height);
+  P.X:=EnsureRange(P.X-FQualityDragOffset.X-DX,0,RX);
+  P.Y:=EnsureRange(P.Y-FQualityDragOffset.Y-DY,0,RY);
+  FQualityMoved:=True;
+  if RX>0 then FQualityPositionX:=P.X/RX;
+  if RY>0 then FQualityPositionY:=P.Y/RY;
+  PositionQualityMonitor;
+end;
+
+procedure TRemoteSessionForm.QualityMonitorMouseUp(Sender:TObject;
+  Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
+begin
+  if Button=mbLeft then EndQualityDrag;
 end;
 
 function TRemoteSessionForm.QualityMonitorSampleDue(ANow: QWord): Boolean;
@@ -395,23 +463,22 @@ begin
     ((not FQualitySampleValid) or (ANow < FQualityTick) or (ANow-FQualityTick >= 1000));
 end;
 
-procedure TRemoteSessionForm.UpdateQualityMonitor(ANow, ABytes, AFrames: QWord; const ACodec, ANetBird: string);
+procedure TRemoteSessionForm.UpdateQualityMonitor(ANow, ABytes, AFrames: QWord; const ACodec, ANetBird, ARendezvous, AProxy: string);
 var Seconds, BytesPerSecond, FramesPerSecond: Double; Rates: string; Numbers: TFormatSettings;
 begin
   if not QualityMonitorItem.Checked then Exit;
   Numbers := DefaultFormatSettings; Numbers.DecimalSeparator := '.';
-  Rates := '-- Mbps' + LineEnding + '--' + LineEnding + '-- Mbps';
+  Rates := '--' + LineEnding + '-- Mbps';
   if FQualitySampleValid and (ANow > FQualityTick) and
     (ABytes >= FQualityBytes) and (AFrames >= FQualityFrames) then begin
     Seconds := (ANow-FQualityTick)/1000.0;
     BytesPerSecond := (ABytes-FQualityBytes)/Seconds;
     FramesPerSecond := (AFrames-FQualityFrames)/Seconds;
-    Rates := Format('%.2f Mbps', [BytesPerSecond*8/1000000.0], Numbers) + LineEnding +
-      Format('%.1f', [FramesPerSecond], Numbers) + LineEnding + Format('%.2f Mbps', [BytesPerSecond*8/1000000.0], Numbers);
+    Rates := Format('%.1f', [FramesPerSecond], Numbers) + LineEnding + Format('%.2f Mbps', [BytesPerSecond*8/1000000.0], Numbers);
   end;
   FQualitySampleValid := True; FQualityTick := ANow;
   FQualityBytes := ABytes; FQualityFrames := AFrames;
-  QualityMonitorValues.Caption := Rates + LineEnding + ACodec + LineEnding + ANetBird;
+  QualityMonitorValues.Caption := Rates + LineEnding + ACodec + LineEnding + ANetBird + LineEnding + ARendezvous + LineEnding + AProxy;
 end;
 
 procedure TRemoteSessionForm.AfterConstruction;
@@ -506,6 +573,7 @@ end;
 
 procedure TRemoteSessionForm.BeginSessionClose;
 begin
+  EndQualityDrag;
   FClosingSession := True;
   QualityMonitorPanel.Visible := False;
   ResetQualityMonitor;
@@ -996,6 +1064,7 @@ end;
 
 procedure TRemoteSessionForm.FormDeactivate(Sender: TObject);
 begin
+  EndQualityDrag;
   if Assigned(FRemoteCursorOverlay) then
     TWindowsRemoteCursorOverlay(FRemoteCursorOverlay).Hide;
   NotifyInputCaptureLost;

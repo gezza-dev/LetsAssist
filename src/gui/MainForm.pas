@@ -55,7 +55,7 @@ uses
   LetsAssistRendezvousClient,
   LetsAssistRendezvousIdentity,
   LetsAssistRendezvousPresence,
-  LetsAssistRendezvousIntf, LetsAssistRendezvousRouter, WindowsQuickRendezvous,
+  LetsAssistRendezvousIntf, LetsAssistRendezvousRouter, LetsAssistPublicRendezvous, LetsAssistPublicRendezvousCodec,
   LetsAssistRetiringThreads,
   SettingsPanel,
   ShellMetrics,
@@ -169,7 +169,7 @@ type
   TLetsAssistMainForm = class(TForm, ILogger, ILetsAssistSessionObserver)
     CheckAutoAcceptConsent: TCheckBox;
 
-    QuickRendezvousStatus:TLabel;
+    PublicRendezvousStatus:TLabel;
     ComboMonitor: TComboBox;
     MemoLog: TMemo;
     TimerUi: TTimer;
@@ -498,7 +498,8 @@ type
     FLocalName: UTF8String;
     FRendezvousIdentityTask: TRendezvousIdentityTask;
     FRendezvousPresence: TRendezvousRouter;
-    FQuickRendezvous:Boolean;
+    FPublicRendezvous:Boolean;
+    FSessionRendezvous:string;
     FRouteLogged:string;
     FRetiringThreads: TRetiringThreads;
     FBackgroundClosing: Boolean;
@@ -654,6 +655,7 @@ type
     procedure ReceiveOverlayOffer(const AEnvelope: UTF8String);
     procedure DialThroughOverlay;
     function QualityMonitorNetBird: string;
+    function QualityMonitorProxy:string;
     function ProxyOverlayPrepared: Boolean;
     procedure AbortOverlayPreparation(const AReason: string);
     procedure DialTheLocalAddress(const AReason: string);
@@ -1095,6 +1097,10 @@ begin
             'an earlier build and has been protected in place');
         end;
       end;
+      IdentityStore.Load(Identity);
+      Identity.RendezvousLocator := NormalizeDeviceId(PublicIdentity(FCrypto,
+        BytesToBase64(FCrypto.SigningPublicKey(SigningSecret))));
+      IdentityStore.Update(Identity);
       FDeviceId := Identity.RendezvousLocator;
       FDeviceKeyIdentity := Identity.KeyIdentity;
     finally
@@ -1113,7 +1119,7 @@ begin
     A number that has been given away in the meantime is found out by
     attaching, which is refused, and asked for again then. }
     FRendezvousSigningSecret := Copy(SigningSecret);
-    Log(llInfo,'Rendezvous policy: Direct prefers Quick Tunnel + encrypted ntfy; proxy uses Named Tunnel; automatic Named fallback');
+    Log(llInfo,'Rendezvous policy: Nostr primary; ntfy full-channel backup; both honor proxy settings; no Cloudflare Tunnel');
     if FDeviceId = '' then
       StartRendezvousIdentity(SigningSecret)
     else if not StartRendezvousPresence(rrReceiver, DigitsOnly(FDeviceId)) then
@@ -3723,7 +3729,7 @@ begin
         DisplayedFrameCount := FRemoteSessionForm.VideoPresenterFramesPresented;
       FRemoteSessionForm.UpdateQualityMonitor(NowTick, AsyncDecoderStatistics.BytesReceived,
         DisplayedFrameCount, NegotiatedVideoCodecName(FSession.NegotiatedVideoCodec),
-        QualityMonitorNetBird);
+        QualityMonitorNetBird,FSessionRendezvous,QualityMonitorProxy);
     end;
     FRemoteSessionForm.RefreshPointerCursor;
     if FRemoteSessionForm.VideoPresenterResizeCount >
@@ -4942,6 +4948,8 @@ var I: Integer;
 begin
   for I := 0 to Screen.FormCount - 1 do ApplyTheme(Screen.Forms[I]);
   ApplyTheme(Self);
+  HeaderArea.Color:=StatusPanel.Color;
+  HeaderPanel.ParentColor:=True;SettingsIconArea.ParentColor:=True;
   SettingsButton.Invalidate;
 end;
 procedure TLetsAssistMainForm.ThemeCaptionClicked(Sender: TObject);
@@ -5305,9 +5313,12 @@ begin
     StartRendezvousPresence(rrReceiver, FDeviceId);
 end;
 
+function CreatePublicPlatformTransport:IRendezvousTransport;
+begin Result:=TWindowsWinHttpTransport.Create('LetsAssist/' + LETSASSIST_VERSION,False,16384);end;
+
 function TLetsAssistMainForm.StartRendezvousPresence(ARole: TRendezvousRole;
   const AIdentity: string): Boolean;
-var Transport,NamedTransport:IRendezvousTransport;Signer:IRendezvousSigner;ProxySettings:TProxySettings;
+var Transport,BackupTransport:IRendezvousTransport;Signer:IRendezvousSigner;
 begin
   Result := False;
   StopRendezvousPresence;
@@ -5320,17 +5331,15 @@ begin
   end;
   try
     Signer:=TLetsAssistDeviceSigner.Create(FCrypto, FRendezvousSigningSecret);
-    ProxySettings:=LoadProxySettings(LetsAssistDataDirectory+'proxy-v1.txt');
-    FQuickRendezvous:=(ProxySettings.Mode=pmDirect) and not ProxyConfigured;
-    NamedTransport:=TWindowsWinHttpTransport.Create('LetsAssist/' + LETSASSIST_VERSION);
-    Transport:=nil;
-    if FQuickRendezvous then begin
-      try Transport:=TQuickRendezvousTransport.Create(ARole,AIdentity,Signer.DeviceKey);
-      except on E:Exception do Log(llWarning,'Quick Tunnel unavailable; using Named Tunnel: '+E.Message);end;
+    FPublicRendezvous:=True;
+    Transport:=TPublicRendezvousTransport.Create(FCrypto,Signer,pbNostr,ARole,AIdentity,@CreatePublicPlatformTransport,FCrashLogger);
+    if GetEnvironmentVariable('LETSASSIST_RENDEZVOUS_NOSTR_DISABLED')='1' then begin
+      Transport:=nil;Log(llWarning,'Diagnostic override: Nostr disabled for this process; using ntfy');
     end;
+    BackupTransport:=TPublicRendezvousTransport.Create(FCrypto,Signer,pbNtfy,ARole,AIdentity,@CreatePublicPlatformTransport,FCrashLogger);
     FRendezvousPresence := TRendezvousRouter.Create(
       LETSASSIST_RENDEZVOUS_URL, AIdentity, ARole, '',
-      Transport,NamedTransport,Signer);
+      Transport,BackupTransport,Signer);
     FRouteLogged:='';
     FPresenceRole := ARole;
     FPresenceIdentity := AIdentity;
@@ -5971,8 +5980,8 @@ begin
   end;
   Log(llInfo, Format('Reachable on the private network at %s:%d',
     [FOverlay.Address, OVERLAY_QUIC_PORT]));
-  FRendezvousPresence.SendEnvelope(UTF8String(Format('overlay %s %d',
-    [FOverlay.Address, OVERLAY_QUIC_PORT])));
+  FRendezvousPresence.SendEnvelope(SealPublicPayload(FCrypto,FAdmissionSessionKey,UTF8String(Format('overlay %s %d',
+    [FOverlay.Address, OVERLAY_QUIC_PORT]))));
   { Said where it is; from here a call should follow, and if none does this
     machine is holding a network open for nobody. }
   FOverlayIdleDeadlineTick := GetTickCount64 + OVERLAY_IDLE_TIMEOUT_MS;
@@ -6064,6 +6073,15 @@ begin
   HoldShellStatus(AReason);
 end;
 
+function TLetsAssistMainForm.QualityMonitorProxy:string;
+ function Flag(C:TSessionCapabilities):string;
+ begin
+  if (C and LETSASSIST_CAPABILITY_PROXY_STATUS)=0 then Exit('--');
+  if (C and LETSASSIST_CAPABILITY_PROXY_ENABLED)<>0 then Result:='YES' else Result:='NO';
+ end;
+begin
+ Result:='--/--';if Assigned(FSession) then Result:=Flag(FSession.PeerCapabilities)+'/'+Flag(FSession.LocalCapabilities);
+end;
 function TLetsAssistMainForm.QualityMonitorNetBird: string;
 var Paths: string; Taken: TDateTime;
 begin
@@ -6406,8 +6424,8 @@ begin
     network replaces what travels in this envelope, and nothing above it
     changes - which is exactly why the password had to move ahead of it. }
   Log(llInfo, 'The password was proved; offering ' + Reachable);
-  FRendezvousPresence.SendEnvelope(UTF8String('address ' + Reachable + ' ' +
-    IntToStr(FListeningPort)));
+  FRendezvousPresence.SendEnvelope(SealPublicPayload(FCrypto,FAdmissionSessionKey,UTF8String('address ' + Reachable + ' ' +
+    IntToStr(FListeningPort))));
 end;
 
 { An assistant is asking for this machine. It is answered with a challenge,
@@ -6418,6 +6436,7 @@ var
   RemainingMs: QWord;
 begin
   AbandonAdmission('a new request arrived');
+  SecureClearBytes(FAdmissionSessionKey);
   if not Assigned(FRendezvousPresence) then
     Exit;
   RemainingMs := FAdmissionThrottle.RemainingDelayMs(GetTickCount64);
@@ -6440,6 +6459,7 @@ begin
     Exit;
   end;
   FAdmission := TAdmissionExchange.Create(FCrypto, adReceiver, FLocalName);
+  FAdmission.BindTransport(FRendezvousPresence.AdmissionBinding);
   if not FAdmission.Open(FTemporaryPassword, Envelope) then
   begin
     Log(llWarning, 'This machine could not offer an admission: ' +
@@ -6519,6 +6539,10 @@ begin
           credential and by the assisted machine to open it. }
         SecureClearBytes(FAdmissionSessionKey);
         FAdmissionSessionKey := FAdmission.SessionKey;
+        if Assigned(FRendezvousPresence) then begin
+          if Pos('Nostr',FRendezvousPresence.RouteDescription)>0 then FSessionRendezvous:='Nostr'
+          else if Pos('ntfy',FRendezvousPresence.RouteDescription)>0 then FSessionRendezvous:='Ntfy';
+        end;
         if FSessionRole = urAssistant then
         begin
           UpdateShellStatus(StrPasswordVerified);
@@ -6604,6 +6628,13 @@ begin
   while Assigned(FRendezvousPresence) and
     FRendezvousPresence.NextEvent(Event) do
   begin
+    if (Event.Kind=rekEnvelope) and ((Copy(Event.Payload,1,8)='address ') or (Copy(Event.Payload,1,8)='overlay ')) then begin
+      Log(llWarning,'Rejected unsealed rendezvous endpoint');Continue;
+    end;
+    if (Event.Kind=rekEnvelope) and (Copy(Event.Payload,1,7)='sealed ') then begin
+      try Event.Payload:=OpenPublicPayload(FCrypto,FAdmissionSessionKey,Event.Payload);
+      except on E:Exception do begin Log(llWarning,'Rejected unauthenticated rendezvous endpoint');Continue;end;end;
+    end;
     case Event.Kind of
       rekSessionRequest:
         { The address is no longer the answer to this. An assistant that has
@@ -6614,7 +6645,10 @@ begin
         OpenAdmission;
       rekEnvelope:
         if IsAdmissionEnvelope(Event.Payload) then
-          HandleAdmissionEnvelope(Event.Payload)
+          begin
+            if Assigned(FAdmission) then FAdmission.BindTransport(Event.Binding);
+            HandleAdmissionEnvelope(Event.Payload);
+          end
         else if IsNetworkCredentialEnvelope(Event.Payload) then
           ReceiveNetworkCredential(Event.Payload)
         else if (FSessionRole = urAssistant) and
@@ -6747,9 +6781,11 @@ begin
       Digits := -1;
       Break;
     end;
-  { Nine digits is the shape of a LetsAssist identity; anything else is taken
-    as an address. }
-  if Digits = 9 then
+  if Digits=9 then begin
+    UpdateShellStatus('Enter the new 12-digit ID shown on the remote computer.');Exit;
+  end;
+  { Twelve digits identify a public rendezvous peer; other inputs are addresses. }
+  if Digits = 12 then
   begin
     if Assigned(FSession) and (FSession.State in [ssConnecting, ssNegotiating,
       ssAwaitingPassword, ssAuthenticating, ssAwaitingConsent, ssReady,
@@ -6775,8 +6811,10 @@ begin
     { The identity is asked for at the rendezvous, which introduces the two
       peers; the machine then says where it can be reached, and the session
       itself is opened directly to it as it always was. }
+    FSessionRendezvous:='--';
     FSessionRole := urAssistant;
     AbandonAdmission('a new connection was started');
+    SecureClearBytes(FAdmissionSessionKey);
     RememberRemoteTarget(Target);
     SecureClearString(FAdmittedPassword);
     if StartRendezvousPresence(rrAssistant, Target) then
@@ -6790,7 +6828,7 @@ begin
         attached somewhere else, and waiting for ever looks exactly like
         working. }
       FDialTarget := Target;
-      if FQuickRendezvous then FDialDeadlineTick:=GetTickCount64+45000
+      if FPublicRendezvous then FDialDeadlineTick:=GetTickCount64+45000
       else FDialDeadlineTick := GetTickCount64 + DIAL_ANSWER_TIMEOUT_MS;
       UpdateShellStatus(Format(StrLookingForComputer, [Target]));
     end
@@ -6817,6 +6855,7 @@ begin
     RemoteEndpoint := ParseRemoteEndpoint(Target,
       DEFAULT_LETSASSIST_PORT);
     RememberRemoteTarget(Target);
+    FSessionRendezvous:='--';
     FSessionRole := urAssistant;
     FSession.Connect(RemoteEndpoint.Host, RemoteEndpoint.Port);
   except

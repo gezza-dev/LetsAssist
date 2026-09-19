@@ -163,6 +163,11 @@ LA_CRYPTO_API int32_t la_open(const uint8_t *key,
                               size_t sealed_length,
                               struct la_crypto_buffer *output);
 
+/* Bounded UTF-8 JSON public rendezvous operations; owned output uses buffer_free. */
+LA_CRYPTO_API int32_t la_rendezvous_transform(const uint8_t *input,
+                                             size_t length,
+                                             struct la_crypto_buffer *output);
+
 LA_CRYPTO_API void la_crypto_buffer_free(struct la_crypto_buffer *buffer);
 
 #ifdef __cplusplus

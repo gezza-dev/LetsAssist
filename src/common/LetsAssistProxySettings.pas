@@ -9,13 +9,15 @@ type
    SystemCredentialProxy,SystemUserName,SystemPassword,SystemPasswordProtected:string;
  end;
 function LoadProxySettings(const Path: string): TProxySettings;
+function LoadManualProxySettings(const Path:string; Kind:TProxyType):TProxySettings;
+procedure CopyManualProxy(var Target:TProxySettings;const Source:TProxySettings);
 procedure SaveProxySettings(const Path: string; const Value: TProxySettings);
 function ManualProxyURL(const Host, Port: string; ProxyType:TProxyType=ptHttp): string;
 function SystemProxyURL: string;
 function SelectSystemProxy(AutoDetect: Boolean; const ConfigURL, Proxy, Bypass: string): string;
 procedure InitializeProxySettings(const Path: string);
 implementation
-uses LetsAssistProxyCredentials, LetsAssistSettingsStore {$IFDEF WINDOWS}, Windows{$ENDIF};
+uses fpjson,jsonparser,LetsAssistProxyCredentials, LetsAssistSettingsStore {$IFDEF WINDOWS}, Windows{$ENDIF};
 function ManualProxyURL(const Host, Port: string; ProxyType:TProxyType): string;
 begin
  case ProxyType of ptHttps:Result:='https://';ptHttp:Result:='http://';ptSocks5:Result:='socks5://';end;
@@ -56,10 +58,51 @@ begin
   if Result.Mode=pmManual then ManualProxyURL(Result.Host,Result.Port,Result.ProxyType);
  finally L.Free;end;
 end;
+const ProxyTypeNames:array[TProxyType] of string=('https','http','socks5');
+procedure CopyManualProxy(var Target:TProxySettings;const Source:TProxySettings);
+begin
+ Target.ProxyType:=Source.ProxyType;Target.Host:=Source.Host;Target.Port:=Source.Port;
+ Target.UserName:=Source.UserName;Target.Password:=Source.Password;
+ Target.PasswordProtected:=Source.PasswordProtected;Target.Authenticate:=Source.Authenticate;
+ Target.SkipTLSVerify:=Source.SkipTLSVerify;
+end;
+function ProfileJSON(const S:TProxySettings):TJSONObject;
+begin Result:=TJSONObject.Create(['host',S.Host,'port',S.Port,'username',S.UserName,
+ 'passwordProtected',S.PasswordProtected,'verifyCertificate',not S.SkipTLSVerify]);end;
+function LoadProfiles(const Path:string):TJSONObject;
+var L:TStringList;D:TJSONData;Old:TProxySettings;
+begin
+ Result:=nil;L:=TStringList.Create;
+ try
+  ReadSettings(Path,L);
+  if (L.Count>11) and (L[11]<>'') then begin
+   D:=GetJSON(L[11]);if not(D is TJSONObject) then begin D.Free;raise EConvertError.Create('Invalid proxy profiles');end;
+   Result:=TJSONObject(D);
+  end else begin
+   Result:=TJSONObject.Create;
+   if L.Count>0 then begin Old:=LoadProxySettings(Path);Result.Add(ProxyTypeNames[Old.ProxyType],ProfileJSON(Old));end;
+  end;
+ finally L.Free;end;
+end;
+function LoadManualProxySettings(const Path:string; Kind:TProxyType):TProxySettings;
+var Profiles:TJSONObject;D:TJSONData;O:TJSONObject;
+begin
+ Result:=LoadProxySettings(Path);
+ if Result.ProxyType=Kind then Exit;
+ Result.ProxyType:=Kind;Result.Host:='';Result.Port:='';Result.UserName:='';
+ Result.Password:='';Result.PasswordProtected:='';Result.Authenticate:=False;Result.SkipTLSVerify:=False;
+ Profiles:=LoadProfiles(Path);
+ try
+  D:=Profiles.Find(ProxyTypeNames[Kind]);if not(D is TJSONObject) then Exit;O:=TJSONObject(D);
+  Result.Host:=O.Get('host','');Result.Port:=O.Get('port','');Result.UserName:=O.Get('username','');
+  Result.PasswordProtected:=O.Get('passwordProtected','');Result.SkipTLSVerify:=not O.Get('verifyCertificate',True);
+  Result.Authenticate:=(Result.UserName<>'') and (Result.PasswordProtected<>'');
+ finally Profiles.Free;end;
+end;
 procedure SaveProxySettings(const Path: string; const Value: TProxySettings);
 const Modes: array[TProxyMode] of string=('direct','system','manual');
  Types:array[TProxyType] of string=('https','http','socks5');
-var L:TStringList; Blob,UserName,SystemBlob:string;Auth:Boolean;
+var L:TStringList; Blob,UserName,SystemBlob:string;Auth:Boolean;Profiles:TJSONObject;Saved:TProxySettings;
 begin
  if Value.Mode=pmManual then ManualProxyURL(Value.Host,Value.Port,Value.ProxyType);
  if Value.Mode=pmSystem then SystemProxyURL;
@@ -80,7 +123,13 @@ begin
  end;
  L:=TStringList.Create;
  try L.Add(Modes[Value.Mode]);L.Add(Trim(Value.Host));L.Add(Trim(Value.Port));if Auth then L.Add('1') else L.Add('0');L.Add(UserName);L.Add(Blob);L.Add(Types[Value.ProxyType]);if Value.SkipTLSVerify then L.Add('0') else L.Add('1');
- L.Add(Value.SystemCredentialProxy);L.Add(Value.SystemUserName);L.Add(SystemBlob);WriteSettings(Path,L);
+ L.Add(Value.SystemCredentialProxy);L.Add(Value.SystemUserName);L.Add(SystemBlob);
+ Profiles:=LoadProfiles(Path);
+ try
+  Saved:=Value;Saved.UserName:=UserName;Saved.PasswordProtected:=Blob;
+  Profiles.Delete(ProxyTypeNames[Value.ProxyType]);Profiles.Add(ProxyTypeNames[Value.ProxyType],ProfileJSON(Saved));
+  L.Add(Profiles.AsJSON);WriteSettings(Path,L);
+ finally Profiles.Free;end;
  finally L.Free;end;
 end;
 {$IFDEF WINDOWS}

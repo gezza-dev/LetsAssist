@@ -95,6 +95,7 @@ type
     FServer: TOpaqueServer;
     FServerLogin: TOpaqueServerLogin;
     FSessionKey: TBytes;
+    FTransportBinding: string;
     FStep: TAdmissionStep;
     function BuildContext: TBytes;
     procedure Fail(const ADetail: string);
@@ -119,6 +120,7 @@ type
     { Shared between the two peers once the password has been proved, and by
       nobody else. What the network credential will travel under. }
     function SessionKey: TBytes;
+    procedure BindTransport(const Value:string);
     property Detail: string read FDetail;
     property PeerName: UTF8String read FPeerName;
     property Step: TAdmissionStep read FStep;
@@ -248,6 +250,7 @@ end;
 function TAdmissionExchange.BuildContext: TBytes;
 var
   Role: TAuthenticationRole;
+  Binding:TBytes;
 begin
   if FRole = adReceiver then
     Role := arReceiver
@@ -257,10 +260,20 @@ begin
     the session may be attempted at all. In place of the channel binding, the
     label that says this was an admission and not a session - see
     AdmissionChannelBinding, and the note at the top of this unit. }
+  Binding:=AdmissionChannelBinding;
+  if FTransportBinding<>'' then Binding:=FCrypto.DeriveKey(TextToBytes(UTF8String(FTransportBinding)),'admission-transport-v1');
   Result := BuildAuthenticationContext(Role, FLocalName, FPeerName,
-    FLocalNonce, FPeerNonce, AdmissionChannelBinding, 0, 0,
+    FLocalNonce, FPeerNonce, Binding, 0, 0,
     LETSASSIST_PROTOCOL_MAJOR, LETSASSIST_PROTOCOL_MINOR,
     LETSASSIST_PROTOCOL_PATCH, FPeerMajor, FPeerMinor, FPeerPatch);
+end;
+
+procedure TAdmissionExchange.BindTransport(const Value:string);
+begin
+ if FTransportBinding=Value then Exit;
+ if (FTransportBinding<>'') or not(FStep in [adsIdle,adsAwaitingPassword]) then
+  raise EAdmission.Create('Admission transport binding cannot change');
+ FTransportBinding:=Value;
 end;
 
 { Reads the three fields every peer sends about itself: version, name, nonce. }

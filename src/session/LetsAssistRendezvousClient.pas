@@ -74,6 +74,7 @@ type
     Capabilities: string;
     { The envelope, on rekEnvelope; the reason, on rekError. }
     Payload: UTF8String;
+    Binding: string;
   end;
 
   { What the client needs of a signing key, without knowing where it is kept.
@@ -525,6 +526,7 @@ begin
       Exit;
     end;
     Kind := TJSONObject(Document).Get('type', '');
+    Result.Binding := TJSONObject(Document).Get('binding', '');
     Result.Capabilities := TJSONObject(Document).Get('capabilities', '');
     if (Kind = 'registered') and
       (TJSONObject(Document).Get('id', '') = FIdentity) then

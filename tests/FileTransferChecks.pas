@@ -4,7 +4,7 @@ interface
 procedure RunFileTransferChecks;
 implementation
 uses Classes, SysUtils, Forms, Graphics, FileTransferForm, FileTransferDisk,
-  LazFileUtils, fpjson, jsonparser, sha1, ComCtrls, Controls;
+  LetsAssistTheme, LazFileUtils, fpjson, jsonparser, sha1, ComCtrls, Controls;
 type
   TTreeGesture = class(TTreeView);
   TTestFileForm=class(TFileTransferForm)
@@ -115,6 +115,9 @@ begin
     Check(A.FRemoteAllowed,'permission negotiation failed');
     Check(A.RemoteTree.Items.Count>0,'remote roots missing');
     Check(A.LocalTree.Items.Count>0,'local roots missing');
+    Check((A.LocalTree.Font.Color=THEME_TEXT) and (A.RemoteTree.Font.Color=THEME_TEXT), 'File browser text ignores theme');
+    Check(not(tvoThemedDraw in A.LocalTree.Options) and not(tvoThemedDraw in A.RemoteTree.Options), 'System theme overrides file tree text');
+    Shot:=A.GetFormImage;try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../preview-052-file-browser.bmp');finally Shot.Free;end;
     Check(Assigned(A.LocalTree.Selected) and A.LocalTree.Selected.Expanded,'Local Home not expanded');
     Check(Assigned(A.RemoteTree.Selected) and A.RemoteTree.Selected.Expanded,'Remote Home not expanded');
     Check(A.SelectedDirectory(A.LocalTree)=ExcludeTrailingPathDelimiter(GetUserDir),'Local default not Home');

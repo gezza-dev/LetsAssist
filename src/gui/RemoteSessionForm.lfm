@@ -72,10 +72,14 @@ object RemoteSessionForm: TRemoteSessionForm
       OnMouseWheel = ImageRemoteVideoMouseWheel
     end
     object QualityMonitorPanel: TPanel
+      Cursor = crSizeAll
+      OnMouseDown = QualityMonitorMouseDown
+      OnMouseMove = QualityMonitorMouseMove
+      OnMouseUp = QualityMonitorMouseUp
       Left = 716
       Top = 12
-      Width = 232
-      Height = 120
+      Width = 330
+      Height = 144
       Anchors = [akTop, akLeft]
       BevelOuter = bvNone
       Color = 2105376
@@ -86,21 +90,29 @@ object RemoteSessionForm: TRemoteSessionForm
       ParentFont = False
       Visible = False
       ShowHint = True
-      Hint = 'Received video payload (Speed and Bitrate in Mbps) and displayed frames, averaged over the last second. Excludes file transfers and transport overhead.'
+      Hint = 'Drag to move within the remote desktop. Received video bitrate in Mbps and displayed FPS. Proxy flags show the active LetsAssist proxy routing policy: Assisted/Technician. NetBird Direct/Relayed is separate.'
       object QualityMonitorNames: TLabel
+        Cursor = crSizeAll
+        OnMouseDown = QualityMonitorMouseDown
+        OnMouseMove = QualityMonitorMouseMove
+        OnMouseUp = QualityMonitorMouseUp
         Left = 12
         Top = 10
-        Width = 72
-        Height = 100
+        Width = 192
+        Height = 120
         AutoSize = False
         Alignment = taRightJustify
-        Caption = 'Speed'#10'FPS'#10'Bitrate'#10'Codec'#10'NetBird'
+        Caption = 'FPS'#10'Bitrate'#10'Codec'#10'NetBird'#10'Rendezvous'#10'Proxy (Assisted/Technician)'
       end
       object QualityMonitorValues: TLabel
-        Left = 94
+        Cursor = crSizeAll
+        OnMouseDown = QualityMonitorMouseDown
+        OnMouseMove = QualityMonitorMouseMove
+        OnMouseUp = QualityMonitorMouseUp
+        Left = 224
         Top = 10
-        Width = 126
-        Height = 100
+        Width = 94
+        Height = 120
         AutoSize = False
         Caption = '--'
       end

@@ -10,29 +10,22 @@ uses
   LetsAssistRendezvousIntf,
   SysUtils;
 
-{ Asking the rendezvous for this machine's nine-digit identity, off the user
-  interface thread.
-
-  The application must start and be usable whether or not the rendezvous can
-  be reached. A machine on a local network with no route to the internet is
-  still a machine that can be assisted by address, and an identity that has
-  not arrived yet is a missing convenience rather than a failure - so this
-  runs in the background and reports back, and nothing waits for it. }
+{ Derive the public twelve-digit locator from the existing device signing key.
+  This task is local and does not register the device with a project server. }
 
 const
-  LETSASSIST_RENDEZVOUS_URL = 'https://rendezvous.letsassist.net';
+  LETSASSIST_RENDEZVOUS_URL = 'public://rendezvous';
 
 type
   TRendezvousIdentityState = (
     riPending,
     { An identity is in hand - the one asked for, or another. }
     riAssigned,
-    { The rendezvous could not be reached or refused. The machine keeps
-      whatever locator it had. }
+    { Local derivation failed; preserve the existing identity. }
     riUnavailable
   );
 
-  { Runs one claim and stops. Its result is read by whoever started it,
+  { Runs one local derivation and stops. Its result is read by whoever started it,
     whenever that suits them; nothing is called back on another thread. }
   TRendezvousIdentityTask = class(TThread)
   private
@@ -59,6 +52,8 @@ type
   end;
 
 implementation
+
+uses LetsAssistCrypto,LetsAssistPublicRendezvousCodec;
 
 constructor TRendezvousIdentityTask.Create(const ABaseUrl,
   APreferredId: string; ATransport: IRendezvousTransport;
@@ -94,50 +89,16 @@ begin
 end;
 
 procedure TRendezvousIdentityTask.Execute;
-var
-  Client: TRendezvousClient;
+var C:TOpaqueCryptoLibrary;
 begin
-  Client := nil;
+ C:=nil;
+ try
   try
-  try
-    if Terminated then Exit;
-    Client := TRendezvousClient.Create(FBaseUrl, FTransport, FSigner);
-    { The locator this machine already holds is asked for first, because it is
-      written on a note beside the screen and read out over the telephone. }
-    if FPreferred <> '' then
-      case Client.ClaimIdentity(FPreferred) of
-        icAssigned:
-          begin
-            Conclude(riAssigned, Client.Identity, '');
-            Exit;
-          end;
-        icThrottled, icUnreachable:
-          begin
-            { Asking for a different number now would be answered the same
-              way, and if it were not, this machine would come back with a
-              number nobody has been told. The one it holds is kept, and it
-              can still be assisted by address in the meantime. }
-            Conclude(riUnavailable, '', Client.LastError);
-            Exit;
-          end;
-        icRefused:
-          { The rendezvous will not give this machine this number - it belongs
-            to another device, or has been taken while this one was away. Only
-            here does asking for a different one make sense. }
-          ;
-      end;
-    if Terminated then Exit;
-    if Client.ClaimIdentity('') = icAssigned then
-      Conclude(riAssigned, Client.Identity, '')
-    else
-      Conclude(riUnavailable, '', Client.LastError);
-  except
-    on E: Exception do
-      Conclude(riUnavailable, '', E.ClassName + ': ' + E.Message);
-  end;
-  finally
-    Client.Free;
-  end;
+   if Terminated then Exit;
+   C:=TOpaqueCryptoLibrary.Create(IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0)))+'letsassist_crypto.dll');
+   Conclude(riAssigned,PublicIdentity(C,FSigner.DeviceKey),'');
+  except on E:Exception do Conclude(riUnavailable,'','Local identity derivation failed: '+E.Message);end;
+ finally C.Free;end;
 end;
 
 procedure TRendezvousIdentityTask.Cancel;

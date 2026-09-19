@@ -1,8 +1,8 @@
 program ProxyPreferenceTests;
 {$mode objfpc}{$H+}
-uses Classes, SysUtils, Windows, LetsAssistProxySettings, LetsAssistSettingsStore, LetsAssistProxyCredentials;
+uses Classes, SysUtils, Windows, fpjson, jsonparser, LetsAssistProxySettings, LetsAssistSettingsStore, LetsAssistProxyCredentials;
 procedure Check(B:Boolean;const S:string);begin if not B then raise Exception.Create(S);end;
-var Dir,Path,Before:string; P,Q:TProxySettings; L:TStringList; Failed:Boolean;
+var Dir,Path,Before:string; P,Q:TProxySettings; L:TStringList; Failed:Boolean; D:TJSONData;
 begin
  Dir:=IncludeTrailingPathDelimiter(ParamStr(1));Check(Dir<>'','Fixture path required');
  ForceDirectories(Dir);EnableUnifiedSettings(Dir);Path:=Dir+'proxy-v1.txt';
@@ -72,5 +72,17 @@ begin
  Check(SelectSystemProxy(True,'','','')='wpad+','WPAD snapshot');
  Check(SelectSystemProxy(False,'http://pac','','')='pac+http://pac','PAC snapshot');
  Failed:=False;try SelectSystemProxy(False,'','192.168.178.3:3128','<local>');except Failed:=True;end;Check(Failed,'Bypass ignored');
+ Q:=LoadManualProxySettings(Path,ptHttps);
+ Check((Q.Host='192.168.178.3') and (Q.Port='443') and
+   (Q.UserName='remember-user') and Q.SkipTLSVerify and
+   (UnprotectProxyPassword(Q.PasswordProtected)='remember-password'), 'HTTPS profile overwritten by SOCKS5');
+ Q:=LoadManualProxySettings(Path,ptHttp);
+ Check((Q.Host='old.proxy') and (Q.Port='3128'),'Legacy HTTP profile not migrated');
+ Q:=LoadManualProxySettings(Path,ptSocks5);
+ Check((Q.Port='1080') and not Q.Authenticate,'SOCKS5 profile did not remain independent');
+ L:=TStringList.Create;try L.LoadFromFile(Dir+'settings.json');
+  D:=GetJSON(L.Text);try Check(D.FindPath('proxy.manualProfiles') is TJSONObject,'Profiles must be a JSON object');finally D.Free;end;
+  Check(Pos('remember-password',L.Text)=0,'Plaintext password leaked into profiles');finally L.Free;end;
+ WriteLn('PASS independent HTTP/HTTPS/SOCKS5 profiles and legacy migration');
  WriteLn('PASS proxy JSON preferences, validation, deferred activation, direct/manual routing, system selection and unsupported fail-closed.');
 end.

@@ -30,6 +30,7 @@ $ErrorActionPreference = 'Stop'
 & "$PSScriptRoot\test-video.ps1"
 & "$PSScriptRoot\test-input.ps1"
 & "$PSScriptRoot\test-crypto.ps1"
+& "$PSScriptRoot\test-public-rendezvous.ps1"
 
 # Read from the source rather than repeated here. This line said 0.3.162 for
 # fourteen versions, which is the same drift the version unit exists to

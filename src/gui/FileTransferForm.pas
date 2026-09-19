@@ -320,7 +320,7 @@ begin
   else if D.Size<1024*1024 then SizeText:=FormatFloat('0.##',D.Size/1024)+' KB'
   else if D.Size<Int64(1024)*1024*1024 then SizeText:=FormatFloat('0.##',D.Size/(1024*1024))+' MB'
   else SizeText:=FormatFloat('0.##',D.Size/(Int64(1024)*1024*1024))+' GB';
-  Sender.Canvas.Font:=Sender.Font; Sender.Canvas.Font.Color:=clWindowText;
+  Sender.Canvas.Font:=Sender.Font; Sender.Canvas.Font.Color:=Sender.Font.Color;
   if (cdsSelected in State) or (cdsMarked in State) then Sender.Canvas.Font.Color:=clHighlightText; Inc(R.Left,4); Dec(R.Right,6);
   TextStyle:=Sender.Canvas.TextStyle; TextStyle.Alignment:=taRightJustify;
   TextStyle.Layout:=tlCenter; TextStyle.SingleLine:=True; TextStyle.Clipping:=True;

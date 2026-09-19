@@ -31,6 +31,8 @@ type
 
   private
     FProxyDraft:TProxySettings;
+    FManualDrafts:array[TProxyType] of TProxySettings;
+    FShownProxyType:TProxyType;
     FShownSystem,FShownDirect,FUpdatingProxy,FSystemDetected:Boolean;
     FDetectedProxy:string;
     FDetection:TSystemProxyDetection;
@@ -85,7 +87,7 @@ begin
  {$IFDEF LETSASSIST_TEST_ACCESS}
  if SystemProxyDetectionTestEnabled then begin ProxyURL:=SystemProxyDetectionTestURL;Exit;end;
  {$ENDIF}
- try ProxyURL:=DetectSystemProxy(LETSASSIST_RENDEZVOUS_URL);
+ try ProxyURL:=DetectSystemProxy('https://nostr.mom');
  except on E:Exception do Failure:=E.Message;end;
 end;
 function NetBirdSettingsPath: string;
@@ -102,7 +104,7 @@ end;
 
 
 constructor TLetsAssistSettingsPanel.CreateBound(AOwner: TComponent; AView: TPanel);
-var ProxySettings: TProxySettings;
+var ProxySettings: TProxySettings; Kind:TProxyType;
   function Component(const AName: string): TComponent;
   begin
     Result := AOwner.FindComponent(AName);
@@ -154,6 +156,12 @@ begin
   except on E: Exception do FProxyStatus.Caption := 'Could not load proxy settings: ' + E.Message; end;
   FProxyDraft:=ProxySettings;
   FProxyDraft.Password:=FProxyPassword.Text;
+  FShownProxyType:=FProxyDraft.ProxyType;
+  for Kind:=Low(TProxyType) to High(TProxyType) do begin
+    FManualDrafts[Kind]:=LoadManualProxySettings(ExtractFilePath(NetBirdSettingsPath)+'proxy-v1.txt',Kind);
+    try FManualDrafts[Kind].Password:=UnprotectProxyPassword(FManualDrafts[Kind].PasswordProtected);
+    except FManualDrafts[Kind].Password:='';end;
+  end;
   try FProxyDraft.SystemPassword:=UnprotectProxyPassword(FProxyDraft.SystemPasswordProtected);
   except on E:Exception do FProxyStatus.Caption:=E.Message;end;
   FShownSystem:=FProxySystem.Checked;
@@ -240,8 +248,15 @@ end;
 function TLetsAssistSettingsPanel.GetVisible: Boolean;
 begin Result := FView.Visible; end;
 procedure TLetsAssistSettingsPanel.ProxyChanged(Sender: TObject);
+var Kind:TProxyType;
 begin
  if FUpdatingProxy then Exit;
+ if (Sender=FProxyType) and not FShownDirect and not FShownSystem then begin
+   Kind:=ptHttp;case FProxyType.ItemIndex of 1:Kind:=ptHttps;2:Kind:=ptSocks5;end;
+   if Kind<>FShownProxyType then begin
+    StashProxy;CopyManualProxy(FProxyDraft,FManualDrafts[Kind]);FShownProxyType:=Kind;DisplayProxy;
+   end;
+ end;
  // Radio controls may report the unchecked half of a selection transition.
  if not (FProxyDirect.Checked or FProxySystem.Checked or FProxyManual.Checked) then Exit;
  if (FShownSystem<>FProxySystem.Checked) or (FShownDirect<>FProxyDirect.Checked) then begin
@@ -271,9 +286,10 @@ begin
    end;
  end else begin
    FProxyDraft.Host:=Trim(FProxyHost.Text);FProxyDraft.Port:=Trim(FProxyPort.Text);
-   case FProxyType.ItemIndex of 0:FProxyDraft.ProxyType:=ptHttp;1:FProxyDraft.ProxyType:=ptHttps;2:FProxyDraft.ProxyType:=ptSocks5;end;
+   FProxyDraft.ProxyType:=FShownProxyType;
    FProxyDraft.UserName:=Trim(FProxyUser.Text);FProxyDraft.Password:=FProxyPassword.Text;
    FProxyDraft.SkipTLSVerify:=not FProxyVerifyCertificate.Checked;
+   FManualDrafts[FShownProxyType]:=FProxyDraft;
  end;
 end;
 procedure TLetsAssistSettingsPanel.DisplayProxy;

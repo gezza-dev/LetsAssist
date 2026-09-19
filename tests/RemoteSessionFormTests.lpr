@@ -1,8 +1,10 @@
 program RemoteSessionFormTests;
 
 {$mode objfpc}{$H+}
+{$R RemoteSessionFormTests.rc}
 
 uses
+  Classes,
   Interfaces,
   Controls,
   ExtCtrls,
@@ -20,6 +22,9 @@ uses
   SysUtils,
   Windows;
 
+function GetLayeredWindowAttributes(Wnd:HWND; Key:Pointer; Alpha:Pointer; Flags:Pointer):BOOL;stdcall;
+  external 'user32.dll';
+
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
   if not ACondition then
@@ -29,6 +34,7 @@ end;
 procedure CheckQualityMonitor;
 var Viewer, Reopened: TRemoteSessionForm; Picture, Shot: Graphics.TBitmap;
   SavedLocal, Fixture: string; ID: TGUID; Key: Word; Aspect: Integer;
+  Alpha: Byte; Flags: DWORD; ColorKey: COLORREF; OldLeft:Integer;
   procedure CheckImageBounds;
   var X,Y,W,H: Integer; R: Types.TRect;
   begin
@@ -57,9 +63,8 @@ begin
         not FileExists(LetsAssistDataDirectory+'quality-monitor-v1.txt'), 'Quality monitor did not use JSON');
       Viewer.UpdateQualityMonitor(1000,100000,10,'H.265/HEVC','Relayed');
       Check(Pos('-- Mbps',Viewer.QualityMonitorValues.Caption) > 0, 'First monitor sample fabricated a rate');
-      Viewer.UpdateQualityMonitor(2000,120000,34,'H.265/HEVC','Direct');
-      Check(Viewer.QualityMonitorValues.Caption = '0.16 Mbps'+LineEnding+'24.0'+LineEnding+
-        '0.16 Mbps'+LineEnding+'H.265/HEVC'+LineEnding+'Direct', 'Quality monitor rate calculation is wrong');
+      Viewer.UpdateQualityMonitor(2000,120000,34,'H.265/HEVC','Direct','Nostr','NO/YES');
+      Check(Viewer.QualityMonitorValues.Caption = '24.0'+LineEnding+'0.16 Mbps'+LineEnding+'H.265/HEVC'+LineEnding+'Direct'+LineEnding+'Nostr'+LineEnding+'NO/YES', 'Quality monitor rate calculation is wrong');
       Check(not Viewer.QualityMonitorSampleDue(2500) and Viewer.QualityMonitorSampleDue(3000),
         'Quality monitor sampling is not throttled');
       Application.ProcessMessages;
@@ -68,6 +73,26 @@ begin
       Viewer.OverlayCollapseButton.Click;
       Check(Viewer.QualityMonitorPanel.Top >= Viewer.OverlayToolbar.Height,
         'Expanded toolbar overlaps the quality monitor');
+      Check(GetLayeredWindowAttributes(Viewer.QualityMonitorPanel.Handle,@ColorKey,@Alpha,@Flags),
+        'Quality monitor transparency is not active');
+      Check((Alpha=210) and ((Flags and 2)<>0),'Unexpected overlay opacity');
+      OldLeft:=Viewer.QualityMonitorPanel.Left;
+      Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorNames,mbLeft,[ssLeft],5,5);
+      Viewer.QualityMonitorMouseMove(Viewer.QualityMonitorPanel,[ssLeft],-10000,10000);
+      Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorPanel,mbLeft,[],0,0);
+      CheckImageBounds;
+      Check(Viewer.QualityMonitorPanel.Left<OldLeft,'Dragging the text did not move the monitor');
+      Check(GetCaptureControl<>Viewer.QualityMonitorPanel,'Dragging retained mouse capture');
+      OldLeft:=Viewer.QualityMonitorPanel.Left;
+      Viewer.FormResize(nil);
+      Check(Viewer.QualityMonitorPanel.Left=OldLeft,'Resize reset the chosen overlay position');
+      Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorPanel,mbLeft,[ssLeft],5,5);
+      Viewer.QualityMonitorMouseMove(Viewer.QualityMonitorPanel,[ssLeft],10000,-10000);
+      Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorPanel,mbLeft,[],0,0);
+      CheckImageBounds;
+      Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorValues,mbLeft,[ssLeft],5,5);
+      Viewer.FormDeactivate(Viewer);
+      Check(GetCaptureControl<>Viewer.QualityMonitorPanel,'Deactivate retained drag capture');
       Key := VK_F11; Viewer.FormKeyDown(Viewer,Key,[]);
       Check(Viewer.QualityMonitorPanel.Left+Viewer.QualityMonitorPanel.Width <= Viewer.PanelVideo.ClientWidth,
         'Fullscreen quality monitor exceeds viewport');
@@ -95,18 +120,18 @@ begin
       CheckImageBounds;
       Check(Viewer.QualityMonitorPanel.Top+Viewer.QualityMonitorPanel.Height <= Viewer.PanelVideo.ClientHeight,
         'Scaled monitor exceeds viewport');
-      Viewer.UpdateQualityMonitor(3000,120000,34,'H.265/HEVC','Direct');
-      Check(Pos('0.00 Mbps'+LineEnding+'0.0',Viewer.QualityMonitorValues.Caption)=1,
+      Viewer.UpdateQualityMonitor(3000,120000,34,'H.265/HEVC','Direct','Nostr','NO/YES');
+      Check(Pos('0.0'+LineEnding+'0.00 Mbps',Viewer.QualityMonitorValues.Caption)=1,
         'Idle quality monitor retained stale activity');
       Viewer.UpdateQualityMonitor(4000,0,0,'H.264','Unknown');
-      Check(Pos('-- Mbps',Viewer.QualityMonitorValues.Caption)=1, 'Reset counters caused underflow');
+      Check(Pos('--'+LineEnding+'-- Mbps',Viewer.QualityMonitorValues.Caption)=1, 'Reset counters caused underflow');
       Viewer.ClearVideo(True);
       Check(not Viewer.QualityMonitorPanel.Visible and not Viewer.QualityMonitorSampleDue(5000),
         'Closed session left monitor active');
       Reopened := TRemoteSessionForm.Create(nil);
       try
         Check(Reopened.QualityMonitorItem.Checked, 'Quality monitor setting was not restored');
-        Check(Pos('-- Mbps',Reopened.QualityMonitorValues.Caption)=1,'New viewer retained session metrics');
+        Check(Pos('--'+LineEnding+'-- Mbps',Reopened.QualityMonitorValues.Caption)=1,'New viewer retained session metrics');
         Reopened.QualityMonitorItem.Click;
         Check(not Reopened.QualityMonitorItem.Checked,'Monitor disable failed');
       finally Reopened.Free; end;

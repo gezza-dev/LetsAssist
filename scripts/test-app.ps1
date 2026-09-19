@@ -117,7 +117,7 @@ try {
     $deviceId = $identity.locator
     $keyIdentity = $identity.keyIdentity
     if ($identity.format -notmatch '^LETSASSIST-IDENTITY-\d+$' -or
-        $deviceId -notmatch '^\d{3} \d{3} \d{3}$' -or
+        $deviceId -notmatch '^\d{3} \d{3} \d{3} \d{3}$' -or
         $keyIdentity -notmatch '^[0-9a-f]{32}$') {
         throw 'LetsAssist JSON identity is incomplete or invalid.'
     }

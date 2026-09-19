@@ -39,7 +39,8 @@ end;
 procedure RunExchange(ACrypto: TOpaqueCryptoLibrary;
   const AReceiverPassword, AAssistantPassword: string;
   out AReceiverStep, AAssistantStep: TAdmissionStep;
-  out AKeysMatch: Boolean; out AKey: TBytes);
+  out AKeysMatch: Boolean; out AKey: TBytes;
+  const ReceiverBinding: string = ''; const AssistantBinding: string = '');
 var
   Assistant: TAdmissionExchange;
   Envelope: UTF8String;
@@ -52,6 +53,7 @@ begin
   Receiver := TAdmissionExchange.Create(ACrypto, adReceiver, 'assistito');
   try
     Assistant := TAdmissionExchange.Create(ACrypto, adAssistant, 'tecnico');
+    Receiver.BindTransport(ReceiverBinding);Assistant.BindTransport(AssistantBinding);
 
     Check(Receiver.Open(AReceiverPassword, Envelope),
       'The assisted machine would not open the admission');
@@ -184,6 +186,13 @@ begin
     Check(not KeysMatch, 'A wrong password still produced a shared key');
     WriteLn('Admission with the wrong password: refused');
 
+    RunExchange(Crypto, 'a1b2c3d4', 'a1b2c3d4', ReceiverStep, AssistantStep,
+      KeysMatch, SecondKey, 'Nostr:attempt:keys', 'Nostr:attempt:keys');
+    Check(KeysMatch and (AssistantStep=adsGranted),'Matching transport binding failed');
+    RunExchange(Crypto, 'a1b2c3d4', 'a1b2c3d4', ReceiverStep, AssistantStep,
+      KeysMatch, SecondKey, 'Nostr:attempt:keys', 'ntfy:attempt:keys');
+    Check(not KeysMatch and (AssistantStep<>adsGranted),'Cross-backend binding accepted');
+    WriteLn('Admission bound to the same backend, attempt and identities: OK');
     CheckOutOfOrderRefused(Crypto);
     WriteLn('Admission envelopes out of turn: refused');
 

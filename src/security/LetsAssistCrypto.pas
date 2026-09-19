@@ -154,6 +154,7 @@ type
       const ACurrentPassword: string): string;
     function GenerateTemporaryPassword: string;
     function RandomBytes(ACount: SizeInt): TBytes;
+    function RendezvousTransform(const Request: UTF8String): UTF8String;
     { A signing key for this device. What the rendezvous knows of a peer is
       the public half; the secret half is what makes a claim on an identity
       answerable only by the machine that made it. Storing it is the caller's
@@ -202,6 +203,22 @@ function CheckTemporaryPassword(const AValue: string): TTemporaryPasswordFault;
 function NormalizeTemporaryPassword(const AValue: string): string;
 
 implementation
+
+type
+  TLaRendezvousTransform = function(Input:PByte;Size:SizeUInt;Output:PLaCryptoBuffer):LongInt;cdecl;
+
+function TOpaqueCryptoLibrary.RendezvousTransform(const Request:UTF8String):UTF8String;
+var Fn:TLaRendezvousTransform;Buffer:TLaCryptoBuffer;Bytes:TBytes;Status:LongInt;
+begin
+  if (Length(Request)=0) or (Length(Request)>32768) then raise ELetsAssistCrypto.Create('Invalid rendezvous request size');
+  Pointer(Fn):=LoadSymbol('la_rendezvous_transform');
+  Buffer:=Default(TLaCryptoBuffer);
+  Status:=Fn(PByte(PChar(Request)),Length(Request),@Buffer);
+  RaiseForStatus(Status,'Public rendezvous cryptography');
+  Bytes:=CopyAndFreeBuffer(Buffer);
+  SetLength(Result,Length(Bytes));if Length(Bytes)>0 then Move(Bytes[0],Result[1],Length(Bytes));
+  SecureClearBytes(Bytes);
+end;
 
 const
   LA_CRYPTO_OK = 0;
@@ -252,11 +269,11 @@ begin
         'Device ID contains an invalid character');
     Result := Result + Character;
   end;
-  if Length(Result) <> 9 then
+  if not(Length(Result) in [9,12]) then
     raise ELetsAssistCrypto.Create(
-      'Device ID must contain 9 digits');
-  Result := Copy(Result, 1, 3) + ' ' + Copy(Result, 4, 3) + ' ' +
-    Copy(Result, 7, 3);
+      'Device ID must contain 12 digits (9 for legacy storage)');
+  if Length(Result)=12 then Result:=Copy(Result,1,3)+' '+Copy(Result,4,3)+' '+Copy(Result,7,3)+' '+Copy(Result,10,3)
+  else Result := Copy(Result, 1, 3) + ' ' + Copy(Result, 4, 3) + ' ' + Copy(Result, 7, 3);
 end;
 
 constructor TOpaqueClientLogin.Create(ALibrary: TOpaqueCryptoLibrary;

@@ -276,6 +276,7 @@ procedure CheckIdentityCleanup(ASigner: IRendezvousSigner);
 var Transport: TStandInTransport; Held: IRendezvousTransport;
   Task: TRendezvousIdentityTask; Started: QWord; BeforeDestroyed: Integer;
   CancelledRun: Boolean;
+  ID,Failure:string;
 begin
   for CancelledRun := False to True do
   begin
@@ -288,18 +289,21 @@ begin
       '366193035', Held, ASigner);
     try
       Started := GetTickCount64;
-      while (InterlockedCompareExchange(Transport.PostCount, 0, 0) = 0) and
-        (GetTickCount64 - Started < 2000) do Sleep(1);
       if CancelledRun then Task.Cancel;
       while not Task.Finished and (GetTickCount64 - Started < 5000) do Sleep(10);
       Check(Task.Finished, 'Identity task did not finish');
-      Check(Transport.PostCount = 1, 'Cancelled identity started a fallback claim');
+      Check((Transport.PostCount = 0) and (Transport.OpenCount = 0),
+        'Local identity derivation unexpectedly accessed a server');
+      if not CancelledRun then begin
+        Check(Task.Outcome(ID,Failure)=riAssigned,'Local identity derivation failed');
+        Check(Length(ID)=12,'Local identity is not twelve digits');
+      end;
     finally Task.WaitFor; Task.Free; end;
     Held := nil;
     Check(DestroyedTransports = BeforeDestroyed + 1,
       'Identity early return retained its client/transport');
   end;
-  WriteLn('Identity success/cancellation release clients and prevent fallback: OK');
+  WriteLn('Local identity success/cancellation release transports without network requests: OK');
 end;
 
 procedure Run(const ACryptoLibrary: string);

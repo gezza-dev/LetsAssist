@@ -54,7 +54,10 @@ const
   LETSASSIST_CAPABILITY_VIDEO_QUALITY: TSessionCapabilities = $40000;
   LETSASSIST_CAPABILITY_DESKTOP_WALLPAPER: TSessionCapabilities = $20000;
   LETSASSIST_CAPABILITY_FILE_TRANSFER_SHARED: TSessionCapabilities = $10000;
-  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $7FFFF;
+  { Informational session flags, authenticated with the capabilities transcript. }
+  LETSASSIST_CAPABILITY_PROXY_STATUS: TSessionCapabilities = $80000;
+  LETSASSIST_CAPABILITY_PROXY_ENABLED: TSessionCapabilities = $100000;
+  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $1FFFFF;
 
 type
   { The codec both peers agreed on, expressed independently of the video
@@ -916,6 +919,8 @@ begin
     AppendCapability('desktop-wallpaper');
   if (ACapabilities and LETSASSIST_CAPABILITY_VIDEO_QUALITY) <> 0 then
     AppendCapability('video-quality');
+  if (ACapabilities and LETSASSIST_CAPABILITY_PROXY_STATUS) <> 0 then AppendCapability('proxy-status');
+  if (ACapabilities and LETSASSIST_CAPABILITY_PROXY_ENABLED) <> 0 then AppendCapability('proxy-enabled');
   UnknownCapabilities := ACapabilities and not LETSASSIST_KNOWN_CAPABILITIES;
   if UnknownCapabilities <> 0 then
     AppendCapability('unknown=0x' + IntToHex(UnknownCapabilities, 16));

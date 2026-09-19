@@ -222,6 +222,9 @@ begin
       Check((TextLines.Count = 1) and (TextLines[0] = '0'), 'Theme selection was not saved');
       Check(not FileExists(LetsAssistDataDirectory + 'theme-v1.txt'), 'Theme created a legacy TXT file');
     finally TextLines.Free; end;
+    Check((Main.HeaderArea.Color=Main.StatusPanel.Color) and
+      (Main.HeaderPanel.Color=Main.StatusPanel.Color) and
+      (Main.SettingsIconArea.Color=Main.StatusPanel.Color),'Light header and status colors differ');
     Main.ThemeSystem.Checked := True;
     Main.ThemeDark.Checked := True;
     Check(not ApplicationThemeIsLight, 'Dark theme was not restored');
@@ -357,6 +360,16 @@ begin
     Main.ProxyHost.Text := '192.168.178.3'; Main.ProxyPort.Text := '0';
     Main.SaveProxyButton.Click;
     Check(not SettingsExist(LetsAssistDataDirectory+'proxy-v1.txt'), 'Invalid proxy persisted');
+    Main.ProxyType.ItemIndex:=0;Main.ProxyType.OnChange(Main.ProxyType);
+    Check((Main.ProxyHost.Text='') and (Main.ProxyPort.Text=''),'HTTPS draft leaked into HTTP');
+    Main.ProxyHost.Text:='http.fixture';Main.ProxyPort.Text:='80';
+    Main.ProxyType.ItemIndex:=2;Main.ProxyType.OnChange(Main.ProxyType);
+    Check(Main.ProxyHost.Text='','HTTP draft leaked into SOCKS5');
+    Main.ProxyHost.Text:='socks.fixture';Main.ProxyPort.Text:='1080';
+    Main.ProxyType.ItemIndex:=0;Main.ProxyType.OnChange(Main.ProxyType);
+    Check((Main.ProxyHost.Text='http.fixture') and (Main.ProxyPort.Text='80'),'HTTP draft was not restored');
+    Main.ProxyType.ItemIndex:=1;Main.ProxyType.OnChange(Main.ProxyType);
+    Check((Main.ProxyHost.Text='192.168.178.3') and (Main.ProxyPort.Text='0'),'HTTPS draft was not restored');
     Main.ProxyPort.Text := '3128';
     Main.FSessionState:=ssReady;Main.SaveProxyButton.Click;
     Check(not SettingsExist(LetsAssistDataDirectory+'proxy-v1.txt'),'Active session proxy settings were saved');
@@ -370,7 +383,13 @@ begin
     Check(Pos('https://',SysUtils.GetEnvironmentVariable('LETSASSIST_HTTP_PROXY'))=1,'HTTPS was not applied');
     Main.ThemeLight.Checked := True; Application.ProcessMessages;
     Shot := Main.GetFormImage;
-    try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../proxy-light.bmp'); finally Shot.Free; end;
+    try
+      Check(ColorToRGB(Shot.Canvas.Pixels[5,Main.HeaderArea.Top+Main.HeaderPanel.Top+5])=
+        ColorToRGB(Main.StatusPanel.Color),'Painted header color differs from status palette');
+      Check(ColorToRGB(Shot.Canvas.Pixels[5,Main.StatusPanel.Top+5])=
+        ColorToRGB(Main.StatusPanel.Color),'Painted status color differs from status palette');
+      Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../proxy-light.bmp');
+    finally Shot.Free; end;
     Main.ThemeDark.Checked := True; Application.ProcessMessages;
     Check(Main.ProxyManualLabel.Font.Color = THEME_TEXT, 'Proxy label theme mismatch');
     Shot := Main.GetFormImage;
@@ -565,7 +584,7 @@ begin
         Check(Main.ProxyType.Width=Main.ProxyPortField.Width, 'Proxy type/port widths differ');
         Check(Main.ProxyType.Color=Main.ProxyHost.Color, 'Proxy type field color differs');
         Check(Main.ProxyHostLabel.Top>=Main.ProxyType.Top+Main.ProxyType.Height, 'Proxy type overlaps server label');
-        Check(Main.PortLabel.Top>=Main.QuickRendezvousStatus.Top+Main.QuickRendezvousStatus.Height,'Quick rendezvous description overlaps port');
+        Check(Main.PortLabel.Top>=Main.PublicRendezvousStatus.Top+Main.PublicRendezvousStatus.Height,'Quick rendezvous description overlaps port');
         Check(Main.ProxyUserLabel.Top>=Main.ProxyPortField.Top+Main.ProxyPortField.Height, 'Proxy port overlaps username label');
         Check(Main.ProxyPasswordField.Height=Main.ProxyHostField.Height, 'Proxy password height mismatch');
         Check(Abs(Main.ProxyPassword.Top*2+Main.ProxyPassword.Height-Main.ProxyPasswordField.ClientHeight)<=4, 'Proxy password not centered');
