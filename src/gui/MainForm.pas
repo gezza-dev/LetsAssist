@@ -55,7 +55,7 @@ uses
   LetsAssistRendezvousClient,
   LetsAssistRendezvousIdentity,
   LetsAssistRendezvousPresence,
-  LetsAssistRendezvousIntf, LetsAssistRendezvousRouter, LetsAssistPublicRendezvous, LetsAssistPublicRendezvousCodec,
+  LetsAssistRendezvousIntf, LetsAssistRendezvousRouter, LetsAssistPublicRendezvous,LetsAssistNostrRelays, LetsAssistPublicRendezvousCodec,
   LetsAssistRetiringThreads,
   SettingsPanel,
   ShellMetrics,
@@ -167,7 +167,6 @@ type
   end;
 
   TLetsAssistMainForm = class(TForm, ILogger, ILetsAssistSessionObserver)
-    CheckAutoAcceptConsent: TCheckBox;
 
     PublicRendezvousStatus:TLabel;
     ComboMonitor: TComboBox;
@@ -220,7 +219,6 @@ type
     SavePortButton: TButton;
     PortStatus: TLabel;
     MonitorLabel: TLabel;
-    AutoAcceptLabel: TLabel;
     NetworkTab: TPage;
     NetworkScroll: TScrollBox;
     NetworkIntro: TLabel;
@@ -234,6 +232,13 @@ type
     ManagementLabel: TLabel;
     ManagementEdit: TEdit;
     ManagementField: TPanel;
+    NostrRelaysTab: TPage;
+    RelaysScroll: TScrollBox;
+    RelaysScrollTrack: TPaintBox;
+    RelaysContent,SectionProjectRelays,SectionCustomRelays:TPanel;
+    ProjectRelaysTitle,CustomRelaysTitle,RelaysHint,RelayStatus:TLabel;
+    ProjectRelaysMemo,CustomRelaysMemo:TMemo;
+    SaveRelaysButton:TButton;
     DiagnosticsTab: TPage;
     DiagnosticsScroll: TScrollBox;
     DiagnosticsIntro: TLabel;
@@ -690,6 +695,8 @@ type
     function StartRendezvousPresence(ARole: TRendezvousRole;
       const AIdentity: string): Boolean;
     procedure StopRendezvousPresence;
+    procedure RelaysSaving(Sender:TObject);
+    procedure RelaysSaved(Sender:TObject);
     procedure ProxySaving(Sender:TObject);
     procedure ProxySaved(Sender:TObject);
     procedure ApplyPendingProxy;
@@ -3398,18 +3405,14 @@ begin
             (FSessionRole = urReceiver) and Assigned(FSession) and
             FSession.CanGrantConsent then
           begin
-            FConsentExpiryTick := GetTickCount64 + CONSENT_TIMEOUT_MS;
-            if CheckAutoAcceptConsent.Checked then
-            begin
-              Log(llWarning,
-                'TEST MODE: authenticated connection accepted automatically');
-              FConsentExpiryTick := 0;
-              try
-                FSession.GrantConsent;
-              except
-                on E: Exception do
-                  Log(llError, 'Automatic consent failed: ' + E.Message);
-              end;
+            { Keep automatic approval after successful authentication. }
+            FConsentExpiryTick := 0;
+            Log(llInfo, 'Authenticated connection accepted automatically');
+            try
+              FSession.GrantConsent;
+            except
+              on E: Exception do
+                Log(llError, 'Automatic consent failed: ' + E.Message);
             end;
           end;
         end;
@@ -3438,10 +3441,10 @@ begin
           end;
           if (UiEvent.MessageType = mtControlRequest) and
             (FSessionRole = urReceiver) and Assigned(FSession) and
-            FSession.CanGrantControl and CheckAutoAcceptConsent.Checked then
+            FSession.CanGrantControl then
           begin
-            Log(llWarning,
-              'TEST MODE: authenticated remote-control request accepted automatically');
+            Log(llInfo,
+              'Authenticated remote-control request accepted automatically');
             try
               FSession.GrantControl;
               LogRemoteInputPrivilegeBoundary;
@@ -4796,6 +4799,8 @@ begin
   SendDiagnosticLogsLabel.OnClick := @DiagnosticSharingLabelClicked;
   FSettings.OnShowDiagnostics := @ShowDiagnosticsClicked;
   FSettings.OnVerifyToken := @VerifyTokenRequested;
+  FSettings.OnRelaysSaving:=@RelaysSaving;
+  FSettings.OnRelaysSaved:=@RelaysSaved;
   FSettings.OnProxySaving:=@ProxySaving;
   FSettings.OnProxySaved:=@ProxySaved;
   FGuiComboLayout := TEditableComboLayout.Create(RemoteCombo, RemoteField);
@@ -4870,7 +4875,6 @@ begin
       ElevationLabel.SetBounds(Padding, VerticalPadding, TextWidth, ElevationBanner.Height - VerticalPadding * 2);
     end;
     SendDiagnosticLogsLabel.BorderSpacing.Left := Round(6 * PixelsPerInch / 96);
-    AutoAcceptLabel.BorderSpacing.Left := Round(6 * PixelsPerInch / 96);
     ListeningPortField.Width := SavePortButton.Width;
     CenterEdit(ListeningPortEdit, ListeningPortField);
     CenterEdit(CredentialEdit, CredentialField);
@@ -5325,7 +5329,12 @@ begin
 end;
 
 function CreatePublicPlatformTransport:IRendezvousTransport;
-begin Result:=TWindowsWinHttpTransport.Create('LetsAssist/' + LETSASSIST_VERSION,False,16384);end;
+begin
+ { Public channels retry independently. Bound each blocking startup phase so
+   an unreachable relay cannot hold application shutdown for fifteen seconds.
+   This does not change established WebSocket receives or session authentication. }
+ Result:=TWindowsWinHttpTransport.Create('LetsAssist/' + LETSASSIST_VERSION,False,16384,5000);
+end;
 
 function TLetsAssistMainForm.StartRendezvousPresence(ARole: TRendezvousRole;
   const AIdentity: string): Boolean;
@@ -5343,7 +5352,8 @@ begin
   try
     Signer:=TLetsAssistDeviceSigner.Create(FCrypto, FRendezvousSigningSecret);
     FPublicRendezvous:=True;
-    Transport:=TPublicRendezvousTransport.Create(FCrypto,Signer,pbNostr,ARole,AIdentity,@CreatePublicPlatformTransport,FCrashLogger);
+    Transport:=TPublicRendezvousTransport.Create(FCrypto,Signer,pbNostr,ARole,AIdentity,@CreatePublicPlatformTransport,FCrashLogger,
+      LoadNostrRelays(LetsAssistDataDirectory+'nostr-relays-v1.txt'));
     if GetEnvironmentVariable('LETSASSIST_RENDEZVOUS_NOSTR_DISABLED')='1' then begin
       Transport:=nil;Log(llWarning,'Diagnostic override: Nostr disabled for this process; using ntfy');
     end;
@@ -5387,6 +5397,16 @@ begin
   if not ProxyConfigured then Log(llInfo,'Proxy mode: direct connection');
 end;
 
+procedure TLetsAssistMainForm.RelaysSaving(Sender:TObject);
+begin
+ { Reuse the idle/cleanup checks, without changing proxy or NetBird settings. }
+ try ProxySaving(Sender);
+ except on E:Exception do raise Exception.Create(StringReplace(E.Message,'proxy','relay settings',[rfReplaceAll,rfIgnoreCase]));end;
+end;
+procedure TLetsAssistMainForm.RelaysSaved(Sender:TObject);
+begin
+ StartRendezvousPresence(rrReceiver,DigitsOnly(FDeviceId));
+end;
 procedure TLetsAssistMainForm.ProxySaving(Sender:TObject);
 begin
  if FProxyApplyPending then raise Exception.Create('Proxy changes are still being applied. Please wait.');

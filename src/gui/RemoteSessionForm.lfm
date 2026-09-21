@@ -78,8 +78,8 @@ object RemoteSessionForm: TRemoteSessionForm
       OnMouseUp = QualityMonitorMouseUp
       Left = 716
       Top = 12
-      Width = 330
-      Height = 144
+      Width = 280
+      Height = 164
       Anchors = [akTop, akLeft]
       BevelOuter = bvNone
       Color = 2105376
@@ -98,21 +98,21 @@ object RemoteSessionForm: TRemoteSessionForm
         OnMouseUp = QualityMonitorMouseUp
         Left = 12
         Top = 10
-        Width = 192
-        Height = 120
+        Width = 140
+        Height = 140
         AutoSize = False
         Alignment = taRightJustify
-        Caption = 'FPS'#10'Bitrate'#10'Codec'#10'NetBird'#10'Rendezvous'#10'Proxy (Assisted/Technician)'
+        Caption = 'FPS'#10'Bitrate'#10'Codec'#10'NetBird'#10'Rendezvous'#10'Proxy Assisted'#10'Proxy Technician'
       end
       object QualityMonitorValues: TLabel
         Cursor = crSizeAll
         OnMouseDown = QualityMonitorMouseDown
         OnMouseMove = QualityMonitorMouseMove
         OnMouseUp = QualityMonitorMouseUp
-        Left = 224
+        Left = 164
         Top = 10
         Width = 94
-        Height = 120
+        Height = 140
         AutoSize = False
         Caption = '--'
       end
@@ -192,7 +192,7 @@ object RemoteSessionForm: TRemoteSessionForm
   end
   object DisplayMenu: TPopupMenu
     object QualityMonitorItem: TMenuItem
-      Caption = 'Quality monitor'
+      Caption = 'Session monitor'
       AutoCheck = False
       Checked = False
       OnClick = QualityMonitorClicked

@@ -20,15 +20,15 @@ implementation
 uses fpjson, jsonparser {$IFDEF WINDOWS}, Windows{$ENDIF};
 
 const
-  Names: array[0..10] of string = ('identity-v2.txt', 'identity-v1.txt',
+  Names: array[0..11] of string = ('identity-v2.txt', 'identity-v1.txt',
     'netbird-v1.txt', 'display-v1.txt', 'listening-port.txt',
-    'recent-targets.txt', 'diagnostics-v1.txt', 'wallpaper-recovery.txt', 'theme-v1.txt', 'quality-monitor-v1.txt', 'proxy-v1.txt');
-  Sections: array[0..10] of string = ('identity', 'legacyIdentity', 'netbird',
-    'display', 'listeningPort', 'recentTargets', 'diagnosticLogs', 'wallpaperRecovery', 'theme', 'qualityMonitor', 'proxy');
-  Fields: array[0..10] of string = (
+    'recent-targets.txt', 'diagnostics-v1.txt', 'wallpaper-recovery.txt', 'theme-v1.txt', 'quality-monitor-v1.txt', 'proxy-v1.txt', 'nostr-relays-v1.txt');
+  Sections: array[0..11] of string = ('identity', 'legacyIdentity', 'netbird',
+    'display', 'listeningPort', 'recentTargets', 'diagnosticLogs', 'wallpaperRecovery', 'theme', 'qualityMonitor', 'proxy', 'nostrRelays');
+  Fields: array[0..11] of string = (
     'format|locator|keyIdentity|signingSecret', 'format|locator',
     'format|personalAccessTokenProtected|setupKeyProtected|managementUrl|preferred',
-    'selection', 'port', '', 'sharing', 'restoreEnabled', 'mode', 'enabled', 'mode|host|port|authenticate|username|passwordProtected|type|verifyCertificate|systemCredentialProxy|systemUsername|systemPasswordProtected|manualProfiles');
+    'selection', 'port', '', 'sharing', 'restoreEnabled', 'mode', 'enabled', 'mode|host|port|authenticate|username|passwordProtected|type|verifyCertificate|systemCredentialProxy|systemUsername|systemPasswordProtected|manualProfiles', '');
 var Root: string; Lock: TRTLCriticalSection;
 
 function SectionIndex(const Path: string): Integer;
@@ -91,7 +91,7 @@ end;
 function EncodeSection(Index: Integer; Lines: TStrings): TJSONData;
 var Keys: TStringList; O: TJSONObject; A: TJSONArray; I: Integer;
 begin
-  if Index = 5 then
+  if (Index = 5) or (Index = 11) then
   begin
     A := TJSONArray.Create;
     for I := 0 to Lines.Count - 1 do A.Add(Lines[I]);
@@ -114,7 +114,7 @@ var Keys: TStringList; I: Integer; V: TJSONData;
 begin
   Lines.Clear;
   if D = nil then Exit;
-  if Index = 5 then
+  if (Index = 5) or (Index = 11) then
   begin
     if not (D is TJSONArray) then raise EInOutError.Create('Invalid recent targets settings');
     for I := 0 to D.Count - 1 do

@@ -170,6 +170,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       'General'
       'Network'
       'Proxy'
+      'Nostr Relays'
       'Diagnostics'
       )
       Font.Height = -18
@@ -383,75 +384,9 @@ object LetsAssistMainForm: TLetsAssistMainForm
               Caption = 'Choose what to share and how this computer handles connections.'
               WordWrap = True
             end
-            object SectionConsent: TPanel
-              AnchorSideLeft.Control = GeneralContent
-              AnchorSideTop.Control = GeneralIntro
-              AnchorSideTop.Side = asrBottom
-              AnchorSideRight.Control = GeneralContent
-              AnchorSideRight.Side = asrBottom
-              Anchors = [akLeft, akTop, akRight]
-              BorderSpacing.Left = 18
-              BorderSpacing.Right = 18
-              BorderSpacing.Top = 18
-              BorderSpacing.Bottom = 18
-              ChildSizing.TopBottomSpacing = 18
-              AutoSize = True
-              BevelOuter = bvNone
-              Color = 3353897
-              ParentColor = False
-              ParentBackground = False
-              Width = 610
-              Height = 160
-              object SectionConsentTitle: TLabel
-                AnchorSideLeft.Control = SectionConsent
-                AnchorSideTop.Control = SectionConsent
-                BorderSpacing.Left = 18
-                BorderSpacing.Top = 16
-                Left = 18
-                Top = 16
-                Caption = 'Connection approval'
-                Font.Style = [fsBold]
-                ParentFont = False
-                Font.Height = -16
-              end
-              object CheckAutoAcceptConsent: TCheckBox
-                AnchorSideLeft.Control = SectionConsent
-                AnchorSideTop.Control = SectionConsentTitle
-                AnchorSideTop.Side = asrBottom
-                AnchorSideRight.Control = SectionConsent
-                AnchorSideRight.Side = asrBottom
-                Left = 25
-                Height = 20
-                Top = 330
-                Width = 21
-                BorderSpacing.Left = 18
-                BorderSpacing.Top = 35
-                BorderSpacing.Right = 0
-                Checked = True
-                State = cbChecked
-                TabOrder = 3
-              end
-              object AutoAcceptLabel: TLabel
-                AnchorSideLeft.Control = CheckAutoAcceptConsent
-                AnchorSideLeft.Side = asrBottom
-                AnchorSideTop.Control = CheckAutoAcceptConsent
-                AnchorSideRight.Control = SectionConsent
-                AnchorSideRight.Side = asrBottom
-                Left = 54
-                Height = 42
-                Top = 413
-                Width = 537
-                Anchors = [akTop, akLeft, akRight]
-                BorderSpacing.Left = 8
-                BorderSpacing.Right = 18
-                Caption = 'Automatically accept connections and request remote control.'
-                FocusControl = CheckAutoAcceptConsent
-                WordWrap = True
-              end
-              end
             object SectionDisplay: TPanel
               AnchorSideLeft.Control = GeneralContent
-              AnchorSideTop.Control = SectionConsent
+              AnchorSideTop.Control = GeneralIntro
               AnchorSideTop.Side = asrBottom
               AnchorSideRight.Control = GeneralContent
               AnchorSideRight.Side = asrBottom
@@ -1448,6 +1383,153 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 BorderSpacing.Top = 12
                 WordWrap = True
                 Caption = 'Direct mode shows empty fields and default options; saved Manual settings reappear when Manual is selected. Click Save to apply changes without restarting LetsAssist. Disconnect any active session first. System mode detects the proxy for the rendezvous and displays its address in read-only fields. Reopen this page to refresh detection. Optional credentials are stored separately and used only for that proxy address and port. PAC/WPAD may select different routes for other destinations. Manual mode supports HTTP, HTTPS, and SOCKS5 proxies. Leave both credential fields blank if authentication is not required. Clear "Verify proxy TLS certificate" to allow an untrusted or self-signed HTTPS proxy certificate. The password is protected for your Windows account. Proxy failover lists, static bypass rules, and NTLM/Negotiate are not supported yet.'
+              end
+            end
+          end
+        end
+        object NostrRelaysTab: TPage
+          object RelaysScrollTrack: TPaintBox
+            Align = alRight
+            Width = 21
+            ParentColor = True
+          end
+          object RelaysScroll: TScrollBox
+            Align = alClient
+            AutoScroll = False
+            BorderStyle = bsNone
+            HorzScrollBar.Visible = False
+            VertScrollBar.Visible = False
+            ParentColor = True
+            TabStop = True
+            object RelaysContent: TPanel
+              Width = 500
+              Height = 1
+              AnchorSideLeft.Control = RelaysScroll
+              AnchorSideRight.Control = RelaysScroll
+              AnchorSideRight.Side = asrBottom
+              Anchors = [akLeft, akTop, akRight]
+              AutoSize = True
+              BevelOuter = bvNone
+              ParentColor = True
+              ParentBackground = False
+              object SectionProjectRelays: TPanel
+                AnchorSideLeft.Control = RelaysContent
+                AnchorSideRight.Control = RelaysContent
+                AnchorSideRight.Side = asrBottom
+                AnchorSideTop.Control = RelaysContent
+                Anchors = [akLeft, akTop, akRight]
+                BorderSpacing.Around = 18
+                ChildSizing.TopBottomSpacing = 18
+                AutoSize = True
+                BevelOuter = bvNone
+                ParentBackground = False
+                ParentColor = False
+                Color = 3353897
+                Width = 464
+                object ProjectRelaysTitle: TLabel
+                  AnchorSideLeft.Control = SectionProjectRelays
+                  AnchorSideTop.Control = SectionProjectRelays
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 16
+                  Caption = 'Project relays'
+                  Font.Style = [fsBold]
+                  Font.Height = -16
+                  ParentFont = False
+                end
+                object ProjectRelaysMemo: TMemo
+                  AnchorSideLeft.Control = SectionProjectRelays
+                  AnchorSideRight.Control = SectionProjectRelays
+                  AnchorSideRight.Side = asrBottom
+                  AnchorSideTop.Control = ProjectRelaysTitle
+                  AnchorSideTop.Side = asrBottom
+                  Anchors = [akLeft, akTop, akRight]
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Right = 18
+                  BorderSpacing.Top = 14
+                  Height = 160
+                  Width = 420
+                  ScrollBars = ssNone
+                  WordWrap = False
+                  ReadOnly = True
+                  TabOrder = 0
+                end
+              end
+              object SectionCustomRelays: TPanel
+                AnchorSideLeft.Control = RelaysContent
+                AnchorSideRight.Control = RelaysContent
+                AnchorSideRight.Side = asrBottom
+                AnchorSideTop.Control = SectionProjectRelays
+                AnchorSideTop.Side = asrBottom
+                Anchors = [akLeft, akTop, akRight]
+                BorderSpacing.Around = 18
+                ChildSizing.TopBottomSpacing = 18
+                AutoSize = True
+                BevelOuter = bvNone
+                ParentBackground = False
+                ParentColor = False
+                Color = 3353897
+                Width = 464
+                object CustomRelaysTitle: TLabel
+                  AnchorSideLeft.Control = SectionCustomRelays
+                  AnchorSideTop.Control = SectionCustomRelays
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 16
+                  Caption = 'Custom relays'
+                  Font.Style = [fsBold]
+                  Font.Height = -16
+                  ParentFont = False
+                end
+                object CustomRelaysMemo: TMemo
+                  AnchorSideLeft.Control = SectionCustomRelays
+                  AnchorSideRight.Control = SectionCustomRelays
+                  AnchorSideRight.Side = asrBottom
+                  AnchorSideTop.Control = CustomRelaysTitle
+                  AnchorSideTop.Side = asrBottom
+                  Anchors = [akLeft, akTop, akRight]
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Right = 18
+                  BorderSpacing.Top = 14
+                  Height = 160
+                  Width = 420
+                  ScrollBars = ssAutoBoth
+                  WordWrap = False
+                  TabOrder = 0
+                end
+                object RelaysHint: TLabel
+                  AnchorSideLeft.Control = SectionCustomRelays
+                  AnchorSideRight.Control = SectionCustomRelays
+                  AnchorSideRight.Side = asrBottom
+                  AnchorSideTop.Control = CustomRelaysMemo
+                  AnchorSideTop.Side = asrBottom
+                  Anchors = [akLeft, akTop, akRight]
+                  BorderSpacing.Around = 18
+                  WordWrap = True
+                  Caption = 'Enter up to five relay URLs, one per line. Leave blank to use project relays. Both computers need at least one relay in common. Custom relays replace the project list; public ntfy remains the backup. Use wss:// for encrypted connections. Save when no session is active.'
+                end
+                object SaveRelaysButton: TButton
+                  AnchorSideRight.Control = SectionCustomRelays
+                  AnchorSideRight.Side = asrBottom
+                  AnchorSideTop.Control = RelaysHint
+                  AnchorSideTop.Side = asrBottom
+                  Anchors = [akRight, akTop]
+                  BorderSpacing.Right = 18
+                  BorderSpacing.Top = 18
+                  Width = 110
+                  Height = 42
+                  Caption = 'Save'
+                  TabOrder = 1
+                end
+                object RelayStatus: TLabel
+                  AnchorSideLeft.Control = SectionCustomRelays
+                  AnchorSideRight.Control = SectionCustomRelays
+                  AnchorSideRight.Side = asrBottom
+                  AnchorSideTop.Control = SaveRelaysButton
+                  AnchorSideTop.Side = asrBottom
+                  Anchors = [akLeft, akTop, akRight]
+                  BorderSpacing.Around = 18
+                  WordWrap = True
+                  Caption = ''
+                end
               end
             end
           end

@@ -322,7 +322,7 @@ begin
     belongs with. }
   OnUTF8KeyPress := @FormTextTyped;
   BuildOverlayToolbar;
-  QualityMonitorNames.Caption := 'FPS' + LineEnding + 'Bitrate' + LineEnding + 'Codec' + LineEnding + 'NetBird' + LineEnding + 'Rendezvous' + LineEnding + 'Proxy (Assisted/Technician)';
+  QualityMonitorNames.Caption := 'FPS' + LineEnding + 'Bitrate' + LineEnding + 'Codec' + LineEnding + 'NetBird' + LineEnding + 'Rendezvous' + LineEnding + 'Proxy Assisted' + LineEnding + 'Proxy Technician';
   ResetQualityMonitor;
   Values := TStringList.Create;
   try
@@ -340,7 +340,7 @@ procedure TRemoteSessionForm.ResetQualityMonitor;
 begin
   FQualitySampleValid := False;
   FQualityTick := 0; FQualityBytes := 0; FQualityFrames := 0;
-  QualityMonitorValues.Caption := '--' + LineEnding + '-- Mbps' + LineEnding + '--' + LineEnding + '--' + LineEnding + '--' + LineEnding + '--/--';
+  QualityMonitorValues.Caption := '--' + LineEnding + '-- Mbps' + LineEnding + '--' + LineEnding + '--' + LineEnding + '--' + LineEnding + '--' + LineEnding + '--';
 end;
 
 procedure TRemoteSessionForm.QualityMonitorClicked(Sender: TObject);
@@ -355,7 +355,7 @@ begin
       WriteSettings(Path, Values);
     except
       on E: Exception do begin
-        MessageDlg('Unable to save the quality monitor setting: ' + E.Message, mtError, [mbOK], 0);
+        MessageDlg('Unable to save the session monitor setting: ' + E.Message, mtError, [mbOK], 0);
         Exit;
       end;
     end;
@@ -379,11 +379,11 @@ begin
   end;
   Padding := Max(4, MulDiv(12, PixelsPerInch, 96));
   Canvas.Font.Assign(QualityMonitorPanel.Font);
-  LabelWidth := Canvas.TextWidth('Proxy (Assisted/Technician)');
+  LabelWidth := Max(Canvas.TextWidth('Proxy Technician'), Canvas.TextWidth('Rendezvous'));
   ValueWidth := Max(Canvas.TextWidth('999.99 Mbps'), Canvas.TextWidth('Disconnected'));
   LineHeight := Canvas.TextHeight('Ag');
   W := Min(DisplayWidth, LabelWidth + ValueWidth + 3*Padding);
-  H := Min(DisplayHeight, 6*LineHeight + 2*Padding);
+  H := Min(DisplayHeight, 7*LineHeight + 2*Padding);
   TopEdge := DisplayTop + Padding;
   if FOverlayVisible then TopEdge := Max(TopEdge,FOverlay.Height + Padding);
   { Use the displayed image bounds (excluding letterboxing), and one atomic
@@ -395,9 +395,9 @@ begin
     Y:=DisplayTop+Round(FQualityPositionY*(DisplayHeight-H));
   end;
   QualityMonitorPanel.SetBounds(X,Y,W,H);
-  QualityMonitorNames.SetBounds(Padding,Padding,LabelWidth,6*LineHeight);
+  QualityMonitorNames.SetBounds(Padding,Padding,LabelWidth,7*LineHeight);
   QualityMonitorValues.SetBounds(LabelWidth+2*Padding,Padding,
-    Max(0,QualityMonitorPanel.Width-LabelWidth-3*Padding),6*LineHeight);
+    Max(0,QualityMonitorPanel.Width-LabelWidth-3*Padding),7*LineHeight);
   QualityMonitorPanel.Visible := QualityMonitorItem.Checked and not FClosingSession and (FVideoWidth > 0);
   if not QualityMonitorPanel.Visible then EndQualityDrag;
   { A layered child is composed by Windows over both GDI and D3D video.
@@ -406,7 +406,7 @@ begin
   if (GetWindowLongPtr(QualityMonitorPanel.Handle,GWL_EXSTYLE) and $80000)=0 then begin
     SetWindowLongPtr(QualityMonitorPanel.Handle,GWL_EXSTYLE,
       GetWindowLongPtr(QualityMonitorPanel.Handle,GWL_EXSTYLE) or $80000);
-    if not SetLayeredWindowAttributes(QualityMonitorPanel.Handle,0,210,2) then
+    if not SetLayeredWindowAttributes(QualityMonitorPanel.Handle,0,195,2) then
       SetWindowLongPtr(QualityMonitorPanel.Handle,GWL_EXSTYLE,
         GetWindowLongPtr(QualityMonitorPanel.Handle,GWL_EXSTYLE) and not $80000);
   end;
@@ -478,7 +478,7 @@ begin
   end;
   FQualitySampleValid := True; FQualityTick := ANow;
   FQualityBytes := ABytes; FQualityFrames := AFrames;
-  QualityMonitorValues.Caption := Rates + LineEnding + ACodec + LineEnding + ANetBird + LineEnding + ARendezvous + LineEnding + AProxy;
+  QualityMonitorValues.Caption := Rates + LineEnding + ACodec + LineEnding + ANetBird + LineEnding + ARendezvous + LineEnding + StringReplace(AProxy,'/',LineEnding,[rfReplaceAll]);
 end;
 
 procedure TRemoteSessionForm.AfterConstruction;

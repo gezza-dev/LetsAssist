@@ -88,7 +88,7 @@ begin
    if (P.Topic<>Topic) or (P.Expires<=N) or (P.Expires>N+100) or
       (Length(Base64ToBytes(P.Attempt))<>16) or (Length(Base64ToBytes(P.MessageID))<>16) or
       (Length(Base64ToBytes(P.Sender))<>32) or ((P.Recipient<>'') and (Length(Base64ToBytes(P.Recipient))<>32)) then Exit;
-   if (P.Kind<>'discover') and (P.Kind<>'ready') and (P.Kind<>'data') and (P.Kind<>'ack') and (P.Kind<>'bye') then Exit;
+   if (P.Kind<>'discover') and (P.Kind<>'ready') and (P.Kind<>'data') and (P.Kind<>'ack') and (P.Kind<>'bye') and (P.Kind<>'select') and (P.Kind<>'selected') then Exit;
    S:=PublicCanonical(P);SetLength(B,Length(S));if Length(S)>0 then Move(S[1],B[0],Length(S));
    Result:=C.VerifySignature(Base64ToBytes(P.Sender),B,Base64ToBytes(P.Signature));
   except Result:=False;end;

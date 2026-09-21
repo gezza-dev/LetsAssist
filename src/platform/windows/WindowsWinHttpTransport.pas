@@ -42,11 +42,13 @@ type
     FProxyUser, FProxyPassword: WideString;
     FCancelled: LongInt;
     FMaxResponse:Integer;
+    FTimeoutMilliseconds:Integer;
     function ConfigureRequest(Request: Pointer; const URL: string): Boolean;
     function Cancelled: Boolean;
     procedure Fail(const AWhat: string);
   public
-    constructor Create(const AUserAgent: string; ALocalOnly:Boolean=False; AMaxResponse:Integer=0);
+    constructor Create(const AUserAgent: string; ALocalOnly:Boolean=False; AMaxResponse:Integer=0;
+      ATimeoutMilliseconds:Integer=15000);
     destructor Destroy; override;
     function Send(const AMethod, AUrl, AHeaders: string;
       const ABody: UTF8String; out AResponse: UTF8String): Integer;
@@ -255,10 +257,12 @@ begin
   Result := AHost <> '';
 end;
 
-constructor TWindowsWinHttpTransport.Create(const AUserAgent: string; ALocalOnly:Boolean; AMaxResponse:Integer);
+constructor TWindowsWinHttpTransport.Create(const AUserAgent: string; ALocalOnly:Boolean; AMaxResponse:Integer; ATimeoutMilliseconds:Integer);
 var ProxyName: WideString; UserName, Password: string;
 begin
   inherited Create;
+  if ATimeoutMilliseconds<1 then raise EWinHttpTransport.Create('Invalid HTTP timeout');
+  FTimeoutMilliseconds:=ATimeoutMilliseconds;
   FMaxResponse:=AMaxResponse;
   FUserAgent := WideString(AUserAgent);
   { Automatic proxy discovery, because the machine that most needs this to
@@ -287,7 +291,10 @@ begin
   if FSession = nil then
     raise EWinHttpTransport.CreateFmt('WinHTTP session failed: %s',
       [SysErrorMessage(GetLastError)]);
-  WinHttpSetTimeouts(FSession,15000,15000,15000,15000);
+  WinHttpSetTimeouts(FSession,FTimeoutMilliseconds,FTimeoutMilliseconds,FTimeoutMilliseconds,FTimeoutMilliseconds);
+  { WinHTTP also has a separate response-header deadline (default 90s). }
+  if ATimeoutMilliseconds<15000 then
+    WinHttpSetOption(FSession,7 {RECEIVE_RESPONSE_TIMEOUT},@FTimeoutMilliseconds,SizeOf(FTimeoutMilliseconds));
 end;
 
 function TWindowsWinHttpTransport.ConfigureRequest(Request:Pointer;const URL:string):Boolean;
@@ -406,7 +413,7 @@ begin
     end;
     try
       if not ConfigureRequest(Request,AUrl) then Exit;
-      WinHttpSetTimeouts(Request, 15000, 15000, 15000, 15000);
+      WinHttpSetTimeouts(Request, FTimeoutMilliseconds, FTimeoutMilliseconds, FTimeoutMilliseconds, FTimeoutMilliseconds);
       if Cancelled then Exit;
       RequestHeaders := WideString(AHeaders);
       Body := nil;
@@ -541,7 +548,7 @@ begin
     Exit;
   end;
 
-  WinHttpSetTimeouts(Request, 15000, 15000, 15000, 15000);
+  WinHttpSetTimeouts(Request, FTimeoutMilliseconds, FTimeoutMilliseconds, FTimeoutMilliseconds, FTimeoutMilliseconds);
   if Cancelled or
     not WinHttpSendRequest(Request, nil, 0, nil, 0, 0, 0) or
     Cancelled or not WinHttpReceiveResponse(Request, nil) or Cancelled then

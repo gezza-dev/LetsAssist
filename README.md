@@ -1,13 +1,13 @@
 # LetsAssist
 
-The validated reference release is **0.5.3**, including shared file transfer,
+The current build is **0.5.4**, based on validated release 0.5.3, including shared file transfer,
 administrator restart, the compact elevation banner and updated password dialog.
 It also includes the flat remote toolbar, optional desktop wallpaper hiding,
 live video quality selection, Light/Dark/Follow system themes, redesigned Settings
 and a status indicator combining local peer discovery with rendezvous availability.
 The home controls are positioned higher, and Settings scrollbars match the page
 background while retaining the system thumb colors, without a duplicate native bar.
-Display settings > Quality monitor optionally shows displayed FPS, measured video
+Display settings > Session monitor optionally shows displayed FPS, measured video
 bitrate in Mbps, codec, NetBird path, rendezvous service and both peers' proxy status.
 The monitor is translucent and draggable within the remote desktop, with a saved
 visibility preference.
@@ -19,10 +19,10 @@ restarting the app, once sessions and pending transfers have finished.
 System proxy credentials are separate from Manual credentials and bound to the
 detected proxy; passwords use Windows DPAPI protection.
 Manual HTTP, HTTPS and SOCKS5 configurations are remembered independently.
-In Direct mode, numeric IDs are first resolved on the local IPv4 subnet using signed UDP discovery, allowing local connections without Internet access. Quality monitor identifies these connections as LAN. Public rendezvous uses Nostr by default and ntfy as a backup, without Cloudflare
-tunnels or a project rendezvous server. Both peers need 0.5.3 and the new 12-digit
+In Direct mode, numeric IDs are first resolved on the local IPv4 subnet using signed UDP discovery, allowing local connections without Internet access. Session monitor identifies these connections as LAN. Public rendezvous uses Nostr by default and ntfy as a backup, without Cloudflare
+tunnels or a project rendezvous server. Both peers need 0.5.4 and the new 12-digit
 ID; the one-time password still authenticates the session.
-See the [0.5.3 release notes](docs/release-0.5.3.md).
+See the [0.5.4 release notes](docs/release-0.5.4.md).
 The maintained Lazarus project is `src/gui/LetsAssist.lpi`. Layouts use standard
 LCL `.lfm` resources, with no custom IDE package required.
 
@@ -33,9 +33,9 @@ file-size columns and numbered copies when names collide. See the
 [file-transfer release notes](docs/file-transfer-0.4.5.md).
 
 The Windows runtime is `artifacts/bin/LetsAssist.exe`, with DLLs beside it and in
-`ffmpeg/`. Distribution files are `artifacts/LetsAssist-0.5.3.zip` (including sources
-and licenses) and `artifacts/LetsAssist-0.5.3-portable.exe` (self-extracting runtime).
-Use **0.5.3 on both peers**: ALPN is version-specific. Build with
+`ffmpeg/`. Distribution files are `artifacts/LetsAssist-0.5.4.zip` (including sources
+and licenses) and `artifacts/LetsAssist-0.5.4-portable.exe` (self-extracting runtime).
+Use **0.5.4 on both peers**: ALPN is version-specific. Build with
 `scripts/package-release.ps1 -ReuseValidatedCodec` when validated codec artifacts
 are available locally. AMD/NVIDIA hardware validation and native Linux/macOS
 builds remain pending.
@@ -482,3 +482,12 @@ what keeps the strings findable when the time comes to translate them.
 
 No final project license has been selected yet. The repository must remain private until at least
 version `1.0` unless the project owner decides otherwise.
+
+Nostr relay preferences are available under **Settings > Nostr Relays**. The
+fixed project list is `nos.lol`, `relay.primal.net`, `nostr.mom`,
+`nostr.oxtr.dev`, and `relay.ditto.pub`. An optional list of up to five custom
+WebSocket relay URLs replaces that list completely; only custom URLs are saved
+in `settings.json` (`nostrRelays`). Both computers need a relay in common.
+Search runs concurrently and a signed agreement selects the first relay carrying
+the target peer's response. Admission is bound to that relay; ntfy remains the
+public backup. Save relay changes with no active connection attempt or session.

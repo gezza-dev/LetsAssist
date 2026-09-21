@@ -2,17 +2,17 @@ unit LetsAssistPublicRendezvous;
 {$mode objfpc}{$H+}
 interface
 uses Classes,SysUtils,fpjson,jsonparser,LetsAssistCrypto,LetsAssistHttpIntf,LetsAssistLog,
- LetsAssistRendezvousIntf,LetsAssistRendezvousClient,LetsAssistPublicRendezvousCodec;
+ LetsAssistRendezvousIntf,LetsAssistRendezvousClient,LetsAssistPublicRendezvousCodec,LetsAssistNostrRelays;
 type
  TPublicBackend=(pbNostr,pbNtfy);
  TPublicTransportFactory=function:IRendezvousTransport;
  TPublicRendezvousTransport=class(TInterfacedObject,IRendezvousTransport)
  private
   FLogger:TFileLogger;FCrypto:TOpaqueCryptoLibrary;FSigner:IRendezvousSigner;FBackend:TPublicBackend;
-  FRole:TRendezvousRole;FID:string;FFactory:TPublicTransportFactory;FCancelled:LongInt;
+  FRole:TRendezvousRole;FID,FRelays:string;FFactory:TPublicTransportFactory;FCancelled:LongInt;
  public
   constructor Create(C:TOpaqueCryptoLibrary;Signer:IRendezvousSigner;Backend:TPublicBackend;
-    Role:TRendezvousRole;const ID:string;Factory:TPublicTransportFactory;Logger:TFileLogger=nil);
+    Role:TRendezvousRole;const ID:string;Factory:TPublicTransportFactory;Logger:TFileLogger=nil;const Relays:string='');
   function Post(const URL:string;out Response:UTF8String):Integer;
   function OpenSocket(const URL:string):IRendezvousSocket;
   procedure Cancel;
@@ -45,18 +45,18 @@ type
   FWorkers:array of TChannelWorker;FInbox,FEvents,FSeen,FAttempts,FReorder:TStringList;
   FSendSequence,FReceiveSequence:Int64;
   FPending:array of TPendingPacket;FRegistered,FHello:Boolean;
-  FByeSent:Boolean;
+  FByeSent,FRelayConfirmed:Boolean;FSelectedRelay:string;
   FUnavailableSince:QWord;
   FLastActivity,FNextDiscover,FNextRequest:QWord;FDiscoveries:Integer;FWindow:QWord;
-  procedure Incoming(const Raw:string);
+  procedure Incoming(const Raw,Source:string);
   procedure Emit(const Kind,Payload:string);
   procedure Broadcast(const Raw:string);
   function Packet(const Kind,Payload:string;Reliable:Boolean):string;
-  procedure Process(const Raw:string);
+  procedure Process(const Raw,Source:string);
   procedure Maintain;
  public
   constructor Create(C:TOpaqueCryptoLibrary;Signer:IRendezvousSigner;Backend:TPublicBackend;
-    Role:TRendezvousRole;const ID:string;Factory:TPublicTransportFactory;Logger:TFileLogger=nil);
+    Role:TRendezvousRole;const ID:string;Factory:TPublicTransportFactory;Logger:TFileLogger=nil;const Relays:string='');
   destructor Destroy;override;
   procedure SendText(const Text:UTF8String);
   function ReceiveText(Timeout:Cardinal;out Text:UTF8String):TRendezvousReceive;
@@ -64,13 +64,12 @@ type
   procedure Abort;
   function LastError:string;
  end;
-const RELAYS:array[0..2] of string=('https://nostr.mom','https://nos.lol','https://relay.primal.net');
 function BackendName(B:TPublicBackend):string;
 begin if B=pbNostr then Result:='Nostr' else Result:='ntfy';end;
 
 constructor TPublicRendezvousTransport.Create(C:TOpaqueCryptoLibrary;Signer:IRendezvousSigner;
- Backend:TPublicBackend;Role:TRendezvousRole;const ID:string;Factory:TPublicTransportFactory;Logger:TFileLogger);
-begin inherited Create;FLogger:=Logger;FCrypto:=C;FSigner:=Signer;FBackend:=Backend;FRole:=Role;FID:=DigitsOnly(ID);FFactory:=Factory;end;
+ Backend:TPublicBackend;Role:TRendezvousRole;const ID:string;Factory:TPublicTransportFactory;Logger:TFileLogger;const Relays:string);
+begin inherited Create;FLogger:=Logger;FCrypto:=C;FSigner:=Signer;FBackend:=Backend;FRole:=Role;FID:=DigitsOnly(ID);FFactory:=Factory;FRelays:=NormalizeNostrRelays(Relays);if FRelays='' then FRelays:=PROJECT_NOSTR_RELAYS;end;
 function TPublicRendezvousTransport.Post(const URL:string;out Response:UTF8String):Integer;
 var D:TJSONObject;
 begin
@@ -79,7 +78,7 @@ begin
  try Response:=UTF8String(D.AsJSON);Result:=200;finally D.Free;end;
 end;
 function TPublicRendezvousTransport.OpenSocket(const URL:string):IRendezvousSocket;
-begin Result:=nil;if FCancelled=0 then Result:=TPublicSocket.Create(FCrypto,FSigner,FBackend,FRole,FID,FFactory,FLogger);end;
+begin Result:=nil;if FCancelled=0 then Result:=TPublicSocket.Create(FCrypto,FSigner,FBackend,FRole,FID,FFactory,FLogger,FRelays);end;
 procedure TPublicRendezvousTransport.Cancel;begin InterlockedExchange(FCancelled,1);end;
 function TPublicRendezvousTransport.LastError:string;begin Result:='Public rendezvous unavailable';end;
 
@@ -169,12 +168,12 @@ begin
         end
         else if (Kind='EVENT') and (A.Count=3) and (A.Strings[1]=FSubscription) then begin
          O:=TJSONObject.Create(['op','verify','topic',FOwner.FTopic,'now',PublicSeconds]);O.Add('event',A.Items[2].Clone);
-         E:=CryptoJSON(FOwner.FCrypto,O);try Body:=TJSONObject(E).Get('content','');finally E.Free;end;FOwner.Incoming(Body);
+         E:=CryptoJSON(FOwner.FCrypto,O);try Body:=TJSONObject(E).Get('content','');finally E.Free;end;FOwner.Incoming(Body,FURL);
         end;
        end else begin
         if not(D is TJSONObject) then Continue;O:=TJSONObject(D);if O.Get('topic','')<>FIncoming then Continue;
         Kind:=O.Get('event','');if Kind='open' then SetReady(True)
-        else if (Kind='message') and (O.Find('attachment')=nil) then FOwner.Incoming(O.Get('message',''));
+        else if (Kind='message') and (O.Find('attachment')=nil) then FOwner.Incoming(O.Get('message',''),FURL);
        end;
       except on E:ELetsAssistCrypto do ;on E:EJSON do ;end;
      finally D.Free;end;
@@ -190,14 +189,20 @@ begin
 end;
 
 constructor TPublicSocket.Create(C:TOpaqueCryptoLibrary;Signer:IRendezvousSigner;Backend:TPublicBackend;
- Role:TRendezvousRole;const ID:string;Factory:TPublicTransportFactory;Logger:TFileLogger);
-var I:Integer;A,B,Base:string;
+ Role:TRendezvousRole;const ID:string;Factory:TPublicTransportFactory;Logger:TFileLogger;const Relays:string);
+var I:Integer;A,B,Base:string;L:TStringList;
 begin
  inherited Create;InitCriticalSection(FLock);FInbox:=TStringList.Create;FEvents:=TStringList.Create;FSeen:=TStringList.Create;FAttempts:=TStringList.Create;FReorder:=TStringList.Create;
  FLogger:=Logger;FCrypto:=C;FSigner:=Signer;FBackend:=Backend;FRole:=Role;FID:=ID;FFactory:=Factory;FTopic:=PublicTopic(C,ID);
  if (Length(ID)<>12) or ((Role=rrReceiver) and (PublicIdentity(C,Signer.DeviceKey)<>ID)) then raise Exception.Create('Invalid public rendezvous identity');
  if Role=rrAssistant then FAttempt:=Signer.FreshNonce;
- if Backend=pbNostr then begin SetLength(FWorkers,3);for I:=0 to 2 do FWorkers[I]:=TChannelWorker.Create(Self,RELAYS[I],'','');end
+ if Backend=pbNostr then begin
+  L:=TStringList.Create;
+  try
+   L.Text:=NormalizeNostrRelays(Relays);if L.Count=0 then L.Text:=PROJECT_NOSTR_RELAYS;
+   SetLength(FWorkers,L.Count);for I:=0 to L.Count-1 do FWorkers[I]:=TChannelWorker.Create(Self,RelayTransportURL(L[I]),'','');
+  finally L.Free;end;
+ end
  else begin
   Base:='la-v1-'+Copy(FTopic,1,32);A:=Base+'-assisted';B:=Base+'-technician';
   if Role=rrAssistant then begin A:=Base+'-technician';B:=Base+'-assisted';end;
@@ -208,10 +213,10 @@ destructor TPublicSocket.Destroy;
 var W:TChannelWorker;
 begin Close;for W in FWorkers do if Assigned(W) then begin W.WaitFor;W.Free;end;
  FInbox.Free;FEvents.Free;FSeen.Free;FAttempts.Free;FReorder.Free;DoneCriticalSection(FLock);inherited Destroy;end;
-procedure TPublicSocket.Incoming(const Raw:string);
+procedure TPublicSocket.Incoming(const Raw,Source:string);
 begin
  if Length(Raw)>4096 then Exit;EnterCriticalSection(FLock);
- try if FInbox.Count<256 then FInbox.Add(Raw);finally LeaveCriticalSection(FLock);end;
+ try if FInbox.Count<256 then FInbox.Add(Source+#9+Raw);finally LeaveCriticalSection(FLock);end;
 end;
 procedure TPublicSocket.Emit(const Kind,Payload:string);
 var O:TJSONObject;
@@ -221,7 +226,7 @@ begin
 end;
 procedure TPublicSocket.Broadcast(const Raw:string);
 var W:TChannelWorker;
-begin for W in FWorkers do if W.Ready then W.Queue(Raw);end;
+begin for W in FWorkers do if W.Ready and ((FSelectedRelay='') or (W.FURL=FSelectedRelay)) then W.Queue(Raw);end;
 function TPublicSocket.Packet(const Kind,Payload:string;Reliable:Boolean):string;
 var P:TPublicPacket;I:Integer;
 begin
@@ -236,7 +241,7 @@ begin
   FPending[I].Next:=GetTickCount64+4000;FPending[I].Tries:=1;FPending[I].Expires:=P.Expires;
  end;
 end;
-procedure TPublicSocket.Process(const Raw:string);
+procedure TPublicSocket.Process(const Raw,Source:string);
 var P:TPublicPacket;I,J:Integer;NowTick:QWord;
 begin
  if not DecodePublicPacket(FCrypto,Raw,FTopic,P) or (P.Sender=FSigner.DeviceKey) then Exit;
@@ -245,7 +250,7 @@ begin
  if (FRole=rrReceiver) and (P.Kind='discover') and (P.Recipient='') then begin
   if (P.Attempt<>FAttempt) and (FAttempts.IndexOf(P.Attempt)>=0) then Exit;
   if (FPeer=P.Sender) and (P.Attempt<>FAttempt) then begin
-   Emit('peer-gone','');FPeer:='';FSeen.Clear;FReorder.Clear;FSendSequence:=0;FReceiveSequence:=0;SetLength(FPending,0);
+   Emit('peer-gone','');FPeer:='';FSelectedRelay:='';FRelayConfirmed:=False;FSeen.Clear;FReorder.Clear;FSendSequence:=0;FReceiveSequence:=0;SetLength(FPending,0);
   end;
   if (FPeer<>'') and ((P.Attempt<>FAttempt) or (P.Sender<>FPeer)) then Exit;
   if FPeer='' then begin
@@ -255,16 +260,41 @@ begin
    FSeen.Clear;FReorder.Clear;FSendSequence:=0;FReceiveSequence:=0;SetLength(FPending,0);
    FAttempts.AddObject(P.Attempt,TObject(PtrUInt(P.Expires)));FPeer:=P.Sender;FAttempt:=P.Attempt;FLastActivity:=NowTick;
    FBinding:=PublicBinding(BackendName(FBackend),FTopic,FAttempt,FSigner.DeviceKey,FPeer);
-   Packet('ready','',True);Emit('session-request','');
+   Packet('ready','',True);if FBackend=pbNtfy then Emit('session-request','');
   end;
   Exit;
  end;
  if (FRole=rrAssistant) and (P.Kind='ready') and (P.Attempt=FAttempt) then begin
   if PublicIdentity(FCrypto,P.Sender)<>FID then Exit;
   if (FPeer<>'') and (FPeer<>P.Sender) then begin FFailure:='Ambiguous public identity';Emit('error',FFailure);InterlockedExchange(FClosed,1);Exit;end;
-  if FPeer='' then begin FPeer:=P.Sender;FBinding:=PublicBinding(BackendName(FBackend),FTopic,FAttempt,FPeer,FSigner.DeviceKey);Emit('peer-ready','');end;
+  if FPeer='' then begin
+   FPeer:=P.Sender;
+   if FBackend=pbNostr then begin
+    FSelectedRelay:=Source;
+    FBinding:=PublicBinding('Nostr|'+FSelectedRelay,FTopic,FAttempt,FPeer,FSigner.DeviceKey);
+    Packet('select',FSelectedRelay,True);
+   end else begin
+    FBinding:=PublicBinding(BackendName(FBackend),FTopic,FAttempt,FPeer,FSigner.DeviceKey);Emit('peer-ready','');
+   end;
+  end;
  end;
  if (FPeer='') or (P.Sender<>FPeer) or (P.Attempt<>FAttempt) then Exit;
+ if FBackend=pbNostr then begin
+  { A signed selection must arrive on that same relay. Bind admission to its
+    URL so peers cannot silently authenticate through different channels. }
+  if (FSelectedRelay<>'') and (Source<>FSelectedRelay) then Exit;
+  if (FRole=rrReceiver) and (P.Kind='select') and (P.Payload=Source) and (FSelectedRelay='') then begin
+   FSelectedRelay:=Source;FRelayConfirmed:=True;SetLength(FPending,0);
+   FBinding:=PublicBinding('Nostr|'+FSelectedRelay,FTopic,FAttempt,FSigner.DeviceKey,FPeer);
+   Packet('selected',FSelectedRelay,True);Emit('session-request','');
+   if Assigned(FLogger) then FLogger.Log(llInfo,'Nostr selected relay: '+FSelectedRelay);
+  end;
+  if (FRole=rrAssistant) and (P.Kind='selected') and (P.Payload=FSelectedRelay) and not FRelayConfirmed then begin
+   FRelayConfirmed:=True;Emit('peer-ready','');
+   if Assigned(FLogger) then FLogger.Log(llInfo,'Nostr selected relay: '+FSelectedRelay);
+  end;
+  if (P.Kind='data') and not FRelayConfirmed then Exit;
+ end;
  FLastActivity:=NowTick;
  if P.Kind='ack' then begin
   for I:=High(FPending) downto 0 do if FPending[I].ID=P.Payload then begin
@@ -277,23 +307,23 @@ begin
  end;
  I:=FSeen.IndexOf(P.MessageID);
  if I>=0 then begin
-  if ((P.Kind='data') or (P.Kind='ready')) and (NowTick-PtrUInt(FSeen.Objects[I])>=1000) then begin
+  if ((P.Kind='data') or (P.Kind='ready') or (P.Kind='select') or (P.Kind='selected')) and (NowTick-PtrUInt(FSeen.Objects[I])>=1000) then begin
    Packet('ack',P.MessageID,False);FSeen.Objects[I]:=TObject(PtrUInt(NowTick));
   end;Exit;
  end;
  if (P.Kind='data') and (P.Sequence<=FReceiveSequence) then Exit;
  if FSeen.Count>=512 then Exit;FSeen.AddObject(P.MessageID,TObject(PtrUInt(NowTick)));
- if (P.Kind='data') or (P.Kind='ready') then Packet('ack',P.MessageID,False);
+ if (P.Kind='data') or (P.Kind='ready') or (P.Kind='select') or (P.Kind='selected') then Packet('ack',P.MessageID,False);
  if P.Kind='data' then begin Inc(FReceiveSequence);Emit('relay',P.Payload);end
  else if P.Kind='bye' then begin
-  Emit('peer-gone','');FPeer:='';FAttempt:='';FBinding:='';FSeen.Clear;FReorder.Clear;FSendSequence:=0;FReceiveSequence:=0;SetLength(FPending,0);
+  Emit('peer-gone','');FPeer:='';FSelectedRelay:='';FRelayConfirmed:=False;FAttempt:='';FBinding:='';FSeen.Clear;FReorder.Clear;FSendSequence:=0;FReceiveSequence:=0;SetLength(FPending,0);
   if FRole=rrAssistant then InterlockedExchange(FClosed,1);
  end;
 end;
 procedure TPublicSocket.Maintain;
 var W:TChannelWorker;Available:Boolean;I:Integer;N:QWord;
 begin
- Available:=False;for W in FWorkers do Available:=Available or W.Ready;N:=GetTickCount64;
+ Available:=False;for W in FWorkers do if (FSelectedRelay='') or (W.FURL=FSelectedRelay) then Available:=Available or W.Ready;N:=GetTickCount64;
  if Available then FUnavailableSince:=0
  else if FRegistered then begin
   if FUnavailableSince=0 then FUnavailableSince:=N;
@@ -303,11 +333,11 @@ begin
  if Available and FHello and not FRegistered then begin FRegistered:=True;Emit('registered','');end;
  if Available and FRegistered and (FRole=rrAssistant) and (FPeer='') and (N>=FNextDiscover) then begin Packet('discover','',False);FNextDiscover:=N+4000;end;
  if (FPeer<>'') and (N-FLastActivity>120000) then begin
-  Emit('peer-gone','');FPeer:='';FBinding:='';SetLength(FPending,0);FSeen.Clear;FReorder.Clear;FSendSequence:=0;FReceiveSequence:=0;
+  Emit('peer-gone','');FPeer:='';FSelectedRelay:='';FRelayConfirmed:=False;FBinding:='';SetLength(FPending,0);FSeen.Clear;FReorder.Clear;FSendSequence:=0;FReceiveSequence:=0;
  end;
  for I:=High(FPending) downto 0 do if Available and (N>=FPending[I].Next) then begin
   if (FPending[I].Expires<=PublicSeconds) or (FPending[I].Tries>=5) then begin
-   FFailure:='Public rendezvous delivery timed out';Emit('peer-gone','');SetLength(FPending,0);FPeer:='';Break;
+   FFailure:='Public rendezvous delivery timed out';Emit('peer-gone','');SetLength(FPending,0);FPeer:='';FSelectedRelay:='';FRelayConfirmed:=False;Break;
   end;
   Broadcast(FPending[I].Raw);Inc(FPending[I].Tries);FPending[I].Next:=N+4000;
  end;
@@ -321,18 +351,18 @@ begin
  finally D.Free;end;
 end;
 function TPublicSocket.ReceiveText(Timeout:Cardinal;out Text:UTF8String):TRendezvousReceive;
-var Deadline:QWord;Raw:string;I:Integer;
+var Deadline:QWord;Raw,Source:string;I,P:Integer;
 begin
  Text:='';Deadline:=GetTickCount64+Timeout;
  repeat
   if FClosed<>0 then Exit(rrClosed);
   for I:=1 to 32 do begin
    Raw:='';EnterCriticalSection(FLock);try if FInbox.Count>0 then begin Raw:=FInbox[0];FInbox.Delete(0);end;finally LeaveCriticalSection(FLock);end;
-   if Raw='' then Break;Process(Raw);
+   if Raw='' then Break;P:=Pos(#9,Raw);Source:=Copy(Raw,1,P-1);Delete(Raw,1,P);Process(Raw,Source);
   end;
   for I:=1 to 32 do begin
    Raw:=FReorder.Values[IntToStr(FReceiveSequence+1)];if Raw='' then Break;
-   FReorder.Delete(FReorder.IndexOfName(IntToStr(FReceiveSequence+1)));Process(Raw);
+   FReorder.Delete(FReorder.IndexOfName(IntToStr(FReceiveSequence+1)));Process(Raw,FSelectedRelay);
   end;
   Maintain;
   if FEvents.Count>0 then begin Text:=UTF8String(FEvents[0]);FEvents.Delete(0);Exit(rrMessage);end;
@@ -353,6 +383,13 @@ begin
  for W in FWorkers do if Assigned(W) then W.Stop;
 end;
 procedure TPublicSocket.Abort;
-begin InterlockedExchange(FClosed,1);end;
+var W:TChannelWorker;
+begin
+ InterlockedExchange(FClosed,1);
+ { Cancel every relay now, rather than waiting for socket destruction to reach
+   it. Stop is idempotent and only signals the native synchronous transports;
+   never close a WinHTTP request handle from a competing thread. }
+ for W in FWorkers do if Assigned(W) then W.Stop;
+end;
 function TPublicSocket.LastError:string;begin Result:=FFailure;end;
 end.

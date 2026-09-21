@@ -33,10 +33,10 @@ begin
   try
     for I := 1 to 3 do
     begin
-      Transport := TWindowsWinHttpTransport.Create('LetsAssist cancellation test');
+      Transport := TWindowsWinHttpTransport.Create('LetsAssist cancellation test',True,16384,5000);
       Worker := TRequestWorker.Create(True);
       Worker.Transport := Transport;
-      Worker.Url := ParamStr(1);
+      Worker.Url := ParamStr(1)+'/'+IntToStr(I);
       Worker.PostRequest := I = 2;
       Marker := ParamStr(2) + IntToStr(I);
       try
@@ -48,8 +48,11 @@ begin
         Started := GetTickCount64;
         if I <> 3 then Transport.Cancel;
         Check(GetTickCount64 - Started < 100, 'Cancellation blocked caller');
-        while not Worker.Finished and (GetTickCount64 - Started < 10000) do Sleep(10);
+        while not Worker.Finished and (GetTickCount64 - Started < 12000) do Sleep(10);
         Check(Worker.Finished, 'Cancelled request did not return');
+        WriteLn('Request completion after cancel/wait: ',GetTickCount64-Started,' ms');
+        if I<>3 then Check(GetTickCount64-Started<11000,
+          'Unavailable rendezvous exceeded its bounded shutdown wait');
         Worker.WaitFor;
         Check(Worker.Accepted = (I = 3), 'Incorrect acceptance of delayed response');
         Transport.Cancel;

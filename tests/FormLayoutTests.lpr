@@ -6,7 +6,7 @@ uses Interfaces, Classes, SysUtils, Types, Forms, Controls, StdCtrls,
   PasswordPromptForm, DiagnosticsForm, LetsAssistListeningPort,
   WindowsNetBirdSettings, GuiLayout, GuiViewerGeometry, RemoteSessionForm, Windows,
   LetsAssistDiagnosticSettings, LetsAssistSettingsStore, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit,
-  LetsAssistSession, FileTransferChecks, LetsAssistTheme, LetsAssistProxySettings;
+  LetsAssistNostrRelays,LetsAssistSession, FileTransferChecks, LetsAssistTheme, LetsAssistProxySettings;
 
 type
   TPasswordValidityFixture=class
@@ -97,7 +97,7 @@ begin
   Main.SettingsButton.Click;
   Main.ClientHeight := OldHeight;
   Main.SettingsButton.Click;
-  Main.SettingsMenu.ItemIndex := 3;
+  Main.SettingsMenu.ItemIndex := Ord(spDiagnostics);
   Main.SettingsMenu.OnSelectionChange(nil, True);
   Application.ProcessMessages; Sleep(70); Application.ProcessMessages;
   Check(not Main.DiagnosticsScrollTrack.Visible, 'Unneeded Diagnostics scrollbar remains visible');
@@ -106,6 +106,58 @@ begin
   Main.SettingsButton.Click;
   Application.ProcessMessages;
   WriteLn('PASS Settings page track: wheel, Home/End, thumb drag and live themes.');
+end;
+
+procedure TestMemoScroll(Main:TLetsAssistMainForm);
+var Saved:string;I:Integer;
+ procedure Flush;
+ begin Application.ProcessMessages;Sleep(150);Application.ProcessMessages;end;
+ function Bars:PtrInt;
+ begin Result:=GetWindowLongPtr(Main.CustomRelaysMemo.Handle,GWL_STYLE) and (WS_HSCROLL or WS_VSCROLL);end;
+begin
+ Saved:=Main.CustomRelaysMemo.Text;
+ try
+  Main.CustomRelaysMemo.Clear;Flush;Check(Bars=0,'Empty memo shows scrollbars');
+  Main.CustomRelaysMemo.Text:='wss://nos.lol';Flush;Check(Bars=0,'Short text shows scrollbars');
+  Main.CustomRelaysMemo.Text:='wss://relay.example/'+StringOfChar('x',300);Flush;
+  Check(Bars=WS_HSCROLL,'Long line must show only horizontal scrollbar');
+  Main.CustomRelaysMemo.Clear;
+  for I:=1 to 25 do Main.CustomRelaysMemo.Lines.Add('wss://nos.lol');Flush;
+  Check(Bars=WS_VSCROLL,'Many short lines must show only vertical scrollbar');
+  Main.CustomRelaysMemo.Lines.Add(StringOfChar('x',300));Flush;
+  Check(Bars=(WS_HSCROLL or WS_VSCROLL),'Both overflows must show both bars');
+  Windows.SendMessage(Main.CustomRelaysMemo.Handle,WM_VSCROLL,SB_LINEDOWN,0);
+  Check(Windows.SendMessage(Main.CustomRelaysMemo.Handle,EM_GETFIRSTVISIBLELINE,0,0)>0,'Native vertical scroll failed');
+  Main.CustomRelaysMemo.Text:='wss://nos.lol';Main.CustomRelaysMemo.SelStart:=4;Flush;
+  Check(Bars=0,'Bars did not disappear after shortening text');
+  Check(Main.CustomRelaysMemo.SelStart=4,'Automatic bars changed caret');
+  WriteLn('PASS native memo: auto-hide, independent axes, scrolling and caret retained.');
+ finally Main.CustomRelaysMemo.Text:=Saved;Flush;end;
+end;
+
+procedure TestNostrRelays(Main:TLetsAssistMainForm; PPI:Integer);
+var Shot:Graphics.TBitmap; Mode:Integer;
+begin
+ Main.SettingsMenu.ItemIndex:=Ord(spNostrRelays);Main.SettingsMenu.OnSelectionChange(nil,True);
+ Application.ProcessMessages;
+ Check(Main.SettingsPages.PageIndex=Ord(spNostrRelays),'Relay settings page missing');
+ Check(Main.SettingsMenu.Items[3]='Nostr Relays','Relay menu must follow Proxy');
+ TestMemoScroll(Main);
+ Check(Main.ProjectRelaysMemo.ReadOnly and not Main.CustomRelaysMemo.ReadOnly,'Relay memo access');
+ Check(Main.ProjectRelaysMemo.Lines.Count=5,'Expected five fixed project relays');
+ Check(NormalizeNostrRelays(Main.ProjectRelaysMemo.Text)=NormalizeNostrRelays(PROJECT_NOSTR_RELAYS),'Project relay list changed');
+ Check(Main.CustomRelaysMemo.Top>=Main.CustomRelaysTitle.Top+Main.CustomRelaysTitle.Height,'Custom title overlaps memo');
+ Check(Main.SectionCustomRelays.Top>=Main.SectionProjectRelays.Top+Main.SectionProjectRelays.Height,'Relay sections overlap');
+ Check(Main.RelaysHint.Top>=Main.CustomRelaysMemo.Top+Main.CustomRelaysMemo.Height,'Memo overlaps description');
+ Check(Main.CustomRelaysMemo.Width>200,'Custom relay memo too narrow');
+ for Mode:=0 to 1 do begin
+  SetApplicationTheme(Mode);ApplyTheme(Main);Application.ProcessMessages;
+  Check(Main.CustomRelaysMemo.Font.Color=THEME_TEXT,'Custom relay text theme mismatch');
+  Check(Main.ProjectRelaysMemo.Font.Color=THEME_TEXT,'Project relay text theme mismatch');
+  Shot:=Main.GetFormImage;
+  try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../nostr-relays-'+IntToStr(PPI)+'-'+IntToStr(Mode)+'.bmp');finally Shot.Free;end;
+ end;
+ WriteLn('PASS Nostr relay page, memo themes and layout at DPI ',PPI);
 end;
 
 procedure TestViewerSizing;
@@ -326,11 +378,25 @@ begin
     E := @Main.CopyBothClicked;
     Check(TMethod(E).Code = TMethod(Main.CopyDetailsLabel.OnClick).Code,
       'Copy does not use the validated handler');
+    Main.FSettings.OnRelaysSaved:=nil; { No backend startup in this GUI fixture. }
+    Main.CustomRelaysMemo.Text:='nos.lol'+#10+'wss://nos.lol/';
+    Main.SaveRelaysButton.Click;
+    Check(not SettingsExist(LetsAssistDataDirectory+'nostr-relays-v1.txt'),'Duplicate relays were saved');
+    Main.CustomRelaysMemo.Text:='Relay.Example:443/Path';
+    Main.FSessionState:=ssReady;Main.SaveRelaysButton.Click;
+    Check(not SettingsExist(LetsAssistDataDirectory+'nostr-relays-v1.txt'),'Active session relay change was saved');
+    Main.FSessionState:=ssIdle;Main.SaveRelaysButton.Click;
+    Check(LoadNostrRelays(LetsAssistDataDirectory+'nostr-relays-v1.txt')='wss://relay.example/Path','Relay Save handler did not persist normalized URL');
+    Main.CustomRelaysMemo.Clear;Main.SaveRelaysButton.Click;
+    Check(LoadNostrRelays(LetsAssistDataDirectory+'nostr-relays-v1.txt')=PROJECT_NOSTR_RELAYS,'Empty GUI list did not restore defaults');
+    WriteLn('PASS relay Save: validation, active-session protection, custom persistence and clear-to-default.');
     TestSettingsScroll(Main);
     Main.SettingsButton.Click;
     Check(Main.SettingsPanel.Visible and not Main.HomePanel.Visible,
       'Settings navigation failed');
-    Check((TControl(Main.FindComponent('SectionConsent')).Top < TControl(Main.FindComponent('SectionDisplay')).Top) and
+    Check(Main.FindComponent('SectionConsent')=nil,'Removed connection approval section still exists');
+    Check(Main.FindComponent('CheckAutoAcceptConsent')=nil,'Removed auto-approval checkbox still exists');
+    Check(
       (TControl(Main.FindComponent('SectionDisplay')).Top < TControl(Main.FindComponent('SectionTheme')).Top) and
       (TControl(Main.FindComponent('SectionTheme')).Top < TControl(Main.FindComponent('SectionConnection')).Top),
       'General sections are not in the requested order');
@@ -567,9 +633,7 @@ begin
           'Scaled authentication explanation overlaps combo');
         Check(Main.ListeningPortField.Width = Main.SavePortButton.Width,
           'Listening port field width differs from Save port');
-        Check(Main.AutoAcceptLabel.Left - Main.CheckAutoAcceptConsent.Left -
-          Main.CheckAutoAcceptConsent.Width = Round(6 * TargetPPI / 96),
-          'Auto accept checkbox caption spacing differs from 236 logical gap');
+
         Check(Abs(Main.ListeningPortEdit.Top * 2 + Main.ListeningPortEdit.Height -
           Main.ListeningPortField.ClientHeight) <= 2, 'Listening port vertical centering');
         Check(Abs(Main.CredentialEdit.Top * 2 + Main.CredentialEdit.Height -
@@ -598,6 +662,7 @@ begin
         Check(Abs(Main.ProxyPassword.Top*2+Main.ProxyPassword.Height-Main.ProxyPasswordField.ClientHeight)<=4, 'Proxy password not centered');
         Shot := Main.GetFormImage;
         try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../proxy-dpi-'+IntToStr(TargetPPI)+'.bmp');finally Shot.Free;end;
+        TestNostrRelays(Main,TargetPPI);
         WriteLn('PASS settings fields at DPI ', TargetPPI, ': centered; port/button width=',
           Main.ListeningPortField.Width);
         Main.SettingsButton.Click;

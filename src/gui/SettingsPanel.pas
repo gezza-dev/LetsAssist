@@ -10,7 +10,7 @@ type
   public
     ProxyURL,Failure:string;
   end;
-  TSettingsPage = (spGeneral, spNetwork, spProxy, spDiagnostics);
+  TSettingsPage = (spGeneral, spNetwork, spProxy, spNostrRelays, spDiagnostics);
   TLetsAssistSettingsPanel = class(TComponent)
   private
     FView: TPanel;
@@ -27,6 +27,9 @@ type
     FProxyType: TComboBox;
     FProxyVerifyCertificate:TCheckBox;
     FProxyStatus: TLabel;
+    FCustomRelays:TMemo;FRelayStatus:TLabel;
+    FOnRelaysSaving,FOnRelaysSaved:TNotifyEvent;
+    procedure SaveRelaysClicked(Sender:TObject);
 
 
   private
@@ -69,6 +72,8 @@ type
     function CurrentSettings: TNetBirdSettings;
     procedure ReportStatus(const AText: string);
     property Visible: Boolean read GetVisible write SetVisible;
+    property OnRelaysSaving:TNotifyEvent read FOnRelaysSaving write FOnRelaysSaving;
+    property OnRelaysSaved:TNotifyEvent read FOnRelaysSaved write FOnRelaysSaved;
     property OnProxySaving:TNotifyEvent read FOnProxySaving write FOnProxySaving;
     property OnProxySaved:TNotifyEvent read FOnProxySaved write FOnProxySaved;
     property OnShowDiagnostics: TNotifyEvent read FOnShowDiagnostics write FOnShowDiagnostics;
@@ -80,7 +85,7 @@ function ListeningPortSettingsPath: string;
 var SystemProxyDetectionTestEnabled:Boolean;SystemProxyDetectionTestURL:string;
 {$ENDIF}
 implementation
-uses LetsAssistProxyCredentials, ComCtrls, LetsAssistSettingsStore, GuiPageScrollBar,
+uses LetsAssistNostrRelays,LetsAssistProxyCredentials, ComCtrls, LetsAssistSettingsStore, GuiPageScrollBar, GuiMemoAutoScroll,
   WindowsPACResolver, LetsAssistProxy, LetsAssistRendezvousIdentity;
 procedure TSystemProxyDetection.Execute;
 begin
@@ -113,6 +118,14 @@ var ProxySettings: TProxySettings; Kind:TProxyType;
 begin
   inherited Create(AOwner);
   FView := AView;
+  (Component('ProjectRelaysMemo') as TMemo).Text:=PROJECT_NOSTR_RELAYS;
+  FCustomRelays:=Component('CustomRelaysMemo') as TMemo;
+  TNativeMemoAutoScroll.CreateBound(Self,FCustomRelays);
+  FRelayStatus:=Component('RelayStatus') as TLabel;
+  try FCustomRelays.Text:=LoadNostrRelays(ExtractFilePath(NetBirdSettingsPath)+'nostr-relays-v1.txt',False);
+  except on E:Exception do FRelayStatus.Caption:='Could not load relays: '+E.Message;end;
+  (Component('SaveRelaysButton') as TButton).OnClick:=@SaveRelaysClicked;
+  TPageScrollBar.CreateBound(Self,Component('RelaysScroll') as TScrollBox,Component('RelaysScrollTrack') as TPaintBox);
   FDiagnosticsButton := Component('OpenLogButton') as TButton;
   FSavePortButton := Component('SavePortButton') as TButton;
   FSaveButton := Component('SaveNetworkButton') as TButton;
@@ -206,11 +219,6 @@ begin
   FMethodToken.OnChange := @MethodChanged;
   FMethodSetupKey.OnChange := @MethodChanged;
   FMenu.OnSelectionChange := @MenuChanged;
-  with Component('AutoAcceptLabel') as TLabel do
-  begin
-    OnClick := @CheckCaptionClicked;
-    Tag := PtrInt(Component('CheckAutoAcceptConsent'));
-  end;
   FShownCredential := ncPersonalAccessToken;
   ShowCredential(ncPersonalAccessToken);
   try
@@ -229,6 +237,7 @@ begin
     Unbind only while the owner is alive; never dereference dead controls. }
   if Assigned(Owner) and not (csDestroying in Owner.ComponentState) then
   begin
+    (Owner.FindComponent('SaveRelaysButton') as TButton).OnClick:=nil;
     if Assigned(FMethodToken) then FMethodToken.OnChange := nil;
     if Assigned(FMethodSetupKey) then FMethodSetupKey.OnChange := nil;
     (Owner.FindComponent('MethodTokenLabel') as TLabel).OnClick := nil;
@@ -238,8 +247,6 @@ begin
     if Assigned(FSavePortButton) then FSavePortButton.OnClick := nil;
     if Assigned(FSaveButton) then FSaveButton.OnClick := nil;
     if Assigned(FVerifyButton) then FVerifyButton.OnClick := nil;
-    if Assigned(Owner.FindComponent('AutoAcceptLabel')) then
-      (Owner.FindComponent('AutoAcceptLabel') as TLabel).OnClick := nil;
   end;
   FSettings.Free;
   inherited Destroy;
@@ -355,6 +362,21 @@ begin
     FProxyStatus.Caption := 'Proxy settings saved. Applying changes...';
     if Assigned(FOnProxySaved) then FOnProxySaved(Self);
   except on E: Exception do FProxyStatus.Caption := 'Proxy settings were not saved: ' + E.Message; end;
+end;
+procedure TLetsAssistSettingsPanel.SaveRelaysClicked(Sender:TObject);
+var L:TStringList;
+begin
+ L:=TStringList.Create;
+ try
+  try
+   L.Text:=NormalizeNostrRelays(FCustomRelays.Text);
+   if Assigned(FOnRelaysSaving) then FOnRelaysSaving(Self);
+   WriteSettings(ExtractFilePath(NetBirdSettingsPath)+'nostr-relays-v1.txt',L);
+   FCustomRelays.Text:=L.Text;
+   if Assigned(FOnRelaysSaved) then FOnRelaysSaved(Self);
+   FRelayStatus.Caption:='Relay settings saved.';
+  except on E:Exception do FRelayStatus.Caption:='Could not save relays: '+E.Message;end;
+ finally L.Free;end;
 end;
 procedure TLetsAssistSettingsPanel.SetVisible(AValue: Boolean);
 begin FView.Visible := AValue; end;

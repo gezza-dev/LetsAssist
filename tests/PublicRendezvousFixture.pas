@@ -2,6 +2,7 @@ unit PublicRendezvousFixture;
 {$mode objfpc}{$H+}
 interface
 uses Classes,SysUtils,fpjson,jsonparser,LetsAssistRendezvousIntf,LetsAssistHttpIntf;
+function NostrFixtureTransport:IRendezvousTransport;
 function FixtureTransport:IRendezvousTransport;
 function UnreachableTransport:IRendezvousTransport;
 procedure FixtureReorderNext;
@@ -10,7 +11,7 @@ type
  TSocket=class(TInterfacedObject,IRendezvousSocket)
  private FQueue:TStringList;FClosed:Boolean;
  public
-  Topic:string;
+  Topic,Relay,Subscription:string;Nostr:Boolean;
   constructor Create(const Value:string);destructor Destroy;override;
   procedure SendText(const S:UTF8String);
   function ReceiveText(T:Cardinal;out S:UTF8String):TRendezvousReceive;
@@ -18,13 +19,13 @@ type
  end;
  TTransport=class(TInterfacedObject,IRendezvousTransport,IHttpClient)
  public
-  Dead:Boolean;
+  Dead,Nostr:Boolean;
   function Post(const U:string;out R:UTF8String):Integer;
   function Send(const M,U,H:string;const B:UTF8String;out R:UTF8String):Integer;
   function OpenSocket(const U:string):IRendezvousSocket;
   procedure Cancel;function LastError:string;
  end;
-var Lock:TRTLCriticalSection;Sockets:TList;Dropped,Reorder:Boolean;Held:string;
+var Lock:TRTLCriticalSection;Sockets:TList;Dropped,Reorder:Boolean;Held:string;DropSelect,DropSelected:Boolean;
 procedure FixtureReorderNext;
 begin EnterCriticalSection(Lock);try Reorder:=True;Held:='';finally LeaveCriticalSection(Lock);end;end;
 function TopicOf(const URL:string):string;
@@ -38,7 +39,35 @@ begin inherited Create;Topic:=Value;FQueue:=TStringList.Create;
  EnterCriticalSection(Lock);try Sockets.Add(Self);finally LeaveCriticalSection(Lock);end;end;
 destructor TSocket.Destroy;
 begin EnterCriticalSection(Lock);try Sockets.Remove(Self);finally LeaveCriticalSection(Lock);end;FQueue.Free;inherited Destroy;end;
-procedure TSocket.SendText(const S:UTF8String);begin end;
+procedure TSocket.SendText(const S:UTF8String);
+var D,P:TJSONData;A,E:TJSONArray;O:TJSONObject;Other:TSocket;I:Integer;Kind,Raw:string;Drop:Boolean;
+begin
+ if not Nostr then Exit;
+ D:=GetJSON(string(S));P:=nil;
+ try
+  A:=D as TJSONArray;
+  EnterCriticalSection(Lock);
+  try
+   if A.Strings[0]='REQ' then begin
+    Subscription:=A.Strings[1];Topic:=(A.Objects[2].Find('#t') as TJSONArray).Strings[0];
+    E:=TJSONArray.Create(['EOSE',Subscription]);try FQueue.Add(E.AsJSON);finally E.Free;end;
+   end else if A.Strings[0]='EVENT' then begin
+    O:=A.Objects[1];P:=GetJSON(O.Get('content',''));Kind:=(P as TJSONObject).Get('kind','');
+    Drop:=False;
+    if (Kind='select') and not DropSelect then begin DropSelect:=True;Drop:=True;end;
+    if (Kind='selected') and not DropSelected then begin DropSelected:=True;Drop:=True;end;
+    E:=TJSONArray.Create(['OK',O.Get('id',''),True,'']);try FQueue.Add(E.AsJSON);finally E.Free;end;
+    if not Drop then for I:=0 to Sockets.Count-1 do begin
+     Other:=TSocket(Sockets[I]);
+     if Other.Nostr and not Other.FClosed and (Other.Relay=Relay) and (Other.Topic=Topic) and (Other.Subscription<>'') then begin
+      E:=TJSONArray.Create(['EVENT',Other.Subscription]);E.Add(O.Clone);
+      try Raw:=E.AsJSON;Other.FQueue.Add(Raw);Other.FQueue.Add(Raw);finally E.Free;end;
+     end;
+    end;
+   end;
+  finally LeaveCriticalSection(Lock);end;
+ finally P.Free;D.Free;end;
+end;
 function TSocket.ReceiveText(T:Cardinal;out S:UTF8String):TRendezvousReceive;
 var N:QWord;
 begin
@@ -78,9 +107,19 @@ begin
  finally D.Free;end;Result:=200;
 end;
 function TTransport.OpenSocket(const U:string):IRendezvousSocket;
-begin if Dead then Result:=nil else Result:=TSocket.Create(TopicOf(U));end;
+var S:TSocket;
+begin
+ if Dead then Exit(nil);
+ S:=TSocket.Create(TopicOf(U));
+ if Nostr then begin
+  EnterCriticalSection(Lock);try S.Nostr:=True;S.Relay:=U;S.FQueue.Clear;finally LeaveCriticalSection(Lock);end;
+ end;
+ Result:=S;
+end;
 procedure TTransport.Cancel;begin end;
 function TTransport.LastError:string;begin Result:='fixture unavailable';end;
+function NostrFixtureTransport:IRendezvousTransport;
+var T:TTransport;begin T:=TTransport.Create;T.Nostr:=True;Result:=T;end;
 function FixtureTransport:IRendezvousTransport;begin Result:=TTransport.Create;end;
 function UnreachableTransport:IRendezvousTransport;
 var T:TTransport;begin T:=TTransport.Create;T.Dead:=True;Result:=T;end;
