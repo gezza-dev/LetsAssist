@@ -22,3 +22,10 @@ Settings > General no longer contains Connection approval. Screen sharing is
 now the first section, followed by Theme and Connection. Automatic approval
 following successful authentication remains the default behavior; the removed
 checkbox is no longer referenced by runtime code. The version remains 0.5.4.
+
+The status bar now has two independent 12-pixel indicators (scaled with DPI).
+The left LED shows rendezvous availability; the right LED shows whether another
+LetsAssist peer is available on the LAN. Each uses only green (available) and red
+(unavailable), with a separate explanatory tooltip. Version remains 0.5.4.
+
+Both LEDs now use standard designer-owned TPaintBox controls with cached 8x8 subpixel coverage for smooth edges, preserving their size, status colors and tooltips across themes and DPI scales.

@@ -4,7 +4,8 @@ The current build is **0.5.4**, based on validated release 0.5.3, including shar
 administrator restart, the compact elevation banner and updated password dialog.
 It also includes the flat remote toolbar, optional desktop wallpaper hiding,
 live video quality selection, Light/Dark/Follow system themes, redesigned Settings
-and a status indicator combining local peer discovery with rendezvous availability.
+and two status LEDs: rendezvous availability on the left and local LetsAssist peer
+availability on the right, each green or red.
 The home controls are positioned higher, and Settings scrollbars match the page
 background while retaining the system thumb colors, without a duplicate native bar.
 Display settings > Session monitor optionally shows displayed FPS, measured video

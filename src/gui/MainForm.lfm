@@ -121,25 +121,41 @@ object LetsAssistMainForm: TLetsAssistMainForm
     ParentBackground = False
     ParentColor = False
     TabOrder = 1
-    object ConnectionLed: TShape
-      Left = 12
-      Top = 12
-      Width = 16
-      Height = 16
-      Shape = stCircle
-      Brush.Color = 4675265
-      Pen.Color = 4675265
-      Hint = 'Discovering local LetsAssist peers and checking rendezvous availability...'
+    object RendezvousLed: TPaintBox
+      Left = 10
+      Top = 16
+      Width = 12
+      Height = 12
+      Hint = 'Rendezvous: not reachable'
       ShowHint = True
       ParentShowHint = False
       AnchorSideTop.Control = StatusPanel
-      AnchorSideTop.Side = asrCenter
+      AnchorSideTop.Side = asrTop
+      BorderSpacing.Top = 16
+    end
+    object LanPeerLed: TPaintBox
+      Left = 28
+      Top = 16
+      Width = 12
+      Height = 12
+      Hint = 'LAN: no other LetsAssist peer available'
+      ShowHint = True
+      ParentShowHint = False
+      AnchorSideLeft.Control = RendezvousLed
+      AnchorSideLeft.Side = asrBottom
+      BorderSpacing.Left = 6
+      AnchorSideTop.Control = StatusPanel
+      AnchorSideTop.Side = asrTop
+      BorderSpacing.Top = 16
     end
     object StatusLabel: TLabel
-      Left = 40
+      AnchorSideLeft.Control = LanPeerLed
+      AnchorSideLeft.Side = asrBottom
+      BorderSpacing.Left = 8
+      Left = 48
       Height = 21
       Top = 10
-      Width = 775
+      Width = 767
       Anchors = [akTop, akLeft, akRight]
       AutoSize = False
       Caption = 'Starting...'
@@ -1504,7 +1520,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                   Anchors = [akLeft, akTop, akRight]
                   BorderSpacing.Around = 18
                   WordWrap = True
-                  Caption = 'Enter up to five relay URLs, one per line. Leave blank to use project relays. Both computers need at least one relay in common. Custom relays replace the project list; public ntfy remains the backup. Use wss:// for encrypted connections. Save when no session is active.'
+                  Caption = 'Enter up to five relay URLs, one per line. Leave blank to use project relays. Both computers need at least one relay in common. Custom relays replace the project list; public ntfy service remains the backup. Use wss:// for encrypted connections. Save when no session is active.'
                 end
                 object SaveRelaysButton: TButton
                   AnchorSideRight.Control = SectionCustomRelays

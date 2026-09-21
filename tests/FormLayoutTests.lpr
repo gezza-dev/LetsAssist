@@ -593,6 +593,11 @@ begin
         Windows.DrawTextW(Main.Canvas.Handle, PWideChar(BannerText), Length(BannerText), Bounds,
           DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
         Check(Bounds.Bottom <= Main.ElevationLabel.Height, 'Banner text clipped vertically');
+        Check(Main.RendezvousLed.Width=Main.RendezvousLed.Height,'Rendezvous LED is not round');
+        Check(Main.LanPeerLed.Width=Main.RendezvousLed.Width,'LED sizes differ');
+        Check(Main.LanPeerLed.Left>Main.RendezvousLed.Left+Main.RendezvousLed.Width,'LEDs overlap or order is reversed');
+        Check(Main.StatusLabel.Left>Main.LanPeerLed.Left+Main.LanPeerLed.Width,'Status text overlaps LEDs');
+        Check(Abs(Main.RendezvousLed.Top-Main.RendezvousLed.BorderSpacing.Top)<=1,'LED vertical alignment offset incorrect');
         WriteLn('DPI ', TargetPPI, ': main font=', Main.LocalIdEdit.Font.Height,
           ' password font=', Prompt.FPasswordEdit.Font.Height);
         Check(Abs(Main.LocalIdEdit.Font.Height - Prompt.FPasswordEdit.Font.Height) <= 1,

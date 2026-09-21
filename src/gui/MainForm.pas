@@ -12,6 +12,7 @@ uses
   Clipbrd,
   Controls,
   ExtCtrls,
+  GuiStatusLed,
   ComCtrls,
   Forms,
   GraphType,
@@ -182,7 +183,7 @@ type
     SettingsIconBackground, SettingsDivider: TShape;
     StatusPanel: TPanel;
     StatusLabel: TLabel;
-    ConnectionLed: TShape;
+    RendezvousLed, LanPeerLed: TPaintBox;
     SettingsPanel: TPanel;
     SettingsMenu: TListBox;
     ThemeLight, ThemeDark, ThemeSystem: TRadioButton;
@@ -378,6 +379,7 @@ type
     FPeerLogLock: TRTLCriticalSection;
     FDiagnostics: TLetsAssistDiagnosticsForm;
     FHomePanel: TPanel;
+    FRendezvousLedPainter, FLanPeerLedPainter: TSmoothStatusLed;
     FSettings: TLetsAssistSettingsPanel;
     FMyIdEdit: TEdit;
     FMyPasswordEdit: TEdit;
@@ -637,7 +639,7 @@ type
     procedure BeginPublicIdDial(const Target:string);
     procedure ConnectClicked(ASender: TObject);
     procedure CopyBothClicked(ASender: TObject);
-    procedure UpdateConnectionLed;
+    procedure UpdateConnectionLeds;
     procedure ThemeChanged(Sender: TObject);
     procedure ThemeCaptionClicked(Sender: TObject);
     procedure RefreshApplicationTheme;
@@ -3772,7 +3774,7 @@ begin
   CollectRendezvousIdentity;
   ReportRendezvousPresence;
   PollLanIdentity;
-  UpdateConnectionLed;
+  UpdateConnectionLeds;
   if GetTickCount64 >= FThemePoll then
   begin
     FThemePoll := GetTickCount64 + 2000;
@@ -4764,6 +4766,8 @@ end;
 procedure TLetsAssistMainForm.BuildMainShell;
 var ThemeSettings: TStringList;
 begin
+  FRendezvousLedPainter := TSmoothStatusLed.CreateBound(Self, RendezvousLed);
+  FLanPeerLedPainter := TSmoothStatusLed.CreateBound(Self, LanPeerLed);
   Caption := 'LetsAssist ' + LETSASSIST_VERSION;
   try
     FElevated := ProcessIsElevated;
@@ -5096,34 +5100,23 @@ end;
   anybody produced five minutes of silence in the log and one unchanging line
   on screen. The state is polled rather than pushed because the connection
   lives on its own thread and nothing else about it is allowed to reach in. }
-procedure TLetsAssistMainForm.UpdateConnectionLed;
-var LanReady, RendezvousReady: Boolean; Failure: string; LedColor: TColor;
+procedure TLetsAssistMainForm.UpdateConnectionLeds;
+var LanReady, RendezvousReady: Boolean; Failure: string;
+  procedure UpdateLed(Led:TPaintBox;Painter:TSmoothStatusLed;Available:Boolean;const ReadyHint,UnavailableHint:string);
+  begin
+    if Available then begin
+      Painter.Color:=TColor($63BD48);Led.Hint:=ReadyHint;
+    end else begin
+      Painter.Color:=TColor($4757D9);Led.Hint:=UnavailableHint;
+    end;
+  end;
 begin
   LanReady := Assigned(FNetworkAvailability) and FNetworkAvailability.Available;
   RendezvousReady := Assigned(FRendezvousPresence) and
     (FRendezvousPresence.State(Failure) = rpsAttached);
-  if not LanReady then
-  begin
-    LedColor := TColor($4757D9);
-    ConnectionLed.Hint := 'No reachable LetsAssist peer on the local network; rendezvous unavailable';
-    if RendezvousReady then
-    begin
-      LedColor := TColor($E6AD46);
-      ConnectionLed.Hint := 'No reachable LetsAssist peer on the local network; rendezvous connected';
-    end;
-  end
-  else if RendezvousReady then
-  begin
-    LedColor := TColor($63BD48);
-    ConnectionLed.Hint := 'LetsAssist peer reachable on the local network; rendezvous connected';
-  end
-  else
-  begin
-    LedColor := TColor($329FE5);
-    ConnectionLed.Hint := 'LetsAssist peer reachable on the local network; rendezvous unavailable';
-  end;
-  ConnectionLed.Brush.Color := LedColor;
-  ConnectionLed.Pen.Color := LedColor;
+  UpdateLed(RendezvousLed,FRendezvousLedPainter,RendezvousReady,'Rendezvous: reachable','Rendezvous: not reachable');
+  UpdateLed(LanPeerLed,FLanPeerLedPainter,LanReady,'LAN: another LetsAssist peer is available',
+    'LAN: no other LetsAssist peer available');
 end;
 procedure TLetsAssistMainForm.ReportRendezvousPresence;
 var
@@ -5435,7 +5428,7 @@ begin
    FRendezvousIdentityTask:=nil;
  end;
  Log(llInfo,'Proxy settings saved; retiring previous connections before applying changes');
- UpdateConnectionLed;
+ UpdateConnectionLeds;
 end;
 
 procedure TLetsAssistMainForm.ApplyPendingProxy;
@@ -5462,7 +5455,7 @@ begin
    ProxyStatus.Caption:='Proxy settings saved, but could not be applied: '+E.Message;
    Log(llError,ProxyStatus.Caption);
  end;end;
- UpdateConnectionLed;
+ UpdateConnectionLeds;
 end;
 
 procedure TLetsAssistMainForm.StopRendezvousPresence;
