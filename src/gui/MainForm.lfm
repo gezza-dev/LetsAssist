@@ -467,6 +467,53 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 TabOrder = 2
                 Text = 'Screen 1 — 1920 × 1080'
               end
+              object GrayscaleFontsCheck: TCheckBox
+                AnchorSideLeft.Control = SectionDisplay
+                AnchorSideTop.Control = ComboMonitor
+                AnchorSideTop.Side = asrBottom
+                Left = 18
+                Top = 140
+                Width = 21
+                Height = 20
+                BorderSpacing.Left = 18
+                BorderSpacing.Top = 20
+                Checked = True
+                State = cbChecked
+                TabOrder = 3
+              end
+              object GrayscaleFontsLabel: TLabel
+                AnchorSideLeft.Control = GrayscaleFontsCheck
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = GrayscaleFontsCheck
+                AnchorSideRight.Control = SectionDisplay
+                AnchorSideRight.Side = asrBottom
+                Anchors = [akTop, akLeft, akRight]
+                Left = 45
+                Top = 140
+                Width = 547
+                BorderSpacing.Left = 6
+                BorderSpacing.Right = 18
+                Caption = 'Use grayscale font smoothing during screen sharing'
+                FocusControl = GrayscaleFontsCheck
+                WordWrap = True
+                Cursor = crHandPoint
+              end
+              object GrayscaleFontsNote: TLabel
+                AnchorSideLeft.Control = SectionDisplay
+                AnchorSideTop.Control = GrayscaleFontsLabel
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = SectionDisplay
+                AnchorSideRight.Side = asrBottom
+                Anchors = [akTop, akLeft, akRight]
+                Left = 18
+                Top = 180
+                Width = 574
+                BorderSpacing.Left = 18
+                BorderSpacing.Top = 12
+                BorderSpacing.Right = 18
+                Caption = 'Temporarily reduces colored text edges when sharing this Windows desktop. Restores your original setting when sharing ends. Some apps may need to be reopened. Choose before starting a session. Saved automatically.'
+                WordWrap = True
+              end
               end
             object SectionTheme: TPanel
               AnchorSideLeft.Control = GeneralContent

@@ -1,6 +1,6 @@
 # LetsAssist
 
-The current build is **0.5.4**, based on validated release 0.5.3, including shared file transfer,
+The current build is **0.5.5**, based on validated release 0.5.4, including shared file transfer,
 administrator restart, the compact elevation banner and updated password dialog.
 It also includes the flat remote toolbar, optional desktop wallpaper hiding,
 live video quality selection, Light/Dark/Follow system themes, redesigned Settings
@@ -12,8 +12,10 @@ Display settings > Session monitor optionally shows displayed FPS, measured vide
 bitrate in Mbps, codec, NetBird path, rendezvous service and both peers' proxy status.
 The monitor is translucent and draggable within the remote desktop, with a saved
 visibility preference.
-General sections now follow the connection approval, screen sharing, theme and
-connection order. Network authentication uses two radio buttons.
+General sections follow the screen sharing, theme and connection order.
+Screen sharing includes optional temporary grayscale font smoothing on the
+assisted Windows desktop, enabled by default, with restoration when sharing ends.
+Network authentication uses two radio buttons.
 The dedicated Proxy page supports manual HTTP, HTTPS and SOCKS5, and Windows
 system proxy settings including PAC/WPAD. Proxy changes apply on Save without
 restarting the app, once sessions and pending transfers have finished.
@@ -21,9 +23,9 @@ System proxy credentials are separate from Manual credentials and bound to the
 detected proxy; passwords use Windows DPAPI protection.
 Manual HTTP, HTTPS and SOCKS5 configurations are remembered independently.
 In Direct mode, numeric IDs are first resolved on the local IPv4 subnet using signed UDP discovery, allowing local connections without Internet access. Session monitor identifies these connections as LAN. Public rendezvous uses Nostr by default and ntfy as a backup, without Cloudflare
-tunnels or a project rendezvous server. Both peers need 0.5.4 and the new 12-digit
+tunnels or a project rendezvous server. Both peers need 0.5.5 and the new 12-digit
 ID; the one-time password still authenticates the session.
-See the [0.5.4 release notes](docs/release-0.5.4.md).
+See the [0.5.5 release notes](docs/release-0.5.5.md).
 The maintained Lazarus project is `src/gui/LetsAssist.lpi`. Layouts use standard
 LCL `.lfm` resources, with no custom IDE package required.
 
@@ -34,9 +36,9 @@ file-size columns and numbered copies when names collide. See the
 [file-transfer release notes](docs/file-transfer-0.4.5.md).
 
 The Windows runtime is `artifacts/bin/LetsAssist.exe`, with DLLs beside it and in
-`ffmpeg/`. Distribution files are `artifacts/LetsAssist-0.5.4.zip` (including sources
-and licenses) and `artifacts/LetsAssist-0.5.4-portable.exe` (self-extracting runtime).
-Use **0.5.4 on both peers**: ALPN is version-specific. Build with
+`ffmpeg/`. Distribution files are `artifacts/LetsAssist-0.5.5.zip` (including sources
+and licenses) and `artifacts/LetsAssist-0.5.5-portable.exe` (self-extracting runtime).
+Use **0.5.5 on both peers**: ALPN is version-specific. Build with
 `scripts/package-release.ps1 -ReuseValidatedCodec` when validated codec artifacts
 are available locally. AMD/NVIDIA hardware validation and native Linux/macOS
 builds remain pending.

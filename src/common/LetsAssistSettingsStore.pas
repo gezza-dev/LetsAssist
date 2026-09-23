@@ -20,15 +20,15 @@ implementation
 uses fpjson, jsonparser {$IFDEF WINDOWS}, Windows{$ENDIF};
 
 const
-  Names: array[0..11] of string = ('identity-v2.txt', 'identity-v1.txt',
+  Names: array[0..13] of string = ('identity-v2.txt', 'identity-v1.txt',
     'netbird-v1.txt', 'display-v1.txt', 'listening-port.txt',
-    'recent-targets.txt', 'diagnostics-v1.txt', 'wallpaper-recovery.txt', 'theme-v1.txt', 'quality-monitor-v1.txt', 'proxy-v1.txt', 'nostr-relays-v1.txt');
-  Sections: array[0..11] of string = ('identity', 'legacyIdentity', 'netbird',
-    'display', 'listeningPort', 'recentTargets', 'diagnosticLogs', 'wallpaperRecovery', 'theme', 'qualityMonitor', 'proxy', 'nostrRelays');
-  Fields: array[0..11] of string = (
+    'recent-targets.txt', 'diagnostics-v1.txt', 'wallpaper-recovery.txt', 'theme-v1.txt', 'quality-monitor-v1.txt', 'proxy-v1.txt', 'nostr-relays-v1.txt', 'screen-sharing-v1.txt', 'font-smoothing-recovery.txt');
+  Sections: array[0..13] of string = ('identity', 'legacyIdentity', 'netbird',
+    'display', 'listeningPort', 'recentTargets', 'diagnosticLogs', 'wallpaperRecovery', 'theme', 'qualityMonitor', 'proxy', 'nostrRelays', 'screenSharing', 'fontSmoothingRecovery');
+  Fields: array[0..13] of string = (
     'format|locator|keyIdentity|signingSecret', 'format|locator',
     'format|personalAccessTokenProtected|setupKeyProtected|managementUrl|preferred',
-    'selection', 'port', '', 'sharing', 'restoreEnabled', 'mode', 'enabled', 'mode|host|port|authenticate|username|passwordProtected|type|verifyCertificate|systemCredentialProxy|systemUsername|systemPasswordProtected|manualProfiles', '');
+    'selection', 'port', '', 'sharing', 'restoreEnabled', 'mode', 'enabled', 'mode|host|port|authenticate|username|passwordProtected|type|verifyCertificate|systemCredentialProxy|systemUsername|systemPasswordProtected|manualProfiles', '', 'grayscaleFontSmoothing', 'pending|originalEnabled|originalType|logonScope');
 var Root: string; Lock: TRTLCriticalSection;
 
 function SectionIndex(const Path: string): Integer;

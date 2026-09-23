@@ -116,7 +116,7 @@ uses
   WindowsRemoteInputInjector,
   WindowsScreenCaptureFactory,
   WindowsSessionIndicator,
-  FileTransferForm, FileTransferDisk, WindowsDesktopWallpaper;
+  FileTransferForm, FileTransferDisk, WindowsDesktopWallpaper, WindowsFontSmoothing, LetsAssistScreenSharingSettings;
 
 type
   TCaptureRegionArray = array of TCaptureRegion;
@@ -219,6 +219,8 @@ type
     ListeningPortField: TPanel;
     SavePortButton: TButton;
     PortStatus: TLabel;
+    GrayscaleFontsCheck: TCheckBox;
+    GrayscaleFontsLabel, GrayscaleFontsNote: TLabel;
     MonitorLabel: TLabel;
     NetworkTab: TPage;
     NetworkScroll: TScrollBox;
@@ -273,6 +275,9 @@ type
     procedure WallpaperMessageReceived(const AMessage: UTF8String);
     procedure ApplyWallpaperMessage(const AMessage: string);
     procedure RestoreWallpaper;
+    procedure RestoreFontSmoothing;
+    procedure GrayscaleFontsChanged(Sender:TObject);
+    procedure GrayscaleFontsLabelClicked(Sender:TObject);
     procedure FilesClicked(Sender: TObject);
     procedure FileMessageReceived(const AMessage: UTF8String);
     procedure FilePriority(Foreground:Boolean);
@@ -312,6 +317,8 @@ type
     FVideoQualityProfile, FRequestedVideoQuality: TVideoQualityProfile;
     FVideoQualityPending: QWord;
     FPendingVideoQualityMessages: LongInt;
+    FFontSmoothing: TFontSmoothingGuard;
+    FFontRestoreRetry: QWord;
     FWallpaper: TDesktopWallpaperGuard;
     FWallpaperPending: QWord;
     FWallpaperRestoreRetry: QWord;
@@ -996,6 +1003,9 @@ begin
   end; end;
   try FWallpaper := TDesktopWallpaperGuard.Create(LetsAssistDataDirectory);
   except on E: Exception do Log(llWarning, 'Wallpaper recovery unavailable: ' + E.Message); end;
+  try FFontSmoothing:=TFontSmoothingGuard.Create(LetsAssistDataDirectory);
+  except on E:Exception do Log(llWarning,'Font smoothing recovery unavailable: '+E.Message);end;
+  RestoreFontSmoothing;
   SweepOldMergedLogs;
   if AnotherInstanceIsRunning then
     Log(llWarning, 'Another copy of LetsAssist is already running for this ' +
@@ -1267,6 +1277,7 @@ begin
   { All signers borrow FCrypto. Join even on nonstandard destruction paths. }
   FreeAndNil(FRetiringThreads);
   StopVideoSession(False);
+  FreeAndNil(FFontSmoothing);
   FreeAndNil(FWallpaper);
   FreeAndNil(FRemoteSessionForm);
   FreeAndNil(FRemoteCursorOverlay);
@@ -2252,6 +2263,15 @@ begin
     Profile := SelectedVideoProfileConfiguration;
     ProfileName := VideoQualityProfileName(FVideoQualityProfile);
     FSession.StartVideoSend;
+    if (FSessionRole=urReceiver) and GrayscaleFontsCheck.Checked and Assigned(FFontSmoothing) then
+      try
+        FFontSmoothing.Restore;
+        FFontSmoothing.Apply;
+        if FFontSmoothing.Pending then Log(llInfo,'Font smoothing: temporary grayscale enabled for screen sharing');
+      except on E:Exception do begin
+        Log(llWarning,'Font smoothing change unavailable: '+E.Message);
+        RestoreFontSmoothing;
+      end;end;
     FVideoWireSink := TSessionVideoWireSink.Create(FSession);
     FVideoFramerObject := TVideoPacketFramer.Create(FVideoWireSink);
     FVideoFramer := FVideoFramerObject;
@@ -2377,6 +2397,7 @@ var
   RecoveryStatistics: TVideoRecoveryStatistics;
   Statistics: TCaptureWorkerStatistics;
 begin
+  RestoreFontSmoothing;
   Configured := False;
   DurationMilliseconds := 0;
   if FVideoStartTick > 0 then
@@ -2802,6 +2823,33 @@ begin
   E := TUiEvent.Create; E.EventKind := uekWallpaperMessage; E.Detail := AMessage;
   E.FileEpoch := InterlockedCompareExchange(FFileEpoch, 0, 0);
   FQueue.Enqueue(E);
+end;
+procedure TLetsAssistMainForm.GrayscaleFontsLabelClicked(Sender:TObject);
+begin
+  if GrayscaleFontsCheck.Enabled then GrayscaleFontsCheck.Checked:=not GrayscaleFontsCheck.Checked;
+end;
+procedure TLetsAssistMainForm.GrayscaleFontsChanged(Sender:TObject);
+begin
+  try SaveGrayscaleFontSmoothing(LetsAssistDataDirectory,GrayscaleFontsCheck.Checked);
+  except on E:Exception do begin
+    GrayscaleFontsCheck.OnChange:=nil;
+    GrayscaleFontsCheck.Checked:=not GrayscaleFontsCheck.Checked;
+    GrayscaleFontsCheck.OnChange:=@GrayscaleFontsChanged;
+    Log(llWarning,'Could not save font smoothing preference: '+E.Message);
+  end;end;
+end;
+procedure TLetsAssistMainForm.RestoreFontSmoothing;
+var WasPending:Boolean;
+begin
+  if not Assigned(FFontSmoothing) or (GetTickCount64<FFontRestoreRetry) then Exit;
+  WasPending:=FFontSmoothing.Pending;
+  try
+    FFontSmoothing.Restore;FFontRestoreRetry:=0;
+    if WasPending then Log(llInfo,'Font smoothing: restore/recovery completed');
+  except on E:Exception do begin
+    FFontRestoreRetry:=GetTickCount64+10000;
+    Log(llWarning,'Font smoothing restore deferred: '+E.Message);
+  end;end;
 end;
 procedure TLetsAssistMainForm.RestoreWallpaper;
 var WasHidden: Boolean;
@@ -3525,6 +3573,8 @@ begin
   UpdateElevationBanner;
   SendDiagnosticLogsCheck.Enabled := not Available or (FSession.State in [ssIdle, ssListening, ssFailed]);
   SendDiagnosticLogsLabel.Enabled := SendDiagnosticLogsCheck.Enabled;
+  GrayscaleFontsCheck.Enabled := SendDiagnosticLogsCheck.Enabled;
+  GrayscaleFontsLabel.Enabled := GrayscaleFontsCheck.Enabled;
   CanRequestRemoteControl := False;
   CanSendRemoteInput := False;
   ControlRequestPending := False;
@@ -3775,6 +3825,7 @@ begin
   ReportRendezvousPresence;
   PollLanIdentity;
   UpdateConnectionLeds;
+  if not Assigned(FVideoCaptureWorker) then RestoreFontSmoothing;
   if GetTickCount64 >= FThemePoll then
   begin
     FThemePoll := GetTickCount64 + 2000;
@@ -4801,6 +4852,13 @@ begin
   if Assigned(FSession) then FSession.DiagnosticLogSharingEnabled := SendDiagnosticLogsCheck.Checked;
   SendDiagnosticLogsCheck.OnChange := @DiagnosticSharingChanged;
   SendDiagnosticLogsLabel.OnClick := @DiagnosticSharingLabelClicked;
+  try GrayscaleFontsCheck.Checked:=LoadGrayscaleFontSmoothing(LetsAssistDataDirectory);
+  except on E:Exception do begin
+    GrayscaleFontsCheck.Checked:=False;Log(llWarning,'Cannot load font smoothing preference: '+E.Message);
+  end;end;
+  GrayscaleFontsCheck.AccessibleName:='Use grayscale font smoothing during screen sharing';
+  GrayscaleFontsCheck.OnChange:=@GrayscaleFontsChanged;
+  GrayscaleFontsLabel.OnClick:=@GrayscaleFontsLabelClicked;
   FSettings.OnShowDiagnostics := @ShowDiagnosticsClicked;
   FSettings.OnVerifyToken := @VerifyTokenRequested;
   FSettings.OnRelaysSaving:=@RelaysSaving;
@@ -4878,6 +4936,7 @@ begin
       else HeaderArea.Height := HeaderPanel.Height;
       ElevationLabel.SetBounds(Padding, VerticalPadding, TextWidth, ElevationBanner.Height - VerticalPadding * 2);
     end;
+    GrayscaleFontsLabel.BorderSpacing.Left := Round(6 * PixelsPerInch / 96);
     SendDiagnosticLogsLabel.BorderSpacing.Left := Round(6 * PixelsPerInch / 96);
     ListeningPortField.Width := SavePortButton.Width;
     CenterEdit(ListeningPortEdit, ListeningPortField);

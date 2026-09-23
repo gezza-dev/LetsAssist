@@ -6,7 +6,7 @@ uses Interfaces, Classes, SysUtils, Types, Forms, Controls, StdCtrls,
   PasswordPromptForm, DiagnosticsForm, LetsAssistListeningPort,
   WindowsNetBirdSettings, GuiLayout, GuiViewerGeometry, RemoteSessionForm, Windows,
   LetsAssistDiagnosticSettings, LetsAssistSettingsStore, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit,
-  LetsAssistNostrRelays,LetsAssistSession, FileTransferChecks, LetsAssistTheme, LetsAssistProxySettings;
+  LetsAssistScreenSharingSettings,LetsAssistNostrRelays,LetsAssistSession, FileTransferChecks, LetsAssistTheme, LetsAssistProxySettings;
 
 type
   TPasswordValidityFixture=class
@@ -394,6 +394,11 @@ begin
     Main.SettingsButton.Click;
     Check(Main.SettingsPanel.Visible and not Main.HomePanel.Visible,
       'Settings navigation failed');
+    Check(Main.GrayscaleFontsCheck.Checked,'Grayscale font smoothing must default to enabled');
+    Main.GrayscaleFontsLabel.OnClick(Main.GrayscaleFontsLabel);
+    Check(not LoadGrayscaleFontSmoothing(LetsAssistDataDirectory),'Font smoothing label toggle did not persist');
+    Main.GrayscaleFontsLabel.OnClick(Main.GrayscaleFontsLabel);
+    Check(LoadGrayscaleFontSmoothing(LetsAssistDataDirectory),'Font smoothing enable did not persist');
     Check(Main.FindComponent('SectionConsent')=nil,'Removed connection approval section still exists');
     Check(Main.FindComponent('CheckAutoAcceptConsent')=nil,'Removed auto-approval checkbox still exists');
     Check(
@@ -598,6 +603,16 @@ begin
         Check(Main.LanPeerLed.Left>Main.RendezvousLed.Left+Main.RendezvousLed.Width,'LEDs overlap or order is reversed');
         Check(Main.StatusLabel.Left>Main.LanPeerLed.Left+Main.LanPeerLed.Width,'Status text overlaps LEDs');
         Check(Abs(Main.RendezvousLed.Top-Main.RendezvousLed.BorderSpacing.Top)<=1,'LED vertical alignment offset incorrect');
+        Main.SettingsButton.Click;
+        Application.ProcessMessages;
+        Check(Main.SettingsPanel.Visible and not Main.HomePanel.Visible,'Font smoothing page is not visible');
+        Check(Main.GrayscaleFontsLabel.Top>=Main.ComboMonitor.Top+Main.ComboMonitor.Height,'Font smoothing overlaps screen selector');
+        Check(Main.GrayscaleFontsNote.Top>=Main.GrayscaleFontsLabel.Top+Main.GrayscaleFontsLabel.Height,'Font smoothing note overlaps label');
+        Check(Main.GrayscaleFontsNote.Top+Main.GrayscaleFontsNote.Height<=Main.GrayscaleFontsNote.Parent.ClientHeight,'Screen sharing note clipped');
+        Shot:=Main.GetFormImage;
+        try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../font-smoothing-'+IntToStr(TargetPPI)+'.bmp');finally Shot.Free;end;
+        Main.SettingsButton.Click;
+        Application.ProcessMessages;
         WriteLn('DPI ', TargetPPI, ': main font=', Main.LocalIdEdit.Font.Height,
           ' password font=', Prompt.FPasswordEdit.Font.Height);
         Check(Abs(Main.LocalIdEdit.Font.Height - Prompt.FPasswordEdit.Font.Height) <= 1,
