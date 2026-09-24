@@ -4,6 +4,7 @@ program AsyncVideoDecoderTests;
 {$interfaces com}
 
 uses
+  {$ifdef unix}cthreads,{$endif}
   LetsAssistAsyncVideoDecoder,
   LetsAssistVideoDecoderIntf,
   LetsAssistVideoEncoderIntf,

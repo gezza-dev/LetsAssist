@@ -10,7 +10,8 @@ function InitialViewerBounds(const Work: TRect; ChromeWidth, ChromeHeight,
   VideoWidth, VideoHeight: Integer): TRect;
 var Available: TRect; W, H: Integer;
 begin
-  { Workarea is already in monitor pixels: do not apply DPI a second time.
+  { Workarea and chrome use the widgetset coordinate system (logical points
+    on Cocoa): do not apply DPI or Retina backing scale a second time.
     Reserve 10% above/below and 5% on either side, including window chrome. }
   Available := Work;
   InflateRect(Available, -(Work.Width div 20), -(Work.Height div 10));

@@ -47,7 +47,7 @@ type
   TQuicConnectionShutdown = procedure(AConnection: HQUIC; AFlags: cuint32;
     AErrorCode: QWord); cdecl;
   TQuicConnectionStart = function(AConnection, AConfiguration: HQUIC;
-    AFamily: cuint16; AServerName: PAnsiChar;
+    AFamily: TQuicAddressFamily; AServerName: PAnsiChar;
     AServerPort: cuint16): TQuicStatus; cdecl;
   TQuicConnectionSetConfiguration = function(AConnection,
     AConfiguration: HQUIC): TQuicStatus; cdecl;

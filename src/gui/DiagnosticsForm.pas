@@ -55,7 +55,7 @@ implementation
 
 {$R *.lfm}
 
-uses Types, Windows, LetsAssistWindowGeometry;
+uses Types, {$IFDEF WINDOWS}Windows,{$ENDIF} LetsAssistWindowGeometry;
 
 procedure TLetsAssistDiagnosticsForm.ClampToMonitor;
 var R: TRect;
@@ -64,10 +64,18 @@ begin
   FClamping := True;
   try
     HandleNeeded;
+    {$IFDEF WINDOWS}
     Windows.GetWindowRect(Handle, R);
+    {$ELSE}
+    R:=BoundsRect;
+    {$ENDIF}
     R := FitWindowBounds(R, Monitor.WorkareaRect, 0, 0, 0, 0);
+    {$IFDEF WINDOWS}
     Windows.SetWindowPos(Handle, 0, R.Left, R.Top, R.Right - R.Left,
       R.Bottom - R.Top, SWP_NOZORDER or SWP_NOACTIVATE);
+    {$ELSE}
+    SetBounds(R.Left,R.Top,R.Right-R.Left,R.Bottom-R.Top);
+    {$ENDIF}
   finally FClamping := False; end;
 end;
 

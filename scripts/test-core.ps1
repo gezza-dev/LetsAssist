@@ -10,6 +10,7 @@ foreach ($testName in @(
     'SessionTests',
     'HeartbeatTests',
     'EndpointTests',
+    'IdentityDialTests',
     'RecentTargetsTests',
     'ListeningPortTests',
     'ProcessMetricsTests',

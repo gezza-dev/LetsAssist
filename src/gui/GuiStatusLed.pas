@@ -18,8 +18,16 @@ type
     destructor Destroy; override;
     property Color: TColor read FColor write SetColor;
   end;
+procedure UpdateConnectionLed(Box:TPaintBox;Painter:TSmoothStatusLed;
+  Available:Boolean;const ReadyHint,UnavailableHint:string);
 implementation
 uses Controls, Math;
+procedure UpdateConnectionLed(Box:TPaintBox;Painter:TSmoothStatusLed;
+  Available:Boolean;const ReadyHint,UnavailableHint:string);
+begin
+  if Available then begin Painter.Color:=TColor($63BD48);Box.Hint:=ReadyHint;end
+  else begin Painter.Color:=TColor($4757D9);Box.Hint:=UnavailableHint;end;
+end;
 constructor TSmoothStatusLed.CreateBound(AOwner: TComponent; Box: TPaintBox);
 begin
   inherited Create(AOwner);

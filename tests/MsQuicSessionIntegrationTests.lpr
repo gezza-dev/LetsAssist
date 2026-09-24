@@ -4,6 +4,7 @@ program MsQuicSessionIntegrationTests;
 {$interfaces corba}
 
 uses
+  {$ifdef unix}cthreads,{$endif}
   LetsAssistAuthenticationThrottle,
   LetsAssistCrypto,
   LetsAssistCursorProtocol,
@@ -17,35 +18,55 @@ uses
   LetsAssistVideoProtocol,
   LetsAssistVideoSessionPipeline,
   MsQuicCredentialIntf,
-  MsQuicTransportWindows,
+  LetsAssistCredentialIntf,
+  MsQuicApi,
+  MsQuicTypes,
+  MsQuicTransport,
   SysUtils,
-  Windows,
+  SyncObjs,
+  {$ifdef windows}
   WindowsCertificate,
   WindowsDeviceCredential;
+  {$else}
+  MacFileCredential;
+  {$endif}
 
 const
   TEST_TIMEOUT_MS = 15000;
   TEST_NONCE = QWord(20260819);
 
 type
+  { Adversarial fixture: load the genuine TLS identity but bind OPAQUE to a
+    different fingerprint. A correct password must still fail. }
+  TMismatchedCredential = class(TObject, IDeviceCredential, IMsQuicCredentialSource)
+  private
+    FSource: IMsQuicCredentialSource;
+  public
+    constructor Create(const ASource: IMsQuicCredentialSource);
+    function Sha256Fingerprint: string;
+    function WasCreated: Boolean;
+    function Describe: string;
+    procedure LoadInto(AApi: PMsQuicApiTable; AConfiguration: HQUIC);
+  end;
+
   TTestSessionObserver = class(TObject, ILetsAssistSessionObserver)
   private
-    FClipboardEvent: THandle;
+    FClipboardEvent: TEvent;
     FClipboardText: UTF8String;
     FLogLines: UTF8String;
-    FConsentRequestEvent: THandle;
-    FControlGrantedEvent: THandle;
-    FControlRequestEvent: THandle;
-    FDisconnectedEvent: THandle;
+    FConsentRequestEvent: TEvent;
+    FControlGrantedEvent: TEvent;
+    FControlRequestEvent: TEvent;
+    FDisconnectedEvent: TEvent;
     FFailed: LongBool;
     FFailureDetail: string;
-    FIdleEvent: THandle;
-    FKeyFrameRequestEvent: THandle;
-    FPongEvent: THandle;
-    FAwaitingPasswordEvent: THandle;
-    FReadyEvent: THandle;
-    FVideoReadyEvent: THandle;
-    FActivityEvent: THandle;
+    FIdleEvent: TEvent;
+    FKeyFrameRequestEvent: TEvent;
+    FPongEvent: TEvent;
+    FAwaitingPasswordEvent: TEvent;
+    FReadyEvent: TEvent;
+    FVideoReadyEvent: TEvent;
+    FActivityEvent: TEvent;
     FActivity: TVideoSenderActivity;
   public
     FileCount:LongInt;
@@ -82,7 +103,7 @@ type
   TTestInputInjector = class(TInterfacedObject, IRemoteInputInjector)
   private
     FEnabled: Boolean;
-    FEvent: THandle;
+    FEvent: TEvent;
   public
     LastEvent: TRemoteInputEvent;
     constructor Create;
@@ -117,6 +138,20 @@ type
     procedure Verify(const AExpectedData: TBytes);
   end;
 
+constructor TMismatchedCredential.Create(const ASource: IMsQuicCredentialSource);
+begin inherited Create; FSource := ASource; end;
+function TMismatchedCredential.Sha256Fingerprint: string;
+begin
+  Result := FSource.Sha256Fingerprint;
+  if Result[1] = '0' then Result[1] := '1' else Result[1] := '0';
+end;
+function TMismatchedCredential.WasCreated: Boolean;
+begin Result := False; end;
+function TMismatchedCredential.Describe: string;
+begin Result := 'Deliberately mismatched test credential'; end;
+procedure TMismatchedCredential.LoadInto(AApi: PMsQuicApiTable; AConfiguration: HQUIC);
+begin FSource.LoadInto(AApi, AConfiguration); end;
+
 procedure TTestSessionObserver.FileReceived(const Packet:UTF8String);
 begin
   if Packet<>StringOfChar('f',45000) then begin FFailed:=True; FFailureDetail:='File payload differs'; end;
@@ -125,33 +160,34 @@ end;
 constructor TTestSessionObserver.Create;
 begin
   inherited Create;
-  FClipboardEvent := CreateEvent(nil, True, False, nil);
-  FConsentRequestEvent := CreateEvent(nil, True, False, nil);
-  FControlRequestEvent := CreateEvent(nil, True, False, nil);
-  FControlGrantedEvent := CreateEvent(nil, True, False, nil);
-  FReadyEvent := CreateEvent(nil, True, False, nil);
-  FAwaitingPasswordEvent := CreateEvent(nil, True, False, nil);
-  FVideoReadyEvent := CreateEvent(nil, True, False, nil);
-  FActivityEvent := CreateEvent(nil, True, False, nil);
-  FPongEvent := CreateEvent(nil, True, False, nil);
-  FDisconnectedEvent := CreateEvent(nil, True, False, nil);
-  FIdleEvent := CreateEvent(nil, True, False, nil);
-  FKeyFrameRequestEvent := CreateEvent(nil, True, False, nil);
+  FClipboardEvent := TEvent.Create(nil, True, False, '');
+  FConsentRequestEvent := TEvent.Create(nil, True, False, '');
+  FControlRequestEvent := TEvent.Create(nil, True, False, '');
+  FControlGrantedEvent := TEvent.Create(nil, True, False, '');
+  FReadyEvent := TEvent.Create(nil, True, False, '');
+  FAwaitingPasswordEvent := TEvent.Create(nil, True, False, '');
+  FVideoReadyEvent := TEvent.Create(nil, True, False, '');
+  FActivityEvent := TEvent.Create(nil, True, False, '');
+  FPongEvent := TEvent.Create(nil, True, False, '');
+  FDisconnectedEvent := TEvent.Create(nil, True, False, '');
+  FIdleEvent := TEvent.Create(nil, True, False, '');
+  FKeyFrameRequestEvent := TEvent.Create(nil, True, False, '');
 end;
 
 destructor TTestSessionObserver.Destroy;
 begin
-  CloseHandle(FActivityEvent);
-  CloseHandle(FClipboardEvent);
-  CloseHandle(FConsentRequestEvent);
-  CloseHandle(FControlGrantedEvent);
-  CloseHandle(FControlRequestEvent);
-  CloseHandle(FIdleEvent);
-  CloseHandle(FKeyFrameRequestEvent);
-  CloseHandle(FDisconnectedEvent);
-  CloseHandle(FPongEvent);
-  CloseHandle(FReadyEvent);
-  CloseHandle(FVideoReadyEvent);
+  FActivityEvent.Free;
+  FClipboardEvent.Free;
+  FConsentRequestEvent.Free;
+  FControlGrantedEvent.Free;
+  FControlRequestEvent.Free;
+  FIdleEvent.Free;
+  FKeyFrameRequestEvent.Free;
+  FDisconnectedEvent.Free;
+  FPongEvent.Free;
+  FAwaitingPasswordEvent.Free;
+  FReadyEvent.Free;
+  FVideoReadyEvent.Free;
   inherited Destroy;
 end;
 
@@ -159,7 +195,7 @@ procedure TTestSessionObserver.SessionClipboardTextReceived(
   const AText: UTF8String);
 begin
   FClipboardText := AText;
-  SetEvent(FClipboardEvent);
+  FClipboardEvent.SetEvent;
 end;
 
 procedure TTestSessionObserver.SessionLogLinesReceived(
@@ -184,12 +220,12 @@ procedure TTestSessionObserver.SessionVideoSenderActivityReceived(
   const AActivity: TVideoSenderActivity);
 begin
   FActivity := AActivity;
-  SetEvent(FActivityEvent);
+  FActivityEvent.SetEvent;
 end;
 
 procedure TTestSessionObserver.WaitSenderActivity;
 begin
-  if WaitForSingleObject(FActivityEvent, TEST_TIMEOUT_MS) <> WAIT_OBJECT_0 then
+  if FActivityEvent.WaitFor(TEST_TIMEOUT_MS) <> wrSignaled then
     raise Exception.Create('Sender activity did not arrive over QUIC');
   if FActivity.Idle or (FActivity.LastFrameTimestampMilliseconds <> 0) then
     raise Exception.Create('Sender activity was corrupted over QUIC');
@@ -198,41 +234,41 @@ end;
 procedure TTestSessionObserver.WaitClipboardText(
   const AExpectedText: UTF8String);
 begin
-  if WaitForSingleObject(FClipboardEvent, TEST_TIMEOUT_MS) <>
-    WAIT_OBJECT_0 then
+  if FClipboardEvent.WaitFor(TEST_TIMEOUT_MS) <>
+    wrSignaled then
     raise Exception.Create('Timeout waiting for clipboard text');
   if FFailed then
     raise Exception.Create('Session failed while waiting for clipboard text: ' +
       FFailureDetail);
   if FClipboardText <> AExpectedText then
     raise Exception.Create('Authenticated QUIC clipboard text mismatch');
-  ResetEvent(FClipboardEvent);
+  FClipboardEvent.ResetEvent;
 end;
 
 procedure TTestSessionObserver.SessionStateChanged(AState: TSessionState;
   const ADetail: string);
 begin
   if AState = ssReady then
-    SetEvent(FReadyEvent)
+    FReadyEvent.SetEvent
   else if AState = ssAwaitingPassword then
-    SetEvent(FAwaitingPasswordEvent)
+    FAwaitingPasswordEvent.SetEvent
   else if AState = ssIdle then
-    SetEvent(FIdleEvent)
+    FIdleEvent.SetEvent
   else if AState = ssFailed then
   begin
     FFailureDetail := ADetail;
     InterlockedExchange(LongInt(FFailed), 1);
-    SetEvent(FReadyEvent);
-    SetEvent(FAwaitingPasswordEvent);
-    SetEvent(FPongEvent);
-    SetEvent(FDisconnectedEvent);
-    SetEvent(FConsentRequestEvent);
+    FReadyEvent.SetEvent;
+    FAwaitingPasswordEvent.SetEvent;
+    FPongEvent.SetEvent;
+    FDisconnectedEvent.SetEvent;
+    FConsentRequestEvent.SetEvent;
   end;
 end;
 
 procedure TTestSessionObserver.WaitIdle(const AName: string);
 begin
-  if WaitForSingleObject(FIdleEvent, TEST_TIMEOUT_MS) <> WAIT_OBJECT_0 then
+  if FIdleEvent.WaitFor(TEST_TIMEOUT_MS) <> wrSignaled then
     raise Exception.CreateFmt('Timeout waiting for %s session idle state',
       [AName]);
   if FFailed then
@@ -244,44 +280,44 @@ procedure TTestSessionObserver.SessionMessage(AMessageType: TMessageType;
   const ADetail: string);
 begin
   if (AMessageType = mtPong) and (ADetail = UIntToStr(TEST_NONCE)) then
-    SetEvent(FPongEvent)
+    FPongEvent.SetEvent
   else if AMessageType = mtConsentRequest then
-    SetEvent(FConsentRequestEvent)
+    FConsentRequestEvent.SetEvent
   else if AMessageType = mtControlRequest then
-    SetEvent(FControlRequestEvent)
+    FControlRequestEvent.SetEvent
   else if AMessageType = mtControlGranted then
-    SetEvent(FControlGrantedEvent)
+    FControlGrantedEvent.SetEvent
   else if AMessageType = mtVideoReceiveReady then
-    SetEvent(FVideoReadyEvent)
+    FVideoReadyEvent.SetEvent
   else if AMessageType = mtVideoKeyFrameRequest then
-    SetEvent(FKeyFrameRequestEvent)
+    FKeyFrameRequestEvent.SetEvent
   else if AMessageType in [mtDisconnect, mtConsentDenied] then
-    SetEvent(FDisconnectedEvent);
+    FDisconnectedEvent.SetEvent;
 end;
 
 procedure TTestSessionObserver.WaitControlRequest;
 begin
-  if WaitForSingleObject(FControlRequestEvent, TEST_TIMEOUT_MS) <>
-    WAIT_OBJECT_0 then
+  if FControlRequestEvent.WaitFor(TEST_TIMEOUT_MS) <>
+    wrSignaled then
     raise Exception.Create('Timeout waiting for control request');
 end;
 
 procedure TTestSessionObserver.WaitControlGranted;
 begin
-  if WaitForSingleObject(FControlGrantedEvent, TEST_TIMEOUT_MS) <>
-    WAIT_OBJECT_0 then
+  if FControlGrantedEvent.WaitFor(TEST_TIMEOUT_MS) <>
+    wrSignaled then
     raise Exception.Create('Timeout waiting for control grant');
 end;
 
 constructor TTestInputInjector.Create;
 begin
   inherited Create;
-  FEvent := CreateEvent(nil, True, False, nil);
+  FEvent := TEvent.Create(nil, True, False, '');
 end;
 
 destructor TTestInputInjector.Destroy;
 begin
-  CloseHandle(FEvent);
+  FEvent.Free;
   inherited Destroy;
 end;
 
@@ -300,19 +336,19 @@ begin
   if not FEnabled then
     raise Exception.Create('Test input injector is disabled');
   LastEvent := AEvent;
-  SetEvent(FEvent);
+  FEvent.SetEvent;
 end;
 
 procedure TTestInputInjector.WaitInput;
 begin
-  if WaitForSingleObject(FEvent, TEST_TIMEOUT_MS) <> WAIT_OBJECT_0 then
+  if FEvent.WaitFor(TEST_TIMEOUT_MS) <> wrSignaled then
     raise Exception.Create('Timeout waiting for remote input event');
 end;
 
 procedure TTestSessionObserver.WaitVideoReady;
 begin
-  if WaitForSingleObject(FVideoReadyEvent, TEST_TIMEOUT_MS) <>
-    WAIT_OBJECT_0 then
+  if FVideoReadyEvent.WaitFor(TEST_TIMEOUT_MS) <>
+    wrSignaled then
     raise Exception.Create('Timeout waiting for video receiver readiness');
   if FFailed then
     raise Exception.Create('Session failed while waiting for video readiness: ' +
@@ -321,8 +357,8 @@ end;
 
 procedure TTestSessionObserver.WaitKeyFrameRequest;
 begin
-  if WaitForSingleObject(FKeyFrameRequestEvent, TEST_TIMEOUT_MS) <>
-    WAIT_OBJECT_0 then
+  if FKeyFrameRequestEvent.WaitFor(TEST_TIMEOUT_MS) <>
+    wrSignaled then
     raise Exception.Create('Timeout waiting for video key-frame request');
   if FFailed then
     raise Exception.Create('Session failed while waiting for key-frame request: ' +
@@ -331,8 +367,8 @@ end;
 
 procedure TTestSessionObserver.WaitConsentRequest;
 begin
-  if WaitForSingleObject(FConsentRequestEvent, TEST_TIMEOUT_MS) <>
-    WAIT_OBJECT_0 then
+  if FConsentRequestEvent.WaitFor(TEST_TIMEOUT_MS) <>
+    wrSignaled then
     raise Exception.Create('Timeout waiting for authenticated consent request');
   if FFailed then
     raise Exception.Create('Session failed while waiting for consent: ' +
@@ -341,13 +377,13 @@ end;
 
 procedure TTestSessionObserver.ResetIdle;
 begin
-  ResetEvent(FIdleEvent);
+  FIdleEvent.ResetEvent;
 end;
 
 procedure TTestSessionObserver.WaitAwaitingPassword(const AName: string);
 begin
-  if WaitForSingleObject(FAwaitingPasswordEvent, TEST_TIMEOUT_MS) <>
-    WAIT_OBJECT_0 then
+  if FAwaitingPasswordEvent.WaitFor(TEST_TIMEOUT_MS) <>
+    wrSignaled then
     raise Exception.CreateFmt(
       'Timeout waiting for %s to ask for a temporary password', [AName]);
   if FFailed then
@@ -357,7 +393,7 @@ end;
 
 procedure TTestSessionObserver.WaitReady(const AName: string);
 begin
-  if WaitForSingleObject(FReadyEvent, TEST_TIMEOUT_MS) <> WAIT_OBJECT_0 then
+  if FReadyEvent.WaitFor(TEST_TIMEOUT_MS) <> wrSignaled then
     raise Exception.CreateFmt('Timeout waiting for %s session readiness',
       [AName]);
   if FFailed then
@@ -367,18 +403,18 @@ end;
 
 procedure TTestSessionObserver.WaitPong;
 begin
-  if WaitForSingleObject(FPongEvent, TEST_TIMEOUT_MS) <> WAIT_OBJECT_0 then
+  if FPongEvent.WaitFor(TEST_TIMEOUT_MS) <> wrSignaled then
     raise Exception.Create('Timeout waiting for PONG');
   if FFailed then
     raise Exception.Create('Session failed while waiting for PONG: ' +
       FFailureDetail);
-  ResetEvent(FPongEvent);
+  FPongEvent.ResetEvent;
 end;
 
 procedure TTestSessionObserver.WaitDisconnected;
 begin
-  if WaitForSingleObject(FDisconnectedEvent, TEST_TIMEOUT_MS) <>
-    WAIT_OBJECT_0 then
+  if FDisconnectedEvent.WaitFor(TEST_TIMEOUT_MS) <>
+    wrSignaled then
     raise Exception.Create('Timeout waiting for DISCONNECT');
   if FFailed then
     raise Exception.Create('Session failed while waiting for DISCONNECT: ' +
@@ -387,7 +423,7 @@ end;
 
 procedure TTestSessionObserver.WaitFailed(const AName: string);
 begin
-  if WaitForSingleObject(FReadyEvent, TEST_TIMEOUT_MS) <> WAIT_OBJECT_0 then
+  if FReadyEvent.WaitFor(TEST_TIMEOUT_MS) <> wrSignaled then
     raise Exception.CreateFmt('Timeout waiting for %s rejection', [AName]);
   if not FFailed then
     raise Exception.CreateFmt('%s unexpectedly accepted the certificate',
@@ -464,7 +500,8 @@ end;
 procedure Run(const AServerLibraryName, AClientLibraryName: string;
   const ACredential: IMsQuicCredentialSource; const AHost: string;
   APort: Word;
-  AExpectAuthenticationRejection, AExpectConsentRejection: Boolean);
+  AExpectAuthenticationRejection, AExpectConsentRejection,
+  AExpectChannelBindingRejection: Boolean);
 const
   CORRECT_TEMPORARY_PASSWORD = 'a1b2c3d4';
   WRONG_TEMPORARY_PASSWORD = 'z9y8x7w6';
@@ -472,7 +509,7 @@ var
   ClientLogger: TConsoleLogger;
   ClientObserver: TTestSessionObserver;
   ClientSession: TSessionController;
-  ClientTransport: TMsQuicTransportWindows;
+  ClientTransport: TMsQuicTransport;
   ClientVideoDecoder: TTestVideoDecoder;
   ClientVideoDecoderIntf: IVideoDecoder;
   ClientVideoFrameSink: IDecodedVideoFrameSink;
@@ -485,7 +522,7 @@ var
   ServerLogger: TConsoleLogger;
   ServerObserver: TTestSessionObserver;
   ServerSession: TSessionController;
-  ServerTransport: TMsQuicTransportWindows;
+  ServerTransport: TMsQuicTransport;
   VideoData: TBytes;
   VideoEndPacket: TEncodedVideoPacket;
   VideoFramePacket: TEncodedVideoPacket;
@@ -498,13 +535,13 @@ var
   WaitStarted: QWord;
   Throttled: Boolean;
   ProxyPort: Integer;
-  ExtraTransport: TMsQuicTransportWindows;
+  ExtraTransport: TMsQuicTransport;
   ReconnectIndex: Integer;
 
   procedure CheckBusyListener;
   var Started: QWord;
   begin
-    ExtraTransport := TMsQuicTransportWindows.Create(ClientLogger,
+    ExtraTransport := TMsQuicTransport.Create(ClientLogger,
       AClientLibraryName);
     try
       ExtraTransport.Connect(AHost, APort);
@@ -537,11 +574,12 @@ begin
   InputInjectorInterface := InputInjector;
   try
     CryptoLibraryName := IncludeTrailingPathDelimiter(
-      ExtractFilePath(AServerLibraryName)) + 'letsassist_crypto.dll';
+      ExtractFilePath(AServerLibraryName)) +
+      {$ifdef darwin}'libletsassist_crypto.dylib'{$else}'letsassist_crypto.dll'{$endif};
     Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
-    ServerTransport := TMsQuicTransportWindows.Create(ServerLogger,
-      AServerLibraryName, ACredential);
-    ClientTransport := TMsQuicTransportWindows.Create(ClientLogger,
+    ServerTransport := TMsQuicTransport.Create(ServerLogger,
+      AServerLibraryName, ACredential{$ifdef darwin}, True{$endif});
+    ClientTransport := TMsQuicTransport.Create(ClientLogger,
       AClientLibraryName);
     ServerSession := TSessionController.Create(ServerTransport,
       ServerLogger, 'integration-server', Crypto, ServerTransport,
@@ -581,10 +619,13 @@ begin
       ClientSession.SupplyTemporaryPassword(WRONG_TEMPORARY_PASSWORD)
     else
       ClientSession.SupplyTemporaryPassword(CORRECT_TEMPORARY_PASSWORD);
-    if AExpectAuthenticationRejection then
+    if AExpectAuthenticationRejection or AExpectChannelBindingRejection then
     begin
       ClientObserver.WaitFailed('client');
-      WriteLn('Wrong OPAQUE temporary password rejected: OK');
+      if AExpectChannelBindingRejection then
+        WriteLn('Correct password with mismatched TLS channel binding rejected: OK')
+      else
+        WriteLn('Wrong OPAQUE temporary password rejected: OK');
       ServerObserver.WaitIdle('server');
       if ServerSession.AuthenticationFailureCount <> 1 then
         raise Exception.Create(
@@ -820,10 +861,10 @@ begin
       if (ServerTransport.State <> tsIdle) or (ServerSession.State <> ssIdle) then
         raise Exception.Create('Late disconnect resurrected a closed session');
       CheckBusyListener;
-      ResetEvent(ServerObserver.FReadyEvent);
-      ResetEvent(ClientObserver.FReadyEvent);
-      ResetEvent(ClientObserver.FAwaitingPasswordEvent);
-      ResetEvent(ServerObserver.FConsentRequestEvent);
+      ServerObserver.FReadyEvent.ResetEvent;
+      ClientObserver.FReadyEvent.ResetEvent;
+      ClientObserver.FAwaitingPasswordEvent.ResetEvent;
+      ServerObserver.FConsentRequestEvent.ResetEvent;
       ServerSession.Listen(APort, CORRECT_TEMPORARY_PASSWORD);
       ServerObserver.ResetIdle;
       ClientSession.Connect(AHost, APort);
@@ -871,17 +912,20 @@ end;
 
 var
   Credential: IMsQuicCredentialSource;
+  {$ifdef darwin}CredentialObject: TMacFileCredential;{$endif}
   ClientLibraryName: string;
   ExpectConsentRejection: Boolean;
+  ExpectChannelBindingRejection: Boolean;
+  MismatchedCredential: TMismatchedCredential;
   ExpectAuthenticationRejection: Boolean;
   Port: Integer;
 begin
   if (ParamCount <> 4) and (ParamCount <> 5) and (ParamCount <> 6) then
   begin
     WriteLn(StdErr, 'Usage: MsQuicSessionIntegrationTests <library> ' +
-      '<certificate-sha1> <port> <host> ' +
+      '<certificate-sha1 (Windows) or PEM path with .key companion (macOS)> <port> <host> ' +
       '[--expect-auth-rejection|--expect-consent-rejection|' +
-      '--client-library <library>]');
+      '--expect-binding-rejection|--client-library <library>]');
     Halt(2);
   end;
   try
@@ -890,10 +934,12 @@ begin
       raise EConvertError.Create('Port must be between 1 and 65535');
     ExpectAuthenticationRejection := (ParamCount = 5) and
       SameText(ParamStr(5), '--expect-auth-rejection');
+    ExpectChannelBindingRejection := (ParamCount = 5) and
+      SameText(ParamStr(5), '--expect-binding-rejection');
     ExpectConsentRejection := (ParamCount = 5) and
       SameText(ParamStr(5), '--expect-consent-rejection');
     if (ParamCount = 5) and not (ExpectAuthenticationRejection or
-      ExpectConsentRejection) then
+      ExpectConsentRejection or ExpectChannelBindingRejection) then
       raise EConvertError.Create('Unknown test option: ' + ParamStr(5));
     if (ParamCount = 6) and not SameText(ParamStr(5),
       '--client-library') then
@@ -901,17 +947,33 @@ begin
     { The OpenSSL backend needs an exportable credential, so it is built from
       the installation's key identity; the Schannel run is given the hash of a
       certificate the harness already selected. }
+    {$ifdef windows}
     if Pos('openssl', LowerCase(ParamStr(1))) > 0 then
       Credential := EnsureWindowsDeviceCredential(ParamStr(2), True)
     else
       Credential := CreateWindowsDeviceCredentialFromHash(ParamStr(2), False);
+    {$else}
+    CredentialObject := TMacFileCredential.Create(ParamStr(2), ParamStr(2) + '.key');
+    Credential := CredentialObject;
+    {$endif}
     if ParamCount = 6 then
       ClientLibraryName := ParamStr(6)
     else
       ClientLibraryName := ParamStr(1);
+    MismatchedCredential := nil;
+    if ExpectChannelBindingRejection then
+    begin
+      MismatchedCredential := TMismatchedCredential.Create(Credential);
+      Credential := MismatchedCredential;
+    end;
+    try
     Run(ParamStr(1), ClientLibraryName, Credential, ParamStr(4), Port,
       ExpectAuthenticationRejection,
-      ExpectConsentRejection);
+      ExpectConsentRejection, ExpectChannelBindingRejection);
+    finally
+      MismatchedCredential.Free;
+      {$ifdef darwin}CredentialObject.Free;{$endif}
+    end;
     WriteLn('LetsAssist MsQuic session integration tests: OK');
   except
     on E: Exception do

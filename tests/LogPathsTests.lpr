@@ -27,6 +27,10 @@ var
   Logs: string;
 begin
   Data := LetsAssistDataDirectory;
+  {$ifdef darwin}
+  Check(Data = IncludeTrailingPathDelimiter(GetUserDir) +
+    'Library/Application Support/LetsAssist/', 'macOS application data path is incorrect');
+  {$endif}
   Logs := LetsAssistLogDirectory;
   Check(Data <> '', 'The data directory has no path');
   Check(Data[Length(Data)] = DirectorySeparator,

@@ -1,0 +1,112 @@
+unit MacControlMetrics;
+{$mode objfpc}{$H+}{$modeswitch objectivec1}
+interface
+uses Classes, StdCtrls, ExtCtrls;
+procedure ApplyMacEntryMetrics(Entry:TComboBox;Field:TPanel);
+function DisplayMacIdentity(const Value:string):string;
+procedure ClearMacEditBackground(Edit:TEdit);
+procedure HideMacTextFocusRings(Root:TComponent);
+implementation
+uses CocoaAll, CocoaUtils, Controls, Graphics;
+type
+  TPlainComboCell=objcclass(NSComboBoxCell)
+    procedure drawWithFrame_inView(R:NSRect;View:NSView);override;
+  end;
+procedure RestoreNativeComboEditor(Combo:NSComboBox);
+var Editor:NSText;Clip:NSView;B:NSRect;
+begin
+  Editor:=Combo.currentEditor;
+  if not Assigned(Editor) then Exit;
+  Clip:=Editor.superview;
+  if not Assigned(Clip) or not Clip.isKindOfClass(NSClipView) then Exit;
+  if Clip.frame.size.height>=Editor.frame.size.height-0.5 then Exit;
+  { Closing the native dropdown resets its clip view to the stock 18-point
+    title height, although the editor still has the full font line height.
+    Restore the editing viewport after AppKit finishes the selection. }
+  B:=Combo.convertRect_fromView(Clip.frame,Clip.superview);
+  B.size.height:=Editor.frame.size.height;
+  B.origin.y:=(Combo.bounds.size.height-B.size.height)/2;
+  B:=Clip.superview.convertRect_fromView(B,Combo);
+  Clip.setFrame(B);
+  B:=Editor.frame;B.origin.y:=0;Editor.setFrame(B);
+  B:=Clip.bounds;B.origin.y:=0;Clip.setBoundsOrigin(B.origin);
+end;
+procedure ClearMacEditBackground(Edit:TEdit);
+begin
+  if Edit.HandleAllocated then begin
+    NSTextField(Edit.Handle).setDrawsBackground(False);
+    NSView(Edit.Handle).setFocusRingType(NSFocusRingTypeNone);
+  end;
+end;
+procedure HideMacTextFocusRings(Root:TComponent);
+var I:Integer; C:TComponent;
+begin
+  for I:=0 to Root.ComponentCount-1 do begin
+    C:=Root.Components[I];
+    if (C is TCustomEdit) and (C is TWinControl) then begin
+      TWinControl(C).HandleNeeded;
+      NSView(TWinControl(C).Handle).setFocusRingType(NSFocusRingTypeNone);
+    end else if (C is TComboBox) and TComboBox(C).HandleAllocated then
+      NSView(TComboBox(C).Handle).setFocusRingType(NSFocusRingTypeNone);
+  end;
+end;
+procedure TPlainComboCell.drawWithFrame_inView(R:NSRect;View:NSView);
+var Arrow:NSBezierPath;X,Y:Double;
+begin
+  { The LFM panel supplies the only border. Keep the native editable text and
+    dropdown interior, without NSComboBoxCell's additional rounded bezel. }
+  if View.isKindOfClass(NSComboBox) then RestoreNativeComboEditor(NSComboBox(View));
+  drawInteriorWithFrame_inView(R,View);
+  { Only the dropdown indicator is painted here; native NSComboBox still
+    owns editing, hit testing, list presentation and selection. }
+  if isEnabled then NSColor.controlTextColor.setStroke else NSColor.disabledControlTextColor.setStroke;
+  X:=R.origin.x+R.size.width-12;Y:=R.origin.y+R.size.height/2;
+  Arrow:=NSBezierPath.bezierPath;
+  Arrow.moveToPoint(NSMakePoint(X-3,Y-1));
+  Arrow.lineToPoint(NSMakePoint(X,Y+2));
+  Arrow.lineToPoint(NSMakePoint(X+3,Y-1));
+  Arrow.setLineWidth(1.5);Arrow.stroke;
+end;
+function DisplayMacIdentity(const Value:string):string;
+var I:Integer;
+begin
+  Result:='';
+  for I:=1 to Length(Value) do begin
+    if (I>1) and ((I-1) mod 3=0) then Result:=Result+' ';
+    Result:=Result+Value[I];
+  end;
+end;
+procedure ApplyMacEntryMetrics(Entry:TComboBox;Field:TPanel);
+var Combo:NSComboBox;Fill:NSColor;Old:NSComboBoxCell;Cell:TPlainComboCell;
+begin
+  if Entry.HandleAllocated then begin
+    Combo:=NSComboBox(Entry.Handle);
+    if not Combo.cell.isKindOfClass(TPlainComboCell) then begin
+      Old:=NSComboBoxCell(Combo.cell);
+      Cell:=TPlainComboCell.alloc.initTextCell(Old.stringValue);
+      Cell.setFont(Old.font);Cell.setEditable(Old.isEditable);
+      Cell.setSelectable(Old.isSelectable);Cell.setEnabled(Old.isEnabled);
+      Cell.setPlaceholderString(Old.placeholderString);
+      Cell.setTarget(Old.target);Cell.setAction(Old.action);
+      Cell.setUsesDataSource(True);Cell.setDataSource(Old.dataSource);
+      Cell.setScrollable(True);Cell.setWraps(False);Cell.setUsesSingleLineMode(True);
+      Combo.setCell(Cell);Cell.release;
+    end;
+    Fill:=NSColor.controlBackgroundColor.colorUsingColorSpaceName(NSCalibratedRGBColorSpace);
+    if Assigned(Fill) then Field.Color:=RGBToColor(Round(Fill.redComponent*255),
+      Round(Fill.greenComponent*255),Round(Fill.blueComponent*255));
+    { Rounded Cocoa combo bezels keep a fixed visual height. The LFM panel
+      supplies the full-height background while retaining the native editor,
+      dropdown, accessibility and backing-scale handling. }
+    Combo.setAlignment(TCocoaTypeUtil.toAlignment(taCenter));
+    if Assigned(Combo.currentEditor) then Combo.currentEditor.setAlignment(TCocoaTypeUtil.toAlignment(taCenter));
+    Combo.setDrawsBackground(False);
+    Combo.setFocusRingType(NSFocusRingTypeNone);
+    Combo.setBezeled(False);
+    Combo.setBordered(False);
+    { Bounds and vertical placement belong to LCL: direct NSView frame
+      coordinates use the parent's Cocoa orientation and must not be mixed
+      with the top-down coordinates stored in the form resource. }
+  end;
+end;
+end.

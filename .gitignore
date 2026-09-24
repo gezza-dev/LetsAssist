@@ -3,6 +3,10 @@
 *.compiled
 *.dbg
 *.exe
+*.dll
+*.dylib
+*.so
+*.app/
 *.log
 *.o
 *.obj
@@ -33,6 +37,11 @@ target/
 *.secret
 .env
 .env.*
+settings.json
+Settings.json
+identity-v1.txt
+identity-v2.txt
+netbird-v1.txt
 
 # Editors and operating systems
 .idea/

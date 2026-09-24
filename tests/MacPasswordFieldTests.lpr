@@ -1,0 +1,160 @@
+program MacPasswordFieldTests;
+{$mode objfpc}{$H+}{$modeswitch objectivec1}
+uses cthreads, Interfaces, Forms, Controls, SysUtils, Graphics, CocoaAll, MacMainForm, ShellMetrics, MacControlMetrics;
+type TTestForm=class(TLetsAssistMacForm)
+  public Clicks:Integer;
+    procedure ObserveClick(Sender:TObject);
+  protected procedure DoCreate; override;
+end;
+procedure TTestForm.ObserveClick(Sender:TObject);
+begin Inc(Clicks);end;
+procedure TTestForm.DoCreate;
+begin { Load the real LFM without network, Keychain or session side effects. } end;
+procedure Check(Value:Boolean; const Detail:string);
+begin if not Value then raise Exception.Create(Detail); end;
+var F:TTestForm; Native:NSTextField; Editor:NSText; Combo:NSComboBox; R:NSRect; I,TitleFontHeight:Integer; Bitmap:TBitmap; Png:TPortableNetworkGraphic;
+begin
+  try
+    Application.Initialize;
+    F:=TTestForm.Create(nil);
+    try
+      F.ElevationBanner.Visible:=False;F.HeaderArea.Height:=F.HeaderPanel.Height;
+      F.Show; Application.ProcessMessages;
+      Check(not F.GrayscaleFontsCheck.Visible and not F.GrayscaleFontsLabel.Visible and
+        not F.GrayscaleFontsNote.Visible,'Windows font smoothing setting must be hidden on Mac');
+      F.RemoteCombo.Items.Add('111 222 333 444');
+      F.RemoteCombo.Items.Add('555 666 777 888');
+      Check(NSComboBox(F.RemoteCombo.Handle).numberOfItems=2,'Native dropdown datasource');
+      NSComboBox(F.RemoteCombo.Handle).selectItemAtIndex(1);
+      Check(F.RemoteCombo.Text='555 666 777 888','Native dropdown selection');
+      Combo:=NSComboBox(F.RemoteCombo.Handle);
+      F.RemoteCombo.SetFocus;Combo.selectText(nil);Application.ProcessMessages;
+      Check(Assigned(Combo.currentEditor),'Selected history entry must keep its editor');
+      { Reproduce AppKit's dropdown close: a stock title-height clip viewport
+        around the larger single-line field editor. }
+      R:=Combo.currentEditor.superview.frame;
+      R.size.height:=Combo.cell.titleRectForBounds(Combo.bounds).size.height;
+      Combo.currentEditor.superview.setFrame(R);
+      Combo.setNeedsDisplay;Combo.display;Application.ProcessMessages;
+      NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.1));
+      Bitmap:=F.GetFormImage;Png:=TPortableNetworkGraphic.Create;try Png.Assign(Bitmap);Png.SaveToFile('artifacts/macos-arm64/combo-selection.png');finally Png.Free;Bitmap.Free;end;
+      Check(Combo.currentEditor.superview.frame.size.height>=
+        Combo.currentEditor.frame.size.height-0.5,'History selection must not clip the text');
+      Check(F.RemoteCombo.Text='555 666 777 888','Layout correction must preserve selected history');
+      F.RemoteCombo.Items.Clear;F.RemoteCombo.Text:='';
+      Check(DisplayMacIdentity('012345678901')='012 345 678 901','Identity grouping');
+      Check(Abs(F.LocalIdEdit.Top*2+F.LocalIdEdit.Height-F.IdField.ClientHeight)<=1,'ID vertical centering');
+      Check(Abs(F.LocalPasswordEdit.Top*2+F.LocalPasswordEdit.Height-F.LocalPasswordField.ClientHeight)<=1,'Password vertical centering');
+      Check((F.ClientWidth=SHELL_WIDTH) and (F.ClientHeight=SHELL_HEIGHT),'Windows shell dimensions at 96 DPI: '+IntToStr(F.ClientWidth)+'x'+IntToStr(F.ClientHeight)+' @'+IntToStr(F.PixelsPerInch));
+      Check((F.HeaderPanel.Height=HEADER_HEIGHT) and (F.StatusPanel.Height=STATUS_HEIGHT),'Windows header/status dimensions');
+      Check((F.ConnectButton.Width=298) and (F.ConnectButton.Height=SHELL_ENTRY_HEIGHT),'Windows Connect dimensions');
+      Check((F.RemoteField.Width=F.IdField.Width) and (F.RemoteField.Height=F.IdField.Height),'Remote field visible bounds');
+      F.ConnectButton.OnClick:=@F.ObserveClick;
+      NSButton(F.ConnectButton.Handle).performClick(nil);
+      Check(F.Clicks=1,'Native Connect action was lost while styling');
+      Check(Round(NSView(F.ConnectButton.Handle).frame.size.height)=40,'Connect native height');
+      Check(NSButton(F.ConnectButton.Handle).bezelStyle=NSRegularSquareBezelStyle,'Connect must support the full designed height');
+      Check(not NSComboBox(F.RemoteCombo.Handle).isBordered and not NSComboBox(F.RemoteCombo.Handle).isBezeled,'Remote ID uses the full-height LFM container');
+      Check(NSView(F.RemoteCombo.Handle).focusRingType=NSFocusRingTypeNone,'Remote ID focus ring');
+      Check(NSView(F.CredentialEdit.Handle).focusRingType=NSFocusRingTypeNone,'Credential focus ring');
+      Check(NSView(F.ProxyPassword.Handle).focusRingType=NSFocusRingTypeNone,'Proxy password focus ring');
+      Check(Abs(F.RemoteCombo.Top*2+F.RemoteCombo.Height-F.RemoteField.ClientHeight)<=1,'Remote ID editor vertical centering');
+      Check((F.RemoteField.Width=298) and (F.RemoteField.Height=SHELL_ENTRY_HEIGHT),'Windows remote entry dimensions');
+      TitleFontHeight:=F.ReceiveTitle.Font.Height;
+      F.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,F.Width,F.Width*2);
+      Application.ProcessMessages;
+      Check(F.ClientWidth=SHELL_WIDTH*2,'Shell logical DPI scaling');
+      F.AutoAdjustLayout(lapAutoAdjustForDPI,192,96,F.Width,F.Width div 2);
+      Application.ProcessMessages;
+      Check(F.ClientWidth=SHELL_WIDTH,'Shell DPI round trip');
+      Check((F.ConnectButton.Width=298) and (F.ConnectButton.Height=40),'Control DPI round trip '+IntToStr(F.ConnectButton.Width)+'x'+IntToStr(F.ConnectButton.Height));
+      Check(F.ReceiveTitle.Font.Height=TitleFontHeight,'Title font DPI round trip '+IntToStr(F.ReceiveTitle.Font.Height));
+      Check(not Assigned(F.PasswordPrompt),'Password dialog must not open at startup');
+      Check(F.HomePanel.Visible and not F.SettingsPanel.Visible,'Original Home page');
+      Check(F.RemoteCombo.TextHint='Remote ID or address','Original Remote ID hint');
+      Check(F.CopyDetailsLabel.Caption='Copy ID and password','Original copy label');
+      Check(F.SettingsMenu.Items.Count=5,'All original settings pages');
+      Check(F.FindComponent('StopButton')=nil,'No added disconnect button');
+      Check(F.FindComponent('ListenButton')=nil,'No added diagnostic listener');
+      Check(F.FindComponent('Availability')=nil,'No added platform explanation');
+      Check(F.FindComponent('SessionLabel')=nil,'No duplicate status line');
+      Check(F.FindComponent('RemoteIdLabel')=nil,'No added remote label');
+      F.ShowPasswordEntry;
+      Check(F.HomePanel.Visible and not F.SettingsPanel.Visible,'Password must return to home');
+      Check(Assigned(F.PasswordPrompt) and F.PasswordPrompt.Visible,'Separate password dialog');
+      Check((F.PasswordPrompt.ClientWidth=460) and (F.PasswordPrompt.ClientHeight=250),'Windows password dialog dimensions');
+      Check((F.PasswordPrompt.FPasswordField.Width=298) and (F.PasswordPrompt.FPasswordField.Height=40),'Windows password field dimensions');
+      Check((F.PasswordPrompt.FCancelButton.Width=130) and
+        (F.PasswordPrompt.FCancelButton.Height=34) and
+        (F.PasswordPrompt.FConfirmButton.Width=130) and
+        (F.PasswordPrompt.FConfirmButton.Height=34),'Password buttons must match Windows logical dimensions');
+      Check((Round(NSView(F.PasswordPrompt.FCancelButton.Handle).frame.size.width)=130) and
+        (Round(NSView(F.PasswordPrompt.FCancelButton.Handle).frame.size.height)=34) and
+        (Round(NSView(F.PasswordPrompt.FConfirmButton.Handle).frame.size.width)=130) and
+        (Round(NSView(F.PasswordPrompt.FConfirmButton.Handle).frame.size.height)=34),
+        'Native Cocoa buttons must use full designed bounds');
+      Check(F.PasswordPrompt.FCancelButton.Left>=F.PasswordPrompt.FPasswordField.Left,
+        'Cancel must stay inside the password field left margin');
+      Check(F.PasswordPrompt.FConfirmButton.Left+F.PasswordPrompt.FConfirmButton.Width=
+        F.PasswordPrompt.FPasswordField.Left+F.PasswordPrompt.FPasswordField.Width,
+        'Connect must align with the password field right margin');
+      Check(NSView(F.PasswordPrompt.FPasswordEdit.Handle).focusRingType=NSFocusRingTypeNone,
+        'Password field focus ring');
+      Check(F.PasswordPrompt.FPasswordEdit.PasswordChar<>#0,'Password must remain masked');
+      Check(not F.PasswordPrompt.FConfirmButton.Enabled,'Empty password must not be submitted');
+      for I:=1 to 3 do begin
+        F.RemoteCombo.Enabled:=True;
+        F.RemoteCombo.SetFocus;
+        F.PasswordPrompt.FPasswordEdit.Enabled:=True;
+        F.PasswordPrompt.FPasswordEdit.SetFocus;
+        F.RemoteCombo.Enabled:=False;
+        Application.ProcessMessages;
+        Native:=NSTextField(F.PasswordPrompt.FPasswordEdit.Handle);
+        Check(Native.isKindOfClass(NSSecureTextField),'Expected native secure field');
+        Check(Native.isEnabled and Native.isEditable,'Native password field is not editable');
+        Editor:=Native.currentEditor;
+        Check(Assigned(Editor),'Password did not acquire its native editor');
+        Check(Editor.isEditable,'Native password editor is read-only');
+        F.PasswordPrompt.FPasswordEdit.Enabled:=False;
+        Application.ProcessMessages;
+      end;
+      F.PasswordPrompt.FPasswordEdit.Enabled:=True;
+      F.PasswordPrompt.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,460,920);
+      Check(F.PasswordPrompt.ClientWidth=920,'Password dialog DPI scaling');
+      Check((F.PasswordPrompt.FCancelButton.Width=260) and
+        (F.PasswordPrompt.FConfirmButton.Height=68),'Password buttons high DPI scaling');
+      Check(F.PasswordPrompt.FCancelButton.Left>=F.PasswordPrompt.FPasswordField.Left,
+        'High DPI Cancel must stay inside the password field left margin');
+      Check(F.PasswordPrompt.FConfirmButton.Left+F.PasswordPrompt.FConfirmButton.Width=
+        F.PasswordPrompt.FPasswordField.Left+F.PasswordPrompt.FPasswordField.Width,
+        'High DPI Connect must align with the password field right margin');
+      F.PasswordPrompt.AutoAdjustLayout(lapAutoAdjustForDPI,192,96,920,460);
+      Check(F.PasswordPrompt.ClientWidth=460,'Password dialog DPI round trip');
+      F.PasswordPrompt.FPasswordEdit.SetFocus;
+      Application.ProcessMessages;
+      Check(Assigned(NSTextField(F.PasswordPrompt.FPasswordEdit.Handle).currentEditor),
+        'Password focus lost after DPI adjustment');
+      Bitmap:=F.PasswordPrompt.GetFormImage;Png:=TPortableNetworkGraphic.Create;
+      try Png.Assign(Bitmap);Png.SaveToFile('artifacts/macos-arm64/password-dialog.png');
+      finally Png.Free;Bitmap.Free;end;
+      Check(Abs(F.PasswordPrompt.FPasswordEdit.Top*2+F.PasswordPrompt.FPasswordEdit.Height-F.PasswordPrompt.FPasswordField.ClientHeight)<=1,'Dialog password vertical centering');
+      F.PasswordPrompt.FPasswordEdit.Text:='123';
+      Check(not F.PasswordPrompt.FConfirmButton.Enabled,'Incomplete password must not enable Connect');
+      F.PasswordPrompt.FPasswordEdit.Text:='!!!!!!!!';
+      Check(not F.PasswordPrompt.FConfirmButton.Enabled,'Invalid alphabet must not enable Connect');
+      F.PasswordPrompt.FPasswordEdit.Text:='abc23456';
+      Check(F.PasswordPrompt.FConfirmButton.Enabled,'Valid password must enable Connect');
+      NSButton(F.PasswordPrompt.FConfirmButton.Handle).performClick(nil);
+      Application.ProcessMessages;
+      Check(F.PasswordPrompt.ModalResult=mrOK,'Native Connect must preserve accepted password result');
+      Check(F.PasswordPrompt.Password='abc23456','Accepted password lost before submission');
+      F.PasswordPrompt.ModalResult:=mrNone;
+      NSButton(F.PasswordPrompt.FCancelButton.Handle).performClick(nil);
+      Check(F.PasswordPrompt.ModalResult=mrCancel,'Cancel must cancel the attempt');
+      F.PasswordPrompt.ModalResult:=mrNone;
+      F.PasswordPrompt.Close;
+      Check((F.PasswordPrompt.ModalResult=mrCancel) and (F.PasswordPrompt.Password=''),'Closing must cancel and clear secret');
+      WriteLn('PASS: original shared MainForm resource and controls, password dialog confirm/cancel/close, DPI and native secure password focus');
+    finally F.Free; end;
+  except on E:Exception do begin WriteLn(StdErr,E.Message); Halt(1); end; end;
+end.

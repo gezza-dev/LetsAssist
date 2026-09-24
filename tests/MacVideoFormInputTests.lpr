@@ -1,0 +1,227 @@
+program MacVideoFormInputTests;
+{$mode objfpc}{$H+}{$codepage utf8}{$modeswitch objectivec1}
+uses cthreads,Buttons,CocoaAll,CocoaGDIObjects,CocoaWSForms,GuiViewerGeometry,GuiStatusLed,ExtCtrls,Graphics,LetsAssistStrings, Classes, Interfaces, Forms, Controls, LCLType, LMessages, SysUtils, Types,
+  MacVideoForm, LetsAssistVideoDecoderIntf, LetsAssistRemoteInputIntf;
+type TSpeedButtonProbe=class(TSpeedButton)
+  public procedure EnterForTest;procedure LeaveForTest;
+end;
+procedure TSpeedButtonProbe.EnterForTest;
+begin MouseEnter;end;
+procedure TSpeedButtonProbe.LeaveForTest;
+begin MouseLeave;end;
+type TProbe=class
+  Events: array of TRemoteInputEvent;
+  Disconnected:Boolean;
+  procedure Disconnect(Sender:TObject);
+  procedure Receive(const E: TRemoteInputEvent);
+  procedure ClosePreview(Sender:TObject);
+end;
+procedure TProbe.Disconnect(Sender:TObject);
+begin Disconnected:=True;end;
+procedure TProbe.ClosePreview(Sender:TObject);
+begin Application.Terminate;end;
+procedure TProbe.Receive(const E: TRemoteInputEvent);
+begin SetLength(Events,Length(Events)+1); Events[High(Events)]:=E; end;
+procedure Check(Value: Boolean; const Detail: string);
+begin if not Value then raise Exception.Create(Detail); end;
+procedure TestWorkAreas;
+const Widths:array[0..4] of Integer=(800,2560,1080,2160,3840);
+  Heights:array[0..4] of Integer=(560,1300,1840,3680,2080);
+  DPIs:array[0..3] of Integer=(96,120,144,192);
+var I,J,K,VW,VH,CY:Integer;Work,R:TRect;
+begin
+  for I:=0 to High(Widths) do for J:=0 to High(DPIs) do
+    for K:=0 to 1 do begin
+      Work:=Rect(-Widths[I],-200,0,Heights[I]-200);
+      if K=0 then begin VW:=3840;VH:=2160;end
+      else begin VW:=1080;VH:=1920;end;
+      CY:=30*DPIs[J] div 96+28;
+      R:=InitialViewerBounds(Work,0,CY,VW,VH);
+      Check(R.Width<=Work.Width-2*(Work.Width div 20),'90 percent width cap');
+      Check(R.Height<=Work.Height-2*(Work.Height div 10),'80 percent height cap');
+      Check(Abs(R.Width*Double(VH)/VW-(R.Height-CY))<=1,'Portrait/landscape aspect');
+      Check((Abs(R.Left+R.Right-Work.Left-Work.Right)<=1) and
+        (Abs(R.Top+R.Bottom-Work.Top-Work.Bottom)<=1),'Monitor centering');
+    end;
+end;
+procedure TestLeds;
+var Box:TPaintBox;Painter:TSmoothStatusLed;
+begin
+  Box:=TPaintBox.Create(nil);Painter:=TSmoothStatusLed.CreateBound(nil,Box);
+  try
+    UpdateConnectionLed(Box,Painter,True,StrLanPeerReady,StrLanPeerUnavailable);
+    Check((Painter.Color=TColor($63BD48)) and (Box.Hint=StrLanPeerReady),'Available LED');
+    UpdateConnectionLed(Box,Painter,False,StrLanPeerReady,StrLanPeerUnavailable);
+    Check((Painter.Color=TColor($4757D9)) and (Box.Hint=StrLanPeerUnavailable),'Lost peer LED');
+  finally Painter.Free;Box.Free;end;
+end;
+procedure CheckToolbarHover(Viewer:TMacRemoteVideoForm);
+var Shot:TBitmap;PNG:TPortableNetworkGraphic;X,Y:Integer;
+begin
+  X:=Viewer.PanelVideo.Left+Viewer.CollapseTabPanel.Left+3;
+  Y:=Viewer.PanelVideo.Top+Viewer.CollapseTabPanel.Top+3;
+  TSpeedButtonProbe(Viewer.CollapseButton).EnterForTest;
+  Viewer.CollapseButton.Repaint;Application.ProcessMessages;
+  NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.1));
+  Shot:=Viewer.GetFormImage;
+  try
+    PNG:=TPortableNetworkGraphic.Create;try PNG.Assign(Shot);PNG.SaveToFile('artifacts/macos-arm64/toolbar-hover.png');finally PNG.Free;end;
+    { Cocoa's color conversion can round an 8-bit channel by one. }
+    Check((Abs(Red(Shot.Canvas.Pixels[X,Y])-$DA)<=1) and
+      (Abs(Green(Shot.Canvas.Pixels[X,Y])-$E6)<=1) and
+      (Abs(Blue(Shot.Canvas.Pixels[X,Y])-$F0)<=1),
+    'Collapse tab must use the light toolbar hover color');
+  finally Shot.Free;end;
+  TSpeedButtonProbe(Viewer.CollapseButton).LeaveForTest;
+  Viewer.CollapseButton.Repaint;Application.ProcessMessages;
+  NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.1));
+  Shot:=Viewer.GetFormImage;
+  try Check(ColorToRGB(Shot.Canvas.Pixels[X,Y])=ColorToRGB(clWhite),
+    'Collapse tab must restore the toolbar background');
+  finally Shot.Free;end;
+end;
+var Viewer: TMacRemoteVideoForm; Probe: TProbe; Frame: TDecodedVideoFrame;
+    Normal,Work:TRect;Outer:NSRect; BaseHeight,X,Y,P:Integer;Native:TCocoaBitmap;
+    R: TRect; WheelMessage: TLMMouseEvent; Key: Word; TextKey: TUTF8Char; Count: Integer;
+begin
+  try
+    Application.Initialize;TestWorkAreas;TestLeds;
+    Probe:=TProbe.Create; Viewer:=TMacRemoteVideoForm.Create(nil);
+    try
+      Viewer.Input.OnInput:=@Probe.Receive;
+      Viewer.Show; Application.ProcessMessages;
+      Check((Viewer.ClientWidth=960) and (Viewer.ClientHeight=570),'Windows viewer client dimensions');
+      Check(Viewer.ViewerStatusPanel.Height=30,'Windows status bar height');
+      Check(Viewer.ControlToolbar.ButtonHeight=42,'Windows toolbar button height');
+      Check(not Viewer.ToolbarPanel.Visible,'ToolbarPanel should initially be collapsed as on Windows');
+      Viewer.CollapseButtonClick(nil);
+      Check(Viewer.ToolbarPanel.Visible and (Viewer.CollapseTabPanel.Top=Viewer.ToolbarPanel.Height),'ToolbarPanel expansion');
+      CheckToolbarHover(Viewer);
+      Normal:=Viewer.BoundsRect;
+      Viewer.ButtonFullScreenClick(nil);Application.ProcessMessages;
+      Check(Viewer.BorderStyle=bsNone,'Full screen border');
+      Check(EqualRect(Viewer.BoundsRect,Viewer.Monitor.WorkareaRect),'Full screen must fit menu/Dock work area');
+      Viewer.ButtonFullScreenClick(nil);Application.ProcessMessages;
+      Check((Viewer.BorderStyle=bsSizeable) and EqualRect(Viewer.BoundsRect,Normal),'Full screen restore');
+      BaseHeight:=Viewer.ControlToolbar.ButtonHeight;
+      Viewer.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,Viewer.Width,Viewer.Width*2);
+      Viewer.FormResize(nil);Application.ProcessMessages;
+      Check(Viewer.ControlToolbar.ButtonHeight=BaseHeight*2,'Logical DPI scaling');
+      Viewer.AutoAdjustLayout(lapAutoAdjustForDPI,192,96,Viewer.Width,Viewer.Width div 2);
+      Viewer.FormResize(nil);Application.ProcessMessages;
+      Check(Viewer.ControlToolbar.ButtonHeight=BaseHeight,'Logical DPI round trip');
+      Viewer.CollapseButtonClick(nil);
+      Frame:=Default(TDecodedVideoFrame); Frame.Width:=640; Frame.Height:=360; Frame.Stride:=2560;
+      Frame.PixelFormat:=vpfBgra32; SetLength(Frame.Pixels,640*360*4);
+      for Y:=0 to 359 do for X:=0 to 639 do begin
+        P:=(Y*640+X)*4;
+        Frame.Pixels[P]:=X mod 256;Frame.Pixels[P+1]:=Y mod 256;
+        Frame.Pixels[P+2]:=(X+Y) mod 256;Frame.Pixels[P+3]:=255;
+      end;
+      Viewer.DisplayFrame(Frame);
+      Application.ProcessMessages;
+      Work:=Viewer.Monitor.WorkareaRect;
+      Outer:=TCocoaWSCustomForm.GetWindowFromHandle(Viewer).frame;
+      Check(Abs(2*Outer.origin.x+Outer.size.width-Work.Left-Work.Right)<=1,'Native horizontal center');
+      Check(Abs(2*(NSScreen(NSScreen.screens.objectAtIndex(0)).frame.size.height-Outer.origin.y-Outer.size.height)+Outer.size.height-Work.Top-Work.Bottom)<=1,'Native vertical center');
+      Check(Outer.size.width<=Work.Width*0.9+1,'Native window width cap');
+      Check(Outer.size.height<=Work.Height*0.8+1,'Native title/status included in height cap');
+      Check(Abs(Viewer.PanelVideo.Width*Double(Frame.Height)/Frame.Width-Viewer.PanelVideo.Height)<=1,'Actual video panel aspect');
+      Check(Viewer.LabelSessionState.Caption=StrViewerActive,'Video status still waiting');
+      WriteLn('Native initial size: ',Outer.size.width:0:0,'x',Outer.size.height:0:0,
+        ' work area ',Work.Width,'x',Work.Height);
+      Normal:=Viewer.BoundsRect;
+      Viewer.DisplayFrame(Frame);
+      Check(EqualRect(Normal,Viewer.BoundsRect),'Second frame resized viewer');
+      Viewer.SetBounds(Viewer.Left+17,Viewer.Top+9,800,650);Normal:=Viewer.BoundsRect;
+      Viewer.DisplayFrame(Frame);
+      Check(EqualRect(Normal,Viewer.BoundsRect),'Frame undid manual resize');
+      Key:=VK_F11;Viewer.FormKeyDown(nil,Key,[]);Application.ProcessMessages;
+      Check((Key=0) and EqualRect(Viewer.BoundsRect,Viewer.Monitor.WorkareaRect),'F11 full screen');
+      Viewer.DisplayFrame(Frame);
+      Key:=VK_ESCAPE;Viewer.FormKeyDown(nil,Key,[]);Application.ProcessMessages;
+      Check((Key=0) and EqualRect(Viewer.BoundsRect,Normal),'Escape restores manual bounds');
+      Key:=VK_ESCAPE;Viewer.FormKeyUp(nil,Key,[]);Check(Key=0,'Consumed Escape keyup');
+      Viewer.ClearVideo;Check(Viewer.LabelSessionState.Caption=StrViewerNoVideo,'New session waiting status');
+      Viewer.DisplayFrame(Frame);Check(not EqualRect(Viewer.BoundsRect,Normal),'New session initial fit not reset');
+      Native:=TCocoaBitmap(Viewer.ImageRemoteVideo.Picture.Bitmap.Handle);
+      Check(Native.BitsPerSample=8,'Native bitmap must preserve 8-bit channels');
+      Check(Native.ImageRep.colorSpace.isEqual(NSColorSpace.sRGBColorSpace),'Desktop bitmap must be tagged sRGB');
+      { Cocoa stores the submitted BGRA data as RGBA. Test every level, not
+        only a few saturated colors which conceal quantization. }
+      for Y:=0 to 359 do for X:=0 to 639 do begin
+        P:=Y*Native.BytesPerRow+X*4;
+        Check((PByte(Native.Data)[P]=(X+Y) mod 256) and
+          (PByte(Native.Data)[P+1]=Y mod 256) and
+          (PByte(Native.Data)[P+2]=X mod 256) and
+          (PByte(Native.Data)[P+3]=255),'Native RGB color precision');
+      end;
+      R:=Viewer.ImageRemoteVideo.DestRect;
+      Viewer.SetControlState(False);
+      Viewer.ImageRemoteVideoMouseDown(Viewer.ImageRemoteVideo,mbLeft,[],R.Left+100,R.Top+100);
+      Check(Length(Probe.Events)=0,'GUI capture before grant');
+      Viewer.SetControlState(True);
+      if Viewer.Active then Check(Viewer.Input.Captured,'Initial remote input did not activate automatically');
+      Viewer.ImageRemoteVideoMouseDown(Viewer.ImageRemoteVideo,mbLeft,[],R.Left+100,R.Top+100);
+      Check(Viewer.Input.Captured,'GUI click failed to focus/capture');
+      Viewer.ImageRemoteVideoMouseUp(Viewer.ImageRemoteVideo,mbLeft,[],-10,-10);
+      Check((Probe.Events[High(Probe.Events)].Kind=riekPointerButton) and
+        (Probe.Events[High(Probe.Events)].Action=riaRelease),'GUI release outside image missing');
+      Key:=VK_A; Viewer.FormKeyDown(Viewer,Key,[]);
+      TextKey:='à'; Viewer.FormUTF8KeyPress(Viewer,TextKey);
+      Check((TextKey='') and (Probe.Events[High(Probe.Events)].CodePoint=$E0),'GUI Unicode');
+      Key:=VK_C; Viewer.FormKeyDown(Viewer,Key,[ssCtrl]);
+      Check(Key=0,'GUI shortcut not consumed');
+      Count:=Length(Probe.Events); Viewer.FormDeactivate(Viewer);
+      Check(not Viewer.Input.Captured and (Length(Probe.Events)=Count+2),'GUI focus releases');
+      Viewer.ImageRemoteVideoMouseDown(Viewer.ImageRemoteVideo,mbLeft,[],R.Left+10,R.Top+10);
+      Viewer.ImageRemoteVideoMouseUp(Viewer.ImageRemoteVideo,mbLeft,[],R.Left+10,R.Top+10);
+      Count:=Length(Probe.Events);
+      WheelMessage:=Default(TLMMouseEvent); WheelMessage.Msg:=LM_MOUSEWHEEL;
+      WheelMessage.X:=R.Left+10; WheelMessage.Y:=R.Top+10; WheelMessage.WheelDelta:=-120;
+      Viewer.ImageRemoteVideo.Dispatch(WheelMessage);
+      Check((WheelMessage.Result<>0) and (Length(Probe.Events)=Count+2) and
+        (Probe.Events[High(Probe.Events)].WheelDelta=-120),'GUI wheel coordinates');
+      Viewer.SetControlState(False); Count:=Length(Probe.Events);
+      Viewer.FormDeactivate(Viewer); Check(Length(Probe.Events)=Count,'GUI release after revoke');
+      Viewer.Width:=700; Viewer.Height:=700; Application.ProcessMessages;
+      R:=Viewer.ImageRemoteVideo.DestRect; Check(R.Top>0,'No letterbox after resize');
+      Viewer.SetControlState(True);
+      Viewer.FormDeactivate(Viewer);
+      Viewer.ImageRemoteVideoMouseDown(Viewer.ImageRemoteVideo,mbLeft,[],5,0);
+      Check(not Viewer.Input.Captured,'GUI letterbox captured input');
+      Viewer.CollapseButtonClick(nil);Viewer.FormResize(nil);
+      Check(Viewer.ToolbarPanel.Width<=Viewer.PanelVideo.ClientWidth,'ToolbarPanel exceeds narrow viewer');
+      Check(Viewer.ToolbarPanel.Height>44,'ToolbarPanel should wrap on a narrow viewer');
+      if ParamStr(1)='--preview' then begin
+        Viewer.SetControlState(False);
+        Viewer.ClientWidth:=960;Viewer.ClientHeight:=570;
+        Viewer.OnDisconnect:=@Probe.ClosePreview;
+        Application.Run;
+      end;
+      Viewer.ClearVideo;
+      Viewer.ButtonFullScreenClick(nil);Viewer.DisplayFrame(Frame);Application.ProcessMessages;
+      Check(EqualRect(Viewer.BoundsRect,Viewer.Monitor.WorkareaRect),'First frame must not exit full screen');
+      Viewer.ButtonFullScreenClick(nil);Application.ProcessMessages;
+      Check(Viewer.Width<=Viewer.Monitor.WorkareaRect.Width*0.9+1,'First frame full screen normal restore');
+      Viewer.ClearVideo;
+      Viewer.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,Viewer.Width,Viewer.Width*2);
+      Frame.Width:=360;Frame.Height:=640;Frame.Stride:=1440;
+      Viewer.DisplayFrame(Frame);Application.ProcessMessages;
+      Outer:=TCocoaWSCustomForm.GetWindowFromHandle(Viewer).frame;
+      Check(Outer.size.height<=Viewer.Monitor.WorkareaRect.Height*0.8+1,'High DPI native height cap');
+      Check(Abs(Viewer.PanelVideo.Width*Double(Frame.Height)/Frame.Width-Viewer.PanelVideo.Height)<=1,'High DPI portrait video aspect');
+      Normal:=Viewer.BoundsRect;
+      Frame.Width:=640;Frame.Height:=360;Frame.Stride:=2560;
+      Viewer.DisplayFrame(Frame);
+      Check(EqualRect(Viewer.BoundsRect,Normal),'Stream reconfiguration undid chosen bounds');
+      Viewer.AutoAdjustLayout(lapAutoAdjustForDPI,192,96,Viewer.Width,Viewer.Width div 2);
+      Viewer.OnDisconnect:=@Probe.Disconnect;
+      Key:=VK_F12;Viewer.FormKeyDown(nil,Key,[ssCtrl,ssAlt,ssShift]);
+      Check((Key=0) and Probe.Disconnected,'Emergency stop shortcut');
+      Viewer.Hide;
+      WriteLn('PASS: 90/80 bounds, portrait monitors/video, DPI 96/120/144/192, first frame, manual resize, session reset, status and LED transitions');
+      WriteLn('PASS: Cocoa work-area fullscreen/restore, sRGB profile and full 8-bit channel precision, control gate, image capture, outside release, Unicode, shortcut, focus loss, wheel and resized letterbox');
+    finally Viewer.Free; Probe.Free; end;
+  except on E: Exception do begin WriteLn(StdErr,E.Message); Halt(1); end; end;
+end.

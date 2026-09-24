@@ -10,16 +10,37 @@ uses
 type
   EEndpointError = class(Exception);
 
+  TRemoteTargetKind = (rtkEmpty, rtkLegacyIdentity, rtkIdentity, rtkAddress);
+
   TRemoteEndpoint = record
     Host: string;
     Port: Word;
   end;
 
+{ Windows Connect classification; endpoint validation still happens only
+  after the caller has checked whether another session is running. }
+function ClassifyRemoteTarget(const AValue: string): TRemoteTargetKind;
 function NormalizeRemoteHost(const AValue: string): string;
 function ParseRemoteEndpoint(const AValue: string; ADefaultPort: Word): TRemoteEndpoint;
 function FormatRemoteEndpoint(const AHost: string; APort: Word): string;
 
 implementation
+
+function ClassifyRemoteTarget(const AValue: string): TRemoteTargetKind;
+var Value:string; Character:Char; Digits:Integer;
+begin
+  Value:=Trim(AValue);
+  if Value='' then Exit(rtkEmpty);
+  Digits:=0;
+  for Character in Value do
+    if Character in ['0'..'9'] then Inc(Digits)
+    else if Character<>' ' then Exit(rtkAddress);
+  case Digits of
+    9: Result:=rtkLegacyIdentity;
+    12: Result:=rtkIdentity;
+  else Result:=rtkAddress;
+  end;
+end;
 
 function ContainsWhitespace(const AValue: string): Boolean;
 var

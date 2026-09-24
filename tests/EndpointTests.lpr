@@ -51,6 +51,16 @@ begin
 end;
 
 begin
+  Check(ClassifyRemoteTarget('  '+#9)=rtkEmpty,'Blank target classification');
+  Check(ClassifyRemoteTarget('123456789')=rtkLegacyIdentity,'Legacy ID rejection');
+  Check(ClassifyRemoteTarget('123 456 789')=rtkLegacyIdentity,'Spaced legacy ID');
+  Check(ClassifyRemoteTarget('012 345 678 901')=rtkIdentity,'Spaced current ID');
+  Check(ClassifyRemoteTarget(' 000000000001 ')=rtkIdentity,'Leading zero ID');
+  Check(ClassifyRemoteTarget('1234567890123')=rtkAddress,'Other numeric host');
+  Check(ClassifyRemoteTarget('192.0.2.54:45820')=rtkAddress,'IPv4 endpoint');
+  Check(ClassifyRemoteTarget('[::1]:45820')=rtkAddress,'IPv6 endpoint');
+  Check(ClassifyRemoteTarget('123456789012.local')=rtkAddress,'Numeric hostname');
+  Check(ClassifyRemoteTarget('123456'+#9+'789012')=rtkAddress,'Embedded tab is not ID spacing');
   Check(NormalizeRemoteHost(' 192.168.1.10 ') = '192.168.1.10',
     'IPv4 host normalization failed');
   Check(NormalizeRemoteHost('pc-office.local') = 'pc-office.local',

@@ -1,15 +1,16 @@
 program LanIdentityTests;
 {$mode objfpc}{$H+}
-uses SysUtils,Classes,LetsAssistCrypto,LetsAssistDeviceSigner,LetsAssistRendezvousClient,
- LetsAssistPublicRendezvousCodec,LetsAssistLanIdentity,WindowsNetworkAvailability;
+uses {$ifdef unix}cthreads,{$endif} SysUtils,Classes,LetsAssistCrypto,LetsAssistDeviceSigner,LetsAssistRendezvousClient,
+ LetsAssistPublicRendezvousCodec,LetsAssistLanIdentity{$ifdef windows},WindowsNetworkAvailability{$endif};
 procedure Check(B:Boolean;const M:string);
 begin if not B then raise Exception.Create(M);end;
 var C:TOpaqueCryptoLibrary;ASigner,BSigner:IRendezvousSigner;
  A,B:TLanIdentity;Secret,Pub,Binding:TBytes;Query,Reply,ID,Other,Tampered:string;I:Integer;
- Monitor:TNetworkAvailabilityMonitor;Started:QWord;Host,Pin:string;Port:Word;
+ {$ifdef windows}Monitor:TNetworkAvailabilityMonitor;Started:QWord;Host,Pin:string;Port:Word;{$endif}
 begin
  try
- C:=TOpaqueCryptoLibrary.Create(ExtractFilePath(ParamStr(0))+'letsassist_crypto.dll');
+ {$ifdef darwin}C:=TOpaqueCryptoLibrary.Create(ParamStr(1));
+ {$else}C:=TOpaqueCryptoLibrary.Create(ExtractFilePath(ParamStr(0))+'letsassist_crypto.dll');{$endif}
  try
   CreateDeviceSigningKey(C,Secret,Pub);ASigner:=TLetsAssistDeviceSigner.Create(C,Secret);
   CreateDeviceSigningKey(C,Secret,Pub);BSigner:=TLetsAssistDeviceSigner.Create(C,Secret);SecureClearBytes(Secret);
@@ -40,6 +41,7 @@ begin
    Check(B.Receive(1,Query,8000)<>'','Response rate limit never resets');
    B.Port:=0;Check(B.Receive(1,Query,8001)='','Busy responder advertised');
   finally A.Free;B.Free;end;
+  {$ifdef windows}
   Monitor:=TNetworkAvailabilityMonitor.Create(C,ASigner,BytesHex(Binding));
   try
    Monitor.BeginLookup(ID);Started:=GetTickCount64;
@@ -51,6 +53,7 @@ begin
    Check(Monitor.Lookup(Host,Pin,Port)=0,'Worker cancellation failed');
   finally Started:=GetTickCount64;Monitor.Free;end;
   Check(GetTickCount64-Started<2500,'Discovery shutdown blocked');
+  {$endif}
   ASigner:=nil;BSigner:=nil;
  finally C.Free;end;
  WriteLn('PASS LAN identity: signed ID, port/certificate integrity, nonce replay/expiry, cancellation, TLS pin, rate limit and listener gating.');

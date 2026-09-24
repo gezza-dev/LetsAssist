@@ -3,6 +3,10 @@ unit MainForm;
 {$mode objfpc}{$H+}
 {$interfaces corba}
 
+{$IFDEF DARWIN}
+{$R MainForm.lfm}
+{$I macos/MacMainForm.inc}
+{$ELSE}
 interface
 
 uses
@@ -74,6 +78,7 @@ uses
   LetsAssistProcessMetrics,
   LetsAssistSecurityAudit,
   LetsAssistSession,
+  LetsAssistAutomaticSessionFlow, LetsAssistIdentityDial,
   LetsAssistTransportIntf,
   LetsAssistAsyncVideoDecoder,
   LetsAssistDecodedVideoFrameFanout,
@@ -397,7 +402,7 @@ type
     FThemePoll: QWord;
     FThemeMode: Integer;
     FNetworkAvailability: TNetworkAvailabilityMonitor;
-    FLanLookupPending:Boolean;
+    FIdentityDial:TIdentityDial;
     FLanCertificatePin:string;
     FShellStatusLabel: TLabel;
     FRemoteCursorAvailable: Boolean;
@@ -410,6 +415,7 @@ type
     FRemoteInputCapture: Boolean;
     FRemoteSessionForm: TRemoteSessionForm;
     FSession: TSessionController;
+    FAutomaticFlow: TAutomaticSessionFlow;
     FSessionRole: TUiSessionRole;
     FSessionState: TSessionState;
     FMonitorRegions: TCaptureRegionArray;
@@ -938,6 +944,8 @@ var
   HardwareEncoderError: string;
 begin
   FQueue := TUiEventQueue.Create;
+  FAutomaticFlow := TAutomaticSessionFlow.Create(Self);
+  FIdentityDial := TIdentityDial.Create(Self);
   FRetiringThreads := TRetiringThreads.Create;
   { The admission runs outside the session and therefore outside the session's
     own throttle. Without one of its own, the rendezvous would be a place to
@@ -1262,6 +1270,7 @@ end;
 
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
+  FreeAndNil(FIdentityDial);
   FreeAndNil(FNetworkAvailability);
   FBackgroundClosing := True;
   FreeAndNil(FGuiComboLayout);
@@ -1297,6 +1306,7 @@ begin
   if Assigned(FSession) then FSession.OnWallpaperMessage := nil;
   if Assigned(FSession) then FSession.OnFileMessage := nil;
   FreeAndNil(FFiles);
+  FreeAndNil(FAutomaticFlow);
   FreeAndNil(FSession);
   FInputInjector := nil;
   FWindowsInputInjector := nil;
@@ -3428,16 +3438,13 @@ begin
                 supplies the remote aspect ratio. Keep Home available while waiting. }
               if Assigned(FRemoteSessionForm) then
                 FRemoteSessionForm.ShowRemoteWindow;
-              if Assigned(FSession) and FSession.CanRequestControl then
-              begin
-                Log(llInfo, 'Requesting remote control');
-                try
-                  FSession.RequestControl;
-                except
-                  on E: Exception do
-                    Log(llError, 'Automatic control request failed: ' +
-                      E.Message);
-                end;
+              FAutomaticFlow.Reset;
+              try
+                FAutomaticFlow.RequestControl(FSession);
+              except
+                on E: Exception do
+                  Log(llError, 'Automatic control request failed: ' +
+                    E.Message);
               end;
             end
             else if FSessionRole = urReceiver then
@@ -3460,9 +3467,8 @@ begin
           begin
             { Keep automatic approval after successful authentication. }
             FConsentExpiryTick := 0;
-            Log(llInfo, 'Authenticated connection accepted automatically');
             try
-              FSession.GrantConsent;
+              FAutomaticFlow.AcceptSession(FSession);
             except
               on E: Exception do
                 Log(llError, 'Automatic consent failed: ' + E.Message);
@@ -3493,14 +3499,11 @@ begin
             end;
           end;
           if (UiEvent.MessageType = mtControlRequest) and
-            (FSessionRole = urReceiver) and Assigned(FSession) and
-            FSession.CanGrantControl then
+            (FSessionRole = urReceiver) then
           begin
-            Log(llInfo,
-              'Authenticated remote-control request accepted automatically');
             try
-              FSession.GrantControl;
-              LogRemoteInputPrivilegeBoundary;
+              if FAutomaticFlow.AcceptControl(FSession) then
+                LogRemoteInputPrivilegeBoundary;
             except
               on E: Exception do
                 Log(llError, 'Automatic control grant failed: ' + E.Message);
@@ -3597,7 +3600,7 @@ begin
     if Available and (FSessionRole = urAssistant) and
       (FSessionState = ssReady) and Assigned(FVideoReceivePipeline) then
       FRemoteSessionForm.SetSessionState(
-        'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+        StrViewerActive,
         True)
     else
       FRemoteSessionForm.SetSessionState('Remote screen unavailable', False);
@@ -4968,64 +4971,7 @@ begin
   GuiResized(nil);
 end;
 
-procedure TLetsAssistMainForm.SettingsIconEnter(Sender: TObject);
-begin
-  FSettingsIconHovered := True;
-  SettingsButton.Invalidate;
-end;
-
-procedure TLetsAssistMainForm.SettingsIconLeave(Sender: TObject);
-begin
-  FSettingsIconHovered := False;
-  SettingsButton.Invalidate;
-end;
-
-procedure TLetsAssistMainForm.SettingsIconPaint(Sender: TObject);
-var D, X, Y, Radius, I: Integer;
-begin
-  { Paint after the native speed-button renderer so neither its hover nor
-    pressed state can replace the circular dark surface with a light square. }
-  with SettingsButton.Canvas do
-  begin
-    Brush.Style := bsSolid;
-    Pen.Style := psSolid;
-    Brush.Color := SettingsIconArea.Color;
-    FillRect(SettingsButton.ClientRect);
-    D := Min(SettingsButton.Width, SettingsButton.Height) - 2;
-    X := (SettingsButton.Width - D) div 2;
-    Y := (SettingsButton.Height - D) div 2;
-    Brush.Color := SettingsIconBackground.Brush.Color;
-    if FSettingsIconHovered or SettingsPanel.Visible then Brush.Color := TColor($48423E);
-    Pen.Color := SettingsIconBackground.Pen.Color;
-    Ellipse(X, Y, X + D, Y + D);
-    Radius := Max(1, Round(D / 22));
-    Brush.Color := $DCD8D4;
-    Pen.Color := $DCD8D4;
-    X := SettingsButton.Width div 2;
-    for I := -1 to 1 do
-    begin
-      Y := SettingsButton.Height div 2 + I * (D div 5);
-      Ellipse(X - Radius, Y - Radius, X + Radius + 1, Y + Radius + 1);
-    end;
-  end;
-end;
-procedure TLetsAssistMainForm.SettingsMenuDrawItem(Control: TWinControl;
-  Index: Integer; ARect: TRect; State: TOwnerDrawState);
-var Padding, CaptionHeight: Integer;
-begin
-  with SettingsMenu.Canvas do
-  begin
-    Brush.Color := SettingsMenu.Color;
-    FillRect(ARect);
-    Font.Assign(SettingsMenu.Font);
-    if odSelected in State then Font.Color := THEME_LINK;
-    CaptionHeight := TextHeight('Ag');
-    Padding := CaptionHeight;
-    TextOut(ARect.Left + Padding, ARect.Top + (ARect.Bottom - ARect.Top - CaptionHeight) div 2,
-      SettingsMenu.Items[Index]);
-    if (odFocused in State) and SettingsMenu.Focused then DrawFocusRect(ARect);
-  end;
-end;
+{$I MainFormRendering.inc}
 procedure TLetsAssistMainForm.RefreshApplicationTheme;
 var I: Integer;
 begin
@@ -5145,8 +5091,8 @@ end;
 procedure TLetsAssistMainForm.ReturnToBeingReachable;
 begin
   FDialDeadlineTick := 0;
-  FLanCertificatePin:='';FLanLookupPending:=False;
-  if Assigned(FNetworkAvailability) then FNetworkAvailability.CancelLookup;
+  FLanCertificatePin:='';
+  if Assigned(FIdentityDial) then FIdentityDial.Cancel;
   if FDeviceId = '' then
     Exit;
   { Already there. The assisted machine reaches this at the end of every
@@ -5168,21 +5114,13 @@ end;
   lives on its own thread and nothing else about it is allowed to reach in. }
 procedure TLetsAssistMainForm.UpdateConnectionLeds;
 var LanReady, RendezvousReady: Boolean; Failure: string;
-  procedure UpdateLed(Led:TPaintBox;Painter:TSmoothStatusLed;Available:Boolean;const ReadyHint,UnavailableHint:string);
-  begin
-    if Available then begin
-      Painter.Color:=TColor($63BD48);Led.Hint:=ReadyHint;
-    end else begin
-      Painter.Color:=TColor($4757D9);Led.Hint:=UnavailableHint;
-    end;
-  end;
 begin
   LanReady := Assigned(FNetworkAvailability) and FNetworkAvailability.Available;
   RendezvousReady := Assigned(FRendezvousPresence) and
     (FRendezvousPresence.State(Failure) = rpsAttached);
-  UpdateLed(RendezvousLed,FRendezvousLedPainter,RendezvousReady,'Rendezvous: reachable','Rendezvous: not reachable');
-  UpdateLed(LanPeerLed,FLanPeerLedPainter,LanReady,'LAN: another LetsAssist peer is available',
-    'LAN: no other LetsAssist peer available');
+  UpdateConnectionLed(RendezvousLed,FRendezvousLedPainter,RendezvousReady,StrRendezvousReady,StrRendezvousUnavailable);
+  UpdateConnectionLed(LanPeerLed,FLanPeerLedPainter,LanReady,StrLanPeerReady,
+    StrLanPeerUnavailable);
 end;
 procedure TLetsAssistMainForm.ReportRendezvousPresence;
 var
@@ -6873,7 +6811,7 @@ begin
 end;
 
 procedure TLetsAssistMainForm.PollLanIdentity;
-var Host,Pin:string;Port:Word;Status:Integer;
+var Endpoint:TIdentityDialEndpoint;Result:TIdentityDialResult;Allowed:Boolean;
 begin
   if not Assigned(FNetworkAvailability) then Exit;
   if not FBackgroundClosing and not FProxyApplyPending and not FProxyApplyFailed and
@@ -6881,23 +6819,16 @@ begin
     not Assigned(FAdmission) and not Assigned(FOverlay) and
     (FSessionRole<>urAssistant) then FNetworkAvailability.SetListeningPort(FListeningPort)
   else FNetworkAvailability.SetListeningPort(0);
-  if not FLanLookupPending then Exit;
-  if FBackgroundClosing or FProxyApplyPending or FProxyApplyFailed or ProxyConfigured or
-    not Assigned(FSession) or not (FSession.State in [ssIdle,ssListening,ssFailed]) then begin
-    FLanLookupPending:=False;FNetworkAvailability.CancelLookup;Exit;
-  end;
-  Status:=FNetworkAvailability.Lookup(Host,Pin,Port);
-  if Status<0 then Exit;
-  FLanLookupPending:=False;FNetworkAvailability.CancelLookup;
-  if Status=0 then begin
-    Log(llInfo,'LAN ID discovery timed out; continuing with public rendezvous');
-    BeginPublicIdDial(FDialTarget);Exit;
-  end;
+  Allowed:=not (FBackgroundClosing or FProxyApplyPending or FProxyApplyFailed or ProxyConfigured) and
+    Assigned(FSession) and (FSession.State in [ssIdle,ssListening,ssFailed]);
+  Result:=FIdentityDial.Poll(Allowed,Endpoint);
+  if Result=idrPublic then begin BeginPublicIdDial(FIdentityDial.Target);Exit;end;
+  if Result<>idrLan then Exit;
   try
-    FLanCertificatePin:=Pin;FSessionRendezvous:='LAN';FSessionUsesOverlay:=False;
+    FLanCertificatePin:=Endpoint.Fingerprint;FSessionRendezvous:='LAN';FSessionUsesOverlay:=False;
     FSessionRole:=urAssistant;
-    Log(llInfo,Format('LAN ID discovery verified; connecting directly to %s:%d',[Host,Port]));
-    FSession.Connect(Host,Port);
+    Log(llInfo,Format('LAN ID discovery verified; connecting directly to %s:%d',[Endpoint.Host,Endpoint.Port]));
+    FSession.Connect(Endpoint.Host,Endpoint.Port);
   except on E:Exception do begin
     Log(llWarning,'LAN connection failed: '+E.Message);FSessionRole:=urNone;
     ReturnToBeingReachable;
@@ -6906,33 +6837,25 @@ end;
 
 procedure TLetsAssistMainForm.ConnectClicked(ASender: TObject);
 var
-  Digits: Integer;
-  Index: Integer;
+  TargetKind: TRemoteTargetKind;
+  LookupResult: TIdentityDialResult;
   RemoteEndpoint: TRemoteEndpoint;
   Target: string;
 begin
   if FProxyApplyPending or FProxyApplyFailed then begin UpdateShellStatus('Apply valid proxy settings before connecting.');Exit;end;
-  if FLanLookupPending then begin UpdateShellStatus('Local network lookup is still in progress.');Exit;end;
+  if FIdentityDial.Pending then begin UpdateShellStatus(StrLanLookupInProgress);Exit;end;
   Target := Trim(FRemoteIdEdit.Text);
-  if Target = '' then
+  TargetKind := ClassifyRemoteTarget(Target);
+  if TargetKind = rtkEmpty then
   begin
     UpdateShellStatus(StrEnterRemoteId);
     Exit;
   end;
-  Digits := 0;
-  for Index := 1 to Length(Target) do
-    if (Target[Index] >= '0') and (Target[Index] <= '9') then
-      Inc(Digits)
-    else if Target[Index] <> ' ' then
-    begin
-      Digits := -1;
-      Break;
-    end;
-  if Digits=9 then begin
-    UpdateShellStatus('Enter the new 12-digit ID shown on the remote computer.');Exit;
+  if TargetKind=rtkLegacyIdentity then begin
+    UpdateShellStatus(StrLegacyRemoteId);Exit;
   end;
   { Twelve digits identify a public rendezvous peer; other inputs are addresses. }
-  if Digits = 12 then
+  if TargetKind = rtkIdentity then
   begin
     if Assigned(FSession) and (FSession.State in [ssConnecting, ssNegotiating,
       ssAwaitingPassword, ssAuthenticating, ssAwaitingConsent, ssReady,
@@ -6965,14 +6888,15 @@ begin
     RememberRemoteTarget(Target);
     SecureClearString(FAdmittedPassword);
     FLanCertificatePin:='';
+    LookupResult:=idrPublic;
     if not ProxyConfigured and Assigned(FNetworkAvailability) then begin
       try
         StopRendezvousPresence;FDialTarget:=Target;FDialDeadlineTick:=0;
-        FNetworkAvailability.BeginLookup(Target);FLanLookupPending:=True;
-        UpdateShellStatus(Format('Looking for computer %s on the local network...',[Target]));
-        Log(llInfo,'LAN ID discovery started');
-      except on E:Exception do begin Log(llWarning,'LAN discovery unavailable: '+E.Message);BeginPublicIdDial(Target);end;end;
-    end else BeginPublicIdDial(Target);
+        LookupResult:=FIdentityDial.Start(Target,FNetworkAvailability);
+      except on E:Exception do Log(llWarning,'LAN discovery unavailable: '+E.Message);end;
+    end else FIdentityDial.Start(Target,nil);
+    if LookupResult=idrPublic then BeginPublicIdDial(Target)
+    else UpdateShellStatus(Format(StrLookingForLanComputer,[Target]));
     Exit;
   end;
   { Pressing Connect during a session used to tear that session down from the
@@ -7118,7 +7042,7 @@ begin
       else
       begin
         FRemoteSessionForm.ObserveDirectVideoFrame(Frame.Width, Frame.Height,
-          'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          StrViewerActive,
           not FRemoteFirstFrameLogged);
         PresentedAccelerated := True;
       end;
@@ -7129,7 +7053,7 @@ begin
       if Assigned(Frame.Surface) then
         PresentedAccelerated := FRemoteSessionForm.SetVideoSurface(
           Frame.Surface, Frame.Width, Frame.Height,
-          'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          StrViewerActive,
           not FRemoteFirstFrameLogged);
       if not PresentedAccelerated then
       begin
@@ -7137,7 +7061,7 @@ begin
           Frame.Surface.Materialize(Frame.Pixels, Frame.Stride);
         PresentedAccelerated := FRemoteSessionForm.SetVideoPixels(Frame.Pixels,
           Frame.Width, Frame.Height, Frame.Stride,
-          'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          StrViewerActive,
           not FRemoteFirstFrameLogged);
       end;
       if PresentedAccelerated and not FRemoteAcceleratedPresentationLogged then
@@ -7176,14 +7100,14 @@ begin
       IntfImage.SetRawImage(RawImage, False);
       if Assigned(FRemoteSessionForm) and FRemoteSessionForm.Visible then
         FRemoteSessionForm.SetVideoImage(IntfImage,
-          'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          StrViewerActive,
           False)
       else if Assigned(FRemoteSessionForm) then
         { The session window opens on its own now, so this is the narrow case
           of a frame arriving before it is up: show it and bring the window
           with it. }
         FRemoteSessionForm.SetVideoImage(IntfImage,
-          'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop',
+          StrViewerActive,
           True);
     except
       { This path became load-bearing only when a Remote Desktop session
@@ -7211,4 +7135,5 @@ begin
   end;
 end;
 
+{$ENDIF}
 end.

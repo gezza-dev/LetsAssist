@@ -6,11 +6,13 @@ unit MsQuicTypes;
 interface
 
 uses
+  {$ifdef unix}BaseUnix, Sockets,{$endif}
   ctypes;
 
 const
   QUIC_API_VERSION_2 = 2;
   QUIC_STATUS_SUCCESS = 0;
+  {$ifdef windows}
   QUIC_STATUS_PENDING = $000703E5;
   { ERROR_QUIC_INTERNAL_ERROR, taken from msquic_winuser.h in the 2.5.8
     sources rather than from memory. Returned when an event handler could not
@@ -31,15 +33,29 @@ const
     handshake that failed is a session that never started, which is a
     different thing to report and a different thing to do about. }
 
+  {$else}
+  { The unsigned POSIX status is interpreted as signed by QUIC_SUCCEEDED. }
+  QUIC_STATUS_PENDING = cuint32($FFFFFFFE);
+  QUIC_STATUS_INTERNAL_ERROR = ESysEIO;
+  QUIC_STATUS_ABORTED = ESysECANCELED;
+  QUIC_STATUS_CONNECTION_IDLE = ESysETIME;
+  QUIC_STATUS_CONNECTION_TIMEOUT = ESysETIMEDOUT;
+  {$endif}
+
   QUIC_EXECUTION_PROFILE_LOW_LATENCY = 0;
 
   QUIC_ADDRESS_FAMILY_UNSPEC = 0;
   QUIC_ADDRESS_FAMILY_INET = 2;
+  {$ifdef windows}
   QUIC_ADDRESS_FAMILY_INET6 = 23;
+  {$else}
+  QUIC_ADDRESS_FAMILY_INET6 = AF_INET6;
+  {$endif}
 
   QUIC_CREDENTIAL_TYPE_NONE = 0;
   QUIC_CREDENTIAL_TYPE_CERTIFICATE_HASH = 1;
   QUIC_CREDENTIAL_TYPE_CERTIFICATE_CONTEXT = 3;
+  QUIC_CREDENTIAL_TYPE_CERTIFICATE_FILE = 4;
   QUIC_CREDENTIAL_TYPE_CERTIFICATE_PKCS12 = 6;
   QUIC_CREDENTIAL_FLAG_NONE = $00000000;
   QUIC_CREDENTIAL_FLAG_CLIENT = $00000001;
@@ -89,6 +105,11 @@ const
 
 type
   TQuicStatus = cuint32;
+  {$ifdef darwin}
+  TQuicAddressFamily = cuint8;
+  {$else}
+  TQuicAddressFamily = cuint16;
+  {$endif}
   PQuicStatus = ^TQuicStatus;
   TQuicExecutionProfile = cint32;
   HQUIC = Pointer;
@@ -108,13 +129,27 @@ type
 
   PQuicAddr = ^TQuicAddr;
   TQuicAddr = record
-    Family: cuint16;
+    {$ifdef darwin}
+    { Darwin sockaddr starts with a length byte, then sa_family_t.
+      The C union's sockaddr_in member also imposes four-byte alignment. }
+    case Byte of
+      0: (Alignment: cuint32);
+      1: (AddressLength: cuint8; Family: TQuicAddressFamily;
+          Data: array[0..25] of Byte);
+    {$else}
+    Family: TQuicAddressFamily;
     Data: array[0..25] of Byte;
+    {$endif}
   end;
 
   PQuicCertificateHash = ^TQuicCertificateHash;
   TQuicCertificateHash = record
     ShaHash: array[0..19] of Byte;
+  end;
+
+  TQuicCertificateFile = record
+    PrivateKeyFile: PAnsiChar;
+    CertificateFile: PAnsiChar;
   end;
 
   PQuicCertificatePkcs12 = ^TQuicCertificatePkcs12;

@@ -32,10 +32,16 @@ interface
 
 resourcestring
 
+  StrLegacyRemoteId = 'Enter the new 12-digit ID shown on the remote computer.';
+
   { The window and its two pages. }
   StrSettingsButton = 'Settings';
   StrBackButton = 'Back';
   StrSettingsHint = 'Connection settings, screen sharing, and diagnostics';
+  StrRendezvousReady = 'Rendezvous: reachable';
+  StrRendezvousUnavailable = 'Rendezvous: not reachable';
+  StrLanPeerReady = 'LAN: another LetsAssist peer is available';
+  StrLanPeerUnavailable = 'LAN: no other LetsAssist peer available';
   StrStarting = 'Starting...';
   StrReceiveTitle = 'Get help';
   StrCopyIdAndPassword = 'Copy ID and password';
@@ -49,6 +55,8 @@ resourcestring
   StrEnterRemoteId = 'Enter the remote computer''s ID or address.';
   StrSessionAlreadyRunning = 'Disconnect from the current session before connecting to another computer.';
   StrOwnNumberDialled = 'This is your own ID. Enter the ID of the computer you want to connect to.';
+  StrLanLookupInProgress = 'Local network lookup is still in progress.';
+  StrLookingForLanComputer = 'Looking for computer %s on the local network...';
   StrLookingForComputer = 'Finding computer %s...';
   StrRendezvousUnreachable = 'Unable to reach the connection service. Please try again.';
   StrNoAnswerFromComputer = 'Computer %s is not responding. Make sure it is on and LetsAssist is running.';
@@ -139,6 +147,7 @@ resourcestring
   StrViewerHideBar = 'Hide toolbar';
   StrViewerShowBar = 'Show toolbar';
   StrViewerNoVideo = 'Waiting for the remote screen...';
+  StrViewerActive = 'Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop';
 
   { The development window. }
   StrDiagnosticsCaption = 'LetsAssist - Log';

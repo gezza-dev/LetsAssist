@@ -16,6 +16,7 @@ program NetBirdBridgeTests;
   real setup key. Everything up to it can be proved for free. }
 
 uses
+  {$ifdef unix}cthreads,{$endif}
   LetsAssistNetBirdBridge,
   SysUtils;
 
@@ -42,7 +43,7 @@ end;
 function LibraryPath: string;
 begin
   Result := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
-    'LetsAssistNetBird.dll';
+    {$ifdef darwin}'libLetsAssistNetBird.dylib'{$else}'LetsAssistNetBird.dll'{$endif};
 end;
 
 procedure Run;

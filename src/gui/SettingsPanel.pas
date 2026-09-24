@@ -86,20 +86,25 @@ var SystemProxyDetectionTestEnabled:Boolean;SystemProxyDetectionTestURL:string;
 {$ENDIF}
 implementation
 uses LetsAssistNostrRelays,LetsAssistProxyCredentials, ComCtrls, LetsAssistSettingsStore, GuiPageScrollBar, GuiMemoAutoScroll,
-  WindowsPACResolver, LetsAssistProxy, LetsAssistRendezvousIdentity;
+  {$IFDEF WINDOWS}WindowsPACResolver,{$ENDIF} LetsAssistLogPaths, LetsAssistProxy, LetsAssistRendezvousIdentity;
 procedure TSystemProxyDetection.Execute;
 begin
  {$IFDEF LETSASSIST_TEST_ACCESS}
  if SystemProxyDetectionTestEnabled then begin ProxyURL:=SystemProxyDetectionTestURL;Exit;end;
  {$ENDIF}
- try ProxyURL:=DetectSystemProxy('https://nostr.mom');
+ try
+ {$IFDEF WINDOWS}ProxyURL:=DetectSystemProxy('https://nostr.mom');{$ELSE}ProxyURL:='';{$ENDIF}
  except on E:Exception do Failure:=E.Message;end;
 end;
 function NetBirdSettingsPath: string;
 begin
+  {$IFDEF WINDOWS}
   Result := IncludeTrailingPathDelimiter(
     GetEnvironmentVariable('LOCALAPPDATA')) + 'LetsAssist' +
     DirectorySeparator + 'netbird-v1.txt';
+  {$ELSE}
+  Result:=LetsAssistDataDirectory+'netbird-v1.txt';
+  {$ENDIF}
 end;
 
 function ListeningPortSettingsPath: string;

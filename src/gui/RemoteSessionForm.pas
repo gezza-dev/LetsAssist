@@ -2,6 +2,10 @@ unit RemoteSessionForm;
 
 {$mode objfpc}{$H+}
 
+{$IFDEF DARWIN}
+{$R RemoteSessionForm.lfm}
+{$I macos/MacVideoForm.inc}
+{$ELSE}
 interface
 
 uses
@@ -1409,4 +1413,5 @@ begin
     TCustomForm(Owner).WindowState := wsMinimized;
 end;
 
+{$ENDIF}
 end.

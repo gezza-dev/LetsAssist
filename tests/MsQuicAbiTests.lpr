@@ -3,6 +3,7 @@ program MsQuicAbiTests;
 {$mode objfpc}{$H+}
 
 uses
+  {$ifdef unix}cthreads,{$endif}
   MsQuicApi,
   MsQuicTypes,
   SysUtils;
@@ -19,7 +20,7 @@ var
   LibraryInstance: TMsQuicLibrary;
   Registration: HQUIC;
 begin
-  Check(SizeOf(Pointer) = 8, 'The current Windows build requires x64');
+  Check(SizeOf(Pointer) = 8, 'These ABI checks require a 64-bit process');
   Check(SizeOf(TQuicStatus) = 4, 'TQuicStatus size mismatch');
   Check(SizeOf(TQuicRegistrationConfig) = 16,
     'TQuicRegistrationConfig size mismatch');
@@ -38,8 +39,13 @@ begin
   { ERROR_QUIC_INTERNAL_ERROR from msquic_winuser.h. An event handler that
     refuses an event returns this, so a wrong value would tell MsQuic
     something other than what happened. }
+  {$ifdef windows}
   Check(QUIC_STATUS_INTERNAL_ERROR = $80410003,
     'QUIC_STATUS_INTERNAL_ERROR does not match the MsQuic Windows header');
+  {$endif}
+  Check(QuicSucceeded(QUIC_STATUS_PENDING), 'PENDING must be successful');
+  Check(QuicFailed(QUIC_STATUS_INTERNAL_ERROR), 'Internal error must fail');
+  Check(QuicStatusMeansStreamIsGone(QUIC_STATUS_ABORTED), 'ABORTED must indicate a closed stream');
   Check(QUIC_SEND_FLAG_FIN = $0004, 'QUIC_SEND_FLAG_FIN value mismatch');
 
   LibraryInstance := TMsQuicLibrary.Create;

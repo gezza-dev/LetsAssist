@@ -77,7 +77,7 @@ function ApplicationThemeIsLight: Boolean;
 implementation
 
 uses
-  Windows, Registry, SysUtils, ComCtrls,
+  {$IFDEF WINDOWS}Windows, Registry,{$ENDIF} Types, SysUtils, ComCtrls,
   ExtCtrls,
   Forms;
 
@@ -95,6 +95,7 @@ begin
     if ItemHeight <> H then ItemHeight := H;
     { Reapply both native metrics even when the cached LCL item height is
       unchanged: a recreated handle can have a different selection height. }
+    {$IFDEF WINDOWS}
     SendMessage(Handle, CB_SETITEMHEIGHT, WPARAM(-1), H);
     SendMessage(Handle, CB_SETITEMHEIGHT, 0, H);
     { CB_SETITEMHEIGHT can resize the native selected field without updating
@@ -106,6 +107,7 @@ begin
       Constraints.SetInterfaceConstraints(0, H, 0, H);
       Height := H;
     end;
+    {$ENDIF}
     InvalidatePreferredSize;
     AdjustSize;
   finally
@@ -143,11 +145,12 @@ var LightTheme: Boolean = False;
 function ApplicationThemeIsLight: Boolean;
 begin Result := LightTheme; end;
 function SetApplicationTheme(Mode: Integer): Boolean;
-var Light: Boolean; R: TRegistry;
+var Light: Boolean; {$IFDEF WINDOWS}R:TRegistry;{$ENDIF}
 begin
   Light := Mode = 0;
   if Mode = 2 then
   begin
+    {$IFDEF WINDOWS}
     R := TRegistry.Create(KEY_READ);
     try
       R.RootKey := HKEY_CURRENT_USER;
@@ -156,6 +159,9 @@ begin
         R.ValueExists('AppsUseLightTheme') then Light := R.ReadInteger('AppsUseLightTheme') <> 0;
       except Light := False; end;
     finally R.Free; end;
+    {$ELSE}
+    Light:=ColorToRGB(clWindow)=$FFFFFF;
+    {$ENDIF}
   end;
   Result := Light <> LightTheme; LightTheme := Light;
   if Light then

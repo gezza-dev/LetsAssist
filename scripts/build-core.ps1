@@ -34,6 +34,7 @@ foreach ($testName in @(
     'SessionTests',
     'HeartbeatTests',
     'EndpointTests',
+    'IdentityDialTests',
     'ProcessMetricsTests',
     'IdentityStoreTests',
     'UnifiedSettingsTests',

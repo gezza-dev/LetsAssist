@@ -11,7 +11,7 @@ uses
   Controls,
   LetsAssistCrypto,
   LetsAssistStrings,
-  LetsAssistTheme,
+  {$IFDEF WINDOWS}LetsAssistTheme,{$ENDIF}
   Forms,
   Graphics,
   StdCtrls,
@@ -65,18 +65,29 @@ implementation
 {$R *.lfm}
 
 uses
-  LCLType;
+  LCLType
+  {$IFDEF DARWIN},MacConnectButtonStyle,MacControlMetrics{$ENDIF};
 
 constructor TPasswordPromptForm.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
+  {$IFDEF WINDOWS}
   ApplyTheme(Self);
+  {$ELSE}
+  Color:=clWindow;Font.Color:=clWindowText;
+  FPasswordField.Color:=clWindow;FPasswordEdit.Color:=clWindow;
+  FPasswordEdit.Font.Color:=clWindowText;
+  FPasswordEdit.PasswordChar:='*';
+  {$ENDIF}
   PasswordChanged(nil);
 end;
 
 procedure TPasswordPromptForm.GuiShown(Sender: TObject);
 begin
   GuiResized(nil);
+  {$IFDEF DARWIN}
+  HideMacTextFocusRings(Self);
+  {$ENDIF}
   if FPasswordEdit.CanFocus then FPasswordEdit.SetFocus;
 end;
 procedure TPasswordPromptForm.GuiResized(Sender: TObject);
@@ -84,6 +95,14 @@ begin
   if not Assigned(FPasswordEdit) then Exit;
   FPasswordField.Left := (ClientWidth - FPasswordField.Width) div 2;
   CenterEdit(FPasswordEdit, FPasswordField);
+  {$IFDEF DARWIN}
+  { Keep the shared LFM dimensions, anchors and LCL DPI scaling.
+    Only the native Cocoa painter differs from Windows. }
+  FCancelButton.HandleNeeded;
+  FConfirmButton.HandleNeeded;
+  StyleMacConnectButton(FCancelButton);
+  StyleMacConnectButton(FConfirmButton);
+  {$ENDIF}
 end;
 procedure TPasswordPromptForm.DoAutoAdjustLayout(const AMode: TLayoutAdjustmentPolicy;
   const AXProportion, AYProportion: Double);

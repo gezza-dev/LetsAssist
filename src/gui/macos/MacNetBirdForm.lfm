@@ -1,0 +1,14 @@
+object MacNetBirdForm: TMacNetBirdForm
+  Width = 645
+  Height = 537
+  BorderStyle = bsDialog
+  Caption = 'NetBird settings'
+  Position = poOwnerFormCenter
+  OnCreate = FormCreate
+  inline NetworkSettings: TMacNetBirdFrame
+    Width = 645
+    Height = 537
+    Align = alClient
+    TabOrder = 0
+  end
+end

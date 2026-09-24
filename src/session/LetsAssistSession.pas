@@ -76,6 +76,7 @@ type
     FHeartbeat: THeartbeatTracker;
     FHeartbeatSentTick: QWord;
     FLocalCapabilities: TSessionCapabilities;
+    FCapabilityMask: TSessionCapabilities;
     FDiagnosticLogSharingEnabled: Boolean;
     FHevcEncode, FHevcDecode: Boolean;
     FLocalVideoReceiveReady: Boolean;
@@ -127,7 +128,8 @@ type
       AInputInjector: IRemoteInputInjector = nil;
       ADiagnosticTransport: ILetsAssistDiagnosticTransport = nil;
       AHevcEncode: Boolean = False; AHevcDecode: Boolean = False;
-      AFileTransport: ILetsAssistFileTransport = nil);
+      AFileTransport: ILetsAssistFileTransport = nil;
+      ACapabilityMask: TSessionCapabilities = High(QWord));
     destructor Destroy; override;
     procedure SetObserver(AObserver: ILetsAssistSessionObserver);
     procedure Listen(APort: Word; const ATemporaryPassword: string);
@@ -238,11 +240,13 @@ constructor TSessionController.Create(ATransport: ILetsAssistTransport;
   ACrypto: TOpaqueCryptoLibrary; AVideoTransport: ILetsAssistVideoTransport;
   AInputInjector: IRemoteInputInjector;
   ADiagnosticTransport: ILetsAssistDiagnosticTransport;
-  AHevcEncode: Boolean; AHevcDecode: Boolean; AFileTransport: ILetsAssistFileTransport);
+  AHevcEncode: Boolean; AHevcDecode: Boolean; AFileTransport: ILetsAssistFileTransport;
+  ACapabilityMask: TSessionCapabilities);
 begin
   inherited Create;
   if not Assigned(ATransport) then
     raise EArgumentNilException.Create('Transport is required');
+  FCapabilityMask := ACapabilityMask;
   FTransport := ATransport;
   FFileTransport := AFileTransport;
   if Assigned(FFileTransport) then FFileTransport.SetFileHandler(@FilePacketReceived);
@@ -632,7 +636,7 @@ end;
   Nothing can arrive between building them and sending them here. }
 procedure TSessionController.StartNegotiation;
 begin
-  FLocalCapabilities := DetermineLocalCapabilities;
+  FLocalCapabilities := DetermineLocalCapabilities and FCapabilityMask;
   SecureClearBytes(FLocalNonce);
   FLocalNonce := FCrypto.RandomBytes(LETSASSIST_AUTH_NONCE_SIZE);
   SetState(ssNegotiating,

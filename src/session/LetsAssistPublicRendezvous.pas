@@ -144,7 +144,7 @@ begin
          if not Supports(P,IHttpClient,HTTP) then raise Exception.Create('HTTP transport unavailable');
          Code:=HTTP.Send('POST',FURL+'/'+FOutgoing,'Content-Type: text/plain; charset=utf-8'+#13#10+'Cache: no'+#13#10+'Firebase: no',Raw,Response);
          if Code<>200 then begin
-          if Code in [401,403,429] then Backoff:=600;
+          if (Code=401) or (Code=403) or (Code=429) then Backoff:=600;
           raise Exception.CreateFmt('ntfy POST HTTP %d',[Code]);
          end;
         end;

@@ -2,9 +2,9 @@ unit WindowsNetworkAvailability;
 {$mode objfpc}{$H+}
 interface
 uses Classes, SyncObjs, LetsAssistLanDiscovery, LetsAssistLanIdentity,
-  LetsAssistCrypto,LetsAssistRendezvousClient;
+  LetsAssistCrypto,LetsAssistRendezvousClient,LetsAssistIdentityDial;
 type
-  TNetworkAvailabilityMonitor = class(TThread)
+  TNetworkAvailabilityMonitor = class(TThread, ILanIdentityLookup)
   private
     FWake: TEvent;
     FAvailable: LongInt;

@@ -3,6 +3,7 @@ program CryptoPascalTests;
 {$mode objfpc}{$H+}
 
 uses
+  {$ifdef unix}cthreads,{$endif}
   LetsAssistCrypto,
   SysUtils;
 
@@ -202,7 +203,7 @@ begin
   Crypto := nil;
   try
     LibraryName := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
-      'letsassist_crypto.dll';
+      {$ifdef darwin}'libletsassist_crypto.dylib'{$else}'letsassist_crypto.dll'{$endif};
     Crypto := TOpaqueCryptoLibrary.Create(LibraryName);
     Check(SizeOf(TLaCryptoBuffer) = 16, 'Unexpected crypto buffer ABI size');
     FirstDeviceId := Crypto.GenerateDeviceId;

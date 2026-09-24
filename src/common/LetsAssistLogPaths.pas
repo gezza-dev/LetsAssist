@@ -145,9 +145,14 @@ function LetsAssistDataDirectory: string;
 var
   Directory: string;
 begin
+  {$ifdef darwin}
+  Directory := IncludeTrailingPathDelimiter(GetUserDir) + 'Library' +
+    DirectorySeparator + 'Application Support';
+  {$else}
   Directory := GetEnvironmentVariable('LOCALAPPDATA');
   if Directory = '' then
     Directory := GetAppConfigDir(False);
+  {$endif}
   Result := IncludeTrailingPathDelimiter(
     IncludeTrailingPathDelimiter(Directory) + 'LetsAssist');
 end;

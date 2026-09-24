@@ -1,0 +1,346 @@
+{$modeswitch objectivec1}
+interface
+uses LetsAssistStrings,Classes, SysUtils, LCLType, Forms, Controls, ExtCtrls, StdCtrls, Graphics, ComCtrls, Buttons, Menus, ImgList,
+  LetsAssistVideoDecoderIntf, MacRemoteInput, LetsAssistRemoteInputIntf;
+type
+  TRemoteSessionForm = class(TForm)
+    ViewerStatusPanel: TPanel;
+    LabelSessionState: TLabel;
+    PanelVideo: TPanel;
+    ImageRemoteVideo: TImage;
+    QualityMonitorPanel: TPanel;
+    QualityMonitorNames: TLabel;
+    QualityMonitorValues: TLabel;
+    ToolbarPanel: TPanel;
+    ControlToolbar: TToolBar;
+    ButtonFullScreen: TToolButton;
+    ButtonFiles: TToolButton;
+    ButtonActions: TToolButton;
+    ButtonDisplay: TToolButton;
+    ButtonClose: TToolButton;
+    CollapseTabPanel: TPanel;
+    CollapseButton: TSpeedButton;
+    DisplayMenu: TPopupMenu;
+    QualityMonitorItem: TMenuItem;
+    VideoQualityMenu: TMenuItem;
+    QualityItem: TMenuItem;
+    BalancedItem: TMenuItem;
+    DataSaverItem: TMenuItem;
+    ActionsMenu: TPopupMenu;
+    HideWallpaperItem: TMenuItem;
+    SendSasItem: TMenuItem;
+    ToolbarImages: TImageList;
+    constructor Create(AOwner:TComponent);override;
+    destructor Destroy;override;
+    procedure ImageRemoteVideoMouseLeave(Sender:TObject);
+    procedure QualityMonitorClicked(Sender:TObject);
+    procedure QualityMonitorMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
+    procedure QualityMonitorMouseMove(Sender:TObject;Shift:TShiftState;X,Y:Integer);
+    procedure QualityMonitorMouseUp(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
+    procedure PaintToolbarButton(Sender:TToolButton;State:Integer);
+    procedure PaintCollapseButton(Sender:TObject);
+    procedure FormResize(Sender:TObject);
+    procedure ButtonFullScreenClick(Sender:TObject);
+    procedure CollapseButtonClick(Sender:TObject);
+    procedure FormCreate(Sender: TObject);
+    procedure FormDestroy(Sender: TObject);
+    procedure FormDeactivate(Sender: TObject);
+    procedure ImageRemoteVideoMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
+    procedure ImageRemoteVideoMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
+    procedure ImageRemoteVideoMouseMove(Sender: TObject; Shift: TShiftState; X,Y: Integer);
+    procedure ImageRemoteVideoMouseWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer;
+      MousePos: TPoint; var Handled: Boolean);
+    procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure FormKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure FormUTF8KeyPress(Sender: TObject; var UTF8Key: TUTF8Char);
+    procedure ButtonCloseClick(Sender: TObject);
+    procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
+  private
+    FFullScreen,FInitialWindowSized,FConsumedEscapeKey:Boolean;
+    FNormalBounds:TRect;
+    FNormalState:TWindowState;
+    FOnDisconnect: TNotifyEvent;
+    FInput: TMacRemoteInput;
+    FGranted, FAutoCapturePending: Boolean;
+    FLastPointerTick: QWord;
+    procedure FitInitialWindow(VideoWidth,VideoHeight:Integer);
+    procedure ExitFullScreen;
+    procedure ActivateInitialInput;
+    procedure UpdateStatus;
+    function MovePointer(X,Y: Integer): Boolean;
+  public
+    procedure SetControlState(Granted: Boolean);
+    property Input: TMacRemoteInput read FInput;
+    procedure DisplayFrame(const Frame: TDecodedVideoFrame);
+    procedure ClearVideo;
+    property OnDisconnect: TNotifyEvent read FOnDisconnect write FOnDisconnect;
+  end;
+implementation
+uses MacVideoPresentation,GraphType, IntfGraphics, Math, CocoaAll, GuiViewerGeometry;
+
+constructor TRemoteSessionForm.Create(AOwner:TComponent);
+begin
+  inherited Create(AOwner);FormCreate(Self);
+  OnUTF8KeyPress:=@FormUTF8KeyPress;
+  CollapseButton.OnClick:=@CollapseButtonClick;
+  { Keep the original controls; unsupported platform integrations stay disabled. }
+  ButtonFiles.Enabled:=False;QualityMonitorItem.Enabled:=False;VideoQualityMenu.Enabled:=False;
+  HideWallpaperItem.Enabled:=False;SendSasItem.Enabled:=False;
+  ControlToolbar.OnPaintButton:=@PaintToolbarButton;
+  CollapseButton.OnPaint:=@PaintCollapseButton;
+end;
+destructor TRemoteSessionForm.Destroy;
+begin FormDestroy(Self);inherited Destroy;end;
+procedure TRemoteSessionForm.ImageRemoteVideoMouseLeave(Sender:TObject);
+begin end;
+procedure TRemoteSessionForm.QualityMonitorClicked(Sender:TObject);
+begin end;
+procedure TRemoteSessionForm.QualityMonitorMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
+begin end;
+procedure TRemoteSessionForm.QualityMonitorMouseMove(Sender:TObject;Shift:TShiftState;X,Y:Integer);
+begin end;
+procedure TRemoteSessionForm.QualityMonitorMouseUp(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
+begin end;
+type TAccessibleToolButton=class(TToolButton);
+  TAccessibleSpeedButton=class(TSpeedButton);
+const ToolbarHoverColor=$F0E6DA;
+procedure TRemoteSessionForm.PaintCollapseButton(Sender:TObject);
+var C:TCanvas;
+begin
+  { Use the same light-toolbar hover as the other original controls,
+    independently of Cocoa's dark speed-button theme. }
+  C:=CollapseButton.Canvas;
+  C.Brush.Color:=ControlToolbar.Color;
+  if CollapseButton.Enabled and
+    TAccessibleSpeedButton(CollapseButton).MouseInControl then
+    C.Brush.Color:=ToolbarHoverColor;
+  C.FillRect(CollapseButton.ClientRect);
+  C.Font.Assign(CollapseButton.Font);
+  C.TextOut((CollapseButton.Width-C.TextWidth(CollapseButton.Caption)) div 2,
+    (CollapseButton.Height-C.TextHeight(CollapseButton.Caption)) div 2,
+    CollapseButton.Caption);
+end;
+procedure TRemoteSessionForm.PaintToolbarButton(Sender:TToolButton;State:Integer);
+var C:TCanvas; IconSize,Gap:Integer;
+begin
+  { Cocoa dark mode otherwise paints disabled captions white on this shared
+    Windows light toolbar. Keep the LCL controls, icons and logical metrics. }
+  C:=TAccessibleToolButton(Sender).Canvas;
+  C.Brush.Color:=clWhite;
+  if Sender.Enabled and (State in [2,3]) then C.Brush.Color:=ToolbarHoverColor;
+  C.FillRect(Sender.ClientRect);
+  C.Font.Assign(ControlToolbar.Font);
+  if Sender.Enabled then C.Font.Color:=5718040 else C.Font.Color:=$808080;
+  IconSize:=MulDiv(24,ControlToolbar.Font.PixelsPerInch,96);
+  Gap:=MulDiv(4,ControlToolbar.Font.PixelsPerInch,96);
+  ToolbarImages.ResolutionForPPI[24,ControlToolbar.Font.PixelsPerInch,
+    Sender.GetCanvasScaleFactor].Draw(C,Gap,(Sender.Height-IconSize) div 2,Sender.ImageIndex,Sender.Enabled);
+  C.TextOut(IconSize+Gap*2,(Sender.Height-C.TextHeight(Sender.Caption)) div 2,Sender.Caption);
+end;
+procedure TRemoteSessionForm.FormResize(Sender:TObject);
+var CellWidth,Columns,Rows:Integer;
+begin
+  if not Assigned(ControlToolbar) or not Assigned(CollapseTabPanel) then Exit;
+  { LCL dimensions are logical points on Cocoa. Never multiply them by the
+    Retina backing scale; only the widgetset maps these to backing pixels. }
+  CellWidth:=Max(ControlToolbar.ButtonWidth,ButtonActions.Width);
+  Columns:=EnsureRange((PanelVideo.ClientWidth-4) div Max(1,CellWidth),1,5);
+  Rows:=(5+Columns-1) div Columns;
+  ControlToolbar.DisableAlign;ControlToolbar.BeginUpdate;
+  try
+    ButtonFullScreen.SetBounds(0,0,ControlToolbar.ButtonWidth,ControlToolbar.ButtonHeight);
+    ButtonFiles.SetBounds(CellWidth,0,ControlToolbar.ButtonWidth,ControlToolbar.ButtonHeight);
+    ButtonActions.SetBounds(CellWidth*2,0,ButtonActions.Width,ControlToolbar.ButtonHeight);
+    ButtonDisplay.SetBounds(CellWidth*3,0,ControlToolbar.ButtonWidth,ControlToolbar.ButtonHeight);
+    ButtonClose.SetBounds(CellWidth*4,0,ControlToolbar.ButtonWidth,ControlToolbar.ButtonHeight);
+    ToolbarPanel.Width:=Min(PanelVideo.ClientWidth,Columns*CellWidth+4);
+    ToolbarPanel.Height:=Rows*ControlToolbar.ButtonHeight+2;
+  finally ControlToolbar.EndUpdate;ControlToolbar.EnableAlign;end;
+  ToolbarPanel.Left:=(PanelVideo.ClientWidth-ToolbarPanel.Width) div 2;
+  ToolbarPanel.Top:=0;
+  CollapseTabPanel.Left:=(PanelVideo.ClientWidth-CollapseTabPanel.Width) div 2;
+  if ToolbarPanel.Visible then CollapseTabPanel.Top:=ToolbarPanel.Height else CollapseTabPanel.Top:=0;
+end;
+procedure TRemoteSessionForm.CollapseButtonClick(Sender:TObject);
+begin
+  FormDeactivate(Self);
+  ToolbarPanel.Visible:=not ToolbarPanel.Visible;
+  if ToolbarPanel.Visible then begin CollapseButton.Caption:='▴';CollapseButton.Hint:='Hide toolbar';end
+  else begin CollapseButton.Caption:='▾';CollapseButton.Hint:='Show toolbar';end;
+  FormResize(Self);
+end;
+procedure TRemoteSessionForm.ButtonFullScreenClick(Sender:TObject);
+begin
+  FormDeactivate(Self);
+  if FFullScreen then begin ExitFullScreen;Exit;end;
+  FNormalBounds:=BoundsRect;FNormalState:=WindowState;
+  FFullScreen:=True;
+  WindowState:=wsNormal;BorderStyle:=bsNone;
+  { Cocoa keeps the menu bar and Dock visible in this borderless mode. }
+  BoundsRect:=Monitor.WorkareaRect;
+  ButtonFullScreen.Caption:=StrViewerWindow;FormResize(Self);
+end;
+procedure TRemoteSessionForm.ExitFullScreen;
+begin
+  if not FFullScreen then Exit;
+  FFullScreen:=False;WindowState:=wsNormal;BorderStyle:=bsSizeable;
+  BoundsRect:=FNormalBounds;WindowState:=FNormalState;
+  ButtonFullScreen.Caption:=StrViewerFullScreen;FormResize(Self);
+end;
+procedure TRemoteSessionForm.FitInitialWindow(VideoWidth,VideoHeight:Integer);
+var R,Work:TRect; NativeFrame,Content:NSRect; NativeTitle:Integer;
+begin
+  if FInitialWindowSized or (VideoWidth<=0) or (VideoHeight<=0) then Exit;
+  HandleNeeded;
+  if not Visible and (Owner is TCustomForm) then
+    Work:=TCustomForm(Owner).Monitor.WorkareaRect
+  else Work:=Monitor.WorkareaRect;
+  Position:=poDesigned;
+  Content:=NSMakeRect(0,0,ClientWidth,ClientHeight);
+  NativeFrame:=NSWindow.frameRectForContentRect_styleMask(Content,NSTitledWindowMask or NSResizableWindowMask);
+  NativeTitle:=Round(NativeFrame.size.height-Content.size.height);
+  R:=InitialViewerBounds(Work,Width-ClientWidth,
+    Height-ClientHeight+ViewerStatusPanel.Height+NativeTitle,VideoWidth,VideoHeight);
+  { LCL Cocoa Height excludes the native title bar. InitialViewerBounds reserves
+    it in the outer rectangle; SetBounds takes the content height. }
+  Dec(R.Bottom,NativeTitle);
+  FInitialWindowSized:=True;
+  if FFullScreen then FNormalBounds:=R
+  else begin
+    WindowState:=wsNormal;
+    BoundsRect:=R;
+  end;
+end;
+procedure TRemoteSessionForm.DisplayFrame(const Frame: TDecodedVideoFrame);
+var Raw: TRawImage; Image: TLazIntfImage;
+begin
+  ValidateDecodedVideoFrame(Frame);
+  if (Length(Frame.Pixels) = 0) or (Frame.Stride <> Frame.Width*4) then
+    raise EVideoDecoder.Create('Display requires packed BGRA pixels');
+  Raw.Init;
+  Raw.Description.Init_BPP32_B8G8R8A8_BIO_TTB(Frame.Width, Frame.Height);
+  Raw.Data := @Frame.Pixels[0]; Raw.DataSize := Length(Frame.Pixels);
+  Image := TLazIntfImage.Create(0,0);
+  try
+    Image.SetRawImage(Raw,False);
+    ImageRemoteVideo.Picture.Bitmap.LoadFromIntfImage(Image);
+    TagMacDesktopBitmap(ImageRemoteVideo.Picture.Bitmap);
+  finally Image.Free; end;
+  FitInitialWindow(Frame.Width,Frame.Height);
+  if not Visible then begin Show;BringToFront;end;
+  ActivateInitialInput;
+  UpdateStatus;
+end;
+procedure TRemoteSessionForm.ClearVideo;
+begin ExitFullScreen; FInitialWindowSized:=False; FInput.SetPermission(False); FAutoCapturePending:=False; ImageRemoteVideo.Picture.Clear; FGranted:=False; UpdateStatus; end;
+procedure TRemoteSessionForm.ButtonCloseClick(Sender: TObject);
+begin FormDeactivate(Self); if Assigned(FOnDisconnect) then FOnDisconnect(Self); end;
+procedure TRemoteSessionForm.FormClose(Sender: TObject; var CloseAction: TCloseAction);
+begin FormDeactivate(Self); ExitFullScreen; CloseAction := caHide; if Assigned(FOnDisconnect) then FOnDisconnect(Self); end;
+
+procedure TRemoteSessionForm.FormCreate(Sender: TObject);
+begin
+  FInput:=TMacRemoteInput.Create;
+  ToolbarPanel.Visible:=False;CollapseButton.Caption:='▾';
+  FormResize(Self);
+end;
+procedure TRemoteSessionForm.FormDestroy(Sender: TObject);
+begin FreeAndNil(FInput); end;
+procedure TRemoteSessionForm.UpdateStatus;
+begin
+  if ImageRemoteVideo.Picture.Width=0 then LabelSessionState.Caption:=StrViewerNoVideo
+  else LabelSessionState.Caption:=StrViewerActive;
+end;
+procedure TRemoteSessionForm.ActivateInitialInput;
+begin
+  if not FAutoCapturePending or not Active or not Visible or
+    (ImageRemoteVideo.Picture.Width=0) then Exit;
+  FAutoCapturePending:=False;
+  PanelVideo.SetFocus;
+  FInput.Capture;
+end;
+procedure TRemoteSessionForm.SetControlState(Granted: Boolean);
+begin
+  if Granted and not FGranted then FAutoCapturePending:=True;
+  if not Granted then FAutoCapturePending:=False;
+  FGranted:=Granted;
+  FInput.SetPermission(Granted);
+  ActivateInitialInput;
+  UpdateStatus;
+end;
+procedure TRemoteSessionForm.FormDeactivate(Sender: TObject);
+begin
+  FAutoCapturePending:=False;
+  if Assigned(FInput) then FInput.Release;
+  UpdateStatus;
+end;
+function TRemoteSessionForm.MovePointer(X,Y: Integer): Boolean;
+var NX,NY: Word;
+begin
+  { Use the image's actual integer-rounded destination rectangle, including
+    Cocoa logical coordinates and letterboxing. }
+  Result:=NormalizeMacImagePoint(ImageRemoteVideo.DestRect,X,Y,NX,NY);
+  if Result then FInput.PointerMove(NX,NY);
+end;
+function RemoteButton(Button: TMouseButton): TRemotePointerButton;
+begin
+  case Button of
+    mbLeft: Result:=rpbLeft; mbRight: Result:=rpbRight; mbMiddle: Result:=rpbMiddle;
+    mbExtra1: Result:=rpbBack; mbExtra2: Result:=rpbForward;
+    else Result:=rpbNone;
+  end;
+end;
+procedure TRemoteSessionForm.ImageRemoteVideoMouseDown(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X,Y: Integer);
+var NX,NY: Word;
+begin
+  if not FGranted or (ssMeta in Shift) then Exit;
+  if not NormalizeMacImagePoint(ImageRemoteVideo.DestRect,X,Y,NX,NY) then begin FormDeactivate(Self); Exit; end;
+  PanelVideo.SetFocus; FInput.Capture;
+  FInput.PointerMove(NX,NY);
+  FInput.PointerButton(RemoteButton(Button),True,ssCtrl in Shift,ssShift in Shift,ssAlt in Shift);
+  UpdateStatus;
+end;
+procedure TRemoteSessionForm.ImageRemoteVideoMouseUp(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X,Y: Integer);
+begin
+  MovePointer(X,Y);
+  { Release even outside the image: TImage's mouse capture delivers the up. }
+  FInput.PointerButton(RemoteButton(Button),False,ssCtrl in Shift,ssShift in Shift,ssAlt in Shift);
+end;
+procedure TRemoteSessionForm.ImageRemoteVideoMouseMove(Sender: TObject; Shift: TShiftState; X,Y: Integer);
+begin
+  if not FInput.Captured or (GetTickCount64<FLastPointerTick+16) then Exit;
+  if MovePointer(X,Y) then FLastPointerTick:=GetTickCount64;
+end;
+procedure TRemoteSessionForm.ImageRemoteVideoMouseWheel(Sender: TObject; Shift: TShiftState;
+  WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
+begin
+  Handled:=False;
+  if not FInput.Captured then Exit;
+  { LCL Cocoa delivers wheel coordinates in the image client area. }
+  if not MovePointer(MousePos.X,MousePos.Y) then Exit;
+  FInput.Wheel(WheelDelta); Handled:=True;
+end;
+procedure TRemoteSessionForm.FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if Key=VK_F11 then begin ButtonFullScreenClick(Self);Key:=0;Exit;end;
+  if FFullScreen and (Key=VK_ESCAPE) then begin
+    FConsumedEscapeKey:=True;ExitFullScreen;Key:=0;Exit;
+  end;
+  if (Key=VK_F12) and ([ssCtrl,ssAlt,ssShift]<=Shift) then begin
+    ButtonCloseClick(Self);Key:=0;Exit;
+  end;
+  if FInput.KeyDown(Key,ssCtrl in Shift,ssShift in Shift,ssAlt in Shift,ssMeta in Shift) then Key:=0;
+  UpdateStatus;
+end;
+procedure TRemoteSessionForm.FormKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if Key=VK_F11 then begin Key:=0;Exit;end;
+  if (Key=VK_ESCAPE) and FConsumedEscapeKey then begin FConsumedEscapeKey:=False;Key:=0;Exit;end;
+  if FInput.KeyUp(Key,ssCtrl in Shift,ssShift in Shift,ssAlt in Shift) then Key:=0; end;
+procedure TRemoteSessionForm.FormUTF8KeyPress(Sender: TObject; var UTF8Key: TUTF8Char);
+begin
+  if not FInput.Captured then Exit;
+  FInput.Text(UTF8String(UTF8Key)); UTF8Key:='';
+end;

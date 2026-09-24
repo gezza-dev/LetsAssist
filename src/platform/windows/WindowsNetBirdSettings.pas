@@ -79,7 +79,7 @@ uses
   LetsAssistSettingsStore,
   Base64,
   Classes,
-  WindowsProtectedSecret;
+  {$IFDEF WINDOWS}WindowsProtectedSecret{$ELSE}MacNetBirdSettings{$ENDIF};
 
 const
   SETTINGS_FILE_HEADER = 'LETSASSIST-NETBIRD-1';
@@ -96,6 +96,7 @@ const
   application do not run with the same default code page - the test converted
   through the machine's ANSI page and the application through UTF-8, where the
   damage is certain. The test now runs the way the application does. }
+{$IFDEF WINDOWS}
 function BytesToBase64(const ABytes: TBytes): string;
 var
   Raw: AnsiString;
@@ -148,6 +149,7 @@ begin
   Result := string(Plain);
 end;
 
+{$ENDIF}
 constructor TWindowsNetBirdSettings.Create(const AFileName: string);
 begin
   inherited Create;
@@ -181,6 +183,31 @@ begin
   Result := ChosenCredential(ASettings) <> '';
 end;
 
+{$IFDEF DARWIN}
+function TWindowsNetBirdSettings.Load(out ASettings:TNetBirdSettings):Boolean;
+var Store:TMacNetBirdSettings;C:TMacNetBirdConfig;
+begin
+ ASettings:=Default(TNetBirdSettings);C:=Default(TMacNetBirdConfig);
+ Store:=TMacNetBirdSettings.Create(ExpandFileName(ExtractFilePath(ParamStr(0))+'../Frameworks/libletsassist_settings.dylib'));
+ try
+   Result:=Store.Load(C);ASettings.ManagementUrl:=C.ManagementURL;
+   if C.Kind=mcToken then begin ASettings.Preferred:=ncPersonalAccessToken;ASettings.PersonalAccessToken:=C.Secret;ASettings.SetupKey:=C.OtherSecret;end
+   else begin ASettings.Preferred:=ncSetupKey;ASettings.SetupKey:=C.Secret;ASettings.PersonalAccessToken:=C.OtherSecret;end;
+ finally ClearMacSecret(C.Secret);ClearMacSecret(C.OtherSecret);Store.Free;end;
+end;
+procedure TWindowsNetBirdSettings.Save(const ASettings:TNetBirdSettings);
+var Store:TMacNetBirdSettings;C,Previous:TMacNetBirdConfig;
+begin
+ C:=Default(TMacNetBirdConfig);Previous:=Default(TMacNetBirdConfig);
+ Store:=TMacNetBirdSettings.Create(ExpandFileName(ExtractFilePath(ParamStr(0))+'../Frameworks/libletsassist_settings.dylib'));
+ try
+   Store.Load(Previous);C.ManagementURL:=Trim(ASettings.ManagementUrl);
+   if ASettings.Preferred=ncPersonalAccessToken then begin C.Kind:=mcToken;C.Secret:=Trim(ASettings.PersonalAccessToken);C.OtherSecret:=Trim(ASettings.SetupKey);end
+   else begin C.Kind:=mcSetupKey;C.Secret:=Trim(ASettings.SetupKey);C.OtherSecret:=Trim(ASettings.PersonalAccessToken);end;
+   Store.Save(C);
+ finally ClearMacSecret(C.Secret);ClearMacSecret(C.OtherSecret);ClearMacSecret(Previous.Secret);ClearMacSecret(Previous.OtherSecret);Store.Free;end;
+end;
+{$ELSE}
 function TWindowsNetBirdSettings.Load(
   out ASettings: TNetBirdSettings): Boolean;
 var
@@ -261,4 +288,5 @@ begin
   end;
 end;
 
+{$ENDIF}
 end.
