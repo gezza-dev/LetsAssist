@@ -1,18 +1,22 @@
 program FontSmoothingTests;
 {$mode objfpc}{$H+}
-uses Classes,SysUtils,WindowsFontSmoothing,LetsAssistSettingsStore,LetsAssistScreenSharingSettings;
+uses Classes,SysUtils,WindowsFontSmoothing,LetsAssistSettingsStore,LetsAssistScreenSharingSettings,LetsAssistCaptureIntf;
 type
   TFake=class(TInterfacedObject,IFontSmoothingBackend)
     State:TFontSmoothingState;
     Scope:string;
     Changes:Integer;
+    Redraws,RedrawnKind:Cardinal;
     FailRestore,FailApply:Boolean;
     function ReadState:TFontSmoothingState;
     procedure SetKind(Kind:Cardinal);
+    function RequestRedraw:ICaptureStartupGate;
     function LogonScope:string;
   end;
 function TFake.ReadState:TFontSmoothingState;begin Result:=State;end;
 function TFake.LogonScope:string;begin Result:=Scope;end;
+function TFake.RequestRedraw:ICaptureStartupGate;
+begin Inc(Redraws);RedrawnKind:=State.Kind;Result:=nil;end;
 procedure TFake.SetKind(Kind:Cardinal);
 begin
   if (FailRestore and (Kind=FONT_CLEARTYPE)) or (FailApply and (Kind=FONT_STANDARD)) then raise Exception.Create('fixture failure');
@@ -34,17 +38,20 @@ begin
   F.State.Enabled:=True;F.State.Kind:=FONT_CLEARTYPE;
   G:=TFontSmoothingGuard.Create(Dir,B);G.Apply;G.Apply;
   Check(G.Pending and (F.State.Kind=FONT_STANDARD) and (F.Changes=1),'Apply is not idempotent');
+  Check((F.Redraws=1) and (F.RedrawnKind=FONT_STANDARD),'Redraw did not follow grayscale change');
   Raised:=False;Other:=nil;
   try Other:=TFontSmoothingGuard.Create(Dir,B);except Raised:=True;end;
   Other.Free;
   Check(Raised and (F.State.Kind=FONT_STANDARD),'Second instance affected the active owner');
   G.Restore;Check(not G.Pending and (F.State.Kind=FONT_CLEARTYPE),'Normal restoration failed');G.Free;
+  Check((F.Redraws=2) and (F.RedrawnKind=FONT_CLEARTYPE),'Restored text was not redrawn');
   Before:=F.Changes;F.State.Kind:=FONT_STANDARD;
   G:=TFontSmoothingGuard.Create(Dir,B);G.Apply;G.Free;
   Check((F.Changes=Before) and (F.State.Kind=FONT_STANDARD),'Existing grayscale was changed');
   F.State.Enabled:=False;F.State.Kind:=FONT_CLEARTYPE;
   G:=TFontSmoothingGuard.Create(Dir,B);G.Apply;G.Free;
   Check(not F.State.Enabled and (F.Changes=Before),'Disabled smoothing was changed');
+  Check(F.Redraws=2,'No-op smoothing requested a redraw');
   F.State.Enabled:=True;
   G:=TFontSmoothingGuard.Create(Dir,B);F.FailApply:=True;Raised:=False;
   try G.Apply;except Raised:=True;end;

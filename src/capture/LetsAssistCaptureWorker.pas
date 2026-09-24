@@ -40,6 +40,10 @@ type
     PacingChanges: QWord;
     CurrentFrameIntervalMilliseconds: Cardinal;
     StartedTimestampMilliseconds: QWord;
+    StartupGateUsed: Boolean;
+    StartupWaitMilliseconds: QWord;
+    StartupWaitTimedOut: Boolean;
+    StartupDetails: string;
     LastFrameTimestampMilliseconds: QWord;
     LastError: string;
   end;
@@ -84,6 +88,7 @@ type
     FBackend: IScreenCapture;
     FFrameIntervalMilliseconds: Cardinal;
     FFrameSink: ICaptureFrameSink;
+    FStartupGate: ICaptureStartupGate;
     FHasStarted: Boolean;
     FLock: TRTLCriticalSection;
     FLockInitialized: Boolean;
@@ -106,7 +111,7 @@ type
   public
     constructor Create(const ABackend: IScreenCapture;
       const AFrameSink: ICaptureFrameSink; ATargetFramesPerSecond: Cardinal = 15;
-      AMaxRecoveryAttempts: Cardinal = 3);
+      AMaxRecoveryAttempts: Cardinal = 3; const AStartupGate: ICaptureStartupGate = nil);
     destructor Destroy; override;
     procedure RequestStop;
     procedure StartCapture;
@@ -135,7 +140,7 @@ end;
 
 constructor TCaptureWorker.Create(const ABackend: IScreenCapture;
   const AFrameSink: ICaptureFrameSink; ATargetFramesPerSecond: Cardinal;
-  AMaxRecoveryAttempts: Cardinal);
+  AMaxRecoveryAttempts: Cardinal; const AStartupGate: ICaptureStartupGate);
 begin
   inherited Create(True);
   FreeOnTerminate := False;
@@ -151,6 +156,7 @@ begin
       'Target frame rate must be between 1 and 60 FPS');
   FBackend := ABackend;
   FFrameSink := AFrameSink;
+  FStartupGate := AStartupGate;
   FFrameIntervalMilliseconds :=
     (1000 + ATargetFramesPerSecond - 1) div ATargetFramesPerSecond;
   FMaxRecoveryAttempts := AMaxRecoveryAttempts;
@@ -374,21 +380,47 @@ var
   Lifecycle: ICaptureFrameSinkLifecycle;
   NotifySinkOnStop: Boolean;
   Maintenance: ICaptureFrameSinkMaintenance;
+  StartupTick: QWord;
+  StartupReady: Boolean;
+  StartupDiagnostics: ICaptureStartupDiagnostics;
 begin
   ConsecutiveErrors := 0;
   try
     SetState(cwsStarting);
-    FBackend.Start;
-    SetBackendName(FBackend.BackendName, False);
-    if Supports(FFrameSink, ICaptureFrameSinkLifecycle, Lifecycle) then
-      Lifecycle.CaptureStarted;
-    EnterCriticalSection(FLock);
-    try
-      FStatistics.StartedTimestampMilliseconds := GetTickCount64;
-    finally
-      LeaveCriticalSection(FLock);
+    if Assigned(FStartupGate) then
+    begin
+      StartupTick := GetTickCount64;
+      StartupReady := False;
+      while not Terminated do
+      begin
+        StartupReady := FStartupGate.Ready;
+        if StartupReady or (GetTickCount64 - StartupTick >= 1000) then Break;
+        DelayUntil(GetTickCount64 + 10);
+      end;
+      EnterCriticalSection(FLock);
+      try
+        FStatistics.StartupGateUsed := True;
+        FStatistics.StartupWaitMilliseconds := GetTickCount64 - StartupTick;
+        FStatistics.StartupWaitTimedOut := not StartupReady and not Terminated;
+        if Supports(FStartupGate,ICaptureStartupDiagnostics,StartupDiagnostics) then
+          FStatistics.StartupDetails := StartupDiagnostics.Description;
+      finally LeaveCriticalSection(FLock);end;
+      FStartupGate := nil;
     end;
-    SetState(cwsRunning);
+    if not Terminated then
+    begin
+      FBackend.Start;
+      SetBackendName(FBackend.BackendName, False);
+      if Supports(FFrameSink, ICaptureFrameSinkLifecycle, Lifecycle) then
+        Lifecycle.CaptureStarted;
+      EnterCriticalSection(FLock);
+      try
+        FStatistics.StartedTimestampMilliseconds := GetTickCount64;
+      finally
+        LeaveCriticalSection(FLock);
+      end;
+      SetState(cwsRunning);
+    end;
     while not Terminated do
     begin
       IterationStarted := GetTickCount64;

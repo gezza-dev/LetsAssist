@@ -2256,6 +2256,7 @@ var
   ProfileName: string;
   InitialBitrate: Cardinal;
   RawEncoder: IVideoEncoder;
+  StartupGate: ICaptureStartupGate;
 begin
   if Assigned(FVideoCaptureWorker) then
     Exit;
@@ -2267,7 +2268,9 @@ begin
       try
         FFontSmoothing.Restore;
         FFontSmoothing.Apply;
+        StartupGate:=FFontSmoothing.CaptureStartupGate;
         if FFontSmoothing.Pending then Log(llInfo,'Font smoothing: temporary grayscale enabled for screen sharing');
+        if Assigned(StartupGate) then Log(llInfo,'Font smoothing: desktop redraw requested; capture waits for paint completion (maximum 1000 ms)');
       except on E:Exception do begin
         Log(llWarning,'Font smoothing change unavailable: '+E.Message);
         RestoreFontSmoothing;
@@ -2339,7 +2342,7 @@ begin
       InitialBitrate);
     FVideoCaptureSink := FVideoChangeSink;
     FVideoCaptureWorker := TCaptureWorker.Create(FCapture,
-      FVideoCaptureSink, Profile.FramesPerSecond, 3);
+      FVideoCaptureSink, Profile.FramesPerSecond, 3, StartupGate);
     FVideoCaptureWorker.StartCapture;
     FVideoStartTick := GetTickCount64;
     FVideoRateSnapshot := Default(TVideoRateSnapshot);
@@ -3874,6 +3877,10 @@ begin
       not FVideoSubmissionLogged then
     begin
       FVideoSubmissionLogged := True;
+      if VideoStatistics.StartupGateUsed then
+        Log(llInfo, Format('Font smoothing: capture startup paint wait %d ms, timed out=%s; %s',
+          [VideoStatistics.StartupWaitMilliseconds, BoolToStr(VideoStatistics.StartupWaitTimedOut,True),
+           VideoStatistics.StartupDetails]));
       Log(llInfo, Format('First screen frame submitted via %s',
         [VideoStatistics.BackendName]));
     end;

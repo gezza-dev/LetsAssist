@@ -17,6 +17,7 @@ foreach ($testName in @(
     'UnifiedSettingsTests',
     'WallpaperTests',
     'FontSmoothingTests',
+    'DesktopRedrawTests',
     'ElevationTests',
     'ClipboardSecurityTests',
     'LastResortLogTests',

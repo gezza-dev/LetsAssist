@@ -12,6 +12,11 @@ uses
   WindowsScreenCaptureFactory;
 
 type
+  TTestStartupGate = class(TInterfacedObject, ICaptureStartupGate)
+    Opened: LongInt;
+    function Ready: Boolean;
+  end;
+
   TSyntheticCapture = class(TInterfacedObject, IScreenCapture)
   private
     FActive: Boolean;
@@ -59,6 +64,9 @@ begin
   inherited Create;
   FFailFirstCapture := AFailFirstCapture;
 end;
+
+function TTestStartupGate.Ready: Boolean;
+begin Result := InterlockedCompareExchange(Opened,0,0)<>0;end;
 
 function TSyntheticCapture.BackendName: string;
 begin
@@ -476,8 +484,48 @@ begin
   Backend := nil;
 end;
 
+procedure TestStartupGate;
+var Gate:TTestStartupGate; GateIntf:ICaptureStartupGate;
+  Backend:IScreenCapture; Sink:TCountingFrameSink; SinkIntf:ICaptureFrameSink;
+  Worker:TCaptureWorker; Deadline,Started:QWord; Mode:Integer;
+  Stats:TCaptureWorkerStatistics;
+begin
+  for Mode:=0 to 2 do
+  begin
+    Gate:=TTestStartupGate.Create;GateIntf:=Gate;
+    Backend:=TSyntheticCapture.Create;Sink:=TCountingFrameSink.Create;SinkIntf:=Sink;
+    Worker:=TCaptureWorker.Create(Backend,SinkIntf,30,3,GateIntf);
+    try
+      Worker.StartCapture;Sleep(50);
+      Check((Sink.Count=0) and (Worker.Statistics.StartedTimestampMilliseconds=0),
+        'Capture started before paint readiness');
+      if Mode=0 then InterlockedExchange(Gate.Opened,1);
+      if Mode=1 then
+      begin
+        Started:=GetTickCount64;Worker.StopAndWait;
+        Check((GetTickCount64-Started<500) and (Sink.Count=0),
+          'Startup wait was not cancellable before the first frame');
+      end
+      else
+      begin
+        Deadline:=GetTickCount64+2000;
+        while (Sink.Count=0) and (GetTickCount64<Deadline) do Sleep(5);
+        Worker.StopAndWait;
+        Check(Sink.Count>0,'Startup gate prevented bounded capture');
+      end;
+      Stats:=Worker.Statistics;
+      Check(Stats.StartupGateUsed,'Startup wait was not measured');
+      Check(Stats.StartupWaitTimedOut=(Mode=2),'Startup timeout result incorrect');
+      if Mode=2 then Check((Stats.StartupWaitMilliseconds>=1000) and
+        (Stats.StartupWaitMilliseconds<1500),'Startup timeout exceeded its bound');
+    finally Worker.Free;end;
+  end;
+  WriteLn('PASS capture startup: no frames before paint readiness, cancellation, bounded timeout.');
+end;
+
 begin
   try
+    TestStartupGate;
     TestDiagnosticTimeoutPropagation;
     TestInvalidFrameRate;
     RunWorkerTest(False);

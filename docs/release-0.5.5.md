@@ -31,3 +31,28 @@ comparing captured BGRA images with H.264 4:2:0 and 4:4:4 software encodings on
 Windows and macOS. This diagnostic does not change the production video format.
 
 Packages: LetsAssist-0.5.5.zip and LetsAssist-0.5.5-portable.exe.
+
+Follow-up for stale ClearType pixels on the first remote frame: after changing
+font smoothing and broadcasting WM_SETTINGCHANGE, Windows requests an asynchronous
+redraw of visible windows and their children. Capture startup waits on its worker
+for pending paint regions to clear and a short settling interval, with a one-second
+limit and immediate cancellation on disconnect. Only then is the capture backend
+started, so no frames are captured or encoded during this wait. Normal startup
+still sends a full desktop image through a newly configured encoder.
+
+The wait duration and timeout result are logged. This is best effort: a hung
+application, cached text rendering or independent GPU rendering cannot be forced
+to finish by observing GDI paint regions. Redraw is also requested after restoring
+the original font smoothing. No periodic redraws are added at idle.
+
+To refresh desktop icon labels, Explorer's SysListView32 also receives LVM_REDRAWITEMS
+for its complete item range. Discovery is restricted to SHELLDLL_DefView under
+Progman/WorkerW owned by the shell process. Pointer-free messages have per-call
+timeouts and a shared 300 ms budget; no mouse, selection, icon layout or Explorer
+restart is used. Logs report matching views, accepted redraw requests, item counts,
+failures and outstanding paint regions. The Windows-to-Mac physical test passed:
+desktop icon labels display correctly from the first view without mouse-over.
+Three session logs confirm accepted redraw requests for all 13 desktop icons,
+no request failures and restoration on each disconnect. The startup wait reached
+its one-second limit because one window retained a paint region; the visual result
+was nevertheless correct. No font-smoothing recovery remained pending afterward.

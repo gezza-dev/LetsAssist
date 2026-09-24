@@ -1,7 +1,7 @@
 unit WindowsFontSmoothing;
 {$mode objfpc}{$H+}
 interface
-uses Windows, Classes, SysUtils;
+uses Windows, Classes, SysUtils, LetsAssistCaptureIntf;
 const FONT_STANDARD=1; FONT_CLEARTYPE=2;
 type
   TFontSmoothingState=record
@@ -12,6 +12,7 @@ type
     ['{69FD9219-B49A-48EA-9F06-D5300F61F777}']
     function ReadState:TFontSmoothingState;
     procedure SetKind(Kind:DWORD);
+    function RequestRedraw:ICaptureStartupGate;
     function LogonScope:string;
   end;
   { UI thread only. Pending recovery is durable before touching the desktop. }
@@ -22,6 +23,7 @@ type
     FOriginal:TFontSmoothingState;
     FPending:Boolean;
     FMutex:THandle;
+    FCaptureStartupGate:ICaptureStartupGate;
     procedure Journal(Pending:Boolean);
   public
     constructor Create(const Directory:string; const Backend:IFontSmoothingBackend=nil);
@@ -29,10 +31,11 @@ type
     procedure Apply;
     procedure Restore;
     property Pending:Boolean read FPending;
+    property CaptureStartupGate:ICaptureStartupGate read FCaptureStartupGate;
   end;
 function CreateSystemFontSmoothingBackend:IFontSmoothingBackend;
 implementation
-uses LetsAssistSettingsStore;
+uses LetsAssistSettingsStore, WindowsDesktopRedraw;
 const GET_SMOOTHING=$004A;GET_KIND=$200A;SET_KIND=$200B;
 {$push}{$packrecords c}
 type
@@ -50,10 +53,13 @@ type
   TSystemFontSmoothingBackend=class(TInterfacedObject,IFontSmoothingBackend)
     function ReadState:TFontSmoothingState;
     procedure SetKind(Kind:DWORD);
+    function RequestRedraw:ICaptureStartupGate;
     function LogonScope:string;
   end;
 function CreateSystemFontSmoothingBackend:IFontSmoothingBackend;
 begin Result:=TSystemFontSmoothingBackend.Create;end;
+function TSystemFontSmoothingBackend.RequestRedraw:ICaptureStartupGate;
+begin Result:=RequestWindowsDesktopRedraw;end;
 function TSystemFontSmoothingBackend.ReadState:TFontSmoothingState;
 var Enabled:BOOL;Kind:DWORD;
 begin
@@ -132,15 +138,20 @@ begin
   FOriginal:=S;FOriginalScope:=FScope;
   Journal(True);FPending:=True;
   FBackend.SetKind(FONT_STANDARD);
+  FCaptureStartupGate:=FBackend.RequestRedraw;
 end;
 procedure TFontSmoothingGuard.Restore;
 var S:TFontSmoothingState;
 begin
   if not FPending then Exit;
+  FCaptureStartupGate:=nil;
   if FOriginalScope=FScope then begin
     S:=FBackend.ReadState;
     { Restore only the state we applied. Preserve detectable user changes. }
-    if S.Enabled and (S.Kind=FONT_STANDARD) then FBackend.SetKind(FOriginal.Kind);
+    if S.Enabled and (S.Kind=FONT_STANDARD) then begin
+      FBackend.SetKind(FOriginal.Kind);
+      FBackend.RequestRedraw;
+    end;
   end;
   Journal(False);FPending:=False;
 end;

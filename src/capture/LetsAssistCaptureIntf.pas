@@ -10,6 +10,18 @@ uses
   SysUtils;
 
 type
+  { Optional, nonblocking startup readiness check, polled on the capture thread.
+    The worker bounds the wait and remains cancellable before backend Start. }
+  ICaptureStartupGate = interface
+    ['{975120A6-7716-471D-B615-A77D9648C791}']
+    function Ready: Boolean;
+  end;
+
+  ICaptureStartupDiagnostics = interface
+    ['{08B15E04-04B5-4C30-9370-00B8DDD7CE58}']
+    function Description: string;
+  end;
+
   { Platform capture backends may keep a frame in native GPU memory. Consumers
     that cannot accept the surface directly can materialize it on demand. The
     common interface deliberately exposes no Windows or D3D type. }
