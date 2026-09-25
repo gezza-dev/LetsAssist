@@ -24,7 +24,7 @@ uses
   IntfGraphics,
   LMessages,
   LCLType,
-  LetsAssistAdmission,
+  LetsAssistAdmission, LetsAssistAdmissionSession,
   LetsAssistStrings,
   LetsAssistAuthenticationThrottle,
   LetsAssistHttpIntf,
@@ -32,6 +32,7 @@ uses
   LetsAssistNetBirdTasks,
   LetsAssistNetworkCredential,
   LetsAssistOverlayNetwork,
+  LetsAssistOverlaySession,
   WindowsNetBirdSettings,
   LetsAssistCaptureIntf,
   LetsAssistCaptureActivity,
@@ -60,7 +61,7 @@ uses
   LetsAssistRendezvousClient,
   LetsAssistRendezvousIdentity,
   LetsAssistRendezvousPresence,
-  LetsAssistRendezvousIntf, LetsAssistRendezvousRouter, LetsAssistPublicRendezvous,LetsAssistNostrRelays, LetsAssistPublicRendezvousCodec,
+  LetsAssistRendezvousIntf, LetsAssistRendezvousRouter, LetsAssistRendezvousFactory, LetsAssistNetworkSettingsGuard, LetsAssistPublicRendezvous,LetsAssistNostrRelays, LetsAssistPublicRendezvousCodec,
   LetsAssistRetiringThreads,
   SettingsPanel,
   ShellMetrics,
@@ -429,13 +430,12 @@ type
     FSelectedCaptureRegion: TCaptureRegion;
     FAutomaticListening: Boolean;
     FIdentityStorePath: string;
-    FAdmission: TAdmissionExchange;
+    FAdmissionSession: TAdmissionSession;
     FDrainingRendezvous: Boolean;
     FFileEpoch: LongInt;
     FPendingFileMessages: LongInt;
     { When to give up on an identity that is not answering, and what was
       dialled, so the operator can be told which. }
-    FDialDeadlineTick: QWord;
     FDialTarget: string;
     { The last thing the rendezvous connection said about itself, so a change
       is logged once instead of every tick. }
@@ -458,31 +458,15 @@ type
     { The key the admission left behind, held from the moment the password
       is proved until the session ends. It is what the network credential is
       sealed under on one side and opened with on the other. }
-    FAdmissionSessionKey: TBytes;
     { What the technician sent, on the assisted side. Held here until the
       network is started from it; until then it is a credential and nothing
       more. }
     FReceivedNetworkCredential: TNetworkCredential;
-    { The private network, while a session needs one. Nil whenever this
-      machine is working on the local network alone, which is every session
-      where no credential was exchanged and every machine without the
-      library. }
-    FOverlay: TOverlayNetwork;
+    { Shared owner of the pending keys, network and assistant dial wait.
+      Its Network is nil whenever no private network is in use. }
+    FOverlaySession: TOverlaySession;
     FSessionUsesOverlay: Boolean;
     FProxyApplyPending,FProxyApplyFailed,FProxyStatusWatch:Boolean;
-    { The technician's side of the wait. The address on the local network
-      arrives first and is kept here rather than dialled, because the overlay
-      address is worth a few seconds' wait and the local one is worth having
-      when it does not come. }
-    FOverlayFallbackHost: string;
-    FOverlayFallbackPort: Word;
-    FOverlayFallbackHeld: Boolean;
-    FOverlayPeerAddress: string;
-    FOverlayPeerPort: Word;
-    FOverlayDeadlineTick: QWord;
-    FOverlayPrepareDeadlineTick: QWord;
-    FOverlayPrepareReported: string;
-    FOverlayPreparedPort: Integer;
     { When to stop holding a private network open for a session that has not
       come. Zero whenever there is nothing to wait for. }
     FOverlayIdleDeadlineTick: QWord;
@@ -504,19 +488,10 @@ type
     { When to stop waiting for the path to settle. Zero while there is no
       session to wait on. }
     FOverlayPathSettleDeadlineTick: QWord;
-    { True from the moment this machine has reason to believe a private
-      network is coming - which is before there is anything to show for it,
-      because minting the keys happens first. The local address is held on
-      this, not on the network existing yet. }
-    FOverlayExpected: Boolean;
     { One HTTP client for everything that talks to NetBird's API, so the
       certificate store and the discovered proxy are settled once. }
     FNetBirdHttp: IHttpClient;
     FNetBirdCheck: TNetBirdCheckTask;
-    FNetBirdMint: TNetBirdMintTask;
-    { The pair minted for this session, and what it takes to remove them
-      again at the end of it. }
-    FSessionKeys: TSessionKeys;
     FLocalName: UTF8String;
     FRendezvousIdentityTask: TRendezvousIdentityTask;
     FRendezvousPresence: TRendezvousRouter;
@@ -665,7 +640,8 @@ type
     { Asks the rendezvous for the nine-digit identity, without waiting for it. }
     procedure StartRendezvousIdentity(const ASigningSecret: TBytes);
     procedure AbandonAdmission(const AReason: string);
-    procedure HandleAdmissionEnvelope(const AEnvelope: UTF8String);
+    procedure HandleAdmissionEnvelope(const AEnvelope: UTF8String;
+      const ABinding: string);
     procedure OpenAdmission;
     procedure OfferLocalAddress;
     procedure SendNetworkCredential;
@@ -685,6 +661,7 @@ type
     procedure DialTheLocalAddress(const AReason: string);
     procedure HoldLocalAddress(const AHost: string; APort: Word);
     procedure LeaveOverlay;
+    procedure ReportOverlayBeforeLeave;
     procedure GiveUpOnUnusedOverlay;
     procedure LogOverlayPath(const AWhen, APaths: string);
     procedure SampleOverlayPath;
@@ -772,17 +749,6 @@ implementation
 
 const
   CONSENT_TIMEOUT_MS = 60 * 1000;
-  { How long an identity is given to answer before the operator is told that
-    nobody did. Long enough for a machine that is asleep or on a slow network
-    to wake up and attach, short enough that a wrong number is not mistaken
-    for a slow one. }
-  DIAL_ANSWER_TIMEOUT_MS = 20 * 1000;
-  { How long the technician holds a local address rather than dialling it,
-    while both machines are joining the private network. Long enough for a
-    first enrolment on either side, and bounded because a private network that
-    never comes up must end in a session over the local network rather than in
-    a wait nobody can explain. }
-  OVERLAY_WAIT_TIMEOUT_MS = 30 * 1000;
   { How long a private network is kept for a session that has not arrived.
 
     Both ends can be left holding one. The technician proves the password,
@@ -943,6 +909,9 @@ var
   HardwareEncoderEventDrivenCount: DWORD;
   HardwareEncoderError: string;
 begin
+  FAdmissionSession := TAdmissionSession.Create;
+  FOverlaySession := TOverlaySession.Create(@DisposeOfSessionCredentials,
+    @ReportOverlayBeforeLeave);
   FQueue := TUiEventQueue.Create;
   FAutomaticFlow := TAutomaticSessionFlow.Create(Self);
   FIdentityDial := TIdentityDial.Create(Self);
@@ -1313,7 +1282,7 @@ begin
   FreeAndNil(FTransport);
   SecureClearString(FTemporaryPassword);
   SecureClearString(FAdmittedPassword);
-  SecureClearBytes(FAdmissionSessionKey);
+  FAdmissionSession.ClearKey;
   ForgetNetworkCredential;
   { Preserve the received snapshot if the session was still closing.
     An archive already finalized is inactive and is not exported twice. }
@@ -1334,7 +1303,7 @@ begin
     FreeAndNil(FNetBirdCheck);
   end;
   FNetBirdHttp := nil;
-  FreeAndNil(FAdmission);
+  FreeAndNil(FAdmissionSession);
   FreeAndNil(FCrypto);
   FreeAndNil(FAdmissionThrottle);
   FCapture := nil;
@@ -1343,6 +1312,7 @@ begin
   FRemoteFrameBuffer := nil;
   InstallLastResortLogging(nil);
   FreeAndNil(FCrashLogger);
+  FreeAndNil(FOverlaySession);
   FQueue.Free;
   if Assigned(FElevationRestart) and FElevationClosing then FElevationRestart.Accept;
   FreeAndNil(FElevationRestart);
@@ -2127,7 +2097,7 @@ end;
 
 procedure TLetsAssistMainForm.DisconnectAssistantSession(Sender: TObject);
 begin
-  if FOverlayPrepareDeadlineTick <> 0 then
+  if FOverlaySession.PrepareDeadlineTick <> 0 then
   begin
     AbortOverlayPreparation('Connection cancelled');
     Exit;
@@ -3376,7 +3346,7 @@ begin
             FSessionRole := urNone;
             FConsentExpiryTick := 0;
             SecureClearString(FAdmittedPassword);
-            SecureClearBytes(FAdmissionSessionKey);
+            FAdmissionSession.ClearKey;
             ForgetNetworkCredential;
             LeaveOverlay;
             { Whichever end this is, and however the session ended. The
@@ -3840,7 +3810,7 @@ begin
   DrainRendezvousPresence;
   MaintainOverlay;
   TickLogArchive;
-  if (FDialDeadlineTick > 0) and (NowTick >= FDialDeadlineTick) then
+  if FAdmissionSession.AnswerExpired(NowTick) then
     GiveUpOnUnansweredDial;
   if (FShellStatusHoldTick > 0) and (NowTick >= FShellStatusHoldTick) then
     RestoreShellStatus;
@@ -4763,8 +4733,8 @@ begin
     not FBackgroundClosing and not FRestoreAfterCleanup and not FProxyApplyPending and
     not FProxyApplyFailed and
     (FSessionState in [ssIdle, ssListening, ssFailed]) and
-    (FDialDeadlineTick = 0) and (FArchiveDeadline = 0) and
-    not Assigned(FNetBirdCheck) and not Assigned(FNetBirdMint) and
+    (FAdmissionSession.AnswerDeadline = 0) and (FArchiveDeadline = 0) and
+    not Assigned(FNetBirdCheck) and not Assigned(FOverlaySession.Mint) and
     not Assigned(FRendezvousIdentityTask) and not Assigned(FVideoCaptureWorker);
   if Assigned(FSession) then Result := Result and (FSession.State in [ssIdle, ssListening, ssFailed]);
   if Assigned(FCrashLogger) then Result := Result and not FCrashLogger.SessionActive;
@@ -5090,7 +5060,7 @@ end;
   was over, was not listening at its own. }
 procedure TLetsAssistMainForm.ReturnToBeingReachable;
 begin
-  FDialDeadlineTick := 0;
+  FAdmissionSession.StopWaiting;
   FLanCertificatePin:='';
   if Assigned(FIdentityDial) then FIdentityDial.Cancel;
   if FDeviceId = '' then
@@ -5160,7 +5130,7 @@ end;
   answer. }
 procedure TLetsAssistMainForm.GiveUpOnUnansweredDial;
 begin
-  FDialDeadlineTick := 0;
+  FAdmissionSession.StopWaiting;
   Log(llWarning, 'No machine answered for identity ' + FDialTarget);
   AbandonAdmission('nobody answered');
   FSessionRole := urNone;
@@ -5183,12 +5153,12 @@ begin
   { Listening remains true for the UDP transport while the assisted peer
     joins NetBird. Show the pending operation instead of that resting state. }
   if (FSessionRole = urReceiver) and
-    (FSessionState in [ssIdle, ssListening]) and Assigned(FOverlay) and
-    FOverlayExpected then
+    (FSessionState in [ssIdle, ssListening]) and Assigned(FOverlaySession.Network) and
+    FOverlaySession.Expected then
   begin
-    if FOverlay.State = ovsJoining then
+    if FOverlaySession.Network.State = ovsJoining then
     begin UpdateShellStatus(StrPreparingPrivateNetwork); Exit; end;
-    if (FOverlay.State = ovsJoined) and (FOverlayIdleDeadlineTick <> 0) then
+    if (FOverlaySession.Network.State = ovsJoined) and (FOverlayIdleDeadlineTick <> 0) then
     begin UpdateShellStatus(StrWaitingForTechnician); Exit; end;
   end;
   if FSessionShellStatus <> '' then
@@ -5335,7 +5305,7 @@ end;
 
 function TLetsAssistMainForm.StartRendezvousPresence(ARole: TRendezvousRole;
   const AIdentity: string): Boolean;
-var Transport,BackupTransport:IRendezvousTransport;Signer:IRendezvousSigner;
+var Signer:IRendezvousSigner;DisableNostr:Boolean;
 begin
   Result := False;
   StopRendezvousPresence;
@@ -5349,15 +5319,14 @@ begin
   try
     Signer:=TLetsAssistDeviceSigner.Create(FCrypto, FRendezvousSigningSecret);
     FPublicRendezvous:=True;
-    Transport:=TPublicRendezvousTransport.Create(FCrypto,Signer,pbNostr,ARole,AIdentity,@CreatePublicPlatformTransport,FCrashLogger,
-      LoadNostrRelays(LetsAssistDataDirectory+'nostr-relays-v1.txt'));
-    if GetEnvironmentVariable('LETSASSIST_RENDEZVOUS_NOSTR_DISABLED')='1' then begin
-      Transport:=nil;Log(llWarning,'Diagnostic override: Nostr disabled for this process; using ntfy');
-    end;
-    BackupTransport:=TPublicRendezvousTransport.Create(FCrypto,Signer,pbNtfy,ARole,AIdentity,@CreatePublicPlatformTransport,FCrashLogger);
-    FRendezvousPresence := TRendezvousRouter.Create(
-      LETSASSIST_RENDEZVOUS_URL, AIdentity, ARole, '',
-      Transport,BackupTransport,Signer);
+    DisableNostr:=GetEnvironmentVariable('LETSASSIST_RENDEZVOUS_NOSTR_DISABLED')='1';
+    FRendezvousPresence:=CreatePublicRendezvous(FCrypto,Signer,
+      LETSASSIST_RENDEZVOUS_URL,AIdentity,ARole,@CreatePublicPlatformTransport,
+      @CreatePublicPlatformTransport,
+      LoadNostrRelays(LetsAssistDataDirectory+'nostr-relays-v1.txt'),
+      FCrashLogger,8000,DisableNostr);
+    if DisableNostr then
+      Log(llWarning,'Diagnostic override: Nostr disabled for this process; using ntfy');
     FRouteLogged:='';
     FPresenceRole := ARole;
     FPresenceIdentity := AIdentity;
@@ -5405,20 +5374,21 @@ begin
  StartRendezvousPresence(rrReceiver,DigitsOnly(FDeviceId));
 end;
 procedure TLetsAssistMainForm.ProxySaving(Sender:TObject);
+var Activity:TNetworkSettingsActivity;
 begin
- if FProxyApplyPending then raise Exception.Create('Proxy changes are still being applied. Please wait.');
- if FBackgroundClosing or FRestoreAfterCleanup or (FileJobsPending<>0) or
+ Activity:=Default(TNetworkSettingsActivity);
+ Activity.ProxyApplying:=FProxyApplyPending;
+ Activity.PendingOperations:=FBackgroundClosing or FRestoreAfterCleanup or (FileJobsPending<>0) or
     not (FSessionState in [ssIdle,ssListening,ssFailed]) or
-    (FDialDeadlineTick<>0) or (FArchiveDeadline<>0) or Assigned(FOverlay) or
-    Assigned(FNetBirdCheck) or Assigned(FNetBirdMint) or Assigned(FVideoCaptureWorker) then
-   raise Exception.Create('Disconnect the session and wait for pending operations before changing the proxy.');
- if Assigned(FSession) and not (FSession.State in [ssIdle,ssListening,ssFailed]) then
-   raise Exception.Create('Disconnect the session before changing the proxy.');
- if Assigned(FAdmission) and (FAdmission.Step in [adsAwaitingPeer,adsAwaitingPassword]) then
-   raise Exception.Create('Finish or cancel the connection attempt before changing the proxy.');
- if Assigned(FLogArchive) and FLogArchive.Active then raise Exception.Create('Wait for diagnostic transfers to finish.');
- if Assigned(FCrashLogger) and FCrashLogger.SessionActive then raise Exception.Create('Wait for session cleanup to finish.');
- if Assigned(FRetiringThreads) and (FRetiringThreads.Pending<>0) then raise Exception.Create('Wait for pending operations to finish.');
+    (FAdmissionSession.AnswerDeadline<>0) or (FArchiveDeadline<>0) or Assigned(FOverlaySession.Network) or
+    Assigned(FNetBirdCheck) or Assigned(FOverlaySession.Mint) or Assigned(FVideoCaptureWorker);
+ Activity.SessionActive:=Assigned(FSession) and not (FSession.State in [ssIdle,ssListening,ssFailed]);
+ Activity.AdmissionPending:=Assigned(FAdmissionSession.Exchange) and
+    (FAdmissionSession.Exchange.Step in [adsAwaitingPeer,adsAwaitingPassword]);
+ Activity.DiagnosticTransfers:=Assigned(FLogArchive) and FLogArchive.Active;
+ Activity.SessionCleanup:=Assigned(FCrashLogger) and FCrashLogger.SessionActive;
+ Activity.RetiringWorkers:=Assigned(FRetiringThreads) and (FRetiringThreads.Pending<>0);
+ CheckNetworkSettingsChange(Activity);
 end;
 
 procedure TLetsAssistMainForm.ProxySaved(Sender:TObject);
@@ -5439,7 +5409,7 @@ procedure TLetsAssistMainForm.ApplyPendingProxy;
 begin
  if not FProxyApplyPending or FBackgroundClosing then Exit;
  if Assigned(FRetiringThreads) and (FRetiringThreads.Pending<>0) then Exit;
- if not (FSessionState in [ssIdle,ssListening,ssFailed]) or Assigned(FOverlay) then Exit;
+ if not (FSessionState in [ssIdle,ssListening,ssFailed]) or Assigned(FOverlaySession.Network) then Exit;
  FNetBirdHttp:=nil;
  FProxyApplyPending:=False;
  try
@@ -5529,7 +5499,7 @@ begin
     Credential.SetupKey := Settings.SetupKey;
     Credential.ManagementUrl := Settings.ManagementUrl;
     try
-      Envelope := SealNetworkCredential(FCrypto, FAdmissionSessionKey,
+      Envelope := SealNetworkCredential(FCrypto, FAdmissionSession.SessionKey,
         DigitsOnly(FDialTarget), Credential);
       FRendezvousPresence.SendEnvelope(Envelope);
       Log(llInfo, 'The network credential was sent, sealed for ' +
@@ -5565,7 +5535,7 @@ begin
       'and was ignored');
     Exit;
   end;
-  if Length(FAdmissionSessionKey) = 0 then
+  if Length(FAdmissionSession.SessionKey) = 0 then
   begin
     Log(llWarning, 'A network credential arrived before any password was ' +
       'proved and was ignored');
@@ -5574,7 +5544,7 @@ begin
   try
     ForgetNetworkCredential;
     FReceivedNetworkCredential := OpenNetworkCredential(FCrypto,
-      FAdmissionSessionKey, DigitsOnly(FDeviceId), AEnvelope);
+      FAdmissionSession.SessionKey, DigitsOnly(FDeviceId), AEnvelope);
     Server := FReceivedNetworkCredential.ManagementUrl;
     if Server = '' then
       Server := 'the NetBird cloud';
@@ -5620,10 +5590,10 @@ function TLetsAssistMainForm.BeginMintingSessionKeys(const AManagementUrl,
   AToken: string): Boolean;
 begin
   Result := False;
-  if Assigned(FNetBirdMint) or (AToken = '') then
+  if Assigned(FOverlaySession.Mint) or (AToken = '') then
     Exit;
   try
-    FNetBirdMint := TNetBirdMintTask.Create(NetBirdHttp, AManagementUrl,
+    FOverlaySession.Mint := TNetBirdMintTask.Create(NetBirdHttp, AManagementUrl,
       AToken, 'LetsAssist ' + FormatDateTime('yyyy-mm-dd hh:nn', Now));
   except
     on E: Exception do
@@ -5637,7 +5607,7 @@ begin
   UpdateShellStatus(StrPreparingPrivateNetwork);
   { Told before there is anything to show for it, so that the address the
     assisted machine has already offered is held rather than dialled. }
-  FOverlayExpected := True;
+  FOverlaySession.Expected := True;
   Result := True;
 end;
 
@@ -5647,28 +5617,28 @@ var
   Failure: string;
   Notice: string;
 begin
-  if not Assigned(FNetBirdMint) then
+  if not Assigned(FOverlaySession.Mint) then
     Exit;
-  case FNetBirdMint.Outcome(FSessionKeys, Failure, Notice) of
+  case FOverlaySession.Mint.Outcome(FOverlaySession.Keys, Failure, Notice) of
     ntPending:
       Exit;
     ntFailed:
       begin
-        FNetBirdMint.WaitFor;
-        FreeAndNil(FNetBirdMint);
-        FOverlayExpected := False;
+        FOverlaySession.Mint.WaitFor;
+        FreeAndNil(FOverlaySession.Mint);
+        FOverlaySession.Expected := False;
         Log(llWarning, 'No session key could be minted: ' + Failure);
         DisposeOfSessionCredentials;
         { Said on the status bar as well. The technician is the one who can
           do something about a token that has been revoked. }
         HoldShellStatus(Format(StrNoSessionKeyCreated, [Failure]));
-        if FOverlayFallbackHeld then
+        if FOverlaySession.FallbackHeld then
           DialTheLocalAddress('no session key could be minted');
       end;
     ntDone:
       begin
-        FNetBirdMint.WaitFor;
-        FreeAndNil(FNetBirdMint);
+        FOverlaySession.Mint.WaitFor;
+        FreeAndNil(FOverlaySession.Mint);
         Log(llInfo, 'A setup key was minted for this session: one use, ' +
           'ephemeral, expiring in ' +
           IntToStr(SESSION_KEY_LIFETIME_SECONDS div 60) + ' minutes');
@@ -5703,19 +5673,19 @@ begin
     SecureClearString(Settings.PersonalAccessToken);
     SecureClearString(Settings.SetupKey);
   end;
-  if not Assigned(FRendezvousPresence) or (Length(FAdmissionSessionKey) = 0)
+  if not Assigned(FRendezvousPresence) or (Length(FAdmissionSession.SessionKey) = 0)
   then
   begin
     Log(llWarning, 'The session key was minted after the connection had ' +
       'moved on, and was not sent');
-    FOverlayExpected := False;
+    FOverlaySession.Expected := False;
     Exit;
   end;
   Credential := Default(TNetworkCredential);
-  Credential.SetupKey := FSessionKeys.AssistedKey;
+  Credential.SetupKey := FOverlaySession.Keys.AssistedKey;
   Credential.ManagementUrl := ManagementUrl;
   try
-    Envelope := SealNetworkCredential(FCrypto, FAdmissionSessionKey,
+    Envelope := SealNetworkCredential(FCrypto, FAdmissionSession.SessionKey,
       DigitsOnly(FDialTarget), Credential);
     FRendezvousPresence.SendEnvelope(Envelope);
     Log(llInfo, 'The session credential was sent, sealed for ' +
@@ -5725,7 +5695,7 @@ begin
     begin
       Log(llWarning, 'The session credential could not be sent: ' +
         E.Message);
-      FOverlayExpected := False;
+      FOverlaySession.Expected := False;
       Exit;
     end;
   end;
@@ -5733,9 +5703,9 @@ begin
     with a key minted for every session there is nothing to save by keeping
     an enrolment, and a peer that ends with the session is one less thing
     left behind on the account. }
-  if not BeginOverlayJoin(FSessionKeys.TechnicianKey, ManagementUrl, False)
+  if not BeginOverlayJoin(FOverlaySession.Keys.TechnicianKey, ManagementUrl, False)
   then
-    FOverlayExpected := False;
+    FOverlaySession.Expected := False;
 end;
 
 { Takes this session's keys back out of the account.
@@ -5749,10 +5719,10 @@ var
   Settings: TNetBirdSettings;
   Store: TWindowsNetBirdSettings;
 begin
-  if (FSessionKeys.TechnicianKeyId = '') and
-    (FSessionKeys.AssistedKeyId = '') then
+  if (FOverlaySession.Keys.TechnicianKeyId = '') and
+    (FOverlaySession.Keys.AssistedKeyId = '') then
   begin
-    FSessionKeys := Default(TSessionKeys);
+    FOverlaySession.Keys := Default(TSessionKeys);
     Exit;
   end;
   Settings := Default(TNetBirdSettings);
@@ -5768,7 +5738,7 @@ begin
       Log(llWarning, 'This session''s keys could not be removed: the token ' +
         'is no longer stored')
     else if DisposeOfSessionKeys(NetBirdHttp, Settings.ManagementUrl,
-      Settings.PersonalAccessToken, FSessionKeys, Detail) then
+      Settings.PersonalAccessToken, FOverlaySession.Keys, Detail) then
       Log(llInfo, 'Session keys withdrawn: ' + Detail)
     else
       { Not worth alarming anybody. The keys are one-off and expire within the
@@ -5779,9 +5749,9 @@ begin
   finally
     SecureClearString(Settings.PersonalAccessToken);
     SecureClearString(Settings.SetupKey);
-    SecureClearString(FSessionKeys.TechnicianKey);
-    SecureClearString(FSessionKeys.AssistedKey);
-    FSessionKeys := Default(TSessionKeys);
+    SecureClearString(FOverlaySession.Keys.TechnicianKey);
+    SecureClearString(FOverlaySession.Keys.AssistedKey);
+    FOverlaySession.Keys := Default(TSessionKeys);
   end;
 end;
 
@@ -5878,7 +5848,7 @@ var
   StatePath: string;
 begin
   Result := False;
-  if Assigned(FOverlay) or (ASetupKey = '') then
+  if Assigned(FOverlaySession.Network) or (ASetupKey = '') then
     Exit;
   LibraryPath := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
     'LetsAssistNetBird.dll';
@@ -5912,20 +5882,20 @@ begin
       Format('letsassist-netbird-%d.json', [GetProcessID]);
   end;
   try
-    FOverlay := TOverlayNetwork.Create(LibraryPath);
+    if not FOverlaySession.BeginJoin(LibraryPath,
+      'LetsAssist-' + DigitsOnly(FDeviceId), ASetupKey, AManagementUrl,
+      ConfigPath, StatePath) then Exit;
   except
     on E: Exception do
     begin
       Log(llWarning, 'The private network library could not be loaded: ' +
         E.Message);
-      FreeAndNil(FOverlay);
+      FreeAndNil(FOverlaySession.Network);
       Exit;
     end;
   end;
-  FOverlay.Join('LetsAssist-' + DigitsOnly(FDeviceId), ASetupKey,
-    AManagementUrl, ConfigPath, StatePath);
   Log(llInfo, 'Joining the private network in the background');
-  FOverlayExpected := True;
+  FOverlaySession.Expected := True;
   Result := True;
 end;
 
@@ -5944,7 +5914,7 @@ begin
   CollectMintedKeys;
   { While the session is up, the path the two machines are on. Before that
     there is nothing to settle, and afterwards there is nobody to ask. }
-  if Assigned(FOverlay) and (FSessionState = ssReady) then
+  if Assigned(FOverlaySession.Network) and (FSessionState = ssReady) then
     SampleOverlayPath;
   { A session that has started is a session nobody is waiting for. }
   if not (FSessionState in [ssIdle, ssListening]) then
@@ -5955,40 +5925,35 @@ begin
     GiveUpOnUnusedOverlay;
     Exit;
   end;
-  if Assigned(FOverlay) then
+  if Assigned(FOverlaySession.Network) then
   begin
-    Before := FOverlay.State;
-    if FOverlay.Poll <> Before then
-      case FOverlay.State of
+    Before := FOverlaySession.Network.State;
+    if FOverlaySession.Poll <> Before then
+      case FOverlaySession.Network.State of
         ovsJoined:
           begin
-            Log(llInfo, 'Joined the private network as ' + FOverlay.Address);
+            Log(llInfo, 'Joined the private network as ' + FOverlaySession.Network.Address);
             if FSessionRole = urReceiver then
               OfferOverlayAddress;
           end;
         ovsFailed:
           begin
             Log(llWarning, 'The private network could not be joined: ' +
-              FOverlay.Failure);
-            FOverlayExpected := False;
+              FOverlaySession.Network.Failure);
+            FOverlaySession.Expected := False;
           end;
       end;
   end;
   if (FShellStatusHoldTick = 0) and (FSessionRole = urReceiver) and
-    (FSessionState in [ssIdle, ssListening]) and Assigned(FOverlay) then
+    (FSessionState in [ssIdle, ssListening]) and Assigned(FOverlaySession.Network) then
     RestoreShellStatus;
-  if not FOverlayFallbackHeld then
-    Exit;
-  if Assigned(FOverlay) and (FOverlay.State = ovsJoined) and
-    (FOverlayPeerAddress <> '') then
-  begin
-    if ProxyOverlayPrepared then DialThroughOverlay;
-  end
-  else if not FOverlayExpected then
-    DialTheLocalAddress('this machine has no private network to meet on')
-  else if (FOverlayDeadlineTick > 0) and
-    (GetTickCount64 >= FOverlayDeadlineTick) then
-    DialTheLocalAddress('the private network did not come up in time');
+  case FOverlaySession.NextDialAction(GetTickCount64) of
+    odaDial: if ProxyOverlayPrepared then DialThroughOverlay;
+    odaUnavailable:
+      DialTheLocalAddress('this machine has no private network to meet on');
+    odaTimeout:
+      DialTheLocalAddress('the private network did not come up in time');
+  end;
 end;
 
 { The assisted end. Its own listener is already up on every interface, so all
@@ -5998,19 +5963,19 @@ procedure TLetsAssistMainForm.OfferOverlayAddress;
 var
   ListenPort: Word;
 begin
-  if not Assigned(FOverlay) or not Assigned(FRendezvousPresence) then
+  if not Assigned(FOverlaySession.Network) or not Assigned(FRendezvousPresence) then
     Exit;
   ListenPort := FListeningPort;
-  if not FOverlay.ListenThrough(ListenPort) then
+  if not FOverlaySession.Network.ListenThrough(ListenPort) then
   begin
     Log(llWarning, 'The private network was joined but the relay would not ' +
-      'start: ' + FOverlay.Failure);
+      'start: ' + FOverlaySession.Network.Failure);
     Exit;
   end;
   Log(llInfo, Format('Reachable on the private network at %s:%d',
-    [FOverlay.Address, OVERLAY_QUIC_PORT]));
-  FRendezvousPresence.SendEnvelope(SealPublicPayload(FCrypto,FAdmissionSessionKey,UTF8String(Format('overlay %s %d',
-    [FOverlay.Address, OVERLAY_QUIC_PORT]))));
+    [FOverlaySession.Network.Address, OVERLAY_QUIC_PORT]));
+  FRendezvousPresence.SendEnvelope(SealPublicPayload(FCrypto,FAdmissionSession.SessionKey,UTF8String(Format('overlay %s %d',
+    [FOverlaySession.Network.Address, OVERLAY_QUIC_PORT]))));
   { Said where it is; from here a call should follow, and if none does this
     machine is holding a network open for nobody. }
   FOverlayIdleDeadlineTick := GetTickCount64 + OVERLAY_IDLE_TIMEOUT_MS;
@@ -6034,61 +5999,60 @@ begin
       Offer);
     Exit;
   end;
-  FOverlayPeerAddress := Trim(Copy(Offer, 1, Separator - 1));
-  FOverlayPeerPort := Word(StrToIntDef(Trim(Copy(Offer, Separator + 1,
+  FOverlaySession.PeerAddress := Trim(Copy(Offer, 1, Separator - 1));
+  FOverlaySession.PeerPort := Word(StrToIntDef(Trim(Copy(Offer, Separator + 1,
     Length(Offer))), 0));
-  if (FOverlayPeerAddress = '') or (FOverlayPeerPort = 0) then
+  if (FOverlaySession.PeerAddress = '') or (FOverlaySession.PeerPort = 0) then
   begin
     Log(llWarning, 'An unusable private network address was offered: ' +
       Offer);
-    FOverlayPeerAddress := '';
-    FOverlayPeerPort := 0;
+    FOverlaySession.PeerAddress := '';
+    FOverlaySession.PeerPort := 0;
     Exit;
   end;
   Log(llInfo, Format('The assisted machine is on the private network at %s:%d',
-    [FOverlayPeerAddress, FOverlayPeerPort]));
+    [FOverlaySession.PeerAddress, FOverlaySession.PeerPort]));
 end;
 
 { The technician's end. What MsQuic is given is a loopback port; what is on
   the other side of it is the assisted machine's overlay address. }
 function TLetsAssistMainForm.ProxyOverlayPrepared: Boolean;
-var Paths, Description: string; Taken: TDateTime; Ready: Boolean;
+var Paths, Description: string; Taken: TDateTime; Ready: Boolean; ProbePort: Integer;
 begin
   Result := True;
   if not ProxyConfigured then Exit;
   Result := False;
-  if FOverlayPrepareDeadlineTick = 0 then
+  if FOverlaySession.PrepareDeadlineTick = 0 then
   begin
-    FOverlayPrepareDeadlineTick := GetTickCount64 + 30000;
-    FOverlayPrepareReported := '';
+    FOverlaySession.PrepareDeadlineTick := GetTickCount64 + 30000;
+    FOverlaySession.PrepareReported := '';
     Log(llInfo, 'Preparing proxy peer path before QUIC; deadline 30 seconds');
     UpdateShellStatus('Preparing connection through proxy...');
   end;
-  if FOverlayPreparedPort = 0 then
-    if not FOverlay.DialThrough(FOverlayPeerAddress, FOverlayPeerPort,
-      FOverlayPreparedPort) then
+  if FOverlaySession.PreparedPort = 0 then
+    if not FOverlaySession.PrepareRelay(ProbePort) then
     begin
-      AbortOverlayPreparation('The proxy path probe could not start: ' + FOverlay.Failure);
+      AbortOverlayPreparation('The proxy path probe could not start: ' + FOverlaySession.Network.Failure);
       Exit;
     end;
-  Paths := FOverlay.PeerPaths(Taken);
-  Ready := OverlayPeerPathReady(Paths, FOverlayPeerAddress, Description);
+  Paths := FOverlaySession.Network.PeerPaths(Taken);
+  Ready := OverlayPeerPathReady(Paths, FOverlaySession.PeerAddress, Description);
   if (Taken = 0) or (Abs(Now - Taken) * 86400 > 5) then
   begin Ready := False; Description := 'awaiting fresh peer status'; end;
-  if Description <> FOverlayPrepareReported then
+  if Description <> FOverlaySession.PrepareReported then
   begin
-    FOverlayPrepareReported := Description;
+    FOverlaySession.PrepareReported := Description;
     Log(llInfo, 'Proxy peer preparation: ' + Description);
   end;
-  if GetTickCount64 >= FOverlayPrepareDeadlineTick then
+  if GetTickCount64 >= FOverlaySession.PrepareDeadlineTick then
   begin
     AbortOverlayPreparation('The proxy connection to the remote computer was not ready within 30 seconds');
     Exit;
   end;
   if not Ready then Exit;
-  if Pos('probe-ready=true', FOverlay.RelayStats) = 0 then Exit;
+  if Pos('probe-ready=true', FOverlaySession.Network.RelayStats) = 0 then Exit;
   Log(llInfo, 'Proxy end-to-end path verified (1200-byte round trip); starting QUIC');
-  FOverlayPrepareDeadlineTick := 0;
+  FOverlaySession.PrepareDeadlineTick := 0;
   Result := True;
 end;
 
@@ -6117,27 +6081,24 @@ begin
   Result := 'Not used';
   if not FSessionUsesOverlay then Exit;
   Result := 'Unknown';
-  if not Assigned(FOverlay) then Exit;
-  Paths := FOverlay.PeerPaths(Taken);
+  if not Assigned(FOverlaySession.Network) then Exit;
+  Paths := FOverlaySession.Network.PeerPaths(Taken);
   if (Taken = 0) or ((Now - Taken) * 86400 > 10) then Exit;
-  Result := OverlayPeerConnectionLabel(Paths, FOverlayPeerAddress);
+  Result := OverlayPeerConnectionLabel(Paths, FOverlaySession.PeerAddress);
 end;
 
 procedure TLetsAssistMainForm.DialThroughOverlay;
 var
   LocalPort: Integer;
 begin
-  LocalPort := FOverlayPreparedPort;
-  if (LocalPort = 0) and not FOverlay.DialThrough(FOverlayPeerAddress,
-    FOverlayPeerPort, LocalPort) then
+  if not FOverlaySession.PrepareRelay(LocalPort) then
   begin
-    DialTheLocalAddress('the relay would not start: ' + FOverlay.Failure);
+    DialTheLocalAddress('the relay would not start: ' + FOverlaySession.Network.Failure);
     Exit;
   end;
-  FOverlayFallbackHeld := False;
-  FOverlayDeadlineTick := 0;
+  FOverlaySession.DialStarted;
   Log(llInfo, Format('Dialling %s:%d over the private network, through ' +
-    '127.0.0.1:%d', [FOverlayPeerAddress, FOverlayPeerPort, LocalPort]));
+    '127.0.0.1:%d', [FOverlaySession.PeerAddress, FOverlaySession.PeerPort, LocalPort]));
   UpdateShellStatus(StrConnectingOverPrivateNetwork);
   try
     FSessionUsesOverlay := True;
@@ -6165,11 +6126,7 @@ begin
     AbortOverlayPreparation('Proxy connection failed: ' + AReason);
     Exit;
   end;
-  Host := FOverlayFallbackHost;
-  Port := FOverlayFallbackPort;
-  FOverlayFallbackHeld := False;
-  FOverlayFallbackHost := '';
-  FOverlayDeadlineTick := 0;
+  FOverlaySession.TakeFallback(Host, Port);
   if Host = '' then
     Exit;
   Log(llInfo, 'Connecting over the local network instead: ' + AReason);
@@ -6193,13 +6150,7 @@ procedure TLetsAssistMainForm.HoldLocalAddress(const AHost: string;
   APort: Word);
 begin
   FSessionUsesOverlay := False;
-  FOverlayPreparedPort := 0;
-  FOverlayPrepareDeadlineTick := 0;
-  FOverlayPrepareReported := '';
-  FOverlayFallbackHost := AHost;
-  FOverlayFallbackPort := APort;
-  FOverlayFallbackHeld := True;
-  FOverlayDeadlineTick := GetTickCount64 + OVERLAY_WAIT_TIMEOUT_MS;
+  FOverlaySession.HoldAddress(AHost, APort, GetTickCount64);
   Log(llInfo, Format('Holding %s:%d while the private network comes up',
     [AHost, APort]));
   UpdateShellStatus(StrPreparingPrivateNetwork);
@@ -6208,65 +6159,29 @@ end;
 { A network is for one session, on both sides. The assisted machine's peer
   registration disappears with it; the technician's enrolment is kept, and
   only the running client is stopped. }
-procedure TLetsAssistMainForm.LeaveOverlay;
-var
-  Carried: string;
-  MintFailure: string;
-  MintNotice: string;
+procedure TLetsAssistMainForm.ReportOverlayBeforeLeave;
+var Carried: string;
 begin
+  ReportOverlayPathAtEnd;
+  Carried := FOverlaySession.Network.RelayStats;
+  if Carried <> '' then Log(llInfo, 'Loopback relay: ' + Carried);
+end;
+
+procedure TLetsAssistMainForm.LeaveOverlay;
+var Failure: string; HadNetwork: Boolean;
+begin
+  if not Assigned(FOverlaySession) then Exit;
   FSessionUsesOverlay := False;
-  FOverlayPreparedPort := 0;
-  FOverlayPrepareDeadlineTick := 0;
-  FOverlayPrepareReported := '';
-  FOverlayFallbackHeld := False;
-  FOverlayFallbackHost := '';
-  FOverlayFallbackPort := 0;
-  FOverlayPeerAddress := '';
-  FOverlayPeerPort := 0;
-  FOverlayDeadlineTick := 0;
   FOverlayIdleDeadlineTick := 0;
   FOverlayPathSettleDeadlineTick := 0;
-  FOverlayExpected := False;
-  if Assigned(FNetBirdMint) then
-  begin
-    { A mint still in flight is waited for rather than abandoned. It holds the
-      HTTP client, and whatever it made has to be withdrawn whether or not
-      anybody is still waiting for it. }
-    FNetBirdMint.WaitFor;
-    FNetBirdMint.Outcome(FSessionKeys, MintFailure, MintNotice);
-    FreeAndNil(FNetBirdMint);
-  end;
-  if Assigned(FOverlay) then
-  begin
-    { Read before it is torn down. A session that saw no video and a relay
-      that carried nothing are the same complaint from the outside, and this
-      is what tells them apart.
-
-      Named for what it is. It was called 'Private network relay', which reads
-      as an answer to the question of whether the two machines met directly or
-      through NetBird's relay - and it is not that answer, it is the loopback
-      hop in front of MsQuic, which is there either way. }
-    ReportOverlayPathAtEnd;
-    Carried := FOverlay.RelayStats;
-    if Carried <> '' then
-      Log(llInfo, 'Loopback relay: ' + Carried);
-    try
-      FreeAndNil(FOverlay);
-      Log(llInfo, 'Left the private network');
-    except
-      on E: Exception do
-        Log(llWarning, 'The private network did not stop cleanly: ' +
-          E.Message);
-    end;
-  end;
-  { Cleared last of all, and not at the top with the rest: what the session
-    ran over is read out of them by the line above. }
+  HadNetwork := Assigned(FOverlaySession.Network);
+  FOverlaySession.Stop(Failure);
+  if Failure <> '' then
+    Log(llWarning, 'The private network did not stop cleanly: ' + Failure)
+  else if HadNetwork then Log(llInfo, 'Left the private network');
   FOverlayPathReported := '';
   FOverlayPathSettled := '';
   FOverlayPathSettledAt := '';
-  { And only then the keys. Withdrawing them while this machine was still on
-    the network would be asking NetBird to take away what it is standing on. }
-  DisposeOfSessionCredentials;
 end;
 
 { One line per peer, under whatever description the caller has for the moment
@@ -6315,7 +6230,7 @@ var
   Paths: string;
   Taken: TDateTime;
 begin
-  if not Assigned(FOverlay) then
+  if not Assigned(FOverlaySession.Network) then
     Exit;
   NowTick := GetTickCount64;
   if FOverlayPathSettleDeadlineTick = 0 then
@@ -6323,7 +6238,7 @@ begin
   { Read on every tick, because reading is now free: the answer comes from
     the background sampler's last reading rather than from the bridge. The
     cadence that matters is the sampler's. }
-  Paths := Trim(FOverlay.PeerPaths(Taken));
+  Paths := Trim(FOverlaySession.Network.PeerPaths(Taken));
   if Paths = '' then
     Exit;
   if OverlayPathsHaveSettled(Paths) then
@@ -6371,9 +6286,9 @@ var
   Paths: string;
   Taken: TDateTime;
 begin
-  if not Assigned(FOverlay) then
+  if not Assigned(FOverlaySession.Network) then
     Exit;
-  Paths := Trim(FOverlay.PeerPaths(Taken));
+  Paths := Trim(FOverlaySession.Network.PeerPaths(Taken));
   if OverlayPathsHaveSettled(Paths) then
   begin
     LogOverlayPath('session end, read at ' +
@@ -6424,15 +6339,15 @@ end;
 { Drops a half-finished admission, whatever the reason. }
 procedure TLetsAssistMainForm.AbandonAdmission(const AReason: string);
 begin
-  FDialDeadlineTick := 0;
-  if not Assigned(FAdmission) then
+  FAdmissionSession.StopWaiting;
+  if not Assigned(FAdmissionSession.Exchange) then
     Exit;
-  if FAdmission.Step <> adsGranted then
+  if FAdmissionSession.Exchange.Step <> adsGranted then
   begin
     Log(llInfo, 'The admission ended before it finished: ' + AReason);
     RestoreShellStatus;
   end;
-  FreeAndNil(FAdmission);
+  FAdmissionSession.ReleaseExchange;
 end;
 
 { Says where this machine can be reached. Reached only once the password has
@@ -6453,7 +6368,7 @@ begin
     network replaces what travels in this envelope, and nothing above it
     changes - which is exactly why the password had to move ahead of it. }
   Log(llInfo, 'The password was proved; offering ' + Reachable);
-  FRendezvousPresence.SendEnvelope(SealPublicPayload(FCrypto,FAdmissionSessionKey,UTF8String('address ' + Reachable + ' ' +
+  FRendezvousPresence.SendEnvelope(SealPublicPayload(FCrypto,FAdmissionSession.SessionKey,UTF8String('address ' + Reachable + ' ' +
     IntToStr(FListeningPort))));
 end;
 
@@ -6465,7 +6380,7 @@ var
   RemainingMs: QWord;
 begin
   AbandonAdmission('a new request arrived');
-  SecureClearBytes(FAdmissionSessionKey);
+  FAdmissionSession.ClearKey;
   if not Assigned(FRendezvousPresence) then
     Exit;
   RemainingMs := FAdmissionThrottle.RemainingDelayMs(GetTickCount64);
@@ -6487,13 +6402,12 @@ begin
       'temporary password');
     Exit;
   end;
-  FAdmission := TAdmissionExchange.Create(FCrypto, adReceiver, FLocalName);
-  FAdmission.BindTransport(FRendezvousPresence.AdmissionBinding);
-  if not FAdmission.Open(FTemporaryPassword, Envelope) then
+  if not FAdmissionSession.OpenReceiver(FCrypto, FLocalName,
+    FRendezvousPresence.AdmissionBinding, FTemporaryPassword, Envelope) then
   begin
     Log(llWarning, 'This machine could not offer an admission: ' +
-      FAdmission.Detail);
-    FreeAndNil(FAdmission);
+      FAdmissionSession.Exchange.Detail);
+    FAdmissionSession.ReleaseExchange;
     Exit;
   end;
   Log(llInfo, 'An assistant asked for this machine; asking for the password');
@@ -6510,14 +6424,14 @@ end;
   the socket alive underneath it, and whatever arrives while somebody is
   typing waits in the queue. }
 procedure TLetsAssistMainForm.HandleAdmissionEnvelope(
-  const AEnvelope: UTF8String);
+  const AEnvelope: UTF8String; const ABinding: string);
 var
   Outgoing: UTF8String;
   Problem: string;
   Reply: UTF8String;
   Typed: string;
 begin
-  if not Assigned(FAdmission) then
+  if not Assigned(FAdmissionSession.Exchange) then
   begin
     { An assistant that never asked, or a machine that has already given up.
       Either way there is no exchange for this envelope to belong to. }
@@ -6526,17 +6440,16 @@ begin
     Exit;
   end;
   Reply := '';
-  case FAdmission.Accept(AEnvelope, Reply) of
+  case FAdmissionSession.Accept(AEnvelope, ABinding, Reply) of
     adsAwaitingPassword:
       begin
         { The assisted machine answered, so it is there and listening. That is
           the same moment the session used to ask at, and the earliest one at
           which asking a person for a password means anything - and the moment
-          the clock on an unanswered dial stops. }
-        FDialDeadlineTick := 0;
+          the shared coordinator stops the clock on an unanswered dial. }
         Problem := '';
         repeat
-          Typed := AskTemporaryPassword(Self, string(FAdmission.PeerName),
+          Typed := AskTemporaryPassword(Self, string(FAdmissionSession.Exchange.PeerName),
             Problem);
           if Typed = '' then
           begin
@@ -6553,7 +6466,7 @@ begin
             Exit;
           end;
           Problem := StrPasswordFormatWrong;
-        until FAdmission.SupplyPassword(Typed, Outgoing);
+        until FAdmissionSession.SupplyPassword(Typed, GetTickCount64, Outgoing);
         FAdmittedPassword := Typed;
         UpdateShellStatus(StrCheckingPassword);
         FRendezvousPresence.SendEnvelope(Outgoing);
@@ -6566,8 +6479,6 @@ begin
           of as soon as it has done its job; the key it produced is needed
           for as long as the session lasts, by the technician to seal the
           credential and by the assisted machine to open it. }
-        SecureClearBytes(FAdmissionSessionKey);
-        FAdmissionSessionKey := FAdmission.SessionKey;
         if Assigned(FRendezvousPresence) then begin
           if Pos('Nostr',FRendezvousPresence.RouteDescription)>0 then FSessionRendezvous:='Nostr'
           else if Pos('ntfy',FRendezvousPresence.RouteDescription)>0 then FSessionRendezvous:='Ntfy';
@@ -6585,7 +6496,7 @@ begin
         begin
           FAdmissionThrottle.RecordSuccess;
           OfferLocalAddress;
-          FreeAndNil(FAdmission);
+          FAdmissionSession.ReleaseExchange;
         end;
       end;
     adsRefused:
@@ -6594,7 +6505,7 @@ begin
           FRendezvousPresence.SendEnvelope(Reply);
         if FSessionRole = urAssistant then
         begin
-          Log(llWarning, 'The password was refused: ' + FAdmission.Detail);
+          Log(llWarning, 'The password was refused: ' + FAdmissionSession.Exchange.Detail);
           UpdateShellStatus(StrPasswordRefused);
           FSessionRole := urNone;
           SecureClearString(FAdmittedPassword);
@@ -6608,17 +6519,17 @@ begin
           Log(llWarning, 'An assistant failed to prove the password');
           HoldShellStatus(StrConnectionAttemptRefused);
         end;
-        FreeAndNil(FAdmission);
+        FAdmissionSession.ReleaseExchange;
       end;
     adsFailed:
       begin
-        Log(llWarning, 'The admission exchange failed: ' + FAdmission.Detail);
+        Log(llWarning, 'The admission exchange failed: ' + FAdmissionSession.Exchange.Detail);
         if FSessionRole = urAssistant then
         begin
-          UpdateShellStatus(Format(StrCheckFailed, [FAdmission.Detail]));
+          UpdateShellStatus(Format(StrCheckFailed, [FAdmissionSession.Exchange.Detail]));
           FSessionRole := urNone;
         end;
-        FreeAndNil(FAdmission);
+        FAdmissionSession.ReleaseExchange;
       end;
   else
     if Reply <> '' then
@@ -6661,7 +6572,7 @@ begin
       Log(llWarning,'Rejected unsealed rendezvous endpoint');Continue;
     end;
     if (Event.Kind=rekEnvelope) and (Copy(Event.Payload,1,7)='sealed ') then begin
-      try Event.Payload:=OpenPublicPayload(FCrypto,FAdmissionSessionKey,Event.Payload);
+      try Event.Payload:=OpenPublicPayload(FCrypto,FAdmissionSession.SessionKey,Event.Payload);
       except on E:Exception do begin Log(llWarning,'Rejected unauthenticated rendezvous endpoint');Continue;end;end;
     end;
     case Event.Kind of
@@ -6675,13 +6586,12 @@ begin
       rekEnvelope:
         if IsAdmissionEnvelope(Event.Payload) then
           begin
-            if Assigned(FAdmission) then FAdmission.BindTransport(Event.Binding);
-            HandleAdmissionEnvelope(Event.Payload);
+            HandleAdmissionEnvelope(Event.Payload, Event.Binding);
           end
         else if IsNetworkCredentialEnvelope(Event.Payload) then
           ReceiveNetworkCredential(Event.Payload)
         else if (FSessionRole = urAssistant) and
-          Assigned(FAdmission) and (FAdmission.Step = adsGranted) and
+          Assigned(FAdmissionSession.Exchange) and (FAdmissionSession.Exchange.Step = adsGranted) and
           (Copy(string(Event.Payload), 1, 8) = 'address ') then
         begin
           Host := Trim(Copy(string(Event.Payload), 9,
@@ -6692,12 +6602,12 @@ begin
               DEFAULT_LETSASSIST_PORT);
             Log(llInfo, Format('Identity resolved to %s:%d',
               [Endpoint.Host, Endpoint.Port]));
-            FreeAndNil(FAdmission);
+            FAdmissionSession.ReleaseExchange;
             { Held rather than dialled whenever this machine is joining a
               private network. The address that arrived is reachable on the
               same local network and by nobody else, and the one worth having
               is a few seconds behind it. }
-            if FOverlayExpected then
+            if FOverlaySession.Expected then
               HoldLocalAddress(Endpoint.Host, Endpoint.Port)
             else
             begin
@@ -6794,14 +6704,15 @@ begin
       { Ready before the offer can arrive. The assisted machine answers the
         introduction with a challenge, and an answer that lands with nothing
         to receive it is an answer thrown away. }
-      FAdmission := TAdmissionExchange.Create(FCrypto, adAssistant,
-        FLocalName);
+      if FPublicRendezvous then
+        FAdmissionSession.BeginAssistant(FCrypto, FLocalName, GetTickCount64)
+      else
+        FAdmissionSession.BeginAssistant(FCrypto, FLocalName, GetTickCount64,
+          DIAL_ANSWER_TIMEOUT_MS);
       { Bounded. Nobody answers when the other machine is switched off, or is
         attached somewhere else, and waiting for ever looks exactly like
         working. }
       FDialTarget := Target;
-      if FPublicRendezvous then FDialDeadlineTick:=GetTickCount64+45000
-      else FDialDeadlineTick := GetTickCount64 + DIAL_ANSWER_TIMEOUT_MS;
       UpdateShellStatus(Format(StrLookingForComputer, [Target]));
     end
     else
@@ -6817,7 +6728,7 @@ begin
   if not Assigned(FNetworkAvailability) then Exit;
   if not FBackgroundClosing and not FProxyApplyPending and not FProxyApplyFailed and
     not ProxyConfigured and Assigned(FSession) and (FSession.State=ssListening) and
-    not Assigned(FAdmission) and not Assigned(FOverlay) and
+    not Assigned(FAdmissionSession.Exchange) and not Assigned(FOverlaySession.Network) and
     (FSessionRole<>urAssistant) then FNetworkAvailability.SetListeningPort(FListeningPort)
   else FNetworkAvailability.SetListeningPort(0);
   Allowed:=not (FBackgroundClosing or FProxyApplyPending or FProxyApplyFailed or ProxyConfigured) and
@@ -6885,14 +6796,14 @@ begin
     FSessionRendezvous:='--';
     FSessionRole := urAssistant;
     AbandonAdmission('a new connection was started');
-    SecureClearBytes(FAdmissionSessionKey);
+    FAdmissionSession.ClearKey;
     RememberRemoteTarget(Target);
     SecureClearString(FAdmittedPassword);
     FLanCertificatePin:='';
     LookupResult:=idrPublic;
     if not ProxyConfigured and Assigned(FNetworkAvailability) then begin
       try
-        StopRendezvousPresence;FDialTarget:=Target;FDialDeadlineTick:=0;
+        StopRendezvousPresence;FDialTarget:=Target;FAdmissionSession.StopWaiting;
         LookupResult:=FIdentityDial.Start(Target,FNetworkAvailability);
       except on E:Exception do Log(llWarning,'LAN discovery unavailable: '+E.Message);end;
     end else FIdentityDial.Start(Target,nil);

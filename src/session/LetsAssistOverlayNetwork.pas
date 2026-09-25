@@ -134,7 +134,7 @@ type
   public
     { Raises when the library is missing, which is a LetsAssist that works on
       the local network and nowhere else - not a broken one. }
-    constructor Create(const ALibraryPath: string);
+    constructor Create(const ALibraryPath: string); virtual;
     destructor Destroy; override;
     { Starts the join and returns at once.
 
@@ -143,14 +143,14 @@ type
       no further use of the setup key; the assisted machine leaves it empty,
       so that its peer is gone the moment the session is. }
     procedure Join(const ADeviceName, ASetupKey, AManagementUrl, AConfigPath,
-      AStatePath: string);
+      AStatePath: string); virtual;
     { Collects the background join, if it has finished. Safe to call on every
       timer tick. }
-    function Poll: TOverlayState;
+    function Poll: TOverlayState; virtual;
     { The technician's end: the peer is known, and where its own MsQuic calls
       from is learned. Reports the loopback port MsQuic must dial. }
     function DialThrough(const APeerAddress: string; APeerPort: Integer;
-      out ALocalPort: Integer): Boolean;
+      out ALocalPort: Integer): Boolean; virtual;
     { The assisted end: its own listener is known, and who reaches it over the
       overlay is learned. }
     function ListenThrough(ALocalPort: Integer): Boolean;
@@ -171,7 +171,8 @@ type
     procedure Leave;
     property Address: string read FAddress;
     property Failure: string read FFailure;
-    property State: TOverlayState read FState;
+    function GetState: TOverlayState; virtual;
+    property State: TOverlayState read GetState;
   end;
 
 { The address this peer was given, out of the bridge's status line. Empty
@@ -571,6 +572,9 @@ begin
     LeaveCriticalSection(FLock);
   end;
 end;
+
+function TOverlayNetwork.GetState: TOverlayState;
+begin Result := FState; end;
 
 constructor TOverlayNetwork.Create(const ALibraryPath: string);
 begin

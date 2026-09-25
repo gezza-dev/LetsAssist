@@ -25,6 +25,14 @@ begin
     Check(H.LastError<>'','Oversize error missing');
     Check(H.Send('GET',Base+'/large-stream','','',Response)=0,'Oversize streamed response accepted');
     Check(H.Send('GET','http://example.com/','','',Response)=0,'Remote plaintext accepted');
+    Check(H.Send('GET',StringReplace(Base,'127.0.0.1','localhost',[])+'/echo',
+      'Authorization: fixture-only','',Response)=0,'Named-host plaintext HTTP accepted');
+    S:=T.OpenSocket(StringReplace(Base,'127.0.0.1','localhost',[])+'/ws');
+    Check(S<>nil,'Explicit ws relay hostname rejected: '+T.LastError);
+    S.SendText('relay-hostname');
+    Check((S.ReceiveText(1000,Response)=rrMessage) and (Response='relay-hostname'),
+      'Named ws relay round trip');
+    S.Close;S:=nil;
     Check(H.Send('BAD METHOD',Base+'/echo','','',Response)=0,'Invalid method accepted');
     Check(H.Send('GET',Base+'/echo','Bad Header: x','',Response)=0,'Invalid header accepted');
     Check(H.Send('GET',Base+'/echo'+#0+'suffix','','',Response)=0,'Null byte accepted');

@@ -1,13 +1,16 @@
 program NetBirdProvisionTests;
 {$mode objfpc}{$H+}
 uses {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, SyncObjs, fpjson,
-  jsonparser, LetsAssistHttpIntf, LetsAssistNetBirdApi, LetsAssistNetBirdTasks;
+  jsonparser, LetsAssistHttpIntf, LetsAssistNetBirdApi, LetsAssistNetBirdTasks,
+  LetsAssistOverlaySession;
 type
   TFixtureHttp = class(TInterfacedObject, IHttpClient)
     Calls, Deletes: TStringList;
+    Session:TOverlaySession;
     FailAt, CancelAt, PauseAt, MissingSecretAt: Integer;
     CancelledValue, RejectDelete: Boolean;
     Entered, Resume: TEvent;
+    procedure WithdrawSession;
     constructor Create;
     destructor Destroy; override;
     function Send(const Method, URL, Headers: string; const Body: UTF8String;
@@ -15,9 +18,25 @@ type
     function LastError: string;
     function Cancelled: Boolean;
   end;
+  TResumeRequest=class(TThread)
+    Wake:TEvent;
+    constructor Create(Event:TEvent);
+    procedure Execute;override;
+  end;
 var LiveFixtures:LongInt;
 procedure Check(Value:Boolean;const Detail:string);
 begin if not Value then raise Exception.Create(Detail);end;
+constructor TResumeRequest.Create(Event:TEvent);
+begin Wake:=Event;inherited Create(False);end;
+procedure TResumeRequest.Execute;
+begin Sleep(40);Wake.SetEvent;end;
+procedure TFixtureHttp.WithdrawSession;
+var Detail:string;
+begin
+  Check((Session.Network=nil) and (Session.Mint=nil),'Cleanup ran before worker/network stopped');
+  Check(DisposeOfSessionKeys(Self,'https://management.invalid','fixture-token',
+    Session.Keys,Detail),'Session cleanup failed: '+Detail);
+end;
 constructor TFixtureHttp.Create;
 begin
   inherited Create;InterlockedIncrement(LiveFixtures);
@@ -151,6 +170,35 @@ begin
   end;
   Check(LiveFixtures=0,'API or worker leaked its HTTP client');
 end;
+procedure RunStopDuringMint(PartialFailure:Boolean);
+var F:TFixtureHttp;HTTP:IHttpClient;Session:TOverlaySession;Release:TResumeRequest;
+    Detail:string;Started:QWord;
+begin
+  F:=TFixtureHttp.Create;HTTP:=F;Release:=nil;
+  Session:=TOverlaySession.Create(@F.WithdrawSession);F.Session:=Session;
+  try
+    F.PauseAt:=5;
+    if PartialFailure then F.FailAt:=6;
+    Session.Mint:=TNetBirdMintTask.Create(HTTP,'https://management.invalid',
+      'fixture-token','LetsAssist fixture');
+    Check(F.Entered.WaitFor(3000)=wrSignaled,'Mint did not reach in-flight request');
+    Release:=TResumeRequest.Create(F.Resume);Started:=GetTickCount64;
+    Session.Stop(Detail);
+    Check((Detail='') and (GetTickCount64-Started>=30),'Stop failed to join the in-flight mint');
+    if PartialFailure then Check(F.Deletes.Count=1,'Partial mint ID not withdrawn')
+    else Check(F.Deletes.Count=2,'Late minted pair not withdrawn');
+    Check((Session.Mint=nil) and (Session.Keys.TechnicianKey='') and
+      (Session.Keys.AssistedKeyId=''),'Mint retained after stop');
+    Session.Stop(Detail);
+    if PartialFailure then Check(F.Deletes.Count=1,'Partial cleanup repeated')
+    else Check(F.Deletes.Count=2,'Cleanup repeated');
+  finally
+    F.Resume.SetEvent;
+    if Assigned(Release) then begin Release.WaitFor;Release.Free;end;
+    Session.Free;HTTP:=nil;
+  end;
+  Check(LiveFixtures=0,'Stop retained HTTP transport');
+end;
 var UseTask:Boolean;
 begin
   for UseTask:=False to True do begin
@@ -161,5 +209,7 @@ begin
     RunCase(UseTask,0,6,0);
     RunCase(UseTask,0,0,6);
   end;
+  RunStopDuringMint(False);RunStopDuringMint(True);
+  WriteLn('PASS: shared teardown waits for in-flight mint and withdraws complete/partial late keys exactly once');
   WriteLn('PASS: shared NetBird provisioning and Windows task, policy/key invariants, partial failure, cancellation and cleanup');
 end.

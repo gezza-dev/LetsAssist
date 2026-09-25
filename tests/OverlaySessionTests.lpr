@@ -1,0 +1,121 @@
+program OverlaySessionTests;
+{$mode objfpc}{$H+}
+uses {$IFDEF UNIX}cthreads,{$ENDIF} SysUtils, LetsAssistOverlayNetwork,
+  LetsAssistOverlaySession;
+type
+  TFakeNetwork=class(TOverlayNetwork)
+    Current:TOverlayState;
+    DialCount:Integer;
+    constructor Create(const LibraryPath:string);override;
+    destructor Destroy;override;
+    procedure Join(const Device,Key,Management,ConfigPath,StatePath:string);override;
+    function Poll:TOverlayState;override;
+    function GetState:TOverlayState;override;
+    function DialThrough(const Peer:string;Port:Integer;out LocalPort:Integer):Boolean;override;
+  end;
+  TFixture=class
+    Session:TOverlaySession;
+    Deleted,Notices:Integer;
+    RaiseNotice,RaiseCleanup:Boolean;
+    procedure BeforeLeave;
+    procedure Withdraw;
+  end;
+var Calls:string;RelayPort:Integer;JoinRaises,RelayFails,LeaveRaises:Boolean;
+procedure Check(Value:Boolean;const Detail:string);
+begin if not Value then raise Exception.Create(Detail);end;
+constructor TFakeNetwork.Create(const LibraryPath:string);
+begin
+  { No bridge/account. The genuine session coordinator drives this backend. }
+  Current:=ovsIdle;Calls:=Calls+'create;';
+end;
+destructor TFakeNetwork.Destroy;
+begin
+  Calls:=Calls+'leave;';inherited Destroy;
+  if LeaveRaises then begin LeaveRaises:=False;raise Exception.Create('leave failure');end;
+end;
+procedure TFakeNetwork.Join(const Device,Key,Management,ConfigPath,StatePath:string);
+begin
+  Calls:=Calls+'join;';
+  Check((Device='LetsAssist-test') and (Key='fixture-key') and
+    (Management='https://management.invalid') and (ConfigPath='') and
+    (StatePath='fixture-state'),'Join arguments changed');
+  if JoinRaises then raise Exception.Create('join fixture failure');
+  Current:=ovsJoining;
+end;
+function TFakeNetwork.Poll:TOverlayState;
+begin Result:=Current;end;
+function TFakeNetwork.GetState:TOverlayState;
+begin Result:=Current;end;
+function TFakeNetwork.DialThrough(const Peer:string;Port:Integer;out LocalPort:Integer):Boolean;
+begin
+  Inc(DialCount);Calls:=Calls+'relay;';
+  Check((Peer='100.64.0.2') and (Port=45820),'Wrong overlay endpoint');
+  LocalPort:=RelayPort;Result:=not RelayFails;
+end;
+procedure TFixture.BeforeLeave;
+begin
+  Inc(Notices);Calls:=Calls+'snapshot;';
+  Check(Assigned(Session.Network),'Path captured after closing network');
+  if RaiseNotice then raise Exception.Create('snapshot failure');
+end;
+procedure TFixture.Withdraw;
+begin
+  Check((Session.Network=nil) and (Session.Mint=nil),'Keys withdrawn before stopping workers/network');
+  Check(Session.Keys.TechnicianKeyId='key-tech','Lost cleanup key ID');
+  Inc(Deleted);Calls:=Calls+'keys;';
+  if RaiseCleanup then raise Exception.Create('cleanup failure');
+end;
+procedure Join(S:TOverlaySession);
+begin Check(S.BeginJoin('fixture','LetsAssist-test','fixture-key',
+  'https://management.invalid','','fixture-state'),'Join rejected');end;
+procedure SetKeys(S:TOverlaySession);
+begin S.Keys.TechnicianKeyId:='key-tech';S.Keys.TechnicianKey:='fixture-secret';end;
+var F:TFixture;S:TOverlaySession;Failure,Host:string;Port:Word;LocalPort:Integer;Raised:Boolean;
+begin
+  F:=TFixture.Create;
+  S:=TOverlaySession.Create(@F.Withdraw,@F.BeforeLeave,TFakeNetwork);F.Session:=S;
+  try
+    RelayPort:=45999;
+    Check(not S.BeginJoin('fixture','LetsAssist-test','','','',''),'Empty key accepted');
+    S.Expected:=True;S.HoldAddress('192.0.2.1',45820,100);
+    Check(S.NextDialAction(30099)=odaWait,'Early timeout');
+    Check(S.NextDialAction(30100)=odaTimeout,'Windows 30-second deadline lost');
+    S.Expected:=False;Check(S.NextDialAction(101)=odaUnavailable,'Missing network ignored');
+    S.TakeFallback(Host,Port);
+    Check((Host='192.0.2.1') and (Port=45820) and (S.NextDialAction(50000)=odaWait),'Fallback repeated');
+    Join(S);SetKeys(S);S.HoldAddress('192.0.2.1',45820,100);
+    Check(not S.BeginJoin('','','','','',''),'Joined twice');
+    S.PeerAddress:='100.64.0.2';S.PeerPort:=45820;
+    Check(S.NextDialAction(101)=odaWait,'Dial before join completed');
+    TFakeNetwork(S.Network).Current:=ovsJoined;S.Poll;
+    Check(S.NextDialAction(30100)=odaDial,'Ready network must win at deadline like Windows');
+    Check(S.PrepareRelay(LocalPort) and (LocalPort=45999),'Relay not prepared');
+    Check(S.PrepareRelay(LocalPort) and (TFakeNetwork(S.Network).DialCount=1),'Prepared proxy relay started twice');
+    S.DialStarted;Check(S.NextDialAction(999999)=odaWait,'Active session dialled/timed out again');
+    S.Stop(Failure);
+    Check((Failure='') and (Calls='create;join;relay;snapshot;leave;keys;'),'Wrong teardown order: '+Calls);
+    Check((S.Keys.TechnicianKey='') and (S.Keys.TechnicianKeyId=''),'Secrets/IDs retained');
+    S.Stop(Failure);Check((F.Deleted=1) and (F.Notices=1),'Double cleanup');
+    { Reconnection uses a new network and no previous peer/proxy port. }
+    Join(S);Check((S.PeerAddress='') and (S.PreparedPort=0),'Stale reconnect state');
+    S.HoldAddress('',0,100);TFakeNetwork(S.Network).Current:=ovsFailed;
+    Check((S.Poll=ovsFailed) and (S.NextDialAction(101)=odaUnavailable),'Join failure did not release wait');
+    S.Stop(Failure);Check(S.NextDialAction(999999)=odaWait,'Cancelled join revived');
+    Join(S);TFakeNetwork(S.Network).Current:=ovsJoined;
+    S.PeerAddress:='100.64.0.2';S.PeerPort:=45820;RelayPort:=70000;
+    Check(not S.PrepareRelay(LocalPort) and (LocalPort=0),'Invalid local port admitted');
+    RelayPort:=45999;RelayFails:=True;
+    Check(not S.PrepareRelay(LocalPort),'Relay error admitted');RelayFails:=False;
+    SetKeys(S);F.RaiseNotice:=True;F.RaiseCleanup:=True;LeaveRaises:=True;S.Stop(Failure);
+    Check((Pos('snapshot failure',Failure)>0) and (Pos('leave failure',Failure)>0) and
+      (Pos('cleanup failure',Failure)>0),
+      'Teardown errors lost');
+    Check((F.Deleted=2) and (S.Network=nil) and (S.Keys.TechnicianKey=''),'Error skipped cleanup');
+    F.RaiseNotice:=False;F.RaiseCleanup:=False;JoinRaises:=True;Raised:=False;
+    try Join(S);except on E:Exception do Raised:=True;end;
+    Check(Raised and (S.Network=nil) and not S.Expected,'Join exception retained backend');
+    JoinRaises:=False;SetKeys(S);S.Stop(Failure);
+    Check(F.Deleted=3,'Partial keys without network not withdrawn');
+    WriteLn('PASS: shared overlay join/wait/relay, Windows timeout/fallback, cancellation, teardown order/errors and reconnect');
+  finally S.Free;F.Free;end;
+end.

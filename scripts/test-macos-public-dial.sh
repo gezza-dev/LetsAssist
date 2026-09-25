@@ -4,11 +4,17 @@ project_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_root"
 out="$project_root/artifacts/macos-arm64"
 mkdir -p "$out/units/public-dial" "$out/logs" "$out/bin"
-for test in NetBirdApiTests NetBirdProvisionTests; do
-  "${FPC:-/usr/local/bin/fpc}" -B -gl -Fusrc/session -Fusrc/common -Fusrc/security \
+for test in NostrRelaySettingsTests NetBirdApiTests NetBirdProvisionTests OverlayNetworkTests OverlaySessionTests; do
+  "${FPC:-/usr/local/bin/fpc}" -B -gl -Fusrc/session -Fusrc/common -Fusrc/security -Fusrc/platform/netbird \
     -FU"$out/units/public-dial" -o"$out/bin/$test" "tests/$test.lpr" \
     > "$out/logs/$test-build.log" 2>&1
   "$out/bin/$test"
+done
+for test in AdmissionTests AdmissionSessionTests; do
+  "${FPC:-/usr/local/bin/fpc}" -B -gl -Fusrc/session -Fusrc/common -Fusrc/security -Fusrc/protocol \
+    -FU"$out/units/public-dial" -o"$out/bin/$test" "tests/$test.lpr" \
+    > "$out/logs/$test-build.log" 2>&1
+  "$out/bin/$test" "$project_root/native/crypto/target/release/libletsassist_crypto.dylib"
 done
 "${FPC:-/usr/local/bin/fpc}" -B -gl -Fusrc/platform/macos -Fusrc/session \
   -Fusrc/common -Fusrc/security -Fusrc/protocol -Futests \

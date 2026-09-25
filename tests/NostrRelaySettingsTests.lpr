@@ -1,6 +1,6 @@
 program NostrRelaySettingsTests;
 {$mode objfpc}{$H+}
-uses Classes,SysUtils,fpjson,jsonparser,LetsAssistNostrRelays,LetsAssistSettingsStore;
+uses Classes,SysUtils,fpjson,jsonparser,LetsAssistNostrRelays,LetsAssistSettingsStore,LetsAssistNetworkSettingsGuard;
 procedure Check(B:Boolean;const Message:string);
 begin if not B then raise Exception.Create(Message);end;
 procedure Reject(const S:string);
@@ -9,9 +9,39 @@ begin
  Failed:=False;try NormalizeNostrRelays(S);except on E:EConvertError do Failed:=True;end;
  Check(Failed,'Invalid relay accepted: '+S);
 end;
+procedure CheckActivityGuards;
+var A:TNetworkSettingsActivity;I:Integer;Rejected:Boolean;
+begin
+ CheckNetworkSettingsChange(Default(TNetworkSettingsActivity));
+ CheckNetworkSettingsChange(Default(TNetworkSettingsActivity),True);
+ for I:=0 to 6 do begin
+  A:=Default(TNetworkSettingsActivity);
+  case I of
+   0:A.ProxyApplying:=True;
+   1:A.PendingOperations:=True;
+   2:A.SessionActive:=True;
+   3:A.AdmissionPending:=True;
+   4:A.DiagnosticTransfers:=True;
+   5:A.SessionCleanup:=True;
+   6:A.RetiringWorkers:=True;
+  end;
+  Rejected:=False;
+  try CheckNetworkSettingsChange(A,True);
+  except on E:Exception do begin
+   Rejected:=True;
+   Check(Pos('proxy',LowerCase(E.Message))=0,'Relay guard reported a proxy change');
+  end;end;
+  Check(Rejected,'Active/retiring operation allowed relay changes');
+ end;
+ A:=Default(TNetworkSettingsActivity);A.SessionActive:=True;A.AdmissionPending:=True;
+ try CheckNetworkSettingsChange(A);raise Exception.Create('Missing Windows guard');
+ except on E:Exception do Check(E.Message='Disconnect the session before changing the proxy.',
+  'Windows guard priority/message changed');end;
+end;
 var Dir,Path,S:string;ID:TGUID;L:TStringList;D:TJSONData;
 begin
  try
+  CheckActivityGuards;
   Check(NormalizeNostrRelays('  NOS.LOL/ '+#10+'wss://relay.example:443/Case')=
    'wss://nos.lol'+LineEnding+'wss://relay.example/Case','Normalization changed URL semantics');
   Check(NormalizeNostrRelays('ws://localhost:8080/relay')='ws://localhost:8080/relay','Self-hosted URL rejected');

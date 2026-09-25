@@ -77,7 +77,9 @@ static void la_error(LARequest *r, NSString *s) {
     r.finished = YES; [r.condition broadcast]; [r.condition unlock]; [r.task cancel];
 }
 int32_t la_http_abi(void) { return 1; }
-// https/wss only except literal loopback addresses for deterministic local tests.
+// HTTP carrying API credentials requires HTTPS (literal loopback is test-only).
+// The shared relay settings also support ws://, as on Windows; signed and
+// encrypted rendezvous envelopes are handled by the shared public transport.
 void *la_http_start(const char *url, const char *method, const char *headers,
                     const void *body, uint32_t length, int32_t websocket,
                     uint32_t timeout_ms, uint32_t limit, int32_t direct) {
@@ -87,7 +89,8 @@ void *la_http_start(const char *url, const char *method, const char *headers,
         NSString *scheme = u.scheme.lowercaseString;
         BOOL local = [@[@"127.0.0.1", @"::1", @"[::1]"] containsObject:u.host];
         BOOL secure = [scheme isEqualToString:websocket ? @"wss" : @"https"];
-        BOOL plain = local && [scheme isEqualToString:websocket ? @"ws" : @"http"];
+        BOOL plain = websocket ? [scheme isEqualToString:@"ws"]
+                               : (local && [scheme isEqualToString:@"http"]);
         if (!u.host.length || u.user || u.password || u.fragment || (!secure && !plain) ||
             !limit || limit > 16*1024*1024 || length > limit || !timeout_ms || (length && !body)) {
             r.error = @"Invalid or insecure transport request"; r.finished = YES;

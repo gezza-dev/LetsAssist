@@ -6,6 +6,8 @@ function NostrFixtureTransport:IRendezvousTransport;
 function FixtureTransport:IRendezvousTransport;
 function UnreachableTransport:IRendezvousTransport;
 procedure FixtureReorderNext;
+procedure ResetFixtureRelayURLs;
+function FixtureRelayURLs:string;
 implementation
 type
  TSocket=class(TInterfacedObject,IRendezvousSocket)
@@ -25,7 +27,11 @@ type
   function OpenSocket(const U:string):IRendezvousSocket;
   procedure Cancel;function LastError:string;
  end;
-var Lock:TRTLCriticalSection;Sockets:TList;Dropped,Reorder:Boolean;Held:string;DropSelect,DropSelected:Boolean;
+var RelayURLs:TStringList;Lock:TRTLCriticalSection;Sockets:TList;Dropped,Reorder:Boolean;Held:string;DropSelect,DropSelected:Boolean;
+procedure ResetFixtureRelayURLs;
+begin EnterCriticalSection(Lock);try RelayURLs.Clear;finally LeaveCriticalSection(Lock);end;end;
+function FixtureRelayURLs:string;
+begin EnterCriticalSection(Lock);try Result:=RelayURLs.Text;finally LeaveCriticalSection(Lock);end;end;
 procedure FixtureReorderNext;
 begin EnterCriticalSection(Lock);try Reorder:=True;Held:='';finally LeaveCriticalSection(Lock);end;end;
 function TopicOf(const URL:string):string;
@@ -109,6 +115,11 @@ end;
 function TTransport.OpenSocket(const U:string):IRendezvousSocket;
 var S:TSocket;
 begin
+ if Nostr or Dead then begin
+  EnterCriticalSection(Lock);try
+   if RelayURLs.IndexOf(U)<0 then RelayURLs.Add(U);
+  finally LeaveCriticalSection(Lock);end;
+ end;
  if Dead then Exit(nil);
  S:=TSocket.Create(TopicOf(U));
  if Nostr then begin
@@ -123,6 +134,6 @@ var T:TTransport;begin T:=TTransport.Create;T.Nostr:=True;Result:=T;end;
 function FixtureTransport:IRendezvousTransport;begin Result:=TTransport.Create;end;
 function UnreachableTransport:IRendezvousTransport;
 var T:TTransport;begin T:=TTransport.Create;T.Dead:=True;Result:=T;end;
-initialization InitCriticalSection(Lock);Sockets:=TList.Create;
-finalization Sockets.Free;DoneCriticalSection(Lock);
+initialization InitCriticalSection(Lock);Sockets:=TList.Create;RelayURLs:=TStringList.Create;
+finalization RelayURLs.Free;Sockets.Free;DoneCriticalSection(Lock);
 end.

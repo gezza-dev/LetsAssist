@@ -3,7 +3,7 @@ unit MacInternetSession;
 interface
 uses Classes,SysUtils,SyncObjs,LetsAssistCrypto,LetsAssistRendezvousClient,
   LetsAssistRendezvousIntf,LetsAssistHttpIntf,MacPublicDial,MacNetBirdSettings,
-  LetsAssistNetBirdTasks,LetsAssistOverlayNetwork;
+  LetsAssistNetBirdTasks,LetsAssistOverlayNetwork,LetsAssistOverlaySession;
 type
   TMacInternetState=(misLookingUp,misPassword,misAuthenticating,misPreparing,
     misReady,misStopping,misStopped,misFailed);
@@ -13,18 +13,21 @@ type
     FWake:TEvent;
     FCrypto:TOpaqueCryptoLibrary;
     FSigner:IRendezvousSigner;
-    FRuntime,FID,FLocalID,FDetail,FPassword,FPath,FNotice:string;
+    FRuntime,FID,FLocalID,FDetail,FPassword,FPath,FNotice,FRelays:string;
     FState:TMacInternetState;
     FPort:Word;
     FPublic:TMacPublicDial;
     FTransport:IRendezvousTransport;
     FSessionActive:Boolean;
+    FOverlaySession:TOverlaySession;
+    FConfig:TMacNetBirdConfig;
+    procedure WithdrawOverlayKeys;
     procedure SetState(State:TMacInternetState;const Detail:string);
     function CancellationRequested:Boolean;
   protected procedure Execute;override;
   public
     constructor Create(Crypto:TOpaqueCryptoLibrary;Signer:IRendezvousSigner;
-      const Runtime,ID,LocalID:string);
+      const Runtime,ID,LocalID:string;const Relays:string='');
     destructor Destroy;override;
     function RendezvousReady:Boolean;
     function TakeNotice:string;
@@ -62,10 +65,10 @@ begin
   finally Parts.Free;Octets.Free;end;
 end;
 constructor TMacInternetSession.Create(Crypto:TOpaqueCryptoLibrary;Signer:IRendezvousSigner;
-  const Runtime,ID,LocalID:string);
+  const Runtime,ID,LocalID:string;const Relays:string);
 begin
   inherited Create(True);FreeOnTerminate:=False;InitCriticalSection(FLock);
-  FCrypto:=Crypto;FSigner:=Signer;FRuntime:=Runtime;FID:=ID;FLocalID:=LocalID;
+  FCrypto:=Crypto;FSigner:=Signer;FRuntime:=Runtime;FID:=ID;FLocalID:=LocalID;FRelays:=Relays;
   try FWake:=TEvent.Create(nil,False,False,'');FDetail:='Looking up ID over the Internet';Start;
   except Terminate;Start;raise;end;
 end;
@@ -95,7 +98,13 @@ begin
   finally LeaveCriticalSection(FLock);end;
 end;
 procedure TMacInternetSession.SetState(State:TMacInternetState;const Detail:string);
-begin EnterCriticalSection(FLock);try FState:=State;FDetail:=Detail;finally LeaveCriticalSection(FLock);end;end;
+begin
+  EnterCriticalSection(FLock);
+  try
+    if Terminated and not (State in [misStopping,misStopped,misFailed]) then Exit;
+    FState:=State;FDetail:=Detail;
+  finally LeaveCriticalSection(FLock);end;
+end;
 function TMacInternetSession.Snapshot(out Detail,Path:string;out Port:Word):TMacInternetState;
 begin EnterCriticalSection(FLock);try Result:=FState;Detail:=FDetail;Path:=FPath;Port:=FPort;finally LeaveCriticalSection(FLock);end;end;
 function TMacInternetSession.SupplyPassword(const Password:string):Boolean;
@@ -108,13 +117,23 @@ begin
 end;
 procedure TMacInternetSession.MarkSessionActive;
 begin EnterCriticalSection(FLock);try FSessionActive:=True;finally LeaveCriticalSection(FLock);end;end;
+procedure TMacInternetSession.WithdrawOverlayKeys;
+var CleanupTransport:IRendezvousTransport;CleanupHTTP:IHttpClient;Detail:string;
+begin
+  { Cancel may have interrupted the admission HTTP transport. Cleanup uses
+    an independent native client; its ordering belongs to the shared owner. }
+  CleanupTransport:=TMacHttpTransport.Create(FRuntime+'libletsassist_http.dylib',False,1048576,5000);
+  Supports(CleanupTransport,IHttpClient,CleanupHTTP);
+  if not DisposeOfSessionKeys(CleanupHTTP,FConfig.ManagementURL,FConfig.Secret,
+    FOverlaySession.Keys,Detail) then
+    raise Exception.Create('Session closed; temporary key cleanup failed. Keys have a limited lifetime.');
+end;
 procedure TMacInternetSession.Execute;
-var Store:TMacNetBirdSettings;Config:TMacNetBirdConfig;HTTP,CleanupHTTP:IHttpClient;
-    CleanupTransport:IRendezvousTransport;Overlay:TOverlayNetwork;
+var Store:TMacNetBirdSettings;HTTP:IHttpClient;
     Credential:TNetworkCredential;PublicState:TMacPublicDialState;Detail,Route,Peer,Password:string;
-    Keys:TSessionKeys;Failure,Notice,CleanupDetail:string;
+    Failure,Notice,StopFailure:string;
     Host,TempDirectory,Phase,Path:string;Port:Word;LocalPort:Integer;
-    Payload:UTF8String;Prepared,Ready,Active,Cleaned,OwnsTempDirectory:Boolean;Deadline:QWord;Taken:TDateTime;
+    Payload:UTF8String;Prepared,Ready,Active,Cleaned,OwnsTempDirectory:Boolean;Taken:TDateTime;
   procedure CheckContinue;
   begin if Terminated then raise Exception.Create('Connection cancelled');end;
   procedure Require(Value:Boolean);
@@ -126,19 +145,20 @@ var Store:TMacNetBirdSettings;Config:TMacNetBirdConfig;HTTP,CleanupHTTP:IHttpCli
     P.Free;
   end;
 begin
-  Store:=nil;Overlay:=nil;Config:=Default(TMacNetBirdConfig);
-  Keys:=Default(TSessionKeys);Credential:=Default(TNetworkCredential);
-  Prepared:=False;Ready:=False;OwnsTempDirectory:=False;Deadline:=0;Host:='';TempDirectory:='';Phase:='Cannot prepare the Internet connection';
+  Store:=nil;FConfig:=Default(TMacNetBirdConfig);
+  FOverlaySession:=TOverlaySession.Create(@WithdrawOverlayKeys);
+  FOverlaySession.Keys:=Default(TSessionKeys);Credential:=Default(TNetworkCredential);
+  Prepared:=False;Ready:=False;OwnsTempDirectory:=False;Host:='';TempDirectory:='';Phase:='Cannot prepare the Internet connection';
   try
     try
       CheckContinue;
       Store:=TMacNetBirdSettings.Create(FRuntime+'libletsassist_settings.dylib');
-      if not Store.Load(Config) then raise Exception.Create('Save a personal access token in NetBird settings first.');
-      if Config.Kind<>mcToken then raise Exception.Create('Internet sessions currently require a personal access token in NetBird settings.');
+      if not Store.Load(FConfig) then raise Exception.Create('Save a personal access token in NetBird settings first.');
+      if FConfig.Kind<>mcToken then raise Exception.Create('Internet sessions currently require a personal access token in NetBird settings.');
       FreeAndNil(Store);CheckContinue;
       EnterCriticalSection(FLock);
       try
-        FPublic:=TMacPublicDial.Create(FCrypto,FSigner,FID,'LetsAssist Mac');
+        FPublic:=TMacPublicDial.Create(FCrypto,FSigner,FID,'LetsAssist Mac',nil,nil,FRelays);
         FTransport:=TMacHttpTransport.Create(FRuntime+'libletsassist_http.dylib',False,1048576,10000);
         Supports(FTransport,IHttpClient,HTTP);
       finally LeaveCriticalSection(FLock);end;
@@ -158,44 +178,46 @@ begin
           pdsAuthenticating:SetState(misAuthenticating,'Checking the remote password');
           pdsGranted:if not Prepared then begin
             SetState(misPreparing,'Creating temporary NetBird session keys');
-            Cleaned:=MintSessionKeys(HTTP,Config.ManagementURL,Config.Secret,
-              'LetsAssist '+FormatDateTime('yyyy-mm-dd hh:nn',Now),Keys,Failure,Notice,
+            Cleaned:=MintSessionKeys(HTTP,FConfig.ManagementURL,FConfig.Secret,
+              'LetsAssist '+FormatDateTime('yyyy-mm-dd hh:nn',Now),FOverlaySession.Keys,Failure,Notice,
               @CancellationRequested);
             if not Cleaned then Phase:=Failure;
             Require(Cleaned);
             EnterCriticalSection(FLock);try FNotice:=Notice;finally LeaveCriticalSection(FLock);end;
-            Credential:=Default(TNetworkCredential);Credential.SetupKey:=Keys.AssistedKey;Credential.ManagementUrl:=Config.ManagementURL;
-            Require(FPublic.SendCredential(Credential));ClearMacSecret(Credential.SetupKey);ClearMacSecret(Keys.AssistedKey);
+            Credential:=Default(TNetworkCredential);Credential.SetupKey:=FOverlaySession.Keys.AssistedKey;Credential.ManagementUrl:=FConfig.ManagementURL;
+            Require(FPublic.SendCredential(Credential));ClearMacSecret(Credential.SetupKey);ClearMacSecret(FOverlaySession.Keys.AssistedKey);
             Phase:='NetBird could not start the private network.';
-            Overlay:=TOverlayNetwork.Create(FRuntime+'libLetsAssistNetBird.dylib');
             TempDirectory:=IncludeTrailingPathDelimiter(GetTempDir)+'letsassist-overlay-'+IntToStr(GetProcessID)+'-'+IntToHex(GetTickCount64,16);
             OwnsTempDirectory:=fpMkdir(PChar(TempDirectory),&700)=0;
             Require(OwnsTempDirectory);
-            Overlay.Join('LetsAssist-'+FLocalID,Keys.TechnicianKey,Config.ManagementURL,'',TempDirectory+'/state.json');
-            ClearMacSecret(Keys.TechnicianKey);Prepared:=True;Deadline:=GetTickCount64+65000;
+            Require(FOverlaySession.BeginJoin(FRuntime+'libLetsAssistNetBird.dylib',
+              'LetsAssist-'+FLocalID,FOverlaySession.Keys.TechnicianKey,FConfig.ManagementURL,'',TempDirectory+'/state.json'));
+            ClearMacSecret(FOverlaySession.Keys.TechnicianKey);Prepared:=True;
+            FOverlaySession.HoldAddress('',0,GetTickCount64);
             SetState(misPreparing,'Joining the private network');
           end;
         end;
         while FPublic.TakePayload(Payload) do begin
           if ParseMacOverlayEndpoint(Payload,Peer,Port) then begin
             if (Host<>'') and (Host<>Peer) then raise Exception.Create('Remote overlay address changed unexpectedly');
-            Host:=Peer;
+            Host:=Peer;FOverlaySession.PeerAddress:=Peer;FOverlaySession.PeerPort:=Port;
           end;
           // No fallback to a relay-supplied LAN/public address after Internet admission.
         end;
         end;
         if Prepared then begin
-          if Overlay.Poll=ovsFailed then raise Exception.Create('NetBird could not join. Check the server and network.');
-          if not Ready and (Overlay.State=ovsJoined) and (Host<>'') then begin
+          if FOverlaySession.Poll=ovsFailed then raise Exception.Create('NetBird could not join. Check the server and network.');
+          if not Ready and (FOverlaySession.NextDialAction(GetTickCount64)=odaDial) then begin
             Phase:='Cannot start the private-network relay';
-            Require(Overlay.DialThrough(Host,45820,LocalPort));
+            Require(FOverlaySession.PrepareRelay(LocalPort));
             Require((LocalPort>0) and (LocalPort<=65535));
             EnterCriticalSection(FLock);try FPort:=LocalPort;finally LeaveCriticalSection(FLock);end;
+            FOverlaySession.DialStarted;
             Ready:=True;SetState(misReady,'Connecting through the private network');
           end;
-          if Active then Deadline:=0;
-          if (Deadline<>0) and (GetTickCount64>=Deadline) then raise Exception.Create('The private-network session did not start in time');
-          Path:=Overlay.PeerPaths(Taken);
+          if FOverlaySession.NextDialAction(GetTickCount64)=odaTimeout then
+            raise Exception.Create('the private network did not come up in time');
+          Path:=FOverlaySession.Network.PeerPaths(Taken);
           EnterCriticalSection(FLock);try FPath:=OverlayPeerConnectionLabel(Path,Host);finally LeaveCriticalSection(FLock);end;
         end;
         FWake.WaitFor(20);
@@ -203,16 +225,12 @@ begin
     except on E:Exception do if not Terminated then SetState(misFailed,E.Message);end;
   finally
     // All potentially slow teardown stays on this worker, including after Cancel.
-    DetachPublic;Overlay.Free;Store.Free;
-    if (Keys.TechnicianKeyId<>'') or (Keys.AssistedKeyId<>'') then begin
-      try
-        CleanupTransport:=TMacHttpTransport.Create(FRuntime+'libletsassist_http.dylib',False,1048576,5000);
-        Supports(CleanupTransport,IHttpClient,CleanupHTTP);
-        Cleaned:=DisposeOfSessionKeys(CleanupHTTP,Config.ManagementURL,Config.Secret,Keys,CleanupDetail);
-        if not Cleaned then SetState(misFailed,'Session closed; temporary key cleanup failed. Keys have a limited lifetime.');
-      except SetState(misFailed,'Session closed; temporary key cleanup failed. Keys have a limited lifetime.');end;
-    end;
-    ClearMacSecret(Config.Secret);ClearMacSecret(Keys.TechnicianKey);ClearMacSecret(Keys.AssistedKey);ClearMacSecret(Credential.SetupKey);
+    try DetachPublic;except on E:Exception do SetState(misFailed,E.Message);end;
+    try Store.Free;except on E:Exception do SetState(misFailed,E.Message);end;
+    FOverlaySession.Stop(StopFailure);
+    if StopFailure<>'' then SetState(misFailed,StopFailure);
+    FreeAndNil(FOverlaySession);
+    ClearMacSecret(FConfig.Secret);ClearMacSecret(Credential.SetupKey);
     if OwnsTempDirectory then begin DeleteFile(TempDirectory+'/state.json');RemoveDir(TempDirectory);end;
     EnterCriticalSection(FLock);
     try ClearMacSecret(FPassword);FTransport:=nil;

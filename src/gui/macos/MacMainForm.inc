@@ -1,6 +1,6 @@
 interface
 uses Types, Classes, SysUtils, Forms, Buttons, LCLType, PasswordPromptForm, MacTokenCheck, SettingsPanel, WindowsNetBirdSettings, DiagnosticsForm, LetsAssistStrings, GuiLayout, GuiStatusLed, Controls, StdCtrls, ExtCtrls, Graphics,
-  MacInternetSession, MacNetBirdSettings, LetsAssistLog, LetsAssistLogPaths, LetsAssistSettingsStore, LetsAssistVersion,
+  LetsAssistNostrRelays, LetsAssistNetworkSettingsGuard, MacInternetSession, MacNetBirdSettings, LetsAssistLog, LetsAssistLogPaths, LetsAssistSettingsStore, LetsAssistVersion,
   LetsAssistSession, LetsAssistProtocol, LetsAssistCrypto, LetsAssistCursorProtocol,
   LetsAssistVideoProtocol, MacNetworkSupport, MacLanDiscovery, MacDialRetry, LetsAssistRendezvousClient,
   LetsAssistPublicRendezvousCodec, LetsAssistLanIdentity, LetsAssistAutomaticSessionFlow, LetsAssistIdentityDial, MacSessionTransport, MacFileCredential, MacVideoForm, MacVideoDecoder,
@@ -164,6 +164,7 @@ type
     procedure SettingsMenuDrawItem(Control:TWinControl;Index:Integer;ARect:TRect;State:TOwnerDrawState);
     procedure OpenLogClicked(Sender:TObject);
     procedure VerifyTokenRequested(Sender:TObject);
+    procedure RelaysSaving(Sender:TObject);
     constructor Create(AOwner:TComponent);override;
 
     procedure ConnectButtonClick(Sender: TObject);
@@ -270,6 +271,21 @@ begin
 end;
 procedure TLetsAssistMainForm.OpenLogClicked(Sender:TObject);
 begin FDiagnostics.Show;ApplyMacTextFocusStyle(FDiagnostics);FDiagnostics.BringToFront;end;
+procedure TLetsAssistMainForm.RelaysSaving(Sender:TObject);
+var Activity:TNetworkSettingsActivity;
+begin
+  Activity:=Default(TNetworkSettingsActivity);
+  Activity.PendingOperations:=FClosingRequested or not Assigned(FSession) or
+    Assigned(FInternet) or Assigned(FTokenCheck);
+  Activity.SessionActive:=Assigned(FSession) and
+    not (FSession.State in [ssIdle,ssListening,ssFailed]);
+  Activity.AdmissionPending:=(Assigned(FIdentityDial) and FIdentityDial.Pending) or
+    (Assigned(FDialRetry) and FDialRetry.Pending) or Assigned(PasswordPrompt);
+  Activity.SessionCleanup:=Assigned(FLogger) and FLogger.SessionActive;
+  CheckNetworkSettingsChange(Activity,True);
+  { Mac has no idle public receiver yet. The next assistant attempt reads a
+    snapshot of the saved list; an active/retiring worker cannot be replaced. }
+end;
 procedure TLetsAssistMainForm.VerifyTokenRequested(Sender:TObject);
 var V:TNetBirdSettings;C:TMacNetBirdConfig;
 begin
@@ -405,6 +421,7 @@ begin
   FSettings:=TLetsAssistSettingsPanel.CreateBound(Self,SettingsPanel);
   FSettings.OnShowDiagnostics:=@OpenLogClicked;
   FSettings.OnVerifyToken:=@VerifyTokenRequested;
+  FSettings.OnRelaysSaving:=@RelaysSaving;
   SettingsButton.OnClick:=@SettingsButtonClick;
   ConnectButton.OnClick:=@ConnectButtonClick;
   ThemeLight.OnChange:=@ThemeChanged;ThemeDark.OnChange:=@ThemeChanged;ThemeSystem.OnChange:=@ThemeChanged;
@@ -417,7 +434,6 @@ begin
   GrayscaleFontsCheck.Enabled:=False;GrayscaleFontsLabel.Enabled:=False;
   SendDiagnosticLogsCheck.Enabled:=False;SendDiagnosticLogsLabel.Enabled:=False;
   ProxyTab.Enabled:=False;SaveProxyButton.Enabled:=False;
-  SaveRelaysButton.Enabled:=False;
   LocalPasswordEdit.Enabled:=False;
   FThemeMode := 2;
   ThemeLight.AccessibleName:='Light';
@@ -670,7 +686,8 @@ end;
 procedure TLetsAssistMainForm.BeginPublicIdDial(const Target:string);
 begin
   FDialTarget:=Target;
-  FInternet:=TMacInternetSession.Create(FCrypto,FSigner,FLibraryDirectory,Target,FLocalId);
+  FInternet:=TMacInternetSession.Create(FCrypto,FSigner,FLibraryDirectory,Target,FLocalId,
+    LoadNostrRelays(LetsAssistDataDirectory+'nostr-relays-v1.txt'));
   StatusLabel.Caption:=Format(StrLookingForComputer,[Target]);
 end;
 procedure TLetsAssistMainForm.PollIdentity;

@@ -155,8 +155,10 @@ var
 begin
   Crypto := nil;
   try
-    LibraryName := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
-      'letsassist_crypto.dll';
+    LibraryName := ParamStr(1);
+    if LibraryName = '' then
+      LibraryName := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
+        'letsassist_crypto.dll';
     Crypto := TOpaqueCryptoLibrary.Create(LibraryName);
 
     RunExchange(Crypto, 'a1b2c3d4', 'a1b2c3d4', ReceiverStep, AssistantStep,

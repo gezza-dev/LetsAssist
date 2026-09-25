@@ -3,7 +3,7 @@ unit MacPublicDial;
 interface
 uses Classes, SysUtils, SyncObjs, LetsAssistCrypto, LetsAssistRendezvousClient,
   LetsAssistRendezvousRouter, LetsAssistPublicRendezvous, LetsAssistAdmission,
-  LetsAssistNetworkCredential;
+  LetsAssistNetworkCredential, LetsAssistAdmissionSession;
 type
   TMacPublicDialState=(pdsConnecting,pdsAwaitingPassword,pdsAuthenticating,
     pdsGranted,pdsFailed,pdsCancelled);
@@ -21,8 +21,7 @@ type
     FPrimaryFactory,FBackupFactory:TPublicTransportFactory;
     FProbeTimeout,FAnswerTimeout:Cardinal;
     FRouter:TRendezvousRouter;
-    FAdmission:TAdmissionExchange;
-    FKey:TBytes;
+    FAdmission:TAdmissionSession;
     FCredential:TNetworkCredential;
     FHasCredential,FCredentialQueued,FRendezvousReady:Boolean;
     FInbox:array of UTF8String;
@@ -35,7 +34,7 @@ type
     constructor Create(Crypto:TOpaqueCryptoLibrary;Signer:IRendezvousSigner;
       const ID,LocalName:string;PrimaryFactory:TPublicTransportFactory=nil;
       BackupFactory:TPublicTransportFactory=nil;const Relays:string='';
-      ProbeTimeout:Cardinal=8000;AnswerTimeout:Cardinal=45000);
+      ProbeTimeout:Cardinal=8000;AnswerTimeout:Cardinal=PUBLIC_DIAL_ANSWER_TIMEOUT_MS);
     destructor Destroy;override;
     function RendezvousReady:Boolean;
     procedure Cancel;
@@ -45,7 +44,7 @@ type
     function TakePayload(out Payload:UTF8String):Boolean;
   end;
 implementation
-uses LetsAssistRendezvousPresence, LetsAssistRendezvousIntf, LetsAssistPublicRendezvousCodec, MacHttpTransport;
+uses LetsAssistRendezvousPresence, LetsAssistRendezvousFactory, LetsAssistRendezvousIntf, LetsAssistPublicRendezvousCodec, MacHttpTransport;
 function NativeTransport:IRendezvousTransport;
 begin
   Result:=TMacHttpTransport.Create(ExpandFileName(ExtractFilePath(ParamStr(0))+
@@ -87,7 +86,9 @@ begin Terminate;if Assigned(FWake) then FWake.SetEvent;end;
 procedure TMacPublicDial.SetState(Value:TMacPublicDialState;const Detail:string);
 begin
   EnterCriticalSection(FLock);
-  try FState:=Value;FDetail:=Detail;finally LeaveCriticalSection(FLock);end;
+  try
+    if Terminated and (Value<>pdsCancelled) then Exit;
+    FState:=Value;FDetail:=Detail;finally LeaveCriticalSection(FLock);end;
 end;
 function TMacPublicDial.Snapshot(out Detail,Route,PeerName:string):TMacPublicDialState;
 begin
@@ -132,13 +133,13 @@ begin
   finally LeaveCriticalSection(FLock);end;
   try
     if Password<>'' then begin
-      if not FAdmission.SupplyPassword(Password,Reply) then
+      if not FAdmission.SupplyPassword(Password,GetTickCount64,Reply) then
         SetState(pdsAwaitingPassword,'Invalid password format')
       else FRouter.SendEnvelope(Reply);
     end;
     if HasCredential then begin
-      if FAdmission.Step<>adsGranted then raise Exception.Create('Admission is not complete');
-      FRouter.SendEnvelope(SealNetworkCredential(FCrypto,FKey,FID,Credential));
+      if FAdmission.Exchange.Step<>adsGranted then raise Exception.Create('Admission is not complete');
+      FRouter.SendEnvelope(SealNetworkCredential(FCrypto,FAdmission.SessionKey,FID,Credential));
     end;
   finally ClearSecret(Password);ClearSecret(Credential.SetupKey);end;
 end;
@@ -149,21 +150,21 @@ begin
   if FBinding='' then FBinding:=E.Binding
   else if FBinding<>E.Binding then raise Exception.Create('Rendezvous route changed during authentication');
   if IsAdmissionEnvelope(E.Payload) then begin
-    if FAdmission.Step=adsGranted then Exit;
-    FAdmission.BindTransport(FBinding);Step:=FAdmission.Accept(E.Payload,Reply);
+    if FAdmission.Exchange.Step=adsGranted then Exit;
+    Step:=FAdmission.Accept(E.Payload,FBinding,Reply);
     if Reply<>'' then FRouter.SendEnvelope(Reply);
     case Step of
       adsAwaitingPassword:begin
-        EnterCriticalSection(FLock);try FPeerName:=string(FAdmission.PeerName);finally LeaveCriticalSection(FLock);end;
+        EnterCriticalSection(FLock);try FPeerName:=string(FAdmission.Exchange.PeerName);finally LeaveCriticalSection(FLock);end;
         SetState(pdsAwaitingPassword,'Enter the remote password');
       end;
-      adsGranted:begin FKey:=FAdmission.SessionKey;SetState(pdsGranted,'Password verified');end;
+      adsGranted:SetState(pdsGranted,'Password verified');
       adsFailed,adsRefused:raise Exception.Create('Password authentication failed');
     end;
   end else if Copy(E.Payload,1,7)='sealed ' then begin
-    if FAdmission.Step<>adsGranted then Exit;
+    if FAdmission.Exchange.Step<>adsGranted then Exit;
     // Malformed/authentication-failed payloads do not become usable endpoints.
-    try Plain:=OpenPublicPayload(FCrypto,FKey,E.Payload);except Exit;end;
+    try Plain:=OpenPublicPayload(FCrypto,FAdmission.SessionKey,E.Payload);except Exit;end;
     if (Copy(Plain,1,8)<>'address ') and (Copy(Plain,1,8)<>'overlay ') then Exit;
     EnterCriticalSection(FLock);
     try
@@ -174,17 +175,16 @@ begin
   // Plaintext endpoints and unsolicited credentials are never accepted.
 end;
 procedure TMacPublicDial.Execute;
-var Primary,Backup:IRendezvousTransport;E:TRendezvousEvent;Deadline,AuthDeadline:QWord;
-    State:TMacPublicDialState;Detail,Route,Peer:string;I:Integer;
+var E:TRendezvousEvent;
+    Detail:string;I:Integer;
 begin
   try
     try
       if Terminated then Exit;
-      FAdmission:=TAdmissionExchange.Create(FCrypto,adAssistant,UTF8String(FName));
-      Primary:=TPublicRendezvousTransport.Create(FCrypto,FSigner,pbNostr,rrAssistant,FID,FPrimaryFactory,nil,FRelays);
-      Backup:=TPublicRendezvousTransport.Create(FCrypto,FSigner,pbNtfy,rrAssistant,FID,FBackupFactory);
-      FRouter:=TRendezvousRouter.Create('public://rendezvous',FID,rrAssistant,'',Primary,Backup,FSigner,FProbeTimeout);
-      Deadline:=GetTickCount64+FAnswerTimeout;AuthDeadline:=0;
+      FAdmission:=TAdmissionSession.Create;
+      FRouter:=CreatePublicRendezvous(FCrypto,FSigner,'public://rendezvous',FID,
+        rrAssistant,FPrimaryFactory,FBackupFactory,FRelays,nil,FProbeTimeout);
+      FAdmission.BeginAssistant(FCrypto,UTF8String(FName),GetTickCount64,FAnswerTimeout,30000);
       while not Terminated do begin
         DrainCommands;
         for I:=1 to 32 do begin
@@ -196,18 +196,16 @@ begin
           end;
         end;
         EnterCriticalSection(FLock);try FRoute:=FRouter.RouteDescription;FRendezvousReady:=FRouter.State(Detail)=rpsAttached;finally LeaveCriticalSection(FLock);end;
-        State:=Snapshot(Detail,Route,Peer);
-        if (State=pdsConnecting) and (GetTickCount64>=Deadline) then raise Exception.Create('No computer answered for this ID');
-        if State=pdsAuthenticating then begin
-          if AuthDeadline=0 then AuthDeadline:=GetTickCount64+30000;
-          if GetTickCount64>=AuthDeadline then raise Exception.Create('Password authentication timed out');
-        end else AuthDeadline:=0;
+        if FAdmission.AnswerExpired(GetTickCount64) then
+          raise Exception.Create('No computer answered for this ID');
+        if FAdmission.AuthenticationExpired(GetTickCount64) then
+          raise Exception.Create('Password authentication timed out');
         FWake.WaitFor(10);
       end;
     except on Ex:Exception do SetState(pdsFailed,Ex.Message);end;
   finally
     if Assigned(FRouter) then begin FRouter.Cancel;FRouter.WaitFor;FreeAndNil(FRouter);end;
-    FreeAndNil(FAdmission);SecureClearBytes(FKey);
+    FreeAndNil(FAdmission);
     EnterCriticalSection(FLock);
     try
       FRendezvousReady:=False;
