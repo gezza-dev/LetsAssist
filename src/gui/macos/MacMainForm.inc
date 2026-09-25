@@ -630,9 +630,11 @@ begin
   if not CanClose then begin FClosingRequested:=True;StopButtonClick(Self);end;
 end;
 procedure TLetsAssistMainForm.PollInternet;
-var State:TMacInternetState;Detail,Path,DisplayDetail:string;Port:Word;
+var State:TMacInternetState;Detail,Path,DisplayDetail,Notice:string;Port:Word;
 begin
   if not Assigned(FInternet) then Exit;
+  Notice:=FInternet.TakeNotice;
+  if Notice<>'' then RecordEvent('The private network is wider than this session needs: '+Notice);
   State:=FInternet.Snapshot(Detail,Path,Port);
   case State of
     misLookingUp:DisplayDetail:=Format(StrLookingForComputer,[FDialTarget]);

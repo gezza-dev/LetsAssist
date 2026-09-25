@@ -58,6 +58,7 @@ foreach ($testName in @(
     'LogShareTests',
     'LogMergeTests',
     'NetBirdApiTests',
+    'NetBirdProvisionTests',
     'TransportStatusTests',
     'DisplayPreferenceTests',
     'LogPathsTests'

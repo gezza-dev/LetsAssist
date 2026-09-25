@@ -4,6 +4,12 @@ project_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_root"
 out="$project_root/artifacts/macos-arm64"
 mkdir -p "$out/units/public-dial" "$out/logs" "$out/bin"
+for test in NetBirdApiTests NetBirdProvisionTests; do
+  "${FPC:-/usr/local/bin/fpc}" -B -gl -Fusrc/session -Fusrc/common -Fusrc/security \
+    -FU"$out/units/public-dial" -o"$out/bin/$test" "tests/$test.lpr" \
+    > "$out/logs/$test-build.log" 2>&1
+  "$out/bin/$test"
+done
 "${FPC:-/usr/local/bin/fpc}" -B -gl -Fusrc/platform/macos -Fusrc/session \
   -Fusrc/common -Fusrc/security -Fusrc/protocol -Futests \
   -FU"$out/units/public-dial" -o"$out/bin/MacPublicDialTests" tests/MacPublicDialTests.lpr \

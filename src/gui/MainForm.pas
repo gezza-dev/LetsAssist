@@ -5658,6 +5658,7 @@ begin
         FreeAndNil(FNetBirdMint);
         FOverlayExpected := False;
         Log(llWarning, 'No session key could be minted: ' + Failure);
+        DisposeOfSessionCredentials;
         { Said on the status bar as well. The technician is the one who can
           do something about a token that has been revoked. }
         HoldShellStatus(Format(StrNoSessionKeyCreated, [Failure]));
