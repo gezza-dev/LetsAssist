@@ -6017,7 +6017,7 @@ end;
 { The technician's end. What MsQuic is given is a loopback port; what is on
   the other side of it is the assisted machine's overlay address. }
 function TLetsAssistMainForm.ProxyOverlayPrepared: Boolean;
-var Description,Failure:string;Action:TProxyPathAction;
+var Description,Failure:string;PathAction:TProxyPathAction;
 begin
   Result:=True;
   if not ProxyConfigured then Exit;
@@ -6026,13 +6026,13 @@ begin
     Log(llInfo,'Preparing proxy peer path before QUIC; deadline 30 seconds');
     UpdateShellStatus(StrPreparingProxyConnection);
   end;
-  Action:=FOverlaySession.PrepareProxyPath(GetTickCount64,Now,Description,Failure);
+  PathAction:=FOverlaySession.PrepareProxyPath(GetTickCount64,Now,Description,Failure);
   if Description<>FOverlaySession.PrepareReported then begin
     FOverlaySession.PrepareReported:=Description;
     Log(llInfo,'Proxy peer preparation: '+Description);
   end;
-  if Action=ppaFailed then begin AbortOverlayPreparation(Failure);Exit;end;
-  if Action<>ppaReady then Exit;
+  if PathAction=ppaFailed then begin AbortOverlayPreparation(Failure);Exit;end;
+  if PathAction<>ppaReady then Exit;
   Log(llInfo,'Proxy end-to-end path verified (1200-byte round trip); starting QUIC');
   Result:=True;
 end;
