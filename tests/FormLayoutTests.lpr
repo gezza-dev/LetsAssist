@@ -6,7 +6,8 @@ uses Interfaces, Classes, SysUtils, Types, Forms, Controls, StdCtrls,
   PasswordPromptForm, DiagnosticsForm, LetsAssistListeningPort,
   WindowsNetBirdSettings, GuiLayout, GuiViewerGeometry, RemoteSessionForm, Windows,
   LetsAssistDiagnosticSettings, LetsAssistSettingsStore, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit,
-  LetsAssistScreenSharingSettings,LetsAssistNostrRelays,LetsAssistSession, FileTransferChecks, LetsAssistTheme, LetsAssistProxySettings;
+  LetsAssistScreenSharingSettings,LetsAssistNostrRelays,LetsAssistSession, FileTransferChecks, LetsAssistTheme, LetsAssistProxySettings,
+  LetsAssistAdmissionSession, LetsAssistOverlaySession;
 
 type
   TPasswordValidityFixture=class
@@ -17,6 +18,8 @@ type
   TGuiMainFixture = class(TLetsAssistMainForm)
   protected
     procedure DoCreate; override;
+  public
+    destructor Destroy; override;
   end;
 
 function TPasswordValidityFixture.IsValid:Boolean;
@@ -27,8 +30,21 @@ begin
   { Exercise normal LCL construction/scaling, substituting only the process
     startup event. Never start network/capture or touch real device identity. }
   OnDestroy := nil;
+  { FormCreate normally owns these coordinators. The GUI reads their idle
+    state even without a session, so the fixture must preserve that contract.
+    Their constructors do not start workers or network connections. }
+  FAdmissionSession := TAdmissionSession.Create;
+  FOverlaySession := TOverlaySession.Create(nil);
   EnableUnifiedSettings(LetsAssistDataDirectory);
   BuildMainShell;
+end;
+
+destructor TGuiMainFixture.Destroy;
+begin
+  { OnDestroy is disabled: release the fixture-owned coordinators here. }
+  FreeAndNil(FOverlaySession);
+  FreeAndNil(FAdmissionSession);
+  inherited Destroy;
 end;
 
 procedure Check(AValue: Boolean; const AMessage: string);
