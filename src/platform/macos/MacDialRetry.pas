@@ -2,8 +2,8 @@ unit MacDialRetry;
 {$mode objfpc}{$H+}
 interface
 type
-  { One fresh socket before password entry. In particular, a macOS privacy
-    cache refresh after rebuilding an app can invalidate its first UDP socket. }
+  { One fresh socket before password entry, including an initial UDP send
+    failure on Darwin. Never retry after reaching the password/authentication. }
   TMacDialRetry=class
   private FArmed,FUsed:Boolean; FDue:QWord;
   public

@@ -265,11 +265,11 @@ begin end;
 procedure TLetsAssistMainForm.GuiShown(Sender:TObject);
 begin
   GuiResized(Sender);
-  HideMacTextFocusRings(Self);
+  ApplyMacTextFocusStyle(Self);
   if RemoteCombo.CanFocus then RemoteCombo.SetFocus;
 end;
 procedure TLetsAssistMainForm.OpenLogClicked(Sender:TObject);
-begin FDiagnostics.Show;HideMacTextFocusRings(FDiagnostics);FDiagnostics.BringToFront;end;
+begin FDiagnostics.Show;ApplyMacTextFocusStyle(FDiagnostics);FDiagnostics.BringToFront;end;
 procedure TLetsAssistMainForm.VerifyTokenRequested(Sender:TObject);
 var V:TNetBirdSettings;C:TMacNetBirdConfig;
 begin
@@ -333,7 +333,7 @@ begin
   end else begin
     HomePanel.Visible:=False;FSettings.ShowPage(spGeneral);
     SettingsButton.Hint:='Back to connection';
-    HideMacTextFocusRings(Self);
+    ApplyMacTextFocusStyle(Self);
   end;
 end;
 procedure TLetsAssistMainForm.ShowPasswordEntry;
@@ -391,7 +391,7 @@ begin
   ApplyTheme(Self);
   if Assigned(FDiagnostics) then ApplyTheme(FDiagnostics);
   GuiResized(nil);
-  if HandleAllocated then HideMacTextFocusRings(Self);
+  if HandleAllocated then ApplyMacTextFocusStyle(Self);
 end;
 procedure TLetsAssistMainForm.FormCreate(Sender: TObject);
 var Values: TStringList; LibraryDirectory: string;

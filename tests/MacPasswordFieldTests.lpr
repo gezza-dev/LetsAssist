@@ -1,6 +1,6 @@
 program MacPasswordFieldTests;
 {$mode objfpc}{$H+}{$modeswitch objectivec1}
-uses cthreads, Interfaces, Forms, Controls, SysUtils, Graphics, CocoaAll, MacMainForm, ShellMetrics, MacControlMetrics;
+uses cthreads, Interfaces, Forms, Controls, ExtCtrls, SysUtils, Graphics, CocoaAll, MacMainForm, ShellMetrics, MacControlMetrics;
 type TTestForm=class(TLetsAssistMacForm)
   public Clicks:Integer;
     procedure ObserveClick(Sender:TObject);
@@ -12,10 +12,20 @@ procedure TTestForm.DoCreate;
 begin { Load the real LFM without network, Keychain or session side effects. } end;
 procedure Check(Value:Boolean; const Detail:string);
 begin if not Value then raise Exception.Create(Detail); end;
+function FocusBorder(Field:TPanel):NSView;
+var Views:NSArray;I:Integer;V:NSView;
+begin
+  Result:=nil;Views:=NSView(Field.Handle).subviews;
+  for I:=0 to Integer(Views.count)-1 do begin
+    V:=NSView(Views.objectAtIndex(I));
+    if V.isKindOfClass(NSClassFromString(NSSTR('TThinFocusView'))) then Exit(V);
+  end;
+end;
 var F:TTestForm; Native:NSTextField; Editor:NSText; Combo:NSComboBox; R:NSRect; I,TitleFontHeight:Integer; Bitmap:TBitmap; Png:TPortableNetworkGraphic;
 begin
   try
     Application.Initialize;
+    NSApp.setActivationPolicy(NSApplicationActivationPolicyRegular);
     F:=TTestForm.Create(nil);
     try
       F.ElevationBanner.Visible:=False;F.HeaderArea.Height:=F.HeaderPanel.Height;
@@ -29,6 +39,11 @@ begin
       Check(F.RemoteCombo.Text='555 666 777 888','Native dropdown selection');
       Combo:=NSComboBox(F.RemoteCombo.Handle);
       F.RemoteCombo.SetFocus;Combo.selectText(nil);Application.ProcessMessages;
+      NSApp.activateIgnoringOtherApps(True);Combo.window.makeKeyAndOrderFront(nil);
+      NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.1));
+      Application.Idle(False);Application.ProcessMessages;
+      Check(Assigned(FocusBorder(F.RemoteField)) and not FocusBorder(F.RemoteField).isHidden,
+        'Remote ID must show its thin focus border');
       Check(Assigned(Combo.currentEditor),'Selected history entry must keep its editor');
       { Reproduce AppKit's dropdown close: a stock title-height clip viewport
         around the larger single-line field editor. }
@@ -102,6 +117,14 @@ begin
         'Password field focus ring');
       Check(F.PasswordPrompt.FPasswordEdit.PasswordChar<>#0,'Password must remain masked');
       Check(not F.PasswordPrompt.FConfirmButton.Enabled,'Empty password must not be submitted');
+      { Inspect the first editor before any focus round trip, which otherwise
+        hides the opaque secure-field clip background regression. }
+      Editor:=NSTextField(F.PasswordPrompt.FPasswordEdit.Handle).currentEditor;
+      Check(Assigned(Editor),'Missing initial password editor');
+      Check(Assigned(Editor.superview) and Editor.superview.isKindOfClass(NSClipView),
+        'Missing initial password clip view');
+      Check(not NSClipView(Editor.superview).drawsBackground,
+        'Initial password editor must be transparent like the token field');
       for I:=1 to 3 do begin
         F.RemoteCombo.Enabled:=True;
         F.RemoteCombo.SetFocus;
@@ -115,6 +138,8 @@ begin
         Editor:=Native.currentEditor;
         Check(Assigned(Editor),'Password did not acquire its native editor');
         Check(Editor.isEditable,'Native password editor is read-only');
+        Check(not NSClipView(Editor.superview).drawsBackground,
+          'Password editor background returned after refocus');
         F.PasswordPrompt.FPasswordEdit.Enabled:=False;
         Application.ProcessMessages;
       end;
@@ -131,9 +156,20 @@ begin
       F.PasswordPrompt.AutoAdjustLayout(lapAutoAdjustForDPI,192,96,920,460);
       Check(F.PasswordPrompt.ClientWidth=460,'Password dialog DPI round trip');
       F.PasswordPrompt.FPasswordEdit.SetFocus;
+      NSApp.activateIgnoringOtherApps(True);
+      NSTextField(F.PasswordPrompt.FPasswordEdit.Handle).window.makeKeyAndOrderFront(nil);
+      NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.1));
+      Application.Idle(False);
       Application.ProcessMessages;
       Check(Assigned(NSTextField(F.PasswordPrompt.FPasswordEdit.Handle).currentEditor),
         'Password focus lost after DPI adjustment');
+      Check(Assigned(FocusBorder(F.PasswordPrompt.FPasswordField)), 'Missing native focus decoration');
+      Check(not FocusBorder(F.PasswordPrompt.FPasswordField).isHidden,'Focused password border is hidden');
+      Check(FocusBorder(F.PasswordPrompt.FPasswordField).hitTest(NSMakePoint(10,10))=nil,
+        'Focus decoration must not intercept editing clicks');
+      F.PasswordPrompt.FCancelButton.SetFocus;Application.Idle(False);Application.ProcessMessages;
+      Check(FocusBorder(F.PasswordPrompt.FPasswordField).isHidden,'Password border remains after focus leaves');
+      F.PasswordPrompt.FPasswordEdit.SetFocus;Application.Idle(False);Application.ProcessMessages;
       Bitmap:=F.PasswordPrompt.GetFormImage;Png:=TPortableNetworkGraphic.Create;
       try Png.Assign(Bitmap);Png.SaveToFile('artifacts/macos-arm64/password-dialog.png');
       finally Png.Free;Bitmap.Free;end;

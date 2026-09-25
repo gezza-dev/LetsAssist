@@ -9,11 +9,12 @@ cd "$project_root"
 lazbuild_bin="${LAZBUILD:-$(command -v lazbuild)}"
 out="$project_root/artifacts/macos-arm64/gui"
 mkdir -p "$out"
+"$project_root/scripts/build-macos-msquic.sh"
 "$lazbuild_bin" --ws=cocoa --cpu=aarch64 --os=darwin src/gui/macos/LetsAssistMac.lpi
 bundle_root="${LETSASSIST_MACOS_OUTPUT:-$HOME/Developer/Builds/LetsAssist/macos-arm64}"
 python3 - "$bundle_root" <<'PY'
 from pathlib import Path
-import plistlib,re,shutil,subprocess,sys
+import os,plistlib,re,shutil,subprocess,sys
 root=Path.cwd();out=root/'artifacts/macos-arm64/gui'
 bundle=Path(sys.argv[1]).resolve()/'LetsAssist.app';macos=bundle/'Contents/MacOS';macos.mkdir(parents=True,exist_ok=True)
 exe=macos/'LetsAssist'
@@ -21,7 +22,7 @@ if exe.is_symlink(): exe.unlink()
 shutil.copy2(out/'LetsAssist',exe)
 frameworks=bundle/'Contents/Frameworks';frameworks.mkdir(exist_ok=True)
 for source,name in [(root/'artifacts/macos-arm64/bin/libLetsAssistNetBird.dylib','libLetsAssistNetBird.dylib'),
-                    (root/'artifacts/macos-arm64/msquic-build/bin/Release/libmsquic.dylib','libmsquic.dylib'),
+                        (Path(os.environ.get('LETSASSIST_MSQUIC_LIBRARY',str(root/'artifacts/macos-arm64/msquic-macos-build/bin/Release/libmsquic.dylib'))),'libmsquic.dylib'),
                     (root/'native/crypto/target/release/libletsassist_crypto.dylib','libletsassist_crypto.dylib')]:
     target=frameworks/name
     shutil.copy2(source,target)

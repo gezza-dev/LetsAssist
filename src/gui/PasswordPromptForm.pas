@@ -86,7 +86,7 @@ procedure TPasswordPromptForm.GuiShown(Sender: TObject);
 begin
   GuiResized(nil);
   {$IFDEF DARWIN}
-  HideMacTextFocusRings(Self);
+  ApplyMacTextFocusStyle(Self);
   {$ENDIF}
   if FPasswordEdit.CanFocus then FPasswordEdit.SetFocus;
 end;

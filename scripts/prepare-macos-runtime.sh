@@ -2,13 +2,14 @@
 # Lazarus after-build step: prepare its development executable and bundle.
 set -euo pipefail
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
+"$project_root/scripts/build-macos-msquic.sh"
 "$project_root/scripts/build-macos-video.sh"
 "$project_root/scripts/build-macos-network.sh"
 "$project_root/scripts/build-macos-http.sh"
 "$project_root/scripts/build-macos-settings.sh"
 python3 - "$project_root" <<'PY'
 from pathlib import Path
-import plistlib,re,shutil,subprocess,sys
+import os,plistlib,re,shutil,subprocess,sys
 root=Path(sys.argv[1]); out=root/'artifacts/macos-arm64'
 bundle=out/'gui/LetsAssist.app'; contents=bundle/'Contents'
 (contents/'MacOS').mkdir(parents=True,exist_ok=True)
@@ -18,7 +19,7 @@ shutil.copy2(out/'gui/LetsAssist',exe)
 for destination in (out/'Frameworks',contents/'Frameworks'):
     destination.mkdir(parents=True,exist_ok=True)
     for source,name in [(out/'bin/libLetsAssistNetBird.dylib','libLetsAssistNetBird.dylib'),
-                        (out/'msquic-build/bin/Release/libmsquic.dylib','libmsquic.dylib'),
+                        (Path(os.environ.get('LETSASSIST_MSQUIC_LIBRARY',str(out/'msquic-macos-build/bin/Release/libmsquic.dylib'))),'libmsquic.dylib'),
                         (root/'native/crypto/target/release/libletsassist_crypto.dylib','libletsassist_crypto.dylib')]:
         shutil.copy2(source,destination/name)
     for source in list((out/'video-runtime').glob('*.dylib')) + list((out/'network-runtime').glob('*.dylib')) + list((out/'http-runtime').glob('*.dylib')) + list((out/'settings-runtime').glob('*.dylib')):

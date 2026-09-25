@@ -12,7 +12,7 @@ for test in MsQuicSessionIntegrationTests MacCredentialTests MacSessionControlle
     -FU"$out/units/session" -o"$out/bin/$test" \
     "tests/$test.lpr" > "$out/logs/$test-build.log" 2>&1
 done
-cp "$out/msquic-build/bin/Release/libmsquic.dylib" "$out/bin/"
+cp "${LETSASSIST_MSQUIC_LIBRARY:-$out/msquic-macos-build/bin/Release/libmsquic.dylib}" "$out/bin/libmsquic.dylib"
 cp native/crypto/target/release/libletsassist_crypto.dylib "$out/bin/"
 # Temporary identity, never the user's installation credential.
 umask 077

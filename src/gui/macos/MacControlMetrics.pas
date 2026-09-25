@@ -5,9 +5,9 @@ uses Classes, StdCtrls, ExtCtrls;
 procedure ApplyMacEntryMetrics(Entry:TComboBox;Field:TPanel);
 function DisplayMacIdentity(const Value:string):string;
 procedure ClearMacEditBackground(Edit:TEdit);
-procedure HideMacTextFocusRings(Root:TComponent);
+procedure ApplyMacTextFocusStyle(Root:TComponent);
 implementation
-uses CocoaAll, CocoaUtils, Controls, Graphics;
+uses CocoaAll, CocoaUtils, Controls, Graphics, MacTextFocusStyle;
 type
   TPlainComboCell=objcclass(NSComboBoxCell)
     procedure drawWithFrame_inView(R:NSRect;View:NSView);override;
@@ -32,22 +32,32 @@ begin
   B:=Clip.bounds;B.origin.y:=0;Clip.setBoundsOrigin(B.origin);
 end;
 procedure ClearMacEditBackground(Edit:TEdit);
+var Editor:NSText;Clip:NSView;
 begin
   if Edit.HandleAllocated then begin
     NSTextField(Edit.Handle).setDrawsBackground(False);
     NSView(Edit.Handle).setFocusRingType(NSFocusRingTypeNone);
+    { OnShow may already have focused the secure editor. AppKit copied the
+      old background into its clip view; changing only the field leaves an
+      opaque rectangle until focus leaves and returns. }
+    Editor:=NSTextField(Edit.Handle).currentEditor;
+    if Assigned(Editor) then begin
+      Clip:=Editor.superview;
+      if Assigned(Clip) and Clip.isKindOfClass(NSClipView) then
+        NSClipView(Clip).setDrawsBackground(False);
+    end;
   end;
 end;
-procedure HideMacTextFocusRings(Root:TComponent);
+procedure ApplyMacTextFocusStyle(Root:TComponent);
 var I:Integer; C:TComponent;
 begin
   for I:=0 to Root.ComponentCount-1 do begin
     C:=Root.Components[I];
     if (C is TCustomEdit) and (C is TWinControl) then begin
       TWinControl(C).HandleNeeded;
-      NSView(TWinControl(C).Handle).setFocusRingType(NSFocusRingTypeNone);
+      StyleMacTextFocus(TWinControl(C));
     end else if (C is TComboBox) and TComboBox(C).HandleAllocated then
-      NSView(TComboBox(C).Handle).setFocusRingType(NSFocusRingTypeNone);
+      StyleMacTextFocus(TComboBox(C));
   end;
 end;
 procedure TPlainComboCell.drawWithFrame_inView(R:NSRect;View:NSView);

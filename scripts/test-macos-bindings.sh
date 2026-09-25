@@ -12,7 +12,7 @@ fpc_bin="${FPC:-$(command -v fpc)}"
 }
 out="$project_root/artifacts/macos-arm64"
 msquic_source="$out/msquic-source"
-msquic_library="$out/msquic-build/bin/Release/libmsquic.dylib"
+msquic_library="$out/msquic-macos-build/bin/Release/libmsquic.dylib"
 crypto_library="$project_root/native/crypto/target/release/libletsassist_crypto.dylib"
 [[ "$(git -C "$msquic_source" rev-parse HEAD)" == bf10e4a60dd03c471343623eccd35b4ea671937f ]] || {
   echo 'MsQuic source differs from the pinned 2.5.8 revision.' >&2; exit 1;
