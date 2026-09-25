@@ -1,8 +1,9 @@
 unit MacConnectButtonStyle;
 {$mode objfpc}{$H+}{$modeswitch objectivec1}
 interface
-uses StdCtrls;
+uses StdCtrls, Controls;
 procedure StyleMacConnectButton(Button:TButton);
+procedure StyleMacSettingsButtons(Root:TWinControl);
 implementation
 uses CocoaAll, CocoaButtons;
 type
@@ -57,5 +58,19 @@ begin
   Native.setFont(NSFont.systemFontOfSize(Abs(Button.Font.Height)));
   Native.lclSetFrame(Button.BoundsRect);
   Native.setNeedsDisplay;
+end;
+procedure StyleMacSettingsButtons(Root:TWinControl);
+var I:Integer;Control:TControl;
+begin
+  { Keep the original LFM bounds and LCL DPI scaling. Only replace Cocoa's
+    fixed-height bezel, using the same painter as MainForm.Connect. }
+  for I:=0 to Root.ControlCount-1 do begin
+    Control:=Root.Controls[I];
+    if Control is TButton then begin
+      TButton(Control).HandleNeeded;
+      StyleMacConnectButton(TButton(Control));
+    end else if Control is TWinControl then
+      StyleMacSettingsButtons(TWinControl(Control));
+  end;
 end;
 end.

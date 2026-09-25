@@ -7,6 +7,7 @@ project_root="$(cd "$(dirname "$0")/.." && pwd)"
 "$project_root/scripts/build-macos-network.sh"
 "$project_root/scripts/build-macos-http.sh"
 "$project_root/scripts/build-macos-settings.sh"
+"$project_root/scripts/build-macos-netbird.sh"
 python3 - "$project_root" <<'PY'
 from pathlib import Path
 import os,plistlib,re,shutil,subprocess,sys

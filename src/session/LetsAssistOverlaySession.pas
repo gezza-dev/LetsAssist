@@ -5,6 +5,7 @@ uses SysUtils, LetsAssistOverlayNetwork, LetsAssistNetBirdTasks;
 const
   OVERLAY_WAIT_TIMEOUT_MS = 30 * 1000;
 type
+  TProxyPathAction = (ppaWait, ppaReady, ppaFailed);
   TOverlayDialAction = (odaWait, odaDial, odaUnavailable, odaTimeout);
   TOverlaySessionEvent = procedure of object;
   TOverlayNetworkClass = class of TOverlayNetwork;
@@ -35,6 +36,8 @@ type
     procedure HoldAddress(const AHost: string; APort: Word; ANow: QWord);
     function NextDialAction(ANow: QWord): TOverlayDialAction;
     function PrepareRelay(out APort: Integer): Boolean;
+    function PrepareProxyPath(ANow:QWord;AWallNow:TDateTime;
+      out Description,Failure:string):TProxyPathAction;
     procedure DialStarted;
     procedure TakeFallback(out AHost: string; out APort: Word);
     { Joins any mint in flight, snapshots diagnostics, stops network, then
@@ -101,6 +104,35 @@ begin
     end;
   if (PreparedPort<1) or (PreparedPort>65535) then begin PreparedPort:=0;Exit;end;
   APort:=PreparedPort;Result:=True;
+end;
+{ Windows' original pre-QUIC gate. Opening a local UDP socket alone says
+  nothing about delivery through the proxy; require fresh peer status and the
+  bridge's 1200-byte round trip before starting MsQuic's timer. }
+function TOverlaySession.PrepareProxyPath(ANow:QWord;AWallNow:TDateTime;
+  out Description,Failure:string):TProxyPathAction;
+var Paths:string;Taken:TDateTime;Ready:Boolean;Port:Integer;
+begin
+  Result:=ppaWait;Description:='';Failure:='';
+  if FStopping or not Assigned(Network) then Exit;
+  if PrepareDeadlineTick=0 then begin
+    PrepareDeadlineTick:=ANow+OVERLAY_WAIT_TIMEOUT_MS;PrepareReported:='';
+  end;
+  if PreparedPort=0 then
+    if not PrepareRelay(Port) then begin
+      Failure:='The proxy path probe could not start: '+Network.Failure;
+      Exit(ppaFailed);
+    end;
+  Paths:=Network.PeerPaths(Taken);
+  Ready:=OverlayPeerPathReady(Paths,PeerAddress,Description);
+  if (Taken=0) or (Abs(AWallNow-Taken)*86400>5) then begin
+    Ready:=False;Description:='awaiting fresh peer status';
+  end;
+  if ANow>=PrepareDeadlineTick then begin
+    Failure:='The proxy connection to the remote computer was not ready within 30 seconds';
+    Exit(ppaFailed);
+  end;
+  if not Ready or (Pos('probe-ready=true',Network.RelayStats)=0) then Exit;
+  PrepareDeadlineTick:=0;Result:=ppaReady;
 end;
 procedure TOverlaySession.DialStarted;
 begin FallbackHeld:=False;DeadlineTick:=0;end;

@@ -6,7 +6,7 @@ uses Classes,SysUtils,SyncObjs,LetsAssistCrypto,LetsAssistRendezvousClient,
   LetsAssistNetBirdTasks,LetsAssistOverlayNetwork,LetsAssistOverlaySession;
 type
   TMacInternetState=(misLookingUp,misPassword,misAuthenticating,misPreparing,
-    misReady,misStopping,misStopped,misFailed);
+    misPreparingProxy,misReady,misStopping,misStopped,misFailed);
   TMacInternetSession=class(TThread)
   private
     FLock:TRTLCriticalSection;
@@ -31,14 +31,14 @@ type
     destructor Destroy;override;
     function RendezvousReady:Boolean;
     function TakeNotice:string;
-    procedure Cancel;
+    procedure Cancel(const Failure:string='');
     function SupplyPassword(const Password:string):Boolean;
     procedure MarkSessionActive;
     function Snapshot(out Detail,Path:string;out Port:Word):TMacInternetState;
   end;
 function ParseMacOverlayEndpoint(const Payload:UTF8String;out Host:string;out Port:Word):Boolean;
 implementation
-uses BaseUnix,MacHttpTransport,LetsAssistNetworkCredential;
+uses BaseUnix,LetsAssistProxy,MacHttpTransport,LetsAssistNetworkCredential;
 function ParseMacOverlayEndpoint(const Payload:UTF8String;out Host:string;out Port:Word):Boolean;
 var Parts,Octets:TStringList;I,N:Integer;Address:Cardinal;C:Char;
 begin
@@ -87,10 +87,16 @@ begin
   EnterCriticalSection(FLock);
   try Result:=FNotice;FNotice:='';finally LeaveCriticalSection(FLock);end;
 end;
-procedure TMacInternetSession.Cancel;
+procedure TMacInternetSession.Cancel(const Failure:string);
 begin
-  Terminate;EnterCriticalSection(FLock);
+  EnterCriticalSection(FLock);
   try
+    { Retain a failed initial transport handshake through asynchronous cleanup.
+      User cancellation and the end of an established session keep their flow. }
+    if not Terminated and not FSessionActive and (FState<>misFailed) and (Failure<>'') then begin
+      FState:=misFailed;FDetail:=Failure;
+    end;
+    Terminate;
     if Assigned(FPublic) then FPublic.Cancel;
     if Assigned(FTransport) then FTransport.Cancel;
     if not Finished and (FState<>misFailed) then begin FState:=misStopping;FDetail:='Closing the private network...';end;
@@ -134,6 +140,7 @@ var Store:TMacNetBirdSettings;HTTP:IHttpClient;
     Failure,Notice,StopFailure:string;
     Host,TempDirectory,Phase,Path:string;Port:Word;LocalPort:Integer;
     Payload:UTF8String;Prepared,Ready,Active,Cleaned,OwnsTempDirectory:Boolean;Taken:TDateTime;
+    ProxyAction:TProxyPathAction;Description:string;
   procedure CheckContinue;
   begin if Terminated then raise Exception.Create('Connection cancelled');end;
   procedure Require(Value:Boolean);
@@ -208,12 +215,24 @@ begin
         if Prepared then begin
           if FOverlaySession.Poll=ovsFailed then raise Exception.Create('NetBird could not join. Check the server and network.');
           if not Ready and (FOverlaySession.NextDialAction(GetTickCount64)=odaDial) then begin
-            Phase:='Cannot start the private-network relay';
-            Require(FOverlaySession.PrepareRelay(LocalPort));
-            Require((LocalPort>0) and (LocalPort<=65535));
-            EnterCriticalSection(FLock);try FPort:=LocalPort;finally LeaveCriticalSection(FLock);end;
-            FOverlaySession.DialStarted;
-            Ready:=True;SetState(misReady,'Connecting through the private network');
+            ProxyAction:=ppaReady;
+            if ProxyConfigured then begin
+              ProxyAction:=FOverlaySession.PrepareProxyPath(GetTickCount64,Now,Description,Failure);
+              if ProxyAction=ppaFailed then raise Exception.Create(Failure);
+              if ProxyAction=ppaWait then
+                SetState(misPreparingProxy,'Proxy peer preparation: '+Description);
+            end;
+            if ProxyAction=ppaReady then begin
+              Phase:='Cannot start the private-network relay';
+              Require(FOverlaySession.PrepareRelay(LocalPort));
+              Require((LocalPort>0) and (LocalPort<=65535));
+              EnterCriticalSection(FLock);try FPort:=LocalPort;finally LeaveCriticalSection(FLock);end;
+              FOverlaySession.DialStarted;
+              Ready:=True;
+              if ProxyConfigured then
+                SetState(misReady,'Proxy end-to-end path verified (1200-byte round trip); starting QUIC')
+              else SetState(misReady,'Connecting through the private network');
+            end;
           end;
           if FOverlaySession.NextDialAction(GetTickCount64)=odaTimeout then
             raise Exception.Create('the private network did not come up in time');

@@ -107,24 +107,25 @@ class Server(http.server.ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         pass  # Expected resets from abort/oversize tests.
 
-with tempfile.TemporaryDirectory(prefix='letsassist-http-') as temp:
-    cert = pathlib.Path(temp)/'cert.pem'
-    key = pathlib.Path(temp)/'key.pem'
-    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-                    '-subj', '/CN=localhost', '-keyout', str(key), '-out', str(cert)],
-                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    plain = Server(('127.0.0.1', 0), Handler)
-    secure = Server(('127.0.0.1', 0), Handler)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert, key)
-    secure.socket = context.wrap_socket(secure.socket, server_side=True)
-    for server in (plain, secure):
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        result = subprocess.run([sys.argv[1], sys.argv[2],
-            f'http://127.0.0.1:{plain.server_port}', f'https://127.0.0.1:{secure.server_port}'], timeout=30)
-    finally:
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(prefix='letsassist-http-') as temp:
+        cert = pathlib.Path(temp)/'cert.pem'
+        key = pathlib.Path(temp)/'key.pem'
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                        '-subj', '/CN=localhost', '-keyout', str(key), '-out', str(cert)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        plain = Server(('127.0.0.1', 0), Handler)
+        secure = Server(('127.0.0.1', 0), Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        secure.socket = context.wrap_socket(secure.socket, server_side=True)
         for server in (plain, secure):
-            server.shutdown()
-            server.server_close()
-    sys.exit(result.returncode)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            result = subprocess.run([sys.argv[1], sys.argv[2],
+                f'http://127.0.0.1:{plain.server_port}', f'https://127.0.0.1:{secure.server_port}'], timeout=30)
+        finally:
+            for server in (plain, secure):
+                server.shutdown()
+                server.server_close()
+        sys.exit(result.returncode)

@@ -1,6 +1,6 @@
 program MacPasswordFieldTests;
 {$mode objfpc}{$H+}{$modeswitch objectivec1}
-uses cthreads, Interfaces, Forms, Controls, ExtCtrls, SysUtils, Graphics, CocoaAll, MacMainForm, ShellMetrics, MacControlMetrics;
+uses cthreads, Interfaces, Forms, Controls, ExtCtrls, StdCtrls, SysUtils, Graphics, CocoaAll, MacMainForm, ShellMetrics, MacControlMetrics;
 type TTestForm=class(TLetsAssistMacForm)
   public Clicks:Integer;
     procedure ObserveClick(Sender:TObject);
@@ -20,6 +20,55 @@ begin
     V:=NSView(Views.objectAtIndex(I));
     if V.isKindOfClass(NSClassFromString(NSSTR('TThinFocusView'))) then Exit(V);
   end;
+end;
+procedure CheckSettingsButtons(F:TTestForm;Scale:Integer);
+const Names:array[0..5] of string=('SavePortButton','SaveNetworkButton',
+  'VerifyButton','SaveProxyButton','SaveRelaysButton','OpenLogButton');
+  Widths:array[0..5] of Integer=(120,120,120,120,88,220);
+var I:Integer;B:TButton;R:NSRect;
+begin
+  for I:=Low(Names) to High(Names) do begin
+    B:=F.FindComponent(Names[I]) as TButton;
+    Check((B.Width=Widths[I]*Scale) and (B.Height=34*Scale),
+      Names[I]+' must retain Windows logical bounds: '+IntToStr(B.Width)+'x'+IntToStr(B.Height));
+    R:=NSView(B.Handle).frame;
+    Check((Round(R.size.width)=B.Width) and (Round(R.size.height)=B.Height),
+      Names[I]+' native bounds must match LCL at each DPI');
+    Check(NSButton(B.Handle).cell.className.isEqualToString(NSButton(F.ConnectButton.Handle).cell.className),
+      Names[I]+' must use the Connect painter');
+    B.OnClick:=@F.ObserveClick;F.Clicks:=0;
+    NSButton(B.Handle).performClick(nil);
+    Check(F.Clicks=1,Names[I]+' action must survive styling');
+    B.Enabled:=False;
+    Check(not NSButton(B.Handle).cell.isEnabled,Names[I]+' disabled state');
+    B.Enabled:=True;
+  end;
+end;
+procedure CheckProxyEditors(F:TTestForm);
+const Names:array[0..3] of string=('ProxyHost','ProxyPort','ProxyUser','ProxyPassword');
+var I,J:Integer;E:TEdit;N:NSTextField;Editor:NSText;
+begin
+  F.HomePanel.Visible:=False;F.SettingsPanel.Visible:=True;
+  F.SettingsPages.PageIndex:=2;
+  Application.ProcessMessages;
+  for J:=1 to 2 do
+    for I:=Low(Names) to High(Names) do begin
+      E:=F.FindComponent(Names[I]) as TEdit;
+      E.Enabled:=True;E.ReadOnly:=False;E.SetFocus;
+      Application.Idle(False);Application.ProcessMessages;
+      N:=NSTextField(E.Handle);Editor:=N.currentEditor;
+      Check(not N.drawsBackground,Names[I]+' native background');
+      Check(Assigned(Editor),Names[I]+' must receive focus');
+      Check(Editor.superview.isKindOfClass(NSClipView),Names[I]+' editor clip');
+      Check(not NSClipView(Editor.superview).drawsBackground,
+        Names[I]+' must be transparent from its first focus');
+      Check(Editor.isEditable,Names[I]+' must remain editable');
+      Check(Assigned(FocusBorder(TPanel(E.Parent))) and
+        not FocusBorder(TPanel(E.Parent)).isHidden,Names[I]+' thin focus border');
+    end;
+  Check(N.isKindOfClass(NSSecureTextField),'Proxy password must stay secure');
+  F.SettingsPanel.Visible:=False;F.HomePanel.Visible:=True;
+  F.RemoteCombo.SetFocus;
 end;
 var F:TTestForm; Native:NSTextField; Editor:NSText; Combo:NSComboBox; R:NSRect; I,TitleFontHeight:Integer; Bitmap:TBitmap; Png:TPortableNetworkGraphic;
 begin
@@ -75,13 +124,17 @@ begin
       Check(NSView(F.ProxyPassword.Handle).focusRingType=NSFocusRingTypeNone,'Proxy password focus ring');
       Check(Abs(F.RemoteCombo.Top*2+F.RemoteCombo.Height-F.RemoteField.ClientHeight)<=1,'Remote ID editor vertical centering');
       Check((F.RemoteField.Width=298) and (F.RemoteField.Height=SHELL_ENTRY_HEIGHT),'Windows remote entry dimensions');
+      CheckSettingsButtons(F,1);
+      CheckProxyEditors(F);
       TitleFontHeight:=F.ReceiveTitle.Font.Height;
       F.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,F.Width,F.Width*2);
       Application.ProcessMessages;
       Check(F.ClientWidth=SHELL_WIDTH*2,'Shell logical DPI scaling');
+      CheckSettingsButtons(F,2);
       F.AutoAdjustLayout(lapAutoAdjustForDPI,192,96,F.Width,F.Width div 2);
       Application.ProcessMessages;
       Check(F.ClientWidth=SHELL_WIDTH,'Shell DPI round trip');
+      CheckSettingsButtons(F,1);
       Check((F.ConnectButton.Width=298) and (F.ConnectButton.Height=40),'Control DPI round trip '+IntToStr(F.ConnectButton.Width)+'x'+IntToStr(F.ConnectButton.Height));
       Check(F.ReceiveTitle.Font.Height=TitleFontHeight,'Title font DPI round trip '+IntToStr(F.ReceiveTitle.Font.Height));
       Check(not Assigned(F.PasswordPrompt),'Password dialog must not open at startup');

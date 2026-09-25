@@ -6,6 +6,10 @@ type
   TFakeNetwork=class(TOverlayNetwork)
     Current:TOverlayState;
     DialCount:Integer;
+    Paths,Stats:string;
+    Taken:TDateTime;
+    function PeerPaths(out ATaken:TDateTime):string;override;
+    function RelayStats:string;override;
     constructor Create(const LibraryPath:string);override;
     destructor Destroy;override;
     procedure Join(const Device,Key,Management,ConfigPath,StatePath:string);override;
@@ -52,6 +56,10 @@ begin
   Check((Peer='100.64.0.2') and (Port=45820),'Wrong overlay endpoint');
   LocalPort:=RelayPort;Result:=not RelayFails;
 end;
+function TFakeNetwork.PeerPaths(out ATaken:TDateTime):string;
+begin ATaken:=Taken;Result:=Paths;end;
+function TFakeNetwork.RelayStats:string;
+begin Result:=Stats;end;
 procedure TFixture.BeforeLeave;
 begin
   Inc(Notices);Calls:=Calls+'snapshot;';
@@ -70,12 +78,46 @@ begin Check(S.BeginJoin('fixture','LetsAssist-test','fixture-key',
   'https://management.invalid','','fixture-state'),'Join rejected');end;
 procedure SetKeys(S:TOverlaySession);
 begin S.Keys.TechnicianKeyId:='key-tech';S.Keys.TechnicianKey:='fixture-secret';end;
+procedure TestProxyGate;
+const GoodPath='ip=100.64.0.2 status=Connected path=relayed candidates=none via=rels://relay:443';
+var S:TOverlaySession;N:TFakeNetwork;Description,Failure:string;Clock:TDateTime;
+begin
+  S:=TOverlaySession.Create(nil,nil,TFakeNetwork);
+  try
+    Join(S);N:=TFakeNetwork(S.Network);N.Current:=ovsJoined;
+    S.PeerAddress:='100.64.0.2';S.PeerPort:=45820;Clock:=45000;
+    N.Paths:=GoodPath;N.Stats:='probe-ready=true';N.Taken:=0;
+    Check(S.PrepareProxyPath(100,Clock,Description,Failure)=ppaWait,'Missing snapshot allowed QUIC');
+    Check((S.PrepareDeadlineTick=30100) and (N.DialCount=1),'Probe deadline or start changed');
+    N.Taken:=Clock-6/86400;
+    Check(S.PrepareProxyPath(200,Clock,Description,Failure)=ppaWait,'Stale peer status allowed QUIC');
+    N.Taken:=Clock;N.Paths:=StringReplace(GoodPath,'100.64.0.2','100.64.0.3',[]);
+    Check(S.PrepareProxyPath(300,Clock,Description,Failure)=ppaWait,'Other peer allowed QUIC');
+    N.Paths:=GoodPath;N.Stats:='probe-ready=false';
+    Check(S.PrepareProxyPath(400,Clock,Description,Failure)=ppaWait,'Local socket alone allowed QUIC');
+    N.Stats:='probe-ready=true';
+    Check(S.PrepareProxyPath(30099,Clock,Description,Failure)=ppaReady,'Verified path rejected');
+    Check((N.DialCount=1) and (S.PrepareDeadlineTick=0),'Probe restarted or deadline retained');
+    S.HoldAddress('',0,40000);N.Stats:='probe-ready=false';
+    Check(S.PrepareProxyPath(40000,Clock,Description,Failure)=ppaWait,'New preparation skipped probe');
+    N.Stats:='probe-ready=true';
+    Check((S.PrepareProxyPath(70000,Clock,Description,Failure)=ppaFailed) and
+      (Pos('30 seconds',Failure)>0),'Windows deadline must win over a late probe');
+    S.HoldAddress('',0,80000);RelayFails:=True;
+    Check((S.PrepareProxyPath(80000,Clock,Description,Failure)=ppaFailed) and
+      (Pos('probe could not start',Failure)>0),'Relay failure ignored');
+    RelayFails:=False;S.Stop(Failure);
+    Check(S.PrepareProxyPath(90000,Clock,Description,Failure)=ppaWait,'Cancelled preparation revived');
+    WriteLn('PASS shared proxy gate: fresh matching relay + round trip required, deadline/failure/cancel, single probe');
+  finally RelayFails:=False;S.Free;end;
+  Calls:='';
+end;
 var F:TFixture;S:TOverlaySession;Failure,Host:string;Port:Word;LocalPort:Integer;Raised:Boolean;
 begin
   F:=TFixture.Create;
   S:=TOverlaySession.Create(@F.Withdraw,@F.BeforeLeave,TFakeNetwork);F.Session:=S;
   try
-    RelayPort:=45999;
+    RelayPort:=45999;TestProxyGate;
     Check(not S.BeginJoin('fixture','LetsAssist-test','','','',''),'Empty key accepted');
     S.Expected:=True;S.HoldAddress('192.0.2.1',45820,100);
     Check(S.NextDialAction(30099)=odaWait,'Early timeout');

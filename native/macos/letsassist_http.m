@@ -1,7 +1,10 @@
 // Foundation transport for Pascal worker threads. ABI 1; no UI callbacks.
 #import <Foundation/Foundation.h>
+#import <Network/Network.h>
+#import <Network/NSURLSession+Network.h>
 #include <stdint.h>
 #include <string.h>
+#include <arpa/inet.h>
 
 @interface LARequest : NSObject <NSURLSessionDataDelegate, NSURLSessionWebSocketDelegate>
 @property NSCondition *condition;
@@ -80,9 +83,10 @@ int32_t la_http_abi(void) { return 1; }
 // HTTP carrying API credentials requires HTTPS (literal loopback is test-only).
 // The shared relay settings also support ws://, as on Windows; signed and
 // encrypted rendezvous envelopes are handled by the shared public transport.
-void *la_http_start(const char *url, const char *method, const char *headers,
+void *la_http_start_proxy(const char *url, const char *method, const char *headers,
                     const void *body, uint32_t length, int32_t websocket,
-                    uint32_t timeout_ms, uint32_t limit, int32_t direct) {
+                    uint32_t timeout_ms, uint32_t limit, int32_t direct,
+                    int32_t proxy_port, const char *proxy_token) {
     @autoreleasepool {
         LARequest *r = [LARequest new]; r.limit = limit;
         NSURL *u = [NSURL URLWithString:la_string(url)];
@@ -92,8 +96,26 @@ void *la_http_start(const char *url, const char *method, const char *headers,
         BOOL plain = websocket ? [scheme isEqualToString:@"ws"]
                                : (local && [scheme isEqualToString:@"http"]);
         if (!u.host.length || u.user || u.password || u.fragment || (!secure && !plain) ||
+            (proxy_port && (proxy_port < 1 || proxy_port > 65535 || !la_string(proxy_token).length)) ||
             !limit || limit > 16*1024*1024 || length > limit || !timeout_ms || (length && !body)) {
             r.error = @"Invalid or insecure transport request"; r.finished = YES;
+            return (__bridge_retained void *)r;
+        }
+        // Foundation implicitly bypasses proxy routing for loopback origins.
+        // A selected proxy must never become an implicit direct connection.
+        // PAC DIRECT is represented by port zero and remains available.
+        NSString *host = [u.host.lowercaseString stringByTrimmingCharactersInSet:
+            [NSCharacterSet characterSetWithCharactersInString:@"[]"]];
+        struct in_addr ipv4; struct in6_addr ipv6;
+        BOOL loopback = local || [host isEqualToString:@"localhost"] ||
+            [host hasSuffix:@".localhost"] || [host hasSuffix:@".localhost."] ||
+            [host isEqualToString:@"localhost."];
+        if (inet_aton(host.UTF8String, &ipv4)) loopback |= (ntohl(ipv4.s_addr) >> 24) == 127;
+        if (inet_pton(AF_INET6, host.UTF8String, &ipv6) == 1)
+            loopback |= IN6_IS_ADDR_LOOPBACK(&ipv6) ||
+                (IN6_IS_ADDR_V4MAPPED(&ipv6) && ipv6.s6_addr[12] == 127);
+        if (proxy_port && loopback) {
+            r.error = @"macOS cannot enforce proxy routing to a loopback origin"; r.finished = YES;
             return (__bridge_retained void *)r;
         }
         NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:u];
@@ -119,7 +141,19 @@ void *la_http_start(const char *url, const char *method, const char *headers,
         config.HTTPCookieStorage = nil; config.HTTPShouldSetCookies = NO;
         config.URLCredentialStorage = nil; config.URLCache = nil;
         config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-        if (direct) config.connectionProxyDictionary = @{};
+        if (proxy_port) {
+            if (@available(macOS 14.0, *)) {
+                nw_endpoint_t endpoint = nw_endpoint_create_host("127.0.0.1", [[NSString stringWithFormat:@"%d", proxy_port] UTF8String]);
+                nw_proxy_config_t proxy = nw_proxy_config_create_http_connect(endpoint, nil);
+                nw_proxy_config_set_username_and_password(proxy, "letsassist", proxy_token);
+                nw_proxy_config_set_failover_allowed(proxy, false);
+                nw_proxy_config_add_match_domain(proxy, u.host.UTF8String);
+                config.proxyConfigurations = @[proxy];
+            } else {
+                r.error = @"Explicit proxy routing requires macOS 14 or later"; r.finished = YES;
+                return (__bridge_retained void *)r;
+            }
+        } else if (direct) config.connectionProxyDictionary = @{};
         NSOperationQueue *queue = [NSOperationQueue new]; queue.maxConcurrentOperationCount = 1;
         r.session = [NSURLSession sessionWithConfiguration:config delegate:r delegateQueue:queue];
         if (websocket) {
@@ -129,6 +163,13 @@ void *la_http_start(const char *url, const char *method, const char *headers,
         [r.task resume];
         return (__bridge_retained void *)r;
     }
+}
+// Retain the original entry point for existing native transport consumers.
+void *la_http_start(const char *url, const char *method, const char *headers,
+                    const void *body, uint32_t length, int32_t websocket,
+                    uint32_t timeout_ms, uint32_t limit, int32_t direct) {
+    return la_http_start_proxy(url, method, headers, body, length, websocket,
+        timeout_ms, limit, direct, 0, NULL);
 }
 // 0 pending, 1 successful HTTP completion / WebSocket open, -1 terminal failure.
 int32_t la_http_poll(void *handle, int32_t *status) {

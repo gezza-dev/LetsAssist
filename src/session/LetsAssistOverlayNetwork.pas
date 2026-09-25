@@ -156,7 +156,7 @@ type
     function ListenThrough(ALocalPort: Integer): Boolean;
     { What the relay has carried, which is the only way to tell a silent
       overlay from a silent MsQuic. }
-    function RelayStats: string;
+    function RelayStats: string; virtual;
     { How the peers are being reached: directly, or through NetBird's relay.
 
       Worth asking separately, because nothing else in the application can
@@ -167,7 +167,7 @@ type
       Answered from the last background reading rather than by asking now,
       and ATaken says how old it is. Never blocks, which is the point: the
       call this replaces was the longest stall the interface had. }
-    function PeerPaths(out ATaken: TDateTime): string;
+    function PeerPaths(out ATaken: TDateTime): string; virtual;
     procedure Leave;
     property Address: string read FAddress;
     property Failure: string read FFailure;

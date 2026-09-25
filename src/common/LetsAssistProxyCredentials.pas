@@ -7,7 +7,7 @@ function ProtectProxyPassword(const Password: string): string;
 function UnprotectProxyPassword(const Value: string): string;
 procedure LoadRuntimeProxyCredentials(out UserName, Password: string);
 implementation
-uses Base64 {$IFDEF WINDOWS}, WindowsProtectedSecret{$ENDIF};
+uses Base64 {$IFDEF WINDOWS}, WindowsProtectedSecret{$ENDIF}{$IFDEF DARWIN}, LetsAssistNativeProxy{$ENDIF};
 
 procedure ValidateProxyCredentials(const UserName, Password: string);
 var I: Integer;
@@ -35,8 +35,9 @@ begin
   SetLength(Raw,Length(B)); Move(B[0],Raw[1],Length(B));
   Result:=EncodeStringBase64(Raw);
   {$ELSE}
+  {$IFDEF DARWIN}Result:=ProtectMacProxyPassword(Password);{$ELSE}
   raise EConvertError.Create('Protected proxy passwords are not supported on this platform yet.');
-  {$ENDIF}
+  {$ENDIF}{$ENDIF}
 end;
 
 function UnprotectProxyPassword(const Value: string): string;
@@ -51,8 +52,9 @@ begin
     if Length(B)>0 then begin Move(B[0],Result[1],Length(B)); FillChar(B[0],Length(B),0); end;
   except raise EConvertError.Create('The saved proxy password could not be read. Enter it again and save.'); end;
   {$ELSE}
+  {$IFDEF DARWIN}Result:=UnprotectMacProxyPassword(Value);{$ELSE}
   raise EConvertError.Create('Protected proxy passwords are not supported on this platform yet.');
-  {$ENDIF}
+  {$ENDIF}{$ENDIF}
 end;
 
 procedure LoadRuntimeProxyCredentials(out UserName, Password: string);

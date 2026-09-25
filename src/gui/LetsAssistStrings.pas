@@ -31,6 +31,12 @@ interface
   beside the executable and need no change to this unit. }
 
 resourcestring
+  StrPreparingProxyConnection = 'Preparing connection through proxy...';
+  StrProxyApplied = 'Proxy settings applied.';
+  StrProxyApplyFailed = 'Proxy settings saved, but could not be applied: %s';
+  StrApplyProxyFirst = 'Apply valid proxy settings first.';
+  StrApplyProxyBeforeConnect = 'Apply valid proxy settings before connecting.';
+
 
   StrLegacyRemoteId = 'Enter the new 12-digit ID shown on the remote computer.';
 

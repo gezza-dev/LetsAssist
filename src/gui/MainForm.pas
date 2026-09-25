@@ -5108,7 +5108,7 @@ begin
     Exit;
   if FProxyStatusWatch then begin
     if State=rpsAttached then begin ProxyStatus.Caption:='Proxy settings applied. Rendezvous connected.';FProxyStatusWatch:=False;end
-    else if (State=rpsWaiting) and (Failure<>'') then begin ProxyStatus.Caption:='Proxy settings applied. '+Failure;FProxyStatusWatch:=False;end;
+    else if (State=rpsWaiting) and (Failure<>'') then begin ProxyStatus.Caption:=StrProxyApplied+' '+Failure;FProxyStatusWatch:=False;end;
   end;
   FPresenceStateLogged := State;
   FPresenceFailureLogged := Failure;
@@ -5426,7 +5426,7 @@ begin
    else StartRendezvousIdentity(FRendezvousSigningSecret);
  except on E:Exception do begin
    FProxyApplyFailed:=True;
-   ProxyStatus.Caption:='Proxy settings saved, but could not be applied: '+E.Message;
+   ProxyStatus.Caption:=Format(StrProxyApplyFailed,[E.Message]);
    Log(llError,ProxyStatus.Caption);
  end;end;
  UpdateConnectionLeds;
@@ -5760,7 +5760,7 @@ procedure TLetsAssistMainForm.VerifyTokenRequested(ASender: TObject);
 var
   Typed: TNetBirdSettings;
 begin
-  if FProxyApplyPending or FProxyApplyFailed then begin FSettings.ReportStatus('Apply valid proxy settings first.');Exit;end;
+  if FProxyApplyPending or FProxyApplyFailed then begin FSettings.ReportStatus(StrApplyProxyFirst);Exit;end;
   if Assigned(FNetBirdCheck) then
   begin
     FSettings.ReportStatus(StrCheckAlreadyRunning);
@@ -6017,43 +6017,24 @@ end;
 { The technician's end. What MsQuic is given is a loopback port; what is on
   the other side of it is the assisted machine's overlay address. }
 function TLetsAssistMainForm.ProxyOverlayPrepared: Boolean;
-var Paths, Description: string; Taken: TDateTime; Ready: Boolean; ProbePort: Integer;
+var Description,Failure:string;Action:TProxyPathAction;
 begin
-  Result := True;
+  Result:=True;
   if not ProxyConfigured then Exit;
-  Result := False;
-  if FOverlaySession.PrepareDeadlineTick = 0 then
-  begin
-    FOverlaySession.PrepareDeadlineTick := GetTickCount64 + 30000;
-    FOverlaySession.PrepareReported := '';
-    Log(llInfo, 'Preparing proxy peer path before QUIC; deadline 30 seconds');
-    UpdateShellStatus('Preparing connection through proxy...');
+  Result:=False;
+  if FOverlaySession.PrepareDeadlineTick=0 then begin
+    Log(llInfo,'Preparing proxy peer path before QUIC; deadline 30 seconds');
+    UpdateShellStatus(StrPreparingProxyConnection);
   end;
-  if FOverlaySession.PreparedPort = 0 then
-    if not FOverlaySession.PrepareRelay(ProbePort) then
-    begin
-      AbortOverlayPreparation('The proxy path probe could not start: ' + FOverlaySession.Network.Failure);
-      Exit;
-    end;
-  Paths := FOverlaySession.Network.PeerPaths(Taken);
-  Ready := OverlayPeerPathReady(Paths, FOverlaySession.PeerAddress, Description);
-  if (Taken = 0) or (Abs(Now - Taken) * 86400 > 5) then
-  begin Ready := False; Description := 'awaiting fresh peer status'; end;
-  if Description <> FOverlaySession.PrepareReported then
-  begin
-    FOverlaySession.PrepareReported := Description;
-    Log(llInfo, 'Proxy peer preparation: ' + Description);
+  Action:=FOverlaySession.PrepareProxyPath(GetTickCount64,Now,Description,Failure);
+  if Description<>FOverlaySession.PrepareReported then begin
+    FOverlaySession.PrepareReported:=Description;
+    Log(llInfo,'Proxy peer preparation: '+Description);
   end;
-  if GetTickCount64 >= FOverlaySession.PrepareDeadlineTick then
-  begin
-    AbortOverlayPreparation('The proxy connection to the remote computer was not ready within 30 seconds');
-    Exit;
-  end;
-  if not Ready then Exit;
-  if Pos('probe-ready=true', FOverlaySession.Network.RelayStats) = 0 then Exit;
-  Log(llInfo, 'Proxy end-to-end path verified (1200-byte round trip); starting QUIC');
-  FOverlaySession.PrepareDeadlineTick := 0;
-  Result := True;
+  if Action=ppaFailed then begin AbortOverlayPreparation(Failure);Exit;end;
+  if Action<>ppaReady then Exit;
+  Log(llInfo,'Proxy end-to-end path verified (1200-byte round trip); starting QUIC');
+  Result:=True;
 end;
 
 procedure TLetsAssistMainForm.AbortOverlayPreparation(const AReason: string);
@@ -6754,7 +6735,7 @@ var
   RemoteEndpoint: TRemoteEndpoint;
   Target: string;
 begin
-  if FProxyApplyPending or FProxyApplyFailed then begin UpdateShellStatus('Apply valid proxy settings before connecting.');Exit;end;
+  if FProxyApplyPending or FProxyApplyFailed then begin UpdateShellStatus(StrApplyProxyBeforeConnect);Exit;end;
   if FIdentityDial.Pending then begin UpdateShellStatus(StrLanLookupInProgress);Exit;end;
   Target := Trim(FRemoteIdEdit.Text);
   TargetKind := ClassifyRemoteTarget(Target);

@@ -175,20 +175,28 @@ begin
   if C.Bypass<>nil then GlobalFree(HGLOBAL(C.Bypass));
  end;
  {$ELSE}
+ {$IFDEF DARWIN}Result:='wpad+';{$ELSE}
  raise EConvertError.Create('System proxy discovery is not available on this platform yet');
- {$ENDIF}
+ {$ENDIF}{$ENDIF}
+end;
+{$IFDEF DARWIN}
+function setenv(Name,Value:PChar;Overwrite:LongInt):LongInt;cdecl;external 'c';
+{$ENDIF}
+function SetProxyEnvironment(const Name,Value:string):Boolean;
+begin
+ {$IFDEF WINDOWS}Result:=SetEnvironmentVariableW(PWideChar(UTF8Decode(Name)),PWideChar(UTF8Decode(Value)));
+ {$ELSE}{$IFDEF DARWIN}Result:=setenv(PChar(Name),PChar(Value),1)=0;
+ {$ELSE}Result:=False;{$ENDIF}{$ENDIF}
 end;
 procedure InitializeProxySettings(const Path:string);
 var S:TProxySettings; URL,PAC:string;
 begin
- {$IFDEF WINDOWS}
- SetEnvironmentVariableW('LETSASSIST_PROXY_ERROR','');
- SetEnvironmentVariableW('LETSASSIST_PROXY_SKIP_TLS_VERIFY','');
- SetEnvironmentVariableW('LETSASSIST_PROXY_CREDENTIAL_SCOPE','');
+ SetProxyEnvironment('LETSASSIST_PROXY_ERROR','');
+ SetProxyEnvironment('LETSASSIST_PROXY_SKIP_TLS_VERIFY','');
+ SetProxyEnvironment('LETSASSIST_PROXY_CREDENTIAL_SCOPE','');
  if SettingsExist(Path) then begin
- SetEnvironmentVariableW('LETSASSIST_PROXY_USERNAME','');
- SetEnvironmentVariableW('LETSASSIST_PROXY_PASSWORD_PROTECTED','');end;
- {$ENDIF}
+ SetProxyEnvironment('LETSASSIST_PROXY_USERNAME','');
+ SetProxyEnvironment('LETSASSIST_PROXY_PASSWORD_PROTECTED','');end;
  // Legacy launchers apply only until an explicit preference has been saved.
  if not SettingsExist(Path) and ProxyConfigured then begin
   if SysUtils.GetEnvironmentVariable('LETSASSIST_PAC_URL')='wpad' then
@@ -200,30 +208,24 @@ begin
  if (S.Mode=pmManual) and S.Authenticate then begin
    S.Password:=UnprotectProxyPassword(S.PasswordProtected);
    ValidateProxyCredentials(S.UserName,S.Password);
-   {$IFDEF WINDOWS}
-   if not SetEnvironmentVariableW('LETSASSIST_PROXY_USERNAME',PWideChar(UTF8Decode(S.UserName))) then RaiseLastOSError;
-   if not SetEnvironmentVariableW('LETSASSIST_PROXY_PASSWORD_PROTECTED',PWideChar(UTF8Decode(S.PasswordProtected))) then RaiseLastOSError;
-   {$ENDIF}
+   if not SetProxyEnvironment('LETSASSIST_PROXY_USERNAME',S.UserName) then RaiseLastOSError;
+   if not SetProxyEnvironment('LETSASSIST_PROXY_PASSWORD_PROTECTED',S.PasswordProtected) then RaiseLastOSError;
  end;
  if (S.Mode=pmSystem) and (S.SystemUserName<>'') then begin
    ProxyAuthority(S.SystemCredentialProxy);
    if S.SystemCredentialProxy='' then raise EConvertError.Create('Missing system proxy credential scope');
    S.SystemPassword:=UnprotectProxyPassword(S.SystemPasswordProtected);
    ValidateProxyCredentials(S.SystemUserName,S.SystemPassword);
-   {$IFDEF WINDOWS}
-   SetEnvironmentVariableW('LETSASSIST_PROXY_CREDENTIAL_SCOPE',PWideChar(UTF8Decode(S.SystemCredentialProxy)));
-   SetEnvironmentVariableW('LETSASSIST_PROXY_USERNAME',PWideChar(UTF8Decode(S.SystemUserName)));
-   SetEnvironmentVariableW('LETSASSIST_PROXY_PASSWORD_PROTECTED',PWideChar(UTF8Decode(S.SystemPasswordProtected)));
-   {$ENDIF}
+   SetProxyEnvironment('LETSASSIST_PROXY_CREDENTIAL_SCOPE',S.SystemCredentialProxy);
+   SetProxyEnvironment('LETSASSIST_PROXY_USERNAME',S.SystemUserName);
+   SetProxyEnvironment('LETSASSIST_PROXY_PASSWORD_PROTECTED',S.SystemPasswordProtected);
  end;
  PAC:='';if Copy(URL,1,4)='pac+' then begin PAC:=Copy(URL,5,MaxInt);URL:='';end;
  if Copy(URL,1,5)='wpad+' then begin PAC:='wpad';URL:=Copy(URL,6,MaxInt);end;
- {$IFDEF WINDOWS}
  if (S.Mode=pmManual) and (S.ProxyType=ptHttps) and S.SkipTLSVerify then
-   if not SetEnvironmentVariableW('LETSASSIST_PROXY_SKIP_TLS_VERIFY','1') then RaiseLastOSError;
- if not SetEnvironmentVariableW('LETSASSIST_PAC_URL',PWideChar(UTF8Decode(PAC))) then RaiseLastOSError;
- if not SetEnvironmentVariableW('LETSASSIST_HTTP_PROXY',PWideChar(UTF8Decode(URL))) then RaiseLastOSError;
- if not SetEnvironmentVariableW('LETSASSIST_PROXY_RESOLVED','1') then RaiseLastOSError;
- {$ENDIF}
+   if not SetProxyEnvironment('LETSASSIST_PROXY_SKIP_TLS_VERIFY','1') then RaiseLastOSError;
+ if not SetProxyEnvironment('LETSASSIST_PAC_URL',PAC) then RaiseLastOSError;
+ if not SetProxyEnvironment('LETSASSIST_HTTP_PROXY',URL) then RaiseLastOSError;
+ if not SetProxyEnvironment('LETSASSIST_PROXY_RESOLVED','1') then RaiseLastOSError;
 end;
 end.

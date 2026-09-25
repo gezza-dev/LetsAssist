@@ -55,6 +55,10 @@ begin
     C:=Root.Components[I];
     if (C is TCustomEdit) and (C is TWinControl) then begin
       TWinControl(C).HandleNeeded;
+      { Prepare borderless LFM editors before AppKit creates their first
+        field editor, including controls on initially hidden Settings pages. }
+      if (C is TEdit) and (TEdit(C).BorderStyle=bsNone) then
+        ClearMacEditBackground(TEdit(C));
       StyleMacTextFocus(TWinControl(C));
     end else if (C is TComboBox) and TComboBox(C).HandleAllocated then
       StyleMacTextFocus(TComboBox(C));

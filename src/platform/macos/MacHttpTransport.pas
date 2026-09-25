@@ -4,11 +4,12 @@ interface
 uses Classes, SysUtils, LetsAssistHttpIntf, LetsAssistRendezvousIntf;
 type
   { Blocking worker-thread API. Cancel is safe from another thread. Foundation
-    owns TLS verification and system proxy selection; no credential fallback. }
+    owns origin TLS verification; proxy routing uses the shared NetBird adapter. }
   TMacHttpTransport=class(TInterfacedObject,IRendezvousTransport,IHttpClient)
   private
     FLock:TRTLCriticalSection;
     FHandles:TFPList;
+    FAdapters:TInterfaceList;
     FCancelled:Boolean;
     FError:string;
     FDirect:Boolean;
@@ -28,12 +29,12 @@ type
     function LastError:string;
   end;
 implementation
-uses Dynlibs;
+uses Dynlibs, LetsAssistNativeProxy, LetsAssistProxy;
 var
   NativeLock:TRTLCriticalSection;
   NativeLibrary:TLibHandle=NilHandle;
   Start:function(URL,Method,Headers:PChar;Body:Pointer;Length:Cardinal;WS:LongInt;
-    Timeout,Limit:Cardinal;Direct:LongInt):Pointer;cdecl;
+    Timeout,Limit:Cardinal;Direct,ProxyPort:LongInt;ProxyToken:PChar):Pointer;cdecl;
   Poll:function(H:Pointer;Status:PLongInt):LongInt;cdecl;
   CopyData:function(H,Buffer:Pointer;Capacity:Cardinal;Error:LongInt):LongInt;cdecl;
   AbortRequest,FreeRequest,CloseSocket:procedure(H:Pointer);cdecl;
@@ -53,7 +54,7 @@ begin
     try
       Pointer(ABI):=Symbol('la_http_abi');
       if ABI()<>1 then raise Exception.Create('Unsupported macOS HTTP ABI');
-      Pointer(Start):=Symbol('la_http_start'); Pointer(Poll):=Symbol('la_http_poll');
+      Pointer(Start):=Symbol('la_http_start_proxy'); Pointer(Poll):=Symbol('la_http_poll');
       Pointer(CopyData):=Symbol('la_http_copy'); Pointer(AbortRequest):=Symbol('la_http_abort');
       Pointer(FreeRequest):=Symbol('la_http_free'); Pointer(CloseSocket):=Symbol('la_ws_close');
       Pointer(Receive):=Symbol('la_ws_receive'); Pointer(SendMessage):=Symbol('la_ws_send');
@@ -105,37 +106,62 @@ function TMacHttpSocket.LastError:string;
 begin Result:=NativeError(FHandle);end;
 constructor TMacHttpTransport.Create(const LibraryPath:string;Direct:Boolean;MaxResponse:Cardinal;TimeoutMilliseconds:Cardinal);
 begin
-  inherited Create;InitCriticalSection(FLock);FHandles:=TFPList.Create;
+  inherited Create;InitCriticalSection(FLock);FHandles:=TFPList.Create;FAdapters:=TInterfaceList.Create;
   if (MaxResponse=0) or (MaxResponse>16*1024*1024) or (TimeoutMilliseconds=0) then
     raise Exception.Create('Invalid HTTP transport limits');
   FDirect:=Direct;FLimit:=MaxResponse;FTimeout:=TimeoutMilliseconds;LoadNative(LibraryPath);
 end;
 destructor TMacHttpTransport.Destroy;
-begin Cancel;FHandles.Free;DoneCriticalSection(FLock);inherited Destroy;end;
+begin Cancel;FAdapters.Free;FHandles.Free;DoneCriticalSection(FLock);inherited Destroy;end;
 procedure TMacHttpTransport.SetError(const S:string);
 begin EnterCriticalSection(FLock);try FError:=S;finally LeaveCriticalSection(FLock);end;end;
 function TMacHttpTransport.LastError:string;
 begin EnterCriticalSection(FLock);try Result:=FError;finally LeaveCriticalSection(FLock);end;end;
 function TMacHttpTransport.BeginRequest(const URL,Method,Headers:string;const Body:UTF8String;WS:Boolean):Pointer;
+var Adapter:INativeProxyAdapter;Port:Integer;Token,Authority:string;
 begin
+  Result:=nil;Adapter:=nil;Port:=0;Token:='';
   EnterCriticalSection(FLock);
   try
-    Result:=nil;
     if FCancelled then begin FError:='Transport cancelled';Exit;end;
     FError:='';
     if (Pos(#0,URL)>0) or (Pos(#0,Method)>0) or (Pos(#0,Headers)>0) then begin
       FError:='Invalid null byte in request metadata';Exit;
     end;
     if Length(Body)>FLimit then begin FError:='HTTP request exceeds limit';Exit;end;
-    Result:=Start(PChar(URL),PChar(Method),PChar(Headers),PChar(Body),Length(Body),Ord(WS),FTimeout,FLimit,Ord(FDirect));
-    if Result<>nil then FHandles.Add(Result) else FError:='Cannot create network request';
+  finally LeaveCriticalSection(FLock);end;
+  { PAC evaluation can block. Never hold the cancellation lock while resolving. }
+  try
+    if not FDirect and ProxyConfigured then begin
+      Adapter:=OpenNativeProxyAdapter(URL);
+      Authority:=Adapter.Authority;
+      Port:=StrToInt(Copy(Authority,LastDelimiter(':',Authority)+1,MaxInt));
+      Token:=Adapter.Token;
+    end;
+  except on E:Exception do begin SetError(E.Message);Exit;end;end;
+  EnterCriticalSection(FLock);
+  try
+    if FCancelled then begin FError:='Transport cancelled';Exit;end;
+    Result:=Start(PChar(URL),PChar(Method),PChar(Headers),PChar(Body),Length(Body),Ord(WS),
+      FTimeout,FLimit,1,Port,PChar(Token));
+    if Result<>nil then begin FHandles.Add(Result);FAdapters.Add(Adapter);end
+    else FError:='Cannot create network request';
   finally LeaveCriticalSection(FLock);end;
 end;
 procedure TMacHttpTransport.ReleaseRequest(H:Pointer);
+var Index:Integer;Adapter:IInterface;
 begin
   if H=nil then Exit;
   EnterCriticalSection(FLock);
-  try FHandles.Remove(H);FreeRequest(H);finally LeaveCriticalSection(FLock);end;
+  try
+    Index:=FHandles.IndexOf(H);
+    if Index>=0 then begin
+      Adapter:=FAdapters[Index];FAdapters.Delete(Index);FHandles.Delete(Index);
+    end;
+    FreeRequest(H);
+  finally LeaveCriticalSection(FLock);end;
+  { Closing the adapter waits for its connections; do this outside the lock. }
+  Adapter:=nil;
 end;
 function TMacHttpTransport.WaitForRequest(H:Pointer;out Status:LongInt):Boolean;
 var Deadline:QWord;State:LongInt;

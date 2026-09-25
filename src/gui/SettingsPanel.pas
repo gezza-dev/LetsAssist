@@ -85,7 +85,7 @@ function ListeningPortSettingsPath: string;
 var SystemProxyDetectionTestEnabled:Boolean;SystemProxyDetectionTestURL:string;
 {$ENDIF}
 implementation
-uses LetsAssistNostrRelays,LetsAssistProxyCredentials, ComCtrls, LetsAssistSettingsStore, GuiPageScrollBar, GuiMemoAutoScroll,
+uses {$IFDEF DARWIN}LetsAssistNativeProxy,{$ENDIF} LetsAssistNostrRelays,LetsAssistProxyCredentials, ComCtrls, LetsAssistSettingsStore, GuiPageScrollBar, GuiMemoAutoScroll,
   {$IFDEF WINDOWS}WindowsPACResolver,{$ENDIF} LetsAssistLogPaths, LetsAssistProxy, LetsAssistRendezvousIdentity;
 procedure TSystemProxyDetection.Execute;
 begin
@@ -93,7 +93,7 @@ begin
  if SystemProxyDetectionTestEnabled then begin ProxyURL:=SystemProxyDetectionTestURL;Exit;end;
  {$ENDIF}
  try
- {$IFDEF WINDOWS}ProxyURL:=DetectSystemProxy('https://nostr.mom');{$ELSE}ProxyURL:='';{$ENDIF}
+ {$IFDEF WINDOWS}ProxyURL:=DetectSystemProxy('https://nostr.mom');{$ELSE}{$IFDEF DARWIN}ProxyURL:=DetectMacSystemProxy('https://nostr.mom');{$ELSE}ProxyURL:='';{$ENDIF}{$ENDIF}
  except on E:Exception do Failure:=E.Message;end;
 end;
 function NetBirdSettingsPath: string;

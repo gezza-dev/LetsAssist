@@ -1,6 +1,6 @@
 program ProxyPreferenceTests;
 {$mode objfpc}{$H+}
-uses Classes, SysUtils, Windows, fpjson, jsonparser, LetsAssistProxySettings, LetsAssistSettingsStore, LetsAssistProxyCredentials;
+uses Classes, SysUtils, {$IFDEF WINDOWS}Windows,{$ENDIF} fpjson, jsonparser, LetsAssistProxySettings, LetsAssistSettingsStore, LetsAssistProxyCredentials;
 procedure Check(B:Boolean;const S:string);begin if not B then raise Exception.Create(S);end;
 var Dir,Path,Before:string; P,Q:TProxySettings; L:TStringList; Failed:Boolean; D:TJSONData;
 begin

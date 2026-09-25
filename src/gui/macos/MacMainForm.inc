@@ -165,6 +165,10 @@ type
     procedure OpenLogClicked(Sender:TObject);
     procedure VerifyTokenRequested(Sender:TObject);
     procedure RelaysSaving(Sender:TObject);
+    procedure ProxySaving(Sender:TObject);
+    procedure ProxySaved(Sender:TObject);
+    procedure ApplyPendingProxy;
+    function NetworkSettingsActivity:TNetworkSettingsActivity;
     constructor Create(AOwner:TComponent);override;
 
     procedure ConnectButtonClick(Sender: TObject);
@@ -187,6 +191,7 @@ type
     PasswordPrompt:TPasswordPromptForm;
   private
     FSettings:TLetsAssistSettingsPanel;
+    FProxyApplyPending,FProxyApplyFailed:Boolean;
     FDiagnostics:TLetsAssistDiagnosticsForm;
     FTokenCheck:TMacTokenCheck;
     FSettingsIconHovered,FGuiUpdating:Boolean;
@@ -246,7 +251,7 @@ type
   end;
 var LetsAssistMainForm: TLetsAssistMainForm;
 implementation
-uses Math, LetsAssistEndpoint, LetsAssistRecentTargets, LetsAssistTheme, MacConnectButtonStyle, MacControlMetrics, MacAppearance, MacDeviceIdentity, LetsAssistHeartbeat, LetsAssistListeningPort;
+uses Math, LetsAssistProxy, LetsAssistProxySettings, LetsAssistNativeProxy, LetsAssistEndpoint, LetsAssistRecentTargets, LetsAssistTheme, MacConnectButtonStyle, MacControlMetrics, MacAppearance, MacDeviceIdentity, LetsAssistHeartbeat, LetsAssistListeningPort;
 
 constructor TLetsAssistMainForm.Create(AOwner:TComponent);
 begin
@@ -271,24 +276,50 @@ begin
 end;
 procedure TLetsAssistMainForm.OpenLogClicked(Sender:TObject);
 begin FDiagnostics.Show;ApplyMacTextFocusStyle(FDiagnostics);FDiagnostics.BringToFront;end;
-procedure TLetsAssistMainForm.RelaysSaving(Sender:TObject);
-var Activity:TNetworkSettingsActivity;
+function TLetsAssistMainForm.NetworkSettingsActivity:TNetworkSettingsActivity;
 begin
-  Activity:=Default(TNetworkSettingsActivity);
-  Activity.PendingOperations:=FClosingRequested or not Assigned(FSession) or
+  Result:=Default(TNetworkSettingsActivity);
+  Result.ProxyApplying:=FProxyApplyPending;
+  Result.PendingOperations:=FClosingRequested or not Assigned(FSession) or
     Assigned(FInternet) or Assigned(FTokenCheck);
-  Activity.SessionActive:=Assigned(FSession) and
+  Result.SessionActive:=Assigned(FSession) and
     not (FSession.State in [ssIdle,ssListening,ssFailed]);
-  Activity.AdmissionPending:=(Assigned(FIdentityDial) and FIdentityDial.Pending) or
+  Result.AdmissionPending:=(Assigned(FIdentityDial) and FIdentityDial.Pending) or
     (Assigned(FDialRetry) and FDialRetry.Pending) or Assigned(PasswordPrompt);
-  Activity.SessionCleanup:=Assigned(FLogger) and FLogger.SessionActive;
-  CheckNetworkSettingsChange(Activity,True);
-  { Mac has no idle public receiver yet. The next assistant attempt reads a
-    snapshot of the saved list; an active/retiring worker cannot be replaced. }
+  Result.SessionCleanup:=Assigned(FLogger) and FLogger.SessionActive;
+end;
+procedure TLetsAssistMainForm.RelaysSaving(Sender:TObject);
+begin
+  CheckNetworkSettingsChange(NetworkSettingsActivity,True);
+  { The next assistant attempt reads a snapshot; an active worker is retained. }
+end;
+procedure TLetsAssistMainForm.ProxySaving(Sender:TObject);
+begin CheckNetworkSettingsChange(NetworkSettingsActivity);end;
+procedure TLetsAssistMainForm.ProxySaved(Sender:TObject);
+begin FProxyApplyPending:=True;UpdateSessionControls;end;
+procedure TLetsAssistMainForm.ApplyPendingProxy;
+begin
+  if not FProxyApplyPending or FClosingRequested or Assigned(FInternet) or
+    Assigned(FTokenCheck) then Exit;
+  if Assigned(FSession) and not (FSession.State in [ssIdle,ssListening,ssFailed]) then Exit;
+  FProxyApplyPending:=False;
+  try
+    InitializeProxySettings(LetsAssistDataDirectory+'proxy-v1.txt');
+    ConfigureNativeProxy;
+    FProxyApplyFailed:=False;
+    ProxyStatus.Caption:=StrProxyApplied;
+    RecordEvent('Proxy settings applied without restarting the application');
+  except on E:Exception do begin
+    FProxyApplyFailed:=True;
+    ProxyStatus.Caption:=Format(StrProxyApplyFailed,[E.Message]);
+    RecordEvent(ProxyStatus.Caption);
+  end;end;
+  UpdateConnectionLeds;
 end;
 procedure TLetsAssistMainForm.VerifyTokenRequested(Sender:TObject);
 var V:TNetBirdSettings;C:TMacNetBirdConfig;
 begin
+  if FProxyApplyPending or FProxyApplyFailed then begin FSettings.ReportStatus(StrApplyProxyFirst);Exit;end;
   if Assigned(FTokenCheck) then Exit;
   V:=FSettings.CurrentSettings;C:=Default(TMacNetBirdConfig);
   C.Kind:=mcToken;C.Secret:=V.PersonalAccessToken;C.ManagementURL:=V.ManagementUrl;
@@ -330,10 +361,13 @@ begin
     RemoteField.ClientWidth,LocalIdEdit.Height);
   ApplyMacEntryMetrics(RemoteCombo,RemoteField);
   StyleMacConnectButton(ConnectButton);
+  StyleMacSettingsButtons(SettingsPanel);
   CenterEdit(CredentialEdit,CredentialField);CenterEdit(ManagementEdit,ManagementField);
   CenterEdit(ListeningPortEdit,ListeningPortField);
   ClearMacEditBackground(CredentialEdit);ClearMacEditBackground(ManagementEdit);
   ClearMacEditBackground(ListeningPortEdit);
+  ClearMacEditBackground(ProxyHost);ClearMacEditBackground(ProxyPort);
+  ClearMacEditBackground(ProxyUser);ClearMacEditBackground(ProxyPassword);
   IdField.Color:=RemoteField.Color;LocalPasswordField.Color:=RemoteField.Color;
   LocalIdEdit.Color:=RemoteField.Color;LocalPasswordEdit.Color:=RemoteField.Color;
   LocalIdEdit.Top:=(IdField.ClientHeight-LocalIdEdit.Height) div 2;
@@ -422,6 +456,7 @@ begin
   FSettings.OnShowDiagnostics:=@OpenLogClicked;
   FSettings.OnVerifyToken:=@VerifyTokenRequested;
   FSettings.OnRelaysSaving:=@RelaysSaving;
+  FSettings.OnProxySaving:=@ProxySaving;FSettings.OnProxySaved:=@ProxySaved;
   SettingsButton.OnClick:=@SettingsButtonClick;
   ConnectButton.OnClick:=@ConnectButtonClick;
   ThemeLight.OnChange:=@ThemeChanged;ThemeDark.OnChange:=@ThemeChanged;ThemeSystem.OnChange:=@ThemeChanged;
@@ -433,7 +468,6 @@ begin
   { This original setting controls Windows font smoothing, not the Mac viewer. }
   GrayscaleFontsCheck.Enabled:=False;GrayscaleFontsLabel.Enabled:=False;
   SendDiagnosticLogsCheck.Enabled:=False;SendDiagnosticLogsLabel.Enabled:=False;
-  ProxyTab.Enabled:=False;SaveProxyButton.Enabled:=False;
   LocalPasswordEdit.Enabled:=False;
   FThemeMode := 2;
   ThemeLight.AccessibleName:='Light';
@@ -461,6 +495,7 @@ begin
     finally Values.Free; end;
     LibraryDirectory := ExpandFileName(ExtractFilePath(ParamStr(0)) + '../Frameworks/');
     FLibraryDirectory := LibraryDirectory;
+    FProxyApplyPending:=True;ApplyPendingProxy;
     FCrypto := TOpaqueCryptoLibrary.Create(LibraryDirectory + 'libletsassist_crypto.dylib');
     FNetwork:=TMacNetworkSupport.Create(LibraryDirectory+'libletsassist_network.dylib');
     FSigner:=FNetwork.DeviceSigner(FCrypto);
@@ -471,7 +506,7 @@ begin
       LibraryDirectory + 'libmsquic.dylib', FCredential);
     FSession := TSessionController.Create(FTransport, FLogger, 'LetsAssist Mac',
       FCrypto, FTransport, nil, nil, False, True, nil,
-      LETSASSIST_CAPABILITY_PROXY_STATUS or LETSASSIST_CAPABILITY_SCREEN_VIEW or
+      LETSASSIST_CAPABILITY_PROXY_STATUS or LETSASSIST_CAPABILITY_PROXY_ENABLED or LETSASSIST_CAPABILITY_SCREEN_VIEW or
       LETSASSIST_CAPABILITY_VIDEO_CODEC_H264 or LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC or
       LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND);
     FDiscovery:=TMacLanDiscovery.Create(FNetwork,FCrypto,FSigner,FCredential.Sha256Fingerprint);
@@ -568,7 +603,7 @@ begin
   if Assigned(FIdentityDial) then Idle:=Idle and not FIdentityDial.Pending;
   if Assigned(FDialRetry) then Idle:=Idle and not FDialRetry.Pending;
 
-  ConnectButton.Enabled := Idle and Assigned(FSession);
+  ConnectButton.Enabled := Idle and Assigned(FSession) and not FProxyApplyPending and not FProxyApplyFailed;
   RemoteCombo.Enabled := Idle;
   ConnectButton.Visible:=True;
   ConnectButton.Default:=Idle and not Assigned(PasswordPrompt);
@@ -603,8 +638,10 @@ begin
 end;
 procedure TLetsAssistMainForm.ConnectButtonClick(Sender: TObject);
 var Target: string; Endpoint:TRemoteEndpoint;TargetKind:TRemoteTargetKind;
+  Lookup:TIdentityDialResult;
 begin
   try
+    if FProxyApplyPending or FProxyApplyFailed then begin HoldShellStatus(StrApplyProxyBeforeConnect);Exit;end;
     if Assigned(FIdentityDial) and FIdentityDial.Pending then begin
       HoldShellStatus(StrLanLookupInProgress);Exit;end;
     if Assigned(FInternet) then begin
@@ -633,7 +670,9 @@ begin
     FDialTarget:=Target;FInternetDialed:=False;FInternetDetail:='';
     ClearMacSecret(FAdmittedPassword);
     FShellStatusHoldTick:=0;
-    if FIdentityDial.Start(Target,FDiscovery)=idrPublic then
+    if ProxyConfigured then Lookup:=FIdentityDial.Start(Target,nil)
+    else Lookup:=FIdentityDial.Start(Target,FDiscovery);
+    if Lookup=idrPublic then
       BeginPublicIdDial(Target)
     else StatusLabel.Caption:=Format(StrLookingForLanComputer,[Target]);
   except on E: Exception do SessionError(E.Message); end;
@@ -657,6 +696,7 @@ begin
     misPassword:DisplayDetail:=StrPasswordPromptForRemote;
     misAuthenticating:DisplayDetail:=StrCheckingPassword;
     misPreparing:DisplayDetail:=StrPreparingPrivateNetwork;
+    misPreparingProxy:DisplayDetail:=StrPreparingProxyConnection;
     misReady:DisplayDetail:=StrConnectingOverPrivateNetwork;
     misStopping,misStopped:DisplayDetail:=StrConnectionCancelled;
     misFailed:DisplayDetail:=Format(StrConnectionFailed,[Detail]);
@@ -694,12 +734,13 @@ procedure TLetsAssistMainForm.PollIdentity;
 var Endpoint:TIdentityDialEndpoint;Result:TIdentityDialResult;Allowed:Boolean;
 begin
   if Assigned(FDiscovery) then begin
-    if (FSession.State=ssListening) and not FAssistant then
+    if not ProxyConfigured and not FProxyApplyPending and not FProxyApplyFailed and
+      (FSession.State=ssListening) and not FAssistant then
       FDiscovery.SetListeningPort(DEFAULT_LETSASSIST_PORT)
     else FDiscovery.SetListeningPort(0);
   end;
   if not Assigned(FIdentityDial) then Exit;
-  Allowed:=not FClosingRequested and not Assigned(FInternet) and
+  Allowed:=not (FClosingRequested or FProxyApplyPending or FProxyApplyFailed or ProxyConfigured) and not Assigned(FInternet) and
     (FSession.State in [ssIdle,ssListening,ssFailed]);
   Result:=FIdentityDial.Poll(Allowed,Endpoint);
   if Result=idrPublic then begin BeginPublicIdDial(FIdentityDial.Target);Exit;end;
@@ -753,7 +794,7 @@ begin
   UpdateConnectionLed(RendezvousLed,FRendezvousLedPainter,
     Assigned(FInternet) and FInternet.RendezvousReady,StrRendezvousReady,StrRendezvousUnavailable);
   UpdateConnectionLed(LanPeerLed,FLanPeerLedPainter,
-    Assigned(FDiscovery) and FDiscovery.Available,StrLanPeerReady,StrLanPeerUnavailable);
+    not ProxyConfigured and Assigned(FDiscovery) and FDiscovery.Available,StrLanPeerReady,StrLanPeerUnavailable);
 end;
 procedure TLetsAssistMainForm.TimerUiTimer(Sender: TObject);
 var Tick: QWord;
@@ -765,6 +806,7 @@ begin
       else FSettings.ReportStatus(Format(StrCheckReportFailed,[StrTokenCannotMint]));
       FreeAndNil(FTokenCheck);
     end;
+    ApplyPendingProxy;
     FTransport.Pump;
     if FDialRetry.Take(GetTickCount64) then begin
       RecordEvent('Retrying the verified peer once with a fresh connection.');
@@ -813,7 +855,7 @@ begin
   end;
   if AState in [ssIdle, ssFailed, ssDisconnecting] then begin
     StopVideo;
-    if Assigned(FInternet) and FInternetDialed then FInternet.Cancel;
+    if Assigned(FInternet) and FInternetDialed then FInternet.Cancel(ADetail);
   end;
   if AState in [ssIdle, ssFailed, ssReady] then begin
     LocalPasswordEdit.Clear; ClosePasswordPrompt;
