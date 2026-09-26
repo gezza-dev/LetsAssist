@@ -1,6 +1,7 @@
 unit GuiLayout;
 
 {$mode objfpc}{$H+}
+{$IFDEF DARWIN}{$modeswitch objectivec1}{$ENDIF}
 
 interface
 
@@ -25,6 +26,8 @@ type
     procedure Update;
   end;
 
+procedure MinimizeForm(AForm: TForm);
+procedure RestoreMinimizedForm(AForm: TForm);
 procedure FitChoiceCombo(ACombo: TComboBox);
 procedure CenterEdit(AEdit: TEdit; AHost: TPanel);
 procedure FitFormToWorkArea(AForm: TForm; var AUpdating: Boolean);
@@ -34,6 +37,41 @@ implementation
 {$IFDEF WINDOWS}
 uses Windows;
 {$ENDIF}
+{$IFDEF DARWIN}
+uses CocoaAll, CocoaWSForms;
+{$ENDIF}
+
+procedure MinimizeForm(AForm: TForm);
+{$IFDEF DARWIN}var Native: NSWindow;{$ENDIF}
+begin
+  {$IFDEF DARWIN}
+  { LCL can update WindowState without miniaturizing its owning Cocoa window.
+    Address that window explicitly, keeping session policy in the controller. }
+  if AForm.HandleAllocated then begin
+    Native := TCocoaWSCustomForm.GetWindowFromHandle(AForm);
+    if Assigned(Native) then begin
+      if not Native.isMiniaturized then Native.miniaturize(nil);
+      Exit; { Let Cocoa's notification synchronize the LCL state. }
+    end;
+  end;
+  {$ENDIF}
+  AForm.WindowState := wsMinimized;
+end;
+
+{ Shared Windows behavior: restore only if the session left the form minimized. }
+procedure RestoreMinimizedForm(AForm: TForm);
+{$IFDEF DARWIN}var Native: NSWindow;{$ENDIF}
+begin
+  {$IFDEF DARWIN}
+  Native := nil;
+  if AForm.HandleAllocated then Native := TCocoaWSCustomForm.GetWindowFromHandle(AForm);
+  if Assigned(Native) and Native.isMiniaturized then Native.deminiaturize(nil)
+  else
+  {$ENDIF}
+  if AForm.WindowState <> wsMinimized then Exit;
+  AForm.WindowState := wsNormal;
+  AForm.BringToFront;
+end;
 
 procedure CenterEdit(AEdit: TEdit; AHost: TPanel);
 var W, H, Inset: Integer;

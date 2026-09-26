@@ -4,6 +4,7 @@ interface
 uses SysUtils, LetsAssistOverlayNetwork, LetsAssistNetBirdTasks;
 const
   OVERLAY_WAIT_TIMEOUT_MS = 30 * 1000;
+  OVERLAY_IDLE_TIMEOUT_MS = 60 * 1000;
 type
   TProxyPathAction = (ppaWait, ppaReady, ppaFailed);
   TOverlayDialAction = (odaWait, odaDial, odaUnavailable, odaTimeout);
@@ -36,6 +37,7 @@ type
     procedure HoldAddress(const AHost: string; APort: Word; ANow: QWord);
     function NextDialAction(ANow: QWord): TOverlayDialAction;
     function PrepareRelay(out APort: Integer): Boolean;
+    function PrepareReceiver(AListenPort: Word; out Payload: UTF8String): Boolean;
     function PrepareProxyPath(ANow:QWord;AWallNow:TDateTime;
       out Description,Failure:string):TProxyPathAction;
     procedure DialStarted;
@@ -92,6 +94,15 @@ begin
     Result:=odaDial
   else if not Expected then Result:=odaUnavailable
   else if (DeadlineTick>0) and (ANow>=DeadlineTick) then Result:=odaTimeout;
+end;
+function TOverlaySession.PrepareReceiver(AListenPort:Word;out Payload:UTF8String):Boolean;
+begin
+  Payload:='';Result:=False;
+  if FStopping or not Assigned(Network) or (Network.State<>ovsJoined) or
+    (Network.Address='') or (AListenPort=0) then Exit;
+  if not Network.ListenThrough(AListenPort) then Exit;
+  Payload:=UTF8String(Format('overlay %s %d',[Network.Address,OVERLAY_QUIC_PORT]));
+  Result:=True;
 end;
 function TOverlaySession.PrepareRelay(out APort:Integer):Boolean;
 begin

@@ -7,7 +7,7 @@ out="$project_root/artifacts/macos-arm64/video-runtime"
 [[ "$(git -C "$source_dir" rev-parse HEAD)" == 7ba069f4f11d126f52a740156dbab6476a8a865a ]]
 mkdir -p "$out"
 clang -dynamiclib -arch arm64 -O2 -Wall -Wextra -Werror \
-  -I"$source_dir" native/macos/letsassist_video.c \
+  -I"$source_dir" native/macos/letsassist_video.c native/macos/letsassist_encoder.c \
   -L"$source_dir/libavcodec" -L"$source_dir/libavutil" -L"$source_dir/libswscale" \
   -lavcodec -lavutil -lswscale -Wl,-install_name,@rpath/libletsassist_video.dylib \
   -o "$out/libletsassist_video.dylib"

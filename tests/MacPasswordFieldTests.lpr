@@ -1,13 +1,16 @@
 program MacPasswordFieldTests;
 {$mode objfpc}{$H+}{$modeswitch objectivec1}
-uses cthreads, Interfaces, Forms, Controls, ExtCtrls, StdCtrls, SysUtils, Graphics, CocoaAll, MacMainForm, ShellMetrics, MacControlMetrics;
+uses cthreads, GuiLayout, CocoaWSForms, Interfaces, Forms, Controls, ExtCtrls, StdCtrls, SysUtils, Graphics, CocoaAll, MacMainForm, ShellMetrics, MacControlMetrics;
 type TTestForm=class(TLetsAssistMacForm)
   public Clicks:Integer;
     procedure ObserveClick(Sender:TObject);
+    procedure MinimizeAfterFocus(Data:PtrInt);
   protected procedure DoCreate; override;
 end;
 procedure TTestForm.ObserveClick(Sender:TObject);
 begin Inc(Clicks);end;
+procedure TTestForm.MinimizeAfterFocus(Data:PtrInt);
+begin MinimizeForm(Self);end;
 procedure TTestForm.DoCreate;
 begin { Load the real LFM without network, Keychain or session side effects. } end;
 procedure Check(Value:Boolean; const Detail:string);
@@ -243,6 +246,31 @@ begin
       F.PasswordPrompt.ModalResult:=mrNone;
       F.PasswordPrompt.Close;
       Check((F.PasswordPrompt.ModalResult=mrCancel) and (F.PasswordPrompt.Password=''),'Closing must cancel and clear secret');
+      FreeAndNil(F.PasswordPrompt);
+      Application.ProcessMessages;
+      R:=TCocoaWSCustomForm.GetWindowFromHandle(F).frame;
+      for I:=1 to 3 do begin
+        Application.QueueAsyncCall(@F.MinimizeAfterFocus,0);
+        Application.ProcessMessages;
+        NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(1.0));
+        Check(TCocoaWSCustomForm.GetWindowFromHandle(F).isMiniaturized,
+          'Receiver session must actually minimize the Cocoa window');
+        Check(F.WindowState=wsMinimized,'Native and LCL minimized state must agree');
+        RestoreMinimizedForm(F);Application.ProcessMessages;
+        NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.5));
+        { A fixed-size Cocoa window reports isZoomed even at its designed size. }
+        Check(F.WindowState<>wsMinimized,'Session teardown must restore minimized MainForm');
+        Check(not TCocoaWSCustomForm.GetWindowFromHandle(F).isMiniaturized,
+          'Restored MainForm must leave the Dock');
+        Check((Abs(TCocoaWSCustomForm.GetWindowFromHandle(F).frame.size.width-R.size.width)<1) and
+          (Abs(TCocoaWSCustomForm.GetWindowFromHandle(F).frame.size.height-R.size.height)<1),
+          'Dock round trip must preserve the designed window size');
+      end;
+      F.WindowState:=wsMaximized;Application.ProcessMessages;
+      RestoreMinimizedForm(F);
+      Check(F.WindowState=wsMaximized,'Restore must preserve a non-minimized window');
+      F.WindowState:=wsNormal;
+      WriteLn('PASS: three native Cocoa minimize/restore cycles, LCL state synchronization, non-minimized state preserved');
       WriteLn('PASS: original shared MainForm resource and controls, password dialog confirm/cancel/close, DPI and native secure password focus');
     finally F.Free; end;
   except on E:Exception do begin WriteLn(StdErr,E.Message); Halt(1); end; end;

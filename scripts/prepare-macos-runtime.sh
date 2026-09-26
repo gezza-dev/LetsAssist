@@ -7,6 +7,7 @@ project_root="$(cd "$(dirname "$0")/.." && pwd)"
 "$project_root/scripts/build-macos-network.sh"
 "$project_root/scripts/build-macos-http.sh"
 "$project_root/scripts/build-macos-settings.sh"
+"$project_root/scripts/build-macos-capture.sh"
 "$project_root/scripts/build-macos-netbird.sh"
 python3 - "$project_root" <<'PY'
 from pathlib import Path
@@ -23,7 +24,7 @@ for destination in (out/'Frameworks',contents/'Frameworks'):
                         (Path(os.environ.get('LETSASSIST_MSQUIC_LIBRARY',str(out/'msquic-macos-build/bin/Release/libmsquic.dylib'))),'libmsquic.dylib'),
                         (root/'native/crypto/target/release/libletsassist_crypto.dylib','libletsassist_crypto.dylib')]:
         shutil.copy2(source,destination/name)
-    for source in list((out/'video-runtime').glob('*.dylib')) + list((out/'network-runtime').glob('*.dylib')) + list((out/'http-runtime').glob('*.dylib')) + list((out/'settings-runtime').glob('*.dylib')):
+    for source in list((out/'video-runtime').glob('*.dylib')) + list((out/'network-runtime').glob('*.dylib')) + list((out/'http-runtime').glob('*.dylib')) + list((out/'settings-runtime').glob('*.dylib')) + list((out/'capture-runtime').glob('*.dylib')):
         shutil.copy2(source,destination/source.name)
 version=re.search(r"LETSASSIST_VERSION = '([^']+)'",(root/'src/common/LetsAssistVersion.pas').read_text()).group(1)
 info={'CFBundleExecutable':'LetsAssist','CFBundleIdentifier':'org.letsassist.LetsAssist.development',

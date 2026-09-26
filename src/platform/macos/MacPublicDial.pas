@@ -3,7 +3,7 @@ unit MacPublicDial;
 interface
 uses Classes, SysUtils, SyncObjs, LetsAssistCrypto, LetsAssistRendezvousClient,
   LetsAssistRendezvousRouter, LetsAssistPublicRendezvous, LetsAssistAdmission,
-  LetsAssistNetworkCredential, LetsAssistAdmissionSession;
+  LetsAssistNetworkCredential, LetsAssistAdmissionSession, LetsAssistRendezvousIntf;
 type
   TMacPublicDialState=(pdsConnecting,pdsAwaitingPassword,pdsAuthenticating,
     pdsGranted,pdsFailed,pdsCancelled);
@@ -43,9 +43,10 @@ type
     function SendCredential(const Credential:TNetworkCredential):Boolean;
     function TakePayload(out Payload:UTF8String):Boolean;
   end;
+function CreateMacRendezvousTransport:IRendezvousTransport;
 implementation
-uses LetsAssistRendezvousPresence, LetsAssistRendezvousFactory, LetsAssistRendezvousIntf, LetsAssistPublicRendezvousCodec, MacHttpTransport;
-function NativeTransport:IRendezvousTransport;
+uses LetsAssistRendezvousPresence, LetsAssistRendezvousFactory, LetsAssistPublicRendezvousCodec, MacHttpTransport;
+function CreateMacRendezvousTransport:IRendezvousTransport;
 begin
   Result:=TMacHttpTransport.Create(ExpandFileName(ExtractFilePath(ParamStr(0))+
     '../Frameworks/libletsassist_http.dylib'),False,16384);
@@ -67,8 +68,8 @@ begin
     for C in ID do if not(C in ['0'..'9']) then raise Exception.Create('Invalid peer ID');
     FCrypto:=Crypto;FSigner:=Signer;FID:=ID;FName:=LocalName;FRelays:=Relays;
     FPrimaryFactory:=PrimaryFactory;FBackupFactory:=BackupFactory;
-    if not Assigned(FPrimaryFactory) then FPrimaryFactory:=@NativeTransport;
-    if not Assigned(FBackupFactory) then FBackupFactory:=@NativeTransport;
+    if not Assigned(FPrimaryFactory) then FPrimaryFactory:=@CreateMacRendezvousTransport;
+    if not Assigned(FBackupFactory) then FBackupFactory:=@CreateMacRendezvousTransport;
     FProbeTimeout:=ProbeTimeout;FAnswerTimeout:=AnswerTimeout;
     FState:=pdsConnecting;FDetail:='Looking for the remote computer';
     Start;

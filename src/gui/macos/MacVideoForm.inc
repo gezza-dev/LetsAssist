@@ -1,7 +1,8 @@
 {$modeswitch objectivec1}
 interface
-uses LetsAssistStrings,Classes, SysUtils, LCLType, Forms, Controls, ExtCtrls, StdCtrls, Graphics, ComCtrls, Buttons, Menus, ImgList,
-  LetsAssistVideoDecoderIntf, MacRemoteInput, LetsAssistRemoteInputIntf;
+uses Types,LetsAssistStrings,Classes, SysUtils, LCLType, Forms, Controls, ExtCtrls, StdCtrls, Graphics, ComCtrls, Buttons, Menus, ImgList,
+  LetsAssistVideoDecoderIntf, MacRemoteInput, LetsAssistRemoteInputIntf,
+  LetsAssistCursorProtocol, GuiRemoteCursor, MacRemoteCursorPresentation, MacToolbarTracking;
 type
   TRemoteSessionForm = class(TForm)
     ViewerStatusPanel: TPanel;
@@ -62,21 +63,31 @@ type
     FOnDisconnect: TNotifyEvent;
     FInput: TMacRemoteInput;
     FGranted, FAutoCapturePending: Boolean;
+    FRemoteCursorAvailable:Boolean;
+    FLocalCursorPresentationActive:Boolean;
+    FRemoteCursorState:TRemoteCursorState;
+    FCursorOverlay:TMacRemoteCursorOverlay;
+    FToolbarTracking:TMacToolbarTracking;
     FLastPointerTick: QWord;
     procedure FitInitialWindow(VideoWidth,VideoHeight:Integer);
     procedure ExitFullScreen;
     procedure ActivateInitialInput;
+    procedure ReleaseRemoteInput;
     procedure UpdateStatus;
+    procedure ApplyPointerCursor(X,Y:Integer);
     function MovePointer(X,Y: Integer): Boolean;
   public
     procedure SetControlState(Granted: Boolean);
+    procedure SetRemoteCursorState(const State:TRemoteCursorState);
+    procedure RefreshPointerCursor;
+    function RemoteCursorOverlayVisible:Boolean;
     property Input: TMacRemoteInput read FInput;
     procedure DisplayFrame(const Frame: TDecodedVideoFrame);
     procedure ClearVideo;
     property OnDisconnect: TNotifyEvent read FOnDisconnect write FOnDisconnect;
   end;
 implementation
-uses MacVideoPresentation,GraphType, IntfGraphics, Math, CocoaAll, GuiViewerGeometry;
+uses MacVideoPresentation,GraphType, IntfGraphics, Math, CocoaAll, GuiViewerGeometry, GuiLayout;
 
 constructor TRemoteSessionForm.Create(AOwner:TComponent);
 begin
@@ -92,7 +103,7 @@ end;
 destructor TRemoteSessionForm.Destroy;
 begin FormDestroy(Self);inherited Destroy;end;
 procedure TRemoteSessionForm.ImageRemoteVideoMouseLeave(Sender:TObject);
-begin end;
+begin ImageRemoteVideo.Cursor:=crDefault;PanelVideo.Cursor:=crDefault;end;
 procedure TRemoteSessionForm.QualityMonitorClicked(Sender:TObject);
 begin end;
 procedure TRemoteSessionForm.QualityMonitorMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
@@ -160,10 +171,11 @@ begin
   ToolbarPanel.Top:=0;
   CollapseTabPanel.Left:=(PanelVideo.ClientWidth-CollapseTabPanel.Width) div 2;
   if ToolbarPanel.Visible then CollapseTabPanel.Top:=ToolbarPanel.Height else CollapseTabPanel.Top:=0;
+  if Assigned(FToolbarTracking) then FToolbarTracking.Update(ControlToolbar,CollapseButton);
 end;
 procedure TRemoteSessionForm.CollapseButtonClick(Sender:TObject);
 begin
-  FormDeactivate(Self);
+  ReleaseRemoteInput;
   ToolbarPanel.Visible:=not ToolbarPanel.Visible;
   if ToolbarPanel.Visible then begin CollapseButton.Caption:='▴';CollapseButton.Hint:='Hide toolbar';end
   else begin CollapseButton.Caption:='▾';CollapseButton.Hint:='Show toolbar';end;
@@ -171,7 +183,7 @@ begin
 end;
 procedure TRemoteSessionForm.ButtonFullScreenClick(Sender:TObject);
 begin
-  FormDeactivate(Self);
+  ReleaseRemoteInput;
   if FFullScreen then begin ExitFullScreen;Exit;end;
   FNormalBounds:=BoundsRect;FNormalState:=WindowState;
   FFullScreen:=True;
@@ -227,12 +239,18 @@ begin
     TagMacDesktopBitmap(ImageRemoteVideo.Picture.Bitmap);
   finally Image.Free; end;
   FitInitialWindow(Frame.Width,Frame.Height);
-  if not Visible then begin Show;BringToFront;end;
+  if not Visible then begin
+    Show;BringToFront;
+    FToolbarTracking.Update(ControlToolbar,CollapseButton);
+    { Same first-frame behavior as Windows ShowRemoteWindow. Subsequent frames
+      must not minimize Home again if the user restores it during the session. }
+    if Owner is TForm then MinimizeForm(TForm(Owner));
+  end;
   ActivateInitialInput;
   UpdateStatus;
 end;
 procedure TRemoteSessionForm.ClearVideo;
-begin ExitFullScreen; FInitialWindowSized:=False; FInput.SetPermission(False); FAutoCapturePending:=False; ImageRemoteVideo.Picture.Clear; FGranted:=False; UpdateStatus; end;
+begin FRemoteCursorAvailable:=False;FLocalCursorPresentationActive:=False;FCursorOverlay.Hide;ImageRemoteVideoMouseLeave(Self);ExitFullScreen; FInitialWindowSized:=False; FInput.SetPermission(False); FAutoCapturePending:=False; ImageRemoteVideo.Picture.Clear; FGranted:=False; UpdateStatus; end;
 procedure TRemoteSessionForm.ButtonCloseClick(Sender: TObject);
 begin FormDeactivate(Self); if Assigned(FOnDisconnect) then FOnDisconnect(Self); end;
 procedure TRemoteSessionForm.FormClose(Sender: TObject; var CloseAction: TCloseAction);
@@ -241,11 +259,13 @@ begin FormDeactivate(Self); ExitFullScreen; CloseAction := caHide; if Assigned(F
 procedure TRemoteSessionForm.FormCreate(Sender: TObject);
 begin
   FInput:=TMacRemoteInput.Create;
+  FCursorOverlay:=TMacRemoteCursorOverlay.Create;
+  FToolbarTracking:=TMacToolbarTracking.Create;
   ToolbarPanel.Visible:=False;CollapseButton.Caption:='▾';
   FormResize(Self);
 end;
 procedure TRemoteSessionForm.FormDestroy(Sender: TObject);
-begin FreeAndNil(FInput); end;
+begin FreeAndNil(FToolbarTracking);FreeAndNil(FCursorOverlay);FreeAndNil(FInput); end;
 procedure TRemoteSessionForm.UpdateStatus;
 begin
   if ImageRemoteVideo.Picture.Width=0 then LabelSessionState.Caption:=StrViewerNoVideo
@@ -262,17 +282,61 @@ end;
 procedure TRemoteSessionForm.SetControlState(Granted: Boolean);
 begin
   if Granted and not FGranted then FAutoCapturePending:=True;
-  if not Granted then FAutoCapturePending:=False;
+  if not Granted then begin FAutoCapturePending:=False;FLocalCursorPresentationActive:=False;end;
   FGranted:=Granted;
   FInput.SetPermission(Granted);
   ActivateInitialInput;
+  RefreshPointerCursor;
+  UpdateStatus;
+end;
+procedure TRemoteSessionForm.ReleaseRemoteInput;
+begin
+  FAutoCapturePending:=False;
+  if Assigned(FInput) then FInput.Release;
+  ImageRemoteVideoMouseLeave(Self);
+  if Assigned(FCursorOverlay) then FCursorOverlay.Hide;
   UpdateStatus;
 end;
 procedure TRemoteSessionForm.FormDeactivate(Sender: TObject);
 begin
-  FAutoCapturePending:=False;
-  if Assigned(FInput) then FInput.Release;
-  UpdateStatus;
+  FLocalCursorPresentationActive:=False;
+  ReleaseRemoteInput;
+end;
+procedure TRemoteSessionForm.SetRemoteCursorState(const State:TRemoteCursorState);
+begin
+  FRemoteCursorState:=State;FRemoteCursorAvailable:=True;RefreshPointerCursor;
+end;
+function TRemoteSessionForm.RemoteCursorOverlayVisible:Boolean;
+begin Result:=FCursorOverlay.Visible;end;
+procedure TRemoteSessionForm.RefreshPointerCursor;
+var P:TPoint;
+begin
+  P:=PanelVideo.ScreenToClient(Mouse.CursorPos);ApplyPointerCursor(P.X,P.Y);
+end;
+procedure TRemoteSessionForm.ApplyPointerCursor(X,Y:Integer);
+var P:TPoint;OverVideo,OverToolbar:Boolean;LocalCursor:TCursor;
+begin
+  if not Assigned(FCursorOverlay) then Exit;
+  P:=Point(X,Y);
+  OverToolbar:=(ToolbarPanel.Visible and PtInRect(ToolbarPanel.BoundsRect,P)) or
+    (CollapseTabPanel.Visible and PtInRect(CollapseTabPanel.BoundsRect,P));
+  OverVideo:=Visible and Active and PtInRect(ImageRemoteVideo.DestRect,P) and
+    not OverToolbar;
+  LocalCursor:=crDefault;
+  { Match the Windows viewer: cursor presentation starts on hover, independently
+    of input capture. Toolbar actions release keys without reactivating the
+    remote cursor at its last position; only real deactivation resets this. }
+  if FGranted and (OverVideo or FInput.Captured) then
+    FLocalCursorPresentationActive:=True;
+  if (FGranted and FLocalCursorPresentationActive) or OverToolbar then begin
+    FCursorOverlay.Hide;
+    if OverVideo and FGranted and FLocalCursorPresentationActive and FRemoteCursorAvailable then
+      LocalCursor:=RemoteCursorToLCL(FRemoteCursorState.Shape);
+  end else if Visible and Active and FRemoteCursorAvailable then
+    FCursorOverlay.Show(PanelVideo,ImageRemoteVideo.DestRect,
+      ImageRemoteVideo.Picture.Width,FRemoteCursorState)
+  else FCursorOverlay.Hide;
+  ImageRemoteVideo.Cursor:=LocalCursor;PanelVideo.Cursor:=LocalCursor;
 end;
 function TRemoteSessionForm.MovePointer(X,Y: Integer): Boolean;
 var NX,NY: Word;
@@ -310,6 +374,7 @@ begin
 end;
 procedure TRemoteSessionForm.ImageRemoteVideoMouseMove(Sender: TObject; Shift: TShiftState; X,Y: Integer);
 begin
+  ApplyPointerCursor(X,Y);
   if not FInput.Captured or (GetTickCount64<FLastPointerTick+16) then Exit;
   if MovePointer(X,Y) then FLastPointerTick:=GetTickCount64;
 end;

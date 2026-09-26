@@ -17,7 +17,7 @@ uses
   IntfGraphics,
   LCLType,
   LMessages,
-  LetsAssistCursorProtocol,
+  LetsAssistCursorProtocol, GuiRemoteCursor,
   LetsAssistStrings,
   LetsAssistTheme,
   LetsAssistVideoDecoderIntf,
@@ -642,22 +642,7 @@ begin
     NativeCursor := Windows.LoadCursor(0, IDC_ARROW);
     if FLocalCursorPresentationActive and FRemoteCursorAvailable then
     begin
-      case FRemoteCursorState.Shape of
-        rcsIBeam: LocalCursor := crIBeam;
-        rcsWait: LocalCursor := crHourGlass;
-        rcsCross: LocalCursor := crCross;
-        rcsUpArrow: LocalCursor := crUpArrow;
-        rcsSizeNWSE: LocalCursor := crSizeNWSE;
-        rcsSizeNESW: LocalCursor := crSizeNESW;
-        rcsSizeWE: LocalCursor := crSizeWE;
-        rcsSizeNS: LocalCursor := crSizeNS;
-        rcsSizeAll: LocalCursor := crSize;
-        rcsNo: LocalCursor := crNo;
-        rcsHand: LocalCursor := crHandPoint;
-        rcsAppStarting: LocalCursor := crAppStart;
-      else
-        LocalCursor := crArrow;
-      end;
+      LocalCursor := RemoteCursorToLCL(FRemoteCursorState.Shape);
       NativeCursor := WindowsCursorHandle(FRemoteCursorState.Shape);
     end;
     ImageRemoteVideo.Cursor := LocalCursor;

@@ -20,9 +20,11 @@ type
     constructor Create(const Path:string);
     destructor Destroy;override;
     function LocalInterfaces:TLanInterfaces;
+    function LocalIPv4Address:string;
     function DeviceSigner(Crypto:TOpaqueCryptoLibrary):IRendezvousSigner;
   end;
 implementation
+uses Sockets;
 function TMacNetworkSupport.Symbol(const Name:string):Pointer;
 begin Result:=GetProcedureAddress(FLibrary,Name); if Result=nil then raise Exception.Create('Missing network ABI symbol: '+Name); end;
 constructor TMacNetworkSupport.Create(const Path:string);
@@ -46,6 +48,13 @@ begin
   if (N<0) or (N>Length(Data)) then raise Exception.Create('Cannot enumerate LAN interfaces');
   SetLength(Result,N);
   for I:=0 to N-1 do begin Result[I].Address:=Data[I].Address; Result[I].Mask:=Data[I].Mask; end;
+end;
+function TMacNetworkSupport.LocalIPv4Address:string;
+var Interfaces:TLanInterfaces;A:in_addr;
+begin
+  Result:='';Interfaces:=LocalInterfaces;
+  if Length(Interfaces)=0 then Exit;
+  A.s_addr:=Interfaces[0].Address;Result:=NetAddrToStr(A);
 end;
 function TMacNetworkSupport.DeviceSigner(Crypto:TOpaqueCryptoLibrary):IRendezvousSigner;
 var Candidate,Seed:TBytes; Error:array[0..511] of Char; Status:LongInt;

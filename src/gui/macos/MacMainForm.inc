@@ -1,11 +1,13 @@
 interface
 uses Types, Classes, SysUtils, Forms, Buttons, LCLType, PasswordPromptForm, MacTokenCheck, SettingsPanel, WindowsNetBirdSettings, DiagnosticsForm, LetsAssistStrings, GuiLayout, GuiStatusLed, Controls, StdCtrls, ExtCtrls, Graphics,
+  MacPublicReceiver, LetsAssistPublicReceiver, LetsAssistAuthenticationThrottle,
   LetsAssistNostrRelays, LetsAssistNetworkSettingsGuard, MacInternetSession, MacNetBirdSettings, LetsAssistLog, LetsAssistLogPaths, LetsAssistSettingsStore, LetsAssistVersion,
   LetsAssistSession, LetsAssistProtocol, LetsAssistCrypto, LetsAssistCursorProtocol,
   LetsAssistVideoProtocol, MacNetworkSupport, MacLanDiscovery, MacDialRetry, LetsAssistRendezvousClient,
   LetsAssistPublicRendezvousCodec, LetsAssistLanIdentity, LetsAssistAutomaticSessionFlow, LetsAssistIdentityDial, MacSessionTransport, MacFileCredential, MacVideoForm, MacVideoDecoder,
   LetsAssistVideoDecoderIntf, LetsAssistVideoEncoderIntf, LetsAssistLatestVideoFrame,
-  LetsAssistRemoteInputIntf, LetsAssistAsyncVideoDecoder, LetsAssistVideoSessionPipeline;
+  LetsAssistRemoteInputIntf, LetsAssistAsyncVideoDecoder, LetsAssistVideoSessionPipeline,
+  MacScreenCapture, LetsAssistScreenSender, LetsAssistCaptureIntf;
 type
   TLetsAssistMainForm = class(TForm, ILetsAssistSessionObserver)
     HeaderArea: TPanel;
@@ -191,6 +193,16 @@ type
     PasswordPrompt:TPasswordPromptForm;
   private
     FSettings:TLetsAssistSettingsPanel;
+    FCaptureNative:TMacCaptureAccess;
+    FInputInjector:IRemoteInputInjector;
+    FScreenSender:TScreenSender;
+    FLastLocalCursorState:TRemoteCursorState;
+    FLocalCursorInitialized:Boolean;
+    FReceiverDisplay:Cardinal;
+    FTemporaryPassword:string;
+    FListeningPort:Word;
+    FNextListen:QWord;
+    FReceiverPermissionState:string;
     FProxyApplyPending,FProxyApplyFailed:Boolean;
     FDiagnostics:TLetsAssistDiagnosticsForm;
     FTokenCheck:TMacTokenCheck;
@@ -200,8 +212,13 @@ type
     FShellStatusHoldTick:QWord;
     FThemeMode:Integer;
     FThemeReady,FThemeLoading:Boolean;
+    FReceiver:TMacPublicReceiver;
+    FReceiverThrottle:TAuthenticationThrottle;
+    FReceiverDetail,FPendingReceiverDial:string;
+    FNextReceiver:QWord;
     FInternet: TMacInternetSession;
     FInternetDialed, FClosingRequested: Boolean;
+    FRestoreAfterCleanup:Boolean;
     FDialTarget, FAdmittedPassword, FInternetDetail: string;
     FLogger: TFileLogger;
     FCrypto: TOpaqueCryptoLibrary;
@@ -228,6 +245,12 @@ type
     FFrameSink: IDecodedVideoFrameSink;
     FNextKeyFrame, FNextFeedback, FFeedbackTick: QWord;
     FFeedbackFrames: TLatestVideoFrameStatistics;
+    procedure ResumePublicReceiver;
+    procedure PollPublicReceiver;
+    procedure SuspendPublicReceiver;
+    procedure ResumeListening;
+    procedure StartScreenSender;
+    procedure SendLocalCursorState;
     procedure UpdateConnectionLeds;
     procedure HoldShellStatus(const AText:string);
     procedure ClosePasswordPrompt;
@@ -244,6 +267,7 @@ type
     procedure StopVideo;
     procedure PollVideo;
     procedure UpdateSessionControls;
+    procedure MinimizeReceiverWindow(Data:PtrInt);
     procedure SessionError(const Detail: string);
     procedure RememberRemoteTarget(const Target:string);
     procedure ApplyAppearance;
@@ -251,7 +275,7 @@ type
   end;
 var LetsAssistMainForm: TLetsAssistMainForm;
 implementation
-uses Math, LetsAssistProxy, LetsAssistProxySettings, LetsAssistNativeProxy, LetsAssistEndpoint, LetsAssistRecentTargets, LetsAssistTheme, MacConnectButtonStyle, MacControlMetrics, MacAppearance, MacDeviceIdentity, LetsAssistHeartbeat, LetsAssistListeningPort;
+uses Math, LetsAssistProxy, LetsAssistProxySettings, LetsAssistNativeProxy, LetsAssistEndpoint, LetsAssistRecentTargets, LetsAssistTheme, MacConnectButtonStyle, MacControlMetrics, MacAppearance, MacDeviceIdentity, LetsAssistHeartbeat, LetsAssistListeningPort, LetsAssistFFmpegH264Encoder;
 
 constructor TLetsAssistMainForm.Create(AOwner:TComponent);
 begin
@@ -281,7 +305,8 @@ begin
   Result:=Default(TNetworkSettingsActivity);
   Result.ProxyApplying:=FProxyApplyPending;
   Result.PendingOperations:=FClosingRequested or not Assigned(FSession) or
-    Assigned(FInternet) or Assigned(FTokenCheck);
+    Assigned(FInternet) or Assigned(FTokenCheck) or
+    (FPendingReceiverDial<>'') or (Assigned(FReceiver) and FReceiver.Busy);
   Result.SessionActive:=Assigned(FSession) and
     not (FSession.State in [ssIdle,ssListening,ssFailed]);
   Result.AdmissionPending:=(Assigned(FIdentityDial) and FIdentityDial.Pending) or
@@ -291,21 +316,23 @@ end;
 procedure TLetsAssistMainForm.RelaysSaving(Sender:TObject);
 begin
   CheckNetworkSettingsChange(NetworkSettingsActivity,True);
-  { The next assistant attempt reads a snapshot; an active worker is retained. }
+  SuspendPublicReceiver;
 end;
 procedure TLetsAssistMainForm.ProxySaving(Sender:TObject);
-begin CheckNetworkSettingsChange(NetworkSettingsActivity);end;
+begin CheckNetworkSettingsChange(NetworkSettingsActivity);SuspendPublicReceiver;end;
 procedure TLetsAssistMainForm.ProxySaved(Sender:TObject);
 begin FProxyApplyPending:=True;UpdateSessionControls;end;
 procedure TLetsAssistMainForm.ApplyPendingProxy;
 begin
   if not FProxyApplyPending or FClosingRequested or Assigned(FInternet) or
-    Assigned(FTokenCheck) then Exit;
+    Assigned(FTokenCheck) or Assigned(FReceiver) then Exit;
   if Assigned(FSession) and not (FSession.State in [ssIdle,ssListening,ssFailed]) then Exit;
   FProxyApplyPending:=False;
   try
     InitializeProxySettings(LetsAssistDataDirectory+'proxy-v1.txt');
     ConfigureNativeProxy;
+    if Assigned(FSession) and (FSession.State=ssListening) then
+      FSession.StopListening;
     FProxyApplyFailed:=False;
     ProxyStatus.Caption:=StrProxyApplied;
     RecordEvent('Proxy settings applied without restarting the application');
@@ -504,17 +531,28 @@ begin
     FCredential := EnsureMacDeviceIdentity(LetsAssistDataDirectory, FCrypto);
     FTransport := TMacSessionTransport.Create(FLogger,
       LibraryDirectory + 'libmsquic.dylib', FCredential);
+    FCaptureNative:=TMacCaptureAccess.Create(LibraryDirectory+'libletsassist_capture.dylib');
+    if Length(FCaptureNative.Displays)=0 then raise Exception.Create('No capture display is available');
+    FReceiverDisplay:=FCaptureNative.Displays[0].ID;
+    FInputInjector:=TMacRemoteInputInjector.Create(FCaptureNative,FReceiverDisplay);
     FSession := TSessionController.Create(FTransport, FLogger, 'LetsAssist Mac',
-      FCrypto, FTransport, nil, nil, False, True, nil,
+      FCrypto, FTransport, FInputInjector, nil, True, True, nil,
       LETSASSIST_CAPABILITY_PROXY_STATUS or LETSASSIST_CAPABILITY_PROXY_ENABLED or LETSASSIST_CAPABILITY_SCREEN_VIEW or
       LETSASSIST_CAPABILITY_VIDEO_CODEC_H264 or LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC or
-      LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND);
+      LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
+      LETSASSIST_CAPABILITY_SCREEN_CAPTURE or LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE or
+      LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE or
+      LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND or LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE);
     FDiscovery:=TMacLanDiscovery.Create(FNetwork,FCrypto,FSigner,FCredential.Sha256Fingerprint);
     FAutomaticFlow:=TAutomaticSessionFlow.Create(FLogger);
+    FReceiverThrottle:=TAuthenticationThrottle.Create;
     FDialRetry:=TMacDialRetry.Create;
     FSession.SetObserver(Self);
     TimerUi.Enabled := True;
-    RecordEvent('Application opened. LAN screen viewing is available.');
+    RecordEvent('Application opened. LAN screen viewing and receiving are available.');
+    FCaptureNative.ScreenPermission(True);
+    FCaptureNative.InputPermission(True);
+    ResumeListening;
     FSessionShellStatus:=SessionStateName(FSession.State);
     StatusLabel.Caption:=FSessionShellStatus;
   except
@@ -569,17 +607,22 @@ end;
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
   TimerUi.Enabled := False;
+  Application.RemoveAsyncCalls(Self);
   ClosePasswordPrompt;
   FreeAndNil(FTokenCheck);
   FreeAndNil(FSettings);
   FreeAndNil(FInternet);
+  FreeAndNil(FReceiver);FreeAndNil(FReceiverThrottle);
   ClearMacSecret(FAdmittedPassword);
+  FreeAndNil(FScreenSender);
   StopVideo;
   FreeAndNil(FVideoWindow);
   if Assigned(FSession) then FSession.SetObserver(nil);
   FreeAndNil(FDialRetry);
   FreeAndNil(FAutomaticFlow);
   FreeAndNil(FSession);
+  FInputInjector:=nil;FreeAndNil(FCaptureNative);
+  ClearMacSecret(FTemporaryPassword);
   FreeAndNil(FTransport);
   FreeAndNil(FCredential);
   FreeAndNil(FIdentityDial);
@@ -597,9 +640,10 @@ begin
   Idle := False; State := ssFailed;
   if Assigned(FSession) then begin
     State := FSession.State;
-    Idle := State in [ssIdle, ssFailed];
+    Idle := State in [ssIdle, ssListening, ssFailed];
   end;
-  Idle:=Idle and not Assigned(FInternet);
+  Idle:=Idle and not Assigned(FInternet) and (FPendingReceiverDial='') and
+    not (Assigned(FReceiver) and FReceiver.Busy);
   if Assigned(FIdentityDial) then Idle:=Idle and not FIdentityDial.Pending;
   if Assigned(FDialRetry) then Idle:=Idle and not FDialRetry.Pending;
 
@@ -615,6 +659,8 @@ begin
   if Assigned(FIdentityDial) then FIdentityDial.Cancel;
   FLanPin:='';
   if Assigned(FInternet) then FInternet.Cancel;
+  FPendingReceiverDial:='';
+  if Assigned(FReceiver) then FReceiver.Cancel;
   ClearMacSecret(FAdmittedPassword);
   if Assigned(FDialRetry) then FDialRetry.Cancel;
   RecordEvent('Session error: ' + Detail);
@@ -653,6 +699,12 @@ begin
     TargetKind:=ClassifyRemoteTarget(Target);
     if TargetKind=rtkEmpty then raise Exception.Create(StrEnterRemoteId);
     if TargetKind=rtkLegacyIdentity then raise Exception.Create(StrLegacyRemoteId);
+    if (TargetKind=rtkIdentity) and (DigitsOnly(Target)=FLocalId) then
+      raise Exception.Create(StrOwnNumberDialled);
+    if Assigned(FReceiver) then begin
+      if not FReceiver.TryCancelIdle then begin HoldShellStatus(StrSessionAlreadyRunning);Exit;end;
+      FPendingReceiverDial:=Target;UpdateSessionControls;Exit;
+    end;
     if TargetKind=rtkAddress then begin
       Endpoint:=ParseRemoteEndpoint(Target,DEFAULT_LETSASSIST_PORT);
       RememberRemoteTarget(Target);
@@ -680,8 +732,11 @@ begin
 end;
 procedure TLetsAssistMainForm.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
 begin
+  FClosingRequested:=True;
+  FRestoreAfterCleanup:=False;
   ClosePasswordPrompt;
-  CanClose:=not Assigned(FInternet) or FInternet.Finished;
+  CanClose:=(not Assigned(FInternet) or FInternet.Finished) and
+    (not Assigned(FReceiver) or FReceiver.Finished);
   if not CanClose then begin FClosingRequested:=True;StopButtonClick(Self);end;
 end;
 procedure TLetsAssistMainForm.PollInternet;
@@ -707,7 +762,7 @@ begin
     if FInternetDialed then begin FTransport.Stop;FTransport.Pump;end;
     FInternetDialed:=False;HoldShellStatus(DisplayDetail);
     RecordEvent(Detail);
-    if FClosingRequested then Close;
+    if FClosingRequested and not Assigned(FReceiver) then Close;
     Exit;
   end;
   if Detail<>FInternetDetail then begin
@@ -736,7 +791,7 @@ begin
   if Assigned(FDiscovery) then begin
     if not ProxyConfigured and not FProxyApplyPending and not FProxyApplyFailed and
       (FSession.State=ssListening) and not FAssistant then
-      FDiscovery.SetListeningPort(DEFAULT_LETSASSIST_PORT)
+      FDiscovery.SetListeningPort(FListeningPort)
     else FDiscovery.SetListeningPort(0);
   end;
   if not Assigned(FIdentityDial) then Exit;
@@ -756,6 +811,8 @@ begin
   if Assigned(FIdentityDial) then FIdentityDial.Cancel;
   FLanPin:='';
   if Assigned(FInternet) then FInternet.Cancel;
+  FPendingReceiverDial:='';
+  if Assigned(FReceiver) then FReceiver.Cancel;
   ClearMacSecret(FAdmittedPassword);
   if Assigned(FDialRetry) then FDialRetry.Cancel;
   try
@@ -792,7 +849,8 @@ begin StatusLabel.Caption:=AText;FShellStatusHoldTick:=GetTickCount64+8000;end;
 procedure TLetsAssistMainForm.UpdateConnectionLeds;
 begin
   UpdateConnectionLed(RendezvousLed,FRendezvousLedPainter,
-    Assigned(FInternet) and FInternet.RendezvousReady,StrRendezvousReady,StrRendezvousUnavailable);
+    (Assigned(FInternet) and FInternet.RendezvousReady) or
+    (Assigned(FReceiver) and FReceiver.RendezvousReady),StrRendezvousReady,StrRendezvousUnavailable);
   UpdateConnectionLed(LanPeerLed,FLanPeerLedPainter,
     not ProxyConfigured and Assigned(FDiscovery) and FDiscovery.Available,StrLanPeerReady,StrLanPeerUnavailable);
 end;
@@ -808,15 +866,29 @@ begin
     end;
     ApplyPendingProxy;
     FTransport.Pump;
+    PollPublicReceiver;
+    ResumeListening;
+    if Assigned(FScreenSender) then FScreenSender.Poll;
     if FDialRetry.Take(GetTickCount64) then begin
       RecordEvent('Retrying the verified peer once with a fresh connection.');
       FSession.Connect(FDialHost,FDialPort);
     end;
     PollIdentity;
     PollInternet;
-    if FClosingRequested and not Assigned(FInternet) then Exit;
+    if FClosingRequested then begin
+      if not Assigned(FInternet) and not Assigned(FReceiver) then Close;
+      Exit;
+    end;
+    if FRestoreAfterCleanup and not Assigned(FInternet) and
+      not (Assigned(FReceiver) and FReceiver.Busy) then begin
+      FRestoreAfterCleanup:=False;
+      if not FClosingRequested and (FSession.State in [ssIdle,ssListening,ssFailed]) then
+        RestoreMinimizedForm(Self);
+    end;
     FAutomaticFlow.Advance(FSession);
     PollVideo;
+    if Assigned(FVideoWindow) then FVideoWindow.RefreshPointerCursor;
+    if not FAssistant and (FSession.State=ssReady) then SendLocalCursorState;
     Tick := GetTickCount64;
     UpdateConnectionLeds;
     if (FShellStatusHoldTick<>0) and (Tick>=FShellStatusHoldTick) then begin
@@ -830,13 +902,27 @@ begin
     PollPasswordPrompt;
   except on E: Exception do SessionError(E.Message); end;
 end;
+procedure TLetsAssistMainForm.MinimizeReceiverWindow(Data:PtrInt);
+begin
+  { Finish pending focus/control updates before asking AppKit to miniaturize.
+    A disconnect or application close may have overtaken the queued request. }
+  if not FClosingRequested and Assigned(FSession) and not FAssistant and
+    (FSession.State=ssReady) then MinimizeForm(Self);
+end;
 procedure TLetsAssistMainForm.SessionStateChanged(AState: TSessionState; const ADetail: string);
 begin
   FShellStatusHoldTick:=0;
   FSessionShellStatus:=SessionStateName(AState)+' - '+ADetail;
   StatusLabel.Caption:=FSessionShellStatus;
   RecordEvent(StatusLabel.Caption);
+  if Assigned(FReceiver) then begin
+    if not FAssistant and (AState in [ssConnecting,ssNegotiating,ssAwaitingPassword,
+      ssAuthenticating,ssAwaitingConsent,ssReady]) then FReceiver.MarkSessionUnderway;
+    if AState in [ssIdle,ssFailed,ssDisconnecting] then FReceiver.Cancel;
+  end;
   if AState=ssIdle then FDialRetry.ConnectionClosed(GetTickCount64);
+  if SessionIdleIsFinal(AState,FSession.State) or (AState=ssFailed) then
+    FRestoreAfterCleanup:=not FClosingRequested;
   if AState = ssAwaitingPassword then begin
     FDialRetry.ReachedPeer;
     if (FLanPin<>'') and not LanCertificateMatches(FLanPin,FTransport.AuthenticationChannelBinding) then begin
@@ -854,17 +940,24 @@ begin
     end;
   end;
   if AState in [ssIdle, ssFailed, ssDisconnecting] then begin
+    FLocalCursorInitialized:=False;
+    FreeAndNil(FScreenSender);
     StopVideo;
+    if AState=ssIdle then begin
+      ClearMacSecret(FTemporaryPassword);FNextListen:=GetTickCount64+250;
+    end;
     if Assigned(FInternet) and FInternetDialed then FInternet.Cancel(ADetail);
   end;
   if AState in [ssIdle, ssFailed, ssReady] then begin
     LocalPasswordEdit.Clear; ClosePasswordPrompt;
   end;
   if AState = ssReady then begin
+    FRestoreAfterCleanup:=False;
     FNextPing := GetTickCount64;
 
     if Assigned(FInternet) then FInternet.MarkSessionActive;
-    if FAssistant then StartVideo;
+    if FAssistant then StartVideo
+    else Application.QueueAsyncCall(@MinimizeReceiverWindow,0);
   end;
   UpdateSessionControls;
 end;
@@ -881,6 +974,103 @@ begin
     FVideoWindow.Input.SetPermission(False);
     SessionError(E.Message);
   end; end;
+end;
+procedure TLetsAssistMainForm.SuspendPublicReceiver;
+begin
+  if Assigned(FReceiver) and not FReceiver.TryCancelIdle then
+    raise Exception.Create(StrSessionAlreadyRunning);
+end;
+procedure TLetsAssistMainForm.ResumePublicReceiver;
+begin
+  if Assigned(FReceiver) or FAssistant or FClosingRequested or
+    (GetTickCount64<FNextReceiver) or (FPendingReceiverDial<>'') or
+    FProxyApplyPending or FProxyApplyFailed or (FSession.State<>ssListening) or
+    (FTemporaryPassword='') then Exit;
+  FReceiverDetail:='';
+  FReceiver:=TMacPublicReceiver.Create(FCrypto,FSigner,FReceiverThrottle,
+    FLibraryDirectory,FLocalId,FNetwork.LocalIPv4Address,FTemporaryPassword,
+    LoadNostrRelays(LetsAssistDataDirectory+'nostr-relays-v1.txt'),FListeningPort);
+end;
+procedure TLetsAssistMainForm.PollPublicReceiver;
+var State:TPublicReceiverState;Detail,DisplayDetail,Target:string;
+begin
+  if not Assigned(FReceiver) then Exit;
+  State:=FReceiver.Snapshot(Detail);
+  if Detail<>FReceiverDetail then begin
+    FReceiverDetail:=Detail;
+    if Detail<>'' then RecordEvent(Detail);
+    DisplayDetail:='';
+    case State of
+      prsListening:DisplayDetail:=FSessionShellStatus;
+      prsPassword:DisplayDetail:=StrTechnicianAskingPassword;
+      prsCredential:DisplayDetail:=StrPasswordVerified;
+      prsJoining:DisplayDetail:=StrPreparingPrivateNetwork;
+      prsWaiting:DisplayDetail:=StrWaitingForTechnician;
+      prsRefused:DisplayDetail:=StrConnectionAttemptRefused;
+      prsFailed:DisplayDetail:=StrNoTechnicianConnected;
+    end;
+    if (DisplayDetail<>'') and (FSession.State in [ssIdle,ssListening]) then
+      StatusLabel.Caption:=DisplayDetail;
+  end;
+  if not FReceiver.Finished then Exit;
+  FreeAndNil(FReceiver);
+  FNextReceiver:=GetTickCount64+1000;
+  if State=prsFailed then FNextReceiver:=GetTickCount64+5000;
+  if (FPendingReceiverDial<>'') and not FClosingRequested then begin
+    Target:=FPendingReceiverDial;FPendingReceiverDial:='';
+    RemoteCombo.Text:=Target;ConnectButtonClick(Self);
+  end;
+end;
+procedure TLetsAssistMainForm.ResumeListening;
+var Port:Word;ScreenAllowed,InputAllowed:Boolean;PermissionState:string;
+begin
+  if FClosingRequested or not Assigned(FSession) or not Assigned(FCaptureNative) or
+    (GetTickCount64<FNextListen) or Assigned(FInternet) or FProxyApplyPending or
+    FProxyApplyFailed or (FPendingReceiverDial<>'') or
+    (Assigned(FReceiver) and FReceiver.Busy) then Exit;
+  if Assigned(FIdentityDial) and FIdentityDial.Pending then Exit;
+  if Assigned(FDialRetry) and FDialRetry.Pending then Exit;
+  if FSession.State=ssListening then begin
+    Port:=LoadListeningPort(LetsAssistDataDirectory+'listening-port.txt');
+    if Port<>FListeningPort then FSession.StopListening
+    else ResumePublicReceiver;
+    Exit;
+  end;
+  if not ShouldResumeListening(True,FSession.State,FSession.AuthenticationRetryDelayMs) then Exit;
+  FNextListen:=GetTickCount64+1000;
+  ScreenAllowed:=FCaptureNative.ScreenPermission(False);
+  InputAllowed:=FCaptureNative.InputPermission(False);
+  PermissionState:=Format('macOS receiver permissions: screen=%s input=%s',
+    [BoolToStr(ScreenAllowed,True),BoolToStr(InputAllowed,True)]);
+  if PermissionState<>FReceiverPermissionState then begin
+    FReceiverPermissionState:=PermissionState;RecordEvent(PermissionState);
+  end;
+  if not ScreenAllowed or not InputAllowed then Exit;
+  FAssistant:=False;
+  if FTemporaryPassword='' then FTemporaryPassword:=FCrypto.GenerateTemporaryPassword;
+  FListeningPort:=LoadListeningPort(LetsAssistDataDirectory+'listening-port.txt');
+  FSession.Listen(FListeningPort,FTemporaryPassword);
+  LocalPasswordEdit.Text:=FTemporaryPassword;LocalPasswordEdit.Enabled:=True;
+  ResumePublicReceiver;
+end;
+procedure TLetsAssistMainForm.SendLocalCursorState;
+var State:TRemoteCursorState;
+begin
+  if (FSession.PeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE)=0 then Exit;
+  if not FCaptureNative.ReadCursor(FReceiverDisplay,State) then Exit;
+  if FLocalCursorInitialized and RemoteCursorStatesEqual(State,FLastLocalCursorState) then Exit;
+  FSession.SendRemoteCursorState(State);
+  FLastLocalCursorState:=State;FLocalCursorInitialized:=True;
+end;
+procedure TLetsAssistMainForm.StartScreenSender;
+var Capture:IScreenCapture;Encoder:IVideoEncoder;Codec:TVideoCodec;
+begin
+  if Assigned(FScreenSender) or not FSession.CanStartVideoSend then Exit;
+  if FSession.NegotiatedVideoCodec=nvcHevc then Codec:=vcHevc else Codec:=vcH264;
+  Capture:=TMacScreenCapture.Create(FCaptureNative,FReceiverDisplay,24,
+    (FSession.PeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE)=0);
+  Encoder:=TFFmpegH264Encoder.Create(FLibraryDirectory+'libletsassist_video.dylib',FLogger,False,Codec);
+  FScreenSender:=TScreenSender.Create(FSession,Capture,Encoder,Codec);
 end;
 procedure TLetsAssistMainForm.StartVideo;
 var Native: IVideoDecoder; Codec: TVideoCodec;
@@ -956,6 +1146,9 @@ begin
 end;
 procedure TLetsAssistMainForm.SessionMessage(AMessageType: TMessageType; const ADetail: string);
 begin
+  if (AMessageType=mtVideoReceiveReady) and not FAssistant then StartScreenSender;
+  if (AMessageType=mtVideoKeyFrameRequest) and Assigned(FScreenSender) then
+    FScreenSender.RequestKeyFrame;
   if AMessageType in [mtControlGranted, mtControlDenied, mtControlRevoked, mtControlRequest] then begin
     UpdateVideoControl;
     case AMessageType of
@@ -970,8 +1163,8 @@ begin end;
 procedure TLetsAssistMainForm.SessionLogLinesReceived(const ALines: UTF8String);
 begin end;
 procedure TLetsAssistMainForm.SessionRemoteCursorStateReceived(const AState: TRemoteCursorState);
-begin end;
+begin if Assigned(FVideoWindow) then FVideoWindow.SetRemoteCursorState(AState);end;
 procedure TLetsAssistMainForm.SessionVideoReceiverFeedbackReceived(const AFeedback: TVideoReceiverFeedback);
-begin end;
+begin if Assigned(FScreenSender) then FScreenSender.ReceiverFeedback(AFeedback);end;
 procedure TLetsAssistMainForm.SessionVideoSenderActivityReceived(const AActivity: TVideoSenderActivity);
 begin end;

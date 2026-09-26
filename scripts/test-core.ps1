@@ -27,6 +27,7 @@ foreach ($testName in @(
     'NetBirdSettingsTests',
     'AdmissionTests',
     'AdmissionSessionTests',
+    'PublicReceiverTests',
     'NostrRelaySettingsTests',
     'NetworkCredentialTests',
     'OverlayNetworkTests',

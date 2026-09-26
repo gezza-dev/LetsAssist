@@ -530,7 +530,7 @@ begin
     Exit;
   if Finished then
     Exit;
-  if ThreadID <> 0 then
+  if ThreadID <> TThreadID(0) then
     WaitFor;
 end;
 

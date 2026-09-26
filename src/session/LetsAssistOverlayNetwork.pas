@@ -153,7 +153,7 @@ type
       out ALocalPort: Integer): Boolean; virtual;
     { The assisted end: its own listener is known, and who reaches it over the
       overlay is learned. }
-    function ListenThrough(ALocalPort: Integer): Boolean;
+    function ListenThrough(ALocalPort: Integer): Boolean; virtual;
     { What the relay has carried, which is the only way to tell a silent
       overlay from a silent MsQuic. }
     function RelayStats: string; virtual;
@@ -169,7 +169,8 @@ type
       call this replaces was the longest stall the interface had. }
     function PeerPaths(out ATaken: TDateTime): string; virtual;
     procedure Leave;
-    property Address: string read FAddress;
+    function GetAddress: string; virtual;
+    property Address: string read GetAddress;
     property Failure: string read FFailure;
     function GetState: TOverlayState; virtual;
     property State: TOverlayState read GetState;
@@ -572,6 +573,9 @@ begin
     LeaveCriticalSection(FLock);
   end;
 end;
+
+function TOverlayNetwork.GetAddress:string;
+begin Result:=FAddress;end;
 
 function TOverlayNetwork.GetState: TOverlayState;
 begin Result := FState; end;

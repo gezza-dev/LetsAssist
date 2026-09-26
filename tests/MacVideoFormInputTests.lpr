@@ -1,10 +1,11 @@
 program MacVideoFormInputTests;
 {$mode objfpc}{$H+}{$codepage utf8}{$modeswitch objectivec1}
-uses cthreads,Buttons,CocoaAll,CocoaGDIObjects,CocoaWSForms,GuiViewerGeometry,GuiStatusLed,ExtCtrls,Graphics,LetsAssistStrings, Classes, Interfaces, Forms, Controls, LCLType, LMessages, SysUtils, Types,
-  MacVideoForm, LetsAssistVideoDecoderIntf, LetsAssistRemoteInputIntf;
+uses cthreads,ComCtrls,Buttons,CocoaAll,CocoaGDIObjects,CocoaWSForms,GuiLayout,GuiViewerGeometry,GuiStatusLed,ExtCtrls,Graphics,LetsAssistStrings, Classes, Interfaces, Forms, Controls, LCLType, LMessages, SysUtils, Types,
+  MacVideoForm, LetsAssistVideoDecoderIntf, LetsAssistRemoteInputIntf, LetsAssistCursorProtocol;
 type TSpeedButtonProbe=class(TSpeedButton)
   public procedure EnterForTest;procedure LeaveForTest;
 end;
+type TToolButtonProbe=class(TToolButton);
 procedure TSpeedButtonProbe.EnterForTest;
 begin MouseEnter;end;
 procedure TSpeedButtonProbe.LeaveForTest;
@@ -56,8 +57,35 @@ begin
   finally Painter.Free;Box.Free;end;
 end;
 procedure CheckToolbarHover(Viewer:TMacRemoteVideoForm);
-var Shot:TBitmap;PNG:TPortableNetworkGraphic;X,Y:Integer;
+var Shot:TBitmap;PNG:TPortableNetworkGraphic;X,Y,I,J:Integer;V,Hit:NSView;P:NSPoint;
+    Area,Found:NSTrackingArea;B:TToolButton;
 begin
+  NSApp.setActivationPolicy(NSApplicationActivationPolicyRegular);
+  NSApp.activateIgnoringOtherApps(True);
+  TCocoaWSCustomForm.GetWindowFromHandle(Viewer).makeKeyAndOrderFront(nil);
+  NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.1));
+  V:=NSView(Viewer.ControlToolbar.Handle);
+  Check(V.window.acceptsMouseMovedEvents,'Toolbar window must receive native mouse movement');
+  P:=NSView(V.window.contentView).superview.convertPoint_fromView(NSMakePoint(10,10),V);
+  Hit:=NSView(V.window.contentView).hitTest(P);
+  while Assigned(Hit) and (Hit<>V) do Hit:=Hit.superview;
+  Check(Hit=V,'Native toolbar hit test must still reach the toolbar after fullscreen');
+  for I:=0 to Viewer.ControlToolbar.ButtonCount-1 do begin
+    B:=Viewer.ControlToolbar.Buttons[I];Found:=nil;
+    for J:=0 to Integer(V.trackingAreas.count)-1 do begin
+      Area:=NSTrackingArea(V.trackingAreas.objectAtIndex(J));
+      if NSObject(Area.owner).isKindOfClass(NSClassFromString(NSSTR('TMacToolbarTrackingOwner'))) and
+        (Abs(Area.rect.origin.x-B.Left)<1) and (Abs(Area.rect.size.width-B.Width)<1) then Found:=Area;
+    end;
+    Check(Assigned(Found),'Missing native tracking for '+B.Name);
+    NSObject(Found.owner).performSelector_withObject(NSSelectorFromString(NSSTR('mouseEntered:')),nil);
+    if B.Enabled then
+      Check(TToolButtonProbe(B).GetButtonDrawDetail.State=2,'Native hover state '+B.Name)
+    else Check(TToolButtonProbe(B).GetButtonDrawDetail.State=4,'Disabled toolbar item hover');
+    NSObject(Found.owner).performSelector_withObject(NSSelectorFromString(NSSTR('mouseExited:')),nil);
+    if B.Enabled then
+      Check(TToolButtonProbe(B).GetButtonDrawDetail.State=1,'Native mouse leave '+B.Name);
+  end;
   X:=Viewer.PanelVideo.Left+Viewer.CollapseTabPanel.Left+3;
   Y:=Viewer.PanelVideo.Top+Viewer.CollapseTabPanel.Top+3;
   TSpeedButtonProbe(Viewer.CollapseButton).EnterForTest;
@@ -73,12 +101,107 @@ begin
     'Collapse tab must use the light toolbar hover color');
   finally Shot.Free;end;
   TSpeedButtonProbe(Viewer.CollapseButton).LeaveForTest;
-  Viewer.CollapseButton.Repaint;Application.ProcessMessages;
-  NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.1));
-  Shot:=Viewer.GetFormImage;
-  try Check(ColorToRGB(Shot.Canvas.Pixels[X,Y])=ColorToRGB(clWhite),
-    'Collapse tab must restore the toolbar background');
-  finally Shot.Free;end;
+  { Inspect before processing real AppKit events: the physical pointer may be
+    over the test tab and legitimately enter its new native tracking area. }
+  Check(not TSpeedButtonProbe(Viewer.CollapseButton).MouseInControl,
+    'Collapse tab must clear its hover state on mouse leave');
+end;
+procedure CheckAssistantMinimize(const Frame:TDecodedVideoFrame);
+var Home:TForm;Session:TMacRemoteVideoForm;Cycle:Integer;
+begin
+  Home:=TForm.CreateNew(nil);
+  try
+    Home.SetBounds(100,100,500,400);Home.Show;Application.ProcessMessages;
+    Session:=TMacRemoteVideoForm.Create(Home);
+    for Cycle:=1 to 2 do begin
+      Session.DisplayFrame(Frame);Application.ProcessMessages;
+      NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(1));
+      Check(TCocoaWSCustomForm.GetWindowFromHandle(Home).isMiniaturized,
+        'Assistant Home must minimize when the first remote frame opens the viewer');
+      Check(Session.Visible and not TCocoaWSCustomForm.GetWindowFromHandle(Session).isMiniaturized,
+        'Minimizing Home must leave the viewer visible');
+      RestoreMinimizedForm(Home);Application.ProcessMessages;
+      NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.5));
+      Session.DisplayFrame(Frame);Application.ProcessMessages;
+      Check(not TCocoaWSCustomForm.GetWindowFromHandle(Home).isMiniaturized,
+        'Later frames must not minimize Home again after a manual restore');
+      Session.Hide;Session.ClearVideo;
+    end;
+    WriteLn('PASS: assistant Home minimized on first frame and reconnect; viewer stays visible; later frames preserve manual Home restore');
+  finally Home.Free;end;
+end;
+procedure CheckRemoteCursor(Viewer:TMacRemoteVideoForm);
+var State:TRemoteCursorState;R:TRect;Expanded:Boolean;Scale:Integer;
+begin
+  { Exercise LCL activation deterministically without moving the system pointer. }
+  Viewer.Perform(LM_ACTIVATE,WA_ACTIVE,0);
+  State:=Default(TRemoteCursorState);State.Visible:=True;
+  State.Width:=32;State.Height:=32;State.NormalizedX:=32768;State.NormalizedY:=32768;
+  State.Shape:=rcsIBeam;Viewer.SetRemoteCursorState(State);
+  R:=Viewer.ImageRemoteVideo.DestRect;
+  Viewer.SetControlState(True);
+  Viewer.ImageRemoteVideoMouseDown(Viewer.ImageRemoteVideo,mbLeft,[],R.Left+100,R.Top+100);
+  Viewer.ImageRemoteVideoMouseUp(Viewer.ImageRemoteVideo,mbLeft,[],R.Left+100,R.Top+100);
+  Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+100,R.Top+100);
+  Check(Viewer.ImageRemoteVideo.Cursor=crIBeam,'Remote I-beam must replace local arrow');
+  Check(not Viewer.RemoteCursorOverlayVisible,'Local input must suppress duplicate cursor overlay');
+  State.Shape:=rcsHand;Viewer.SetRemoteCursorState(State);
+  Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+100,R.Top+100);
+  Check(Viewer.ImageRemoteVideo.Cursor=crHandPoint,'Remote hand shape');
+  Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],-5,-5);
+  Check(Viewer.ImageRemoteVideo.Cursor=crDefault,'Outside video restores local cursor');
+  Check(not Viewer.RemoteCursorOverlayVisible,'Leaving video during input capture must not duplicate cursor');
+  Expanded:=Viewer.ToolbarPanel.Visible;
+  for Scale:=1 to 2 do begin
+    if Scale=2 then Viewer.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,Viewer.Width,Viewer.Width*2);
+    Viewer.ToolbarPanel.Visible:=True;Viewer.FormResize(nil);
+    R:=Viewer.ToolbarPanel.BoundsRect;
+    Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+R.Width div 2,R.Top+2);
+    Check((Viewer.ImageRemoteVideo.Cursor=crDefault) and not Viewer.RemoteCursorOverlayVisible,
+      'Expanded toolbar must keep only the local default cursor');
+    Viewer.ToolbarPanel.Visible:=False;Viewer.FormResize(nil);
+    R:=Viewer.CollapseTabPanel.BoundsRect;
+    Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+R.Width div 2,R.Top+2);
+    Check(not Viewer.RemoteCursorOverlayVisible,'Collapsed toolbar tab must not duplicate cursor');
+    Viewer.FormDeactivate(Viewer);
+    Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+R.Width div 2,R.Top+2);
+    Check(not Viewer.RemoteCursorOverlayVisible,'Toolbar tab after releasing input must not duplicate cursor');
+    Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],-5,-5);
+    Check(Viewer.RemoteCursorOverlayVisible,'Input released: retain remote cursor for observation');
+    R:=Viewer.ImageRemoteVideo.DestRect;
+    Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+100,R.Top+100);
+    Check(not Viewer.Input.Captured,'Hover must not acquire remote input');
+    Check(not Viewer.RemoteCursorOverlayVisible,
+      'Returning from toolbar without clicking must suppress the stationary remote cursor');
+    Check(Viewer.ImageRemoteVideo.Cursor=crHandPoint,'Hover must restore the remote cursor shape');
+    { The peer remains at its last position near the top while the local pointer
+      works on the toolbar. Neither a cursor update nor the timer may show it. }
+    State.NormalizedY:=0;
+    Viewer.CollapseButtonClick(Viewer.CollapseButton);
+    Viewer.SetRemoteCursorState(State);
+    Viewer.RefreshPointerCursor;
+    Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],-5,-5);
+    Check(not Viewer.RemoteCursorOverlayVisible,
+      'Toolbar click and subsequent updates must not revive the fixed top cursor');
+    Check(not Viewer.Input.Captured,'Toolbar action must keep remote input released');
+    Viewer.ImageRemoteVideoMouseDown(Viewer.ImageRemoteVideo,mbLeft,[],R.Left+100,R.Top+100);
+    Viewer.ImageRemoteVideoMouseUp(Viewer.ImageRemoteVideo,mbLeft,[],R.Left+100,R.Top+100);
+  end;
+  Viewer.AutoAdjustLayout(lapAutoAdjustForDPI,192,96,Viewer.Width,Viewer.Width div 2);
+  Viewer.ToolbarPanel.Visible:=Expanded;Viewer.FormResize(nil);
+  Viewer.SetControlState(False);
+  Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],-5,-5);
+  Check(Viewer.RemoteCursorOverlayVisible,'Observation without control must retain the remote cursor');
+  Viewer.FormDeactivate(Viewer);
+  Check(not Viewer.RemoteCursorOverlayVisible,'Actual deactivation must hide the remote decoration');
+  State.Visible:=False;Viewer.SetRemoteCursorState(State);
+  Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],-5,-5);
+  Check(not Viewer.RemoteCursorOverlayVisible,'Invisible remote cursor hides overlay');
+  Viewer.FormDeactivate(Viewer);
+  Check(Viewer.ImageRemoteVideo.Cursor=crDefault,'Focus loss resets cursor');
+  Viewer.ClearVideo;
+  Check(not Viewer.RemoteCursorOverlayVisible,'Session end clears cursor state');
+  WriteLn('PASS: cursor shape on hover without input capture; toolbar release/update without stationary duplicate at 96/192 DPI; observation, focus loss and session reset');
 end;
 var Viewer: TMacRemoteVideoForm; Probe: TProbe; Frame: TDecodedVideoFrame;
     Normal,Work:TRect;Outer:NSRect; BaseHeight,X,Y,P:Integer;Native:TCocoaBitmap;
@@ -99,17 +222,25 @@ begin
       CheckToolbarHover(Viewer);
       Normal:=Viewer.BoundsRect;
       Viewer.ButtonFullScreenClick(nil);Application.ProcessMessages;
+      Check(TCocoaWSCustomForm.GetWindowFromHandle(Viewer).isKeyWindow,
+        'Fullscreen must retain the Cocoa key window for toolbar mouse movement');
       Check(Viewer.BorderStyle=bsNone,'Full screen border');
       Check(EqualRect(Viewer.BoundsRect,Viewer.Monitor.WorkareaRect),'Full screen must fit menu/Dock work area');
+      CheckToolbarHover(Viewer);
       Viewer.ButtonFullScreenClick(nil);Application.ProcessMessages;
+      Check(TCocoaWSCustomForm.GetWindowFromHandle(Viewer).isKeyWindow,
+        'Leaving fullscreen must restore the Cocoa key window');
       Check((Viewer.BorderStyle=bsSizeable) and EqualRect(Viewer.BoundsRect,Normal),'Full screen restore');
+      CheckToolbarHover(Viewer);
       BaseHeight:=Viewer.ControlToolbar.ButtonHeight;
       Viewer.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,Viewer.Width,Viewer.Width*2);
       Viewer.FormResize(nil);Application.ProcessMessages;
       Check(Viewer.ControlToolbar.ButtonHeight=BaseHeight*2,'Logical DPI scaling');
+      CheckToolbarHover(Viewer);
       Viewer.AutoAdjustLayout(lapAutoAdjustForDPI,192,96,Viewer.Width,Viewer.Width div 2);
       Viewer.FormResize(nil);Application.ProcessMessages;
       Check(Viewer.ControlToolbar.ButtonHeight=BaseHeight,'Logical DPI round trip');
+      CheckToolbarHover(Viewer);
       Viewer.CollapseButtonClick(nil);
       Frame:=Default(TDecodedVideoFrame); Frame.Width:=640; Frame.Height:=360; Frame.Stride:=2560;
       Frame.PixelFormat:=vpfBgra32; SetLength(Frame.Pixels,640*360*4);
@@ -199,6 +330,7 @@ begin
         Viewer.OnDisconnect:=@Probe.ClosePreview;
         Application.Run;
       end;
+      CheckRemoteCursor(Viewer);
       Viewer.ClearVideo;
       Viewer.ButtonFullScreenClick(nil);Viewer.DisplayFrame(Frame);Application.ProcessMessages;
       Check(EqualRect(Viewer.BoundsRect,Viewer.Monitor.WorkareaRect),'First frame must not exit full screen');
@@ -220,6 +352,7 @@ begin
       Key:=VK_F12;Viewer.FormKeyDown(nil,Key,[ssCtrl,ssAlt,ssShift]);
       Check((Key=0) and Probe.Disconnected,'Emergency stop shortcut');
       Viewer.Hide;
+      CheckAssistantMinimize(Frame);
       WriteLn('PASS: 90/80 bounds, portrait monitors/video, DPI 96/120/144/192, first frame, manual resize, session reset, status and LED transitions');
       WriteLn('PASS: Cocoa work-area fullscreen/restore, sRGB profile and full 8-bit channel precision, control gate, image capture, outside release, Unicode, shortcut, focus loss, wheel and resized letterbox');
     finally Viewer.Free; Probe.Free; end;

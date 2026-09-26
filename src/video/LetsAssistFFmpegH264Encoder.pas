@@ -157,7 +157,7 @@ begin
     { Resolve private FFmpeg DLLs beside the bridge, never through the current directory. }
     FLibrary := LoadLibraryExW(PWideChar(UnicodeString(FPath)), 0, $00000100 or $00001000);
     {$ELSE}
-    raise EVideoEncoder.Create('FFmpeg QSV device selection is not available on this platform yet');
+    FLibrary := LoadLibrary(FPath);
     {$ENDIF}
     if FLibrary = NilHandle then raise EVideoEncoder.Create(
       'Cannot load optional FFmpeg bridge or its dependencies: ' + FPath);
@@ -169,8 +169,10 @@ begin
       Pointer(FNativeName) := GetProcedureAddress(FLibrary,'la_ffmpeg_encoder_name');
       if FSoftware then Pointer(FOpenSoftware):=Symbol('la_ffmpeg_open_x264');
       Pointer(FOpenCodec) := Symbol('la_ffmpeg_open_codec');
+      {$IFDEF WINDOWS}
       Pointer(FOpenGpu) := Symbol('la_ffmpeg_open_d3d11');
       Pointer(FSendGpu) := Symbol('la_ffmpeg_send_d3d11');
+      {$ENDIF}
       Pointer(FClose) := Symbol('la_ffmpeg_close');
       Pointer(FSend) := Symbol('la_ffmpeg_send');
       Pointer(FSendNv12) := Symbol('la_ffmpeg_send_nv12');

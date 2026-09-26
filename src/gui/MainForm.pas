@@ -95,6 +95,7 @@ uses
   LetsAssistVideoSenderPressure,
   LetsAssistStaticVideoRecovery,
   LetsAssistVideoSessionPipeline,
+  LetsAssistScreenSender,
   MsQuicCredentialIntf,
   Buttons,
   DiagnosticsForm,
@@ -749,19 +750,6 @@ implementation
 
 const
   CONSENT_TIMEOUT_MS = 60 * 1000;
-  { How long a private network is kept for a session that has not arrived.
-
-    Both ends can be left holding one. The technician proves the password,
-    sends the credential and joins - and if the other machine is switched off
-    at that moment, nothing else ever happens: the address it would have
-    offered never comes, and there is no dial to time out because no dial was
-    ever made. The assisted machine can be left the same way, having said
-    where it is to somebody who never calls.
-
-    Neither is harmless. A private network held open is a WireGuard client
-    running for nothing, a peer registered in somebody's account, and a pair
-    of setup keys that nobody will withdraw. }
-  OVERLAY_IDLE_TIMEOUT_MS = 60 * 1000;
   { How long a path is given to settle before it is written down unsettled.
 
     A path that never settles is itself worth knowing - and worth not
@@ -2294,35 +2282,16 @@ begin
       Profile.TargetBitrateBitsPerSecond,
       Max(300000, Profile.TargetBitrateBitsPerSecond div 4), 20000, True);
     InitialBitrate := FVideoBitrateController.Statistics.CurrentBitrateBitsPerSecond;
-    FVideoEncodingPipeline := TAdaptiveVideoEncodingPipeline.Create(
-      FVideoEncoder, FVideoConfigurationSink, FVideoFramer,
-      Profile.FramesPerSecond, InitialBitrate,
-      Profile.MaxWidth, Profile.MaxHeight, TWindowsD3D11FrameScaler.Create, SessionVideoCodec);
     FVideoResolutionController := TVideoResolutionAdaptationController.Create(
       Profile.MaxWidth, Profile.MaxHeight,
       Profile.TargetBitrateBitsPerSecond);
     FVideoLastBackpressureDropped := 0;
     FVideoLastEncoderFramesReplaced := 0;
     FVideoHealthySamples := 0;
-    FVideoBackpressureSink := TBackpressureVideoFrameSink.Create(
-      FVideoEncodingPipeline, @FSession.PendingVideoBytes,
-      REMOTE_VIDEO_MAXIMUM_UNACKNOWLEDGED_BYTES,
-      @FSession.VideoTransportSendStatistics);
-    FVideoChangeSink := TDesktopChangeVideoFrameSink.Create(
-      FVideoBackpressureSink, REMOTE_VIDEO_MAXIMUM_UNCHANGED_SILENCE_MS,
-      Profile.FramesPerSecond, Profile.IdleFramesPerSecond, 1000,
-      @FSession.PendingVideoBytes, REMOTE_VIDEO_CONGESTION_CLEAR_BYTES,
-      REMOTE_VIDEO_CONGESTION_ELEVATED_BYTES,
-      REMOTE_VIDEO_CONGESTION_SEVERE_BYTES,
-      @FSession.VideoTransportSendStatistics,
-      @FVideoEncodingPipeline.ReadyForStaticRefresh);
-    FVideoChangeSink.SetTargetBitrateBitsPerSecond(
-      InitialBitrate);
-    FVideoBackpressureSink.SetTargetBitrateBitsPerSecond(
-      InitialBitrate);
-    FVideoCaptureSink := FVideoChangeSink;
-    FVideoCaptureWorker := TCaptureWorker.Create(FCapture,
-      FVideoCaptureSink, Profile.FramesPerSecond, 3, StartupGate);
+    BuildScreenCapturePipeline(FSession, FCapture, FVideoEncoder,
+      FVideoConfigurationSink, FVideoFramer, Profile, InitialBitrate, SessionVideoCodec,
+      TWindowsD3D11FrameScaler.Create, StartupGate, FVideoEncodingPipeline,
+      FVideoBackpressureSink, FVideoChangeSink, FVideoCaptureSink, FVideoCaptureWorker);
     FVideoCaptureWorker.StartCapture;
     FVideoStartTick := GetTickCount64;
     FVideoRateSnapshot := Default(TVideoRateSnapshot);
@@ -5141,10 +5110,7 @@ end;
 { Back from the taskbar, if that is where a session left it. }
 procedure TLetsAssistMainForm.RestoreMainWindow;
 begin
-  if WindowState <> wsMinimized then
-    Exit;
-  WindowState := wsNormal;
-  BringToFront;
+  RestoreMinimizedForm(Self);
 end;
 
 procedure TLetsAssistMainForm.RestoreShellStatus;
@@ -5961,23 +5927,20 @@ end;
   where on the overlay to knock. }
 procedure TLetsAssistMainForm.OfferOverlayAddress;
 var
-  ListenPort: Word;
+  Payload: UTF8String;
 begin
-  if not Assigned(FOverlaySession.Network) or not Assigned(FRendezvousPresence) then
-    Exit;
-  ListenPort := FListeningPort;
-  if not FOverlaySession.Network.ListenThrough(ListenPort) then
+  if not Assigned(FRendezvousPresence) then Exit;
+  if not FOverlaySession.PrepareReceiver(FListeningPort,Payload) then
   begin
-    Log(llWarning, 'The private network was joined but the relay would not ' +
-      'start: ' + FOverlaySession.Network.Failure);
+    if Assigned(FOverlaySession.Network) then
+      Log(llWarning, 'The private network was joined but the relay would not ' +
+        'start: ' + FOverlaySession.Network.Failure);
     Exit;
   end;
   Log(llInfo, Format('Reachable on the private network at %s:%d',
     [FOverlaySession.Network.Address, OVERLAY_QUIC_PORT]));
-  FRendezvousPresence.SendEnvelope(SealPublicPayload(FCrypto,FAdmissionSession.SessionKey,UTF8String(Format('overlay %s %d',
-    [FOverlaySession.Network.Address, OVERLAY_QUIC_PORT]))));
-  { Said where it is; from here a call should follow, and if none does this
-    machine is holding a network open for nobody. }
+  FRendezvousPresence.SendEnvelope(SealPublicPayload(FCrypto,
+    FAdmissionSession.SessionKey,Payload));
   FOverlayIdleDeadlineTick := GetTickCount64 + OVERLAY_IDLE_TIMEOUT_MS;
 end;
 
