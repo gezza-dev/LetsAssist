@@ -8,6 +8,7 @@ function UnreachableTransport:IRendezvousTransport;
 procedure FixtureReorderNext;
 procedure ResetFixtureRelayURLs;
 function FixtureRelayURLs:string;
+procedure FixtureReplayLastBye;
 implementation
 type
  TSocket=class(TInterfacedObject,IRendezvousSocket)
@@ -28,6 +29,24 @@ type
   procedure Cancel;function LastError:string;
  end;
 var RelayURLs:TStringList;Lock:TRTLCriticalSection;Sockets:TList;Dropped,Reorder:Boolean;Held:string;DropSelect,DropSelected:Boolean;
+    LastBye,LastByeTopic,LastByeRelay:string;LastByeNostr:Boolean;
+procedure FixtureReplayLastBye;
+var I:Integer;S:TSocket;A:TJSONArray;
+begin
+ EnterCriticalSection(Lock);
+ try
+  if LastBye='' then raise Exception.Create('No signed bye captured');
+  for I:=0 to Sockets.Count-1 do begin
+   S:=TSocket(Sockets[I]);
+   if S.FClosed or (S.Nostr<>LastByeNostr) or (S.Topic<>LastByeTopic) then Continue;
+   if LastByeNostr then begin
+    if (S.Relay<>LastByeRelay) or (S.Subscription='') then Continue;
+    A:=TJSONArray.Create(['EVENT',S.Subscription]);
+    try A.Add(GetJSON(LastBye));S.FQueue.Add(A.AsJSON);finally A.Free;end;
+   end else S.FQueue.Add(LastBye);
+  end;
+ finally LeaveCriticalSection(Lock);end;
+end;
 procedure ResetFixtureRelayURLs;
 begin EnterCriticalSection(Lock);try RelayURLs.Clear;finally LeaveCriticalSection(Lock);end;end;
 function FixtureRelayURLs:string;
@@ -59,6 +78,9 @@ begin
     E:=TJSONArray.Create(['EOSE',Subscription]);try FQueue.Add(E.AsJSON);finally E.Free;end;
    end else if A.Strings[0]='EVENT' then begin
     O:=A.Objects[1];P:=GetJSON(O.Get('content',''));Kind:=(P as TJSONObject).Get('kind','');
+    if Kind='bye' then begin
+     LastBye:=O.AsJSON;LastByeTopic:=Topic;LastByeRelay:=Relay;LastByeNostr:=True;
+    end;
     Drop:=False;
     if (Kind='select') and not DropSelect then begin DropSelect:=True;Drop:=True;end;
     if (Kind='selected') and not DropSelected then begin DropSelected:=True;Drop:=True;end;
@@ -100,6 +122,9 @@ begin
    Drop:=(TJSONObject(D).Get('kind','')='data') and not Dropped;if Drop then Dropped:=True;
    O:=TJSONObject.Create(['event','message','topic',Topic,'message',string(B)]);
    try Raw:=O.AsJSON;R:=UTF8String(Raw);finally O.Free;end;
+   if TJSONObject(D).Get('kind','')='bye' then begin
+    LastBye:=Raw;LastByeTopic:=Topic;LastByeRelay:='';LastByeNostr:=False;
+   end;
    if Reorder and (TJSONObject(D).Get('kind','')='data') then begin
     if Held='' then begin Held:=Raw;Drop:=True;end
     else begin Reorder:=False;end;

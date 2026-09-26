@@ -59,6 +59,7 @@ begin
   ReceiverRelays:='wss://fixture.invalid/receiver';AssistantRelays:=ReceiverRelays;
   Factory:=@NostrFixtureTransport;
   if Mode='fallback' then begin Factory:=@UnreachableTransport;Probe:=200;end;
+  if Mode='notify-ntfy' then begin Factory:=@UnreachableTransport;Probe:=200;end;
   if Mode='disjoint' then begin AssistantRelays:='wss://fixture.invalid/assistant';Probe:=300;end;
   if (Mode='no-credential') or (Mode='no-quic') then Idle:=300;
   try
@@ -86,6 +87,14 @@ begin
           if Step=adsAwaitingPassword then begin
             Check(Receiver.Busy,'admission not reported busy');
             Check(not Receiver.TryCancelIdle,'outbound/settings race cancelled busy receiver');
+            if (Mode='notify-nostr') or (Mode='notify-ntfy') then begin
+              Tick:=GetTickCount64;Dial.CancelPendingAdmission;
+              repeat Sleep(10);State:=Receiver.Snapshot(Detail);
+              until ((State=prsListening) and not Receiver.Busy) or (GetTickCount64-Tick>3000);
+              Check((State=prsListening) and not Receiver.Busy,'cancel did not release receiver promptly');
+              Check((Joins=0) and (Throttle.FailureCount=0),'cancel allocated network or penalized password');
+              Check(not Receiver.Finished,'cancel stopped the listener');Exit;
+            end;
             if Mode='cancel-password' then begin
               Receiver.Cancel;Receiver.WaitFor;Check(Joins=0,'cancel allocated network');Exit;
             end;
@@ -141,7 +150,8 @@ begin
       if GotOffer and (Mode<>'no-quic') then begin
         Check((Joins=1) and (Relays=1),'replay or relay count');
         Receiver.MarkSessionUnderway;
-        Dial.Cancel;Dial.WaitFor;FreeAndNil(Dial);
+        { A late signed departure must not stop an already active QUIC session. }
+        Dial.CancelPendingAdmission;Dial.WaitFor;FreeAndNil(Dial);
         Tick:=GetTickCount64;
         repeat Sleep(20);State:=Receiver.Snapshot(Detail);until GetTickCount64-Tick>Idle+200;
         Check((State=prsActive) and not Receiver.Finished,'peer departure/idle timer killed QUIC session');
@@ -158,6 +168,10 @@ begin
     Receiver.Free;Admission.Free;Throttle.Free;SecureClearBytes(Key);
   end;
 end;
+const Cases:array[0..14] of string=(
+  'notify-nostr','notify-ntfy','idle-cancel','success','fallback','disjoint',
+  'wrong-password','invalid-proof','cancel-password','cancel-join',
+  'join-failure','relay-failure','no-credential','no-quic','lan-active');
 var Seed,PublicKey:TBytes;CaseName:string;
 begin
   try
@@ -166,8 +180,7 @@ begin
     Crypto.GenerateSigningKey(Seed,PublicKey);ReceiverSigner:=TLetsAssistDeviceSigner.Create(Crypto,Seed);SecureClearBytes(Seed);
     Crypto.GenerateSigningKey(Seed,PublicKey);AssistantSigner:=TLetsAssistDeviceSigner.Create(Crypto,Seed);SecureClearBytes(Seed);
     ID:=PublicIdentity(Crypto,ReceiverSigner.DeviceKey);
-    for CaseName in ['idle-cancel','success','fallback','disjoint','wrong-password',
-      'invalid-proof','cancel-password','cancel-join','join-failure','relay-failure','no-credential','no-quic','lan-active'] do begin
+    for CaseName in Cases do begin
       if (ParamStr(2)='') or (ParamStr(2)=CaseName) then begin
         RunCase(CaseName);WriteLn('PASS public receiver: ',CaseName);Flush(Output);
       end;

@@ -4,11 +4,11 @@ $root=Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
  $fpc='C:/lazarus/fpc/3.2.2/bin/x86_64-win64/fpc.exe'
- foreach($name in @('NostrRelaySettingsTests','PublicRendezvousCodecTests','RendezvousRouterTests','AdmissionTests','PublicRendezvousProbe')) {
+ foreach($name in @('NostrRelaySettingsTests','PublicRendezvousCodecTests','RendezvousRouterTests','AdmissionTests','PublicCancellationTests','PublicRendezvousProbe')) {
   & $fpc -B -Mobjfpc -Sh -Fusrc/session -Fusrc/platform/windows -Fusrc/common -Fusrc/security -Fusrc/protocol -Fusrc/transport -FUartifacts/units -FEartifacts/bin "tests/$name.lpr" > "artifacts/$name-build.log" 2>&1
   if($LASTEXITCODE -ne 0){throw "$name build failed; see artifacts/$name-build.log"}
  }
- foreach($name in @('NostrRelaySettingsTests','PublicRendezvousCodecTests','RendezvousRouterTests','AdmissionTests')) {
+ foreach($name in @('NostrRelaySettingsTests','PublicRendezvousCodecTests','RendezvousRouterTests','AdmissionTests','PublicCancellationTests')) {
   & "artifacts/bin/$name.exe"
   if($LASTEXITCODE -ne 0){throw "$name failed"}
  }

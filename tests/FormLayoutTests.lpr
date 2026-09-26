@@ -714,6 +714,10 @@ begin
   try
     Prompt.Show;
     Prompt.FPasswordEdit.Text := 'ab12cd34';
+    Check(Prompt.FPasswordEdit.PasswordChar<>#0, 'Password field is not masked in the form resource');
+    Check(SendMessageW(Prompt.FPasswordEdit.Handle, EM_GETPASSWORDCHAR, 0, 0)=$25CF,
+      'Windows password mask is not a Unicode bullet');
+    Check(Prompt.Password='ab12cd34', 'Password mask changed the submitted value');
     Check(Prompt.FConfirmButton.Enabled, 'Validated password was rejected');
     Prompt.FPasswordEdit.Text := 'invalidl';
     Check(not Prompt.FConfirmButton.Enabled, 'Invalid password was accepted');

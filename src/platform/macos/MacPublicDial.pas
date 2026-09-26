@@ -205,7 +205,13 @@ begin
       end;
     except on Ex:Exception do SetState(pdsFailed,Ex.Message);end;
   finally
-    if Assigned(FRouter) then begin FRouter.Cancel;FRouter.WaitFor;FreeAndNil(FRouter);end;
+    if Assigned(FRouter) then begin
+      if Terminated and Assigned(FAdmission) and Assigned(FAdmission.Exchange) and
+        (FAdmission.Exchange.Step=adsAwaitingPassword) then
+        FRouter.CancelPendingAdmission
+      else FRouter.Cancel;
+      FRouter.WaitFor;FreeAndNil(FRouter);
+    end;
     FreeAndNil(FAdmission);
     EnterCriticalSection(FLock);
     try

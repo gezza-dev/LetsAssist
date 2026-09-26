@@ -28,6 +28,7 @@ type
   FSelectedAt:QWord;
   FAuthenticationStarted:Boolean;
   FProbeTimeout:Cardinal;
+  FNotifyPeerOnCancel:LongInt;
   procedure StartBackup;
   procedure ReceiveFrom(P:TRendezvousPresence;Route:Integer);
   procedure AcceptPending;
@@ -41,6 +42,9 @@ type
    Primary,Backup:IRendezvousTransport;Signer:IRendezvousSigner;ProbeTimeout:Cardinal=8000);
   destructor Destroy;override;
   procedure Cancel;
+  { Before password submission, retire the selected route gracefully so its
+    signed, attempt-bound bye reaches the receiver. Never waits on the UI. }
+  procedure CancelPendingAdmission;
   procedure SendEnvelope(const Payload:UTF8String);
   function NextEvent(out E:TRendezvousEvent):Boolean;
   function State(out Failure:string):TRendezvousPresenceState;
@@ -71,6 +75,8 @@ begin
 end;
 procedure TRendezvousRouter.Cancel;
 begin Terminate;end;
+procedure TRendezvousRouter.CancelPendingAdmission;
+begin InterlockedExchange(FNotifyPeerOnCancel,1);Terminate;end;
 procedure TRendezvousRouter.Publish(const E:TRendezvousEvent);
 begin
  EnterCriticalSection(FLock);
@@ -183,6 +189,7 @@ begin
 end;
 procedure TRendezvousRouter.Execute;
 var Why:string;S:TRendezvousPresenceState;Payload:TRoutedPayload;I:Integer;P:TRendezvousPresence;
+    CloseDeadline:QWord;
 begin
  try
   try
@@ -218,6 +225,20 @@ begin
    EnterCriticalSection(FLock);try FState:=rpsWaiting;FFailure:=E.Message;finally LeaveCriticalSection(FLock);end;
   end;end;
  finally
+  { Cancel aborts the public channel workers immediately, before Close can
+    publish bye. Only a cancelled password prompt gets a bounded graceful
+    retirement. Other shutdown paths retain their immediate cancellation. }
+  P:=nil;
+  if (FRole=rrAssistant) and (InterlockedCompareExchange(FNotifyPeerOnCancel,0,0)<>0) then begin
+   if FSelected=1 then P:=FPrimary else if FSelected=2 then P:=FBackup;
+  end;
+  if Assigned(P) then begin
+   P.Terminate;
+   if Assigned(FPrimary) and (FPrimary<>P) then FPrimary.Cancel;
+   if Assigned(FBackup) and (FBackup<>P) then FBackup.Cancel;
+   CloseDeadline:=GetTickCount64+2500;
+   while not P.Finished and (GetTickCount64<CloseDeadline) do Sleep(20);
+  end;
   if Assigned(FPrimary) then FPrimary.Cancel;
   if Assigned(FBackup) then FBackup.Cancel;
   if Assigned(FPrimary) then begin FPrimary.WaitFor;FreeAndNil(FPrimary);end;

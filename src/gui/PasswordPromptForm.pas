@@ -66,6 +66,7 @@ implementation
 
 uses
   LCLType
+  {$IFDEF WINDOWS},Windows{$ENDIF}
   {$IFDEF DARWIN},MacConnectButtonStyle,MacControlMetrics{$ENDIF};
 
 constructor TPasswordPromptForm.Create(AOwner: TComponent);
@@ -89,12 +90,22 @@ begin
   ApplyMacTextFocusStyle(Self);
   {$ENDIF}
   if FPasswordEdit.CanFocus then FPasswordEdit.SetFocus;
+  {$IFDEF WINDOWS}
+  { LCL PasswordChar is one byte; use a larger Unicode black circle in the
+    native edit without changing the shared font size or field geometry. }
+  SendMessageW(FPasswordEdit.Handle, EM_SETPASSWORDCHAR, $25CF, 0);
+  FPasswordEdit.Invalidate;
+  {$ENDIF}
 end;
 procedure TPasswordPromptForm.GuiResized(Sender: TObject);
 begin
   if not Assigned(FPasswordEdit) then Exit;
   FPasswordField.Left := (ClientWidth - FPasswordField.Width) div 2;
   CenterEdit(FPasswordEdit, FPasswordField);
+  {$IFDEF WINDOWS}
+  if FPasswordEdit.HandleAllocated then
+    SendMessageW(FPasswordEdit.Handle, EM_SETPASSWORDCHAR, $25CF, 0);
+  {$ENDIF}
   {$IFDEF DARWIN}
   { Keep the shared LFM dimensions, anchors and LCL DPI scaling.
     Only the native Cocoa painter differs from Windows. }

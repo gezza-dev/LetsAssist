@@ -6399,13 +6399,13 @@ begin
           begin
             Log(llInfo, 'The connection was cancelled before the password ' +
               'was supplied');
+            if Assigned(FRendezvousPresence) then
+              FRendezvousPresence.CancelPendingAdmission;
             FSessionRole := urNone;
             AbandonAdmission('the operator cancelled');
             HoldShellStatus(StrConnectionCancelled);
-            { Told, rather than left to wonder. The assisted machine is
-              holding a challenge open and saying so on its own status bar;
-              going back to being reachable closes this socket, which is what
-              lets it hear that nobody is asking any more. }
+            { Retirement sends the signed bye in the background before the
+              selected public channel is aborted. }
             ReturnToBeingReachable;
             Exit;
           end;
