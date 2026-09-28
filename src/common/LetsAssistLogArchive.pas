@@ -87,7 +87,7 @@ function ArchiveDrainDeadline(NowTick, Started, LastProgress: QWord): QWord;
 
 implementation
 
-uses Windows, LetsAssistLogCompression;
+uses LetsAssistLogArchiveIO, LetsAssistLogCompression;
 
 function SafeLogName(const Name: string): Boolean;
 var C: Char;
@@ -107,21 +107,6 @@ begin
     connection alive. CloseReady still ends the drain immediately. }
   if Result > Started + 120000 then Result := Started + 120000;
 end;
-
-const MOVEFILE_WRITE_THROUGH = $00000008;
-
-function BCryptOpenAlgorithmProvider(out H: Pointer; Name, Impl: PWideChar;
-  Flags: Cardinal): LongInt; stdcall; external 'bcrypt.dll';
-function BCryptCloseAlgorithmProvider(H: Pointer; Flags: Cardinal): LongInt;
-  stdcall; external 'bcrypt.dll';
-function BCryptCreateHash(H: Pointer; out Hash: Pointer; Obj: Pointer;
-  ObjSize: Cardinal; Secret: Pointer; SecretSize, Flags: Cardinal): LongInt;
-  stdcall; external 'bcrypt.dll';
-function BCryptHashData(H: Pointer; Data: Pointer; Size, Flags: Cardinal): LongInt;
-  stdcall; external 'bcrypt.dll';
-function BCryptFinishHash(H: Pointer; Data: Pointer; Size, Flags: Cardinal): LongInt;
-  stdcall; external 'bcrypt.dll';
-function BCryptDestroyHash(H: Pointer): LongInt; stdcall; external 'bcrypt.dll';
 
 procedure Require(Value: Boolean; const Message: string);
 begin
@@ -185,10 +170,9 @@ begin
   S := TFileStream.Create(Path + '.tmp', fmCreate);
   try
     if Length(Raw) > 0 then S.WriteBuffer(Raw[1], Length(Raw));
-    Require(FlushFileBuffers(S.Handle), 'Cannot flush log metadata');
+    Require(FlushArchiveFile(S.Handle), 'Cannot flush log metadata');
   finally S.Free; end;
-  Require(MoveFileEx(PChar(Path + '.tmp'), PChar(Path),
-    MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH), 'Cannot commit log metadata');
+  Require(CommitArchiveFile(Path + '.tmp', Path), 'Cannot commit log metadata');
 end;
 
 function ReadText(const Path: string): string;
@@ -210,35 +194,7 @@ begin
 end;
 
 function ArchiveHash(const Path: string; Count: Int64): string;
-var Alg, Hash: Pointer; S: TFileStream; Buffer: array[0..65535] of Byte;
-  Digest: RawByteString; N: Integer;
-begin
-  Require((Count >= 0) and (Count <= LOG_ARCHIVE_MAX_BYTES), 'Log snapshot too large');
-  Alg := nil; Hash := nil;
-  Require(BCryptOpenAlgorithmProvider(Alg, 'SHA256', nil, 0) = 0, 'Cannot open SHA256');
-  try
-    Require(BCryptCreateHash(Alg, Hash, nil, 0, nil, 0, 0) = 0, 'Cannot create SHA256');
-    try
-      if Count > 0 then
-      begin
-        S := TFileStream.Create(Path, fmOpenRead or fmShareDenyNone);
-        try
-          Require(S.Size >= Count, 'Log snapshot is shorter than expected');
-          while Count > 0 do
-          begin
-            N := SizeOf(Buffer); if Count < N then N := Count;
-            S.ReadBuffer(Buffer, N);
-            Require(BCryptHashData(Hash, @Buffer, N, 0) = 0, 'Cannot hash log');
-            Dec(Count, N);
-          end;
-        finally S.Free; end;
-      end;
-      SetLength(Digest, 32);
-      Require(BCryptFinishHash(Hash, @Digest[1], 32, 0) = 0, 'Cannot finish SHA256');
-      Result := Hex(Digest);
-    finally BCryptDestroyHash(Hash); end;
-  finally BCryptCloseAlgorithmProvider(Alg, 0); end;
-end;
+begin Result := NativeArchiveHash(Path, Count); end;
 
 function IsArchivePacket(const Packet: UTF8String): Boolean;
 begin Result := Copy(Packet, 1, Length(LOG_ARCHIVE_PREFIX)) = LOG_ARCHIVE_PREFIX; end;
@@ -440,7 +396,7 @@ begin
           else S := TFileStream.Create(FPeerPath, fmCreate or fmShareDenyNone);
           try
             S.Position := Have; S.WriteBuffer(Raw[1], Length(Raw));
-            Require(FlushFileBuffers(S.Handle), 'Cannot flush received log');
+            Require(FlushArchiveFile(S.Handle), 'Cannot flush received log');
           finally S.Free; end;
           Inc(Have, Length(Raw));
           Inc(FRawBytes,Length(Raw));
@@ -628,10 +584,9 @@ begin
       try Require(A.Size >= Count, 'Snapshot source shortened'); B.CopyFrom(A, Count);
       finally A.Free; end;
     end;
-    Require(FlushFileBuffers(B.Handle), 'Cannot flush original log copy');
+    Require(FlushArchiveFile(B.Handle), 'Cannot flush original log copy');
   finally B.Free; end;
-  Require(MoveFileEx(PChar(Dest + '.tmp'), PChar(Dest),
-    MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH), 'Cannot commit original log');
+  Require(CommitArchiveFile(Dest + '.tmp', Dest), 'Cannot commit original log');
 end;
 
 function TLogArchive.SaveReceivedLog(const ADirectory: string): string;

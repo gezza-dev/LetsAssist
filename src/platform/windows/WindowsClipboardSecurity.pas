@@ -3,6 +3,14 @@ unit WindowsClipboardSecurity;
 {$mode objfpc}{$H+}
 
 interface
+uses SysUtils,LetsAssistClipboardIntf;
+type
+  TWindowsTextClipboard=class(TInterfacedObject,ITextClipboard)
+    function Sequence:QWord;
+    function ReadText(out Text:UTF8String;out Revision:QWord):Boolean;
+    function WriteText(const Text:UTF8String):QWord;
+    function ClearIfUnchanged(const Text:UTF8String;Revision:QWord):Boolean;
+  end;
 
 function SetWindowsClipboardText(const AText: UnicodeString): Cardinal;
 function ClearWindowsClipboardTextIfUnchanged(const AExpectedText: UnicodeString;
@@ -12,7 +20,7 @@ implementation
 
 uses
   LetsAssistClipboardSecurity,
-  SysUtils,
+  LetsAssistProtocol,
   Windows;
 
 function GetClipboardSequenceNumber: DWORD; stdcall; external 'user32.dll'
@@ -149,6 +157,36 @@ begin
     SecureClearUnicodeString(CurrentText);
     CloseClipboard;
   end;
+end;
+
+function TWindowsTextClipboard.Sequence:QWord;
+begin Result:=GetClipboardSequenceNumber;end;
+function TWindowsTextClipboard.WriteText(const Text:UTF8String):QWord;
+begin Result:=SetWindowsClipboardText(UTF8Decode(Text));end;
+function TWindowsTextClipboard.ClearIfUnchanged(const Text:UTF8String;Revision:QWord):Boolean;
+begin Result:=ClearWindowsClipboardTextIfUnchanged(UTF8Decode(Text),Cardinal(Revision));end;
+function TWindowsTextClipboard.ReadText(out Text:UTF8String;out Revision:QWord):Boolean;
+var Memory:HGLOBAL;Data:PWideChar;Limit,Count:SizeUInt;Value:UnicodeString;
+begin
+  Result:=False;Text:='';Revision:=Sequence;Value:='';
+  OpenWindowsClipboard;
+  try
+    Revision:=Sequence;
+    if not IsClipboardFormatAvailable(CF_UNICODETEXT) then Exit;
+    Memory:=GetClipboardData(CF_UNICODETEXT);
+    if Memory=0 then RaiseClipboardError('GetClipboardData');
+    Limit:=GlobalSize(Memory) div SizeOf(WideChar);
+    if Limit>LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE+1 then Limit:=LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE+1;
+    Data:=GlobalLock(Memory);
+    if Data=nil then RaiseClipboardError('GlobalLock');
+    try
+      Count:=0;
+      while (Count<Limit) and (Data[Count]<>#0) do Inc(Count);
+      if Count=Limit then Exit;
+      SetString(Value,Data,Count);Text:=UTF8Encode(Value);
+      Result:=Length(Text)<=LETSASSIST_MAX_CLIPBOARD_TEXT_SIZE;
+    finally GlobalUnlock(Memory);end;
+  finally CloseClipboard;SecureClearUnicodeString(Value);end;
 end;
 
 end.

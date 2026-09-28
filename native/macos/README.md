@@ -1,5 +1,70 @@
 # macOS video decoder
 
+## User credentials in Settings.json
+
+`letsassist_user_vault.swift` retains its bounded C ABI as the macOS user-session
+protection backend. Shared Settings/proxy policies decide when credentials are
+needed. Windows retains its existing protection backend. This user store is
+separate from any future pre-login service; the TLS certificate/key store is
+unchanged.
+
+`~/Library/Application Support/LetsAssist/settings.json` contains the
+`macosUserSecrets` version 2 section: the opaque Secure Enclave key representation,
+encrypted signing identity, separately encrypted NetBird PAT/Setup Key values,
+and an authenticated index. Proxy passwords remain in the original shared proxy
+fields as `mac-se-v2:` ciphertexts. There is no separate `credentials.vault` or
+persistent intermediate AES master key in this format.
+
+Each value uses ephemeral P-256 ECDH with the hardware protector, HKDF-SHA256 and
+AES-256-GCM, with independent salt/nonce and authenticated record name/protector.
+The private hardware scalar is not exported. The index digest is itself encrypted
+and authenticated, covering the version, scope, opaque key, records, migration
+aliases and predecessor digest. Corruption fails closed and never triggers a new
+identity or plaintext fallback. Nonsecret GUI settings remain independently
+editable and are not included in that index. Valid old ciphertexts/documents can
+be replayed: this is integrity protection, not an anti-rollback counter.
+
+The protector uses `WhenUnlockedThisDeviceOnly`, private-key usage, no biometric
+or user-presence requirement, and a context that disallows authentication UI.
+Copying Settings.json to another Mac does not transfer the hardware protector.
+It does not protect against code with access to the same user's files on the
+original unlocked Mac: the opaque blob is not an application access-control ACL.
+No guarantee is made for FileVault preboot, a future machine daemon, or retaining
+access after an OS/keybag reset. Credentials already acquired for a session may
+remain in memory.
+
+The shared Pascal writer and native backend serialize read/modify/rename using
+the same `.settings.lock`. They preserve unknown JSON sections, use private
+0700/0600 directory/file permissions, reject symlinks, special files, extra hard
+links, foreign ownership and extended ACLs, and commit via fsync/atomic rename.
+No credential material is logged. Fixture-only code is excluded from the shipped
+library and its test library is not packaged in the app.
+
+On the first credential access, a previous hardware-protected v1 archive is
+verified and migrated as one transaction. The signing bytes are preserved,
+NetBird configuration is split internally without changing the Pascal interface,
+and all saved proxy profiles are converted using their old AES key transiently.
+The new store is reread before deleting the predecessor. A digest allows safe
+completion after interruption between commit and deletion. Authenticated hashes
+of old proxy ciphertexts map to their new ciphertexts so the configuration already
+loaded at startup remains usable; the old AES key is not persisted.
+
+Older plaintext signing seeds and legacy Keychain records are also supported.
+The seed file is removed only after a verified encrypted write. Legacy Keychain
+migration remains on demand and can require one last authorization; background
+proxy requests cannot initiate that authorization. Keychain originals remain for
+recovery and are not read after migration. Empty encrypted records are tombstones
+that prevent reimport after deletion. Removing a predecessor file does not erase
+APFS snapshots or backups.
+
+Build: `scripts/build-macos-user-vault.sh`. Tests:
+`scripts/test-macos-user-vault.sh` covers real hardware crypto with synthetic
+fixtures, v1/Keychain/file migration, corruption and concurrent Pascal/native
+writes. `scripts/test-macos-lazy-secrets.sh` covers shared Settings, proxy and GUI
+regressions. Physical second-Mac and locked-session tests remain separate.
+
+## Video decoder
+
 `letsassist_video.c` is a C ABI boundary around the pinned FFmpeg build. Pascal
 never depends on FFmpeg structure layouts. Codec 0 is H.264, codec 1 is HEVC.
 The ABI version is 1. `open` and `send`/`drain` return 0 on success, 1 for

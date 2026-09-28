@@ -4,12 +4,12 @@ unit WindowsSessionIndicator;
 
 interface
 
-uses SysUtils, Types, Windows, LetsAssistLog;
+uses SysUtils, Types, Windows, LetsAssistLog, LetsAssistSessionIndicator;
 
 type
   EWindowsSessionIndicator = class(Exception);
 
-  TWindowsSessionIndicator = class
+  TWindowsSessionIndicator = class(TSessionIndicator)
   private
     FLogger: ILogger;
     FPowerNotification: THandle;
@@ -31,8 +31,8 @@ type
   public
     constructor Create(ALogger: ILogger = nil);
     destructor Destroy; override;
-    procedure Hide;
-    procedure Show(AControlActive: Boolean);
+    procedure Hide; override;
+    procedure Show(AControlActive: Boolean); override;
     property CaptureExcluded: Boolean read FCaptureExcluded;
     { Expose the native handle so tests verify Windows state and rendering. }
     property Handle: HWND read FHandle;
@@ -49,13 +49,13 @@ procedure PaintSessionIndicator(ADC: HDC; const AText: UnicodeString;
 
 implementation
 
-uses WindowsOverlayPlacement;
+uses WindowsOverlayPlacement, LetsAssistStrings;
 
 const
   INDICATOR_WINDOW_CLASS = 'LetsAssistSessionIndicator';
-  INDICATOR_TOP_MARGIN = 8;
-  INDICATOR_PADDING_X = 12;
-  INDICATOR_PADDING_Y = 5;
+  INDICATOR_TOP_MARGIN = SESSION_INDICATOR_TOP_MARGIN;
+  INDICATOR_PADDING_X = SESSION_INDICATOR_PADDING_X;
+  INDICATOR_PADDING_Y = SESSION_INDICATOR_PADDING_Y;
   WINDOWS_WM_DPICHANGED = $02E0;
   SESSION_DISPLAY_STATUS: TGUID = '{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}';
 
@@ -234,12 +234,7 @@ end;
 procedure CalculateSessionIndicatorPosition(AScreenWidth, AIndicatorWidth,
   ATopMargin: Integer; out AX, AY: Integer);
 begin
-  if (AScreenWidth <= 0) or (AIndicatorWidth <= 0) or
-    (AIndicatorWidth > AScreenWidth) or (ATopMargin < 0) then
-    raise EArgumentOutOfRangeException.Create(
-      'Session indicator dimensions are invalid');
-  AX := (AScreenWidth - AIndicatorWidth) div 2;
-  AY := ATopMargin;
+  SessionIndicatorPosition(AScreenWidth,AIndicatorWidth,ATopMargin,AX,AY);
 end;
 
 constructor TWindowsSessionIndicator.Create(ALogger: ILogger);
@@ -262,7 +257,7 @@ begin
       raise EWindowsSessionIndicator.CreateFmt('Indicator class registration: %s',
         [SysErrorMessage(ErrorCode)]);
   end;
-  FText := 'LetsAssist session active';
+  FText := UnicodeString(StrSessionActive);
   FFontDirty := True;
   FLayoutDirty := True;
   FHandle := CreateWindowExW(WS_EX_LAYERED or WS_EX_NOACTIVATE or
@@ -272,7 +267,7 @@ begin
   if FHandle = 0 then
     raise EWindowsSessionIndicator.CreateFmt('Session indicator creation failed: %s',
       [SysErrorMessage(GetLastError)]);
-  if not NativeSetLayeredWindowAttributes(FHandle, 0, 230, $00000002) then
+  if not NativeSetLayeredWindowAttributes(FHandle, 0, SESSION_INDICATOR_ALPHA, $00000002) then
     raise EWindowsSessionIndicator.Create('Session indicator transparency failed');
   FCaptureExcluded := NativeSetWindowDisplayAffinity(FHandle, $00000011);
   FPowerNotification := NativeRegisterPowerSettingNotification(FHandle,
@@ -334,8 +329,8 @@ begin
   ScreenWidth := GetSystemMetrics(SM_CXSCREEN);
   if FControlActive <> AControlActive then
   begin
-    if AControlActive then FText := 'LetsAssist remote control active'
-    else FText := 'LetsAssist session active';
+    if AControlActive then FText := UnicodeString(StrRemoteControlActive)
+    else FText := UnicodeString(StrSessionActive);
     SetWindowTextW(FHandle, PWideChar(FText));
     FControlActive := AControlActive;
     FLayoutDirty := True;

@@ -34,7 +34,7 @@ type proxyConfig struct {
 
 var startupConfig = func() proxyConfig {
 	c := proxyConfig{URL: os.Getenv("LETSASSIST_HTTP_PROXY"), PAC: os.Getenv("LETSASSIST_PAC_URL"), Error: os.Getenv("LETSASSIST_PROXY_ERROR"), User: os.Getenv("LETSASSIST_PROXY_USERNAME"), SkipTLSVerify: os.Getenv("LETSASSIST_PROXY_SKIP_TLS_VERIFY") == "1"}
-	c.password, c.credentialError = loadPassword(os.Getenv("LETSASSIST_PROXY_PASSWORD_PROTECTED"))
+	c.PasswordProtected = os.Getenv("LETSASSIST_PROXY_PASSWORD_PROTECTED")
 	c.CredentialScope = os.Getenv("LETSASSIST_PROXY_CREDENTIAL_SCOPE")
 	return c
 }()
@@ -54,8 +54,6 @@ func Configure(raw string) error {
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
 		return fmt.Errorf("invalid proxy configuration")
 	}
-	c.password, c.credentialError = loadPassword(c.PasswordProtected)
-	c.PasswordProtected = ""
 	if err := c.ValidateConfiguration(); err != nil {
 		return err
 	}
@@ -92,8 +90,12 @@ func (cfg proxyConfig) Proxy(r *http.Request) (*url.URL, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p != nil && cfg.User != "" && (cfg.CredentialScope == "" || strings.EqualFold(p.String(), cfg.CredentialScope)) {
-		p.User = url.UserPassword(cfg.User, cfg.password)
+	user, password, err := cfg.credentialsFor(p)
+	if err != nil {
+		return nil, err
+	}
+	if p != nil && user != "" {
+		p.User = url.UserPassword(user, password)
 	}
 	return p, nil
 }
@@ -156,9 +158,9 @@ func (cfg proxyConfig) DialContext(ctx context.Context, network, address string,
 	if proxy != nil {
 		raw = proxy.String()
 	}
-	user, password := cfg.User, cfg.password
-	if cfg.CredentialScope != "" && !strings.EqualFold(raw, cfg.CredentialScope) {
-		user, password = "", ""
+	user, password, err := cfg.credentialsFor(proxy)
+	if err != nil {
+		return nil, err
 	}
 	return cfg.dialAuthenticated(ctx, network, address, raw, direct, user, password)
 }
@@ -269,11 +271,34 @@ func (cfg proxyConfig) dialAuthenticated(ctx context.Context, network, address, 
 	return conn, nil
 }
 
+// Resolve the destination before loading any credential. DIRECT and a different
+// PAC authority must neither decrypt the saved password nor send it elsewhere.
+func (cfg proxyConfig) credentialsFor(proxy *url.URL) (string, string, error) {
+	if proxy == nil || cfg.User == "" || (cfg.CredentialScope != "" && !strings.EqualFold(proxy.String(), cfg.CredentialScope)) {
+		return "", "", nil
+	}
+	if cfg.PasswordProtected != "" {
+		var err error
+		cfg.password, err = loadPassword(cfg.PasswordProtected)
+		if err != nil {
+			return "", "", err
+		}
+		cfg.PasswordProtected = ""
+	}
+	// Validate against the actual proxy (PAC may select SOCKS5).
+	cfg.URL = proxy.String()
+	cfg.PAC = ""
+	if err := cfg.validateCredentials(); err != nil {
+		return "", "", err
+	}
+	return cfg.User, cfg.password, nil
+}
+
 func (cfg proxyConfig) validateCredentials() error {
 	if cfg.credentialError != nil {
 		return cfg.credentialError
 	}
-	if cfg.User == "" && cfg.password == "" {
+	if cfg.User == "" && cfg.password == "" && cfg.PasswordProtected == "" {
 		return nil
 	}
 	if cfg.CredentialScope != "" {
@@ -283,7 +308,7 @@ func (cfg proxyConfig) validateCredentials() error {
 	} else if cfg.PAC != "" || cfg.URL == "" {
 		return fmt.Errorf("proxy authentication requires a manual proxy")
 	}
-	if cfg.User == "" || cfg.password == "" || len(cfg.User) > 1024 || len(cfg.password) > 4096 {
+	if cfg.User == "" || (cfg.password == "" && cfg.PasswordProtected == "") || len(cfg.User) > 1024 || len(cfg.password) > 4096 || len(cfg.PasswordProtected) > 11000 {
 		return fmt.Errorf("invalid proxy credentials")
 	}
 	if strings.HasPrefix(cfg.URL, "socks5://") && (len(cfg.User) > 255 || len(cfg.password) > 255) {

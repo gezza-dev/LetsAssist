@@ -1,9 +1,13 @@
 unit MacScreenCapture;
 {$mode objfpc}{$H+}{$interfaces com}
 interface
-uses SysUtils, Dynlibs, LetsAssistCaptureIntf, LetsAssistRemoteInputIntf, LetsAssistCursorProtocol;
+uses LetsAssistDisplayPreference, SysUtils, Dynlibs, LetsAssistCaptureIntf, LetsAssistRemoteInputIntf, LetsAssistCursorProtocol;
 type
-  TMacCaptureDisplay=record ID,Width,Height:Cardinal;end;
+  TMacCaptureDisplay=record
+    ID,Width,Height:Cardinal;
+    Left,Top:LongInt;
+    Primary:Boolean;
+  end;
   TMacCaptureDisplays=array of TMacCaptureDisplay;
   TMacCaptureAccess=class
   private
@@ -14,16 +18,17 @@ type
     function ScreenPermission(Request:Boolean):Boolean;
     function InputPermission(Request:Boolean):Boolean;
     function Displays:TMacCaptureDisplays;
+    function CaptureDisplays:TCaptureDisplayList;
     function ReadCursor(Display:Cardinal;out State:TRemoteCursorState):Boolean;
   end;
   TMacScreenCapture=class(TInterfacedObject,IScreenCapture)
   private
     FNative:TMacCaptureAccess;
     FHandle:Pointer;
-    FDisplay,FFps:Cardinal;
+    FDisplay,FFps,FExcludedWindow:Cardinal;
     FShowsCursor:Boolean;
   public
-    constructor Create(ANative:TMacCaptureAccess;Display,Fps:Cardinal;ShowsCursor:Boolean=True);
+    constructor Create(ANative:TMacCaptureAccess;Display,Fps:Cardinal;ShowsCursor:Boolean=True;ExcludedWindow:Cardinal=0);
     destructor Destroy;override;
     function BackendName:string;
     procedure Start;
@@ -39,6 +44,7 @@ type
   public
     constructor Create(ANative:TMacCaptureAccess;Display:Cardinal);
     destructor Destroy;override;
+    procedure SetTargetDisplay(Display:Cardinal);
     procedure SetEnabled(Value:Boolean);
     function IsEnabled:Boolean;
     procedure Inject(const Event:TRemoteInputEvent);
@@ -47,8 +53,8 @@ implementation
 uses Math;
 type
   TPermission=function(Request:LongInt):LongInt;cdecl;
-  TDisplay=function(Index:Cardinal;out W,H:Cardinal):Cardinal;cdecl;
-  TOpen=function(Display,Fps:Cardinal;ShowsCursor:LongInt;out Handle:Pointer;Error:PChar;Capacity:Cardinal):LongInt;cdecl;
+  TDisplay=function(Index:Cardinal;out Left,Top:LongInt;out W,H:Cardinal;out Primary:LongInt):Cardinal;cdecl;
+  TOpen=function(Display,Fps:Cardinal;ShowsCursor:LongInt;ExcludedWindow:Cardinal;out Handle:Pointer;Error:PChar;Capacity:Cardinal):LongInt;cdecl;
   TClose=procedure(Handle:Pointer);cdecl;
   TCopy=function(Handle,Pixels:Pointer;Bytes:QWord;out W,H,Stride:Cardinal;Error:PChar;Capacity:Cardinal):LongInt;cdecl;
   TInputOpen=function(Display:Cardinal):Pointer;cdecl;
@@ -71,13 +77,25 @@ begin Result:=TPermission(Symbol('la_capture_permission'))(Ord(Request))<>0;end;
 function TMacCaptureAccess.InputPermission(Request:Boolean):Boolean;
 begin Result:=TPermission(Symbol('la_input_permission'))(Ord(Request))<>0;end;
 function TMacCaptureAccess.Displays:TMacCaptureDisplays;
-var D:TMacCaptureDisplay;I:Cardinal;
+var D:TMacCaptureDisplay;I:Cardinal;Primary:LongInt;
 begin
   Result:=nil;
   for I:=0 to 31 do begin
-    D.ID:=TDisplay(Symbol('la_capture_display'))(I,D.Width,D.Height);
+    D:=Default(TMacCaptureDisplay);
+    D.ID:=TDisplay(Symbol('la_capture_display_info'))(I,D.Left,D.Top,D.Width,D.Height,Primary);
     if D.ID=0 then Break;
+    D.Primary:=Primary<>0;
     SetLength(Result,Length(Result)+1);Result[High(Result)]:=D;
+  end;
+end;
+function TMacCaptureAccess.CaptureDisplays:TCaptureDisplayList;
+var Attached:TMacCaptureDisplays;I:Integer;
+begin
+  Attached:=Displays;Result:=nil;SetLength(Result,Length(Attached));
+  for I:=0 to High(Attached) do begin
+    Result[I].NativeId:=Attached[I].ID;Result[I].Primary:=Attached[I].Primary;
+    Result[I].Region:=CreateCaptureRegion(Attached[I].Left,Attached[I].Top,
+      Attached[I].Width,Attached[I].Height);
   end;
 end;
 function TMacCaptureAccess.ReadCursor(Display:Cardinal;out State:TRemoteCursorState):Boolean;
@@ -91,8 +109,8 @@ begin
   State.Shape:=TRemoteCursorShape(V[3]);State.Width:=V[4];State.Height:=V[5];
   State.HotspotX:=V[6];State.HotspotY:=V[7];
 end;
-constructor TMacScreenCapture.Create(ANative:TMacCaptureAccess;Display,Fps:Cardinal;ShowsCursor:Boolean);
-begin inherited Create;FNative:=ANative;FDisplay:=Display;FFps:=Fps;FShowsCursor:=ShowsCursor;end;
+constructor TMacScreenCapture.Create(ANative:TMacCaptureAccess;Display,Fps:Cardinal;ShowsCursor:Boolean;ExcludedWindow:Cardinal);
+begin inherited Create;FNative:=ANative;FDisplay:=Display;FFps:=Fps;FShowsCursor:=ShowsCursor;FExcludedWindow:=ExcludedWindow;end;
 destructor TMacScreenCapture.Destroy;
 begin Stop;inherited Destroy;end;
 function TMacScreenCapture.BackendName:string;
@@ -104,7 +122,7 @@ begin
   FillChar(Error,SizeOf(Error),0);Mask:=GetExceptionMask;
   SetExceptionMask([exInvalidOp,exDenormalized,exZeroDivide,exOverflow,exUnderflow,exPrecision]);
   try
-    if TOpen(FNative.Symbol('la_capture_open'))(FDisplay,FFps,Ord(FShowsCursor),FHandle,@Error[0],SizeOf(Error))<>0 then
+    if TOpen(FNative.Symbol('la_capture_open_excluding_window'))(FDisplay,FFps,Ord(FShowsCursor),FExcludedWindow,FHandle,@Error[0],SizeOf(Error))<>0 then
       raise Exception.Create(string(PChar(@Error[0])));
   finally SetExceptionMask(Mask);end;
 end;
@@ -136,6 +154,12 @@ begin
 end;
 destructor TMacRemoteInputInjector.Destroy;
 begin if FHandle<>nil then TClose(FNative.Symbol('la_input_close'))(FHandle);inherited Destroy;end;
+procedure TMacRemoteInputInjector.SetTargetDisplay(Display:Cardinal);
+type TTarget=function(Handle:Pointer;Display:Cardinal):LongInt;cdecl;
+begin
+  if TTarget(FNative.Symbol('la_input_set_display'))(FHandle,Display)<>0 then
+    raise Exception.Create('Capture display is unavailable');
+end;
 procedure TMacRemoteInputInjector.SetEnabled(Value:Boolean);
 begin
   if Value and not FNative.InputPermission(False) then
@@ -145,11 +169,15 @@ end;
 function TMacRemoteInputInjector.IsEnabled:Boolean;
 begin Result:=FEnabled;end;
 procedure TMacRemoteInputInjector.Inject(const Event:TRemoteInputEvent);
+var Status:LongInt;
 begin
   if not FEnabled then Exit;
-  if TInject(FNative.Symbol('la_input_inject'))(FHandle,Ord(Event.Kind),Ord(Event.Action),Ord(Event.Button),
-    Event.NormalizedX,Event.NormalizedY,Event.WheelDelta,Event.HidUsagePage,Event.HidUsageId,Event.CodePoint)<0 then begin
-    FEnabled:=False;raise Exception.Create('macOS input permission was revoked');
+  Status:=TInject(FNative.Symbol('la_input_inject'))(FHandle,Ord(Event.Kind),Ord(Event.Action),Ord(Event.Button),
+    Event.NormalizedX,Event.NormalizedY,Event.WheelDelta,Event.HidUsagePage,Event.HidUsageId,Event.CodePoint);
+  if Status<0 then begin
+    FEnabled:=False;
+    if Status=-2 then raise Exception.Create('Capture display is unavailable');
+    raise Exception.Create('macOS input permission was revoked');
   end;
 end;
 end.

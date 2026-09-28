@@ -12,6 +12,9 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include "letsassist_user_vault.h"
 
 typedef struct { uint32_t address, mask; } la_interface;
 int la_network_abi(void) { return 1; }
@@ -28,7 +31,7 @@ int la_signing_seed(const uint8_t candidate[32], uint8_t seed[32], char *error, 
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     CFTypeRef result = NULL;
     OSStatus status = SecItemCopyMatching(query, &result);
-    if (status == errSecItemNotFound) {
+    if (status == errSecItemNotFound && candidate) {
         CFMutableDictionaryRef add = CFDictionaryCreateMutableCopy(NULL, 0, query);
         CFDictionaryRemoveValue(add, kSecReturnData);
         CFDictionaryRemoveValue(add, kSecMatchLimit);
@@ -54,6 +57,141 @@ int la_signing_seed(const uint8_t candidate[32], uint8_t seed[32], char *error, 
         if (detail) CFRelease(detail);
     }
     return (int)status;
+}
+/* The caller explicitly selects a private identity directory. This also works
+   for a future service-owned directory; no GUI/login Keychain dependency remains
+   once migration is complete. Never replace an unreadable or malformed identity. */
+static void clear_seed(void *buffer,size_t length) {
+    volatile uint8_t *p=buffer;while(length--) *p++=0;
+}
+static int read_private_seed(int directory, uint8_t seed[32]) {
+    int fd=openat(directory,"ed25519.seed",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if(fd<0) return errno==ENOENT ? 1 : -errno;
+    struct stat st; int status=0;
+    if(fstat(fd,&st)) status=-errno;
+    else if(!S_ISREG(st.st_mode) || st.st_uid!=geteuid() ||
+            (st.st_mode&077)!=0 || st.st_nlink!=1 || st.st_size!=32) status=-EPERM;
+    else {
+        size_t offset=0;
+        while(offset<32) {
+            ssize_t n=read(fd,seed+offset,32-offset);
+            if(n<0 && errno==EINTR) continue;
+            if(n<=0) {status=n<0 ? -errno : -EIO;break;}
+            offset+=(size_t)n;
+        }
+    }
+    close(fd);return status;
+}
+int la_signing_seed_file(const char *directory,const uint8_t candidate[32],
+                        uint8_t seed[32],char *error,size_t capacity) {
+    if(!directory || !candidate || !seed) return -EINVAL;
+    memset(seed,0,32);
+    int fd=-1,status=0;char temporary[80]={0};uint8_t imported[32]={0};
+    if(mkdir(directory,0700) && errno!=EEXIST) {status=-errno;goto done;}
+    fd=open(directory,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0) {status=-errno;goto done;}
+    struct stat st;
+    if(fstat(fd,&st)) {status=-errno;goto done;}
+    if(st.st_uid!=geteuid() || (st.st_mode&077)!=0) {status=-EPERM;goto done;}
+    status=read_private_seed(fd,seed);
+    if(status!=1) goto done;
+    /* A missing file is migration, never permission to replace a locked key.
+       The legacy item is retained as a recovery copy and never overwritten. */
+    status=la_signing_seed(NULL,imported,error,capacity);
+    if(status==errSecItemNotFound) {memcpy(imported,candidate,32);status=0;if(error && capacity) error[0]=0;}
+    if(status) goto done;
+    snprintf(temporary,sizeof(temporary),".seed-%ld-%08x",(long)getpid(),arc4random());
+    int out=openat(fd,temporary,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    if(out<0) {status=-errno;temporary[0]=0;goto done;}
+    size_t offset=0;
+    while(offset<32) {
+        ssize_t n=write(out,imported+offset,32-offset);
+        if(n<0 && errno==EINTR) continue;
+        if(n<=0) {status=n<0 ? -errno : -EIO;break;}
+        offset+=(size_t)n;
+    }
+    if(!status && fsync(out)) status=-errno;
+    close(out);
+    /* linkat publishes without replacing an identity created concurrently. */
+    if(!status && linkat(fd,temporary,fd,"ed25519.seed",0) && errno!=EEXIST) status=-errno;
+    if(unlinkat(fd,temporary,0) && !status) status=-errno;
+    temporary[0]=0;
+    if(!status && fsync(fd)) status=-errno;
+    if(!status) status=read_private_seed(fd,seed);
+ done:
+    clear_seed(imported,sizeof(imported));
+    if(fd>=0) {if(temporary[0]) unlinkat(fd,temporary,0);close(fd);}
+    if(status) {
+        clear_seed(seed,32);
+        if(error && capacity && error[0]==0)
+            snprintf(error,capacity,"Cannot access the private device identity (%d)",status);
+    }
+    return status;
+}
+/* Migrate only the signing identity actually needed by discovery. NetBird and
+   proxy records are never touched here. Preserve bytes/ID and fail closed on an
+   unreadable archive. The legacy Keychain item remains a recovery copy until
+   migration has been validated; it is not read once the archive record exists. */
+int la_signing_seed_vault(const char *directory,const uint8_t candidate[32],
+                         uint8_t seed[32],char *error,size_t capacity) {
+    if(!directory || !candidate || !seed) return -EINVAL;
+    memset(seed,0,32);
+    char vault[4096];size_t size=strlen(directory);
+    if(size>=sizeof(vault)) return -EINVAL;
+    memcpy(vault,directory,size+1);char *slash=strrchr(vault,'/');
+    if(!slash || slash==vault || (size_t)(slash-vault)+14>=sizeof(vault)) return -EINVAL;
+    *slash=0; /* Shared Settings directory; device-identity is the legacy path. */
+    uint32_t length=0;int status=la_user_vault_read(vault,"device-signing",seed,32,&length);
+    int fd=-1,had_file=0;uint8_t imported[32]={0};
+    if(status==0) {
+        if(length!=32) {status=-EINVAL;goto done;}
+        /* Also finish cleanup after a crash between publication and unlink. */
+        fd=open(directory,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if(fd<0) {if(errno!=ENOENT) status=-errno;goto done;}
+        struct stat st;
+        if(fstat(fd,&st) || st.st_uid!=geteuid() || (st.st_mode&077)!=0) {status=-EPERM;goto done;}
+        status=read_private_seed(fd,imported);
+        if(status==1) {status=0;goto done;}
+        if(status) goto done;
+        had_file=1;goto cleanup;
+    }
+    if(status!=1) goto done;
+    fd=open(directory,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0 && errno!=ENOENT) {status=-errno;goto done;}
+    if(fd>=0) {
+        struct stat st;
+        if(fstat(fd,&st) || st.st_uid!=geteuid() || (st.st_mode&077)!=0) {status=-EPERM;goto done;}
+        status=read_private_seed(fd,imported);
+        if(status==0) had_file=1;
+        else if(status!=1) goto done;
+    } else status=1;
+    if(status==1) {
+        status=la_signing_seed(NULL,imported,error,capacity);
+        if(status==errSecItemNotFound) {memcpy(imported,candidate,32);status=0;}
+        if(status) goto done;
+    }
+    status=la_user_vault_write(vault,"device-signing",imported,32,0);
+    if(status) goto done;
+    status=la_user_vault_read(vault,"device-signing",seed,32,&length);
+    if(!status && (length!=32 || (had_file && memcmp(seed,imported,32)))) status=-EINVAL;
+ cleanup:
+    if(!status && had_file) {
+        /* Remove the plaintext predecessor only after a verified durable write.
+           Deletion is not a secure erase of historical APFS snapshots/backups. */
+        uint8_t check[32]={0};int check_status=read_private_seed(fd,check);
+        if(check_status || memcmp(check,seed,32)) status=-EINVAL;
+        else if(unlinkat(fd,"ed25519.seed",0) || fsync(fd)) status=-errno;
+        clear_seed(check,sizeof(check));
+    }
+ done:
+    if(fd>=0) close(fd);
+    clear_seed(imported,sizeof(imported));
+    if(status) {
+        clear_seed(seed,32);
+        if(error && capacity && error[0]==0)
+            snprintf(error,capacity,"Cannot access the user identity archive (%d)",status);
+    } else if(error && capacity) error[0]=0;
+    return status;
 }
 int la_lan_interfaces(la_interface *out, int capacity) {
     struct ifaddrs *list = NULL;

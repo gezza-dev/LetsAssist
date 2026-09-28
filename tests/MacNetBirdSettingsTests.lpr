@@ -27,20 +27,16 @@ begin
     try ValidateMacNetBirdConfig(A);except Failed:=True;end;
     Check(Failed,'Credential header injection accepted');
     A.Secret:='dummy-token-not-a-real-credential';
-    Store:=TMacNetBirdSettings.Create(ParamStr(1),'test-'+IntToStr(GetProcessID)+'-'+IntToHex(GetTickCount64,16));
+    Store:=TMacNetBirdSettings.Create(ParamStr(1),'fixture-not-read');
     try
       Failed:=False;try Store.Save(A);except Failed:=True;end;
       Check(Failed,'Save allowed without reading existing settings');
-      Check(not Store.Load(B),'Isolated test account unexpectedly exists');
-      try
-        Store.Save(A);Check(Store.Load(B),'Keychain item missing after save');
-        Check((B.Secret=A.Secret) and (B.ManagementURL=''),'Keychain round trip');
-        A.Kind:=mcSetupKey;A.Secret:='dummy-setup-key';A.ManagementURL:='https://netbird.example.com';
-        Store.Save(A);Check(Store.Load(B),'Keychain update lost item');
-        Check((B.Secret=A.Secret) and (B.ManagementURL=A.ManagementURL) and (B.Kind=mcSetupKey),'Atomic settings update');
-      finally Store.Delete;end;
-      Check(not Store.Load(B),'Keychain removal failed');
+      Failed:=False;try Store.Delete;except Failed:=True;end;
+      Check(Failed,'Delete allowed without reading existing settings');
+      { The native storage lifecycle is covered by MacUserVaultMigrationTests
+        with an isolated archive and a synthetic legacy Keychain callback.
+        Never create test records in the current user's real credential store. }
     finally Store.Free;end;
-    WriteLn('PASS: URL/credential validation, read-before-write, isolated Keychain create/read/update/delete');
+    WriteLn('PASS: URL/credential serialization/validation and read-before-write/delete; no production secret access');
   except on E:Exception do begin WriteLn(StdErr,E.Message);Halt(1);end;end;
 end.

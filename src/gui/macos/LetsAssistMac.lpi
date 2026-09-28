@@ -4,12 +4,14 @@
     <Version Value="12" />
     <General><MainUnit Value="0" /><Title Value="LetsAssist" /><UseAppBundle Value="True" /><ResourceType Value="res" /></General>
     <RequiredPackages Count="1"><Item1><PackageName Value="LCL" /></Item1></RequiredPackages>
-    <Units Count="5">
+    <Units Count="7">
       <Unit0><Filename Value="../LetsAssist.lpr" /><IsPartOfProject Value="True" /></Unit0>
       <Unit1><Filename Value="../MainForm.pas" /><IsPartOfProject Value="True" /><ComponentName Value="LetsAssistMainForm" /><HasResources Value="True" /><ResourceBaseClass Value="Form" /></Unit1>
       <Unit2><Filename Value="../RemoteSessionForm.pas" /><IsPartOfProject Value="True" /><ComponentName Value="RemoteSessionForm" /><HasResources Value="True" /><ResourceBaseClass Value="Form" /></Unit2>
       <Unit3><Filename Value="MacConnectButtonStyle.pas" /><IsPartOfProject Value="True" /></Unit3>
       <Unit4><Filename Value="../PasswordPromptForm.pas" /><IsPartOfProject Value="True" /><ComponentName Value="PasswordPromptForm" /><HasResources Value="True" /><ResourceBaseClass Value="Form" /></Unit4>
+      <Unit5><Filename Value="../DiagnosticsForm.pas" /><IsPartOfProject Value="True" /><ComponentName Value="LetsAssistDiagnosticsForm" /><HasResources Value="True" /><ResourceBaseClass Value="Form" /></Unit5>
+      <Unit6><Filename Value="../FileTransferForm.pas" /><IsPartOfProject Value="True" /><ComponentName Value="FileTransferForm" /><HasResources Value="True" /><ResourceBaseClass Value="Form" /></Unit6>
     </Units>
   </ProjectOptions>
   <CompilerOptions>

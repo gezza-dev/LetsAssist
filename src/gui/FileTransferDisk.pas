@@ -40,7 +40,7 @@ type
 function FilePathAllowed(const Path: string): Boolean;
 function FileJobsPending: LongInt;
 implementation
-uses {$ifdef windows}Windows,{$else}BaseUnix,{$endif} jsonparser;
+uses {$ifdef windows}Windows,{$else}BaseUnix, Unix,{$endif} {$ifdef darwin}MacFileTransferPaths,{$endif} jsonparser;
 var ActiveJobs: LongInt = 0;
 type
   TOwnedStream = class(THandleStream)
@@ -57,9 +57,17 @@ function FileJobsPending: LongInt;
 begin Result:=InterlockedCompareExchange(ActiveJobs,0,0); end;
 function OpenStream(const Path:string; Mode:Integer):THandleStream;
 var H:THandle;
+  {$ifdef darwin}Info:Stat;{$endif}
 begin
-  H:=FileOpenUTF8(Path,Mode);
+  {$ifdef darwin}
+  H:=fpOpen(PChar(Path),O_RDONLY or $100 { Darwin O_NOFOLLOW } or O_NONBLOCK);
+  {$else}H:=FileOpenUTF8(Path,Mode);{$endif}
   if H=THandle(-1) then raise Exception.Create('Cannot open file. Check permissions and whether it is in use.');
+  {$ifdef darwin}
+  if (fpFStat(H,Info)<>0) or not fpS_ISREG(Info.st_mode) then begin
+    FileClose(H); raise Exception.Create('Only local filesystem paths are supported.');
+  end;
+  {$endif}
   Result:=TOwnedStream.Create(H);
 end;
 function FilePathAllowed(const Path: string): Boolean;
@@ -95,6 +103,7 @@ begin
   end;
   {$else}
   if Path[1] <> '/' then Exit;
+  {$ifdef darwin}if not MacTransferPathAllowed(Path) then Exit;{$endif}
   {$endif}
   Result := True;
 end;

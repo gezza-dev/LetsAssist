@@ -10,7 +10,7 @@ for test in NostrRelaySettingsTests NetBirdApiTests NetBirdProvisionTests Overla
     > "$out/logs/$test-build.log" 2>&1
   "$out/bin/$test"
 done
-for test in AdmissionTests AdmissionSessionTests; do
+for test in AdmissionTests AdmissionSessionTests ReceiverRendezvousTests; do
   "${FPC:-/usr/local/bin/fpc}" -B -gl -Fusrc/session -Fusrc/common -Fusrc/security -Fusrc/protocol \
     -FU"$out/units/public-dial" -o"$out/bin/$test" "tests/$test.lpr" \
     > "$out/logs/$test-build.log" 2>&1

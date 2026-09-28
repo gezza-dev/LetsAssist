@@ -60,6 +60,7 @@ type
   private
     FOnVideoQualityMessage: TFileMessageEvent;
     FOnWallpaperMessage: TFileMessageEvent;
+    FWallpaperReceiveSupported: Boolean;
     FOnFileMessage: TFileMessageEvent;
     FDecoder: TProtocolDecoder;
     FAuthenticationContext: TBytes;
@@ -150,6 +151,7 @@ type
     procedure DenyControl(const AReason: UTF8String);
     procedure RevokeControl(const AReason: UTF8String);
     procedure SendRemoteInput(const AEvent: TRemoteInputEvent);
+    function CanExchangeClipboard:Boolean;
     procedure SendClipboardText(const AText: UTF8String);
     { One batch of this machine's log for the other end. Returns whether it
       went; never raises, because it is driven by a timer and a diagnostic
@@ -159,6 +161,9 @@ type
     function VideoQualityNegotiated: Boolean;
     function SendVideoQualityMessage(const AMessage: UTF8String): Boolean;
     property OnVideoQualityMessage: TFileMessageEvent read FOnVideoQualityMessage write FOnVideoQualityMessage;
+    { Set before a session starts: a viewer may support the command without
+      having a local desktop backend. Defaults to True for existing Windows. }
+    property WallpaperReceiveSupported: Boolean read FWallpaperReceiveSupported write FWallpaperReceiveSupported;
     function WallpaperNegotiated: Boolean;
     function SendWallpaperMessage(const AMessage: UTF8String): Boolean;
     property OnWallpaperMessage: TFileMessageEvent read FOnWallpaperMessage write FOnWallpaperMessage;
@@ -247,6 +252,7 @@ begin
   if not Assigned(ATransport) then
     raise EArgumentNilException.Create('Transport is required');
   FCapabilityMask := ACapabilityMask;
+  FWallpaperReceiveSupported := True;
   FTransport := ATransport;
   FFileTransport := AFileTransport;
   if Assigned(FFileTransport) then FFileTransport.SetFileHandler(@FilePacketReceived);
@@ -298,7 +304,8 @@ begin
   Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or LETSASSIST_CAPABILITY_PROXY_STATUS;
   if ProxyConfigured then Result:=Result or LETSASSIST_CAPABILITY_PROXY_ENABLED;
   if Assigned(FOnVideoQualityMessage) then Result := Result or LETSASSIST_CAPABILITY_VIDEO_QUALITY;
-  if Assigned(FOnWallpaperMessage) then Result := Result or LETSASSIST_CAPABILITY_DESKTOP_WALLPAPER;
+  if Assigned(FOnWallpaperMessage) and ((FRole=arAssistant) or FWallpaperReceiveSupported) then
+    Result := Result or LETSASSIST_CAPABILITY_DESKTOP_WALLPAPER;
   if Assigned(FOnFileMessage) and Assigned(FFileTransport) then
     Result := Result or LETSASSIST_CAPABILITY_FILE_TRANSFER_SHARED;
   { Only the receiver opts in. The assistant always supports collection. }
@@ -871,13 +878,18 @@ begin
   Inc(FNextInputSequence);
 end;
 
+function TSessionController.CanExchangeClipboard:Boolean;
+begin
+  Result:=(FState=ssReady) and
+    ((FLocalCapabilities and LETSASSIST_CAPABILITY_CLIPBOARD_TEXT)<>0) and
+    ((FPeerCapabilities and LETSASSIST_CAPABILITY_CLIPBOARD_TEXT)<>0);
+end;
+
 procedure TSessionController.SendClipboardText(const AText: UTF8String);
 var
   Data: TBytes;
 begin
-  if (FState <> ssReady) or
-    ((FLocalCapabilities and LETSASSIST_CAPABILITY_CLIPBOARD_TEXT) = 0) or
-    ((FPeerCapabilities and LETSASSIST_CAPABILITY_CLIPBOARD_TEXT) = 0) then
+  if not CanExchangeClipboard then
     raise Exception.Create(
       'Clipboard text requires negotiated support and a ready session');
   Data := EncodeClipboardText(AText);
@@ -1383,9 +1395,7 @@ begin
       end;
     mtClipboardText:
       begin
-        if (FState <> ssReady) or
-          ((FLocalCapabilities and LETSASSIST_CAPABILITY_CLIPBOARD_TEXT) = 0) or
-          ((FPeerCapabilities and LETSASSIST_CAPABILITY_CLIPBOARD_TEXT) = 0) then
+        if not CanExchangeClipboard then
           raise EProtocolError.Create(
             'Clipboard text received without negotiated support');
         ClipboardText := DecodeClipboardText(AFrame);

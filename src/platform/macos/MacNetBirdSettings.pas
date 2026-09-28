@@ -88,7 +88,7 @@ constructor TMacNetBirdSettings.Create(const LibraryPath:string;const Account:st
 var ABI:function:LongInt;cdecl;
 begin
   inherited Create;FAccount:=Account;
-  FLibrary:=LoadLibrary(LibraryPath);if FLibrary=NilHandle then raise Exception.Create('Cannot load Keychain settings support.');
+  FLibrary:=LoadLibrary(LibraryPath);if FLibrary=NilHandle then raise Exception.Create('Cannot load credential storage support.');
   Pointer(ABI):=Symbol('la_settings_abi');if ABI()<>1 then raise Exception.Create('Unsupported settings ABI.');
   Pointer(FRead):=Symbol('la_settings_read');Pointer(FWrite):=Symbol('la_settings_write');Pointer(FDelete):=Symbol('la_settings_delete');
 end;
@@ -101,17 +101,17 @@ begin
   try
     Status:=FRead(PChar(FAccount),@Raw[1],Length(Raw),@N);
     if Status=1 then begin FReadable:=True;Exit(False);end;
-    if Status<>0 then raise Exception.CreateFmt('Cannot read NetBird settings from Keychain (%d).',[Status]);
+    if Status<>0 then raise Exception.CreateFmt('Cannot read NetBird settings from the user archive (%d).',[Status]);
     SetLength(Raw,N);Config:=DecodeMacNetBirdConfig(Raw);FReadable:=True;Result:=True;
   finally ClearMacSecret(Raw);end;
 end;
 procedure TMacNetBirdSettings.Save(const Config:TMacNetBirdConfig);
 var Raw:UTF8String;Status:LongInt;
 begin
-  if not FReadable then raise Exception.Create('Read the current Keychain settings before replacing them.');
+  if not FReadable then raise Exception.Create('Read the current settings before replacing them.');
   Raw:=EncodeMacNetBirdConfig(Config);
   try Status:=FWrite(PChar(FAccount),PChar(Raw),Length(Raw));
-    if Status<>0 then raise Exception.CreateFmt('Cannot save NetBird settings in Keychain (%d).',[Status]);
+    if Status<>0 then raise Exception.CreateFmt('Cannot save NetBird settings in the user archive (%d).',[Status]);
   finally ClearMacSecret(Raw);end;
 end;
 procedure TMacNetBirdSettings.Delete;

@@ -6,6 +6,9 @@ procedure ValidateProxyCredentials(const UserName, Password: string);
 function ProtectProxyPassword(const Password: string): string;
 function UnprotectProxyPassword(const Value: string): string;
 procedure LoadRuntimeProxyCredentials(out UserName, Password: string);
+{$IFDEF LETSASSIST_TEST_ACCESS}
+var ProxyUnprotectTestHook:function(const Value:string):string;
+{$ENDIF}
 implementation
 uses Base64 {$IFDEF WINDOWS}, WindowsProtectedSecret{$ENDIF}{$IFDEF DARWIN}, LetsAssistNativeProxy{$ENDIF};
 
@@ -44,6 +47,7 @@ function UnprotectProxyPassword(const Value: string): string;
 {$IFDEF WINDOWS}var B: TBytes; Raw: RawByteString;{$ENDIF}
 begin
   Result:=''; if Value='' then Exit;
+  {$IFDEF LETSASSIST_TEST_ACCESS}if Assigned(ProxyUnprotectTestHook) then Exit(ProxyUnprotectTestHook(Value));{$ENDIF}
   {$IFDEF WINDOWS}
   try
     Raw:=DecodeStringBase64(Value); SetLength(B,Length(Raw));

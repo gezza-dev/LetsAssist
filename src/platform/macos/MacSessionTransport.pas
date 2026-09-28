@@ -6,7 +6,9 @@ uses SysUtils, Classes, LetsAssistTransportIntf, LetsAssistLog,
   MsQuicTransport, MsQuicCredentialIntf;
 type
   TQueuedTransportEvent = record
-    IsData: Boolean;
+    IsData, IsFile: Boolean;
+    Generation: QWord;
+    FilePacket: UTF8String;
     State: TTransportState;
     Detail: string;
     Data: TBytes;
@@ -15,7 +17,7 @@ type
   { All controller calls and Pump belong to one owner thread. MsQuic workers
     only append events; they never call the session controller or LCL. }
   TMacSessionTransport = class(TObject, ILetsAssistTransport, ILetsAssistTransportObserver,
-    ILetsAssistVideoTransport)
+    ILetsAssistVideoTransport, ILetsAssistFileTransport, ILetsAssistDiagnosticTransport)
   private
     FTransport: TMsQuicTransport;
     FObserver: ILetsAssistTransportObserver;
@@ -23,6 +25,10 @@ type
     FEvents: TQueuedTransportEvents;
     FBytes: SizeInt;
     FOverflow: Boolean;
+    FFileHandler: TFilePacketHandler;
+    FFileBytes, FFileCount: SizeInt;
+    FGeneration: QWord;
+    procedure FilePacketReceived(const Packet: UTF8String);
     procedure Enqueue(const Event: TQueuedTransportEvent);
     procedure ClearQueue;
   public
@@ -39,6 +45,12 @@ type
     function VideoSendClosed: Boolean;
     function PendingVideoBytes: QWord;
     function VideoSendStatistics: TVideoTransportSendStatistics;
+    function ControlSendStatistics:TControlTransportStatistics;
+    function CanSendDiagnostic:Boolean;
+    function TrySendDiagnostic(const Data:TBytes):Boolean;
+    function TrySendFile(const Data: TBytes): Boolean;
+    procedure SetFileHandler(Handler: TFilePacketHandler);
+    procedure SetFileForeground(Foreground: Boolean);
     procedure Pump;
     procedure SetObserver(Observer: ILetsAssistTransportObserver);
     procedure StartListener(Port: Word);
@@ -53,6 +65,24 @@ type
     procedure TransportDataReceived(const Data: TBytes);
   end;
 implementation
+function TMacSessionTransport.ControlSendStatistics:TControlTransportStatistics;
+begin Result:=FTransport.ControlSendStatistics;end;
+function TMacSessionTransport.CanSendDiagnostic:Boolean;
+begin Result:=FTransport.CanSendDiagnostic;end;
+function TMacSessionTransport.TrySendDiagnostic(const Data:TBytes):Boolean;
+begin Result:=FTransport.TrySendDiagnostic(Data);end;
+function TMacSessionTransport.TrySendFile(const Data: TBytes): Boolean;
+begin Result := FTransport.TrySendFile(Data); end;
+procedure TMacSessionTransport.SetFileHandler(Handler: TFilePacketHandler);
+begin FFileHandler := Handler; end;
+procedure TMacSessionTransport.SetFileForeground(Foreground: Boolean);
+begin FTransport.SetFileForeground(Foreground); end;
+procedure TMacSessionTransport.FilePacketReceived(const Packet: UTF8String);
+var Event: TQueuedTransportEvent;
+begin
+  Event := Default(TQueuedTransportEvent);
+  Event.IsFile := True; Event.FilePacket := Packet; Enqueue(Event);
+end;
 procedure TMacSessionTransport.SetVideoObserver(Observer: ILetsAssistVideoTransportObserver);
 begin FTransport.SetVideoObserver(Observer); end;
 procedure TMacSessionTransport.OpenVideoSend;
@@ -76,6 +106,7 @@ begin
   InitCriticalSection(FLock);
   FTransport := TMsQuicTransport.Create(Logger, LibraryPath, Credential, LoopbackOnly);
   FTransport.SetObserver(Self);
+  FTransport.SetFileHandler(@FilePacketReceived);
 end;
 destructor TMacSessionTransport.Destroy;
 begin
@@ -89,7 +120,9 @@ end;
 procedure TMacSessionTransport.ClearQueue;
 begin
   EnterCriticalSection(FLock);
-  try FEvents := nil; FBytes := 0; FOverflow := False;
+  try
+    Inc(FGeneration); FEvents := nil; FBytes := 0; FFileBytes := 0;
+    FFileCount := 0; FOverflow := False;
   finally LeaveCriticalSection(FLock); end;
 end;
 procedure TMacSessionTransport.Enqueue(const Event: TQueuedTransportEvent);
@@ -99,10 +132,15 @@ begin
   try
     if FOverflow then Exit;
     N := Length(FEvents);
-    if (N >= 4096) or (FBytes + Length(Event.Data) > 4 * 1024 * 1024) then
+    { Separate bounded file backlog: one 8 MiB flow-control window expands
+      to about 11 MiB in the existing base64 protocol. Never drop a chunk. }
+    if (N >= 4096) or (FBytes + Length(Event.Data) > 4 * 1024 * 1024) or
+      (Event.IsFile and ((Length(Event.FilePacket)>60000) or
+       (FFileCount>=512) or (FFileBytes+Length(Event.FilePacket)>32*1024*1024))) then
     begin FOverflow := True; Exit; end;
     SetLength(FEvents, N + 1);
-    FEvents[N] := Event;
+    FEvents[N] := Event; FEvents[N].Generation := FGeneration;
+    if Event.IsFile then begin Inc(FFileCount); Inc(FFileBytes, Length(Event.FilePacket)); end;
     Inc(FBytes, Length(Event.Data));
   finally LeaveCriticalSection(FLock); end;
 end;
@@ -111,7 +149,7 @@ var Events: TQueuedTransportEvents; Event: TQueuedTransportEvent; Overflow: Bool
 begin
   EnterCriticalSection(FLock);
   try
-    Events := FEvents; FEvents := nil; FBytes := 0;
+    Events := FEvents; FEvents := nil; FBytes := 0; FFileCount := 0; FFileBytes := 0;
     Overflow := FOverflow; FOverflow := False;
   finally LeaveCriticalSection(FLock); end;
   if Overflow then
@@ -123,7 +161,10 @@ begin
     Exit;
   end;
   for Event in Events do
-    if Assigned(FObserver) then
+    if Event.Generation = FGeneration then
+      if Event.IsFile then begin
+        if Assigned(FFileHandler) then FFileHandler(Event.FilePacket);
+      end else if Assigned(FObserver) then
       if Event.IsData then FObserver.TransportDataReceived(Event.Data)
       else FObserver.TransportStateChanged(Event.State, Event.Detail);
 end;

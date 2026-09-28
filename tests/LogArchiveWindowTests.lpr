@@ -1,6 +1,6 @@
 program LogArchiveWindowTests;
 {$mode objfpc}{$H+}
-uses Classes, SysUtils, LetsAssistLogArchive;
+uses {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, LetsAssistLogArchive;
 type TQueued = record Due: QWord; ToSender: Boolean; Packet: UTF8String; end;
 procedure Check(Value: Boolean; const Message: string);
 begin if not Value then raise Exception.Create(Message); end;

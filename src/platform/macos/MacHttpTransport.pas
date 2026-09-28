@@ -12,6 +12,7 @@ type
     FAdapters:TInterfaceList;
     FCancelled:Boolean;
     FError:string;
+    FAllowCredentialUI:Boolean;
     FDirect:Boolean;
     FLimit,FTimeout:Cardinal;
     function BeginRequest(const URL,Method,Headers:string;const Body:UTF8String;WS:Boolean):Pointer;
@@ -20,7 +21,7 @@ type
     function WaitForRequest(H:Pointer;out Status:LongInt):Boolean;
   public
     constructor Create(const LibraryPath:string;Direct:Boolean=False;
-      MaxResponse:Cardinal=1048576;TimeoutMilliseconds:Cardinal=15000);
+      MaxResponse:Cardinal=1048576;TimeoutMilliseconds:Cardinal=15000;AllowCredentialUI:Boolean=False);
     destructor Destroy;override;
     function Send(const AMethod,AUrl,AHeaders:string;const ABody:UTF8String;out AResponse:UTF8String):Integer;
     function Post(const AUrl:string;out AResponse:UTF8String):Integer;
@@ -104,12 +105,12 @@ procedure TMacHttpSocket.Abort;
 begin AbortRequest(FHandle);end;
 function TMacHttpSocket.LastError:string;
 begin Result:=NativeError(FHandle);end;
-constructor TMacHttpTransport.Create(const LibraryPath:string;Direct:Boolean;MaxResponse:Cardinal;TimeoutMilliseconds:Cardinal);
+constructor TMacHttpTransport.Create(const LibraryPath:string;Direct:Boolean;MaxResponse:Cardinal;TimeoutMilliseconds:Cardinal;AllowCredentialUI:Boolean);
 begin
   inherited Create;InitCriticalSection(FLock);FHandles:=TFPList.Create;FAdapters:=TInterfaceList.Create;
   if (MaxResponse=0) or (MaxResponse>16*1024*1024) or (TimeoutMilliseconds=0) then
     raise Exception.Create('Invalid HTTP transport limits');
-  FDirect:=Direct;FLimit:=MaxResponse;FTimeout:=TimeoutMilliseconds;LoadNative(LibraryPath);
+  FAllowCredentialUI:=AllowCredentialUI;FDirect:=Direct;FLimit:=MaxResponse;FTimeout:=TimeoutMilliseconds;LoadNative(LibraryPath);
 end;
 destructor TMacHttpTransport.Destroy;
 begin Cancel;FAdapters.Free;FHandles.Free;DoneCriticalSection(FLock);inherited Destroy;end;
@@ -133,6 +134,7 @@ begin
   { PAC evaluation can block. Never hold the cancellation lock while resolving. }
   try
     if not FDirect and ProxyConfigured then begin
+      if FAllowCredentialUI then AuthorizeNativeProxy(URL);
       Adapter:=OpenNativeProxyAdapter(URL);
       Authority:=Adapter.Authority;
       Port:=StrToInt(Copy(Authority,LastDelimiter(':',Authority)+1,MaxInt));

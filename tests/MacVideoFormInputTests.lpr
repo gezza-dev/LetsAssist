@@ -219,6 +219,7 @@ begin
       Check(not Viewer.ToolbarPanel.Visible,'ToolbarPanel should initially be collapsed as on Windows');
       Viewer.CollapseButtonClick(nil);
       Check(Viewer.ToolbarPanel.Visible and (Viewer.CollapseTabPanel.Top=Viewer.ToolbarPanel.Height),'ToolbarPanel expansion');
+      Check(Viewer.CollapseButton.Hint=StrViewerHideBar,'Expanded toolbar uses the shared Windows hint');
       CheckToolbarHover(Viewer);
       Normal:=Viewer.BoundsRect;
       Viewer.ButtonFullScreenClick(nil);Application.ProcessMessages;
@@ -242,6 +243,7 @@ begin
       Check(Viewer.ControlToolbar.ButtonHeight=BaseHeight,'Logical DPI round trip');
       CheckToolbarHover(Viewer);
       Viewer.CollapseButtonClick(nil);
+      Check(Viewer.CollapseButton.Hint=StrViewerShowBar,'Collapsed toolbar uses the shared Windows hint');
       Frame:=Default(TDecodedVideoFrame); Frame.Width:=640; Frame.Height:=360; Frame.Stride:=2560;
       Frame.PixelFormat:=vpfBgra32; SetLength(Frame.Pixels,640*360*4);
       for Y:=0 to 359 do for X:=0 to 639 do begin

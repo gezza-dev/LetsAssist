@@ -7,7 +7,9 @@ const
   OVERLAY_IDLE_TIMEOUT_MS = 60 * 1000;
 type
   TProxyPathAction = (ppaWait, ppaReady, ppaFailed);
+  TAssistantPathAction=(apaWait,apaProxyWait,apaReady,apaUnavailable,apaTimeout,apaProxyFailed,apaRelayFailed);
   TOverlayDialAction = (odaWait, odaDial, odaUnavailable, odaTimeout);
+  TFallbackDecision=(fdUnavailable,fdProxyBlocked,fdReady);
   TOverlaySessionEvent = procedure of object;
   TOverlayNetworkClass = class of TOverlayNetwork;
   { Extracted from the Windows main form. One owner thread drives this object:
@@ -18,6 +20,7 @@ type
     FNetworkClass: TOverlayNetworkClass;
     FBeforeLeave, FWithdraw: TOverlaySessionEvent;
     FStopping: Boolean;
+    FLocalOfferReceived,FHasDialed:Boolean;
   public
     Network: TOverlayNetwork;
     Mint: TNetBirdMintTask;
@@ -35,12 +38,17 @@ type
       AConfigPath, AStatePath: string): Boolean;
     function Poll: TOverlayState;
     procedure HoldAddress(const AHost: string; APort: Word; ANow: QWord);
+    function OfferLocalAddress(const Host:string;Port:Word;NowTick:QWord):Boolean;
+    function SelectFallback(UseProxy:Boolean;out Host:string;out Port:Word):TFallbackDecision;
     function NextDialAction(ANow: QWord): TOverlayDialAction;
     function PrepareRelay(out APort: Integer): Boolean;
     function PrepareReceiver(AListenPort: Word; out Payload: UTF8String): Boolean;
     function PrepareProxyPath(ANow:QWord;AWallNow:TDateTime;
       out Description,Failure:string):TProxyPathAction;
+    function PrepareAssistant(ANow:QWord;AWallNow:TDateTime;UseProxy:Boolean;
+      out LocalPort:Integer;out Description,Failure:string):TAssistantPathAction;
     procedure DialStarted;
+    property HasDialed:Boolean read FHasDialed;
     procedure TakeFallback(out AHost: string; out APort: Word);
     { Joins any mint in flight, snapshots diagnostics, stops network, then
       withdraws keys. Errors in one stage must not skip subsequent teardown. }
@@ -95,6 +103,22 @@ begin
   else if not Expected then Result:=odaUnavailable
   else if (DeadlineTick>0) and (ANow>=DeadlineTick) then Result:=odaTimeout;
 end;
+function TOverlaySession.OfferLocalAddress(const Host:string;Port:Word;NowTick:QWord):Boolean;
+begin
+  Result:=False;
+  if FStopping or FHasDialed or FLocalOfferReceived or (Host='') or (Port=0) then Exit;
+  FLocalOfferReceived:=True;
+  if not FallbackHeld then HoldAddress(Host,Port,NowTick)
+  else begin FallbackHost:=Host;FallbackPort:=Port;end;
+  Result:=True;
+end;
+function TOverlaySession.SelectFallback(UseProxy:Boolean;out Host:string;out Port:Word):TFallbackDecision;
+begin
+  Host:='';Port:=0;
+  if UseProxy then Exit(fdProxyBlocked);
+  if FStopping or not FallbackHeld or (FallbackHost='') or (FallbackPort=0) then Exit(fdUnavailable);
+  TakeFallback(Host,Port);Result:=fdReady;
+end;
 function TOverlaySession.PrepareReceiver(AListenPort:Word;out Payload:UTF8String):Boolean;
 begin
   Payload:='';Result:=False;
@@ -145,12 +169,33 @@ begin
   if not Ready or (Pos('probe-ready=true',Network.RelayStats)=0) then Exit;
   PrepareDeadlineTick:=0;Result:=ppaReady;
 end;
+function TOverlaySession.PrepareAssistant(ANow:QWord;AWallNow:TDateTime;
+  UseProxy:Boolean;out LocalPort:Integer;out Description,Failure:string):TAssistantPathAction;
+begin
+  LocalPort:=0;Description:='';Failure:='';Result:=apaWait;
+  case NextDialAction(ANow) of
+    odaWait:Exit;
+    odaUnavailable:Exit(apaUnavailable);
+    odaTimeout:Exit(apaTimeout);
+  end;
+  if UseProxy then case PrepareProxyPath(ANow,AWallNow,Description,Failure) of
+    ppaWait:Exit(apaProxyWait);
+    ppaFailed:Exit(apaProxyFailed);
+  end;
+  if not PrepareRelay(LocalPort) then begin
+    if Assigned(Network) then Failure:=Network.Failure;
+    Exit(apaRelayFailed);
+  end;
+  Result:=apaReady;
+end;
+
 procedure TOverlaySession.DialStarted;
-begin FallbackHeld:=False;DeadlineTick:=0;end;
+begin FHasDialed:=True;FallbackHeld:=False;DeadlineTick:=0;end;
 procedure TOverlaySession.TakeFallback(out AHost:string;out APort:Word);
 begin
+  AHost:='';APort:=0;if not FallbackHeld then Exit;
   AHost:=FallbackHost;APort:=FallbackPort;
-  FallbackHost:='';DialStarted;
+  FallbackHost:='';FallbackPort:=0;DialStarted;
 end;
 procedure TOverlaySession.Stop(out AFailure:string);
 var MintFailure,MintNotice:string;
@@ -166,6 +211,7 @@ begin
   try
     PreparedPort:=0;PrepareDeadlineTick:=0;PrepareReported:='';
     FallbackHeld:=False;FallbackHost:='';FallbackPort:=0;
+    FLocalOfferReceived:=False;FHasDialed:=False;
     PeerAddress:='';PeerPort:=0;DeadlineTick:=0;Expected:=False;
     if Assigned(Mint) then begin
       { Preserve the Windows rule: let the outstanding request finish so

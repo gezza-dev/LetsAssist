@@ -1,0 +1,59 @@
+unit MacSessionIndicator;
+{$mode objfpc}{$H+}
+interface
+uses SysUtils, LetsAssistSessionIndicator, MacScreenCapture;
+type
+  TMacSessionIndicator=class(TSessionIndicator)
+  private
+    FNative:TMacCaptureAccess;
+    FHandle:Pointer;
+    function GetWindowId:Cardinal;
+    function GetVisible:Boolean;
+  public
+    constructor Create(Native:TMacCaptureAccess);
+    destructor Destroy;override;
+    procedure Show(ControlActive:Boolean);override;
+    procedure Hide;override;
+    property WindowId:Cardinal read GetWindowId;
+    property Visible:Boolean read GetVisible;
+  end;
+implementation
+uses LetsAssistStrings;
+type
+  TOpen=function(PaddingX,PaddingY,Margin,Alpha:Cardinal):Pointer;cdecl;
+  TWindow=function(Handle:Pointer):Cardinal;cdecl;
+  TVisible=function(Handle:Pointer):LongInt;cdecl;
+  TShow=function(Handle:Pointer;Text:PChar):LongInt;cdecl;
+  TAction=procedure(Handle:Pointer);cdecl;
+constructor TMacSessionIndicator.Create(Native:TMacCaptureAccess);
+begin
+  inherited Create;FNative:=Native;
+  FHandle:=TOpen(FNative.Symbol('la_indicator_open'))(SESSION_INDICATOR_PADDING_X,
+    SESSION_INDICATOR_PADDING_Y,SESSION_INDICATOR_TOP_MARGIN,SESSION_INDICATOR_ALPHA);
+  if FHandle=nil then raise Exception.Create('Session indicator creation failed');
+end;
+destructor TMacSessionIndicator.Destroy;
+begin
+  if FHandle<>nil then TAction(FNative.Symbol('la_indicator_close'))(FHandle);
+  inherited Destroy;
+end;
+function TMacSessionIndicator.GetWindowId:Cardinal;
+begin
+  Result:=TWindow(FNative.Symbol('la_indicator_window'))(FHandle);
+  { Zero means no exclusion in the capture ABI; never silently pass it for an
+    indicator whose native window was not actually created. }
+  if (Result=0) or (Result>Cardinal(High(LongInt))) then
+    raise Exception.Create('Session indicator creation failed');
+end;
+function TMacSessionIndicator.GetVisible:Boolean;
+begin Result:=TVisible(FNative.Symbol('la_indicator_visible'))(FHandle)<>0;end;
+procedure TMacSessionIndicator.Show(ControlActive:Boolean);
+var Caption:UTF8String;
+begin
+  if ControlActive then Caption:=StrRemoteControlActive else Caption:=StrSessionActive;
+  if TShow(FNative.Symbol('la_indicator_show'))(FHandle,PChar(Caption))<>0 then
+    raise Exception.Create('Session indicator layout is invalid');
+end;
+procedure TMacSessionIndicator.Hide;
+begin TAction(FNative.Symbol('la_indicator_hide'))(FHandle);end;
+end.

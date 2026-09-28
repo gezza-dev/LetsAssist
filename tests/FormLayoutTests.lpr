@@ -7,7 +7,7 @@ uses Interfaces, Classes, SysUtils, Types, Forms, Controls, StdCtrls,
   WindowsNetBirdSettings, GuiLayout, GuiViewerGeometry, RemoteSessionForm, Windows,
   LetsAssistDiagnosticSettings, LetsAssistSettingsStore, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit,
   LetsAssistScreenSharingSettings,LetsAssistNostrRelays,LetsAssistSession, FileTransferChecks, LetsAssistTheme, LetsAssistProxySettings,
-  LetsAssistAdmissionSession, LetsAssistOverlaySession;
+  LetsAssistAdmissionSession, LetsAssistOverlaySession, CaptureMonitorSelectionChecks;
 
 type
   TPasswordValidityFixture=class
@@ -752,6 +752,7 @@ begin
   WriteLn('PASS: production password validation/Cancel and diagnostics bounds.');
 end;
 
+var MonitorFixture:string;MonitorGuid:TGuid;
 begin
   try
     RequireDerivedFormResource := True;
@@ -760,6 +761,9 @@ begin
     TestViewerSizing;
     Run;
     RunFileTransferChecks;
+    CreateGUID(MonitorGuid);MonitorFixture:=IncludeTrailingPathDelimiter(GetTempDir(False))+'LetsAssist-monitor-'+GUIDToString(MonitorGuid);
+    try RunCaptureMonitorSelectionChecks(MonitorFixture);
+    finally DeleteFile(IncludeTrailingPathDelimiter(MonitorFixture)+'settings.json');RemoveDir(MonitorFixture);end;
   except
     on E: Exception do begin WriteLn('FAIL: ', E.Message); Halt(1); end;
   end;

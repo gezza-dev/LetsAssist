@@ -21,7 +21,7 @@ constructor TMacTokenCheck.Create(const LibraryPath:string;const Config:TMacNetB
 begin
   inherited Create(True);FreeOnTerminate:=False;
   try
-    FConfig:=Config;FTransport:=TMacHttpTransport.Create(LibraryPath,False,1048576,10000);
+    FConfig:=Config;FTransport:=TMacHttpTransport.Create(LibraryPath,False,1048576,10000,True);
     Supports(FTransport,IHttpClient,FHTTP);Start;
   except Terminate;Start;raise;end;
 end;

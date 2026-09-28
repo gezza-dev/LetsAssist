@@ -1,0 +1,150 @@
+/* Native equivalent of the Windows no-activate, click-through session badge.
+ * Text and logical padding/opacity are supplied by the shared Pascal code. */
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+#include <stdint.h>
+#include <math.h>
+
+@interface LAIndicatorPanel : NSPanel
+@end
+@implementation LAIndicatorPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+@interface LAIndicatorView : NSView
+@property(copy) NSString *text;
+@property(strong) NSDictionary *attributes;
+@property CGFloat paddingX,paddingY;
+@end
+@implementation LAIndicatorView
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    [NSColor.whiteColor setFill];NSRectFill(self.bounds);
+    [NSColor.blackColor setStroke];NSFrameRectWithWidth(self.bounds,1);
+    [self.text drawInRect:NSInsetRect(self.bounds,self.paddingX,self.paddingY)
+          withAttributes:self.attributes];
+}
+- (BOOL)isAccessibilityElement { return YES; }
+- (NSString *)accessibilityLabel { return self.text; }
+- (NSString *)accessibilityRole { return NSAccessibilityStaticTextRole; }
+@end
+@interface LAIndicator : NSObject
+@property(strong) LAIndicatorPanel *panel;
+@property(strong) LAIndicatorView *view;
+@property CGFloat margin;
+@end
+@implementation LAIndicator
+@end
+static NSRect indicator_frame(NSRect work,NSSize size,CGFloat margin) {
+    return NSMakeRect(NSMinX(work)+floor((work.size.width-size.width)/2),
+                      NSMaxY(work)-margin-size.height,size.width,size.height);
+}
+void *la_indicator_open(uint32_t paddingX,uint32_t paddingY,uint32_t margin,uint32_t alpha) {
+    if(!NSThread.isMainThread || !NSApp)return NULL;
+    @autoreleasepool {
+        LAIndicator *s=[LAIndicator new];s.margin=margin;
+        s.panel=[[LAIndicatorPanel alloc] initWithContentRect:NSMakeRect(0,0,1,1)
+          styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
+          backing:NSBackingStoreBuffered defer:NO];
+        if(!s.panel)return NULL;
+        s.panel.releasedWhenClosed=NO;s.panel.hidesOnDeactivate=NO;s.panel.canHide=NO;
+        s.panel.level=NSFloatingWindowLevel;s.panel.ignoresMouseEvents=YES;
+        s.panel.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|
+          NSWindowCollectionBehaviorFullScreenAuxiliary|NSWindowCollectionBehaviorIgnoresCycle;
+        s.panel.excludedFromWindowsMenu=YES;s.panel.hasShadow=NO;
+        s.panel.backgroundColor=NSColor.whiteColor;s.panel.alphaValue=MIN(alpha,255)/255.;
+        s.panel.animationBehavior=NSWindowAnimationBehaviorNone;
+        /* Explicit SCContentFilter exclusion is used, not sharingType=None. */
+        s.view=[[LAIndicatorView alloc] initWithFrame:NSMakeRect(0,0,1,1)];
+        s.view.paddingX=paddingX;s.view.paddingY=paddingY;
+        NSMutableParagraphStyle *paragraph=[NSMutableParagraphStyle new];
+        paragraph.alignment=NSTextAlignmentCenter;paragraph.lineBreakMode=NSLineBreakByWordWrapping;
+        s.view.attributes=@{NSFontAttributeName:[NSFont systemFontOfSize:12],
+          NSForegroundColorAttributeName:NSColor.blackColor,NSParagraphStyleAttributeName:paragraph};
+        s.panel.contentView=s.view;
+        return (__bridge_retained void *)s;
+    }
+}
+uint32_t la_indicator_window(void *handle) {
+    return handle?(uint32_t)((__bridge LAIndicator *)handle).panel.windowNumber:0;
+}
+int la_indicator_visible(void *handle) {
+    return handle && ((__bridge LAIndicator *)handle).panel.visible;
+}
+int la_indicator_show(void *handle,const char *text) {
+    if(!handle || !NSThread.isMainThread)return -1;
+    @autoreleasepool {
+        LAIndicator *s=(__bridge LAIndicator *)handle;NSScreen *screen=nil;
+        for(NSScreen *candidate in NSScreen.screens)
+            if([candidate.deviceDescription[@"NSScreenNumber"] unsignedIntValue]==CGMainDisplayID())screen=candidate;
+        if(!screen) { [s.panel orderOut:nil];return 0; }
+        NSString *caption=[NSString stringWithUTF8String:text];if(!caption)return -1;
+        NSRect work=screen.visibleFrame;
+        CGFloat maxWidth=work.size.width-2*s.view.paddingX;
+        if(maxWidth<=0)return -1;
+        NSRect measure=[caption boundingRectWithSize:NSMakeSize(maxWidth,CGFLOAT_MAX)
+          options:NSStringDrawingUsesLineFragmentOrigin|NSStringDrawingUsesFontLeading
+          attributes:s.view.attributes];
+        NSSize size=NSMakeSize(MIN(work.size.width,ceil(measure.size.width)+2*s.view.paddingX),
+          ceil(measure.size.height)+2*s.view.paddingY);
+        NSRect frame=indicator_frame(work,size,s.margin);
+        BOOL changed=![s.view.text isEqualToString:caption];
+        if(changed) { s.view.text=caption;s.panel.title=caption; }
+        if(!NSEqualRects(s.panel.frame,frame)) { [s.panel setFrame:frame display:YES];changed=YES; }
+        if(changed)s.view.needsDisplay=YES;
+        if(!s.panel.visible)[s.panel orderFrontRegardless];
+        if(changed)[s.panel displayIfNeeded];
+        return 0;
+    }
+}
+void la_indicator_hide(void *handle) {
+    if(handle && NSThread.isMainThread)[((__bridge LAIndicator *)handle).panel orderOut:nil];
+}
+void la_indicator_close(void *handle) {
+    if(!handle)return;
+    @autoreleasepool {
+        LAIndicator *s=(__bridge_transfer LAIndicator *)handle;
+        [s.panel orderOut:nil];[s.panel close];
+    }
+}
+
+#ifdef LETSASSIST_INDICATOR_TEST
+#include <assert.h>
+#include <stdio.h>
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [NSApp finishLaunching];
+        void *handle=la_indicator_open(12,5,8,230);assert(handle);
+        LAIndicator *s=(__bridge LAIndicator *)handle;
+        NSWindow *key=NSApp.keyWindow,*main=NSApp.mainWindow;
+        uint32_t number=la_indicator_window(handle);assert(number>0 && number<INT32_MAX);
+        assert(!la_indicator_visible(handle));
+        const char *texts[]={"LetsAssist session active","LetsAssist remote control active"};
+        for(unsigned i=0;i<6;i++) {
+            assert(la_indicator_show(handle,texts[i%2])==0);
+            assert(la_indicator_visible(handle) && la_indicator_window(handle)==number);
+            assert(NSApp.keyWindow==key && NSApp.mainWindow==main);
+            assert(!s.panel.canBecomeKeyWindow && !s.panel.canBecomeMainWindow);
+            assert(s.panel.ignoresMouseEvents && !s.panel.hidesOnDeactivate && !s.panel.canHide);
+            assert(fabs(s.panel.alphaValue-230/255.)<0.001);
+            assert(s.view.text.length>0 && !s.panel.hasShadow);
+            assert(s.panel.frame.size.height>s.view.paddingY*2);
+            assert((s.panel.collectionBehavior&NSWindowCollectionBehaviorFullScreenAuxiliary)!=0);
+            la_indicator_hide(handle);assert(!la_indicator_visible(handle));
+        }
+        NSRect work[]={NSMakeRect(0,25,2560,1370),NSMakeRect(-1200,-300,1200,1880),
+          NSMakeRect(1920,-1080,1920,1050)};
+        for(unsigned i=0;i<sizeof(work)/sizeof(work[0]);i++) {
+            NSRect f=indicator_frame(work[i],NSMakeSize(301,28),8);
+            assert(NSContainsRect(work[i],f));
+            assert(NSMaxY(work[i])-NSMaxY(f)==8);
+            assert(fabs(NSMidX(work[i])-NSMidX(f))<=0.5);
+        }
+        la_indicator_close(handle);
+        puts("PASS native session indicator: show/hide, stable window ID, no focus, click-through, opacity, fullscreen spaces, portrait/negative-origin placement");
+    }
+    return 0;
+}
+#endif

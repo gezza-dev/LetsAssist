@@ -35,6 +35,8 @@ target/
 *.pfx
 *.pem
 *.secret
+*.vault
+ed25519.seed
 .env
 .env.*
 settings.json
@@ -42,6 +44,8 @@ Settings.json
 identity-v1.txt
 identity-v2.txt
 netbird-v1.txt
+netbird-config.json
+netbird-state.json
 
 # Editors and operating systems
 .idea/

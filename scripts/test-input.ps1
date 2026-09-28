@@ -76,3 +76,10 @@ if ($LASTEXITCODE -ne 0) {
 if ($LASTEXITCODE -ne 0) {
     throw 'Windows process resource metric tests failed.'
 }
+
+$passwordEntryTestExecutable = Join-Path $projectRoot 'artifacts\bin\PasswordEntryTests.exe'
+if (-not (Test-Path -LiteralPath $passwordEntryTestExecutable -PathType Leaf)) {
+    throw 'PasswordEntryTests executable missing; run build-input.ps1 first.'
+}
+& $passwordEntryTestExecutable
+if ($LASTEXITCODE -ne 0) { throw 'Shared password entry tests failed.' }

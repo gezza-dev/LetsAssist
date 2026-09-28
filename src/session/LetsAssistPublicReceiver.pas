@@ -1,9 +1,9 @@
 unit LetsAssistPublicReceiver;
 {$mode objfpc}{$H+}
 interface
-uses Classes,SysUtils,SyncObjs,LetsAssistCrypto,LetsAssistRendezvousClient,
+uses LetsAssistOverlayPathLog,Classes,SysUtils,SyncObjs,LetsAssistCrypto,LetsAssistRendezvousClient,
   LetsAssistPublicRendezvous,LetsAssistRendezvousRouter,LetsAssistAdmissionSession,
-  LetsAssistAuthenticationThrottle,LetsAssistOverlaySession;
+  LetsAssistAuthenticationThrottle,LetsAssistOverlaySession,LetsAssistReceiverRendezvous;
 type
   TPublicReceiverState=(prsListening,prsPassword,prsCredential,prsJoining,
     prsWaiting,prsActive,prsRefused,prsStopped,prsFailed);
@@ -13,6 +13,10 @@ type
   TPublicReceiverSession=class(TThread)
   private
     FLock:TRTLCriticalSection;
+    FPathLog:TOverlayPathLog;
+    FLogLines,FPath,FRoute:string;
+    FPathTaken:TDateTime;
+    FIdentityLost:Boolean;
     FWake:TEvent;
     FCrypto:TOpaqueCryptoLibrary;
     FSigner:IRendezvousSigner;
@@ -20,13 +24,15 @@ type
     FPrimary,FBackup:TPublicTransportFactory;
     FRouter:TRendezvousRouter;
     FAdmission:TAdmissionSession;
+    FCycle:TReceiverRendezvous;
     FOverlay:TOverlaySession;
-    FID,FLocalAddress,FName,FPassword,FRelays,FLibrary,FStatePath,FBinding,FDetail:string;
+    FID,FLocalAddress,FName,FPassword,FRelays,FLibrary,FStatePath,FDetail:string;
     FState:TPublicReceiverState;
     FPort:Word;
-    FBusy,FUnderway,FReachable,FAuthenticationStarted:Boolean;
-    FDeadline:QWord;
+    FBusy,FUnderway,FReachable:Boolean;
     FProbeTimeout,FIdleTimeout:Cardinal;
+    procedure QueueLog(const Detail:string);
+    procedure BeforeOverlayStop;
     procedure SetState(Value:TPublicReceiverState;const Detail:string);
     procedure HandleEvent(const E:TRendezvousEvent);
   protected
@@ -47,10 +53,13 @@ type
     function Busy:Boolean;
     function RendezvousReady:Boolean;
     function Snapshot(out Detail:string):TPublicReceiverState;
+    function TakeLog:string;
+    procedure MonitorStatus(out NetBird,Rendezvous:string);
+    property IdentityLost:Boolean read FIdentityLost;
   end;
 implementation
 uses LetsAssistRendezvousFactory,LetsAssistRendezvousPresence,LetsAssistAdmission,
-  LetsAssistNetworkCredential,LetsAssistPublicRendezvousCodec,LetsAssistOverlayNetwork;
+  LetsAssistNetworkCredential,LetsAssistPublicRendezvousCodec,LetsAssistOverlayNetwork,LetsAssistSessionTelemetry;
 procedure Forget(var S:string);
 begin UniqueString(S);if S<>'' then FillChar(S[1],Length(S),0);S:='';end;
 constructor TPublicReceiverSession.Create(Crypto:TOpaqueCryptoLibrary;
@@ -70,14 +79,37 @@ begin
     FPort:=ListenPort;FPrimary:=Primary;FBackup:=Backup;FProbeTimeout:=ProbeTimeout;
     FIdleTimeout:=IdleTimeout;
     FAdmission:=TAdmissionSession.Create;
-    FOverlay:=TOverlaySession.Create(nil,nil,NetworkClass);
+    FCycle:=TReceiverRendezvous.Create(FAdmission,FThrottle,FIdleTimeout);
+    FOverlay:=TOverlaySession.Create(nil,@BeforeOverlayStop,NetworkClass);
+    FPathLog:=TOverlayPathLog.Create(@QueueLog);
     FState:=prsListening;Start;
   except Terminate;Start;raise;end;
 end;
 destructor TPublicReceiverSession.Destroy;
 begin
-  Cancel;WaitFor;FOverlay.Free;FAdmission.Free;FWake.Free;
+  Cancel;WaitFor;FOverlay.Free;FPathLog.Free;FCycle.Free;FAdmission.Free;FWake.Free;
   Forget(FPassword);DoneCriticalSection(FLock);inherited Destroy;
+end;
+procedure TPublicReceiverSession.QueueLog(const Detail:string);
+begin
+  EnterCriticalSection(FLock);
+  try if Length(FLogLines)<65536 then FLogLines:=FLogLines+Detail+LineEnding;
+  finally LeaveCriticalSection(FLock);end;
+end;
+function TPublicReceiverSession.TakeLog:string;
+begin EnterCriticalSection(FLock);try Result:=FLogLines;FLogLines:='';finally LeaveCriticalSection(FLock);end;end;
+procedure TPublicReceiverSession.BeforeOverlayStop;
+begin if Assigned(FPathLog) then FPathLog.Finish(FOverlay.Network);end;
+procedure TPublicReceiverSession.MonitorStatus(out NetBird,Rendezvous:string);
+begin
+  EnterCriticalSection(FLock);
+  try
+    Rendezvous:=VideoQualityRendezvousLabel(FRoute);NetBird:='Not used';
+    if FPath<>'' then begin
+      NetBird:='Unknown';
+      if (FPathTaken<>0) and ((Now-FPathTaken)*86400<=10) then NetBird:=FPath;
+    end;
+  finally LeaveCriticalSection(FLock);end;
 end;
 procedure TPublicReceiverSession.Cancel;
 begin
@@ -125,69 +157,49 @@ end;
 procedure TPublicReceiverSession.HandleEvent(const E:TRendezvousEvent);
 var Reply:UTF8String;Step:TAdmissionStep;Credential:TNetworkCredential;
 begin
-  { Called under the command lock. Starting admission and suspending an idle
-    receiver for an outgoing connection/settings change are mutually exclusive. }
+  { The command lock serializes an incoming attempt with idle suspension. }
   if Terminated or FUnderway then Exit;
   case E.Kind of
     rekSessionRequest:
-      begin
-        if FBusy and ((FState<>prsPassword) or FAuthenticationStarted or
-          (E.Binding=FBinding)) then Exit;
-        { Router may switch from an unanswered Nostr offer to ntfy. Until an
-          authentication request arrives, start a fresh exchange on that route. }
-        FAuthenticationStarted:=False;
-        if not FThrottle.CanAttempt(GetTickCount64) then Exit;
-        FBinding:=E.Binding;
-        if FBinding='' then Exit;
-        if not FAdmission.OpenReceiver(FCrypto,UTF8String(FName),FBinding,FPassword,Reply) then Exit;
-        FBusy:=True;FDeadline:=0;
-        FRouter.SendEnvelope(Reply);
+      if FCycle.Open(FCrypto,UTF8String(FName),E.Binding,FPassword,
+        GetTickCount64,Reply)=rrOpened then begin
+        FBusy:=FCycle.Busy;FRouter.SendEnvelope(Reply);
         SetState(prsPassword,'Receiver admission opened');
       end;
     rekEnvelope:
       begin
-        if not FBusy or (E.Binding<>FBinding) then Exit;
-        if IsAdmissionEnvelope(E.Payload) and Assigned(FAdmission.Exchange) then begin
-          FAuthenticationStarted:=True;
-          Step:=FAdmission.Accept(E.Payload,E.Binding,Reply);
+        if IsAdmissionEnvelope(E.Payload) then begin
+          if not FCycle.Accept(E.Payload,E.Binding,GetTickCount64,Step,Reply) then Exit;
           if Reply<>'' then FRouter.SendEnvelope(Reply);
           case Step of
             adsGranted:begin
-              FThrottle.RecordSuccess;FAdmission.ReleaseExchange;
-              { Windows holds this authenticated LAN offer while provisioning
-                NetBird. It is also the signal that starts its overlay wait. }
-              if FLocalAddress<>'' then FRouter.SendEnvelope(SealPublicPayload(
-                FCrypto,FAdmission.SessionKey,UTF8String('address '+FLocalAddress+
-                ' '+IntToStr(FPort))));
-              FDeadline:=GetTickCount64+FIdleTimeout;
+              if FCycle.LocalOffer(FCrypto,FLocalAddress,FPort,Reply) then FRouter.SendEnvelope(Reply);
+              FAdmission.ReleaseExchange;
               SetState(prsCredential,'Receiver password verified; awaiting sealed network credential');
             end;
             adsRefused,adsFailed:begin
-              FThrottle.RecordFailure(GetTickCount64);FAdmission.Reset;
-              { Give the router time to send its final refusal before retirement. }
-              FDeadline:=GetTickCount64+1000;
+              FAdmission.ReleaseExchange;
               SetState(prsRefused,'Receiver admission refused');
             end;
           end;
-        end else if IsNetworkCredentialEnvelope(E.Payload) and
-          (FState=prsCredential) and (Length(FAdmission.SessionKey)>0) then begin
+        end else begin
           Credential:=Default(TNetworkCredential);
           try
-            try Credential:=OpenNetworkCredential(FCrypto,FAdmission.SessionKey,FID,E.Payload);
-            except on ENetworkCredential do Exit;end;
+            if not FCycle.TakeCredential(FCrypto,FID,E.Payload,E.Binding,
+              GetTickCount64,Credential) then Exit;
             if not FOverlay.BeginJoin(FLibrary,'LetsAssist-'+FID,Credential.SetupKey,
               Credential.ManagementUrl,'',FStatePath) then
               raise Exception.Create('Receiver private network could not start');
-            FDeadline:=GetTickCount64+FIdleTimeout;
             SetState(prsJoining,'Receiver joining the private network');
           finally Forget(Credential.SetupKey);end;
         end;
       end;
+    rekError:if Pos('not this identity',string(E.Payload))>0 then begin
+      FIdentityLost:=True;Terminate;
+    end;
     rekPeerGone,rekClosed:
-      { Once credentials were received, QUIC may already be in flight. The
-        assistant detaches public signalling after authentication on QUIC. }
-      if FState in [prsPassword,prsCredential,prsRefused] then begin
-        FAdmission.Reset;FBusy:=False;FDeadline:=0;FBinding:='';
+      if FCycle.PeerGone then begin
+        FBusy:=FCycle.Busy;
         SetState(prsListening,'Receiver waiting for a support technician');
       end;
   end;
@@ -198,14 +210,16 @@ procedure TPublicReceiverSession.CleanupState;
 begin end;
 procedure TPublicReceiverSession.Execute;
 var E:TRendezvousEvent;Why,StopFailure:string;Payload:UTF8String;I:Integer;
-    Underway,Reachable:Boolean;
+    Underway,Reachable:Boolean;Paths:string;Taken:TDateTime;
 begin
   try
     try
       if Terminated then Exit;
       PrepareState;
+      if GetEnvironmentVariable('LETSASSIST_RENDEZVOUS_NOSTR_DISABLED')='1' then
+        QueueLog('Diagnostic override: Nostr disabled for this process; using ntfy');
       FRouter:=CreatePublicRendezvous(FCrypto,FSigner,'public://rendezvous',FID,
-        rrReceiver,FPrimary,FBackup,FRelays,nil,FProbeTimeout);
+        rrReceiver,FPrimary,FBackup,FRelays,nil,FProbeTimeout,GetEnvironmentVariable('LETSASSIST_RENDEZVOUS_NOSTR_DISABLED')='1');
       while not Terminated do begin
         EnterCriticalSection(FLock);
         try
@@ -214,42 +228,49 @@ begin
             if not FRouter.NextEvent(E) then Break;
             HandleEvent(E);
           end;
+          FRoute:=FRouter.RouteDescription;
           FReachable:=FRouter.State(Why)=rpsAttached;
           Reachable:=FReachable;
         finally LeaveCriticalSection(FLock);end;
         if Underway then begin
-          FDeadline:=0;
+          FCycle.MarkUnderway;FPathLog.Sample(FOverlay.Network);
           SetState(prsActive,'Receiver transport session underway');
         end else begin
           if FOverlay.Poll=ovsFailed then
             raise Exception.Create('Receiver private network join failed: '+FOverlay.Network.Failure);
           if (FState=prsJoining) and (FOverlay.Network.State=ovsJoined) then begin
-            if FRouter.AdmissionBinding<>FBinding then
-              raise Exception.Create('Receiver rendezvous attempt changed before the overlay offer');
-            if not FOverlay.PrepareReceiver(FPort,Payload) then
+            if not FCycle.OfferOverlay(FCrypto,FOverlay,FRouter.AdmissionBinding,
+              FPort,GetTickCount64,Payload) then
               raise Exception.Create('Receiver private-network relay could not start');
-            FRouter.SendEnvelope(SealPublicPayload(FCrypto,FAdmission.SessionKey,Payload));
-            FDeadline:=GetTickCount64+FIdleTimeout;
+            FRouter.SendEnvelope(Payload);
             SetState(prsWaiting,'Receiver private-network relay ready; waiting for QUIC');
           end;
-          if OverlayHasBeenIdleTooLong(FDeadline,GetTickCount64,False) then begin
+          if FCycle.Expired(GetTickCount64) then begin
             if FState<>prsRefused then SetState(prsFailed,'No support technician connected before the deadline');
             Break;
           end;
           if Reachable and (FState=prsListening) then
             SetState(prsListening,'Receiver public rendezvous reachable ('+FRouter.RouteDescription+')');
         end;
+        if Assigned(FOverlay.Network) then begin
+          Paths:=FOverlay.Network.PeerPaths(Taken);
+          EnterCriticalSection(FLock);
+          try FPath:=OverlayPeerConnectionLabel(Paths,'');FPathTaken:=Taken;
+          finally LeaveCriticalSection(FLock);end;
+        end;
         FWake.WaitFor(20);
       end;
     except on Ex:Exception do SetState(prsFailed,Ex.Message);end;
   finally
-    if Assigned(FRouter) then begin FRouter.Cancel;FRouter.WaitFor;FreeAndNil(FRouter);end;
+    try
+      if Assigned(FRouter) then begin FRouter.Cancel;FRouter.WaitFor;FreeAndNil(FRouter);end;
+    except on Ex:Exception do begin QueueLog(Ex.Message);SetState(prsFailed,Ex.Message);end;end;
     if Assigned(FOverlay) then begin
       FOverlay.Stop(StopFailure);
       if StopFailure<>'' then SetState(prsFailed,StopFailure);
     end;
-    if Assigned(FAdmission) then FAdmission.Reset;
-    CleanupState;
+    if Assigned(FCycle) then FCycle.Reset;
+    try CleanupState;except on Ex:Exception do begin QueueLog(Ex.Message);SetState(prsFailed,Ex.Message);end;end;
     Forget(FPassword);
     EnterCriticalSection(FLock);
     try FReachable:=False;if FState<>prsFailed then FState:=prsStopped;

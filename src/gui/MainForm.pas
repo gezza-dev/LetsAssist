@@ -10,6 +10,7 @@ unit MainForm;
 interface
 
 uses
+  GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry,WindowsInternetSession,
   Classes,
   Windows,
   WindowsElevation,
@@ -24,7 +25,7 @@ uses
   IntfGraphics,
   LMessages,
   LCLType,
-  LetsAssistAdmission, LetsAssistAdmissionSession,
+  LetsAssistAdmission, LetsAssistAdmissionSession, LetsAssistReceiverRendezvous,
   LetsAssistStrings,
   LetsAssistAuthenticationThrottle,
   LetsAssistHttpIntf,
@@ -32,14 +33,14 @@ uses
   LetsAssistNetBirdTasks,
   LetsAssistNetworkCredential,
   LetsAssistOverlayNetwork,
-  LetsAssistOverlaySession,
+  LetsAssistOverlaySession, LetsAssistSessionLifecycle, LetsAssistInternetBootstrap, LetsAssistOverlayEndpoint,
   WindowsNetBirdSettings,
   LetsAssistCaptureIntf,
   LetsAssistCaptureActivity,
   LetsAssistTransportPressure,
   LetsAssistTransportQueueEstimate,
   LetsAssistCaptureWorker,
-  LetsAssistClipboardSecurity,
+  LetsAssistSessionClipboard, LetsAssistSessionVideoQuality, LetsAssistSessionWallpaper, LetsAssistVideoReceiverControl, LetsAssistSessionTelemetry,
   LetsAssistCredentialIntf,
   LetsAssistCrypto,
   LetsAssistCursorProtocol,
@@ -51,8 +52,8 @@ uses
   LetsAssistRemoteInputCoordinates,
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
-  LetsAssistLogArchive,
-  LetsAssistDisplayPreference,
+  LetsAssistSessionDiagnostics,
+  LetsAssistDisplayPreference, GuiCaptureMonitorSelection,
   LetsAssistLogMerge,
   LetsAssistLogPaths,
   LetsAssistLogShare,
@@ -69,7 +70,7 @@ uses
   LetsAssistRecentTargets,
   LetsAssistVersion,
   LetsAssistListeningPort,
-  LetsAssistDiagnosticSettings,
+  GuiDiagnosticSharing,
   LetsAssistSettingsStore, LetsAssistProxySettings, LetsAssistProxy,
   WindowsFaultReport,
   WindowsLocalAddress, WindowsNetworkAvailability,
@@ -92,7 +93,7 @@ uses
   WindowsD3D11FrameScaler,
   LetsAssistVideoProtocol,
   LetsAssistVideoRecovery,
-  LetsAssistVideoSenderPressure,
+  LetsAssistVideoSenderPressure, LetsAssistVideoSenderAdaptation,
   LetsAssistStaticVideoRecovery,
   LetsAssistVideoSessionPipeline,
   LetsAssistScreenSender,
@@ -256,8 +257,6 @@ type
     SendDiagnosticLogsCheck: TCheckBox;
     SendDiagnosticLogsLabel: TLabel;
     DiagnosticSharingNote: TLabel;
-    procedure DiagnosticSharingChanged(Sender: TObject);
-    procedure DiagnosticSharingLabelClicked(Sender: TObject);
   published
     HomePanel: TPanel;
     ColumnDivider: TShape;
@@ -275,10 +274,13 @@ type
     ConnectButton: TButton;
 
     procedure GuiShown(Sender: TObject);
+    procedure ApplyVideoProfile(Profile:TVideoQualityProfile);
+    function SendVideoQuality(const Message:UTF8String):Boolean;
     procedure VideoQualityClicked(Sender: TObject);
     procedure VideoQualityMessageReceived(const AMessage: UTF8String);
     procedure ApplyVideoQualityMessage(const AMessage: string);
     procedure WallpaperClicked(Sender: TObject);
+    function SendWallpaperCommand(const Message:UTF8String):Boolean;
     procedure WallpaperMessageReceived(const AMessage: UTF8String);
     procedure ApplyWallpaperMessage(const AMessage: string);
     procedure RestoreWallpaper;
@@ -321,14 +323,12 @@ type
   {$ELSE}
   private
   {$ENDIF}
-    FVideoQualityProfile, FRequestedVideoQuality: TVideoQualityProfile;
-    FVideoQualityPending: QWord;
+    FVideoQuality:TSessionVideoQuality;
     FPendingVideoQualityMessages: LongInt;
     FFontSmoothing: TFontSmoothingGuard;
     FFontRestoreRetry: QWord;
-    FWallpaper: TDesktopWallpaperGuard;
-    FWallpaperPending: QWord;
-    FWallpaperRestoreRetry: QWord;
+    FWallpaper: TSessionWallpaperReceiver;
+    FWallpaperRequest: TSessionWallpaperRequest;
     FPendingWallpaperMessages: LongInt;
     FCapture: IScreenCapture;
     FListeningPort: Word;
@@ -344,9 +344,7 @@ type
     FLastLocalCursorState: TRemoteCursorState;
     FLocalCursorInitialized: Boolean;
     FLocalCursorPresentationLogged: Boolean;
-    FPasswordClipboardClearTick: QWord;
-    FPasswordClipboardSequence: Cardinal;
-    FPasswordClipboardText: UnicodeString;
+    FClipboard:TSessionClipboard;
     FProcessResourceSnapshot: TProcessResourceSnapshot;
     FProcessResourceSnapshotValid: Boolean;
     FCrypto: TOpaqueCryptoLibrary;
@@ -355,7 +353,6 @@ type
     FRemoteFrameFanout: TDecodedVideoFrameFanout;
     FRemoteAcceleratedPresentationLogged: Boolean;
     FRemotePresenterResizeCountLogged: QWord;
-    FRemotePresenterFeedbackDeferralPending: Boolean;
     FRemotePresenterTargetRebindsLogged: QWord;
     FRemotePresentationFailureLogged: Boolean;
     FRemoteFirstFrameLogged: Boolean;
@@ -369,13 +366,8 @@ type
       Every log call goes through this; the file underneath still gets
       everything first. }
     FLogShare: TLetsAssistLogShare;
-    FLogArchive: TLogArchive;
-    FSessionLogsShared: Boolean;
-    FArchiveInbox: TStringList;
-    FArchiveDeadline: QWord;
-    FArchiveDrainStarted, FArchiveLastProgress: QWord;
-    FArchiveDeliveredBytes: Int64;
-    FArchiveTick: QWord;
+    FLogArchive: TSessionDiagnostics;
+    FDiagnosticControls:TDiagnosticSharingControls;
     FCloseAfterArchive: Boolean;
     { When the next batch may go. A session's log must never be the thing
       competing with the screen for a slow uplink. }
@@ -409,8 +401,6 @@ type
     FShellStatusLabel: TLabel;
     FRemoteCursorAvailable: Boolean;
     FRemoteCursorState: TRemoteCursorState;
-    FRemoteVideoFeedback: TVideoReceiverFeedback;
-    FRemoteVideoFeedbackAvailable: Boolean;
     FRemoteCursorOverlay: TWindowsRemoteCursorOverlay;
     FRemoteFrameSink: IDecodedVideoFrameSink;
     FRemotePresenterSink: IDecodedVideoFrameSink;
@@ -418,87 +408,32 @@ type
     FRemoteSessionForm: TRemoteSessionForm;
     FSession: TSessionController;
     FAutomaticFlow: TAutomaticSessionFlow;
+    FLifecycle:TSessionLifecycle;
     FSessionRole: TUiSessionRole;
     FSessionState: TSessionState;
-    FMonitorRegions: TCaptureRegionArray;
+    FMonitorSelection:TCaptureMonitorSelection;
     { Which side of Shift, Control and Alt is currently held, resolved when
       the key went down. Zero when nothing is held. }
     FHeldModifierSide: array[0..2] of Word;
     { True while the capture is being pointed at a screen. Rebuilding the list
       sets the selected index, which is indistinguishable from a person
       choosing, and without this the two would call each other. }
-    FConfiguringMonitor: Boolean;
     FSelectedCaptureRegion: TCaptureRegion;
     FAutomaticListening: Boolean;
     FIdentityStorePath: string;
-    FAdmissionSession: TAdmissionSession;
-    FDrainingRendezvous: Boolean;
-    FFileEpoch: LongInt;
-    FPendingFileMessages: LongInt;
-    { When to give up on an identity that is not answering, and what was
-      dialled, so the operator can be told which. }
-    FDialTarget: string;
-    { The last thing the rendezvous connection said about itself, so a change
-      is logged once instead of every tick. }
-    FPresenceStateLogged: TRendezvousPresenceState;
-    FPresenceFailureLogged: string;
-    { What the current rendezvous connection is attached as, so that going
-      back to being reachable can tell it already is. }
-    FPresenceRole: TRendezvousRole;
-    FPresenceIdentity: string;
-    { What the session last said about itself, and how long a passing message
-      is allowed to cover it up for. }
-    FSessionShellStatus: string;
-    FShellStatusHoldTick: QWord;
-    FAdmissionThrottle: TAuthenticationThrottle;
-    { What the operator typed for the admission. The session over QUIC asks
-      for the same password a moment later, and asking a person twice for the
-      secret they have just been read over the telephone is how a working
-      connection comes to look broken. }
-    FAdmittedPassword: string;
-    { The key the admission left behind, held from the moment the password
-      is proved until the session ends. It is what the network credential is
-      sealed under on one side and opened with on the other. }
-    { What the technician sent, on the assisted side. Held here until the
-      network is started from it; until then it is a credential and nothing
-      more. }
-    FReceivedNetworkCredential: TNetworkCredential;
-    { Shared owner of the pending keys, network and assistant dial wait.
-      Its Network is nil whenever no private network is in use. }
-    FOverlaySession: TOverlaySession;
-    FSessionUsesOverlay: Boolean;
-    FProxyApplyPending,FProxyApplyFailed,FProxyStatusWatch:Boolean;
-    { When to stop holding a private network open for a session that has not
-      come. Zero whenever there is nothing to wait for. }
-    FOverlayIdleDeadlineTick: QWord;
-    { The last path report that was written to the log, so that the same one
-      is not written twice. Empty until the first has been written, which is
-      also how the closing line knows whether anything was ever established. }
-    FOverlayPathReported: string;
-    { The last report in which every peer had settled on a path, and the time
-      of day it was taken.
-
-      Kept because the closing question is asked too late to answer it live.
-      Tearing the transport down takes several seconds, by which time the
-      assisted machine's ephemeral peer has usually left the account, and
-      NetBird then describes it as `Connecting` with its counters at zero -
-      a session that looks as though it carried nothing. This is what the
-      session actually ran over. }
-    FOverlayPathSettled: string;
-    FOverlayPathSettledAt: string;
-    { When to stop waiting for the path to settle. Zero while there is no
-      session to wait on. }
-    FOverlayPathSettleDeadlineTick: QWord;
-    { One HTTP client for everything that talks to NetBird's API, so the
-      certificate store and the discovered proxy are settled once. }
+    FInternetControl:TInternetController;
+    FPasswordEntry:TPasswordEntry;
+    FAdmissionThrottle:TAuthenticationThrottle;
+    FFileEpoch,FPendingFileMessages:LongInt;
+    FSessionShellStatus:string;
+    FShellStatusHoldTick:QWord;
+    { Native HTTP client for the explicit Settings token check. Internet
+      sessions own independent clients in their shared workers. }
     FNetBirdHttp: IHttpClient;
     FNetBirdCheck: TNetBirdCheckTask;
     FLocalName: UTF8String;
     FRendezvousIdentityTask: TRendezvousIdentityTask;
-    FRendezvousPresence: TRendezvousRouter;
-    FPublicRendezvous:Boolean;
     FSessionRendezvous:string;
-    FRouteLogged:string;
     FRetiringThreads: TRetiringThreads;
     FBackgroundClosing: Boolean;
     FElevated: Boolean;
@@ -514,16 +449,12 @@ type
     FTransport: TMsQuicTransportWindows;
     FVideoCaptureSink: ICaptureFrameSink;
     FVideoCaptureWorker: TCaptureWorker;
-    FLastCaptureActivity: TCaptureActivityStatistics;
     FVideoBackpressureSink: TBackpressureVideoFrameSink;
     FVideoBitrateController: TVideoBitrateAdaptationController;
-    FVideoLastBackpressureDropped: QWord;
-    FVideoLastEncoderFramesReplaced: QWord;
-    FVideoHealthySamples: Cardinal;
+    FVideoAdaptation:TVideoSenderAdaptationState;
     FVideoChangeSink: TDesktopChangeVideoFrameSink;
     FVideoConfigurationSink: IVideoEncoderConfigurationSink;
     FVideoAsyncDecoder: TAsyncVideoDecoder;
-    FVideoAsyncDecoderKeyFrameRequests: QWord;
     FVideoDecoderNameLogged: string;
     FVideoBackendPolicy: TVideoBackendPolicy;
     FVideoDecoder: IVideoDecoder;
@@ -545,27 +476,16 @@ type
     FVideoNoOutputFallbackRequestTick: QWord;
     FVideoNoOutputFallbackRequested: Boolean;
     FVideoReceivePipeline: TSessionVideoReceivePipeline;
-    FVideoRecoveryController: TVideoRecoveryController;
+    FVideoReceiverControl: TSessionVideoReceiverControl;
     FVideoResolutionController: TVideoResolutionAdaptationController;
-    FVideoRateSnapshot: TVideoRateSnapshot;
-    FVideoRateSnapshotValid: Boolean;
-    FVideoFlowRateSnapshot: TVideoRateSnapshot;
-    FVideoFlowRateSnapshotValid: Boolean;
-    FVideoFlowTransportSnapshot: TVideoTransportSendStatistics;
-    FVideoFlowTransportSnapshotValid: Boolean;
     FVideoLastPresenterFramesPresented: QWord;
     FVideoLastPresenterFramesQueued: QWord;
-    FVideoLastRemoteStaleFrames: QWord;
     FVideoLastUiTimerTick: QWord;
     FVideoMaximumUiTimerGapMilliseconds: QWord;
     FVideoStartTick: QWord;
     FNextVideoTelemetryTick: QWord;
-    FNextVideoFeedbackTick: QWord;
     FNextVideoSenderActivityTick: QWord;
-    FVideoFeedbackRateSnapshot: TVideoRateSnapshot;
-    FVideoFeedbackRateSnapshotValid: Boolean;
     FVideoLastCpuPercentTenths: Word;
-    FVideoLastReceiverCongestionLevel: TVideoCongestionLevel;
     { Which rule last said the machine being helped is under pressure, and how
       often each of them has said it this session.
 
@@ -586,23 +506,16 @@ type
       goes out when it changes rather than every five seconds repeating
       itself. }
     FVideoReasonTallyLogged: string;
-    FVideoLastSenderCongestionLevel: TVideoCongestionLevel;
-    FVideoLastPressureFramesEncoded: QWord;
-    FVideoBitratePressureState: TSenderBitratePressureState;
-    FVideoStaticRecoveryState: TStaticVideoRecoveryState;
-    FRemoteVideoFeedbackReceivedTick: QWord;
     FNextVideoFlowTelemetryTick: QWord;
     FVideoSubmissionLogged: Boolean;
     FVideoWireSink: IVideoWireSink;
     function SelectedVideoProfileConfiguration: TVideoProfileConfiguration;
-    function SelectedMonitorRegion: TCaptureRegion;
-    function AttachedDisplayRegions: TCaptureRegionArray;
+    function EnumerateCaptureDisplays:TCaptureDisplayList;
+    procedure ApplyCaptureDisplay(const Display:TCaptureDisplayInfo);
+    function CaptureIsActive:Boolean;
     procedure ConfigureSelectedMonitor;
     procedure MonitorSelectionChanged(Sender: TObject);
     procedure PopulateMonitorList;
-    { Where the chosen screen is remembered, and the two halves of doing so. }
-    function DisplayPreferencePath: string;
-    procedure RememberChosenDisplay;
     procedure SelectRememberedDisplay;
     procedure ClearCopiedPassword(AOnlyIfExpired: Boolean);
     procedure DrainUiEvents;
@@ -615,7 +528,7 @@ type
     procedure RecordSecurityEvent(AEvent: TSecurityAuditEvent);
     procedure RemoteSessionInputCaptureLost(Sender: TObject);
     procedure ResetProcessResourceTelemetry;
-    procedure SendVideoReceiverFeedbackSample(ANowTick: QWord);
+    function ReceiverPresentationFeedback:TVideoPresentationFeedback;
     procedure SendPointerButton(AButton: TMouseButton;
       AAction: TRemoteInputAction);
     procedure SendPing;
@@ -627,6 +540,19 @@ type
     procedure PollLanIdentity;
     procedure BeginPublicIdDial(const Target:string);
     procedure ConnectClicked(ASender: TObject);
+    function ConnectionAvailability:TConnectionAvailability;
+    function ConnectionAction(AAction:TConnectionStartAction;const Plan:TConnectionPlan):Boolean;
+    procedure PollInternet;
+    procedure ResumePublicReceiver;
+    procedure InternetLog(const AText:string);
+    procedure InternetStatus(const AText:string;Hold:Boolean);
+    procedure InternetConnect(const Host:string;Port:Word;Overlay:Boolean);
+    procedure InternetEnded(Dialed:Boolean);
+    procedure InternetIdentityLost;
+    procedure RetryTarget(const Target:string);
+    procedure SubmitPassword(const Value:string);
+    procedure CancelPassword;
+    function SessionResources:TSessionResources;
     procedure CopyBothClicked(ASender: TObject);
     procedure UpdateConnectionLeds;
     procedure ThemeChanged(Sender: TObject);
@@ -640,48 +566,44 @@ type
     procedure MaintainAutomaticListening;
     { Asks the rendezvous for the nine-digit identity, without waiting for it. }
     procedure StartRendezvousIdentity(const ASigningSecret: TBytes);
-    procedure AbandonAdmission(const AReason: string);
-    procedure HandleAdmissionEnvelope(const AEnvelope: UTF8String;
-      const ABinding: string);
-    procedure OpenAdmission;
-    procedure OfferLocalAddress;
-    procedure SendNetworkCredential;
-    procedure ReceiveNetworkCredential(const AEnvelope: UTF8String);
-    procedure ForgetNetworkCredential;
+
+
+
+
+
+
+
     { Joining the private network, and the waiting that follows. }
-    function BeginOverlayJoin(const ASetupKey, AManagementUrl: string;
-      APersistent: Boolean): Boolean;
-    procedure MaintainOverlay;
-    procedure OfferOverlayAddress;
-    procedure ReceiveOverlayOffer(const AEnvelope: UTF8String);
-    procedure DialThroughOverlay;
+
+
+
+
+
     function QualityMonitorNetBird: string;
     function QualityMonitorProxy:string;
-    function ProxyOverlayPrepared: Boolean;
-    procedure AbortOverlayPreparation(const AReason: string);
-    procedure DialTheLocalAddress(const AReason: string);
-    procedure HoldLocalAddress(const AHost: string; APort: Word);
-    procedure LeaveOverlay;
-    procedure ReportOverlayBeforeLeave;
-    procedure GiveUpOnUnusedOverlay;
-    procedure LogOverlayPath(const AWhen, APaths: string);
-    procedure SampleOverlayPath;
-    procedure ReportOverlayPathAtEnd;
+
+
+
+
+
+
+
+
+
     { Minting a session's keys from the personal access token, and taking them
       back out of the account afterwards. }
     function NetBirdHttp: IHttpClient;
-    function BeginMintingSessionKeys(const AManagementUrl,
-      AToken: string): Boolean;
-    procedure CollectMintedKeys;
-    procedure SendMintedCredential;
-    procedure DisposeOfSessionCredentials;
+
+
+
+
     procedure VerifyTokenRequested(ASender: TObject);
     procedure CollectTokenVerification;
     procedure HoldShellStatus(const AText: string);
     procedure RestoreMainWindow;
     procedure ReturnToBeingReachable;
     procedure ReportRendezvousPresence;
-    procedure GiveUpOnUnansweredDial;
+
     procedure RestoreShellStatus;
     procedure CollectRendezvousIdentity;
     { Being reachable by identity, and reaching a machine by one. }
@@ -694,7 +616,7 @@ type
     procedure ProxySaved(Sender:TObject);
     procedure ApplyPendingProxy;
     procedure LogProxyConfiguration;
-    procedure DrainRendezvousPresence;
+
     procedure UpdateShellStatus(const AText: string);
     function PasswordPromptStillValid:Boolean;
     procedure PromptForTemporaryPassword;
@@ -704,9 +626,13 @@ type
     procedure UpdateRemoteControlCursorOverlay;
     procedure UpdateSessionIndicator;
     procedure StartVideoReceive;
+    function SenderVideoParts:TVideoSenderParts;
     procedure StartVideoSend;
     function SessionVideoCodec: TVideoCodec;
     procedure StopVideoSession(AGraceful: Boolean);
+    procedure LifecycleAction(AAction:TSessionLifecycleAction;const T:TSessionTransition);
+    procedure LifecycleFailure(const Detail:string);
+    procedure LifecycleStartFailure(const Detail:string);
     procedure UpdateButtons;
   protected
     procedure DoAutoAdjustLayout(const AMode: TLayoutAdjustmentPolicy;
@@ -720,6 +646,7 @@ type
       const ADetail: string);
     procedure SessionClipboardTextReceived(const AText: UTF8String);
     procedure SessionLogLinesReceived(const ALines: UTF8String);
+    procedure StopDesktopForDiagnostics;
     procedure TickLogArchive;
     procedure ArchiveCloseQuery(Sender: TObject; var CanClose: Boolean);
     procedure CloseAfterArchive(Data: PtrInt);
@@ -764,8 +691,6 @@ const
     somehow produced more than this has a problem the merged file will not
     help with. }
   PEER_LINE_LIMIT = 50000;
-  PASSWORD_CLIPBOARD_LIFETIME_MS = 60 * 1000;
-  PASSWORD_CLIPBOARD_RETRY_MS = 5 * 1000;
 
   { Bootstrap watermarks only. They are replaced by the latency-derived budget
     (VideoQueueBudgetForBitrate) as soon as the profile bitrate is known, and
@@ -775,15 +700,9 @@ const
   REMOTE_VIDEO_CONGESTION_ELEVATED_BYTES = 384 * 1024;
   REMOTE_VIDEO_CONGESTION_SEVERE_BYTES = 768 * 1024;
   REMOTE_VIDEO_MAXIMUM_UNCHANGED_SILENCE_MS = 0;
-  VIDEO_TELEMETRY_INTERVAL_MS = 5000;
-  VIDEO_FLOW_TELEMETRY_INTERVAL_MS = 1000;
   { The receiver feedback is a control signal, not telemetry: at the 5 second
     telemetry cadence the sender reacts a whole bitrate step behind whatever
     the receiver is actually experiencing. }
-  VIDEO_FEEDBACK_INTERVAL_MS = 1000;
-  VIDEO_RECOVERY_STALL_TIMEOUT_MS = 6000;
-  VIDEO_RECOVERY_COOLDOWN_MS = 10000;
-  VIDEO_RECOVERY_MAXIMUM_CONSECUTIVE_REQUESTS = 3;
   { Hardware MFTs can take several asynchronous submissions before their
     first output while the D3D11 converter/device is warming up. }
   VIDEO_ENCODER_NO_OUTPUT_PRIMARY_FRAME_LIMIT = 45;
@@ -798,26 +717,6 @@ begin
     Result := High(Word)
   else
     Result := Word(AValue);
-end;
-
-function ReceiverFeedbackCongestionLevel(
-  const AFeedback: TVideoReceiverFeedback): TVideoCongestionLevel;
-begin
-  Result := VideoReceiverCongestionLevel(
-    AFeedback.DisplayQueueMilliseconds,
-    AFeedback.DecodedFramesPerSecondTenths,
-    AFeedback.DisplayedFramesPerSecondTenths,
-    AFeedback.StaleFramesReplacedSinceLastReport,
-    AFeedback.CpuPercentTenths);
-end;
-
-function MaximumCongestionLevel(ALeft, ARight: TVideoCongestionLevel):
-  TVideoCongestionLevel;
-begin
-  if Ord(ALeft) >= Ord(ARight) then
-    Result := ALeft
-  else
-    Result := ARight;
 end;
 
 destructor TUiEvent.Destroy;
@@ -897,11 +796,15 @@ var
   HardwareEncoderEventDrivenCount: DWORD;
   HardwareEncoderError: string;
 begin
-  FAdmissionSession := TAdmissionSession.Create;
-  FOverlaySession := TOverlaySession.Create(@DisposeOfSessionCredentials,
-    @ReportOverlayBeforeLeave);
+  FInternetControl:=TInternetController.Create;
+  FInternetControl.OnLog:=@InternetLog;FInternetControl.OnStatus:=@InternetStatus;
+  FInternetControl.OnPassword:=@PromptForTemporaryPassword;FInternetControl.OnConnect:=@InternetConnect;
+  FInternetControl.OnIdentityLost:=@InternetIdentityLost;
+  FInternetControl.OnEnded:=@InternetEnded;FInternetControl.OnRetryTarget:=@RetryTarget;
+  FPasswordEntry:=TPasswordEntry.Create(Self,True,@PasswordPromptStillValid,@SubmitPassword,@CancelPassword,@HoldShellStatus);
   FQueue := TUiEventQueue.Create;
   FAutomaticFlow := TAutomaticSessionFlow.Create(Self);
+  FLifecycle:=TSessionLifecycle.Create(@LifecycleAction,@LifecycleFailure,@LifecycleStartFailure);
   FIdentityDial := TIdentityDial.Create(Self);
   FRetiringThreads := TRetiringThreads.Create;
   { The admission runs outside the session and therefore outside the session's
@@ -941,7 +844,6 @@ begin
   InitCriticalSection(FPeerLogLock);
   FPeerLogPath := PeerLogPath;
   FPeerLines := TStringList.Create;
-  FArchiveInbox := TStringList.Create;
   OnCloseQuery := @ArchiveCloseQuery;
   FLogShare := TLetsAssistLogShare.Create(FCrashLogger);
   FLogShare.StartSharing(llInfo);
@@ -966,7 +868,8 @@ begin
     Windows.SetEnvironmentVariableW('LETSASSIST_HTTP_PROXY', 'invalid-proxy-configuration');
     Log(llError, 'Proxy settings require attention in Settings > Proxy: ' + E.Message);
   end; end;
-  try FWallpaper := TDesktopWallpaperGuard.Create(LetsAssistDataDirectory);
+  try FWallpaper := TSessionWallpaperReceiver.Create(
+    TDesktopWallpaperGuard.Create(LetsAssistDataDirectory),@Log);
   except on E: Exception do Log(llWarning, 'Wallpaper recovery unavailable: ' + E.Message); end;
   try FFontSmoothing:=TFontSmoothingGuard.Create(LetsAssistDataDirectory);
   except on E:Exception do Log(llWarning,'Font smoothing recovery unavailable: '+E.Message);end;
@@ -1001,7 +904,10 @@ begin
   except
     on E: Exception do Log(llWarning, 'Using the default listening port: ' + E.Message);
   end;
-  FVideoQualityProfile := vqpQuality;
+  FVideoQuality:=TSessionVideoQuality.Create(@SendVideoQuality,@ApplyVideoProfile,@Log);
+  FWallpaperRequest:=TSessionWallpaperRequest.Create(@SendWallpaperCommand,@Log);
+  FMonitorSelection:=TCaptureMonitorSelection.Create(ComboMonitor,@EnumerateCaptureDisplays,
+    @ApplyCaptureDisplay,@CaptureIsActive,@Log,LetsAssistDataDirectory+'display-v1.txt');
   PopulateMonitorList;
   { Between building the list and configuring the capture, so that the screen
     chosen last time is the one this run starts on rather than one it changes
@@ -1109,11 +1015,7 @@ begin
     attaching, which is refused, and asked for again then. }
     FRendezvousSigningSecret := Copy(SigningSecret);
     Log(llInfo,'Rendezvous policy: LAN ID discovery first without proxy; Nostr primary public service; ntfy backup; proxy settings honored; no Cloudflare Tunnel');
-    if FDeviceId = '' then
-      StartRendezvousIdentity(SigningSecret)
-    else if not StartRendezvousPresence(rrReceiver, DigitsOnly(FDeviceId)) then
-      Log(llWarning, 'This machine could not attach to the rendezvous and ' +
-        'cannot be reached by its number until it does');
+    if FDeviceId = '' then StartRendezvousIdentity(SigningSecret);
     RecordSecurityEvent(saeApplicationStarted);
     FTemporaryPassword := FCrypto.GenerateTemporaryPassword;
     if Assigned(FMyIdEdit) then
@@ -1150,6 +1052,10 @@ begin
     FSession := TSessionController.Create(FTransport, Self, LocalName,
       FCrypto, FTransport, FInputInjector, FTransport,
       (HevcCapabilities and 1)<>0,(HevcCapabilities and 6)<>0,FTransport);
+    FClipboard := TSessionClipboard.Create(TWindowsTextClipboard.Create,
+      @FSession.SendClipboardText, Self);
+    FLogArchive := TSessionDiagnostics.Create(FSession, FCrashLogger,
+      LetsAssistDataDirectory + 'LogArchive', LetsAssistLogDirectory, @StopDesktopForDiagnostics, @Log);
     FSession.SetObserver(Self);
     FFiles := TFileTransferForm.Create(Self);
     FFiles.OnSendPacket := @SendFilePacket;
@@ -1222,6 +1128,8 @@ begin
   FMyPasswordEdit.Text := FTemporaryPassword;
   UpdateButtons;
   StartListeningAutomatically;
+  if (FDeviceId<>'') and not StartRendezvousPresence(rrReceiver,DigitsOnly(FDeviceId)) then
+    Log(llWarning,'This machine could not attach to the rendezvous and cannot be reached by its number until it does');
   ActiveControl := FRemoteIdEdit;
 end;
 
@@ -1233,7 +1141,7 @@ begin
   FreeAndNil(FGuiComboLayout);
   Application.RemoveAsyncCalls(Self);
   TimerUi.Enabled := False;
-  StopRendezvousPresence;
+  FreeAndNil(FInternetControl);FreeAndNil(FPasswordEntry);
   if Assigned(FRendezvousIdentityTask) then
   begin
     FRendezvousIdentityTask.Cancel;
@@ -1248,7 +1156,10 @@ begin
   FreeAndNil(FRemoteSessionForm);
   FreeAndNil(FRemoteCursorOverlay);
   FreeAndNil(FSessionIndicator);
-  ClearCopiedPassword(False);
+  FreeAndNil(FClipboard);
+  FreeAndNil(FVideoQuality);
+  FreeAndNil(FWallpaperRequest);
+  FreeAndNil(FMonitorSelection);
   if FSessionState = ssReady then
     RecordSecurityEvent(saeSessionClosed);
   RecordSecurityEvent(saeApplicationStopped);
@@ -1264,25 +1175,22 @@ begin
   if Assigned(FSession) then FSession.OnFileMessage := nil;
   FreeAndNil(FFiles);
   FreeAndNil(FAutomaticFlow);
+  FreeAndNil(FLifecycle);
+  FreeAndNil(FDiagnosticControls);
   FreeAndNil(FSession);
   FInputInjector := nil;
   FWindowsInputInjector := nil;
   FreeAndNil(FTransport);
   SecureClearString(FTemporaryPassword);
-  SecureClearString(FAdmittedPassword);
-  FAdmissionSession.ClearKey;
-  ForgetNetworkCredential;
   { Preserve the received snapshot if the session was still closing.
     An archive already finalized is inactive and is not exported twice. }
   FinalizeDiagnosticLogs;
-  LeaveOverlay;
   if Assigned(FLogShare) then
   begin
     FLogShare.StopSharing;
     FreeAndNil(FLogShare);
   end;
   FreeAndNil(FLogArchive);
-  FreeAndNil(FArchiveInbox);
   FreeAndNil(FPeerLines);
   DoneCriticalSection(FPeerLogLock);
   if Assigned(FNetBirdCheck) then
@@ -1291,7 +1199,6 @@ begin
     FreeAndNil(FNetBirdCheck);
   end;
   FNetBirdHttp := nil;
-  FreeAndNil(FAdmissionSession);
   FreeAndNil(FCrypto);
   FreeAndNil(FAdmissionThrottle);
   FCapture := nil;
@@ -1300,7 +1207,6 @@ begin
   FRemoteFrameBuffer := nil;
   InstallLastResortLogging(nil);
   FreeAndNil(FCrashLogger);
-  FreeAndNil(FOverlaySession);
   FQueue.Free;
   if Assigned(FElevationRestart) and FElevationClosing then FElevationRestart.Accept;
   FreeAndNil(FElevationRestart);
@@ -1316,309 +1222,35 @@ end;
 
   One line, at every start, whatever the number. A machine with one screen is
   the ordinary case and is exactly the case where this has to say so. }
+function TLetsAssistMainForm.EnumerateCaptureDisplays:TCaptureDisplayList;
+begin Result:=EnumerateLclCaptureDisplays;end;
+function TLetsAssistMainForm.CaptureIsActive:Boolean;
+begin Result:=Assigned(FVideoCaptureWorker);end;
+procedure TLetsAssistMainForm.ApplyCaptureDisplay(const Display:TCaptureDisplayInfo);
+begin
+  FSelectedCaptureRegion:=Display.Region;
+  FCapture:=CreateWindowsScreenCaptureForRegion(FSelectedCaptureRegion,FLogShare);
+  if Assigned(FWindowsInputInjector) then FWindowsInputInjector.SetTargetRegion(FSelectedCaptureRegion);
+  if Assigned(FRemoteCursorOverlay) then FRemoteCursorOverlay.SetTargetRegion(FSelectedCaptureRegion);
+end;
 procedure TLetsAssistMainForm.PopulateMonitorList;
-var
-  Bounds: TRect;
-  Found: string;
-  Index: Integer;
-  PrimarySuffix: string;
-begin
-  { Asked afresh. The LCL keeps the list it built last time and rebuilds it
-    only when told to, so without this a rebuild would faithfully reproduce
-    whatever was true at startup. }
-  Screen.UpdateMonitors;
-  ComboMonitor.Items.Clear;
-  Found := '';
-  SetLength(FMonitorRegions, Screen.MonitorCount);
-  for Index := 0 to Screen.MonitorCount - 1 do
-  begin
-    Bounds := Screen.Monitors[Index].BoundsRect;
-    FMonitorRegions[Index] := CreateCaptureRegion(Bounds.Left, Bounds.Top,
-      Bounds.Right - Bounds.Left, Bounds.Bottom - Bounds.Top);
-    if Screen.Monitors[Index].Primary then
-      PrimarySuffix := ' (primary)'
-    else
-      PrimarySuffix := '';
-    ComboMonitor.Items.Add(Format('Monitor %d - %dx%d%s', [Index + 1,
-      FMonitorRegions[Index].Width, FMonitorRegions[Index].Height,
-      PrimarySuffix]));
-    if Found <> '' then
-      Found := Found + ', ';
-    { The position as well as the size. A screen placed left of or above the
-      primary one has negative coordinates, and that is the arrangement the
-      capture, the pointer and the injected input have only ever been tested
-      against by deterministic tests. }
-    Found := Found + Format('%d: %dx%d at %d,%d%s', [Index + 1,
-      FMonitorRegions[Index].Width, FMonitorRegions[Index].Height,
-      FMonitorRegions[Index].Left, FMonitorRegions[Index].Top,
-      PrimarySuffix]);
-    if Screen.Monitors[Index].Primary then
-      ComboMonitor.ItemIndex := Index;
-  end;
-  if (ComboMonitor.ItemIndex < 0) and (ComboMonitor.Items.Count > 0) then
-    ComboMonitor.ItemIndex := 0;
-  if Found = '' then
-    Log(llWarning, 'No display was found to capture')
-  else
-    Log(llInfo, Format('Displays found: %d - %s',
-      [Screen.MonitorCount, Found]));
-end;
-
-function TLetsAssistMainForm.SelectedMonitorRegion: TCaptureRegion;
-begin
-  if (ComboMonitor.ItemIndex < 0) or
-    (ComboMonitor.ItemIndex >= Length(FMonitorRegions)) then
-    raise Exception.Create('No capture monitor is available');
-  Result := FMonitorRegions[ComboMonitor.ItemIndex];
-end;
-
-{ The screens attached at this moment, read afresh rather than from the list.
-
-  The list is built once, at startup, and nothing rebuilds it: a screen
-  unplugged while the application is open is still in it. That is a known
-  limitation and is left as one - watching for the change means a message
-  pump and a platform-specific hook, and this project is going to have to
-  build for more than one platform. What must not be left is what the stale
-  entry does when it is chosen. }
-function TLetsAssistMainForm.AttachedDisplayRegions: TCaptureRegionArray;
-var
-  Bounds: TRect;
-  Index: Integer;
-begin
-  { The LCL keeps its list until something asks for it again, so asking is
-    the point of this call. Portable: every widgetset implements it. }
-  Screen.UpdateMonitors;
-  SetLength(Result, Screen.MonitorCount);
-  for Index := 0 to Screen.MonitorCount - 1 do
-  begin
-    Bounds := Screen.Monitors[Index].BoundsRect;
-    Result[Index] := CreateCaptureRegion(Bounds.Left, Bounds.Top,
-      Bounds.Right - Bounds.Left, Bounds.Bottom - Bounds.Top);
-  end;
-end;
-
+begin FMonitorSelection.PopulateMonitorList;end;
 procedure TLetsAssistMainForm.ConfigureSelectedMonitor;
-var
-  Attached: TCaptureRegionArray;
-  Chosen: TCaptureRegion;
-begin
-  if Assigned(FVideoCaptureWorker) then
-    raise Exception.Create('Cannot change monitor while capture is active');
-  FConfiguringMonitor := True;
-  try
-  Chosen := SelectedMonitorRegion;
-  { Checked against what is there, not against what was there when the list
-    was built.
-
-    Without this the failure is silent and complete: Desktop Duplication
-    matches its output by exact rectangle and refuses, the wrapper falls back
-    to GDI, and GDI reads a rectangle out of a desktop that no longer contains
-    it - so the assisted machine shares a black picture, the session reports
-    no fault of any kind, and nobody can tell why. }
-  Attached := AttachedDisplayRegions;
-  if IndexOfRememberedDisplay(Attached, Chosen) < 0 then
-  begin
-    if Length(Attached) = 0 then
-      raise Exception.Create('No screen is attached to capture');
-    Log(llWarning, Format('The chosen screen (%dx%d at %d,%d) is no longer ' +
-      'attached; the list has been rebuilt and the primary screen selected',
-      [Chosen.Width, Chosen.Height, Chosen.Left, Chosen.Top]));
-    { Rebuilt here rather than watched for. This is the one moment the
-      question is being asked anyway, and answering it with a stale list would
-      only move the fault one step along. }
-    PopulateMonitorList;
-    Chosen := SelectedMonitorRegion;
-    if IndexOfRememberedDisplay(AttachedDisplayRegions, Chosen) < 0 then
-      raise Exception.Create('No attached screen could be selected to ' +
-        'capture');
-  end;
-  FSelectedCaptureRegion := Chosen;
-  FCapture := CreateWindowsScreenCaptureForRegion(FSelectedCaptureRegion,
-    FLogShare);
-  if Assigned(FWindowsInputInjector) then
-    FWindowsInputInjector.SetTargetRegion(FSelectedCaptureRegion);
-  if Assigned(FRemoteCursorOverlay) then
-    FRemoteCursorOverlay.SetTargetRegion(FSelectedCaptureRegion);
-  finally
-    FConfiguringMonitor := False;
-  end;
-end;
-
-function TLetsAssistMainForm.DisplayPreferencePath: string;
-begin
-  { The same directory the logs now use, asked of the one place that knows
-    where it is rather than worked out again here. }
-  Result := LetsAssistDataDirectory + 'display-v1.txt';
-end;
-
-{ Written when a person chooses, not when a session starts.
-
-  Never allowed to fail loudly. A screen that could not be remembered costs
-  one choice at the next launch; a session that could not start because a
-  preference file was unwritable would cost the whole point of the
-  application. }
-procedure TLetsAssistMainForm.RememberChosenDisplay;
-var
-  Lines: TStringList;
-begin
-  try
-    ForceDirectories(ExtractFileDir(DisplayPreferencePath));
-    Lines := TStringList.Create;
-    try
-      Lines.Add(FormatRememberedDisplay(FSelectedCaptureRegion));
-      WriteSettings(DisplayPreferencePath, Lines);
-    finally
-      Lines.Free;
-    end;
-  except
-    on E: Exception do
-      Log(llWarning, 'The chosen screen could not be remembered: ' +
-        E.Message);
-  end;
-end;
-
-{ Read at startup, after the list has been built.
-
-  The screen that is no longer there is the case worth getting right, and it
-  is the ordinary one: a laptop remembers the screen it was docked to and is
-  then opened on a train. Nothing matches, the primary screen stays selected,
-  and the log says which of the two happened - because a person who chose the
-  second screen yesterday and is looking at the first one today deserves to
-  find out why from the log rather than by guessing. }
+begin FMonitorSelection.ConfigureSelectedMonitor;end;
 procedure TLetsAssistMainForm.SelectRememberedDisplay;
-var
-  Found: Integer;
-  Lines: TStringList;
-  Remembered: TCaptureRegion;
-begin
-  if not SettingsExist(DisplayPreferencePath) then
-    Exit;
-  Lines := TStringList.Create;
-  try
-    try
-      ReadSettings(DisplayPreferencePath, Lines);
-    except
-      on E: Exception do
-      begin
-        Log(llWarning, 'The remembered screen could not be read: ' +
-          E.Message);
-        Exit;
-      end;
-    end;
-    if (Lines.Count = 0) or
-      not ParseRememberedDisplay(Lines[0], Remembered) then
-    begin
-      Log(llWarning, 'The remembered screen was not in a form this ' +
-        'understands; the primary screen is selected');
-      Exit;
-    end;
-  finally
-    Lines.Free;
-  end;
-  Found := IndexOfRememberedDisplay(FMonitorRegions, Remembered);
-  if Found < 0 then
-  begin
-    Log(llInfo, Format('The screen remembered from last time (%dx%d at ' +
-      '%d,%d) is not attached; the primary screen is selected',
-      [Remembered.Width, Remembered.Height, Remembered.Left,
-      Remembered.Top]));
-    Exit;
-  end;
-  ComboMonitor.ItemIndex := Found;
-  Log(llInfo, Format('Screen remembered from last time: %dx%d at %d,%d',
-    [Remembered.Width, Remembered.Height, Remembered.Left, Remembered.Top]));
-end;
-
-{ A screen chosen from the list takes effect when it is chosen.
-
-  It did not, and the way it failed was worse than not offering the choice at
-  all. Until 0.3.166 the list was disabled the moment this machine started
-  listening, which is milliseconds after the window opens, so nobody could
-  reach it. 0.3.166 enabled it and stopped there: the selection was still read
-  only where the capture is built, which is when listening starts. A person
-  choosing the second screen therefore changed nothing, and because this
-  machine starts listening again after every session, the choice arrived one
-  session late - the log shows it applied at 12:08:05, seventeen seconds after
-  the session it was meant for had begun and one second after it had ended.
-  Chosen, ignored, and then silently obeyed for the next caller.
-
-  Refused rather than attempted while a capture is running: that is what the
-  list being disabled is for, and this is the same rule in the one place that
-  can enforce it. }
-procedure TLetsAssistMainForm.MonitorSelectionChanged(Sender: TObject);
-var
-  Chosen: TCaptureRegion;
-begin
-  if FConfiguringMonitor or (Length(FMonitorRegions) = 0) or
-    Assigned(FVideoCaptureWorker) then
-    Exit;
-  if (ComboMonitor.ItemIndex < 0) or
-    (ComboMonitor.ItemIndex >= Length(FMonitorRegions)) then
-    Exit;
-  Chosen := FMonitorRegions[ComboMonitor.ItemIndex];
-  { Nothing to do when it is what is already being captured. The list is
-    filled and its index set during startup, and the theme rebuilds the
-    control's handle afterwards; both can raise this without anybody having
-    chosen anything. }
-  if (Chosen.Left = FSelectedCaptureRegion.Left) and
-    (Chosen.Top = FSelectedCaptureRegion.Top) and
-    (Chosen.Width = FSelectedCaptureRegion.Width) and
-    (Chosen.Height = FSelectedCaptureRegion.Height) then
-    Exit;
-  try
-    ConfigureSelectedMonitor;
-    Log(llInfo, Format('Capture monitor changed to %dx%d at %d,%d',
-      [FSelectedCaptureRegion.Width, FSelectedCaptureRegion.Height,
-      FSelectedCaptureRegion.Left, FSelectedCaptureRegion.Top]));
-    RememberChosenDisplay;
-  except
-    { Said rather than swallowed. A choice that could not be honoured is
-      exactly the case where the log has to carry the reason, because the
-      window will go on showing the screen that was chosen. }
-    on E: Exception do
-      Log(llWarning, 'The capture monitor could not be changed: ' + E.Message);
-  end;
-end;
+begin FMonitorSelection.SelectRememberedDisplay;end;
+procedure TLetsAssistMainForm.MonitorSelectionChanged(Sender:TObject);
+begin FMonitorSelection.SelectionChanged(Sender);end;
 
 procedure TLetsAssistMainForm.ResetProcessResourceTelemetry;
 begin
   FProcessResourceSnapshot := Default(TProcessResourceSnapshot);
-  FProcessResourceSnapshotValid := CaptureCurrentProcessResourceSnapshot(
-    FProcessResourceSnapshot);
+  FProcessResourceSnapshotValid := CaptureCurrentProcessResourceSnapshot(FProcessResourceSnapshot);
 end;
 
 procedure TLetsAssistMainForm.ClearCopiedPassword(AOnlyIfExpired: Boolean);
-var
-  AttemptCompleted: Boolean;
-  ShouldClear: Boolean;
 begin
-  if FPasswordClipboardClearTick = 0 then
-    Exit;
-  if AOnlyIfExpired and not SensitiveClipboardLeaseExpired(
-    FPasswordClipboardClearTick, GetTickCount64) then
-    Exit;
-  AttemptCompleted := False;
-  try
-    ShouldClear := ClearWindowsClipboardTextIfUnchanged(
-      FPasswordClipboardText, FPasswordClipboardSequence);
-    if ShouldClear then
-      Log(llInfo, 'Copied temporary password cleared from the clipboard');
-    AttemptCompleted := True;
-  except
-    on E: Exception do
-    begin
-      FPasswordClipboardClearTick := GetTickCount64 +
-        PASSWORD_CLIPBOARD_RETRY_MS;
-      Log(llWarning, 'Copied temporary password could not be cleared: ' +
-        E.Message);
-    end;
-  end;
-  if AttemptCompleted then
-  begin
-    FPasswordClipboardClearTick := 0;
-    FPasswordClipboardSequence := 0;
-    FPasswordClipboardText := '';
-  end;
+  if Assigned(FClipboard) then FClipboard.ClearCopiedPassword(AOnlyIfExpired,GetTickCount64);
 end;
 
 procedure TLetsAssistMainForm.EmergencyStopControl;
@@ -2000,7 +1632,7 @@ begin
 end;
 
 function TLetsAssistMainForm.SelectedVideoProfileConfiguration: TVideoProfileConfiguration;
-begin Result := VideoQualityProfileConfiguration(FVideoQualityProfile); end;
+begin Result := VideoQualityProfileConfiguration(FVideoQuality.Profile); end;
 procedure TLetsAssistMainForm.StartListening(Sender: TObject);
 begin
   FAutomaticListening := True;
@@ -2083,22 +1715,17 @@ begin
   DisconnectAssistantSession(nil);
 end;
 
-procedure TLetsAssistMainForm.DisconnectAssistantSession(Sender: TObject);
+procedure TLetsAssistMainForm.DisconnectAssistantSession(Sender:TObject);
 begin
-  if FOverlaySession.PrepareDeadlineTick <> 0 then
-  begin
-    AbortOverlayPreparation('Connection cancelled');
-    Exit;
+  if Assigned(FInternetControl.Assistant) and not FInternetControl.Dialed then begin
+    FInternetControl.Cancel;FPasswordEntry.Close;Exit;
   end;
   if Assigned(FRemoteSessionForm) then FRemoteSessionForm.BeginSessionClose;
-  if Assigned(FSession) then
-  begin
+  if Assigned(FSession) then begin
     if BeginArchiveDisconnect then Exit;
-    StopVideoSession(True);
-    FSession.Disconnect('User requested disconnect');
+    StopVideoSession(True);FSession.Disconnect('User requested disconnect');
   end;
 end;
-
 procedure TLetsAssistMainForm.StartVideoReceive;
 var
   StartTick: QWord;
@@ -2155,39 +1782,34 @@ begin
     else
       FVideoAsyncDecoder := TAsyncVideoDecoder.Create(
         TWindowsMediaFoundationH264Decoder.Create(True));
-    FVideoAsyncDecoderKeyFrameRequests := 0;
     FVideoDecoderNameLogged := '';
     FVideoDecoder := FVideoAsyncDecoder;
     FVideoReceivePipeline := TSessionVideoReceivePipeline.Create(
       FVideoDecoder, FRemoteFrameSink, SessionVideoCodec);
-    FVideoRecoveryController := TVideoRecoveryController.Create(
-      VIDEO_RECOVERY_STALL_TIMEOUT_MS, VIDEO_RECOVERY_COOLDOWN_MS,
-      VIDEO_RECOVERY_MAXIMUM_CONSECUTIVE_REQUESTS);
+
     FSession.SetVideoObserver(FVideoReceivePipeline);
     Log(llInfo, 'Waiting for the receiver video stream');
     FSession.AnnounceVideoReceiveReady;
     StartTick := GetTickCount64;
     FVideoStartTick := StartTick;
-    FVideoRateSnapshot := Default(TVideoRateSnapshot);
-    FVideoRateSnapshot.TimestampMilliseconds := StartTick;
-    FVideoRateSnapshotValid := True;
+    FVideoReceiverControl:=TSessionVideoReceiverControl.Create(StartTick,
+      @FSession.RequestVideoKeyFrame,@FSession.SendVideoReceiverFeedback,@Log);
+    FVideoAdaptation.RateSnapshot := Default(TVideoRateSnapshot);
+    FVideoAdaptation.RateSnapshot.TimestampMilliseconds := StartTick;
+    FVideoAdaptation.RateSnapshotValid := True;
     FNextVideoTelemetryTick := StartTick + VIDEO_TELEMETRY_INTERVAL_MS;
-    FNextVideoFeedbackTick := StartTick + VIDEO_FEEDBACK_INTERVAL_MS;
-    FVideoFeedbackRateSnapshot := Default(TVideoRateSnapshot);
-    FVideoFeedbackRateSnapshot.TimestampMilliseconds := StartTick;
-    FVideoFeedbackRateSnapshotValid := True;
     FVideoLastCpuPercentTenths := 0;
-    FVideoLastReceiverCongestionLevel := vclClear;
+    FVideoAdaptation.LastReceiverCongestionLevel := vclClear;
     FVideoLastReceiverCongestionReason := vrcrClear;
     FVideoLastKeyFramesProduced := 0;
     FVideoReasonTallyLogged := '';
     FillChar(FVideoReceiverCongestionReasonCounts,
       SizeOf(FVideoReceiverCongestionReasonCounts), 0);
-    FVideoLastSenderCongestionLevel := vclClear;
-    FVideoLastPressureFramesEncoded := 0;
-    FVideoBitratePressureState := Default(TSenderBitratePressureState);
-    FVideoStaticRecoveryState := Default(TStaticVideoRecoveryState);
-    FRemoteVideoFeedbackReceivedTick := 0;
+    FVideoAdaptation.LastSenderCongestionLevel := vclClear;
+    FVideoAdaptation.LastPressureFramesEncoded := 0;
+    FVideoAdaptation.BitratePressureState := Default(TSenderBitratePressureState);
+    FVideoAdaptation.StaticRecoveryState := Default(TStaticVideoRecoveryState);
+    FVideoAdaptation.RemoteVideoFeedbackReceivedTick := 0;
     FNextVideoFlowTelemetryTick := 0;
     FVideoLastUiTimerTick := StartTick;
     FVideoMaximumUiTimerGapMilliseconds := 0;
@@ -2199,7 +1821,7 @@ begin
       if Assigned(FSession) then
         FSession.SetVideoObserver(nil);
       FreeAndNil(FVideoReceivePipeline);
-      FreeAndNil(FVideoRecoveryController);
+      FreeAndNil(FVideoReceiverControl);
       FVideoAsyncDecoder := nil;
       FVideoDecoder := nil;
       FRemoteFrameFanout.SetSecondary(nil);
@@ -2218,6 +1840,18 @@ begin
   else raise EVideoEncoder.Create('No common video codec');end;
 end;
 
+function TLetsAssistMainForm.SenderVideoParts:TVideoSenderParts;
+begin
+  Result.Session:=FSession;
+  Result.Worker:=FVideoCaptureWorker;
+  Result.Pipeline:=FVideoEncodingPipeline;
+  Result.Latest:=FVideoLatestFrameEncoder;
+  Result.Pressure:=FVideoBackpressureSink;
+  Result.Changes:=FVideoChangeSink;
+  Result.Rate:=FVideoBitrateController;
+  Result.Resolution:=FVideoResolutionController;
+end;
+
 procedure TLetsAssistMainForm.StartVideoSend;
 var
   Profile: TVideoProfileConfiguration;
@@ -2230,7 +1864,7 @@ begin
     Exit;
   try
     Profile := SelectedVideoProfileConfiguration;
-    ProfileName := VideoQualityProfileName(FVideoQualityProfile);
+    ProfileName := VideoQualityProfileName(FVideoQuality.Profile);
     FSession.StartVideoSend;
     if (FSessionRole=urReceiver) and GrayscaleFontsCheck.Checked and Assigned(FFontSmoothing) then
       try
@@ -2285,23 +1919,23 @@ begin
     FVideoResolutionController := TVideoResolutionAdaptationController.Create(
       Profile.MaxWidth, Profile.MaxHeight,
       Profile.TargetBitrateBitsPerSecond);
-    FVideoLastBackpressureDropped := 0;
-    FVideoLastEncoderFramesReplaced := 0;
-    FVideoHealthySamples := 0;
+    FVideoAdaptation.LastBackpressureDropped := 0;
+    FVideoAdaptation.LastEncoderFramesReplaced := 0;
+    FVideoAdaptation.HealthySamples := 0;
     BuildScreenCapturePipeline(FSession, FCapture, FVideoEncoder,
       FVideoConfigurationSink, FVideoFramer, Profile, InitialBitrate, SessionVideoCodec,
       TWindowsD3D11FrameScaler.Create, StartupGate, FVideoEncodingPipeline,
       FVideoBackpressureSink, FVideoChangeSink, FVideoCaptureSink, FVideoCaptureWorker);
     FVideoCaptureWorker.StartCapture;
     FVideoStartTick := GetTickCount64;
-    FVideoRateSnapshot := Default(TVideoRateSnapshot);
-    FVideoRateSnapshot.TimestampMilliseconds := FVideoStartTick;
-    FVideoRateSnapshotValid := True;
+    FVideoAdaptation.RateSnapshot := Default(TVideoRateSnapshot);
+    FVideoAdaptation.RateSnapshot.TimestampMilliseconds := FVideoStartTick;
+    FVideoAdaptation.RateSnapshotValid := True;
     FNextVideoTelemetryTick := GetTickCount64 + VIDEO_TELEMETRY_INTERVAL_MS;
-    FVideoFlowRateSnapshot := FVideoRateSnapshot;
-    FVideoFlowRateSnapshotValid := True;
-    FVideoFlowTransportSnapshot := FSession.VideoTransportSendStatistics;
-    FVideoFlowTransportSnapshotValid := True;
+    FVideoAdaptation.FlowRateSnapshot := FVideoAdaptation.RateSnapshot;
+    FVideoAdaptation.FlowRateSnapshotValid := True;
+    FVideoAdaptation.FlowTransportSnapshot := FSession.VideoTransportSendStatistics;
+    FVideoAdaptation.FlowTransportSnapshotValid := True;
     FNextVideoFlowTelemetryTick := FVideoStartTick +
       VIDEO_FLOW_TELEMETRY_INTERVAL_MS;
     ResetProcessResourceTelemetry;
@@ -2427,8 +2061,8 @@ begin
   begin
     LatestFrameStatistics := FRemoteFrameBuffer.Statistics;
     RecoveryStatistics := Default(TVideoRecoveryStatistics);
-    if Assigned(FVideoRecoveryController) then
-      RecoveryStatistics := FVideoRecoveryController.Statistics;
+    if Assigned(FVideoReceiverControl) then
+      RecoveryStatistics := FVideoReceiverControl.Statistics;
     DisplayedFrameCount := LatestFrameStatistics.FramesDisplayed;
     PresenterReplacedCount := 0;
     if Assigned(FRemoteSessionForm) and
@@ -2488,9 +2122,9 @@ begin
   FVideoBackpressureSink := nil;
   FreeAndNil(FVideoBitrateController);
   FreeAndNil(FVideoResolutionController);
-  FVideoLastBackpressureDropped := 0;
-  FVideoLastEncoderFramesReplaced := 0;
-  FVideoHealthySamples := 0;
+  FVideoAdaptation.LastBackpressureDropped := 0;
+  FVideoAdaptation.LastEncoderFramesReplaced := 0;
+  FVideoAdaptation.HealthySamples := 0;
   FVideoEncodingPipeline := nil;
   FVideoConfigurationSink := nil;
   FVideoFramer := nil;
@@ -2512,7 +2146,7 @@ begin
   FRemotePresenterSink := nil;
   if Assigned(FRemoteSessionForm) then
     FRemoteSessionForm.ReleaseVideoPresenter;
-  FreeAndNil(FVideoRecoveryController);
+  FreeAndNil(FVideoReceiverControl);
   { Let go of the last decoded frame before the decoder that made it. The
     decoder now refuses a readback from a frame that outlives it rather than
     faulting, so this is no longer what stands between a session ending and an
@@ -2524,30 +2158,27 @@ begin
   FVideoDecoder := nil;
   FVideoDecoderNameLogged := '';
   FVideoStartTick := 0;
-  FVideoRateSnapshot := Default(TVideoRateSnapshot);
-  FVideoRateSnapshotValid := False;
-  FVideoFlowRateSnapshot := Default(TVideoRateSnapshot);
-  FVideoFlowRateSnapshotValid := False;
-  FVideoFlowTransportSnapshot := Default(TVideoTransportSendStatistics);
-  FVideoFlowTransportSnapshotValid := False;
+  FVideoAdaptation.RateSnapshot := Default(TVideoRateSnapshot);
+  FVideoAdaptation.RateSnapshotValid := False;
+  FVideoAdaptation.FlowRateSnapshot := Default(TVideoRateSnapshot);
+  FVideoAdaptation.FlowRateSnapshotValid := False;
+  FVideoAdaptation.FlowTransportSnapshot := Default(TVideoTransportSendStatistics);
+  FVideoAdaptation.FlowTransportSnapshotValid := False;
   FNextVideoTelemetryTick := 0;
-  FNextVideoFeedbackTick := 0;
   FNextVideoSenderActivityTick := 0;
-  FLastCaptureActivity := Default(TCaptureActivityStatistics);
-  FVideoFeedbackRateSnapshot := Default(TVideoRateSnapshot);
-  FVideoFeedbackRateSnapshotValid := False;
+  FVideoAdaptation.LastCaptureActivity := Default(TCaptureActivityStatistics);
   FVideoLastCpuPercentTenths := 0;
-  FVideoLastReceiverCongestionLevel := vclClear;
+  FVideoAdaptation.LastReceiverCongestionLevel := vclClear;
   FVideoLastReceiverCongestionReason := vrcrClear;
   FVideoLastKeyFramesProduced := 0;
   FVideoReasonTallyLogged := '';
   FillChar(FVideoReceiverCongestionReasonCounts,
     SizeOf(FVideoReceiverCongestionReasonCounts), 0);
-  FVideoLastSenderCongestionLevel := vclClear;
-  FVideoLastPressureFramesEncoded := 0;
-  FVideoBitratePressureState := Default(TSenderBitratePressureState);
-  FVideoStaticRecoveryState := Default(TStaticVideoRecoveryState);
-  FRemoteVideoFeedbackReceivedTick := 0;
+  FVideoAdaptation.LastSenderCongestionLevel := vclClear;
+  FVideoAdaptation.LastPressureFramesEncoded := 0;
+  FVideoAdaptation.BitratePressureState := Default(TSenderBitratePressureState);
+  FVideoAdaptation.StaticRecoveryState := Default(TStaticVideoRecoveryState);
+  FVideoAdaptation.RemoteVideoFeedbackReceivedTick := 0;
   FNextVideoFlowTelemetryTick := 0;
   FVideoFirstFrameLogged := False;
   FVideoFailureReported := False;
@@ -2557,17 +2188,15 @@ begin
   FRemoteFirstFrameLogged := False;
   FRemoteAcceleratedPresentationLogged := False;
   FRemotePresenterResizeCountLogged := 0;
-  FRemotePresenterFeedbackDeferralPending := False;
   FRemotePresenterTargetRebindsLogged := 0;
   FRemotePresentationFailureLogged := False;
   if Assigned(FRemoteFrameBuffer) then
     FRemoteFrameBuffer.Clear;
   FRemoteCursorAvailable := False;
-  FRemoteVideoFeedbackAvailable := False;
-  FRemoteVideoFeedback := Default(TVideoReceiverFeedback);
+  FVideoAdaptation.RemoteVideoFeedbackAvailable := False;
+  FVideoAdaptation.RemoteVideoFeedback := Default(TVideoReceiverFeedback);
   FVideoLastPresenterFramesPresented := 0;
   FVideoLastPresenterFramesQueued := 0;
-  FVideoLastRemoteStaleFrames := 0;
   FVideoLastUiTimerTick := 0;
   FVideoMaximumUiTimerGapMilliseconds := 0;
   FLocalCursorInitialized := False;
@@ -2680,25 +2309,17 @@ end;
   arrives on the receive thread, and putting a session's worth of log lines
   through the user interface queue would make the log compete with the thing
   it is describing. }
-function VideoQualityWireName(Profile: TVideoQualityProfile): UTF8String;
+function TLetsAssistMainForm.SendVideoQuality(const Message:UTF8String):Boolean;
+begin Result:=Assigned(FSession) and FSession.SendVideoQualityMessage(Message);end;
+procedure TLetsAssistMainForm.VideoQualityClicked(Sender:TObject);
+var Profile:TVideoQualityProfile;
 begin
-  case Profile of
-    vqpBalanced: Result := 'balanced';
-    vqpDataSaver: Result := 'data-saver';
-  else Result := 'quality'; end;
-end;
-procedure TLetsAssistMainForm.VideoQualityClicked(Sender: TObject);
-begin
-  if not Assigned(FSession) or (FVideoQualityPending <> 0) then Exit;
-  if Sender = FRemoteSessionForm.BalancedItem then FRequestedVideoQuality := vqpBalanced
-  else if Sender = FRemoteSessionForm.DataSaverItem then FRequestedVideoQuality := vqpDataSaver
-  else FRequestedVideoQuality := vqpQuality;
-  if FRequestedVideoQuality = FVideoQualityProfile then Exit;
-  if FSession.SendVideoQualityMessage(VideoQualityWireName(FRequestedVideoQuality)) then
-  begin
-    FVideoQualityPending := GetTickCount64;
-    FRemoteSessionForm.VideoQualityMenu.Enabled := False;
-  end;
+  if not Assigned(FSession) then Exit;
+  if Sender=FRemoteSessionForm.BalancedItem then Profile:=vqpBalanced
+  else if Sender=FRemoteSessionForm.DataSaverItem then Profile:=vqpDataSaver
+  else Profile:=vqpQuality;
+  if FVideoQuality.Request(FSession.VideoQualityNegotiated and (FSessionRole=urAssistant),Profile,GetTickCount64) then
+    FRemoteSessionForm.VideoQualityMenu.Enabled:=False;
 end;
 procedure TLetsAssistMainForm.VideoQualityMessageReceived(const AMessage: UTF8String);
 var E: TUiEvent;
@@ -2709,63 +2330,25 @@ begin
   E.FileEpoch := InterlockedCompareExchange(FFileEpoch, 0, 0);
   FQueue.Enqueue(E);
 end;
-procedure TLetsAssistMainForm.ApplyVideoQualityMessage(const AMessage: string);
-var Profile: TVideoQualityProfile; Configuration: TVideoProfileConfiguration;
-  Bitrate: Cardinal; Resolution: TVideoResolutionAdaptationController;
+procedure TLetsAssistMainForm.ApplyVideoProfile(Profile:TVideoQualityProfile);
 begin
-  if not Assigned(FSession) or not FSession.VideoQualityNegotiated then Exit;
-  if FSessionRole = urReceiver then
-  begin
-    if AMessage = 'quality' then Profile := vqpQuality
-    else if AMessage = 'balanced' then Profile := vqpBalanced
-    else if AMessage = 'data-saver' then Profile := vqpDataSaver else Exit;
-    try
-      if not Assigned(FVideoEncodingPipeline) or not Assigned(FVideoBitrateController) or
-        not Assigned(FVideoChangeSink) then raise Exception.Create('Video sender is not ready');
-      Configuration := VideoQualityProfileConfiguration(Profile);
-      Resolution := TVideoResolutionAdaptationController.Create(Configuration.MaxWidth,
-        Configuration.MaxHeight, Configuration.TargetBitrateBitsPerSecond);
-      FVideoResolutionController.Free; FVideoResolutionController := Resolution;
-      Bitrate := FVideoBitrateController.SetProfileLimits(Configuration.TargetBitrateBitsPerSecond,
-        Max(300000, Configuration.TargetBitrateBitsPerSecond div 4));
-      FVideoEncodingPipeline.RequestProfile(Configuration, Bitrate);
-      FVideoChangeSink.SetProfileFrameRates(Configuration.FramesPerSecond, Configuration.IdleFramesPerSecond);
-      FVideoChangeSink.SetTargetBitrateBitsPerSecond(Bitrate);
-      FVideoBackpressureSink.SetTargetBitrateBitsPerSecond(Bitrate);
-      FVideoQualityProfile := Profile;
-      Log(llInfo, Format('Remote video quality %s requested: peak %d FPS, idle %d FPS, ceiling %d bit/s, maximum %dx%d',
-        [VideoQualityProfileName(Profile), Configuration.FramesPerSecond, Configuration.IdleFramesPerSecond,
-        Configuration.TargetBitrateBitsPerSecond, Configuration.MaxWidth, Configuration.MaxHeight]));
-      FSession.SendVideoQualityMessage('ok:' + VideoQualityWireName(Profile));
-    except on E: Exception do
-      begin Log(llWarning, 'Video quality change failed: ' + E.Message); FSession.SendVideoQualityMessage('error'); end;
-    end;
-  end
-  else if (FSessionRole = urAssistant) and (FVideoQualityPending <> 0) then
-  begin
-    if AMessage = 'ok:' + VideoQualityWireName(FRequestedVideoQuality) then
-    begin
-      FVideoQualityProfile := FRequestedVideoQuality;
-      FRemoteSessionForm.SetVideoQualitySelection(Ord(FVideoQualityProfile));
-      FVideoQualityPending := 0;
-    end
-    else if AMessage = 'error' then
-    begin
-      FVideoQualityPending := 0;
-      MessageDlg('The remote computer could not change the video quality.', mtWarning, [mbOK], 0);
-    end;
-  end;
+  ApplyScreenVideoProfile(Profile,FVideoEncodingPipeline,FVideoBitrateController,
+    FVideoChangeSink,FVideoBackpressureSink,FVideoResolutionController);
 end;
-procedure TLetsAssistMainForm.WallpaperClicked(Sender: TObject);
-var Command: UTF8String;
+procedure TLetsAssistMainForm.ApplyVideoQualityMessage(const AMessage:string);
 begin
-  if not Assigned(FSession) or (FWallpaperPending <> 0) then Exit;
-  if FRemoteSessionForm.HideWallpaperItem.Checked then Command := 'show' else Command := 'hide';
-  if FSession.SendWallpaperMessage(Command) then
-  begin
-    FWallpaperPending := GetTickCount64;
-    FRemoteSessionForm.HideWallpaperItem.Enabled := False;
-  end;
+  if not Assigned(FSession) then Exit;
+  if FVideoQuality.Receive(FSession.VideoQualityNegotiated,FSessionRole=urReceiver,AMessage) then
+    MessageDlg(StrVideoQualityFailed,mtWarning,[mbOK],0);
+  FRemoteSessionForm.SetVideoQualitySelection(Ord(FVideoQuality.Profile));
+end;
+function TLetsAssistMainForm.SendWallpaperCommand(const Message:UTF8String):Boolean;
+begin Result:=Assigned(FSession) and FSession.SendWallpaperMessage(Message);end;
+procedure TLetsAssistMainForm.WallpaperClicked(Sender: TObject);
+begin
+  if not Assigned(FSession) then Exit;
+  if FWallpaperRequest.Request(FSession.WallpaperNegotiated,FSession.CanSendRemoteInput,GetTickCount64) then
+    FRemoteSessionForm.HideWallpaperItem.Enabled:=False;
 end;
 procedure TLetsAssistMainForm.WallpaperMessageReceived(const AMessage: UTF8String);
 var E: TUiEvent;
@@ -2804,47 +2387,29 @@ begin
   end;end;
 end;
 procedure TLetsAssistMainForm.RestoreWallpaper;
-var WasHidden: Boolean;
 begin
-  FWallpaperPending := 0;
+  if Assigned(FWallpaperRequest) then FWallpaperRequest.Reset;
   if Assigned(FRemoteSessionForm) then FRemoteSessionForm.HideWallpaperItem.Checked := False;
-  if not Assigned(FWallpaper) or (GetTickCount64 < FWallpaperRestoreRetry) then Exit;
-  WasHidden := FWallpaper.Hidden;
-  try
-    FWallpaper.Restore;
-    FWallpaperRestoreRetry := 0;
-    if WasHidden then Log(llInfo, 'Desktop wallpaper session override restored');
-  except on E: Exception do
-    begin
-      FWallpaperRestoreRetry := GetTickCount64 + 10000;
-      Log(llWarning, 'Wallpaper restore deferred: ' + E.Message);
-    end;
-  end;
+  if Assigned(FWallpaper) then FWallpaper.Restore(GetTickCount64);
 end;
 procedure TLetsAssistMainForm.ApplyWallpaperMessage(const AMessage: string);
-var Reply: UTF8String;
 begin
   if not Assigned(FSession) or not FSession.WallpaperNegotiated then Exit;
   if FSessionRole = urReceiver then
   begin
-    if not FSession.CanReceiveRemoteInput then Exit;
-    Reply := 'error';
-    try
-      if not Assigned(FWallpaper) then raise Exception.Create('Wallpaper control unavailable');
-      if AMessage = 'hide' then FWallpaper.Hide
-      else if AMessage = 'show' then FWallpaper.Restore else Exit;
-      if FWallpaper.Hidden then Reply := 'hidden' else Reply := 'visible';
-      Log(llInfo, 'Desktop wallpaper session override: ' + Reply);
-    except on E: Exception do Log(llWarning, 'Wallpaper change failed: ' + E.Message); end;
-    FSession.SendWallpaperMessage(Reply);
+    if Assigned(FWallpaper) then
+      FWallpaper.Receive(FSession.WallpaperNegotiated,FSession.CanReceiveRemoteInput,
+        AMessage,@SendWallpaperCommand)
+    else if FSession.CanReceiveRemoteInput then begin
+      Log(llWarning,'Wallpaper change failed: Wallpaper control unavailable');
+      FSession.SendWallpaperMessage('error');
+    end;
   end
   else if FSessionRole = urAssistant then
   begin
-    FWallpaperPending := 0;
-    if AMessage = 'hidden' then FRemoteSessionForm.HideWallpaperItem.Checked := True
-    else if AMessage = 'visible' then FRemoteSessionForm.HideWallpaperItem.Checked := False
-    else if AMessage = 'error' then
-      MessageDlg('The remote computer could not change the desktop wallpaper.', mtWarning, [mbOK], 0);
+    if FWallpaperRequest.Receive(FSession.WallpaperNegotiated,AMessage) then
+      MessageDlg(StrWallpaperFailed, mtWarning, [mbOK], 0);
+    FRemoteSessionForm.HideWallpaperItem.Checked:=FWallpaperRequest.Hidden;
   end;
 end;
 procedure TLetsAssistMainForm.FilesClicked(Sender: TObject);
@@ -2878,34 +2443,12 @@ end;
 
 procedure TLetsAssistMainForm.SessionLogLinesReceived(const ALines: UTF8String);
 begin
-  if not Assigned(FSession) or not FSession.DiagnosticLogsNegotiated then Exit;
-  { Only the archive protocol carries an authenticated original filename and
-    a verifiable snapshot. Legacy raw batches are no longer collected. }
-  if not IsArchivePacket(ALines) then Exit;
-  EnterCriticalSection(FPeerLogLock);
-  try
-    if (Length(ALines) <= 1900) and (FArchiveInbox.Count < 32) then
-      FArchiveInbox.Add(string(ALines));
-  finally LeaveCriticalSection(FPeerLogLock); end;
+  if Assigned(FLogArchive) then FLogArchive.Receive(ALines);
 end;
 
 procedure TLetsAssistMainForm.FinalizeDiagnosticLogs;
-var Path: string;
 begin
-  if not FSessionLogsShared then Exit;
-  if not Assigned(FLogArchive) or not FLogArchive.Active then Exit;
-  try
-    if not FLogArchive.Sender then
-    begin
-      Path := FLogArchive.SaveReceivedLog(LetsAssistLogDirectory);
-      if Path <> '' then
-        Log(llInfo, 'Assisted session log saved: ' + ExtractFileName(Path));
-    end;
-  except
-    on E: Exception do Log(llWarning, 'Diagnostic export incomplete; received data retained: ' + E.Message);
-  end;
-  FLogArchive.Stop;
-  FArchiveDeadline := 0;
+  if Assigned(FLogArchive) then FLogArchive.Finalize;
 end;
 
 procedure TLetsAssistMainForm.NoteReceiverCongestion(
@@ -2921,7 +2464,7 @@ begin
     AFeedback.StaleFramesReplacedSinceLastReport,
     AFeedback.CpuPercentTenths, Reason);
   Inc(FVideoReceiverCongestionReasonCounts[Reason]);
-  if (Level <> FVideoLastReceiverCongestionLevel) or
+  if (Level <> FVideoAdaptation.LastReceiverCongestionLevel) or
     (Reason <> FVideoLastReceiverCongestionReason) then
   begin
     Log(llInfo, Format('Receiver pressure %s (%s): display queue %d ms, ' +
@@ -2938,7 +2481,7 @@ begin
       AFeedback.CpuPercentTenths mod 10]));
     FVideoLastReceiverCongestionReason := Reason;
   end;
-  FVideoLastReceiverCongestionLevel := Level;
+  FVideoAdaptation.LastReceiverCongestionLevel := Level;
 end;
 
 { What the session is measuring, written with the periodic telemetry.
@@ -3058,7 +2601,7 @@ begin
     FSession.Disconnect('Application closing');
     Exit;
   end;
-  FBackgroundClosing := True;
+  FBackgroundClosing := True;FInternetControl.Cancel;FPasswordEntry.Close;
   StopRendezvousPresence;
   if Assigned(FRendezvousIdentityTask) then
   begin
@@ -3067,7 +2610,7 @@ begin
     FRendezvousIdentityTask := nil;
   end;
   if Assigned(FFiles) then FFiles.SetConnection(False, '', '');
-  CanClose := (FRetiringThreads.Pending = 0) and (FileJobsPending = 0);
+  CanClose := (FRetiringThreads.Pending = 0) and (FileJobsPending = 0) and not FInternetControl.Pending;
   if not CanClose then
   begin
     UpdateShellStatus('Closing connections...');
@@ -3079,14 +2622,10 @@ procedure TLetsAssistMainForm.CloseAfterArchive(Data: PtrInt);
 begin Close; end;
 
 function TLetsAssistMainForm.BeginArchiveDisconnect: Boolean;
+begin Result := Assigned(FLogArchive) and FLogArchive.BeginClose; end;
+
+procedure TLetsAssistMainForm.StopDesktopForDiagnostics;
 begin
-  Result := Assigned(FLogArchive) and FLogArchive.Active and
-    Assigned(FSession) and (FSession.State = ssReady);
-  if not Result or (FArchiveDeadline <> 0) then Exit;
-  FArchiveDeadline := GetTickCount64 + 5000;
-  FArchiveDrainStarted := GetTickCount64;
-  FArchiveLastProgress := FArchiveDrainStarted;
-  FArchiveDeliveredBytes := FLogArchive.DeliveredBytes;
   FRemoteInputCapture := False;
   if Assigned(FRemoteSessionForm) then
   begin
@@ -3096,67 +2635,10 @@ begin
   if FSession.CanSendRemoteInput or FSession.CanReceiveRemoteInput then
     FSession.RevokeControl('Session ending');
   StopVideoSession(True);
-  Log(llInfo, 'Remote desktop stopped; final diagnostic snapshot follows');
-  FLogArchive.BeginClose(FCrashLogger.SnapshotSize);
 end;
 
 procedure TLetsAssistMainForm.TickLogArchive;
-var Batch: TStringList; I: Integer; Packet: UTF8String; Tick: QWord;
-  Closing: Boolean;
-begin
-  if not Assigned(FLogArchive) or not FLogArchive.Active or
-    not Assigned(FSession) or (FSession.State <> ssReady) then Exit;
-  Batch := TStringList.Create;
-  try
-    EnterCriticalSection(FPeerLogLock);
-    try Batch.Assign(FArchiveInbox); FArchiveInbox.Clear;
-    finally LeaveCriticalSection(FPeerLogLock); end;
-    try
-      for I := 0 to Batch.Count - 1 do FLogArchive.Receive(UTF8String(Batch[I]));
-      if FLogArchive.RemoteClosing then BeginArchiveDisconnect;
-      Tick := GetTickCount64;
-      if FArchiveDeadline <> 0 then
-      begin
-        if FLogArchive.DeliveredBytes > FArchiveDeliveredBytes then
-        begin
-          FArchiveDeliveredBytes := FLogArchive.DeliveredBytes;
-          FArchiveLastProgress := Tick;
-        end;
-        FArchiveDeadline := ArchiveDrainDeadline(Tick, FArchiveDrainStarted,
-          FArchiveLastProgress);
-      end;
-      if (Tick >= FArchiveTick) and FSession.CanSendLogLines then
-      begin
-        FArchiveTick := Tick + 50;
-        Packet := FLogArchive.NextPacket(Tick);
-        if (Packet <> '') and not FSession.SendLogLines(Packet) then
-          FLogArchive.RetryPacket(Packet);
-      end;
-      if (FSession.State = ssReady) and (FArchiveDeadline <> 0) and
-        (FLogArchive.CloseReady or (Tick >= FArchiveDeadline)) then
-      begin
-        FArchiveDeadline := 0;
-        if FLogArchive.CloseReady then begin
-          Log(llInfo, 'Diagnostic drain completed: ' + FLogArchive.TransferStatistics);
-          FSession.Disconnect('Remote desktop stopped; diagnostic drain completed');
-        end else begin
-          Log(llWarning, 'Diagnostic drain deadline reached; original logs retained: ' + FLogArchive.TransferStatistics);
-          FSession.Disconnect('Remote desktop stopped; diagnostic drain deadline reached');
-        end;
-      end;
-    except
-      on E: Exception do
-      begin
-        Log(llWarning, 'Durable log transfer paused; originals retained: ' + E.Message);
-        { A malformed diagnostic or local I/O failure must not kill the desktop. }
-        Closing := (FArchiveDeadline <> 0) or FLogArchive.RemoteClosing;
-        FinalizeDiagnosticLogs;
-        if Closing then
-          FSession.Disconnect('Diagnostic transfer unavailable');
-      end;
-    end;
-  finally Batch.Free; end;
-end;
+begin if Assigned(FLogArchive) then FLogArchive.Tick; end;
 
 procedure TLetsAssistMainForm.FlushPendingLogLines;
 begin
@@ -3199,6 +2681,99 @@ begin
   FQueue.Enqueue(UiEvent);
 end;
 
+procedure TLetsAssistMainForm.LifecycleFailure(const Detail:string);
+begin Log(llError,Detail);end;
+procedure TLetsAssistMainForm.LifecycleStartFailure(const Detail:string);
+begin if Assigned(FSession) then FSession.Disconnect(Detail);end;
+function TLetsAssistMainForm.SessionResources:TSessionResources;
+begin
+  Result:=Default(TSessionResources);
+  Result.Clipboard:=FClipboard;Result.Files:=FFiles;Result.Quality:=FVideoQuality;
+  Result.Wallpaper:=FWallpaper;Result.WallpaperRequest:=FWallpaperRequest;
+  Result.Diagnostics:=FLogArchive;Result.Logger:=FCrashLogger;
+  if Assigned(FRemoteSessionForm) then begin
+    Result.WallpaperItem:=FRemoteSessionForm.HideWallpaperItem;
+    Result.SelectQuality:=@FRemoteSessionForm.SetVideoQualitySelection;
+  end;
+end;
+procedure TLetsAssistMainForm.LifecycleAction(AAction:TSessionLifecycleAction;const T:TSessionTransition);
+begin
+  ApplySessionResourceAction(AAction,T,FSession,FSessionRole=urReceiver,SessionResources);
+  case AAction of
+    slaState:begin
+      FSessionState:=T.State;
+      FInternetControl.SessionChanged(T.State,FSessionRole=urAssistant,T.Detail);
+      FSessionShellStatus:=SessionStateName(T.State)+' - '+T.Detail;RestoreShellStatus;
+    end;
+    slaFlushLogs:FlushPendingLogLines;
+    slaStopDesktop:begin
+      if T.LeftReady then RecordSecurityEvent(saeSessionClosed);
+      FRemoteInputCapture:=False;
+      try StopVideoSession(False);
+      finally
+        FLocalCursorInitialized:=False;FRemoteCursorAvailable:=False;
+        FVideoAdaptation.RemoteVideoFeedbackAvailable:=False;
+      end;
+    end;
+    slaFinishConnection:begin
+            FSessionRole := urNone;
+            FConsentExpiryTick := 0;
+            { Whichever end this is, and however the session ended. The
+              assistant is also brought back when its viewer closes, which
+              usually happens first; this catches the assisted machine, and
+              the assistant when a session ends without the viewer ever having
+              opened. }
+            if Assigned(FCrashLogger) and FCrashLogger.SessionActive then
+              RotateOneTimePassword(nil);
+            ReturnToBeingReachable;
+    end;
+    slaRestore:begin
+      FRestoreAfterCleanup:=not FCloseAfterArchive;
+      if FCloseAfterArchive then Application.QueueAsyncCall(@CloseAfterArchive,0);
+    end;
+    slaPassword:PromptForTemporaryPassword;
+    slaClosePrompt:FPasswordEntry.Close;
+    slaStartDiagnostics:begin
+      FRestoreAfterCleanup:=False;FInternetControl.MarkActive;
+      if FSessionRole=urReceiver then RecordSecurityEvent(saeReceiverSessionReady)
+      else if FSessionRole=urAssistant then RecordSecurityEvent(saeAssistantSessionReady);
+      FNextPingTick:=GetTickCount64+LETSASSIST_HEARTBEAT_INTERVAL_MS;
+      FDeferredLogBatch:='';
+    end;
+    slaStartDesktop:begin
+            if FSessionRole = urAssistant then
+            begin
+              StartVideoReceive;
+              { The viewer is shown at its final size when the first video frame
+                supplies the remote aspect ratio. Keep Home available while waiting. }
+              if Assigned(FRemoteSessionForm) then
+                FRemoteSessionForm.ShowRemoteWindow;
+              FAutomaticFlow.Reset;
+              try
+                FAutomaticFlow.RequestControl(FSession);
+              except
+                on E: Exception do
+                  Log(llError, 'Automatic control request failed: ' +
+                    E.Message);
+              end;
+            end
+            else if FSessionRole = urReceiver then
+            begin
+              if Assigned(FSession) and FSession.CanStartVideoSend then
+                StartVideoSend;
+              { And out of the way here as well. The person being helped is
+                about to watch somebody work on their own desktop; a window
+                saying what their identity and password are is the last thing
+                that should be sitting in front of it. They are not left
+                without a sign that a session is running - the strip across
+                the screen says so, and it is not this window's job to repeat
+                it. }
+              WindowState := wsMinimized;
+            end;
+    end;
+  end;
+end;
+
 procedure TLetsAssistMainForm.DrainUiEvents;
 const
   LOG_LEVEL_NAMES: array[TLogLevel] of string = (
@@ -3209,7 +2784,6 @@ var
   CurrentSessionState: TSessionState;
   PreviousState: TSessionState;
   UiEvent: TUiEvent;
-  WasReady: Boolean;
 begin
   if not Assigned(FQueue) then
     Exit;
@@ -3244,21 +2818,7 @@ begin
           LOG_LEVEL_NAMES[UiEvent.LogLevel] + '] ' + UiEvent.Detail);
       uekState:
         begin
-          if Assigned(FFiles) and (UiEvent.SessionState <> ssReady) then
-            FFiles.SetConnection(False, '', '');
-          if UiEvent.SessionState <> ssReady then
-          begin
-            RestoreWallpaper;
-            FVideoQualityProfile := vqpQuality; FVideoQualityPending := 0;
-            FRemoteSessionForm.SetVideoQualitySelection(Ord(vqpQuality));
-          end;
-          PreviousState := FSessionState;
-          WasReady := PreviousState = ssReady;
-          { A session that has begun to close is the assisted machine's last
-            chance to say anything: what it writes after this stays in its own
-            file, because the stream that would have carried it is gone. }
-          if WasReady and (UiEvent.SessionState = ssDisconnecting) then
-            FlushPendingLogLines;
+          PreviousState:=FSessionState;
           if Assigned(FSession) and (FSessionRole = urReceiver) then
           begin
             AuthenticationFailureCount := FSession.AuthenticationFailureCount;
@@ -3266,29 +2826,6 @@ begin
               FLastAuthenticationFailureCount then
               RecordSecurityEvent(saeReceiverAuthenticationIncomplete);
             FLastAuthenticationFailureCount := AuthenticationFailureCount;
-          end;
-          { The new state is recorded before the session is torn down, not
-            after. Tearing down first meant that anything going wrong in it
-            left FSessionState at ssReady for good: the on-screen indicator
-            stayed up, the window stayed in its remote-control state, and no
-            new connection could be accepted, on an application that was
-            otherwise running. The teardown is also kept inside the drain, so
-            a failure reports itself and the rest of the event still runs. }
-          FSessionState := UiEvent.SessionState;
-          if WasReady and (UiEvent.SessionState <> ssReady) then
-          begin
-            RecordSecurityEvent(saeSessionClosed);
-            FRemoteInputCapture := False;
-            try
-              StopVideoSession(False);
-            except
-              on E: Exception do
-                Log(llError, 'Video session teardown failed: ' +
-                  E.ClassName + ': ' + E.Message);
-            end;
-            FLocalCursorInitialized := False;
-            FRemoteCursorAvailable := False;
-            FRemoteVideoFeedbackAvailable := False;
           end;
           if (UiEvent.SessionState = ssListening) and
             (PreviousState <> ssListening) and
@@ -3302,104 +2839,9 @@ begin
             else if FSessionRole = urAssistant then
               RecordSecurityEvent(saeAssistantAuthenticated);
           end;
-          { Clearing the role on any idle event left the assistant with no
-            role at all: connecting reports the abandoned listener as idle,
-            that event is drained after the operator's request has moved the
-            session on, and nothing then started when the session became
-            ready - a connection that authenticated and did nothing. }
-          CurrentSessionState := ssIdle;
-          if Assigned(FSession) then
-            CurrentSessionState := FSession.State;
-          if SessionIdleIsFinal(UiEvent.SessionState, CurrentSessionState) then
-          begin
-            FSessionRole := urNone;
-            FConsentExpiryTick := 0;
-            SecureClearString(FAdmittedPassword);
-            FAdmissionSession.ClearKey;
-            ForgetNetworkCredential;
-            LeaveOverlay;
-            { Whichever end this is, and however the session ended. The
-              assistant is also brought back when its viewer closes, which
-              usually happens first; this catches the assisted machine, and
-              the assistant when a session ends without the viewer ever having
-              opened. }
-            if Assigned(FCrashLogger) and FCrashLogger.SessionActive then
-              RotateOneTimePassword(nil);
-            ReturnToBeingReachable;
-            { Export the received assisted snapshot, then return the local
-              logger to the application file. The manifest states the exact
-              verified offset; later assisted shutdown lines remain local. }
-            FinalizeDiagnosticLogs;
-            FCrashLogger.EndSession;
-            FSessionLogsShared := False;
-            SweepOldMergedLogs;
-            FRestoreAfterCleanup := not FCloseAfterArchive;
-            if FCloseAfterArchive then
-              Application.QueueAsyncCall(@CloseAfterArchive, 0);
-          end;
-          if (UiEvent.SessionState = ssAwaitingPassword) and
-            (PreviousState <> ssAwaitingPassword) then
-            PromptForTemporaryPassword;
-          FSessionShellStatus := SessionStateName(UiEvent.SessionState) +
-            ' - ' + UiEvent.Detail;
-          RestoreShellStatus;
-          if (UiEvent.SessionState = ssReady) and
-            (PreviousState <> ssReady) then
-          begin
-            FRestoreAfterCleanup := False;
-            if FSessionRole = urReceiver then
-              RecordSecurityEvent(saeReceiverSessionReady)
-            else if FSessionRole = urAssistant then
-              RecordSecurityEvent(saeAssistantSessionReady);
-            FNextPingTick := GetTickCount64 +
-              LETSASSIST_HEARTBEAT_INTERVAL_MS;
-            FDeferredLogBatch := '';
-            FSessionLogsShared := FSession.DiagnosticLogsNegotiated;
-            if FSessionLogsShared and not Assigned(FLogArchive) then
-            try
-              FLogArchive := TLogArchive.Create(LetsAssistDataDirectory + 'LogArchive', FCrashLogger.FileName);
-            except on E: Exception do Log(llWarning, 'Diagnostic archive unavailable: ' + E.Message); end;
-            if FSessionLogsShared and Assigned(FLogArchive) and FCrashLogger.SessionActive and
-              ((FSession.PeerCapabilities and LETSASSIST_CAPABILITY_LOG_ARCHIVE) <> 0) then
-            begin
-              EnterCriticalSection(FPeerLogLock);
-              try FArchiveInbox.Clear; finally LeaveCriticalSection(FPeerLogLock); end;
-              FLogArchive.SelectSessionSource(FCrashLogger.FileName);
-              FLogArchive.Start(FSessionRole = urReceiver, LOG_ARCHIVE_WINDOW,
-                (FSession.PeerCapabilities and LETSASSIST_CAPABILITY_LOG_COMPRESSION) <> 0);
-              Log(llInfo, 'Diagnostic transfer started: ' + FLogArchive.TransferStatistics);
-              FArchiveDeadline := 0; FArchiveTick := 0;
-            end;
-            if FSessionRole = urAssistant then
-            begin
-              StartVideoReceive;
-              { The viewer is shown at its final size when the first video frame
-                supplies the remote aspect ratio. Keep Home available while waiting. }
-              if Assigned(FRemoteSessionForm) then
-                FRemoteSessionForm.ShowRemoteWindow;
-              FAutomaticFlow.Reset;
-              try
-                FAutomaticFlow.RequestControl(FSession);
-              except
-                on E: Exception do
-                  Log(llError, 'Automatic control request failed: ' +
-                    E.Message);
-              end;
-            end
-            else if FSessionRole = urReceiver then
-            begin
-              if Assigned(FSession) and FSession.CanStartVideoSend then
-                StartVideoSend;
-              { And out of the way here as well. The person being helped is
-                about to watch somebody work on their own desktop; a window
-                saying what their identity and password are is the last thing
-                that should be sitting in front of it. They are not left
-                without a sign that a session is running - the strip across
-                the screen says so, and it is not this window's job to repeat
-                it. }
-              WindowState := wsMinimized;
-            end;
-          end;
+          CurrentSessionState:=ssIdle;
+          if Assigned(FSession) then CurrentSessionState:=FSession.State;
+          FLifecycle.Apply(UiEvent.SessionState,CurrentSessionState,UiEvent.Detail);
           if (UiEvent.SessionState = ssAwaitingConsent) and
             (FSessionRole = urReceiver) and Assigned(FSession) and
             FSession.CanGrantConsent then
@@ -3452,19 +2894,8 @@ begin
             FRemoteInputCapture := False;
         end;
       uekClipboard:
-        begin
-          try
-            Clipboard.AsText := string(UiEvent.ClipboardText);
-            MemoLog.Lines.Add(FormatDateTime('hh:nn:ss.zzz', Now) +
-              Format(' [INFO] Remote clipboard text applied (%d UTF-8 bytes)',
-              [Length(UiEvent.ClipboardText)]));
-          except
-            on E: Exception do
-              MemoLog.Lines.Add(FormatDateTime('hh:nn:ss.zzz', Now) +
-                ' [ERROR] Remote clipboard text could not be applied: ' +
-                E.Message);
-          end;
-        end;
+        if Assigned(FClipboard) and Assigned(FSession) then
+          FClipboard.ApplyRemote(FSession.CanExchangeClipboard,UiEvent.ClipboardText);
       uekRemoteCursor:
         begin
           FRemoteCursorState := UiEvent.CursorState;
@@ -3474,31 +2905,14 @@ begin
         end;
       uekVideoSenderActivity:
         if (FSessionState = ssReady) and (FSessionRole = urAssistant) and
-          Assigned(FVideoRecoveryController) then
-          FVideoRecoveryController.NoteSenderActivity(
+          Assigned(FVideoReceiverControl) then
+          FVideoReceiverControl.NoteSenderActivity(
             UiEvent.VideoSenderActivity, UiEvent.ReceivedTick);
       uekVideoReceiverFeedback:
         begin
-          FRemoteVideoFeedback := UiEvent.VideoFeedback;
-          FRemoteVideoFeedbackAvailable := True;
-          FRemoteVideoFeedbackReceivedTick := UiEvent.ReceivedTick;
-          { The receiver reports every second and the five-second telemetry
-            block would discard the reports in between, so a receiver that is
-            struggling for four seconds and recovers on the sample boundary
-            would be invisible. Apply the pressure as each report arrives:
-            otherwise the consecutive-sample counters behind the deeper pacing
-            step count five-second periods instead of seconds. }
-          if Assigned(FVideoChangeSink) then
-          begin
-            NoteReceiverCongestion(FRemoteVideoFeedback);
-            if Assigned(FVideoBitrateController) then
-              FVideoBitrateController.NoteStartupReceiverFeedback(
-                GetTickCount64, UiEvent.ReceivedTick,
-                FVideoLastReceiverCongestionLevel = vclClear);
-            FVideoChangeSink.SetExternalCongestionLevel(
-              MaximumCongestionLevel(FVideoLastReceiverCongestionLevel,
-              FVideoLastSenderCongestionLevel));
-          end;
+          if Assigned(FVideoChangeSink) then NoteReceiverCongestion(UiEvent.VideoFeedback);
+          ApplyVideoSenderFeedback(FVideoAdaptation, SenderVideoParts,
+            UiEvent.VideoFeedback, GetTickCount64, UiEvent.ReceivedTick);
         end;
     end;
     UiEvent.Free;
@@ -3514,6 +2928,8 @@ var
   CanSendRemoteInput: Boolean;
   ControlRequestPending: Boolean;
 begin
+  FConnectButton.Enabled:=ConnectionAvailable(ConnectionAvailability);
+  FRemoteIdEdit.Enabled:=FConnectButton.Enabled;
   Available := Assigned(FSession);
   UpdateElevationBanner;
   SendDiagnosticLogsCheck.Enabled := not Available or (FSession.State in [ssIdle, ssListening, ssFailed]);
@@ -3530,8 +2946,8 @@ begin
     ControlRequestPending := FSession.IsControlRequestPending;
   end;
   { Monitor selection is available while listening, but never during capture. }
-  ComboMonitor.Enabled := not Assigned(FVideoCaptureWorker) and
-    (FSessionState in [ssIdle, ssListening, ssFailed]);
+  if Assigned(FMonitorSelection) then
+    FMonitorSelection.UpdateEnabled(FSessionState in [ssIdle,ssListening,ssFailed]);
   if Assigned(FRemoteSessionForm) then
   begin
     FRemoteSessionForm.SetControlState(CanRequestRemoteControl,
@@ -3546,116 +2962,32 @@ begin
   end;
 end;
 
-procedure TLetsAssistMainForm.SendVideoReceiverFeedbackSample(
-  ANowTick: QWord);
-var
-  DecodeBacklogMilliseconds: QWord;
-  Feedback: TVideoReceiverFeedback;
-  LatestFrameStatistics: TLatestVideoFrameStatistics;
-  RateSnapshot: TVideoRateSnapshot;
-  RateStatistics: TVideoRateStatistics;
-  RemoteStaleFrameCount: QWord;
+function TLetsAssistMainForm.ReceiverPresentationFeedback:TVideoPresentationFeedback;
 begin
-  if not (Assigned(FSession) and Assigned(FRemoteFrameBuffer) and
-    FSession.CanSendVideoReceiverFeedback) then
-    Exit;
-  LatestFrameStatistics := FRemoteFrameBuffer.Statistics;
-  RateSnapshot := Default(TVideoRateSnapshot);
-  RateSnapshot.TimestampMilliseconds := ANowTick;
-  RateSnapshot.InputFrames := LatestFrameStatistics.FramesReceived;
-  RateSnapshot.OutputFrames := LatestFrameStatistics.FramesDisplayed;
-  if Assigned(FRemotePresenterSink) and Assigned(FRemoteSessionForm) then
-    RateSnapshot.OutputFrames :=
-      FRemoteSessionForm.VideoPresenterFramesPresented;
-  RateStatistics := Default(TVideoRateStatistics);
-  if FVideoFeedbackRateSnapshotValid then
-    CalculateVideoRateStatistics(FVideoFeedbackRateSnapshot, RateSnapshot,
-      RateStatistics);
-  FVideoFeedbackRateSnapshot := RateSnapshot;
-  FVideoFeedbackRateSnapshotValid := True;
-  Feedback := Default(TVideoReceiverFeedback);
-  if Assigned(FRemotePresenterSink) and Assigned(FRemoteSessionForm) then
-    Feedback.DisplayQueueMilliseconds := ClampToWord(
-      FRemoteSessionForm.VideoPresenterLastQueueAgeMilliseconds)
-  else
-    Feedback.DisplayQueueMilliseconds := ClampToWord(
-      LatestFrameStatistics.LastDisplayQueueLatencyMilliseconds);
-  { Decoding no longer holds the QUIC receive callback, so a decoder that
-    cannot keep up backs up here instead of stalling the transport. Report the
-    highest backlog since the previous sample rather than an instantaneous
-    reading: the queue fills and drains within a couple of hundred
-    milliseconds, so a spot check almost always reads zero and the sender
-    never learns that it is outrunning this machine. }
-  if Assigned(FVideoAsyncDecoder) then
-  begin
-    DecodeBacklogMilliseconds :=
-      FVideoAsyncDecoder.ConsumeQueueAgeHighWaterMilliseconds;
-    Feedback.DisplayQueueMilliseconds := ClampToWord(
-      QWord(Feedback.DisplayQueueMilliseconds) + DecodeBacklogMilliseconds);
-  end;
-  Feedback.DecodedFramesPerSecondTenths := ClampToWord(
-    RateStatistics.InputFramesPerSecondTenths);
-  Feedback.DisplayedFramesPerSecondTenths := ClampToWord(
-    RateStatistics.OutputFramesPerSecondTenths);
-  if Assigned(FRemotePresenterSink) and Assigned(FRemoteSessionForm) then
-    RemoteStaleFrameCount := FRemoteSessionForm.VideoPresenterFramesReplaced
-  else
-    RemoteStaleFrameCount := LatestFrameStatistics.FramesReplaced;
-  if RemoteStaleFrameCount >= FVideoLastRemoteStaleFrames then
-    Feedback.StaleFramesReplacedSinceLastReport := ClampToWord(
-      RemoteStaleFrameCount - FVideoLastRemoteStaleFrames);
-  FVideoLastRemoteStaleFrames := RemoteStaleFrameCount;
-  { Frames the decoder had to throw away count as lost here too. The decode
-    queue is capped, so its age saturates long before it reaches the severe
-    threshold and cannot express how far the sender is outrunning this
-    machine; the discard count is the only signal that can. }
-  if Assigned(FVideoAsyncDecoder) then
-    Feedback.StaleFramesReplacedSinceLastReport := ClampToWord(
-      QWord(Feedback.StaleFramesReplacedSinceLastReport) +
-      FVideoAsyncDecoder.ConsumeLostPacketCount);
-  Feedback.CpuPercentTenths := FVideoLastCpuPercentTenths;
-  if FRemotePresenterFeedbackDeferralPending then
-  begin
-    FRemotePresenterFeedbackDeferralPending := False;
-    Log(llInfo, 'Video receiver feedback deferred for one sample after ' +
-      'the presentation target was recreated');
-    Exit;
-  end;
-  try
-    FSession.SendVideoReceiverFeedback(Feedback);
-  except
-    on E: Exception do
-      Log(llWarning, 'Video receiver feedback was not sent: ' + E.Message);
+  Result:=Default(TVideoPresentationFeedback);
+  Result.Active:=Assigned(FRemotePresenterSink) and Assigned(FRemoteSessionForm);
+  if Result.Active then begin
+    Result.FramesPresented:=FRemoteSessionForm.VideoPresenterFramesPresented;
+    Result.FramesReplaced:=FRemoteSessionForm.VideoPresenterFramesReplaced;
+    Result.LastQueueAgeMilliseconds:=FRemoteSessionForm.VideoPresenterLastQueueAgeMilliseconds;
   end;
 end;
 
 procedure TLetsAssistMainForm.TimerUiTimer(Sender: TObject);
 var
-  AdaptationStatistics: TVideoBitrateAdaptationStatistics;
   AsyncDecoderStatistics: TAsyncVideoDecoderStatistics;
-  BackpressureStatistics: TVideoBackpressureStatistics;
-  CaptureStatistics: TCaptureWorkerStatistics;
-  ChangeStatistics: TVideoChangeStatistics;
   EncodingStatistics: TVideoEncodingStatistics;
   CurrentDecoderName: string;
   CurrentEncoderName: string;
   DisplayedFrameCount: QWord;
-  AllowBitrateRecovery: Boolean;
-  AllowStaticRecovery: Boolean;
-  BitrateNetworkCongestionLevel: TVideoCongestionLevel;
   LatestFrameStatistics: TLatestVideoFrameStatistics;
-  LatestEncoderStatistics: TLatestFrameVideoEncoderStatistics;
-  NewTargetBitrate: Cardinal;
   ControlStatistics: TControlTransportStatistics;
   ControlBusyAge: QWord;
-  NewMaximumHeight: Cardinal;
-  NewMaximumWidth: Cardinal;
   NowTick: QWord;
   OutputPixels: QWord;
   InputPixels: QWord;
   ScalingTenths: QWord;
   ProcessorTenthsPerMegapixel: QWord;
-  PacingState: string;
   ProcessResourceSnapshot: TProcessResourceSnapshot;
   ProcessResourceStatistics: TProcessResourceStatistics;
   RateSnapshot: TVideoRateSnapshot;
@@ -3663,23 +2995,13 @@ var
   RecoveryFrameQueued: Boolean;
   SenderActivity: TVideoSenderActivity;
   RecoveryStatistics: TVideoRecoveryStatistics;
-  ReceiverCongestionLevel: TVideoCongestionLevel;
-  SenderCongestionLevel: TVideoCongestionLevel;
-  BitrateSenderCongestionLevel: TVideoCongestionLevel;
-  AdaptationCongestionLevel: TVideoCongestionLevel;
-  BackpressureDroppedSinceLastSample: QWord;
-  EncoderFramesReplacedSinceLastSample: QWord;
-  FlowCompletedBytes: QWord;
-  FlowSubmittedBytes: QWord;
-  FlowRateSnapshot: TVideoRateSnapshot;
-  FlowRateStatistics: TVideoRateStatistics;
-  ResolutionStatistics: TVideoResolutionAdaptationStatistics;
-  TransportStatistics: TVideoTransportSendStatistics;
   VideoStatistics: TCaptureWorkerStatistics;
   RateStatisticsValid: Boolean;
   UiTimerGap: QWord;
 begin
-  if Assigned(FRetiringThreads) and (FRetiringThreads.Pending = 0) and (FileJobsPending = 0) then
+  PollInternet;
+  if Assigned(FRetiringThreads) and (FRetiringThreads.Pending = 0) and (FileJobsPending = 0) and
+    not FInternetControl.CleanupPending then
   begin
     if FBackgroundClosing then
     begin
@@ -3712,14 +3034,12 @@ begin
   end;
   if Assigned(FSession) and Assigned(FRemoteSessionForm) then
   begin
-    if (FVideoQualityPending <> 0) and (GetTickCount64 - FVideoQualityPending > 10000) then
-    begin FVideoQualityPending := 0; Log(llWarning, 'Video quality command confirmation timed out'); end;
+    FVideoQuality.Poll(GetTickCount64);
     FRemoteSessionForm.VideoQualityMenu.Enabled := FSession.VideoQualityNegotiated and
-      (FSessionRole = urAssistant) and (FVideoQualityPending = 0);
-    if (FWallpaperPending <> 0) and (GetTickCount64 - FWallpaperPending > 10000) then
-    begin FWallpaperPending := 0; Log(llWarning, 'Wallpaper command confirmation timed out'); end;
-    FRemoteSessionForm.HideWallpaperItem.Enabled := FSession.WallpaperNegotiated and
-      FSession.CanSendRemoteInput and (FWallpaperPending = 0);
+      (FSessionRole = urAssistant) and not FVideoQuality.Pending;
+    FWallpaperRequest.Poll(GetTickCount64);
+    FRemoteSessionForm.HideWallpaperItem.Enabled := FWallpaperRequest.Available(
+      FSession.WallpaperNegotiated,FSession.CanSendRemoteInput);
     if FSession.State <> ssReady then RestoreWallpaper;
   end;
   RenderLatestRemoteFrame;
@@ -3756,7 +3076,7 @@ begin
     begin
       FRemotePresenterTargetRebindsLogged :=
         FRemoteSessionForm.VideoPresenterTargetRebinds;
-      FRemotePresenterFeedbackDeferralPending := True;
+      if Assigned(FVideoReceiverControl) then FVideoReceiverControl.TargetRecreated;
       Log(llInfo, Format('Assistant presenter rebound to recreated video ' +
         'window without leaving the GPU path (%d rebinds)',
         [FRemotePresenterTargetRebindsLogged]));
@@ -3776,18 +3096,14 @@ begin
     FThemePoll := GetTickCount64 + 2000;
     if (FThemeMode = 2) and SetApplicationTheme(2) then RefreshApplicationTheme;
   end;
-  DrainRendezvousPresence;
-  MaintainOverlay;
+  ResumePublicReceiver;
+  CollectTokenVerification;
   TickLogArchive;
-  if FAdmissionSession.AnswerExpired(NowTick) then
-    GiveUpOnUnansweredDial;
   if (FShellStatusHoldTick > 0) and (NowTick >= FShellStatusHoldTick) then
     RestoreShellStatus;
   if (FSessionState = ssReady) and (FSessionRole = urReceiver) then
     SendLocalCursorState;
-  if (FPasswordClipboardClearTick > 0) and
-    (NowTick >= FPasswordClipboardClearTick) then
-    ClearCopiedPassword(True);
+  if Assigned(FClipboard) then FClipboard.Poll(FSession.CanExchangeClipboard,NowTick);
   if Assigned(FVideoCaptureWorker) then
   begin
     VideoStatistics := FVideoCaptureWorker.Statistics;
@@ -3913,170 +3229,17 @@ begin
   end;
   if (FSessionState = ssReady) and (FSessionRole = urAssistant) and
     Assigned(FSession) and Assigned(FVideoReceivePipeline) and
-    Assigned(FVideoRecoveryController) and Assigned(FRemoteFrameBuffer) then
-  begin
-    LatestFrameStatistics := FRemoteFrameBuffer.Statistics;
-    if FVideoRecoveryController.Observe(NowTick,
-      LatestFrameStatistics.FramesReceived,
-      LatestFrameStatistics.LastFrameTimestampMilliseconds) then
-    begin
-      try
-        FSession.RequestVideoKeyFrame;
-        Log(llWarning, Format('Automatic video recovery requested after %d '
-          + 'seconds without decoded progress or verified sender idle',
-          [VIDEO_RECOVERY_STALL_TIMEOUT_MS div 1000]));
-      except
-        on E: Exception do
-          Log(llError, 'Automatic video recovery request failed: ' + E.Message);
-      end;
-    end;
-  end;
-  { The asynchronous decoder drops its backlog instead of letting the decode
-    queue grow. That breaks the H.264 reference chain, so a fresh key frame is
-    requested once per overflow episode. }
-  if (FSessionState = ssReady) and (FSessionRole = urAssistant) and
-    Assigned(FSession) and Assigned(FVideoAsyncDecoder) then
-  begin
-    AsyncDecoderStatistics := FVideoAsyncDecoder.Statistics;
-    if AsyncDecoderStatistics.KeyFrameRequests >
-      FVideoAsyncDecoderKeyFrameRequests then
-    begin
-      FVideoAsyncDecoderKeyFrameRequests :=
-        AsyncDecoderStatistics.KeyFrameRequests;
-      try
-        FSession.RequestVideoKeyFrame;
-        Log(llWarning, Format('Assistant decoder recovery: overflow/backend discards %d/%d; '
-          + 'key frame requested (queue age max %d ms, '
-          + 'decode call max %d ms)',
-          [AsyncDecoderStatistics.PacketsDroppedOnOverflow,
-          AsyncDecoderStatistics.PacketsDroppedOnBackendRecovery,
-          AsyncDecoderStatistics.MaximumQueueAgeMilliseconds,
-          AsyncDecoderStatistics.MaximumDecodeCallMilliseconds]));
-      except
-        on E: Exception do
-          Log(llError, 'Decoder recovery key-frame request failed: ' +
-            E.Message);
-      end;
-    end;
-  end;
-  if (FSessionState = ssReady) and (FSessionRole = urAssistant) and
-    (FNextVideoFeedbackTick > 0) and (NowTick >= FNextVideoFeedbackTick) then
-  begin
-    SendVideoReceiverFeedbackSample(NowTick);
-    FNextVideoFeedbackTick := NowTick + VIDEO_FEEDBACK_INTERVAL_MS;
-  end;
+    Assigned(FVideoReceiverControl) and Assigned(FRemoteFrameBuffer) then
+    FVideoReceiverControl.Poll(NowTick,FRemoteFrameBuffer.Statistics,FVideoAsyncDecoder,
+      ReceiverPresentationFeedback,FVideoLastCpuPercentTenths,FSession.CanSendVideoReceiverFeedback);
   if (FSessionState = ssReady) and (FSessionRole = urReceiver) and
     (FNextVideoFlowTelemetryTick > 0) and
     (NowTick >= FNextVideoFlowTelemetryTick) and
     Assigned(FSession) and Assigned(FVideoEncodingPipeline) and
     Assigned(FVideoLatestFrameEncoder) and Assigned(FVideoChangeSink) then
   begin
-    EncodingStatistics := FVideoEncodingPipeline.Statistics;
-    LatestEncoderStatistics := FVideoLatestFrameEncoder.Statistics;
-    ChangeStatistics := FVideoChangeSink.Statistics;
-    if Assigned(FVideoBackpressureSink) then
-      BackpressureStatistics := FVideoBackpressureSink.Statistics
-    else
-      BackpressureStatistics := Default(TVideoBackpressureStatistics);
-    TransportStatistics := FSession.VideoTransportSendStatistics;
-    FlowRateSnapshot := Default(TVideoRateSnapshot);
-    FlowRateSnapshot.TimestampMilliseconds := NowTick;
-    FlowRateSnapshot.InputFrames := VideoStatistics.FramesCaptured;
-    FlowRateSnapshot.OutputFrames :=
-      LatestEncoderStatistics.CumulativeFramesEncoded;
-    FlowRateSnapshot.PayloadBytes := EncodingStatistics.BytesProduced;
-    FlowSubmittedBytes := 0;
-    FlowCompletedBytes := 0;
-    if FVideoFlowTransportSnapshotValid and
-      (TransportStatistics.SubmittedBytes >=
-      FVideoFlowTransportSnapshot.SubmittedBytes) and
-      (TransportStatistics.CompletedBytes >=
-      FVideoFlowTransportSnapshot.CompletedBytes) then
-    begin
-      FlowSubmittedBytes := TransportStatistics.SubmittedBytes -
-        FVideoFlowTransportSnapshot.SubmittedBytes;
-      FlowCompletedBytes := TransportStatistics.CompletedBytes -
-        FVideoFlowTransportSnapshot.CompletedBytes;
-    end;
-    if FVideoFlowRateSnapshotValid and CalculateVideoRateStatistics(
-      FVideoFlowRateSnapshot, FlowRateSnapshot, FlowRateStatistics) then
-      Log(llInfo, Format('Video flow 1s: capture/encoded %d.%d/%d.%d FPS, ' +
-        'transport submitted/completed %d/%d KiB, canceled %d, pending %d bytes ' +
-        '(%d sends, ideal %d, peak %d), completion window %d kbit/s, queue estimate %s ' +
-        '(max %d ms), budget clear/elevated/severe/drop %d/%d/%d/%d bytes, ' +
-        'pacing %d -> %d ms, estimate window %d bytes/%d ms, no progress %d ms',
-        [FlowRateStatistics.InputFramesPerSecondTenths div 10,
-        FlowRateStatistics.InputFramesPerSecondTenths mod 10,
-        FlowRateStatistics.OutputFramesPerSecondTenths div 10,
-        FlowRateStatistics.OutputFramesPerSecondTenths mod 10,
-        FlowSubmittedBytes div 1024, FlowCompletedBytes div 1024,
-        TransportStatistics.CanceledSends,
-        TransportStatistics.PendingBytes,
-        TransportStatistics.PendingSends,
-        TransportStatistics.IdealSendBufferBytes,
-        TransportStatistics.MaximumPendingBytes,
-        ChangeStatistics.QueueEstimate.CompletionBytesPerSecond * 8 div 1000,
-        TransportQueueEstimateText(ChangeStatistics.QueueEstimate),
-        ChangeStatistics.MaximumEstimatedTransportQueueDelayMilliseconds,
-        ChangeStatistics.QueueBudget.ClearBytes,
-        ChangeStatistics.QueueBudget.ElevatedBytes,
-        ChangeStatistics.QueueBudget.SevereBytes,
-        BackpressureStatistics.PendingBytesBudget,
-        ChangeStatistics.RecommendedFrameIntervalMilliseconds,
-        ChangeStatistics.TargetFrameIntervalMilliseconds,
-        ChangeStatistics.QueueEstimate.WindowBytes,
-        ChangeStatistics.QueueEstimate.WindowMilliseconds,
-        ChangeStatistics.QueueEstimate.NoProgressMilliseconds]));
-    FVideoFlowRateSnapshot := FlowRateSnapshot;
-    FVideoFlowRateSnapshotValid := True;
-    FVideoFlowTransportSnapshot := TransportStatistics;
-    FVideoFlowTransportSnapshotValid := True;
-    Log(llInfo, Format('Video startup admission: active %s, budget %d bytes, '
-      + 'additional frame drops %d',
-      [BoolToStr(BackpressureStatistics.StartupAdmissionActive, True),
-      BackpressureStatistics.StartupAdmissionBudget,
-      BackpressureStatistics.StartupAdmissionDrops]));
-    { React while the paired transport evidence is still fresh. Ordinary
-      adaptation/recovery keeps its five-second cadence below. }
-    if Assigned(FVideoBitrateController) and
-      (EncodingStatistics.FramesSubmitted > 0) then
-    begin
-      AdaptationStatistics := FVideoBitrateController.Statistics;
-      if FVideoBitrateController.ObserveStartupFlow(TransportStatistics,
-        VideoStatistics.FramesCaptured, LatestEncoderStatistics.CumulativeFramesEncoded,
-        ChangeStatistics.IdlePacingActive,
-        FVideoBitrateController.StartupReceiverReady(NowTick) and
-        (FVideoLastSenderCongestionLevel = vclClear) and
-        not ChangeStatistics.ReceiverStarvedPacingActive and
-        ((ChangeStatistics.QueueEstimate.Kind <> tqeMeasured) or
-        (ChangeStatistics.QueueEstimate.DelayMilliseconds <= 150)),
-        (TransportStatistics.PendingBytes > 0) and
-        (ChangeStatistics.QueueEstimate.Kind = tqeNoProgress),
-        NowTick, FVideoStartTick, NewTargetBitrate) then
-      begin
-        FVideoEncodingPipeline.RequestTargetBitrate(NewTargetBitrate);
-        FVideoChangeSink.SetTargetBitrateBitsPerSecond(NewTargetBitrate);
-        if Assigned(FVideoBackpressureSink) then
-          FVideoBackpressureSink.SetTargetBitrateBitsPerSecond(NewTargetBitrate);
-        Log(llInfo, Format('Progressive video startup: %d -> %d bit/s, '
-          + 'elapsed %d ms; queue budgets updated',
-          [AdaptationStatistics.CurrentBitrateBitsPerSecond, NewTargetBitrate,
-          NowTick - FVideoStartTick]));
-      end;
-      AdaptationStatistics := FVideoBitrateController.Statistics;
-      Log(llInfo, Format('Video startup exploration: active %s, completion %d bit/s, '
-        + 'healthy/bad windows %d/%d, increases/rollbacks %d/%d, '
-        + 'receiver ready %s, distinct/healthy reports %d/%d',
-        [BoolToStr(not AdaptationStatistics.ProgressiveStartup.Finished, True),
-        AdaptationStatistics.ProgressiveStartup.CompletionBitsPerSecond,
-        AdaptationStatistics.ProgressiveStartup.HealthyWindows,
-        AdaptationStatistics.ProgressiveStartup.BadWindows,
-        AdaptationStatistics.ProgressiveStartup.Increases,
-        AdaptationStatistics.ProgressiveStartup.Rollbacks,
-        BoolToStr(FVideoBitrateController.StartupReceiverReady(NowTick), True),
-        AdaptationStatistics.ProgressiveStartup.ReceiverReports,
-        AdaptationStatistics.ProgressiveStartup.ReceiverHealthyReports]));
-    end;
+    ObserveVideoSenderFlow(FVideoAdaptation, SenderVideoParts, NowTick,
+      FVideoStartTick, @Log);
     FNextVideoFlowTelemetryTick := NowTick +
       VIDEO_FLOW_TELEMETRY_INTERVAL_MS;
   end;
@@ -4130,305 +3293,18 @@ begin
         Log(llWarning, 'Video encoder changed: ' + CurrentEncoderName);
         FVideoEncoderNameLogged := CurrentEncoderName;
       end;
-      EncodingStatistics := FVideoEncodingPipeline.Statistics;
-      LatestEncoderStatistics := FVideoLatestFrameEncoder.Statistics;
-      BackpressureStatistics := FVideoBackpressureSink.Statistics;
-      ChangeStatistics := FVideoChangeSink.Statistics;
-      SenderActivity := Default(TVideoSenderActivity);
-      if Assigned(FVideoCaptureWorker) then
-      begin
-        CaptureStatistics := FVideoCaptureWorker.Statistics;
-        Log(llInfo, CaptureActivityStatisticsText(CaptureStatistics.Activity,
-          FLastCaptureActivity, 'interval'));
-        FLastCaptureActivity := CaptureStatistics.Activity;
-        SenderActivity := BuildVideoSenderActivity(NowTick,
-          FVideoCaptureWorker.Statistics, ChangeStatistics, EncodingStatistics,
-          FSession.PendingVideoBytes);
-        Log(llInfo, Format('Video sender activity: idle %s, last frame timestamp %d, '
-          + 'negotiated %s', [BoolToStr(SenderActivity.Idle, True),
-          SenderActivity.LastFrameTimestampMilliseconds,
-          BoolToStr(FSession.CanSendVideoSenderActivity, True)]));
-      end;
-      if BackpressureStatistics.FramesDropped >=
-        FVideoLastBackpressureDropped then
-        BackpressureDroppedSinceLastSample :=
-          BackpressureStatistics.FramesDropped -
-          FVideoLastBackpressureDropped
-      else
-        BackpressureDroppedSinceLastSample := 0;
-      FVideoLastBackpressureDropped := BackpressureStatistics.FramesDropped;
-      if LatestEncoderStatistics.CumulativeFramesReplaced >=
-        FVideoLastEncoderFramesReplaced then
-        EncoderFramesReplacedSinceLastSample :=
-          LatestEncoderStatistics.CumulativeFramesReplaced -
-          FVideoLastEncoderFramesReplaced
-      else
-        EncoderFramesReplacedSinceLastSample := 0;
-      FVideoLastEncoderFramesReplaced :=
-        LatestEncoderStatistics.CumulativeFramesReplaced;
-      ReceiverCongestionLevel := vclClear;
-      if FRemoteVideoFeedbackAvailable then
-        ReceiverCongestionLevel := ReceiverFeedbackCongestionLevel(
-          FRemoteVideoFeedback);
-      FVideoLastReceiverCongestionLevel := ReceiverCongestionLevel;
-      SenderCongestionLevel := LocalSenderCongestionLevel(
-        LatestEncoderStatistics, FVideoLastPressureFramesEncoded, NowTick,
-        EncoderFramesReplacedSinceLastSample,
-        ProcessResourceStatistics.CpuPercentTenths);
-      BitrateSenderCongestionLevel := ObserveSenderBitratePressure(
-        FVideoBitratePressureState, LatestEncoderStatistics,
-        FVideoLastPressureFramesEncoded, NowTick, EncoderFramesReplacedSinceLastSample,
-        ProcessResourceStatistics.CpuPercentTenths);
-      Log(llInfo, Format('Video sender pressure: pacing %s, bitrate %s, reason %s, '
-        + 'cost samples %d, encoder generation %d',
-        [VideoCongestionLevelName(SenderCongestionLevel),
-        VideoCongestionLevelName(BitrateSenderCongestionLevel),
-        SenderBitratePressureReasonText(FVideoBitratePressureState.Reason),
-        FVideoBitratePressureState.ConsecutiveSamples, LatestEncoderStatistics.Generation]));
-      Log(llInfo, Format('Video encoder activity: completed calls %d, completion tick %d, '
-        + 'fresh pressure sample %s, call in progress %s, output pump calls %d, '
-        + 'submitted/packet timestamp %d/%d',
-        [LatestEncoderStatistics.CumulativeFramesEncoded,
-        LatestEncoderStatistics.LastEncoderCompletionTick,
-        BoolToStr(EncoderPressureSampleFresh(LatestEncoderStatistics,
-          FVideoLastPressureFramesEncoded, NowTick), True),
-        BoolToStr(LatestEncoderStatistics.EncoderCallInProgress, True),
-        LatestEncoderStatistics.OutputPumpCalls,
-        EncodingStatistics.LastFrameTimestampMilliseconds,
-        EncodingStatistics.LastPacketTimestampMilliseconds]));
-      FVideoLastPressureFramesEncoded := LatestEncoderStatistics.CumulativeFramesEncoded;
-      { Sender pressure is a local measurement tied to this sample, so it is
-        carried forward for the faster receiver-report path to combine with. }
-      FVideoLastSenderCongestionLevel := SenderCongestionLevel;
-      { Feed the bitrate controller with transport and sender pressure. The
-        receiver queue remains a pacing signal: it must not trigger a
-        synchronous encoder reconfiguration while the sender is already
-        draining a frame backlog. }
-      { Raw queue watermarks and discarded inputs control fast pacing. Only
-        fresh, sustained completion/queue evidence reduces the network target. }
-      BitrateNetworkCongestionLevel := vclClear;
-      if TransportPressureConfirmed(ChangeStatistics.TransportPressure, NowTick) then
-        BitrateNetworkCongestionLevel := vclSevere;
-      Log(llInfo, Format('Video transport pressure: bitrate %s, reason %s, '
-        + 'window completion %d bit/s, queue residence %d ms, pending %d permille, '
-        + 'bad windows %d, no progress %d ms',
-        [VideoCongestionLevelName(BitrateNetworkCongestionLevel),
-        TransportPressureReasonText(ChangeStatistics.TransportPressure.Reason),
-        ChangeStatistics.TransportPressure.CompletionBitsPerSecond,
-        ChangeStatistics.TransportPressure.QueueResidenceMilliseconds,
-        ChangeStatistics.TransportPressure.PendingPermille,
-        ChangeStatistics.TransportPressure.BadWindows,
-        ChangeStatistics.TransportPressure.NoProgressMilliseconds]));
-      AdaptationCongestionLevel := VideoBitrateCongestionLevel(
-        BitrateNetworkCongestionLevel, BitrateSenderCongestionLevel);
-      FVideoChangeSink.SetExternalCongestionLevel(MaximumCongestionLevel(
-        ReceiverCongestionLevel, SenderCongestionLevel));
-      ChangeStatistics := FVideoChangeSink.Statistics;
-      if ChangeStatistics.IdlePacingActive then
-        PacingState := 'idle'
-      else
-        PacingState := 'active';
-      { Calculate the current sender rate before applying a new adaptive
-        target. The previous implementation decided recovery first and only
-        then sampled the rate, allowing an encoder that had just slowed down
-        to increase its bitrate again. }
-      RateSnapshot := Default(TVideoRateSnapshot);
-      RateSnapshot.TimestampMilliseconds := NowTick;
-      RateSnapshot.InputFrames := VideoStatistics.FramesCaptured;
-      RateSnapshot.OutputFrames :=
-        LatestEncoderStatistics.CumulativeFramesEncoded;
-      RateSnapshot.PayloadBytes := EncodingStatistics.BytesProduced;
-      RateStatisticsValid := FVideoRateSnapshotValid and
-        CalculateVideoRateStatistics(FVideoRateSnapshot, RateSnapshot,
-        RateStatistics);
-      if RateStatisticsValid and
-        (RateStatistics.InputFramesPerSecondTenths > 0) and
-        (RateStatistics.OutputFramesPerSecondTenths * 100 >=
-        RateStatistics.InputFramesPerSecondTenths * 85) and
-        (BackpressureDroppedSinceLastSample = 0) and
-        (EncoderFramesReplacedSinceLastSample = 0) and
-        (ChangeStatistics.CongestionLevel = vclClear) and
-        (ReceiverCongestionLevel = vclClear) and
-        (SenderCongestionLevel = vclClear) then
-      begin
-        if FVideoHealthySamples < 6 then
-          Inc(FVideoHealthySamples);
-      end
-      else
-        FVideoHealthySamples := 0;
-      AllowStaticRecovery := ObserveStaticVideoRecovery(FVideoStaticRecoveryState,
-        NowTick, LatestEncoderStatistics.CumulativeFramesEncoded,
-        ChangeStatistics.LastChangedTick, SenderActivity.Idle,
-        (SenderCongestionLevel = vclClear) and (ReceiverCongestionLevel = vclClear) and
-        (ChangeStatistics.CongestionLevel = vclClear) and
-        (ChangeStatistics.ExternalCongestionLevel = vclClear) and
-        (BackpressureDroppedSinceLastSample = 0) and
-        (EncoderFramesReplacedSinceLastSample = 0) and
-        (FSession.PendingVideoBytes = 0) and FRemoteVideoFeedbackAvailable and
-        (FRemoteVideoFeedbackReceivedTick > 0) and
-        (NowTick >= FRemoteVideoFeedbackReceivedTick) and
-        (NowTick-FRemoteVideoFeedbackReceivedTick <= 3000));
-      { A rate interval may still contain motion although the final image is
-        already delivered and idle. Do not inherit that active recovery streak. }
-      AllowBitrateRecovery := ((FVideoHealthySamples >= 1) and not SenderActivity.Idle)
-        or AllowStaticRecovery;
-      Log(llInfo, Format('Video static refinement: armed %s, idle samples %d, '
-        + 'eligible %s, refresh frames %d, remaining %d',
-        [BoolToStr(FVideoStaticRecoveryState.Armed, True),
-        FVideoStaticRecoveryState.IdleSamples, BoolToStr(AllowStaticRecovery, True),
-        ChangeStatistics.QualityRefreshFrames, ChangeStatistics.QualityRefreshRemaining]));
-      Log(llInfo, FramePreparationStatisticsText(EncodingStatistics.Preparation));
-      Log(llInfo, Format('Video latency: capture-to-output %d ms (max %d), ' +
-        'capture call %d ms (max %d, backend %s, %d changes), ' +
-        'encoder call %d ms (max %d), encoder queue age %d ms (max %d), ' +
-        'QUIC pending %d bytes, transport completion window %d kbit/s, ' +
-        'estimated queue %s (max %d ms), target %d bit/s (%d changes), ' +
-        'resolution %dx%d (%d changes), capture pacing %d ms (%s), ' +
-        'network/external pacing %s/%s, duplicate/backpressure/stale-encoder drops %d/%d/%d, ' +
-        'key frames dynamic/rebuild %d/%d, ' +
-        'bitrate dynamic/rebuild %d/%d, receiver-starved pacing %s',
-        [EncodingStatistics.LastEncodeLatencyMilliseconds,
-        EncodingStatistics.MaximumEncodeLatencyMilliseconds,
-        VideoStatistics.LastCaptureCallMilliseconds,
-        VideoStatistics.MaximumCaptureCallMilliseconds,
-        VideoStatistics.BackendName,
-        VideoStatistics.BackendChanges,
-        LatestEncoderStatistics.LastEncoderCallMilliseconds,
-        LatestEncoderStatistics.MaximumEncoderCallMilliseconds,
-        LatestEncoderStatistics.LastQueueAgeMilliseconds,
-        LatestEncoderStatistics.MaximumQueueAgeMilliseconds,
-        FSession.PendingVideoBytes,
-        ChangeStatistics.QueueEstimate.CompletionBytesPerSecond * 8 div 1000,
-        TransportQueueEstimateText(ChangeStatistics.QueueEstimate),
-        ChangeStatistics.MaximumEstimatedTransportQueueDelayMilliseconds,
-        EncodingStatistics.TargetBitrateBitsPerSecond,
-        EncodingStatistics.BitrateReconfigurations,
-        EncodingStatistics.ConfiguredWidth,
-        EncodingStatistics.ConfiguredHeight,
-        EncodingStatistics.ResolutionReconfigurations,
-        VideoStatistics.CurrentFrameIntervalMilliseconds,
-        PacingState,
-        VideoCongestionLevelName(ChangeStatistics.CongestionLevel),
-        VideoCongestionLevelName(ChangeStatistics.ExternalCongestionLevel),
-        ChangeStatistics.DuplicateFramesDropped,
-        BackpressureStatistics.FramesDropped,
-        LatestEncoderStatistics.FramesReplaced,
-        EncodingStatistics.DynamicKeyFrames,
-        EncodingStatistics.KeyFrameReconfigurations,
-        EncodingStatistics.DynamicBitrateChanges,
-        EncodingStatistics.BitrateReconfigurations,
-        BoolToStr(ChangeStatistics.ReceiverStarvedPacingActive, True)]));
-      LogVideoMeasurements(EncodingStatistics, BackpressureStatistics);
-      if Assigned(FVideoBitrateController) then
-      begin
-        AdaptationStatistics := FVideoBitrateController.Statistics;
-        { Consult startup eligibility here too: the five-second deadline can
-          precede the next flow tick while paired evidence is available. }
-        Log(llInfo, Format('Video initial bitrate convergence: '
-          + 'paired completion %d bit/s, qualifying windows %d, fast reductions %d',
-          [ChangeStatistics.TransportPressure.ConvergenceCompletionBitsPerSecond,
-          ChangeStatistics.TransportPressure.ConvergenceWindows,
-          AdaptationStatistics.InitialConvergenceReductions]));
-        if FVideoBitrateController.ObserveSessionAt(
-          AdaptationCongestionLevel, BackpressureDroppedSinceLastSample,
-          AllowBitrateRecovery, NowTick, FVideoStartTick,
-          ChangeStatistics.TransportPressure, SenderActivity.Idle and AllowStaticRecovery,
-          NewTargetBitrate) then
-        begin
-          FVideoEncodingPipeline.RequestTargetBitrate(NewTargetBitrate);
-          if FVideoBitrateController.Statistics.InitialConvergenceReductions >
-            AdaptationStatistics.InitialConvergenceReductions then
-            Log(llInfo, Format('Adaptive video startup: %d -> %d bit/s, '
-              + 'elapsed %d ms, paired completion %d bit/s, qualifying windows %d; '
-              + 'priority over ordinary reduction',
-              [AdaptationStatistics.CurrentBitrateBitsPerSecond, NewTargetBitrate,
-              NowTick - FVideoStartTick,
-              ChangeStatistics.TransportPressure.ConvergenceCompletionBitsPerSecond,
-              ChangeStatistics.TransportPressure.ConvergenceWindows]));
-          if NewTargetBitrate > AdaptationStatistics.CurrentBitrateBitsPerSecond then
-          begin
-            ConsumeStaticVideoRecovery(FVideoStaticRecoveryState);
-            if SenderActivity.Idle then
-            begin
-              FVideoChangeSink.RequestQualityRefresh;
-              Log(llInfo, 'Static video quality recovery: one higher bitrate step, '
-                + 'at most three refresh frames within five seconds');
-            end;
-          end;
-          { The queue watermarks are a latency budget, so they follow the new
-            drain rate. Leaving them at the previous byte sizes would let the
-            standing queue grow in time exactly when the bitrate drops. }
-          FVideoChangeSink.SetTargetBitrateBitsPerSecond(NewTargetBitrate);
-          if Assigned(FVideoBackpressureSink) then
-            FVideoBackpressureSink.SetTargetBitrateBitsPerSecond(
-              NewTargetBitrate);
-          Log(llInfo, Format('Video bitrate adapted: %d -> %d bit/s ' +
-            '(network %s, receiver %s, sender %s, bitrate sender %s, bitrate network %s)',
-            [AdaptationStatistics.CurrentBitrateBitsPerSecond,
-            NewTargetBitrate,
-            VideoCongestionLevelName(ChangeStatistics.CongestionLevel),
-            VideoCongestionLevelName(ReceiverCongestionLevel),
-            VideoCongestionLevelName(SenderCongestionLevel),
-            VideoCongestionLevelName(BitrateSenderCongestionLevel),
-            VideoCongestionLevelName(BitrateNetworkCongestionLevel)]));
-          if Assigned(FVideoResolutionController) then
-          begin
-            ResolutionStatistics := FVideoResolutionController.Statistics;
-            if FVideoResolutionController.Observe(NewTargetBitrate,
-              ShouldReduceVideoResolution(ChangeStatistics.CongestionLevel,
-              ReceiverCongestionLevel),
-              NewMaximumWidth, NewMaximumHeight) then
-            begin
-              FVideoEncodingPipeline.RequestMaximumDimensions(
-                NewMaximumWidth, NewMaximumHeight);
-              Log(llInfo, Format('Video resolution limit adapted: %dx%d -> '
-                + '%dx%d (%s)',
-                [ResolutionStatistics.CurrentMaximumWidth,
-                ResolutionStatistics.CurrentMaximumHeight,
-                NewMaximumWidth, NewMaximumHeight,
-                VideoResolutionAdaptationLevelName(
-                FVideoResolutionController.Statistics.CurrentLevel)]));
-            end;
-          end;
-        end;
-      end;
-      if Assigned(FVideoBitrateController) then
-      begin
-        if FVideoBitrateController.Statistics.SameRateRefinements >
-          AdaptationStatistics.SameRateRefinements then
-        begin
-          ConsumeStaticVideoRecovery(FVideoStaticRecoveryState);
-          FVideoChangeSink.RequestQualityRefresh;
-          Log(llInfo, 'Static video quality recovery: same bitrate, '
-            + 'at most three refresh frames; previous idle boost was followed by pressure');
-        end;
-        AdaptationStatistics := FVideoBitrateController.Statistics;
-        Log(llInfo, Format('Video motion quality memory: static ceiling %d bit/s, '
-          + 'pending boost base %d bit/s, rollbacks %d, same-rate refinements %d',
-          [AdaptationStatistics.StaticBitrateCeiling, AdaptationStatistics.StaticBoostBase,
-          AdaptationStatistics.StaticRollbacks, AdaptationStatistics.SameRateRefinements]));
-      end;
-      if RateStatisticsValid then
-        Log(llInfo, Format('Video rate: capture %d.%d FPS, encoded ' +
-          '%d.%d FPS, %s payload %d kbit/s, capture session %s',
-          [RateStatistics.InputFramesPerSecondTenths div 10,
-          RateStatistics.InputFramesPerSecondTenths mod 10,
-          RateStatistics.OutputFramesPerSecondTenths div 10,
-          RateStatistics.OutputFramesPerSecondTenths mod 10,
-          NegotiatedVideoCodecName(FSession.NegotiatedVideoCodec),
-          RateStatistics.PayloadBitrateBitsPerSecond div 1000,
-          WindowsDisplaySessionKindName]));
-      FVideoRateSnapshot := RateSnapshot;
-      FVideoRateSnapshotValid := True;
+      ObserveVideoSenderSample(FVideoAdaptation, SenderVideoParts, NowTick,
+        FVideoStartTick, ProcessResourceStatistics, WindowsDisplaySessionKindName, @Log);
+      LogVideoMeasurements(FVideoEncodingPipeline.Statistics, FVideoBackpressureSink.Statistics);
     end
     else if (FSessionRole = urAssistant) and
       Assigned(FRemoteFrameBuffer) then
     begin
       LatestFrameStatistics := FRemoteFrameBuffer.Statistics;
       DisplayedFrameCount := LatestFrameStatistics.FramesDisplayed;
-      if Assigned(FVideoRecoveryController) then
+      if Assigned(FVideoReceiverControl) then
       begin
-        RecoveryStatistics := FVideoRecoveryController.Statistics;
+        RecoveryStatistics := FVideoReceiverControl.Statistics;
         Log(llInfo, Format('Video watchdog: healthy idle %s, activity reports %d, '
           + 'idle observations %d, recovery requests %d',
           [BoolToStr(RecoveryStatistics.HealthyIdle, True),
@@ -4560,9 +3436,9 @@ begin
       RateSnapshot.InputFrames := LatestFrameStatistics.FramesReceived;
       RateSnapshot.OutputFrames := DisplayedFrameCount;
       RateStatistics := Default(TVideoRateStatistics);
-      RateStatisticsValid := FVideoRateSnapshotValid and
+      RateStatisticsValid := FVideoAdaptation.RateSnapshotValid and
         CalculateVideoRateStatistics(
-        FVideoRateSnapshot, RateSnapshot, RateStatistics);
+        FVideoAdaptation.RateSnapshot, RateSnapshot, RateStatistics);
       if RateStatisticsValid then
         Log(llInfo, Format('Video rate: decoded %d.%d FPS, displayed ' +
           '%d.%d FPS, presentation session %s',
@@ -4571,8 +3447,8 @@ begin
           RateStatistics.OutputFramesPerSecondTenths div 10,
           RateStatistics.OutputFramesPerSecondTenths mod 10,
           WindowsDisplaySessionKindName]));
-      FVideoRateSnapshot := RateSnapshot;
-      FVideoRateSnapshotValid := True;
+      FVideoAdaptation.RateSnapshot := RateSnapshot;
+      FVideoAdaptation.RateSnapshotValid := True;
     end;
     FNextVideoTelemetryTick := NowTick + VIDEO_TELEMETRY_INTERVAL_MS;
   end;
@@ -4640,11 +3516,9 @@ begin
   { Asked of the session rather than of the cached state. This window is the
     assisted person's only sign that someone is watching, so it must never be
     able to outlive the session because a copy of the state got stuck. }
-  if Assigned(FSession) and (FSessionRole = urReceiver) and
-    (FSession.State = ssReady) then
-    FSessionIndicator.Show(FSession.CanReceiveRemoteInput)
-  else
-    FSessionIndicator.Hide;
+  FSessionIndicator.Update(FSessionRole=urReceiver,
+    Assigned(FSession) and (FSession.State=ssReady),
+    Assigned(FSession) and FSession.CanReceiveRemoteInput);
 end;
 
 { Anything that escapes an event handler ends here. Written straight to the
@@ -4671,39 +3545,14 @@ begin
 end;
 
 { Bind the designed LCL view to the validated application handlers. }
-procedure TLetsAssistMainForm.DiagnosticSharingLabelClicked(Sender: TObject);
-begin
-  if SendDiagnosticLogsCheck.Enabled then
-    SendDiagnosticLogsCheck.Checked := not SendDiagnosticLogsCheck.Checked;
-end;
-
-procedure TLetsAssistMainForm.DiagnosticSharingChanged(Sender: TObject);
-begin
-  try
-    SaveDiagnosticSharing(LetsAssistDataDirectory + 'diagnostics-v1.txt',
-      SendDiagnosticLogsCheck.Checked);
-    if Assigned(FSession) then
-      FSession.DiagnosticLogSharingEnabled := SendDiagnosticLogsCheck.Checked;
-  except
-    on E: Exception do
-    begin
-      SendDiagnosticLogsCheck.OnChange := nil;
-      SendDiagnosticLogsCheck.Checked := not SendDiagnosticLogsCheck.Checked;
-      SendDiagnosticLogsCheck.OnChange := @DiagnosticSharingChanged;
-      MessageDlg('Unable to save diagnostic preferences: ' + E.Message,
-        mtError, [mbOK], 0);
-    end;
-  end;
-end;
-
 function TLetsAssistMainForm.CanRestartElevated: Boolean;
 begin
   Result := (FileJobsPending = 0) and FElevationKnown and not FElevated and not FElevationBusy and
     not FBackgroundClosing and not FRestoreAfterCleanup and not FProxyApplyPending and
     not FProxyApplyFailed and
     (FSessionState in [ssIdle, ssListening, ssFailed]) and
-    (FAdmissionSession.AnswerDeadline = 0) and (FArchiveDeadline = 0) and
-    not Assigned(FNetBirdCheck) and not Assigned(FOverlaySession.Mint) and
+    not FInternetControl.CleanupPending and (not Assigned(FLogArchive) or not FLogArchive.Closing) and
+    not Assigned(FNetBirdCheck) and
     not Assigned(FRendezvousIdentityTask) and not Assigned(FVideoCaptureWorker);
   if Assigned(FSession) then Result := Result and (FSession.State in [ssIdle, ssListening, ssFailed]);
   if Assigned(FCrashLogger) then Result := Result and not FCrashLogger.SessionActive;
@@ -4796,11 +3645,8 @@ begin
   FConnectButton.OnClick := @ConnectClicked;
   FCopyBothLabel.OnClick := @CopyBothClicked;
   FSettings := TLetsAssistSettingsPanel.CreateBound(Self, SettingsPanel);
-  try SendDiagnosticLogsCheck.Checked := LoadDiagnosticSharing(LetsAssistDataDirectory + 'diagnostics-v1.txt');
-  except SendDiagnosticLogsCheck.Checked := False; end;
-  if Assigned(FSession) then FSession.DiagnosticLogSharingEnabled := SendDiagnosticLogsCheck.Checked;
-  SendDiagnosticLogsCheck.OnChange := @DiagnosticSharingChanged;
-  SendDiagnosticLogsLabel.OnClick := @DiagnosticSharingLabelClicked;
+  FDiagnosticControls:=TDiagnosticSharingControls.Create(SendDiagnosticLogsCheck,
+    SendDiagnosticLogsLabel,FSession,LetsAssistDataDirectory+'diagnostics-v1.txt');
   try GrayscaleFontsCheck.Checked:=LoadGrayscaleFontSmoothing(LetsAssistDataDirectory);
   except on E:Exception do begin
     GrayscaleFontsCheck.Checked:=False;Log(llWarning,'Cannot load font smoothing preference: '+E.Message);
@@ -4977,20 +3823,12 @@ begin
 end;
 
 procedure TLetsAssistMainForm.CopyBothClicked(ASender: TObject);
-var TextToCopy: UnicodeString;
 begin
-  if (FDeviceId = '') or (FTemporaryPassword = '') then Exit;
+  if (FDeviceId='') or (FTemporaryPassword='') or not Assigned(FClipboard) then Exit;
   try
-    TextToCopy := UnicodeString('ID: ' + FDeviceId + LineEnding +
-      'One-time password: ' + FTemporaryPassword);
-    FPasswordClipboardSequence := SetWindowsClipboardText(TextToCopy);
-    FPasswordClipboardText := TextToCopy;
-    FPasswordClipboardClearTick := GetTickCount64 + PASSWORD_CLIPBOARD_LIFETIME_MS;
+    FClipboard.CopyConnectionDetails(FDeviceId,FTemporaryPassword,GetTickCount64);
     RecordSecurityEvent(saePasswordCopied);
-    Log(llInfo, 'ID and one-time password copied; clipboard clears in 60 seconds if unchanged');
-  except
-    on E: Exception do Log(llError, 'ID and password could not be copied: ' + E.Message);
-  end;
+  except on E:Exception do Log(llError,'ID and password could not be copied: '+E.Message);end;
 end;
 
 procedure TLetsAssistMainForm.UpdateShellStatus(const AText: string);
@@ -5029,85 +3867,22 @@ end;
   was over, was not listening at its own. }
 procedure TLetsAssistMainForm.ReturnToBeingReachable;
 begin
-  FAdmissionSession.StopWaiting;
-  FLanCertificatePin:='';
-  if Assigned(FIdentityDial) then FIdentityDial.Cancel;
-  if FDeviceId = '' then
-    Exit;
-  { Already there. The assisted machine reaches this at the end of every
-    session, and tearing down a good connection to build the same one costs a
-    gap in reachability and one more thread that would not close in time. }
-  if Assigned(FRendezvousPresence) and (FPresenceRole = rrReceiver) and
-    (FPresenceIdentity = DigitsOnly(FDeviceId)) and not FRendezvousPresence.NeedsListenerRefresh then
-    Exit;
-  if not StartRendezvousPresence(rrReceiver, DigitsOnly(FDeviceId)) then
-    Log(llWarning, 'This machine could not attach to the rendezvous and ' +
-      'cannot be reached by its number until it does');
+  FLanCertificatePin:='';if Assigned(FIdentityDial) then FIdentityDial.Cancel;
+  ResumePublicReceiver;
 end;
-
-{ Says out loud what the rendezvous connection is doing.
-
-  It said nothing at all before, which is how a dial that never reached
-  anybody produced five minutes of silence in the log and one unchanging line
-  on screen. The state is polled rather than pushed because the connection
-  lives on its own thread and nothing else about it is allowed to reach in. }
 procedure TLetsAssistMainForm.UpdateConnectionLeds;
-var LanReady, RendezvousReady: Boolean; Failure: string;
 begin
-  LanReady := Assigned(FNetworkAvailability) and FNetworkAvailability.Available;
-  RendezvousReady := Assigned(FRendezvousPresence) and
-    (FRendezvousPresence.State(Failure) = rpsAttached);
-  UpdateConnectionLed(RendezvousLed,FRendezvousLedPainter,RendezvousReady,StrRendezvousReady,StrRendezvousUnavailable);
-  UpdateConnectionLed(LanPeerLed,FLanPeerLedPainter,LanReady,StrLanPeerReady,
-    StrLanPeerUnavailable);
+  UpdateConnectionLed(RendezvousLed,FRendezvousLedPainter,FInternetControl.RendezvousReady,
+    StrRendezvousReady,StrRendezvousUnavailable);
+  UpdateConnectionLed(LanPeerLed,FLanPeerLedPainter,not ProxyConfigured and
+    Assigned(FNetworkAvailability) and FNetworkAvailability.Available,StrLanPeerReady,StrLanPeerUnavailable);
 end;
 procedure TLetsAssistMainForm.ReportRendezvousPresence;
-var
-  Failure: string;
-  State: TRendezvousPresenceState;
 begin
-  if not Assigned(FRendezvousPresence) then
-    Exit;
-  if FRouteLogged<>FRendezvousPresence.RouteDescription then begin
-    FRouteLogged:=FRendezvousPresence.RouteDescription;
-    if FRouteLogged<>'' then Log(llInfo,'Rendezvous route: '+FRouteLogged);
-  end;
-  State := FRendezvousPresence.State(Failure);
-  if (State = FPresenceStateLogged) and (Failure = FPresenceFailureLogged) then
-    Exit;
-  if FProxyStatusWatch then begin
-    if State=rpsAttached then begin ProxyStatus.Caption:='Proxy settings applied. Rendezvous connected.';FProxyStatusWatch:=False;end
-    else if (State=rpsWaiting) and (Failure<>'') then begin ProxyStatus.Caption:=StrProxyApplied+' '+Failure;FProxyStatusWatch:=False;end;
-  end;
-  FPresenceStateLogged := State;
-  FPresenceFailureLogged := Failure;
-  case State of
-    rpsConnecting:
-      Log(llInfo, 'Connecting to the rendezvous');
-    rpsAttached:
-      Log(llInfo, 'Attached to the rendezvous');
-    rpsWaiting:
-      Log(llWarning, 'The rendezvous connection is down and will be retried: '
-        + Failure);
+  if FProxyStatusWatch and FInternetControl.RendezvousReady then begin
+    ProxyStatus.Caption:='Proxy settings applied. Rendezvous connected.';FProxyStatusWatch:=False;
   end;
 end;
-
-{ An identity that nobody answered for.
-
-  Waiting for ever looks exactly like working, and is worse: the operator has
-  no way to tell a machine that is switched off from one that is about to
-  answer. }
-procedure TLetsAssistMainForm.GiveUpOnUnansweredDial;
-begin
-  FAdmissionSession.StopWaiting;
-  Log(llWarning, 'No machine answered for identity ' + FDialTarget);
-  AbandonAdmission('nobody answered');
-  FSessionRole := urNone;
-  HoldShellStatus(Format(StrNoAnswerFromComputer, [FDialTarget]));
-  ReturnToBeingReachable;
-end;
-
-{ Back from the taskbar, if that is where a session left it. }
 procedure TLetsAssistMainForm.RestoreMainWindow;
 begin
   RestoreMinimizedForm(Self);
@@ -5115,25 +3890,10 @@ end;
 
 procedure TLetsAssistMainForm.RestoreShellStatus;
 begin
-  FShellStatusHoldTick := 0;
-  { Listening remains true for the UDP transport while the assisted peer
-    joins NetBird. Show the pending operation instead of that resting state. }
-  if (FSessionRole = urReceiver) and
-    (FSessionState in [ssIdle, ssListening]) and Assigned(FOverlaySession.Network) and
-    FOverlaySession.Expected then
-  begin
-    if FOverlaySession.Network.State = ovsJoining then
-    begin UpdateShellStatus(StrPreparingPrivateNetwork); Exit; end;
-    if (FOverlaySession.Network.State = ovsJoined) and (FOverlayIdleDeadlineTick <> 0) then
-    begin UpdateShellStatus(StrWaitingForTechnician); Exit; end;
-  end;
-  if FSessionShellStatus <> '' then
-    UpdateShellStatus(FSessionShellStatus);
+  FShellStatusHoldTick:=0;
+  if Assigned(FInternetControl) then
+    UpdateShellStatus(FInternetControl.CurrentStatus(FSessionState,FSessionShellStatus));
 end;
-
-{ A receiver that must be started by hand is a receiver that is not there when
-  someone calls for help. Listening is what this application is for, so it
-  starts listening. }
 procedure TLetsAssistMainForm.StartListeningAutomatically;
 begin
   if not Assigned(FSession) then
@@ -5261,54 +4021,28 @@ begin
     StartRendezvousPresence(rrReceiver, FDeviceId);
 end;
 
-function CreatePublicPlatformTransport:IRendezvousTransport;
+function TLetsAssistMainForm.StartRendezvousPresence(ARole:TRendezvousRole;
+  const AIdentity:string):Boolean;
 begin
- { Public channels retry independently. Bound each blocking startup phase so
-   an unreachable relay cannot hold application shutdown for fifteen seconds.
-   This does not change established WebSocket receives or session authentication. }
- Result:=TWindowsWinHttpTransport.Create('LetsAssist/' + LETSASSIST_VERSION,False,16384,5000);
-end;
-
-function TLetsAssistMainForm.StartRendezvousPresence(ARole: TRendezvousRole;
-  const AIdentity: string): Boolean;
-var Signer:IRendezvousSigner;DisableNostr:Boolean;
-begin
-  Result := False;
-  StopRendezvousPresence;
-  if FBackgroundClosing or FProxyApplyPending or FProxyApplyFailed then Exit;
-  if Length(FRendezvousSigningSecret) = 0 then
-  begin
-    Log(llWarning, 'This machine has no signing key, so it cannot be ' +
-      'reached by identity');
-    Exit;
-  end;
+  Result:=False;
+  if ARole<>rrReceiver then Exit;
   try
-    Signer:=TLetsAssistDeviceSigner.Create(FCrypto, FRendezvousSigningSecret);
-    FPublicRendezvous:=True;
-    DisableNostr:=GetEnvironmentVariable('LETSASSIST_RENDEZVOUS_NOSTR_DISABLED')='1';
-    FRendezvousPresence:=CreatePublicRendezvous(FCrypto,Signer,
-      LETSASSIST_RENDEZVOUS_URL,AIdentity,ARole,@CreatePublicPlatformTransport,
-      @CreatePublicPlatformTransport,
-      LoadNostrRelays(LetsAssistDataDirectory+'nostr-relays-v1.txt'),
-      FCrashLogger,8000,DisableNostr);
-    if DisableNostr then
-      Log(llWarning,'Diagnostic override: Nostr disabled for this process; using ntfy');
-    FRouteLogged:='';
-    FPresenceRole := ARole;
-    FPresenceIdentity := AIdentity;
-    FPresenceStateLogged := rpsWaiting;
-    FPresenceFailureLogged := '';
-    Result := True;
-  except
-    on E: Exception do
-      Log(llWarning, 'The rendezvous connection could not be opened: ' +
-        E.Message);
-  end;
+    ResumePublicReceiver;Result:=Assigned(FInternetControl.Receiver);
+  except on E:Exception do Log(llWarning,'The rendezvous connection could not be opened: '+E.Message);end;
 end;
-
-{ Cancel promptly, retaining ownership until the worker actually exits.
-  The UI timer reaps finished workers and defers application close while a
-  synchronous WinHTTP operation is still returning or timing out. }
+procedure TLetsAssistMainForm.ResumePublicReceiver;
+var Signer:IRendezvousSigner;Address:string;
+begin
+  if not FInternetControl.CanListen(GetTickCount64) or FBackgroundClosing or
+    FProxyApplyPending or FProxyApplyFailed or not Assigned(FSession) or
+    (FSession.State<>ssListening) or (FSessionRole=urAssistant) or
+    (FTemporaryPassword='') or (FDeviceId='') or (Length(FRendezvousSigningSecret)=0) then Exit;
+  Signer:=TLetsAssistDeviceSigner.Create(FCrypto,FRendezvousSigningSecret);
+  Address:=LocalIPv4Address;
+  FInternetControl.Listen(TWindowsPublicReceiver.Create(FCrypto,Signer,FAdmissionThrottle,
+    DigitsOnly(FDeviceId),Address,FLocalName,FTemporaryPassword,
+    LoadNostrRelays(LetsAssistDataDirectory+'nostr-relays-v1.txt'),FListeningPort));
+end;
 procedure TLetsAssistMainForm.LogProxyConfiguration;
 begin
     if GetEnvironmentVariable('LETSASSIST_PAC_URL')='wpad' then
@@ -5346,15 +4080,15 @@ begin
  Activity.ProxyApplying:=FProxyApplyPending;
  Activity.PendingOperations:=FBackgroundClosing or FRestoreAfterCleanup or (FileJobsPending<>0) or
     not (FSessionState in [ssIdle,ssListening,ssFailed]) or
-    (FAdmissionSession.AnswerDeadline<>0) or (FArchiveDeadline<>0) or Assigned(FOverlaySession.Network) or
-    Assigned(FNetBirdCheck) or Assigned(FOverlaySession.Mint) or Assigned(FVideoCaptureWorker);
+    Assigned(FInternetControl.Assistant) or FInternetControl.ReceiverBusy or (Assigned(FLogArchive) and FLogArchive.Closing) or
+    Assigned(FNetBirdCheck) or Assigned(FVideoCaptureWorker);
  Activity.SessionActive:=Assigned(FSession) and not (FSession.State in [ssIdle,ssListening,ssFailed]);
- Activity.AdmissionPending:=Assigned(FAdmissionSession.Exchange) and
-    (FAdmissionSession.Exchange.Step in [adsAwaitingPeer,adsAwaitingPassword]);
+ Activity.AdmissionPending:=FIdentityDial.Pending or FInternetControl.ReceiverBusy;
  Activity.DiagnosticTransfers:=Assigned(FLogArchive) and FLogArchive.Active;
  Activity.SessionCleanup:=Assigned(FCrashLogger) and FCrashLogger.SessionActive;
  Activity.RetiringWorkers:=Assigned(FRetiringThreads) and (FRetiringThreads.Pending<>0);
  CheckNetworkSettingsChange(Activity);
+ FInternetControl.SuspendReceiver;
 end;
 
 procedure TLetsAssistMainForm.ProxySaved(Sender:TObject);
@@ -5375,7 +4109,7 @@ procedure TLetsAssistMainForm.ApplyPendingProxy;
 begin
  if not FProxyApplyPending or FBackgroundClosing then Exit;
  if Assigned(FRetiringThreads) and (FRetiringThreads.Pending<>0) then Exit;
- if not (FSessionState in [ssIdle,ssListening,ssFailed]) or Assigned(FOverlaySession.Network) then Exit;
+ if not (FSessionState in [ssIdle,ssListening,ssFailed]) or FInternetControl.Pending then Exit;
  FNetBirdHttp:=nil;
  FProxyApplyPending:=False;
  try
@@ -5399,145 +4133,7 @@ begin
 end;
 
 procedure TLetsAssistMainForm.StopRendezvousPresence;
-begin
-  if not Assigned(FRendezvousPresence) then
-    Exit;
-  FRendezvousPresence.Terminate;
-  { Asked to stop, and then woken up to hear it. A machine that is merely
-    reachable sits in a read that has no deadline, so being told to stop
-    reached it only when the rendezvous next said something - which for an
-    idle connection is never. It was waited on for a second and a half and
-    then abandoned, every time. }
-  FRendezvousPresence.Cancel;
-  FRetiringThreads.Add(FRendezvousPresence);
-  FRendezvousPresence := nil;
-end;
-
-{ Hands the assisted machine what it needs to join the technician's network.
-
-  Only ever after the password has been proved: this is the one thing in the
-  application that puts a stranger's computer inside a private network, and
-  the whole point of moving the password ahead of everything else was so that
-  it could never go to whoever typed nine digits.
-
-  What is sent is whichever method the technician chose in the settings. A
-  setup key goes as it is. A personal access token does not go at all - it
-  never leaves this machine - and the key it is meant to mint is not minted
-  yet, which is said in the log rather than hidden behind a session that
-  quietly stays on the local network. }
-procedure TLetsAssistMainForm.SendNetworkCredential;
-var
-  Credential: TNetworkCredential;
-  Envelope: UTF8String;
-  Settings: TNetBirdSettings;
-  Store: TWindowsNetBirdSettings;
-begin
-  Settings := Default(TNetBirdSettings);
-  Store := TWindowsNetBirdSettings.Create(NetBirdSettingsPath);
-  try
-    if not Store.Load(Settings) then
-    begin
-      Log(llInfo, 'No NetBird credentials are stored on this machine; the ' +
-        'session will use the local network');
-      Exit;
-    end;
-  finally
-    Store.Free;
-  end;
-  try
-    if not TWindowsNetBirdSettings.IsUsable(Settings) then
-    begin
-      Log(llInfo, 'The chosen NetBird method has no credential; the session ' +
-        'will use the local network');
-      Exit;
-    end;
-    if Settings.Preferred = ncPersonalAccessToken then
-    begin
-      { The token does not go. A key minted from it does, once the minting
-        comes back, and the credential is sent then. }
-      if not BeginMintingSessionKeys(Settings.ManagementUrl,
-        Settings.PersonalAccessToken) then
-        Log(llWarning, 'A personal access token is chosen but no session ' +
-          'key could be asked for; the session will use the local network');
-      Exit;
-    end;
-    Credential := Default(TNetworkCredential);
-    Credential.SetupKey := Settings.SetupKey;
-    Credential.ManagementUrl := Settings.ManagementUrl;
-    try
-      Envelope := SealNetworkCredential(FCrypto, FAdmissionSession.SessionKey,
-        DigitsOnly(FDialTarget), Credential);
-      FRendezvousPresence.SendEnvelope(Envelope);
-      Log(llInfo, 'The network credential was sent, sealed for ' +
-        NormalizeDeviceId(DigitsOnly(FDialTarget)));
-      { And this machine joins the same network, at the same moment, so that
-        the two enrolments happen side by side rather than one after the
-        other. This one keeps its configuration: it is the machine that will
-        do this again tomorrow. }
-      BeginOverlayJoin(Credential.SetupKey, Credential.ManagementUrl, True);
-    except
-      on E: Exception do
-        Log(llWarning, 'The network credential could not be sent: ' +
-          E.Message);
-    end;
-  finally
-    SecureClearString(Settings.SetupKey);
-    SecureClearString(Settings.PersonalAccessToken);
-    SecureClearString(Credential.SetupKey);
-  end;
-end;
-
-{ The other end of the same envelope. }
-procedure TLetsAssistMainForm.ReceiveNetworkCredential(
-  const AEnvelope: UTF8String);
-var
-  Server: string;
-begin
-  if FSessionRole = urAssistant then
-  begin
-    { Sealed for the other direction, so it would not open here anyway; but
-      an envelope arriving at the wrong end is worth a line of its own. }
-    Log(llWarning, 'A network credential arrived at the technician''s end ' +
-      'and was ignored');
-    Exit;
-  end;
-  if Length(FAdmissionSession.SessionKey) = 0 then
-  begin
-    Log(llWarning, 'A network credential arrived before any password was ' +
-      'proved and was ignored');
-    Exit;
-  end;
-  try
-    ForgetNetworkCredential;
-    FReceivedNetworkCredential := OpenNetworkCredential(FCrypto,
-      FAdmissionSession.SessionKey, DigitsOnly(FDeviceId), AEnvelope);
-    Server := FReceivedNetworkCredential.ManagementUrl;
-    if Server = '' then
-      Server := 'the NetBird cloud';
-    Log(llInfo, Format('A network credential arrived and opened: a setup key ' +
-      'of %d characters for %s', [Length(FReceivedNetworkCredential.SetupKey),
-      Server]));
-    HoldShellStatus(StrNetworkCredentialReceived);
-    { Nothing is kept: this peer exists for this session. The local address
-      has already been offered, so a network that never comes up costs this
-      machine nothing at all. }
-    BeginOverlayJoin(FReceivedNetworkCredential.SetupKey,
-      FReceivedNetworkCredential.ManagementUrl, False);
-  except
-    on E: Exception do
-      Log(llWarning, 'A network credential arrived and could not be opened: ' +
-        E.Message);
-  end;
-end;
-
-{ A credential is for one session. }
-procedure TLetsAssistMainForm.ForgetNetworkCredential;
-begin
-  SecureClearString(FReceivedNetworkCredential.SetupKey);
-  FReceivedNetworkCredential := Default(TNetworkCredential);
-end;
-
-{ One client, made when something first needs it. }
+begin if Assigned(FInternetControl) then FInternetControl.CancelReceiver;end;
 function TLetsAssistMainForm.NetBirdHttp: IHttpClient;
 begin
   if FNetBirdHttp = nil then
@@ -5552,176 +4148,11 @@ end;
   machine and is never sent anywhere; what crosses the relay is a key minted
   for one session, good for one use, belonging to a group that exists for
   assisted machines, and gone from the account when the session ends. }
-function TLetsAssistMainForm.BeginMintingSessionKeys(const AManagementUrl,
-  AToken: string): Boolean;
-begin
-  Result := False;
-  if Assigned(FOverlaySession.Mint) or (AToken = '') then
-    Exit;
-  try
-    FOverlaySession.Mint := TNetBirdMintTask.Create(NetBirdHttp, AManagementUrl,
-      AToken, 'LetsAssist ' + FormatDateTime('yyyy-mm-dd hh:nn', Now));
-  except
-    on E: Exception do
-    begin
-      Log(llWarning, 'The session keys could not be asked for: ' + E.Message);
-      Exit;
-    end;
-  end;
-  Log(llInfo, 'Minting a setup key for this session from the personal ' +
-    'access token');
-  UpdateShellStatus(StrPreparingPrivateNetwork);
-  { Told before there is anything to show for it, so that the address the
-    assisted machine has already offered is held rather than dialled. }
-  FOverlaySession.Expected := True;
-  Result := True;
-end;
-
 { Picks up the minted pair, once. }
-procedure TLetsAssistMainForm.CollectMintedKeys;
-var
-  Failure: string;
-  Notice: string;
-begin
-  if not Assigned(FOverlaySession.Mint) then
-    Exit;
-  case FOverlaySession.Mint.Outcome(FOverlaySession.Keys, Failure, Notice) of
-    ntPending:
-      Exit;
-    ntFailed:
-      begin
-        FOverlaySession.Mint.WaitFor;
-        FreeAndNil(FOverlaySession.Mint);
-        FOverlaySession.Expected := False;
-        Log(llWarning, 'No session key could be minted: ' + Failure);
-        DisposeOfSessionCredentials;
-        { Said on the status bar as well. The technician is the one who can
-          do something about a token that has been revoked. }
-        HoldShellStatus(Format(StrNoSessionKeyCreated, [Failure]));
-        if FOverlaySession.FallbackHeld then
-          DialTheLocalAddress('no session key could be minted');
-      end;
-    ntDone:
-      begin
-        FOverlaySession.Mint.WaitFor;
-        FreeAndNil(FOverlaySession.Mint);
-        Log(llInfo, 'A setup key was minted for this session: one use, ' +
-          'ephemeral, expiring in ' +
-          IntToStr(SESSION_KEY_LIFETIME_SECONDS div 60) + ' minutes');
-        if Notice <> '' then
-          { Worth saying once a session, because it is the difference between
-            a group that narrows what the assisted machine can reach and one
-            that only labels it. }
-          Log(llWarning, 'The private network is wider than this session ' +
-            'needs: ' + Notice);
-        SendMintedCredential;
-      end;
-  end;
-end;
 
-{ The credential, sealed and sent, now that there is one to send. }
-procedure TLetsAssistMainForm.SendMintedCredential;
-var
-  Credential: TNetworkCredential;
-  Envelope: UTF8String;
-  ManagementUrl: string;
-  Settings: TNetBirdSettings;
-  Store: TWindowsNetBirdSettings;
-begin
-  ManagementUrl := '';
-  Settings := Default(TNetBirdSettings);
-  Store := TWindowsNetBirdSettings.Create(NetBirdSettingsPath);
-  try
-    if Store.Load(Settings) then
-      ManagementUrl := Settings.ManagementUrl;
-  finally
-    Store.Free;
-    SecureClearString(Settings.PersonalAccessToken);
-    SecureClearString(Settings.SetupKey);
-  end;
-  if not Assigned(FRendezvousPresence) or (Length(FAdmissionSession.SessionKey) = 0)
-  then
-  begin
-    Log(llWarning, 'The session key was minted after the connection had ' +
-      'moved on, and was not sent');
-    FOverlaySession.Expected := False;
-    Exit;
-  end;
-  Credential := Default(TNetworkCredential);
-  Credential.SetupKey := FOverlaySession.Keys.AssistedKey;
-  Credential.ManagementUrl := ManagementUrl;
-  try
-    Envelope := SealNetworkCredential(FCrypto, FAdmissionSession.SessionKey,
-      DigitsOnly(FDialTarget), Credential);
-    FRendezvousPresence.SendEnvelope(Envelope);
-    Log(llInfo, 'The session credential was sent, sealed for ' +
-      NormalizeDeviceId(DigitsOnly(FDialTarget)));
-  except
-    on E: Exception do
-    begin
-      Log(llWarning, 'The session credential could not be sent: ' +
-        E.Message);
-      FOverlaySession.Expected := False;
-      Exit;
-    end;
-  end;
-  { And this machine joins with the other half of the pair. Nothing is kept:
-    with a key minted for every session there is nothing to save by keeping
-    an enrolment, and a peer that ends with the session is one less thing
-    left behind on the account. }
-  if not BeginOverlayJoin(FOverlaySession.Keys.TechnicianKey, ManagementUrl, False)
-  then
-    FOverlaySession.Expected := False;
-end;
 
-{ Takes this session's keys back out of the account.
 
-  At the end of a session, where a second is already being spent stopping the
-  network, so it is done here rather than on a thread that would outlive the
-  window it reports to. }
-procedure TLetsAssistMainForm.DisposeOfSessionCredentials;
-var
-  Detail: string;
-  Settings: TNetBirdSettings;
-  Store: TWindowsNetBirdSettings;
-begin
-  if (FOverlaySession.Keys.TechnicianKeyId = '') and
-    (FOverlaySession.Keys.AssistedKeyId = '') then
-  begin
-    FOverlaySession.Keys := Default(TSessionKeys);
-    Exit;
-  end;
-  Settings := Default(TNetBirdSettings);
-  Store := TWindowsNetBirdSettings.Create(NetBirdSettingsPath);
-  try
-    if not Store.Load(Settings) then
-      Settings := Default(TNetBirdSettings);
-  finally
-    Store.Free;
-  end;
-  try
-    if Settings.PersonalAccessToken = '' then
-      Log(llWarning, 'This session''s keys could not be removed: the token ' +
-        'is no longer stored')
-    else if DisposeOfSessionKeys(NetBirdHttp, Settings.ManagementUrl,
-      Settings.PersonalAccessToken, FOverlaySession.Keys, Detail) then
-      Log(llInfo, 'Session keys withdrawn: ' + Detail)
-    else
-      { Not worth alarming anybody. The keys are one-off and expire within the
-        quarter of an hour either way; what is left behind is a row in a
-        dashboard. }
-      Log(llWarning, 'This session''s keys were left in the account: ' +
-        Detail);
-  finally
-    SecureClearString(Settings.PersonalAccessToken);
-    SecureClearString(Settings.SetupKey);
-    SecureClearString(FOverlaySession.Keys.TechnicianKey);
-    SecureClearString(FOverlaySession.Keys.AssistedKey);
-    FOverlaySession.Keys := Default(TSessionKeys);
-  end;
-end;
 
-{ The technician has asked whether the stored token works. }
 procedure TLetsAssistMainForm.VerifyTokenRequested(ASender: TObject);
 var
   Typed: TNetBirdSettings;
@@ -5805,803 +4236,24 @@ end;
   its configuration, so its peer survives a restart and a session costs no
   further use of the setup key; the assisted machine keeps nothing, so the
   peer it registers exists for one session and is gone with it. }
-function TLetsAssistMainForm.BeginOverlayJoin(const ASetupKey,
-  AManagementUrl: string; APersistent: Boolean): Boolean;
-var
-  ConfigPath: string;
-  Directory: string;
-  LibraryPath: string;
-  StatePath: string;
-begin
-  Result := False;
-  if Assigned(FOverlaySession.Network) or (ASetupKey = '') then
-    Exit;
-  LibraryPath := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
-    'LetsAssistNetBird.dll';
-  if not FileExists(LibraryPath) then
-  begin
-    { Not an error. An installation without the library is a LetsAssist that
-      works on the local network, which is what it did before any of this. }
-    Log(llInfo, 'The private network library is not installed beside the ' +
-      'application; the session will use the local network');
-    Exit;
-  end;
-  Directory := ExtractFilePath(NetBirdSettingsPath);
-  if (Directory <> '') and not ForceDirectories(Directory) then
-  begin
-    Log(llWarning, 'The private network state could not be stored in ' +
-      Directory + '; the session will use the local network');
-    Exit;
-  end;
-  if APersistent then
-  begin
-    ConfigPath := Directory + 'netbird-config.json';
-    StatePath := Directory + 'netbird-state.json';
-  end
-  else
-  begin
-    { Empty on purpose: NetBird then holds the configuration in memory and
-      writes no identity anywhere, which is what makes this peer end with the
-      session. }
-    ConfigPath := '';
-    StatePath := IncludeTrailingPathDelimiter(GetTempDir) +
-      Format('letsassist-netbird-%d.json', [GetProcessID]);
-  end;
-  try
-    if not FOverlaySession.BeginJoin(LibraryPath,
-      'LetsAssist-' + DigitsOnly(FDeviceId), ASetupKey, AManagementUrl,
-      ConfigPath, StatePath) then Exit;
-  except
-    on E: Exception do
-    begin
-      Log(llWarning, 'The private network library could not be loaded: ' +
-        E.Message);
-      FreeAndNil(FOverlaySession.Network);
-      Exit;
-    end;
-  end;
-  Log(llInfo, 'Joining the private network in the background');
-  FOverlaySession.Expected := True;
-  Result := True;
-end;
 
-{ Collected from the timer, like everything else that happens elsewhere.
 
-  Both ends pass through here. The assisted machine offers its overlay address
-  the moment it has one; the technician, which has been holding a local
-  address rather than dialling it, decides here whether it waits any longer. }
-procedure TLetsAssistMainForm.MaintainOverlay;
-var
-  Before: TOverlayState;
-begin
-  CollectTokenVerification;
-  { Before anything else: on the token path there is no network to poll until
-    the keys it runs on exist. }
-  CollectMintedKeys;
-  { While the session is up, the path the two machines are on. Before that
-    there is nothing to settle, and afterwards there is nobody to ask. }
-  if Assigned(FOverlaySession.Network) and (FSessionState = ssReady) then
-    SampleOverlayPath;
-  { A session that has started is a session nobody is waiting for. }
-  if not (FSessionState in [ssIdle, ssListening]) then
-    FOverlayIdleDeadlineTick := 0
-  else if OverlayHasBeenIdleTooLong(FOverlayIdleDeadlineTick, GetTickCount64,
-    False) then
-  begin
-    GiveUpOnUnusedOverlay;
-    Exit;
-  end;
-  if Assigned(FOverlaySession.Network) then
-  begin
-    Before := FOverlaySession.Network.State;
-    if FOverlaySession.Poll <> Before then
-      case FOverlaySession.Network.State of
-        ovsJoined:
-          begin
-            Log(llInfo, 'Joined the private network as ' + FOverlaySession.Network.Address);
-            if FSessionRole = urReceiver then
-              OfferOverlayAddress;
-          end;
-        ovsFailed:
-          begin
-            Log(llWarning, 'The private network could not be joined: ' +
-              FOverlaySession.Network.Failure);
-            FOverlaySession.Expected := False;
-          end;
-      end;
-  end;
-  if (FShellStatusHoldTick = 0) and (FSessionRole = urReceiver) and
-    (FSessionState in [ssIdle, ssListening]) and Assigned(FOverlaySession.Network) then
-    RestoreShellStatus;
-  case FOverlaySession.NextDialAction(GetTickCount64) of
-    odaDial: if ProxyOverlayPrepared then DialThroughOverlay;
-    odaUnavailable:
-      DialTheLocalAddress('this machine has no private network to meet on');
-    odaTimeout:
-      DialTheLocalAddress('the private network did not come up in time');
-  end;
-end;
 
-{ The assisted end. Its own listener is already up on every interface, so all
-  that is needed is a relay pointed at it and a word to the technician saying
-  where on the overlay to knock. }
-procedure TLetsAssistMainForm.OfferOverlayAddress;
-var
-  Payload: UTF8String;
-begin
-  if not Assigned(FRendezvousPresence) then Exit;
-  if not FOverlaySession.PrepareReceiver(FListeningPort,Payload) then
-  begin
-    if Assigned(FOverlaySession.Network) then
-      Log(llWarning, 'The private network was joined but the relay would not ' +
-        'start: ' + FOverlaySession.Network.Failure);
-    Exit;
-  end;
-  Log(llInfo, Format('Reachable on the private network at %s:%d',
-    [FOverlaySession.Network.Address, OVERLAY_QUIC_PORT]));
-  FRendezvousPresence.SendEnvelope(SealPublicPayload(FCrypto,
-    FAdmissionSession.SessionKey,Payload));
-  FOverlayIdleDeadlineTick := GetTickCount64 + OVERLAY_IDLE_TIMEOUT_MS;
-end;
 
-{ Where the assisted machine says it can be found on the private network.
-
-  Nothing is dialled here. The technician may still be joining, and the one
-  place that decides what to connect to is the timer, which sees both sides of
-  the wait. }
-procedure TLetsAssistMainForm.ReceiveOverlayOffer(const AEnvelope: UTF8String);
-var
-  Offer: string;
-  Separator: Integer;
-begin
-  Offer := Trim(Copy(string(AEnvelope), 9, Length(string(AEnvelope))));
-  Separator := Pos(' ', Offer);
-  if Separator = 0 then
-  begin
-    Log(llWarning, 'An unreadable private network address was offered: ' +
-      Offer);
-    Exit;
-  end;
-  FOverlaySession.PeerAddress := Trim(Copy(Offer, 1, Separator - 1));
-  FOverlaySession.PeerPort := Word(StrToIntDef(Trim(Copy(Offer, Separator + 1,
-    Length(Offer))), 0));
-  if (FOverlaySession.PeerAddress = '') or (FOverlaySession.PeerPort = 0) then
-  begin
-    Log(llWarning, 'An unusable private network address was offered: ' +
-      Offer);
-    FOverlaySession.PeerAddress := '';
-    FOverlaySession.PeerPort := 0;
-    Exit;
-  end;
-  Log(llInfo, Format('The assisted machine is on the private network at %s:%d',
-    [FOverlaySession.PeerAddress, FOverlaySession.PeerPort]));
-end;
-
-{ The technician's end. What MsQuic is given is a loopback port; what is on
-  the other side of it is the assisted machine's overlay address. }
-function TLetsAssistMainForm.ProxyOverlayPrepared: Boolean;
-var Description,Failure:string;PathAction:TProxyPathAction;
-begin
-  Result:=True;
-  if not ProxyConfigured then Exit;
-  Result:=False;
-  if FOverlaySession.PrepareDeadlineTick=0 then begin
-    Log(llInfo,'Preparing proxy peer path before QUIC; deadline 30 seconds');
-    UpdateShellStatus(StrPreparingProxyConnection);
-  end;
-  PathAction:=FOverlaySession.PrepareProxyPath(GetTickCount64,Now,Description,Failure);
-  if Description<>FOverlaySession.PrepareReported then begin
-    FOverlaySession.PrepareReported:=Description;
-    Log(llInfo,'Proxy peer preparation: '+Description);
-  end;
-  if PathAction=ppaFailed then begin AbortOverlayPreparation(Failure);Exit;end;
-  if PathAction<>ppaReady then Exit;
-  Log(llInfo,'Proxy end-to-end path verified (1200-byte round trip); starting QUIC');
-  Result:=True;
-end;
-
-procedure TLetsAssistMainForm.AbortOverlayPreparation(const AReason: string);
-begin
-  Log(llWarning, AReason);
-  AbandonAdmission(AReason);
-  LeaveOverlay;
-  FSessionRole := urNone;
-  ReturnToBeingReachable;
-  HoldShellStatus(AReason);
-end;
 
 function TLetsAssistMainForm.QualityMonitorProxy:string;
- function Flag(C:TSessionCapabilities):string;
- begin
-  if (C and LETSASSIST_CAPABILITY_PROXY_STATUS)=0 then Exit('--');
-  if (C and LETSASSIST_CAPABILITY_PROXY_ENABLED)<>0 then Result:='YES' else Result:='NO';
- end;
 begin
- Result:='--/--';if Assigned(FSession) then Result:=Flag(FSession.PeerCapabilities)+'/'+Flag(FSession.LocalCapabilities);
+  Result:='--/--';
+  if Assigned(FSession) then Result:=VideoQualityProxyLabel(FSession.PeerCapabilities,FSession.LocalCapabilities);
 end;
-function TLetsAssistMainForm.QualityMonitorNetBird: string;
-var Paths: string; Taken: TDateTime;
+function TLetsAssistMainForm.QualityMonitorNetBird:string;
 begin
-  Result := 'Not used';
-  if not FSessionUsesOverlay then Exit;
-  Result := 'Unknown';
-  if not Assigned(FOverlaySession.Network) then Exit;
-  Paths := FOverlaySession.Network.PeerPaths(Taken);
-  if (Taken = 0) or ((Now - Taken) * 86400 > 10) then Exit;
-  Result := OverlayPeerConnectionLabel(Paths, FOverlaySession.PeerAddress);
+  Result:='Not used';
+  if Assigned(FInternetControl.Assistant) then
+    FInternetControl.Assistant.MonitorStatus(Result,FSessionRendezvous)
+  else if Assigned(FInternetControl.Receiver) then
+    FInternetControl.Receiver.MonitorStatus(Result,FSessionRendezvous);
 end;
-
-procedure TLetsAssistMainForm.DialThroughOverlay;
-var
-  LocalPort: Integer;
-begin
-  if not FOverlaySession.PrepareRelay(LocalPort) then
-  begin
-    DialTheLocalAddress('the relay would not start: ' + FOverlaySession.Network.Failure);
-    Exit;
-  end;
-  FOverlaySession.DialStarted;
-  Log(llInfo, Format('Dialling %s:%d over the private network, through ' +
-    '127.0.0.1:%d', [FOverlaySession.PeerAddress, FOverlaySession.PeerPort, LocalPort]));
-  UpdateShellStatus(StrConnectingOverPrivateNetwork);
-  try
-    FSessionUsesOverlay := True;
-    FSession.Connect('127.0.0.1', LocalPort);
-  except
-    on E: Exception do
-    begin
-      FSessionRole := urNone;
-      Log(llError, 'The private network connection could not be started: ' +
-        E.Message);
-      UpdateShellStatus(Format(StrConnectionFailed, [E.Message]));
-    end;
-  end;
-end;
-
-{ What was held back, dialled after all. }
-procedure TLetsAssistMainForm.DialTheLocalAddress(const AReason: string);
-var
-  Host: string;
-  Port: Word;
-begin
-  FSessionUsesOverlay := False;
-  if ProxyConfigured then
-  begin
-    AbortOverlayPreparation('Proxy connection failed: ' + AReason);
-    Exit;
-  end;
-  FOverlaySession.TakeFallback(Host, Port);
-  if Host = '' then
-    Exit;
-  Log(llInfo, 'Connecting over the local network instead: ' + AReason);
-  UpdateShellStatus(Format(StrConnectingTo, [Host]));
-  try
-    FSession.Connect(Host, Port);
-  except
-    on E: Exception do
-    begin
-      FSessionRole := urNone;
-      Log(llError, 'The address offered for that identity could not be ' +
-        'used: ' + E.Message);
-      UpdateShellStatus(Format(StrAddressUnusable, [E.Message]));
-    end;
-  end;
-end;
-
-{ Kept rather than dialled, for as long as the private network is worth
-  waiting for. }
-procedure TLetsAssistMainForm.HoldLocalAddress(const AHost: string;
-  APort: Word);
-begin
-  FSessionUsesOverlay := False;
-  FOverlaySession.HoldAddress(AHost, APort, GetTickCount64);
-  Log(llInfo, Format('Holding %s:%d while the private network comes up',
-    [AHost, APort]));
-  UpdateShellStatus(StrPreparingPrivateNetwork);
-end;
-
-{ A network is for one session, on both sides. The assisted machine's peer
-  registration disappears with it; the technician's enrolment is kept, and
-  only the running client is stopped. }
-procedure TLetsAssistMainForm.ReportOverlayBeforeLeave;
-var Carried: string;
-begin
-  ReportOverlayPathAtEnd;
-  Carried := FOverlaySession.Network.RelayStats;
-  if Carried <> '' then Log(llInfo, 'Loopback relay: ' + Carried);
-end;
-
-procedure TLetsAssistMainForm.LeaveOverlay;
-var Failure: string; HadNetwork: Boolean;
-begin
-  if not Assigned(FOverlaySession) then Exit;
-  FSessionUsesOverlay := False;
-  FOverlayIdleDeadlineTick := 0;
-  FOverlayPathSettleDeadlineTick := 0;
-  HadNetwork := Assigned(FOverlaySession.Network);
-  FOverlaySession.Stop(Failure);
-  if Failure <> '' then
-    Log(llWarning, 'The private network did not stop cleanly: ' + Failure)
-  else if HadNetwork then Log(llInfo, 'Left the private network');
-  FOverlayPathReported := '';
-  FOverlayPathSettled := '';
-  FOverlayPathSettledAt := '';
-end;
-
-{ One line per peer, under whatever description the caller has for the moment
-  it was taken. }
-procedure TLetsAssistMainForm.LogOverlayPath(const AWhen, APaths: string);
-var
-  Line: string;
-  Lines: TStringList;
-begin
-  Lines := TStringList.Create;
-  try
-    Lines.Text := APaths;
-    for Line in Lines do
-      if Trim(Line) <> '' then
-        Log(llInfo, 'Private network path (' + AWhen + '): ' + Trim(Line));
-  finally
-    Lines.Free;
-  end;
-end;
-
-{ Which way the two machines are actually reaching each other.
-
-  The one question the rest of the log cannot answer. A session carried by
-  NetBird's relay and one carried by a hole punched through two address
-  translators look identical from up here and feel nothing alike, and the
-  loopback relay in front of MsQuic is running either way - so its counters,
-  which are the only other overlay figures written down, say nothing about it.
-
-  Asked repeatedly while the session runs, which is the correction. It used to
-  be asked once, at the moment the session became ready, and that is one
-  moment too early: NetBird carries a peer over its relay while it attempts
-  the hole punch and moves it to the direct path when that succeeds. The one
-  `path=relayed` this project has ever recorded came from that - a session
-  which by its own closing line was direct, described as relayed because it
-  was read three seconds into its life. It read `candidates=none`, which is
-  ICE saying it had not finished, and nothing was looking at that.
-
-  So: a reading every two seconds; the first settled one written down; a later
-  one written down when it differs, because a path that moves is exactly what
-  this line exists to show; and the last settled one kept for the end, where
-  it can no longer be asked for. }
-procedure TLetsAssistMainForm.SampleOverlayPath;
-var
-  Description: string;
-  NowTick: QWord;
-  Paths: string;
-  Taken: TDateTime;
-begin
-  if not Assigned(FOverlaySession.Network) then
-    Exit;
-  NowTick := GetTickCount64;
-  if FOverlayPathSettleDeadlineTick = 0 then
-    FOverlayPathSettleDeadlineTick := NowTick + OVERLAY_PATH_SETTLE_TIMEOUT_MS;
-  { Read on every tick, because reading is now free: the answer comes from
-    the background sampler's last reading rather than from the bridge. The
-    cadence that matters is the sampler's. }
-  Paths := Trim(FOverlaySession.Network.PeerPaths(Taken));
-  if Paths = '' then
-    Exit;
-  if OverlayPathsHaveSettled(Paths) then
-  begin
-    FOverlayPathSettled := Paths;
-    FOverlayPathSettledAt := FormatDateTime('hh:nn:ss', Taken);
-    { Compared by what describes the path, not by the whole line: the byte
-      counters climb with every frame, so comparing the line reports a change
-      every time it is looked at. }
-    Description := OverlayPathsDescription(Paths);
-    if Description <> FOverlayPathReported then
-    begin
-      if FOverlayPathReported = '' then
-        LogOverlayPath('session ready', Paths)
-      else
-        LogOverlayPath('path changed', Paths);
-      FOverlayPathReported := Description;
-    end;
-  end
-  else if (FOverlayPathReported = '') and
-    (NowTick >= FOverlayPathSettleDeadlineTick) then
-  begin
-    { Half a minute of a session running over something ICE will not name.
-      Written down once, said to be what it is, and not asked about again -
-      the closing line will say the same thing more usefully. }
-    FOverlayPathReported := OverlayPathsDescription(Paths);
-    LogOverlayPath('session ready, path not settled', Paths);
-  end;
-end;
-
-{ What the session ran over, written at its end.
-
-  The most recent reading is preferred, and the last settled one is used when
-  that one is not. Which matters, because stopping the transport takes several
-  seconds and the assisted machine's ephemeral peer leaves the account in
-  them: what is there to be read at the end is often a peer back in
-  `Connecting` with its counters at zero, which is how three of the first four
-  sessions to carry this line reported having transferred nothing at all.
-
-  Every line here says when its reading was taken. None of them is live -
-  they all come from the background sampler - and a figure that looks like the
-  last word on a session should say how far short of the end it stops. }
-procedure TLetsAssistMainForm.ReportOverlayPathAtEnd;
-var
-  Paths: string;
-  Taken: TDateTime;
-begin
-  if not Assigned(FOverlaySession.Network) then
-    Exit;
-  Paths := Trim(FOverlaySession.Network.PeerPaths(Taken));
-  if OverlayPathsHaveSettled(Paths) then
-  begin
-    LogOverlayPath('session end, read at ' +
-      FormatDateTime('hh:nn:ss', Taken), Paths);
-    Exit;
-  end;
-  if FOverlayPathSettled <> '' then
-  begin
-    LogOverlayPath('session end, last settled at ' + FOverlayPathSettledAt,
-      FOverlayPathSettled);
-    Exit;
-  end;
-  if Paths = '' then
-    Log(llInfo, 'Private network path (session end): no peer to report')
-  else
-    LogOverlayPath('session end, path never settled', Paths);
-end;
-
-{ A private network with nobody on it.
-
-  Reached when the far machine proved the password and then said nothing more,
-  or was told where to call and never called. There is no connection to fail
-  and therefore nothing else that would ever notice; without this the client
-  runs, the peer stays registered and the keys stay in the account until they
-  expire on their own. }
-procedure TLetsAssistMainForm.GiveUpOnUnusedOverlay;
-var
-  WasAssistant: Boolean;
-begin
-  FOverlayIdleDeadlineTick := 0;
-  WasAssistant := FSessionRole = urAssistant;
-  Log(llWarning, Format('No session followed within %d seconds; the private ' +
-    'network is being taken down', [OVERLAY_IDLE_TIMEOUT_MS div 1000]));
-  AbandonAdmission('no session followed');
-  LeaveOverlay;
-  if WasAssistant then
-  begin
-    FSessionRole := urNone;
-    HoldShellStatus(StrNoSessionRemoteSilent);
-    ReturnToBeingReachable;
-  end
-  else
-    { The assisted machine goes on being reachable; only what it was holding
-      open for one caller goes away. }
-    HoldShellStatus(StrNoTechnicianConnected);
-end;
-
-{ Drops a half-finished admission, whatever the reason. }
-procedure TLetsAssistMainForm.AbandonAdmission(const AReason: string);
-begin
-  FAdmissionSession.StopWaiting;
-  if not Assigned(FAdmissionSession.Exchange) then
-    Exit;
-  if FAdmissionSession.Exchange.Step <> adsGranted then
-  begin
-    Log(llInfo, 'The admission ended before it finished: ' + AReason);
-    RestoreShellStatus;
-  end;
-  FAdmissionSession.ReleaseExchange;
-end;
-
-{ Says where this machine can be reached. Reached only once the password has
-  been proved. }
-procedure TLetsAssistMainForm.OfferLocalAddress;
-var
-  Reachable: string;
-begin
-  Reachable := LocalIPv4Address;
-  if Reachable = '' then
-  begin
-    Log(llWarning, 'The password was proved but this machine has no address ' +
-      'to offer');
-    Exit;
-  end;
-  { A stepping stone, and worth naming as one: this address is reachable on
-    the same network and by nobody behind address translation. The overlay
-    network replaces what travels in this envelope, and nothing above it
-    changes - which is exactly why the password had to move ahead of it. }
-  Log(llInfo, 'The password was proved; offering ' + Reachable);
-  FRendezvousPresence.SendEnvelope(SealPublicPayload(FCrypto,FAdmissionSession.SessionKey,UTF8String('address ' + Reachable + ' ' +
-    IntToStr(FListeningPort))));
-end;
-
-{ An assistant is asking for this machine. It is answered with a challenge,
-  not with an address. }
-procedure TLetsAssistMainForm.OpenAdmission;
-var
-  Envelope: UTF8String;
-  RemainingMs: QWord;
-begin
-  AbandonAdmission('a new request arrived');
-  FAdmissionSession.ClearKey;
-  if not Assigned(FRendezvousPresence) then
-    Exit;
-  RemainingMs := FAdmissionThrottle.RemainingDelayMs(GetTickCount64);
-  if RemainingMs > 0 then
-  begin
-    { Refused with nothing said about why. Somebody guessing passwords should
-      learn nothing from the shape of the refusal; the person sitting at this
-      machine is told on their own screen instead. }
-    Log(llWarning, Format('An assistant asked for this machine while ' +
-      'authentication is delayed for %d more second(s)',
-      [(RemainingMs + 999) div 1000]));
-    HoldShellStatus(Format(StrTooManyAttempts,
-      [(RemainingMs + 999) div 1000]));
-    Exit;
-  end;
-  if FTemporaryPassword = '' then
-  begin
-    Log(llWarning, 'An assistant asked for this machine before it had a ' +
-      'temporary password');
-    Exit;
-  end;
-  if not FAdmissionSession.OpenReceiver(FCrypto, FLocalName,
-    FRendezvousPresence.AdmissionBinding, FTemporaryPassword, Envelope) then
-  begin
-    Log(llWarning, 'This machine could not offer an admission: ' +
-      FAdmissionSession.Exchange.Detail);
-    FAdmissionSession.ReleaseExchange;
-    Exit;
-  end;
-  Log(llInfo, 'An assistant asked for this machine; asking for the password');
-  UpdateShellStatus(StrTechnicianAskingPassword);
-  FShellStatusHoldTick := 0;
-  FRendezvousPresence.SendEnvelope(Envelope);
-end;
-
-{ One step of the exchange that decides whether this session may happen at
-  all.
-
-  All of it runs on the user interface thread, which is what lets the password
-  be asked for in the middle: the dialog is modal, the presence thread keeps
-  the socket alive underneath it, and whatever arrives while somebody is
-  typing waits in the queue. }
-procedure TLetsAssistMainForm.HandleAdmissionEnvelope(
-  const AEnvelope: UTF8String; const ABinding: string);
-var
-  Outgoing: UTF8String;
-  Problem: string;
-  Reply: UTF8String;
-  Typed: string;
-begin
-  if not Assigned(FAdmissionSession.Exchange) then
-  begin
-    { An assistant that never asked, or a machine that has already given up.
-      Either way there is no exchange for this envelope to belong to. }
-    Log(llWarning, 'An admission envelope arrived with no exchange to ' +
-      'answer it');
-    Exit;
-  end;
-  Reply := '';
-  case FAdmissionSession.Accept(AEnvelope, ABinding, Reply) of
-    adsAwaitingPassword:
-      begin
-        { The assisted machine answered, so it is there and listening. That is
-          the same moment the session used to ask at, and the earliest one at
-          which asking a person for a password means anything - and the moment
-          the shared coordinator stops the clock on an unanswered dial. }
-        Problem := '';
-        repeat
-          Typed := AskTemporaryPassword(Self, string(FAdmissionSession.Exchange.PeerName),
-            Problem);
-          if Typed = '' then
-          begin
-            Log(llInfo, 'The connection was cancelled before the password ' +
-              'was supplied');
-            if Assigned(FRendezvousPresence) then
-              FRendezvousPresence.CancelPendingAdmission;
-            FSessionRole := urNone;
-            AbandonAdmission('the operator cancelled');
-            HoldShellStatus(StrConnectionCancelled);
-            { Retirement sends the signed bye in the background before the
-              selected public channel is aborted. }
-            ReturnToBeingReachable;
-            Exit;
-          end;
-          Problem := StrPasswordFormatWrong;
-        until FAdmissionSession.SupplyPassword(Typed, GetTickCount64, Outgoing);
-        FAdmittedPassword := Typed;
-        UpdateShellStatus(StrCheckingPassword);
-        FRendezvousPresence.SendEnvelope(Outgoing);
-      end;
-    adsGranted:
-      begin
-        if Reply <> '' then
-          FRendezvousPresence.SendEnvelope(Reply);
-        { Kept apart from the exchange that made it. The exchange is let go
-          of as soon as it has done its job; the key it produced is needed
-          for as long as the session lasts, by the technician to seal the
-          credential and by the assisted machine to open it. }
-        if Assigned(FRendezvousPresence) then begin
-          if Pos('Nostr',FRendezvousPresence.RouteDescription)>0 then FSessionRendezvous:='Nostr'
-          else if Pos('ntfy',FRendezvousPresence.RouteDescription)>0 then FSessionRendezvous:='Ntfy';
-        end;
-        if FSessionRole = urAssistant then
-        begin
-          UpdateShellStatus(StrPasswordVerified);
-          SendNetworkCredential;
-          { From here a session should follow. Nothing else would notice if it
-            did not: the dial deadline was cleared when the admission began to
-            answer, and no connection has been attempted that could fail. }
-          FOverlayIdleDeadlineTick := GetTickCount64 + OVERLAY_IDLE_TIMEOUT_MS;
-        end
-        else
-        begin
-          FAdmissionThrottle.RecordSuccess;
-          OfferLocalAddress;
-          FAdmissionSession.ReleaseExchange;
-        end;
-      end;
-    adsRefused:
-      begin
-        if Reply <> '' then
-          FRendezvousPresence.SendEnvelope(Reply);
-        if FSessionRole = urAssistant then
-        begin
-          Log(llWarning, 'The password was refused: ' + FAdmissionSession.Exchange.Detail);
-          UpdateShellStatus(StrPasswordRefused);
-          FSessionRole := urNone;
-          SecureClearString(FAdmittedPassword);
-        end
-        else
-        begin
-          { Counted here and nowhere else. This is the one place a wrong
-            password can be tried from outside without a connection having to
-            be made first. }
-          FAdmissionThrottle.RecordFailure(GetTickCount64);
-          Log(llWarning, 'An assistant failed to prove the password');
-          HoldShellStatus(StrConnectionAttemptRefused);
-        end;
-        FAdmissionSession.ReleaseExchange;
-      end;
-    adsFailed:
-      begin
-        Log(llWarning, 'The admission exchange failed: ' + FAdmissionSession.Exchange.Detail);
-        if FSessionRole = urAssistant then
-        begin
-          UpdateShellStatus(Format(StrCheckFailed, [FAdmissionSession.Exchange.Detail]));
-          FSessionRole := urNone;
-        end;
-        FAdmissionSession.ReleaseExchange;
-      end;
-  else
-    if Reply <> '' then
-      FRendezvousPresence.SendEnvelope(Reply);
-  end;
-end;
-
-{ What the rendezvous had to say, handled on the user interface thread.
-
-  An assistant asking for this machine is answered with a challenge; only once
-  it has answered that is it told where to connect. Everything that decides
-  anything after the connection is made continues to travel over QUIC. }
-procedure TLetsAssistMainForm.DrainRendezvousPresence;
-var
-  Endpoint: TRemoteEndpoint;
-  Event: TRendezvousEvent;
-  Host: string;
-begin
-  if not Assigned(FRendezvousPresence) then
-    Exit;
-  { Not re-entered while it is already running.
-
-    Asking for the password opens a modal dialog, and a modal dialog pumps
-    messages: the timer that called this goes on firing while somebody types,
-    and without this guard the next tick would walk into the same queue and
-    feed the exchange an envelope in the middle of the step that is waiting
-    for the password. }
-  if FDrainingRendezvous then
-    Exit;
-  FDrainingRendezvous := True;
-  try
-  { Checked on every turn, not once: cancelling a connection puts this machine
-    back to being reachable, which replaces the connection underneath this
-    loop. Reading the next event off the object that was here when the loop
-    started would be reading a freed one. }
-  while Assigned(FRendezvousPresence) and
-    FRendezvousPresence.NextEvent(Event) do
-  begin
-    if (Event.Kind=rekEnvelope) and ((Copy(Event.Payload,1,8)='address ') or (Copy(Event.Payload,1,8)='overlay ')) then begin
-      Log(llWarning,'Rejected unsealed rendezvous endpoint');Continue;
-    end;
-    if (Event.Kind=rekEnvelope) and (Copy(Event.Payload,1,7)='sealed ') then begin
-      try Event.Payload:=OpenPublicPayload(FCrypto,FAdmissionSession.SessionKey,Event.Payload);
-      except on E:Exception do begin Log(llWarning,'Rejected unauthenticated rendezvous endpoint');Continue;end;end;
-    end;
-    case Event.Kind of
-      rekSessionRequest:
-        { The address is no longer the answer to this. An assistant that has
-          asked for this machine has proved nothing yet, and what it will be
-          told next - today an address, tomorrow a key into a private network
-          - is not owed to whoever types nine digits. It is asked for the
-          password first. }
-        OpenAdmission;
-      rekEnvelope:
-        if IsAdmissionEnvelope(Event.Payload) then
-          begin
-            HandleAdmissionEnvelope(Event.Payload, Event.Binding);
-          end
-        else if IsNetworkCredentialEnvelope(Event.Payload) then
-          ReceiveNetworkCredential(Event.Payload)
-        else if (FSessionRole = urAssistant) and
-          Assigned(FAdmissionSession.Exchange) and (FAdmissionSession.Exchange.Step = adsGranted) and
-          (Copy(string(Event.Payload), 1, 8) = 'address ') then
-        begin
-          Host := Trim(Copy(string(Event.Payload), 9,
-            Length(string(Event.Payload))));
-          try
-            Endpoint := ParseRemoteEndpoint(
-              StringReplace(Host, ' ', ':', []),
-              DEFAULT_LETSASSIST_PORT);
-            Log(llInfo, Format('Identity resolved to %s:%d',
-              [Endpoint.Host, Endpoint.Port]));
-            FAdmissionSession.ReleaseExchange;
-            { Held rather than dialled whenever this machine is joining a
-              private network. The address that arrived is reachable on the
-              same local network and by nobody else, and the one worth having
-              is a few seconds behind it. }
-            if FOverlaySession.Expected then
-              HoldLocalAddress(Endpoint.Host, Endpoint.Port)
-            else
-            begin
-              UpdateShellStatus(Format(StrConnectingTo, [Endpoint.Host]));
-              FSession.Connect(Endpoint.Host, Endpoint.Port);
-            end;
-          except
-            on E: Exception do
-            begin
-              FSessionRole := urNone;
-              Log(llError, 'The address offered for that identity could ' +
-                'not be used: ' + E.Message);
-              UpdateShellStatus(Format(StrAddressUnusable, [E.Message]));
-            end;
-          end;
-        end
-        else if (FSessionRole = urAssistant) and
-          (Copy(string(Event.Payload), 1, 8) = 'overlay ') then
-          ReceiveOverlayOffer(Event.Payload);
-      rekPeerGone:
-        begin
-          Log(llInfo, 'The other peer left the rendezvous');
-          AbandonAdmission('the other peer left');
-        end;
-      rekError:
-        begin
-          Log(llWarning, 'The rendezvous refused something: ' +
-            string(Event.Payload));
-          { The one refusal that has an answer. This machine is holding a
-            number the rendezvous has given to somebody else, or taken back
-            after ninety days of not seeing it, and no amount of retrying will
-            change that - so a new one is asked for, which is the only case in
-            which the number on the note is allowed to change. }
-          if (FSessionRole <> urAssistant) and
-            (Pos('not this identity', string(Event.Payload)) > 0) then
-          begin
-            Log(llWarning, 'The rendezvous no longer knows this machine by ' +
-              FDeviceId + '; a new number will be asked for');
-            StopRendezvousPresence;
-            if not Assigned(FRendezvousIdentityTask) then
-              StartRendezvousIdentity(FRendezvousSigningSecret);
-          end;
-        end;
-    end;
-  end;
-  finally
-    FDrainingRendezvous := False;
-  end;
-end;
-
 procedure TLetsAssistMainForm.MaintainAutomaticListening;
 const
   { A listener that cannot start - a port already taken, most likely - must
@@ -6611,6 +4263,7 @@ const
 var
   NowTick: QWord;
 begin
+  if Assigned(FInternetControl.Assistant) or (FInternetControl.PendingTarget<>'') or FIdentityDial.Pending then Exit;
   if not Assigned(FSession) then
     Exit;
   NowTick := GetTickCount64;
@@ -6642,46 +4295,44 @@ begin
 end;
 
 procedure TLetsAssistMainForm.BeginPublicIdDial(const Target:string);
+var Signer:IRendezvousSigner;
 begin
-    if StartRendezvousPresence(rrAssistant, Target) then
-    begin
-      { Ready before the offer can arrive. The assisted machine answers the
-        introduction with a challenge, and an answer that lands with nothing
-        to receive it is an answer thrown away. }
-      if FPublicRendezvous then
-        FAdmissionSession.BeginAssistant(FCrypto, FLocalName, GetTickCount64)
-      else
-        FAdmissionSession.BeginAssistant(FCrypto, FLocalName, GetTickCount64,
-          DIAL_ANSWER_TIMEOUT_MS);
-      { Bounded. Nobody answers when the other machine is switched off, or is
-        attached somewhere else, and waiting for ever looks exactly like
-        working. }
-      FDialTarget := Target;
-      UpdateShellStatus(Format(StrLookingForComputer, [Target]));
-    end
-    else
-    begin
-      FSessionRole := urNone;
-      UpdateShellStatus(StrRendezvousUnreachable);
-    end;
+  Signer:=TLetsAssistDeviceSigner.Create(FCrypto,FRendezvousSigningSecret);
+  FInternetControl.Start(TWindowsInternetSession.Create(FCrypto,Signer,DigitsOnly(Target),
+    DigitsOnly(FDeviceId),FLocalName,LoadNostrRelays(LetsAssistDataDirectory+'nostr-relays-v1.txt'),
+    NetBirdSettingsPath),Target);
+  UpdateShellStatus(Format(StrLookingForComputer,[Target]));
 end;
-
+procedure TLetsAssistMainForm.PollInternet;
+begin if Assigned(FSession) then FInternetControl.Poll(FSession.State,FSessionShellStatus,FBackgroundClosing);end;
+procedure TLetsAssistMainForm.InternetIdentityLost;
+begin if not FBackgroundClosing and not Assigned(FRendezvousIdentityTask) then StartRendezvousIdentity(FRendezvousSigningSecret);end;
+procedure TLetsAssistMainForm.InternetLog(const AText:string);
+begin Log(llInfo,AText);end;
+procedure TLetsAssistMainForm.InternetStatus(const AText:string;Hold:Boolean);
+begin if Hold then HoldShellStatus(AText) else UpdateShellStatus(AText);end;
+procedure TLetsAssistMainForm.InternetConnect(const Host:string;Port:Word;Overlay:Boolean);
+begin FSessionRole:=urAssistant;FSession.Connect(Host,Port);end;
+procedure TLetsAssistMainForm.InternetEnded(Dialed:Boolean);
+begin
+  if Dialed and Assigned(FSession) then FSession.Disconnect('Connection cancelled');
+  FSessionRole:=urNone;ReturnToBeingReachable;
+end;
+procedure TLetsAssistMainForm.RetryTarget(const Target:string);
+begin FRemoteIdEdit.Text:=Target;ConnectClicked(Self);end;
 procedure TLetsAssistMainForm.PollLanIdentity;
 var Endpoint:TIdentityDialEndpoint;Result:TIdentityDialResult;Allowed:Boolean;
 begin
   if not Assigned(FNetworkAvailability) then Exit;
-  if not FBackgroundClosing and not FProxyApplyPending and not FProxyApplyFailed and
-    not ProxyConfigured and Assigned(FSession) and (FSession.State=ssListening) and
-    not Assigned(FAdmissionSession.Exchange) and not Assigned(FOverlaySession.Network) and
-    (FSessionRole<>urAssistant) then FNetworkAvailability.SetListeningPort(FListeningPort)
+  if LanAdvertisementAllowed(ConnectionAvailability,ProxyConfigured,FSessionRole=urAssistant) then
+    FNetworkAvailability.SetListeningPort(FListeningPort)
   else FNetworkAvailability.SetListeningPort(0);
-  Allowed:=not (FBackgroundClosing or FProxyApplyPending or FProxyApplyFailed or ProxyConfigured) and
-    Assigned(FSession) and (FSession.State in [ssIdle,ssListening,ssFailed]);
+  Allowed:=LanLookupAllowed(ConnectionAvailability,ProxyConfigured);
   Result:=FIdentityDial.Poll(Allowed,Endpoint);
   if Result=idrPublic then begin BeginPublicIdDial(FIdentityDial.Target);Exit;end;
   if Result<>idrLan then Exit;
   try
-    FLanCertificatePin:=Endpoint.Fingerprint;FSessionRendezvous:='LAN';FSessionUsesOverlay:=False;
+    FLanCertificatePin:=Endpoint.Fingerprint;FSessionRendezvous:='LAN';
     FSessionRole:=urAssistant;
     Log(llInfo,Format('LAN ID discovery verified; connecting directly to %s:%d',[Endpoint.Host,Endpoint.Port]));
     FSession.Connect(Endpoint.Host,Endpoint.Port);
@@ -6691,187 +4342,82 @@ begin
   end;end;
 end;
 
-procedure TLetsAssistMainForm.ConnectClicked(ASender: TObject);
-var
-  TargetKind: TRemoteTargetKind;
-  LookupResult: TIdentityDialResult;
-  RemoteEndpoint: TRemoteEndpoint;
-  Target: string;
+function TLetsAssistMainForm.ConnectionAvailability:TConnectionAvailability;
 begin
-  if FProxyApplyPending or FProxyApplyFailed then begin UpdateShellStatus(StrApplyProxyBeforeConnect);Exit;end;
-  if FIdentityDial.Pending then begin UpdateShellStatus(StrLanLookupInProgress);Exit;end;
-  Target := Trim(FRemoteIdEdit.Text);
-  TargetKind := ClassifyRemoteTarget(Target);
-  if TargetKind = rtkEmpty then
-  begin
-    UpdateShellStatus(StrEnterRemoteId);
-    Exit;
-  end;
-  if TargetKind=rtkLegacyIdentity then begin
-    UpdateShellStatus(StrLegacyRemoteId);Exit;
-  end;
-  { Twelve digits identify a public rendezvous peer; other inputs are addresses. }
-  if TargetKind = rtkIdentity then
-  begin
-    if Assigned(FSession) and (FSession.State in [ssConnecting, ssNegotiating,
-      ssAwaitingPassword, ssAuthenticating, ssAwaitingConsent, ssReady,
-      ssDisconnecting]) then
-    begin
-      UpdateShellStatus(StrSessionAlreadyRunning);
-      Exit;
+  Result:=Default(TConnectionAvailability);Result.HasSession:=Assigned(FSession);
+  if Result.HasSession then Result.State:=FSession.State;
+  Result.Closing:=FBackgroundClosing;
+  Result.ProxyBlocked:=FProxyApplyPending or FProxyApplyFailed;
+  Result.LookupPending:=Assigned(FIdentityDial) and FIdentityDial.Pending;
+  Result.OperationPending:=Assigned(FInternetControl.Assistant) or FInternetControl.ReceiverBusy or
+    (FInternetControl.PendingTarget<>'');
+end;
+function TLetsAssistMainForm.ConnectionAction(AAction:TConnectionStartAction;const Plan:TConnectionPlan):Boolean;
+var Lookup:TIdentityDialResult;
+begin
+  Result:=True;
+  case AAction of
+    csaSuspendReceiver:Result:=FInternetControl.SuspendReceiver(Plan.Target);
+    csaPrepare:begin
+      FAutomaticFlow.Reset;FSessionRole:=urAssistant;FLanCertificatePin:='';
+      FSessionRendezvous:='--';FPasswordEntry.Close;
     end;
-    { This machine's own number, which cannot answer itself.
-
-      Dialling it attached this machine to its own endpoint as an assistant,
-      which replaced the connection it was listening on, so it stopped being
-      reachable and then waited twenty seconds for a reply from the socket it
-      had just displaced. Two numbers are on screen at once - the one to read
-      out and the one to type - and reading them off the wrong window is the
-      easiest mistake this application offers. }
-    if DigitsOnly(Target) = DigitsOnly(FDeviceId) then
-    begin
-      Log(llWarning, 'The number dialled is this machine''s own: ' + Target);
-      HoldShellStatus(StrOwnNumberDialled);
-      Exit;
-    end;
-    { The identity is asked for at the rendezvous, which introduces the two
-      peers; the machine then says where it can be reached, and the session
-      itself is opened directly to it as it always was. }
-    FSessionRendezvous:='--';
-    FSessionRole := urAssistant;
-    AbandonAdmission('a new connection was started');
-    FAdmissionSession.ClearKey;
-    RememberRemoteTarget(Target);
-    SecureClearString(FAdmittedPassword);
-    FLanCertificatePin:='';
-    LookupResult:=idrPublic;
-    if not ProxyConfigured and Assigned(FNetworkAvailability) then begin
-      try
-        StopRendezvousPresence;FDialTarget:=Target;FAdmissionSession.StopWaiting;
-        LookupResult:=FIdentityDial.Start(Target,FNetworkAvailability);
-      except on E:Exception do Log(llWarning,'LAN discovery unavailable: '+E.Message);end;
-    end else FIdentityDial.Start(Target,nil);
-    if LookupResult=idrPublic then BeginPublicIdDial(Target)
-    else UpdateShellStatus(Format(StrLookingForLanComputer,[Target]));
-    Exit;
-  end;
-  { Pressing Connect during a session used to tear that session down from the
-    user interface thread and start another one, while the transport was still
-    delivering into it. The operator has to end the session deliberately. }
-  if Assigned(FSession) and (FSession.State in [ssConnecting, ssNegotiating,
-    ssAwaitingPassword, ssAuthenticating, ssAwaitingConsent, ssReady,
-    ssDisconnecting]) then
-  begin
-    UpdateShellStatus(StrSessionAlreadyRunning);
-    Exit;
-  end;
-  try
-    if not Assigned(FSession) then
-      raise Exception.Create('MsQuic transport is not available');
-    FLanCertificatePin:='';
-    RemoteEndpoint := ParseRemoteEndpoint(Target,
-      DEFAULT_LETSASSIST_PORT);
-    RememberRemoteTarget(Target);
-    FSessionRendezvous:='--';
-    FSessionRole := urAssistant;
-    FSession.Connect(RemoteEndpoint.Host, RemoteEndpoint.Port);
-  except
-    on E: Exception do
-    begin
-      FSessionRole := urNone;
-      UpdateShellStatus(E.Message);
-      Log(llError, E.Message);
+    csaRemember:RememberRemoteTarget(Plan.Target);
+    csaAddress:FSession.Connect(Plan.Endpoint.Host,Plan.Endpoint.Port);
+    csaIdentity:begin
+      if ProxyConfigured then Lookup:=FIdentityDial.Start(Plan.Target,nil)
+      else Lookup:=FIdentityDial.Start(Plan.Target,FNetworkAvailability);
+      if Lookup=idrPublic then BeginPublicIdDial(Plan.Target)
+      else UpdateShellStatus(Format(StrLookingForLanComputer,[Plan.Target]));
     end;
   end;
 end;
-
-{ Reached only once the peer has answered and identified itself, so the
-  operator is asked for a secret that has something to authenticate against.
-  Cancelling ends the attempt rather than leaving a half-open connection
-  waiting for a password that is not coming. }
+procedure TLetsAssistMainForm.ConnectClicked(ASender:TObject);
+var Plan:TConnectionPlan;Problem:string;
+begin
+  if not PrepareConnection(FRemoteIdEdit.Text,FDeviceId,ConnectionAvailability,Plan,Problem) then begin
+    HoldShellStatus(Problem);Exit;
+  end;
+  try StartConnection(Plan,@ConnectionAction);
+  except
+    on E:EConnectionStartRejected do HoldShellStatus(E.Message);
+    on E:Exception do begin
+    FInternetControl.Cancel(E.Message);FSessionRole:=urNone;
+    Log(llError,E.Message);HoldShellStatus(E.Message);ReturnToBeingReachable;
+  end;end;
+  UpdateButtons;
+end;
 function TLetsAssistMainForm.PasswordPromptStillValid:Boolean;
 begin
   Result:=not FBackgroundClosing and Assigned(FSession) and
     (FSessionRole=urAssistant) and FSession.AwaitingTemporaryPassword;
+  if Assigned(FInternetControl.Assistant) and not FInternetControl.Dialed then
+    Result:=not FBackgroundClosing and FInternetControl.PasswordRequested;
 end;
-
 procedure TLetsAssistMainForm.PromptForTemporaryPassword;
-var
-  Problem: string;
-  TypedPassword: string;
+var Admitted:string;
 begin
-  if FLanCertificatePin<>'' then begin
-    if not Assigned(FTransport) or not LanCertificateMatches(FLanCertificatePin,FTransport.AuthenticationChannelBinding) then begin
-      Log(llError,'LAN identity certificate mismatch; connection rejected before password entry');
-      FSession.Disconnect('LAN identity verification failed');Exit;
-    end;
-    Log(llInfo,'LAN identity certificate verified');
+  if (FLanCertificatePin<>'') and (not Assigned(FTransport) or
+    not LanCertificateMatches(FLanCertificatePin,FTransport.AuthenticationChannelBinding)) then begin
+    Log(llError,'LAN identity certificate mismatch; connection rejected before password entry');
+    FSession.Disconnect('LAN identity verification failed');Exit;
   end;
-  { Already answered. An identity was dialled, the password was typed once and
-    proved over the rendezvous before this machine was told where to connect;
-    asking again for the secret somebody has just read out over the telephone
-    would make one connection look like two. If the session refuses it - which
-    would mean the two exchanges disagree - the loop below asks properly. }
-  if FAdmittedPassword <> '' then
-  begin
-    try
-      FSession.SupplyTemporaryPassword(FAdmittedPassword);
-      Exit;
-    except
-      on E: Exception do
-        Log(llWarning, 'The password proved at the rendezvous was not ' +
-          'accepted by the session: ' + E.Message);
-    end;
-  end;
-  Problem := '';
-  { Asked again if it is refused. A refusal used to close the window, write
-    the reason to a log the operator was not reading, and leave the session
-    waiting for a password that would never arrive - which looked exactly
-    like a connection that had succeeded and then done nothing. }
-  while Assigned(FSession) and FSession.AwaitingTemporaryPassword do
-  begin
-    TypedPassword := AskTemporaryPassword(Self, string(FSession.PeerName),
-      Problem,@PasswordPromptStillValid);
-    if not PasswordPromptStillValid then begin
-      SecureClearString(TypedPassword);
-      Log(llInfo,'Password entry dismissed because the connection attempt ended');
-      HoldShellStatus('The connection ended before password entry was completed. Please connect again.');
-      Exit;
-    end;
-    if TypedPassword = '' then
-    begin
-      Log(llInfo, 'Connection cancelled before the temporary password was ' +
-        'supplied');
-      try
-        FSession.Disconnect('Connection cancelled before authentication');
-      except
-        on E: Exception do
-          Log(llWarning, 'Cancelled connection did not close cleanly: ' +
-            E.Message);
-      end;
-      Exit;
-    end;
-    try
-      FSession.SupplyTemporaryPassword(TypedPassword);
-      SecureClearString(TypedPassword);
-      Exit;
-    except
-      on E: Exception do
-      begin
-        SecureClearString(TypedPassword);
-        if not PasswordPromptStillValid then begin
-          Log(llInfo,'Password entry interrupted because the connection is no longer awaiting authentication');
-          Exit;
-        end;
-        Problem := E.Message;
-        Log(llError, 'The temporary password was not accepted for sending: ' +
-          E.Message);
-        UpdateShellStatus(Format(StrPasswordRefusedWithReason, [E.Message]));
-      end;
-    end;
-  end;
+  Admitted:=FInternetControl.TakeAdmittedPassword;
+  FPasswordEntry.RequestWithAdmitted(Admitted);
 end;
-
+procedure TLetsAssistMainForm.SubmitPassword(const Value:string);
+begin
+  if Assigned(FInternetControl.Assistant) and not FInternetControl.Dialed then begin
+    if not FInternetControl.SupplyPassword(Value) then
+      raise Exception.Create('The Internet connection is not waiting for a password.');
+  end else FSession.SupplyTemporaryPassword(Value);
+end;
+procedure TLetsAssistMainForm.CancelPassword;
+begin
+  FInternetControl.Cancel;
+  if Assigned(FSession) and FSession.AwaitingTemporaryPassword then
+    FSession.Disconnect('Connection cancelled before authentication');
+end;
 procedure TLetsAssistMainForm.RenderLatestRemoteFrame;
 var
   Frame: TDecodedVideoFrame;

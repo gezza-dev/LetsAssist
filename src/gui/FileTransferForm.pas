@@ -86,7 +86,8 @@ type
     property OnActivity: TFileActivity read FActivity write FActivity;
   end;
 implementation
-uses LazFileUtils, LetsAssistTheme, Math, Graphics, Types;
+uses LazFileUtils, FileTransferPaths, LetsAssistTheme, Math, Graphics, Types
+  {$ifdef darwin}, MacConnectButtonStyle{$endif};
 {$R *.lfm}
 function ParseObject(const Data:string):TJSONObject;
 var Value:TJSONData;
@@ -103,7 +104,9 @@ var G:TGUID;
 begin Result:=False; if Length(S)<>38 then Exit; try G:=StringToGUID(S); Result:=GUIDToString(G)=S; except end; end;
 constructor TFileTransferForm.Create(AOwner:TComponent);
 begin inherited Create(AOwner); FOutgoing:=TStringList.Create; FIncoming:=TStringList.Create;
-  FTransfers:=TStringList.Create; FRefreshLocal:=TStringList.Create; FRefreshRemote:=TStringList.Create; ApplyTheme(Self); end;
+  FTransfers:=TStringList.Create; FRefreshLocal:=TStringList.Create; FRefreshRemote:=TStringList.Create; ApplyTheme(Self);
+  {$ifdef darwin}StyleMacSettingsButtons(Self);{$endif}
+end;
 destructor TFileTransferForm.Destroy;
 begin
   FConnected:=False; FPriority:=nil; PollTimer.Enabled:=False; FSend:=nil; ResetTransfer('');
@@ -139,6 +142,7 @@ begin
   LocalHeader.Sections[1].Width:=ColumnWidth; RemoteHeader.Sections[1].Width:=ColumnWidth;
   LocalHeader.Sections[0].Width:=Max(20,LocalTree.ClientWidth-ColumnWidth);
   RemoteHeader.Sections[0].Width:=Max(20,RemoteTree.ClientWidth-ColumnWidth);
+  {$ifdef darwin}StyleMacSettingsButtons(Self);{$endif}
   LocalTree.Invalidate; RemoteTree.Invalidate;
 end;
 procedure TFileTransferForm.OpenBrowser;
@@ -211,7 +215,7 @@ begin
       if Root='' then D.Path:=E.Get('name','') else begin
         if (E.Get('name','')='') or (Pos('/',E.Get('name',''))>0) or
           (Pos('\',E.Get('name',''))>0) or (E.Get('name','')='..') then begin D.Free; Continue; end;
-        D.Path:=IncludeTrailingPathDelimiter(Root)+E.Get('name','');
+        D.Path:=TransferChildPath(Root,E.Get('name',''));
       end;
       Child:=Tree.Items.AddChildObject(Node,E.Get('name',''),D);
       Child.HasChildren:=D.IsDirectory;
@@ -341,7 +345,7 @@ begin
   Path:=Paths[0]; Paths.Delete(0); Node:=Tree.Items.GetFirstNode;
   while Assigned(Node) do begin
     D:=TFileNode(Node.Data);
-    if Assigned(D) and D.IsDirectory and (D.Offset=0) and (CompareFilenames(D.Path,Path)=0) then begin
+    if Assigned(D) and D.IsDirectory and (D.Offset=0) and SameTransferPath(D.Path,Path) then begin
       if Assigned(Tree.Selected) and Tree.Selected.HasAsParent(Node) then Tree.Selected:=Node;
       Node.DeleteChildren; D.Loaded:=False; Browse(Node,Remote); Exit;
     end;
@@ -353,7 +357,7 @@ var D:TFileNode;
 begin
   Result:=''; if not Assigned(Tree.Selected) then Exit;
   D:=TFileNode(Tree.Selected.Data); if not Assigned(D) then Exit;
-  if D.IsDirectory then Result:=D.Path else Result:=ExtractFileDir(D.Path);
+  if D.IsDirectory then Result:=D.Path else Result:=TransferParentPath(D.Path);
 end;
 function TFileTransferForm.ApproveIncoming(const AName:string; ASize:Int64; out APath:string):Boolean;
 begin

@@ -31,6 +31,12 @@ interface
   beside the executable and need no change to this unit. }
 
 resourcestring
+  StrDiagnosticPreferencesFailed = 'Unable to save diagnostic preferences: ';
+  StrSessionActive = 'LetsAssist session active';
+  StrRemoteControlActive = 'LetsAssist remote control active';
+  StrWallpaperFailed = 'The remote computer could not change the desktop wallpaper.';
+  StrVideoQualityFailed = 'The remote computer could not change the video quality.';
+  StrQualityMonitorSaveFailed = 'Unable to save the session monitor setting: %s';
   StrPreparingProxyConnection = 'Preparing connection through proxy...';
   StrProxyApplied = 'Proxy settings applied.';
   StrProxyApplyFailed = 'Proxy settings saved, but could not be applied: %s';
@@ -71,6 +77,7 @@ resourcestring
   StrTechnicianAskingPassword = 'A support technician is trying to connect.';
   StrCheckingPassword = 'Verifying password...';
   StrPasswordVerified = 'Password verified. Establishing the connection...';
+  StrPasswordEntryExpired = 'The connection ended before password entry was completed. Please connect again.';
   StrPasswordRefused = 'Password not accepted.';
   StrPasswordRefusedWithReason = 'Password not accepted: %s';
   StrConnectionAttemptRefused = 'Connection request denied.';

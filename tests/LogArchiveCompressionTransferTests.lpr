@@ -1,6 +1,6 @@
 program LogArchiveCompressionTransferTests;
 {$mode objfpc}{$H+}
-uses Classes, SysUtils, LetsAssistLogArchive;
+uses {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, LetsAssistLogArchive;
 procedure Check(B:Boolean;const S:string);
 begin if not B then raise Exception.Create(S);end;
 var Root,Source,Local:string; G:TGUID; Data:RawByteString; S:TFileStream;

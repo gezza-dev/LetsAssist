@@ -8,7 +8,7 @@ function SensitiveClipboardLeaseExpired(ADeadlineTick,
   ANowTick: QWord): Boolean;
 function SensitiveClipboardContentIsUnchanged(const AClipboardText,
   AExpectedSecret: UnicodeString; AClipboardSequence,
-  AExpectedSequence: Cardinal): Boolean;
+  AExpectedSequence: QWord): Boolean;
 
 implementation
 
@@ -20,7 +20,7 @@ end;
 
 function SensitiveClipboardContentIsUnchanged(const AClipboardText,
   AExpectedSecret: UnicodeString; AClipboardSequence,
-  AExpectedSequence: Cardinal): Boolean;
+  AExpectedSequence: QWord): Boolean;
 begin
   Result := (AExpectedSecret <> '') and
     (AClipboardSequence = AExpectedSequence) and

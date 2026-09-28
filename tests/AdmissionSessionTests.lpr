@@ -90,7 +90,7 @@ begin
       Check(Assistant.SupplyPassword('test1234', 50000, Outgoing),
         'Supply password failed');
       Check(not Assistant.AuthenticationExpired(79999) and
-        Assistant.AuthenticationExpired(80000), 'Mac authentication deadline');
+        Assistant.AuthenticationExpired(80000), 'Explicit authentication deadline');
       Receiver.Accept(Outgoing, 'Nostr:cancel', Offer);
     end;
     Assistant.Reset;

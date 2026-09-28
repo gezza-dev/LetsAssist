@@ -17,7 +17,8 @@ procedure WriteSettings(const LegacyPath: string; Lines: TStrings;
 
 implementation
 
-uses fpjson, jsonparser {$IFDEF WINDOWS}, Windows{$ENDIF};
+uses fpjson, jsonparser {$IFDEF WINDOWS}, Windows{$ENDIF}
+  {$IFDEF DARWIN}, BaseUnix, Unix{$ENDIF};
 
 const
   Names: array[0..13] of string = ('identity-v2.txt', 'identity-v1.txt',
@@ -30,6 +31,61 @@ const
     'format|personalAccessTokenProtected|setupKeyProtected|managementUrl|preferred',
     'selection', 'port', '', 'sharing', 'restoreEnabled', 'mode', 'enabled', 'mode|host|port|authenticate|username|passwordProtected|type|verifyCertificate|systemCredentialProxy|systemUsername|systemPasswordProtected|manualProfiles', '', 'grayscaleFontSmoothing', 'pending|originalEnabled|originalType|logonScope');
 var Root: string; Lock: TRTLCriticalSection;
+
+{ The native macOS credential backend updates the same JSON document. Keep
+  read/modify/rename under the same process-shared lock, preserving its section. }
+{$IFDEF DARWIN}
+function StoreFChmod(FD: LongInt; Mode: Cardinal): LongInt; cdecl; external 'c' name 'fchmod';
+function StoreFlock(FD, Operation: LongInt): LongInt; cdecl; external 'c' name 'flock';
+function StoreACL(FD, Kind: LongInt): Pointer; cdecl; external 'c' name 'acl_get_fd_np';
+function StoreACLEntry(ACL: Pointer; Which: LongInt; var Entry: Pointer): LongInt; cdecl; external 'c' name 'acl_get_entry';
+function StoreACLFree(ACL: Pointer): LongInt; cdecl; external 'c' name 'acl_free';
+procedure CheckStoreFD(FD: LongInt; Directory, PrivateMode: Boolean);
+var Info: Stat; ACL, Entry: Pointer;
+begin
+  if (fpFStat(FD, Info) <> 0) or (Info.st_uid <> fpGetEUid) or
+    (Directory and not FPS_ISDIR(Info.st_mode)) or
+    ((not Directory) and ((not FPS_ISREG(Info.st_mode)) or (Info.st_nlink <> 1))) or
+    (PrivateMode and ((Info.st_mode and &77) <> 0)) then
+    raise EInOutError.Create('Unsafe settings file permissions or type');
+  ACL := StoreACL(FD, $100);
+  if ACL = nil then begin
+    if fpGetErrNo = ESysENOENT then Exit;
+    raise EInOutError.Create('Cannot verify settings access list');
+  end;
+  try
+    Entry := nil;
+    if StoreACLEntry(ACL, 0, Entry) <> -1 then
+      raise EInOutError.Create('Settings must not have an extended access list');
+  finally StoreACLFree(ACL); end;
+end;
+{$ENDIF}
+function AcquireStore(const Directory: string): LongInt;
+{$IFDEF DARWIN}var FD: LongInt;{$ENDIF}
+begin
+  Result := -1;
+  {$IFDEF DARWIN}
+  if not ForceDirectories(Directory) then raise EInOutError.Create('Cannot create settings directory');
+  FD := fpOpen(ExcludeTrailingPathDelimiter(Directory), O_RDONLY or $100 or $1000000);
+  if FD < 0 then RaiseLastOSError;
+  try
+    CheckStoreFD(FD, True, False);
+    if StoreFChmod(FD, &700) <> 0 then RaiseLastOSError;
+  finally fpClose(FD); end;
+  Result := fpOpen(Directory + '.settings.lock', O_RDWR or O_CREAT or O_NONBLOCK or $100 or $1000000, &600);
+  if Result < 0 then RaiseLastOSError;
+  try
+    CheckStoreFD(Result, False, True);
+    if StoreFlock(Result, 2) <> 0 then RaiseLastOSError;
+  except fpClose(Result); Result := -1; raise; end;
+  {$ENDIF}
+end;
+procedure ReleaseStore(FD: LongInt);
+begin
+  {$IFDEF DARWIN}
+  if FD >= 0 then begin StoreFlock(FD, 8); fpClose(FD); end;
+  {$ENDIF}
+end;
 
 function SectionIndex(const Path: string): Integer;
 var I: Integer;
@@ -46,19 +102,30 @@ begin
 end;
 
 function LoadDocument(const Directory: string): TJSONObject;
-var S: TFileStream; D: TJSONData;
+var S: THandleStream; D: TJSONData; {$IFDEF DARWIN}FD: LongInt;{$ENDIF}
 begin
+  {$IFDEF DARWIN}
+  FD := fpOpen(Directory + 'settings.json', O_RDONLY or O_NONBLOCK or $100 or $1000000);
+  if (FD < 0) and (fpGetErrNo <> ESysENOENT) then RaiseLastOSError;
+  if FD < 0 then
+  {$ELSE}
   if not FileExists(Directory + 'settings.json') then
+  {$ENDIF}
   begin
     Result := TJSONObject.Create;
     Result.Add('schemaVersion', 1);
     Exit;
   end;
+  {$IFDEF DARWIN}
+  try CheckStoreFD(FD, False, False); except fpClose(FD); raise; end;
+  S := THandleStream.Create(FD);
+  {$ELSE}
   S := TFileStream.Create(Directory + 'settings.json', fmOpenRead or fmShareDenyWrite);
+  {$ENDIF}
   try
     if S.Size > 1024 * 1024 then raise EInOutError.Create('Settings file exceeds the size limit');
     D := GetJSON(S);
-  finally S.Free; end;
+  finally S.Free; {$IFDEF DARWIN}fpClose(FD);{$ENDIF} end;
   if not (D is TJSONObject) then
   begin D.Free; raise EInOutError.Create('Settings must be a JSON object'); end;
   Result := TJSONObject(D);
@@ -67,23 +134,38 @@ begin
 end;
 
 procedure Commit(const Directory: string; D: TJSONObject);
-var Temp: string; ID: TGUID; S: TFileStream; Data: UTF8String;
+var Temp: string; ID: TGUID; S: THandleStream; Data: UTF8String;
+  {$IFDEF DARWIN}FD: LongInt;{$ENDIF}
 begin
   if not ForceDirectories(Directory) then raise EInOutError.Create('Cannot create settings directory');
   CreateGUID(ID); Temp := Directory + 'settings.json.' + GUIDToString(ID) + '.tmp';
   try
     Data := D.FormatJSON;
+    if Length(Data) > 1024 * 1024 then raise EInOutError.Create('Settings file exceeds the size limit');
+    {$IFDEF DARWIN}
+    FD := fpOpen(Temp, O_WRONLY or O_CREAT or O_EXCL or $100 or $1000000, &600);
+    if FD < 0 then RaiseLastOSError;
+    try CheckStoreFD(FD, False, True); except fpClose(FD); raise; end;
+    S := THandleStream.Create(FD);
+    {$ELSE}
     S := TFileStream.Create(Temp, fmCreate);
+    {$ENDIF}
     try
       if Length(Data) > 0 then S.WriteBuffer(Data[1], Length(Data));
       {$IFDEF WINDOWS}if not FlushFileBuffers(S.Handle) then RaiseLastOSError;{$ENDIF}
-    finally S.Free; end;
+      {$IFDEF DARWIN}if fpFsync(S.Handle) <> 0 then RaiseLastOSError;{$ENDIF}
+    finally S.Free; {$IFDEF DARWIN}fpClose(FD);{$ENDIF} end;
     {$IFDEF WINDOWS}
     if not MoveFileExW(PWideChar(UTF8Decode(Temp)),
       PWideChar(UTF8Decode(Directory + 'settings.json')),
       MOVEFILE_REPLACE_EXISTING or $00000008) then RaiseLastOSError;
     {$ELSE}
     if not RenameFile(Temp, Directory + 'settings.json') then RaiseLastOSError;
+    {$IFDEF DARWIN}
+    FD := fpOpen(ExcludeTrailingPathDelimiter(Directory), O_RDONLY or $100 or $1000000);
+    if FD < 0 then RaiseLastOSError;
+    try if fpFsync(FD) <> 0 then RaiseLastOSError; finally fpClose(FD); end;
+    {$ENDIF}
     {$ENDIF}
   finally if FileExists(Temp) then SysUtils.DeleteFile(Temp); end;
 end;
@@ -144,11 +226,13 @@ end;
 
 procedure EnableUnifiedSettings(const Directory: string);
 var D: TJSONObject; L: TStringList; I: Integer; Dir, Backup, Path: string;
-  Changed: Boolean; S: TFileStream;
+  Changed: Boolean; S: TFileStream; StoreFD: LongInt;
 begin
   EnterCriticalSection(Lock);
+  StoreFD := -1;
   try
     Dir := IncludeTrailingPathDelimiter(ExpandFileName(Directory));
+    StoreFD := AcquireStore(Dir);
     D := LoadDocument(Dir);
     L := TStringList.Create;
     try
@@ -180,35 +264,39 @@ begin
       end;
       Root := Dir;
     finally L.Free; D.Free; end;
-  finally LeaveCriticalSection(Lock); end;
+  finally ReleaseStore(StoreFD); LeaveCriticalSection(Lock); end;
 end;
 
 function SettingsExist(const LegacyPath: string): Boolean;
-var D: TJSONObject;
+var D: TJSONObject; StoreFD: LongInt;
 begin
   if not UnifiedSettings(LegacyPath) then Exit(FileExists(LegacyPath));
   EnterCriticalSection(Lock);
+  StoreFD := -1;
   try
+    StoreFD := AcquireStore(Root);
     D := LoadDocument(Root);
     try Result := D.Find(Sections[SectionIndex(LegacyPath)]) <> nil;
     finally D.Free; end;
-  finally LeaveCriticalSection(Lock); end;
+  finally ReleaseStore(StoreFD); LeaveCriticalSection(Lock); end;
 end;
 
 procedure ReadSettings(const LegacyPath: string; Lines: TStrings);
-var D: TJSONObject;
+var D: TJSONObject; StoreFD: LongInt;
 begin
   if not UnifiedSettings(LegacyPath) then begin Lines.LoadFromFile(LegacyPath); Exit; end;
   EnterCriticalSection(Lock);
+  StoreFD := -1;
   try
+    StoreFD := AcquireStore(Root);
     D := LoadDocument(Root);
     try DecodeSection(SectionIndex(LegacyPath), D.Find(Sections[SectionIndex(LegacyPath)]), Lines);
     finally D.Free; end;
-  finally LeaveCriticalSection(Lock); end;
+  finally ReleaseStore(StoreFD); LeaveCriticalSection(Lock); end;
 end;
 
 procedure WriteSettings(const LegacyPath: string; Lines: TStrings; CreateOnly: Boolean);
-var D: TJSONObject; Index: Integer; Value: TJSONData;
+var D: TJSONObject; Index: Integer; Value: TJSONData; StoreFD: LongInt;
 begin
   if not UnifiedSettings(LegacyPath) then
   begin
@@ -216,7 +304,9 @@ begin
     Lines.SaveToFile(LegacyPath); Exit;
   end;
   EnterCriticalSection(Lock);
+  StoreFD := -1;
   try
+    StoreFD := AcquireStore(Root);
     D := LoadDocument(Root);
     try
       Index := SectionIndex(LegacyPath);
@@ -226,7 +316,7 @@ begin
       D.Delete(Sections[Index]); D.Add(Sections[Index], Value);
       Commit(Root, D);
     finally D.Free; end;
-  finally LeaveCriticalSection(Lock); end;
+  finally ReleaseStore(StoreFD); LeaveCriticalSection(Lock); end;
 end;
 
 initialization

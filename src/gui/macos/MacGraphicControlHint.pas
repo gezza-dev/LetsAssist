@@ -1,0 +1,98 @@
+unit MacGraphicControlHint;
+{$mode objfpc}{$H+}{$modeswitch objectivec1}
+interface
+uses Classes, Controls, CocoaAll;
+type
+  TMacGraphicControlHint=class;
+  TGraphicHintOwner=objcclass(NSObject)
+    Bridge:TMacGraphicControlHint;
+    function view_stringForToolTip_point_userData(View:NSView;Tag:NSToolTipTag;
+      Point:NSPoint;Data:Pointer):NSString;override;
+  end;
+  { TPaintBox has no NSView. Register its existing bounds on its parent's
+    Cocoa view; preserve the original LFM control and read its Hint on demand.
+    AppKit keeps only a weak owner, so this component owns it until removal. }
+  TMacGraphicControlHint=class(TComponent)
+  private
+    FControl:TControl;
+    FOwner:TGraphicHintOwner;
+    FView:NSView;
+    FTag:NSToolTipTag;
+    FRegistered,FShowHint:Boolean;
+    FRect:NSRect;
+    procedure Detach;
+    function Text:NSString;
+  protected
+    procedure Notification(AComponent:TComponent;Operation:TOperation);override;
+  public
+    constructor CreateBound(AOwner:TComponent;Control:TControl);
+    destructor Destroy;override;
+    procedure Refresh;
+    {$ifdef LETSASSIST_TEST_ACCESS}
+    property NativeRect:NSRect read FRect;
+    property NativeTag:NSToolTipTag read FTag;
+    property NativeView:NSView read FView;
+    property NativeOwner:TGraphicHintOwner read FOwner;
+    {$endif}
+  end;
+implementation
+uses Forms, SysUtils, CocoaUtils, Types;
+function TGraphicHintOwner.view_stringForToolTip_point_userData(View:NSView;
+  Tag:NSToolTipTag;Point:NSPoint;Data:Pointer):NSString;
+begin
+  Result:=nil;
+  if Assigned(Bridge) and (View=Bridge.FView) and Bridge.FRegistered and (Tag=Bridge.FTag) then
+    Result:=Bridge.Text;
+end;
+constructor TMacGraphicControlHint.CreateBound(AOwner:TComponent;Control:TControl);
+begin
+  inherited Create(AOwner);FControl:=Control;
+  FControl.FreeNotification(Self);FShowHint:=FControl.ShowHint;
+  { Cocoa owns the hover delay and dismissal for this area. Avoid a second LCL
+    hint over the same LED; the resource's setting is restored on unbinding. }
+  FControl.ShowHint:=False;
+  FOwner:=TGraphicHintOwner.alloc.init;FOwner.Bridge:=Self;Refresh;
+end;
+procedure TMacGraphicControlHint.Detach;
+begin
+  if Assigned(FView) then begin
+    if FRegistered then FView.removeToolTip(FTag);
+    FView.release;FView:=nil;
+  end;
+  FRegistered:=False;FTag:=0;
+end;
+destructor TMacGraphicControlHint.Destroy;
+begin
+  Detach;
+  if Assigned(FControl) then begin
+    FControl.RemoveFreeNotification(Self);FControl.ShowHint:=FShowHint;
+  end;
+  if Assigned(FOwner) then begin FOwner.Bridge:=nil;FOwner.release;end;
+  inherited Destroy;
+end;
+procedure TMacGraphicControlHint.Notification(AComponent:TComponent;Operation:TOperation);
+begin
+  inherited Notification(AComponent,Operation);
+  if (Operation=opRemove) and (AComponent=FControl) then begin FControl:=nil;Detach;end;
+end;
+function TMacGraphicControlHint.Text:NSString;
+begin
+  Result:=nil;
+  if not Assigned(FControl) or not FShowHint or not Application.ShowHint or
+    not FControl.IsVisible or (csDestroying in FControl.ComponentState) then Exit;
+  Result:=StrToNSString(GetShortHint(FControl.Hint));
+end;
+procedure TMacGraphicControlHint.Refresh;
+var View:NSView;R:NSRect;P:TPoint;
+begin
+  if not Assigned(FControl) or not Assigned(FControl.Parent) or
+    not FControl.Parent.HandleAllocated or not FControl.IsVisible then begin Detach;Exit;end;
+  View:=NSView(FControl.Parent.Handle);
+  P:=FControl.ClientToParent(Point(0,0));
+  R:=NSMakeRect(P.X,P.Y,FControl.Width,FControl.Height);
+  if not View.isFlipped then R.origin.y:=View.bounds.size.height-R.origin.y-R.size.height;
+  if FRegistered and (View=FView) and NSEqualRects(R,FRect) then Exit;
+  Detach;FView:=NSView(View.retain);FRect:=R;
+  FTag:=FView.addToolTipRect_owner_userData(FRect,FOwner,nil);FRegistered:=True;
+end;
+end.

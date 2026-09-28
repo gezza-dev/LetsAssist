@@ -7,6 +7,7 @@
 #import <AppKit/AppKit.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <unistd.h>
 
 @interface LACapture : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
@@ -44,13 +45,36 @@ uint32_t la_capture_display(uint32_t index, uint32_t *w, uint32_t *h) {
     if(CGGetActiveDisplayList(32,ids,&count)!=kCGErrorSuccess || index>=count) return 0;
     *w=(uint32_t)CGDisplayPixelsWide(ids[index]); *h=(uint32_t)CGDisplayPixelsHigh(ids[index]);return ids[index];
 }
-int la_capture_open(uint32_t display, uint32_t fps, int showsCursor, void **out, char *error, uint32_t capacity) {
+/* Keep the original enumeration ABI and capture resolution. Origins belong
+ * to global Quartz coordinates; width/height match SCStreamConfiguration's
+ * output pixels below. CGDisplayPixelsWide/High need not equal the panel's
+ * Retina backing raster (for example, 2560x1440 output on a 5120x2880 panel).
+ * Do not multiply these dimensions by the GUI's backingScaleFactor. */
+uint32_t la_capture_display_info(uint32_t index, int32_t *left, int32_t *top,
+                                 uint32_t *w, uint32_t *h, int32_t *primary) {
+    uint32_t display=la_capture_display(index,w,h);
+    if(!display)return 0;
+    CGRect bounds=CGDisplayBounds(display);
+    *left=(int32_t)bounds.origin.x;*top=(int32_t)bounds.origin.y;
+    *primary=CGDisplayIsMain(display)!=0;
+    return display;
+}
+/* Exact window + process match: exclude only the indicator, never the user's
+ * entire application or another process reusing a retired window number. */
+static NSArray<SCWindow *> *capture_excluded_windows(NSArray<SCWindow *> *windows,uint32_t excludedWindow) {
+    NSMutableArray *result=[NSMutableArray new];
+    if(excludedWindow)for(SCWindow *w in windows)
+        if(w.windowID==excludedWindow && w.owningApplication.processID==getpid())[result addObject:w];
+    return result;
+}
+int la_capture_open_excluding_window(uint32_t display, uint32_t fps, int showsCursor,
+    uint32_t excludedWindow, void **out, char *error, uint32_t capacity) {
     @autoreleasepool {
     *out=NULL;
     if(!CGPreflightScreenCaptureAccess()) { snprintf(error,capacity,"Screen Recording permission is required in macOS System Settings");return -1; }
     LACapture *c=[LACapture new]; c.queue=dispatch_queue_create("org.letsassist.capture",DISPATCH_QUEUE_SERIAL);
     dispatch_semaphore_t ready=dispatch_semaphore_create(0);
-    [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *content,NSError *e) {
+    [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:excludedWindow==0 completionHandler:^(SCShareableContent *content,NSError *e) {
         pthread_mutex_lock(&c->lock);
         if(c->closed) { pthread_mutex_unlock(&c->lock); dispatch_semaphore_signal(ready);return; }
         SCDisplay *chosen=nil;for(SCDisplay *d in content.displays) if(d.displayID==display) chosen=d;
@@ -59,7 +83,12 @@ int la_capture_open(uint32_t display, uint32_t fps, int showsCursor, void **out,
         config.width=CGDisplayPixelsWide(display);config.height=CGDisplayPixelsHigh(display);
         config.pixelFormat=kCVPixelFormatType_32BGRA;config.colorSpaceName=kCGColorSpaceSRGB;
         config.minimumFrameInterval=CMTimeMake(1,MAX(1,fps));config.queueDepth=3;config.showsCursor=showsCursor!=0;
-        SCContentFilter *filter=[[SCContentFilter alloc] initWithDisplay:chosen excludingWindows:@[]];
+        NSArray *excluded=capture_excluded_windows(content.windows,excludedWindow);
+        if(excludedWindow && excluded.count!=1) {
+            c->failure=@"Session indicator could not be excluded from capture";
+            pthread_mutex_unlock(&c->lock);dispatch_semaphore_signal(ready);return;
+        }
+        SCContentFilter *filter=[[SCContentFilter alloc] initWithDisplay:chosen excludingWindows:excluded];
         c.stream=[[SCStream alloc] initWithFilter:filter configuration:config delegate:c];
         NSError *addError=nil;
         if(![c.stream addStreamOutput:c type:SCStreamOutputTypeScreen sampleHandlerQueue:c.queue error:&addError]) {
@@ -80,6 +109,10 @@ int la_capture_open(uint32_t display, uint32_t fps, int showsCursor, void **out,
     if(failed) { [c.stream stopCaptureWithCompletionHandler:nil];return -1; }
     *out=(__bridge_retained void *)c;return 0;
     }
+}
+/* Retain the existing ABI for callers without a session overlay. */
+int la_capture_open(uint32_t display,uint32_t fps,int showsCursor,void **out,char *error,uint32_t capacity) {
+    return la_capture_open_excluding_window(display,fps,showsCursor,0,out,error,capacity);
 }
 void la_capture_close(void *handle) {
     if(!handle)return;
@@ -163,11 +196,33 @@ void la_input_enable(void *handle,int enabled) {
     }
     s->enabled=enabled;
 }
+static int input_display_is_attached(uint32_t display) {
+    CGDirectDisplayID ids[32];uint32_t count=0;
+    if(CGGetActiveDisplayList(32,ids,&count)!=kCGErrorSuccess)return 0;
+    for(uint32_t i=0;i<count;i++)if(ids[i]==display)return 1;
+    return 0;
+}
+int la_input_set_display(void *handle,uint32_t display) {
+    LAInput *s=handle;
+    if(!s || !input_display_is_attached(display))return -1;
+    if(s->display==display)return 0;
+    int enabled=s->enabled;
+    la_input_enable(s,0); /* Release on the old display before retargeting. */
+    s->display=display;s->enabled=enabled;
+    s->lastClick=0;s->lastButton=0;s->clickCount=0;
+    return 0;
+}
 void la_input_close(void *s) { la_input_enable(s,0);free(s); }
+static CGPoint input_display_point(CGRect bounds,uint32_t x,uint32_t y) {
+    return CGPointMake(bounds.origin.x+x*(bounds.size.width-1)/65535.,
+                       bounds.origin.y+y*(bounds.size.height-1)/65535.);
+}
 int la_input_inject(void *handle,uint32_t kind,uint32_t action,uint32_t button,uint32_t x,uint32_t y,int32_t wheel,uint32_t page,uint32_t usage,uint32_t codepoint) {
-    LAInput *s=handle;if(!s || !s->enabled)return 1;if(!la_input_permission(0)) { la_input_enable(s,0);return -1; }
+    LAInput *s=handle;if(!s || !s->enabled)return 1;
+    if(!input_display_is_attached(s->display)) { la_input_enable(s,0);return -2; }
+    if(!la_input_permission(0)) { la_input_enable(s,0);return -1; }
     if(kind==1) {
-        CGRect r=CGDisplayBounds(s->display);s->point=CGPointMake(r.origin.x+x*(r.size.width-1)/65535.,r.origin.y+y*(r.size.height-1)/65535.);
+        s->point=input_display_point(CGDisplayBounds(s->display),x,y);
         CGEventType t=kCGEventMouseMoved;CGMouseButton b=kCGMouseButtonLeft;
         if(s->buttons&(1u<<1))t=kCGEventLeftMouseDragged;
         else if(s->buttons&(1u<<2)){t=kCGEventRightMouseDragged;b=kCGMouseButtonRight;}
@@ -197,3 +252,59 @@ int la_input_inject(void *handle,uint32_t kind,uint32_t action,uint32_t button,u
     } else return 1;
     return 0;
 }
+
+#ifdef LETSASSIST_DISPLAY_TEST
+#include <assert.h>
+#include <math.h>
+@interface LAWindowFixture : NSObject
+@property uint32_t windowID;
+@property pid_t processID;
+- (id)owningApplication;
+@end
+@implementation LAWindowFixture
+- (id)owningApplication { return self; }
+@end
+int main(void) {
+    /* Test pure coordinates; never post input or request permissions. */
+    @autoreleasepool {
+        LAWindowFixture *badge=[LAWindowFixture new],*other=[LAWindowFixture new],*foreign=[LAWindowFixture new];
+        badge.windowID=42;badge.processID=getpid();
+        other.windowID=43;other.processID=getpid();
+        foreign.windowID=42;foreign.processID=getpid()+1;
+        NSArray *windows=@[other,foreign,badge];
+        NSArray *selected=capture_excluded_windows(windows,42);
+        assert(selected.count==1 && selected.firstObject==badge);
+        assert(capture_excluded_windows(windows,0).count==0);
+        assert(capture_excluded_windows(windows,44).count==0);
+        puts("PASS capture exclusion: exact indicator window in this process only, no whole-app exclusion, missing/stale ID rejected");
+    }
+    for(uint32_t i=0;;i++) {
+        uint32_t w=0,h=0;int32_t left=0,top=0,primary=0;
+        uint32_t display=la_capture_display_info(i,&left,&top,&w,&h,&primary);
+        if(!display)break;
+        CGRect bounds=CGDisplayBounds(display);
+        assert(w==CGDisplayPixelsWide(display) && h==CGDisplayPixelsHigh(display));
+        assert(left==(int32_t)bounds.origin.x && top==(int32_t)bounds.origin.y);
+        assert(primary==(CGDisplayIsMain(display)!=0));
+        assert(w>0 && h>0);
+    }
+    CGRect layouts[]={CGRectMake(0,0,2560,1440),CGRectMake(-1200,-300,1200,1920),
+                      CGRectMake(2560,-400,1920,1080),CGRectMake(-1920,-1080,1920,1080)};
+    for(unsigned i=0;i<sizeof(layouts)/sizeof(layouts[0]);i++) {
+        CGRect r=layouts[i];CGPoint a=input_display_point(r,0,0),b=input_display_point(r,65535,65535);
+        assert(a.x==r.origin.x && a.y==r.origin.y);
+        assert(b.x==r.origin.x+r.size.width-1 && b.y==r.origin.y+r.size.height-1);
+        CGPoint m=input_display_point(r,32768,32768);
+        assert(fabs(m.x-(r.origin.x+(r.size.width-1)/2))<0.03);
+        assert(fabs(m.y-(r.origin.y+(r.size.height-1)/2))<0.03);
+    }
+    LAInput *s=la_input_open(CGMainDisplayID());assert(s);
+    assert(la_input_set_display(s,CGMainDisplayID())==0 && !s->enabled);
+    uint32_t before=s->display;assert(la_input_set_display(s,UINT32_MAX)==-1 && s->display==before);
+    s->display=UINT32_MAX;s->enabled=1;
+    assert(la_input_inject(s,1,0,0,32768,32768,0,0,0,0)==-2 && !s->enabled);
+    la_input_close(s);
+    puts("PASS native display coordinates: Retina logical space, portrait/negative origins, corners, retarget gate and vanished-display rejection (no input posted)");
+    return 0;
+}
+#endif

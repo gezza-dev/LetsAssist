@@ -68,6 +68,7 @@ func TestMacPACPerDestinationAndFailure(t *testing.T) {
 }
 
 func TestMacPasswordAuthenticatedEnvelope(t *testing.T) {
+	fixtureProxyKey(t)
 	const secret = "only-a-dummy-proxy-password"
 	encrypted, err := ProtectPassword(secret)
 	if err != nil {
@@ -82,7 +83,7 @@ func TestMacPasswordAuthenticatedEnvelope(t *testing.T) {
 	}
 	got, err := loadPassword(encrypted)
 	if err != nil || got != secret {
-		t.Fatal("Keychain roundtrip failed", err)
+		t.Fatal("Encrypted envelope roundtrip failed", err)
 	}
 	at := len(protectedPrefix) + 4
 	b := []byte(encrypted)

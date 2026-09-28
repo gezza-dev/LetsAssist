@@ -112,12 +112,66 @@ begin
   finally RelayFails:=False;S.Free;end;
   Calls:='';
 end;
+procedure TestFallback;
+var S:TOverlaySession;Host,Failure:string;Port:Word;
+begin
+  S:=TOverlaySession.Create(nil);
+  try
+    Check(S.SelectFallback(False,Host,Port)=fdUnavailable,'Missing address accepted');
+    S.Expected:=True;S.HoldAddress('',0,100);
+    Check(S.OfferLocalAddress('192.0.2.24',45999,500),'Authenticated address refused');
+    Check(S.DeadlineTick=30100,'Address restarted overlay deadline');
+    Check(not S.OfferLocalAddress('192.0.2.99',46000,600),'Duplicate address replaced target');
+    Check(S.NextDialAction(30099)=odaWait,'Overlay timeout early');
+    Check(S.NextDialAction(30100)=odaTimeout,'Overlay timeout late');
+    Check((S.SelectFallback(True,Host,Port)=fdProxyBlocked) and (Host='') and (Port=0),'Proxy allowed direct target');
+    Check((S.SelectFallback(False,Host,Port)=fdReady) and (Host='192.0.2.24') and (Port=45999),'Fallback target changed');
+    Check(S.SelectFallback(False,Host,Port)=fdUnavailable,'Fallback dialled twice');
+    Check(not S.OfferLocalAddress('192.0.2.99',45820,700),'Late address restarted active dial');
+    S.Stop(Failure);
+    Check(S.OfferLocalAddress('192.0.2.25',45820,800),'New attempt did not reset');
+    Check(S.NextDialAction(801)=odaUnavailable,'LAN-only session waits for overlay');
+    WriteLn('PASS fallback: deadline, single authenticated address, proxy block, single dial and reset');
+  finally S.Free;end;
+end;
+procedure TestAssistantPath;
+var S:TOverlaySession;N:TFakeNetwork;Port:Integer;Description,Failure:string;
+begin
+  S:=TOverlaySession.Create(nil,nil,TFakeNetwork);
+  try
+    Join(S);N:=TFakeNetwork(S.Network);S.HoldAddress('',0,100);
+    Check(S.PrepareAssistant(101,45000,False,Port,Description,Failure)=apaWait,'Dial before overlay joined');
+    Check(S.PrepareAssistant(30100,45000,False,Port,Description,Failure)=apaTimeout,'Shared wait deadline');
+    S.Expected:=False;
+    Check(S.PrepareAssistant(30100,45000,False,Port,Description,Failure)=apaUnavailable,'Unavailable overlay ignored');
+    S.Expected:=True;S.HoldAddress('',0,100);N.Current:=ovsJoined;
+    S.PeerAddress:='100.64.0.2';S.PeerPort:=45820;RelayPort:=45999;
+    Check((S.PrepareAssistant(101,45000,False,Port,Description,Failure)=apaReady) and (Port=45999),'Direct relay not ready');
+    Check((S.PrepareAssistant(102,45000,False,Port,Description,Failure)=apaReady) and (N.DialCount=1),'Relay opened twice');
+    S.DialStarted;
+    Check(S.PrepareAssistant(99999,45000,False,Port,Description,Failure)=apaWait,'Active connection redialled');
+    S.HoldAddress('',0,100);N.Paths:='ip=100.64.0.2 status=Connected path=relayed candidates=none via=rels://relay:443';
+    N.Taken:=45000;N.Stats:='probe-ready=false';
+    Check(S.PrepareAssistant(101,45000,True,Port,Description,Failure)=apaProxyWait,'Proxy allowed before round trip');
+    N.Stats:='probe-ready=true';
+    Check(S.PrepareAssistant(102,45000,True,Port,Description,Failure)=apaReady,'Verified proxy blocked');
+    S.HoldAddress('',0,200);N.Stats:='probe-ready=false';
+    Check(S.PrepareAssistant(201,45000,True,Port,Description,Failure)=apaProxyWait,'Missing proxy probe');
+    Check(S.PrepareAssistant(30201,45000,True,Port,Description,Failure)=apaProxyFailed,'Proxy deadline ignored');
+    S.HoldAddress('',0,100);RelayFails:=True;
+    Check(S.PrepareAssistant(101,45000,False,Port,Description,Failure)=apaRelayFailed,'Relay failure ignored');
+    RelayFails:=False;S.Stop(Failure);
+    Check(S.PrepareAssistant(99999,45000,False,Port,Description,Failure)=apaWait,'Stopped attempt revived');
+    WriteLn('PASS shared assistant path: readiness, unavailable/timeout, direct relay, proxy probe, single dial, failure and stop');
+  finally RelayFails:=False;S.Free;end;
+  Calls:='';
+end;
 var F:TFixture;S:TOverlaySession;Failure,Host:string;Port:Word;LocalPort:Integer;Raised:Boolean;
 begin
   F:=TFixture.Create;
   S:=TOverlaySession.Create(@F.Withdraw,@F.BeforeLeave,TFakeNetwork);F.Session:=S;
   try
-    RelayPort:=45999;TestProxyGate;
+    RelayPort:=45999;TestProxyGate;TestAssistantPath;TestFallback;
     Check(not S.BeginJoin('fixture','LetsAssist-test','','','',''),'Empty key accepted');
     S.Expected:=True;S.HoldAddress('192.0.2.1',45820,100);
     Check(S.NextDialAction(30099)=odaWait,'Early timeout');

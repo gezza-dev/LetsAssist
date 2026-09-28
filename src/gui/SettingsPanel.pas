@@ -49,6 +49,12 @@ type
     procedure SaveProxyClicked(Sender: TObject);
   private
     FSettings: TWindowsNetBirdSettings;
+    FNetworkLoaded, FNetworkAttempted, FProxyPageActive, FChangingPage: Boolean;
+    FManualCredentialsLoaded: array[TProxyType] of Boolean;
+    FSystemCredentialsLoaded: Boolean;
+    procedure LoadNetworkPage;
+    procedure LoadShownProxyCredential;
+  private
     FOnShowDiagnostics, FOnVerifyToken, FOnProxySaving, FOnProxySaved: TNotifyEvent;
     FSetupKeyValue, FTokenValue: string;
     FShownCredential: TNetBirdCredential;
@@ -83,9 +89,10 @@ function NetBirdSettingsPath: string;
 function ListeningPortSettingsPath: string;
 {$IFDEF LETSASSIST_TEST_ACCESS}
 var SystemProxyDetectionTestEnabled:Boolean;SystemProxyDetectionTestURL:string;
+    SettingsDirectoryTestOverride:string;
 {$ENDIF}
 implementation
-uses {$IFDEF DARWIN}LetsAssistNativeProxy,{$ENDIF} LetsAssistNostrRelays,LetsAssistProxyCredentials, ComCtrls, LetsAssistSettingsStore, GuiPageScrollBar, GuiMemoAutoScroll,
+uses {$IFDEF DARWIN}LetsAssistNativeProxy,{$ENDIF} LetsAssistNostrRelays,LetsAssistProxyCredentials, LetsAssistCrypto, ComCtrls, LetsAssistSettingsStore, GuiPageScrollBar, GuiMemoAutoScroll,
   {$IFDEF WINDOWS}WindowsPACResolver,{$ENDIF} LetsAssistLogPaths, LetsAssistProxy, LetsAssistRendezvousIdentity;
 procedure TSystemProxyDetection.Execute;
 begin
@@ -98,6 +105,9 @@ begin
 end;
 function NetBirdSettingsPath: string;
 begin
+  {$IFDEF LETSASSIST_TEST_ACCESS}
+  if SettingsDirectoryTestOverride<>'' then Exit(IncludeTrailingPathDelimiter(SettingsDirectoryTestOverride)+'netbird-v1.txt');
+  {$ENDIF}
   {$IFDEF WINDOWS}
   Result := IncludeTrailingPathDelimiter(
     GetEnvironmentVariable('LOCALAPPDATA')) + 'LetsAssist' +
@@ -167,7 +177,7 @@ begin
       ptHttps: FProxyType.ItemIndex:=1;
       ptSocks5: FProxyType.ItemIndex:=2;
     end;
-    if ProxySettings.Authenticate then FProxyPassword.Text:=UnprotectProxyPassword(ProxySettings.PasswordProtected);
+    { The constructor reads metadata only. Secrets belong to the selected page. }
     if not SettingsExist(ExtractFilePath(NetBirdSettingsPath) + 'proxy-v1.txt') and
       (GetEnvironmentVariable('LETSASSIST_HTTP_PROXY') <> '') then
       FProxyStatus.Caption := 'A launcher is configuring the proxy for this run. Save your preference here to replace it immediately.';
@@ -177,11 +187,8 @@ begin
   FShownProxyType:=FProxyDraft.ProxyType;
   for Kind:=Low(TProxyType) to High(TProxyType) do begin
     FManualDrafts[Kind]:=LoadManualProxySettings(ExtractFilePath(NetBirdSettingsPath)+'proxy-v1.txt',Kind);
-    try FManualDrafts[Kind].Password:=UnprotectProxyPassword(FManualDrafts[Kind].PasswordProtected);
-    except FManualDrafts[Kind].Password:='';end;
   end;
-  try FProxyDraft.SystemPassword:=UnprotectProxyPassword(FProxyDraft.SystemPasswordProtected);
-  except on E:Exception do FProxyStatus.Caption:=E.Message;end;
+
   FShownSystem:=FProxySystem.Checked;
   FShownDirect:=FProxyDirect.Checked;
   FDetectionTimer:=TTimer.Create(Self);FDetectionTimer.Enabled:=False;
@@ -198,7 +205,7 @@ begin
   FProxyManual.AccessibleName := 'Manual proxy';
   (Component('SaveProxyButton') as TButton).OnClick := @SaveProxyClicked;
   DisplayProxy;ProxyChanged(nil);
-  if FShownSystem then begin DisplayProxy;DetectProxy;end;
+
   TPageScrollBar.CreateBound(Self, FGeneralPage, Component('GeneralScrollTrack') as TPaintBox);
   TPageScrollBar.CreateBound(Self, FNetworkPage, Component('NetworkScrollTrack') as TPaintBox);
   TPageScrollBar.CreateBound(Self, FDiagnosticsPage, Component('DiagnosticsScrollTrack') as TPaintBox);
@@ -235,6 +242,7 @@ begin
 end;
 
 destructor TLetsAssistSettingsPanel.Destroy;
+var Kind:TProxyType;
 begin
   if Assigned(FDetectionTimer) then FDetectionTimer.Enabled:=False;
   if Assigned(FDetection) then begin FDetection.WaitFor;FreeAndNil(FDetection);end;
@@ -252,6 +260,11 @@ begin
     if Assigned(FSavePortButton) then FSavePortButton.OnClick := nil;
     if Assigned(FSaveButton) then FSaveButton.OnClick := nil;
     if Assigned(FVerifyButton) then FVerifyButton.OnClick := nil;
+  end;
+  SecureClearString(FTokenValue);SecureClearString(FSetupKeyValue);
+  SecureClearString(FProxyDraft.Password);SecureClearString(FProxyDraft.SystemPassword);
+  for Kind:=Low(TProxyType) to High(TProxyType) do begin
+    SecureClearString(FManualDrafts[Kind].Password);SecureClearString(FManualDrafts[Kind].SystemPassword);
   end;
   FSettings.Free;
   inherited Destroy;
@@ -291,8 +304,14 @@ end;
 procedure TLetsAssistSettingsPanel.StashProxy;
 begin
  if FShownDirect then Exit; // Empty Direct controls are presentation, not saved settings.
+ if FShownSystem and SameText(FDetectedProxy,FProxyDraft.SystemCredentialProxy) and
+    not FSystemCredentialsLoaded then Exit;
+ if not FShownSystem and not FManualCredentialsLoaded[FShownProxyType] then Exit;
  if FShownSystem then begin
    if FSystemDetected and (FDetectedProxy<>'') then begin
+     if not SameText(FDetectedProxy,FProxyDraft.SystemCredentialProxy) and
+       (FProxyUser.Text='') and (FProxyPassword.Text='') then Exit;
+     FSystemCredentialsLoaded:=True;
      FProxyDraft.SystemCredentialProxy:=FDetectedProxy;
      FProxyDraft.SystemUserName:=Trim(FProxyUser.Text);FProxyDraft.SystemPassword:=FProxyPassword.Text;
    end;
@@ -307,6 +326,7 @@ end;
 procedure TLetsAssistSettingsPanel.DisplayProxy;
 var Authority:string;P:Integer;
 begin
+ if FProxyPageActive then LoadShownProxyCredential;
  FUpdatingProxy:=True;
  try
  if FShownDirect then begin
@@ -357,13 +377,17 @@ begin ((Sender as TLabel).FocusControl as TRadioButton).Checked := True; end;
 procedure TLetsAssistSettingsPanel.SaveProxyClicked(Sender: TObject);
 var S: TProxySettings;
 begin
+  if (not FShownDirect) and ((FShownSystem and FSystemDetected and (FDetectedProxy<>'') and
+      SameText(FDetectedProxy,FProxyDraft.SystemCredentialProxy) and not FSystemCredentialsLoaded) or
+    ((not FShownSystem) and not FManualCredentialsLoaded[FShownProxyType])) then Exit;
   StashProxy;S:=FProxyDraft; S.Mode := pmDirect;
   if FProxySystem.Checked then S.Mode := pmSystem;
   if FProxyManual.Checked then S.Mode := pmManual;
   try
     if FShownSystem and Assigned(FDetection) then raise EConvertError.Create('Wait for system proxy detection to finish.');
     if Assigned(FOnProxySaving) then FOnProxySaving(Self);
-    SaveProxySettings(ExtractFilePath(NetBirdSettingsPath) + 'proxy-v1.txt', S);
+    SaveProxySettings(ExtractFilePath(NetBirdSettingsPath) + 'proxy-v1.txt', S,
+      not FManualCredentialsLoaded[FShownProxyType],not FSystemCredentialsLoaded);
     FProxyStatus.Caption := 'Proxy settings saved. Applying changes...';
     if Assigned(FOnProxySaved) then FOnProxySaved(Self);
   except on E: Exception do FProxyStatus.Caption := 'Proxy settings were not saved: ' + E.Message; end;
@@ -384,18 +408,23 @@ begin
  finally L.Free;end;
 end;
 procedure TLetsAssistSettingsPanel.SetVisible(AValue: Boolean);
-begin FView.Visible := AValue; end;
+begin FView.Visible := AValue;if not AValue then FProxyPageActive:=False; end;
 procedure TLetsAssistSettingsPanel.BringToFront;
 begin FView.BringToFront; end;
 procedure TLetsAssistSettingsPanel.MenuChanged(ASender: TObject; AUser: Boolean);
 begin
-  if FMenu.ItemIndex < 0 then Exit;
+  if FChangingPage or (FMenu.ItemIndex < 0) then Exit;
   (Owner.FindComponent('SettingsPages') as TNotebook).PageIndex := FMenu.ItemIndex;
   FFooter.Visible := FMenu.ItemIndex = 1;
   (Owner.FindComponent('ProxyFooter') as TPanel).Visible := FMenu.ItemIndex = 2;
   FitChoiceCombo(Owner.FindComponent('ComboMonitor') as TComboBox);
   FitChoiceCombo(FProxyType);
-  if (FMenu.ItemIndex=2) and FShownSystem then DetectProxy;
+  FProxyPageActive := FMenu.ItemIndex = Ord(spProxy);
+  if FMenu.ItemIndex<>Ord(spNetwork) then FNetworkAttempted:=False;
+  case TSettingsPage(FMenu.ItemIndex) of
+    spNetwork: LoadNetworkPage;
+    spProxy: begin DisplayProxy; if FShownSystem then DetectProxy; end;
+  end;
 end;
 
 procedure TLetsAssistSettingsPanel.SavePortClicked(ASender: TObject);
@@ -482,6 +511,8 @@ end;
 
 function TLetsAssistSettingsPanel.CurrentSettings: TNetBirdSettings;
 begin
+  LoadNetworkPage;
+  if not FNetworkLoaded then raise Exception.Create(StrCredentialsUnreadable);
   StashShownCredential;
   Result := Default(TNetBirdSettings);
   Result.PersonalAccessToken := Trim(FTokenValue);
@@ -522,8 +553,8 @@ procedure TLetsAssistSettingsPanel.SaveClicked(ASender: TObject);
 var
   Values: TNetBirdSettings;
 begin
-  Values := CurrentSettings;
   try
+    Values := CurrentSettings;
     FSettings.Save(Values);
     if not TWindowsNetBirdSettings.IsUsable(Values) then
       ReportStatus(StrSavedNoCredential)
@@ -538,29 +569,66 @@ begin
 end;
 
 
-procedure TLetsAssistSettingsPanel.ShowPage(APage: TSettingsPage);
-var
-  Readable: Boolean;
-  Stored: TNetBirdSettings;
+procedure TLetsAssistSettingsPanel.LoadNetworkPage;
+var Readable:Boolean; Stored:TNetBirdSettings;
 begin
-  Readable := FSettings.Load(Stored);
-  if Readable then
-  begin
-    FTokenValue := Stored.PersonalAccessToken;
-    FSetupKeyValue := Stored.SetupKey;
-    FManagementEdit.Text := Stored.ManagementUrl;
-    ShowCredential(Stored.Preferred);
+  if FNetworkLoaded or FNetworkAttempted then Exit;
+  FNetworkAttempted:=True;
+  try
+    Readable := FSettings.Load(Stored);
+    if Readable then begin
+      FTokenValue := Stored.PersonalAccessToken;
+      FSetupKeyValue := Stored.SetupKey;
+      FManagementEdit.Text := Stored.ManagementUrl;
+      ShowCredential(Stored.Preferred);
+    end;
+    FNetworkLoaded:=True;
+    if (not Readable) and SettingsExist(NetBirdSettingsPath) then
+      ReportStatus(StrCredentialsUnreadable)
+    else ReportStatus('');
+  except
+    on E:Exception do ReportStatus(StrCredentialsUnreadable);
   end;
-  FMenu.ItemIndex := Ord(APage);
-  MenuChanged(nil, False);
-  { An empty field says nothing was ever saved. Something was saved and cannot
-    be read back is a different thing, and the technician is the only one who
-    can do anything about it. Saying so is what was missing when a credential
-    was stored, confirmed, and quietly gone by the next start. }
-  if (not Readable) and SettingsExist(NetBirdSettingsPath) then
-    ReportStatus(StrCredentialsUnreadable)
-  else
-    ReportStatus('');
+  FSaveButton.Enabled:=FNetworkLoaded;
+  FVerifyButton.Enabled:=FNetworkLoaded;
+end;
+
+procedure TLetsAssistSettingsPanel.LoadShownProxyCredential;
+var Ready:Boolean;
+begin
+  Ready:=False;
+  try
+    if FShownDirect then Ready:=True
+    else if FShownSystem then begin
+      { The stored credential is usable only for the proxy selected by PAC. }
+      if not FSystemDetected or (FDetectedProxy='') or
+        not SameText(FDetectedProxy,FProxyDraft.SystemCredentialProxy) then begin
+        Ready:=True;
+      end
+      else begin
+        if not FSystemCredentialsLoaded then begin
+          FProxyDraft.SystemPassword:=UnprotectProxyPassword(FProxyDraft.SystemPasswordProtected);
+          FSystemCredentialsLoaded:=True;
+        end;
+        Ready:=True;
+      end;
+    end else begin
+      if not FManualCredentialsLoaded[FShownProxyType] then begin
+        FProxyDraft.Password:=UnprotectProxyPassword(FProxyDraft.PasswordProtected);
+        FManualDrafts[FShownProxyType].Password:=FProxyDraft.Password;
+        FManualCredentialsLoaded[FShownProxyType]:=True;
+      end;
+      Ready:=True;
+    end;
+  except on E:Exception do FProxyStatus.Caption:='Could not load proxy settings: '+E.Message;end;
+  (Owner.FindComponent('SaveProxyButton') as TButton).Enabled:=Ready;
+end;
+
+procedure TLetsAssistSettingsPanel.ShowPage(APage: TSettingsPage);
+begin
+  FChangingPage:=True;
+  try FMenu.ItemIndex := Ord(APage);finally FChangingPage:=False;end;
+  MenuChanged(nil,False);
   Visible := True;
   BringToFront;
 end;

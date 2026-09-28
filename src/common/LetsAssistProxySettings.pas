@@ -11,7 +11,8 @@ type
 function LoadProxySettings(const Path: string): TProxySettings;
 function LoadManualProxySettings(const Path:string; Kind:TProxyType):TProxySettings;
 procedure CopyManualProxy(var Target:TProxySettings;const Source:TProxySettings);
-procedure SaveProxySettings(const Path: string; const Value: TProxySettings);
+procedure SaveProxySettings(const Path: string; const Value: TProxySettings;
+  PreserveManualSecret:Boolean=False; PreserveSystemSecret:Boolean=False);
 function ManualProxyURL(const Host, Port: string; ProxyType:TProxyType=ptHttp): string;
 function SystemProxyURL: string;
 function SelectSystemProxy(AutoDetect: Boolean; const ConfigURL, Proxy, Bypass: string): string;
@@ -99,7 +100,8 @@ begin
   Result.Authenticate:=(Result.UserName<>'') and (Result.PasswordProtected<>'');
  finally Profiles.Free;end;
 end;
-procedure SaveProxySettings(const Path: string; const Value: TProxySettings);
+procedure SaveProxySettings(const Path: string; const Value: TProxySettings;
+  PreserveManualSecret,PreserveSystemSecret:Boolean);
 const Modes: array[TProxyMode] of string=('direct','system','manual');
  Types:array[TProxyType] of string=('https','http','socks5');
 var L:TStringList; Blob,UserName,SystemBlob:string;Auth:Boolean;Profiles:TJSONObject;Saved:TProxySettings;
@@ -108,14 +110,17 @@ begin
  if Value.Mode=pmSystem then SystemProxyURL;
  // Retain the manual configuration independently of the active routing mode.
  Blob:='';UserName:='';Auth:=(Value.UserName<>'') or (Value.Password<>'');
- if Auth then begin
+ if PreserveManualSecret then begin
+   Blob:=Value.PasswordProtected;UserName:=Value.UserName;Auth:=Value.Authenticate;
+ end else if Auth then begin
    UserName:=Value.UserName;
    ValidateProxyCredentials(Value.UserName,Value.Password);
    if (Value.ProxyType=ptSocks5) and ((Length(Value.UserName)>255) or (Length(Value.Password)>255)) then raise EConvertError.Create('SOCKS5 usernames and passwords cannot exceed 255 bytes.');
    Blob:=ProtectProxyPassword(Value.Password);
  end;
  SystemBlob:='';
- if (Value.SystemUserName<>'') or (Value.SystemPassword<>'') then begin
+ if PreserveSystemSecret then SystemBlob:=Value.SystemPasswordProtected
+ else if (Value.SystemUserName<>'') or (Value.SystemPassword<>'') then begin
    ValidateProxyCredentials(Value.SystemUserName,Value.SystemPassword);
    if Value.SystemCredentialProxy='' then raise EConvertError.Create('Detect a system proxy before saving credentials.');
    ProxyAuthority(Value.SystemCredentialProxy);
@@ -206,16 +211,14 @@ begin
  S:=LoadProxySettings(Path);URL:='';
  case S.Mode of pmManual:URL:=ManualProxyURL(S.Host,S.Port,S.ProxyType);pmSystem:URL:=SystemProxyURL;end;
  if (S.Mode=pmManual) and S.Authenticate then begin
-   S.Password:=UnprotectProxyPassword(S.PasswordProtected);
-   ValidateProxyCredentials(S.UserName,S.Password);
+   { Decryption is deferred until a destination actually selects this proxy. }
    if not SetProxyEnvironment('LETSASSIST_PROXY_USERNAME',S.UserName) then RaiseLastOSError;
    if not SetProxyEnvironment('LETSASSIST_PROXY_PASSWORD_PROTECTED',S.PasswordProtected) then RaiseLastOSError;
  end;
  if (S.Mode=pmSystem) and (S.SystemUserName<>'') then begin
    ProxyAuthority(S.SystemCredentialProxy);
    if S.SystemCredentialProxy='' then raise EConvertError.Create('Missing system proxy credential scope');
-   S.SystemPassword:=UnprotectProxyPassword(S.SystemPasswordProtected);
-   ValidateProxyCredentials(S.SystemUserName,S.SystemPassword);
+   { PAC may return DIRECT or a different proxy: do not read its secret here. }
    SetProxyEnvironment('LETSASSIST_PROXY_CREDENTIAL_SCOPE',S.SystemCredentialProxy);
    SetProxyEnvironment('LETSASSIST_PROXY_USERNAME',S.SystemUserName);
    SetProxyEnvironment('LETSASSIST_PROXY_PASSWORD_PROTECTED',S.SystemPasswordProtected);

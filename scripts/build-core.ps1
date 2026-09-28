@@ -32,6 +32,11 @@ foreach ($testName in @(
     'RecentTargetsTests',
     'ListeningPortTests',
     'SessionTests',
+    'ConnectionStartTests',
+    'SessionLifecycleTests',
+    'InternetBootstrapTests',
+    'InternetSessionCleanupTests',
+    'InternetSessionPolicyTests',
     'HeartbeatTests',
     'EndpointTests',
     'IdentityDialTests',
@@ -43,12 +48,19 @@ foreach ($testName in @(
     'DesktopRedrawTests',
     'ElevationTests',
     'ClipboardSecurityTests',
+    'SessionClipboardTests',
+    'SessionVideoQualityTests',
+    'SessionWallpaperTests',
+    'VideoSenderAdaptationTests',
+    'VideoReceiverControlTests',
+    'SessionIndicatorPolicyTests',
     'LastResortLogTests',
     'WindowsFaultReportTests',
     'ProtectedSecretTests',
     'NetBirdSettingsTests',
     'AdmissionTests',
     'AdmissionSessionTests',
+    'ReceiverRendezvousTests',
     'PublicReceiverTests',
     'NostrRelaySettingsTests',
     'NetworkCredentialTests',
@@ -56,6 +68,7 @@ foreach ($testName in @(
     'OverlaySessionTests',
     'LogCompressionTests',
     'LogArchiveCompressionTransferTests',
+    'LogArchiveIOTests',
     'LogArchiveTests',
     'LogArchiveWindowTests',
     'SessionLogTests',
@@ -79,7 +92,7 @@ foreach ($testName in @(
         "-Fu$commonUnits" `
         "-Fu$inputUnits" `
         "-Fu$protocolUnits" `
-        "-Fu$sessionUnits" `
+        "-Fu$sessionUnits" "-Fu$(Join-Path $projectRoot 'src\gui')" `
         "-Fu$msquicUnits" `
         "-Fu$securityUnits" `
         "-Fu$videoUnits" `

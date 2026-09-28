@@ -51,6 +51,8 @@ if ($LASTEXITCODE -ne 0) {
     '-Sh' `
     "-Fu$(Join-Path $projectRoot 'src\input')" `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-Fu$(Join-Path $projectRoot 'src\common')" `
+    "-Fu$(Join-Path $projectRoot 'src\gui')" `
     "-FU$unitRoot" `
     "-FE$binaryRoot" `
     (Join-Path $projectRoot 'tests\WindowsRemoteInputTests.lpr')
@@ -63,6 +65,8 @@ if ($LASTEXITCODE -ne 0) {
     '-Sh' `
     "-Fu$(Join-Path $projectRoot 'src\input')" `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-Fu$(Join-Path $projectRoot 'src\common')" `
+    "-Fu$(Join-Path $projectRoot 'src\gui')" `
     "-FU$unitRoot" `
     "-FE$binaryRoot" `
     (Join-Path $projectRoot 'tests\WindowsCursorStateTests.lpr')
@@ -77,6 +81,8 @@ if ($LASTEXITCODE -ne 0) {
     '-dLCLwin32' `
     "-Fu$(Join-Path $projectRoot 'src\input')" `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-Fu$(Join-Path $projectRoot 'src\common')" `
+    "-Fu$(Join-Path $projectRoot 'src\gui')" `
     '-FuC:\lazarus\lcl\units\x86_64-win64\win32' `
     '-FuC:\lazarus\lcl\units\x86_64-win64' `
     '-FuC:\lazarus\components\lazutils\lib\x86_64-win64' `
@@ -93,6 +99,7 @@ if ($LASTEXITCODE -ne 0) {
     '-Sh' `
     "-Fu$(Join-Path $projectRoot 'src\common')" `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-Fu$(Join-Path $projectRoot 'src\gui')" `
     "-FU$unitRoot" `
     "-FE$binaryRoot" `
     (Join-Path $projectRoot 'tests\WindowsProcessMetricsTests.lpr')
@@ -107,12 +114,26 @@ if ($LASTEXITCODE -ne 0) {
     "-Fu$(Join-Path $projectRoot 'src\capture')" `
     "-Fu$(Join-Path $projectRoot 'src\input')" `
     "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-Fu$(Join-Path $projectRoot 'src\common')" `
+    "-Fu$(Join-Path $projectRoot 'src\gui')" `
     "-FU$unitRoot" `
     "-FE$binaryRoot" `
-    "-Fu$(Join-Path $projectRoot 'src\common')" `
     (Join-Path $projectRoot 'tests\WindowsOverlayTests.lpr')
 if ($LASTEXITCODE -ne 0) {
     throw 'WindowsOverlayTests build failed.'
 }
 
 Write-Host "Remote input protocol artifacts built in $binaryRoot"
+
+& $fpc `
+    '-B' '-Mobjfpc' '-Sh' '-dLCL' '-dLCLwin32' `
+    "-Fu$(Join-Path $projectRoot 'src\gui')" `
+    "-Fu$(Join-Path $projectRoot 'src\security')" `
+    "-Fu$(Join-Path $projectRoot 'src\common')" `
+    '-FuC:\lazarus\lcl\units\x86_64-win64\win32' `
+    '-FuC:\lazarus\lcl\units\x86_64-win64' `
+    '-FuC:\lazarus\components\lazutils\lib\x86_64-win64' `
+    '-FuC:\lazarus\packager\units\x86_64-win64' `
+    "-FU$unitRoot" "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\PasswordEntryTests.lpr')
+if ($LASTEXITCODE -ne 0) { throw 'PasswordEntryTests build failed.' }

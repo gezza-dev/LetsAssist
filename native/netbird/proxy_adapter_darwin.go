@@ -50,3 +50,8 @@ func la_proxy_adapter_open_url(value *C.char) *C.char {
 	b, _ := json.Marshal(map[string]interface{}{"id": id, "port": a.Port(), "token": a.Token()})
 	return C.CString(string(b))
 }
+
+//export la_proxy_authorize_url
+func la_proxy_authorize_url(value *C.char) *C.char {
+	return proxyResult("", letsassistproxy.AuthorizeForURL(C.GoString(value)))
+}

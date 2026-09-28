@@ -651,6 +651,52 @@ begin
   try Decoder.Append(Data); if Decoder.TryReadFrame(Frame) and Assigned(FPeer.FileHandler) then FPeer.FileHandler(DecodeTextPayload(Frame));
   finally Decoder.Free; end;
 end;
+procedure TestClipboardCapability;
+var
+  Crypto: TOpaqueCryptoLibrary;
+  Logger: TNullLogger;
+  R, T: TMockTransport;
+  Receiver, Technician: TSessionController;
+  Observer: TMockSessionObserver;
+  ReceiverMask, TechnicianMask: QWord;
+  CaseIndex: Integer;
+  Rejected: Boolean;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
+  Logger := TNullLogger.Create;
+  try
+    for CaseIndex := 0 to 1 do
+    begin
+      ReceiverMask := High(QWord); TechnicianMask := High(QWord);
+      if CaseIndex = 0 then ReceiverMask := ReceiverMask and not LETSASSIST_CAPABILITY_CLIPBOARD_TEXT
+      else TechnicianMask := TechnicianMask and not LETSASSIST_CAPABILITY_CLIPBOARD_TEXT;
+      R := TMockTransport.Create; T := TMockTransport.Create;
+      R.SetPeer(T); T.SetPeer(R);
+      Observer := TMockSessionObserver.Create;
+      Receiver := TSessionController.Create(R, Logger, 'receiver', Crypto,
+        nil, nil, nil, False, False, nil, ReceiverMask);
+      Technician := TSessionController.Create(T, Logger, 'technician', Crypto,
+        nil, nil, nil, False, False, nil, TechnicianMask);
+      try
+        Receiver.SetObserver(Observer);
+        ConnectPair(Receiver, Technician, R, T, 'a1b2c3d4', 'a1b2c3d4');
+        Receiver.GrantConsent;
+        Check(not Receiver.CanExchangeClipboard and not Technician.CanExchangeClipboard,
+          'Clipboard requires support from both peers');
+        Rejected := False;
+        try Technician.SendClipboardText('blocked');
+        except on E: Exception do Rejected := True; end;
+        Check(Rejected, 'Clipboard sent without negotiated capability');
+        Receiver.TransportDataReceived(EncodeClipboardText('blocked'));
+        Check(Observer.ClipboardText = '', 'Unnegotiated incoming clipboard applied');
+      finally
+        Technician.Free; Receiver.Free; Observer.Free; T.Free; R.Free;
+      end;
+    end;
+  finally Logger.Free; Crypto.Free; end;
+  WriteLn('PASS clipboard capability required at both peers for sending and receiving.');
+end;
+
 procedure TestFileCapability;
 var Crypto:TOpaqueCryptoLibrary; Logger:TNullLogger;
   R,T:TMockTransport; Receiver,Technician:TSessionController;
@@ -701,7 +747,7 @@ var Crypto: TOpaqueCryptoLibrary; Logger: TNullLogger;
 begin
   Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName); Logger := TNullLogger.Create;
   try
-    for Enabled := 0 to 1 do begin
+    for Enabled := 0 to 2 do begin
       R := TMockTransport.Create; T := TMockTransport.Create; R.SetPeer(T); T.SetPeer(R);
       RO := TMockSessionObserver.Create; TO_ := TMockSessionObserver.Create;
       Injector := TMockInputInjector.Create;
@@ -709,7 +755,11 @@ begin
       Technician := TSessionController.Create(T, Logger, 'technician', Crypto, nil, nil, T);
       try
         Receiver.OnWallpaperMessage := @RO.SessionLogLinesReceived;
-        if Enabled = 1 then Technician.OnWallpaperMessage := @TO_.SessionLogLinesReceived;
+        if Enabled > 0 then Technician.OnWallpaperMessage := @TO_.SessionLogLinesReceived;
+        { A Mac viewer has no local wallpaper backend. It must still negotiate
+          with Windows, but advertise no such backend when receiving. }
+        Technician.WallpaperReceiveSupported := False;
+        if Enabled = 2 then Receiver.WallpaperReceiveSupported := False;
         Receiver.TransportDataReceived(EncodeTextMessage(mtDesktopWallpaper, 'hide'));
         Check(RO.LogLines = '', 'Wallpaper request admitted before authentication');
         ConnectPair(Receiver, Technician, R, T, 'a1b2c3d4', 'a1b2c3d4');
@@ -738,7 +788,7 @@ begin
       finally Technician.Free; Receiver.Free; RO.Free; TO_.Free; R.Free; T.Free; Injector := nil; end;
     end;
   finally Logger.Free; Crypto.Free; end;
-  WriteLn('PASS wallpaper protocol: capability, authentication, consent, control grant, roles, bounds and late messages.');
+  WriteLn('PASS wallpaper protocol: viewer-only support, absent receiver backend, capability, authentication, consent, control grant, roles, bounds and late messages.');
 end;
 procedure TestVideoQualityCapability;
 var Crypto: TOpaqueCryptoLibrary; Logger: TNullLogger;
@@ -882,6 +932,8 @@ begin
       'Assistant did not wait for receiver consent');
     Check(ServerSession.CanGrantConsent,
       'Receiver did not expose the authenticated consent request');
+    Check(not ClientSession.CanExchangeClipboard and not ServerSession.CanExchangeClipboard,
+      'Clipboard access enabled before session readiness');
     ClipboardRejectedBeforeConsent := False;
     try
       ClientSession.SendClipboardText('must not arrive');
@@ -944,6 +996,8 @@ begin
     Check(Length(ClientTransport.Sent) = 7,
       'Assistant sent an unexpected number of negotiation frames');
 
+    Check(ClientSession.CanExchangeClipboard and ServerSession.CanExchangeClipboard,
+      'Authenticated clipboard access not enabled');
     ClipboardSample := 'assistant clipboard'#13#10 +
       UTF8String(AnsiChar($C3)) + UTF8String(AnsiChar($A8));
     ClientSession.SendClipboardText(ClipboardSample);
@@ -1511,6 +1565,7 @@ begin
     TestAuthenticationThrottle;
     WriteLn('LetsAssist authentication throttle tests: OK');
     TestDiagnosticLogConsent;
+    TestClipboardCapability;
     TestFileCapability;
     TestWallpaperCapability;
     TestVideoQualityCapability;

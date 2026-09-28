@@ -1,7 +1,7 @@
 unit WindowsDesktopWallpaper;
 {$mode objfpc}{$H+}
 interface
-uses Classes, SysUtils, Windows;
+uses Classes, SysUtils, Windows, LetsAssistDesktopWallpaper;
 type
   IWallpaperBackend = interface
     ['{17268A42-70EF-45B9-9C36-DC9B94256E7A}']
@@ -9,19 +9,20 @@ type
     procedure SetEnabled(Value: Boolean);
   end;
   { UI-thread only. Journal is written before changing the user's desktop. }
-  TDesktopWallpaperGuard = class
+  TDesktopWallpaperGuard = class(TDesktopWallpaperControl)
   private
     FBackend: IWallpaperBackend;
     FPath: string;
     FRestore, FHidden: Boolean;
     FMutex: THandle;
     procedure Journal(Value: Boolean);
+  protected
+    function GetHidden:Boolean;override;
   public
     constructor Create(const Directory: string; const Backend: IWallpaperBackend = nil);
     destructor Destroy; override;
-    procedure Hide;
-    procedure Restore;
-    property Hidden: Boolean read FHidden;
+    procedure Hide;override;
+    procedure Restore;override;
   end;
 function CreateSystemWallpaperBackend: IWallpaperBackend;
 implementation
@@ -72,6 +73,8 @@ begin
     if ((S and 1) <> 0) <> Value then raise Exception.Create('Windows did not apply the wallpaper state');
   finally W := nil; if Init >= 0 then CoUninitialize; end;
 end;
+function TDesktopWallpaperGuard.GetHidden:Boolean;
+begin Result:=FHidden;end;
 procedure TDesktopWallpaperGuard.Journal(Value: Boolean);
 var S: TStringList;
 begin

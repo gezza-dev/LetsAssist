@@ -8,6 +8,16 @@ uses
   LetsAssistCaptureIntf,
   SysUtils;
 
+type
+  { Region describes the remembered desktop, not a portable input coordinate
+    space. NativeId is ephemeral and must be resolved again before capture. }
+  TCaptureDisplayInfo = record
+    Region: TCaptureRegion;
+    Primary: Boolean;
+    NativeId: QWord;
+  end;
+  TCaptureDisplayList = array of TCaptureDisplayInfo;
+
 { Which screen this machine shared last time, remembered between runs.
 
   The list is rebuilt at every start and has always selected the primary

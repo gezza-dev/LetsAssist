@@ -73,6 +73,9 @@ type
 
 function NetBirdCredentialName(AValue: TNetBirdCredential): string;
 
+{$IFDEF LETSASSIST_TEST_ACCESS}
+var NetBirdLoadTestHook:function(out Settings:TNetBirdSettings):Boolean;
+{$ENDIF}
 implementation
 
 uses
@@ -187,6 +190,7 @@ end;
 function TWindowsNetBirdSettings.Load(out ASettings:TNetBirdSettings):Boolean;
 var Store:TMacNetBirdSettings;C:TMacNetBirdConfig;
 begin
+ {$IFDEF LETSASSIST_TEST_ACCESS}if Assigned(NetBirdLoadTestHook) then Exit(NetBirdLoadTestHook(ASettings));{$ENDIF}
  ASettings:=Default(TNetBirdSettings);C:=Default(TMacNetBirdConfig);
  Store:=TMacNetBirdSettings.Create(ExpandFileName(ExtractFilePath(ParamStr(0))+'../Frameworks/libletsassist_settings.dylib'));
  try
@@ -213,6 +217,7 @@ function TWindowsNetBirdSettings.Load(
 var
   Lines: TStringList;
 begin
+  {$IFDEF LETSASSIST_TEST_ACCESS}if Assigned(NetBirdLoadTestHook) then Exit(NetBirdLoadTestHook(ASettings));{$ENDIF}
   ASettings := Default(TNetBirdSettings);
   Result := False;
   if not SettingsExist(FFileName) then

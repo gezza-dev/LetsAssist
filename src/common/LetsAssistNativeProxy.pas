@@ -10,6 +10,7 @@ type
  end;
 function OpenNativeProxyAdapter(const TargetURL:string=''):INativeProxyAdapter;
 procedure ConfigureNativeProxy;
+procedure AuthorizeNativeProxy(const TargetURL:string);
 {$IFDEF DARWIN}
 function ProtectMacProxyPassword(const Value:string):string;
 function UnprotectMacProxyPassword(const Value:string):string;
@@ -67,6 +68,10 @@ begin Result:=CallMacProxy('la_proxy_password_unprotect',Value);end;
 function DetectMacSystemProxy(const TargetURL:string):string;
 begin Result:=CallMacProxy('la_proxy_resolve_system',TargetURL);end;
 {$ENDIF}
+procedure AuthorizeNativeProxy(const TargetURL:string);
+begin
+ {$IFDEF DARWIN}CallMacProxy('la_proxy_authorize_url',TargetURL);{$ENDIF}
+end;
 procedure ConfigureNativeProxy;
 var Lib:TLibHandle;Configure:TConfigureProxy;FreeStr:TFreeString;
  J:TJSONObject;Payload,Failure:string;P:PChar;

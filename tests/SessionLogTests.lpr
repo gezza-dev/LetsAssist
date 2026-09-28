@@ -1,6 +1,6 @@
 program SessionLogTests;
 {$mode objfpc}{$H+}
-uses Classes, SysUtils, LetsAssistLog, LetsAssistLogPaths, LetsAssistLogArchive;
+uses {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, LetsAssistLog, LetsAssistLogPaths, LetsAssistLogArchive;
 procedure Check(B: Boolean; const Message: string);
 begin if not B then raise Exception.Create(Message); end;
 function ReadText(const Path: string): string;

@@ -1,6 +1,6 @@
 program MacPasswordFieldTests;
 {$mode objfpc}{$H+}{$modeswitch objectivec1}
-uses cthreads, GuiLayout, CocoaWSForms, Interfaces, Forms, Controls, ExtCtrls, StdCtrls, SysUtils, Graphics, CocoaAll, MacMainForm, ShellMetrics, MacControlMetrics;
+uses cthreads, GuiPasswordEntry, GuiDiagnosticSharing, LetsAssistDiagnosticSettings, GuiLayout, CocoaWSForms, Interfaces, Forms, Controls, ExtCtrls, StdCtrls, SysUtils, Graphics, CocoaAll, MacMainForm, ShellMetrics, MacControlMetrics;
 type TTestForm=class(TLetsAssistMacForm)
   public Clicks:Integer;
     procedure ObserveClick(Sender:TObject);
@@ -15,6 +15,30 @@ procedure TTestForm.DoCreate;
 begin { Load the real LFM without network, Keychain or session side effects. } end;
 procedure Check(Value:Boolean; const Detail:string);
 begin if not Value then raise Exception.Create(Detail); end;
+procedure CheckDiagnosticSettings(F:TTestForm);
+var Binding:TDiagnosticSharingControls;Root,Path:string;ID:TGUID;
+begin
+ CreateGUID(ID);Root:=IncludeTrailingPathDelimiter(GetTempDir)+'LetsAssistDiagnosticSettings-'+GUIDToString(ID);
+ ForceDirectories(Root);Path:=Root+'/diagnostics-v1.txt';
+ Binding:=TDiagnosticSharingControls.Create(F.SendDiagnosticLogsCheck,F.SendDiagnosticLogsLabel,nil,Path);
+ try
+  Check(not F.SendDiagnosticLogsCheck.Checked,'Diagnostic default must be disabled');
+  F.SendDiagnosticLogsCheck.Enabled:=True;
+  F.SendDiagnosticLogsLabel.OnClick(F.SendDiagnosticLogsLabel);
+  Check(F.SendDiagnosticLogsCheck.Checked and LoadDiagnosticSharing(Path),'Diagnostic label must save enabled preference');
+  F.SendDiagnosticLogsCheck.Enabled:=False;
+  F.SendDiagnosticLogsLabel.OnClick(F.SendDiagnosticLogsLabel);
+  Check(F.SendDiagnosticLogsCheck.Checked,'Disabled diagnostic preference changed');
+ finally Binding.Free;end;
+ Binding:=TDiagnosticSharingControls.Create(F.SendDiagnosticLogsCheck,F.SendDiagnosticLogsLabel,nil,Path);
+ try
+  Check(F.SendDiagnosticLogsCheck.Checked,'Diagnostic preference was not restored');
+  F.SendDiagnosticLogsCheck.Checked:=False;
+  Check(not LoadDiagnosticSharing(Path),'Diagnostic opt-out was not saved');
+ finally Binding.Free;end;
+ DeleteFile(Root+'/settings.json');DeleteFile(Path);RemoveDir(Root);
+ WriteLn('PASS diagnostic original controls: default off, label toggle, disabled session guard, persisted opt-in and opt-out');
+end;
 function FocusBorder(Field:TPanel):NSView;
 var Views:NSArray;I:Integer;V:NSView;
 begin
@@ -150,6 +174,7 @@ begin
       Check(F.FindComponent('Availability')=nil,'No added platform explanation');
       Check(F.FindComponent('SessionLabel')=nil,'No duplicate status line');
       Check(F.FindComponent('RemoteIdLabel')=nil,'No added remote label');
+      F.PasswordEntry:=TPasswordEntry.Create(F,False,nil,nil,nil,nil);
       F.ShowPasswordEntry;
       Check(F.HomePanel.Visible and not F.SettingsPanel.Visible,'Password must return to home');
       Check(Assigned(F.PasswordPrompt) and F.PasswordPrompt.Visible,'Separate password dialog');
@@ -246,7 +271,7 @@ begin
       F.PasswordPrompt.ModalResult:=mrNone;
       F.PasswordPrompt.Close;
       Check((F.PasswordPrompt.ModalResult=mrCancel) and (F.PasswordPrompt.Password=''),'Closing must cancel and clear secret');
-      FreeAndNil(F.PasswordPrompt);
+      FreeAndNil(F.PasswordEntry.Prompt);
       Application.ProcessMessages;
       R:=TCocoaWSCustomForm.GetWindowFromHandle(F).frame;
       for I:=1 to 3 do begin
@@ -270,6 +295,7 @@ begin
       RestoreMinimizedForm(F);
       Check(F.WindowState=wsMaximized,'Restore must preserve a non-minimized window');
       F.WindowState:=wsNormal;
+      CheckDiagnosticSettings(F);
       WriteLn('PASS: three native Cocoa minimize/restore cycles, LCL state synchronization, non-minimized state preserved');
       WriteLn('PASS: original shared MainForm resource and controls, password dialog confirm/cancel/close, DPI and native secure password focus');
     finally F.Free; end;

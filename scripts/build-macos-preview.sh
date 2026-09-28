@@ -12,6 +12,8 @@ out="$project_root/artifacts/macos-arm64/gui"
 mkdir -p "$out"
 "$project_root/scripts/build-macos-msquic.sh"
 "$project_root/scripts/build-macos-capture.sh"
+"$project_root/scripts/build-macos-network.sh"
+"$project_root/scripts/build-macos-settings.sh"
 "$lazbuild_bin" --ws=cocoa --cpu=aarch64 --os=darwin src/gui/macos/LetsAssistMac.lpi
 bundle_root="${LETSASSIST_MACOS_OUTPUT:-$HOME/Developer/Builds/LetsAssist/macos-arm64}"
 python3 - "$bundle_root" <<'PY'
@@ -36,7 +38,7 @@ for source,name in [(root/'artifacts/macos-arm64/bin/libLetsAssistNetBird.dylib'
     target=frameworks/name
     shutil.copy2(source,target)
     subprocess.run(['install_name_tool','-id','@rpath/'+name,str(target)],check=True)
-for source in list((root/'artifacts/macos-arm64/video-runtime').glob('*.dylib')) + list((root/'artifacts/macos-arm64/network-runtime').glob('*.dylib')) + list((root/'artifacts/macos-arm64/http-runtime').glob('*.dylib')) + list((root/'artifacts/macos-arm64/settings-runtime').glob('*.dylib')) + list((root/'artifacts/macos-arm64/capture-runtime').glob('*.dylib')):
+for source in list((root/'artifacts/macos-arm64/video-runtime').glob('*.dylib')) + list((root/'artifacts/macos-arm64/network-runtime').glob('*.dylib')) + list((root/'artifacts/macos-arm64/http-runtime').glob('*.dylib')) + list((root/'artifacts/macos-arm64/settings-runtime').glob('*.dylib')) + list((root/'artifacts/macos-arm64/capture-runtime').glob('*.dylib')) + [root/'artifacts/macos-arm64/vault-runtime/libletsassist_user_vault.dylib']:
     shutil.copy2(source,frameworks/source.name)
 version=re.search(r"LETSASSIST_VERSION = '([^']+)'",(root/'src/common/LetsAssistVersion.pas').read_text()).group(1)
 info={'CFBundleDevelopmentRegion':'en','CFBundleExecutable':'LetsAssist',

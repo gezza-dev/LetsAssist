@@ -1,6 +1,6 @@
 {$modeswitch objectivec1}
 interface
-uses Types,LetsAssistStrings,Classes, SysUtils, LCLType, Forms, Controls, ExtCtrls, StdCtrls, Graphics, ComCtrls, Buttons, Menus, ImgList,
+uses GuiSessionQualityMonitor, Types,LetsAssistStrings,Classes, SysUtils, LCLType, Forms, Controls, ExtCtrls, StdCtrls, Graphics, ComCtrls, Buttons, Menus, ImgList,
   LetsAssistVideoDecoderIntf, MacRemoteInput, LetsAssistRemoteInputIntf,
   LetsAssistCursorProtocol, GuiRemoteCursor, MacRemoteCursorPresentation, MacToolbarTracking;
 type
@@ -57,6 +57,7 @@ type
     procedure ButtonCloseClick(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
   private
+    FQualityMonitor:TSessionQualityMonitor;
     FFullScreen,FInitialWindowSized,FConsumedEscapeKey:Boolean;
     FNormalBounds:TRect;
     FNormalState:TWindowState;
@@ -69,6 +70,7 @@ type
     FCursorOverlay:TMacRemoteCursorOverlay;
     FToolbarTracking:TMacToolbarTracking;
     FLastPointerTick: QWord;
+    procedure PositionQualityMonitor;
     procedure FitInitialWindow(VideoWidth,VideoHeight:Integer);
     procedure ExitFullScreen;
     procedure ActivateInitialInput;
@@ -77,6 +79,9 @@ type
     procedure ApplyPointerCursor(X,Y:Integer);
     function MovePointer(X,Y: Integer): Boolean;
   public
+    function QualityMonitorSampleDue(ANow:QWord):Boolean;
+    procedure UpdateQualityMonitor(ANow,ABytes,AFrames:QWord;const ACodec,ANetBird,ARendezvous,AProxy:string);
+    procedure SetVideoQualitySelection(Index:Integer);
     procedure SetControlState(Granted: Boolean);
     procedure SetRemoteCursorState(const State:TRemoteCursorState);
     procedure RefreshPointerCursor;
@@ -87,7 +92,7 @@ type
     property OnDisconnect: TNotifyEvent read FOnDisconnect write FOnDisconnect;
   end;
 implementation
-uses MacVideoPresentation,GraphType, IntfGraphics, Math, CocoaAll, GuiViewerGeometry, GuiLayout;
+uses MacVideoPresentation,GraphType, IntfGraphics, Math, CocoaAll, GuiViewerGeometry, GuiLayout, GuiRemoteToolbar;
 
 constructor TRemoteSessionForm.Create(AOwner:TComponent);
 begin
@@ -95,7 +100,9 @@ begin
   OnUTF8KeyPress:=@FormUTF8KeyPress;
   CollapseButton.OnClick:=@CollapseButtonClick;
   { Keep the original controls; unsupported platform integrations stay disabled. }
-  ButtonFiles.Enabled:=False;QualityMonitorItem.Enabled:=False;VideoQualityMenu.Enabled:=False;
+  ButtonFiles.Enabled:=False;VideoQualityMenu.Enabled:=False;
+  FQualityMonitor:=TSessionQualityMonitor.Create(Self,PanelVideo,QualityMonitorPanel,
+    QualityMonitorNames,QualityMonitorValues,QualityMonitorItem,ToolbarPanel,CollapseTabPanel,@ReleaseRemoteInput);
   HideWallpaperItem.Enabled:=False;SendSasItem.Enabled:=False;
   ControlToolbar.OnPaintButton:=@PaintToolbarButton;
   CollapseButton.OnPaint:=@PaintCollapseButton;
@@ -104,14 +111,28 @@ destructor TRemoteSessionForm.Destroy;
 begin FormDestroy(Self);inherited Destroy;end;
 procedure TRemoteSessionForm.ImageRemoteVideoMouseLeave(Sender:TObject);
 begin ImageRemoteVideo.Cursor:=crDefault;PanelVideo.Cursor:=crDefault;end;
+procedure TRemoteSessionForm.PositionQualityMonitor;
+var R:TRect;
+begin
+  R:=ImageRemoteVideo.DestRect;
+  if Assigned(FQualityMonitor) then FQualityMonitor.Layout(ImageRemoteVideo.Picture.Width,
+    ImageRemoteVideo.Picture.Height,ToolbarPanel.Visible,False,@R);
+end;
+procedure TRemoteSessionForm.SetVideoQualitySelection(Index:Integer);
+begin QualityItem.Checked:=Index=0;BalancedItem.Checked:=Index=1;DataSaverItem.Checked:=Index=2;end;
 procedure TRemoteSessionForm.QualityMonitorClicked(Sender:TObject);
-begin end;
+begin FQualityMonitor.QualityMonitorClicked(Sender);end;
 procedure TRemoteSessionForm.QualityMonitorMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
-begin end;
+begin FQualityMonitor.QualityMonitorMouseDown(Sender,Button,Shift,X,Y);end;
 procedure TRemoteSessionForm.QualityMonitorMouseMove(Sender:TObject;Shift:TShiftState;X,Y:Integer);
-begin end;
+begin FQualityMonitor.QualityMonitorMouseMove(Sender,Shift,X,Y);end;
 procedure TRemoteSessionForm.QualityMonitorMouseUp(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
-begin end;
+begin FQualityMonitor.QualityMonitorMouseUp(Sender,Button,Shift,X,Y);end;
+function TRemoteSessionForm.QualityMonitorSampleDue(ANow:QWord):Boolean;
+begin Result:=Assigned(FQualityMonitor) and FQualityMonitor.QualityMonitorSampleDue(ANow);end;
+procedure TRemoteSessionForm.UpdateQualityMonitor(ANow,ABytes,AFrames:QWord;const ACodec,ANetBird,ARendezvous,AProxy:string);
+begin FQualityMonitor.UpdateQualityMonitor(ANow,ABytes,AFrames,ACodec,ANetBird,ARendezvous,AProxy);end;
+
 type TAccessibleToolButton=class(TToolButton);
   TAccessibleSpeedButton=class(TSpeedButton);
 const ToolbarHoverColor=$F0E6DA;
@@ -149,36 +170,18 @@ begin
   C.TextOut(IconSize+Gap*2,(Sender.Height-C.TextHeight(Sender.Caption)) div 2,Sender.Caption);
 end;
 procedure TRemoteSessionForm.FormResize(Sender:TObject);
-var CellWidth,Columns,Rows:Integer;
 begin
   if not Assigned(ControlToolbar) or not Assigned(CollapseTabPanel) then Exit;
-  { LCL dimensions are logical points on Cocoa. Never multiply them by the
-    Retina backing scale; only the widgetset maps these to backing pixels. }
-  CellWidth:=Max(ControlToolbar.ButtonWidth,ButtonActions.Width);
-  Columns:=EnsureRange((PanelVideo.ClientWidth-4) div Max(1,CellWidth),1,5);
-  Rows:=(5+Columns-1) div Columns;
-  ControlToolbar.DisableAlign;ControlToolbar.BeginUpdate;
-  try
-    ButtonFullScreen.SetBounds(0,0,ControlToolbar.ButtonWidth,ControlToolbar.ButtonHeight);
-    ButtonFiles.SetBounds(CellWidth,0,ControlToolbar.ButtonWidth,ControlToolbar.ButtonHeight);
-    ButtonActions.SetBounds(CellWidth*2,0,ButtonActions.Width,ControlToolbar.ButtonHeight);
-    ButtonDisplay.SetBounds(CellWidth*3,0,ControlToolbar.ButtonWidth,ControlToolbar.ButtonHeight);
-    ButtonClose.SetBounds(CellWidth*4,0,ControlToolbar.ButtonWidth,ControlToolbar.ButtonHeight);
-    ToolbarPanel.Width:=Min(PanelVideo.ClientWidth,Columns*CellWidth+4);
-    ToolbarPanel.Height:=Rows*ControlToolbar.ButtonHeight+2;
-  finally ControlToolbar.EndUpdate;ControlToolbar.EnableAlign;end;
-  ToolbarPanel.Left:=(PanelVideo.ClientWidth-ToolbarPanel.Width) div 2;
-  ToolbarPanel.Top:=0;
-  CollapseTabPanel.Left:=(PanelVideo.ClientWidth-CollapseTabPanel.Width) div 2;
-  if ToolbarPanel.Visible then CollapseTabPanel.Top:=ToolbarPanel.Height else CollapseTabPanel.Top:=0;
+  LayoutRemoteToolbar(PanelVideo,ToolbarPanel,CollapseTabPanel,ControlToolbar,
+    ButtonFullScreen,ButtonFiles,ButtonActions,ButtonDisplay,ButtonClose,
+    ToolbarPanel.Visible);
   if Assigned(FToolbarTracking) then FToolbarTracking.Update(ControlToolbar,CollapseButton);
+  PositionQualityMonitor;
 end;
 procedure TRemoteSessionForm.CollapseButtonClick(Sender:TObject);
 begin
   ReleaseRemoteInput;
-  ToolbarPanel.Visible:=not ToolbarPanel.Visible;
-  if ToolbarPanel.Visible then begin CollapseButton.Caption:='▴';CollapseButton.Hint:='Hide toolbar';end
-  else begin CollapseButton.Caption:='▾';CollapseButton.Hint:='Show toolbar';end;
+  SetRemoteToolbarExpanded(ToolbarPanel,CollapseButton,not ToolbarPanel.Visible);
   FormResize(Self);
 end;
 procedure TRemoteSessionForm.ButtonFullScreenClick(Sender:TObject);
@@ -224,11 +227,13 @@ begin
   end;
 end;
 procedure TRemoteSessionForm.DisplayFrame(const Frame: TDecodedVideoFrame);
-var Raw: TRawImage; Image: TLazIntfImage;
+var Raw: TRawImage; Image: TLazIntfImage; GeometryChanged:Boolean;
 begin
   ValidateDecodedVideoFrame(Frame);
   if (Length(Frame.Pixels) = 0) or (Frame.Stride <> Frame.Width*4) then
     raise EVideoDecoder.Create('Display requires packed BGRA pixels');
+  GeometryChanged:=(ImageRemoteVideo.Picture.Width<>Frame.Width) or
+    (ImageRemoteVideo.Picture.Height<>Frame.Height);
   Raw.Init;
   Raw.Description.Init_BPP32_B8G8R8A8_BIO_TTB(Frame.Width, Frame.Height);
   Raw.Data := @Frame.Pixels[0]; Raw.DataSize := Length(Frame.Pixels);
@@ -239,6 +244,7 @@ begin
     TagMacDesktopBitmap(ImageRemoteVideo.Picture.Bitmap);
   finally Image.Free; end;
   FitInitialWindow(Frame.Width,Frame.Height);
+  if GeometryChanged then PositionQualityMonitor;
   if not Visible then begin
     Show;BringToFront;
     FToolbarTracking.Update(ControlToolbar,CollapseButton);
@@ -250,7 +256,10 @@ begin
   UpdateStatus;
 end;
 procedure TRemoteSessionForm.ClearVideo;
-begin FRemoteCursorAvailable:=False;FLocalCursorPresentationActive:=False;FCursorOverlay.Hide;ImageRemoteVideoMouseLeave(Self);ExitFullScreen; FInitialWindowSized:=False; FInput.SetPermission(False); FAutoCapturePending:=False; ImageRemoteVideo.Picture.Clear; FGranted:=False; UpdateStatus; end;
+begin
+  if Assigned(FQualityMonitor) then begin FQualityMonitor.EndQualityDrag;FQualityMonitor.ResetQualityMonitor;end;
+  QualityMonitorPanel.Visible:=False;
+  FRemoteCursorAvailable:=False;FLocalCursorPresentationActive:=False;FCursorOverlay.Hide;ImageRemoteVideoMouseLeave(Self);ExitFullScreen; FInitialWindowSized:=False; FInput.SetPermission(False); FAutoCapturePending:=False; ImageRemoteVideo.Picture.Clear; PositionQualityMonitor; FGranted:=False; UpdateStatus; end;
 procedure TRemoteSessionForm.ButtonCloseClick(Sender: TObject);
 begin FormDeactivate(Self); if Assigned(FOnDisconnect) then FOnDisconnect(Self); end;
 procedure TRemoteSessionForm.FormClose(Sender: TObject; var CloseAction: TCloseAction);
@@ -265,7 +274,8 @@ begin
   FormResize(Self);
 end;
 procedure TRemoteSessionForm.FormDestroy(Sender: TObject);
-begin FreeAndNil(FToolbarTracking);FreeAndNil(FCursorOverlay);FreeAndNil(FInput); end;
+begin
+  FreeAndNil(FQualityMonitor); FreeAndNil(FToolbarTracking);FreeAndNil(FCursorOverlay);FreeAndNil(FInput); end;
 procedure TRemoteSessionForm.UpdateStatus;
 begin
   if ImageRemoteVideo.Picture.Width=0 then LabelSessionState.Caption:=StrViewerNoVideo
@@ -299,6 +309,7 @@ begin
 end;
 procedure TRemoteSessionForm.FormDeactivate(Sender: TObject);
 begin
+  if Assigned(FQualityMonitor) then FQualityMonitor.EndQualityDrag;
   FLocalCursorPresentationActive:=False;
   ReleaseRemoteInput;
 end;
@@ -319,7 +330,8 @@ begin
   if not Assigned(FCursorOverlay) then Exit;
   P:=Point(X,Y);
   OverToolbar:=(ToolbarPanel.Visible and PtInRect(ToolbarPanel.BoundsRect,P)) or
-    (CollapseTabPanel.Visible and PtInRect(CollapseTabPanel.BoundsRect,P));
+    (CollapseTabPanel.Visible and PtInRect(CollapseTabPanel.BoundsRect,P)) or
+    (QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P));
   OverVideo:=Visible and Active and PtInRect(ImageRemoteVideo.DestRect,P) and
     not OverToolbar;
   LocalCursor:=crDefault;
