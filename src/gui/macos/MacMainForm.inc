@@ -1,7 +1,7 @@
 interface
 uses GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry, LetsAssistSessionLifecycle, MacGraphicControlHint, LetsAssistVideoReceiverControl, MacProcessMetrics, LetsAssistProcessMetrics, LetsAssistVideoSenderAdaptation, LetsAssistVideoRecovery, GuiDiagnosticSharing, LetsAssistSessionDiagnostics, GuiCaptureMonitorSelection, LetsAssistDisplayPreference, Types, Classes, SysUtils, Forms, Buttons, LCLType, PasswordPromptForm, MacTokenCheck, SettingsPanel, WindowsNetBirdSettings, DiagnosticsForm, LetsAssistStrings, GuiLayout, GuiStatusLed, Controls, StdCtrls, ExtCtrls, Graphics,
   LetsAssistSessionVideoQuality, LetsAssistSessionWallpaper, MacDesktopWallpaper, LetsAssistSessionTelemetry, LetsAssistVideoEncodingPipeline, FileTransferDisk, FileTransferForm, MacClipboard, LetsAssistSessionClipboard, MacPublicReceiver, LetsAssistPublicReceiver, LetsAssistAuthenticationThrottle,
-  LetsAssistNostrRelays, LetsAssistNetworkSettingsGuard, MacInternetSession, MacNetBirdSettings, LetsAssistLog, LetsAssistLogPaths, LetsAssistSettingsStore, LetsAssistVersion,
+  LetsAssistNostrRelays, LetsAssistNetworkSettingsGuard, LetsAssistProxyApplyState, MacInternetSession, MacNetBirdSettings, LetsAssistLog, LetsAssistLogPaths, LetsAssistSettingsStore, LetsAssistVersion,
   LetsAssistSession, LetsAssistProtocol, LetsAssistCrypto, LetsAssistCursorProtocol,
   LetsAssistVideoProtocol, MacNetworkSupport, MacLanDiscovery, MacDialRetry, LetsAssistRendezvousClient,
   LetsAssistPublicRendezvousCodec, LetsAssistLanIdentity, LetsAssistAutomaticSessionFlow, LetsAssistIdentityDial, MacSessionTransport, MacFileCredential, MacVideoForm, MacVideoDecoder,
@@ -213,7 +213,7 @@ type
     FListeningPort:Word;
     FNextListen:QWord;
     FReceiverPermissionState:string;
-    FProxyApplyPending,FProxyApplyFailed:Boolean;
+    FProxyApply: TProxyApplyState;
     FDiagnostics:TLetsAssistDiagnosticsForm;
     FTokenCheck:TMacTokenCheck;
     FSettingsIconHovered,FGuiUpdating:Boolean;
@@ -343,7 +343,7 @@ begin FDiagnostics.Show;ApplyMacTextFocusStyle(FDiagnostics);FDiagnostics.BringT
 function TLetsAssistMainForm.NetworkSettingsActivity:TNetworkSettingsActivity;
 begin
   Result:=Default(TNetworkSettingsActivity);
-  Result.ProxyApplying:=FProxyApplyPending;
+  Result.ProxyApplying:=FProxyApply.Pending;
   Result.PendingOperations:=FClosingRequested or (FileJobsPending<>0) or not Assigned(FSession) or
     Assigned(FInternetControl.Assistant) or Assigned(FTokenCheck) or
     (FInternetControl.PendingTarget<>'') or (Assigned(FInternetControl.Receiver) and FInternetControl.Receiver.Busy);
@@ -362,23 +362,23 @@ end;
 procedure TLetsAssistMainForm.ProxySaving(Sender:TObject);
 begin CheckNetworkSettingsChange(NetworkSettingsActivity);SuspendPublicReceiver;end;
 procedure TLetsAssistMainForm.ProxySaved(Sender:TObject);
-begin FProxyApplyPending:=True;UpdateSessionControls;end;
+begin FProxyApply.Request;UpdateSessionControls;end;
 procedure TLetsAssistMainForm.ApplyPendingProxy;
 begin
-  if not FProxyApplyPending or FClosingRequested or (FileJobsPending<>0) or Assigned(FInternetControl.Assistant) or
+  if not FProxyApply.Pending or FClosingRequested or (FileJobsPending<>0) or Assigned(FInternetControl.Assistant) or
     Assigned(FTokenCheck) or Assigned(FInternetControl.Receiver) then Exit;
   if Assigned(FSession) and not (FSession.State in [ssIdle,ssListening,ssFailed]) then Exit;
-  FProxyApplyPending:=False;
+  FProxyApply.BeginApply;
   try
     InitializeProxySettings(LetsAssistDataDirectory+'proxy-v1.txt');
     ConfigureNativeProxy;
     if Assigned(FSession) and (FSession.State=ssListening) then
       FSession.StopListening;
-    FProxyApplyFailed:=False;
+    FProxyApply.Succeeded;
     ProxyStatus.Caption:=StrProxyApplied;
     RecordEvent('Proxy settings applied without restarting the application');
   except on E:Exception do begin
-    FProxyApplyFailed:=True;
+    FProxyApply.Failed;
     ProxyStatus.Caption:=Format(StrProxyApplyFailed,[E.Message]);
     RecordEvent(ProxyStatus.Caption);
   end;end;
@@ -387,7 +387,7 @@ end;
 procedure TLetsAssistMainForm.VerifyTokenRequested(Sender:TObject);
 var V:TNetBirdSettings;C:TMacNetBirdConfig;
 begin
-  if FProxyApplyPending or FProxyApplyFailed then begin FSettings.ReportStatus(StrApplyProxyFirst);Exit;end;
+  if FProxyApply.Blocked then begin FSettings.ReportStatus(StrApplyProxyFirst);Exit;end;
   if Assigned(FTokenCheck) then Exit;
   V:=FSettings.CurrentSettings;C:=Default(TMacNetBirdConfig);
   C.Kind:=mcToken;C.Secret:=V.PersonalAccessToken;C.ManagementURL:=V.ManagementUrl;
@@ -546,7 +546,7 @@ begin
     finally Values.Free; end;
     LibraryDirectory := ExpandFileName(ExtractFilePath(ParamStr(0)) + '../Frameworks/');
     FLibraryDirectory := LibraryDirectory;
-    FProxyApplyPending:=True;ApplyPendingProxy;
+    FProxyApply.Request;ApplyPendingProxy;
     FCrypto := TOpaqueCryptoLibrary.Create(LibraryDirectory + 'libletsassist_crypto.dylib');
     FNetwork:=TMacNetworkSupport.Create(LibraryDirectory+'libletsassist_network.dylib');
     FSigner:=FNetwork.DeviceSigner(FCrypto,LetsAssistDataDirectory+'device-identity');
@@ -704,7 +704,7 @@ begin
 
   CopyDetailsLabel.Enabled:=(FLocalId<>'') and (FTemporaryPassword<>'') and
     Assigned(FClipboard);
-  ConnectButton.Enabled := Idle and Assigned(FSession) and not FProxyApplyPending and not FProxyApplyFailed;
+  ConnectButton.Enabled := Idle and Assigned(FSession) and not FProxyApply.Blocked;
   RemoteCombo.Enabled := Idle;
   if Assigned(FMonitorSelection) then FMonitorSelection.UpdateEnabled(Idle);
   ConnectButton.Visible:=True;
@@ -743,7 +743,7 @@ begin
   Result:=Default(TConnectionAvailability);Result.HasSession:=Assigned(FSession);
   if Result.HasSession then Result.State:=FSession.State;
   Result.Closing:=FClosingRequested;
-  Result.ProxyBlocked:=FProxyApplyPending or FProxyApplyFailed;
+  Result.ProxyBlocked:=FProxyApply.Blocked;
   Result.LookupPending:=Assigned(FIdentityDial) and FIdentityDial.Pending;
   Result.OperationPending:=Assigned(FInternetControl.Assistant) or FInternetControl.ReceiverBusy or
     (FInternetControl.PendingTarget<>'') or (Assigned(FDialRetry) and FDialRetry.Pending);
@@ -1029,7 +1029,7 @@ begin FInternetControl.SuspendReceiver;end;
 procedure TLetsAssistMainForm.ResumePublicReceiver;
 begin
   if not FInternetControl.CanListen(GetTickCount64) or FAssistant or FClosingRequested or
-    FProxyApplyPending or FProxyApplyFailed or (FSession.State<>ssListening) or
+    FProxyApply.Blocked or (FSession.State<>ssListening) or
     (FTemporaryPassword='') then Exit;
   FInternetControl.Listen(TMacPublicReceiver.Create(FCrypto,FSigner,FReceiverThrottle,
     FLibraryDirectory,FLocalId,FNetwork.LocalIPv4Address,FTemporaryPassword,
@@ -1039,8 +1039,7 @@ procedure TLetsAssistMainForm.ResumeListening;
 var Port:Word;ScreenAllowed,InputAllowed:Boolean;PermissionState:string;
 begin
   if FClosingRequested or not Assigned(FSession) or not Assigned(FCaptureNative) or
-    (GetTickCount64<FNextListen) or Assigned(FInternetControl.Assistant) or FProxyApplyPending or
-    FProxyApplyFailed or (FInternetControl.PendingTarget<>'') or
+    (GetTickCount64<FNextListen) or Assigned(FInternetControl.Assistant) or FProxyApply.Blocked or (FInternetControl.PendingTarget<>'') or
     (Assigned(FInternetControl.Receiver) and FInternetControl.Receiver.Busy) then Exit;
   if Assigned(FIdentityDial) and FIdentityDial.Pending then Exit;
   if Assigned(FDialRetry) and FDialRetry.Pending then Exit;

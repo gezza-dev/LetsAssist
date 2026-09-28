@@ -7,7 +7,7 @@ uses Interfaces, Classes, SysUtils, Types, Forms, Controls, StdCtrls,
   WindowsNetBirdSettings, GuiLayout, GuiViewerGeometry, RemoteSessionForm, Windows,
   LetsAssistDiagnosticSettings, LetsAssistSettingsStore, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit,
   LetsAssistScreenSharingSettings,LetsAssistNostrRelays,LetsAssistSession, FileTransferChecks, LetsAssistTheme, LetsAssistProxySettings,
-  LetsAssistAdmissionSession, LetsAssistOverlaySession, CaptureMonitorSelectionChecks;
+  GuiInternetController, LetsAssistIdentityDial, CaptureMonitorSelectionChecks;
 
 type
   TPasswordValidityFixture=class
@@ -33,8 +33,8 @@ begin
   { FormCreate normally owns these coordinators. The GUI reads their idle
     state even without a session, so the fixture must preserve that contract.
     Their constructors do not start workers or network connections. }
-  FAdmissionSession := TAdmissionSession.Create;
-  FOverlaySession := TOverlaySession.Create(nil);
+  FInternetControl := TInternetController.Create;
+  FIdentityDial := TIdentityDial.Create(Self);
   EnableUnifiedSettings(LetsAssistDataDirectory);
   BuildMainShell;
 end;
@@ -42,8 +42,9 @@ end;
 destructor TGuiMainFixture.Destroy;
 begin
   { OnDestroy is disabled: release the fixture-owned coordinators here. }
-  FreeAndNil(FOverlaySession);
-  FreeAndNil(FAdmissionSession);
+  FreeAndNil(FDiagnosticControls);
+  FreeAndNil(FIdentityDial);
+  FreeAndNil(FInternetControl);
   inherited Destroy;
 end;
 
@@ -323,14 +324,10 @@ begin
       end;
     end;
     Main.FSessionState := ssIdle;
-    Main.FArchiveInbox := TStringList.Create;
-    try
-      Main.FArchiveInbox.Add('late packet from an already closed archive');
-      Check(Main.CanRestartElevated, 'Stale diagnostic packet blocked idle restart');
-    finally FreeAndNil(Main.FArchiveInbox); end;
-    Main.FArchiveDeadline := 1;
-    Check(not Main.CanRestartElevated, 'Elevation allowed during diagnostic drain');
-    Main.FArchiveDeadline := 0;
+    Check(Main.CanRestartElevated, 'Idle session blocked restart');
+    Main.FRestoreAfterCleanup := True;
+    Check(not Main.CanRestartElevated, 'Elevation allowed during pending cleanup');
+    Main.FRestoreAfterCleanup := False;
     Main.FBackgroundClosing := True;
     Check(not Main.CanRestartElevated, 'Elevation allowed during shutdown');
     Main.FBackgroundClosing := False;
@@ -338,12 +335,12 @@ begin
     Check(not Main.ElevationBanner.Visible and not Main.CanRestartElevated, 'Elevated process still offers restart');
     Main.FElevated := False; Main.UpdateElevationBanner;
     Check(Main.ElevationBanner.Visible and Main.ElevationLabel.Enabled, 'Idle user-mode banner unavailable');
-    WriteLn('PASS elevation banner: idle-only gating, active click no-op, drain/shutdown blocked, hidden when elevated.');
+    WriteLn('PASS elevation banner: idle-only gating, active click no-op, cleanup/shutdown blocked, hidden when elevated.');
     DiagnosticPath := LetsAssistDataDirectory + 'diagnostics-v1.txt';
     Check(not Main.SendDiagnosticLogsCheck.Checked, 'Diagnostic sharing default is not off');
-    Main.DiagnosticSharingLabelClicked(nil);
+    Main.SendDiagnosticLogsLabel.OnClick(Main.SendDiagnosticLogsLabel);
     Check(LoadDiagnosticSharing(DiagnosticPath), 'Diagnostic opt-in did not persist');
-    Main.DiagnosticSharingLabelClicked(nil);
+    Main.SendDiagnosticLogsLabel.OnClick(Main.SendDiagnosticLogsLabel);
     Check(not LoadDiagnosticSharing(DiagnosticPath), 'Diagnostic opt-out did not persist');
     TextLines := TStringList.Create;
     try
@@ -472,9 +469,9 @@ begin
     Main.FSessionState:=ssIdle;Main.SaveProxyButton.Click;
     Check(LoadProxySettings(LetsAssistDataDirectory+'proxy-v1.txt').Mode = pmManual, 'Proxy mode not saved');
     Check(Pos('Applying',Main.ProxyStatus.Caption)>0, 'Apply instruction missing');
-    Check(Main.FProxyApplyPending,'Proxy apply was not queued');
+    Check(Main.FProxyApply.Pending,'Proxy apply was not queued');
     Main.ApplyPendingProxy;
-    Check(not Main.FProxyApplyPending and not Main.FProxyApplyFailed,'Proxy apply failed');
+    Check(not Main.FProxyApply.Blocked,'Proxy apply failed');
     Check(Pos('https://',SysUtils.GetEnvironmentVariable('LETSASSIST_HTTP_PROXY'))=1,'HTTPS was not applied');
     Main.ThemeLight.Checked := True; Application.ProcessMessages;
     Shot := Main.GetFormImage;
@@ -763,7 +760,7 @@ begin
     RunFileTransferChecks;
     CreateGUID(MonitorGuid);MonitorFixture:=IncludeTrailingPathDelimiter(GetTempDir(False))+'LetsAssist-monitor-'+GUIDToString(MonitorGuid);
     try RunCaptureMonitorSelectionChecks(MonitorFixture);
-    finally DeleteFile(IncludeTrailingPathDelimiter(MonitorFixture)+'settings.json');RemoveDir(MonitorFixture);end;
+    finally SysUtils.DeleteFile(IncludeTrailingPathDelimiter(MonitorFixture)+'settings.json');RemoveDir(MonitorFixture);end;
   except
     on E: Exception do begin WriteLn('FAIL: ', E.Message); Halt(1); end;
   end;

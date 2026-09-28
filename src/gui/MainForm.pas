@@ -62,7 +62,7 @@ uses
   LetsAssistRendezvousClient,
   LetsAssistRendezvousIdentity,
   LetsAssistRendezvousPresence,
-  LetsAssistRendezvousIntf, LetsAssistRendezvousRouter, LetsAssistRendezvousFactory, LetsAssistNetworkSettingsGuard, LetsAssistPublicRendezvous,LetsAssistNostrRelays, LetsAssistPublicRendezvousCodec,
+  LetsAssistRendezvousIntf, LetsAssistRendezvousRouter, LetsAssistRendezvousFactory, LetsAssistNetworkSettingsGuard, LetsAssistProxyApplyState, LetsAssistPublicRendezvous,LetsAssistNostrRelays, LetsAssistPublicRendezvousCodec,
   LetsAssistRetiringThreads,
   SettingsPanel,
   ShellMetrics,
@@ -434,6 +434,7 @@ type
     FLocalName: UTF8String;
     FRendezvousIdentityTask: TRendezvousIdentityTask;
     FSessionRendezvous:string;
+    FProxyApply: TProxyApplyState;
     FRetiringThreads: TRetiringThreads;
     FBackgroundClosing: Boolean;
     FElevated: Boolean;
@@ -3548,8 +3549,7 @@ end;
 function TLetsAssistMainForm.CanRestartElevated: Boolean;
 begin
   Result := (FileJobsPending = 0) and FElevationKnown and not FElevated and not FElevationBusy and
-    not FBackgroundClosing and not FRestoreAfterCleanup and not FProxyApplyPending and
-    not FProxyApplyFailed and
+    not FBackgroundClosing and not FRestoreAfterCleanup and not FProxyApply.Blocked and
     (FSessionState in [ssIdle, ssListening, ssFailed]) and
     not FInternetControl.CleanupPending and (not Assigned(FLogArchive) or not FLogArchive.Closing) and
     not Assigned(FNetBirdCheck) and
@@ -3879,8 +3879,8 @@ begin
 end;
 procedure TLetsAssistMainForm.ReportRendezvousPresence;
 begin
-  if FProxyStatusWatch and FInternetControl.RendezvousReady then begin
-    ProxyStatus.Caption:='Proxy settings applied. Rendezvous connected.';FProxyStatusWatch:=False;
+  if FProxyApply.TakeRendezvousConnected(FInternetControl.RendezvousReady) then begin
+    ProxyStatus.Caption:='Proxy settings applied. Rendezvous connected.';
   end;
 end;
 procedure TLetsAssistMainForm.RestoreMainWindow;
@@ -4034,7 +4034,7 @@ procedure TLetsAssistMainForm.ResumePublicReceiver;
 var Signer:IRendezvousSigner;Address:string;
 begin
   if not FInternetControl.CanListen(GetTickCount64) or FBackgroundClosing or
-    FProxyApplyPending or FProxyApplyFailed or not Assigned(FSession) or
+    FProxyApply.Blocked or not Assigned(FSession) or
     (FSession.State<>ssListening) or (FSessionRole=urAssistant) or
     (FTemporaryPassword='') or (FDeviceId='') or (Length(FRendezvousSigningSecret)=0) then Exit;
   Signer:=TLetsAssistDeviceSigner.Create(FCrypto,FRendezvousSigningSecret);
@@ -4077,7 +4077,7 @@ procedure TLetsAssistMainForm.ProxySaving(Sender:TObject);
 var Activity:TNetworkSettingsActivity;
 begin
  Activity:=Default(TNetworkSettingsActivity);
- Activity.ProxyApplying:=FProxyApplyPending;
+ Activity.ProxyApplying:=FProxyApply.Pending;
  Activity.PendingOperations:=FBackgroundClosing or FRestoreAfterCleanup or (FileJobsPending<>0) or
     not (FSessionState in [ssIdle,ssListening,ssFailed]) or
     Assigned(FInternetControl.Assistant) or FInternetControl.ReceiverBusy or (Assigned(FLogArchive) and FLogArchive.Closing) or
@@ -4093,8 +4093,7 @@ end;
 
 procedure TLetsAssistMainForm.ProxySaved(Sender:TObject);
 begin
- FProxyApplyPending:=True;
- FProxyStatusWatch:=True;
+ FProxyApply.Request(True);
  StopRendezvousPresence;
  if Assigned(FRendezvousIdentityTask) then begin
    FRendezvousIdentityTask.Cancel;
@@ -4107,15 +4106,15 @@ end;
 
 procedure TLetsAssistMainForm.ApplyPendingProxy;
 begin
- if not FProxyApplyPending or FBackgroundClosing then Exit;
+ if not FProxyApply.Pending or FBackgroundClosing then Exit;
  if Assigned(FRetiringThreads) and (FRetiringThreads.Pending<>0) then Exit;
  if not (FSessionState in [ssIdle,ssListening,ssFailed]) or FInternetControl.Pending then Exit;
  FNetBirdHttp:=nil;
- FProxyApplyPending:=False;
+ FProxyApply.BeginApply;
  try
    InitializeProxySettings(LetsAssistDataDirectory+'proxy-v1.txt');
    ConfigureNativeProxy;
-   FProxyApplyFailed:=False;
+   FProxyApply.Succeeded;
    LogProxyConfiguration;
    ProxyStatus.Caption:='Proxy settings applied. Reconnecting...';
    Log(llInfo,'Proxy settings applied without restarting the application');
@@ -4125,7 +4124,7 @@ begin
    end
    else StartRendezvousIdentity(FRendezvousSigningSecret);
  except on E:Exception do begin
-   FProxyApplyFailed:=True;
+   FProxyApply.Failed;
    ProxyStatus.Caption:=Format(StrProxyApplyFailed,[E.Message]);
    Log(llError,ProxyStatus.Caption);
  end;end;
@@ -4157,7 +4156,7 @@ procedure TLetsAssistMainForm.VerifyTokenRequested(ASender: TObject);
 var
   Typed: TNetBirdSettings;
 begin
-  if FProxyApplyPending or FProxyApplyFailed then begin FSettings.ReportStatus(StrApplyProxyFirst);Exit;end;
+  if FProxyApply.Blocked then begin FSettings.ReportStatus(StrApplyProxyFirst);Exit;end;
   if Assigned(FNetBirdCheck) then
   begin
     FSettings.ReportStatus(StrCheckAlreadyRunning);
@@ -4347,7 +4346,7 @@ begin
   Result:=Default(TConnectionAvailability);Result.HasSession:=Assigned(FSession);
   if Result.HasSession then Result.State:=FSession.State;
   Result.Closing:=FBackgroundClosing;
-  Result.ProxyBlocked:=FProxyApplyPending or FProxyApplyFailed;
+  Result.ProxyBlocked:=FProxyApply.Blocked;
   Result.LookupPending:=Assigned(FIdentityDial) and FIdentityDial.Pending;
   Result.OperationPending:=Assigned(FInternetControl.Assistant) or FInternetControl.ReceiverBusy or
     (FInternetControl.PendingTarget<>'');

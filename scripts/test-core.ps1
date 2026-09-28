@@ -21,6 +21,7 @@ foreach ($testName in @(
     'ProcessMetricsTests',
     'IdentityStoreTests',
     'UnifiedSettingsTests',
+    'ProxyApplyStateTests',
     'WallpaperTests',
     'FontSmoothingTests',
     'DesktopRedrawTests',
