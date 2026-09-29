@@ -206,6 +206,105 @@ begin
   F.RemoteCombo.SetFocus;
   WriteLn('PASS light/dark/light: shared rounded geometry, native field fill, focus/disabled outlines, OTP match, 96/192 DPI, all Settings pages');
 end;
+{ This test opens only the fixture's native combo, with events delivered to
+  its own NSView/application queue; it does not access the user's app or input. }
+type TPopupCheck=objcclass(NSObject)
+  Combo:NSComboBox;
+  Field:NSView;
+  Ticks:Integer;
+  procedure openPopup;message 'openPopup';
+  procedure tick(Timer:NSTimer);message 'tick:';
+end;
+function PopupTable(V:NSView;Cell:NSCell):NSTableView;
+var I:Integer;
+begin
+  Result:=nil;
+  if V.isKindOfClass(NSTableView) and
+    (NSObject(NSTableView(V).dataSource)=Cell) then Exit(NSTableView(V));
+  for I:=0 to Integer(V.subviews.count)-1 do begin
+    Result:=PopupTable(NSView(V.subviews.objectAtIndex(I)),Cell);
+    if Assigned(Result) then Exit;
+  end;
+end;
+procedure TPopupCheck.openPopup;
+var P:NSPoint;Down,Up:NSEvent;
+begin
+  P:=Combo.convertPoint_toView(NSMakePoint(Combo.bounds.size.width-10,Combo.bounds.size.height/2),nil);
+  Down:=NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(NSLeftMouseDown,P,0,0,Combo.window.windowNumber,nil,1,1,1);
+  Up:=NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(NSLeftMouseUp,P,0,0,Combo.window.windowNumber,nil,2,1,0);
+  NSApp.postEvent_atStart(Up,True);
+  Combo.mouseDown(Down);
+end;
+procedure TPopupCheck.tick(Timer:NSTimer);
+var I:Integer;W:NSWindow;Table:NSTableView;Scroll:NSScrollView;
+  Insets:NSEdgeInsets;R:NSRect;B:NSBitmapImageRep;Path:string;
+begin
+  try
+    Inc(Ticks);
+    if Ticks=1 then begin
+      Combo.window.makeKeyAndOrderFront(nil);
+      performSelector_withObject_afterDelay(ObjCSelector('openPopup'),nil,0);
+      Exit;
+    end;
+    if Ticks<3 then Exit;
+    Table:=nil;W:=nil;
+    for I:=0 to Integer(NSApp.windows.count)-1 do begin
+      W:=NSWindow(NSApp.windows.objectAtIndex(I));
+      if W.isVisible then Table:=PopupTable(W.contentView,Combo.cell);
+      if Assigned(Table) then Break;
+    end;
+    Check(Assigned(Table),'Native popup did not open');
+    R:=Field.window.convertRectToScreen(Field.convertRect_toView(Field.bounds,nil));
+    Check((Abs(W.frame.origin.x-R.origin.x)<0.01) and
+      (Abs(W.frame.size.width-R.size.width)<0.01),
+      'Dropdown left and right edges must match the visible Remote ID field');
+    Check(Abs(Table.enclosingScrollView.frame.size.width-R.size.width)<0.01,
+      'Native popup content must follow the new width');
+    Scroll:=Table.enclosingScrollView;Insets:=Scroll.contentInsets;
+    Check((Insets.top>0) and (Abs(Insets.top-Insets.bottom)<0.01),
+      'Dropdown must distribute the native spare height symmetrically');
+    R:=Table.convertRect_toView(Table.rectOfRow(0),Scroll.contentView);
+    Check(Abs(R.origin.y-Scroll.contentView.bounds.origin.y-Insets.top)<0.5,
+      'First row must start after the top inset');
+    if Table.numberOfRows<=Combo.numberOfVisibleItems then begin
+      R:=Table.convertRect_toView(Table.rectOfRow(Table.numberOfRows-1),Scroll.contentView);
+      Check(Abs(Scroll.contentView.bounds.origin.y+Scroll.contentView.bounds.size.height-
+        R.origin.y-R.size.height-Insets.bottom)<0.5,'Last row bottom margin');
+    end else begin
+      Table.scrollRowToVisible(Table.numberOfRows-1);
+      R:=Table.rectOfRow(Table.numberOfRows-1);
+      Check(R.origin.y+R.size.height<=Scroll.contentView.bounds.origin.y+
+        Scroll.contentView.bounds.size.height+0.5,'Last remembered item must remain reachable');
+    end;
+    Path:='artifacts/macos-arm64/dropdown-'+ParamStr(2)+'-'+ParamStr(3)+'-'+ParamStr(4)+'.png';
+    B:=W.contentView.bitmapImageRepForCachingDisplayInRect(W.contentView.bounds);
+    W.contentView.cacheDisplayInRect_toBitmapImageRep(W.contentView.bounds,B);
+    B.representationUsingType_properties(NSPNGFileType,nil).writeToFile_atomically(
+      NSString.stringWithUTF8String(PChar(Path)),True);
+    WriteLn('PASS native dropdown: items=',Table.numberOfRows,' theme=',ParamStr(3),
+      ' DPI=',ParamStr(4),' width=',W.frame.size.width:0:1,
+      ' top=',Insets.top:0:1,' bottom=',Insets.bottom:0:1);
+    Flush(Output);Halt(0);
+  except on E:Exception do begin WriteLn('FAIL ',E.Message);Flush(Output);Halt(1);end;end;
+end;
+procedure CheckPopup(F:TTestForm);
+var Probe:TPopupCheck;Timer:NSTimer;I,Theme,DPI:Integer;
+begin
+  NSApp.finishLaunching;
+  Theme:=StrToInt(ParamStr(3));DPI:=StrToInt(ParamStr(4));
+  SetMacApplicationAppearance(Theme);SetApplicationTheme(Theme);ApplyTheme(F);
+  F.RemoteCombo.Items.Clear;
+  for I:=1 to StrToInt(ParamStr(2)) do F.RemoteCombo.Items.Add(Format('111 222 333 %.3d',[I]));
+  if DPI<>96 then F.AutoAdjustLayout(lapAutoAdjustForDPI,96,DPI,F.Width,F.Width*DPI div 96);
+  F.GuiResized(nil);ApplyMacTextFocusStyle(F);F.RemoteCombo.SetFocus;
+  Probe:=TPopupCheck.alloc.init;Probe.Combo:=NSComboBox(F.RemoteCombo.Handle);
+  Probe.Field:=NSView(F.RemoteField.Handle);
+  Timer:=NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats(0.3,Probe,ObjCSelector('tick:'),nil,True);
+  NSRunLoop.currentRunLoop.addTimer_forMode(Timer,NSRunLoopCommonModes);
+  NSRunLoop.currentRunLoop.addTimer_forMode(Timer,NSEventTrackingRunLoopMode);
+  NSRunLoop.currentRunLoop.addTimer_forMode(Timer,NSModalPanelRunLoopMode);
+  Application.Run;
+end;
 var F:TTestForm; Native:NSTextField; Editor:NSText; Combo:NSComboBox; R:NSRect; I,TitleFontHeight:Integer; Bitmap:TBitmap; Png:TPortableNetworkGraphic;
 begin
   try
@@ -219,6 +318,7 @@ begin
         not F.GrayscaleFontsNote.Visible,'Windows font smoothing setting must be hidden on Mac');
       F.RemoteCombo.Items.Add('111 222 333 444');
       F.RemoteCombo.Items.Add('555 666 777 888');
+      if ParamStr(1)='--dropdown' then CheckPopup(F);
       Check(NSComboBox(F.RemoteCombo.Handle).numberOfItems=2,'Native dropdown datasource');
       NSComboBox(F.RemoteCombo.Handle).selectItemAtIndex(1);
       Check(F.RemoteCombo.Text='555 666 777 888','Native dropdown selection');

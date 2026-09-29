@@ -10,8 +10,68 @@ implementation
 uses CocoaAll, CocoaUtils, Controls, Graphics, MacTextFocusStyle, LetsAssistTheme;
 type
   TPlainComboCell=objcclass(NSComboBoxCell)
+    EntryFrameView:NSView; { Non-owning: the LFM field owns the combo. }
     procedure drawWithFrame_inView(R:NSRect;View:NSView);override;
+    procedure popupWindowUpdated(Note:NSNotification);message 'popupWindowUpdated:';
+    procedure dealloc;override;
   end;
+function FindComboTable(View:NSView;Cell:NSComboBoxCell):NSTableView;
+var I:Integer;
+begin
+  Result:=nil;
+  if View.isKindOfClass(NSTableView) and
+    (NSObject(NSTableView(View).dataSource)=Cell) then Exit(NSTableView(View));
+  for I:=0 to Integer(View.subviews.count)-1 do begin
+    Result:=FindComboTable(NSView(View.subviews.objectAtIndex(I)),Cell);
+    if Assigned(Result) then Exit;
+  end;
+end;
+procedure TPlainComboCell.popupWindowUpdated(Note:NSNotification);
+var Table:NSTableView;Scroll:NSScrollView;Insets:NSEdgeInsets;
+  Rows:NSInteger;Padding:Double;
+  Popup:NSWindow;FieldRect,PopupRect:NSRect;
+begin
+  if not Note.object_.isKindOfClass(NSWindow) then Exit;
+  if NSWindow(Note.object_).styleMask<>NSBorderlessWindowMask then Exit;
+  Table:=FindComboTable(NSWindow(Note.object_).contentView,Self);
+  if not Assigned(Table) or (Table.numberOfRows=0) then Exit;
+  if Assigned(EntryFrameView) and Assigned(EntryFrameView.window) then begin
+    { Match the visible LFM field, not the wider native combo hit area.
+      Both rectangles are in Cocoa screen points, including on Retina. }
+    Popup:=NSWindow(Note.object_);
+    FieldRect:=EntryFrameView.convertRect_toView(EntryFrameView.bounds,nil);
+    FieldRect:=EntryFrameView.window.convertRectToScreen(FieldRect);
+    PopupRect:=Popup.frame;
+    if (Abs(PopupRect.origin.x-FieldRect.origin.x)>0.01) or
+      (Abs(PopupRect.size.width-FieldRect.size.width)>0.01) then begin
+      PopupRect.origin.x:=FieldRect.origin.x;
+      PopupRect.size.width:=FieldRect.size.width;
+      Popup.setFrame_display(PopupRect,False);
+    end;
+  end;
+  Scroll:=Table.enclosingScrollView;
+  if not Assigned(Scroll) then Exit;
+  Rows:=Table.numberOfRows;
+  if Rows>numberOfVisibleItems then Rows:=numberOfVisibleItems;
+  if Rows<=0 then Exit;
+  { AppKit can reserve extra height below the rows while leaving the top
+    inset at zero. Redistribute that existing space, in Cocoa points, without
+    changing the popup height, row metrics or native selection machinery. }
+  Padding:=(Scroll.contentView.bounds.size.height-
+    Rows*(Table.rowHeight+Table.intercellSpacing.height))/2;
+  if (Padding<0) or (Padding>Table.rowHeight/2) then Exit;
+  Insets:=Scroll.contentInsets;
+  if (Abs(Insets.top-Padding)<0.01) and
+    (Abs(Insets.bottom-Padding)<0.01) then Exit;
+  Insets.top:=Padding;Insets.bottom:=Padding;
+  Scroll.setAutomaticallyAdjustsContentInsets(False);
+  Scroll.setContentInsets(Insets);
+end;
+procedure TPlainComboCell.dealloc;
+begin
+  NSNotificationCenter.defaultCenter.removeObserver(Self);
+  inherited dealloc;
+end;
 procedure RestoreNativeComboEditor(Combo:NSComboBox);
 var Editor:NSText;Clip:NSView;B:NSRect;
 begin
@@ -124,7 +184,10 @@ begin
       Cell.setUsesDataSource(True);Cell.setDataSource(Old.dataSource);
       Cell.setScrollable(True);Cell.setWraps(False);Cell.setUsesSingleLineMode(True);
       Combo.setCell(Cell);Cell.release;
+      NSNotificationCenter.defaultCenter.addObserver_selector_name_object(Cell,
+        ObjCSelector('popupWindowUpdated:'),NSWindowDidUpdateNotification,nil);
     end;
+    TPlainComboCell(Combo.cell).EntryFrameView:=NSView(Field.Handle);
     { Use the same shared palette as the password dialog, not the system
       appearance (which may differ from the application's selected theme). }
     Field.Color:=THEME_FIELD;
