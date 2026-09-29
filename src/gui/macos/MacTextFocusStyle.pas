@@ -4,10 +4,12 @@ interface
 uses Controls;
 procedure StyleMacTextFocus(Control:TWinControl);
 implementation
-uses Classes, Forms, ExtCtrls, CocoaAll;
+uses Classes, Forms, ExtCtrls, Graphics, CocoaAll, CocoaUtils, LetsAssistTheme;
 type
   { Native decoration only: no replacement editor, LCL control or tab stop. }
   TThinFocusView=objcclass(NSView)
+    FocusedBorder,RestingBorder:Boolean;
+    CornerColor:TColor;
     procedure drawRect(R:NSRect);override;
     function hitTest(P:NSPoint):NSView;override;
   end;
@@ -23,13 +25,22 @@ type
     destructor Destroy;override;
   end;
 procedure TThinFocusView.drawRect(R:NSRect);
-var Path:NSBezierPath;
+var Path,Corners:NSBezierPath;
 begin
   { AppKit coordinates are logical points, including on Retina displays.
     Insetting half the stroke keeps the full one-point line inside the field. }
-  NSColor.colorWithCalibratedRed_green_blue_alpha(0.12,0.45,0.74,1).setStroke;
   Path:=NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius(
     NSInsetRect(bounds,0.5,0.5),3,3);
+  if RestingBorder then begin
+    { Only cover the pixels outside the rounded field, never its editor.
+      The underlying LFM panel retains the shared field background. }
+    Corners:=NSBezierPath.bezierPathWithRect(bounds);
+    Corners.appendBezierPath(Path);Corners.setWindingRule(NSEvenOddWindingRule);
+    TCocoaColorUtil.toColor(ColorToRGB(CornerColor)).setFill;Corners.fill;
+  end;
+  if FocusedBorder then
+    NSColor.colorWithCalibratedRed_green_blue_alpha(0.12,0.45,0.74,1).setStroke
+  else TCocoaColorUtil.toColor(ColorToRGB(THEME_FIELD_BORDER)).setStroke;
   Path.setLineWidth(1);Path.stroke;
 end;
 function TThinFocusView.hitTest(P:NSPoint):NSView;
@@ -51,25 +62,36 @@ begin
   inherited Destroy;
 end;
 procedure TMacTextFocus.Refresh;
-var Host:NSView;R:NSRect;Visible:Boolean;
+var Host:NSView;R:NSRect;Visible,Focused,Resting:Boolean;Corner:TColor;
 begin
   if not FControl.HandleAllocated or (csDestroying in FControl.ComponentState) then begin
     FBorder.setHidden(True);Exit;
   end;
+  Resting:=False;Corner:=clNone;
   Host:=NSView(FControl.Handle);
   Host.setFocusRingType(NSFocusRingTypeNone);
   { The original forms center borderless editors in full-height field
     panels. Decorate that existing field, rather than the shorter editor. }
   if (FControl.Parent is TPanel) and
     (TPanel(FControl.Parent).BevelOuter<>bvNone) and
-    FControl.Parent.HandleAllocated then Host:=NSView(FControl.Parent.Handle);
+    FControl.Parent.HandleAllocated then begin
+    Host:=NSView(FControl.Parent.Handle);
+    Resting:=True;
+    if Assigned(FControl.Parent.Parent) then Corner:=FControl.Parent.Parent.Color;
+  end;
   if FBorder.superview<>Host then begin
     FBorder.removeFromSuperview;Host.addSubview(FBorder);
   end;
   R:=Host.bounds;
   if not NSEqualRects(FBorder.frame,R) then FBorder.setFrame(R);
-  Visible:=FControl.Focused and FControl.IsVisible and FControl.Enabled and
+  Focused:=FControl.Focused and FControl.Enabled and
     Assigned(Host.window) and Host.window.isKeyWindow;
+  if (FBorder.FocusedBorder<>Focused) or (FBorder.RestingBorder<>Resting) or
+    (FBorder.CornerColor<>Corner) then begin
+    FBorder.FocusedBorder:=Focused;FBorder.RestingBorder:=Resting;
+    FBorder.CornerColor:=Corner;FBorder.setNeedsDisplayInRect(FBorder.bounds);
+  end;
+  Visible:=FControl.IsVisible and (Focused or Resting);
   if FBorder.isHidden=Visible then FBorder.setHidden(not Visible);
 end;
 procedure TMacTextFocus.Idle(Sender:TObject;var Done:Boolean);

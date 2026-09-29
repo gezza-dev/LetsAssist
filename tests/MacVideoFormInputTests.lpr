@@ -16,9 +16,15 @@ type TProbe=class
   procedure Disconnect(Sender:TObject);
   procedure Receive(const E: TRemoteInputEvent);
   procedure ClosePreview(Sender:TObject);
+  procedure EndSession(Sender:TObject);
 end;
 procedure TProbe.Disconnect(Sender:TObject);
 begin Disconnected:=True;end;
+procedure TProbe.EndSession(Sender:TObject);
+begin
+  Disconnected:=True;
+  TMacRemoteVideoForm(Sender).Hide;TMacRemoteVideoForm(Sender).ClearVideo;
+end;
 procedure TProbe.ClosePreview(Sender:TObject);
 begin Application.Terminate;end;
 procedure TProbe.Receive(const E: TRemoteInputEvent);
@@ -107,14 +113,23 @@ begin
     'Collapse tab must clear its hover state on mouse leave');
 end;
 procedure CheckAssistantMinimize(const Frame:TDecodedVideoFrame);
-var Home:TForm;Session:TMacRemoteVideoForm;Cycle:Integer;
+var Home:TForm;Session:TMacRemoteVideoForm;Cycle,I:Integer;Probe:TProbe;
 begin
-  Home:=TForm.CreateNew(nil);
+  Home:=TForm.CreateNew(nil);Probe:=TProbe.Create;
   try
     Home.SetBounds(100,100,500,400);Home.Show;Application.ProcessMessages;
     Session:=TMacRemoteVideoForm.Create(Home);
-    for Cycle:=1 to 2 do begin
+    Session.OnDisconnect:=@Probe.EndSession;
+    for Cycle:=1 to 3 do begin
       Session.DisplayFrame(Frame);Application.ProcessMessages;
+      Check(not Session.ToolbarPanel.Visible,'Every session must open with a collapsed toolbar');
+      Check((Session.CollapseTabPanel.Top=0) and (Session.CollapseButton.Hint=StrViewerShowBar),
+        'New session must restore the collapsed tab position and hint');
+      Check(Session.ActiveControl<>Session.ControlToolbar,'New session must not focus the toolbar');
+      for I:=0 to Session.ControlToolbar.ButtonCount-1 do
+        if Session.ControlToolbar.Buttons[I].Enabled then
+          Check(TToolButtonProbe(Session.ControlToolbar.Buttons[I]).GetButtonDrawDetail.State=1,
+            'New session must clear previous toolbar hover: '+Session.ControlToolbar.Buttons[I].Name);
       NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(1));
       Check(TCocoaWSCustomForm.GetWindowFromHandle(Home).isMiniaturized,
         'Assistant Home must minimize when the first remote frame opens the viewer');
@@ -125,10 +140,18 @@ begin
       Session.DisplayFrame(Frame);Application.ProcessMessages;
       Check(not TCocoaWSCustomForm.GetWindowFromHandle(Home).isMiniaturized,
         'Later frames must not minimize Home again after a manual restore');
-      Session.Hide;Session.ClearVideo;
+      Session.CollapseButtonClick(nil);CheckToolbarHover(Session);
+      Session.DisplayFrame(Frame);
+      Check(Session.ToolbarPanel.Visible,'Later frames must preserve the toolbar opened by the user');
+      Session.ButtonClose.Perform(CM_MOUSEENTER,0,0);
+      Check(TToolButtonProbe(Session.ButtonClose).GetButtonDrawDetail.State=2,'Disconnect hover precondition');
+      Probe.Disconnected:=False;
+      if Cycle=2 then begin Session.ButtonFullScreenClick(nil);Session.Close;end
+      else Session.ButtonClose.Click;
+      Check(Probe.Disconnected and not Session.Visible,'Session closure must hide the reused viewer');
     end;
-    WriteLn('PASS: assistant Home minimized on first frame and reconnect; viewer stays visible; later frames preserve manual Home restore');
-  finally Home.Free;end;
+    WriteLn('PASS: three sessions reuse the viewer with collapsed toolbar and no stale hover after Disconnect/window close/fullscreen; later frames preserve toolbar choice and Home restore');
+  finally Home.Free;Probe.Free;end;
 end;
 procedure CheckRemoteCursor(Viewer:TMacRemoteVideoForm);
 var State:TRemoteCursorState;R:TRect;Expanded:Boolean;Scale:Integer;

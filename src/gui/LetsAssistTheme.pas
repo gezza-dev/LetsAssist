@@ -64,6 +64,8 @@ var
   THEME_LINK: TColor = $E0A868;
   { Where something is typed or read back. }
   THEME_FIELD: TColor = $332D29;
+  { Resting outline for platform adapters drawing the shared text fields. }
+  THEME_FIELD_BORDER: TColor = $514C4A;
   { The nine digits and the password, which are the two things on the home
     page a person actually reads off the screen. }
   THEME_PROMINENT: TColor = $F0ECE8;
@@ -168,13 +170,13 @@ begin
   begin
     THEME_WINDOW := $D8D8D8; THEME_SURFACE := $DEDEDE; THEME_CHROME := $484848;
     THEME_TEXT := $262626; THEME_MUTED := $595959; THEME_LINK := $8D5100;
-    THEME_FIELD := $F6F6F6; THEME_PROMINENT := $151515;
+    THEME_FIELD := $F6F6F6; THEME_FIELD_BORDER := $595959; THEME_PROMINENT := $151515;
   end
   else
   begin
     THEME_WINDOW := $1F1B18; THEME_SURFACE := $2A2522; THEME_CHROME := $171412;
     THEME_TEXT := $DCD8D4; THEME_MUTED := $A09A94; THEME_LINK := $E0A868;
-    THEME_FIELD := $332D29; THEME_PROMINENT := $F0ECE8;
+    THEME_FIELD := $332D29; THEME_FIELD_BORDER := $514C4A; THEME_PROMINENT := $F0ECE8;
   end;
 end;
 procedure ApplyTheme(AControl: TObject);

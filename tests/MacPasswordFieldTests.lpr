@@ -1,6 +1,6 @@
 program MacPasswordFieldTests;
 {$mode objfpc}{$H+}{$modeswitch objectivec1}
-uses cthreads, GuiPasswordEntry, GuiDiagnosticSharing, LetsAssistDiagnosticSettings, GuiLayout, CocoaWSForms, Interfaces, Forms, Controls, ExtCtrls, StdCtrls, SysUtils, Graphics, CocoaAll, MacMainForm, ShellMetrics, MacControlMetrics;
+uses cthreads, GuiPasswordEntry, GuiDiagnosticSharing, LetsAssistDiagnosticSettings, GuiLayout, CocoaWSForms, Interfaces, Forms, Controls, ExtCtrls, StdCtrls, SysUtils, Graphics, CocoaAll, MacMainForm, ShellMetrics, MacControlMetrics, LetsAssistTheme, MacAppearance;
 type TTestForm=class(TLetsAssistMacForm)
   public Clicks:Integer;
     procedure ObserveClick(Sender:TObject);
@@ -97,6 +97,115 @@ begin
   F.SettingsPanel.Visible:=False;F.HomePanel.Visible:=True;
   F.RemoteCombo.SetFocus;
 end;
+function NativePixel(View:NSView;X,Y:Integer):TColor;
+var Rep:NSBitmapImageRep;C:NSColor;ScaleX,ScaleY:Double;
+begin
+  Rep:=View.bitmapImageRepForCachingDisplayInRect(View.bounds);
+  Check(Assigned(Rep),'Native theme capture');
+  View.cacheDisplayInRect_toBitmapImageRep(View.bounds,Rep);
+  ScaleX:=Rep.pixelsWide/View.bounds.size.width;
+  ScaleY:=Rep.pixelsHigh/View.bounds.size.height;
+  C:=Rep.colorAtX_y(Round(X*ScaleX),Round(Y*ScaleY)).colorUsingColorSpaceName(NSCalibratedRGBColorSpace);
+  Result:=RGBToColor(Round(C.redComponent*255),Round(C.greenComponent*255),Round(C.blueComponent*255));
+end;
+function SameRenderedColor(A,B:TColor):Boolean;
+begin
+  { Colour-space round trips may differ by one 8-bit step, especially in dark colours. }
+  Result:=(Abs(Red(A)-Red(B))<=1) and (Abs(Green(A)-Green(B))<=1) and
+    (Abs(Blue(A)-Blue(B))<=1);
+end;
+procedure CheckRoundedField(Field:TPanel);
+var I,X,Y:Integer;Expected:TColor;Border:NSView;
+begin
+  Expected:=ColorToRGB(Field.Parent.Color);
+  for I:=0 to 3 do begin
+    if I mod 2=0 then X:=0 else X:=Field.Width-1;
+    if I<2 then Y:=0 else Y:=Field.Height-1;
+    Check(SameRenderedColor(NativePixel(NSView(Field.Handle),X,Y),Expected),
+      Field.Name+' must not retain a rectangular frame in corner '+IntToStr(I));
+  end;
+  Border:=FocusBorder(Field);
+  Check(Assigned(Border) and not Border.isHidden,Field.Name+' rounded border missing');
+  Check(NSEqualRects(Border.frame,NSView(Field.Handle).bounds),Field.Name+' border bounds');
+end;
+procedure CheckThemeRendering(F:TTestForm);
+const Fields:array[0..9] of string=('IdField','LocalPasswordField','RemoteField',
+  'ListeningPortField','CredentialField','ManagementField','ProxyHostField',
+  'ProxyPortField','ProxyUserField','ProxyPasswordField');
+var I,J,Pass:Integer; Bitmap:TBitmap; Png:TPortableNetworkGraphic;
+  Field:TPanel;Scroll:NSScrollView;
+begin
+  { Exercise explicit app appearance independently of the macOS preference,
+    including a dark/light round trip and all initially hidden notebook pages. }
+  for Pass:=0 to 2 do begin
+    SetMacApplicationAppearance(Pass mod 2);SetApplicationTheme(Pass mod 2);ApplyTheme(F);
+    F.GuiResized(nil);ApplyMacTextFocusStyle(F);
+    Check(F.RemoteField.Color=THEME_FIELD,'Remote ID palette must match OTP');
+    Check(F.IdField.Color=THEME_FIELD,'Local ID palette must match OTP');
+    Check(F.LocalPasswordField.Color=THEME_FIELD,'Local password palette must match OTP');
+    for I:=-1 to 4 do begin
+      F.HomePanel.Visible:=I<0;F.SettingsPanel.Visible:=I>=0;
+      if I>=0 then F.SettingsPages.PageIndex:=I;
+      if I<0 then F.ConnectButton.SetFocus else F.SettingsMenu.SetFocus;
+      Application.Idle(False);Application.ProcessMessages;
+      for J:=Low(Fields) to High(Fields) do begin
+        Field:=F.FindComponent(Fields[J]) as TPanel;
+        if not Field.IsVisible then Continue;
+        Check(SameRenderedColor(NativePixel(NSView(Field.Handle),5,5),THEME_FIELD),
+          Fields[J]+' theme background must survive the native bevel');
+        Check(NativePixel(NSView(Field.Handle),0,Field.Height div 2)<>THEME_FIELD,
+          Fields[J]+' must have a visible border without focus');
+        CheckRoundedField(Field);
+      end;
+      if I>=0 then begin
+        Scroll:=NSScrollView(F.SettingsMenu.Handle);
+        Check(SameRenderedColor(NativePixel(Scroll,8,F.SettingsMenu.Height-8),THEME_SURFACE),
+          'Sidebar empty area must match owner-drawn rows, pass '+IntToStr(Pass)+' actual '+IntToHex(NativePixel(Scroll,8,F.SettingsMenu.Height-8),6)+' expected '+IntToHex(THEME_SURFACE,6));
+      end;
+      if Pass in [1,2] then begin
+        Bitmap:=F.GetFormImage;Png:=TPortableNetworkGraphic.Create;
+        try Png.Assign(Bitmap);Png.SaveToFile('artifacts/macos-arm64/theme-'+IntToStr(Pass)+'-page-'+IntToStr(I)+'.png');
+        finally Png.Free;Bitmap.Free;end;
+      end;
+    end;
+    F.SettingsPanel.Visible:=False;F.HomePanel.Visible:=True;
+    F.RemoteCombo.SetFocus;
+    NSComboBox(F.RemoteCombo.Handle).window.makeKeyAndOrderFront(nil);
+    Application.Idle(False);Application.ProcessMessages;
+    CheckRoundedField(F.RemoteField);
+    Check(Blue(NativePixel(NSView(F.RemoteField.Handle),0,F.RemoteField.Height div 2))>
+      Red(NativePixel(NSView(F.RemoteField.Handle),0,F.RemoteField.Height div 2)),
+      'Focused rounded border must replace the resting stroke with blue');
+    Bitmap:=F.GetFormImage;Png:=TPortableNetworkGraphic.Create;
+    try Png.Assign(Bitmap);Png.SaveToFile('artifacts/macos-arm64/unified-field-focus-'+IntToStr(Pass)+'.png');
+    finally Png.Free;Bitmap.Free;end;
+    F.RemoteCombo.Enabled:=False;Application.Idle(False);Application.ProcessMessages;
+    CheckRoundedField(F.RemoteField);
+    Check(SameRenderedColor(NativePixel(NSView(F.RemoteField.Handle),0,F.RemoteField.Height div 2),THEME_FIELD_BORDER),
+      'Disabled field must keep its resting outline without a blue focus');
+    F.RemoteCombo.Enabled:=True;
+    F.ConnectButton.SetFocus;Application.Idle(False);Application.ProcessMessages;
+    CheckRoundedField(F.RemoteField);
+    F.PasswordEntry:=TPasswordEntry.Create(F,False,nil,nil,nil,nil);
+    F.ShowPasswordEntry;
+    Application.Idle(False);Application.ProcessMessages;
+    Check(NativePixel(NSView(F.PasswordPrompt.FPasswordField.Handle),5,5)=
+      NativePixel(NSView(F.IdField.Handle),5,5),'OTP and MainForm must render the same theme background');
+    CheckRoundedField(F.PasswordPrompt.FPasswordField);
+    F.PasswordPrompt.Close;FreeAndNil(F.PasswordEntry);
+    F.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,F.Width,F.Width*2);
+    F.GuiResized(nil);ApplyMacTextFocusStyle(F);
+    F.RemoteCombo.SetFocus;Application.Idle(False);Application.ProcessMessages;
+    CheckRoundedField(F.RemoteField);CheckRoundedField(F.IdField);CheckRoundedField(F.LocalPasswordField);
+    F.AutoAdjustLayout(lapAutoAdjustForDPI,192,96,F.Width,F.Width div 2);
+    F.GuiResized(nil);ApplyMacTextFocusStyle(F);
+    Application.Idle(False);Application.ProcessMessages;CheckRoundedField(F.RemoteField);
+  end;
+  SetMacApplicationAppearance(1);SetApplicationTheme(1);ApplyTheme(F);
+  F.GuiResized(nil);ApplyMacTextFocusStyle(F);
+  F.RemoteCombo.SetFocus;
+  WriteLn('PASS light/dark/light: shared rounded geometry, native field fill, focus/disabled outlines, OTP match, 96/192 DPI, all Settings pages');
+end;
 var F:TTestForm; Native:NSTextField; Editor:NSText; Combo:NSComboBox; R:NSRect; I,TitleFontHeight:Integer; Bitmap:TBitmap; Png:TPortableNetworkGraphic;
 begin
   try
@@ -153,6 +262,7 @@ begin
       Check((F.RemoteField.Width=298) and (F.RemoteField.Height=SHELL_ENTRY_HEIGHT),'Windows remote entry dimensions');
       CheckSettingsButtons(F,1);
       CheckProxyEditors(F);
+      CheckThemeRendering(F);
       TitleFontHeight:=F.ReceiveTitle.Font.Height;
       F.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,F.Width,F.Width*2);
       Application.ProcessMessages;
@@ -249,7 +359,10 @@ begin
       Check(FocusBorder(F.PasswordPrompt.FPasswordField).hitTest(NSMakePoint(10,10))=nil,
         'Focus decoration must not intercept editing clicks');
       F.PasswordPrompt.FCancelButton.SetFocus;Application.Idle(False);Application.ProcessMessages;
-      Check(FocusBorder(F.PasswordPrompt.FPasswordField).isHidden,'Password border remains after focus leaves');
+      Check(not FocusBorder(F.PasswordPrompt.FPasswordField).isHidden,'Resting password border must remain visible');
+      Check(SameRenderedColor(NativePixel(NSView(F.PasswordPrompt.FPasswordField.Handle),0,
+        F.PasswordPrompt.FPasswordField.Height div 2),THEME_FIELD_BORDER),
+        'Password border must return to the resting theme color after focus leaves');
       F.PasswordPrompt.FPasswordEdit.SetFocus;Application.Idle(False);Application.ProcessMessages;
       Bitmap:=F.PasswordPrompt.GetFormImage;Png:=TPortableNetworkGraphic.Create;
       try Png.Assign(Bitmap);Png.SaveToFile('artifacts/macos-arm64/password-dialog.png');

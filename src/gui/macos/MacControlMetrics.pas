@@ -7,7 +7,7 @@ function DisplayMacIdentity(const Value:string):string;
 procedure ClearMacEditBackground(Edit:TEdit);
 procedure ApplyMacTextFocusStyle(Root:TComponent);
 implementation
-uses CocoaAll, CocoaUtils, Controls, Graphics, MacTextFocusStyle;
+uses CocoaAll, CocoaUtils, Controls, Graphics, MacTextFocusStyle, LetsAssistTheme;
 type
   TPlainComboCell=objcclass(NSComboBoxCell)
     procedure drawWithFrame_inView(R:NSRect;View:NSView);override;
@@ -49,10 +49,29 @@ begin
   end;
 end;
 procedure ApplyMacTextFocusStyle(Root:TComponent);
-var I:Integer; C:TComponent;
+var I:Integer; C:TComponent; Scroll:NSScrollView; Color:NSColor;
 begin
   for I:=0 to Root.ComponentCount-1 do begin
     C:=Root.Components[I];
+    if (C is TPanel) and (Pos('Field',C.Name)>0) and
+      (TPanel(C).BevelOuter<>bvNone) then begin
+      { Avoid NSBox's native fill in both themes. The native decoration
+        draws the same rounded path for resting and focused fields; suppress
+        the rectangular LCL bevel without changing client bounds or padding. }
+      TPanel(C).BevelColor:=TPanel(C).Color;
+    end;
+    if (C is TListBox) or (C is TMemo) then begin
+      TWinControl(C).HandleNeeded;
+      Scroll:=NSScrollView(TWinControl(C).Handle);
+      Color:=TCocoaColorUtil.toColor(ColorToRGB(TControl(C).Color));
+      { LCL paints owner-drawn rows, but Cocoa owns the empty area below them
+        and the clip view surrounding a short memo document. }
+      Scroll.setBackgroundColor(Color);Scroll.setDrawsBackground(True);
+      Scroll.contentView.setBackgroundColor(Color);
+      Scroll.contentView.setDrawsBackground(True);
+      if Scroll.documentView.isKindOfClass(NSTableView) then
+        NSTableView(Scroll.documentView).setBackgroundColor(Color);
+    end;
     if (C is TCustomEdit) and (C is TWinControl) then begin
       TWinControl(C).HandleNeeded;
       { Prepare borderless LFM editors before AppKit creates their first
@@ -91,7 +110,7 @@ begin
   end;
 end;
 procedure ApplyMacEntryMetrics(Entry:TComboBox;Field:TPanel);
-var Combo:NSComboBox;Fill:NSColor;Old:NSComboBoxCell;Cell:TPlainComboCell;
+var Combo:NSComboBox;Old:NSComboBoxCell;Cell:TPlainComboCell;
 begin
   if Entry.HandleAllocated then begin
     Combo:=NSComboBox(Entry.Handle);
@@ -106,9 +125,9 @@ begin
       Cell.setScrollable(True);Cell.setWraps(False);Cell.setUsesSingleLineMode(True);
       Combo.setCell(Cell);Cell.release;
     end;
-    Fill:=NSColor.controlBackgroundColor.colorUsingColorSpaceName(NSCalibratedRGBColorSpace);
-    if Assigned(Fill) then Field.Color:=RGBToColor(Round(Fill.redComponent*255),
-      Round(Fill.greenComponent*255),Round(Fill.blueComponent*255));
+    { Use the same shared palette as the password dialog, not the system
+      appearance (which may differ from the application's selected theme). }
+    Field.Color:=THEME_FIELD;
     { Rounded Cocoa combo bezels keep a fixed visual height. The LFM panel
       supplies the full-height background while retaining the native editor,
       dropdown, accessibility and backing-scale handling. }

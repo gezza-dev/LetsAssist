@@ -246,6 +246,12 @@ begin
   FitInitialWindow(Frame.Width,Frame.Height);
   if GeometryChanged then PositionQualityMonitor;
   if not Visible then begin
+    { Match Windows ShowRemoteWindow when reusing the viewer. Hiding the
+      toolbar before rebuilding Cocoa tracking also clears the previous
+      session's hovered item (typically Disconnect). }
+    SetRemoteToolbarExpanded(ToolbarPanel,CollapseButton,False);
+    ActiveControl:=nil;
+    FormResize(Self);
     Show;BringToFront;
     FToolbarTracking.Update(ControlToolbar,CollapseButton);
     { Same first-frame behavior as Windows ShowRemoteWindow. Subsequent frames
@@ -270,7 +276,7 @@ begin
   FInput:=TMacRemoteInput.Create;
   FCursorOverlay:=TMacRemoteCursorOverlay.Create;
   FToolbarTracking:=TMacToolbarTracking.Create;
-  ToolbarPanel.Visible:=False;CollapseButton.Caption:='▾';
+  SetRemoteToolbarExpanded(ToolbarPanel,CollapseButton,False);
   FormResize(Self);
 end;
 procedure TRemoteSessionForm.FormDestroy(Sender: TObject);

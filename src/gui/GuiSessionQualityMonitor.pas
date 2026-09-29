@@ -120,7 +120,7 @@ begin
 end;
 
 procedure TSessionQualityMonitor.PositionQualityMonitor;
-var Padding, LabelWidth, ValueWidth, LineHeight, TopEdge: Integer;
+var Padding, LabelWidth, ValueWidth, TextHeight, MeasuredWidth, MeasuredHeight, TopEdge: Integer;
   DisplayLeft, DisplayTop, DisplayWidth, DisplayHeight, W, H, X, Y: Integer;
 begin
   if not Assigned(QualityMonitorPanel) then Exit;
@@ -134,9 +134,17 @@ begin
   FForm.Canvas.Font.Assign(QualityMonitorPanel.Font);
   LabelWidth := Max(FForm.Canvas.TextWidth('Proxy Technician'), FForm.Canvas.TextWidth('Rendezvous'));
   ValueWidth := Max(FForm.Canvas.TextWidth('999.99 Mbps'), FForm.Canvas.TextWidth('Disconnected'));
-  LineHeight := FForm.Canvas.TextHeight('Ag');
+  TextHeight := 7*FForm.Canvas.TextHeight('Ag');
+  { Use the labels' actual multiline metrics, including the widgetset's line
+    spacing. On Cocoa seven single-line glyph heights undercount the text and
+    clip Proxy Technician. Keep the existing minimum and logical padding. }
+  QualityMonitorPanel.HandleNeeded;
+  QualityMonitorNames.GetPreferredSize(MeasuredWidth,MeasuredHeight,True);
+  TextHeight := Max(TextHeight,MeasuredHeight);
+  QualityMonitorValues.GetPreferredSize(MeasuredWidth,MeasuredHeight,True);
+  TextHeight := Max(TextHeight,MeasuredHeight);
   W := Min(DisplayWidth, LabelWidth + ValueWidth + 3*Padding);
-  H := Min(DisplayHeight, 7*LineHeight + 2*Padding);
+  H := Min(DisplayHeight, TextHeight + 2*Padding);
   TopEdge := DisplayTop + Padding;
   if FOverlayVisible then TopEdge := Max(TopEdge,FOverlayHeight + Padding);
   { Use the displayed image bounds (excluding letterboxing), and one atomic
@@ -148,9 +156,9 @@ begin
     Y:=DisplayTop+Round(FQualityPositionY*(DisplayHeight-H));
   end;
   QualityMonitorPanel.SetBounds(X,Y,W,H);
-  QualityMonitorNames.SetBounds(Padding,Padding,LabelWidth,7*LineHeight);
+  QualityMonitorNames.SetBounds(Padding,Padding,LabelWidth,TextHeight);
   QualityMonitorValues.SetBounds(LabelWidth+2*Padding,Padding,
-    Max(0,QualityMonitorPanel.Width-LabelWidth-3*Padding),7*LineHeight);
+    Max(0,QualityMonitorPanel.Width-LabelWidth-3*Padding),TextHeight);
   QualityMonitorPanel.Visible := QualityMonitorItem.Checked and not FClosingSession and (FVideoWidth > 0);
   if not QualityMonitorPanel.Visible then EndQualityDrag;
   {$IFDEF WINDOWS}
