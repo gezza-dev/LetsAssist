@@ -267,6 +267,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
           WordWrap = True
         end
         object SaveNetworkButton: TButton
+          Color = 12415775
+          Font.Color = clWhite
+          Font.Name = 'Segoe UI Semibold'
+          ParentFont = False
           AnchorSideTop.Control = NetworkFooter
           AnchorSideTop.Side = asrCenter
           AnchorSideRight.Control = NetworkFooter
@@ -323,6 +327,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
           WordWrap = True
         end
         object SaveProxyButton: TButton
+          Color = 12415775
+          Font.Color = clWhite
+          Font.Name = 'Segoe UI Semibold'
+          ParentFont = False
           AnchorSideTop.Control = ProxyFooter
           AnchorSideTop.Side = asrCenter
           AnchorSideRight.Control = ProxyFooter
@@ -727,6 +735,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 end
               end
               object SavePortButton: TButton
+                Color = 12415775
+                Font.Color = clWhite
+                Font.Name = 'Segoe UI Semibold'
+                ParentFont = False
                 AnchorSideLeft.Control = SectionConnection
                 AnchorSideTop.Control = ListeningPortField
                 AnchorSideTop.Side = asrBottom
@@ -968,6 +980,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 end
               end
               object VerifyButton: TButton
+                Color = 12415775
+                Font.Color = clWhite
+                Font.Name = 'Segoe UI Semibold'
+                ParentFont = False
                 AnchorSideLeft.Control = SectionAuthentication
                 AnchorSideTop.Control = CredentialField
                 AnchorSideTop.Side = asrBottom
@@ -1570,6 +1586,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
                   Caption = 'Enter up to five relay URLs, one per line. Leave blank to use project relays. Both computers need at least one relay in common. Custom relays replace the project list; public ntfy service remains the backup. Use wss:// for encrypted connections. Save when no session is active.'
                 end
                 object SaveRelaysButton: TButton
+                  Color = 12415775
+                  Font.Color = clWhite
+                  Font.Name = 'Segoe UI Semibold'
+                  ParentFont = False
                   AnchorSideRight.Control = SectionCustomRelays
                   AnchorSideRight.Side = asrBottom
                   AnchorSideTop.Control = RelaysHint
@@ -1682,6 +1702,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 Font.Height = -16
               end
               object OpenLogButton: TButton
+                Color = 12415775
+                Font.Color = clWhite
+                Font.Name = 'Segoe UI Semibold'
+                ParentFont = False
                 AnchorSideLeft.Control = SectionLogs
                 AnchorSideTop.Control = SectionLogsTitle
                 AnchorSideTop.Side = asrBottom
@@ -1966,6 +1990,10 @@ object LetsAssistMainForm: TLetsAssistMainForm
       end
     end
     object ConnectButton: TButton
+      Color = 12415775
+      Font.Color = clWhite
+      Font.Name = 'Segoe UI Semibold'
+      ParentFont = False
       Left = 452
       Height = 50
       Top = 290
@@ -1973,7 +2001,6 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Caption = 'Connect'
       Default = True
       Font.Height = -19
-      ParentFont = False
       TabOrder = 3
     end
   end

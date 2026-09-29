@@ -5,27 +5,28 @@ uses StdCtrls, Controls;
 procedure StyleMacConnectButton(Button:TButton);
 procedure StyleMacSettingsButtons(Root:TWinControl);
 implementation
-uses CocoaAll, CocoaButtons;
+uses CocoaAll, CocoaButtons, Graphics, GuiButtonPalette;
 type
   TConnectButtonCell=objcclass(NSButtonCell)
     procedure drawWithFrame_inView(R:NSRect;View:NSView);override;
   end;
 procedure TConnectButtonCell.drawWithFrame_inView(R:NSRect;View:NSView);
 var Path:NSBezierPath;Fill:NSColor;Attrs:NSMutableDictionary;S:NSSize;
-    Text:NSString;Inset,Radius:Double;
+    Text:NSString;Inset,Radius:Double;FillColor:TColor;
 begin
-  Radius:=R.size.height*0.15;
-  if not isEnabled then Fill:=NSColor.colorWithCalibratedRed_green_blue_alpha(0.47,0.56,0.64,1)
-  else if isHighlighted then Fill:=NSColor.colorWithCalibratedRed_green_blue_alpha(0.08,0.35,0.60,1)
-  else Fill:=NSColor.colorWithCalibratedRed_green_blue_alpha(0.12,0.45,0.74,1);
+  Radius:=R.size.height*BUTTON_CORNER_RADIUS_RATIO;
+  FillColor:=ButtonFillColor(isEnabled,isHighlighted);
+  Fill:=NSColor.colorWithCalibratedRed_green_blue_alpha(
+    Red(FillColor)/255.0,Green(FillColor)/255.0,Blue(FillColor)/255.0,1);
   Fill.setFill;
   Path:=NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius(R,Radius,Radius);
   Path.fill;
   if showsFirstResponder then begin
-    Inset:=R.size.height/16;
+    Inset:=R.size.height*BUTTON_FOCUS_INSET_RATIO;
     NSColor.whiteColor.setStroke;
     Path:=NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius(
-      NSInsetRect(R,Inset,Inset),Radius*0.65,Radius*0.65);
+      NSInsetRect(R,Inset,Inset),Radius*BUTTON_FOCUS_RADIUS_RATIO,
+      Radius*BUTTON_FOCUS_RADIUS_RATIO);
     Path.setLineWidth(1);Path.stroke;
   end;
   Attrs:=NSMutableDictionary.alloc.init;

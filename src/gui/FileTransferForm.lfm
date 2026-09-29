@@ -48,6 +48,10 @@ object FileTransferForm: TFileTransferForm
       Anchors = [akLeft, akTop, akRight, akBottom]
     end
     object CancelButton: TButton
+      Color = 12415775
+      Font.Color = clWhite
+      Font.Name = 'Segoe UI Semibold'
+      ParentFont = False
       Left = 10
       Top = 76
       Width = 160
@@ -118,6 +122,10 @@ object FileTransferForm: TFileTransferForm
     Width = 120
     BevelOuter = bvNone
     object SendButton: TButton
+      Color = 12415775
+      Font.Color = clWhite
+      Font.Name = 'Segoe UI Semibold'
+      ParentFont = False
       Left = 5
       Top = 140
       Width = 110
@@ -126,6 +134,10 @@ object FileTransferForm: TFileTransferForm
       OnClick = SendClicked
     end
     object ReceiveButton: TButton
+      Color = 12415775
+      Font.Color = clWhite
+      Font.Name = 'Segoe UI Semibold'
+      ParentFont = False
       Left = 5
       Top = 190
       Width = 110
@@ -134,6 +146,10 @@ object FileTransferForm: TFileTransferForm
       OnClick = ReceiveClicked
     end
     object RefreshButton: TButton
+      Color = 12415775
+      Font.Color = clWhite
+      Font.Name = 'Segoe UI Semibold'
+      ParentFont = False
       Left = 5
       Top = 250
       Width = 110

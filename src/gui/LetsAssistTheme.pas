@@ -36,13 +36,9 @@ type
   a light scheme for a bright office, the system's own colours on a platform
   that has them - there is one place to change and nothing to hunt for.
 
-  What this cannot reach is worth knowing. Windows draws a themed button
-  itself and ignores the colour it is given, so buttons keep the shade the
-  system paints them. Settings pages use a separate track with the page color
-  and a thumb rendered by the platform theme.
-  Setting a colour they will not honour would only produce a window that is
-  dark in some places and pale in others by accident rather than by
-  intention. }
+  Standard buttons keep their LFM components and native input behavior;
+  platform painters use the same blue/white palette. Settings scrollbars
+  retain the platform thumb over a track matching the page. }
 
 var
   { The window behind everything. }
@@ -79,7 +75,7 @@ function ApplicationThemeIsLight: Boolean;
 implementation
 
 uses
-  {$IFDEF WINDOWS}Windows, Registry,{$ENDIF} Types, SysUtils, ComCtrls,
+  {$IFDEF WINDOWS}Windows, Registry, WindowsButtonStyle,{$ENDIF} Types, SysUtils, ComCtrls,
   ExtCtrls,
   Forms;
 
@@ -189,6 +185,10 @@ begin
     (Name = 'ElevationBanner') or (Name = 'QualityMonitorPanel') then Exit;
   Chrome := (Name = 'HeaderArea') or (Name = 'HeaderPanel') or
     (Name = 'StatusPanel') or (Name = 'SettingsIconArea') or (Name = 'ViewerStatusPanel');
+  {$IFDEF WINDOWS}
+  if AControl is TButton then StyleWindowsButton(TButton(AControl))
+  else
+  {$ENDIF}
   if AControl is TEdit then
   begin TEdit(AControl).Color := THEME_FIELD; TEdit(AControl).Font.Color := THEME_TEXT; end
   else if AControl is TMemo then

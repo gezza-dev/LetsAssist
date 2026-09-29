@@ -7,7 +7,7 @@ uses Interfaces, Classes, SysUtils, Types, Forms, Controls, StdCtrls,
   WindowsNetBirdSettings, GuiLayout, GuiViewerGeometry, RemoteSessionForm, Windows,
   LetsAssistDiagnosticSettings, LetsAssistSettingsStore, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit,
   LetsAssistScreenSharingSettings,LetsAssistNostrRelays,LetsAssistSession, FileTransferChecks, LetsAssistTheme, LetsAssistProxySettings,
-  GuiInternetController, LetsAssistIdentityDial, CaptureMonitorSelectionChecks;
+  GuiInternetController, LetsAssistIdentityDial, CaptureMonitorSelectionChecks, ButtonStyleChecks;
 
 type
   TPasswordValidityFixture=class
@@ -755,6 +755,7 @@ begin
     RequireDerivedFormResource := True;
     Application.Scaled := True;
     Application.Initialize;
+    RunButtonStyleChecks;
     TestViewerSizing;
     Run;
     RunFileTransferChecks;
