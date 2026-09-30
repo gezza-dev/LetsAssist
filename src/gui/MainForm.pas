@@ -107,6 +107,7 @@ uses
   RemoteSessionForm,
   StdCtrls,
   SysUtils,
+  Types,
   WindowsMediaFoundationH264Decoder,
   WindowsMediaFoundationH264Encoder,
   WindowsMediaFoundationEncoderDiscovery,

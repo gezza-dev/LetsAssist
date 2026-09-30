@@ -38,10 +38,10 @@ begin
     Radius := Max(1, Round(D * 0.3));
     if SettingsPanel.Visible then
     begin
-      Polygon([Point(X, Y - Radius), Point(X + Radius, Y),
-        Point(X + Round(Radius * 0.65), Y), Point(X + Round(Radius * 0.65), Y + Round(Radius * 0.8)),
-        Point(X - Round(Radius * 0.65), Y + Round(Radius * 0.8)), Point(X - Round(Radius * 0.65), Y),
-        Point(X - Radius, Y)]);
+      Polygon([Types.Point(X, Y - Radius), Types.Point(X + Radius, Y),
+        Types.Point(X + Round(Radius * 0.65), Y), Types.Point(X + Round(Radius * 0.65), Y + Round(Radius * 0.8)),
+        Types.Point(X - Round(Radius * 0.65), Y + Round(Radius * 0.8)), Types.Point(X - Round(Radius * 0.65), Y),
+        Types.Point(X - Radius, Y)]);
       Brush.Color := Surface; Pen.Color := Surface;
       Rectangle(X - Round(Radius * 0.25), Y + Round(Radius * 0.2),
         X + Round(Radius * 0.25) + 1, Y + Round(Radius * 0.8) + 1);
@@ -51,7 +51,7 @@ begin
       begin
         Angle := I * Pi / 16 - Pi / 2 - 3 * Pi / 32;
         if (I mod 4 = 1) or (I mod 4 = 2) then R := D * 0.3 else R := D * 0.24;
-        Teeth[I] := Point(X + Round(Cos(Angle) * R), Y + Round(Sin(Angle) * R));
+        Teeth[I] := Types.Point(X + Round(Cos(Angle) * R), Y + Round(Sin(Angle) * R));
       end;
       Polygon(Teeth);
       Radius := Max(1, Round(D * 0.1));
