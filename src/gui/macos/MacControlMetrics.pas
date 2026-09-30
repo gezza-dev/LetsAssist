@@ -73,23 +73,28 @@ begin
   inherited dealloc;
 end;
 procedure RestoreNativeComboEditor(Combo:NSComboBox);
-var Editor:NSText;Clip:NSView;B:NSRect;
+var Editor:NSText;Clip:NSView;B,TextRect,TitleRect:NSRect;
 begin
   Editor:=Combo.currentEditor;
   if not Assigned(Editor) then Exit;
   Clip:=Editor.superview;
   if not Assigned(Clip) or not Clip.isKindOfClass(NSClipView) then Exit;
-  if Clip.frame.size.height>=Editor.frame.size.height-0.5 then Exit;
-  { Closing the native dropdown resets its clip view to the stock 18-point
-    title height, although the editor still has the full font line height.
-    Restore the editing viewport after AppKit finishes the selection. }
-  B:=Combo.convertRect_fromView(Clip.frame,Clip.superview);
-  B.size.height:=Editor.frame.size.height;
-  B.origin.y:=(Combo.bounds.size.height-B.size.height)/2;
+  { AppKit reserves an arrow inset and a stock title height for editing.
+    Match the resting text rectangle, including after dropdown selection. }
+  TextRect:=Combo.cell.drawingRectForBounds(Combo.bounds);
+  TitleRect:=Combo.cell.titleRectForBounds(Combo.bounds);
+  B:=TextRect;
+  { Keep AppKit's arrow hit area outside the editor's clip view. The text
+    container retains the full resting width for unchanged centring. }
+  B.size.width:=TitleRect.origin.x+TitleRect.size.width-B.origin.x;
   B:=Clip.superview.convertRect_fromView(B,Combo);
+  if NSEqualRects(Clip.frame,B) then Exit;
   Clip.setFrame(B);
-  B:=Editor.frame;B.origin.y:=0;Editor.setFrame(B);
-  B:=Clip.bounds;B.origin.y:=0;Clip.setBoundsOrigin(B.origin);
+  B:=Editor.frame;B.origin.y:=0;B.origin.x:=0;
+  B.size:=TextRect.size;Editor.setFrame(B);
+  NSTextView(Editor).textContainer.setContainerSize(NSMakeSize(B.size.width,
+    NSTextView(Editor).textContainer.containerSize.height));
+  Clip.setBoundsOrigin(NSMakePoint(0,0));
 end;
 procedure ClearMacEditBackground(Edit:TEdit);
 var Editor:NSText;Clip:NSView;
@@ -144,12 +149,22 @@ begin
   end;
 end;
 procedure TPlainComboCell.drawWithFrame_inView(R:NSRect;View:NSView);
-var Arrow:NSBezierPath;X,Y:Double;
+var Arrow:NSBezierPath;X,Y:Double;TextCell:NSTextFieldCell;
 begin
-  { The LFM panel supplies the only border. Keep the native editable text and
-    dropdown interior, without NSComboBoxCell's additional rounded bezel. }
+  { The LFM panel supplies the only border. A native text cell uses the font's
+    line height instead of the combo's stock title height. Its rectangle is
+    also used by the editor, so focus does not move text or its placeholder. }
   if View.isKindOfClass(NSComboBox) then RestoreNativeComboEditor(NSComboBox(View));
-  drawInteriorWithFrame_inView(R,View);
+  if not Assigned(NSComboBox(View).currentEditor) then begin
+    TextCell:=NSTextFieldCell.alloc.initTextCell(stringValue);
+    try
+      TextCell.setFont(font);TextCell.setAlignment(alignment);
+      TextCell.setPlaceholderString(placeholderString);
+      TextCell.setTextColor(textColor);TextCell.setEnabled(isEnabled);
+      TextCell.setScrollable(True);TextCell.setWraps(False);TextCell.setUsesSingleLineMode(True);
+      TextCell.drawInteriorWithFrame_inView(drawingRectForBounds(R),View);
+    finally TextCell.release;end;
+  end;
   { Only the dropdown indicator is painted here; native NSComboBox still
     owns editing, hit testing, list presentation and selection. }
   if isEnabled then NSColor.controlTextColor.setStroke else NSColor.disabledControlTextColor.setStroke;

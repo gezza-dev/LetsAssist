@@ -413,13 +413,24 @@ begin
   end;
 end;
 procedure TPopupCheck.openPopup;
-var P:NSPoint;Down,Up:NSEvent;
+var P:NSPoint;Down,Up:NSEvent;Hit,Clip:NSView;R:NSRect;
 begin
+  Combo.selectText(nil);Combo.setNeedsDisplay;Combo.display;
+  if Assigned(Combo.currentEditor) then begin
+    Clip:=Combo.currentEditor.superview;
+    R:=Combo.convertRect_fromView(Clip.frame,Clip.superview);
+    if R.origin.x+R.size.width>Combo.bounds.size.width-10 then begin
+      WriteLn('FAIL Native editor viewport covers the dropdown arrow');Flush(Output);Halt(1);end;
+  end;
+  P:=Combo.convertPoint_toView(NSMakePoint(Combo.bounds.size.width-10,Combo.bounds.size.height/2),NSView(Combo.window.contentView).superview);
+  Hit:=NSView(Combo.window.contentView).hitTest(P);
+  if Hit.isKindOfClass(NSTextView) then begin
+    WriteLn('FAIL Native text editor intercepts the dropdown arrow');Flush(Output);Halt(1);end;
   P:=Combo.convertPoint_toView(NSMakePoint(Combo.bounds.size.width-10,Combo.bounds.size.height/2),nil);
   Down:=NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(NSLeftMouseDown,P,0,0,Combo.window.windowNumber,nil,1,1,1);
   Up:=NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(NSLeftMouseUp,P,0,0,Combo.window.windowNumber,nil,2,1,0);
   NSApp.postEvent_atStart(Up,True);
-  Combo.mouseDown(Down);
+  Combo.window.sendEvent(Down);
 end;
 procedure TPopupCheck.tick(Timer:NSTimer);
 var I:Integer;W:NSWindow;Table:NSTableView;Scroll:NSScrollView;
@@ -491,6 +502,84 @@ begin
   NSRunLoop.currentRunLoop.addTimer_forMode(Timer,NSModalPanelRunLoopMode);
   Application.Run;
 end;
+function ComboGlyphBounds(Combo:NSComboBox):NSRect;
+var Image:NSBitmapImageRep;X,Y,L,T,R,B:Integer;Scale:Double;
+begin
+  Combo.setNeedsDisplay;Combo.display;
+  Image:=Combo.bitmapImageRepForCachingDisplayInRect(Combo.bounds);
+  Combo.cacheDisplayInRect_toBitmapImageRep(Combo.bounds,Image);
+  Scale:=Image.pixelsWide/Combo.bounds.size.width;
+  L:=Image.pixelsWide;T:=Image.pixelsHigh;R:=-1;B:=-1;
+  { The control's background is transparent. Ignore its dropdown arrow. }
+  for Y:=0 to Image.pixelsHigh-1 do
+    for X:=0 to Round(Image.pixelsWide-24*Scale)-1 do
+      if Image.colorAtX_y(X,Y).alphaComponent>0.05 then begin
+        if X<L then L:=X;if X>R then R:=X;
+        if Y<T then T:=Y;if Y>B then B:=Y;
+      end;
+  Check(R>=L,'Remote ID text must be visible');
+  Result:=NSMakeRect(L/Scale,T/Scale,(R-L+1)/Scale,(B-T+1)/Scale);
+end;
+procedure CheckRemoteTextPosition(F:TTestForm);
+const Values:array[0..3]of string=('','123456789012','555 666 777 888','192.0.2.10:45820');
+var Combo:NSComboBox;Rest,Focused:NSRect;Theme,Dpi,I,Pass:Integer;LongAddress:string;
+begin
+  Combo:=NSComboBox(F.RemoteCombo.Handle);
+  NSApp.activateIgnoringOtherApps(True);Combo.window.makeKeyAndOrderFront(nil);
+  F.RemoteCombo.TextHint:='Remote ID or address';
+  for Dpi:=0 to 1 do begin
+    if Dpi=1 then F.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,F.Width,F.Width*2);
+    for Theme:=0 to 1 do begin
+      Combo.window.makeFirstResponder(nil);
+      SetMacApplicationAppearance(Theme);SetApplicationTheme(Theme);ApplyTheme(F);
+      F.GuiResized(nil);ApplyMacTextFocusStyle(F);Application.ProcessMessages;
+      for I:=Low(Values) to High(Values) do begin
+        Combo.window.makeFirstResponder(nil);Application.ProcessMessages;
+        F.RemoteCombo.Items.Clear;F.RemoteCombo.Text:=Values[I];
+        if I=2 then begin F.RemoteCombo.Items.Add(Values[I]);Combo.selectItemAtIndex(0);end;
+        Rest:=ComboGlyphBounds(Combo);
+        for Pass:=0 to 2 do begin
+          F.RemoteCombo.SetFocus;Combo.selectText(nil);
+          Check(Assigned(Combo.currentEditor),'Remote ID must keep native editing');
+          Combo.currentEditor.setSelectedRange(NSMakeRange(Combo.currentEditor.string_.length,0));
+          NSTextView(Combo.currentEditor).setInsertionPointColor(NSColor.clearColor);
+          Application.ProcessMessages;
+          NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.05));
+          Focused:=ComboGlyphBounds(Combo);
+          Check((Abs(Rest.origin.x-Focused.origin.x)<=1) and
+            (Abs(Rest.origin.y-Focused.origin.y)<=1) and
+            (Abs(Rest.size.width-Focused.size.width)<=1) and
+            (Abs(Rest.size.height-Focused.size.height)<=1),
+            Format('Remote ID glyphs moved on focus: DPI %d theme %d text %d pass %d; %.2f,%.2f vs %.2f,%.2f',
+              [Dpi,Theme,I,Pass,Rest.origin.x,Rest.origin.y,Focused.origin.x,Focused.origin.y]));
+          Combo.window.makeFirstResponder(nil);Application.ProcessMessages;
+          Check(F.RemoteCombo.Text=Values[I],'Focus transition changed Remote ID');
+          Focused:=ComboGlyphBounds(Combo);
+          Check((Abs(Rest.origin.x-Focused.origin.x)<=1) and
+            (Abs(Rest.origin.y-Focused.origin.y)<=1),'Remote ID shifted after blur');
+        end;
+      end;
+      Combo.window.makeFirstResponder(nil);F.RemoteCombo.Text:='';
+      F.RemoteCombo.SetFocus;Combo.selectText(nil);
+      NSTextView(Combo.currentEditor).insertText(NSSTR('123456789012'));
+      Combo.window.makeFirstResponder(nil);Application.ProcessMessages;
+      Check(F.RemoteCombo.Text='123456789012','Typing into the native editor must remain functional');
+      F.RemoteCombo.Text:='';F.RemoteCombo.SetFocus;Combo.selectText(nil);
+      LongAddress:=StringOfChar('a',100)+'.example.net:45820';
+      NSTextView(Combo.currentEditor).insertText(NSSTR(LongAddress));
+      Combo.setNeedsDisplay;Combo.display;Application.ProcessMessages;
+      Check(Combo.currentEditor.string_.isEqualToString(NSSTR(LongAddress)),
+        'An address wider than the field must remain editable');
+      Combo.window.makeFirstResponder(nil);Application.ProcessMessages;
+      Check(F.RemoteCombo.Text=LongAddress,'Layout must not truncate a long address value');
+    end;
+  end;
+  F.AutoAdjustLayout(lapAutoAdjustForDPI,192,96,F.Width,F.Width div 2);
+  Combo.window.makeFirstResponder(nil);F.RemoteCombo.Items.Clear;F.RemoteCombo.Text:='';
+  F.GuiResized(nil);ApplyMacTextFocusStyle(F);
+  WriteLn('PASS Remote ID: rendered hint, typed ID, history and address keep glyph positions on focus/blur; light/dark, 96/192 DPI and repeated native edits');
+end;
+
 var F:TTestForm; Native:NSTextField; Editor:NSText; Combo:NSComboBox; R:NSRect; I,TitleFontHeight:Integer; Bitmap:TBitmap; Png:TPortableNetworkGraphic;
 begin
   try
@@ -500,11 +589,13 @@ begin
     try
       F.ElevationBanner.Visible:=False;F.HeaderArea.Height:=F.HeaderPanel.Height;
       F.Show; Application.ProcessMessages;
+      if ParamStr(1)='--combo-focus' then begin CheckRemoteTextPosition(F);Halt(0);end;
       if ParamStr(1)='--settings-scroll' then begin
         CheckSettingsScrolling(F);
         F.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,F.Width,F.Width*2);
         F.GuiResized(nil);CheckSettingsScrolling(F);Halt(0);
       end;
+      CheckRemoteTextPosition(F);
       Check(not F.GrayscaleFontsCheck.Visible and not F.GrayscaleFontsLabel.Visible and
         not F.GrayscaleFontsNote.Visible,'Windows font smoothing setting must be hidden on Mac');
       F.RemoteCombo.Items.Add('111 222 333 444');
