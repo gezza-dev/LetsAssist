@@ -30,7 +30,7 @@ begin
   { AppKit coordinates are logical points, including on Retina displays.
     Insetting half the stroke keeps the full one-point line inside the field. }
   Path:=NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius(
-    NSInsetRect(bounds,0.5,0.5),3,3);
+    NSInsetRect(bounds,0.5,0.5),FIELD_CORNER_RADIUS,FIELD_CORNER_RADIUS);
   if RestingBorder then begin
     { Only cover the pixels outside the rounded field, never its editor.
       The underlying LFM panel retains the shared field background. }

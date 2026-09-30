@@ -7,6 +7,9 @@ interface
 uses
   Graphics, Classes, StdCtrls, Controls;
 
+const
+  FIELD_CORNER_RADIUS = 3;
+
 type
   TThemeComboBox = class(TComboBox)
   private
@@ -75,7 +78,8 @@ function ApplicationThemeIsLight: Boolean;
 implementation
 
 uses
-  {$IFDEF WINDOWS}Windows, Registry, WindowsButtonStyle,{$ENDIF} Types, SysUtils, ComCtrls,
+  {$IFDEF WINDOWS}Windows, Registry, WindowsButtonStyle, WindowsComboStyle,
+  WindowsTextHintStyle, WindowsFieldStyle,{$ENDIF} Types, SysUtils, ComCtrls,
   ExtCtrls,
   Forms;
 
@@ -190,7 +194,10 @@ begin
   else
   {$ENDIF}
   if AControl is TEdit then
-  begin TEdit(AControl).Color := THEME_FIELD; TEdit(AControl).Font.Color := THEME_TEXT; end
+  begin
+    TEdit(AControl).Color := THEME_FIELD; TEdit(AControl).Font.Color := THEME_TEXT;
+    {$IFDEF WINDOWS}StyleWindowsTextHint(TEdit(AControl),not LightTheme,THEME_MUTED);{$ENDIF}
+  end
   else if AControl is TMemo then
   begin TMemo(AControl).Color := THEME_FIELD; TMemo(AControl).Font.Color := THEME_TEXT; end
   else if AControl is TListBox then
@@ -198,6 +205,8 @@ begin
   else if AControl is TComboBox then
   begin
     TComboBox(AControl).Color := THEME_FIELD; TComboBox(AControl).Font.Color := THEME_TEXT;
+    {$IFDEF WINDOWS}StyleWindowsCombo(TComboBox(AControl), not LightTheme);{$ENDIF}
+    {$IFDEF WINDOWS}StyleWindowsTextHint(TComboBox(AControl),not LightTheme,THEME_MUTED);{$ENDIF}
   end
   else if AControl is TTreeView then
   begin
@@ -234,6 +243,10 @@ begin
   begin TCustomForm(AControl).Color := THEME_WINDOW; TCustomForm(AControl).Font.Color := THEME_TEXT; end;
   if AControl is TWinControl then
   begin
+    {$IFDEF WINDOWS}
+    if (AControl is TEdit) or (AControl is TMemo) or (AControl is TComboBox) then
+      StyleWindowsField(TWinControl(AControl));
+    {$ENDIF}
     Container := TWinControl(AControl);
     for I := 0 to Container.ControlCount - 1 do ApplyTheme(Container.Controls[I]);
   end;

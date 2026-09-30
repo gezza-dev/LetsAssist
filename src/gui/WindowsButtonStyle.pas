@@ -1,10 +1,11 @@
 unit WindowsButtonStyle;
 {$mode objfpc}{$H+}
 interface
-uses StdCtrls;
+uses StdCtrls, Windows;
 procedure StyleWindowsButton(Button: TButton);
+procedure RoundedPath(DC: HDC; Left,Top,Right,Bottom,Radius: Double);
 implementation
-uses Classes, Controls, Graphics, Types, Math, Windows, CommCtrl,
+uses Classes, Controls, Graphics, Types, Math, CommCtrl,
   LMessages, GuiButtonPalette;
 type
   { Keep standard TButtons in the LFM and their native input/accessibility.

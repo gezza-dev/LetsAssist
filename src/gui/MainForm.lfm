@@ -456,6 +456,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 Caption = 'Screen to share'
               end
               object ComboMonitor: TComboBox
+                ParentColor = False
                 AnchorSideLeft.Control = SectionDisplay
                 AnchorSideTop.Control = MonitorLabel
                 AnchorSideTop.Side = asrBottom
@@ -711,6 +712,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 Color = 3353897
                 TabOrder = 0
                 BevelOuter = bvLowered
+                BevelColor = 3353897
                 ParentBackground = False
                 ParentColor = False
                 object ListeningPortEdit: TEdit
@@ -957,6 +959,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 Color = 3353897
                 TabOrder = 2
                 BevelOuter = bvLowered
+                BevelColor = 3353897
                 ParentBackground = False
                 ParentColor = False
                 object CredentialEdit: TEdit
@@ -1066,6 +1069,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 Color = 3353897
                 TabOrder = 3
                 BevelOuter = bvLowered
+                BevelColor = 3353897
                 ParentBackground = False
                 ParentColor = False
                 object ManagementEdit: TEdit
@@ -1239,6 +1243,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                   Caption = 'Proxy type'
                 end
                 object ProxyType: TComboBox
+                  ParentColor = False
                   AnchorSideLeft.Control = SectionProxyServer
                   AnchorSideTop.Control = ProxyTypeLabel
                   AnchorSideTop.Side = asrBottom
@@ -1282,6 +1287,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                   Height = 40
                   Width = 510
                   BevelOuter = bvLowered
+                  BevelColor = 3353897
                   object ProxyHost: TEdit
                     AnchorSideLeft.Control = ProxyHostField
                     AnchorSideTop.Control = ProxyHostField
@@ -1299,6 +1305,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                     Height = 24
                     Width = 480
                     TextHint = 'proxy.example.com or 192.168.178.3'
+                    ParentColor = False
                   end
                 end
                 object ProxyPortLabel: TLabel
@@ -1321,6 +1328,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                   Height = 40
                   Width = 150
                   BevelOuter = bvLowered
+                  BevelColor = 3353897
                   object ProxyPort: TEdit
                     AnchorSideLeft.Control = ProxyPortField
                     AnchorSideTop.Control = ProxyPortField
@@ -1338,6 +1346,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                     Height = 24
                     Width = 140
                     TextHint = '80'
+                    ParentColor = False
                   end
                 end
                 object ProxyUserLabel: TLabel
@@ -1364,6 +1373,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                   Height = 40
                   Width = 510
                   BevelOuter = bvLowered
+                  BevelColor = 3353897
                   object ProxyUser: TEdit
                     AnchorSideLeft.Control = ProxyUserField
                     AnchorSideTop.Control = ProxyUserField
@@ -1407,6 +1417,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                   Height = 40
                   Width = 510
                   BevelOuter = bvLowered
+                  BevelColor = 3353897
                   object ProxyPassword: TEdit
                     AnchorSideLeft.Control = ProxyPasswordField
                     AnchorSideTop.Control = ProxyPasswordField
@@ -1857,6 +1868,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Top = 190
       Width = 372
       BevelOuter = bvLowered
+      BevelColor = 3353897
       ClientHeight = 50
       ClientWidth = 372
       Color = 3353897
@@ -1906,6 +1918,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Top = 290
       Width = 372
       BevelOuter = bvLowered
+      BevelColor = 3353897
       ClientHeight = 50
       ClientWidth = 372
       Color = 3353897
@@ -1972,6 +1985,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       ParentColor = False
       TabOrder = 2
       object RemoteCombo: TComboBox
+        ParentColor = False
         Left = 0
         Height = 40
         Top = 0
