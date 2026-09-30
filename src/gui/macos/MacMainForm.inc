@@ -232,7 +232,7 @@ type
     FTokenCheck:TMacTokenCheck;
     FSettingsIconHovered,FGuiUpdating:Boolean;
     FRendezvousLedPainter,FLanPeerLedPainter:TSmoothStatusLed;
-    FRendezvousHint,FLanPeerHint:TMacGraphicControlHint;
+    FRendezvousHint,FLanPeerHint,FSettingsHint:TMacGraphicControlHint;
     FSessionShellStatus:string;
     FShellStatusHoldTick:QWord;
     FThemeMode:Integer;
@@ -456,12 +456,12 @@ begin
   LocalIdEdit.Top:=(IdField.ClientHeight-LocalIdEdit.Height) div 2;
   LocalPasswordEdit.Top:=(LocalPasswordField.ClientHeight-LocalPasswordEdit.Height) div 2;
   ClearMacEditBackground(LocalIdEdit);ClearMacEditBackground(LocalPasswordEdit);
+  if Assigned(FSettingsHint) then FSettingsHint.Refresh;
   finally FGuiUpdating:=False;end;
 end;
 procedure TLetsAssistMainForm.ShowPermissions(Sender:TObject);
 begin
   HomePanel.Visible:=False;FSettings.ShowPage(spPermissions);
-  SettingsButton.Hint:=StrBackButton;
   if Assigned(FPermissions) then FPermissions.Refresh;
   ApplyMacTextFocusStyle(Self);
 end;
@@ -469,10 +469,8 @@ procedure TLetsAssistMainForm.SettingsButtonClick(Sender:TObject);
 begin
   if FSettings.Visible then begin
     FSettings.Visible:=False;HomePanel.Visible:=True;HomePanel.BringToFront;
-    SettingsButton.Hint:=StrSettingsButton;
   end else begin
     HomePanel.Visible:=False;FSettings.ShowPage(spGeneral);
-    SettingsButton.Hint:='Back to connection';
     ApplyMacTextFocusStyle(Self);
   end;
 end;
@@ -481,7 +479,8 @@ begin Result:=nil;if Assigned(PasswordEntry) then Result:=PasswordEntry.Prompt;e
 procedure TLetsAssistMainForm.ShowPasswordEntry;
 begin
   if FClosingRequested then Exit;
-  SettingsPanel.Visible:=False;HomePanel.Visible:=True;SettingsButton.Hint:=StrSettingsButton;
+  if Assigned(FSettings) then FSettings.Visible:=False else SettingsPanel.Visible:=False;
+  HomePanel.Visible:=True;SettingsButton.Hint:=StrSettingsButton;
   ConnectButton.Default:=False;PasswordEntry.Request;
 end;
 procedure TLetsAssistMainForm.PasswordPromptClosed(Sender:TObject;var ACloseAction:TCloseAction);
@@ -523,6 +522,7 @@ begin
   FLanPeerLedPainter:=TSmoothStatusLed.CreateBound(Self,LanPeerLed);
   FRendezvousHint:=TMacGraphicControlHint.CreateBound(Self,RendezvousLed);
   FLanPeerHint:=TMacGraphicControlHint.CreateBound(Self,LanPeerLed);
+  FSettingsHint:=TMacGraphicControlHint.CreateBound(Self,SettingsButton);
   UpdateConnectionLeds;
   FSettings:=TLetsAssistSettingsPanel.CreateBound(Self,SettingsPanel);
   FSettings.OnShowDiagnostics:=@OpenLogClicked;
@@ -681,7 +681,7 @@ procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
   TimerUi.Enabled := False;
   FreeAndNil(FPermissions);
-  FreeAndNil(FRendezvousHint);FreeAndNil(FLanPeerHint);
+  FreeAndNil(FRendezvousHint);FreeAndNil(FLanPeerHint);FreeAndNil(FSettingsHint);
   Application.RemoveAsyncCalls(Self);
   ClosePasswordPrompt;
   FreeAndNil(FTokenCheck);

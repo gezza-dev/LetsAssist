@@ -11,7 +11,8 @@ begin
 end;
 
 procedure TLetsAssistMainForm.SettingsIconPaint(Sender: TObject);
-var D, X, Y, Radius, I: Integer;
+var D, X, Y, Radius, I: Integer; R, Angle: Double; Surface: TColor;
+  Teeth: array[0..31] of TPoint;
 begin
   { Paint after the native speed-button renderer so neither its hover nor
     pressed state can replace the circular dark surface with a light square. }
@@ -19,6 +20,7 @@ begin
   begin
     Brush.Style := bsSolid;
     Pen.Style := psSolid;
+    Pen.Width := 1;
     Brush.Color := SettingsIconArea.Color;
     FillRect(SettingsButton.ClientRect);
     D := Min(SettingsButton.Width, SettingsButton.Height) - 2;
@@ -28,13 +30,32 @@ begin
     if FSettingsIconHovered or SettingsPanel.Visible then Brush.Color := TColor($48423E);
     Pen.Color := SettingsIconBackground.Pen.Color;
     Ellipse(X, Y, X + D, Y + D);
-    Radius := Max(1, Round(D / 22));
+    Surface := Brush.Color;
     Brush.Color := $DCD8D4;
     Pen.Color := $DCD8D4;
     X := SettingsButton.Width div 2;
-    for I := -1 to 1 do
+    Y := SettingsButton.Height div 2;
+    Radius := Max(1, Round(D * 0.3));
+    if SettingsPanel.Visible then
     begin
-      Y := SettingsButton.Height div 2 + I * (D div 5);
+      Polygon([Point(X, Y - Radius), Point(X + Radius, Y),
+        Point(X + Round(Radius * 0.65), Y), Point(X + Round(Radius * 0.65), Y + Round(Radius * 0.8)),
+        Point(X - Round(Radius * 0.65), Y + Round(Radius * 0.8)), Point(X - Round(Radius * 0.65), Y),
+        Point(X - Radius, Y)]);
+      Brush.Color := Surface; Pen.Color := Surface;
+      Rectangle(X - Round(Radius * 0.25), Y + Round(Radius * 0.2),
+        X + Round(Radius * 0.25) + 1, Y + Round(Radius * 0.8) + 1);
+    end else
+    begin
+      for I := Low(Teeth) to High(Teeth) do
+      begin
+        Angle := I * Pi / 16 - Pi / 2 - 3 * Pi / 32;
+        if (I mod 4 = 1) or (I mod 4 = 2) then R := D * 0.3 else R := D * 0.24;
+        Teeth[I] := Point(X + Round(Cos(Angle) * R), Y + Round(Sin(Angle) * R));
+      end;
+      Polygon(Teeth);
+      Radius := Max(1, Round(D * 0.1));
+      Brush.Color := Surface; Pen.Color := Surface;
       Ellipse(X - Radius, Y - Radius, X + Radius + 1, Y + Radius + 1);
     end;
   end;

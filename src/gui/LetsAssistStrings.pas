@@ -65,6 +65,7 @@ resourcestring
 
   { The window and its two pages. }
   StrSettingsButton = 'Settings';
+  StrMainPageButton = 'Main page';
   StrBackButton = 'Back';
   StrSettingsHint = 'Connection settings, screen sharing, and diagnostics';
   StrRendezvousReady = 'Rendezvous: reachable';

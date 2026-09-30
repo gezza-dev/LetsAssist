@@ -3812,7 +3812,6 @@ begin
     { General first: it is where the choices a person makes actually are, and
       the credentials are a thing done once. }
     FSettings.ShowPage(spGeneral);
-    FSettingsButton.Hint := 'Back to connection';
     FSettingsButton.Invalidate;
   end;
 end;
@@ -3822,7 +3821,6 @@ begin
   FSettings.Visible := False;
   FHomePanel.Visible := True;
   FHomePanel.BringToFront;
-  FSettingsButton.Hint := 'Settings';
   FSettingsButton.Invalidate;
 end;
 

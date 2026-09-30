@@ -1,7 +1,7 @@
 program MacPermissionsTests;
 {$mode objfpc}{$H+}{$modeswitch objectivec1}
 uses cthreads, Interfaces, Forms, Controls, Classes, SysUtils, ExtCtrls, StdCtrls,
-  Graphics, Types, Math, LCLType, CocoaAll, MacMainForm, MacScreenCapture, MacPermissionsPanel, SettingsPanel,
+  Graphics, Types, Math, LCLType, CocoaAll, MacGraphicControlHint, MacMainForm, MacScreenCapture, MacPermissionsPanel, SettingsPanel,
   LetsAssistSettingsStore, LetsAssistStrings, LetsAssistTheme, MacAppearance, MacControlMetrics;
 type
   TTestForm=class(TLetsAssistMacForm)
@@ -33,6 +33,33 @@ begin
  Form.SettingsMenuDrawItem(Control,Index,ARect,State);
  Check(Form.SettingsMenu.Canvas.Font.Color=Form.SettingsMenu.Font.Color,'Settings text must retain its base colour');
  Check((fsBold in Form.SettingsMenu.Canvas.Font.Style)=(odSelected in State),'Only selected Settings text must be bold');
+end;
+procedure CheckHeaderIcon(Form:TTestForm;Shot:TBitmap;HomeIcon:Boolean;Hint:TMacGraphicControlHint);
+var Origin:TPoint;X,Y,D:Integer;Pixel:TColor;Expected:string;NativeText:NSString;
+ function InkDistance(C:TColor):Integer;
+ begin Result:=Abs(Red(C)-$D4)+Abs(Green(C)-$D8)+Abs(Blue(C)-$DC);end;
+begin
+ Origin:=Form.SettingsButton.ClientToParent(Point(0,0),Form);
+ X:=Origin.X+Form.SettingsButton.Width div 2;Y:=Origin.Y+Form.SettingsButton.Height div 2;
+ D:=Min(Form.SettingsButton.Width,Form.SettingsButton.Height)-2;
+ Pixel:=ColorToRGB(Shot.Canvas.Pixels[X,Y]);
+ if HomeIcon then begin
+  Check(InkDistance(Pixel)<=30,'Settings must display the home icon');
+  Expected:=StrMainPageButton;
+ end
+ else begin
+  Check(InkDistance(Pixel)>100,'Main page must display the gear centre hole');
+  Check(InkDistance(ColorToRGB(Shot.Canvas.Pixels[X+Round(D*0.19),Y]))<=30,'Gear body is missing');
+  Expected:=StrSettingsButton;
+ end;
+ Check(Form.SettingsButton.AccessibleName=Expected,'Header icon accessibility name');
+ Check(Form.SettingsButton.Hint=Expected,'Header icon tooltip must follow page');
+ Hint.Refresh;
+ Check(Assigned(Hint.NativeView),'Header icon native tooltip area missing');
+ NativeText:=Hint.NativeOwner.view_stringForToolTip_point_userData(
+  Hint.NativeView,Hint.NativeTag,NSMakePoint(0,0),nil);
+ Check(Assigned(NativeText) and (StrPas(NativeText.UTF8String)=Expected),'Cocoa tooltip must read current page text');
+ Check(Form.SettingsButton.Caption='','Old vertical dots caption remains');
 end;
 procedure CheckLayout(Parent:TWinControl);
 var I:Integer;C:TControl;
@@ -79,7 +106,7 @@ begin
   finally Shot.Free;end;
  end;
 end;
-var F:TPermissionFixture;Binding:TMacPermissionsPanel;Dir:string;G:TGUID;
+var F:TPermissionFixture;Binding:TMacPermissionsPanel;HeaderHint:TMacGraphicControlHint;Dir:string;G:TGUID;
   I,Theme,Scale:Integer;P:TMacPermission;Buttons:array[TMacPermission] of TButton;
   Before:TControl;Opens:Integer;Image:TBitmap;
 begin
@@ -87,12 +114,13 @@ begin
   Application.Initialize;NSApp.finishLaunching;
   CreateGUID(G);Dir:=GetTempDir+'LetsAssistPermissions-'+GUIDToString(G);ForceDirectories(Dir);
   SettingsDirectoryTestOverride:=Dir;EnableUnifiedSettings(Dir);
-  F:=TPermissionFixture.Create;Binding:=nil;
+  F:=TPermissionFixture.Create;Binding:=nil;HeaderHint:=nil;
   try
    F.Form:=TTestForm.Create(nil);F.Settings:=TLetsAssistSettingsPanel.CreateBound(F.Form,F.Form.SettingsPanel);
    F.Form.SettingsMenu.OnDrawItem:=@F.DrawMenu;
    F.Form.ElevationBanner.Visible:=False;F.Form.HeaderArea.Height:=F.Form.HeaderPanel.Height;
    F.Form.Show;Application.ProcessMessages;
+   HeaderHint:=TMacGraphicControlHint.CreateBound(F.Form,F.Form.SettingsButton);
    Binding:=TMacPermissionsPanel.CreateBound(F.Form,@F.Read,@F.Open,@F.ShowPage);
    Check(F.Reads=1,'Initial permissions must be checked');Check(F.Opens=0,'Startup requested permissions');
    Check((F.Form.SettingsMenu.Items.Count=6) and
@@ -146,7 +174,8 @@ begin
      Check((F.Form.ReceivePermissionsTitle.Top<F.Form.ReceivePermissionsMessage.Top) and
       (F.Form.ReceivePermissionsMessage.Top<F.Form.ShowPermissionsButton.Top),'Home warning order');
      Image:=F.Form.GetFormImage;
-     try Image.SaveToFile('artifacts/macos-arm64/permissions-home-'+IntToStr(Scale)+'-'+IntToStr(Theme)+'.bmp');
+     try CheckHeaderIcon(F.Form,Image,False,HeaderHint);
+      Image.SaveToFile('artifacts/macos-arm64/permissions-home-'+IntToStr(Scale)+'-'+IntToStr(Theme)+'.bmp');
      finally Image.Free;end;
      F.Form.HomePanel.Visible:=False;F.Settings.ShowPage(spPermissions);
      Application.Idle(False);Application.ProcessMessages;
@@ -157,13 +186,14 @@ begin
       Check((Buttons[P].Height=34*Scale) and (Buttons[P].Width=176*Scale),'Permission button logical DPI bounds');
      end;
      Image:=F.Form.GetFormImage;
-     try Image.SaveToFile('artifacts/macos-arm64/permissions-'+IntToStr(Scale)+'-'+IntToStr(Theme)+'.bmp');
+     try CheckHeaderIcon(F.Form,Image,True,HeaderHint);
+      Image.SaveToFile('artifacts/macos-arm64/permissions-'+IntToStr(Scale)+'-'+IntToStr(Theme)+'.bmp');
      finally Image.Free;end;
     end;
    end;
    Check(F.Form.ProjectRelaysMemo.ReadOnly,'Unrelated relay controls changed');
    WriteLn('PASS Permissions: all 8 grant combinations, unknown/error, grant/revocation refresh, no startup prompts, Get help navigation, 3 button routes, themes and 96/192 DPI layout');
-  finally Binding.Free;F.Settings.Free;F.Form.Free;F.Free;end;
+  finally HeaderHint.Free;Binding.Free;F.Settings.Free;F.Form.Free;F.Free;end;
   DeleteFile(Dir+'/settings.json');RemoveDir(Dir);
  except on E:Exception do begin WriteLn(StdErr,E.Message);Halt(1);end;end;
 end.

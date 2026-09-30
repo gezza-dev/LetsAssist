@@ -64,7 +64,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
         end
         object SettingsButton: TSpeedButton
           Align = alClient
-          Caption = '⋮'
+          Caption = ''
           OnPaint = SettingsIconPaint
           OnMouseEnter = SettingsIconEnter
           OnMouseLeave = SettingsIconLeave

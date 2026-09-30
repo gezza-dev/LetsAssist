@@ -416,7 +416,17 @@ begin
  finally L.Free;end;
 end;
 procedure TLetsAssistSettingsPanel.SetVisible(AValue: Boolean);
-begin FView.Visible := AValue;if not AValue then FProxyPageActive:=False; end;
+var Icon:TComponent;
+begin
+ FView.Visible := AValue;if not AValue then FProxyPageActive:=False;
+ Icon:=Owner.FindComponent('SettingsButton');
+ if Icon is TControl then begin
+  if AValue then TControl(Icon).Hint:=StrMainPageButton
+  else TControl(Icon).Hint:=StrSettingsButton;
+  TControl(Icon).AccessibleName:=TControl(Icon).Hint;
+  TControl(Icon).Invalidate;
+ end;
+end;
 procedure TLetsAssistSettingsPanel.BringToFront;
 begin FView.BringToFront; end;
 procedure TLetsAssistSettingsPanel.MenuChanged(ASender: TObject; AUser: Boolean);
