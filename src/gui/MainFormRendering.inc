@@ -50,7 +50,7 @@ begin
     Font.Assign(SettingsMenu.Font);
     if odSelected in State then
     begin
-      Font.Color := FIELD_FOCUS_COLOR;
+      Font.Style := Font.Style + [fsBold];
       Stroke := Max(1, Round(PixelsPerInch / 96));
       Radius := Max(1, Round(FIELD_CORNER_RADIUS * PixelsPerInch / 96));
       Border := ARect;

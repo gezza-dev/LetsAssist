@@ -1,7 +1,7 @@
 program MacPermissionsTests;
 {$mode objfpc}{$H+}{$modeswitch objectivec1}
 uses cthreads, Interfaces, Forms, Controls, Classes, SysUtils, ExtCtrls, StdCtrls,
-  Graphics, Types, Math, CocoaAll, MacMainForm, MacScreenCapture, MacPermissionsPanel, SettingsPanel,
+  Graphics, Types, Math, LCLType, CocoaAll, MacMainForm, MacScreenCapture, MacPermissionsPanel, SettingsPanel,
   LetsAssistSettingsStore, LetsAssistStrings, LetsAssistTheme, MacAppearance, MacControlMetrics;
 type
   TTestForm=class(TLetsAssistMacForm)
@@ -17,6 +17,7 @@ type
     function Read:TMacPermissionsSnapshot;
     function Open(P:TMacPermission):Boolean;
     procedure ShowPage(Sender:TObject);
+    procedure DrawMenu(Control:TWinControl;Index:Integer;ARect:TRect;State:TOwnerDrawState);
   end;
 procedure TTestForm.DoCreate;begin end;
 function TPermissionFixture.Read:TMacPermissionsSnapshot;
@@ -27,6 +28,12 @@ procedure TPermissionFixture.ShowPage(Sender:TObject);
 begin Form.HomePanel.Visible:=False;Settings.ShowPage(spPermissions);end;
 procedure Check(B:Boolean;const S:string);
 begin if not B then raise Exception.Create(S);end;
+procedure TPermissionFixture.DrawMenu(Control:TWinControl;Index:Integer;ARect:TRect;State:TOwnerDrawState);
+begin
+ Form.SettingsMenuDrawItem(Control,Index,ARect,State);
+ Check(Form.SettingsMenu.Canvas.Font.Color=Form.SettingsMenu.Font.Color,'Settings text must retain its base colour');
+ Check((fsBold in Form.SettingsMenu.Canvas.Font.Style)=(odSelected in State),'Only selected Settings text must be bold');
+end;
 procedure CheckLayout(Parent:TWinControl);
 var I:Integer;C:TControl;
 begin
@@ -67,8 +74,8 @@ begin
    Closest:=MaxInt;
    for SY:=Origin.Y+R.Top+10*Scale to Origin.Y+R.Bottom-10*Scale do
     for SX:=Origin.X+20*Scale to Origin.X+R.Right-10*Scale do
-     Closest:=Min(Closest,Distance(ColorToRGB(Shot.Canvas.Pixels[SX,SY]),Pixel));
-   Check(Closest<=30,'Selected Settings text must match outline');
+     Closest:=Min(Closest,Distance(ColorToRGB(Shot.Canvas.Pixels[SX,SY]),ColorToRGB(Form.SettingsMenu.Font.Color)));
+   Check(Closest<=30,'Selected Settings text must retain its base colour');
   finally Shot.Free;end;
  end;
 end;
@@ -83,6 +90,7 @@ begin
   F:=TPermissionFixture.Create;Binding:=nil;
   try
    F.Form:=TTestForm.Create(nil);F.Settings:=TLetsAssistSettingsPanel.CreateBound(F.Form,F.Form.SettingsPanel);
+   F.Form.SettingsMenu.OnDrawItem:=@F.DrawMenu;
    F.Form.ElevationBanner.Visible:=False;F.Form.HeaderArea.Height:=F.Form.HeaderPanel.Height;
    F.Form.Show;Application.ProcessMessages;
    Binding:=TMacPermissionsPanel.CreateBound(F.Form,@F.Read,@F.Open,@F.ShowPage);
