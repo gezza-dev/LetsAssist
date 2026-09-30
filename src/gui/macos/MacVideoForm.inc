@@ -72,7 +72,8 @@ type
     FLastPointerTick: QWord;
     procedure PositionQualityMonitor;
     procedure FitInitialWindow(VideoWidth,VideoHeight:Integer);
-    procedure ExitFullScreen;
+    procedure ExitFullScreen(ResumeInput:Boolean=False);
+    function CaptureVideoInput:Boolean;
     procedure ActivateInitialInput;
     procedure ReleaseRemoteInput;
     procedure UpdateStatus;
@@ -92,7 +93,7 @@ type
     property OnDisconnect: TNotifyEvent read FOnDisconnect write FOnDisconnect;
   end;
 implementation
-uses MacVideoPresentation,GraphType, IntfGraphics, Math, CocoaAll, GuiViewerGeometry, GuiLayout, GuiRemoteToolbar;
+uses MacVideoPresentation,GraphType, IntfGraphics, Math, CocoaAll, CocoaPrivate, GuiViewerGeometry, GuiLayout, GuiRemoteToolbar;
 
 constructor TRemoteSessionForm.Create(AOwner:TComponent);
 begin
@@ -186,21 +187,28 @@ begin
 end;
 procedure TRemoteSessionForm.ButtonFullScreenClick(Sender:TObject);
 begin
+  if FFullScreen then begin ExitFullScreen(True);Exit;end;
   ReleaseRemoteInput;
-  if FFullScreen then begin ExitFullScreen;Exit;end;
   FNormalBounds:=BoundsRect;FNormalState:=WindowState;
   FFullScreen:=True;
   WindowState:=wsNormal;BorderStyle:=bsNone;
   { Cocoa keeps the menu bar and Dock visible in this borderless mode. }
   BoundsRect:=Monitor.WorkareaRect;
   ButtonFullScreen.Caption:=StrViewerWindow;FormResize(Self);
+  { Changing the native window style releases held keys/buttons. Restore the
+    authenticated input after that transition, without requiring a click. }
+  FAutoCapturePending:=FGranted;ActivateInitialInput;
 end;
-procedure TRemoteSessionForm.ExitFullScreen;
+procedure TRemoteSessionForm.ExitFullScreen(ResumeInput:Boolean);
 begin
   if not FFullScreen then Exit;
+  if ResumeInput then ReleaseRemoteInput;
   FFullScreen:=False;WindowState:=wsNormal;BorderStyle:=bsSizeable;
   BoundsRect:=FNormalBounds;WindowState:=FNormalState;
   ButtonFullScreen.Caption:=StrViewerFullScreen;FormResize(Self);
+  { Closing/resetting a session uses the default False; only a user's mode
+    change resumes input, subject to the normal active/visible/grant gates. }
+  if ResumeInput then begin FAutoCapturePending:=FGranted;ActivateInitialInput;end;
 end;
 procedure TRemoteSessionForm.FitInitialWindow(VideoWidth,VideoHeight:Integer);
 var R,Work:TRect; NativeFrame,Content:NSRect; NativeTitle:Integer;
@@ -287,13 +295,25 @@ begin
   if ImageRemoteVideo.Picture.Width=0 then LabelSessionState.Caption:=StrViewerNoVideo
   else LabelSessionState.Caption:=StrViewerActive;
 end;
+function TRemoteSessionForm.CaptureVideoInput:Boolean;
+var VideoView:NSView;
+begin
+  Result:=False;
+  PanelVideo.SetFocus;
+  { AppKit resets the first responder to NSWindow when changing its style.
+    LCL may still consider PanelVideo focused, so SetFocus alone does not
+    restore native mouse-move delivery to the video view. }
+  VideoView:=NSObject(PanelVideo.Handle).lclContentView;
+  if not Assigned(VideoView) or not Assigned(VideoView.window) or
+    not VideoView.window.makeFirstResponder(VideoView) then Exit;
+  FInput.Capture;
+  Result:=FInput.Captured;
+end;
 procedure TRemoteSessionForm.ActivateInitialInput;
 begin
   if not FAutoCapturePending or not Active or not Visible or
     (ImageRemoteVideo.Picture.Width=0) then Exit;
-  FAutoCapturePending:=False;
-  PanelVideo.SetFocus;
-  FInput.Capture;
+  FAutoCapturePending:=not CaptureVideoInput;
 end;
 procedure TRemoteSessionForm.SetControlState(Granted: Boolean);
 begin
@@ -378,7 +398,7 @@ var NX,NY: Word;
 begin
   if not FGranted or (ssMeta in Shift) then Exit;
   if not NormalizeMacImagePoint(ImageRemoteVideo.DestRect,X,Y,NX,NY) then begin FormDeactivate(Self); Exit; end;
-  PanelVideo.SetFocus; FInput.Capture;
+  if not CaptureVideoInput then Exit;
   FInput.PointerMove(NX,NY);
   FInput.PointerButton(RemoteButton(Button),True,ssCtrl in Shift,ssShift in Shift,ssAlt in Shift);
   UpdateStatus;
@@ -409,7 +429,7 @@ procedure TRemoteSessionForm.FormKeyDown(Sender: TObject; var Key: Word; Shift: 
 begin
   if Key=VK_F11 then begin ButtonFullScreenClick(Self);Key:=0;Exit;end;
   if FFullScreen and (Key=VK_ESCAPE) then begin
-    FConsumedEscapeKey:=True;ExitFullScreen;Key:=0;Exit;
+    FConsumedEscapeKey:=True;ExitFullScreen(True);Key:=0;Exit;
   end;
   if (Key=VK_F12) and ([ssCtrl,ssAlt,ssShift]<=Shift) then begin
     ButtonCloseClick(Self);Key:=0;Exit;

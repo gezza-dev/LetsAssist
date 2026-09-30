@@ -18,7 +18,9 @@
     <Version Value="11" />
     <Target><Filename Value="../../../artifacts/macos-arm64/gui/LetsAssist" /></Target>
     <SearchPaths><OtherUnitFiles Value="..;../../common;../../platform/macos;../../platform/netbird;../../platform/windows;../../session;../../security;../../protocol;../../transport/msquic;../../input;../../video;../../capture"/><IncludeFiles Value="$(ProjOutDir)"/><UnitOutputDirectory Value="../../../artifacts/macos-arm64/units/gui" /></SearchPaths>
-    <Other><CustomOptions Value="-WM10.15" />
+    <!-- FPC 3.2.4 emits legacy pointer/method tables; keep their representation
+         while explicitly declaring the supported macOS deployment target. -->
+    <Other><CustomOptions Value="-WM26.0 -k-no_fixup_chains -k-no_objc_relative_method_lists" />
     <ExecuteAfter><Command Value="&quot;$(ProjPath)../../../scripts/prepare-macos-runtime.sh&quot;" /></ExecuteAfter></Other>
   </CompilerOptions>
 </CONFIG>

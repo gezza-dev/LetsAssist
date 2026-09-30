@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/macos-build-environment.sh"
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_root"
+"$project_root/scripts/build-macos-ffmpeg.sh"
 source_dir="$project_root/artifacts/macos-arm64/ffmpeg-source"
 out="$project_root/artifacts/macos-arm64/video-runtime"
 [[ "$(git -C "$source_dir" rev-parse HEAD)" == 7ba069f4f11d126f52a740156dbab6476a8a865a ]]

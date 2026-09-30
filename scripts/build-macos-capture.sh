@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/macos-build-environment.sh"
 cd "$(dirname "$0")/.."
 out=artifacts/macos-arm64/capture-runtime
 mkdir -p "$out"

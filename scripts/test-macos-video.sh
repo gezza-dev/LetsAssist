@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/macos-build-environment.sh"
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_root"
 out="$project_root/artifacts/macos-arm64"
@@ -12,7 +13,8 @@ clang -O2 -Wall -Wextra -Werror -I"$out/ffmpeg-source" \
   -lavcodec.62 -lavutil.60 -lswscale.9 -Wl,-rpath,"$out/video-runtime" \
   -o "$out/bin/MacVideoFPEnvTests"
 "$out/bin/MacVideoFPEnvTests" > "$out/logs/mac-video-fpenv.log" 2>&1
-"${FPC:-/usr/local/bin/fpc}" -B -gl -Fusrc/common -Fusrc/protocol -Fusrc/session \
+"${FPC:-/usr/local/bin/fpc}" -B -gl -WM26.0 -k-no_fixup_chains -k-no_objc_relative_method_lists \
+  -Fusrc/common -Fusrc/protocol -Fusrc/session \
   -Fusrc/security -Fusrc/transport/msquic -Fusrc/platform/macos -Fusrc/video \
   -Fusrc/input -Fusrc/capture -FU"$out/units/video" \
   -o"$out/bin/MacVideoSessionTests" tests/MacVideoSessionTests.lpr \

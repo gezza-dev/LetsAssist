@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/macos-build-environment.sh"
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_root"
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]]
@@ -7,7 +8,8 @@ fpc_bin="${FPC:-/usr/local/bin/fpc}"
 out="$project_root/artifacts/macos-arm64"
 mkdir -p "$out/units/session" "$out/logs" "$out/bin"
 for test in MsQuicSessionIntegrationTests MacCredentialTests MacSessionControllerTests; do
-  "$fpc_bin" -B -gl -Fusrc/common -Fusrc/protocol -Fusrc/session -Fusrc/security \
+  "$fpc_bin" -B -gl -WM26.0 -k-no_fixup_chains -k-no_objc_relative_method_lists \
+    -Fusrc/common -Fusrc/protocol -Fusrc/session -Fusrc/security \
     -Fusrc/transport/msquic -Fusrc/platform/macos -Fusrc/video -Fusrc/input -Fusrc/capture \
     -FU"$out/units/session" -o"$out/bin/$test" \
     "tests/$test.lpr" > "$out/logs/$test-build.log" 2>&1

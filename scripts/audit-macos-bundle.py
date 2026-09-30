@@ -21,10 +21,28 @@ def version(text):
     return (parts + (0, 0, 0))[:3]
 
 
-def audit(bundle):
+def check_deployment(binary):
+    require(output('lipo', '-archs', str(binary)).strip() == 'arm64',
+            'Unexpected architecture: ' + binary.name)
+    commands = output('otool', '-l', str(binary))
+    platforms = re.findall(r'cmd LC_BUILD_VERSION\s+cmdsize \d+\s+platform (\S+)', commands)
+    require(all(platform == '1' for platform in platforms),
+            'Unexpected Mach-O platform: ' + binary.name)
+    targets = re.findall(r'\bminos\s+([\d.]+)', commands)
+    targets += re.findall(r'cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version ([\d.]+)', commands)
+    require(bool(targets), 'Missing deployment target: ' + binary.name)
+    minimum = max(version(target) for target in targets)
+    require(minimum <= version('26.0'),
+            'Runtime requires macOS newer than 26.0: ' + binary.name)
+    return minimum
+
+
+def audit(bundle, unsigned=False):
     bundle = bundle.resolve()
     contents = bundle / 'Contents'
     info = plistlib.loads((contents / 'Info.plist').read_bytes())
+    require(version(info['LSMinimumSystemVersion']) == version('26.0'),
+            'Info.plist must declare macOS 26.0')
     executable = contents / 'MacOS' / info['CFBundleExecutable']
     libraries = sorted((contents / 'Frameworks').glob('*.dylib'))
     expected = {
@@ -43,6 +61,11 @@ def audit(bundle):
         require(sum(n.startswith('lib' + stem + '.') for n in names) == 1,
                 'Missing or stale FFmpeg runtime: ' + stem)
     allowed = {executable, contents / 'Info.plist', *libraries}
+    package_info = contents / 'PkgInfo'
+    if package_info.exists():
+        require(package_info.read_bytes() in (b'APPL????', b'APPL????\n'),
+                'Invalid application package metadata')
+        allowed.add(package_info)
     for path in bundle.rglob('*'):
         require(not path.is_symlink(), 'Unexpected bundle symlink: ' + str(path))
         if not path.is_file():
@@ -52,13 +75,7 @@ def audit(bundle):
                 'Unexpected bundle payload (sources, logs and credentials must stay outside): ' + str(relative))
     minimum = (0, 0, 0)
     for binary in [executable, *libraries]:
-        require(output('lipo', '-archs', str(binary)).strip() == 'arm64',
-                'Unexpected architecture: ' + binary.name)
-        commands = output('otool', '-l', str(binary))
-        targets = re.findall(r'\bminos\s+([\d.]+)', commands)
-        targets += re.findall(r'cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version ([\d.]+)', commands)
-        require(bool(targets), 'Missing deployment target: ' + binary.name)
-        minimum = max(minimum, *(version(target) for target in targets))
+        minimum = max(minimum, check_deployment(binary))
         for line in output('otool', '-L', str(binary)).splitlines()[1:]:
             dependency = line.strip().split(' (', 1)[0]
             if dependency.startswith(('/usr/lib/', '/System/Library/')):
@@ -79,8 +96,11 @@ def audit(bundle):
     require(version(info['LSMinimumSystemVersion']) >= minimum,
             'Info.plist claims an OS older than the native runtimes support')
     require(info.get('NSHighResolutionCapable') is True, 'Retina support missing')
-    output('codesign', '--verify', '--deep', '--strict', str(bundle))
-    print('PASS ARM64 runtime closure, payload allowlist, no test exports, Retina and strict signature')
+    if not unsigned:
+        output('codesign', '--verify', '--deep', '--strict', str(bundle))
+    print('PASS ARM64, macOS 26 deployment ceiling, runtime closure, payload allowlist, no test exports and Retina')
+    if not unsigned:
+        print('PASS strict signature')
     print('Version: ' + info['CFBundleShortVersionString'])
     print('Bundle identity: ' + info['CFBundleIdentifier'])
     print('Actual minimum macOS: ' + info['LSMinimumSystemVersion'])
@@ -90,4 +110,7 @@ def audit(bundle):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle', type=Path)
-    audit(parser.parse_args().bundle)
+    parser.add_argument('--unsigned', action='store_true',
+                        help='Validate a development bundle before signing; final bundles still require strict signature verification')
+    args = parser.parse_args()
+    audit(args.bundle, args.unsigned)

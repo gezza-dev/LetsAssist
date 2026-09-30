@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/macos-build-environment.sh"
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$project_root/artifacts/macos-arm64/settings-runtime"
 mkdir -p "$out"

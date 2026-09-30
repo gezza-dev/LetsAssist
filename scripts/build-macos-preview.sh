@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the native Cocoa application (or an explicitly selected test bundle).
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/macos-build-environment.sh"
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_root"
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || {
@@ -44,15 +45,8 @@ version=re.search(r"LETSASSIST_VERSION = '([^']+)'",(root/'src/common/LetsAssist
 info={'CFBundleDevelopmentRegion':'en','CFBundleExecutable':'LetsAssist',
       'CFBundleIdentifier':bundle_id,'CFBundleName':'LetsAssist',
       'CFBundlePackageType':'APPL','CFBundleVersion':version,
-      'CFBundleShortVersionString':version,'LSMinimumSystemVersion':'11.0',
+      'CFBundleShortVersionString':version,'LSMinimumSystemVersion':'26.0',
       'NSHighResolutionCapable':True, 'NSLocalNetworkUsageDescription':'Find and connect to LetsAssist computers by ID on your local network.'}
-# Do not advertise compatibility below the actual native library deployment targets.
-minimum=(11,0)
-for library in (bundle/'Contents/Frameworks').glob('*.dylib'):
-    load_commands=subprocess.check_output(['otool','-l',str(library)],text=True)
-    for value in re.findall(r'\bminos\s+([0-9.]+)',load_commands):
-        minimum=max(minimum,tuple(map(int,value.split('.'))))
-info['LSMinimumSystemVersion']='.'.join(map(str,minimum))
 with (bundle/'Contents/Info.plist').open('wb') as f: plistlib.dump(info,f)
 # Finder metadata added by file providers prevents signing a generated bundle.
 for path in [bundle, *bundle.rglob('*')]:
@@ -61,6 +55,7 @@ for path in [bundle, *bundle.rglob('*')]:
             subprocess.run(['xattr', '-d', attribute, str(path)], check=True)
 PY
 python3 "$project_root/scripts/sign-macos-bundle.py" "$bundle_root/LetsAssist.app"
+python3 "$project_root/scripts/audit-macos-bundle.py" "$bundle_root/LetsAssist.app"
 # Refresh the application record after changing a test bundle identifier at an
 # existing path. TCC's Settings UI resolves that record when granting access.
 # Registration does not grant or reset any privacy permission.

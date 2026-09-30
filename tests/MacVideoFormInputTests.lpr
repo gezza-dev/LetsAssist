@@ -1,7 +1,7 @@
 program MacVideoFormInputTests;
 {$mode objfpc}{$H+}{$codepage utf8}{$modeswitch objectivec1}
 uses cthreads,ComCtrls,Buttons,CocoaAll,CocoaGDIObjects,CocoaWSForms,GuiLayout,GuiViewerGeometry,GuiStatusLed,ExtCtrls,Graphics,LetsAssistStrings, Classes, Interfaces, Forms, Controls, LCLType, LMessages, SysUtils, Types,
-  MacVideoForm, LetsAssistVideoDecoderIntf, LetsAssistRemoteInputIntf, LetsAssistCursorProtocol;
+  CocoaUtils, CocoaPrivate, MacVideoForm, LetsAssistVideoDecoderIntf, LetsAssistRemoteInputIntf, LetsAssistCursorProtocol;
 type TSpeedButtonProbe=class(TSpeedButton)
   public procedure EnterForTest;procedure LeaveForTest;
 end;
@@ -226,6 +226,81 @@ begin
   Check(not Viewer.RemoteCursorOverlayVisible,'Session end clears cursor state');
   WriteLn('PASS: cursor shape on hover without input capture; toolbar release/update without stationary duplicate at 96/192 DPI; observation, focus loss and session reset');
 end;
+procedure CheckFullscreenMotion(Viewer:TMacRemoteVideoForm;Probe:TProbe);
+var V,Hit:NSView;R:TRect;P:NSPoint;Event:NSEvent;Before,I,J:Integer;Key:Word;
+  Expanded,KeyReleased,ButtonReleased:Boolean;
+  procedure MoveWithoutClick;
+  begin
+    R:=Viewer.ImageRemoteVideo.DestRect;
+    V:=NSObject(Viewer.PanelVideo.Handle).lclContentView;
+    P:=NSMakePoint(R.Left+R.Width div 2,R.Top+R.Height div 2);
+    if not V.isFlipped then P.y:=V.bounds.size.height-P.y;
+    P:=V.convertPoint_toView(P,nil);
+    Event:=NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+      NSMouseMoved,P,0,0,V.window.windowNumber,nil,0,0,0);
+    NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.02));
+    Check(V.window.firstResponder=V,
+      'Video content must retain the native first responder after window style changes');
+    Hit:=NSView(V.window.contentView).hitTest(
+      NSView(V.window.contentView).superview.convertPoint_fromView(P,nil));
+    Check(Hit=V,'Native hit test must reach video content');
+    { Dispatch through NSApplication/NSWindow, as for physical mouse events;
+      calling V.mouseMoved directly bypasses the first-responder regression. }
+    Before:=Length(Probe.Events);NSApp.sendEvent(Event);
+    Check((Length(Probe.Events)=Before+1) and
+      (Probe.Events[High(Probe.Events)].Kind=riekPointerMove),
+      'Native mouse movement must reach remote input without clicking');
+  end;
+begin
+  Expanded:=Viewer.ToolbarPanel.Visible;
+  NSApp.activateIgnoringOtherApps(True);
+  TCocoaWSCustomForm.GetWindowFromHandle(Viewer).makeKeyAndOrderFront(nil);
+  Application.ProcessMessages;
+  Viewer.Perform(LM_ACTIVATE,WA_ACTIVE,0);Viewer.SetControlState(True);
+  MoveWithoutClick;
+  for I:=1 to 2 do begin
+    if I=2 then begin
+      Viewer.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,Viewer.Width,Viewer.Width*2);
+      Viewer.FormResize(nil);
+    end;
+    { Opening the toolbar releases input before the Full screen action. }
+    if not Viewer.ToolbarPanel.Visible then Viewer.CollapseButtonClick(nil);
+    Viewer.ButtonFullScreenClick(nil);Application.ProcessMessages;
+    Check(Viewer.Input.Captured,'Fullscreen must resume authenticated remote input');
+    MoveWithoutClick;
+    Viewer.Input.KeyDown(VK_C,True,False,False,False);
+    Viewer.Input.PointerButton(rpbLeft,True,True,False,False);
+    Before:=Length(Probe.Events);
+    Key:=VK_F11;Viewer.FormKeyDown(nil,Key,[]);Application.ProcessMessages;
+    Check((Key=0) and Viewer.Input.Captured,'F11 restore must resume remote input');
+    KeyReleased:=False;ButtonReleased:=False;
+    for J:=Before to High(Probe.Events) do begin
+      if (Probe.Events[J].Kind=riekKey) and
+        (Probe.Events[J].Action=riaRelease) then KeyReleased:=True;
+      if (Probe.Events[J].Kind=riekPointerButton) and
+        (Probe.Events[J].Action=riaRelease) then ButtonReleased:=True;
+    end;
+    Check(KeyReleased and ButtonReleased,'Mode change must release held keys and buttons');
+    MoveWithoutClick;
+    Key:=VK_F11;Viewer.FormKeyDown(nil,Key,[]);Application.ProcessMessages;
+    MoveWithoutClick;
+    Key:=VK_ESCAPE;Viewer.FormKeyDown(nil,Key,[]);Application.ProcessMessages;
+    MoveWithoutClick;
+    Viewer.FormKeyUp(nil,Key,[]);
+  end;
+  Viewer.AutoAdjustLayout(lapAutoAdjustForDPI,192,96,Viewer.Width,Viewer.Width div 2);
+  Viewer.ToolbarPanel.Visible:=Expanded;Viewer.FormResize(nil);
+  Viewer.FormDeactivate(nil);Before:=Length(Probe.Events);
+  R:=Viewer.ImageRemoteVideo.DestRect;
+  Viewer.ImageRemoteVideoMouseMove(nil,[],R.Left+R.Width div 2,R.Top+R.Height div 2);
+  Check((not Viewer.Input.Captured) and (Length(Probe.Events)=Before),
+    'Real focus loss must continue to release remote input');
+  Viewer.SetControlState(False);
+  Viewer.ButtonFullScreenClick(nil);Application.ProcessMessages;
+  Check(not Viewer.Input.Captured,'Fullscreen must not bypass the control grant');
+  Viewer.ButtonFullScreenClick(nil);Application.ProcessMessages;
+  WriteLn('PASS: AppKit-dispatched mouse motion without click after toolbar/F11 fullscreen and Escape restore at 96/192 DPI; native first responder, focus-loss and permission gates');
+end;
 var Viewer: TMacRemoteVideoForm; Probe: TProbe; Frame: TDecodedVideoFrame;
     Normal,Work:TRect;Outer:NSRect; BaseHeight,X,Y,P:Integer;Native:TCocoaBitmap;
     R: TRect; WheelMessage: TLMMouseEvent; Key: Word; TextKey: TUTF8Char; Count: Integer;
@@ -312,6 +387,9 @@ begin
           (PByte(Native.Data)[P+2]=X mod 256) and
           (PByte(Native.Data)[P+3]=255),'Native RGB color precision');
       end;
+      R:=Viewer.ImageRemoteVideo.DestRect;
+      CheckFullscreenMotion(Viewer,Probe);
+      SetLength(Probe.Events,0);
       R:=Viewer.ImageRemoteVideo.DestRect;
       Viewer.SetControlState(False);
       Viewer.ImageRemoteVideoMouseDown(Viewer.ImageRemoteVideo,mbLeft,[],R.Left+100,R.Top+100);
