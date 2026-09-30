@@ -4,7 +4,7 @@ interface
 uses Controls;
 procedure StyleMacTextFocus(Control:TWinControl);
 implementation
-uses Classes, Forms, ExtCtrls, Graphics, CocoaAll, CocoaUtils, LetsAssistTheme;
+uses Classes, Forms, ExtCtrls, StdCtrls, Graphics, CocoaAll, CocoaUtils, LetsAssistTheme;
 type
   { Native decoration only: no replacement editor, LCL control or tab stop. }
   TThinFocusView=objcclass(NSView)
@@ -70,6 +70,15 @@ begin
   Resting:=False;Corner:=clNone;
   Host:=NSView(FControl.Handle);
   Host.setFocusRingType(NSFocusRingTypeNone);
+  if (FControl is TMemo) and (TMemo(FControl).BorderStyle<>bsNone) then begin
+    { Use the same decoration on the existing native memo, without a second
+      AppKit bezel or focus ring. Editor, scrollbars and LFM bounds stay native. }
+    if NSScrollView(Host).borderType<>NSNoBorder then
+      NSScrollView(Host).setBorderType(NSNoBorder);
+    NSScrollView(Host).documentView.setFocusRingType(NSFocusRingTypeNone);
+    Resting:=True;
+    if Assigned(FControl.Parent) then Corner:=FControl.Parent.Color;
+  end else
   { The original forms center borderless editors in full-height field
     panels. Decorate that existing field, rather than the shorter editor. }
   if (FControl.Parent is TPanel) and

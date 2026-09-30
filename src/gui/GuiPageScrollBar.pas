@@ -30,6 +30,11 @@ type
       MousePos: TPoint; var Handled: Boolean);
     procedure Key(Sender: TObject; var KeyCode: Word; Shift: TShiftState);
     procedure Step;
+    {$IFDEF DARWIN}
+    procedure BindInputs(Control:TWinControl;Bind:Boolean);
+    procedure InputWheel(Sender:TObject;Shift:TShiftState;WheelDelta:Integer;
+      MousePos:TPoint;var Handled:Boolean);
+    {$ENDIF}
   protected
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
   public
@@ -37,7 +42,11 @@ type
     destructor Destroy; override;
   end;
 implementation
-uses Math, Themes, LCLType, LCLIntf, IntfGraphics, FPImage;
+uses Math, Themes, LCLType, LCLIntf, IntfGraphics, FPImage
+  {$IFDEF DARWIN}, StdCtrls, MacPageScrollStyle{$ENDIF};
+{$IFDEF DARWIN}
+type TWheelControl=class(TControl);
+{$ENDIF}
 
 constructor TPageScrollBar.CreateBound(AOwner: TComponent; APage: TScrollBox; ABar: TPaintBox);
 begin
@@ -49,6 +58,7 @@ begin
   FPage.AutoScroll := False;
   FPage.VertScrollBar.Visible := False;
   FPage.OnMouseWheel := @Wheel; FPage.OnKeyDown := @Key;
+  {$IFDEF DARWIN}BindInputs(FPage,True);{$ENDIF}
   FBar.OnPaint := @Paint; FBar.OnMouseDown := @Down;
   FBar.OnMouseMove := @Move; FBar.OnMouseUp := @Up;
   FBar.OnMouseLeave := @Leave; FBar.OnMouseWheel := @Wheel;
@@ -60,6 +70,7 @@ end;
 destructor TPageScrollBar.Destroy;
 begin
   if Assigned(FTimer) then FTimer.Enabled := False;
+  {$IFDEF DARWIN}if Assigned(FPage) then BindInputs(FPage,False);{$ENDIF}
   if Assigned(FPage) then begin FPage.OnMouseWheel := nil; FPage.OnKeyDown := nil; end;
   if Assigned(FBar) then begin
     FBar.OnPaint := nil; FBar.OnMouseDown := nil; FBar.OnMouseMove := nil;
@@ -115,6 +126,9 @@ begin
   FBar.Canvas.FillRect(FBar.ClientRect);
   if Maximum = 0 then Exit;
   R := Thumb;
+  {$IFDEF DARWIN}
+  DrawMacPageScrollThumb(FBar.Canvas,R,FHot or FDragging);
+  {$ELSE}
   Part := tsThumbBtnVertNormal;
   if FDragging then Part := tsThumbBtnVertPressed else if FHot then Part := tsThumbBtnVertHot;
   { Keep the platform's thumb renderer/colors; only the track is page-colored. }
@@ -146,6 +160,7 @@ begin
     end;
     FBar.Canvas.Draw(R.Left,R.Top,Image);
   finally Image.Free; end;
+  {$ENDIF}
   C := FBar.Width div 2; D := Max(2, FBar.Width div 5);
   FBar.Canvas.Pen.Color := FPage.Font.Color;
   FBar.Canvas.Brush.Color := FPage.Font.Color;
@@ -154,6 +169,29 @@ begin
   FBar.Canvas.Polygon([Point(FBar.Width div 2-D,C-1), Point(FBar.Width div 2+D,C-1),
     Point(FBar.Width div 2,C+D-1)]);
 end;
+
+{$IFDEF DARWIN}
+procedure TPageScrollBar.BindInputs(Control:TWinControl;Bind:Boolean);
+var I:Integer;Child:TControl;
+begin
+  for I:=0 to Control.ControlCount-1 do begin
+    Child:=Control.Controls[I];
+    if (Child is TCustomEdit) or (Child is TComboBox) then begin
+      if Bind then begin
+        PrepareMacPageScrollInput(TWinControl(Child));
+        TWheelControl(Child).OnMouseWheel:=@InputWheel;
+      end else TWheelControl(Child).OnMouseWheel:=nil;
+    end;
+    if Child is TWinControl then BindInputs(TWinControl(Child),Bind);
+  end;
+end;
+procedure TPageScrollBar.InputWheel(Sender:TObject;Shift:TShiftState;WheelDelta:Integer;
+  MousePos:TPoint;var Handled:Boolean);
+begin
+  if not TWinControl(Sender).Focused then
+    Wheel(Sender,Shift,WheelDelta,MousePos,Handled);
+end;
+{$ENDIF}
 
 procedure TPageScrollBar.Tick(Sender: TObject);
 begin

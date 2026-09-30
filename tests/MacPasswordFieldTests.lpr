@@ -1,6 +1,6 @@
 program MacPasswordFieldTests;
 {$mode objfpc}{$H+}{$modeswitch objectivec1}
-uses cthreads, GuiPasswordEntry, GuiDiagnosticSharing, LetsAssistDiagnosticSettings, GuiLayout, CocoaWSForms, Interfaces, Forms, Controls, ExtCtrls, StdCtrls, SysUtils, Graphics, CocoaAll, MacMainForm, ShellMetrics, MacControlMetrics, LetsAssistTheme, MacAppearance;
+uses cthreads, Classes, GuiPageScrollBar, Types, LCLType, LCLIntf, GuiPasswordEntry, GuiDiagnosticSharing, LetsAssistDiagnosticSettings, GuiLayout, CocoaWSForms, Interfaces, Forms, Controls, ExtCtrls, StdCtrls, SysUtils, Graphics, CocoaAll, MacOSAll, MacMainForm, ShellMetrics, MacControlMetrics, LetsAssistTheme, MacAppearance;
 type TTestForm=class(TLetsAssistMacForm)
   public Clicks:Integer;
     procedure ObserveClick(Sender:TObject);
@@ -39,7 +39,7 @@ begin
  DeleteFile(Root+'/settings.json');DeleteFile(Path);RemoveDir(Root);
  WriteLn('PASS diagnostic original controls: default off, label toggle, disabled session guard, persisted opt-in and opt-out');
 end;
-function FocusBorder(Field:TPanel):NSView;
+function FocusBorder(Field:TWinControl):NSView;
 var Views:NSArray;I:Integer;V:NSView;
 begin
   Result:=nil;Views:=NSView(Field.Handle).subviews;
@@ -114,7 +114,169 @@ begin
   Result:=(Abs(Red(A)-Red(B))<=1) and (Abs(Green(A)-Green(B))<=1) and
     (Abs(Blue(A)-Blue(B))<=1);
 end;
-procedure CheckRoundedField(Field:TPanel);
+procedure CheckSettingsScrolling(F:TTestForm);
+const Pages:array[0..4] of string=('General','Network','Proxy','Relays','Diagnostics');
+var Binding:TPageScrollBar;Page:TScrollBox;Bar:TPaintBox;Content:TControl;
+  Theme,I,Y,Marks,Before,Inputs,ArrowTop,ArrowBottom:Integer;Key:Word;
+  procedure ArrowPixels(out Top,Bottom:Integer);
+  var View:NSView;Rep:NSBitmapImageRep;C:NSColor;X,Y,K,Mark:Integer;
+    ScaleX,ScaleY:Double;Color:TColor;
+  begin
+    View:=NSView(Bar.Parent.Handle);
+    Rep:=View.bitmapImageRepForCachingDisplayInRect(View.bounds);
+    View.cacheDisplayInRect_toBitmapImageRep(View.bounds,Rep);
+    ScaleX:=Rep.pixelsWide/View.bounds.size.width;
+    ScaleY:=Rep.pixelsHigh/View.bounds.size.height;
+    Top:=0;Bottom:=0;
+    for K:=0 to 1 do
+      for Y:=0 to Bar.Width-1 do
+        for X:=0 to Bar.Width-1 do begin
+          if K=0 then Mark:=Y else Mark:=Bar.Height-Bar.Width+Y;
+          C:=Rep.colorAtX_y(Round((Bar.Left+X)*ScaleX),
+            Round((Bar.Top+Mark)*ScaleY)).colorUsingColorSpaceName(NSCalibratedRGBColorSpace);
+          Color:=RGBToColor(Round(C.redComponent*255),Round(C.greenComponent*255),Round(C.blueComponent*255));
+          if (Abs(Red(Color)-Red(Page.Color))>16) or
+            (Abs(Green(Color)-Green(Page.Color))>16) or
+            (Abs(Blue(Color)-Blue(Page.Color))>16) then
+            if K=0 then Inc(Top) else Inc(Bottom);
+        end;
+  end;
+  procedure CheckArrows;
+  var Top,Bottom:Integer;
+  begin
+    ArrowPixels(Top,Bottom);
+    Check((Top=ArrowTop) and (Bottom=ArrowBottom),Pages[I]+
+      ' arrow size changed after scrolling: '+IntToStr(ArrowTop)+'/'+IntToStr(ArrowBottom)+
+      ' -> '+IntToStr(Top)+'/'+IntToStr(Bottom));
+  end;
+  procedure NativeWheel(Control:TWinControl;Editing:Boolean);
+  var CG:CGEventRef;Event:NSEvent;View:NSView;
+  begin
+    { A private event sent only to the fixture's native view; never CGEventPost. }
+    CG:=CGEventCreateScrollWheelEvent(nil,kCGScrollEventUnitLine,1,-1);
+    try
+      Event:=NSEvent.eventWithCGEvent(CG);View:=NSView(Control.Handle);
+      if Control is TMemo then View:=NSScrollView(View).documentView
+      else if Editing and View.isKindOfClass(NSTextField) and
+        Assigned(NSTextField(View).currentEditor) then View:=NSView(NSTextField(View).currentEditor);
+      Check(Assigned(View),Control.Name+' native wheel target missing');
+      View.scrollWheel(Event);
+      NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.15));
+      Application.ProcessMessages;
+    finally CFRelease(CG);end;
+  end;
+  procedure CheckInputs(Parent:TWinControl);
+  var J,Selected:Integer;Control:TWinControl;Saved:string;MemoY:Double;
+  begin
+    for J:=0 to Parent.ControlCount-1 do
+      if Parent.Controls[J] is TWinControl then begin
+        Control:=TWinControl(Parent.Controls[J]);
+        if (Control is TCustomEdit) or (Control is TComboBox) then begin
+          Inc(Inputs);Control.Enabled:=True;
+          if (Control is TComboBox) and (TComboBox(Control).Items.Count=0) then begin
+            TComboBox(Control).Items.Add('First fixture item');
+            TComboBox(Control).Items.Add('Second fixture item');
+          end;
+          F.SettingsMenu.SetFocus;Application.ProcessMessages;
+          Key:=VK_HOME;Page.OnKeyDown(Page,Key,[]);
+          Saved:='';Selected:=-1;MemoY:=0;
+          if Control is TCustomEdit then Saved:=TCustomEdit(Control).Text;
+          if Control is TComboBox then Selected:=TComboBox(Control).ItemIndex;
+          if Control is TMemo then MemoY:=NSScrollView(Control.Handle).contentView.bounds.origin.y;
+          NativeWheel(Control,False);
+          Check(Content.Top<0,Control.Name+' must let the page scroll on hover');
+          if Control is TCustomEdit then Check(TCustomEdit(Control).Text=Saved,
+            Control.Name+' hover wheel changed text');
+          if Control is TComboBox then Check(TComboBox(Control).ItemIndex=Selected,
+            Control.Name+' hover wheel changed selection');
+          if Control is TMemo then Check(NSScrollView(Control.Handle).contentView.bounds.origin.y=MemoY,
+            Control.Name+' unfocused memo consumed the wheel');
+          if Control=F.CustomRelaysMemo then begin
+            for Selected:=1 to 60 do F.CustomRelaysMemo.Lines.Add('wss://relay.example');
+          end;
+          Key:=VK_HOME;Page.OnKeyDown(Page,Key,[]);
+          Control.SetFocus;Application.ProcessMessages;
+          if Control is TCustomEdit then
+            Check(Control.Focused,Control.Name+' LCL focus missing');
+          if Control=F.CustomRelaysMemo then
+            NSScrollView(Control.Handle).documentView.scrollPoint(NSMakePoint(0,0));
+          Before:=Content.Top;NativeWheel(Control,True);
+          if Control is TCustomEdit then
+            Check(Control.Focused,Control.Name+' wheel must preserve focus');
+          if Control=F.CustomRelaysMemo then begin
+            Check(Content.Top=Before,'Focused custom relay memo must not scroll the page');
+            Check(NSScrollView(Control.Handle).contentView.bounds.origin.y>MemoY,
+              'Focused custom relay memo must scroll internally');
+            F.CustomRelaysMemo.Text:=Saved;
+          end;
+          F.SettingsMenu.SetFocus;Application.ProcessMessages;
+          Key:=VK_HOME;Page.OnKeyDown(Page,Key,[]);
+          NativeWheel(Control,False);
+          Check(Content.Top<0,Control.Name+' lost-focus wheel must return to the page');
+          Control.Enabled:=False;
+          Key:=VK_HOME;Page.OnKeyDown(Page,Key,[]);
+          NativeWheel(Control,False);
+          Check(Content.Top<0,Control.Name+' disabled input must not block page scrolling');
+          Control.Enabled:=True;
+        end else if (Control is TButton) or (Control is TCheckBox) or
+          (Control is TRadioButton) then begin
+          Control.Enabled:=True;F.SettingsMenu.SetFocus;Application.ProcessMessages;
+          Key:=VK_HOME;Page.OnKeyDown(Page,Key,[]);
+          NativeWheel(Control,False);
+          Check(Content.Top<0,Control.Name+' hover must not block page scrolling');
+        end;
+        CheckInputs(Control);
+      end;
+  end;
+begin
+  Inputs:=0;
+  NSApp.finishLaunching;NSApp.activateIgnoringOtherApps(True);
+  TCocoaWSCustomForm.GetWindowFromHandle(F).makeKeyAndOrderFront(nil);
+  F.HomePanel.Visible:=False;F.SettingsPanel.Visible:=True;
+  for Theme:=0 to 1 do begin
+    SetMacApplicationAppearance(Theme);SetApplicationTheme(Theme);ApplyTheme(F);
+    for I:=0 to 4 do begin
+      F.SettingsPages.PageIndex:=I;
+      Page:=F.FindComponent(Pages[I]+'Scroll') as TScrollBox;
+      Bar:=F.FindComponent(Pages[I]+'ScrollTrack') as TPaintBox;
+      Content:=Page.Controls[0];
+      Binding:=TPageScrollBar.CreateBound(F,Page,Bar);
+      try
+        Content.AutoSize:=False;Content.Height:=2*Page.ClientHeight;
+        NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.1));
+        Application.ProcessMessages;
+        Check(Bar.Visible,'Overflowing '+Pages[I]+' must show its scrollbar');
+        ArrowPixels(ArrowTop,ArrowBottom);
+        Check((ArrowTop>Bar.Width div 2) and (ArrowBottom>Bar.Width div 2),
+          Pages[I]+' scrollbar arrows must remain visible: '+IntToStr(ArrowTop)+'/'+IntToStr(ArrowBottom));
+        Marks:=0;
+        Y:=Bar.Width+2;
+        while Y<Bar.Height-Bar.Width-2 do begin
+          if not SameRenderedColor(NativePixel(NSView(Bar.Parent.Handle),
+            Bar.Left+Bar.Width div 2,Bar.Top+Y),Page.Color) then Inc(Marks);
+          Inc(Y,Bar.Width div 2);
+        end;
+        Check(Marks>2,Pages[I]+' scrollbar thumb is invisible in theme '+IntToStr(Theme));
+        Before:=Content.Top;
+        Bar.OnMouseDown(Bar,mbLeft,[],Bar.Width div 2,Bar.Width+2);
+        Bar.OnMouseMove(Bar,[ssLeft],Bar.Width div 2,Bar.Height div 2);
+        Bar.OnMouseUp(Bar,mbLeft,[],0,0);
+        Check(Content.Top<Before,Pages[I]+' thumb drag did not scroll');
+        CheckArrows;
+        Key:=VK_HOME;Page.OnKeyDown(Page,Key,[]);
+        Check(Content.Top=0,Pages[I]+' Home failed');
+        Check(not Page.VertScrollBar.Visible,'Native scrollbar must stay hidden');
+        CheckInputs(Page);
+        CheckArrows;
+      finally Binding.Free;end;
+    end;
+  end;
+  F.HomePanel.Visible:=True;F.SettingsPanel.Visible:=False;
+  Check(Inputs>=20,'Not all Settings inputs were exercised');
+  WriteLn('PASS Settings scroll thumbs in both themes on every page, drag and Home; ',Inputs,
+    ' native input wheel checks: hover, focus and focus loss');
+end;
+procedure CheckRoundedField(Field:TWinControl);
 var I,X,Y:Integer;Expected:TColor;Border:NSView;
 begin
   Expected:=ColorToRGB(Field.Parent.Color);
@@ -127,6 +289,26 @@ begin
   Border:=FocusBorder(Field);
   Check(Assigned(Border) and not Border.isHidden,Field.Name+' rounded border missing');
   Check(NSEqualRects(Border.frame,NSView(Field.Handle).bounds),Field.Name+' border bounds');
+end;
+procedure CheckRelayMemoBorders(F:TTestForm);
+const Names:array[0..1] of string=('ProjectRelaysMemo','CustomRelaysMemo');
+var I:Integer;Memo:TMemo;Scroll:NSScrollView;
+begin
+  for I:=0 to 1 do begin
+    Memo:=F.FindComponent(Names[I]) as TMemo;
+    F.SettingsMenu.SetFocus;Application.Idle(False);Application.ProcessMessages;
+    Scroll:=NSScrollView(Memo.Handle);
+    CheckRoundedField(Memo);
+    Check(Scroll.borderType=NSNoBorder,Memo.Name+' must not retain a second native bezel');
+    Check(Scroll.documentView.focusRingType=NSFocusRingTypeNone,Memo.Name+' native focus ring');
+    Check(SameRenderedColor(NativePixel(Scroll,0,Memo.Height div 2),THEME_FIELD_BORDER),
+      Memo.Name+' resting border must match TextBox colour');
+    Memo.SetFocus;Application.Idle(False);Application.ProcessMessages;
+    Check(Memo.Focused,Memo.Name+' must retain native focus');CheckRoundedField(Memo);
+    Check(Blue(NativePixel(Scroll,0,Memo.Height div 2))>
+      Red(NativePixel(Scroll,0,Memo.Height div 2)),Memo.Name+' must use the thin blue focus border');
+  end;
+  F.SettingsMenu.SetFocus;Application.Idle(False);Application.ProcessMessages;
 end;
 procedure CheckThemeRendering(F:TTestForm);
 const Fields:array[0..9] of string=('IdField','LocalPasswordField','RemoteField',
@@ -162,6 +344,7 @@ begin
         Check(SameRenderedColor(NativePixel(Scroll,8,F.SettingsMenu.Height-8),THEME_SURFACE),
           'Sidebar empty area must match owner-drawn rows, pass '+IntToStr(Pass)+' actual '+IntToHex(NativePixel(Scroll,8,F.SettingsMenu.Height-8),6)+' expected '+IntToHex(THEME_SURFACE,6));
       end;
+      if I=3 then CheckRelayMemoBorders(F);
       if Pass in [1,2] then begin
         Bitmap:=F.GetFormImage;Png:=TPortableNetworkGraphic.Create;
         try Png.Assign(Bitmap);Png.SaveToFile('artifacts/macos-arm64/theme-'+IntToStr(Pass)+'-page-'+IntToStr(I)+'.png');
@@ -197,6 +380,9 @@ begin
     F.GuiResized(nil);ApplyMacTextFocusStyle(F);
     F.RemoteCombo.SetFocus;Application.Idle(False);Application.ProcessMessages;
     CheckRoundedField(F.RemoteField);CheckRoundedField(F.IdField);CheckRoundedField(F.LocalPasswordField);
+    F.HomePanel.Visible:=False;F.SettingsPanel.Visible:=True;F.SettingsPages.PageIndex:=3;
+    CheckRelayMemoBorders(F);
+    F.SettingsPanel.Visible:=False;F.HomePanel.Visible:=True;
     F.AutoAdjustLayout(lapAutoAdjustForDPI,192,96,F.Width,F.Width div 2);
     F.GuiResized(nil);ApplyMacTextFocusStyle(F);
     Application.Idle(False);Application.ProcessMessages;CheckRoundedField(F.RemoteField);
@@ -314,6 +500,11 @@ begin
     try
       F.ElevationBanner.Visible:=False;F.HeaderArea.Height:=F.HeaderPanel.Height;
       F.Show; Application.ProcessMessages;
+      if ParamStr(1)='--settings-scroll' then begin
+        CheckSettingsScrolling(F);
+        F.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,F.Width,F.Width*2);
+        F.GuiResized(nil);CheckSettingsScrolling(F);Halt(0);
+      end;
       Check(not F.GrayscaleFontsCheck.Visible and not F.GrayscaleFontsLabel.Visible and
         not F.GrayscaleFontsNote.Visible,'Windows font smoothing setting must be hidden on Mac');
       F.RemoteCombo.Items.Add('111 222 333 444');
