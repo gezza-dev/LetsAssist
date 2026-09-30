@@ -41,18 +41,28 @@ begin
 end;
 procedure TLetsAssistMainForm.SettingsMenuDrawItem(Control: TWinControl;
   Index: Integer; ARect: TRect; State: TOwnerDrawState);
-var Padding, CaptionHeight: Integer;
+var Padding, CaptionHeight, Stroke, Radius: Integer; Border: TRect;
 begin
   with SettingsMenu.Canvas do
   begin
     Brush.Color := SettingsMenu.Color;
     FillRect(ARect);
     Font.Assign(SettingsMenu.Font);
-    if odSelected in State then Font.Color := THEME_LINK;
+    if odSelected in State then
+    begin
+      Font.Color := FIELD_FOCUS_COLOR;
+      Stroke := Max(1, Round(PixelsPerInch / 96));
+      Radius := Max(1, Round(FIELD_CORNER_RADIUS * PixelsPerInch / 96));
+      Border := ARect;
+      InflateRect(Border, -4 * Stroke, -3 * Stroke);
+      Pen.Style := psSolid; Pen.Color := FIELD_FOCUS_COLOR; Pen.Width := Stroke;
+      Brush.Style := bsClear;
+      RoundRect(Border.Left, Border.Top, Border.Right, Border.Bottom, 2 * Radius, 2 * Radius);
+    end;
     CaptionHeight := TextHeight('Ag');
     Padding := CaptionHeight;
     TextOut(ARect.Left + Padding, ARect.Top + (ARect.Bottom - ARect.Top - CaptionHeight) div 2,
       SettingsMenu.Items[Index]);
-    if (odFocused in State) and SettingsMenu.Focused then DrawFocusRect(ARect);
+    Brush.Style := bsSolid;
   end;
 end;

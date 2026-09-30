@@ -41,7 +41,7 @@ begin
  try
   P:=TLetsAssistSettingsPanel.CreateBound(F,F.SettingsPanel);
   Check((NetReads=0) and (ProxyReads=0),'Construction read credentials');
-  P.ShowPage(spGeneral);P.ShowPage(spNostrRelays);P.ShowPage(spDiagnostics);
+  P.ShowPage(spGeneral);P.ShowPage(spNostrRelays);P.ShowPage(spDiagnostics);P.ShowPage(spPermissions);
   Check((NetReads=0) and (ProxyReads=0),'Unrelated settings read credentials');
   InitializeProxySettings(Path);Check(ProxyReads=0,'Direct initialization decrypted password');
   P.ShowPage(spProxy);Check(ProxyReads=0,'Direct proxy page decrypted inactive profile');

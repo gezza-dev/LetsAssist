@@ -10,7 +10,8 @@ type
   public
     ProxyURL,Failure:string;
   end;
-  TSettingsPage = (spGeneral, spNetwork, spProxy, spNostrRelays, spDiagnostics);
+  TSettingsPage = (spGeneral, spNetwork, spProxy, spNostrRelays, spDiagnostics
+    {$IFDEF DARWIN},spPermissions{$ENDIF});
   TLetsAssistSettingsPanel = class(TComponent)
   private
     FView: TPanel;
@@ -217,6 +218,13 @@ begin
   FMethodDescription := Component('MethodDescription') as TLabel;
   FFooter := Component('NetworkFooter') as TPanel;
   FMenu := Component('SettingsMenu') as TListBox;
+  {$IFDEF DARWIN}
+  FMenu.Items.Add(StrPermissionsTitle);
+  TPageScrollBar.CreateBound(Self,Component('PermissionsScroll') as TScrollBox,
+    Component('PermissionsScrollTrack') as TPaintBox);
+  {$ELSE}
+  (Component('PermissionsTab') as TPage).Visible:=False;
+  {$ENDIF}
   FMethodToken := Component('MethodToken') as TRadioButton;
   FMethodSetupKey := Component('MethodSetupKey') as TRadioButton;
   FMethodToken.AccessibleName := 'Personal Access Token';

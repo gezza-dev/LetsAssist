@@ -3,6 +3,11 @@ unit MacScreenCapture;
 interface
 uses LetsAssistDisplayPreference, SysUtils, Dynlibs, LetsAssistCaptureIntf, LetsAssistRemoteInputIntf, LetsAssistCursorProtocol;
 type
+  TMacPermission=(mpAccessibility,mpScreenRecording,mpFullDisk);
+  TMacPermissionState=(mpsDisabled,mpsEnabled,mpsUnknown);
+  TMacPermissionsSnapshot=array[TMacPermission] of TMacPermissionState;
+  TReadMacPermissions=function:TMacPermissionsSnapshot of object;
+  TOpenMacPermissionSettings=function(Permission:TMacPermission):Boolean of object;
   TMacCaptureDisplay=record
     ID,Width,Height:Cardinal;
     Left,Top:LongInt;
@@ -17,6 +22,8 @@ type
     function Symbol(const Name:string):Pointer;
     function ScreenPermission(Request:Boolean):Boolean;
     function InputPermission(Request:Boolean):Boolean;
+    function PermissionsSnapshot:TMacPermissionsSnapshot;
+    function OpenPermissionSettings(Permission:TMacPermission):Boolean;
     function Displays:TMacCaptureDisplays;
     function CaptureDisplays:TCaptureDisplayList;
     function ReadCursor(Display:Cardinal;out State:TRemoteCursorState):Boolean;
@@ -53,6 +60,7 @@ implementation
 uses Math;
 type
   TPermission=function(Request:LongInt):LongInt;cdecl;
+  TDiskPermission=function:LongInt;cdecl;
   TDisplay=function(Index:Cardinal;out Left,Top:LongInt;out W,H:Cardinal;out Primary:LongInt):Cardinal;cdecl;
   TOpen=function(Display,Fps:Cardinal;ShowsCursor:LongInt;ExcludedWindow:Cardinal;out Handle:Pointer;Error:PChar;Capacity:Cardinal):LongInt;cdecl;
   TClose=procedure(Handle:Pointer);cdecl;
@@ -76,6 +84,27 @@ function TMacCaptureAccess.ScreenPermission(Request:Boolean):Boolean;
 begin Result:=TPermission(Symbol('la_capture_permission'))(Ord(Request))<>0;end;
 function TMacCaptureAccess.InputPermission(Request:Boolean):Boolean;
 begin Result:=TPermission(Symbol('la_input_permission'))(Ord(Request))<>0;end;
+function TMacCaptureAccess.PermissionsSnapshot:TMacPermissionsSnapshot;
+var Disk:LongInt;
+begin
+  Result[mpAccessibility]:=mpsDisabled;if InputPermission(False) then Result[mpAccessibility]:=mpsEnabled;
+  Result[mpScreenRecording]:=mpsDisabled;if ScreenPermission(False) then Result[mpScreenRecording]:=mpsEnabled;
+  Disk:=TDiskPermission(Symbol('la_full_disk_permission'))();
+  case Disk of
+    0:Result[mpFullDisk]:=mpsDisabled;
+    1:Result[mpFullDisk]:=mpsEnabled;
+    else Result[mpFullDisk]:=mpsUnknown;
+  end;
+end;
+function TMacCaptureAccess.OpenPermissionSettings(Permission:TMacPermission):Boolean;
+begin
+  { Register/request only after the user chooses the corresponding button. }
+  case Permission of
+    mpAccessibility:InputPermission(True);
+    mpScreenRecording:ScreenPermission(True);
+  end;
+  Result:=TPermission(Symbol('la_open_permission_settings'))(Ord(Permission))<>0;
+end;
 function TMacCaptureAccess.Displays:TMacCaptureDisplays;
 var D:TMacCaptureDisplay;I:Cardinal;Primary:LongInt;
 begin

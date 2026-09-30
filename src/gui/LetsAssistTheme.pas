@@ -9,6 +9,7 @@ uses
 
 const
   FIELD_CORNER_RADIUS = 3;
+  FIELD_FOCUS_COLOR: TColor = $BD731F;
 
 type
   TThemeComboBox = class(TComboBox)

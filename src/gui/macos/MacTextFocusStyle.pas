@@ -39,7 +39,7 @@ begin
     TCocoaColorUtil.toColor(ColorToRGB(CornerColor)).setFill;Corners.fill;
   end;
   if FocusedBorder then
-    NSColor.colorWithCalibratedRed_green_blue_alpha(0.12,0.45,0.74,1).setStroke
+    TCocoaColorUtil.toColor(ColorToRGB(FIELD_FOCUS_COLOR)).setStroke
   else TCocoaColorUtil.toColor(ColorToRGB(THEME_FIELD_BORDER)).setStroke;
   Path.setLineWidth(1);Path.stroke;
 end;

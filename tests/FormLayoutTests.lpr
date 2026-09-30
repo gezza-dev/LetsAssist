@@ -377,6 +377,9 @@ begin
     Main.GuiShown(nil);
     Application.ProcessMessages;
     Check(Main.ActiveControl = Main.RemoteCombo, 'Initial focus missing');
+    Check(Main.SettingsMenu.Items.Count=5,'Mac Permissions exposed on Windows');
+    Check(not Main.PermissionsTab.Visible,'Mac Permissions page visible on Windows');
+    Check(not Main.ReceivePermissionsPanel.Visible,'Mac permissions warning visible on Windows');
     Check(not Assigned(Main.FSession) and not Assigned(Main.FQueue),
       'GUI fixture unexpectedly initialized backend state');
     Check((Main.FMyIdEdit = Main.LocalIdEdit) and

@@ -202,6 +202,18 @@ type
     NetworkStatus: TLabel;
     SaveNetworkButton: TButton;
     SettingsPages: TNotebook;
+    PermissionsTab: TPage;
+    PermissionsScroll: TScrollBox;
+    PermissionsScrollTrack: TPaintBox;
+    PermissionsContent, SectionAccessibilityPermission, SectionScreenRecordingPermission,
+      SectionFullDiskPermission, ReceivePermissionsPanel: TPanel;
+    PermissionsIntro, PermissionsHelp, ReceivePermissionsTitle, ReceivePermissionsMessage,
+      AccessibilityPermissionTitle, AccessibilityPermissionDescription, AccessibilityPermissionStatus,
+      ScreenRecordingPermissionTitle, ScreenRecordingPermissionDescription, ScreenRecordingPermissionStatus,
+      FullDiskPermissionTitle, FullDiskPermissionDescription, FullDiskPermissionStatus: TLabel;
+    AccessibilityPermissionLed, ScreenRecordingPermissionLed, FullDiskPermissionLed: TPaintBox;
+    AccessibilityPermissionButton, ScreenRecordingPermissionButton, FullDiskPermissionButton,
+      ShowPermissionsButton: TButton;
     ProxyTab: TPage;
     ProxyFooter: TPanel;
     ProxyFooterRule: TShape;

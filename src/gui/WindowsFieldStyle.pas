@@ -118,7 +118,7 @@ begin
   Radius:=FIELD_CORNER_RADIUS*FPPI/96;
   Tile:=Min(Min(W,H) div 2,Ceil(Radius)+Erase+1);
   Border:=THEME_FIELD_BORDER;
-  if FFocused then Border:=TColor($BD731F);
+  if FFocused then Border:=FIELD_FOCUS_COLOR;
   Outside:=FTarget.Color;
   if Assigned(FTarget.Parent) then Outside:=FTarget.Parent.Color;
   if (FTarget is TComboBox) and (FTarget.Parent is TPanel) and

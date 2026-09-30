@@ -197,6 +197,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       BorderStyle = bsNone
       BorderSpacing.Top = 16
       OnDrawItem = SettingsMenuDrawItem
+      Options = []
       ItemIndex = 0
       TabOrder = 0
     end
@@ -1815,6 +1816,294 @@ object LetsAssistMainForm: TLetsAssistMainForm
             end
           end
         end
+        object PermissionsTab: TPage
+          object PermissionsScrollTrack: TPaintBox
+            Align = alRight
+            Width = 21
+            Color = 2762018
+            ParentColor = False
+          end
+          object PermissionsScroll: TScrollBox
+            Align = alClient
+            AutoScroll = False
+            BorderStyle = bsNone
+            Color = 2762018
+            ParentBackground = False
+            ParentColor = False
+            HorzScrollBar.Visible = False
+            VertScrollBar.Visible = False
+            TabStop = True
+            object PermissionsContent: TPanel
+              AnchorSideLeft.Control = PermissionsScroll
+              AnchorSideRight.Control = PermissionsScroll
+              AnchorSideRight.Side = asrBottom
+              Anchors = [akLeft, akTop, akRight]
+              AutoSize = True
+              BevelOuter = bvNone
+              Color = 2762018
+              ParentBackground = False
+              ParentColor = False
+              Width = 500
+              object PermissionsIntro: TLabel
+                AnchorSideLeft.Control = PermissionsContent
+                AnchorSideTop.Control = PermissionsContent
+                AnchorSideRight.Control = PermissionsContent
+                AnchorSideRight.Side = asrBottom
+                Anchors = [akLeft, akTop, akRight]
+                BorderSpacing.Left = 35
+                BorderSpacing.Top = 26
+                BorderSpacing.Right = 35
+                Caption = 'Enable these permissions to receive remote assistance on this Mac.'
+                WordWrap = True
+              end
+              object SectionAccessibilityPermission: TPanel
+                AnchorSideLeft.Control = PermissionsContent
+                AnchorSideRight.Control = PermissionsContent
+                AnchorSideRight.Side = asrBottom
+                AnchorSideTop.Control = PermissionsIntro
+                AnchorSideTop.Side = asrBottom
+                Anchors = [akLeft, akTop, akRight]
+                BorderSpacing.Around = 18
+                AutoSize = True
+                BevelOuter = bvNone
+                Color = 3353897
+                ParentBackground = False
+                ParentColor = False
+                Width = 464
+                object AccessibilityPermissionLed: TPaintBox
+                  AnchorSideLeft.Control = SectionAccessibilityPermission
+                  AnchorSideTop.Control = SectionAccessibilityPermission
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 22
+                  Width = 12
+                  Height = 12
+                  ShowHint = True
+                  ParentShowHint = False
+                end
+                object AccessibilityPermissionTitle: TLabel
+                  AnchorSideLeft.Control = AccessibilityPermissionLed
+                  AnchorSideLeft.Side = asrBottom
+                  AnchorSideTop.Control = SectionAccessibilityPermission
+                  BorderSpacing.Left = 8
+                  BorderSpacing.Top = 16
+                  Caption = 'Accessibility'
+                  Font.Style = [fsBold]
+                  ParentFont = False
+                end
+                object AccessibilityPermissionDescription: TLabel
+                  AnchorSideLeft.Control = SectionAccessibilityPermission
+                  AnchorSideRight.Control = SectionAccessibilityPermission
+                  AnchorSideRight.Side = asrBottom
+                  AnchorSideTop.Control = AccessibilityPermissionTitle
+                  AnchorSideTop.Side = asrBottom
+                  Anchors = [akLeft, akTop, akRight]
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Right = 18
+                  BorderSpacing.Top = 12
+                  Caption = 'Allow LetsAssist to control the mouse and keyboard.'
+                  WordWrap = True
+                end
+                object AccessibilityPermissionStatus: TLabel
+                  AnchorSideLeft.Control = SectionAccessibilityPermission
+                  AnchorSideRight.Control = AccessibilityPermissionButton
+                  Anchors = [akLeft, akTop, akRight]
+                  WordWrap = True
+                  BorderSpacing.Right = 18
+                  AnchorSideTop.Control = AccessibilityPermissionDescription
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 12
+                  Caption = 'Not enabled'
+                end
+                object AccessibilityPermissionButton: TButton
+                  AnchorSideRight.Control = SectionAccessibilityPermission
+                  AnchorSideRight.Side = asrBottom
+                  Anchors = [akTop, akRight]
+                  AnchorSideTop.Control = AccessibilityPermissionDescription
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Right = 18
+                  BorderSpacing.Top = 12
+                  BorderSpacing.Bottom = 18
+                  Width = 220
+                  Height = 42
+                  Caption = 'Open System Settings'
+                  Color = 12415775
+                  Font.Color = clWhite
+                  Font.Name = 'Segoe UI Semibold'
+                  ParentFont = False
+                end
+              end
+              object SectionScreenRecordingPermission: TPanel
+                AnchorSideLeft.Control = PermissionsContent
+                AnchorSideRight.Control = PermissionsContent
+                AnchorSideRight.Side = asrBottom
+                AnchorSideTop.Control = SectionAccessibilityPermission
+                AnchorSideTop.Side = asrBottom
+                Anchors = [akLeft, akTop, akRight]
+                BorderSpacing.Around = 18
+                AutoSize = True
+                BevelOuter = bvNone
+                Color = 3353897
+                ParentBackground = False
+                ParentColor = False
+                Width = 464
+                object ScreenRecordingPermissionLed: TPaintBox
+                  AnchorSideLeft.Control = SectionScreenRecordingPermission
+                  AnchorSideTop.Control = SectionScreenRecordingPermission
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 22
+                  Width = 12
+                  Height = 12
+                  ShowHint = True
+                  ParentShowHint = False
+                end
+                object ScreenRecordingPermissionTitle: TLabel
+                  AnchorSideLeft.Control = ScreenRecordingPermissionLed
+                  AnchorSideLeft.Side = asrBottom
+                  AnchorSideTop.Control = SectionScreenRecordingPermission
+                  BorderSpacing.Left = 8
+                  BorderSpacing.Top = 16
+                  Caption = 'Screen & System Audio Recording'
+                  Font.Style = [fsBold]
+                  ParentFont = False
+                end
+                object ScreenRecordingPermissionDescription: TLabel
+                  AnchorSideLeft.Control = SectionScreenRecordingPermission
+                  AnchorSideRight.Control = SectionScreenRecordingPermission
+                  AnchorSideRight.Side = asrBottom
+                  AnchorSideTop.Control = ScreenRecordingPermissionTitle
+                  AnchorSideTop.Side = asrBottom
+                  Anchors = [akLeft, akTop, akRight]
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Right = 18
+                  BorderSpacing.Top = 12
+                  Caption = 'Allow LetsAssist to share the contents of your screen.'
+                  WordWrap = True
+                end
+                object ScreenRecordingPermissionStatus: TLabel
+                  AnchorSideLeft.Control = SectionScreenRecordingPermission
+                  AnchorSideRight.Control = ScreenRecordingPermissionButton
+                  Anchors = [akLeft, akTop, akRight]
+                  WordWrap = True
+                  BorderSpacing.Right = 18
+                  AnchorSideTop.Control = ScreenRecordingPermissionDescription
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 12
+                  Caption = 'Not enabled'
+                end
+                object ScreenRecordingPermissionButton: TButton
+                  AnchorSideRight.Control = SectionScreenRecordingPermission
+                  AnchorSideRight.Side = asrBottom
+                  Anchors = [akTop, akRight]
+                  AnchorSideTop.Control = ScreenRecordingPermissionDescription
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Right = 18
+                  BorderSpacing.Top = 12
+                  BorderSpacing.Bottom = 18
+                  Width = 220
+                  Height = 42
+                  Caption = 'Open System Settings'
+                  Color = 12415775
+                  Font.Color = clWhite
+                  Font.Name = 'Segoe UI Semibold'
+                  ParentFont = False
+                end
+              end
+              object SectionFullDiskPermission: TPanel
+                AnchorSideLeft.Control = PermissionsContent
+                AnchorSideRight.Control = PermissionsContent
+                AnchorSideRight.Side = asrBottom
+                AnchorSideTop.Control = SectionScreenRecordingPermission
+                AnchorSideTop.Side = asrBottom
+                Anchors = [akLeft, akTop, akRight]
+                BorderSpacing.Around = 18
+                AutoSize = True
+                BevelOuter = bvNone
+                Color = 3353897
+                ParentBackground = False
+                ParentColor = False
+                Width = 464
+                object FullDiskPermissionLed: TPaintBox
+                  AnchorSideLeft.Control = SectionFullDiskPermission
+                  AnchorSideTop.Control = SectionFullDiskPermission
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 22
+                  Width = 12
+                  Height = 12
+                  ShowHint = True
+                  ParentShowHint = False
+                end
+                object FullDiskPermissionTitle: TLabel
+                  AnchorSideLeft.Control = FullDiskPermissionLed
+                  AnchorSideLeft.Side = asrBottom
+                  AnchorSideTop.Control = SectionFullDiskPermission
+                  BorderSpacing.Left = 8
+                  BorderSpacing.Top = 16
+                  Caption = 'Full Disk Access'
+                  Font.Style = [fsBold]
+                  ParentFont = False
+                end
+                object FullDiskPermissionDescription: TLabel
+                  AnchorSideLeft.Control = SectionFullDiskPermission
+                  AnchorSideRight.Control = SectionFullDiskPermission
+                  AnchorSideRight.Side = asrBottom
+                  AnchorSideTop.Control = FullDiskPermissionTitle
+                  AnchorSideTop.Side = asrBottom
+                  Anchors = [akLeft, akTop, akRight]
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Right = 18
+                  BorderSpacing.Top = 12
+                  Caption = 'Allow file transfers to access protected folders.'
+                  WordWrap = True
+                end
+                object FullDiskPermissionStatus: TLabel
+                  AnchorSideLeft.Control = SectionFullDiskPermission
+                  AnchorSideRight.Control = FullDiskPermissionButton
+                  Anchors = [akLeft, akTop, akRight]
+                  WordWrap = True
+                  BorderSpacing.Right = 18
+                  AnchorSideTop.Control = FullDiskPermissionDescription
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Left = 18
+                  BorderSpacing.Top = 12
+                  Caption = 'Not enabled'
+                end
+                object FullDiskPermissionButton: TButton
+                  AnchorSideRight.Control = SectionFullDiskPermission
+                  AnchorSideRight.Side = asrBottom
+                  Anchors = [akTop, akRight]
+                  AnchorSideTop.Control = FullDiskPermissionDescription
+                  AnchorSideTop.Side = asrBottom
+                  BorderSpacing.Right = 18
+                  BorderSpacing.Top = 12
+                  BorderSpacing.Bottom = 18
+                  Width = 220
+                  Height = 42
+                  Caption = 'Open System Settings'
+                  Color = 12415775
+                  Font.Color = clWhite
+                  Font.Name = 'Segoe UI Semibold'
+                  ParentFont = False
+                end
+              end
+              object PermissionsHelp: TLabel
+                AnchorSideLeft.Control = PermissionsContent
+                AnchorSideRight.Control = PermissionsContent
+                AnchorSideRight.Side = asrBottom
+                AnchorSideTop.Control = SectionFullDiskPermission
+                AnchorSideTop.Side = asrBottom
+                Anchors = [akLeft, akTop, akRight]
+                BorderSpacing.Left = 35
+                BorderSpacing.Right = 35
+                BorderSpacing.Top = 18
+                BorderSpacing.Bottom = 26
+                Caption = 'Enable LetsAssist in each System Settings page. If it is not listed under Full Disk Access, add this app with the + button. Quit and reopen LetsAssist if macOS asks.'
+                WordWrap = True
+              end
+            end
+          end
+        end
       end
     end
   end
@@ -1960,6 +2249,47 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Font.Color = 14723176
       Font.Style = [fsUnderline]
       ParentFont = False
+    end
+    object ReceivePermissionsPanel: TPanel
+      Left = 40
+      Top = 161
+      Width = 372
+      Height = 228
+      BevelOuter = bvNone
+      Color = 2762018
+      ParentBackground = False
+      ParentColor = False
+      Visible = False
+      object ReceivePermissionsTitle: TLabel
+        Top = 0
+        Align = alTop
+        AutoSize = False
+        Height = 30
+        Caption = 'Permissions required'
+        Font.Style = [fsBold]
+        ParentFont = False
+      end
+      object ReceivePermissionsMessage: TLabel
+        Top = 42
+        Align = alTop
+        AutoSize = False
+        Height = 120
+        WordWrap = True
+        BorderSpacing.Top = 12
+        Caption = 'LetsAssist needs Accessibility, Screen & System Audio Recording and Full Disk Access to receive remote assistance on this Mac.'
+      end
+      object ShowPermissionsButton: TButton
+        Top = 174
+        Align = alTop
+        Height = 50
+        BorderSpacing.Top = 12
+        Caption = 'Configure permissions'
+        Color = 12415775
+        Font.Color = clWhite
+        Font.Name = 'Segoe UI Semibold'
+        ParentFont = False
+        Font.Height = -19
+      end
     end
     object ConnectTitle: TLabel
       Left = 452

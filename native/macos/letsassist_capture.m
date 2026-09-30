@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
 
 @interface LACapture : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
@@ -39,6 +41,30 @@
 @end
 uint32_t la_capture_permission(int request) {
     return CGPreflightScreenCaptureAccess() || (request && CGRequestScreenCaptureAccess());
+}
+/* FDA has no public preflight API. Probe only an owned protected file handle;
+ * never read/query TCC data or change permissions. Absence/other OS errors are
+ * unknown, not a grant. This empirical check must be reviewed for new macOS. */
+int la_full_disk_permission(void) {
+    @autoreleasepool {
+        NSString *path=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/com.apple.TCC/TCC.db"];
+        int fd=open(path.fileSystemRepresentation,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        if(fd>=0) { close(fd);return 1; }
+        return errno==EPERM?0:-1;
+    }
+}
+int la_open_permission_settings(int permission) {
+    @autoreleasepool {
+        NSString *pane;
+        switch(permission) {
+            case 0:pane=@"Privacy_Accessibility";break;
+            case 1:pane=@"Privacy_ScreenCapture";break;
+            case 2:pane=@"Privacy_AllFiles";break;
+            default:return 0;
+        }
+        NSURL *url=[NSURL URLWithString:[@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:pane]];
+        return [NSWorkspace.sharedWorkspace openURL:url];
+    }
 }
 uint32_t la_capture_display(uint32_t index, uint32_t *w, uint32_t *h) {
     CGDirectDisplayID ids[32]; uint32_t count=0;

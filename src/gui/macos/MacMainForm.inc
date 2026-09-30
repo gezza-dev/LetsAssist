@@ -1,5 +1,5 @@
 interface
-uses GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry, LetsAssistSessionLifecycle, MacGraphicControlHint, LetsAssistVideoReceiverControl, MacProcessMetrics, LetsAssistProcessMetrics, LetsAssistVideoSenderAdaptation, LetsAssistVideoRecovery, GuiDiagnosticSharing, LetsAssistSessionDiagnostics, GuiCaptureMonitorSelection, LetsAssistDisplayPreference, Types, Classes, SysUtils, Forms, Buttons, LCLType, PasswordPromptForm, MacTokenCheck, SettingsPanel, WindowsNetBirdSettings, DiagnosticsForm, LetsAssistStrings, GuiLayout, GuiStatusLed, Controls, StdCtrls, ExtCtrls, Graphics,
+uses MacPermissionsPanel, GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry, LetsAssistSessionLifecycle, MacGraphicControlHint, LetsAssistVideoReceiverControl, MacProcessMetrics, LetsAssistProcessMetrics, LetsAssistVideoSenderAdaptation, LetsAssistVideoRecovery, GuiDiagnosticSharing, LetsAssistSessionDiagnostics, GuiCaptureMonitorSelection, LetsAssistDisplayPreference, Types, Classes, SysUtils, Forms, Buttons, LCLType, PasswordPromptForm, MacTokenCheck, SettingsPanel, WindowsNetBirdSettings, DiagnosticsForm, LetsAssistStrings, GuiLayout, GuiStatusLed, Controls, StdCtrls, ExtCtrls, Graphics,
   LetsAssistSessionVideoQuality, LetsAssistSessionWallpaper, MacDesktopWallpaper, LetsAssistSessionTelemetry, LetsAssistVideoEncodingPipeline, FileTransferDisk, FileTransferForm, MacClipboard, LetsAssistSessionClipboard, MacPublicReceiver, LetsAssistPublicReceiver, LetsAssistAuthenticationThrottle,
   LetsAssistNostrRelays, LetsAssistNetworkSettingsGuard, LetsAssistProxyApplyState, MacInternetSession, MacNetBirdSettings, LetsAssistLog, LetsAssistLogPaths, LetsAssistSettingsStore, LetsAssistVersion,
   LetsAssistSession, LetsAssistProtocol, LetsAssistCrypto, LetsAssistCursorProtocol,
@@ -34,6 +34,18 @@ type
     ProxyStatus: TLabel;
     SaveProxyButton: TButton;
     SettingsPages: TNotebook;
+    PermissionsTab: TPage;
+    PermissionsScroll: TScrollBox;
+    PermissionsScrollTrack: TPaintBox;
+    PermissionsContent, SectionAccessibilityPermission, SectionScreenRecordingPermission,
+      SectionFullDiskPermission, ReceivePermissionsPanel: TPanel;
+    PermissionsIntro, PermissionsHelp, ReceivePermissionsTitle, ReceivePermissionsMessage,
+      AccessibilityPermissionTitle, AccessibilityPermissionDescription, AccessibilityPermissionStatus,
+      ScreenRecordingPermissionTitle, ScreenRecordingPermissionDescription, ScreenRecordingPermissionStatus,
+      FullDiskPermissionTitle, FullDiskPermissionDescription, FullDiskPermissionStatus: TLabel;
+    AccessibilityPermissionLed, ScreenRecordingPermissionLed, FullDiskPermissionLed: TPaintBox;
+    AccessibilityPermissionButton, ScreenRecordingPermissionButton, FullDiskPermissionButton,
+      ShowPermissionsButton: TButton;
     GeneralTab: TPage;
     GeneralScrollTrack: TPaintBox;
     GeneralScroll: TScrollBox;
@@ -163,6 +175,7 @@ type
     procedure SettingsIconEnter(Sender:TObject);
     procedure SettingsIconLeave(Sender:TObject);
     procedure SettingsIconPaint(Sender:TObject);
+    procedure ShowPermissions(Sender:TObject);
     procedure SettingsMenuDrawItem(Control:TWinControl;Index:Integer;ARect:TRect;State:TOwnerDrawState);
     procedure OpenLogClicked(Sender:TObject);
     procedure VerifyTokenRequested(Sender:TObject);
@@ -213,6 +226,7 @@ type
     FListeningPort:Word;
     FNextListen:QWord;
     FReceiverPermissionState:string;
+    FPermissions:TMacPermissionsPanel;
     FProxyApply: TProxyApplyState;
     FDiagnostics:TLetsAssistDiagnosticsForm;
     FTokenCheck:TMacTokenCheck;
@@ -429,6 +443,7 @@ begin
     RemoteField.ClientWidth,LocalIdEdit.Height);
   ApplyMacEntryMetrics(RemoteCombo,RemoteField);
   StyleMacConnectButton(ConnectButton);
+  ShowPermissionsButton.HandleNeeded;StyleMacConnectButton(ShowPermissionsButton);
   StyleMacSettingsButtons(SettingsPanel);
   CenterEdit(CredentialEdit,CredentialField);CenterEdit(ManagementEdit,ManagementField);
   CenterEdit(ListeningPortEdit,ListeningPortField);
@@ -442,6 +457,13 @@ begin
   LocalPasswordEdit.Top:=(LocalPasswordField.ClientHeight-LocalPasswordEdit.Height) div 2;
   ClearMacEditBackground(LocalIdEdit);ClearMacEditBackground(LocalPasswordEdit);
   finally FGuiUpdating:=False;end;
+end;
+procedure TLetsAssistMainForm.ShowPermissions(Sender:TObject);
+begin
+  HomePanel.Visible:=False;FSettings.ShowPage(spPermissions);
+  SettingsButton.Hint:=StrBackButton;
+  if Assigned(FPermissions) then FPermissions.Refresh;
+  ApplyMacTextFocusStyle(Self);
 end;
 procedure TLetsAssistMainForm.SettingsButtonClick(Sender:TObject);
 begin
@@ -601,8 +623,8 @@ begin
     FSession.SetObserver(Self);
     TimerUi.Enabled := True;
     RecordEvent('Application opened. LAN screen viewing and receiving are available.');
-    FCaptureNative.ScreenPermission(True);
-    FCaptureNative.InputPermission(True);
+    FPermissions:=TMacPermissionsPanel.CreateBound(Self,@FCaptureNative.PermissionsSnapshot,
+      @FCaptureNative.OpenPermissionSettings,@ShowPermissions);
     ResumeListening;
     FSessionShellStatus:=SessionStateName(FSession.State);
     StatusLabel.Caption:=FSessionShellStatus;
@@ -658,6 +680,7 @@ end;
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
   TimerUi.Enabled := False;
+  FreeAndNil(FPermissions);
   FreeAndNil(FRendezvousHint);FreeAndNil(FLanPeerHint);
   Application.RemoveAsyncCalls(Self);
   ClosePasswordPrompt;

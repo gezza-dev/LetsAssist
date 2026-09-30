@@ -31,6 +31,23 @@ interface
   beside the executable and need no change to this unit. }
 
 resourcestring
+  StrPermissionsTitle = 'Permissions';
+  StrPermissionsRequired = 'Permissions required';
+  StrPermissionsMessage = 'LetsAssist needs Accessibility, Screen & System Audio Recording and Full Disk Access to receive remote assistance on this Mac.';
+  StrPermissionsIntro = 'Enable these permissions to receive remote assistance on this Mac.';
+  StrPermissionsHelp = 'Enable LetsAssist in each System Settings page. If it is not listed under Full Disk Access, add this app with the + button. Quit and reopen LetsAssist if macOS asks.';
+  StrConfigurePermissions = 'Configure permissions';
+  StrOpenSystemSettings = 'Open System Settings';
+  StrPermissionEnabled = 'Enabled';
+  StrPermissionDisabled = 'Not enabled';
+  StrPermissionUnknown = 'Unable to verify';
+  StrPermissionOpenFailed = 'Could not open System Settings. Open Privacy & Security manually.';
+  StrAccessibilityPermission = 'Accessibility';
+  StrAccessibilityDescription = 'Allow LetsAssist to control the mouse and keyboard.';
+  StrScreenRecordingPermission = 'Screen & System Audio Recording';
+  StrScreenRecordingDescription = 'Allow LetsAssist to share the contents of your screen.';
+  StrFullDiskPermission = 'Full Disk Access';
+  StrFullDiskDescription = 'Allow file transfers to access protected folders.';
   StrDiagnosticPreferencesFailed = 'Unable to save diagnostic preferences: ';
   StrSessionActive = 'LetsAssist session active';
   StrRemoteControlActive = 'LetsAssist remote control active';
