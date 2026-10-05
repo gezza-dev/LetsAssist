@@ -1,4 +1,4 @@
-# Production video policy — 0.5.5 candidate
+# Production video policy — 0.6.0 candidate
 
 | Profile | Active FPS ceiling | Idle FPS | Bitrate ceiling | Progressive starting target | Maximum video dimensions |
 | --- | ---: | ---: | ---: | ---: | --- |

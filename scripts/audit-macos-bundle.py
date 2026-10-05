@@ -39,6 +39,8 @@ def audit(bundle, unsigned=False):
     bundle = bundle.resolve()
     contents = bundle / 'Contents'
     info = plistlib.loads((contents / 'Info.plist').read_bytes())
+    require(info.get('CFBundleSupportedPlatforms') == ['MacOSX'],
+            'Bundle must explicitly declare MacOSX to avoid iOS classification')
     require(version(info['LSMinimumSystemVersion']) == version('12.3'),
             'Info.plist must declare macOS 12.3')
     executable = contents / 'MacOS' / info['CFBundleExecutable']

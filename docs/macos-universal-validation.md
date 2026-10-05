@@ -1,4 +1,4 @@
-# Universal candidate validation — 0.5.5
+# Universal candidate validation — 0.6.0
 
 This branch consolidates the validated Metal viewer, native capture surfaces,
 encoder callbacks and transport notifications. Previous phase launchers,
@@ -36,6 +36,8 @@ candidate, not a notarized public release.
 Windows compilation and regression tests have not been executed on this Mac.
 Build Windows from the same commit rather than treating the old validated 0.5.5
 binary as validation of the new shared policy or codec negotiation.
+Both peers must run 0.6.0: the existing QUIC ALPN includes the application version,
+so a 0.5.5 peer cannot connect to this candidate.
 
 ```powershell
 git fetch origin

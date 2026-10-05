@@ -1,6 +1,6 @@
 # LetsAssist macOS 12.3 and later
 
-Branch `macos-apple-universal` targets ARM64 and x86_64. Version remains 0.5.5.
+Branch `macos-apple-universal` targets ARM64 and x86_64. The candidate version is 0.6.0.
 The previous `macos-apple-silicon` branch is unchanged. This candidate becomes the
 macOS reference only after the user validates the Windows and Mac–Windows tests.
 

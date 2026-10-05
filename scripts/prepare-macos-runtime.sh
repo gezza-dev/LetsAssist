@@ -40,6 +40,7 @@ for destination in (out/'Frameworks',contents/'Frameworks'):
 version=re.search(r"LETSASSIST_VERSION = '([^']+)'",(root/'src/common/LetsAssistVersion.pas').read_text()).group(1)
 info={'CFBundleExecutable':'LetsAssist','CFBundleIdentifier':'org.letsassist.LetsAssist.development',
       'CFBundleName':'LetsAssist','CFBundlePackageType':'APPL','CFBundleVersion':version,
+      'CFBundleSupportedPlatforms':['MacOSX'],
       'CFBundleShortVersionString':version,'LSMinimumSystemVersion':'12.3','NSHighResolutionCapable':True, 'NSLocalNetworkUsageDescription':'Find and connect to LetsAssist computers by ID on your local network.'}
 with (contents/'Info.plist').open('wb') as f: plistlib.dump(info,f)
 # An old locally signed build must not leave a stale bundle signature behind.

@@ -43,6 +43,7 @@ version=re.search(r"LETSASSIST_VERSION = '([^']+)'",(root/'src/common/LetsAssist
 info={'CFBundleDevelopmentRegion':'en','CFBundleExecutable':'LetsAssist',
       'CFBundleIdentifier':bundle_id,'CFBundleName':'LetsAssist',
       'CFBundlePackageType':'APPL','CFBundleVersion':version,
+      'CFBundleSupportedPlatforms':['MacOSX'],
       'CFBundleShortVersionString':version,'LSMinimumSystemVersion':'12.3',
       'NSHighResolutionCapable':True, 'NSLocalNetworkUsageDescription':'Find and connect to LetsAssist computers by ID on your local network.'}
 with (bundle/'Contents/Info.plist').open('wb') as f: plistlib.dump(info,f)

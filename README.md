@@ -1,6 +1,6 @@
 # LetsAssist
 
-The current build is **0.5.5**, based on validated release 0.5.4, including shared file transfer,
+The current build is **0.6.0**, based on the validated 0.5.5 baseline, including shared file transfer,
 administrator restart, the compact elevation banner and updated password dialog.
 It also includes the flat remote toolbar, optional desktop wallpaper hiding,
 live video quality selection, Light/Dark/Follow system themes, redesigned Settings
@@ -23,9 +23,13 @@ System proxy credentials are separate from Manual credentials and bound to the
 detected proxy; passwords use Windows DPAPI protection.
 Manual HTTP, HTTPS and SOCKS5 configurations are remembered independently.
 In Direct mode, numeric IDs are first resolved on the local IPv4 subnet using signed UDP discovery, allowing local connections without Internet access. Session monitor identifies these connections as LAN. Public rendezvous uses Nostr by default and ntfy as a backup, without Cloudflare
-tunnels or a project rendezvous server. Both peers need 0.5.5 and the new 12-digit
+tunnels or a project rendezvous server. Both peers need 0.6.0 and the new 12-digit
 ID; the one-time password still authenticates the session.
-See the [0.5.5 release notes](docs/release-0.5.5.md).
+The [0.6.0 candidate notes](docs/release-0.6.0.md) describe the Universal update,
+including native macOS capture and Metal rendering. See
+the [video policy](docs/macos-video-policy.md) and
+[validation requirements](docs/macos-universal-validation.md).
+The [0.5.5 release notes](docs/release-0.5.5.md) describe the previous baseline.
 The maintained Lazarus project is `src/gui/LetsAssist.lpi`. Layouts use standard
 LCL `.lfm` resources, with no custom IDE package required.
 
@@ -36,12 +40,14 @@ file-size columns and numbered copies when names collide. See the
 [file-transfer release notes](docs/file-transfer-0.4.5.md).
 
 The Windows runtime is `artifacts/bin/LetsAssist.exe`, with DLLs beside it and in
-`ffmpeg/`. Distribution files are `artifacts/LetsAssist-0.5.5.zip` (including sources
-and licenses) and `artifacts/LetsAssist-0.5.5-portable.exe` (self-extracting runtime).
-Use **0.5.5 on both peers**: ALPN is version-specific. Build with
+`ffmpeg/`. Distribution files are `artifacts/LetsAssist-0.6.0.zip` (including sources
+and licenses) and `artifacts/LetsAssist-0.6.0-portable.exe` (self-extracting runtime).
+Use **0.6.0 on both peers**: ALPN is version-specific. Build with
 `scripts/package-release.ps1 -ReuseValidatedCodec` when validated codec artifacts
-are available locally. AMD/NVIDIA hardware validation and native Linux/macOS
-builds remain pending.
+are available locally. Native macOS ARM64 and x86_64 builds are available on
+`macos-apple-universal`; Windows regression and physical macOS validation remain
+required before promotion. AMD/NVIDIA hardware validation and native Linux builds
+remain pending.
 
 Earlier release notes: [GUI](docs/gui-0.4.0.md),
 [logging/settings](docs/log-settings-0.4.2.md),
