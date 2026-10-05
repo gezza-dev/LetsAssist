@@ -45,6 +45,8 @@ type
     QualityMonitorItem: TMenuItem;
     QualityMonitorPanel: TPanel;
     QualityMonitorNames, QualityMonitorValues: TLabel;
+    CodecMenu, CodecH264HardwareItem, CodecH264SoftwareItem,
+      CodecHevcHardwareItem, CodecHevcSoftwareItem: TMenuItem;
     ActionsMenu: TPopupMenu;
     SendSasItem: TMenuItem;
     HideWallpaperItem: TMenuItem;

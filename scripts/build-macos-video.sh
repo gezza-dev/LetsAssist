@@ -1,23 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/macos-build-environment.sh"
-project_root="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$project_root"
-"$project_root/scripts/build-macos-ffmpeg.sh"
-source_dir="$project_root/artifacts/macos-arm64/ffmpeg-source"
-out="$project_root/artifacts/macos-arm64/video-runtime"
-[[ "$(git -C "$source_dir" rev-parse HEAD)" == 7ba069f4f11d126f52a740156dbab6476a8a865a ]]
+cd "$(dirname "$0")/.."
+scripts/build-macos-ffmpeg.sh
+source_dir="$LETSASSIST_MACOS_ARTIFACTS/ffmpeg-7.1.1"
+out="$LETSASSIST_MACOS_ARTIFACTS/video-runtime"
 mkdir -p "$out"
-clang -dynamiclib -arch arm64 -O2 -Wall -Wextra -Werror \
-  -I"$source_dir" native/macos/letsassist_video.c native/macos/letsassist_encoder.c \
-  -L"$source_dir/libavcodec" -L"$source_dir/libavutil" -L"$source_dir/libswscale" \
-  -lavcodec -lavutil -lswscale -Wl,-install_name,@rpath/libletsassist_video.dylib \
-  -o "$out/libletsassist_video.dylib"
+clang -dynamiclib -arch "$LETSASSIST_MACOS_ARCH" -mmacosx-version-min=12.3 -O2 -Wall -Wextra -Werror \
+ -I"$source_dir" native/macos/letsassist_video.c native/macos/letsassist_encoder.c \
+ "$LETSASSIST_MACOS_ARTIFACTS/libyuv/libyuv.a" \
+ -L"$source_dir/libavcodec" -L"$source_dir/libavutil" -L"$source_dir/libswscale" \
+ -lavcodec -lavutil -lswscale -lc++ \
+ -framework CoreVideo -framework VideoToolbox -framework CoreFoundation \
+ -Wl,-install_name,@rpath/libletsassist_video.dylib -o "$out/libletsassist_video.dylib"
+clang -dynamiclib -fobjc-arc -arch "$LETSASSIST_MACOS_ARCH" -mmacosx-version-min=12.3 -O2 -Wall -Wextra -Werror \
+ native/macos/letsassist_gpu_video.m -framework AppKit -framework Metal -framework QuartzCore \
+ -framework CoreImage -framework CoreVideo \
+ -Wl,-install_name,@rpath/libletsassist_gpu_video.dylib -o "$out/libletsassist_gpu_video.dylib"
 python3 - "$source_dir" "$out" <<'PY'
 from pathlib import Path
 import shutil,subprocess,sys
 source,out=map(Path,sys.argv[1:])
-for folder,major in [('avcodec',62),('avutil',60),('swscale',9)]:
+for pattern in ('libavcodec.*.dylib','libavutil.*.dylib','libswscale.*.dylib'):
+    for old in out.glob(pattern):old.unlink()
+for folder,major in [('avcodec',61),('avutil',59),('swscale',8)]:
     name=f'lib{folder}.{major}.dylib'
     shutil.copy2(source/f'lib{folder}'/name,out/name)
 for path in out.glob('*.dylib'):

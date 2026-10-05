@@ -1,12 +1,13 @@
 program MacDiagnosticChannelTests;
 {$mode objfpc}{$H+}{$interfaces corba}
-uses cthreads, SysUtils, Classes, LetsAssistCrypto, LetsAssistProtocol,
+uses cthreads, Interfaces, Forms, MacTransportPump, SysUtils, Classes, LetsAssistCrypto, LetsAssistProtocol,
  LetsAssistSession, LetsAssistSessionDiagnostics, LetsAssistLog, LetsAssistLogArchive,
  LetsAssistCursorProtocol, LetsAssistVideoProtocol, MacFileCredential,
  MacDeviceIdentity, MacSessionTransport;
 type
  TPeer=class(TObject,ILetsAssistSessionObserver)
   Transport:TMacSessionTransport;
+  Wake:TMacTransportPump;
   Session:TSessionController;
   Logger:TFileLogger;
   Archive:TSessionDiagnostics;
@@ -32,12 +33,13 @@ begin
  inherited Create;Root:=Dir;ForceDirectories(Root);SenderRole:=IsSender;Owner:=GetCurrentThreadID;
  Logger:=TFileLogger.Create(Root+'/application.log');
  Transport:=TMacSessionTransport.Create(Logger,ParamStr(1)+'/libmsquic.dylib',Credential,True);
+ Wake:=TMacTransportPump.Create(Transport);
  Session:=TSessionController.Create(Transport,Logger,'fixture',Crypto,nil,nil,Transport);
  Archive:=TSessionDiagnostics.Create(Session,Logger,Root+'/archive',Root,@StopDesktop);
  Session.SetObserver(Self);
 end;
 destructor TPeer.Destroy;
-begin Session.SetObserver(nil);Archive.Free;Session.Free;Transport.Free;Logger.Free;inherited Destroy;end;
+begin Wake.Free;Session.SetObserver(nil);Archive.Free;Session.Free;Transport.Free;Logger.Free;inherited Destroy;end;
 procedure TPeer.StopDesktop;
 begin Inc(Stops);Logger.Log(llInfo,'Synthetic desktop stopped');end;
 procedure TPeer.SessionStateChanged(State:TSessionState;const Detail:string);
@@ -55,9 +57,9 @@ procedure TPeer.SessionVideoSenderActivityReceived(const Activity:TVideoSenderAc
 procedure TPeer.SessionLogLinesReceived(const Text:UTF8String);
 begin Check(GetCurrentThreadID=Owner,'Diagnostic packet escaped owner thread');Inc(Packets);Archive.Receive(Text);end;
 var A,B:TPeer;Crypto:TOpaqueCryptoLibrary;Credential:TMacFileCredential;
- Deadline:QWord;Password,Exported:string;Pass,I:Integer;Size:Int64;
+ Deadline:QWord;Password,Exported:string;Pass,I:Integer;Size:Int64;Sent:Boolean;
 procedure Pump;
-begin A.Transport.Pump;B.Transport.Pump;A.Archive.Tick;B.Archive.Tick;Sleep(1);end;
+begin Application.ProcessMessages;A.Archive.Tick;B.Archive.Tick;Sleep(1);end;
 procedure ConnectPeers;
 begin
  A.Stops:=0;B.Stops:=0;A.Packets:=0;B.Packets:=0;
@@ -75,6 +77,7 @@ end;
 begin
  try
   Check(ParamCount=3,'Expected libraries, isolated fixture directory and port');
+  Application.Initialize;
   Crypto:=TOpaqueCryptoLibrary.Create(ParamStr(1)+'/libletsassist_crypto.dylib');
   Credential:=EnsureMacDeviceIdentity(ParamStr(2),Crypto);
   A:=TPeer.Create(ParamStr(2)+'/assisted',True,Credential,Crypto);
@@ -113,7 +116,14 @@ begin
    end;
    // Reconnect after abrupt cancellation, including a stale archive inbox.
    ConnectPeers;Check(A.Archive.Active and B.Archive.Active,'Reconnect retained previous archive');
-   Check(A.Session.SendLogLines('@LA1|invalid'),'Malformed fixture was not sent');
+   { Ready does not imply that a fresh control stream has completed opening.
+     Production archive delivery already retries transport backpressure. }
+   Deadline:=GetTickCount64+2000;
+   repeat
+    Sent:=A.Session.SendLogLines('@LA1|invalid');
+    if not Sent then Pump;
+   until Sent or (GetTickCount64>Deadline);
+   Check(Sent,'Malformed fixture was not sent');
    Deadline:=GetTickCount64+2000;
    repeat Pump;until not B.Archive.Active or (GetTickCount64>Deadline);
    Check(not B.Archive.Active and (B.Session.State=ssReady),'Malformed diagnostic killed desktop or stayed active');
@@ -122,6 +132,7 @@ begin
    Check(B.Archive.BeginClose,'Stalled drain refused');
    Deadline:=GetTickCount64+8000;
    // The assisted peer stops dispatching packets: the collector must stop waiting.
+   FreeAndNil(A.Wake);
    repeat B.Transport.Pump;B.Archive.Tick;Sleep(1);
    until (B.Session.State=ssIdle) or (GetTickCount64>Deadline);
    Check(B.Session.State=ssIdle,'Stalled diagnostic drain exceeded deadline');

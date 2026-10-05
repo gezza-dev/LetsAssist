@@ -429,6 +429,11 @@ type
     FTargetBitrateBitsPerSecond: Cardinal;
     FRequestedTargetBitrateBitsPerSecond: Cardinal;
     FKeyFrameRequestPending: Boolean;
+    FBitrateChangePending: Cardinal;
+    FCaptureSize: ICaptureOutputSizeControl;
+    FRequestedEncoder: IVideoEncoder;
+    FRequestedCodec: TVideoCodec;
+    FSelectionRevision, FEncodingRevision, FCompletedRevision: Cardinal;
   public
     constructor Create(const AEncoder: IVideoEncoder;
       const AConfigurationOutput: IVideoEncoderConfigurationSink;
@@ -443,6 +448,9 @@ type
     procedure CaptureStopping;
     procedure Finish;
     function IsConfigured: Boolean;
+    procedure AttachCaptureSizeControl(const Capture: IScreenCapture);
+    procedure RequestEncoder(const Encoder: IVideoEncoder; Codec: TVideoCodec; Revision: Cardinal);
+    function EncoderSelectionResult(out Revision: Cardinal; out ErrorText: string): Boolean;
     procedure RequestKeyFrame;
     procedure RequestMaximumDimensions(AMaximumWidth,
       AMaximumHeight: Cardinal);
@@ -781,7 +789,7 @@ begin
       begin
         Result.MaxWidth := 2560;
         Result.MaxHeight := 1440;
-        Result.FramesPerSecond := 24;
+        Result.FramesPerSecond := 60;
         Result.IdleFramesPerSecond := 10;
         Result.TargetBitrateBitsPerSecond := 8000000;
       end;
@@ -796,7 +804,7 @@ begin
   else
     Result.MaxWidth := 1920;
     Result.MaxHeight := 1200;
-    Result.FramesPerSecond := 20;
+    Result.FramesPerSecond := 30;
     Result.IdleFramesPerSecond := 8;
     Result.TargetBitrateBitsPerSecond := 5000000;
   end;
@@ -2089,6 +2097,9 @@ var
   EncoderFrame: TCaptureFrame;
   Preparation: TVideoFramePreparationStatistics;
   BitrateControl: IVideoEncoderBitrateControl;
+  RecoveryState: IVideoEncoderRecoveryState;
+  RateRejected: Boolean;
+  AppliedBitrate: Cardinal;
   KeyFrameControl: IVideoEncoderKeyFrameControl;
   KeyFrameRequested: Boolean;
   RequestedMaximumHeight: Cardinal;
@@ -2100,6 +2111,10 @@ var
   WasKeyFrameReconfiguration: Boolean;
   WasResolutionReconfiguration: Boolean;
   UsesPreparedFrame: Boolean;
+  NextEncoder: IVideoEncoder;
+  Replacement: IVideoEncoderReplacement;
+  NextCodec: TVideoCodec;
+  SelectionRevision: Cardinal;
 begin
   if FFinished then
     raise EVideoEncoder.Create('Video encoding pipeline is already finished');
@@ -2112,10 +2127,16 @@ begin
     RequestedMaximumHeight := FRequestedMaximumHeight;
     KeyFrameRequested := FKeyFrameRequestPending;
     FKeyFrameRequestPending := False;
+    NextEncoder:=FRequestedEncoder;NextCodec:=FRequestedCodec;
+    SelectionRevision:=FSelectionRevision;
   finally
     LeaveCriticalSection(FLock);
   end;
   try
+    { A retained refresh can belong to the previous native output size. Wait
+      for its replacement instead of materializing it into a CPU resize. }
+    if Assigned(FCaptureSize) and ((AFrame.Width>RequestedMaximumWidth) or
+      (AFrame.Height>RequestedMaximumHeight)) then Exit;
     PrepareEncoderFrame(AFrame, RequestedMaximumWidth,
       RequestedMaximumHeight, EncoderFrame, UsesPreparedFrame, Preparation,
       FFrameScaler);
@@ -2125,17 +2146,45 @@ begin
     finally
       LeaveCriticalSection(FLock);
     end;
+    if NextEncoder<>nil then begin
+      if not Supports(FEncoder,IVideoEncoderReplacement,Replacement) then
+        raise EVideoEncoder.Create('Video backend cannot be replaced');
+      FEncoder.Reset; { Joins callbacks/output before the new configuration. }
+      Replacement.ReplaceEncoder(NextEncoder);
+      FConfigured:=False;FBitrateChangePending:=0;FCodec:=NextCodec;
+      EnterCriticalSection(FLock);
+      try FRequestedEncoder:=nil;FEncodingRevision:=SelectionRevision;
+      finally LeaveCriticalSection(FLock);end;
+    end;
     { Like a key frame, a bitrate change is a rate-control adjustment. Ask the
       encoder to apply it in place and only rebuild when the platform cannot,
       because the rebuild stalls capture and forces a fresh sequence header. }
+    RateRejected := FConfigured and
+      Supports(FEncoder, IVideoEncoderRecoveryState, RecoveryState) and
+      RecoveryState.NeedsReconfiguration;
+    if FBitrateChangePending <> 0 then
+    begin
+      if RateRejected then FBitrateChangePending := 0
+      else if Assigned(RecoveryState) and
+        RecoveryState.QueryAppliedBitrate(AppliedBitrate) and
+        (AppliedBitrate = FBitrateChangePending) then
+      begin
+        EnterCriticalSection(FLock);
+        try Inc(FStatistics.DynamicBitrateChanges); finally LeaveCriticalSection(FLock); end;
+        FBitrateChangePending := 0;
+      end;
+    end;
     WasBitrateReconfiguration := FConfigured and
-      (RequestedTargetBitrate <> FTargetBitrateBitsPerSecond);
-    if WasBitrateReconfiguration and
+      ((RequestedTargetBitrate <> FTargetBitrateBitsPerSecond) or RateRejected);
+    if WasBitrateReconfiguration and not RateRejected and
       Supports(FEncoder, IVideoEncoderBitrateControl, BitrateControl) and
       BitrateControl.SetTargetBitrate(RequestedTargetBitrate) then
     begin
       WasBitrateReconfiguration := False;
-      Inc(FStatistics.DynamicBitrateChanges);
+      if Assigned(RecoveryState) and RecoveryState.QueryAppliedBitrate(AppliedBitrate) then
+        FBitrateChangePending := RequestedTargetBitrate
+      else
+        Inc(FStatistics.DynamicBitrateChanges);
       EnterCriticalSection(FLock);
       try
         FStatistics.TargetBitrateBitsPerSecond := RequestedTargetBitrate;
@@ -2160,11 +2209,14 @@ begin
     WasResolutionReconfiguration := FConfigured and
       ((RequestedMaximumWidth <> FMaximumWidth) or
       (RequestedMaximumHeight <> FMaximumHeight) or
-      (RequestedFramesPerSecond <> FFramesPerSecond));
+      (RequestedFramesPerSecond <> FFramesPerSecond) or
+      (FStatistics.ConfiguredWidth <> Preparation.OutputWidth) or
+      (FStatistics.ConfiguredHeight <> Preparation.OutputHeight));
     if WasBitrateReconfiguration or WasKeyFrameReconfiguration or
       WasResolutionReconfiguration then
     begin
       FEncoder.Reset;
+      FBitrateChangePending := 0;
       FConfigured := False;
     end;
     FTargetBitrateBitsPerSecond := RequestedTargetBitrate;
@@ -2255,6 +2307,10 @@ begin
     LeaveCriticalSection(FLock);
   end;
   FOutput.ConsumePacket(APacket);
+  if vpfKeyFrame in APacket.Flags then begin
+    EnterCriticalSection(FLock);
+    try FCompletedRevision:=FEncodingRevision;finally LeaveCriticalSection(FLock);end;
+  end;
 end;
 
 procedure TAdaptiveVideoEncodingPipeline.CaptureStarted;
@@ -2292,6 +2348,25 @@ begin
   Result := FConfigured;
 end;
 
+procedure TAdaptiveVideoEncodingPipeline.RequestEncoder(const Encoder: IVideoEncoder; Codec: TVideoCodec; Revision: Cardinal);
+var Replacement: IVideoEncoderReplacement;
+begin
+ if (Encoder=nil) or (Revision=0) or not Supports(FEncoder,IVideoEncoderReplacement,Replacement) then
+   raise EVideoEncoder.Create('Invalid encoder selection');
+ EnterCriticalSection(FLock);
+ try
+   if FFinished or (FRequestedEncoder<>nil) or (FSelectionRevision<>FCompletedRevision) then
+     raise EVideoEncoder.Create('Encoder selection already pending');
+   FRequestedEncoder:=Encoder;FRequestedCodec:=Codec;FSelectionRevision:=Revision;
+   FKeyFrameRequestPending:=True;
+ finally LeaveCriticalSection(FLock);end;
+end;
+function TAdaptiveVideoEncodingPipeline.EncoderSelectionResult(out Revision: Cardinal; out ErrorText: string): Boolean;
+begin
+ EnterCriticalSection(FLock);
+ try Revision:=FCompletedRevision;ErrorText:='';Result:=Revision<>0;
+ finally LeaveCriticalSection(FLock);end;
+end;
 procedure TAdaptiveVideoEncodingPipeline.RequestKeyFrame;
 begin
   EnterCriticalSection(FLock);
@@ -2322,6 +2397,8 @@ begin
         'Finished video pipeline cannot be reconfigured');
     FRequestedMaximumWidth := AMaximumWidth;
     FRequestedMaximumHeight := AMaximumHeight;
+    if Assigned(FCaptureSize) then
+      FCaptureSize.SetMaximumDimensions(AMaximumWidth, AMaximumHeight);
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -2338,6 +2415,8 @@ begin
     FRequestedMaximumWidth := AProfile.MaxWidth;
     FRequestedMaximumHeight := AProfile.MaxHeight;
     FRequestedTargetBitrateBitsPerSecond := ABitrate;
+    if Assigned(FCaptureSize) then
+      FCaptureSize.SetMaximumDimensions(AProfile.MaxWidth, AProfile.MaxHeight);
   finally LeaveCriticalSection(FLock); end;
 end;
 procedure TAdaptiveVideoEncodingPipeline.RequestTargetBitrate(
@@ -2366,6 +2445,14 @@ begin
   finally
     LeaveCriticalSection(FLock);
   end;
+end;
+
+procedure TAdaptiveVideoEncodingPipeline.AttachCaptureSizeControl(
+  const Capture: IScreenCapture);
+begin
+  if Supports(Capture, ICaptureOutputSizeControl, FCaptureSize) then
+    if not FCaptureSize.SetMaximumDimensions(FRequestedMaximumWidth, FRequestedMaximumHeight) then
+      FCaptureSize:=nil;
 end;
 
 function TAdaptiveVideoEncodingPipeline.ReadyForStaticRefresh: Boolean;

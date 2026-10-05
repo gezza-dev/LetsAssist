@@ -7,13 +7,17 @@ uses SysUtils, Classes, LetsAssistTransportIntf, LetsAssistLog,
 type
   TQueuedTransportEvent = record
     IsData, IsFile: Boolean;
-    Generation: QWord;
+    Generation, EnqueuedTick: QWord;
     FilePacket: UTF8String;
     State: TTransportState;
     Detail: string;
     Data: TBytes;
   end;
   TQueuedTransportEvents = array of TQueuedTransportEvent;
+  TMacTransportQueueStatistics = record
+    Enqueued, Dispatched, Batches, MaxBatch, WaitTotalMs, WaitMaxMs: QWord;
+    WaitHistogram: array[0..63] of QWord; { Last bucket includes >= 63 ms. }
+  end;
   { All controller calls and Pump belong to one owner thread. MsQuic workers
     only append events; they never call the session controller or LCL. }
   TMacSessionTransport = class(TObject, ILetsAssistTransport, ILetsAssistTransportObserver,
@@ -28,6 +32,9 @@ type
     FFileHandler: TFilePacketHandler;
     FFileBytes, FFileCount: SizeInt;
     FGeneration: QWord;
+    FPumping: Boolean; { Owner thread only; nested event loops must not reorder. }
+    FOnQueueReady: TNotifyEvent;
+    FStatistics: TMacTransportQueueStatistics;
     procedure FilePacketReceived(const Packet: UTF8String);
     procedure Enqueue(const Event: TQueuedTransportEvent);
     procedure ClearQueue;
@@ -51,6 +58,11 @@ type
     function TrySendFile(const Data: TBytes): Boolean;
     procedure SetFileHandler(Handler: TFilePacketHandler);
     procedure SetFileForeground(Foreground: Boolean);
+    { Notification runs under FLock on the native producer. It must only
+      schedule the owner thread; it must not Pump, block, or reenter transport.
+      Setting nil joins an in-flight notification before the owner is freed. }
+    procedure SetQueueNotification(Notify: TNotifyEvent);
+    function TakeQueueStatistics: TMacTransportQueueStatistics;
     procedure Pump;
     procedure SetObserver(Observer: ILetsAssistTransportObserver);
     procedure StartListener(Port: Word);
@@ -110,6 +122,7 @@ begin
 end;
 destructor TMacSessionTransport.Destroy;
 begin
+  SetQueueNotification(nil);
   FObserver := nil;
   { Stop/close joins native callbacks before the queue and lock are destroyed. }
   FTransport.Free;
@@ -137,36 +150,97 @@ begin
     if (N >= 4096) or (FBytes + Length(Event.Data) > 4 * 1024 * 1024) or
       (Event.IsFile and ((Length(Event.FilePacket)>60000) or
        (FFileCount>=512) or (FFileBytes+Length(Event.FilePacket)>32*1024*1024))) then
-    begin FOverflow := True; Exit; end;
+    begin
+      FOverflow := True;
+      if Assigned(FOnQueueReady) then FOnQueueReady(Self);
+      Exit;
+    end;
     SetLength(FEvents, N + 1);
     FEvents[N] := Event; FEvents[N].Generation := FGeneration;
+    FEvents[N].EnqueuedTick := GetTickCount64;
+    Inc(FStatistics.Enqueued);
     if Event.IsFile then begin Inc(FFileCount); Inc(FFileBytes, Length(Event.FilePacket)); end;
     Inc(FBytes, Length(Event.Data));
+    if Assigned(FOnQueueReady) then FOnQueueReady(Self);
   finally LeaveCriticalSection(FLock); end;
 end;
-procedure TMacSessionTransport.Pump;
-var Events: TQueuedTransportEvents; Event: TQueuedTransportEvent; Overflow: Boolean;
+procedure TMacSessionTransport.SetQueueNotification(Notify: TNotifyEvent);
 begin
   EnterCriticalSection(FLock);
   try
-    Events := FEvents; FEvents := nil; FBytes := 0; FFileCount := 0; FFileBytes := 0;
-    Overflow := FOverflow; FOverflow := False;
+    FOnQueueReady := Notify;
+    if Assigned(FOnQueueReady) and ((Length(FEvents) <> 0) or FOverflow) then
+      FOnQueueReady(Self);
   finally LeaveCriticalSection(FLock); end;
-  if Overflow then
-  begin
-    FTransport.Stop;
-    ClearQueue;
-    if Assigned(FObserver) then
-      FObserver.TransportStateChanged(tsFailed, 'Session event queue limit exceeded');
-    Exit;
+end;
+function TMacSessionTransport.TakeQueueStatistics: TMacTransportQueueStatistics;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FStatistics;
+    FStatistics := Default(TMacTransportQueueStatistics);
+  finally LeaveCriticalSection(FLock); end;
+end;
+procedure TMacSessionTransport.Pump;
+var
+  Events: TQueuedTransportEvents;
+  Event: TQueuedTransportEvent;
+  Overflow: Boolean;
+  WaitMs: QWord;
+  Bucket: Integer;
+begin
+  if FPumping then Exit;
+  FPumping := True;
+  try
+    EnterCriticalSection(FLock);
+    try
+      Events := FEvents; FEvents := nil; FBytes := 0; FFileCount := 0; FFileBytes := 0;
+      Overflow := FOverflow; FOverflow := False;
+      if Length(Events) <> 0 then
+      begin
+        Inc(FStatistics.Batches);
+        if QWord(Length(Events)) > FStatistics.MaxBatch then
+          FStatistics.MaxBatch := Length(Events);
+      end;
+    finally LeaveCriticalSection(FLock); end;
+    if Overflow then
+    begin
+      FTransport.Stop;
+      ClearQueue;
+      if Assigned(FObserver) then
+        FObserver.TransportStateChanged(tsFailed, 'Session event queue limit exceeded');
+      Exit;
+    end;
+    for Event in Events do
+      if Event.Generation = FGeneration then
+      begin
+        WaitMs := GetTickCount64 - Event.EnqueuedTick;
+        if WaitMs > 63 then Bucket := 63 else Bucket := WaitMs;
+        EnterCriticalSection(FLock);
+        try
+          Inc(FStatistics.Dispatched);
+          Inc(FStatistics.WaitTotalMs, WaitMs);
+          Inc(FStatistics.WaitHistogram[Bucket]);
+          if WaitMs > FStatistics.WaitMaxMs then FStatistics.WaitMaxMs := WaitMs;
+        finally LeaveCriticalSection(FLock); end;
+        if Event.IsFile then
+        begin
+          if Assigned(FFileHandler) then FFileHandler(Event.FilePacket);
+        end
+        else if Assigned(FObserver) then
+          if Event.IsData then FObserver.TransportDataReceived(Event.Data)
+          else FObserver.TransportStateChanged(Event.State, Event.Detail);
+      end;
+  finally
+    FPumping := False;
+    { Enqueues concurrent with this batch, including callbacks dispatched from
+      a nested modal loop, get one more owner notification. Never recurse Pump. }
+    EnterCriticalSection(FLock);
+    try
+      if Assigned(FOnQueueReady) and ((Length(FEvents) <> 0) or FOverflow) then
+        FOnQueueReady(Self);
+    finally LeaveCriticalSection(FLock); end;
   end;
-  for Event in Events do
-    if Event.Generation = FGeneration then
-      if Event.IsFile then begin
-        if Assigned(FFileHandler) then FFileHandler(Event.FilePacket);
-      end else if Assigned(FObserver) then
-      if Event.IsData then FObserver.TransportDataReceived(Event.Data)
-      else FObserver.TransportStateChanged(Event.State, Event.Detail);
 end;
 procedure TMacSessionTransport.SetObserver(Observer: ILetsAssistTransportObserver);
 begin FObserver := Observer; end;

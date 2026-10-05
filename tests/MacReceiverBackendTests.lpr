@@ -7,6 +7,7 @@ type
   TSink=class(TInterfacedObject,IEncodedVideoPacketSink,IDecodedVideoFrameSink)
     Decoder:IVideoDecoder;
     Packets,Frames,Keys:Integer;
+    Width,Height:Cardinal;
     FrameRef:IDecodedVideoFrameSink;
     procedure ConsumePacket(const Packet:TEncodedVideoPacket);
     procedure ConsumeDecodedFrame(const Frame:TDecodedVideoFrame);
@@ -21,7 +22,7 @@ end;
 procedure TSink.ConsumeDecodedFrame(const Frame:TDecodedVideoFrame);
 var Index:SizeInt;
 begin
-  Inc(Frames);Check((Frame.Width=320) and (Frame.Height=240),'Decoded geometry');
+  Inc(Frames);Check((Frame.Width=Width) and (Frame.Height=Height),'Decoded geometry');
   { Gray patches expose range/matrix faults without font antialiasing. }
   Index:=120*Frame.Stride+160*4;
   Check(Abs(Integer(Frame.Pixels[Index])-128)<=5,'Neutral gray level');
@@ -31,9 +32,9 @@ var Native:TMacCaptureAccess;Displays:TMacCaptureDisplays;Injector:IRemoteInputI
     Capture:IScreenCapture;Frame:TCaptureFrame;Encoder:IVideoEncoder;
     Sink:TSink;Packets:IEncodedVideoPacketSink;Config:TVideoEncoderConfiguration;
     Codec:TVideoCodec;I:Integer;Pump:IVideoEncoderOutputPump;
-    Keys:IVideoEncoderKeyFrameControl;Rate:IVideoEncoderBitrateControl;Deadline:QWord;
+    Keys:IVideoEncoderKeyFrameControl;Rate:IVideoEncoderBitrateControl;Deadline,Started:QWord;
     CursorState,DecodedCursor:TRemoteCursorState;
-    Event:TRemoteInputEvent;Mask:TFPUExceptionMask;
+    Event:TRemoteInputEvent;Mask:TFPUExceptionMask;Hevc:Boolean;ProbeDetail:string;
 begin
   try
     Native:=TMacCaptureAccess.Create(ParamStr(1));
@@ -48,27 +49,47 @@ begin
       Injector.Inject(Event);Check(not Injector.IsEnabled,'Input must start disabled');
       Injector.SetEnabled(False);Injector:=nil;
       WriteLn('PASS display enumeration and disabled input gate (no desktop input injected)');
+      Mask:=GetExceptionMask;
+      Hevc:=TMacVideoDecoder.HardwareHevcEncoding(ParamStr(2),ProbeDetail);
+      Check(GetExceptionMask=Mask,'HEVC capability probe must preserve Pascal floating point environment');
+      Check(Hevc=(ProbeDetail=''),'HEVC probe must explain failure and clear successful output');
+      WriteLn('Hardware HEVC capture: ',Hevc,' ',ProbeDetail);
       for Codec:=Low(TVideoCodec) to High(TVideoCodec) do begin
+        if (Codec=vcHevc) and not Hevc then begin
+          WriteLn('SKIP HEVC encoder: hardware unavailable; session must negotiate H.264');Continue;
+        end;
         Encoder:=TFFmpegH264Encoder.Create(ParamStr(2),nil,False,Codec);
         Sink:=TSink.Create;Packets:=Sink;Sink.FrameRef:=Sink;
         Sink.Decoder:=TMacVideoDecoder.Create(ParamStr(2),False);
-        Config:=DefaultH264EncoderConfiguration(320,240,24,2000000);Config.Codec:=Codec;
+        if ParamStr(3)='--retina' then Config:=DefaultH264EncoderConfiguration(2304,1440,24,12000000)
+        else Config:=DefaultH264EncoderConfiguration(320,240,24,2000000);Config.Codec:=Codec;
+        Sink.Width:=Config.Width;Sink.Height:=Config.Height;
         Encoder.Configure(Config);Sink.Decoder.Configure(Config);
-        Frame:=Default(TCaptureFrame);Frame.Width:=320;Frame.Height:=240;Frame.Stride:=1280;
-        SetLength(Frame.Pixels,320*240*4);FillChar(Frame.Pixels[0],Length(Frame.Pixels),128);
-        for I:=0 to 320*240-1 do Frame.Pixels[I*4+3]:=255;
+        Frame:=Default(TCaptureFrame);Frame.Width:=Config.Width;Frame.Height:=Config.Height;Frame.Stride:=Config.Width*4;
+        SetLength(Frame.Pixels,Frame.Stride*Frame.Height);FillChar(Frame.Pixels[0],Length(Frame.Pixels),128);
+        for I:=0 to Frame.Width*Frame.Height-1 do Frame.Pixels[I*4+3]:=255;
         Frame.TimestampMilliseconds:=1000;Mask:=GetExceptionMask;
-        Encoder.EncodeFrame(Frame,Packets);
+        Started:=GetTickCount64;Encoder.EncodeFrame(Frame,Packets);
         Check(GetExceptionMask=Mask,'Encoder must preserve Pascal floating point environment');
         Check(Supports(Encoder,IVideoEncoderOutputPump,Pump),'Output pump');
         Deadline:=GetTickCount64+5000;
         repeat Pump.PumpOutput(Packets);Sleep(5);until (Sink.Frames>0) or (GetTickCount64>=Deadline);
         Check(Sink.Frames>0,'First frame must arrive without a second frame or drain');
+        if ParamStr(3)='--retina' then Check(GetTickCount64-Started<2000,'Retina first frame latency');
         Check(Sink.Keys>0,'First frame must be a keyframe');
+        if ParamStr(3)='--retina' then begin
+          for I:=1 to 8 do begin
+            Frame.Pixels[0]:=I*20;Frame.TimestampMilliseconds:=1000+I*42;
+            Encoder.EncodeFrame(Frame,Packets);Deadline:=GetTickCount64+1000;
+            repeat Pump.PumpOutput(Packets);Sleep(5);until (Sink.Frames=I+1) or (GetTickCount64>=Deadline);
+            Check(Sink.Frames=I+1,'Each Retina desktop change must arrive without future frames or drain');
+          end;
+          WriteLn('PASS Retina ',Frame.Width,'x',Frame.Height,': nine individual updates without accumulating frames');
+        end;
         Check(Supports(Encoder,IVideoEncoderKeyFrameControl,Keys),'Keyframe control');Keys.RequestKeyFrame;
         Check(Supports(Encoder,IVideoEncoderBitrateControl,Rate),'Bitrate control');Rate.SetTargetBitrate(1000000);
-        Frame.TimestampMilliseconds:=1100;Encoder.EncodeFrame(Frame,Packets);Encoder.Drain(Packets);
-        Check(Sink.Keys>=2,'Requested keyframe');Check(Sink.Frames=2,'Frame count');
+        Frame.TimestampMilliseconds:=2000;Encoder.EncodeFrame(Frame,Packets);Encoder.Drain(Packets);
+        Check(Sink.Keys>=2,'Requested keyframe');if ParamStr(3)='--retina' then Check(Sink.Frames=10,'Retina frame count') else Check(Sink.Frames=2,'Frame count');
         Sink.Decoder.Reset;Sink.Decoder:=nil;Sink.FrameRef:=nil;Packets:=nil;
         Pump:=nil;Keys:=nil;Rate:=nil;Encoder:=nil;
         WriteLn('PASS codec ',Ord(Codec),': first frame, color/range, keyframe, bitrate, drain and FP state');
@@ -78,7 +99,7 @@ begin
         Capture:=TMacScreenCapture.Create(Native,Displays[0].ID,24);
         Capture.Start;Deadline:=GetTickCount64+5000;
         repeat if Capture.CaptureFrame(Frame) then Break;Sleep(10);until GetTickCount64>=Deadline;
-        Check(Length(Frame.Pixels)>0,'Live capture frame');
+        Check(Assigned(Frame.Surface),'Live native capture surface');
         WriteLn('PASS ScreenCaptureKit frame ',Frame.Width,'x',Frame.Height,' (not saved)');
         ClearCaptureFrame(Frame);Capture.Stop;Check(not Capture.IsActive,'Capture stop');Capture:=nil;
       end;

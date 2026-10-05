@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #include <stdint.h>
+#include "letsassist_display.h"
 #include <math.h>
 #include <string.h>
 
@@ -46,14 +47,15 @@ int la_cursor_read(uint32_t display,uint32_t *state) {
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     NSCursor *cursor=NSCursor.currentSystemCursor;
 #pragma clang diagnostic pop
-    if(!cursor) return 0;
+    if(!cursor) cursor=NSCursor.arrowCursor; /* Position remains available on older macOS. */
     CGEventRef event=CGEventCreate(NULL);
     if(!event) return 0;
     CGPoint p=CGEventGetLocation(event);CFRelease(event);
     CGRect region=CGDisplayBounds(display);
     if(region.size.width<=1 || region.size.height<=1) return 0;
-    double sx=CGDisplayPixelsWide(display)/region.size.width;
-    double sy=CGDisplayPixelsHigh(display)/region.size.height;
+    uint32_t width,height;la_display_pixel_size(display,&width,&height);
+    double sx=width/region.size.width;
+    double sy=height/region.size.height;
     NSSize size=cursor.image.size;NSPoint hot=cursor.hotSpot;
     state[0]=CGRectContainsPoint(region,p);
     state[1]=(uint32_t)llround(fmax(0,fmin(1,(p.x-region.origin.x)/(region.size.width-1)))*65535);

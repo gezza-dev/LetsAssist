@@ -59,10 +59,13 @@ type
   private
     FCodec: TVideoCodec;
     FConfigured: Boolean;
+    FAllowCodecChanges: Boolean;
+    FNeedsKeyFrame: Boolean;
     FExpectedSequence: QWord;
     FFinished: Boolean;
   public
     procedure Accept(const AMessage: TVideoWireMessage);
+    property AllowCodecChanges: Boolean read FAllowCodecChanges write FAllowCodecChanges;
     function ExpectedSequence: QWord;
     function IsFinished: Boolean;
   end;
@@ -71,18 +74,21 @@ type
     IVideoEncoderConfigurationSink)
   private
     FCodec: TVideoCodec;
+    FAllowCodecChanges: Boolean;
     FConfigurationSent: Boolean;
     FFinished: Boolean;
     FNextSequence: QWord;
     FOutput: IVideoWireSink;
   public
-    constructor Create(const AOutput: IVideoWireSink);
+    constructor Create(const AOutput: IVideoWireSink; AllowCodecChanges: Boolean = False);
     destructor Destroy; override;
     procedure SendConfiguration(
       const AConfiguration: TVideoEncoderConfiguration);
     procedure ConsumePacket(const APacket: TEncodedVideoPacket);
     function NextSequence: QWord;
   end;
+
+function TryReadVideoFrameTrace(const Data: TBytes; out Sequence, Timestamp: QWord): Boolean;
 
 procedure ClearVideoWireMessage(var AMessage: TVideoWireMessage);
 function DecodeVideoConfiguration(const AMessage: TVideoWireMessage):
@@ -134,6 +140,19 @@ begin
   begin
     AData[AOffset + Index] := Byte(AValue);
     AValue := AValue shr 8;
+  end;
+end;
+
+function TryReadVideoFrameTrace(const Data: TBytes; out Sequence, Timestamp: QWord): Boolean;
+begin
+  Result := (Length(Data) >= VIDEO_WIRE_HEADER_SIZE) and
+    (Data[0] = VIDEO_MAGIC_0) and (Data[1] = VIDEO_MAGIC_1) and
+    (Data[2] = VIDEO_MAGIC_2) and (Data[3] = VIDEO_MAGIC_3) and
+    (Data[4] = VIDEO_WIRE_VERSION) and (Data[5] = Ord(vwmtFrame));
+  Sequence := 0; Timestamp := 0;
+  if Result then begin
+    Sequence := ReadUInt64BigEndian(Data, 8);
+    Timestamp := ReadUInt64BigEndian(Data, 16);
   end;
 end;
 
@@ -202,18 +221,24 @@ begin
     raise EVideoWireProtocol.CreateFmt(
       'Unexpected video sequence: expected %d, received %d',
       [FExpectedSequence, AMessage.Sequence]);
-  if FConfigured and (AMessage.Codec<>FCodec) then
+  if FConfigured and (AMessage.Codec<>FCodec) and
+    not (FAllowCodecChanges and (AMessage.MessageType=vwmtConfiguration)) then
     raise EVideoWireProtocol.Create('Video codec changed within the stream');
   case AMessage.MessageType of
     vwmtConfiguration:
       begin
         DecodeVideoConfiguration(AMessage);
+        if FAllowCodecChanges then FNeedsKeyFrame:=True;
         FCodec:=AMessage.Codec;
         FConfigured := True;
       end;
     vwmtFrame:
-      if not FConfigured then
-        raise EVideoWireProtocol.Create('Video frame received before configuration');
+      begin
+        if not FConfigured then raise EVideoWireProtocol.Create('Video frame received before configuration');
+        if FNeedsKeyFrame and not (vwfKeyFrame in AMessage.Flags) then
+          raise EVideoWireProtocol.Create('Codec configuration must be followed by a key frame');
+        FNeedsKeyFrame:=False;
+      end;
     vwmtEndOfStream:
       begin
         if not FConfigured then
@@ -372,12 +397,13 @@ begin
   Result := True;
 end;
 
-constructor TVideoPacketFramer.Create(const AOutput: IVideoWireSink);
+constructor TVideoPacketFramer.Create(const AOutput: IVideoWireSink; AllowCodecChanges: Boolean);
 begin
   inherited Create;
   if not Assigned(AOutput) then
     raise EArgumentNilException.Create('Video wire output is required');
   FOutput := AOutput;
+  FAllowCodecChanges:=AllowCodecChanges;
 end;
 
 destructor TVideoPacketFramer.Destroy;
@@ -393,7 +419,7 @@ var
 begin
   if FFinished then
     raise EVideoWireProtocol.Create('Video stream is already finished');
-  if FConfigurationSent and (FCodec<>AConfiguration.Codec) then
+  if FConfigurationSent and (FCodec<>AConfiguration.Codec) and not FAllowCodecChanges then
     raise EVideoWireProtocol.Create('Video codec cannot change within a stream');
   Data := EncodeVideoConfiguration(AConfiguration, FNextSequence);
   try

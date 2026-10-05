@@ -1,8 +1,13 @@
 {$modeswitch objectivec1}
 interface
-uses GuiSessionQualityMonitor, Types,LetsAssistStrings,Classes, SysUtils, LCLType, Forms, Controls, ExtCtrls, StdCtrls, Graphics, ComCtrls, Buttons, Menus, ImgList,
+uses MacGpuVideoPresenter, LetsAssistVideoReceiverControl, GuiSessionQualityMonitor, Types,LetsAssistStrings,Classes, SysUtils, LCLType, Forms, Controls, ExtCtrls, StdCtrls, Graphics, ComCtrls, Buttons, Menus, ImgList,
   LetsAssistVideoDecoderIntf, MacRemoteInput, LetsAssistRemoteInputIntf,
   LetsAssistCursorProtocol, GuiRemoteCursor, MacRemoteCursorPresentation, MacToolbarTracking;
+const
+  { ponytail: packets do not identify input origin; 300 ms filters recent echoes.
+    Add protocol origin/sequence tracking if high-latency echoes cause warps. }
+  REMOTE_CURSOR_ECHO_GRACE_MS=300;
+  REMOTE_CURSOR_POSITION_TOLERANCE=64;
 type
   TRemoteSessionForm = class(TForm)
     ViewerStatusPanel: TPanel;
@@ -27,6 +32,8 @@ type
     QualityItem: TMenuItem;
     BalancedItem: TMenuItem;
     DataSaverItem: TMenuItem;
+    CodecMenu, CodecH264HardwareItem, CodecH264SoftwareItem,
+      CodecHevcHardwareItem, CodecHevcSoftwareItem: TMenuItem;
     ActionsMenu: TPopupMenu;
     HideWallpaperItem: TMenuItem;
     SendSasItem: TMenuItem;
@@ -57,6 +64,10 @@ type
     procedure ButtonCloseClick(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
   private
+
+    FGpuPresenter:TMacGpuVideoPresenter;
+    FGpuRef:IDecodedVideoFrameSink;
+
     FQualityMonitor:TSessionQualityMonitor;
     FFullScreen,FInitialWindowSized,FConsumedEscapeKey:Boolean;
     FNormalBounds:TRect;
@@ -66,10 +77,13 @@ type
     FGranted, FAutoCapturePending: Boolean;
     FRemoteCursorAvailable:Boolean;
     FLocalCursorPresentationActive:Boolean;
+    FLocalPointerX,FLocalPointerY:Word;
+    FLocalCursorTick:QWord;
     FRemoteCursorState:TRemoteCursorState;
     FCursorOverlay:TMacRemoteCursorOverlay;
     FToolbarTracking:TMacToolbarTracking;
     FLastPointerTick: QWord;
+    procedure LayoutGpuVideo;
     procedure PositionQualityMonitor;
     procedure FitInitialWindow(VideoWidth,VideoHeight:Integer);
     procedure ExitFullScreen(ResumeInput:Boolean=False);
@@ -78,8 +92,18 @@ type
     procedure ReleaseRemoteInput;
     procedure UpdateStatus;
     procedure ApplyPointerCursor(X,Y:Integer);
+    function PointerOverVideo(const P:TPoint):Boolean;
     function MovePointer(X,Y: Integer): Boolean;
+  protected
+    function LocalPointerPosition:TPoint;virtual;
+    function SetLocalPointerPosition(const P:TPoint):Boolean;virtual;
   public
+
+    procedure RefreshGpuVideo;
+    procedure InitializeGpuVideo(const LibraryPath:string;const Mailbox:IDecodedVideoFrameSink);
+    function GpuFeedback:TVideoPresentationFeedback;
+    property GpuPresenter:TMacGpuVideoPresenter read FGpuPresenter;
+
     function QualityMonitorSampleDue(ANow:QWord):Boolean;
     procedure UpdateQualityMonitor(ANow,ABytes,AFrames:QWord;const ACodec,ANetBird,ARendezvous,AProxy:string);
     procedure SetVideoQualitySelection(Index:Integer);
@@ -93,7 +117,34 @@ type
     property OnDisconnect: TNotifyEvent read FOnDisconnect write FOnDisconnect;
   end;
 implementation
-uses MacVideoPresentation,GraphType, IntfGraphics, Math, CocoaAll, CocoaPrivate, GuiViewerGeometry, GuiLayout, GuiRemoteToolbar;
+uses MacVideoPresentation,MacVideoDecoder,GraphType, IntfGraphics, Math, CocoaAll, CocoaPrivate, LCLIntf, GuiViewerGeometry, GuiLayout, GuiRemoteToolbar;
+
+procedure TRemoteSessionForm.RefreshGpuVideo;
+begin LayoutGpuVideo;end;
+procedure TRemoteSessionForm.InitializeGpuVideo(const LibraryPath:string;const Mailbox:IDecodedVideoFrameSink);
+begin
+ FGpuPresenter:=nil;FGpuRef:=nil;
+ PanelVideo.HandleNeeded;
+ QualityMonitorPanel.HandleNeeded;
+ { The monitor must have its own backing layer; otherwise Cocoa can draw its
+   labels into the parent bitmap underneath the new Metal child view. }
+ NSView(QualityMonitorPanel.Handle).setWantsLayer(True);
+ try
+  FGpuPresenter:=TMacGpuVideoPresenter.Create(LibraryPath,
+    Pointer(NSObject(PanelVideo.Handle).lclContentView),Mailbox);
+  FGpuRef:=FGpuPresenter;
+ except on E:Exception do begin FGpuPresenter:=nil;WriteLn(StdErr,'GPU viewer fallback: '+E.Message);end;end;
+end;
+procedure TRemoteSessionForm.LayoutGpuVideo;
+begin
+ if Assigned(FGpuPresenter) then FGpuPresenter.Layout(ImageRemoteVideo.DestRect,
+   Visible and (WindowState<>wsMinimized) and (ImageRemoteVideo.Picture.Width>0));
+end;
+function TRemoteSessionForm.GpuFeedback:TVideoPresentationFeedback;
+begin
+ Result:=Default(TVideoPresentationFeedback);
+ if Assigned(FGpuPresenter) then Result:=FGpuPresenter.Feedback;
+end;
 
 constructor TRemoteSessionForm.Create(AOwner:TComponent);
 begin
@@ -178,6 +229,7 @@ begin
     ToolbarPanel.Visible);
   if Assigned(FToolbarTracking) then FToolbarTracking.Update(ControlToolbar,CollapseButton);
   PositionQualityMonitor;
+  LayoutGpuVideo;
 end;
 procedure TRemoteSessionForm.CollapseButtonClick(Sender:TObject);
 begin
@@ -236,21 +288,49 @@ begin
 end;
 procedure TRemoteSessionForm.DisplayFrame(const Frame: TDecodedVideoFrame);
 var Raw: TRawImage; Image: TLazIntfImage; GeometryChanged:Boolean;
+   View:TDecodedVideoFrame;
+   Compat:TDecodedVideoFrame;Geometry:TMacVideoGeometryGraphic;Gpu:Boolean;
 begin
   ValidateDecodedVideoFrame(Frame);
+
+  Gpu:=Assigned(FGpuPresenter) and FGpuPresenter.Enabled and (MacDecodedPixelBuffer(Frame)<>nil);
+  if Assigned(Frame.Surface) and not Gpu and (MacDecodedPixelBuffer(Frame)<>nil) then begin
+    Compat:=Frame;Compat.Surface:=nil;
+    try Frame.Surface.Materialize(Compat.Pixels,Compat.Stride);DisplayFrame(Compat);
+    finally ClearDecodedVideoFrame(Compat);end;
+    Exit;
+  end;
+  if not Gpu then begin
+
+  if Assigned(Frame.Surface) then begin
+    if not TryMacDecodedFrameView(Frame,View) then
+      raise EVideoDecoder.Create('Unsupported macOS frame surface');
+    { The outer frame retains the lease throughout this synchronous copy to
+      the independent Cocoa bitmap. Never wipe the borrowed pixel view. }
+    DisplayFrame(View);
+    Exit;
+  end;
+
   if (Length(Frame.Pixels) = 0) or (Frame.Stride <> Frame.Width*4) then
     raise EVideoDecoder.Create('Display requires packed BGRA pixels');
+  end;
   GeometryChanged:=(ImageRemoteVideo.Picture.Width<>Frame.Width) or
     (ImageRemoteVideo.Picture.Height<>Frame.Height);
-  Raw.Init;
-  Raw.Description.Init_BPP32_B8G8R8A8_BIO_TTB(Frame.Width, Frame.Height);
-  Raw.Data := @Frame.Pixels[0]; Raw.DataSize := Length(Frame.Pixels);
-  Image := TLazIntfImage.Create(0,0);
-  try
-    Image.SetRawImage(Raw,False);
-    ImageRemoteVideo.Picture.Bitmap.LoadFromIntfImage(Image);
-    TagMacDesktopBitmap(ImageRemoteVideo.Picture.Bitmap);
-  finally Image.Free; end;
+
+  if Gpu then begin
+    if GeometryChanged or not (ImageRemoteVideo.Picture.Graphic is TMacVideoGeometryGraphic) then begin
+      Geometry:=TMacVideoGeometryGraphic.Create;
+      try Geometry.Width:=Frame.Width;Geometry.Height:=Frame.Height;ImageRemoteVideo.Picture.Graphic:=Geometry;
+      finally Geometry.Free;end;
+    end;
+  end else begin
+    LayoutGpuVideo; { Disable the native view before drawing the bitmap fallback. }
+    if ImageRemoteVideo.Picture.Graphic is TMacVideoGeometryGraphic then
+      ImageRemoteVideo.Picture.Clear;
+
+  LoadMacDesktopBitmap(ImageRemoteVideo.Picture.Bitmap,Frame);
+
+  end;
   FitInitialWindow(Frame.Width,Frame.Height);
   if GeometryChanged then PositionQualityMonitor;
   if not Visible then begin
@@ -266,14 +346,18 @@ begin
       must not minimize Home again if the user restores it during the session. }
     if Owner is TForm then MinimizeForm(TForm(Owner));
   end;
+  LayoutGpuVideo;
   ActivateInitialInput;
   UpdateStatus;
 end;
 procedure TRemoteSessionForm.ClearVideo;
 begin
+
+  if Assigned(FGpuPresenter) then FGpuPresenter.Reset;
+
   if Assigned(FQualityMonitor) then begin FQualityMonitor.EndQualityDrag;FQualityMonitor.ResetQualityMonitor;end;
   QualityMonitorPanel.Visible:=False;
-  FRemoteCursorAvailable:=False;FLocalCursorPresentationActive:=False;FCursorOverlay.Hide;ImageRemoteVideoMouseLeave(Self);ExitFullScreen; FInitialWindowSized:=False; FInput.SetPermission(False); FAutoCapturePending:=False; ImageRemoteVideo.Picture.Clear; PositionQualityMonitor; FGranted:=False; UpdateStatus; end;
+  FRemoteCursorAvailable:=False;FLocalCursorPresentationActive:=False;FLocalCursorTick:=0;FCursorOverlay.Hide;ImageRemoteVideoMouseLeave(Self);ExitFullScreen; FInitialWindowSized:=False; FInput.SetPermission(False); FAutoCapturePending:=False; ImageRemoteVideo.Picture.Clear; PositionQualityMonitor; FGranted:=False; UpdateStatus; end;
 procedure TRemoteSessionForm.ButtonCloseClick(Sender: TObject);
 begin FormDeactivate(Self); if Assigned(FOnDisconnect) then FOnDisconnect(Self); end;
 procedure TRemoteSessionForm.FormClose(Sender: TObject; var CloseAction: TCloseAction);
@@ -289,6 +373,7 @@ begin
 end;
 procedure TRemoteSessionForm.FormDestroy(Sender: TObject);
 begin
+  FGpuPresenter:=nil;FGpuRef:=nil;
   FreeAndNil(FQualityMonitor); FreeAndNil(FToolbarTracking);FreeAndNil(FCursorOverlay);FreeAndNil(FInput); end;
 procedure TRemoteSessionForm.UpdateStatus;
 begin
@@ -340,7 +425,28 @@ begin
   ReleaseRemoteInput;
 end;
 procedure TRemoteSessionForm.SetRemoteCursorState(const State:TRemoteCursorState);
+var P:TPoint;R:TRect;
 begin
+  { A real move on the assisted computer must remain visible after the local
+    pointer stops. Ignore shape-only updates and recent echoes of our input. }
+  if FGranted and FLocalCursorPresentationActive and
+     PointerOverVideo(PanelVideo.ScreenToClient(LocalPointerPosition)) and
+     FRemoteCursorAvailable and State.Visible and ((FLocalCursorTick=0) or
+     (GetTickCount64>=FLocalCursorTick+REMOTE_CURSOR_ECHO_GRACE_MS)) and
+    ((State.NormalizedX<>FRemoteCursorState.NormalizedX) or
+     (State.NormalizedY<>FRemoteCursorState.NormalizedY)) and
+    ((FLocalCursorTick=0) or
+     (Abs(Integer(State.NormalizedX)-FLocalPointerX)>REMOTE_CURSOR_POSITION_TOLERANCE) or
+     (Abs(Integer(State.NormalizedY)-FLocalPointerY)>REMOTE_CURSOR_POSITION_TOLERANCE)) then begin
+    R:=ImageRemoteVideo.DestRect;
+    P:=Point(R.Left+Round(Int64(State.NormalizedX)*(R.Width-1)/65535),
+      R.Top+Round(Int64(State.NormalizedY)*(R.Height-1)/65535));
+    { Cocoa's LCL SetCursorPos uses CGWarpMouseCursorPosition: no input event
+      is generated, so the position is not echoed back to the assisted peer. }
+    if PointerOverVideo(P) and SetLocalPointerPosition(PanelVideo.ClientToScreen(P)) then begin
+      FLocalPointerX:=State.NormalizedX;FLocalPointerY:=State.NormalizedY;
+    end;
+  end;
   FRemoteCursorState:=State;FRemoteCursorAvailable:=True;RefreshPointerCursor;
 end;
 function TRemoteSessionForm.RemoteCursorOverlayVisible:Boolean;
@@ -348,7 +454,18 @@ begin Result:=FCursorOverlay.Visible;end;
 procedure TRemoteSessionForm.RefreshPointerCursor;
 var P:TPoint;
 begin
-  P:=PanelVideo.ScreenToClient(Mouse.CursorPos);ApplyPointerCursor(P.X,P.Y);
+  P:=PanelVideo.ScreenToClient(LocalPointerPosition);ApplyPointerCursor(P.X,P.Y);
+end;
+function TRemoteSessionForm.LocalPointerPosition:TPoint;
+begin Result:=Mouse.CursorPos;end;
+function TRemoteSessionForm.SetLocalPointerPosition(const P:TPoint):Boolean;
+begin Result:=LCLIntf.SetCursorPos(P.X,P.Y);end;
+function TRemoteSessionForm.PointerOverVideo(const P:TPoint):Boolean;
+begin
+  Result:=Visible and Active and PtInRect(ImageRemoteVideo.DestRect,P) and
+    not ((ToolbarPanel.Visible and PtInRect(ToolbarPanel.BoundsRect,P)) or
+      (CollapseTabPanel.Visible and PtInRect(CollapseTabPanel.BoundsRect,P)) or
+      (QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P)));
 end;
 procedure TRemoteSessionForm.ApplyPointerCursor(X,Y:Integer);
 var P:TPoint;OverVideo,OverToolbar:Boolean;LocalCursor:TCursor;
@@ -358,8 +475,7 @@ begin
   OverToolbar:=(ToolbarPanel.Visible and PtInRect(ToolbarPanel.BoundsRect,P)) or
     (CollapseTabPanel.Visible and PtInRect(CollapseTabPanel.BoundsRect,P)) or
     (QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P));
-  OverVideo:=Visible and Active and PtInRect(ImageRemoteVideo.DestRect,P) and
-    not OverToolbar;
+  OverVideo:=PointerOverVideo(P);
   LocalCursor:=crDefault;
   { Match the Windows viewer: cursor presentation starts on hover, independently
     of input capture. Toolbar actions release keys without reactivating the
@@ -382,7 +498,10 @@ begin
   { Use the image's actual integer-rounded destination rectangle, including
     Cocoa logical coordinates and letterboxing. }
   Result:=NormalizeMacImagePoint(ImageRemoteVideo.DestRect,X,Y,NX,NY);
-  if Result then FInput.PointerMove(NX,NY);
+  if Result then begin
+    FInput.PointerMove(NX,NY);FLocalPointerX:=NX;FLocalPointerY:=NY;
+    FLocalCursorTick:=GetTickCount64;
+  end;
 end;
 function RemoteButton(Button: TMouseButton): TRemotePointerButton;
 begin
@@ -399,7 +518,7 @@ begin
   if not FGranted or (ssMeta in Shift) then Exit;
   if not NormalizeMacImagePoint(ImageRemoteVideo.DestRect,X,Y,NX,NY) then begin FormDeactivate(Self); Exit; end;
   if not CaptureVideoInput then Exit;
-  FInput.PointerMove(NX,NY);
+  MovePointer(X,Y);
   FInput.PointerButton(RemoteButton(Button),True,ssCtrl in Shift,ssShift in Shift,ssAlt in Shift);
   UpdateStatus;
 end;

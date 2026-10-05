@@ -76,6 +76,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
 	"time"
 	"unsafe"
@@ -123,6 +124,11 @@ func NewURLAdapter(target string) (*LocalAdapter, error) {
 	if strings.HasPrefix(target, "ws://") {
 		target = "http://" + strings.TrimPrefix(target, "ws://")
 	}
+	destination, err := url.Parse(target)
+	if err != nil || destination.Host == "" || destination.User != nil || destination.Fragment != "" ||
+		(destination.Scheme != "http" && destination.Scheme != "https") {
+		return nil, fmt.Errorf("invalid adapter destination")
+	}
 	cfg := currentConfig()
 	p, err := cfg.resolve(context.Background(), target)
 	if err != nil {
@@ -133,7 +139,11 @@ func NewURLAdapter(target string) (*LocalAdapter, error) {
 	}
 	cfg.PAC = ""
 	cfg.URL = p.String()
-	return newLocalAdapter(func(ctx context.Context, n, a string) (net.Conn, error) {
+	adapter, err := newLocalAdapter(func(ctx context.Context, n, a string) (net.Conn, error) {
 		return cfg.DialContext(ctx, n, a, (&net.Dialer{}).DialContext)
 	})
+	if adapter != nil {
+		adapter.target.Store(destination)
+	}
+	return adapter, err
 }

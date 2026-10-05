@@ -1,6 +1,7 @@
 // User-session storage only. This is deliberately independent of any future
-// machine/service store. No software fallback, password-derived key or Keychain
-// item is used for the hardware protector. The opaque CryptoKit key blob is
+// machine/service store. New stores use the Secure Enclave when available;
+// otherwise a user Keychain item protects the private key. Existing hardware
+// stores never downgrade after a decryption or permission error. The opaque blob is
 // usable only by the creating Secure Enclave; it is NOT an app access-control ACL.
 import Foundation
 import CryptoKit
@@ -13,6 +14,19 @@ private let domain = Data("LetsAssist user vault v1".utf8)
 private let sectionName = "macosUserSecrets"
 private let maximumFile = 1024 * 1024
 private let processLock = NSLock()
+private var keychainInteractionAllowed = true
+private var keychainKeys: [String: P256.KeyAgreement.PrivateKey] = [:]
+#if LETSASSIST_TEST_ACCESS
+private var forceKeychain = false
+#endif
+private var hasSecureEnclave: Bool {
+    #if LETSASSIST_TEST_ACCESS
+    if forceKeychain { return false }
+    #endif
+    return SecureEnclave.isAvailable
+}
+@_cdecl("la_user_vault_hardware_available")
+public func hardwareAvailable() -> Int32 { hasSecureEnclave ? 1 : 0 }
 
 private struct Envelope: Codable {
     var version: Int
@@ -216,12 +230,14 @@ private func recordName(_ pointer: UnsafePointer<CChar>?) throws -> String {
     guard validName(value) else { throw VaultError.invalid }
     return value
 }
-private func status(_ body: () throws -> Int32) -> Int32 {
-    processLock.lock(); defer { processLock.unlock() }
+private func status(_ interactive: Bool = true, _ body: () throws -> Int32) -> Int32 {
+    processLock.lock(); keychainInteractionAllowed = interactive
+    defer { keychainKeys.removeAll(); processLock.unlock() }
     do { return try body() }
     catch VaultError.invalid { return -70001 }
     catch VaultError.io { return -70002 }
     catch VaultError.unavailable { return -70004 }
+    catch let error as KeychainError { return error.code }
     catch { return -70003 }
 }
 private func plaintext(_ sealed: Data, _ name: String, _ key: SymmetricKey) throws -> Data {
@@ -259,13 +275,51 @@ private func randomSalt() throws -> Data {
         else { throw VaultError.protection }
     return result
 }
-private func hardware(_ secrets: UserSecrets) throws -> SecureEnclave.P256.KeyAgreement.PrivateKey {
+private struct KeychainError: Error { let code: OSStatus }
+private func keychainQuery(_ account: String) -> [String: Any] {
+    [kSecClass as String: kSecClassGenericPassword,
+     kSecAttrService as String: "org.letsassist.LetsAssist.user-protector",
+     kSecAttrAccount as String: account,
+     kSecUseDataProtectionKeychain as String: false]
+}
+private enum Protector {
+    case hardware(SecureEnclave.P256.KeyAgreement.PrivateKey)
+    case keychain(P256.KeyAgreement.PrivateKey)
+    var publicKey: P256.KeyAgreement.PublicKey {
+        switch self { case .hardware(let key): return key.publicKey
+                      case .keychain(let key): return key.publicKey }
+    }
+    func sharedSecret(_ peer: P256.KeyAgreement.PublicKey) throws -> SharedSecret {
+        switch self { case .hardware(let key): return try key.sharedSecretFromKeyAgreement(with: peer)
+                      case .keychain(let key): return try key.sharedSecretFromKeyAgreement(with: peer) }
+    }
+}
+private let keychainPrefix = Data("keychain-p256-v1:".utf8)
+private func hardware(_ secrets: UserSecrets) throws -> Protector {
     guard secrets.version == 2, secrets.scope == "user", (1...8192).contains(secrets.enclave.count),
           secrets.records.count <= 256, secrets.proxyAliases.count <= 256,
           secrets.records.keys.allSatisfy(validName) else { throw VaultError.invalid }
-    guard SecureEnclave.isAvailable else { throw VaultError.unavailable }
-    return try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: secrets.enclave,
-                                                         authenticationContext: context())
+    if secrets.enclave.starts(with: keychainPrefix) {
+        guard let account = String(data: secrets.enclave.dropFirst(keychainPrefix.count), encoding: .utf8),
+              UUID(uuidString: account) != nil else { throw VaultError.invalid }
+        if let key = keychainKeys[account] { return .keychain(key) }
+        var query = keychainQuery(account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        let auth = LAContext(); auth.interactionNotAllowed = !keychainInteractionAllowed
+        query[kSecUseAuthenticationContext as String] = auth
+        var result: CFTypeRef?
+        let code = SecItemCopyMatching(query as CFDictionary, &result)
+        guard code == errSecSuccess else { throw KeychainError(code: code) }
+        guard var data = result as? Data, data.count == 32 else { throw VaultError.protection }
+        defer { data.resetBytes(in: 0..<data.count) }
+        let key = try P256.KeyAgreement.PrivateKey(rawRepresentation: data)
+        keychainKeys[account] = key
+        return .keychain(key)
+    }
+    guard hasSecureEnclave else { throw VaultError.unavailable }
+    return .hardware(try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: secrets.enclave,
+                                                         authenticationContext: context()))
 }
 private func associated(_ secrets: UserSecrets, _ name: String) -> Data {
     var result = currentDomain
@@ -281,7 +335,7 @@ private func protect(_ data: Data, _ name: String, _ secrets: UserSecrets) throw
         .hkdfDerivedSymmetricKey(using: SHA256.self, salt: salt, sharedInfo: aad, outputByteCount: 32)
     let sealed = try AES.GCM.seal(data, using: aes, authenticating: aad).combined!
     let result = ProtectedValue(peer: ephemeral.publicKey.x963Representation, salt: salt, sealed: sealed)
-    // Verify with the hardware private operation, including for newly generated keys.
+    // Verify with the selected private operation, including for new stores.
     var check = try unprotect(result, name, secrets)
     defer { check.resetBytes(in: 0..<check.count) }
     guard check == data else { throw VaultError.protection }
@@ -292,7 +346,7 @@ private func unprotect(_ value: ProtectedValue, _ name: String, _ secrets: UserS
         else { throw VaultError.invalid }
     let aad = associated(secrets, name)
     let key = try hardware(secrets)
-    let aes = try key.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: value.peer))
+    let aes = try key.sharedSecret(P256.KeyAgreement.PublicKey(x963Representation: value.peer))
         .hkdfDerivedSymmetricKey(using: SHA256.self, salt: value.salt, sharedInfo: aad, outputByteCount: 32)
     return try AES.GCM.open(AES.GCM.SealedBox(combined: value.sealed), using: aes, authenticating: aad)
 }
@@ -305,7 +359,17 @@ private func verify(_ secrets: UserSecrets) throws {
     guard try unprotect(integrity, "index", secrets) == indexDigest(secrets) else { throw VaultError.protection }
 }
 private func newSecrets() throws -> UserSecrets {
-    guard SecureEnclave.isAvailable else { throw VaultError.unavailable }
+    if !hasSecureEnclave {
+        let account = UUID().uuidString, key = P256.KeyAgreement.PrivateKey()
+        var query = keychainQuery(account), raw = key.rawRepresentation
+        defer { raw.resetBytes(in: 0..<raw.count) }
+        query[kSecValueData as String] = raw
+        query[kSecAttrLabel as String] = "LetsAssist user credentials"
+        let code = SecItemAdd(query as CFDictionary, nil)
+        guard code == errSecSuccess else { throw KeychainError(code: code) }
+        keychainKeys[account] = key
+        return UserSecrets(enclave: keychainPrefix + Data(account.utf8))
+    }
     guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
                                                        [.privateKeyUsage], nil) else { throw VaultError.protection }
     let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access, authenticationContext: context())
@@ -476,8 +540,14 @@ private final class UserStore {
 @_cdecl("la_user_vault_read")
 public func vaultRead(_ path: UnsafePointer<CChar>?, _ name: UnsafePointer<CChar>?,
     _ output: UnsafeMutableRawPointer?, _ capacity: UInt32, _ length: UnsafeMutablePointer<UInt32>?) -> Int32 {
+    vaultReadInteractive(path, name, output, capacity, length, 1)
+}
+@_cdecl("la_user_vault_read_interactive")
+public func vaultReadInteractive(_ path: UnsafePointer<CChar>?, _ name: UnsafePointer<CChar>?,
+    _ output: UnsafeMutableRawPointer?, _ capacity: UInt32, _ length: UnsafeMutablePointer<UInt32>?, _ interactive: Int32) -> Int32 {
     length?.pointee = 0
-    return status {
+    return status(interactive != 0) {
+        guard interactive == 0 || interactive == 1 else { throw VaultError.invalid }
         guard let length, capacity <= 16384, capacity == 0 || output != nil else { throw VaultError.invalid }
         let name = try recordName(name), store = try UserStore(root(path))
         guard let secrets = store.secrets, var plain = try getRecord(name, secrets) else { return 1 }
@@ -513,8 +583,15 @@ public func vaultWrite(_ path: UnsafePointer<CChar>?, _ name: UnsafePointer<CCha
 public func secretTransform(_ path: UnsafePointer<CChar>?, _ encrypt: Int32,
     _ input: UnsafeRawPointer?, _ length: UInt32, _ output: UnsafeMutableRawPointer?,
     _ capacity: UInt32, _ actual: UnsafeMutablePointer<UInt32>?) -> Int32 {
+    secretTransformInteractive(path, encrypt, input, length, output, capacity, actual, 1)
+}
+@_cdecl("la_user_secret_transform_interactive")
+public func secretTransformInteractive(_ path: UnsafePointer<CChar>?, _ encrypt: Int32,
+    _ input: UnsafeRawPointer?, _ length: UInt32, _ output: UnsafeMutableRawPointer?,
+    _ capacity: UInt32, _ actual: UnsafeMutablePointer<UInt32>?, _ interactive: Int32) -> Int32 {
     actual?.pointee = 0
-    return status {
+    return status(interactive != 0) {
+        guard interactive == 0 || interactive == 1 else { throw VaultError.invalid }
         guard let actual, let input, let output, length <= 11000, capacity <= 16384,
               encrypt == 0 || encrypt == 1 else { throw VaultError.invalid }
         let store = try UserStore(root(path))
@@ -546,6 +623,20 @@ public func secretTransform(_ path: UnsafePointer<CChar>?, _ encrypt: Int32,
 }
 
 #if LETSASSIST_TEST_ACCESS
+@_cdecl("la_test_use_keychain")
+public func useKeychainFixture() { forceKeychain = true }
+// Delete only the protector referenced by an explicitly supplied fixture path.
+@_cdecl("la_test_delete_keychain")
+public func deleteKeychainFixture(_ pointer: UnsafePointer<CChar>?) -> Int32 {
+    guard pointer != nil else { return -70001 }
+    return status {
+        let store = try UserStore(root(pointer))
+        guard let blob = store.secrets?.enclave, blob.starts(with: keychainPrefix),
+              let account = String(data: blob.dropFirst(keychainPrefix.count), encoding: .utf8),
+              UUID(uuidString: account) != nil else { throw VaultError.invalid }
+        return SecItemDelete(keychainQuery(account) as CFDictionary)
+    }
+}
 // Synthetic predecessor only, excluded from the application library.
 @_cdecl("la_test_legacy_create")
 public func legacyFixture(_ pointer: UnsafePointer<CChar>?) -> Int32 {

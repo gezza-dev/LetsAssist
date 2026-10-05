@@ -66,3 +66,6 @@ cloud/rendezvous/.wrangler/
 *HANDOFF*
 *handoff*
 REGISTRO_TEST_LOCALE.txt
+
+# Generated Python bytecode from local test runners
+__pycache__/

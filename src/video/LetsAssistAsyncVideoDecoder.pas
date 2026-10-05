@@ -72,6 +72,7 @@ type
   TAsyncVideoDecoder = class(TInterfacedObject, IVideoDecoder)
   private
     FAwaitingKeyFrame: Boolean;
+    FDiscardGeneration: QWord;
     FCommands: TFPList;
     FConfigured: Boolean;
     FDecoder: IVideoDecoder;
@@ -302,6 +303,7 @@ var
   Command: PAsyncVideoDecoderCommand;
   Index: Integer;
 begin
+  Inc(FDiscardGeneration);
   for Index := FCommands.Count - 1 downto 0 do
   begin
     Command := PAsyncVideoDecoderCommand(FCommands[Index]);
@@ -397,7 +399,7 @@ end;
 procedure TAsyncVideoDecoder.ExecuteCommand(
   var ACommand: TAsyncVideoDecoderCommand);
 var
-  ElapsedMilliseconds: QWord;
+  DiscardGeneration, ElapsedMilliseconds: QWord;
   FrameSink: IDecodedVideoFrameSink;
   Skip: Boolean;
   StartTick: QWord;
@@ -405,6 +407,7 @@ begin
   EnterCriticalSection(FLock);
   try
     FrameSink := FFrameSink;
+    DiscardGeneration := FDiscardGeneration;
     Skip := (ACommand.Kind = avdcPacket) and FAwaitingKeyFrame and
       not (vpfKeyFrame in ACommand.Packet.Flags) and
       not (vpfCodecConfiguration in ACommand.Packet.Flags);
@@ -448,10 +451,11 @@ begin
   try
     if ACommand.Kind = avdcPacket then
     begin
-      { Recovery is real only now: the key frame has been decoded, so the
-        reference chain is whole again and a later overflow is a genuinely new
-        episode rather than the tail of this one. }
-      FAwaitingKeyFrame := False;
+      { A picture already decoding when the queue was discarded predates the
+        reference gap. Only a key frame with no newer discard restores it. }
+      if (vpfKeyFrame in ACommand.Packet.Flags) and
+        (DiscardGeneration = FDiscardGeneration) then
+        FAwaitingKeyFrame := False;
       Inc(FStatistics.PacketsDecoded);
       if FSmoothedDecodeCallMilliseconds = 0 then
         FSmoothedDecodeCallMilliseconds := ElapsedMilliseconds

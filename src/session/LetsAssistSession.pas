@@ -17,6 +17,7 @@ uses
   LetsAssistProtocol,
   LetsAssistRemoteInputIntf,
   LetsAssistTransportIntf,
+  LetsAssistVideoProtocol,
   SysUtils;
 
 type
@@ -58,6 +59,10 @@ type
   TFileMessageEvent = procedure(const AMessage: UTF8String) of object;
   TSessionController = class(TObject, ILetsAssistTransportObserver)
   private
+    FOnVideoCodecMessage: TFileMessageEvent;
+    FEncodeProfiles, FDecodeProfiles: TVideoCodecProfiles;
+    FPreferH264: Boolean;
+    FActiveCodecProfile: TVideoCodecProfile;
     FOnVideoQualityMessage: TFileMessageEvent;
     FOnWallpaperMessage: TFileMessageEvent;
     FWallpaperReceiveSupported: Boolean;
@@ -158,6 +163,13 @@ type
       must not be able to spoil the session it is describing. }
     function SendLogLines(const ALines: UTF8String): Boolean;
     function CanSendLogLines: Boolean;
+    procedure ConfigureCodecSelection(const EncodeProfiles, DecodeProfiles: TVideoCodecProfiles; PreferH264: Boolean);
+    function CodecSelectionNegotiated: Boolean;
+    function AvailableCodecProfiles: TVideoCodecProfiles;
+    function InitialCodecProfile: TVideoCodecProfile;
+    procedure ConfirmCodecProfile(Profile: TVideoCodecProfile);
+    function SendVideoCodecMessage(const Message: UTF8String): Boolean;
+    property OnVideoCodecMessage: TFileMessageEvent read FOnVideoCodecMessage write FOnVideoCodecMessage;
     function VideoQualityNegotiated: Boolean;
     function SendVideoQualityMessage(const AMessage: UTF8String): Boolean;
     property OnVideoQualityMessage: TFileMessageEvent read FOnVideoQualityMessage write FOnVideoQualityMessage;
@@ -314,6 +326,20 @@ begin
   if Assigned(FVideoTransport) and (((FRole=arReceiver) and FHevcEncode) or
     ((FRole<>arReceiver) and FHevcDecode)) then
     Result:=Result or LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC;
+  if Assigned(FOnVideoCodecMessage) and Assigned(FVideoTransport) then begin
+    if FRole=arReceiver then
+      Result:=Result or CodecProfileCapabilities(FEncodeProfiles)
+    else Result:=Result or CodecProfileCapabilities(FDecodeProfiles);
+    if ((FRole=arReceiver) and (FEncodeProfiles<>[])) or
+       ((FRole<>arReceiver) and (FDecodeProfiles<>[])) then
+      Result:=Result or LETSASSIST_CAPABILITY_VIDEO_CODEC_SELECTION;
+  end;
+  if FPreferH264 then begin
+    Result:=Result or LETSASSIST_CAPABILITY_VIDEO_PREFER_H264;
+    { Older peers always prefer legacy HEVC. Withhold it, retaining the extended
+      HEVC catalog for updated peers and an explicit menu override. }
+    Result:=Result and not LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC;
+  end;
   if FRole = arReceiver then
   begin
     if Assigned(FVideoTransport) then
@@ -339,6 +365,7 @@ end;
 
 procedure TSessionController.ResetAuthentication;
 begin
+  FActiveCodecProfile:=vcpNone;
   FAwaitingTemporaryPassword := False;
   FHeartbeat.Reset;
   DisableInputInjector;
@@ -431,11 +458,26 @@ begin
 end;
 
 procedure TSessionController.SendVideo(const AData: TBytes);
+
+var Sequence, Timestamp, Started, Finished: QWord; Traced: Boolean;
+
 begin
   if not CanSendVideo then
     raise Exception.Create(
       'Video send requires negotiated support and receiver readiness');
+
+  Sequence := 0; Timestamp := 0;
+  Traced := Assigned(FLogger) and TryReadVideoFrameTrace(AData, Sequence, Timestamp);
+  Traced := Traced and ((Sequence <= 4) or (Sequence mod 30 = 0));
+  Started := GetTickCount64;
+
   FVideoTransport.SendVideo(AData);
+
+  Finished := GetTickCount64;
+  if Traced then
+    FLogger.Log(llInfo, Format('Video transport: wire_seq=%d pts=%d submit_tick_ms=%d queued_tick_ms=%d bytes=%d; transport accepted, not peer presentation; tick clock differs from native microsecond clock',
+      [Sequence, Timestamp, Started, Finished, Length(AData)]));
+
 end;
 
 procedure TSessionController.FinishVideoSend;
@@ -912,6 +954,27 @@ function ValidVideoQualityMessage(const S: UTF8String; Request: Boolean): Boolea
 begin
   if Request then Result := (S = 'quality') or (S = 'balanced') or (S = 'data-saver')
   else Result := (S = 'ok:quality') or (S = 'ok:balanced') or (S = 'ok:data-saver') or (S = 'error');
+end;
+procedure TSessionController.ConfigureCodecSelection(const EncodeProfiles, DecodeProfiles: TVideoCodecProfiles; PreferH264: Boolean);
+begin
+ if not (FState in [ssIdle,ssListening]) then raise EProtocolError.Create('Codec catalog cannot change in a session');
+ FEncodeProfiles:=EncodeProfiles-[vcpNone];FDecodeProfiles:=DecodeProfiles-[vcpNone];FPreferH264:=PreferH264;
+end;
+function TSessionController.CodecSelectionNegotiated: Boolean;
+begin Result:=(FState=ssReady) and (AvailableCodecProfiles<>[]);end;
+function TSessionController.AvailableCodecProfiles: TVideoCodecProfiles;
+begin Result:=SessionCodecProfiles(FLocalCapabilities,FPeerCapabilities);end;
+function TSessionController.InitialCodecProfile: TVideoCodecProfile;
+begin Result:=DefaultCodecProfile(FLocalCapabilities,FPeerCapabilities);end;
+procedure TSessionController.ConfirmCodecProfile(Profile: TVideoCodecProfile);
+begin if CodecSelectionNegotiated and (Profile in AvailableCodecProfiles) then FActiveCodecProfile:=Profile;end;
+function TSessionController.SendVideoCodecMessage(const Message: UTF8String): Boolean;
+var Command:TCodecCommand;Revision:Cardinal;Profile:TVideoCodecProfile;
+begin
+ Result:=False;
+ if not CodecSelectionNegotiated or not DecodeCodecCommand(Message,Command,Revision,Profile) then Exit;
+ if ((FRole=arAssistant)<>(Command=ccRequest)) then Exit;
+ try FTransport.Send(EncodeTextMessage(mtVideoCodec,Message));Result:=True;except Result:=False;end;
 end;
 function TSessionController.VideoQualityNegotiated: Boolean;
 begin
@@ -1405,6 +1468,12 @@ begin
           'Remote clipboard text received (%d UTF-8 bytes)',
           [Length(ClipboardText)]));
       end;
+    mtVideoCodec:
+      begin
+        if not CodecSelectionNegotiated or (Length(AFrame.Payload)>40) then Exit;
+        ClipboardText:=DecodeTextPayload(AFrame);
+        if Assigned(FOnVideoCodecMessage) then FOnVideoCodecMessage(ClipboardText);
+      end;
     mtVideoQuality:
       begin
         if not VideoQualityNegotiated or (Length(AFrame.Payload) > 16) then Exit;
@@ -1540,6 +1609,7 @@ end;
 
 function TSessionController.NegotiatedVideoCodec: TNegotiatedVideoCodec;
 begin
+  if FActiveCodecProfile<>vcpNone then Exit(CodecProfileCodec(FActiveCodecProfile));
   Result := LetsAssistProtocol.NegotiateVideoCodec(FLocalCapabilities,
     FPeerCapabilities);
 end;

@@ -3,8 +3,12 @@ package letsassistproxy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -97,5 +101,41 @@ func TestMacPasswordAuthenticatedEnvelope(t *testing.T) {
 	}
 	if _, err := loadPassword("old-DPAPI-ciphertext"); err == nil {
 		t.Fatal("foreign ciphertext accepted")
+	}
+}
+
+// Monterey's reverse endpoint must never accept a caller-selected destination.
+func TestMacReverseAdapterScope(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != "/fixed?query=1" || r.Header.Get("X-LetsAssist-Adapter-Token") != "" || r.Header.Get("Proxy-Authorization") != "" {
+			t.Error("bound URL or credential scope changed")
+		}
+		w.Write([]byte("fixed-origin"))
+	}))
+	defer origin.Close()
+	destination, _ := url.Parse(origin.URL + "/fixed?query=1")
+	adapter, err := newLocalAdapter((&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adapter.Close()
+	adapter.target.Store(destination)
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}}
+	defer client.CloseIdleConnections()
+	for _, tc := range []struct {
+		path, token string
+		status      int
+	}{{"/", adapter.Token(), 200}, {"/", "wrong", 407}, {"/other", adapter.Token(), 407}, {"/?target=elsewhere", adapter.Token(), 407}} {
+		req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d%s", adapter.Port(), tc.path), nil)
+		req.Header.Set("X-LetsAssist-Adapter-Token", tc.token)
+		response, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || response.StatusCode != tc.status || (tc.status == 200 && string(body) != "fixed-origin") {
+			t.Fatal("reverse endpoint scope changed", err, response.StatusCode)
+		}
 	}
 }

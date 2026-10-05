@@ -23,9 +23,9 @@ static int proxy_legacy_key(unsigned char *out) {
  if(data)CFRelease(data);CFRelease(q);CFRelease(base);return status;
 }
 // Load only beside the signed library, never from an environment/working directory.
-typedef int (*read_fn)(const char*,const char*,void*,uint32_t,uint32_t*);
+typedef int (*read_fn)(const char*,const char*,void*,uint32_t,uint32_t*,int);
 typedef int (*write_fn)(const char*,const char*,const void*,uint32_t,int);
-typedef int (*transform_fn)(const char*,int,const void*,uint32_t,void*,uint32_t,uint32_t*);
+typedef int (*transform_fn)(const char*,int,const void*,uint32_t,void*,uint32_t,uint32_t*,int);
 static read_fn read_key;
 static write_fn write_key;
 static transform_fn transform_secret;
@@ -38,20 +38,20 @@ static void load_protector(void) {
  strcpy(path+n,"/libletsassist_user_vault.dylib");void *library=dlopen(path,RTLD_NOW|RTLD_LOCAL);
  if(!library){strcpy(path+n,"/../vault-runtime/libletsassist_user_vault.dylib");library=dlopen(path,RTLD_NOW|RTLD_LOCAL);}
  if(!library)return;
- read_key=(read_fn)dlsym(library,"la_user_vault_read");
+ read_key=(read_fn)dlsym(library,"la_user_vault_read_interactive");
  write_key=(write_fn)dlsym(library,"la_user_vault_write");
- transform_secret=(transform_fn)dlsym(library,"la_user_secret_transform");
+ transform_secret=(transform_fn)dlsym(library,"la_user_secret_transform_interactive");
 }
-static int proxy_transform(const char *directory,int encrypt,const void *in,uint32_t length,void *out,uint32_t cap,uint32_t *actual) {
+static int proxy_transform(const char *directory,int encrypt,const void *in,uint32_t length,void *out,uint32_t cap,uint32_t *actual,int interactive) {
  pthread_once(&protector_once,load_protector);
  if(!transform_secret)return -70004;
- return transform_secret(directory,encrypt,in,length,out,cap,actual);
+ return transform_secret(directory,encrypt,in,length,out,cap,actual,interactive);
 }
 // Compatibility migration only: no new persistent AES key is generated or stored.
 static int proxy_vault_key(const char *directory,int interactive,unsigned char *out) {
  pthread_once(&protector_once,load_protector);
  if(!read_key || !write_key)return -70004;
- uint32_t length=0;int status=read_key(directory,"proxy-encryption",out,32,&length);
+ uint32_t length=0;int status=read_key(directory,"proxy-encryption",out,32,&length,interactive);
  if(status!=1)return status==0 && length!=32 ? -70001 : status;
  if(!interactive)return errSecInteractionNotAllowed;
  unsigned char previous[32]={0};status=proxy_legacy_key(previous);
@@ -125,7 +125,7 @@ func proxyCipher(create, interactive bool) (cipher.AEAD, error) {
 const enclavePrefix = "mac-se-v2:"
 
 // Return 1 only for an old ciphertext whose migration has not been authorized.
-var transformProxySecret = func(encrypt bool, value string) (string, int) {
+var transformProxySecret = func(encrypt bool, value string, interactive bool) (string, int) {
 	input := []byte(value)
 	defer clear(input)
 	if len(input) == 0 {
@@ -137,9 +137,13 @@ var transformProxySecret = func(encrypt bool, value string) (string, int) {
 	if encrypt {
 		mode = 1
 	}
+	allowUI := C.int(0)
+	if interactive {
+		allowUI = 1
+	}
 	var actual C.uint32_t
 	status := C.proxy_transform(nil, mode, unsafe.Pointer(&input[0]), C.uint32_t(len(input)),
-		unsafe.Pointer(&output[0]), C.uint32_t(len(output)), &actual)
+		unsafe.Pointer(&output[0]), C.uint32_t(len(output)), &actual, allowUI)
 	if status != 0 {
 		return "", int(status)
 	}
@@ -156,7 +160,7 @@ func ProtectPassword(password string) (string, error) {
 	if len(password) > 4096 {
 		return "", fmt.Errorf("proxy password exceeds size limit")
 	}
-	value, status := transformProxySecret(true, password)
+	value, status := transformProxySecret(true, password, true)
 	if status != 0 {
 		return "", fmt.Errorf("proxy password protection failed (%d)", status)
 	}
@@ -169,7 +173,7 @@ func loadPasswordWithInteraction(encoded string, interactive bool) (string, erro
 	if len(encoded) > 11000 || (!strings.HasPrefix(encoded, protectedPrefix) && !strings.HasPrefix(encoded, enclavePrefix)) {
 		return "", fmt.Errorf("invalid protected proxy password format")
 	}
-	value, status := transformProxySecret(false, encoded)
+	value, status := transformProxySecret(false, encoded, interactive)
 	if status == 0 {
 		return value, nil
 	}

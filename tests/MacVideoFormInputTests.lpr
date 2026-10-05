@@ -6,6 +6,23 @@ type TSpeedButtonProbe=class(TSpeedButton)
   public procedure EnterForTest;procedure LeaveForTest;
 end;
 type TToolButtonProbe=class(TToolButton);
+type TCursorViewer=class(TMacRemoteVideoForm)
+  public
+  TestPointer:Boolean;
+  PointerPosition:TPoint;
+  Warps:Integer;
+  protected
+    function LocalPointerPosition:TPoint;override;
+    function SetLocalPointerPosition(const P:TPoint):Boolean;override;
+end;
+function TCursorViewer.LocalPointerPosition:TPoint;
+begin if TestPointer then Result:=PointerPosition else Result:=inherited LocalPointerPosition;end;
+function TCursorViewer.SetLocalPointerPosition(const P:TPoint):Boolean;
+begin
+  { Never move the user's cursor in the synthetic GUI test. }
+  if TestPointer then begin PointerPosition:=P;Inc(Warps);Result:=True;end
+  else Result:=inherited SetLocalPointerPosition(P);
+end;
 procedure TSpeedButtonProbe.EnterForTest;
 begin MouseEnter;end;
 procedure TSpeedButtonProbe.LeaveForTest;
@@ -153,8 +170,9 @@ begin
     WriteLn('PASS: three sessions reuse the viewer with collapsed toolbar and no stale hover after Disconnect/window close/fullscreen; later frames preserve toolbar choice and Home restore');
   finally Home.Free;Probe.Free;end;
 end;
-procedure CheckRemoteCursor(Viewer:TMacRemoteVideoForm);
-var State:TRemoteCursorState;R:TRect;Expanded:Boolean;Scale:Integer;
+procedure CheckRemoteCursor(Viewer:TMacRemoteVideoForm;Probe:TProbe);
+var State:TRemoteCursorState;R:TRect;Expanded,TabVisible:Boolean;Scale,Before:Integer;
+  CursorViewer:TCursorViewer;Expected:TPoint;
 begin
   { Exercise LCL activation deterministically without moving the system pointer. }
   Viewer.Perform(LM_ACTIVATE,WA_ACTIVE,0);
@@ -168,6 +186,33 @@ begin
   Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+100,R.Top+100);
   Check(Viewer.ImageRemoteVideo.Cursor=crIBeam,'Remote I-beam must replace local arrow');
   Check(not Viewer.RemoteCursorOverlayVisible,'Local input must suppress duplicate cursor overlay');
+  { Remote motion must reposition the single local cursor without input echo. }
+  CursorViewer:=TCursorViewer(Viewer);CursorViewer.TestPointer:=True;
+  CursorViewer.PointerPosition:=Viewer.PanelVideo.ClientToScreen(Point(R.Left+100,R.Top+100));
+  Expanded:=Viewer.ToolbarPanel.Visible;TabVisible:=Viewer.CollapseTabPanel.Visible;
+  { The test does not move the user's physical pointer: hide toolbar hit areas
+    during this assertion so its position cannot suppress the decoration. }
+  Viewer.ToolbarPanel.Visible:=False;Viewer.CollapseTabPanel.Visible:=False;
+  Sleep(350);State.NormalizedX:=60000;State.NormalizedY:=55000;
+  Before:=Length(Probe.Events);
+  Viewer.SetRemoteCursorState(State);
+  Expected:=Viewer.PanelVideo.ClientToScreen(Point(R.Left+Round(Int64(60000)*(R.Width-1)/65535),
+    R.Top+Round(Int64(55000)*(R.Height-1)/65535)));
+  Check((CursorViewer.Warps=1) and (CursorViewer.PointerPosition=Expected),
+    'Physical remote motion must synchronize the native pointer in logical video coordinates');
+  Check(not Viewer.RemoteCursorOverlayVisible,'Remote motion must not add a second cursor');
+  Check(Length(Probe.Events)=Before,'Remote cursor synchronization must not echo input');
+  Viewer.SetRemoteCursorState(State);
+  Check(CursorViewer.Warps=1,'Repeated cursor position must not warp');
+  CursorViewer.PointerPosition:=Viewer.PanelVideo.ClientToScreen(Point(-5,-5));
+  State.NormalizedX:=50000;Viewer.SetRemoteCursorState(State);
+  Check(CursorViewer.Warps=1,'Remote motion must not steal the cursor outside video');
+  CursorViewer.PointerPosition:=Expected;
+  Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+100,R.Top+100);
+  Check(not Viewer.RemoteCursorOverlayVisible,'Local motion takes cursor presentation back immediately');
+  State.NormalizedX:=45000;Viewer.SetRemoteCursorState(State);
+  Check(CursorViewer.Warps=1,'Recent local input echoes must not reposition the pointer');
+  Viewer.ToolbarPanel.Visible:=Expanded;Viewer.CollapseTabPanel.Visible:=TabVisible;
   State.Shape:=rcsHand;Viewer.SetRemoteCursorState(State);
   Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+100,R.Top+100);
   Check(Viewer.ImageRemoteVideo.Cursor=crHandPoint,'Remote hand shape');
@@ -179,6 +224,9 @@ begin
     if Scale=2 then Viewer.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,Viewer.Width,Viewer.Width*2);
     Viewer.ToolbarPanel.Visible:=True;Viewer.FormResize(nil);
     R:=Viewer.ToolbarPanel.BoundsRect;
+    CursorViewer.PointerPosition:=Viewer.PanelVideo.ClientToScreen(Point(R.Left+R.Width div 2,R.Top+2));
+    Sleep(350);State.NormalizedX:=40000-Scale;Viewer.SetRemoteCursorState(State);
+    Check(CursorViewer.Warps=1,'Remote movement must not steal the pointer from the toolbar');
     Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+R.Width div 2,R.Top+2);
     Check((Viewer.ImageRemoteVideo.Cursor=crDefault) and not Viewer.RemoteCursorOverlayVisible,
       'Expanded toolbar must keep only the local default cursor');
@@ -223,8 +271,9 @@ begin
   Viewer.FormDeactivate(Viewer);
   Check(Viewer.ImageRemoteVideo.Cursor=crDefault,'Focus loss resets cursor');
   Viewer.ClearVideo;
+  CursorViewer.TestPointer:=False;
   Check(not Viewer.RemoteCursorOverlayVisible,'Session end clears cursor state');
-  WriteLn('PASS: cursor shape on hover without input capture; toolbar release/update without stationary duplicate at 96/192 DPI; observation, focus loss and session reset');
+  WriteLn('PASS: one synchronized native cursor for remote motion, no input echo; local takeover and toolbar/outside-video guards; hover, DPI 96/192, observation, focus loss and session reset');
 end;
 procedure CheckFullscreenMotion(Viewer:TMacRemoteVideoForm;Probe:TProbe);
 var V,Hit:NSView;R:TRect;P:NSPoint;Event:NSEvent;Before,I,J:Integer;Key:Word;
@@ -307,7 +356,7 @@ var Viewer: TMacRemoteVideoForm; Probe: TProbe; Frame: TDecodedVideoFrame;
 begin
   try
     Application.Initialize;TestWorkAreas;TestLeds;
-    Probe:=TProbe.Create; Viewer:=TMacRemoteVideoForm.Create(nil);
+    Probe:=TProbe.Create; Viewer:=TCursorViewer.Create(nil);
     try
       Viewer.Input.OnInput:=@Probe.Receive;
       Viewer.Show; Application.ProcessMessages;
@@ -433,7 +482,7 @@ begin
         Viewer.OnDisconnect:=@Probe.ClosePreview;
         Application.Run;
       end;
-      CheckRemoteCursor(Viewer);
+      CheckRemoteCursor(Viewer,Probe);
       Viewer.ClearVideo;
       Viewer.ButtonFullScreenClick(nil);Viewer.DisplayFrame(Frame);Application.ProcessMessages;
       Check(EqualRect(Viewer.BoundsRect,Viewer.Monitor.WorkareaRect),'First frame must not exit full screen');
@@ -459,5 +508,5 @@ begin
       WriteLn('PASS: 90/80 bounds, portrait monitors/video, DPI 96/120/144/192, first frame, manual resize, session reset, status and LED transitions');
       WriteLn('PASS: Cocoa work-area fullscreen/restore, sRGB profile and full 8-bit channel precision, control gate, image capture, outside release, Unicode, shortcut, focus loss, wheel and resized letterbox');
     finally Viewer.Free; Probe.Free; end;
-  except on E: Exception do begin WriteLn(StdErr,E.Message); Halt(1); end; end;
+  except on E: Exception do begin WriteLn(StdErr,E.Message); DumpExceptionBackTrace(StdErr); Halt(1); end; end;
 end.

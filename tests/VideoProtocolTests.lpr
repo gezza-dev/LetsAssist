@@ -256,6 +256,36 @@ begin
   end;
 end;
 
+procedure TestNegotiatedCodecBoundaries;
+var V:TVideoStreamStateValidator;Parser:TVideoStreamParser;C:TVideoEncoderConfiguration;
+ M:TVideoWireMessage;Rejected:Boolean;
+begin
+ V:=TVideoStreamStateValidator.Create;V.AllowCodecChanges:=True;
+ Parser:=TVideoStreamParser.Create;
+ try
+  C:=DefaultH264EncoderConfiguration(320,240,30,500000);
+  Parser.Append(EncodeVideoConfiguration(C,0));Check(Parser.TryRead(M),'Initial configuration');
+  V.Accept(M);ClearVideoWireMessage(M);
+  M:=Default(TVideoWireMessage);M.MessageType:=vwmtFrame;M.Codec:=vcHevc;M.Sequence:=1;
+  M.Flags:=[vwfKeyFrame];M.Payload:=TBytes.Create(1,2,3);
+  Rejected:=False;try V.Accept(M);except on E:EVideoWireProtocol do Rejected:=True;end;
+  Check(Rejected and (V.ExpectedSequence=1),'Codec changed without an ordered configuration');
+  ClearVideoWireMessage(M);C.Codec:=vcHevc;
+  Parser.Append(EncodeVideoConfiguration(C,1));Check(Parser.TryRead(M),'Switch configuration');
+  V.Accept(M);ClearVideoWireMessage(M);
+  M:=Default(TVideoWireMessage);M.MessageType:=vwmtFrame;M.Codec:=vcHevc;M.Sequence:=2;M.Payload:=TBytes.Create(1,2,3);
+  Rejected:=False;try V.Accept(M);except on E:EVideoWireProtocol do Rejected:=True;end;
+  Check(Rejected and (V.ExpectedSequence=2),'Codec switch started from a dependent frame');
+  M.Flags:=[vwfKeyFrame];V.Accept(M);ClearVideoWireMessage(M);
+  M:=Default(TVideoWireMessage);M.MessageType:=vwmtEndOfStream;M.Codec:=vcHevc;M.Sequence:=3;
+  V.Accept(M);Check(V.IsFinished and (V.ExpectedSequence=4),'Codec switch reset the sequence');
+  ClearVideoWireMessage(M);C.Codec:=vcH264;
+  Parser.Append(EncodeVideoConfiguration(C,4));Check(Parser.TryRead(M),'After-EOS configuration');
+  Rejected:=False;try V.Accept(M);except on E:EVideoWireProtocol do Rejected:=True;end;
+  Check(Rejected,'Codec selection reopened a finished stream');ClearVideoWireMessage(M);
+ finally Parser.Free;V.Free;end;
+end;
+
 procedure TestMalformedHeader;
 var
   Data: TBytes;
@@ -290,6 +320,7 @@ begin
     TestMalformedHeader;
     TestStateRejection;
     TestCodecChangeRejected;
+    TestNegotiatedCodecBoundaries;
     WriteLn('LetsAssist video wire protocol tests: OK');
   except
     on E: Exception do

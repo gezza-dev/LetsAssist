@@ -225,6 +225,26 @@ object RemoteSessionForm: TRemoteSessionForm
       AutoCheck = False
       Enabled = False
     end
+    object CodecMenu: TMenuItem
+      Caption = 'Codec'
+      Enabled = False
+      object CodecH264HardwareItem: TMenuItem
+        Caption = 'H.264 hardware'
+        Tag = 1
+      end
+      object CodecH264SoftwareItem: TMenuItem
+        Caption = 'H.264 software'
+        Tag = 2
+      end
+      object CodecHevcHardwareItem: TMenuItem
+        Caption = 'H.265/HEVC hardware'
+        Tag = 3
+      end
+      object CodecHevcSoftwareItem: TMenuItem
+        Caption = 'H.265/HEVC software'
+        Tag = 4
+      end
+    end
     object SendSasItem: TMenuItem
       Caption = 'Send Ctrl-Alt-Canc'
       Enabled = False

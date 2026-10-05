@@ -1,6 +1,6 @@
 program MacFileChannelTests;
 {$mode objfpc}{$H+}{$interfaces corba}
-uses cthreads, SysUtils, Classes, LetsAssistCrypto, LetsAssistProtocol,
+uses cthreads, Interfaces, Forms, MacTransportPump, SysUtils, Classes, LetsAssistCrypto, LetsAssistProtocol,
   LetsAssistSession, MacFileCredential, MacDeviceIdentity, MacSessionTransport;
 type
   TReceiver = class
@@ -20,8 +20,11 @@ begin
   Check(Text=Body,'Dedicated stream changed bytes/order');
   Inc(Count); Inc(Bytes,Length(Text));
 end;
+
+var ReceiverWake, AssistantWake: TMacTransportPump;
+
 procedure Pump;
-begin RT.Pump; TT.Pump; Sleep(1);end;
+begin Application.ProcessMessages;Sleep(1);end;
 procedure WaitReady;
 begin
   Deadline:=GetTickCount64+15000;
@@ -35,10 +38,14 @@ end;
 begin
   try
     Check(ParamCount=3,'Expected libraries, private fixture directory, port');
+    Application.Initialize;
     Crypto:=TOpaqueCryptoLibrary.Create(ParamStr(1)+'/libletsassist_crypto.dylib');
     Credential:=EnsureMacDeviceIdentity(ParamStr(2),Crypto);
     RT:=TMacSessionTransport.Create(nil,ParamStr(1)+'/libmsquic.dylib',Credential,True);
     TT:=TMacSessionTransport.Create(nil,ParamStr(1)+'/libmsquic.dylib',nil,True);
+
+    ReceiverWake:=TMacTransportPump.Create(RT);AssistantWake:=TMacTransportPump.Create(TT);
+
     Receiver:=TSessionController.Create(RT,nil,'receiver',Crypto,nil,nil,nil,False,False,RT);
     Technician:=TSessionController.Create(TT,nil,'technician',Crypto,nil,nil,nil,False,False,TT);
     RO:=TReceiver.Create; TO_:=TReceiver.Create;
@@ -76,6 +83,7 @@ begin
       end;
       WriteLn('PASS dedicated QUIC files: OPAQUE, 22 MB, reverse stream, GUI thread, priority, queued cancellation and reconnect');
     finally
+      AssistantWake.Free;ReceiverWake.Free;
       Technician.Free; Receiver.Free; TO_.Free; RO.Free;
       TT.Free; RT.Free; Credential.Free; Crypto.Free;
     end;

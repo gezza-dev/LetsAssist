@@ -135,6 +135,9 @@ int la_signing_seed_file(const char *directory,const uint8_t candidate[32],
 int la_signing_seed_vault(const char *directory,const uint8_t candidate[32],
                          uint8_t seed[32],char *error,size_t capacity) {
     if(!directory || !candidate || !seed) return -EINVAL;
+    /* LAN does not unlock Internet credentials on machines without an enclave. */
+    if(!la_user_vault_hardware_available())
+        return la_signing_seed_file(directory,candidate,seed,error,capacity);
     memset(seed,0,32);
     char vault[4096];size_t size=strlen(directory);
     if(size>=sizeof(vault)) return -EINVAL;

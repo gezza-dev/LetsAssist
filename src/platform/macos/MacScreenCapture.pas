@@ -1,7 +1,7 @@
 unit MacScreenCapture;
 {$mode objfpc}{$H+}{$interfaces com}
 interface
-uses LetsAssistDisplayPreference, SysUtils, Dynlibs, LetsAssistCaptureIntf, LetsAssistRemoteInputIntf, LetsAssistCursorProtocol;
+uses LetsAssistLog, LetsAssistDisplayPreference, SysUtils, Dynlibs, LetsAssistCaptureIntf, LetsAssistRemoteInputIntf, LetsAssistCursorProtocol;
 type
   TMacPermission=(mpAccessibility,mpScreenRecording,mpFullDisk);
   TMacPermissionState=(mpsDisabled,mpsEnabled,mpsUnknown);
@@ -28,12 +28,19 @@ type
     function CaptureDisplays:TCaptureDisplayList;
     function ReadCursor(Display:Cardinal;out State:TRemoteCursorState):Boolean;
   end;
-  TMacScreenCapture=class(TInterfacedObject,IScreenCapture)
+  TMacScreenCapture=class(TInterfacedObject,IScreenCapture
+    ,ICaptureOutputSizeControl,ICaptureFrameNotification)
   private
     FNative:TMacCaptureAccess;
     FHandle:Pointer;
     FDisplay,FFps,FExcludedWindow:Cardinal;
     FShowsCursor:Boolean;
+
+    FLock:TRTLCriticalSection;
+    FMaxWidth,FMaxHeight,FAppliedWidth,FAppliedHeight:Cardinal;
+    FCallback:TCaptureFrameReady;
+    FContext:Pointer;
+
   public
     constructor Create(ANative:TMacCaptureAccess;Display,Fps:Cardinal;ShowsCursor:Boolean=True;ExcludedWindow:Cardinal=0);
     destructor Destroy;override;
@@ -42,12 +49,20 @@ type
     procedure Stop;
     function CaptureFrame(out Frame:TCaptureFrame):Boolean;
     function IsActive:Boolean;
+
+    function SetMaximumDimensions(Width,Height:Cardinal):Boolean;
+    function SetFrameNotification(Callback:TCaptureFrameReady;Context:Pointer):Boolean;
+
   end;
   TMacRemoteInputInjector=class(TInterfacedObject,IRemoteInputInjector)
   private
     FNative:TMacCaptureAccess;
     FHandle:Pointer;
     FEnabled:Boolean;
+
+    FInputCount, FMoveCount, FMoveGaps, FLastMoveTick, FMoveGapTotal,
+      FMoveGapMax, FSameTickMoves: QWord;
+
   public
     constructor Create(ANative:TMacCaptureAccess;Display:Cardinal);
     destructor Destroy;override;
@@ -55,9 +70,12 @@ type
     procedure SetEnabled(Value:Boolean);
     function IsEnabled:Boolean;
     procedure Inject(const Event:TRemoteInputEvent);
+
+    procedure LogStatistics(Logger: LetsAssistLog.ILogger);
+
   end;
 implementation
-uses Math;
+uses Math, LetsAssistCaptureActivity,MacCaptureSurface;
 type
   TPermission=function(Request:LongInt):LongInt;cdecl;
   TDiskPermission=function:LongInt;cdecl;
@@ -139,20 +157,43 @@ begin
   State.HotspotX:=V[6];State.HotspotY:=V[7];
 end;
 constructor TMacScreenCapture.Create(ANative:TMacCaptureAccess;Display,Fps:Cardinal;ShowsCursor:Boolean;ExcludedWindow:Cardinal);
-begin inherited Create;FNative:=ANative;FDisplay:=Display;FFps:=Fps;FShowsCursor:=ShowsCursor;FExcludedWindow:=ExcludedWindow;end;
+begin
+  inherited Create;FNative:=ANative;FDisplay:=Display;FFps:=Fps;FShowsCursor:=ShowsCursor;FExcludedWindow:=ExcludedWindow;
+
+  InitCriticalSection(FLock);FMaxWidth:=8192;FMaxHeight:=8192;
+
+end;
 destructor TMacScreenCapture.Destroy;
-begin Stop;inherited Destroy;end;
+begin Stop;
+  DoneCriticalSection(FLock);
+  inherited Destroy;end;
 function TMacScreenCapture.BackendName:string;
-begin Result:='ScreenCaptureKit';end;
+begin
+ Result:='ScreenCaptureKit';
+
+end;
 procedure TMacScreenCapture.Start;
-var Error:array[0..511] of Char;Mask:TFPUExceptionMask;
+
+type TSurfaceOpen=function(Display,Fps:Cardinal;Cursor:LongInt;Excluded,W,H:Cardinal;
+  out Handle:Pointer;Error:PChar;Capacity:Cardinal):LongInt;cdecl;
+var W,H:Cardinal;Status:LongInt;
+
+  Error:array[0..511] of Char;Mask:TFPUExceptionMask;
 begin
   if FHandle<>nil then Exit;
   FillChar(Error,SizeOf(Error),0);Mask:=GetExceptionMask;
   SetExceptionMask([exInvalidOp,exDenormalized,exZeroDivide,exOverflow,exUnderflow,exPrecision]);
   try
-    if TOpen(FNative.Symbol('la_capture_open_excluding_window'))(FDisplay,FFps,Ord(FShowsCursor),FExcludedWindow,FHandle,@Error[0],SizeOf(Error))<>0 then
-      raise Exception.Create(string(PChar(@Error[0])));
+
+    begin
+      EnterCriticalSection(FLock);
+      try W:=FMaxWidth;H:=FMaxHeight;finally LeaveCriticalSection(FLock);end;
+      Status:=TSurfaceOpen(FNative.Symbol('la_capture_open_surface'))(FDisplay,FFps,
+        Ord(FShowsCursor),FExcludedWindow,W,H,FHandle,@Error[0],SizeOf(Error));
+      if Status<>0 then raise Exception.Create(string(PChar(@Error[0])));
+      FAppliedWidth:=W;FAppliedHeight:=H;
+      SetFrameNotification(FCallback,FContext);
+    end;
   finally SetExceptionMask(Mask);end;
 end;
 procedure TMacScreenCapture.Stop;
@@ -160,22 +201,58 @@ begin if FHandle<>nil then begin TClose(FNative.Symbol('la_capture_close'))(FHan
 function TMacScreenCapture.IsActive:Boolean;
 begin Result:=FHandle<>nil;end;
 function TMacScreenCapture.CaptureFrame(out Frame:TCaptureFrame):Boolean;
-var Status:LongInt;Error:array[0..511] of Char;CopyFrame:TCopy;Bytes:QWord;
+
+type TAcquire=function(Handle:Pointer;out Buffer:Pointer;out W,H:Cardinal;
+  out Timestamp:QWord;out Idle:Cardinal;Error:PChar;Capacity:Cardinal):LongInt;cdecl;
+  TSize=function(Handle:Pointer;W,H:Cardinal;Error:PChar;Capacity:Cardinal):LongInt;cdecl;
+var Buffer:Pointer;W,H,Idle:Cardinal;
+
+  Status:LongInt;Error:array[0..511] of Char;
 begin
   Frame:=Default(TCaptureFrame);Result:=False;
   if FHandle=nil then Exit;
-  FillChar(Error,SizeOf(Error),0);CopyFrame:=TCopy(FNative.Symbol('la_capture_copy'));
-  Status:=CopyFrame(FHandle,nil,0,Frame.Width,Frame.Height,Frame.Stride,@Error[0],SizeOf(Error));
-  if Status=1 then Exit;
-  if Status<0 then raise Exception.Create(string(PChar(@Error[0])));
-  Bytes:=QWord(Frame.Stride)*Frame.Height;
-  if (Bytes=0) or (Bytes>256*1024*1024) then raise Exception.Create('Invalid captured frame dimensions');
-  SetLength(Frame.Pixels,Bytes);
-  Status:=CopyFrame(FHandle,@Frame.Pixels[0],Bytes,Frame.Width,Frame.Height,Frame.Stride,@Error[0],SizeOf(Error));
-  if Status<0 then raise Exception.Create(string(PChar(@Error[0])));
-  if Status<>0 then begin ClearCaptureFrame(Frame);Exit;end;
-  Frame.PixelFormat:=cpfBgra32;Frame.TimestampMilliseconds:=GetTickCount64;Result:=True;
+  FillChar(Error,SizeOf(Error),0);
+
+  begin
+    EnterCriticalSection(FLock);
+    try W:=FMaxWidth;H:=FMaxHeight;finally LeaveCriticalSection(FLock);end;
+    if (W<>FAppliedWidth) or (H<>FAppliedHeight) then begin
+      if TSize(FNative.Symbol('la_capture_surface_size'))(FHandle,W,H,@Error[0],SizeOf(Error))<>0 then
+        raise Exception.Create(string(PChar(@Error[0])));
+      FAppliedWidth:=W;FAppliedHeight:=H;
+    end;
+    Status:=TAcquire(FNative.Symbol('la_capture_surface_acquire'))(FHandle,Buffer,
+      Frame.Width,Frame.Height,Frame.TimestampMilliseconds,Idle,@Error[0],SizeOf(Error));
+    if Status<0 then raise Exception.Create(string(PChar(@Error[0])));
+    Frame.Activity.Kind:=cakTimeout;
+    if Status<>0 then Exit;
+    Frame.Stride:=Frame.Width*4;Frame.PixelFormat:=cpfBgra32;
+    Frame.Surface:=TMacCaptureSurface.Create(Buffer,Frame.Width,Frame.Height,
+      TMacSurfaceRelease(FNative.Symbol('la_capture_surface_release')),
+      TMacSurfaceBgra(FNative.Symbol('la_capture_surface_bgra')));
+    Frame.Activity.Kind:=cakDesktop;Frame.Activity.Width:=Frame.Width;Frame.Activity.Height:=Frame.Height;
+    Result:=True;Exit;
+  end;
+
 end;
+
+function TMacScreenCapture.SetMaximumDimensions(Width,Height:Cardinal):Boolean;
+begin
+  Result:=True;
+  if (Width<2) or (Height<2) or (Width>8192) or (Height>8192) then
+    raise EArgumentOutOfRangeException.Create('Invalid capture output limits');
+  EnterCriticalSection(FLock);
+  try FMaxWidth:=Width;FMaxHeight:=Height;finally LeaveCriticalSection(FLock);end;
+end;
+function TMacScreenCapture.SetFrameNotification(Callback:TCaptureFrameReady;Context:Pointer):Boolean;
+type TNotify=function(Handle:Pointer;Callback:TCaptureFrameReady;Context:Pointer):LongInt;cdecl;
+begin
+  Result:=True;
+  FCallback:=Callback;FContext:=Context;
+  if FHandle<>nil then
+    Result:=TNotify(FNative.Symbol('la_capture_surface_notify'))(FHandle,Callback,Context)=0;
+end;
+
 constructor TMacRemoteInputInjector.Create(ANative:TMacCaptureAccess;Display:Cardinal);
 begin
   inherited Create;FNative:=ANative;FHandle:=TInputOpen(FNative.Symbol('la_input_open'))(Display);
@@ -194,19 +271,59 @@ begin
   if Value and not FNative.InputPermission(False) then
     raise Exception.Create('Accessibility permission is required in macOS System Settings');
   TEnable(FNative.Symbol('la_input_enable'))(FHandle,Ord(Value));FEnabled:=Value;
+  FLastMoveTick := 0;
 end;
 function TMacRemoteInputInjector.IsEnabled:Boolean;
 begin Result:=FEnabled;end;
 procedure TMacRemoteInputInjector.Inject(const Event:TRemoteInputEvent);
 var Status:LongInt;
+    Tick, Gap: QWord;
 begin
   if not FEnabled then Exit;
   Status:=TInject(FNative.Symbol('la_input_inject'))(FHandle,Ord(Event.Kind),Ord(Event.Action),Ord(Event.Button),
     Event.NormalizedX,Event.NormalizedY,Event.WheelDelta,Event.HidUsagePage,Event.HidUsageId,Event.CodePoint);
+
+  if Status >= 0 then
+  begin
+    Inc(FInputCount);
+    if Event.Kind = riekPointerMove then
+    begin
+      Inc(FMoveCount); Tick := GetTickCount64;
+      if FLastMoveTick <> 0 then
+      begin
+        Gap := Tick - FLastMoveTick;
+        { Ignore idle pauses. Zero means two injections in the same ms;
+          it is a burst indicator, not a precise submillisecond measurement. }
+        if Gap <= 500 then
+        begin
+          Inc(FMoveGaps); Inc(FMoveGapTotal, Gap);
+          if Gap > FMoveGapMax then FMoveGapMax := Gap;
+          if Gap = 0 then Inc(FSameTickMoves);
+        end;
+      end;
+      FLastMoveTick := Tick;
+    end;
+  end;
+
   if Status<0 then begin
     FEnabled:=False;
     if Status=-2 then raise Exception.Create('Capture display is unavailable');
     raise Exception.Create('macOS input permission was revoked');
   end;
 end;
+
+procedure TMacRemoteInputInjector.LogStatistics(Logger: LetsAssistLog.ILogger);
+var Mean: Double;
+begin
+  if (FInputCount <> 0) and Assigned(Logger) then
+  begin
+    Mean := 0; if FMoveGaps <> 0 then Mean := FMoveGapTotal / FMoveGaps;
+    Logger.Log(llInfo, Format(
+      'Input injection: events=%d moves=%d active-gaps=%d gap-mean-ms=%.3f gap-max-ms=%d same-ms-moves=%d',
+      [FInputCount, FMoveCount, FMoveGaps, Mean, FMoveGapMax, FSameTickMoves]));
+  end;
+  FInputCount := 0; FMoveCount := 0; FMoveGaps := 0;
+  FMoveGapTotal := 0; FMoveGapMax := 0; FSameTickMoves := 0;
+end;
+
 end.

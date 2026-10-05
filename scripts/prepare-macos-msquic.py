@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Prepare the pinned Darwin datapath; never edit the upstream checkout."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 
 root = Path(__file__).resolve().parent.parent
-source = root / 'artifacts/macos-arm64/msquic-source'
+source = Path(os.environ.get('LETSASSIST_MACOS_ARTIFACTS', str(root / 'artifacts/macos-arm64'))) / 'msquic-source'
 diagnostics = sys.argv[1:] == ['--diagnostics']
 if sys.argv[1:] not in ([], ['--diagnostics']):
     raise SystemExit('Usage: prepare-macos-msquic.py [--diagnostics]')

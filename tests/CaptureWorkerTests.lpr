@@ -4,12 +4,13 @@ program CaptureWorkerTests;
 {$interfaces com}
 
 uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes,
   LetsAssistCaptureIntf,
   LetsAssistCaptureActivity,
   LetsAssistCaptureWorker,
-  SysUtils,
-  WindowsScreenCaptureFactory;
+  SysUtils{$IFDEF MSWINDOWS},
+  WindowsScreenCaptureFactory{$ENDIF};
 
 type
   TTestStartupGate = class(TInterfacedObject, ICaptureStartupGate)
@@ -182,6 +183,7 @@ end;
 
 procedure Check(ACondition: Boolean; const AMessage: string); forward;
 
+{$IFDEF MSWINDOWS}
 procedure RunWindowsWorkerTest;
 var
   Backend: IScreenCapture;
@@ -215,6 +217,7 @@ begin
   end;
 end;
 
+{$ENDIF}
 function TCountingFrameSink.Count: QWord;
 begin
   EnterCriticalSection(FLock);
@@ -457,7 +460,11 @@ var
 begin
   Source := TSyntheticCapture.Create;
   Source.SingleDiagnosticFrame := True;
+  {$IFDEF MSWINDOWS}
   Backend := CreateWindowsScreenCaptureWithFallback(Source, TSyntheticCapture.Create);
+  {$ELSE}
+  Backend := Source;
+  {$ENDIF}
   for Run := 1 to 2 do
   begin
     Sink := TCountingFrameSink.Create;
@@ -533,7 +540,7 @@ begin
     RunCaptureTimingTest;
     RunNonGracefulWorkerStopTest;
     RunPacingPolicyTest;
-    RunWindowsWorkerTest;
+    {$IFDEF MSWINDOWS}RunWindowsWorkerTest;{$ENDIF}
     WriteLn('LetsAssist capture worker tests: OK');
   except
     on E: Exception do

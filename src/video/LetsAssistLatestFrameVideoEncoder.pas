@@ -37,6 +37,7 @@ type
     EncoderCallStartedTick: QWord;
     EncoderCallInProgress: Boolean;
     OutputPumpCalls: QWord;
+    CumulativeNativeDroppedFrames: QWord;
     LastError: string;
   end;
 
@@ -55,10 +56,11 @@ type
     blocks. At most one not-yet-submitted frame is retained; a newer desktop
     image replaces stale work that has not reached the encoder yet. }
   TLatestFrameVideoEncoder = class(TInterfacedObject, IVideoEncoder,
-    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl)
+    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl, IVideoEncoderRecoveryState, IVideoEncoderReplacement)
   private
     FConfiguration: TVideoEncoderConfiguration;
     FGeneration: QWord;
+    FCumulativeNativeDroppedFrames: QWord;
     FCumulativeFramesEncoded: QWord;
     FCumulativeFramesQueued: QWord;
     FCumulativeFramesReplaced: QWord;
@@ -98,10 +100,13 @@ type
       const APacketSink: IEncodedVideoPacketSink);
     procedure Drain(const APacketSink: IEncodedVideoPacketSink);
     procedure Reset;
+    procedure ReplaceEncoder(const Encoder: IVideoEncoder);
     procedure ReleaseRecoveryFrame;
     function RetryRecoveryFrame: Boolean;
     function IsConfigured: Boolean;
     function RequestKeyFrame: Boolean;
+    function NeedsReconfiguration: Boolean;
+    function QueryAppliedBitrate(out BitsPerSecond: Cardinal): Boolean;
     function SetTargetBitrate(ABitsPerSecond: Cardinal): Boolean;
     function Statistics: TLatestFrameVideoEncoderStatistics;
   end;
@@ -278,6 +283,14 @@ begin
   RTLEventSetEvent(FWakeEvent);
 end;
 
+procedure TLatestFrameVideoEncoder.ReplaceEncoder(const Encoder: IVideoEncoder);
+begin
+ if (FWorker<>nil) or FConfigured then raise EVideoEncoder.Create('Encoder replacement requires a joined worker');
+ if Encoder=nil then raise EArgumentNilException.Create('Replacement encoder is required');
+ FEncoder:=Encoder;
+ EnterCriticalSection(FLock);
+ try FEncoderName:=Encoder.EncoderName;finally LeaveCriticalSection(FLock);end;
+end;
 procedure TLatestFrameVideoEncoder.ReleaseRecoveryFrame;
 begin
   EnterCriticalSection(FLock);
@@ -452,6 +465,7 @@ begin
   EnterCriticalSection(FLock);
   try
     Result := FStatistics;
+    Result.CumulativeNativeDroppedFrames := FCumulativeNativeDroppedFrames;
     Result.CumulativeFramesEncoded := FCumulativeFramesEncoded;
     Result.CumulativeFramesQueued := FCumulativeFramesQueued;
     Result.CumulativeFramesReplaced := FCumulativeFramesReplaced;
@@ -466,6 +480,26 @@ begin
   end;
 end;
 
+function TLatestFrameVideoEncoder.NeedsReconfiguration: Boolean;
+var Recovery: IVideoEncoderRecoveryState;
+begin
+  Result := Supports(FEncoder, IVideoEncoderRecoveryState, Recovery) and
+    Recovery.NeedsReconfiguration;
+end;
+
+function TLatestFrameVideoEncoder.QueryAppliedBitrate(out BitsPerSecond: Cardinal): Boolean;
+var Recovery: IVideoEncoderRecoveryState;
+begin
+  BitsPerSecond := 0;
+  Result := Supports(FEncoder, IVideoEncoderRecoveryState, Recovery) and
+    Recovery.QueryAppliedBitrate(BitsPerSecond);
+end;
+
+procedure WakeVideoOutput(Context: Pointer); cdecl;
+begin
+  RTLEventSetEvent(PRTLEvent(Context));
+end;
+
 procedure TLatestFrameVideoEncoder.WorkerExecute;
 var
   DrainRequested: Boolean;
@@ -478,13 +512,38 @@ var
   OutputPump: IVideoEncoderOutputPump;
   WaitMilliseconds: Cardinal;
   OutputPending: Boolean;
+  Notification: IVideoEncoderOutputNotification;
+  NotifyActive: Boolean;
+  DropStatistics: IVideoEncoderDropStatistics;
+  LastDropped, Dropped: QWord;
+  procedure CaptureDropStatistics;
+  begin
+    if not Assigned(DropStatistics) then Exit;
+    Dropped := DropStatistics.NativeDroppedFrames;
+    EnterCriticalSection(FLock);
+    try
+      if Dropped >= LastDropped then
+        Inc(FCumulativeNativeDroppedFrames, Dropped - LastDropped);
+      LastDropped := Dropped;
+    finally LeaveCriticalSection(FLock); end;
+  end;
 begin
+  NotifyActive := False;
+  Supports(FEncoder, IVideoEncoderOutputNotification, Notification);
+  LastDropped := 0;
+  Supports(FEncoder, IVideoEncoderDropStatistics, DropStatistics);
   Frame := Default(TCaptureFrame);
-  WaitMilliseconds := 100;
+
+  WaitMilliseconds := 100; { Existing generic output-pump fallback. }
+
   Supports(FEncoder, IVideoEncoderOutputPump, OutputPump);
   try
     try
       FEncoder.Configure(FConfiguration);
+      if Assigned(Notification) then
+        NotifyActive := Notification.SetOutputNotification(@WakeVideoOutput,
+          FWakeEvent);
+      if NotifyActive then WaitMilliseconds := 34; { Bounded native idle feed; ready callbacks wake immediately. }
       EnterCriticalSection(FLock);
       try
         FEncoderName := FEncoder.EncoderName;
@@ -514,6 +573,8 @@ begin
         end;
         if StopRequested then
           Break;
+        if NotifyActive and Assigned(OutputPump) and Assigned(PacketSink) then
+          Notification.PumpReadyOutput(PacketSink); { Never feeds retained input. }
         if HasFrame then
         begin
           WorkStarted := GetTickCount64;
@@ -564,9 +625,13 @@ begin
         if DrainRequested and not HasFrame then
         begin
           FEncoder.Drain(PacketSink);
+          CaptureDropStatistics;
           Break;
         end;
+
         WaitMilliseconds := 100;
+        if NotifyActive then WaitMilliseconds := 34;
+
         if Assigned(OutputPump) and Assigned(PacketSink) then
         begin
           OutputPending := OutputPump.PumpOutput(PacketSink);
@@ -578,6 +643,7 @@ begin
           end;
           if OutputPending then WaitMilliseconds := 10;
         end;
+        CaptureDropStatistics;
       until False;
     except
       on E: Exception do
@@ -594,7 +660,12 @@ begin
   finally
     ClearCaptureFrame(Frame);
     try
-      FEncoder.Reset;
+      try
+        if Assigned(Notification) then
+          Notification.SetOutputNotification(nil, nil);
+      finally
+        FEncoder.Reset;
+      end;
     except
       on E: Exception do
       begin

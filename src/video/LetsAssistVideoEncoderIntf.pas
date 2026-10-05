@@ -61,6 +61,13 @@ type
     function IsConfigured: Boolean;
   end;
 
+  { The capture owner may replace a stopped latest-frame backend. The stable
+    outer encoder and wire stream retain their identity and sequence numbers. }
+  IVideoEncoderReplacement = interface
+    ['{5E4C43B8-4071-47D0-90F6-49C1705A5E01}']
+    procedure ReplaceEncoder(const Encoder: IVideoEncoder);
+  end;
+
   { Optional capability. A key frame is a normal encoder operation, not a
     reconfiguration: rebuilding the transform to obtain one stalls capture for
     hundreds of milliseconds. Encoders that can arm a key frame dynamically
@@ -86,6 +93,32 @@ type
   IVideoEncoderOutputPump = interface
     ['{B102759E-956D-41AA-AE67-19DCE7B7C258}']
     function PumpOutput(const APacketSink: IEncodedVideoPacketSink): Boolean;
+  end;
+
+  { Optional callback notification. The backend synchronizes removal with any
+    callback in flight. The callback only signals the owner's event: it must
+    never encode, transmit, acquire application locks or retain the encoder. }
+  TVideoOutputReady = procedure(Context: Pointer); cdecl;
+  IVideoEncoderOutputNotification = interface
+    ['{A99E181D-3E7C-48C5-A6C1-EEBEEFD8B249}']
+    function SetOutputNotification(Callback: TVideoOutputReady;
+      Context: Pointer): Boolean;
+    procedure PumpReadyOutput(const Sink: IEncodedVideoPacketSink);
+  end;
+
+  { Optional asynchronous property status. A driver rejection discovered on
+    the owner thread must use the pipeline's existing reconfiguration path. }
+  IVideoEncoderRecoveryState = interface
+    ['{EB2A35FA-9B2B-484F-8A51-7FCB54D787B3}']
+    function NeedsReconfiguration: Boolean;
+    function QueryAppliedBitrate(out BitsPerSecond: Cardinal): Boolean;
+  end;
+
+  { Optional backend counters, read by the encoder owner only. GUI telemetry
+    must use a worker snapshot, never access a native codec concurrently. }
+  IVideoEncoderDropStatistics = interface
+    ['{24C7CFD9-89B6-4811-BE9E-7E67FC8F4FB0}']
+    function NativeDroppedFrames: QWord;
   end;
 
   EVideoEncoder = class(Exception);

@@ -10,8 +10,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,6 +21,7 @@ import (
 // No service or system configuration. It never dials an origin directly:
 // all upstream connections use the selected HTTPS/SOCKS5 proxy.
 type LocalAdapter struct {
+	target      atomic.Pointer[url.URL] // Darwin reverse endpoint; nil for CONNECT adapters.
 	listener    net.Listener
 	server      *http.Server
 	transport   *http.Transport
@@ -118,7 +121,13 @@ func (a *LocalAdapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mu.Unlock()
 	defer a.wg.Done()
 	expected := "Basic " + base64.StdEncoding.EncodeToString([]byte("letsassist:"+a.token))
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Proxy-Authorization")), []byte(expected)) != 1 {
+	target := a.target.Load()
+	reverse := target != nil && !r.URL.IsAbs() && r.URL.Host == "" && r.URL.Path == "/" && r.URL.RawQuery == "" && r.Method != "CONNECT"
+	authorized := subtle.ConstantTimeCompare([]byte(r.Header.Get("Proxy-Authorization")), []byte(expected)) == 1
+	if reverse {
+		authorized = subtle.ConstantTimeCompare([]byte(r.Header.Get("X-LetsAssist-Adapter-Token")), []byte(a.token)) == 1
+	}
+	if !authorized {
 		w.Header().Set("Proxy-Authenticate", `Basic realm="LetsAssist local adapter"`)
 		w.WriteHeader(407)
 		return
@@ -127,11 +136,17 @@ func (a *LocalAdapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.tunnel(w, r)
 		return
 	}
-	if r.URL.Scheme != "http" || r.URL.Host == "" || r.URL.User != nil {
+	if !reverse && (r.URL.Scheme != "http" || r.URL.Host == "" || r.URL.User != nil) {
 		http.Error(w, "Invalid proxy request", 400)
 		return
 	}
 	req := r.Clone(r.Context())
+	if reverse {
+		fixed := *target
+		req.URL = &fixed
+		req.Host = fixed.Host
+	}
+	req.Header.Del("X-LetsAssist-Adapter-Token")
 	req.RequestURI = ""
 	req.Close = false
 	stripHopHeaders(req.Header)

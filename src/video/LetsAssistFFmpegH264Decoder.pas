@@ -28,6 +28,7 @@ type
   end;
 
 function ProbeFFmpegHevc(const Logger: ILogger): Cardinal;
+function ProbeFFmpegH264Profiles(const Logger: ILogger): Byte;
 
 type
   TFFmpegH264Decoder = class(TInterfacedObject, IVideoDecoder)
@@ -67,6 +68,31 @@ type
 implementation
 
 uses Windows, D3D11DxgiMinimal;
+
+function ProbeFFmpegH264Profiles(const Logger: ILogger): Byte;
+type
+ TOpenHW=function(Backend,Codec:Cardinal;Device:Pointer;W,H,FN,FD,Rate:Cardinal;out Handle:Pointer;Error:PAnsiChar;Capacity:Cardinal):LongInt;cdecl;
+ TOpenSW=function(W,H,FN,FD,Rate:Cardinal;out Handle:Pointer;Error:PAnsiChar;Capacity:Cardinal):LongInt;cdecl;
+ TClose=procedure(Handle:Pointer);cdecl;
+var Lib:TLibHandle;OpenHW:TOpenHW;OpenSW:TOpenSW;Close:TClose;Handle:Pointer;
+ Error:array[0..511] of AnsiChar;Path:string;
+begin
+ Result:=0;Path:=ExtractFilePath(ParamStr(0))+'ffmpeg'+DirectorySeparator+'letsassist_ffmpeg.dll';
+ Lib:=LoadLibraryExW(PWideChar(UnicodeString(Path)),0,$100 or $1000);if Lib=NilHandle then Exit;
+ try
+  Pointer(OpenHW):=GetProcedureAddress(Lib,'la_ffmpeg_open_hardware');
+  Pointer(OpenSW):=GetProcedureAddress(Lib,'la_ffmpeg_open_x264');
+  Pointer(Close):=GetProcedureAddress(Lib,'la_ffmpeg_close');if not Assigned(Close) then Exit;
+  Handle:=nil;FillChar(Error,SizeOf(Error),0);
+  if Assigned(OpenHW) and (OpenHW(0,0,nil,320,180,30,1,2000000,Handle,@Error[0],SizeOf(Error))=0) then Result:=Result or 1;
+  if Handle<>nil then Close(Handle);
+  Handle:=nil;FillChar(Error,SizeOf(Error),0);
+  if Assigned(OpenSW) and (OpenSW(320,180,30,1,2000000,Handle,@Error[0],SizeOf(Error))=0) then Result:=Result or 2;
+  if Handle<>nil then Close(Handle);
+  if Logger<>nil then Logger.Log(llInfo,Format('H.264 codec catalog probe: hardware %s, software %s',
+    [BoolToStr((Result and 1)<>0,True),BoolToStr((Result and 2)<>0,True)]));
+ finally UnloadLibrary(Lib);end;
+end;
 
 function ProbeFFmpegHevc(const Logger: ILogger): Cardinal;
 type TProbe = function(Error: PAnsiChar; Capacity: Cardinal): Cardinal; cdecl;

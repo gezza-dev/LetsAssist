@@ -31,7 +31,7 @@ type
   { Mirrors a platform encoder that can arm a key frame through ICodecAPI
     instead of being rebuilt. }
   TKeyFrameControlEncoder = class(TInterfacedObject, IVideoEncoder,
-    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl)
+    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl, IVideoEncoderRecoveryState)
   private
     FConfiguration: TVideoEncoderConfiguration;
     FConfigured: Boolean;
@@ -43,6 +43,8 @@ type
     LastBitrate: Cardinal;
     ResetCount: Cardinal;
     SupportsDynamicBitrate: Boolean;
+    ConfirmsBitrate, RateRejected: Boolean;
+    AppliedBitrate: Cardinal;
     function EncoderName: string;
     procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
     procedure EncodeFrame(const AFrame: TCaptureFrame;
@@ -52,6 +54,8 @@ type
     function IsConfigured: Boolean;
     function RequestKeyFrame: Boolean;
     function SetTargetBitrate(ABitsPerSecond: Cardinal): Boolean;
+    function NeedsReconfiguration: Boolean;
+    function QueryAppliedBitrate(out BitsPerSecond: Cardinal): Boolean;
   end;
 
   TPacketCollector = class(TInterfacedObject, IEncodedVideoPacketSink)
@@ -146,6 +150,7 @@ procedure TKeyFrameControlEncoder.Reset;
 begin
   FConfigured := False;
   FKeyFramePending := False;
+  RateRejected := False;
   Inc(ResetCount);
 end;
 
@@ -170,6 +175,11 @@ begin
   Inc(BitratesApplied);
   Result := True;
 end;
+
+function TKeyFrameControlEncoder.NeedsReconfiguration: Boolean;
+begin Result := RateRejected; end;
+function TKeyFrameControlEncoder.QueryAppliedBitrate(out BitsPerSecond: Cardinal): Boolean;
+begin Result := ConfirmsBitrate; BitsPerSecond := AppliedBitrate; end;
 
 function TDeterministicEncoder.EncoderName: string;
 begin
@@ -340,14 +350,14 @@ begin
   Profile := VideoQualityProfileConfiguration(vqpQuality);
   Check((VideoQualityProfileName(vqpQuality) = 'Quality') and
     (Profile.MaxWidth = 2560) and (Profile.MaxHeight = 1440) and
-    (Profile.FramesPerSecond = 24) and
+    (Profile.FramesPerSecond = 60) and
     (Profile.IdleFramesPerSecond = 10) and
     (Profile.TargetBitrateBitsPerSecond = 8000000),
     'Quality video profile is invalid');
   Profile := VideoQualityProfileConfiguration(vqpBalanced);
   Check((VideoQualityProfileName(vqpBalanced) = 'Balanced') and
     (Profile.MaxWidth = 1920) and (Profile.MaxHeight = 1200) and
-    (Profile.FramesPerSecond = 20) and
+    (Profile.FramesPerSecond = 30) and
     (Profile.IdleFramesPerSecond = 8) and
     (Profile.TargetBitrateBitsPerSecond = 5000000),
     'Balanced video profile is invalid');
@@ -897,12 +907,12 @@ begin
     Frame.TimestampMilliseconds := 1200;
     PipelineInterface.ConsumeFrame(Frame);
     Check((ConfigurationCollector.Configuration.Width = 1920) and
-      (ConfigurationCollector.Configuration.FramesPerSecondNumerator = 20),
+      (ConfigurationCollector.Configuration.FramesPerSecondNumerator = 30),
       'Balanced profile did not restore dimensions and FPS');
     Pipeline.RequestProfile(VideoQualityProfileConfiguration(vqpQuality), 1500000);
     Frame.TimestampMilliseconds := 1300;
     PipelineInterface.ConsumeFrame(Frame);
-    Check((ConfigurationCollector.Configuration.FramesPerSecondNumerator = 24) and
+    Check((ConfigurationCollector.Configuration.FramesPerSecondNumerator = 60) and
       (ConfigurationCollector.Configuration.TargetBitrateBitsPerSecond = 1500000),
       'Quality profile did not preserve the adaptive bitrate');
   finally
@@ -1143,6 +1153,61 @@ end;
 
 { An encoder that cannot change rate in place must still get the new bitrate,
   through the rebuild path. }
+procedure TestDeferredBitrateConfirmationAndRejection;
+var
+  Encoder: TKeyFrameControlEncoder;
+  EncoderInterface: IVideoEncoder;
+  CollectorInterface: IEncodedVideoPacketSink;
+  ConfigurationSink: IVideoEncoderConfigurationSink;
+  Pipeline: TAdaptiveVideoEncodingPipeline;
+  PipelineInterface: ICaptureFrameSink;
+  Frame: TCaptureFrame;
+begin
+  Encoder := TKeyFrameControlEncoder.Create;
+  Encoder.SupportsDynamicBitrate := True;
+  Encoder.ConfirmsBitrate := True;
+  Encoder.AppliedBitrate := 2000000;
+  EncoderInterface := Encoder;
+  CollectorInterface := TPacketCollector.Create;
+  ConfigurationSink := TConfigurationCollector.Create;
+  Pipeline := TAdaptiveVideoEncodingPipeline.Create(EncoderInterface,
+    ConfigurationSink, CollectorInterface, 10, 2000000, 1280, 720);
+  PipelineInterface := Pipeline;
+  Frame := Default(TCaptureFrame);
+  Frame.Width := 16; Frame.Height := 16; Frame.Stride := 64;
+  Frame.PixelFormat := cpfBgra32; SetLength(Frame.Pixels, 1024);
+  try
+    Pipeline.ConsumeFrame(Frame);
+    Pipeline.RequestTargetBitrate(1500000);
+    Pipeline.ConsumeFrame(Frame);
+    Check(Pipeline.Statistics.DynamicBitrateChanges = 0,
+      'A merely queued native property was counted as applied');
+    Pipeline.ConsumeFrame(Frame);
+    Check(Pipeline.Statistics.DynamicBitrateChanges = 0,
+      'An old accepted bitrate acknowledged a newer request');
+    Encoder.AppliedBitrate := 1500000;
+    Pipeline.ConsumeFrame(Frame);
+    Check(Pipeline.Statistics.DynamicBitrateChanges = 1,
+      'Actual native confirmation did not count once');
+    Pipeline.ConsumeFrame(Frame);
+    Check(Pipeline.Statistics.DynamicBitrateChanges = 1,
+      'Repeated native snapshot double-counted a property change');
+    Pipeline.RequestTargetBitrate(1000000);
+    Pipeline.ConsumeFrame(Frame);
+    Encoder.RateRejected := True; Encoder.AppliedBitrate := 0;
+    Pipeline.ConsumeFrame(Frame);
+    Check((Encoder.ResetCount = 1) and (Encoder.ConfigureCount = 2) and
+      (Encoder.BitratesApplied = 2), 'Deferred/partial rejection did not reopen exactly once');
+    Check((Pipeline.Statistics.DynamicBitrateChanges = 1) and
+      (Pipeline.Statistics.BitrateReconfigurations = 1),
+      'Rejected native rate was falsely counted as applied');
+  finally
+    ClearCaptureFrame(Frame);
+    PipelineInterface := nil; Pipeline := nil;
+    ConfigurationSink := nil; CollectorInterface := nil; EncoderInterface := nil;
+  end;
+end;
+
 procedure TestBitrateFallsBackToReconfiguration;
 var
   Collector: TPacketCollector;
@@ -2036,6 +2101,7 @@ begin
     TestAdaptiveKeyFrameRequest;
     TestDynamicKeyFrameAvoidsReconfiguration;
     TestDynamicBitrateAvoidsReconfiguration;
+    TestDeferredBitrateConfirmationAndRejection;
     TestBitrateFallsBackToReconfiguration;
     TestReceiverStarvationDeepensPacing;
     TestAutomaticVideoRecovery;

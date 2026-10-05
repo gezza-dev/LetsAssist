@@ -66,6 +66,7 @@ type
     procedure Drain(const APacketSink: IEncodedVideoPacketSink); virtual;
     procedure Reset; virtual;
     function IsConfigured: Boolean;
+    function ProbeAvailability(out AError: string): Boolean;
   end;
 
 implementation
@@ -621,6 +622,40 @@ begin
     FPendingBitrateBitsPerSecond := 0;
   finally
     LeaveCriticalSection(FKeyFrameLock);
+  end;
+end;
+
+function TWindowsMediaFoundationH264Encoder.ProbeAvailability(
+  out AError: string): Boolean;
+var
+  Configuration: TVideoEncoderConfiguration;
+begin
+  { Probe a separate instance on its owner thread. Configure alone is lazy;
+    EnsureInitialized also checks activation, media types and stream startup.
+    The hardware subclass supplies its existing native initialization path. }
+  AError := '';
+  Result := False;
+  Configuration := Default(TVideoEncoderConfiguration);
+  Configuration.Codec := vcH264;
+  Configuration.Width := 320;
+  Configuration.Height := 240;
+  Configuration.FramesPerSecondNumerator := 30;
+  Configuration.FramesPerSecondDenominator := 1;
+  Configuration.TargetBitrateBitsPerSecond := 2000000;
+  try
+    try
+      Configure(Configuration);
+      EnsureInitialized;
+      Result := Assigned(FTransform);
+    finally
+      Reset;
+    end;
+  except
+    on E: Exception do
+    begin
+      AError := E.Message;
+      Result := False;
+    end;
   end;
 end;
 

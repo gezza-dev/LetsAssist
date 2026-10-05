@@ -790,6 +790,50 @@ begin
   finally Logger.Free; Crypto.Free; end;
   WriteLn('PASS wallpaper protocol: viewer-only support, absent receiver backend, capability, authentication, consent, control grant, roles, bounds and late messages.');
 end;
+procedure TestCodecSelectionCapability;
+var Crypto:TOpaqueCryptoLibrary;Logger:TNullLogger;
+ R,T:TMockTransport;RV,TV:TMockVideoTransport;Receiver,Technician:TSessionController;
+ RO,TO_:TMockSessionObserver;Enabled:Integer;Request:UTF8String;
+begin
+ Crypto:=TOpaqueCryptoLibrary.Create(CryptoLibraryName);Logger:=TNullLogger.Create;
+ try for Enabled:=0 to 1 do begin
+   R:=TMockTransport.Create;T:=TMockTransport.Create;R.SetPeer(T);T.SetPeer(R);
+   RV:=TMockVideoTransport.Create;TV:=TMockVideoTransport.Create;
+   RO:=TMockSessionObserver.Create;TO_:=TMockSessionObserver.Create;
+   Receiver:=TSessionController.Create(R,Logger,'receiver',Crypto,RV,nil,R,True,True);
+   Technician:=TSessionController.Create(T,Logger,'technician',Crypto,TV,nil,T,True,True);
+   try
+     Receiver.ConfigureCodecSelection([vcpH264Hardware,vcpHevcHardware],[vcpH264Hardware,vcpHevcHardware],True);
+     Technician.ConfigureCodecSelection([vcpH264Hardware,vcpHevcHardware],[vcpH264Hardware,vcpHevcHardware],False);
+     Receiver.OnVideoCodecMessage:=@RO.SessionLogLinesReceived;
+     if Enabled=1 then Technician.OnVideoCodecMessage:=@TO_.SessionLogLinesReceived;
+     Request:=EncodeCodecCommand(ccRequest,1,vcpHevcHardware);
+     Receiver.TransportDataReceived(EncodeTextMessage(mtVideoCodec,Request));
+     Check(RO.LogLines='','Codec admitted before authentication');
+     ConnectPair(Receiver,Technician,R,T,'a1b2c3d4','a1b2c3d4');
+     Check((Receiver.NegotiatedVideoCodec=nvcH264) and (Technician.NegotiatedVideoCodec=nvcH264),'Authenticated conservative default/legacy H264');
+     Check(not Technician.SendVideoCodecMessage(Request),'Codec admitted before session ready');
+     Receiver.GrantConsent;
+     Check(Receiver.CodecSelectionNegotiated=(Enabled=1),'Codec feature capability gate');
+     Check(Technician.SendVideoCodecMessage(Request)=(Enabled=1),'Codec request channel');
+     if Enabled=1 then begin
+       Check(RO.LogLines=Request,'Codec request delivered');
+       Check(Receiver.SendVideoCodecMessage(EncodeCodecCommand(ccApplied,1,vcpHevcHardware)),'Codec acknowledgement');
+       Check(TO_.LogLines='applied:1:3','Codec acknowledgement delivered');
+       Receiver.ConfirmCodecProfile(vcpHevcHardware);Technician.ConfirmCodecProfile(vcpHevcHardware);
+       Check((Receiver.NegotiatedVideoCodec=nvcHevc) and (Technician.NegotiatedVideoCodec=nvcHevc),'Explicit HEVC overrides conservative default');
+     end;
+     Check(not Receiver.SendVideoCodecMessage(Request),'Receiver cannot request codec');
+     Check(not Technician.SendVideoCodecMessage('applied:1:3'),'Assistant cannot forge applied codec');
+     RO.FLogLines:='';Receiver.TransportDataReceived(EncodeTextMessage(mtVideoCodec,StringOfChar('x',41)));
+     Check(RO.LogLines='','Oversized codec request dispatched');
+     Receiver.Disconnect('codec fixture');Receiver.TransportDataReceived(EncodeTextMessage(mtVideoCodec,Request));
+     Check(RO.LogLines='','Late codec request dispatched');
+   finally Technician.Free;Receiver.Free;RO.Free;TO_.Free;RV.Free;TV.Free;R.Free;T.Free;end;
+ end;finally Logger.Free;Crypto.Free;end;
+ WriteLn('PASS authenticated codec catalog, conservative legacy default, command roles/bounds, manual override and close');
+end;
+
 procedure TestVideoQualityCapability;
 var Crypto: TOpaqueCryptoLibrary; Logger: TNullLogger;
   R, T: TMockTransport; Receiver, Technician: TSessionController;
@@ -1568,6 +1612,7 @@ begin
     TestClipboardCapability;
     TestFileCapability;
     TestWallpaperCapability;
+    TestCodecSelectionCapability;
     TestVideoQualityCapability;
     TestAuthenticatedNegotiationAndHeartbeat;
     TestHevcRoleNegotiation;

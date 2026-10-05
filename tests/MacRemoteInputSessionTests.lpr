@@ -1,12 +1,13 @@
 program MacRemoteInputSessionTests;
 {$mode objfpc}{$H+}{$codepage utf8}
 {$interfaces com}
-uses cthreads, SysUtils, LetsAssistAutomaticSessionFlow, MacRemoteInput, LetsAssistRemoteInputIntf,
+uses cthreads, Interfaces, Forms, MacTransportPump, SysUtils, LetsAssistAutomaticSessionFlow, MacRemoteInput, LetsAssistRemoteInputIntf,
   LetsAssistCrypto, LetsAssistProtocol, LetsAssistSession, MacFileCredential,
   MacDeviceIdentity, MacSessionTransport;
 type
   TRecorder=class(TInterfacedObject,IRemoteInputInjector)
     Enabled: Boolean;
+    OwnerThread: TThreadID;
     Events: array of TRemoteInputEvent;
     procedure SetEnabled(Value: Boolean);
     function IsEnabled: Boolean;
@@ -25,6 +26,7 @@ begin Result:=Enabled; end;
 procedure TRecorder.Inject(const E: TRemoteInputEvent);
 begin
   Check(Enabled,'Injection before grant');
+  Check(GetCurrentThreadID=OwnerThread,'Input injection escaped owner thread');
   SetLength(Events,Length(Events)+1); Events[High(Events)]:=E;
 end;
 procedure TSender.Send(const E: TRemoteInputEvent);
@@ -35,9 +37,12 @@ var Crypto: TOpaqueCryptoLibrary; Credential: TMacFileCredential;
     Sender: TSender; Input: TMacRemoteInput; Password: string;
     Deadline: QWord; I,Cycle: Integer;
     Automatic,EventDriven,DenyNext,Denied:Boolean;LastClientState:TSessionState; ServerFlow,ClientFlow: TAutomaticSessionFlow;
+
+var ReceiverWake, AssistantWake: TMacTransportPump;
+
 procedure Pump;
 begin
-  ST.Pump; CT.Pump;
+  Application.ProcessMessages;
   if Automatic and DenyNext and Server.CanGrantControl then begin
     Server.DenyControl('automatic-flow denial test');DenyNext:=False;Denied:=True;
   end;
@@ -70,11 +75,15 @@ end;
 begin
   try
     Check(ParamCount=3,'Expected runtime directory, private test identity directory, port');
+    Application.Initialize;
     Crypto:=TOpaqueCryptoLibrary.Create(IncludeTrailingPathDelimiter(ParamStr(1))+'libletsassist_crypto.dylib');
     Credential:=EnsureMacDeviceIdentity(ParamStr(2),Crypto);
     ST:=TMacSessionTransport.Create(nil,IncludeTrailingPathDelimiter(ParamStr(1))+'libmsquic.dylib',Credential,True);
     CT:=TMacSessionTransport.Create(nil,IncludeTrailingPathDelimiter(ParamStr(1))+'libmsquic.dylib',nil);
-    Recorder:=TRecorder.Create; Injector:=Recorder;
+
+    ReceiverWake:=TMacTransportPump.Create(ST);AssistantWake:=TMacTransportPump.Create(CT);
+
+    Recorder:=TRecorder.Create; Recorder.OwnerThread:=GetCurrentThreadID; Injector:=Recorder;
     Server:=TSessionController.Create(ST,nil,'Input test receiver',Crypto,nil,Injector,nil,False,False,nil,
       LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE);
     Client:=TSessionController.Create(CT,nil,'Mac input test assistant',Crypto,nil,nil,nil,False,False,nil,
@@ -152,6 +161,7 @@ begin
       end;
     finally ServerFlow.Free; ClientFlow.Free; end;
     WriteLn('PASS: shared event/poll admission and control, reconnect, no input before password or re-request after denial/revocation');
+    AssistantWake.Free;ReceiverWake.Free;
     Input.Free; Sender.Free; Client.Free; Server.Free; CT.Free; ST.Free;
     Injector:=nil; Credential.Free; Crypto.Free;
     WriteLn('PASS: real QUIC/OPAQUE, separate control consent, denial/retry/grant, pointer/wheel/Unicode/HID sequence, focus releases and revocation');

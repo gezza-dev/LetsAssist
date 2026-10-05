@@ -80,6 +80,10 @@ static void la_error(LARequest *r, NSString *s) {
     r.finished = YES; [r.condition broadcast]; [r.condition unlock]; [r.task cancel];
 }
 int32_t la_http_abi(void) { return 1; }
+#ifdef LETSASSIST_TEST_ACCESS
+static BOOL forceLegacyProxy;
+void la_test_legacy_proxy(void) { forceLegacyProxy = YES; }
+#endif
 // HTTP carrying API credentials requires HTTPS (literal loopback is test-only).
 // The shared relay settings also support ws://, as on Windows; signed and
 // encrypted rendezvous envelopes are handled by the shared public transport.
@@ -142,16 +146,30 @@ void *la_http_start_proxy(const char *url, const char *method, const char *heade
         config.URLCredentialStorage = nil; config.URLCache = nil;
         config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
         if (proxy_port) {
+            BOOL legacy = NO;
+            #ifdef LETSASSIST_TEST_ACCESS
+            legacy = forceLegacyProxy;
+            #endif
             if (@available(macOS 14.0, *)) {
+                if (!legacy) {
                 nw_endpoint_t endpoint = nw_endpoint_create_host("127.0.0.1", [[NSString stringWithFormat:@"%d", proxy_port] UTF8String]);
                 nw_proxy_config_t proxy = nw_proxy_config_create_http_connect(endpoint, nil);
                 nw_proxy_config_set_username_and_password(proxy, "letsassist", proxy_token);
                 nw_proxy_config_set_failover_allowed(proxy, false);
                 nw_proxy_config_add_match_domain(proxy, u.host.UTF8String);
                 config.proxyConfigurations = @[proxy];
-            } else {
-                r.error = @"Explicit proxy routing requires macOS 14 or later"; r.finished = YES;
-                return (__bridge_retained void *)r;
+                } else legacy = YES;
+            } else legacy = YES;
+            if (legacy) {
+                // Monterey/Ventura cannot reliably route WebSocket tasks through
+                // connectionProxyDictionary. Reuse the authenticated adapter as
+                // a reverse endpoint bound to this request's original URL. The
+                // adapter validates origin TLS and uses only the selected proxy.
+                NSURLComponents *localURL = [NSURLComponents componentsWithString:
+                    [NSString stringWithFormat:@"%s://127.0.0.1:%d/", websocket ? "ws" : "http", proxy_port]];
+                request.URL = localURL.URL;
+                [request setValue:la_string(proxy_token) forHTTPHeaderField:@"X-LetsAssist-Adapter-Token"];
+                config.connectionProxyDictionary = @{};
             }
         } else if (direct) config.connectionProxyDictionary = @{};
         NSOperationQueue *queue = [NSOperationQueue new]; queue.maxConcurrentOperationCount = 1;

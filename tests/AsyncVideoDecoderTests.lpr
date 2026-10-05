@@ -19,6 +19,7 @@ type
     FLock: TRTLCriticalSection;
   public
     BlockMilliseconds: Cardinal;
+    DecodeEntered, DecodeRelease: PRTLEvent;
     RecoveryTimestamp: QWord;
     ConfigureCount: Cardinal;
     DecodedTimestamps: array of QWord;
@@ -85,6 +86,9 @@ begin
   end;
   if (RecoveryTimestamp<>0) and (APacket.TimestampMilliseconds=RecoveryTimestamp) then
     raise EVideoDecoderRecoveryNeeded.Create('Injected backend replacement');
+  if Assigned(DecodeRelease) and (APacket.TimestampMilliseconds=80) then begin
+    RTLEventSetEvent(DecodeEntered);RTLEventWaitFor(DecodeRelease);
+  end;
   if Delay > 0 then
     Sleep(Delay);
   EnterCriticalSection(FLock);
@@ -295,6 +299,46 @@ end;
 { On overflow the backlog is dropped rather than grown without bound. The
   reference chain is then broken, so following frames must be skipped until a
   key frame arrives and the owner is told to request one. }
+{ A completed in-flight picture predates any packets dropped while it was
+  decoding. It cannot restore their reference chain, even if it was an IDR. }
+procedure TestOverflowDuringDecodeKeepsRecovery(AInFlightKeyFrame:Boolean);
+var Inner:TRecordingDecoder;InnerRef,D:IVideoDecoder;Async:TAsyncVideoDecoder;
+  Sink:IDecodedVideoFrameSink;Packet:TEncodedVideoPacket;Index:Integer;Deadline:QWord;
+begin
+  Inner:=TRecordingDecoder.Create;InnerRef:=Inner;
+  Sink:=TCountingFrameSink.Create;Async:=TAsyncVideoDecoder.Create(InnerRef,2);D:=Async;
+  try
+    D.Configure(DefaultConfiguration);
+    Packet:=MakePacket(40,True);D.DecodePacket(Packet,Sink);ClearEncodedVideoPacket(Packet);
+    WaitForDecodedCount(Inner,1,'Initial key frame was not decoded');
+    Inner.DecodeEntered:=RTLEventCreate;Inner.DecodeRelease:=RTLEventCreate;
+    Packet:=MakePacket(80,AInFlightKeyFrame);D.DecodePacket(Packet,Sink);ClearEncodedVideoPacket(Packet);
+    RTLEventWaitFor(Inner.DecodeEntered,5000);
+    for Index:=1 to 10 do begin
+      Packet:=MakePacket(100+Index*40,False);D.DecodePacket(Packet,Sink);ClearEncodedVideoPacket(Packet);
+    end;
+    Check(Async.Statistics.PacketsDroppedOnOverflow>0,'Fixture did not overflow');
+    RTLEventSetEvent(Inner.DecodeRelease);
+    WaitForDecodedCount(Inner,2,'In-flight packet never completed');
+    Deadline:=GetTickCount64+5000;
+    while (Async.Statistics.PacketsSkippedAwaitingKeyFrame=0) and
+      (Async.Statistics.PacketsDecoded<3) and (GetTickCount64<Deadline) do Sleep(5);
+    Check(Async.AwaitingKeyFrame,'In-flight decode cleared recovery after packets were dropped');
+    Check(Inner.DecodedCount=2,'A delta after the reference gap reached the decoder');
+    Packet:=MakePacket(2000,True);D.DecodePacket(Packet,Sink);ClearEncodedVideoPacket(Packet);
+    WaitForDecodedCount(Inner,3,'Fresh IDR did not decode');
+    WaitForKeyFrameRecovery(Async,'Fresh IDR did not restore recovery');
+    Packet:=MakePacket(2040,False);D.DecodePacket(Packet,Sink);ClearEncodedVideoPacket(Packet);
+    WaitForDecodedCount(Inner,4,'Delta after fresh IDR did not decode');
+  finally
+    if Assigned(Inner.DecodeRelease) then RTLEventSetEvent(Inner.DecodeRelease);
+    D:=nil;
+    if Assigned(Inner.DecodeEntered) then RTLEventDestroy(Inner.DecodeEntered);
+    if Assigned(Inner.DecodeRelease) then RTLEventDestroy(Inner.DecodeRelease);
+    InnerRef:=nil;
+  end;
+end;
+
 procedure TestOverflowDropsBacklogAndAwaitsKeyFrame;
 var
   Async: TAsyncVideoDecoder;
@@ -872,6 +916,8 @@ begin
     TestBackendReplacementRequestsKeyFrame;
     TestDecodeDoesNotBlockCaller;
     TestPacketOrderIsPreserved;
+    TestOverflowDuringDecodeKeepsRecovery(False);
+    TestOverflowDuringDecodeKeepsRecovery(True);
     TestOverflowDropsBacklogAndAwaitsKeyFrame;
     TestKeyFrameRequestWaitsForTheKeyFrameToDecode;
     TestReconfigurationIsOrderedAndResumes;

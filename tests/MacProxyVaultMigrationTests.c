@@ -26,14 +26,14 @@ int main(void) {
  mode=0;assert(!proxy_vault_key(directory,1,key));assert(legacy_reads==3);
  for(int i=0;i<32;i++)assert(key[i]==i+1);
  unsigned char protected[16384],plain[16384];uint32_t n=0,m=0;
- assert(!proxy_transform(directory,1,"synthetic-password",18,protected,sizeof(protected),&n));
- assert(!proxy_transform(directory,0,protected,n,plain,sizeof(plain),&m));
+ assert(!proxy_transform(directory,1,"synthetic-password",18,protected,sizeof(protected),&n,1));
+ assert(!proxy_transform(directory,0,protected,n,plain,sizeof(plain),&m,0));
  assert(m==18 && !memcmp(plain,"synthetic-password",18));assert(legacy_reads==3);
- uint32_t missing=0;assert(read_key(directory,"proxy-encryption",key,32,&missing)==1);
+ uint32_t missing=0;assert(read_key(directory,"proxy-encryption",key,32,&missing,0)==1);
  snprintf(path,sizeof(path),"%s/settings.json",directory);
  int fd=open(path,O_WRONLY|O_TRUNC);assert(fd>=0);assert(write(fd,"corrupt",7)==7);close(fd);
  assert(proxy_vault_key(directory,1,key)<0);assert(legacy_reads==3);
- assert(proxy_transform(directory,1,"bad",3,protected,sizeof(protected),&n)<0);
+ assert(proxy_transform(directory,1,"bad",3,protected,sizeof(protected),&n,1)<0);
  assert(!unlink(path));snprintf(path,sizeof(path),"%s/.settings.lock",directory);assert(!unlink(path));
  assert(!rmdir(directory));assert(!rmdir(root));
  puts("PASS proxy native migration: background never prompts; refused/missing legacy key fails closed; legacy key consumed without persistence; new password roundtrip; corruption cannot create a replacement key");

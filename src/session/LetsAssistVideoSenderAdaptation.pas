@@ -28,6 +28,7 @@ type
  TVideoSenderAdaptationState=record
     LastBackpressureDropped: QWord;
     LastEncoderFramesReplaced: QWord;
+    LastNativeEncoderDropped: QWord;
     HealthySamples: Cardinal;
     RateSnapshot: TVideoRateSnapshot;
     RateSnapshotValid: Boolean;
@@ -76,7 +77,6 @@ begin
   else
     Result := ARight;
 end;
-
 
 procedure ApplyVideoSenderFeedback(var State:TVideoSenderAdaptationState;
  const Parts:TVideoSenderParts;const Feedback:TVideoReceiverFeedback;NowTick,ReceivedTick:QWord);
@@ -242,6 +242,7 @@ var
   AdaptationCongestionLevel: TVideoCongestionLevel;
   BackpressureDroppedSinceLastSample: QWord;
   EncoderFramesReplacedSinceLastSample: QWord;
+  NativeEncoderDroppedSinceLastSample: QWord;
   ResolutionStatistics: TVideoResolutionAdaptationStatistics;
   VideoStatistics: TCaptureWorkerStatistics;
   RateStatisticsValid: Boolean;
@@ -283,6 +284,15 @@ begin
         EncoderFramesReplacedSinceLastSample := 0;
       State.LastEncoderFramesReplaced :=
         LatestEncoderStatistics.CumulativeFramesReplaced;
+      NativeEncoderDroppedSinceLastSample := 0;
+      if LatestEncoderStatistics.CumulativeNativeDroppedFrames >= State.LastNativeEncoderDropped then
+        NativeEncoderDroppedSinceLastSample := LatestEncoderStatistics.CumulativeNativeDroppedFrames - State.LastNativeEncoderDropped;
+      State.LastNativeEncoderDropped := LatestEncoderStatistics.CumulativeNativeDroppedFrames;
+      if NativeEncoderDroppedSinceLastSample > 0 then
+        Log(llInfo, Format('Video native encoder drops: interval=%d total=%d (distinct from latest-frame replacement)',
+          [NativeEncoderDroppedSinceLastSample, State.LastNativeEncoderDropped]));
+      { Feed actual codec drops into the existing encoder pressure policy. }
+      Inc(EncoderFramesReplacedSinceLastSample, NativeEncoderDroppedSinceLastSample);
       ReceiverCongestionLevel := vclClear;
       if State.RemoteVideoFeedbackAvailable then
         ReceiverCongestionLevel := ReceiverFeedbackCongestionLevel(

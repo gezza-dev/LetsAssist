@@ -57,7 +57,15 @@ const
   { Informational session flags, authenticated with the capabilities transcript. }
   LETSASSIST_CAPABILITY_PROXY_STATUS: TSessionCapabilities = $80000;
   LETSASSIST_CAPABILITY_PROXY_ENABLED: TSessionCapabilities = $100000;
-  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $1FFFFF;
+  { Authenticated codec catalog. Legacy HEVC can be withheld for conservative
+    peers without removing HEVC from the explicit, capability-gated menu. }
+  LETSASSIST_CAPABILITY_VIDEO_CODEC_SELECTION: TSessionCapabilities = $200000;
+  LETSASSIST_CAPABILITY_VIDEO_PREFER_H264: TSessionCapabilities = $400000;
+  LETSASSIST_CAPABILITY_H264_HARDWARE: TSessionCapabilities = $800000;
+  LETSASSIST_CAPABILITY_H264_SOFTWARE: TSessionCapabilities = $1000000;
+  LETSASSIST_CAPABILITY_HEVC_HARDWARE: TSessionCapabilities = $2000000;
+  LETSASSIST_CAPABILITY_HEVC_SOFTWARE: TSessionCapabilities = $4000000;
+  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $7FFFFFF;
 
 type
   { The codec both peers agreed on, expressed independently of the video
@@ -68,6 +76,11 @@ type
     nvcH264,
     nvcHevc
   );
+
+  TVideoCodecProfile = (vcpNone, vcpH264Hardware, vcpH264Software,
+    vcpHevcHardware, vcpHevcSoftware);
+  TVideoCodecProfiles = set of TVideoCodecProfile;
+  TCodecCommand = (ccRequest, ccApplied, ccError);
 
   EProtocolError = class(Exception);
 
@@ -103,7 +116,8 @@ type
     mtVideoSenderActivity = 26,
     mtFileTransfer = 27,
     mtDesktopWallpaper = 28,
-    mtVideoQuality = 29
+    mtVideoQuality = 29,
+    mtVideoCodec = 30
   );
 
   { Timestamp is in the sender's video clock, never compared with local time.
@@ -175,6 +189,15 @@ function ProtocolVersionText(const AVersion: TProtocolVersion): string;
 function NegotiateVideoCodec(ALocalCapabilities,
   APeerCapabilities: TSessionCapabilities): TNegotiatedVideoCodec;
 function NegotiatedVideoCodecName(ACodec: TNegotiatedVideoCodec): string;
+function CodecProfileCapabilities(const Profiles: TVideoCodecProfiles): TSessionCapabilities;
+function SessionCodecProfiles(Local, Peer: TSessionCapabilities): TVideoCodecProfiles;
+function DefaultCodecProfile(Local, Peer: TSessionCapabilities): TVideoCodecProfile;
+function CodecProfileCodec(Profile: TVideoCodecProfile): TNegotiatedVideoCodec;
+function CodecProfileName(Profile: TVideoCodecProfile): string;
+function EncodeCodecCommand(Command: TCodecCommand; Revision: Cardinal; Profile: TVideoCodecProfile): UTF8String;
+function DecodeCodecCommand(const Text: UTF8String; out Command: TCodecCommand;
+  out Revision: Cardinal; out Profile: TVideoCodecProfile): Boolean;
+
 function DecodeSessionCapabilities(
   const AFrame: TProtocolFrame): TSessionCapabilities;
 function DecodeNonce(const AFrame: TProtocolFrame): QWord;
@@ -493,6 +516,8 @@ function NegotiateVideoCodec(ALocalCapabilities,
 var
   Common: TSessionCapabilities;
 begin
+  if (ALocalCapabilities and APeerCapabilities and LETSASSIST_CAPABILITY_VIDEO_CODEC_SELECTION)<>0 then
+    Exit(CodecProfileCodec(DefaultCodecProfile(ALocalCapabilities,APeerCapabilities)));
   Common := ALocalCapabilities and APeerCapabilities;
   if (Common and LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC) <> 0 then
     Result := nvcHevc
@@ -500,6 +525,68 @@ begin
     Result := nvcH264
   else
     Result := nvcNone;
+end;
+
+const ProfileCaps: array[vcpH264Hardware..vcpHevcSoftware] of TSessionCapabilities =
+  ($800000,$1000000,$2000000,$4000000);
+function CodecProfileCapabilities(const Profiles: TVideoCodecProfiles): TSessionCapabilities;
+var P: TVideoCodecProfile;
+begin Result:=0;for P:=vcpH264Hardware to vcpHevcSoftware do
+  if P in Profiles then Result:=Result or ProfileCaps[P];end;
+function SessionCodecProfiles(Local, Peer: TSessionCapabilities): TVideoCodecProfiles;
+var P: TVideoCodecProfile;
+begin Result:=[];
+ if (Local and Peer and LETSASSIST_CAPABILITY_VIDEO_CODEC_SELECTION)=0 then Exit;
+ for P:=vcpH264Hardware to vcpHevcSoftware do
+   if (Local and Peer and ProfileCaps[P])<>0 then Include(Result,P);
+end;
+function DefaultCodecProfile(Local, Peer: TSessionCapabilities): TVideoCodecProfile;
+var Available: TVideoCodecProfiles;Prefer: Boolean;
+begin
+ Available:=SessionCodecProfiles(Local,Peer);
+ Prefer:=((Local or Peer) and LETSASSIST_CAPABILITY_VIDEO_PREFER_H264)<>0;
+ if not Prefer then begin
+   if vcpHevcHardware in Available then Exit(vcpHevcHardware);
+   if vcpHevcSoftware in Available then Exit(vcpHevcSoftware);
+ end;
+ if vcpH264Hardware in Available then Exit(vcpH264Hardware);
+ if vcpH264Software in Available then Exit(vcpH264Software);
+ if vcpHevcHardware in Available then Exit(vcpHevcHardware);
+ if vcpHevcSoftware in Available then Exit(vcpHevcSoftware);
+ Result:=vcpNone;
+end;
+function CodecProfileCodec(Profile: TVideoCodecProfile): TNegotiatedVideoCodec;
+begin case Profile of
+ vcpH264Hardware,vcpH264Software:Result:=nvcH264;
+ vcpHevcHardware,vcpHevcSoftware:Result:=nvcHevc;
+ else Result:=nvcNone;end;end;
+function CodecProfileName(Profile: TVideoCodecProfile): string;
+begin case Profile of
+ vcpH264Hardware:Result:='H.264 hardware';vcpH264Software:Result:='H.264 software';
+ vcpHevcHardware:Result:='H.265/HEVC hardware';vcpHevcSoftware:Result:='H.265/HEVC software';
+ else Result:='None';end;end;
+function EncodeCodecCommand(Command: TCodecCommand; Revision: Cardinal; Profile: TVideoCodecProfile): UTF8String;
+const Names: array[TCodecCommand] of string=('request','applied','error');
+begin
+ if (Revision=0) or (Profile=vcpNone) then raise EProtocolError.Create('Invalid codec command');
+ Result:=UTF8String(Names[Command]+':'+IntToStr(Revision)+':'+IntToStr(Ord(Profile)));
+end;
+function DecodeCodecCommand(const Text: UTF8String; out Command: TCodecCommand;
+ out Revision: Cardinal; out Profile: TVideoCodecProfile): Boolean;
+var I,J,K: SizeInt; R: QWord; P: LongInt; Prefix:string;
+begin
+ Result:=False;Revision:=0;Profile:=vcpNone;Command:=ccError;
+ if (Length(Text)>40) or (Length(Text)<9) then Exit;
+ I:=Pos(':',Text);if I=0 then Exit;J:=I+1;
+ while (J<=Length(Text)) and (Text[J]<>':') do Inc(J);
+ if (J>I+11) or (J=I+1) or (J>=Length(Text)) then Exit;
+ for K:=I+1 to J-1 do if not (Text[K] in ['0'..'9']) then Exit;
+ if not TryStrToQWord(Copy(Text,I+1,J-I-1),R) or (R=0) or (R>High(Cardinal)) then Exit;
+ if (Length(Text)<>J+1) or not (Text[J+1] in ['1'..'4']) then Exit;
+ P:=Ord(Text[J+1])-Ord('0');Prefix:=Copy(Text,1,I-1);
+ if Prefix='request' then Command:=ccRequest else if Prefix='applied' then Command:=ccApplied
+ else if Prefix='error' then Command:=ccError else Exit;
+ Revision:=R;Profile:=TVideoCodecProfile(P);Result:=True;
 end;
 
 function NegotiatedVideoCodecName(ACodec: TNegotiatedVideoCodec): string;
@@ -863,6 +950,7 @@ begin
     mtLogLines:
       Result := 'LOG_LINES';
     mtVideoQuality: Result := 'VIDEO_QUALITY';
+    mtVideoCodec: Result := 'VIDEO_CODEC';
     mtDesktopWallpaper: Result := 'DESKTOP_WALLPAPER';
     mtFileTransfer:
       Result := 'FILE_TRANSFER';
@@ -921,6 +1009,12 @@ begin
     AppendCapability('video-quality');
   if (ACapabilities and LETSASSIST_CAPABILITY_PROXY_STATUS) <> 0 then AppendCapability('proxy-status');
   if (ACapabilities and LETSASSIST_CAPABILITY_PROXY_ENABLED) <> 0 then AppendCapability('proxy-enabled');
+  if (ACapabilities and LETSASSIST_CAPABILITY_VIDEO_CODEC_SELECTION)<>0 then AppendCapability('video-codec-selection');
+  if (ACapabilities and LETSASSIST_CAPABILITY_VIDEO_PREFER_H264)<>0 then AppendCapability('prefer-h264');
+  if (ACapabilities and LETSASSIST_CAPABILITY_H264_HARDWARE)<>0 then AppendCapability('h264-hardware');
+  if (ACapabilities and LETSASSIST_CAPABILITY_H264_SOFTWARE)<>0 then AppendCapability('h264-software');
+  if (ACapabilities and LETSASSIST_CAPABILITY_HEVC_HARDWARE)<>0 then AppendCapability('hevc-hardware');
+  if (ACapabilities and LETSASSIST_CAPABILITY_HEVC_SOFTWARE)<>0 then AppendCapability('hevc-software');
   UnknownCapabilities := ACapabilities and not LETSASSIST_KNOWN_CAPABILITIES;
   if UnknownCapabilities <> 0 then
     AppendCapability('unknown=0x' + IntToHex(UnknownCapabilities, 16));

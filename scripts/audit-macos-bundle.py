@@ -1,29 +1,28 @@
 #!/usr/bin/env python3
-"""Read-only validation of a local ARM64 app, its dependency closure and payload."""
+"""Read-only validation of a local native app, its dependency closure and payload."""
 import argparse
+import os
 import plistlib
 import re
 import subprocess
 from pathlib import Path
 
-
 def output(*args):
     return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT)
-
 
 def require(value, message):
     if not value:
         raise SystemExit(message)
 
-
 def version(text):
     parts = tuple(map(int, text.split('.')))
     return (parts + (0, 0, 0))[:3]
 
-
 def check_deployment(binary):
-    require(output('lipo', '-archs', str(binary)).strip() == 'arm64',
-            'Unexpected architecture: ' + binary.name)
+    architectures = set(output('lipo', '-archs', str(binary)).split())
+    target = os.environ.get('LETSASSIST_MACOS_ARCH', 'arm64')
+    expected = {'arm64', 'x86_64'} if target == 'universal' else {target}
+    require(architectures == expected, 'Unexpected architecture: ' + binary.name)
     commands = output('otool', '-l', str(binary))
     platforms = re.findall(r'cmd LC_BUILD_VERSION\s+cmdsize \d+\s+platform (\S+)', commands)
     require(all(platform == '1' for platform in platforms),
@@ -32,17 +31,16 @@ def check_deployment(binary):
     targets += re.findall(r'cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version ([\d.]+)', commands)
     require(bool(targets), 'Missing deployment target: ' + binary.name)
     minimum = max(version(target) for target in targets)
-    require(minimum <= version('26.0'),
-            'Runtime requires macOS newer than 26.0: ' + binary.name)
+    require(minimum <= version('12.3'),
+            'Runtime requires macOS newer than 12.3: ' + binary.name)
     return minimum
-
 
 def audit(bundle, unsigned=False):
     bundle = bundle.resolve()
     contents = bundle / 'Contents'
     info = plistlib.loads((contents / 'Info.plist').read_bytes())
-    require(version(info['LSMinimumSystemVersion']) == version('26.0'),
-            'Info.plist must declare macOS 26.0')
+    require(version(info['LSMinimumSystemVersion']) == version('12.3'),
+            'Info.plist must declare macOS 12.3')
     executable = contents / 'MacOS' / info['CFBundleExecutable']
     libraries = sorted((contents / 'Frameworks').glob('*.dylib'))
     expected = {
@@ -50,7 +48,7 @@ def audit(bundle, unsigned=False):
         'libletsassist_crypto.dylib', 'libletsassist_capture.dylib',
         'libletsassist_http.dylib', 'libletsassist_network.dylib',
         'libletsassist_settings.dylib', 'libletsassist_user_vault.dylib',
-        'libletsassist_video.dylib',
+        'libletsassist_video.dylib', 'libletsassist_gpu_video.dylib',
     }
     names = {p.name for p in libraries}
     require(expected <= names, 'Missing dynamically loaded runtime library')
@@ -76,7 +74,10 @@ def audit(bundle, unsigned=False):
     minimum = (0, 0, 0)
     for binary in [executable, *libraries]:
         minimum = max(minimum, check_deployment(binary))
-        for line in output('otool', '-L', str(binary)).splitlines()[1:]:
+        for line in output('otool', '-L', str(binary)).splitlines():
+            # otool emits one unindented header for each universal slice.
+            if not line.startswith(('\t', ' ')):
+                continue
             dependency = line.strip().split(' (', 1)[0]
             if dependency.startswith(('/usr/lib/', '/System/Library/')):
                 continue
@@ -98,14 +99,13 @@ def audit(bundle, unsigned=False):
     require(info.get('NSHighResolutionCapable') is True, 'Retina support missing')
     if not unsigned:
         output('codesign', '--verify', '--deep', '--strict', str(bundle))
-    print('PASS ARM64, macOS 26 deployment ceiling, runtime closure, payload allowlist, no test exports and Retina')
+    print('PASS target CPU, macOS 12.3 deployment ceiling, runtime closure, payload allowlist, no test exports and Retina')
     if not unsigned:
         print('PASS strict signature')
     print('Version: ' + info['CFBundleShortVersionString'])
     print('Bundle identity: ' + info['CFBundleIdentifier'])
-    print('Actual minimum macOS: ' + info['LSMinimumSystemVersion'])
+    print('Declared minimum macOS: ' + info['LSMinimumSystemVersion'])
     print('Runtime libraries: ' + str(len(libraries)))
-
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)

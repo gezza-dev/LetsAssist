@@ -27,6 +27,7 @@ type
   private
     FDecoder: IVideoDecoder;
     FCodec: TVideoCodec;
+    FAllowedCodecs: set of TVideoCodec;
     FErrorDetail: string;
     FFrameSink: IDecodedVideoFrameSink;
     FLock: TRTLCriticalSection;
@@ -37,10 +38,11 @@ type
     procedure ProcessMessage(var AMessage: TVideoWireMessage);
   public
     constructor Create(const ADecoder: IVideoDecoder;
-      const AFrameSink: IDecodedVideoFrameSink; ACodec: TVideoCodec = vcH264);
+      const AFrameSink: IDecodedVideoFrameSink; ACodec: TVideoCodec = vcH264; AllowCodecChanges: Boolean = False; AllowH264: Boolean = True; AllowHevc: Boolean = True);
     destructor Destroy; override;
     procedure VideoTransportDataReceived(const AData: TBytes);
     procedure VideoTransportClosed;
+    function CurrentCodec: TVideoCodec;
     function ErrorDetail: string;
     function Failed: Boolean;
     function Finished: Boolean;
@@ -88,7 +90,7 @@ begin
 end;
 
 constructor TSessionVideoReceivePipeline.Create(const ADecoder: IVideoDecoder;
-  const AFrameSink: IDecodedVideoFrameSink; ACodec: TVideoCodec);
+  const AFrameSink: IDecodedVideoFrameSink; ACodec: TVideoCodec; AllowCodecChanges, AllowH264, AllowHevc: Boolean);
 begin
   inherited Create;
   if not Assigned(ADecoder) then
@@ -101,6 +103,12 @@ begin
   InitCriticalSection(FLock);
   FParser := TVideoStreamParser.Create;
   FValidator := TVideoStreamStateValidator.Create;
+  FValidator.AllowCodecChanges:=AllowCodecChanges;
+  FAllowedCodecs:=[ACodec];
+  if AllowCodecChanges then begin
+    if AllowH264 then Include(FAllowedCodecs,vcH264);
+    if AllowHevc then Include(FAllowedCodecs,vcHevc);
+  end;
 end;
 
 destructor TSessionVideoReceivePipeline.Destroy;
@@ -126,13 +134,15 @@ var
   Configuration: TVideoEncoderConfiguration;
   Packet: TEncodedVideoPacket;
 begin
-  if AMessage.Codec<>FCodec then raise EVideoWireProtocol.Create('Video codec differs from the negotiated codec');
+  if not (AMessage.Codec in FAllowedCodecs) then
+    raise EVideoWireProtocol.Create('Video codec differs from the negotiated catalog');
   FValidator.Accept(AMessage);
   case AMessage.MessageType of
     vwmtConfiguration:
       begin
         Configuration := DecodeVideoConfiguration(AMessage);
         FDecoder.Configure(Configuration);
+        FCodec:=AMessage.Codec;
       end;
     vwmtFrame:
       begin
@@ -209,6 +219,8 @@ begin
   end;
 end;
 
+function TSessionVideoReceivePipeline.CurrentCodec: TVideoCodec;
+begin EnterCriticalSection(FLock);try Result:=FCodec;finally LeaveCriticalSection(FLock);end;end;
 function TSessionVideoReceivePipeline.ErrorDetail: string;
 begin
   EnterCriticalSection(FLock);

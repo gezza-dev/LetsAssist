@@ -5,6 +5,24 @@
 #include <stdint.h>
 #include <mach/mach_time.h>
 
+// Authenticated remote sessions remain interactive while the main window is
+// minimized. Scope the activity to the session; preserve idle system sleep.
+void *la_session_activity_begin(void) {
+    @autoreleasepool {
+        id token = [NSProcessInfo.processInfo
+            beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+            reason:@"LetsAssist remote session"];
+        return (__bridge_retained void *)token;
+    }
+}
+void la_session_activity_end(void *handle) {
+    if (!handle) return;
+    @autoreleasepool {
+        id token = (__bridge_transfer id)handle;
+        [NSProcessInfo.processInfo endActivity:token];
+    }
+}
+
 // XNU fill_task_rusage copies task_power_info absolute CPU ticks. Convert
 // using the host timebase before the shared 100ns percentage calculation.
 // https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/bsd_kern.c
@@ -29,17 +47,31 @@ int la_process_resources(uint64_t *cpu100ns, uint32_t *processors,
     return 0;
 }
 
-#ifdef LETSASSIST_PROCESS_METRICS_TEST
+#if defined(LETSASSIST_PROCESS_METRICS_TEST) || defined(LETSASSIST_SESSION_ACTIVITY_TEST)
 #include <assert.h>
 #include <time.h>
 #include <stdio.h>
+#ifdef LETSASSIST_PROCESS_METRICS_TEST
 static uint64_t clock_ns(clockid_t clock) {
     struct timespec t;
     assert(clock_gettime(clock, &t) == 0);
     return (uint64_t)t.tv_sec * 1000000000ULL + t.tv_nsec;
 }
+#endif
 int main(void) {
     @autoreleasepool {
+        // Repeated sessions acquire/release independent activities. Ending an
+        // idle session is harmless and a simultaneous session remains alive.
+        for (int i=0; i<20; i++) {
+            void *first=la_session_activity_begin();
+            void *second=la_session_activity_begin();
+            assert(first && second && first!=second);
+            la_session_activity_end(first);
+            la_session_activity_end(second);
+            la_session_activity_end(NULL);
+        }
+        puts("PASS scoped session activity over twenty reconnects");
+#ifdef LETSASSIST_PROCESS_METRICS_TEST
         uint64_t a, b, resident, footprint;
         uint32_t count;
         assert(la_process_resources(&a, &count, &resident, &footprint) == 0);
@@ -53,6 +85,7 @@ int main(void) {
         assert(elapsed > 1000000 && delta > elapsed * 8/10 && delta < elapsed * 12/10);
         assert(count && resident && footprint);
         puts("PASS native CPU clock agrees with CLOCK_PROCESS_CPUTIME_ID within 20 percent");
+#endif
     }
     return 0;
 }

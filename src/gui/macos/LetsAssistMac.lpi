@@ -3,6 +3,16 @@
   <ProjectOptions>
     <Version Value="12" />
     <General><MainUnit Value="0" /><Title Value="LetsAssist" /><UseAppBundle Value="True" /><ResourceType Value="res" /></General>
+    <BuildModes Count="2">
+      <Item1 Name="ARM64" Default="True" />
+      <Item2 Name="Intel"><CompilerOptions>
+        <Version Value="11" />
+        <Target><Filename Value="../../../artifacts/macos-x86_64/gui/LetsAssist" /></Target>
+        <SearchPaths><OtherUnitFiles Value="..;../../common;../../platform/macos;../../platform/netbird;../../platform/windows;../../session;../../security;../../protocol;../../transport/msquic;../../input;../../video;../../capture"/><IncludeFiles Value="$(ProjOutDir)"/><UnitOutputDirectory Value="../../../artifacts/macos-x86_64/units/gui" /></SearchPaths>
+        <CodeGeneration><TargetCPU Value="x86_64" /><TargetOS Value="darwin" /></CodeGeneration>
+        <Other><CustomOptions Value="-WM12.3 -k-no_fixup_chains -k-no_objc_relative_method_lists"/><ExecuteAfter><Command Value="/usr/bin/env LETSASSIST_MACOS_ARCH=$(TargetCPU) &quot;$(ProjPath)../../../scripts/prepare-macos-runtime.sh&quot;"/></ExecuteAfter></Other>
+      </CompilerOptions></Item2>
+    </BuildModes>
     <RequiredPackages Count="1"><Item1><PackageName Value="LCL" /></Item1></RequiredPackages>
     <Units Count="7">
       <Unit0><Filename Value="../LetsAssist.lpr" /><IsPartOfProject Value="True" /></Unit0>
@@ -20,7 +30,7 @@
     <SearchPaths><OtherUnitFiles Value="..;../../common;../../platform/macos;../../platform/netbird;../../platform/windows;../../session;../../security;../../protocol;../../transport/msquic;../../input;../../video;../../capture"/><IncludeFiles Value="$(ProjOutDir)"/><UnitOutputDirectory Value="../../../artifacts/macos-arm64/units/gui" /></SearchPaths>
     <!-- FPC 3.2.4 emits legacy pointer/method tables; keep their representation
          while explicitly declaring the supported macOS deployment target. -->
-    <Other><CustomOptions Value="-WM26.0 -k-no_fixup_chains -k-no_objc_relative_method_lists" />
-    <ExecuteAfter><Command Value="&quot;$(ProjPath)../../../scripts/prepare-macos-runtime.sh&quot;" /></ExecuteAfter></Other>
+    <Other><CustomOptions Value="-WM12.3 -k-no_fixup_chains -k-no_objc_relative_method_lists" />
+    <ExecuteAfter><Command Value="/usr/bin/env LETSASSIST_MACOS_ARCH=$(TargetCPU) &quot;$(ProjPath)../../../scripts/prepare-macos-runtime.sh&quot;" /></ExecuteAfter></Other>
   </CompilerOptions>
 </CONFIG>

@@ -1,15 +1,20 @@
 /* ScreenCaptureKit implementation of IScreenCapture. Frames stay owned by the
- * stream until copied on the capture worker; AppKit points never become pixels. */
+ * stream through retained leases on the capture worker; AppKit points never become pixels. */
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreVideo/CoreVideo.h>
 #import <pthread.h>
 #import <AppKit/AppKit.h>
 #include <stdint.h>
+#include "letsassist_display.h"
 #include <stdio.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#import <CoreImage/CoreImage.h>
+#include <fenv.h>
+#include "letsassist_capture_surface.h"
+#include <sys/time.h>
 
 @interface LACapture : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
@@ -17,14 +22,26 @@
     CVPixelBufferRef latest;
     uint64_t generation, consumed;
     BOOL closed;
+#if defined(LETSASSIST_CAPTURE_SURFACE_FIXTURE)
+    BOOL fixturePermission;
+#endif
+    uint32_t sourceWidth,sourceHeight,targetWidth,targetHeight;
+    uint64_t timestamp,completeFrames,idleFrames,replacedFrames,surfacesAcquired;
+    LACaptureNotify notify;
+    void *notifyContext;
+    SCStreamConfiguration *configuration;
     NSString *failure;
+    uint8_t *previous;
+    size_t previousBytes;
 }
 @property(strong) SCStream *stream;
 @property(strong) dispatch_queue_t queue;
 @end
 @implementation LACapture
 - (id)init { if ((self=[super init])) pthread_mutex_init(&lock,NULL); return self; }
-- (void)dealloc { if(latest) CVPixelBufferRelease(latest); pthread_mutex_destroy(&lock); }
+- (void)dealloc { if(latest) CVPixelBufferRelease(latest);
+    free(previous);
+    pthread_mutex_destroy(&lock); }
 - (void)stream:(SCStream *)s didStopWithError:(NSError *)e {
     (void)s; pthread_mutex_lock(&lock); failure=e.localizedDescription; pthread_mutex_unlock(&lock);
 }
@@ -32,10 +49,27 @@
     (void)s;
     if(t!=SCStreamOutputTypeScreen || !CMSampleBufferIsValid(b)) return;
     NSArray *a=(__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(b,false);
-    if(!a.count || [a[0][SCStreamFrameInfoStatus] integerValue]!=SCFrameStatusComplete) return;
+    if(!a.count)return;
+    SCFrameStatus status=[a[0][SCStreamFrameInfoStatus] integerValue];
+    if(status==SCFrameStatusIdle) {
+        pthread_mutex_lock(&lock);if(!closed)idleFrames++;pthread_mutex_unlock(&lock);
+        return;
+    }
+    if(status!=SCFrameStatusComplete)return;
     CVPixelBufferRef p=CMSampleBufferGetImageBuffer(b); if(!p) return;
     pthread_mutex_lock(&lock);
-    if(!closed) { CVPixelBufferRetain(p); if(latest) CVPixelBufferRelease(latest); latest=p; generation++; }
+    if(!closed) {
+        if((CVPixelBufferGetWidth(p)!=targetWidth ||
+                           CVPixelBufferGetHeight(p)!=targetHeight)) {
+            pthread_mutex_unlock(&lock);return; /* Old size after a reconfiguration. */
+        }
+        completeFrames++;
+        if(latest && generation!=consumed)replacedFrames++;
+        struct timeval now;gettimeofday(&now,NULL);
+        timestamp=(uint64_t)now.tv_sec*1000+now.tv_usec/1000;
+        CVPixelBufferRetain(p); if(latest) CVPixelBufferRelease(latest); latest=p; generation++;
+        if(notify)notify(notifyContext); /* Removal synchronizes on this lock. */
+    }
     pthread_mutex_unlock(&lock);
 }
 @end
@@ -69,13 +103,10 @@ int la_open_permission_settings(int permission) {
 uint32_t la_capture_display(uint32_t index, uint32_t *w, uint32_t *h) {
     CGDirectDisplayID ids[32]; uint32_t count=0;
     if(CGGetActiveDisplayList(32,ids,&count)!=kCGErrorSuccess || index>=count) return 0;
-    *w=(uint32_t)CGDisplayPixelsWide(ids[index]); *h=(uint32_t)CGDisplayPixelsHigh(ids[index]);return ids[index];
+    la_display_pixel_size(ids[index],w,h);return ids[index];
 }
-/* Keep the original enumeration ABI and capture resolution. Origins belong
- * to global Quartz coordinates; width/height match SCStreamConfiguration's
- * output pixels below. CGDisplayPixelsWide/High need not equal the panel's
- * Retina backing raster (for example, 2560x1440 output on a 5120x2880 panel).
- * Do not multiply these dimensions by the GUI's backingScaleFactor. */
+/* Origins remain Quartz points; enumeration and capture both use the display
+ * mode's backing pixels, including Retina and scaled display modes. */
 uint32_t la_capture_display_info(uint32_t index, int32_t *left, int32_t *top,
                                  uint32_t *w, uint32_t *h, int32_t *primary) {
     uint32_t display=la_capture_display(index,w,h);
@@ -87,18 +118,34 @@ uint32_t la_capture_display_info(uint32_t index, int32_t *left, int32_t *top,
 }
 /* Exact window + process match: exclude only the indicator, never the user's
  * entire application or another process reusing a retired window number. */
+/* Default capture bound: keep the validated 2560x1600 Retina path, and bound larger
+ * desktops before readback. The capture service scales; Pascal never does. */
+static void capture_default_size(uint32_t *width,uint32_t *height) {
+    uint32_t longer=MAX(*width,*height),shorter=MIN(*width,*height);
+    if(longer<=2560 && shorter<=1600)return;
+    if((uint64_t)longer*1600 >= (uint64_t)shorter*2560) {
+        *width=(uint32_t)((uint64_t)*width*2560/longer);
+        *height=(uint32_t)((uint64_t)*height*2560/longer);
+    } else {
+        *width=(uint32_t)((uint64_t)*width*1600/shorter);
+        *height=(uint32_t)((uint64_t)*height*1600/shorter);
+    }
+    *width=MAX(2,*width&~1u);*height=MAX(2,*height&~1u);
+}
 static NSArray<SCWindow *> *capture_excluded_windows(NSArray<SCWindow *> *windows,uint32_t excludedWindow) {
     NSMutableArray *result=[NSMutableArray new];
     if(excludedWindow)for(SCWindow *w in windows)
         if(w.windowID==excludedWindow && w.owningApplication.processID==getpid())[result addObject:w];
     return result;
 }
-int la_capture_open_excluding_window(uint32_t display, uint32_t fps, int showsCursor,
-    uint32_t excludedWindow, void **out, char *error, uint32_t capacity) {
+static int capture_open(uint32_t display, uint32_t fps, int showsCursor,
+    uint32_t excludedWindow, uint32_t maximumWidth,uint32_t maximumHeight,
+    void **out, char *error, uint32_t capacity) {
     @autoreleasepool {
     *out=NULL;
     if(!CGPreflightScreenCaptureAccess()) { snprintf(error,capacity,"Screen Recording permission is required in macOS System Settings");return -1; }
-    LACapture *c=[LACapture new]; c.queue=dispatch_queue_create("org.letsassist.capture",DISPATCH_QUEUE_SERIAL);
+    LACapture *c=[LACapture new];
+    c.queue=dispatch_queue_create("org.letsassist.capture",DISPATCH_QUEUE_SERIAL);
     dispatch_semaphore_t ready=dispatch_semaphore_create(0);
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:excludedWindow==0 completionHandler:^(SCShareableContent *content,NSError *e) {
         pthread_mutex_lock(&c->lock);
@@ -106,8 +153,20 @@ int la_capture_open_excluding_window(uint32_t display, uint32_t fps, int showsCu
         SCDisplay *chosen=nil;for(SCDisplay *d in content.displays) if(d.displayID==display) chosen=d;
         if(e || !chosen) { c->failure=e.localizedDescription ?: @"Capture display is unavailable";pthread_mutex_unlock(&c->lock);dispatch_semaphore_signal(ready);return; }
         SCStreamConfiguration *config=[SCStreamConfiguration new];
-        config.width=CGDisplayPixelsWide(display);config.height=CGDisplayPixelsHigh(display);
-        config.pixelFormat=kCVPixelFormatType_32BGRA;config.colorSpaceName=kCGColorSpaceSRGB;
+        uint32_t width,height;la_display_pixel_size(display,&width,&height);
+        uint32_t sourceWidth=width,sourceHeight=height;capture_default_size(&width,&height);
+        fprintf(stderr,"ScreenCaptureKit capture: %ux%u -> %ux%u native scaling; indicator window exclusion %u; no Pascal resize\n",sourceWidth,sourceHeight,width,height,excludedWindow);
+        c->sourceWidth=sourceWidth;c->sourceHeight=sourceHeight;
+        la_capture_target_size(&width,&height,maximumWidth,maximumHeight);
+        c->targetWidth=width;c->targetHeight=height;
+        config.width=width;config.height=height;
+        config.colorSpaceName=kCGColorSpaceSRGB;
+        {
+            config.pixelFormat=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+            config.colorMatrix=kCGDisplayStreamYCbCrMatrix_ITU_R_601_4;
+            fprintf(stderr,"ScreenCaptureKit surface: NV12 420v %ux%u -> %ux%u, SCK matrix BT.601, output sRGB; retained surfaces, no CPU readback\n",sourceWidth,sourceHeight,width,height);
+        }
+        c->configuration=config;
         config.minimumFrameInterval=CMTimeMake(1,MAX(1,fps));config.queueDepth=3;config.showsCursor=showsCursor!=0;
         NSArray *excluded=capture_excluded_windows(content.windows,excludedWindow);
         if(excludedWindow && excluded.count!=1) {
@@ -136,6 +195,11 @@ int la_capture_open_excluding_window(uint32_t display, uint32_t fps, int showsCu
     *out=(__bridge_retained void *)c;return 0;
     }
 }
+int la_capture_open_excluding_window(uint32_t display,uint32_t fps,int showsCursor,
+    uint32_t excludedWindow,void **out,char *error,uint32_t capacity) {
+    return capture_open(display,fps,showsCursor,excludedWindow,8192,8192,out,error,capacity);
+}
+#include "letsassist_capture_surface.inc"
 /* Retain the existing ABI for callers without a session overlay. */
 int la_capture_open(uint32_t display,uint32_t fps,int showsCursor,void **out,char *error,uint32_t capacity) {
     return la_capture_open_excluding_window(display,fps,showsCursor,0,out,error,capacity);
@@ -144,10 +208,17 @@ void la_capture_close(void *handle) {
     if(!handle)return;
     @autoreleasepool {
     LACapture *c=(__bridge_transfer LACapture *)handle;
-    pthread_mutex_lock(&c->lock);c->closed=YES;pthread_mutex_unlock(&c->lock);
+    pthread_mutex_lock(&c->lock);c->closed=YES;
+    c->notify=NULL;c->notifyContext=NULL;
+    fprintf(stderr,"ScreenCaptureKit final: surfaces=%llu complete=%llu idle=%llu replaced=%llu latest=%d\n",(unsigned long long)c->surfacesAcquired,(unsigned long long)c->completeFrames,(unsigned long long)c->idleFrames,(unsigned long long)c->replacedFrames,c->latest!=NULL);
+    if(c->latest){CVPixelBufferRelease(c->latest);c->latest=NULL;}
+    pthread_mutex_unlock(&c->lock);
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
     [c.stream stopCaptureWithCompletionHandler:^(NSError *e) {
-        (void)e;[c.stream removeStreamOutput:c type:SCStreamOutputTypeScreen error:NULL];
+        (void)e;
+        /* Monterey can write this out parameter even on successful removal. */
+        NSError *removeError=nil;
+        [c.stream removeStreamOutput:c type:SCStreamOutputTypeScreen error:&removeError];
         c.stream=nil;dispatch_semaphore_signal(done);
     }];
     dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC));
@@ -165,12 +236,19 @@ int la_capture_copy(void *handle,void *pixels,uint64_t bytes,uint32_t *w,uint32_
     if(!c->latest || c->generation==c->consumed) { pthread_mutex_unlock(&c->lock);return 1; }
     CVPixelBufferRef p=c->latest;*w=(uint32_t)CVPixelBufferGetWidth(p);*h=(uint32_t)CVPixelBufferGetHeight(p);*stride=*w*4;
     if(!pixels || bytes<(uint64_t)*stride**h) { pthread_mutex_unlock(&c->lock);return 2; }
-    CVReturn result=CVPixelBufferLockBaseAddress(p,kCVPixelBufferLock_ReadOnly);
-    if(result!=kCVReturnSuccess) { snprintf(error,capacity,"Could not map captured frame (%d)",result);pthread_mutex_unlock(&c->lock);return -1; }
-    const uint8_t *src=CVPixelBufferGetBaseAddress(p);size_t pitch=CVPixelBufferGetBytesPerRow(p);
-    for(uint32_t y=0;y<*h;y++) memcpy((uint8_t *)pixels+y**stride,src+y*pitch,*stride);
-    CVPixelBufferUnlockBaseAddress(p,kCVPixelBufferLock_ReadOnly);c->consumed=c->generation;
-    pthread_mutex_unlock(&c->lock);return 0;
+    if(la_capture_surface_bgra(p,pixels,bytes,*stride,error,capacity)) {pthread_mutex_unlock(&c->lock);return -1;}
+    c->consumed=c->generation;
+    size_t size=(size_t)*stride**h;
+    BOOL same=c->previousBytes==size && !memcmp(c->previous,pixels,size);
+    if(!same) {
+        if(c->previousBytes!=size) {
+            uint8_t *next=realloc(c->previous,size);
+            if(!next){snprintf(error,capacity,"Capture comparison allocation failed");pthread_mutex_unlock(&c->lock);return -1;}
+            c->previous=next;c->previousBytes=size;
+        }
+        memcpy(c->previous,pixels,size);
+    }
+    pthread_mutex_unlock(&c->lock);return same?1:0;
     }
 }
 
@@ -282,6 +360,21 @@ int la_input_inject(void *handle,uint32_t kind,uint32_t action,uint32_t button,u
 #ifdef LETSASSIST_DISPLAY_TEST
 #include <assert.h>
 #include <math.h>
+/* Monterey's removeStreamOutput can write through its NSError out argument,
+ * even after successful stop. Exercise that callback on a foreign thread. */
+@interface LAStopFixture : NSObject
+@property BOOL removed;
+- (void)stopCaptureWithCompletionHandler:(void (^)(NSError *))completion;
+- (BOOL)removeStreamOutput:(id)output type:(SCStreamOutputType)type error:(NSError **)error;
+@end
+@implementation LAStopFixture
+- (void)stopCaptureWithCompletionHandler:(void (^)(NSError *))completion {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT,0),^{ completion(nil); });
+}
+- (BOOL)removeStreamOutput:(id)output type:(SCStreamOutputType)type error:(NSError **)error {
+    (void)output;(void)type;assert(error);*error=nil;self.removed=YES;return YES;
+}
+@end
 @interface LAWindowFixture : NSObject
 @property uint32_t windowID;
 @property pid_t processID;
@@ -291,8 +384,22 @@ int la_input_inject(void *handle,uint32_t kind,uint32_t action,uint32_t button,u
 - (id)owningApplication { return self; }
 @end
 int main(void) {
+    uint32_t width,height;
+    width=5120;height=2880;capture_default_size(&width,&height);assert(width==2560 && height==1440);
+    width=2880;height=5120;capture_default_size(&width,&height);assert(width==1440 && height==2560);
+    width=2560;height=1600;capture_default_size(&width,&height);assert(width==2560 && height==1600);
+    width=1920;height=1080;capture_default_size(&width,&height);assert(width==1920 && height==1080);
+    width=3440;height=1440;capture_default_size(&width,&height);assert(width==2560 && height==1070);
+    puts("PASS native capture bounds: 5K, portrait, Retina 2560x1600 unchanged, smaller display, ultrawide");
     /* Test pure coordinates; never post input or request permissions. */
     @autoreleasepool {
+        for(int i=0;i<20;i++) {
+            LACapture *capture=[LACapture new];LAStopFixture *stream=[LAStopFixture new];
+            capture.stream=(SCStream *)stream;
+            la_capture_close((__bridge_retained void *)capture);
+            assert(stream.removed && capture.stream==nil);
+        }
+        puts("PASS 20 asynchronous capture stops: valid NSError output, completion and stream release");
         LAWindowFixture *badge=[LAWindowFixture new],*other=[LAWindowFixture new],*foreign=[LAWindowFixture new];
         badge.windowID=42;badge.processID=getpid();
         other.windowID=43;other.processID=getpid();
@@ -309,7 +416,9 @@ int main(void) {
         uint32_t display=la_capture_display_info(i,&left,&top,&w,&h,&primary);
         if(!display)break;
         CGRect bounds=CGDisplayBounds(display);
-        assert(w==CGDisplayPixelsWide(display) && h==CGDisplayPixelsHigh(display));
+        CGDisplayModeRef mode=CGDisplayCopyDisplayMode(display);assert(mode);
+        assert(w==CGDisplayModeGetPixelWidth(mode) && h==CGDisplayModeGetPixelHeight(mode));
+        CGDisplayModeRelease(mode);
         assert(left==(int32_t)bounds.origin.x && top==(int32_t)bounds.origin.y);
         assert(primary==(CGDisplayIsMain(display)!=0));
         assert(w>0 && h>0);

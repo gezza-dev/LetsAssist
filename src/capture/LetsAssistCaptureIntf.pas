@@ -10,6 +10,23 @@ uses
   SysUtils;
 
 type
+  { Optional native capture sizing. The backend serializes updates on its
+    capture owner; callers only request limits. False leaves CPU preparation
+    available. No platform handle is exposed in the common interface. }
+  ICaptureOutputSizeControl = interface
+    ['{ED79672C-29EA-4617-A15C-07CAE5E50D63}']
+    function SetMaximumDimensions(Width, Height: Cardinal): Boolean;
+  end;
+
+  { Removal must synchronize with callbacks already in flight. The callback
+    only wakes the capture worker; it must never capture or call a frame sink. }
+  TCaptureFrameReady = procedure(Context: Pointer); cdecl;
+  ICaptureFrameNotification = interface
+    ['{E28850B0-0BCB-45E8-AD65-E13C5A886CF6}']
+    function SetFrameNotification(Callback: TCaptureFrameReady;
+      Context: Pointer): Boolean;
+  end;
+
   { Optional, nonblocking startup readiness check, polled on the capture thread.
     The worker bounds the wait and remains cancellable before backend Start. }
   ICaptureStartupGate = interface

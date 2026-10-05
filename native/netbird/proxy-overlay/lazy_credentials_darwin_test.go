@@ -15,7 +15,7 @@ import (
 func fixtureProxyKey(t *testing.T) {
 	old := readProxyKey
 	oldTransform := transformProxySecret
-	transformProxySecret = func(encrypt bool, value string) (string, int) {
+	transformProxySecret = func(encrypt bool, value string, interactive bool) (string, int) {
 		if !encrypt {
 			return "", 1
 		}
@@ -134,7 +134,7 @@ func TestHardwareProxyFormatNeverFallsBack(t *testing.T) {
 		return nil, fmt.Errorf("unexpected legacy read")
 	}
 	calls := 0
-	transformProxySecret = func(encrypt bool, value string) (string, int) {
+	transformProxySecret = func(encrypt bool, value string, interactive bool) (string, int) {
 		calls++
 		if encrypt {
 			return enclavePrefix + "fixture", 0
@@ -154,7 +154,7 @@ func TestHardwareProxyFormatNeverFallsBack(t *testing.T) {
 		t.Fatal("Unexpected legacy Keychain access")
 	}
 	for _, status := range []int{-70002, -70003, -70004, 1} {
-		transformProxySecret = func(encrypt bool, value string) (string, int) { return "", status }
+		transformProxySecret = func(encrypt bool, value string, interactive bool) (string, int) { return "", status }
 		if _, err := loadPasswordWithInteraction(encoded, true); err == nil {
 			t.Fatal("Invalid hardware store accepted", status)
 		}

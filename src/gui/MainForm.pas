@@ -15,7 +15,7 @@ uses
   Windows,
   WindowsElevation,
   Clipbrd,
-  Controls,
+  Controls, Menus,
   ExtCtrls,
   GuiStatusLed,
   ComCtrls,
@@ -40,6 +40,7 @@ uses
   LetsAssistTransportPressure,
   LetsAssistTransportQueueEstimate,
   LetsAssistCaptureWorker,
+  GuiSessionCodecMenu, LetsAssistSessionCodecSelection,
   LetsAssistSessionClipboard, LetsAssistSessionVideoQuality, LetsAssistSessionWallpaper, LetsAssistVideoReceiverControl, LetsAssistSessionTelemetry,
   LetsAssistCredentialIntf,
   LetsAssistCrypto,
@@ -138,6 +139,7 @@ type
     uekRemoteCursor,
     uekVideoReceiverFeedback,
     uekVideoSenderActivity,
+    uekVideoCodecMessage,
     uekVideoQualityMessage,
     uekWallpaperMessage,
     uekFileMessage
@@ -287,6 +289,14 @@ type
     ConnectButton: TButton;
 
     procedure GuiShown(Sender: TObject);
+    procedure SyncCodecSelection;
+    procedure CodecClicked(Sender:TObject);
+    procedure CodecMessageReceived(const Message:UTF8String);
+    function SendCodecCommand(const Message:UTF8String):Boolean;
+    procedure ApplyCodecSelection(Profile:TVideoCodecProfile;Revision:Cardinal);
+    function QueryCodecSelection(out Revision:Cardinal;out ErrorText:string):Boolean;
+    procedure CodecSelectionChanged(Profile:TVideoCodecProfile);
+    function CreateSessionEncoder(Profile:TVideoCodecProfile):IVideoEncoder;
     procedure ApplyVideoProfile(Profile:TVideoQualityProfile);
     function SendVideoQuality(const Message:UTF8String):Boolean;
     procedure VideoQualityClicked(Sender: TObject);
@@ -336,6 +346,8 @@ type
   {$ELSE}
   private
   {$ENDIF}
+    FCodecSelection:TSessionCodecSelection;
+    FPendingCodecMessages:LongInt;
     FVideoQuality:TSessionVideoQuality;
     FPendingVideoQualityMessages: LongInt;
     FFontSmoothing: TFontSmoothingGuard;
@@ -471,6 +483,7 @@ type
     FVideoAsyncDecoder: TAsyncVideoDecoder;
     FVideoDecoderNameLogged: string;
     FVideoBackendPolicy: TVideoBackendPolicy;
+    FFFmpegH264Profiles, FMftH264Profiles: Byte;
     FVideoDecoder: IVideoDecoder;
     FVideoEncoder: IVideoEncoder;
     FVideoFallbackEncoder: TFallbackVideoEncoder;
@@ -581,35 +594,14 @@ type
     { Asks the rendezvous for the nine-digit identity, without waiting for it. }
     procedure StartRendezvousIdentity(const ASigningSecret: TBytes);
 
-
-
-
-
-
-
     { Joining the private network, and the waiting that follows. }
-
-
-
-
 
     function QualityMonitorNetBird: string;
     function QualityMonitorProxy:string;
 
-
-
-
-
-
-
-
-
     { Minting a session's keys from the personal access token, and taking them
       back out of the account afterwards. }
     function NetBirdHttp: IHttpClient;
-
-
-
 
     procedure VerifyTokenRequested(ASender: TObject);
     procedure CollectTokenVerification;
@@ -802,6 +794,9 @@ var
   LibraryName: string;
   LocalName: UTF8String;
   HevcCapabilities: Cardinal;
+  MftProbe: TWindowsMediaFoundationH264Encoder;
+  MftProbeError: string;
+  EncodeProfiles,DecodeProfiles:TVideoCodecProfiles;
   DeviceCredential: IMsQuicCredentialSource;
   PlatformCompatibility: TWindowsCompatibility;
   HardwareEncoderCount: DWORD;
@@ -1066,6 +1061,43 @@ begin
     FSession := TSessionController.Create(FTransport, Self, LocalName,
       FCrypto, FTransport, FInputInjector, FTransport,
       (HevcCapabilities and 1)<>0,(HevcCapabilities and 6)<>0,FTransport);
+    EncodeProfiles:=[];DecodeProfiles:=[vcpH264Hardware,vcpH264Software];
+    if (HevcCapabilities and 6)<>0 then DecodeProfiles:=DecodeProfiles+[vcpHevcHardware,vcpHevcSoftware];
+    if FVideoBackendPolicy.UseFFmpegEncoder then begin
+      FFFmpegH264Profiles:=ProbeFFmpegH264Profiles(Self);
+      if not FVideoBackendPolicy.ForceSoftware and ((FFFmpegH264Profiles and 1)<>0) then Include(EncodeProfiles,vcpH264Hardware);
+      if (FFFmpegH264Profiles and 2)<>0 then Include(EncodeProfiles,vcpH264Software);
+      if (HevcCapabilities and 1)<>0 then Include(EncodeProfiles,vcpHevcHardware);
+    end;
+    { Compatibility encoders remain selectable without FFmpeg. Keep hardware
+      and software groups separate: an explicit hardware choice never silently
+      selects x264 or the software MFT. These probes do not capture the desktop. }
+    if not FVideoBackendPolicy.ForceSoftware then
+    begin
+      MftProbe := TWindowsMediaFoundationHardwareH264Encoder.Create;
+      try
+        if MftProbe.ProbeAvailability(MftProbeError) then
+        begin
+          FMftH264Profiles := FMftH264Profiles or 1;
+          Include(EncodeProfiles, vcpH264Hardware);
+        end
+        else Log(llInfo, 'Codec catalog: MFT hardware H.264 unavailable: ' + MftProbeError);
+      finally MftProbe.Free; end;
+      MftProbe := TWindowsMediaFoundationH264Encoder.Create;
+      try
+        if MftProbe.ProbeAvailability(MftProbeError) then
+        begin
+          FMftH264Profiles := FMftH264Profiles or 2;
+          Include(EncodeProfiles, vcpH264Software);
+        end
+        else Log(llInfo, 'Codec catalog: MFT software H.264 unavailable: ' + MftProbeError);
+      finally MftProbe.Free; end;
+    end;
+    FSession.ConfigureCodecSelection(EncodeProfiles,DecodeProfiles,
+      PreferH264OnWindows(PlatformCompatibility.MajorVersion,PlatformCompatibility.BuildNumber));
+    FCodecSelection:=TSessionCodecSelection.Create(@SendCodecCommand,@ApplyCodecSelection,
+      @QueryCodecSelection,@CodecSelectionChanged,@Log);
+    FSession.OnVideoCodecMessage:=@CodecMessageReceived;
     FClipboard := TSessionClipboard.Create(TWindowsTextClipboard.Create,
       @FSession.SendClipboardText, Self);
     FLogArchive := TSessionDiagnostics.Create(FSession, FCrashLogger,
@@ -1171,6 +1203,8 @@ begin
   FreeAndNil(FRemoteCursorOverlay);
   FreeAndNil(FSessionIndicator);
   FreeAndNil(FClipboard);
+  if Assigned(FSession) then FSession.OnVideoCodecMessage:=nil;
+  FreeAndNil(FCodecSelection);
   FreeAndNil(FVideoQuality);
   FreeAndNil(FWallpaperRequest);
   FreeAndNil(FMonitorSelection);
@@ -1646,7 +1680,7 @@ begin
 end;
 
 function TLetsAssistMainForm.SelectedVideoProfileConfiguration: TVideoProfileConfiguration;
-begin Result := VideoQualityProfileConfiguration(FVideoQuality.Profile); end;
+begin Result := ScreenVideoProfileConfiguration(FVideoQuality.Profile); end;
 procedure TLetsAssistMainForm.StartListening(Sender: TObject);
 begin
   FAutomaticListening := True;
@@ -1799,7 +1833,9 @@ begin
     FVideoDecoderNameLogged := '';
     FVideoDecoder := FVideoAsyncDecoder;
     FVideoReceivePipeline := TSessionVideoReceivePipeline.Create(
-      FVideoDecoder, FRemoteFrameSink, SessionVideoCodec);
+      FVideoDecoder, FRemoteFrameSink, SessionVideoCodec,FSession.CodecSelectionNegotiated,
+      (FSession.AvailableCodecProfiles*[vcpH264Hardware,vcpH264Software])<>[],
+      (FSession.AvailableCodecProfiles*[vcpHevcHardware,vcpHevcSoftware])<>[]);
 
     FSession.SetVideoObserver(FVideoReceivePipeline);
     Log(llInfo, 'Waiting for the receiver video stream');
@@ -1892,10 +1928,12 @@ begin
         RestoreFontSmoothing;
       end;end;
     FVideoWireSink := TSessionVideoWireSink.Create(FSession);
-    FVideoFramerObject := TVideoPacketFramer.Create(FVideoWireSink);
+    FVideoFramerObject := TVideoPacketFramer.Create(FVideoWireSink,FSession.CodecSelectionNegotiated);
     FVideoFramer := FVideoFramerObject;
     FVideoConfigurationSink := FVideoFramerObject;
-    if FVideoBackendPolicy.ForceSoftware then
+    if FSession.CodecSelectionNegotiated then
+      RawEncoder:=CreateSessionEncoder(FSession.InitialCodecProfile)
+    else if FVideoBackendPolicy.ForceSoftware then
     begin
       Log(llInfo,'Forced FFmpeg x264 software encoding selected');
       RawEncoder:=TFFmpegH264Encoder.Create('',Self,False,vcH264,True);
@@ -2323,6 +2361,90 @@ end;
   arrives on the receive thread, and putting a session's worth of log lines
   through the user interface queue would make the log compete with the thing
   it is describing. }
+procedure TLetsAssistMainForm.SyncCodecSelection;
+begin
+ if not Assigned(FCodecSelection) then Exit;
+ FCodecSelection.Synchronize(FSession.CodecSelectionNegotiated,FSessionRole=urReceiver,
+   FSession.AvailableCodecProfiles,FSession.InitialCodecProfile);
+ if Assigned(FRemoteSessionForm) then UpdateSessionCodecMenu(FRemoteSessionForm.CodecMenu,
+   FCodecSelection.Available,FCodecSelection.Selected,FCodecSelection.Pending,@CodecClicked);
+end;
+procedure TLetsAssistMainForm.CodecClicked(Sender:TObject);
+begin SyncCodecSelection;FCodecSelection.Request(TVideoCodecProfile(TMenuItem(Sender).Tag),GetTickCount64);SyncCodecSelection;end;
+function TLetsAssistMainForm.SendCodecCommand(const Message:UTF8String):Boolean;
+begin Result:=Assigned(FSession) and FSession.SendVideoCodecMessage(Message);end;
+procedure TLetsAssistMainForm.CodecMessageReceived(const Message:UTF8String);
+var E:TUiEvent;
+begin
+ if InterlockedIncrement(FPendingCodecMessages)>8 then begin InterlockedDecrement(FPendingCodecMessages);Exit;end;
+ E:=TUiEvent.Create;E.EventKind:=uekVideoCodecMessage;E.Detail:=Message;
+ E.FileEpoch:=InterlockedCompareExchange(FFileEpoch,0,0);FQueue.Enqueue(E);
+end;
+function TLetsAssistMainForm.CreateSessionEncoder(Profile:TVideoCodecProfile):IVideoEncoder;
+var
+  MftEncoder: IVideoEncoder;
+begin
+  Result := nil;
+  case Profile of
+    vcpH264Hardware:
+      begin
+        if not FVideoBackendPolicy.ForceSoftware and
+          ((FFFmpegH264Profiles and 1) <> 0) then
+          Result := TFallbackVideoEncoder.Create(
+            TFFmpegH264Encoder.Create('', Self, True, vcH264),
+            TFFmpegH264Encoder.Create('', Self, False, vcH264));
+        if (FMftH264Profiles and 1) <> 0 then
+        begin
+          MftEncoder := TWindowsMediaFoundationHardwareH264Encoder.Create;
+          if Assigned(Result) then
+            Result := TFallbackVideoEncoder.Create(Result, MftEncoder)
+          else Result := MftEncoder;
+        end;
+      end;
+    vcpH264Software:
+      begin
+        if (FFFmpegH264Profiles and 2) <> 0 then
+          Result := TFFmpegH264Encoder.Create('', Self, False, vcH264, True);
+        if (FMftH264Profiles and 2) <> 0 then
+        begin
+          MftEncoder := TWindowsMediaFoundationH264Encoder.Create;
+          if Assigned(Result) then
+            Result := TFallbackVideoEncoder.Create(Result, MftEncoder)
+          else Result := MftEncoder;
+        end;
+      end;
+    vcpHevcHardware:
+      Result := TFallbackVideoEncoder.Create(
+        TFFmpegH264Encoder.Create('', Self, True, vcHevc),
+        TFFmpegH264Encoder.Create('', Self, False, vcHevc));
+  end;
+  if not Assigned(Result) then
+    raise EVideoEncoder.Create('Selected encoder is unavailable');
+end;
+procedure TLetsAssistMainForm.ApplyCodecSelection(Profile:TVideoCodecProfile;Revision:Cardinal);
+var Codec:TVideoCodec;
+begin
+ if not Assigned(FVideoEncodingPipeline) or not Assigned(FVideoCaptureWorker) then
+   raise EVideoEncoder.Create('Video sender is not ready');
+ if CodecProfileCodec(Profile)=nvcHevc then Codec:=vcHevc else Codec:=vcH264;
+ FVideoEncodingPipeline.RequestEncoder(CreateSessionEncoder(Profile),Codec,Revision);
+ FVideoChangeSink.RequestRefreshFrame;FVideoCaptureWorker.WakeCapture;
+end;
+function TLetsAssistMainForm.QueryCodecSelection(out Revision:Cardinal;out ErrorText:string):Boolean;
+begin
+ Revision:=0;ErrorText:='';Result:=Assigned(FVideoEncodingPipeline);
+ if Result then begin
+   Result:=FVideoEncodingPipeline.EncoderSelectionResult(Revision,ErrorText);
+   if Assigned(FVideoCaptureWorker) and (FVideoCaptureWorker.Statistics.State=cwsFailed) then begin
+     Result:=True;ErrorText:=FVideoCaptureWorker.Statistics.LastError;
+   end;
+   if Assigned(FVideoLatestFrameEncoder) and (FVideoLatestFrameEncoder.Statistics.LastError<>'') then begin
+     Result:=True;ErrorText:=FVideoLatestFrameEncoder.Statistics.LastError;
+   end;
+ end;
+end;
+procedure TLetsAssistMainForm.CodecSelectionChanged(Profile:TVideoCodecProfile);
+begin FSession.ConfirmCodecProfile(Profile);SyncCodecSelection;end;
 function TLetsAssistMainForm.SendVideoQuality(const Message:UTF8String):Boolean;
 begin Result:=Assigned(FSession) and FSession.SendVideoQualityMessage(Message);end;
 procedure TLetsAssistMainForm.VideoQualityClicked(Sender:TObject);
@@ -2805,6 +2927,13 @@ begin
   while Assigned(UiEvent) do
   begin
     case UiEvent.EventKind of
+      uekVideoCodecMessage:
+      begin
+        InterlockedDecrement(FPendingCodecMessages);
+        if (UiEvent.FileEpoch=InterlockedCompareExchange(FFileEpoch,0,0)) and Assigned(FCodecSelection) then begin
+          SyncCodecSelection;FCodecSelection.Receive(UiEvent.Detail,GetTickCount64);SyncCodecSelection;
+        end;
+      end;
       uekVideoQualityMessage:
       begin
         InterlockedDecrement(FPendingVideoQualityMessages);
@@ -3048,6 +3177,8 @@ begin
   end;
   if Assigned(FSession) and Assigned(FRemoteSessionForm) then
   begin
+    SyncCodecSelection;
+    if Assigned(FCodecSelection) then FCodecSelection.Poll(GetTickCount64);
     FVideoQuality.Poll(GetTickCount64);
     FRemoteSessionForm.VideoQualityMenu.Enabled := FSession.VideoQualityNegotiated and
       (FSessionRole = urAssistant) and not FVideoQuality.Pending;
@@ -4160,9 +4291,6 @@ end;
   assisted machines, and gone from the account when the session ends. }
 { Picks up the minted pair, once. }
 
-
-
-
 procedure TLetsAssistMainForm.VerifyTokenRequested(ASender: TObject);
 var
   Typed: TNetBirdSettings;
@@ -4246,10 +4374,6 @@ end;
   its configuration, so its peer survives a restart and a session costs no
   further use of the setup key; the assisted machine keeps nothing, so the
   peer it registers exists for one session and is gone with it. }
-
-
-
-
 
 function TLetsAssistMainForm.QualityMonitorProxy:string;
 begin

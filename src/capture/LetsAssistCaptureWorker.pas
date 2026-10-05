@@ -96,6 +96,7 @@ type
     FNotifySinkOnStop: Boolean;
     FStatistics: TCaptureWorkerStatistics;
     FWakeEvent: PRTLEvent;
+    FFrameNotified: LongInt;
     procedure CaptureOneFrame;
     procedure DelayUntil(ADeadlineMilliseconds: QWord);
     procedure IncrementCaptureError(const AMessage: string);
@@ -114,6 +115,7 @@ type
       AMaxRecoveryAttempts: Cardinal = 3; const AStartupGate: ICaptureStartupGate = nil);
     destructor Destroy; override;
     procedure RequestStop;
+    procedure WakeCapture;
     procedure StartCapture;
     procedure StopAndWait(ANotifySinkOnStop: Boolean = True);
     function Statistics: TCaptureWorkerStatistics;
@@ -122,6 +124,17 @@ type
 function CaptureWorkerStateName(AState: TCaptureWorkerState): string;
 
 implementation
+
+procedure CaptureFrameReady(Context: Pointer); cdecl;
+begin
+  TCaptureWorker(Context).WakeCapture;
+end;
+
+procedure TCaptureWorker.WakeCapture;
+begin
+  InterlockedExchange(FFrameNotified, 1);
+  RTLEventSetEvent(FWakeEvent);
+end;
 
 function CaptureWorkerStateName(AState: TCaptureWorkerState): string;
 begin
@@ -383,10 +396,15 @@ var
   StartupTick: QWord;
   StartupReady: Boolean;
   StartupDiagnostics: ICaptureStartupDiagnostics;
+  Notification: ICaptureFrameNotification;
+  EventDriven: Boolean;
 begin
   ConsecutiveErrors := 0;
+  EventDriven := False;
   try
     SetState(cwsStarting);
+    if Supports(FBackend, ICaptureFrameNotification, Notification) then
+      EventDriven := Notification.SetFrameNotification(@CaptureFrameReady, Self);
     if Assigned(FStartupGate) then
     begin
       StartupTick := GetTickCount64;
@@ -423,6 +441,8 @@ begin
     end;
     while not Terminated do
     begin
+      InterlockedExchange(FFrameNotified, 0);
+      RTLEventResetEvent(FWakeEvent);
       IterationStarted := GetTickCount64;
       try
         CaptureOneFrame;
@@ -451,7 +471,19 @@ begin
       end;
       FrameIntervalMilliseconds := RecommendedFrameIntervalMilliseconds;
       Deadline := IterationStarted + FrameIntervalMilliseconds;
-      DelayUntil(Deadline);
+      if EventDriven then
+      begin
+        { A capture callback never bypasses the policy's minimum interval.
+          Keep the signal across that interval, including coalesced callbacks. }
+        while not Terminated and (GetTickCount64 < Deadline) do
+          DelayUntil(Deadline);
+        if not Terminated and (InterlockedCompareExchange(FFrameNotified, 0, 0) = 0) then
+          { Bound idle maintenance: retained-surface refresh and liveness are
+            serviced even when ScreenCaptureKit emits no new Complete frame. }
+          DelayUntil(GetTickCount64 + 100);
+      end
+      else
+        DelayUntil(Deadline);
     end;
     SetState(cwsStopping);
   except
@@ -461,6 +493,12 @@ begin
       SetState(cwsFailed);
     end;
   end;
+  if Assigned(Notification) then
+    try
+      Notification.SetFrameNotification(nil, nil);
+    except
+      on E: Exception do IncrementCaptureError('Capture notification removal: ' + E.Message);
+    end;
   EnterCriticalSection(FLock);
   try
     NotifySinkOnStop := FNotifySinkOnStop;

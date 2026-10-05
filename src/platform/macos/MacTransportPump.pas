@@ -1,0 +1,107 @@
+unit MacTransportPump;
+{$mode objfpc}{$H+}
+interface
+uses Classes, SysUtils, Forms, MacSessionTransport, LetsAssistLog;
+type
+  TMacTransportPumpError = procedure(const Detail: string) of object;
+  { LCL scheduling adapter only. Session/authentication/input logic stays in
+    the existing owner-thread controller. One pending async call per burst. }
+  TMacTransportPump = class
+  private
+    FTransport: TMacSessionTransport;
+    FLock: TRTLCriticalSection;
+    FPending, FClosing: Boolean;
+    FPosted, FDelivered: QWord;
+    FOnError: TMacTransportPumpError;
+    procedure Notify(Sender: TObject);
+    procedure Run(Data: PtrInt);
+  public
+    constructor Create(Transport: TMacSessionTransport;
+      OnError: TMacTransportPumpError = nil);
+    destructor Destroy; override;
+    function PostedCalls: QWord;
+    procedure LogStatistics(Logger: ILogger);
+  end;
+implementation
+constructor TMacTransportPump.Create(Transport: TMacSessionTransport;
+  OnError: TMacTransportPumpError);
+begin
+  inherited Create;
+  InitCriticalSection(FLock);
+  FTransport := Transport; FOnError := OnError;
+  FTransport.SetQueueNotification(@Notify);
+end;
+destructor TMacTransportPump.Destroy;
+begin
+  { Detach while the transport is alive: the producer lock joins Notify.
+    Remove queued LCL calls only after no worker can schedule another one. }
+  FTransport.SetQueueNotification(nil);
+  EnterCriticalSection(FLock);
+  try FClosing := True; finally LeaveCriticalSection(FLock); end;
+  Application.RemoveAsyncCalls(Self);
+  DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+procedure TMacTransportPump.Notify(Sender: TObject);
+begin
+  EnterCriticalSection(FLock);
+  try
+    if FClosing or FPending then Exit;
+    FPending := True;
+    try
+      Application.QueueAsyncCall(@Run, 0);
+      Inc(FPosted);
+    except
+      { The timer remains a fallback when the application is shutting down.
+        No exception may escape into a native MsQuic callback. }
+      FPending := False;
+    end;
+  finally LeaveCriticalSection(FLock); end;
+end;
+procedure TMacTransportPump.Run(Data: PtrInt);
+begin
+  EnterCriticalSection(FLock);
+  try
+    FPending := False;
+    if FClosing then Exit;
+    Inc(FDelivered);
+  finally LeaveCriticalSection(FLock); end;
+  try
+    FTransport.Pump;
+  except
+    on E: Exception do
+      if Assigned(FOnError) then FOnError(E.Message) else raise;
+  end;
+end;
+function TMacTransportPump.PostedCalls: QWord;
+begin
+  EnterCriticalSection(FLock);
+  try Result := FPosted; finally LeaveCriticalSection(FLock); end;
+end;
+procedure TMacTransportPump.LogStatistics(Logger: ILogger);
+var
+  S: TMacTransportQueueStatistics;
+  Posted, Delivered, Cumulative, Threshold: QWord;
+  P95, I: Integer;
+  Mean: Double;
+begin
+  S := FTransport.TakeQueueStatistics;
+  EnterCriticalSection(FLock);
+  try
+    Posted := FPosted; Delivered := FDelivered;
+    FPosted := 0; FDelivered := 0;
+  finally LeaveCriticalSection(FLock); end;
+  if (S.Dispatched = 0) or not Assigned(Logger) then Exit;
+  Cumulative := 0; Threshold := (S.Dispatched * 95 + 99) div 100; P95 := 63;
+  for I := 0 to High(S.WaitHistogram) do
+  begin
+    Inc(Cumulative, S.WaitHistogram[I]);
+    if Cumulative >= Threshold then begin P95 := I; Break; end;
+  end;
+  Mean := S.WaitTotalMs / S.Dispatched;
+  Logger.Log(llInfo, Format(
+    'Transport queue: mode=%s enqueued=%d dispatched=%d batches=%d max-batch=%d wait-mean-ms=%.3f wait-p95-bucket-ms=%d wait-max-ms=%d wake-posted=%d wake-delivered=%d',
+    ['notify', S.Enqueued, S.Dispatched, S.Batches, S.MaxBatch, Mean, P95,
+     S.WaitMaxMs, Posted, Delivered]));
+end;
+end.

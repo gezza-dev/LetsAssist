@@ -15,9 +15,29 @@ type
     NativeFrames, BridgePrepareUs, CodecSendUs, CodecReceiveUs: QWord;
   end;
   TFFmpegH264Encoder = class(TInterfacedObject, IVideoEncoder,
-    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl, IVideoEncoderOutputPump)
+    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl, IVideoEncoderOutputPump,
+    IVideoEncoderRecoveryState, IVideoEncoderDropStatistics
+    {$IFDEF DARWIN}, IVideoEncoderOutputNotification{$ENDIF})
   private
     type
+      TNativeStatistics = record
+        Callbacks, Dropped, NullSamples, CallbackErrors: QWord;
+        NodesAllocated, NodesFreed, Pending: QWord;
+        RequestedBps, AcceptedBps, LimitBps, RateFailures, LimitSupported: QWord;
+      end;
+      TDiagnostics = function(Handle: Pointer; out Stats: TNativeStatistics;
+        Size: Cardinal): LongInt; cdecl;
+      {$IFDEF DARWIN}
+      TOutputTrace = record
+        Sequence, SubmittedUs, ReadyUs, ExtractedUs, ReceivedUs: QWord;
+        Pts: Int64;
+      end;
+      TNotify = function(Handle: Pointer; Callback: TVideoOutputReady;
+        Context: Pointer): LongInt; cdecl;
+      TTrace = function(Handle: Pointer; out Trace: TOutputTrace;
+        Size: Cardinal): LongInt; cdecl;
+      TClock = function: QWord; cdecl;
+      {$ENDIF}
       TAbi = function: Cardinal; cdecl;
       TOpenHardware = function(Backend, Codec: Cardinal; Device: Pointer; W,H,FN,FD,Rate: Cardinal; out Handle: Pointer; Error: PAnsiChar; Capacity: Cardinal): LongInt; cdecl;
       TOpenCodec = function(Codec: Cardinal; Device: Pointer; W,H,FN,FD,Rate: Cardinal; out Handle: Pointer; Error: PAnsiChar; Capacity: Cardinal): LongInt; cdecl;
@@ -36,6 +56,14 @@ type
       TMetrics = function(Handle: Pointer; out Frames, PrepUs, SendUs, ReceiveUs: QWord): LongInt; cdecl;
       TError = function(Handle: Pointer): PAnsiChar; cdecl;
   private
+    {$IFDEF DARWIN}
+    FReceiveReady: TReceive;
+    FNotify: TNotify;
+    FTrace: TTrace;
+    FClock: TClock;
+    FReadyCallback: TVideoOutputReady;
+    FReadyContext: Pointer;
+    {$ENDIF}
     FLibrary: TLibHandle;
     FHandle: Pointer;
     FPath: string;
@@ -45,6 +73,9 @@ type
     FConfiguration: TVideoEncoderConfiguration;
     FConfigured, FKeyPending: Boolean;
     FPendingRate: Cardinal;
+    FRateRejected: Boolean;
+    FAppliedBitrate: Cardinal;
+    FDiagnostics: TDiagnostics;
     FPreparation: INv12Preparation;
     FGpuDisabled: Boolean;
     FLastPerformanceLog: QWord;
@@ -68,7 +99,8 @@ type
     procedure LogState;
     procedure EnsureOpen(Device: Pointer = nil);
     procedure Check(Status: LongInt);
-    function ReceivePackets(const Sink: IEncodedVideoPacketSink): LongInt;
+    function ReceivePackets(const Sink: IEncodedVideoPacketSink;
+      ReadyOnly: Boolean = False): LongInt;
   public
     constructor Create(const LibraryPath: string = ''; const Logger: ILogger = nil; DirectGpu: Boolean = False; Codec: TVideoCodec = vcH264; Software: Boolean = False);
     destructor Destroy; override;
@@ -81,11 +113,22 @@ type
     function RequestKeyFrame: Boolean;
     function SetTargetBitrate(BitsPerSecond: Cardinal): Boolean;
     function PumpOutput(const Sink: IEncodedVideoPacketSink): Boolean;
+    function NeedsReconfiguration: Boolean;
+    function QueryAppliedBitrate(out BitsPerSecond: Cardinal): Boolean;
+    {$IFDEF DARWIN}
+    function SetOutputNotification(Callback: TVideoOutputReady;
+      Context: Pointer): Boolean;
+    procedure PumpReadyOutput(const Sink: IEncodedVideoPacketSink);
+    {$ENDIF}
+    function NativeDroppedFrames: QWord;
     procedure NativeState(out Requested, Accepted, Limit: Cardinal);
     function InputStatistics: TFFmpegInputStatistics; { Owner thread only. }
   end;
 
 implementation
+{$IFDEF DARWIN}
+uses MacCaptureSurface;
+{$ENDIF}
 {$IFDEF WINDOWS}
 uses Windows, WindowsD3D11Nv12Preparation;
 {$ENDIF}
@@ -104,6 +147,9 @@ begin
   inherited Create;
   InitCriticalSection(FLock);
   FLogger := Logger; FDirectGpu := DirectGpu;
+  {$IFDEF DARWIN}
+  FDirectGpu:=True;
+  {$ENDIF}
   if Software and ((Codec<>vcH264) or DirectGpu) then
     raise EVideoEncoder.Create('x264 requires H.264 memory input');
   FSoftware:=Software;FCodec:=Codec;
@@ -169,6 +215,12 @@ begin
       Pointer(FNativeName) := GetProcedureAddress(FLibrary,'la_ffmpeg_encoder_name');
       if FSoftware then Pointer(FOpenSoftware):=Symbol('la_ffmpeg_open_x264');
       Pointer(FOpenCodec) := Symbol('la_ffmpeg_open_codec');
+      {$IFDEF DARWIN}
+      if FDirectGpu then begin
+        Pointer(FOpenCodec):=Symbol('la_ffmpeg_open_cvpixelbuffer');
+        Pointer(FSendGpu):=Symbol('la_ffmpeg_send_cvpixelbuffer');
+      end;
+      {$ENDIF}
       {$IFDEF WINDOWS}
       Pointer(FOpenGpu) := Symbol('la_ffmpeg_open_d3d11');
       Pointer(FSendGpu) := Symbol('la_ffmpeg_send_d3d11');
@@ -177,7 +229,14 @@ begin
       Pointer(FSend) := Symbol('la_ffmpeg_send');
       Pointer(FSendNv12) := Symbol('la_ffmpeg_send_nv12');
       Pointer(FMetrics) := Symbol('la_ffmpeg_metrics');
+      Pointer(FDiagnostics) := GetProcedureAddress(FLibrary, 'la_ffmpeg_encoder_diagnostics');
       Pointer(FReceive) := Symbol('la_ffmpeg_receive');
+      {$IFDEF DARWIN}
+      Pointer(FReceiveReady) := Symbol('la_ffmpeg_receive_ready');
+      Pointer(FNotify) := Symbol('la_ffmpeg_output_notify');
+      Pointer(FTrace) := Symbol('la_ffmpeg_output_trace');
+      Pointer(FClock) := Symbol('la_ffmpeg_clock_us');
+      {$ENDIF}
       Pointer(FRate) := Symbol('la_ffmpeg_bitrate');
       Pointer(FDrain) := Symbol('la_ffmpeg_drain');
       Pointer(FLowPower) := GetProcedureAddress(FLibrary, 'la_ffmpeg_low_power');
@@ -193,6 +252,12 @@ begin
     Status:=FOpenSoftware(FConfiguration.Width,FConfiguration.Height,
       FConfiguration.FramesPerSecondNumerator,FConfiguration.FramesPerSecondDenominator,
       FConfiguration.TargetBitrateBitsPerSecond,FHandle,@Error[0],SizeOf(Error))
+  {$IFDEF DARWIN}
+  else if FDirectGpu then
+    Status:=FOpenCodec(Ord(FCodec),Device,FConfiguration.Width,FConfiguration.Height,
+      FConfiguration.FramesPerSecondNumerator,FConfiguration.FramesPerSecondDenominator,
+      FConfiguration.TargetBitrateBitsPerSecond,FHandle,@Error[0],SizeOf(Error))
+  {$ENDIF}
   else if Assigned(FOpenHardware) then
     Status:=FOpenHardware(0,Ord(FCodec),Device,FConfiguration.Width,FConfiguration.Height,
       FConfiguration.FramesPerSecondNumerator,FConfiguration.FramesPerSecondDenominator,
@@ -211,6 +276,9 @@ begin
     FConfiguration.TargetBitrateBitsPerSecond, FHandle, @Error[0], SizeOf(Error));
   FInputStatistics.OpenUs := PreparationTimeUs - Started;
   if Status <> 0 then raise EVideoEncoder.Create('FFmpeg open: ' + string(PAnsiChar(@Error[0])));
+  {$IFDEF DARWIN}
+  Check(FNotify(FHandle, FReadyCallback, FReadyContext));
+  {$ENDIF}
   if FLogger<>nil then FLogger.Log(llInfo,'Video encoder active: '+EncoderName);
 end;
 
@@ -225,14 +293,23 @@ begin
   finally LeaveCriticalSection(FLock); end;
 end;
 
-function TFFmpegH264Encoder.ReceivePackets(const Sink: IEncodedVideoPacketSink): LongInt;
+function TFFmpegH264Encoder.ReceivePackets(const Sink: IEncodedVideoPacketSink;
+  ReadyOnly: Boolean): LongInt;
 var Data: PByte; Bytes, Key: Cardinal; Timestamp: Int64;
     Packet: TEncodedVideoPacket; Count: Integer;
+    {$IFDEF DARWIN}
+    Trace: TOutputTrace; SinkStart, SinkEnd: QWord; Traced: Boolean;
+    {$ENDIF}
 begin
   if Sink = nil then raise EVideoEncoder.Create('FFmpeg packet sink is required');
   for Count := 1 to 64 do
   begin
-    Result := FReceive(FHandle, Data, Bytes, Timestamp, Key);
+    {$IFDEF DARWIN}
+    if ReadyOnly then
+      Result := FReceiveReady(FHandle, Data, Bytes, Timestamp, Key)
+    else
+    {$ENDIF}
+      Result := FReceive(FHandle, Data, Bytes, Timestamp, Key);
     Check(Result);
     if Result <> 0 then Exit;
     if (Bytes = 0) or (Bytes > 16777216) or (Data = nil) or (Timestamp < 0) then
@@ -246,7 +323,20 @@ begin
       FConfiguration.FramesPerSecondNumerator);
     SetLength(Packet.Data, Bytes);
     Move(Data^, Packet.Data[0], Bytes);
+    {$IFDEF DARWIN}
+    Traced := FTrace(FHandle, Trace, SizeOf(Trace)) = 0;
+    SinkStart := FClock();
+    {$ENDIF}
     Sink.ConsumePacket(Packet);
+    {$IFDEF DARWIN}
+    SinkEnd := FClock();
+    if Traced and (FLogger <> nil) and
+      ((Trace.Sequence <= 4) or (Trace.Sequence mod 30 = 0)) then
+      FLogger.Log(llInfo, Format('VideoToolbox packet: path=%s seq=%d pts=%d submit_us=%d callback_ready_us=%d extract_us=%d bridge_receive_us=%d sink_start_us=%d sink_return_us=%d; sink return alone does not certify transport enqueue',
+        ['callback', Trace.Sequence,
+         Timestamp, Trace.SubmittedUs, Trace.ReadyUs, Trace.ExtractedUs,
+         Trace.ReceivedUs, SinkStart, SinkEnd]));
+    {$ENDIF}
   end;
   raise EVideoEncoder.Create('FFmpeg output exceeded the bounded packet limit');
 end;
@@ -257,9 +347,15 @@ var CPU: TCaptureFrame; Rate, Key, Stride: Cardinal; Status: LongInt;
     NV12: TBytes; IsNv12: Boolean; Send: TSend; Pixels: PByte; Bytes: QWord;
     Times: TNv12PreparationTimes; Started: QWord; GpuSurface: INv12GpuSurface;
     CodecTimestamp: Int64;
+    {$IFDEF DARWIN}MacSurface:IMacCaptureSurface;{$ENDIF}
   function SendInput: LongInt;
   begin
-    if FDirectGpu then Result:=FSendGpu(FHandle,GpuSurface.NativeTexture,CodecTimestamp,Key)
+    if FDirectGpu then
+    {$IFDEF DARWIN}
+      Result:=FSendGpu(FHandle,MacSurface.NativePixelBuffer,CodecTimestamp,Key)
+    {$ELSE}
+      Result:=FSendGpu(FHandle,GpuSurface.NativeTexture,CodecTimestamp,Key)
+    {$ENDIF}
     else Result:=Send(FHandle,Pixels,Bytes,Stride,CodecTimestamp,Key);
   end;
 begin
@@ -282,6 +378,11 @@ begin
   IsNv12 := False;
   if FDirectGpu then
   begin
+    {$IFDEF DARWIN}
+    if not Supports(Frame.Surface,IMacCaptureSurface,MacSurface) then
+      raise EVideoEncoder.Create('Direct macOS input requires a retained capture surface');
+    EnsureOpen(MacSurface.NativePixelBuffer);
+    {$ELSE}
     {$IFDEF WINDOWS}
     if FPreparation=nil then FPreparation:=TWindowsD3D11Nv12Preparation.Create;
     {$ENDIF}
@@ -291,6 +392,7 @@ begin
     EnsureOpen(GpuSurface.NativeDevice);
     Inc(FInputStatistics.GpuSetupUs,Times.SetupUs);
     Inc(FInputStatistics.GpuSubmitUs,Times.SubmitUs);
+    {$ENDIF}
     IsNv12:=True;
   end
   else
@@ -344,9 +446,20 @@ begin
     Rate := FPendingRate; FPendingRate := 0;
     Key := Ord(FKeyPending); FKeyPending := False;
   finally LeaveCriticalSection(FLock); end;
+  if NeedsReconfiguration then Exit;
   if Rate <> 0 then
   begin
-    Check(FRate(FHandle, Rate));
+    Status := FRate(FHandle, Rate);
+    if Status = -2 then
+    begin
+      EnterCriticalSection(FLock);
+      try FRateRejected := True; finally LeaveCriticalSection(FLock); end;
+      LogState;
+      if FLogger <> nil then
+        try FLogger.Log(llWarning, 'FFmpeg bitrate rejected; existing pipeline reconfiguration required'); except end;
+      Exit; { Do not submit another picture with partly applied properties. }
+    end;
+    Check(Status);
     FConfiguration.TargetBitrateBitsPerSecond := Rate;
   end;
   ReceivePackets(Sink);
@@ -406,7 +519,7 @@ begin
   FPreparation := nil; FGpuDisabled := False; FLastPerformanceLog := 0;
   FInputStatistics := Default(TFFmpegInputStatistics);
   EnterCriticalSection(FLock);
-  try FConfigured := False; FKeyPending := False; FPendingRate := 0;
+  try FConfigured := False; FKeyPending := False; FPendingRate := 0; FRateRejected := False; FAppliedBitrate := 0;
     FLoggedRequested := 0; FLoggedAccepted := 0;
   finally LeaveCriticalSection(FLock); end;
 end;
@@ -428,26 +541,72 @@ function TFFmpegH264Encoder.SetTargetBitrate(BitsPerSecond: Cardinal): Boolean;
 begin
   EnterCriticalSection(FLock);
   try
-    Result := FConfigured and (BitsPerSecond >= 50000) and (BitsPerSecond <= 100000000);
+    Result := FConfigured and not FRateRejected and (BitsPerSecond >= 50000) and (BitsPerSecond <= 100000000);
     if Result then FPendingRate := BitsPerSecond;
   finally LeaveCriticalSection(FLock); end;
 end;
 
 function TFFmpegH264Encoder.PumpOutput(const Sink: IEncodedVideoPacketSink): Boolean;
 begin
-  if FHandle <> nil then ReceivePackets(Sink);
+  if (FHandle <> nil) and not NeedsReconfiguration then ReceivePackets(Sink);
   Result := False;
+end;
+
+{$IFDEF DARWIN}
+function TFFmpegH264Encoder.SetOutputNotification(Callback: TVideoOutputReady;
+  Context: Pointer): Boolean;
+begin
+  FReadyCallback := Callback;
+  FReadyContext := Context;
+  Result := True;
+  if FHandle <> nil then Check(FNotify(FHandle, Callback, Context));
+end;
+procedure TFFmpegH264Encoder.PumpReadyOutput(const Sink: IEncodedVideoPacketSink);
+begin
+  if (FHandle <> nil) and not NeedsReconfiguration then ReceivePackets(Sink, True);
+end;
+{$ENDIF}
+
+function TFFmpegH264Encoder.NeedsReconfiguration: Boolean;
+begin
+  EnterCriticalSection(FLock);
+  try Result := FRateRejected; finally LeaveCriticalSection(FLock); end;
+end;
+
+function TFFmpegH264Encoder.QueryAppliedBitrate(out BitsPerSecond: Cardinal): Boolean;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := True; { The native state may remain 0 until driver confirmation. }
+    BitsPerSecond := FAppliedBitrate;
+  finally LeaveCriticalSection(FLock); end;
+end;
+
+function TFFmpegH264Encoder.NativeDroppedFrames: QWord;
+var Stats: TNativeStatistics;
+begin
+  Result := 0;
+  if (FHandle <> nil) and Assigned(FDiagnostics) then
+  begin
+    Check(FDiagnostics(FHandle, Stats, SizeOf(Stats)));
+    Result := Stats.Dropped;
+  end;
 end;
 
 procedure TFFmpegH264Encoder.LogState;
 var Requested, Accepted, Limit: Cardinal; Mode: LongInt;
 begin
   Check(FState(FHandle, Requested, Accepted, Limit));
+  EnterCriticalSection(FLock);
+  try FAppliedBitrate := Accepted; finally LeaveCriticalSection(FLock); end;
   if (Requested = FLoggedRequested) and (Accepted = FLoggedAccepted) then Exit;
   FLoggedRequested := Requested; FLoggedAccepted := Accepted;
   if FLogger <> nil then
     try
-      if FSoftware then
+      if Assigned(FNativeName) and (Pos('_videotoolbox', string(FNativeName(FHandle))) > 0) then
+        FLogger.Log(llInfo, Format('FFmpeg VideoToolbox: requested_bps=%d accepted_bps=%d limit_bps=%d (0 unconfirmed/unsupported)',
+          [Requested, Accepted, Limit]))
+      else if FSoftware then
         FLogger.Log(llInfo,Format('FFmpeg x264 software: requested_bps=%d accepted_bps=%d; CBR VBV=250KB; B-frames/lookahead=0/0', [Requested,Accepted]))
       else if Assigned(FNativeName) and
         ((Pos('_amf',string(FNativeName(FHandle)))>0) or (Pos('_nvenc',string(FNativeName(FHandle)))>0)) then

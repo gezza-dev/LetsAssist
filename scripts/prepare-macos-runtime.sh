@@ -14,7 +14,7 @@ project_root="$(cd "$(dirname "$0")/.." && pwd)"
 python3 - "$project_root" <<'PY'
 from pathlib import Path
 import os,plistlib,re,shutil,subprocess,sys
-root=Path(sys.argv[1]); out=root/'artifacts/macos-arm64'
+root=Path(sys.argv[1]); out=Path(os.environ['LETSASSIST_MACOS_ARTIFACTS'])
 bundle=out/'gui/LetsAssist.app'; contents=bundle/'Contents'
 (contents/'MacOS').mkdir(parents=True,exist_ok=True)
 exe=contents/'MacOS/LetsAssist'
@@ -22,9 +22,14 @@ if exe.is_symlink(): exe.unlink()
 shutil.copy2(out/'gui/LetsAssist',exe)
 for destination in (out/'Frameworks',contents/'Frameworks'):
     destination.mkdir(parents=True,exist_ok=True)
+    # A diagnostic dependency version must not coexist with stale FFmpeg libs.
+    for pattern in ('libavcodec.*.dylib','libavutil.*.dylib','libswscale.*.dylib'):
+        incoming={p.name for p in (out/'video-runtime').glob(pattern)}
+        for old in destination.glob(pattern):
+            if old.name not in incoming:old.unlink()
     for source,name in [(out/'bin/libLetsAssistNetBird.dylib','libLetsAssistNetBird.dylib'),
                         (Path(os.environ.get('LETSASSIST_MSQUIC_LIBRARY',str(out/'msquic-macos-build/bin/Release/libmsquic.dylib'))),'libmsquic.dylib'),
-                        (root/'native/crypto/target/release/libletsassist_crypto.dylib','libletsassist_crypto.dylib'),
+                        (Path(os.environ['LETSASSIST_MACOS_ARTIFACTS'])/'bin/libletsassist_crypto.dylib','libletsassist_crypto.dylib'),
                         (out/'vault-runtime/libletsassist_user_vault.dylib','libletsassist_user_vault.dylib')]:
         target=destination/name
         shutil.copy2(source,target)
@@ -35,10 +40,10 @@ for destination in (out/'Frameworks',contents/'Frameworks'):
 version=re.search(r"LETSASSIST_VERSION = '([^']+)'",(root/'src/common/LetsAssistVersion.pas').read_text()).group(1)
 info={'CFBundleExecutable':'LetsAssist','CFBundleIdentifier':'org.letsassist.LetsAssist.development',
       'CFBundleName':'LetsAssist','CFBundlePackageType':'APPL','CFBundleVersion':version,
-      'CFBundleShortVersionString':version,'LSMinimumSystemVersion':'26.0','NSHighResolutionCapable':True, 'NSLocalNetworkUsageDescription':'Find and connect to LetsAssist computers by ID on your local network.'}
+      'CFBundleShortVersionString':version,'LSMinimumSystemVersion':'12.3','NSHighResolutionCapable':True, 'NSLocalNetworkUsageDescription':'Find and connect to LetsAssist computers by ID on your local network.'}
 with (contents/'Info.plist').open('wb') as f: plistlib.dump(info,f)
 # An old locally signed build must not leave a stale bundle signature behind.
 if (contents/'_CodeSignature').exists(): shutil.rmtree(contents/'_CodeSignature')
 print('Prepared Lazarus macOS development runtime.')
 PY
-python3 "$project_root/scripts/audit-macos-bundle.py" --unsigned "$project_root/artifacts/macos-arm64/gui/LetsAssist.app"
+python3 "$project_root/scripts/audit-macos-bundle.py" --unsigned "$LETSASSIST_MACOS_ARTIFACTS/gui/LetsAssist.app"
