@@ -117,11 +117,16 @@ begin
 end;
 function TMacCaptureAccess.OpenPermissionSettings(Permission:TMacPermission):Boolean;
 begin
-  { Register/request only after the user chooses the corresponding button. }
-  case Permission of
-    mpAccessibility:InputPermission(True);
-    mpScreenRecording:ScreenPermission(True);
-  end;
+  { Accessibility prompting is asynchronous. False means not yet trusted,
+    not a declined/dismissed dialog: opening a second URL here bypasses the
+    system prompt's Open System Settings / Deny choice. }
+  if Permission=mpAccessibility then begin
+    if not InputPermission(False) then begin
+      InputPermission(True);
+      Exit(True); { Request dispatched, not a permission grant. }
+    end;
+  end else if Permission=mpScreenRecording then
+    ScreenPermission(True);
   Result:=TPermission(Symbol('la_open_permission_settings'))(Ord(Permission))<>0;
 end;
 function TMacCaptureAccess.Displays:TMacCaptureDisplays;

@@ -37,3 +37,14 @@ promotion does not create a notarized public release or a GitHub Release.
 Windows compilation/regression and the final cross-platform Phase 5 tests
 remain pending; see [macos-universal-validation.md](macos-universal-validation.md).
 The earlier `macos-apple-silicon` source branch remains unchanged.
+
+The validated permissions update respects the native Accessibility dialog:
+when access is not yet granted, LetsAssist requests it without independently
+opening System Settings before the user chooses an action. Already-authorized
+Accessibility access still allows direct navigation; Screen Recording and
+Full Disk Access retain their respective system settings destinations.
+Permission routing tests pass on ARM64 and x86_64/Rosetta.
+
+Run one installed macOS bundle for this application identity. Obsolete test
+copies registered with LaunchServices can otherwise be selected by macOS
+when it quits and reopens the application after a permission change.
