@@ -26,4 +26,11 @@ typedef struct {
 int av_letsassist_vt_output_notify(struct AVCodecContext *, LAVTOutputReady, void *);
 int av_letsassist_vt_output_trace(struct AVCodecContext *, int64_t, LAVTOutputTrace *, uint32_t);
 int av_letsassist_vt_receive_pending(struct AVCodecContext *, struct AVPacket *);
+/* Separate ABI; complete live HEVC only, never EOS/FFmpeg flushing. Owner only. */
+typedef struct {
+    uint64_t low_latency_requested, low_latency_created;
+    uint64_t idle_completions, idle_us, idle_max_us, idle_errors, idle_completed_pictures;
+} LAVTLiveOutputStatistics;
+int av_letsassist_vt_complete_pending(struct AVCodecContext *, int64_t until_pts);
+int av_letsassist_vt_live_output(struct AVCodecContext *, LAVTLiveOutputStatistics *, uint32_t);
 #endif

@@ -17,6 +17,9 @@ uses
   LetsAssistVideoFramePreparation,
   SysUtils, Math;
 
+const
+  VIDEO_INITIAL_TARGET_BITRATE = 6000000;
+
 type
   TVideoPendingBytesFunction = function: QWord of object;
   TVideoStaticRefreshReadyFunction = function: Boolean of object;
@@ -138,6 +141,8 @@ type
     RecommendedFrameIntervalMilliseconds: Cardinal;
     CongestionLevel: TVideoCongestionLevel;
     ExternalCongestionLevel: TVideoCongestionLevel;
+    EncoderFrameIntervalMilliseconds: Cardinal;
+    ActiveFrameIntervalMilliseconds: Cardinal;
     ReceiverStarvedPacingActive: Boolean;
     CongestionTransitions: QWord;
     MaximumPendingBytes: QWord;
@@ -189,7 +194,8 @@ type
     constructor Create(AMaximumBitrateBitsPerSecond: Cardinal;
       AMinimumBitrateBitsPerSecond: Cardinal = 0;
       ACooldownMilliseconds: QWord = 20000;
-      AProgressiveStartup: Boolean = False);
+      AProgressiveStartup: Boolean = False;
+      AInitialBitrateBitsPerSecond: Cardinal = 0);
     function SetProfileLimits(AMaximum, AMinimum: Cardinal): Cardinal;
     function ObserveStartupFlow(const ATransport: TVideoTransportSendStatistics;
       ACaptured, AEncoded: QWord; AIdle, AHealthy, ABlocked: Boolean;
@@ -287,6 +293,8 @@ type
     FCurrentPacingIntervalMilliseconds: Cardinal;
     FCongestionLevel: TVideoCongestionLevel;
     FExternalCongestionLevel: TVideoCongestionLevel;
+    FEncoderFrameIntervalMilliseconds: Cardinal;
+    FCurrentEncoderPacingIntervalMilliseconds: Cardinal;
     FExternalClearSamples: Cardinal;
     FExternalSevereSamples: Cardinal;
     FCongestionClearPendingBytes: QWord;
@@ -318,6 +326,8 @@ type
     procedure RequestRefreshFrame;
     procedure RequestQualityRefresh;
     procedure SetExternalCongestionLevel(ALevel: TVideoCongestionLevel);
+    { Independent local service-cost floor; external means receiver only. }
+    procedure SetEncoderFrameIntervalMilliseconds(AInterval: Cardinal);
     { Rescales the congestion watermarks to the latency budget of the current
       target bitrate. Without this the watermarks keep the byte size they had
       at the original bitrate and tolerate progressively longer queues. }
@@ -332,6 +342,8 @@ type
     ConfiguredWidth: Cardinal;
     FramesSubmitted: QWord;
     PacketsProduced: QWord;
+    { Encoded pictures only; codec configuration/EOS are not images. }
+    PicturesProduced: QWord;
     BytesProduced: QWord;
     { How big the packets actually are, which nothing recorded until now.
 
@@ -347,6 +359,8 @@ type
     LargestPacketBytes: QWord;
     LastFrameTimestampMilliseconds: QWord;
     LastPacketTimestampMilliseconds: QWord;
+    InputCompletionKnown: Boolean;
+    LastCompletedInputTimestamp: QWord;
     LastEncodeLatencyMilliseconds: QWord;
     MaximumEncodeLatencyMilliseconds: QWord;
     TargetBitrateBitsPerSecond: Cardinal;
@@ -813,7 +827,7 @@ end;
 constructor TVideoBitrateAdaptationController.Create(
   AMaximumBitrateBitsPerSecond: Cardinal;
   AMinimumBitrateBitsPerSecond: Cardinal; ACooldownMilliseconds: QWord;
-  AProgressiveStartup: Boolean);
+  AProgressiveStartup: Boolean; AInitialBitrateBitsPerSecond: Cardinal);
 begin
   inherited Create;
   if AMaximumBitrateBitsPerSecond = 0 then
@@ -830,7 +844,15 @@ begin
   FCurrentBitrateBitsPerSecond := AMaximumBitrateBitsPerSecond;
   FProgressiveStartup.Enabled := AProgressiveStartup;
   if AProgressiveStartup then
+  begin
     FCurrentBitrateBitsPerSecond := AMinimumBitrateBitsPerSecond;
+    { An explicit session target improves the first static picture, without
+      changing the profile ceiling or the floor used under congestion. Zero
+      retains floor-start behavior for callers exercising that policy. }
+    if AInitialBitrateBitsPerSecond > 0 then
+      FCurrentBitrateBitsPerSecond := Max(AMinimumBitrateBitsPerSecond,
+        Min(AMaximumBitrateBitsPerSecond, AInitialBitrateBitsPerSecond));
+  end;
   FCooldownMilliseconds := ACooldownMilliseconds;
   { Reductions must react to a sustained transport burst faster than the
     recovery path is allowed to climb again. Keep the public cooldown as the
@@ -944,7 +966,9 @@ begin
         end
         else
           FClearSamples := 0;
-        RecoverNow := AAllowRecovery and (FClearSamples >= 6) and
+        { Static eligibility already requires two fresh healthy idle windows in
+          ObserveStaticVideoRecovery. Do not require six more motion samples. }
+        RecoverNow := AAllowRecovery and (AStaticRecovery or (FClearSamples >= 6)) and
           (FCurrentBitrateBitsPerSecond < FMaximumBitrateBitsPerSecond);
       end;
     vclElevated:
@@ -979,6 +1003,10 @@ begin
       ((ANowMilliseconds >= FLastChangeTimestampMilliseconds) and
       (ANowMilliseconds - FLastChangeTimestampMilliseconds >=
       FReductionCooldownMilliseconds))
+  else if RecoverNow and AStaticRecovery then
+    { A single armed idle opportunity has its own ~10s confirmation. The
+      motion cooldown must not extend it; reduction safety stays unchanged. }
+    CooldownElapsed := True
   else
     CooldownElapsed := (not FHasChanged) or (FCooldownMilliseconds = 0) or
       ((ANowMilliseconds >= FLastChangeTimestampMilliseconds) and
@@ -1270,6 +1298,7 @@ begin
   FCongestionSeverePendingBytes := ACongestionSeverePendingBytes;
   FStatistics.RecommendedFrameIntervalMilliseconds :=
     FActiveFrameIntervalMilliseconds;
+  FStatistics.ActiveFrameIntervalMilliseconds := FActiveFrameIntervalMilliseconds;
   FStatistics.TargetFrameIntervalMilliseconds :=
     FActiveFrameIntervalMilliseconds;
   FCurrentPacingIntervalMilliseconds := FActiveFrameIntervalMilliseconds;
@@ -1327,6 +1356,9 @@ begin
     FStatistics.TargetFrameIntervalMilliseconds :=
       FActiveFrameIntervalMilliseconds;
     FCurrentPacingIntervalMilliseconds := FActiveFrameIntervalMilliseconds;
+    FEncoderFrameIntervalMilliseconds := 0;
+    FCurrentEncoderPacingIntervalMilliseconds := 0;
+    FStatistics.EncoderFrameIntervalMilliseconds := 0;
     FTransportPressure := Default(TTransportPressureState);
     FQueueEstimate := Default(TTransportQueueEstimateState);
     FCongestionCandidateLevel := vclClear;
@@ -1483,6 +1515,7 @@ begin
   EnterCriticalSection(FLock);
   try
     FActiveFrameIntervalMilliseconds := (1000 + AActive - 1) div AActive;
+    FStatistics.ActiveFrameIntervalMilliseconds := FActiveFrameIntervalMilliseconds;
     FIdleFrameIntervalMilliseconds := (1000 + AIdle - 1) div AIdle;
     FCurrentPacingIntervalMilliseconds := FActiveFrameIntervalMilliseconds;
     FForceNextFrame := True;
@@ -1502,7 +1535,7 @@ procedure TDesktopChangeVideoFrameSink.RequestQualityRefresh;
 begin
   EnterCriticalSection(FLock);
   try
-    { One bounded train per bitrate recovery, never periodic idle traffic. }
+    { One bounded train for startup/recovery, never periodic idle traffic. }
     if not FHasPreviousFrame or FDeliveryPending or FForceNextFrame or
       (FQualityRefreshRemaining > 0) then Exit;
     FQualityRefreshRemaining := 3;
@@ -1572,6 +1605,16 @@ begin
   end;
 end;
 
+procedure TDesktopChangeVideoFrameSink.SetEncoderFrameIntervalMilliseconds(
+  AInterval: Cardinal);
+begin
+  EnterCriticalSection(FLock);
+  try
+    FEncoderFrameIntervalMilliseconds := AInterval;
+    FStatistics.EncoderFrameIntervalMilliseconds := AInterval;
+  finally LeaveCriticalSection(FLock); end;
+end;
+
 function TDesktopChangeVideoFrameSink.RecommendedFrameIntervalMilliseconds:
   Cardinal;
 var
@@ -1587,6 +1630,7 @@ var
   PreviousCongestionLevel: TVideoCongestionLevel;
   SeverePacingRequired: Boolean;
   TargetInterval: Cardinal;
+  LocalTarget, RecoveryStep: Cardinal;
   TransportStatistics: TVideoTransportSendStatistics;
 begin
   TransportStatistics := Default(TVideoTransportSendStatistics);
@@ -1700,7 +1744,8 @@ begin
       window is modest. Reserve the severe pacing cap for a strong backlog
       (two ideal windows/the configured severe watermark) or a queue delay
       that remains at least twice the severe threshold. External severe
-      pressure (receiver or encoder) remains authoritative. }
+      receiver pressure remains authoritative. Local encoder service cost has
+      its own measured floor and never contributes to receiver-starved. }
     SeverePacingRequired := (FExternalCongestionLevel = vclSevere) or
       ((EffectiveCongestionLevel = vclSevere) and
       (((FCongestionSeverePendingBytes > 0) and
@@ -1736,6 +1781,25 @@ begin
     else if FCurrentPacingIntervalMilliseconds > TargetInterval then
       Dec(FCurrentPacingIntervalMilliseconds);
     Result := FCurrentPacingIntervalMilliseconds;
+    if not Idle then
+    begin
+      LocalTarget := Max(FActiveFrameIntervalMilliseconds,
+        FEncoderFrameIntervalMilliseconds);
+      if (FEncoderFrameIntervalMilliseconds = 0) or
+        (FCurrentEncoderPacingIntervalMilliseconds < LocalTarget) then
+        FCurrentEncoderPacingIntervalMilliseconds := LocalTarget
+      else if FCurrentEncoderPacingIntervalMilliseconds > LocalTarget then
+      begin
+        { Recover a separate local floor gradually. A previous long driver
+          stall must not take minutes to recover one millisecond at a time. }
+        RecoveryStep := Max(Cardinal(1), FCurrentEncoderPacingIntervalMilliseconds div 8);
+        FCurrentEncoderPacingIntervalMilliseconds :=
+          Max(LocalTarget, FCurrentEncoderPacingIntervalMilliseconds-RecoveryStep);
+      end;
+      if FCurrentEncoderPacingIntervalMilliseconds > Result then
+        Result := FCurrentEncoderPacingIntervalMilliseconds;
+      if LocalTarget > TargetInterval then TargetInterval := LocalTarget;
+    end;
     if PendingBytes > FStatistics.MaximumPendingBytes then
       FStatistics.MaximumPendingBytes := PendingBytes;
     FStatistics.CongestionLevel := FCongestionLevel;
@@ -1980,6 +2044,10 @@ begin
   EnterCriticalSection(FLock);
   try
     Inc(FStatistics.PacketsProduced);
+    if (Length(APacket.Data) > 0) and
+      not (vpfCodecConfiguration in APacket.Flags) and
+      not (vpfEndOfStream in APacket.Flags) then
+      Inc(FStatistics.PicturesProduced);
     Inc(FStatistics.BytesProduced, Length(APacket.Data));
     if QWord(Length(APacket.Data)) > FStatistics.LargestPacketBytes then
       FStatistics.LargestPacketBytes := Length(APacket.Data);
@@ -2288,6 +2356,10 @@ begin
   EnterCriticalSection(FLock);
   try
     Inc(FStatistics.PacketsProduced);
+    if (Length(APacket.Data) > 0) and
+      not (vpfCodecConfiguration in APacket.Flags) and
+      not (vpfEndOfStream in APacket.Flags) then
+      Inc(FStatistics.PicturesProduced);
     Inc(FStatistics.BytesProduced, Length(APacket.Data));
     if QWord(Length(APacket.Data)) > FStatistics.LargestPacketBytes then
       FStatistics.LargestPacketBytes := Length(APacket.Data);
@@ -2436,15 +2508,14 @@ begin
   end;
 end;
 
-function TAdaptiveVideoEncodingPipeline.Statistics:
-  TVideoEncodingStatistics;
+function TAdaptiveVideoEncodingPipeline.Statistics: TVideoEncodingStatistics;
+var Completion: IVideoEncoderInputCompletion;
 begin
   EnterCriticalSection(FLock);
-  try
-    Result := FStatistics;
-  finally
-    LeaveCriticalSection(FLock);
-  end;
+  try Result := FStatistics;
+  finally LeaveCriticalSection(FLock); end;
+  if Supports(FEncoder, IVideoEncoderInputCompletion, Completion) then
+    Result.InputCompletionKnown := Completion.QueryCompletedInput(Result.LastCompletedInputTimestamp);
 end;
 
 procedure TAdaptiveVideoEncodingPipeline.AttachCaptureSizeControl(
@@ -2456,12 +2527,17 @@ begin
 end;
 
 function TAdaptiveVideoEncodingPipeline.ReadyForStaticRefresh: Boolean;
+var Stats: TVideoEncodingStatistics;
 begin
+  Stats := Statistics;
   EnterCriticalSection(FLock);
   try
     Result := not FFinished and FConfigured and
-      (FStatistics.LastFrameTimestampMilliseconds > 0) and
-      (FStatistics.LastFrameTimestampMilliseconds = FStatistics.LastPacketTimestampMilliseconds);
+      (Stats.LastFrameTimestampMilliseconds > 0);
+    if Stats.InputCompletionKnown then
+      Result := Result and (Stats.LastCompletedInputTimestamp >= Stats.LastFrameTimestampMilliseconds)
+    else
+      Result := Result and (Stats.LastPacketTimestampMilliseconds >= Stats.LastFrameTimestampMilliseconds);
   finally LeaveCriticalSection(FLock); end;
 end;
 

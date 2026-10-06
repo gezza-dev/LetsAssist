@@ -124,7 +124,7 @@ int av_letsassist_vt_output_trace(AVCodecContext *avctx, int64_t pts, LAVTOutput
 }
 /* Reuse FFmpeg's own conversion, timestamps, SEI and ownership rules. Always
  * service avcodec_receive_packet first (its older buffered packet precedes
- * this native queue). Never signal EOS or CompleteFrames on a live stream. */
+ * this native queue). Receiving never signals EOS or completes native frames. */
 int av_letsassist_vt_receive_pending(AVCodecContext *avctx, AVPacket *pkt)
 {
     if (!la_vt_valid(avctx) || !pkt) return AVERROR(EINVAL);
@@ -139,4 +139,47 @@ int av_letsassist_vt_receive_pending(AVCodecContext *avctx, AVPacket *pkt)
     av_free(sei.data); CFRelease(buf);
     if (status) av_packet_unref(pkt);
     return status;
+}
+
+int av_letsassist_vt_live_output(AVCodecContext *avctx, LAVTLiveOutputStatistics *out, uint32_t size)
+{
+    if (!la_vt_valid(avctx) || !out || size != sizeof(*out)) return AVERROR(EINVAL);
+    VTEncContext *v = avctx->priv_data;
+    pthread_mutex_lock(&v->lock); *out = v->la_live; pthread_mutex_unlock(&v->lock);
+    return 0;
+}
+
+int av_letsassist_vt_complete_pending(AVCodecContext *avctx, int64_t until_pts)
+{
+    if (!la_vt_valid(avctx) || avctx->codec_id != AV_CODEC_ID_HEVC ||
+        until_pts == AV_NOPTS_VALUE || avctx->time_base.num <= 0 ||
+        avctx->time_base.den <= 0 || until_pts < 0 ||
+        until_pts > INT64_MAX / avctx->time_base.num) return AVERROR(EINVAL);
+    VTEncContext *v = avctx->priv_data;
+    if (!v->session || v->flushing || v->has_b_frames) return AVERROR(EINVAL);
+    pthread_mutex_lock(&v->lock);
+    int async_error = v->async_error;
+    uint64_t before = v->la_timing.callbacks;
+    uint64_t waiting = v->la_timing.submissions > before ? v->la_timing.submissions - before : 0;
+    pthread_mutex_unlock(&v->lock);
+    if (async_error) return async_error;
+    if (!waiting) return 0; /* Ready packets are not native work in flight. */
+    /* Callback takes v->lock and posts the owner event. Never hold that lock
+     * while Apple's synchronous completion waits for those callbacks. */
+    int64_t started = av_gettime_relative();
+    OSStatus status = VTCompressionSessionCompleteFrames(v->session,
+        CMTimeMake(until_pts * avctx->time_base.num, avctx->time_base.den));
+    uint64_t elapsed = av_gettime_relative() - started;
+    pthread_mutex_lock(&v->lock);
+    v->la_live.idle_completions++; v->la_live.idle_us += elapsed;
+    if (elapsed > v->la_live.idle_max_us) v->la_live.idle_max_us = elapsed;
+    if (status) v->la_live.idle_errors++;
+    v->la_live.idle_completed_pictures += v->la_timing.callbacks - before;
+    async_error = v->async_error;
+    pthread_mutex_unlock(&v->lock);
+    if (status) {
+        av_log(avctx, AV_LOG_ERROR, "LetsAssist live HEVC completion failed: %d\n", (int)status);
+        return AVERROR_EXTERNAL;
+    }
+    return async_error ? async_error : 1;
 }

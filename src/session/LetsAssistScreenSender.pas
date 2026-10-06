@@ -130,7 +130,8 @@ begin
   PacketSink:=Framer;ConfigSink:=Framer;
   FLatest:=TLatestFrameVideoEncoder.Create(Encoder);Latest:=FLatest;
   FRate:=TVideoBitrateAdaptationController.Create(Profile.TargetBitrateBitsPerSecond,
-    Max(300000,Profile.TargetBitrateBitsPerSecond div 4),20000,True);
+    Max(300000,Profile.TargetBitrateBitsPerSecond div 4),20000,True,
+    VIDEO_INITIAL_TARGET_BITRATE);
   FResolution:=TVideoResolutionAdaptationController.Create(Profile.MaxWidth,Profile.MaxHeight,Profile.TargetBitrateBitsPerSecond);
 
   InitialBitrate:=FRate.Statistics.CurrentBitrateBitsPerSecond;

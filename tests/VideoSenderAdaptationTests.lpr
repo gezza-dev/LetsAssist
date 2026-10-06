@@ -19,13 +19,13 @@ begin
   Changes:=Parts.Changes;
   Parts.Rate:=TVideoBitrateAdaptationController.Create(6000000,1500000,20000,True);
   try
-   // Feedback arriving between slow telemetry ticks must immediately pace,
-   // but receiver CPU alone must not reconfigure the encoder's network bitrate.
+   // Local encoder pressure must never masquerade as receiver starvation.
    State.LastSenderCongestionLevel:=vclSevere;
    Feedback:=Default(TVideoReceiverFeedback);
    Feedback.DecodedFramesPerSecondTenths:=300;Feedback.DisplayedFramesPerSecondTenths:=300;
    ApplyVideoSenderFeedback(State,Parts,Feedback,1000,1000);
-   Check(Parts.Changes.Statistics.ExternalCongestionLevel=vclSevere,'Fresh receiver report erased local sender pressure');
+   Check(Parts.Changes.Statistics.ExternalCongestionLevel=vclClear,'Local encoder pressure entered receiver-only pacing');
+   Check(not Parts.Changes.Statistics.ReceiverStarvedPacingActive,'Healthy receiver classified as starved by sender');
    State.LastSenderCongestionLevel:=vclClear;
    Feedback.CpuPercentTenths:=950;
    ApplyVideoSenderFeedback(State,Parts,Feedback,2000,2000);
@@ -37,7 +37,7 @@ begin
    Check(not Parts.Rate.StartupReceiverReady(20000),'Expired feedback still permits startup increases');
    Check(State.RemoteVideoFeedbackAvailable and (State.RemoteVideoFeedbackReceivedTick=8000),'Feedback freshness not retained');
    Check(Parts.Changes.Statistics.ExternalCongestionLevel=vclClear,'Recovered receiver remained under external pressure');
-   WriteLn('PASS shared adaptation wiring: fast feedback, sender pressure preserved, CPU pacing separated from bitrate, startup freshness and recovery');
+   WriteLn('PASS shared adaptation wiring: receiver-only external pacing, CPU separated from bitrate, startup freshness and recovery');
   finally Parts.Rate.Free;Changes:=nil;Sink:=nil;end;
  except on E:Exception do begin WriteLn(StdErr,E.Message);Halt(1);end;end;
 end.

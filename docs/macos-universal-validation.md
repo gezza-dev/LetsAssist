@@ -1,4 +1,4 @@
-# Universal candidate validation — 0.6.0
+# Universal validation — 0.6.0
 
 This branch consolidates the validated Metal viewer, native capture surfaces,
 encoder callbacks and transport notifications. Previous phase launchers,
@@ -28,16 +28,32 @@ desktop fluidity or certify physical monitor changes.
 The combined application and all bundled native libraries contain ARM64 and
 x86_64 slices, declare macOS 12.3 as their minimum, and pass the runtime closure,
 payload and signature audit. This checks build metadata, not execution on Monterey.
-Signing uses the existing local development certificate; this is a local test
-candidate, not a notarized public release.
+Signing uses the existing local development certificate; this is not a
+notarized public release.
 
-## Required before promotion
+## User validation and promotion — 6 October 2026
+
+The user validated adaptive-rate Phases 1, 2-r1, 3-r2 and 4-r1, including the
+critical physical Intel assisted role, both codecs and role reversal across
+the phase sequence. Initial static quality, resize cursors and the native
+Remote ID list corrections are validated. The exact Phase 4-r1 Universal
+bundle was promoted on explicit request; no rebuild was performed during
+promotion. This does not claim that every older phase's defects were accepted.
+
+The final local GUI checks cover both architectures (Intel via Rosetta),
+twelve popup configurations at 96/192/288 DPI, twenty-four native open/Escape
+cycles, matching width at the first visible window update, restored arrow
+through the real tracking loop, unchanged list typography and editable text.
+The separate fixture assertion for vertical popup margins on Rosetta/288 DPI
+still needs investigation; it is not a failed physical validation claim.
+
+## Remaining Windows and cross-platform checks
 
 Windows compilation and regression tests have not been executed on this Mac.
 Build Windows from the same commit rather than treating the old validated 0.5.5
 binary as validation of the new shared policy or codec negotiation.
 Both peers must run 0.6.0: the existing QUIC ALPN includes the application version,
-so a 0.5.5 peer cannot connect to this candidate.
+so a 0.5.5 peer cannot connect to this version.
 
 ```powershell
 git fetch origin
@@ -54,12 +70,18 @@ fullscreen/restore, mouse/keyboard, clipboard and file transfer. Check initial
 and final static frames, readable text and rate growth/backoff under sustained
 window dragging. Bitrate ceilings and FPS ceilings are not guaranteed rates.
 
-Run the candidate on the physical Intel MacBook with macOS 12.7.6, including
-H.264, optional HEVC, Keychain without Secure Enclave, permission persistence,
-disconnect/reconnect and both assisted/assistant roles. Confirm behaviour on the
-oldest supported macOS runtime before declaring macOS 12.3 runtime validation.
+Physical MacBook tests on macOS 12.7.6 have been validated through the phase
+sequence. Recheck Keychain without Secure Enclave, permission persistence and
+reconnect behavior when credentials, signing or packaging change. Execution
+on exactly macOS 12.3 has not been certified merely by the deployment target.
 Monitor changes, portrait displays, Spaces and sleep/wake need the corresponding
 physical/manual checks where hardware is available.
 
-`macos-apple-silicon` and its validated application remain unchanged. This branch
-becomes the macOS reference only after the user's explicit validation and promotion.
+The Phase 5 LAN sequence remains pending: both roles and codecs, 20 seconds
+of motion immediately after connection, 15 seconds idle, 20 seconds resumed
+motion and five reconnects. Inspect progressive startup, justified bitrate
+reductions, stale replacement, stable capture pacing, capture/output latency,
+static refinement and measured payload versus target.
+
+`macos-apple-universal` is the user-authorized macOS reference. The earlier
+`macos-apple-silicon` branch remains unchanged; promotion does not merge main.

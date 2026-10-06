@@ -72,6 +72,12 @@ function BuildVideoSenderActivity(ANowTick: QWord;
 begin
   Result := Default(TVideoSenderActivity);
   Result.LastFrameTimestampMilliseconds := AEncoding.LastFrameTimestampMilliseconds;
+  { A completed discard has no image for the receiver to present. Advertise
+    the last actual output, not the newer discarded input, during idle. }
+  if AEncoding.InputCompletionKnown and
+    (AEncoding.LastCompletedInputTimestamp >= AEncoding.LastFrameTimestampMilliseconds) and
+    (AEncoding.LastPacketTimestampMilliseconds < AEncoding.LastFrameTimestampMilliseconds) then
+    Result.LastFrameTimestampMilliseconds := AEncoding.LastPacketTimestampMilliseconds;
   Result.Idle := (ACapture.State = cwsRunning) and
     (ACapture.LastCompletedIterationTick > 0) and
     (ANowTick >= ACapture.LastCompletedIterationTick) and
@@ -80,7 +86,10 @@ begin
     (ANowTick >= AChange.LastChangedTick) and
     (ANowTick - AChange.LastChangedTick >= VIDEO_SENDER_ACTIVITY_INTERVAL_MS) and
     (AEncoding.LastFrameTimestampMilliseconds > 0) and
-    (AEncoding.LastPacketTimestampMilliseconds >= AEncoding.LastFrameTimestampMilliseconds) and
+    (((AEncoding.InputCompletionKnown) and
+      (AEncoding.LastCompletedInputTimestamp >= AEncoding.LastFrameTimestampMilliseconds)) or
+     ((not AEncoding.InputCompletionKnown) and
+      (AEncoding.LastPacketTimestampMilliseconds >= AEncoding.LastFrameTimestampMilliseconds))) and
     (APendingBytes = 0);
 end;
 

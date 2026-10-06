@@ -114,6 +114,14 @@ type
     function QueryAppliedBitrate(out BitsPerSecond: Cardinal): Boolean;
   end;
 
+  { Completion includes a backend's explicit frame drop, which produces no
+    packet. The native owner publishes a snapshot; callers never read driver
+    state from the capture/GUI threads. False means this capability is unknown. }
+  IVideoEncoderInputCompletion = interface
+    ['{40FE3682-5134-43A6-BEC6-7B232273A34A}']
+    function QueryCompletedInput(out TimestampMilliseconds: QWord): Boolean;
+  end;
+
   { Optional backend counters, read by the encoder owner only. GUI telemetry
     must use a worker snapshot, never access a native codec concurrently. }
   IVideoEncoderDropStatistics = interface

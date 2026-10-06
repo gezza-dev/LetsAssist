@@ -10,6 +10,7 @@ uses
   LetsAssistVideoEncoderIntf,
   LetsAssistVideoEncodingPipeline,
   LetsAssistVideoRecovery,
+  LetsAssistProtocol,
   SysUtils;
 
 type
@@ -31,7 +32,7 @@ type
   { Mirrors a platform encoder that can arm a key frame through ICodecAPI
     instead of being rebuilt. }
   TKeyFrameControlEncoder = class(TInterfacedObject, IVideoEncoder,
-    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl, IVideoEncoderRecoveryState)
+    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl, IVideoEncoderRecoveryState, IVideoEncoderInputCompletion)
   private
     FConfiguration: TVideoEncoderConfiguration;
     FConfigured: Boolean;
@@ -45,6 +46,10 @@ type
     SupportsDynamicBitrate: Boolean;
     ConfirmsBitrate, RateRejected: Boolean;
     AppliedBitrate: Cardinal;
+    PacketTimestampOffset:QWord;
+    DeferPacket:Boolean;
+    CompletionKnown:Boolean;
+    CompletedTimestamp:QWord;
     function EncoderName: string;
     procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
     procedure EncodeFrame(const AFrame: TCaptureFrame;
@@ -56,6 +61,7 @@ type
     function SetTargetBitrate(ABitsPerSecond: Cardinal): Boolean;
     function NeedsReconfiguration: Boolean;
     function QueryAppliedBitrate(out BitsPerSecond: Cardinal): Boolean;
+    function QueryCompletedInput(out TimestampMilliseconds:QWord):Boolean;
   end;
 
   TPacketCollector = class(TInterfacedObject, IEncodedVideoPacketSink)
@@ -124,10 +130,11 @@ var
 begin
   if not FConfigured then
     raise EVideoEncoder.Create('Test encoder is not configured');
+  if DeferPacket then Exit;
   Packet := Default(TEncodedVideoPacket);
   try
     Packet.Codec := vcH264;
-    Packet.TimestampMilliseconds := AFrame.TimestampMilliseconds;
+    Packet.TimestampMilliseconds := AFrame.TimestampMilliseconds+PacketTimestampOffset;
     Packet.DurationMilliseconds := 40;
     if FKeyFramePending then
     begin
@@ -636,6 +643,8 @@ begin
     Statistics := Pipeline.Statistics;
     Check(Statistics.FramesSubmitted = 2,
       'Pipeline frame count is invalid');
+    Check(Statistics.PicturesProduced = 2,
+      'Actual output counted end-of-stream instead of two pictures');
     Check(Statistics.PacketsProduced = 3,
       'Pipeline packet count is invalid');
     Check(Statistics.BytesProduced = 16,
@@ -655,6 +664,47 @@ begin
   end;
 end;
 
+procedure TestActualPictures;
+var Encoder:IVideoEncoder;Collector:IEncodedVideoPacketSink;
+  Configuration:IvideoEncoderConfigurationSink;
+  Pipeline:TVideoEncodingPipeline;Adaptive:TAdaptiveVideoEncodingPipeline;
+  Keep:ICaptureFrameSink;Packet:TEncodedVideoPacket;I:Integer;
+begin
+  for I:=0 to 1 do
+  begin
+    Encoder:=TDeterministicEncoder.Create;Collector:=TPacketCollector.Create;
+    Pipeline:=nil;Adaptive:=nil;Configuration:=TConfigurationCollector.Create;
+    if I=0 then
+    begin
+      Pipeline:=TVideoEncodingPipeline.Create(Encoder,
+        DefaultH264EncoderConfiguration(4,2,25,1000000),Collector);
+      Keep:=Pipeline;
+    end
+    else
+    begin
+      Adaptive:=TAdaptiveVideoEncodingPipeline.Create(Encoder,Configuration,Collector,25,1000000,16,16);
+      Keep:=Adaptive;
+    end;
+    Packet:=Default(TEncodedVideoPacket);Packet.Codec:=vcH264;
+    try
+      { No input call is required: count when asynchronous output arrives. }
+      SetLength(Packet.Data,8);Packet.Flags:=[vpfCodecConfiguration];
+      if I=0 then Pipeline.ConsumePacket(Packet) else Adaptive.ConsumePacket(Packet);
+      Packet.Flags:=[vpfEndOfStream];
+      if I=0 then Pipeline.ConsumePacket(Packet) else Adaptive.ConsumePacket(Packet);
+      Packet.Flags:=[];SetLength(Packet.Data,0);
+      if I=0 then Pipeline.ConsumePacket(Packet) else Adaptive.ConsumePacket(Packet);
+      if I=0 then Check(Pipeline.Statistics.PicturesProduced=0,'Non-picture packet counted as output')
+      else Check(Adaptive.Statistics.PicturesProduced=0,'Adaptive path counted non-picture packet');
+      SetLength(Packet.Data,8);Packet.Flags:=[vpfKeyFrame];
+      if I=0 then Pipeline.ConsumePacket(Packet) else Adaptive.ConsumePacket(Packet);
+      Packet.Flags:=[];
+      if I=0 then Pipeline.ConsumePacket(Packet) else Adaptive.ConsumePacket(Packet);
+      if I=0 then Check(Pipeline.Statistics.PicturesProduced=2,'Async output lost key/delta picture')
+      else Check(Adaptive.Statistics.PicturesProduced=2,'Adaptive async output lost key/delta picture');
+    finally ClearEncodedVideoPacket(Packet);Keep:=nil;Encoder:=nil;Collector:=nil;Configuration:=nil;end;
+  end;
+end;
 procedure TestAdaptiveDownscale;
 var
   Collector: TPacketCollector;
@@ -1647,6 +1697,60 @@ begin
   end;
 end;
 
+procedure TestMeasuredEncoderCapturePacing;
+var
+  Filter: TDesktopChangeVideoFrameSink;
+  FilterInterface, OutputInterface: ICaptureFrameSink;
+  Output: TCountingCaptureSink;
+  Interval: Cardinal;
+  I: Integer;
+begin
+  Output := TCountingCaptureSink.Create;
+  OutputInterface := Output;
+  Filter := TDesktopChangeVideoFrameSink.Create(OutputInterface, 2000, 60, 10, 1000);
+  FilterInterface := Filter;
+  try
+    Filter.CaptureStarted;
+    Filter.SetEncoderFrameIntervalMilliseconds(27);
+    Check(Filter.RecommendedFrameIntervalMilliseconds = 27,
+      'Measured local capacity did not take effect promptly');
+    Check((Filter.Statistics.ExternalCongestionLevel = vclClear) and
+      not Filter.Statistics.ReceiverStarvedPacingActive,
+      'Local service cost was attributed to receiver starvation');
+    Filter.SetEncoderFrameIntervalMilliseconds(17);
+    Interval := Filter.RecommendedFrameIntervalMilliseconds;
+    Check((Interval > 17) and (Interval < 27),
+      'Local encoder recovery must be gradual');
+    for I := 1 to 20 do Interval := Filter.RecommendedFrameIntervalMilliseconds;
+    Check(Interval = 17, 'Fast encoder could not recover nominal60FPS');
+    Filter.SetEncoderFrameIntervalMilliseconds(92);
+    Check(Filter.RecommendedFrameIntervalMilliseconds = 92,
+      'Slow HEVC service was replaced with a fixed network cap');
+    Filter.CaptureStarted;
+    Check((Filter.Statistics.EncoderFrameIntervalMilliseconds = 0) and
+      (Filter.RecommendedFrameIntervalMilliseconds = 17),
+      'New capture retained previous session pacing');
+    Filter.SetExternalCongestionLevel(vclSevere);
+    Filter.SetExternalCongestionLevel(vclSevere);
+    Filter.SetExternalCongestionLevel(vclSevere);
+    Check((Filter.RecommendedFrameIntervalMilliseconds = 75) and
+      Filter.Statistics.ReceiverStarvedPacingActive,
+      'Actual receiver starvation lost its deeper pacing');
+    Filter.CaptureStarted;
+    Filter.SetExternalCongestionLevel(vclClear);
+    Filter.SetExternalCongestionLevel(vclClear);
+    Filter.SetExternalCongestionLevel(vclClear);
+    Filter.SetEncoderFrameIntervalMilliseconds(27);
+    Filter.SetProfileFrameRates(30, 10);
+    Check(Filter.RecommendedFrameIntervalMilliseconds = 34,
+      'Encoder service floor exceeded nominal profile FPS');
+  finally
+    FilterInterface := nil;
+    Filter := nil;
+    OutputInterface := nil;
+  end;
+end;
+
 procedure TestFilteredTransportCapturePacing;
 var
   ChangeFilter: TDesktopChangeVideoFrameSink;
@@ -2079,9 +2183,53 @@ begin
       [VideoReceiverCongestionReasonName(Missing)]));
 end;
 
+function TKeyFrameControlEncoder.QueryCompletedInput(out TimestampMilliseconds:QWord):Boolean;
+begin Result:=CompletionKnown;TimestampMilliseconds:=CompletedTimestamp;end;
+
+procedure TestStaticRefreshCompletionTimestamp;
+var Native:TKeyFrameControlEncoder;Encoder:IVideoEncoder;
+  Collector:TPacketCollector;Packets:IEncodedVideoPacketSink;
+  Config:TConfigurationCollector;ConfigSink:IVideoEncoderConfigurationSink;
+  Pipeline:TAdaptiveVideoEncodingPipeline;Sink:ICaptureFrameSink;Frame:TCaptureFrame;
+  CaptureStats:TCaptureWorkerStatistics;Changes:TVideoChangeStatistics;
+  Activity:TVideoSenderActivity;
+begin
+  Native:=TKeyFrameControlEncoder.Create;Encoder:=Native;
+  Collector:=TPacketCollector.Create;Packets:=Collector;
+  Config:=TConfigurationCollector.Create;ConfigSink:=Config;
+  Pipeline:=TAdaptiveVideoEncodingPipeline.Create(Encoder,ConfigSink,Packets,25,2000000,16,16);
+  Sink:=Pipeline;
+  try
+    Check(not Pipeline.ReadyForStaticRefresh,'Static refresh ready before first picture');
+    Native.PacketTimestampOffset:=1;
+    Frame:=MakeFrame(10000);Sink.ConsumeFrame(Frame);ClearCaptureFrame(Frame);
+    Check(Pipeline.ReadyForStaticRefresh,
+      'Native duplicate input PTS+1ms blocked static refresh after completion');
+    Native.DeferPacket:=True;
+    Frame:=MakeFrame(11000);Sink.ConsumeFrame(Frame);ClearCaptureFrame(Frame);
+    Check(not Pipeline.ReadyForStaticRefresh,
+      'An older encoded picture certified a newer pending input');
+    Native.CompletionKnown:=True;Native.CompletedTimestamp:=10000;
+    Check(not Pipeline.ReadyForStaticRefresh,'Old native completion certified pending input');
+    Native.CompletedTimestamp:=11000;
+    Check(Pipeline.ReadyForStaticRefresh,'Explicit dropped-frame completion blocked retained refresh');
+    Check(Pipeline.Statistics.LastPacketTimestampMilliseconds=10001,
+      'Drop completion fabricated an encoded packet');
+    CaptureStats:=Default(TCaptureWorkerStatistics);CaptureStats.State:=cwsRunning;
+    CaptureStats.LastCompletedIterationTick:=12000;
+    Changes:=Default(TVideoChangeStatistics);Changes.FramesForwarded:=2;Changes.LastChangedTick:=10000;
+    Activity:=BuildVideoSenderActivity(12000,CaptureStats,Changes,Pipeline.Statistics,0);
+    Check(Activity.Idle,'Finished native discard prevented idle certification');
+    Check(Activity.LastFrameTimestampMilliseconds=10001,
+      'Receiver was told to wait for a nonexistent dropped picture');
+    Pipeline.Finish;
+    Check(not Pipeline.ReadyForStaticRefresh,'Finished encoder allowed static refresh');
+  finally Sink:=nil;Pipeline:=nil;ConfigSink:=nil;Packets:=nil;Encoder:=nil;end;
+end;
+
 begin
   try
-    TestConfigurationValidation;
+    TestConfigurationValidation; TestStaticRefreshCompletionTimestamp;
     TestVideoQualityProfiles;
     TestVideoRateStatistics;
     TestBitrateAdaptation;
@@ -2090,7 +2238,7 @@ begin
     TestResolutionAdaptation;
     TestResolutionRequiresExternalPressure;
     TestReceiverFeedbackCongestion;
-    TestPipeline;
+    TestPipeline; TestActualPictures;
     TestAdaptiveDownscale;
     TestDataSaverDownscale;
     TestBalancedFullScreenDownscale;
@@ -2112,6 +2260,7 @@ begin
     TestActivityCapturePacing;
     TestCongestionCapturePacing;
     TestFilteredTransportCapturePacing;
+    TestMeasuredEncoderCapturePacing;
     TestIdealSendWindowPressure;
     TestSevereQueueDelayDoesNotClampPacing;
     TestQueueBudgetScalesWithBitrate;

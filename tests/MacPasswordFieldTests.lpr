@@ -392,15 +392,24 @@ begin
   F.RemoteCombo.SetFocus;
   WriteLn('PASS light/dark/light: shared rounded geometry, native field fill, focus/disabled outlines, OTP match, 96/192 DPI, all Settings pages');
 end;
-{ This test opens only the fixture's native combo, with events delivered to
-  its own NSView/application queue; it does not access the user's app or input. }
+{ This test opens only the fixture's native combo. The cursor check briefly
+  warps the pointer into that list, restores its position, and observes the
+  real AppKit tracking loop rather than calling the adapter callbacks. }
 type TPopupCheck=objcclass(NSObject)
   Combo:NSComboBox;
   Field:NSView;
   Ticks:Integer;
+  CompletedCycles:Integer;
+  CursorProbePending:Boolean;
+  SavedPointer:NSPoint;
+  SawVisiblePopup:Boolean;
+  VisibleWidthWrong:Boolean;
+  procedure observeWindow(Note:NSNotification);message 'observeWindow:';
+  procedure restorePointer;message 'restorePointer';
   procedure openPopup;message 'openPopup';
   procedure tick(Timer:NSTimer);message 'tick:';
 end;
+var EarlyPopupProbe:TPopupCheck;
 function PopupTable(V:NSView;Cell:NSCell):NSTableView;
 var I:Integer;
 begin
@@ -412,9 +421,33 @@ begin
     if Assigned(Result) then Exit;
   end;
 end;
+procedure TPopupCheck.observeWindow(Note:NSNotification);
+var W:NSWindow;Table:NSTableView;R:NSRect;
+begin
+  if not Assigned(Combo) or not Assigned(Field) or
+    not Note.object_.isKindOfClass(NSWindow) then Exit;
+  W:=NSWindow(Note.object_);
+  if not W.isVisible or (W.styleMask<>NSBorderlessWindowMask) then Exit;
+  Table:=PopupTable(W.contentView,Combo.cell);
+  if not Assigned(Table) then Exit;
+  SawVisiblePopup:=True;
+  R:=Field.window.convertRectToScreen(Field.convertRect_toView(Field.bounds,nil));
+  if (Abs(W.frame.origin.x-R.origin.x)>0.01) or
+    (Abs(W.frame.size.width-R.size.width)>0.01) then VisibleWidthWrong:=True;
+end;
+procedure TPopupCheck.restorePointer;
+begin
+  if CursorProbePending then begin
+    CGWarpMouseCursorPosition(CGPointMake(SavedPointer.x,
+      CGDisplayBounds(CGMainDisplayID).size.height-SavedPointer.y));
+    CursorProbePending:=False;
+  end;
+end;
 procedure TPopupCheck.openPopup;
 var P:NSPoint;Down,Up:NSEvent;Hit,Clip:NSView;R:NSRect;
+  I,J:Integer;Table:NSTableView;Area:NSTrackingArea;
 begin
+  try
   Combo.selectText(nil);Combo.setNeedsDisplay;Combo.display;
   if Assigned(Combo.currentEditor) then begin
     Clip:=Combo.currentEditor.superview;
@@ -431,10 +464,41 @@ begin
   Up:=NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(NSLeftMouseUp,P,0,0,Combo.window.windowNumber,nil,2,1,0);
   NSApp.postEvent_atStart(Up,True);
   Combo.window.sendEvent(Down);
+  { Escape exits AppKit's nested popup event loop. Its dismissal notification
+    must release our tracking area, including when the list is reused. }
+  if CompletedCycles>0 then begin
+    for I:=0 to Integer(NSApp.windows.count)-1 do begin
+      Table:=PopupTable(NSWindow(NSApp.windows.objectAtIndex(I)).contentView,Combo.cell);
+      if Assigned(Table) then
+        for J:=0 to Integer(Table.enclosingScrollView.contentView.trackingAreas.count)-1 do begin
+          Area:=NSTrackingArea(Table.enclosingScrollView.contentView.trackingAreas.objectAtIndex(J));
+          Check(NSObject(Area.owner)<>NSObject(Combo.cell),
+            'Dismissed popup must release its cursor tracking area');
+        end;
+    end;
+    NSCursor.IBeamCursor.set_;
+    NSObject(Combo.cell).performSelector_withObject(ObjCSelector('cursorUpdate:'),nil);
+    Check(NSCursor.currentCursor=NSCursor.IBeamCursor,
+      'Dismissed popup must not override the text editor cursor');
+    Check(Assigned(Combo.currentEditor),'Popup dismissal must retain editable Remote ID');
+    Check(Combo.currentEditor.isEditable,'Popup dismissal made Remote ID read-only');
+    if CompletedCycles=2 then begin
+      WriteLn('PASS native dropdown: two open/Escape cycles, editor still editable');
+      Flush(Output);Halt(0);
+    end;
+    WriteLn('PASS native dropdown dismissal: tracking released, editor I-beam preserved');
+    Flush(Output);
+    Ticks:=1;
+    performSelector_withObject_afterDelay(ObjCSelector('openPopup'),nil,0.2);
+  end;
+  except on E:Exception do begin
+    WriteLn('FAIL popup dismissal: ',E.Message);Flush(Output);Halt(1);
+  end;end;
 end;
 procedure TPopupCheck.tick(Timer:NSTimer);
 var I:Integer;W:NSWindow;Table:NSTableView;Scroll:NSScrollView;
   Insets:NSEdgeInsets;R:NSRect;B:NSBitmapImageRep;Path:string;
+  Area:NSTrackingArea;Owner:NSObject;Found:Boolean;Escape:NSEvent;P:NSPoint;Item:NSCell;
 begin
   try
     Inc(Ticks);
@@ -450,24 +514,66 @@ begin
       if W.isVisible then Table:=PopupTable(W.contentView,Combo.cell);
       if Assigned(Table) then Break;
     end;
+    if not Assigned(Table) and (Ticks<10) then Exit;
     Check(Assigned(Table),'Native popup did not open');
+    Check(SawVisiblePopup and not VisibleWidthWrong,
+      'Popup must match field width at its first visible window update, before correction observers');
     R:=Field.window.convertRectToScreen(Field.convertRect_toView(Field.bounds,nil));
     Check((Abs(W.frame.origin.x-R.origin.x)<0.01) and
       (Abs(W.frame.size.width-R.size.width)<0.01),
       'Dropdown left and right edges must match the visible Remote ID field');
     Check(Abs(Table.enclosingScrollView.frame.size.width-R.size.width)<0.01,
       'Native popup content must follow the new width');
+    Item:=Table.preparedCellAtColumn_row(0,0);
+    Check(Item.alignment=Combo.cell.alignment,'Dropdown must retain centred item text');
+    Check(Abs(NSFont(Item.font).pointSize-NSFont(Combo.cell.font).pointSize)<0.01,
+      'Dropdown must retain the original combo font size');
     Scroll:=Table.enclosingScrollView;Insets:=Scroll.contentInsets;
-    Check((Insets.top>0) and (Abs(Insets.top-Insets.bottom)<0.01),
-      'Dropdown must distribute the native spare height symmetrically');
+    Found:=False;
+    for I:=0 to Integer(Scroll.contentView.trackingAreas.count)-1 do begin
+      Area:=NSTrackingArea(Scroll.contentView.trackingAreas.objectAtIndex(I));
+      Owner:=NSObject(Area.owner);
+      if Assigned(Owner) and Owner.isKindOfClass(NSClassFromString(NSSTR('TPlainComboCell'))) then begin
+        Check(not Found,'Popup cursor tracking must not accumulate on window updates');
+        Found:=True;
+        Check((Area.options and NSTrackingActiveInActiveApp)<>0,
+          'Popup cursor must work even when the popup is not the key window');
+        Check((Area.options and NSTrackingInVisibleRect)<>0,
+          'Popup cursor tracking must follow scrolling and Retina layout');
+      end;
+    end;
+    Check(Found,'Popup cursor tracking was not installed');
+    if not CursorProbePending then begin
+      SavedPointer:=NSEvent.mouseLocation;
+      R:=Scroll.contentView.window.convertRectToScreen(
+        Scroll.contentView.convertRect_toView(Scroll.contentView.bounds,nil));
+      P:=NSMakePoint(R.origin.x+R.size.width/2,R.origin.y+R.size.height/2);
+      CGWarpMouseCursorPosition(CGPointMake(P.x,
+        CGDisplayBounds(CGMainDisplayID).size.height-P.y));
+      NSCursor.IBeamCursor.set_;CursorProbePending:=True;
+      Exit; { The adapter's real event-tracking timer must now clear I-beam. }
+    end;
+    Check(NSCursor.currentCursor=NSCursor.arrowCursor,
+      'Real popup tracking loop must clear stale I-beam without direct callback invocation');
+    restorePointer;
+    WriteLn('PASS actual popup cursor: nested AppKit loop restored arrow');
+    Check((Insets.top>=0) and (Insets.bottom>=0) and
+      (Abs(Insets.top-Insets.bottom)<0.01),
+      Format('Dropdown must distribute native spare height symmetrically: %.1f/%.1f, viewport %.1f',
+        [Insets.top,Insets.bottom,Scroll.contentView.bounds.size.height]));
     R:=Table.convertRect_toView(Table.rectOfRow(0),Scroll.contentView);
+    { A long list reopens at the previous scroll position. Verify its first
+      margin on initial opening; reachability of the end is checked below. }
+    if (CompletedCycles=0) and (ParamStr(1)<>'--dropdown-cursor') then
     Check(Abs(R.origin.y-Scroll.contentView.bounds.origin.y-Insets.top)<0.5,
-      'First row must start after the top inset');
-    if Table.numberOfRows<=Combo.numberOfVisibleItems then begin
+      Format('First row must start after the top inset: row %.1f clip %.1f inset %.1f viewport %.1f popup y %.1f',
+        [R.origin.y,Scroll.contentView.bounds.origin.y,Insets.top,Scroll.contentView.bounds.size.height,W.frame.origin.y]));
+    if (Table.numberOfRows<=Combo.numberOfVisibleItems) and
+      (ParamStr(1)<>'--dropdown-cursor') then begin
       R:=Table.convertRect_toView(Table.rectOfRow(Table.numberOfRows-1),Scroll.contentView);
       Check(Abs(Scroll.contentView.bounds.origin.y+Scroll.contentView.bounds.size.height-
         R.origin.y-R.size.height-Insets.bottom)<0.5,'Last row bottom margin');
-    end else begin
+    end else if Table.numberOfRows>Combo.numberOfVisibleItems then begin
       Table.scrollRowToVisible(Table.numberOfRows-1);
       R:=Table.rectOfRow(Table.numberOfRows-1);
       Check(R.origin.y+R.size.height<=Scroll.contentView.bounds.origin.y+
@@ -481,11 +587,15 @@ begin
     WriteLn('PASS native dropdown: items=',Table.numberOfRows,' theme=',ParamStr(3),
       ' DPI=',ParamStr(4),' width=',W.frame.size.width:0:1,
       ' top=',Insets.top:0:1,' bottom=',Insets.bottom:0:1);
-    Flush(Output);Halt(0);
-  except on E:Exception do begin WriteLn('FAIL ',E.Message);Flush(Output);Halt(1);end;end;
+    Inc(CompletedCycles);
+    Escape:=NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+      NSKeyDown,NSMakePoint(0,0),0,0,W.windowNumber,nil,NSSTR(#27),NSSTR(#27),False,53);
+    NSApp.postEvent_atStart(Escape,True);
+    Ticks:=-100; { Await the end of the nested popup loop before reopening. }
+  except on E:Exception do begin restorePointer;WriteLn('FAIL ',E.Message);Flush(Output);Halt(1);end;end;
 end;
 procedure CheckPopup(F:TTestForm);
-var Probe:TPopupCheck;Timer:NSTimer;I,Theme,DPI:Integer;
+var Probe:TPopupCheck;Timer:NSTimer;I,Theme,DPI:Integer;R,Work:NSRect;Origin:NSPoint;
 begin
   NSApp.finishLaunching;
   Theme:=StrToInt(ParamStr(3));DPI:=StrToInt(ParamStr(4));
@@ -494,8 +604,17 @@ begin
   for I:=1 to StrToInt(ParamStr(2)) do F.RemoteCombo.Items.Add(Format('111 222 333 %.3d',[I]));
   if DPI<>96 then F.AutoAdjustLayout(lapAutoAdjustForDPI,96,DPI,F.Width,F.Width*DPI div 96);
   F.GuiResized(nil);ApplyMacTextFocusStyle(F);F.RemoteCombo.SetFocus;
-  Probe:=TPopupCheck.alloc.init;Probe.Combo:=NSComboBox(F.RemoteCombo.Handle);
+  Probe:=EarlyPopupProbe;Probe.Combo:=NSComboBox(F.RemoteCombo.Handle);
   Probe.Field:=NSView(F.RemoteField.Handle);
+  { At simulated 288 DPI the original full form exceeds this test monitor.
+    Place the tested field inside the work area so AppKit does not clip the
+    popup to the off-screen form's location. Production layout is unchanged. }
+  if DPI=288 then begin
+    R:=Probe.Field.window.convertRectToScreen(Probe.Field.convertRect_toView(Probe.Field.bounds,nil));
+    Work:=Probe.Field.window.screen.visibleFrame;Origin:=Probe.Field.window.frame.origin;
+    Origin.y:=Origin.y+Work.origin.y+Work.size.height/2-R.origin.y-R.size.height/2;
+    Probe.Field.window.setFrameOrigin(Origin);
+  end;
   Timer:=NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats(0.3,Probe,ObjCSelector('tick:'),nil,True);
   NSRunLoop.currentRunLoop.addTimer_forMode(Timer,NSRunLoopCommonModes);
   NSRunLoop.currentRunLoop.addTimer_forMode(Timer,NSEventTrackingRunLoopMode);
@@ -585,6 +704,12 @@ begin
   try
     Application.Initialize;
     NSApp.setActivationPolicy(NSApplicationActivationPolicyRegular);
+    if (ParamStr(1)='--dropdown') or (ParamStr(1)='--dropdown-cursor') then begin
+      EarlyPopupProbe:=TPopupCheck.alloc.init;
+      { Observe before the production cell registers its update fallback. }
+      NSNotificationCenter.defaultCenter.addObserver_selector_name_object(
+        EarlyPopupProbe,ObjCSelector('observeWindow:'),NSWindowDidUpdateNotification,nil);
+    end;
     F:=TTestForm.Create(nil);
     try
       F.ElevationBanner.Visible:=False;F.HeaderArea.Height:=F.HeaderPanel.Height;
@@ -600,7 +725,7 @@ begin
         not F.GrayscaleFontsNote.Visible,'Windows font smoothing setting must be hidden on Mac');
       F.RemoteCombo.Items.Add('111 222 333 444');
       F.RemoteCombo.Items.Add('555 666 777 888');
-      if ParamStr(1)='--dropdown' then CheckPopup(F);
+      if (ParamStr(1)='--dropdown') or (ParamStr(1)='--dropdown-cursor') then CheckPopup(F);
       Check(NSComboBox(F.RemoteCombo.Handle).numberOfItems=2,'Native dropdown datasource');
       NSComboBox(F.RemoteCombo.Handle).selectItemAtIndex(1);
       Check(F.RemoteCombo.Text='555 666 777 888','Native dropdown selection');

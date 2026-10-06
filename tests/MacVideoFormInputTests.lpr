@@ -1,7 +1,7 @@
 program MacVideoFormInputTests;
 {$mode objfpc}{$H+}{$codepage utf8}{$modeswitch objectivec1}
 uses cthreads,ComCtrls,Buttons,CocoaAll,CocoaGDIObjects,CocoaWSForms,GuiLayout,GuiViewerGeometry,GuiStatusLed,ExtCtrls,Graphics,LetsAssistStrings, Classes, Interfaces, Forms, Controls, LCLType, LMessages, SysUtils, Types,
-  CocoaUtils, CocoaPrivate, MacVideoForm, LetsAssistVideoDecoderIntf, LetsAssistRemoteInputIntf, LetsAssistCursorProtocol;
+  CocoaUtils, CocoaPrivate, CocoaCursor, MacRemoteCursorPresentation, GuiRemoteCursor, MacVideoForm, LetsAssistVideoDecoderIntf, LetsAssistRemoteInputIntf, LetsAssistCursorProtocol;
 type TSpeedButtonProbe=class(TSpeedButton)
   public procedure EnterForTest;procedure LeaveForTest;
 end;
@@ -170,9 +170,39 @@ begin
     WriteLn('PASS: three sessions reuse the viewer with collapsed toolbar and no stale hover after Disconnect/window close/fullscreen; later frames preserve toolbar choice and Home restore');
   finally Home.Free;Probe.Free;end;
 end;
+procedure CheckResizeCursorPresentation(Viewer:TMacRemoteVideoForm);
+const Shapes:array[0..3] of TRemoteCursorShape=(rcsSizeWE,rcsSizeNS,rcsSizeNWSE,rcsSizeNESW);
+var Overlay:TMacRemoteCursorOverlay;State:TRemoteCursorState;I,J:Integer;
+  Native:NSView;View:TMacCursorView;C:NSCursor;R:TRect;
+begin
+  Overlay:=TMacRemoteCursorOverlay.Create;
+  try
+    State:=Default(TRemoteCursorState);State.Visible:=True;
+    State.NormalizedX:=32768;State.NormalizedY:=32768;State.Width:=32;State.Height:=32;
+    Viewer.PanelVideo.HandleNeeded;Native:=NSView(Viewer.PanelVideo.Handle);
+    R:=Viewer.ImageRemoteVideo.DestRect;
+    for I:=0 to High(Shapes) do
+    begin
+      State.Shape:=Shapes[I];Overlay.Show(Viewer.PanelVideo,R,Viewer.ImageRemoteVideo.Picture.Width,State);
+      View:=nil;
+      for J:=0 to Native.subviews.count-1 do
+        if NSView(Native.subviews.objectAtIndex(J)).isKindOfClass(TMacCursorView) then
+          if not NSView(Native.subviews.objectAtIndex(J)).isHidden then
+            View:=TMacCursorView(Native.subviews.objectAtIndex(J));
+      Check(Assigned(View),'Resize cursor overlay is absent');
+      Check(View.CursorImage<>NSCursor.arrowCursor.image,'Resize overlay fell back to arrow');
+      C:=TCocoaCursor(Screen.Cursors[RemoteCursorToLCL(State.Shape)]).Cursor;
+      Check(View.CursorImage=C.image,'Local pointer and overlay use different cursor shapes');
+      Check(View.hitTest(NSMakePoint(0,0))=nil,'Resize decoration intercepted input');
+    end;
+    State.Shape:=rcsArrow;Overlay.Show(Viewer.PanelVideo,R,Viewer.ImageRemoteVideo.Picture.Width,State);
+    Check(View.CursorImage=NSCursor.arrowCursor.image,'Resize overlay failed to return to arrow');
+    Overlay.Hide;Check(not Overlay.Visible,'Resize overlay did not hide');
+  finally Overlay.Free;end;
+end;
 procedure CheckRemoteCursor(Viewer:TMacRemoteVideoForm;Probe:TProbe);
 var State:TRemoteCursorState;R:TRect;Expanded,TabVisible:Boolean;Scale,Before:Integer;
-  CursorViewer:TCursorViewer;Expected:TPoint;
+  CursorViewer:TCursorViewer;Expected:TPoint;Shape:TRemoteCursorShape;
 begin
   { Exercise LCL activation deterministically without moving the system pointer. }
   Viewer.Perform(LM_ACTIVATE,WA_ACTIVE,0);
@@ -186,6 +216,14 @@ begin
   Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+100,R.Top+100);
   Check(Viewer.ImageRemoteVideo.Cursor=crIBeam,'Remote I-beam must replace local arrow');
   Check(not Viewer.RemoteCursorOverlayVisible,'Local input must suppress duplicate cursor overlay');
+  for Shape in [rcsSizeWE,rcsSizeNS,rcsSizeNWSE,rcsSizeNESW] do begin
+    State.Shape:=Shape;Viewer.SetRemoteCursorState(State);
+    Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+100,R.Top+100);
+    Check(Viewer.ImageRemoteVideo.Cursor=RemoteCursorToLCL(Shape),'Resize shape lost under local control');
+    Check(not Viewer.RemoteCursorOverlayVisible,'Resize added a second cursor under local control');
+  end;
+  State.Shape:=rcsIBeam;Viewer.SetRemoteCursorState(State);
+  CheckResizeCursorPresentation(Viewer);
   { Remote motion must reposition the single local cursor without input echo. }
   CursorViewer:=TCursorViewer(Viewer);CursorViewer.TestPointer:=True;
   CursorViewer.PointerPosition:=Viewer.PanelVideo.ClientToScreen(Point(R.Left+100,R.Top+100));

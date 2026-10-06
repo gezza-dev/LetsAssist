@@ -32,6 +32,8 @@ foreach ($testName in @(
     'SessionVideoQualityTests',
     'SessionWallpaperTests',
     'VideoSenderAdaptationTests',
+    'VideoSenderPressureTests',
+    'VideoTransportPressureTests',
     'ScreenVideoProfileTests',
     'VideoEncoderDropStatisticsTests',
     'VideoEncoderOutputNotificationTests',

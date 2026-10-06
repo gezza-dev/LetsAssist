@@ -1140,10 +1140,12 @@ begin
   ResumePublicReceiver;
 end;
 procedure TLetsAssistMainForm.SendLocalCursorState;
-var State:TRemoteCursorState;
+var State:TRemoteCursorState;Diagnostic:string;
 begin
   if (FSession.PeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE)=0 then Exit;
   if not FCaptureNative.ReadCursor(FReceiverDisplay,State) then Exit;
+  Diagnostic:=FCaptureNative.CursorDiagnostic;
+  if (Diagnostic<>'') and Assigned(FLogger) then FLogger.Log(llInfo,Diagnostic);
   if FLocalCursorInitialized and RemoteCursorStatesEqual(State,FLastLocalCursorState) then Exit;
   FSession.SendRemoteCursorState(State);
   FLastLocalCursorState:=State;FLocalCursorInitialized:=True;

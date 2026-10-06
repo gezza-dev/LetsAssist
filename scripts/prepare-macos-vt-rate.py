@@ -35,6 +35,7 @@ replace('typedef struct BufNode {','''typedef struct BufNode {
 replace('} VTEncContext;', '''    LAVTEncoderStatistics la_stats;
     uint64_t la_nodes_allocated, la_nodes_freed;
     LAVTEncoderTiming la_timing;
+    LAVTLiveOutputStatistics la_live;
 
 #if defined(LETSASSIST_VT_RATE_FIXTURE)
     int la_fault;
@@ -160,6 +161,39 @@ replace('    info = vtctx->q_head;\n    vtctx->q_head = vtctx->q_head->next;', "
 replace('    node->la_submitted_us = la_submit_start;', """    node->la_submitted_us = la_submit_start;
     node->la_pts = frame->pts;
 """)
+# Select Apple's low-latency HEVC encoder on ARM only. Intel retains its
+# validated encoder; completion of sparse output is an independent operation.
+replace('    if ((avctx->flags & AV_CODEC_FLAG_LOW_DELAY) && avctx->codec_id == AV_CODEC_ID_H264) {', '''    if ((avctx->flags & AV_CODEC_FLAG_LOW_DELAY) &&
+        (avctx->codec_id == AV_CODEC_ID_H264
+#if defined(__aarch64__)
+         || avctx->codec_id == AV_CODEC_ID_HEVC
+#endif
+        )) {
+        vtctx->la_live.low_latency_requested = 1;''')
+replace('''                                  &vtctx->session);
+
+init_cleanup:''', '''                                  &vtctx->session);
+    if (status && avctx->codec_id == AV_CODEC_ID_HEVC &&
+        vtctx->la_live.low_latency_requested) {
+        /* Only retry this optional selection; keep hardware requirement and
+         * every media/rate property. Destroy a partially created session first. */
+        av_log(avctx, AV_LOG_WARNING, "LetsAssist HEVC low-latency selection rejected; retry validated encoder\\n");
+        if (vtctx->session) {
+            VTCompressionSessionInvalidate(vtctx->session);
+            CFRelease(vtctx->session); vtctx->session = NULL;
+        }
+        CFDictionaryRemoveValue(enc_info,
+            compat_keys.kVTVideoEncoderSpecification_EnableLowLatencyRateControl);
+        status = vtenc_create_encoder(avctx, codec_type, profile_level,
+            gamma_level, enc_info, pixel_buffer_info, vtctx->constant_bit_rate,
+            &vtctx->session);
+    } else if (!status && vtctx->la_live.low_latency_requested) {
+        vtctx->la_live.low_latency_created = 1;
+    }
+    av_log(avctx, AV_LOG_INFO, "LetsAssist low-latency selection: requested=%"PRIu64" created=%"PRIu64" (creation acceptance, not measured latency)\\n",
+        vtctx->la_live.low_latency_requested, vtctx->la_live.low_latency_created);
+
+init_cleanup:''')
 new='#include "letsassist_vt_encoder.h"\n#include "libavutil/internal.h"\n#include "libavutil/time.h"\n'+new+'\n#include "letsassist_vt_rate.inc"\n'
 for name in ('letsassist_vt_encoder.h','letsassist_vt_rate.inc'):
     (source/'libavcodec'/name).write_bytes((root/'native/macos'/name).read_bytes())

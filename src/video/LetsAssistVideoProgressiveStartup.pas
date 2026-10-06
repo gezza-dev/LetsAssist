@@ -95,8 +95,9 @@ begin
   if DoneBytes <= High(QWord) div 8000 then
     S.CompletionBitsPerSecond := DoneBytes*8000 div Elapsed;
   if not AIdle and (Inputs*1000 div Elapsed >= 8) then S.LastMotion := ANow;
-  if (S.LastMotion > 0) and (ANow-S.LastMotion >= 5000) then
-    S.Finished := True;
+  { A brief early interaction followed by idle must not consume exploration.
+    Idle clears the healthy streak below, but the original 30s deadline and
+    a rejected network probe still terminate this one bounded opportunity. }
   { Samples must carry useful moving video. Empty idle traffic is not proof
     of bandwidth. A queue drained between frames IS valid evidence here. }
   Good := not AIdle and AHealthy and not ABlocked and

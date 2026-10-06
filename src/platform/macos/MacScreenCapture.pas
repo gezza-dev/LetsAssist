@@ -27,6 +27,7 @@ type
     function Displays:TMacCaptureDisplays;
     function CaptureDisplays:TCaptureDisplayList;
     function ReadCursor(Display:Cardinal;out State:TRemoteCursorState):Boolean;
+    function CursorDiagnostic:string;
   end;
   TMacScreenCapture=class(TInterfacedObject,IScreenCapture
     ,ICaptureOutputSizeControl,ICaptureFrameNotification)
@@ -155,6 +156,16 @@ begin
   State.Visible:=V[0]<>0;State.NormalizedX:=V[1];State.NormalizedY:=V[2];
   State.Shape:=TRemoteCursorShape(V[3]);State.Width:=V[4];State.Height:=V[5];
   State.HotspotX:=V[6];State.HotspotY:=V[7];
+end;
+function TMacCaptureAccess.CursorDiagnostic:string;
+type TReadDiagnostic=function(Buffer:PChar;Capacity:Cardinal):LongInt;cdecl;
+var ReadDiagnostic:TReadDiagnostic;Buffer:array[0..2047] of Char;
+begin
+  Result:='';
+  Pointer(ReadDiagnostic):=GetProcedureAddress(FLibrary,'la_cursor_diagnostic');
+  if not Assigned(ReadDiagnostic) then Exit;
+  FillChar(Buffer,SizeOf(Buffer),0);
+  if ReadDiagnostic(@Buffer[0],SizeOf(Buffer))<>0 then Result:=PChar(@Buffer[0]);
 end;
 constructor TMacScreenCapture.Create(ANative:TMacCaptureAccess;Display,Fps:Cardinal;ShowsCursor:Boolean;ExcludedWindow:Cardinal);
 begin

@@ -12,17 +12,33 @@ uses cthreads, SysUtils,
 
 type
   TRateTrace=class(TObject,ILogger)
-    Samples,ReadyReports,RateChanges:Integer;
+    Samples,ReadyReports,RateChanges,OutputCapacitySamples,InitialRefinementLogs:Integer;
     PacketTraces,TransportTraces:Integer;
+    NativeCounterLogs,NativeTimingLogs:Integer;
+    StaticTrainCompleted,InitialNativeRateConfirmed:Boolean;
 
     procedure Log(Level:TLogLevel;const Text:string);
   end;
 procedure TRateTrace.Log(Level:TLogLevel;const Text:string);
 begin
+  if Pos('Video static refinement:',Text)=1 then begin
+    if Pos('refresh frames 3, remaining 0',Text)>0 then StaticTrainCompleted:=True;
+    WriteLn(Text);
+  end;
+  if Pos('Initial refinement completion:',Text)=1 then WriteLn(Text);
+  if Pos('Initial video quality refinement:',Text)=1 then begin
+    Inc(InitialRefinementLogs);WriteLn(Text);
+  end;
 
+  if Pos('VideoToolbox counters cumulative:',Text)=1 then begin
+    if Pos('requested/accepted/limit=6000000/6000000/0',Text)>0 then InitialNativeRateConfirmed:=True;
+    Inc(NativeCounterLogs);WriteLn(Text);
+  end;
+  if Pos('VideoToolbox timing cumulative:',Text)=1 then begin Inc(NativeTimingLogs);WriteLn(Text);end;
   if Pos('VideoToolbox packet:',Text)=1 then begin Inc(PacketTraces);WriteLn(Text);end;
   if Pos('Video transport:',Text)=1 then begin Inc(TransportTraces);WriteLn(Text);end;
 
+  if Pos('Video output capacity:',Text)=1 then begin Inc(OutputCapacitySamples);WriteLn(Text);end;
   if Pos('Video latency:',Text)=1 then begin
     Inc(Samples);
 
@@ -41,6 +57,7 @@ type
     Active:Boolean;
     Quiet:LongInt;LastTimestamp:QWord;
     FrameNumber:Cardinal;
+    StaticFromStart:Boolean;
     function BackendName:string;
     procedure Start;
     procedure Stop;
@@ -82,7 +99,9 @@ begin
 
   if InterlockedCompareExchange(Quiet,0,0)<>0 then begin Result:=False;Exit;end;
 
-  Frame.Width:=320;Frame.Height:=240;Frame.Stride:=1280;Frame.TimestampMilliseconds:=GetTickCount64;
+  Frame.Width:=320;Frame.Height:=240;
+  if StaticFromStart then begin Frame.Width:=2304;Frame.Height:=1440;end;
+  Frame.Stride:=Frame.Width*4;Frame.TimestampMilliseconds:=GetTickCount64;
   LastTimestamp:=Frame.TimestampMilliseconds;
   SetLength(Frame.Pixels,320*240*4);FillChar(Frame.Pixels[0],Length(Frame.Pixels),128);
   for I:=0 to 320*240-1 do Frame.Pixels[I*4+3]:=255;
@@ -90,6 +109,7 @@ begin
   { Moving synthetic texture supplies useful traffic to startup exploration,
     rather than using a flat gray desktop as evidence of available bandwidth. }
   Inc(FrameNumber);Seed:=FrameNumber*73471+19349663;
+  if StaticFromStart then begin Seed:=1;InterlockedExchange(Quiet,1);end;
 
   begin
     if SurfaceFixture=NilHandle then begin
@@ -101,10 +121,10 @@ begin
       if not Assigned(CreateSurface) or not Assigned(ReleaseSurface) or not Assigned(BgraSurface) then
         raise Exception.Create('Synthetic capture fixture missing');
     end;
-    NativeBuffer:=CreateSurface(320,240,Seed);
+    NativeBuffer:=CreateSurface(Frame.Width,Frame.Height,Seed);
     if NativeBuffer=nil then raise Exception.Create('Synthetic capture buffer allocation');
     Frame.Pixels:=nil;
-    Frame.Surface:=TMacCaptureSurface.Create(NativeBuffer,320,240,ReleaseSurface,BgraSurface);
+    Frame.Surface:=TMacCaptureSurface.Create(NativeBuffer,Frame.Width,Frame.Height,ReleaseSurface,BgraSurface);
     Exit;
   end;
 
@@ -120,7 +140,8 @@ var Crypto:TOpaqueCryptoLibrary;Credential:TMacFileCredential;
   Flow:TAutomaticSessionFlow;Sender:TScreenSender;Capture:IScreenCapture;Encoder:IVideoEncoder;
   Decoder:IVideoDecoder;Async:TAsyncVideoDecoder;RecoveryRequests:QWord;Frames:IDecodedVideoFrameSink;Latest:TLatestDecodedVideoFrame;
   Pipeline:TSessionVideoReceivePipeline;Deadline:QWord;Password:string;Cycle:Integer;FailureObserved:Boolean;Codec:TVideoCodec;CodecFlags:QWord;ListenPort:Word;HevcAvailable:Boolean;
-  Decoded:TDecodedVideoFrame;Generation:QWord;
+  Decoded,InitialDecoded:TDecodedVideoFrame;Generation:QWord;
+  FirstStaticError,LastStaticError:Double;
 
   Trace:TRateTrace;Feedback:TVideoReceiverFeedback;NextFeedback,EndRateTest:QWord;
 
@@ -173,6 +194,29 @@ begin
   end;
   Sleep(2);
 end;
+function StaticFixtureError(const Frame:TDecodedVideoFrame):Double;
+var Pixels:TBytes;Stride:Cardinal;X,Y,V:Cardinal;Count,Error:QWord;
+begin
+  if Assigned(Frame.Surface) then Frame.Surface.Materialize(Pixels,Stride)
+  else begin Pixels:=Frame.Pixels;Stride:=Frame.Stride;end;
+  Count:=0;Error:=0;Y:=0;
+  while Y<Frame.Height do begin
+    X:=0;
+    while X<Frame.Width do begin
+      V:=30+(X*120 div Frame.Width)+(Y*40 div Frame.Height);
+      if (Y>Frame.Height div 4) and (Y<Frame.Height*3 div 4) and
+         (X>Frame.Width div 4) and (X<Frame.Width*3 div 4) then begin
+        V:=40;if (Y mod 32<12) and (X mod 11<4) then V:=210;
+      end;
+      V:=(V-16)*255 div 219;
+      Inc(Error,Abs(Integer(Pixels[Y*Stride+X*4])-Integer(V)));Inc(Count);
+      Inc(X,3);
+    end;
+    Inc(Y,3);
+  end;
+  Result:=Error/Count;
+end;
+
 procedure WaitState(Session:TSessionController;State:TSessionState);
 begin
   Deadline:=GetTickCount64+15000;
@@ -239,6 +283,8 @@ begin
       repeat Pump;until Server.CanStartVideoSend or (GetTickCount64>=Deadline);
       Check(Server.CanStartVideoSend,'Decoder readiness gate');
       Capture:=TPatternCapture.Create;
+      TPatternCapture(Capture as TPatternCapture).StaticFromStart:=Cycle=2;
+      if Cycle=2 then begin Trace.InitialRefinementLogs:=0;Trace.RateChanges:=0;Trace.StaticTrainCompleted:=False;Trace.InitialNativeRateConfirmed:=False;end;
       if Cycle=6 then Encoder:=TFaultEncoder.Create
       else Encoder:=TFFmpegH264Encoder.Create(ParamStr(2)+'/libletsassist_video.dylib',Trace,False,Codec);
       Sender:=TScreenSender.Create(Server,Capture,Encoder,Codec
@@ -264,8 +310,32 @@ begin
       repeat Pump;Check(not Pipeline.Failed,Pipeline.ErrorDetail);until (Latest.Statistics.FramesReceived>0) or (GetTickCount64>=Deadline);
       Check(Latest.Statistics.FramesReceived>0,'First encoded frame across authenticated QUIC');
 
+      InitialDecoded:=Default(TDecodedVideoFrame);
+      if Cycle=2 then begin
+        Check(Latest.TryTakeLatest(InitialDecoded,Generation),'First static image for quality comparison');
+        Check(Trace.InitialNativeRateConfirmed,'First Retina picture did not use native accepted 6 Mbps target');
+        FirstStaticError:=StaticFixtureError(InitialDecoded);
+        EndRateTest:=GetTickCount64+8000;NextFeedback:=0;
+        Feedback:=Default(TVideoReceiverFeedback);
+        Feedback.DecodedFramesPerSecondTenths:=10;
+        Feedback.DisplayedFramesPerSecondTenths:=10;
+        repeat
+          if GetTickCount64>=NextFeedback then begin
+            Sender.ReceiverFeedback(Feedback);NextFeedback:=GetTickCount64+500;
+          end;
+          Pump;Check(not Pipeline.Failed,Pipeline.ErrorDetail);
+        until GetTickCount64>=EndRateTest;
+        Check(TPatternCapture(Capture as TPatternCapture).FrameNumber=1,
+          'Initial static fixture unexpectedly generated desktop motion');
+        Check(Trace.InitialRefinementLogs=1,'Initial static refinement must request exactly one train');
+        Check(Trace.StaticTrainCompleted,'Retina static refinement did not finish three bounded submissions');
+        WriteLn('Retina refinement decoded pictures=',Latest.Statistics.FramesReceived,'; input completion/drop is distinct from output');
+        Check(Trace.RateChanges=0,'Initial refinement fabricated bandwidth evidence or raised bitrate');
+        WriteLn('PASS Retina static refinement bounded completion across native encoder/QUIC/decoder without motion or bitrate growth');
+      end;
+
       if Cycle=1 then begin
-        Trace.Samples:=0;Trace.ReadyReports:=0;Trace.RateChanges:=0;
+        Trace.Samples:=0;Trace.ReadyReports:=0;Trace.RateChanges:=0;Trace.OutputCapacitySamples:=0;
         EndRateTest:=GetTickCount64+11000;NextFeedback:=0;
         Feedback:=Default(TVideoReceiverFeedback);
         Feedback.DecodedFramesPerSecondTenths:=300;
@@ -278,6 +348,7 @@ begin
         until GetTickCount64>=EndRateTest;
 
         Check(Trace.Samples>=2,'Missing adaptive telemetry samples');
+        Check(Trace.OutputCapacitySamples>=2,'Actual output capacity was not wired to sender policy');
         Check(Trace.ReadyReports>0,'Receiver feedback never reached startup policy');
         Check(Trace.RateChanges>0,'Moving fixture never exercised live rate adaptation');
         WriteLn('PASS shared adaptive sender: samples=',Trace.Samples,
@@ -285,15 +356,24 @@ begin
 
       end;
 
-      Check(Latest.TryTakeLatest(Decoded,Generation),'Decoded surface mailbox delivery');
+      if not Latest.TryTakeLatest(Decoded,Generation) then begin
+        Check(Cycle=2,'Decoded surface mailbox delivery');Decoded:=InitialDecoded;
+      end;
+      if Cycle=2 then begin
+        LastStaticError:=StaticFixtureError(Decoded);
+        WriteLn('STATIC QUALITY mean absolute gray error first/final=',FirstStaticError:0:4,'/',LastStaticError:0:4,
+          ' (synthetic Retina, initial 6 Mbps, no motion)');
+      end;
+      ClearDecodedVideoFrame(InitialDecoded);
       try
         Check(Assigned(Decoded.Surface) and (Length(Decoded.Pixels)=0),'Mac decoder must transfer owned surface');
         ValidateDecodedVideoFrame(Decoded);
-        Check((Decoded.Width=320) and (Decoded.Height=240),'Owned decoded geometry');
+        if Cycle=2 then Check((Decoded.Width=2304) and (Decoded.Height=1440),'Retina static decoded geometry')
+        else Check((Decoded.Width=320) and (Decoded.Height=240),'Owned decoded geometry');
       finally ClearDecodedVideoFrame(Decoded);end;
 
       {$IFDEF LETSASSIST_CODEC_SELECTION_TEST}
-      for Switch:=1 to 4 do begin
+      for Switch:=1 to 5 do begin
         if Odd(Switch) then NextProfile:=vcpHevcHardware else NextProfile:=vcpH264Hardware;
         FramesBefore:=Latest.Statistics.FramesReceived;
         Check(AC.Selection.Request(NextProfile,GetTickCount64),'Session menu codec request');
@@ -313,11 +393,16 @@ begin
       {$ENDIF}
 
       if Cycle=1 then begin
+        Check((Trace.NativeCounterLogs>0) and (Trace.NativeTimingLogs>0),
+          'Missing native owner-thread diagnostic snapshots');
         Check((Trace.PacketTraces>0) and (Trace.TransportTraces>0),
           'Missing distinct packet and actual transport timing');
         InterlockedExchange(TPatternCapture(Capture as TPatternCapture).Quiet,1);
-        Deadline:=GetTickCount64+2000;
+        Trace.NativeCounterLogs:=0;Trace.NativeTimingLogs:=0;
+        Deadline:=GetTickCount64+6000;
         repeat Pump;Check(not Pipeline.Failed,Pipeline.ErrorDetail);until GetTickCount64>=Deadline;
+        Check((Trace.NativeCounterLogs>0) and (Trace.NativeTimingLogs>0),
+          'Native counters/timing must continue while capture is quiet');
         Check(Latest.Statistics.LastFrameTimestampMilliseconds>=
           TPatternCapture(Capture as TPatternCapture).LastTimestamp,
           Format('Last desktop update needed another capture: decoded=%d captured=%d frames=%d overflow=%d keyframe_requests=%d awaiting=%s',[Latest.Statistics.LastFrameTimestampMilliseconds, TPatternCapture(Capture as TPatternCapture).LastTimestamp, Latest.Statistics.FramesReceived, Async.Statistics.PacketsDroppedOnOverflow, Async.Statistics.KeyFrameRequests, BoolToStr(Async.AwaitingKeyFrame,True)]));
@@ -334,7 +419,7 @@ begin
           WriteLn('PASS explicit IDR/refresh of retained capture surface during static desktop');
         end;
 
-        WriteLn('PASS two-second no-input QUIC/decode final desktop update path=',
+        WriteLn('PASS six-second no-input QUIC/decode update and native diagnostics path=',
           'callback');
       end;
 

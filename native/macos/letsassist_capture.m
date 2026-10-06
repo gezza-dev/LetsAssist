@@ -167,7 +167,14 @@ static int capture_open(uint32_t display, uint32_t fps, int showsCursor,
             fprintf(stderr,"ScreenCaptureKit surface: NV12 420v %ux%u -> %ux%u, SCK matrix BT.601, output sRGB; retained surfaces, no CPU readback\n",sourceWidth,sourceHeight,width,height);
         }
         c->configuration=config;
-        config.minimumFrameInterval=CMTimeMake(1,MAX(1,fps));config.queueDepth=3;config.showsCursor=showsCursor!=0;
+        config.minimumFrameInterval=CMTimeMake(1,MAX(1,fps));
+        /* This is the ScreenCaptureKit surface pool, not a FIFO of video work.
+         * Capture/latest-frame refresh, async submission and VideoToolbox can
+         * retain distinct surfaces together. Three buffers exhaust the pool
+         * with window exclusion enabled, stopping Complete-frame callbacks
+         * until a recovery refresh releases a lease. Leave room for capture
+         * to produce the next surface; application admission stays latest-only. */
+        config.queueDepth=5;config.showsCursor=showsCursor!=0;
         NSArray *excluded=capture_excluded_windows(content.windows,excludedWindow);
         if(excludedWindow && excluded.count!=1) {
             c->failure=@"Session indicator could not be excluded from capture";

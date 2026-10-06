@@ -318,12 +318,12 @@ end;
 
 procedure CheckProgressiveStartup;
 var C: TVideoBitrateAdaptationController; T: TVideoTransportSendStatistics;
-  Tick, Frames: QWord; Rate: Cardinal; I: Integer; Changed: Boolean;
+  Tick, Frames, Encoded: QWord; Rate: Cardinal; I: Integer; Changed: Boolean;
   P: TTransportPressureStatistics;
   procedure Reset;
   begin
     C:=TVideoBitrateAdaptationController.Create(8000000,2000000,20000,True);
-    T:=Default(TVideoTransportSendStatistics); Tick:=1000; Frames:=0;
+    T:=Default(TVideoTransportSendStatistics); Tick:=1000; Frames:=0; Encoded:=0;
     C.ObserveStartupFlow(T,Frames,Frames,False,True,False,Tick,1000,Rate);
   end;
   function Step(Bytes,Pending: QWord; Idle,Healthy,Blocked: Boolean): Boolean;
@@ -350,6 +350,19 @@ begin
   finally C.Free; end;
   Reset;
   try
+    { A slower latest-frame encoder consumes37 of60 captures per second.
+      Successful paired sends still demonstrate room for bounded bitrate probes. }
+    for I:=1 to 11 do
+    begin
+      Inc(Tick,1000); Inc(Frames,60); Inc(Encoded,37);
+      Inc(T.SubmittedBytes,Rate div 8); Inc(T.CompletedBytes,Rate div 8);
+      C.ObserveStartupFlow(T,Frames,Encoded,False,True,False,Tick,1000,Rate);
+    end;
+    Check((Rate=8000000) and (C.Statistics.ProgressiveStartup.Increases=4),
+      'Encoder throughput below85% blocked otherwise healthy startup probes');
+  finally C.Free; end;
+  Reset;
+  try
     for I:=1 to 4 do Step(150000,150000,False,False,False);
     Check((Rate=2000000) and C.Statistics.ProgressiveStartup.Finished,
       'Slow mobile should remain at prudent initial rate');
@@ -362,10 +375,32 @@ begin
     Check(Step(250000,0,False,True,False) and (Rate=3000000),
       'First motion within startup failed to explore');
     for I:=1 to 5 do Step(0,0,True,True,False);
-    Check(C.Statistics.ProgressiveStartup.Finished,'Idle after motion failed to end startup');
+    Check(not C.Statistics.ProgressiveStartup.Finished,
+      'Five-second initial pause prematurely ended startup');
+    Check(Rate=3000000,'Idle alone increased startup bitrate');
+    Check(not Step(250000,0,False,True,False),
+      'Pause retained the old healthy streak');
+    Check(Step(250000,0,False,True,False) and (Rate=4500000),
+      'Motion after a brief pause cannot resume bounded exploration');
+    while Tick<31000 do Step(0,0,True,True,False);
+    Check(C.Statistics.ProgressiveStartup.Finished,
+      'A pause extended the original 30-second startup deadline');
     Inc(Tick,90000);
     for I:=1 to 5 do Step(1000000,0,False,True,False);
-    Check(Rate=3000000,'90-second pause rearmed initial growth');
+    Check(Rate=4500000,'90-second pause rearmed initial growth');
+  finally C.Free; end;
+  Reset;
+  try
+    { Replay the physical Book H.264 startup: incidental movement at3s,
+      five seconds idle, then the actual sustained dragging. }
+    for I:=1 to 2 do Step(0,0,True,True,False);
+    Step(250000,0,False,True,False);
+    for I:=1 to 5 do Step(0,0,True,True,False);
+    Check((Rate=2000000) and not C.Statistics.ProgressiveStartup.Finished,
+      'Physical initial pause consumed the only startup opportunity');
+    for I:=1 to 11 do Step(Rate div 8,0,False,True,False);
+    Check((Rate=8000000) and (C.Statistics.ProgressiveStartup.Increases=4),
+      'Sustained motion after initial pause failed to explore clean LAN');
   finally C.Free; end;
   Reset;
   try
@@ -393,7 +428,7 @@ begin
     Changed:=C.ObserveSessionAt(vclSevere,0,False,Tick+6000,1000,P,False,Rate);
     Check(Changed and (Rate=2250000) and C.Statistics.ProgressiveStartup.Finished,
       'Ordinary controller reduction failed to end startup');
-    for I:=1 to 6 do Changed:=C.ObserveAt(vclClear,0,True,Tick+40000+I*5000,Rate,False,0,True);
+    Changed:=C.ObserveAt(vclClear,0,True,Tick+40000,Rate,False,0,True);
     Check(Changed and (Rate=3050000) and (C.Statistics.StaticBoostBase=2250000),
       'Ending startup broke bounded static recovery');
   finally C.Free; end;
@@ -404,6 +439,30 @@ begin
   try Check(C.Statistics.CurrentBitrateBitsPerSecond=1250000,'Balanced initial target invalid');
   finally C.Free; end;
   WriteLn('Progressive startup: fast LAN, slow link, rollback, idle, expiry, resets and ordinary recovery: OK');
+end;
+
+procedure CheckSessionInitialTarget;
+var C:TVideoBitrateAdaptationController;R:Cardinal;
+begin
+  C:=TVideoBitrateAdaptationController.Create(8000000,2000000,20000,True,VIDEO_INITIAL_TARGET_BITRATE);
+  try
+    Check(C.Statistics.CurrentBitrateBitsPerSecond=6000000,'Quality session did not start at 6 Mbps');
+    Check((C.Statistics.MinimumBitrateBitsPerSecond=2000000) and
+      (C.Statistics.MaximumBitrateBitsPerSecond=8000000),'New initial target changed adaptive limits');
+    Check(C.ObserveAt(vclSevere,30,False,10000,R,False,1900000) and (R=2000000),
+      '6 Mbps startup could not converge to the existing floor on a slow link');
+    Check(C.SetProfileLimits(5000000,1250000)=2000000,'Changing profile forced a bandwidth jump');
+  finally C.Free;end;
+  C:=TVideoBitrateAdaptationController.Create(5000000,1250000,20000,True,VIDEO_INITIAL_TARGET_BITRATE);
+  try Check(C.Statistics.CurrentBitrateBitsPerSecond=5000000,'Initial target exceeded Balanced ceiling');
+  finally C.Free;end;
+  C:=TVideoBitrateAdaptationController.Create(2000000,500000,20000,True,VIDEO_INITIAL_TARGET_BITRATE);
+  try Check(C.Statistics.CurrentBitrateBitsPerSecond=2000000,'Initial target exceeded Data saver ceiling');
+  finally C.Free;end;
+  C:=TVideoBitrateAdaptationController.Create(8000000,2000000,20000,True,500000);
+  try Check(C.Statistics.CurrentBitrateBitsPerSecond=2000000,'Explicit initial target bypassed profile floor');
+  finally C.Free;end;
+  WriteLn('Session initial 6 Mbps: profile caps and existing congestion recovery: OK');
 end;
 
 procedure CheckQueuePacingIntegration;
@@ -832,7 +891,7 @@ begin
   Tick:=1000;
   try
     Check(C.ObserveAt(vclSevere,0,False,Tick,Rate,False,2000000),'Set reduced motion target');
-    for I:=1 to 6 do Changed:=Step(vclClear,True,True);
+    Changed:=Step(vclClear,True,True);
     Check(Changed and (Rate=2800000),'First static boost was lost');
     Check(C.Statistics.StaticBoostBase=2000000,'Static boost base not retained');
     Check(not C.ObserveAt(vclSevere,0,False,Tick+1,Rate,False,0,False),
@@ -841,17 +900,15 @@ begin
     Check(Step(vclSevere,False,False) and (Rate=2000000),'Rejected boost did not return directly to base');
     Check((C.Statistics.StaticRollbacks=1) and (C.Statistics.StaticBitrateCeiling=2000000),
       'Rejected static boost not remembered');
-    for I:=1 to 6 do Changed:=Step(vclClear,True,True);
+    Changed:=Step(vclClear,True,True);
     Check(not Changed and (Rate=2000000),'Second idle period repeated the failed boost');
     Check(C.Statistics.SameRateRefinements=1,'Same-rate refinement not offered');
     Check((C.Statistics.Recoveries=1) and (C.Statistics.Reductions=2),
       'Same-rate refinement counted as a bitrate reconfiguration');
     for I:=1 to 20 do Changed:=Step(vclClear,False,False);
     Check(C.Statistics.SameRateRefinements=1,'Consumed idle opportunity repeated itself');
-    for I:=1 to 5 do Changed:=Step(vclClear,True,True);
-    Check(not Step(vclClear,True,True,1),'Drop on sixth sample permitted refinement');
+    Check(not Step(vclClear,True,True,1),'Drop during qualified idle permitted refinement');
     Check(C.Statistics.SameRateRefinements=1,'Drop failed to cancel static recovery');
-    for I:=1 to 5 do Changed:=Step(vclClear,True,True);
     Check(not Step(vclClear,False,True),'Motion inherited static clear observations');
     for I:=1 to 5 do Changed:=Step(vclClear,False,True);
     Check(Changed and (Rate=2800000),'Static ceiling permanently blocked healthy motion probing');
@@ -866,7 +923,7 @@ begin
   Tick:=1000;
   try
     Check(Step(vclSevere,False,False) and (Rate=6000000),'Set higher motion baseline');
-    for I:=1 to 6 do Changed:=Step(vclClear,True,True);
+    Changed:=Step(vclClear,True,True);
     Check(Rate=6800000,'Higher static boost failed');
     Check(Step(vclSevere,False,False) and (Rate=5100000),
       'Static rollback raised a stronger ordinary reduction');
@@ -883,6 +940,7 @@ begin
 end;
 
 begin
+  CheckSessionInitialTarget;
   CheckAdmissionLinkModel;
   CheckProgressiveStartup;
   CheckReceiverAwareStartup;

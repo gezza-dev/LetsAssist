@@ -12,6 +12,7 @@
 #include <CoreVideo/CoreVideo.h>
 #include <libavutil/buffer.h>
 #include <math.h>
+#include <pthread.h>
 /* libyuv exposes these standard C functions; BGRA is ARGB in byte order. */
 int ARGBToNV12(const uint8_t *,int,uint8_t *,int,uint8_t *,int,int,int);
 #include "letsassist_vt_encoder.h"
@@ -24,6 +25,8 @@ typedef struct {
     uint64_t inputs,packets_received;int64_t next_statistics;
     int repeats,have_origin;int64_t origin,clock_origin_us,last_pts,next_repeat;
     int64_t first_send_us;unsigned packets;
+    pthread_t owner;
+    int64_t last_submit_finished_us, last_idle_completed_pts;
 } MacEncoder;
 
 static int fail(MacEncoder *e,int r,const char *op) { char msg[128];av_strerror(r,msg,sizeof(msg));snprintf(e->error,sizeof(e->error),"%s: %s",op,msg);return -1; }
@@ -95,6 +98,7 @@ static int open_encoder(uint32_t codec,uint32_t w,uint32_t h,uint32_t fn,uint32_
     *out=NULL;
     if(codec>1 || !w || !h || (w&1) || (h&1) || w>8192 || h>8192 || (uint64_t)w*h>33554432 || !fn || !fd || !rate) {snprintf(error,cap,"Invalid encoder configuration");return -1;}
     MacEncoder *e=calloc(1,sizeof(*e));if(!e){snprintf(error,cap,"Encoder allocation failed");return -1;}
+    e->owner=pthread_self();e->last_idle_completed_pts=AV_NOPTS_VALUE;
     const AVCodec *c=avcodec_find_encoder_by_name(codec?"hevc_videotoolbox":"h264_videotoolbox");
     if(!c){snprintf(error,cap,"VideoToolbox encoder is unavailable");free(e);return -1;}
     e->codec=avcodec_alloc_context3(c);e->frame=av_frame_alloc();e->packet=av_packet_alloc();
@@ -162,6 +166,7 @@ static int submit_prepared(MacEncoder *e,int64_t pts,uint32_t key,int64_t starte
     if(r==AVERROR(EAGAIN))return 1;if(r<0)return fail(e,r,"Encode frame");e->frames++;
     e->inputs++;
     e->last_pts=e->frame->pts;e->repeats=0;e->next_repeat=av_gettime_relative()+33334;
+    e->last_submit_finished_us=av_gettime_relative();
     return 0;
 }
 int la_ffmpeg_open_cvpixelbuffer(uint32_t codec,void *buffer,uint32_t w,uint32_t h,
@@ -233,6 +238,7 @@ int la_ffmpeg_receive(void *p,const uint8_t **data,uint32_t *bytes,int64_t *pts,
         if(r>=0)r=avcodec_send_frame(e->codec,e->frame);
         if(r>=0) {
             e->last_pts=e->frame->pts;e->repeats++;e->frames++;
+            e->last_submit_finished_us=av_gettime_relative();
             e->next_repeat=av_gettime_relative()+33334;
             r=avcodec_receive_packet(e->codec,e->packet);
         }
@@ -344,4 +350,35 @@ int la_ffmpeg_receive_ready(void *handle, const uint8_t **data, uint32_t *bytes,
     MacEncoder *e = handle; e->ready_only = 1;
     int result = la_ffmpeg_receive(handle, data, bytes, pts, key);
     e->ready_only = 0; return result;
+}
+
+/* Diagnostic-only owner-thread snapshot. Existing statistics ABI is unchanged. */
+int la_ffmpeg_native_timing(void *handle, LAVTEncoderTiming *out, uint32_t size) {
+    MacEncoder *e = handle;
+    if (!e || !out || size != sizeof(*out)) return -1;
+    return av_letsassist_vt_timing(e->codec, out, size);
+}
+
+/* Called only by the existing owner-thread output pump, after draining ready
+ * packets. A new accepted input rearms it; continuous input never waits here.
+ * The 68ms quiet interval is independent of rate/FPS/adaptive policy. */
+int la_ffmpeg_complete_idle(void *handle) {
+    MacEncoder *e=handle;
+    if(!e || !pthread_equal(e->owner,pthread_self()))return -1;
+    if(!e->opened || e->codec->codec_id!=AV_CODEC_ID_HEVC || !e->frames ||
+       e->last_idle_completed_pts==e->last_pts ||
+       av_gettime_relative()-e->last_submit_finished_us<68000)return 0;
+    fenv_t saved;feholdexcept(&saved);
+    int r=av_letsassist_vt_complete_pending(e->codec,e->last_pts);
+    fesetenv(&saved);
+    if(r<0)return fail(e,r,"Complete live HEVC output");
+    /* Even naturally completed output must not cause repeated completion
+     * calls for the same PTS. Ready packets are subsequently drained normally. */
+    e->last_idle_completed_pts=e->last_pts;
+    return r;
+}
+int la_ffmpeg_live_output(void *handle, LAVTLiveOutputStatistics *out, uint32_t size) {
+    MacEncoder *e=handle;
+    if(!e || !out || size!=sizeof(*out))return -1;
+    return av_letsassist_vt_live_output(e->codec,out,size);
 }

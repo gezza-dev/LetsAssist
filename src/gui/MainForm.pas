@@ -1856,6 +1856,8 @@ begin
     FillChar(FVideoReceiverCongestionReasonCounts,
       SizeOf(FVideoReceiverCongestionReasonCounts), 0);
     FVideoAdaptation.LastSenderCongestionLevel := vclClear;
+    FVideoAdaptation.LastSenderBitrateCongestionLevel := vclClear;
+    FVideoAdaptation.EncoderPacingState := Default(TSenderEncoderPacingState);
     FVideoAdaptation.LastPressureFramesEncoded := 0;
     FVideoAdaptation.BitratePressureState := Default(TSenderBitratePressureState);
     FVideoAdaptation.StaticRecoveryState := Default(TStaticVideoRecoveryState);
@@ -1966,7 +1968,8 @@ begin
     FVideoEncoder := FVideoLatestFrameEncoder;
     FVideoBitrateController := TVideoBitrateAdaptationController.Create(
       Profile.TargetBitrateBitsPerSecond,
-      Max(300000, Profile.TargetBitrateBitsPerSecond div 4), 20000, True);
+      Max(300000, Profile.TargetBitrateBitsPerSecond div 4), 20000, True,
+      VIDEO_INITIAL_TARGET_BITRATE);
     InitialBitrate := FVideoBitrateController.Statistics.CurrentBitrateBitsPerSecond;
     FVideoResolutionController := TVideoResolutionAdaptationController.Create(
       Profile.MaxWidth, Profile.MaxHeight,
@@ -2227,6 +2230,8 @@ begin
   FillChar(FVideoReceiverCongestionReasonCounts,
     SizeOf(FVideoReceiverCongestionReasonCounts), 0);
   FVideoAdaptation.LastSenderCongestionLevel := vclClear;
+  FVideoAdaptation.LastSenderBitrateCongestionLevel := vclClear;
+  FVideoAdaptation.EncoderPacingState := Default(TSenderEncoderPacingState);
   FVideoAdaptation.LastPressureFramesEncoded := 0;
   FVideoAdaptation.BitratePressureState := Default(TSenderBitratePressureState);
   FVideoAdaptation.StaticRecoveryState := Default(TStaticVideoRecoveryState);
@@ -2603,18 +2608,7 @@ begin
   if (Level <> FVideoAdaptation.LastReceiverCongestionLevel) or
     (Reason <> FVideoLastReceiverCongestionReason) then
   begin
-    Log(llInfo, Format('Receiver pressure %s (%s): display queue %d ms, ' +
-      'decoded/displayed %d.%d/%d.%d FPS, frames lost %d, CPU %d.%d%%',
-      [VideoCongestionLevelName(Level),
-      VideoReceiverCongestionReasonName(Reason),
-      AFeedback.DisplayQueueMilliseconds,
-      AFeedback.DecodedFramesPerSecondTenths div 10,
-      AFeedback.DecodedFramesPerSecondTenths mod 10,
-      AFeedback.DisplayedFramesPerSecondTenths div 10,
-      AFeedback.DisplayedFramesPerSecondTenths mod 10,
-      AFeedback.StaleFramesReplacedSinceLastReport,
-      AFeedback.CpuPercentTenths div 10,
-      AFeedback.CpuPercentTenths mod 10]));
+    Log(llInfo, VideoReceiverPressureDiagnosticText(Level, Reason, AFeedback));
     FVideoLastReceiverCongestionReason := Reason;
   end;
   FVideoAdaptation.LastReceiverCongestionLevel := Level;

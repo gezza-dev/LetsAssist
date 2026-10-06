@@ -30,6 +30,9 @@ type
     CumulativeGpuSurfaceFramesQueued: QWord;
     CumulativeGpuSurfaceFramesReplaced: QWord;
     LastEncoderCallMilliseconds: QWord;
+    { Sum of completed EncodeFrame call durations in this generation. Output
+      pumping/idle waits are not charged to the moving-frame service cost. }
+    EncoderCallMilliseconds: QWord;
     MaximumEncoderCallMilliseconds: QWord;
     LastQueueAgeMilliseconds: QWord;
     MaximumQueueAgeMilliseconds: QWord;
@@ -38,6 +41,8 @@ type
     EncoderCallInProgress: Boolean;
     OutputPumpCalls: QWord;
     CumulativeNativeDroppedFrames: QWord;
+    InputCompletionKnown: Boolean;
+    LastCompletedInputTimestamp: QWord;
     LastError: string;
   end;
 
@@ -56,7 +61,7 @@ type
     blocks. At most one not-yet-submitted frame is retained; a newer desktop
     image replaces stale work that has not reached the encoder yet. }
   TLatestFrameVideoEncoder = class(TInterfacedObject, IVideoEncoder,
-    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl, IVideoEncoderRecoveryState, IVideoEncoderReplacement)
+    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl, IVideoEncoderRecoveryState, IVideoEncoderReplacement, IVideoEncoderInputCompletion)
   private
     FConfiguration: TVideoEncoderConfiguration;
     FGeneration: QWord;
@@ -108,6 +113,7 @@ type
     function NeedsReconfiguration: Boolean;
     function QueryAppliedBitrate(out BitsPerSecond: Cardinal): Boolean;
     function SetTargetBitrate(ABitsPerSecond: Cardinal): Boolean;
+    function QueryCompletedInput(out TimestampMilliseconds: QWord): Boolean;
     function Statistics: TLatestFrameVideoEncoderStatistics;
   end;
 
@@ -459,6 +465,15 @@ begin
     Control.RequestKeyFrame;
 end;
 
+function TLatestFrameVideoEncoder.QueryCompletedInput(out TimestampMilliseconds: QWord): Boolean;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FStatistics.InputCompletionKnown;
+    TimestampMilliseconds := FStatistics.LastCompletedInputTimestamp;
+  finally LeaveCriticalSection(FLock); end;
+end;
+
 function TLatestFrameVideoEncoder.Statistics:
   TLatestFrameVideoEncoderStatistics;
 begin
@@ -516,6 +531,19 @@ var
   NotifyActive: Boolean;
   DropStatistics: IVideoEncoderDropStatistics;
   LastDropped, Dropped: QWord;
+  InputCompletion: IVideoEncoderInputCompletion;
+  procedure CaptureInputCompletion;
+  var Timestamp: QWord; Known: Boolean;
+  begin
+    if not Assigned(InputCompletion) then Exit;
+    Known := InputCompletion.QueryCompletedInput(Timestamp);
+    EnterCriticalSection(FLock);
+    try
+      FStatistics.InputCompletionKnown := Known;
+      FStatistics.LastCompletedInputTimestamp := Timestamp;
+    finally LeaveCriticalSection(FLock); end;
+  end;
+
   procedure CaptureDropStatistics;
   begin
     if not Assigned(DropStatistics) then Exit;
@@ -532,6 +560,7 @@ begin
   Supports(FEncoder, IVideoEncoderOutputNotification, Notification);
   LastDropped := 0;
   Supports(FEncoder, IVideoEncoderDropStatistics, DropStatistics);
+  Supports(FEncoder, IVideoEncoderInputCompletion, InputCompletion);
   Frame := Default(TCaptureFrame);
 
   WaitMilliseconds := 100; { Existing generic output-pump fallback. }
@@ -609,6 +638,8 @@ begin
             Inc(FCumulativeFramesEncoded);
             FStatistics.LastEncoderCallMilliseconds :=
               GetTickCount64 - WorkStarted;
+            Inc(FStatistics.EncoderCallMilliseconds,
+              FStatistics.LastEncoderCallMilliseconds);
             FStatistics.LastEncoderCompletionTick := GetTickCount64;
             FStatistics.EncoderCallInProgress := False;
             if FStatistics.LastEncoderCallMilliseconds >
@@ -644,6 +675,7 @@ begin
           if OutputPending then WaitMilliseconds := 10;
         end;
         CaptureDropStatistics;
+        CaptureInputCompletion;
       until False;
     except
       on E: Exception do

@@ -37,15 +37,22 @@ type
     FlowTransportSnapshot: TVideoTransportSendStatistics;
     FlowTransportSnapshotValid: Boolean;
     LastSenderCongestionLevel: TVideoCongestionLevel;
+    LastSenderBitrateCongestionLevel: TVideoCongestionLevel;
+    EncoderPacingState: TSenderEncoderPacingState;
     LastReceiverCongestionLevel: TVideoCongestionLevel;
     LastPressureFramesEncoded: QWord;
     BitratePressureState: TSenderBitratePressureState;
     StaticRecoveryState: TStaticVideoRecoveryState;
+    InitialRefinementState: TInitialVideoRefinementState;
     RemoteVideoFeedbackReceivedTick: QWord;
     RemoteVideoFeedback: TVideoReceiverFeedback;
     RemoteVideoFeedbackAvailable: Boolean;
     LastCaptureActivity: TCaptureActivityStatistics;
  end;
+{ Original Windows receiver-pressure diagnostic, also used by native senders. }
+function VideoReceiverPressureDiagnosticText(ALevel: TVideoCongestionLevel;
+  AReason: TVideoReceiverCongestionReason;
+  const AFeedback: TVideoReceiverFeedback): string;
 function ReceiverFeedbackCongestionLevel(const AFeedback:TVideoReceiverFeedback):TVideoCongestionLevel;
 function MaximumCongestionLevel(ALeft,ARight:TVideoCongestionLevel):TVideoCongestionLevel;
 procedure ApplyVideoSenderFeedback(var State:TVideoSenderAdaptationState;
@@ -58,6 +65,24 @@ procedure ObserveVideoSenderSample(var State:TVideoSenderAdaptationState;
 implementation
 uses LetsAssistTransportPressure, LetsAssistTransportQueueEstimate, LetsAssistVideoFramePreparation,
  LetsAssistVideoRecovery;
+function VideoReceiverPressureDiagnosticText(ALevel: TVideoCongestionLevel;
+  AReason: TVideoReceiverCongestionReason;
+  const AFeedback: TVideoReceiverFeedback): string;
+begin
+  Result := Format('Receiver pressure %s (%s): display queue %d ms, ' +
+    'decoded/displayed %d.%d/%d.%d FPS, frames lost %d, CPU %d.%d%%',
+    [VideoCongestionLevelName(ALevel),
+    VideoReceiverCongestionReasonName(AReason),
+    AFeedback.DisplayQueueMilliseconds,
+    AFeedback.DecodedFramesPerSecondTenths div 10,
+    AFeedback.DecodedFramesPerSecondTenths mod 10,
+    AFeedback.DisplayedFramesPerSecondTenths div 10,
+    AFeedback.DisplayedFramesPerSecondTenths mod 10,
+    AFeedback.StaleFramesReplacedSinceLastReport,
+    AFeedback.CpuPercentTenths div 10,
+    AFeedback.CpuPercentTenths mod 10]);
+end;
+
 function ReceiverFeedbackCongestionLevel(
   const AFeedback: TVideoReceiverFeedback): TVideoCongestionLevel;
 begin
@@ -87,8 +112,7 @@ begin
  State.LastReceiverCongestionLevel:=ReceiverFeedbackCongestionLevel(Feedback);
  if Assigned(Parts.Rate) then Parts.Rate.NoteStartupReceiverFeedback(NowTick,
   ReceivedTick,State.LastReceiverCongestionLevel=vclClear);
- Parts.Changes.SetExternalCongestionLevel(MaximumCongestionLevel(
-  State.LastReceiverCongestionLevel,State.LastSenderCongestionLevel));
+ Parts.Changes.SetExternalCongestionLevel(State.LastReceiverCongestionLevel);
 end;
 procedure ObserveVideoSenderFlow(var State:TVideoSenderAdaptationState;
  const Parts:TVideoSenderParts;NowTick,StartTick:QWord;Log:TVideoAdaptationLog);
@@ -106,6 +130,7 @@ var
   TransportStatistics: TVideoTransportSendStatistics;
   VideoStatistics: TCaptureWorkerStatistics;
   RateStatisticsValid: Boolean;
+  InitialActivity: TVideoSenderActivity;
 begin
  VideoStatistics:=Parts.Worker.Statistics;
     EncodingStatistics := Parts.Pipeline.Statistics;
@@ -119,8 +144,7 @@ begin
     FlowRateSnapshot := Default(TVideoRateSnapshot);
     FlowRateSnapshot.TimestampMilliseconds := NowTick;
     FlowRateSnapshot.InputFrames := VideoStatistics.FramesCaptured;
-    FlowRateSnapshot.OutputFrames :=
-      LatestEncoderStatistics.CumulativeFramesEncoded;
+    FlowRateSnapshot.OutputFrames := EncodingStatistics.PicturesProduced;
     FlowRateSnapshot.PayloadBytes := EncodingStatistics.BytesProduced;
     FlowSubmittedBytes := 0;
     FlowCompletedBytes := 0;
@@ -173,6 +197,34 @@ begin
       [BoolToStr(BackpressureStatistics.StartupAdmissionActive, True),
       BackpressureStatistics.StartupAdmissionBudget,
       BackpressureStatistics.StartupAdmissionDrops]));
+    { Refine the first static desktop too: waiting for real movement otherwise
+      leaves its first low-rate image on screen indefinitely. Use the same
+      bounded three-image mechanism, without fabricating bandwidth evidence. }
+    InitialActivity := BuildVideoSenderActivity(NowTick, VideoStatistics,
+      ChangeStatistics, EncodingStatistics, TransportStatistics.PendingBytes);
+    if ObserveInitialVideoRefinement(State.InitialRefinementState, NowTick,
+      EncodingStatistics.PicturesProduced, State.RemoteVideoFeedbackReceivedTick,
+      InitialActivity.Idle,
+      Parts.Pipeline.ReadyForStaticRefresh and
+        (TransportStatistics.PendingBytes = 0) and
+        (ChangeStatistics.CongestionLevel = vclClear) and
+        (ChangeStatistics.ExternalCongestionLevel = vclClear) and
+        (State.LastSenderBitrateCongestionLevel = vclClear) and
+        not ChangeStatistics.ReceiverStarvedPacingActive,
+      State.RemoteVideoFeedbackAvailable and
+        (ReceiverFeedbackCongestionLevel(State.RemoteVideoFeedback) = vclClear)) then
+    begin
+      Parts.Changes.RequestQualityRefresh;
+      Log(llInfo, 'Initial video quality refinement: one train, at most three '
+        + 'frames within five seconds at the existing bitrate; no motion required');
+    end;
+    if EncodingStatistics.InputCompletionKnown and
+      (ChangeStatistics.QualityRefreshRemaining > 0) then
+      Log(llInfo, Format('Initial refinement completion: submitted/completed/packet %d/%d/%d; accepted refresh inputs %d, remaining %d; drop completion is not a displayed picture',
+        [EncodingStatistics.LastFrameTimestampMilliseconds,
+         EncodingStatistics.LastCompletedInputTimestamp,
+         EncodingStatistics.LastPacketTimestampMilliseconds,
+         ChangeStatistics.QualityRefreshFrames, ChangeStatistics.QualityRefreshRemaining]));
     { React while the paired transport evidence is still fresh. Ordinary
       adaptation/recovery keeps its five-second cadence below. }
     if Assigned(Parts.Rate) and
@@ -180,10 +232,10 @@ begin
     begin
       AdaptationStatistics := Parts.Rate.Statistics;
       if Parts.Rate.ObserveStartupFlow(TransportStatistics,
-        VideoStatistics.FramesCaptured, LatestEncoderStatistics.CumulativeFramesEncoded,
+        VideoStatistics.FramesCaptured, EncodingStatistics.PicturesProduced,
         ChangeStatistics.IdlePacingActive,
         Parts.Rate.StartupReceiverReady(NowTick) and
-        (State.LastSenderCongestionLevel = vclClear) and
+        (State.LastSenderBitrateCongestionLevel = vclClear) and
         not ChangeStatistics.ReceiverStarvedPacingActive and
         ((ChangeStatistics.QueueEstimate.Kind <> tqeMeasured) or
         (ChangeStatistics.QueueEstimate.DelayMilliseconds <= 150)),
@@ -237,6 +289,8 @@ var
   RateStatistics: TVideoRateStatistics;
   SenderActivity: TVideoSenderActivity;
   ReceiverCongestionLevel: TVideoCongestionLevel;
+  ReceiverReason: TVideoReceiverCongestionReason;
+  FeedbackAge: QWord;
   SenderCongestionLevel: TVideoCongestionLevel;
   BitrateSenderCongestionLevel: TVideoCongestionLevel;
   AdaptationCongestionLevel: TVideoCongestionLevel;
@@ -246,6 +300,8 @@ var
   ResolutionStatistics: TVideoResolutionAdaptationStatistics;
   VideoStatistics: TCaptureWorkerStatistics;
   RateStatisticsValid: Boolean;
+  ReceiverFresh, ThroughputLimited: Boolean;
+  EncoderInterval: Cardinal;
 begin
  VideoStatistics:=Parts.Worker.Statistics;
       EncodingStatistics := Parts.Pipeline.Statistics;
@@ -291,16 +347,39 @@ begin
       if NativeEncoderDroppedSinceLastSample > 0 then
         Log(llInfo, Format('Video native encoder drops: interval=%d total=%d (distinct from latest-frame replacement)',
           [NativeEncoderDroppedSinceLastSample, State.LastNativeEncoderDropped]));
-      { Feed actual codec drops into the existing encoder pressure policy. }
-      Inc(EncoderFramesReplacedSinceLastSample, NativeEncoderDroppedSinceLastSample);
+      { Drops remain a local pacing signal; retain distinct telemetry counts. }
       ReceiverCongestionLevel := vclClear;
       if State.RemoteVideoFeedbackAvailable then
-        ReceiverCongestionLevel := ReceiverFeedbackCongestionLevel(
-          State.RemoteVideoFeedback);
+      begin
+        ReceiverCongestionLevel := VideoReceiverCongestionLevelWithReason(
+          State.RemoteVideoFeedback.DisplayQueueMilliseconds,
+          State.RemoteVideoFeedback.DecodedFramesPerSecondTenths,
+          State.RemoteVideoFeedback.DisplayedFramesPerSecondTenths,
+          State.RemoteVideoFeedback.StaleFramesReplacedSinceLastReport,
+          State.RemoteVideoFeedback.CpuPercentTenths, ReceiverReason);
+        Log(llInfo, VideoReceiverPressureDiagnosticText(ReceiverCongestionLevel,
+          ReceiverReason, State.RemoteVideoFeedback));
+      end;
       State.LastReceiverCongestionLevel := ReceiverCongestionLevel;
+      ReceiverFresh := State.RemoteVideoFeedbackAvailable and
+        (State.RemoteVideoFeedbackReceivedTick > 0) and
+        (NowTick >= State.RemoteVideoFeedbackReceivedTick) and
+        (NowTick-State.RemoteVideoFeedbackReceivedTick <= 3000);
+      RateSnapshot := Default(TVideoRateSnapshot);
+      RateSnapshot.TimestampMilliseconds := NowTick;
+      RateSnapshot.InputFrames := VideoStatistics.FramesCaptured;
+      RateSnapshot.OutputFrames := EncodingStatistics.PicturesProduced;
+      RateSnapshot.PayloadBytes := EncodingStatistics.BytesProduced;
+      RateStatistics := Default(TVideoRateStatistics);
+      RateStatisticsValid := State.RateSnapshotValid and
+        CalculateVideoRateStatistics(State.RateSnapshot, RateSnapshot, RateStatistics);
+      ThroughputLimited := RateStatisticsValid and
+        (RateStatistics.InputFramesPerSecondTenths > 0) and
+        (QWord(RateStatistics.OutputFramesPerSecondTenths)*100 <
+        QWord(RateStatistics.InputFramesPerSecondTenths)*85);
       SenderCongestionLevel := LocalSenderCongestionLevel(
         LatestEncoderStatistics, State.LastPressureFramesEncoded, NowTick,
-        EncoderFramesReplacedSinceLastSample,
+        EncoderFramesReplacedSinceLastSample + NativeEncoderDroppedSinceLastSample,
         ProcessResourceStatistics.CpuPercentTenths);
       BitrateSenderCongestionLevel := ObserveSenderBitratePressure(
         State.BitratePressureState, LatestEncoderStatistics,
@@ -324,9 +403,25 @@ begin
         EncodingStatistics.LastFrameTimestampMilliseconds,
         EncodingStatistics.LastPacketTimestampMilliseconds]));
       State.LastPressureFramesEncoded := LatestEncoderStatistics.CumulativeFramesEncoded;
-      { Sender pressure is a local measurement tied to this sample, so it is
-        carried forward for the faster receiver-report path to combine with. }
+      { Local pacing is independent of the receiver and of bitrate pressure. }
       State.LastSenderCongestionLevel := SenderCongestionLevel;
+      State.LastSenderBitrateCongestionLevel := BitrateSenderCongestionLevel;
+      EncoderInterval := ObserveSenderEncoderPacing(State.EncoderPacingState,
+        LatestEncoderStatistics, NowTick, EncoderFramesReplacedSinceLastSample,
+        NativeEncoderDroppedSinceLastSample, ProcessResourceStatistics.CpuPercentTenths,
+        ThroughputLimited, ChangeStatistics.ActiveFrameIntervalMilliseconds,
+        EncodingStatistics.PicturesProduced, True, not SenderActivity.Idle);
+      Parts.Changes.SetEncoderFrameIntervalMilliseconds(EncoderInterval);
+      Log(llInfo, Format('Video local encoder pacing: mean service %d ms, floor %d ms (+15%%), replacements/native drops %d/%d, throughput limited %s; receiver pacing independent',
+        [State.EncoderPacingState.AverageCallMilliseconds, EncoderInterval,
+         EncoderFramesReplacedSinceLastSample, NativeEncoderDroppedSinceLastSample,
+         BoolToStr(ThroughputLimited,True)]));
+      Log(llInfo, Format('Video output capacity: emitted pictures %d, window pictures %d, '
+        + 'learned interval %d ms, completed calls %d; actual output drives FPS and startup',
+        [EncodingStatistics.PicturesProduced,
+         State.EncoderPacingState.OutputPicturesSinceLastSample,
+         State.EncoderPacingState.OutputIntervalMilliseconds,
+         LatestEncoderStatistics.CumulativeFramesEncoded]));
       { Feed the bitrate controller with transport and sender pressure. The
         receiver queue remains a pacing signal: it must not trigger a
         synchronous encoder reconfiguration while the sender is already
@@ -348,35 +443,15 @@ begin
         ChangeStatistics.TransportPressure.NoProgressMilliseconds]));
       AdaptationCongestionLevel := VideoBitrateCongestionLevel(
         BitrateNetworkCongestionLevel, BitrateSenderCongestionLevel);
-      Parts.Changes.SetExternalCongestionLevel(MaximumCongestionLevel(
-        ReceiverCongestionLevel, SenderCongestionLevel));
+      Parts.Changes.SetExternalCongestionLevel(ReceiverCongestionLevel);
       ChangeStatistics := Parts.Changes.Statistics;
       if ChangeStatistics.IdlePacingActive then
         PacingState := 'idle'
       else
         PacingState := 'active';
-      { Calculate the current sender rate before applying a new adaptive
-        target. The previous implementation decided recovery first and only
-        then sampled the rate, allowing an encoder that had just slowed down
-        to increase its bitrate again. }
-      RateSnapshot := Default(TVideoRateSnapshot);
-      RateSnapshot.TimestampMilliseconds := NowTick;
-      RateSnapshot.InputFrames := VideoStatistics.FramesCaptured;
-      RateSnapshot.OutputFrames :=
-        LatestEncoderStatistics.CumulativeFramesEncoded;
-      RateSnapshot.PayloadBytes := EncodingStatistics.BytesProduced;
-      RateStatisticsValid := State.RateSnapshotValid and
-        CalculateVideoRateStatistics(State.RateSnapshot, RateSnapshot,
-        RateStatistics);
-      if RateStatisticsValid and
-        (RateStatistics.InputFramesPerSecondTenths > 0) and
-        (RateStatistics.OutputFramesPerSecondTenths * 100 >=
-        RateStatistics.InputFramesPerSecondTenths * 85) and
-        (BackpressureDroppedSinceLastSample = 0) and
-        (EncoderFramesReplacedSinceLastSample = 0) and
-        (ChangeStatistics.CongestionLevel = vclClear) and
-        (ReceiverCongestionLevel = vclClear) and
-        (SenderCongestionLevel = vclClear) then
+      if SenderBitrateRecoveryHealthy(RateStatisticsValid, RateStatistics,
+        BitrateSenderCongestionLevel, BitrateNetworkCongestionLevel,
+        ReceiverCongestionLevel, ReceiverFresh, BackpressureDroppedSinceLastSample) then
       begin
         if State.HealthySamples < 6 then
           Inc(State.HealthySamples);
@@ -384,13 +459,14 @@ begin
       else
         State.HealthySamples := 0;
       AllowStaticRecovery := ObserveStaticVideoRecovery(State.StaticRecoveryState,
-        NowTick, LatestEncoderStatistics.CumulativeFramesEncoded,
+        NowTick, EncodingStatistics.PicturesProduced,
         ChangeStatistics.LastChangedTick, SenderActivity.Idle,
         (SenderCongestionLevel = vclClear) and (ReceiverCongestionLevel = vclClear) and
         (ChangeStatistics.CongestionLevel = vclClear) and
         (ChangeStatistics.ExternalCongestionLevel = vclClear) and
         (BackpressureDroppedSinceLastSample = 0) and
         (EncoderFramesReplacedSinceLastSample = 0) and
+        (NativeEncoderDroppedSinceLastSample = 0) and
         (Parts.Session.PendingVideoBytes = 0) and State.RemoteVideoFeedbackAvailable and
         (State.RemoteVideoFeedbackReceivedTick > 0) and
         (NowTick >= State.RemoteVideoFeedbackReceivedTick) and
@@ -400,10 +476,22 @@ begin
       AllowBitrateRecovery := ((State.HealthySamples >= 1) and not SenderActivity.Idle)
         or AllowStaticRecovery;
       Log(llInfo, Format('Video static refinement: armed %s, idle samples %d, '
-        + 'eligible %s, refresh frames %d, remaining %d',
+        + 'eligible %s, refresh frames %d, remaining %d; one step after two healthy idle samples',
         [BoolToStr(State.StaticRecoveryState.Armed, True),
         State.StaticRecoveryState.IdleSamples, BoolToStr(AllowStaticRecovery, True),
         ChangeStatistics.QualityRefreshFrames, ChangeStatistics.QualityRefreshRemaining]));
+      FeedbackAge := 0;
+      if State.RemoteVideoFeedbackAvailable and
+        (NowTick >= State.RemoteVideoFeedbackReceivedTick) then
+        FeedbackAge := NowTick-State.RemoteVideoFeedbackReceivedTick;
+      Log(llInfo, Format('Video quality eligibility: feedback available %s, age %d ms, '
+        + 'last desktop change tick %d, observation tick %d, pending delivery %s, '
+        + 'submitted/packet timestamp %d/%d, healthy motion samples %d',
+        [BoolToStr(State.RemoteVideoFeedbackAvailable,True), FeedbackAge,
+        ChangeStatistics.LastChangedTick,
+        NowTick, BoolToStr(ChangeStatistics.DeliveryPending,True),
+        EncodingStatistics.LastFrameTimestampMilliseconds,
+        EncodingStatistics.LastPacketTimestampMilliseconds, State.HealthySamples]));
       Log(llInfo, FramePreparationStatisticsText(EncodingStatistics.Preparation));
       Log(llInfo, Format('Video latency: capture-to-output %d ms (max %d), ' +
         'capture call %d ms (max %d, backend %s, %d changes), ' +

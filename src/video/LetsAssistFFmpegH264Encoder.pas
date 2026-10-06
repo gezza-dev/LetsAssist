@@ -17,7 +17,7 @@ type
   TFFmpegH264Encoder = class(TInterfacedObject, IVideoEncoder,
     IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl, IVideoEncoderOutputPump,
     IVideoEncoderRecoveryState, IVideoEncoderDropStatistics
-    {$IFDEF DARWIN}, IVideoEncoderOutputNotification{$ENDIF})
+    {$IFDEF DARWIN}, IVideoEncoderOutputNotification, IVideoEncoderInputCompletion{$ENDIF})
   private
     type
       TNativeStatistics = record
@@ -28,6 +28,17 @@ type
       TDiagnostics = function(Handle: Pointer; out Stats: TNativeStatistics;
         Size: Cardinal): LongInt; cdecl;
       {$IFDEF DARWIN}
+      TNativeTiming = record
+        Submissions, SubmitUs, SubmitMaxUs, Callbacks, CallbackUs, CallbackMaxUs: QWord;
+      end;
+      TTiming = function(Handle: Pointer; out Timing: TNativeTiming;
+        Size: Cardinal): LongInt; cdecl;
+      TLiveOutputStatistics = record
+        LowLatencyRequested, LowLatencyCreated: QWord;
+        IdleCompletions, IdleUs, IdleMaxUs, IdleErrors, IdleCompletedPictures: QWord;
+      end;
+      TLiveOutput = function(Handle: Pointer; out Stats: TLiveOutputStatistics;
+        Size: Cardinal): LongInt; cdecl;
       TOutputTrace = record
         Sequence, SubmittedUs, ReadyUs, ExtractedUs, ReceivedUs: QWord;
         Pts: Int64;
@@ -57,6 +68,9 @@ type
       TError = function(Handle: Pointer): PAnsiChar; cdecl;
   private
     {$IFDEF DARWIN}
+    FNativeTiming: TTiming;
+    FCompleteIdle: TDrain;
+    FLiveOutput: TLiveOutput;
     FReceiveReady: TReceive;
     FNotify: TNotify;
     FTrace: TTrace;
@@ -119,6 +133,7 @@ type
     function SetOutputNotification(Callback: TVideoOutputReady;
       Context: Pointer): Boolean;
     procedure PumpReadyOutput(const Sink: IEncodedVideoPacketSink);
+    function QueryCompletedInput(out TimestampMilliseconds: QWord): Boolean;
     {$ENDIF}
     function NativeDroppedFrames: QWord;
     procedure NativeState(out Requested, Accepted, Limit: Cardinal);
@@ -236,6 +251,9 @@ begin
       Pointer(FNotify) := Symbol('la_ffmpeg_output_notify');
       Pointer(FTrace) := Symbol('la_ffmpeg_output_trace');
       Pointer(FClock) := Symbol('la_ffmpeg_clock_us');
+      Pointer(FNativeTiming) := GetProcedureAddress(FLibrary, 'la_ffmpeg_native_timing');
+      Pointer(FCompleteIdle) := Symbol('la_ffmpeg_complete_idle');
+      Pointer(FLiveOutput) := Symbol('la_ffmpeg_live_output');
       {$ENDIF}
       Pointer(FRate) := Symbol('la_ffmpeg_bitrate');
       Pointer(FDrain) := Symbol('la_ffmpeg_drain');
@@ -547,12 +565,44 @@ begin
 end;
 
 function TFFmpegH264Encoder.PumpOutput(const Sink: IEncodedVideoPacketSink): Boolean;
+{$IFDEF DARWIN}var Completed: LongInt; Live: TLiveOutputStatistics;{$ENDIF}
 begin
-  if (FHandle <> nil) and not NeedsReconfiguration then ReceivePackets(Sink);
+  if (FHandle <> nil) and not NeedsReconfiguration then
+  begin
+    ReceivePackets(Sink);
+    {$IFDEF DARWIN}
+    Completed := FCompleteIdle(FHandle);
+    Check(Completed);
+    if Completed > 0 then
+    begin
+      ReceivePackets(Sink, True);
+      if (FLogger <> nil) and (FLiveOutput(FHandle, Live, SizeOf(Live)) = 0) then
+        try FLogger.Log(llInfo, Format('HEVC idle output completed: calls=%d pictures=%d average/max=%d/%d us errors=%d; live stream, no EOS',
+          [Live.IdleCompletions,Live.IdleCompletedPictures,
+           Live.IdleUs div Max(QWord(1),Live.IdleCompletions),Live.IdleMaxUs,Live.IdleErrors]));except end;
+    end;
+    {$ENDIF}
+  end;
+  {$IFDEF DARWIN}LogPerformance(False);{$ENDIF}
   Result := False;
 end;
 
 {$IFDEF DARWIN}
+function TFFmpegH264Encoder.QueryCompletedInput(out TimestampMilliseconds: QWord): Boolean;
+var Timing: TNativeTiming; Stats: TNativeStatistics;
+begin
+  TimestampMilliseconds := 0;
+  Result := (FHandle <> nil) and not FSoftware;
+  if not Result then Exit;
+  Check(FNativeTiming(FHandle, Timing, SizeOf(Timing)));
+  Check(FDiagnostics(FHandle, Stats, SizeOf(Stats)));
+  { Output has already been drained on this owner thread. A dropped/null
+    callback also completes input; it must not wait for an impossible packet. }
+  if (Timing.Submissions > 0) and (Timing.Callbacks >= Timing.Submissions) and
+    (Stats.Pending = 0) and (Stats.CallbackErrors = 0) then
+    TimestampMilliseconds := FInputStatistics.LastCaptureTimestamp;
+end;
+
 function TFFmpegH264Encoder.SetOutputNotification(Callback: TVideoOutputReady;
   Context: Pointer): Boolean;
 begin
@@ -564,6 +614,7 @@ end;
 procedure TFFmpegH264Encoder.PumpReadyOutput(const Sink: IEncodedVideoPacketSink);
 begin
   if (FHandle <> nil) and not NeedsReconfiguration then ReceivePackets(Sink, True);
+  LogPerformance(False);
 end;
 {$ENDIF}
 
@@ -633,6 +684,7 @@ end;
 
 procedure TFFmpegH264Encoder.LogPerformance(Final: Boolean);
 var S: TFFmpegInputStatistics; N, G, C: QWord;
+    {$IFDEF DARWIN}Native: TNativeStatistics; Timing: TNativeTiming; Live: TLiveOutputStatistics;{$ENDIF}
 begin
   if (FHandle=nil) or (FInputStatistics.Frames=0) then Exit;
   if not Final and (FLastPerformanceLog<>0) and
@@ -646,6 +698,23 @@ begin
         [BoolToStr(FDirectGpu,True),S.Frames,S.GpuFrames,S.CpuFrames,S.GpuFallbacks,S.ReadbackBytes,S.OpenUs,
          S.GpuSetupUs div G,S.GpuSubmitUs div G,S.GpuReadbackUs div G,S.CpuMaterializeUs div C,
          S.BridgePrepareUs div N,S.CodecSendUs div N,S.CodecReceiveUs div N,BoolToStr(Final,True),S.TimestampAdjustments,S.LastCaptureTimestamp,S.LastCodecTimestamp]));
+      {$IFDEF DARWIN}
+      if Assigned(FDiagnostics) and (FDiagnostics(FHandle, Native, SizeOf(Native)) = 0) then
+        FLogger.Log(llInfo, Format('VideoToolbox counters cumulative: callbacks=%d dropped=%d null=%d errors=%d pending=%d nodes allocated/freed=%d/%d requested/accepted/limit=%d/%d/%d rate failures=%d; final %s; pending includes completed output not yet extracted, not a capture-pool occupancy',
+          [Native.Callbacks,Native.Dropped,Native.NullSamples,Native.CallbackErrors,
+           Native.Pending,Native.NodesAllocated,Native.NodesFreed,Native.RequestedBps,
+           Native.AcceptedBps,Native.LimitBps,Native.RateFailures,BoolToStr(Final,True)]));
+      if Assigned(FNativeTiming) and (FNativeTiming(FHandle, Timing, SizeOf(Timing)) = 0) then
+        FLogger.Log(llInfo, Format('VideoToolbox timing cumulative: submissions=%d submit average/max=%d/%d us callbacks=%d submit-to-callback average/max=%d/%d us; final %s; callback latency includes native queuing, not pure hardware cost',
+          [Timing.Submissions,Timing.SubmitUs div Max(QWord(1),Timing.Submissions),
+           Timing.SubmitMaxUs,Timing.Callbacks,Timing.CallbackUs div Max(QWord(1),Timing.Callbacks),
+           Timing.CallbackMaxUs,BoolToStr(Final,True)]));
+      if Assigned(FLiveOutput) and (FLiveOutput(FHandle, Live, SizeOf(Live)) = 0) then
+        FLogger.Log(llInfo, Format('VideoToolbox live output: low-latency selection requested/created=%d/%d (creation acceptance, not measured latency); idle completions/pictures=%d/%d average/max=%d/%d us errors=%d; final %s',
+          [Live.LowLatencyRequested,Live.LowLatencyCreated,Live.IdleCompletions,
+           Live.IdleCompletedPictures,Live.IdleUs div Max(QWord(1),Live.IdleCompletions),
+           Live.IdleMaxUs,Live.IdleErrors,BoolToStr(Final,True)]));
+      {$ENDIF}
     except end;
 end;
 

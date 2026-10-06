@@ -20,19 +20,15 @@ type
     function Visible:Boolean;
   end;
 implementation
-uses Math;
+uses Math, Forms, CocoaCursor, GuiRemoteCursor;
 function NativeCursor(Shape:TRemoteCursorShape):NSCursor;
+var Handle:PtrUInt;
 begin
-  case Shape of
-    rcsIBeam:Result:=NSCursor.IBeamCursor;
-    rcsCross:Result:=NSCursor.crosshairCursor;
-    rcsSizeWE:Result:=NSCursor.resizeLeftRightCursor;
-    rcsSizeNS:Result:=NSCursor.resizeUpDownCursor;
-    rcsSizeAll:Result:=NSCursor.closedHandCursor;
-    rcsNo:Result:=NSCursor.operationNotAllowedCursor;
-    rcsHand:Result:=NSCursor.pointingHandCursor;
-    else Result:=NSCursor.arrowCursor;
-  end;
+  { The overlay and local pointer use the same shared shape->LCL mapping.
+    Cocoa supplies the diagonal native cursor too, including on Monterey. }
+  Handle:=Screen.Cursors[RemoteCursorToLCL(Shape)];
+  if Handle<>0 then Result:=TCocoaCursor(Handle).Cursor
+  else Result:=NSCursor.arrowCursor;
 end;
 procedure TMacCursorView.drawRect(R:NSRect);
 begin

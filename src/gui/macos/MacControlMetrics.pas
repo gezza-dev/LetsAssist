@@ -7,12 +7,28 @@ function DisplayMacIdentity(const Value:string):string;
 procedure ClearMacEditBackground(Edit:TEdit);
 procedure ApplyMacTextFocusStyle(Root:TComponent);
 implementation
-uses CocoaAll, CocoaUtils, Controls, Graphics, MacTextFocusStyle, LetsAssistTheme;
+uses CocoaAll, CocoaUtils, CocoaComboBox, Controls, Graphics, MacTextFocusStyle, LetsAssistTheme;
 type
-  TPlainComboCell=objcclass(NSComboBoxCell)
+  TPlainComboCell=objcclass(TCocoaComboBoxCell)
     EntryFrameView:NSView; { Non-owning: the LFM field owns the combo. }
+    PopupCursorView:NSView;
+    PopupCursorArea:NSTrackingArea;
+    PopupCursorTimer:NSTimer;
+    PopupTracking:Boolean;
+    function tableView_dataCellForTableColumn_row(Table:NSTableView;
+      Column:NSTableColumn;Row:NSInteger):NSCell;override;
+    procedure configurePopup(Table:NSTableView);message 'configurePopup:';
+    procedure popupCursorTick(Timer:NSTimer);message 'popupCursorTick:';
     procedure drawWithFrame_inView(R:NSRect;View:NSView);override;
+    function trackMouse_inRect_ofView_untilMouseUp(Event:NSEvent;R:NSRect;
+      View:NSView;UntilUp:ObjCBOOL):ObjCBOOL;override;
     procedure popupWindowUpdated(Note:NSNotification);message 'popupWindowUpdated:';
+    procedure popupWillOpen(Note:NSNotification);message 'popupWillOpen:';
+    procedure beginPopupTracking;message 'beginPopupTracking';
+    procedure popupDismissed(Note:NSNotification);message 'popupDismissed:';
+    procedure cursorUpdate(Event:NSEvent);message 'cursorUpdate:';
+    procedure mouseEntered(Event:NSEvent);message 'mouseEntered:';
+    procedure clearPopupCursor;message 'clearPopupCursor';
     procedure dealloc;override;
   end;
 function FindComboTable(View:NSView;Cell:NSComboBoxCell):NSTableView;
@@ -26,19 +42,102 @@ begin
     if Assigned(Result) then Exit;
   end;
 end;
+procedure TPlainComboCell.clearPopupCursor;
+begin
+  if Assigned(PopupCursorTimer) then begin
+    PopupCursorTimer.invalidate;PopupCursorTimer.release;PopupCursorTimer:=nil;
+  end;
+  if Assigned(PopupCursorView) then begin
+    PopupCursorView.removeTrackingArea(PopupCursorArea);
+    PopupCursorArea.release;PopupCursorArea:=nil;
+    PopupCursorView.release;PopupCursorView:=nil;
+  end;
+end;
+procedure TPlainComboCell.popupDismissed(Note:NSNotification);
+begin
+  PopupTracking:=False;clearPopupCursor;
+end;
+procedure TPlainComboCell.popupWillOpen(Note:NSNotification);
+begin
+  beginPopupTracking;
+end;
+procedure TPlainComboCell.beginPopupTracking;
+begin
+  if PopupTracking then Exit;
+  PopupTracking:=True;
+  PopupCursorTimer:=NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats(
+    0.02,Self,ObjCSelector('popupCursorTick:'),nil,True);
+  PopupCursorTimer.retain;
+  NSRunLoop.currentRunLoop.addTimer_forMode(PopupCursorTimer,NSEventTrackingRunLoopMode);
+  NSRunLoop.currentRunLoop.addTimer_forMode(PopupCursorTimer,NSRunLoopCommonModes);
+end;
+function TPlainComboCell.trackMouse_inRect_ofView_untilMouseUp(Event:NSEvent;
+  R:NSRect;View:NSView;UntilUp:ObjCBOOL):ObjCBOOL;
+begin
+  beginPopupTracking;
+  try
+    Result:=inherited trackMouse_inRect_ofView_untilMouseUp(Event,R,View,UntilUp);
+  finally
+    { Window updates can still occur between WillDismiss and orderOut.
+      Remove any tracking reinstalled during that final native update. }
+    PopupTracking:=False;clearPopupCursor;
+  end;
+end;
+procedure TPlainComboCell.cursorUpdate(Event:NSEvent);
+begin
+  { The popup is not necessarily a key window on Monterey. Keep its cursor
+    independent of the editable field, without changing the field editor's
+    own I-beam rectangles or using a process-wide cursor override. }
+  if Assigned(PopupCursorView) and Assigned(PopupCursorView.window) and
+    PopupCursorView.window.isVisible then
+    NSCursor.arrowCursor.set_;
+end;
+procedure TPlainComboCell.mouseEntered(Event:NSEvent);
+begin
+  cursorUpdate(Event);
+end;
+function TPlainComboCell.tableView_dataCellForTableColumn_row(Table:NSTableView;
+  Column:NSTableColumn;Row:NSInteger):NSCell;
+begin
+  { The public table delegate supplies the actual list on every supported
+    AppKit version, before its row is drawn. No private window/class lookup. }
+  configurePopup(Table);
+  Result:=inherited tableView_dataCellForTableColumn_row(Table,Column,Row);
+  { Preserve the approved list typography: the stock LCL item cell starts
+    with the system font and left alignment, unlike our centred combo. }
+  Result.setFont(font);Result.setAlignment(alignment);
+end;
+procedure TPlainComboCell.popupCursorTick(Timer:NSTimer);
+var R:NSRect;P:NSPoint;
+begin
+  { Monterey's combo tracking loop can retain the editor cursor without
+    delivering cursorUpdate. Scope the fallback to this visible list only. }
+  if not PopupTracking or not Assigned(PopupCursorView) or
+    not Assigned(PopupCursorView.window) or not PopupCursorView.window.isVisible then Exit;
+  R:=PopupCursorView.convertRect_toView(PopupCursorView.bounds,nil);
+  R:=PopupCursorView.window.convertRectToScreen(R);P:=NSEvent.mouseLocation;
+  if NSPointInRect(P,R) then NSCursor.arrowCursor.set_;
+end;
 procedure TPlainComboCell.popupWindowUpdated(Note:NSNotification);
-var Table:NSTableView;Scroll:NSScrollView;Insets:NSEdgeInsets;
-  Rows:NSInteger;Padding:Double;
+var Table:NSTableView;
+begin
+  if not PopupTracking or not Note.object_.isKindOfClass(NSWindow) then Exit;
+  if (NSWindow(Note.object_).styleMask and NSTitledWindowMask)<>0 then Exit;
+  Table:=FindComboTable(NSWindow(Note.object_).contentView,Self);
+  if Assigned(Table) then configurePopup(Table);
+end;
+procedure TPlainComboCell.configurePopup(Table:NSTableView);
+var Scroll:NSScrollView;Insets:NSEdgeInsets;Rows:NSInteger;Padding:Double;
   Popup:NSWindow;FieldRect,PopupRect:NSRect;
 begin
-  if not Note.object_.isKindOfClass(NSWindow) then Exit;
-  if NSWindow(Note.object_).styleMask<>NSBorderlessWindowMask then Exit;
-  Table:=FindComboTable(NSWindow(Note.object_).contentView,Self);
-  if not Assigned(Table) or (Table.numberOfRows=0) then Exit;
+  if not PopupTracking or not Assigned(Table.window) then Exit;
+  { The delegate identifies our list directly. Popup style masks vary
+    between AppKit releases; do not require a zero borderless mask here. }
+  if Assigned(EntryFrameView) and (Table.window=EntryFrameView.window) then Exit;
+  Popup:=Table.window;
   if Assigned(EntryFrameView) and Assigned(EntryFrameView.window) then begin
     { Match the visible LFM field, not the wider native combo hit area.
       Both rectangles are in Cocoa screen points, including on Retina. }
-    Popup:=NSWindow(Note.object_);
     FieldRect:=EntryFrameView.convertRect_toView(EntryFrameView.bounds,nil);
     FieldRect:=EntryFrameView.window.convertRectToScreen(FieldRect);
     PopupRect:=Popup.frame;
@@ -51,6 +150,17 @@ begin
   end;
   Scroll:=Table.enclosingScrollView;
   if not Assigned(Scroll) then Exit;
+  if PopupCursorView<>Scroll.contentView then begin
+    if Assigned(PopupCursorView) then begin
+      PopupCursorView.removeTrackingArea(PopupCursorArea);
+      PopupCursorArea.release;PopupCursorView.release;
+    end;
+    PopupCursorView:=Scroll.contentView;PopupCursorView.retain;
+    PopupCursorArea:=NSTrackingArea.alloc.initWithRect_options_owner_userInfo(
+      NSZeroRect,NSTrackingCursorUpdate or NSTrackingMouseEnteredAndExited or
+      NSTrackingActiveInActiveApp or NSTrackingInVisibleRect,Self,nil);
+    PopupCursorView.addTrackingArea(PopupCursorArea);
+  end;
   Rows:=Table.numberOfRows;
   if Rows>numberOfVisibleItems then Rows:=numberOfVisibleItems;
   if Rows<=0 then Exit;
@@ -70,6 +180,7 @@ end;
 procedure TPlainComboCell.dealloc;
 begin
   NSNotificationCenter.defaultCenter.removeObserver(Self);
+  clearPopupCursor;
   inherited dealloc;
 end;
 procedure RestoreNativeComboEditor(Combo:NSComboBox);
@@ -201,6 +312,10 @@ begin
       Combo.setCell(Cell);Cell.release;
       NSNotificationCenter.defaultCenter.addObserver_selector_name_object(Cell,
         ObjCSelector('popupWindowUpdated:'),NSWindowDidUpdateNotification,nil);
+      NSNotificationCenter.defaultCenter.addObserver_selector_name_object(Cell,
+        ObjCSelector('popupWillOpen:'),NSComboBoxWillPopUpNotification,Combo);
+      NSNotificationCenter.defaultCenter.addObserver_selector_name_object(Cell,
+        ObjCSelector('popupDismissed:'),NSComboBoxWillDismissNotification,Combo);
     end;
     TPlainComboCell(Combo.cell).EntryFrameView:=NSView(Field.Handle);
     { Use the same shared palette as the password dialog, not the system
