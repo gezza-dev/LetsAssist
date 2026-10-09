@@ -17,6 +17,18 @@ if (-not (Test-Path -LiteralPath $fpc -PathType Leaf)) {
 }
 
 New-Item -ItemType Directory -Force -Path $binaryRoot, $unitRoot | Out-Null
+if (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'src\gui\LetsAssist.ico') -PathType Leaf)) {
+    throw 'Approved application icon is missing: src\gui\LetsAssist.ico'
+}
+$iconManifest = Get-Content -LiteralPath (Join-Path $projectRoot 'src\gui\assets\app-icon\native-icons.json') -Raw | ConvertFrom-Json
+$masterHash = (Get-FileHash -LiteralPath (Join-Path $projectRoot 'src\gui\assets\app-icon\letsassist.svg') -Algorithm SHA256).Hash
+if ($masterHash -ne $iconManifest.source_sha256) {
+    throw 'Icon master changed: regenerate the approved native icon assets.'
+}
+foreach ($entry in $iconManifest.files_sha256.PSObject.Properties) {
+    $assetHash = (Get-FileHash -LiteralPath (Join-Path $projectRoot $entry.Name) -Algorithm SHA256).Hash
+    if ($assetHash -ne $entry.Value) { throw "Native icon changed: $($entry.Name)" }
+}
 & $lazbuild '--build-mode=Release' $projectFile
 if ($LASTEXITCODE -ne 0) {
     throw 'LetsAssist application build failed.'

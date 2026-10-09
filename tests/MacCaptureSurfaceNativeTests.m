@@ -33,18 +33,85 @@ static CVPixelBufferRef image(unsigned w,unsigned h) {
     memset(CVPixelBufferGetBaseAddressOfPlane(pixel,1),128,CVPixelBufferGetBytesPerRowOfPlane(pixel,1)*h/2);
     CVPixelBufferUnlockBaseAddress(pixel,0);return pixel;
 }
-static void frame(LACapture *c,CVPixelBufferRef pixel,SCFrameStatus status) {
+static void frameAt(LACapture *c,CVPixelBufferRef pixel,SCFrameStatus status,CMTime pts,uint64_t display) {
     CMVideoFormatDescriptionRef format=NULL;CMSampleBufferRef buffer=NULL;
     assert(!CMVideoFormatDescriptionCreateForImageBuffer(NULL,pixel,&format));
-    CMSampleTimingInfo timing={CMTimeMake(1,30),CMTimeMake(1,30),kCMTimeInvalid};
+    CMSampleTimingInfo timing={CMTimeMake(1,30),pts,kCMTimeInvalid};
     assert(!CMSampleBufferCreateReadyWithImageBuffer(NULL,pixel,format,&timing,&buffer));
     CFArrayRef array=CMSampleBufferGetSampleAttachmentsArray(buffer,true);
     NSMutableDictionary *attachments=(__bridge NSMutableDictionary *)CFArrayGetValueAtIndex(array,0);
     attachments[SCStreamFrameInfoStatus]=@(status);
+    if(display)attachments[SCStreamFrameInfoDisplayTime]=@(display);
+    attachments[SCStreamFrameInfoScaleFactor]=@2.0;
+    attachments[SCStreamFrameInfoContentScale]=@0.5;
     [c stream:c.stream didOutputSampleBuffer:buffer ofType:SCStreamOutputTypeScreen];
     CFRelease(buffer);CFRelease(format);
 }
+static void frame(LACapture *c,CVPixelBufferRef pixel,SCFrameStatus status) {
+    frameAt(c,pixel,status,CMTimeMake(1,30),0);
+}
+static void diagnostics(void) {
+    _Static_assert(sizeof(LACaptureDiagnostics)==848,"native capture diagnostic ABI");
+    captureFixtureNowUs=1000000;
+    LACapture *c=[LACapture new];c->fixturePermission=YES;
+    c->sourceWidth=c->targetWidth=640;c->sourceHeight=c->targetHeight=480;
+    c->diagnosticFps=60;c->diagnosticQueueDepth=5;
+    CVPixelBufferRef pixel=image(640,480);
+    frameAt(c,pixel,SCFrameStatusComplete,CMTimeMake(1000000,1000000),0);
+    captureFixtureNowUs+=16667;
+    frameAt(c,pixel,SCFrameStatusComplete,CMTimeMake(1016667,1000000),0);
+    captureFixtureNowUs+=5000;
+    void *lease=NULL;uint32_t w,h,idle;uint64_t timestamp;char error[512]={0};
+    assert(!la_capture_surface_acquire((__bridge void *)c,&lease,&w,&h,&timestamp,&idle,error,sizeof(error)));
+    la_capture_surface_release(lease);assert(timestamp>0); /* Existing wall-clock frame contract unchanged. */
+    captureFixtureNowUs+=17000;
+    assert(la_capture_surface_acquire((__bridge void *)c,&lease,&w,&h,&timestamp,&idle,error,sizeof(error))==1);
+    frame(c,pixel,SCFrameStatusIdle);frame(c,pixel,SCFrameStatusBlank);
+    LACaptureDiagnostics d;memset(&d,0xAA,sizeof(d));
+    assert(la_capture_diagnostics((__bridge void *)c,&d,sizeof(d)-1)==-1);
+    assert(d.elapsed_us==UINT64_C(0xAAAAAAAAAAAAAAAA)); /* No write or consume on wrong capacity. */
+    assert(!la_capture_diagnostics((__bridge void *)c,&d,sizeof(d)));
+    assert(d.callbacks==4 && d.complete==2 && d.idle==1 && d.other==1);
+    assert(d.replaced==1 && d.acquired==1 && d.empty==1);
+    assert(d.arrival_gap.count==1 && d.arrival_gap.total_us==16667 && d.arrival_gap.bins[1]==1);
+    assert(d.pts_gap.count==1 && d.pts_gap.total_us==16667 && d.display_invalid==2);
+    assert(d.latest_age.count==1 && d.latest_age.total_us==5000);
+    assert(d.acquire_gap.count==1 && d.acquire_gap.total_us==17000);
+    assert(d.source_width==640 && d.scale_factor==2.0 && d.content_scale==0.5 && d.fps==60);
+    uint64_t captureId=d.capture_id;
+    assert(!la_capture_diagnostics((__bridge void *)c,&d,sizeof(d)));
+    assert(!d.callbacks && !d.acquire_cost.count && d.capture_id==captureId && d.source_width==640);
+    captureFixtureNowUs+=300000;
+    frameAt(c,pixel,SCFrameStatusComplete,kCMTimeInvalid,0);
+    assert(!la_capture_diagnostics((__bridge void *)c,&d,sizeof(d)));
+    assert(d.arrival_gap.count==1 && d.arrival_gap.bins[7]==1 && d.pts_invalid==1);
+    /* Interval across reads is retained, invalid/future clocks are counted,
+       original PTS offsets are observations, never adjusted into the video. */
+    uint64_t ticks=mach_absolute_time();captureFixtureNowUs=capture_ticks_us(ticks)+10000;
+    frameAt(c,pixel,SCFrameStatusComplete,CMTimeMake(10,1),ticks);
+    captureFixtureNowUs+=16667;
+    frameAt(c,pixel,SCFrameStatusComplete,CMTimeMake(9,1),ticks);
+    assert(!la_capture_diagnostics((__bridge void *)c,&d,sizeof(d)));
+    assert(d.display_lag.count==2 && d.display_lag.max_us==26667);
+    assert(d.pts_nonmonotonic==1 && d.display_nonmonotonic==1);
+    CVPixelBufferRef wrong=image(320,240);frame(c,wrong,SCFrameStatusComplete);CVPixelBufferRelease(wrong);
+    assert(!la_capture_diagnostics((__bridge void *)c,&d,sizeof(d)));
+    assert(d.size_rejected==1 && c->latest==pixel); /* Diagnosis cannot change frame selection. */
+    CVPixelBufferRelease(pixel);c=nil;
+    LACapture *next=[LACapture new];assert(next->captureId!=captureId);
+    assert(!la_capture_diagnostics((__bridge void *)next,&d,sizeof(d)) && !d.callbacks);
+    captureFixtureNowUs=0;
+    puts("PASS capture diagnostics: ABI848/capacity, interval reset, clock validity, gap histogram, lease age, unchanged admission and new capture lifecycle");
+}
 int main(void) {@autoreleasepool {
+    NSError *underlying=[NSError errorWithDomain:@"fixture.driver" code:17 userInfo:nil];
+    NSError *startError=[NSError errorWithDomain:@"fixture.capture" code:-3811
+        userInfo:@{NSLocalizedDescriptionKey:@"Start stream failed",NSUnderlyingErrorKey:underlying}];
+    NSString *description=capture_error(startError);
+    assert([description containsString:@"domain=fixture.capture code=-3811"]);
+    assert([description containsString:@"domain=fixture.driver code=17"]);
+    assert(capture_error(nil)==nil);
+    diagnostics();
     unsigned w=5120,h=2880;capture_default_size(&w,&h);assert(w==2560 && h==1440);
     la_capture_target_size(&w,&h,1280,720);assert(w==1280 && h==720);
     w=2880;h=5120;capture_default_size(&w,&h);assert(w==1440 && h==2560);

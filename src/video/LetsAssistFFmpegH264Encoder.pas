@@ -68,6 +68,7 @@ type
       TError = function(Handle: Pointer): PAnsiChar; cdecl;
   private
     {$IFDEF DARWIN}
+    FOpenSoftwareCodec: TOpenCodec;
     FNativeTiming: TTiming;
     FCompleteIdle: TDrain;
     FLiveOutput: TLiveOutput;
@@ -109,6 +110,7 @@ type
     FLowPower: TDrain;
     FOpenHardware: TOpenHardware;
     FNativeName: TError;
+    {$IFDEF DARWIN}procedure RecoverSoftware(const Detail: string);{$ENDIF}
     procedure LogPerformance(Final: Boolean);
     procedure LogState;
     procedure EnsureOpen(Device: Pointer = nil);
@@ -143,6 +145,7 @@ type
 implementation
 {$IFDEF DARWIN}
 uses MacCaptureSurface;
+type EMacEncoderBackend = class(EVideoEncoder);
 {$ENDIF}
 {$IFDEF WINDOWS}
 uses Windows, WindowsD3D11Nv12Preparation;
@@ -163,10 +166,12 @@ begin
   InitCriticalSection(FLock);
   FLogger := Logger; FDirectGpu := DirectGpu;
   {$IFDEF DARWIN}
-  FDirectGpu:=True;
+  FDirectGpu:=not Software;
   {$ENDIF}
+  {$IFNDEF DARWIN}
   if Software and ((Codec<>vcH264) or DirectGpu) then
     raise EVideoEncoder.Create('x264 requires H.264 memory input');
+  {$ENDIF}
   FSoftware:=Software;FCodec:=Codec;
   FPath := LibraryPath;
   if FPath = '' then
@@ -188,6 +193,13 @@ begin
   Result := 'FFmpeg H.264 automatic hardware';
   if FSoftware then Result:='FFmpeg H.264 x264 software (veryfast, zerolatency, CBR VBV)';
   if FCodec=vcHevc then Result:='FFmpeg H.265 automatic hardware (Main 8-bit)';
+  {$IFDEF DARWIN}
+  if FSoftware then begin
+    if FCodec=vcHevc then Result:='FFmpeg libx265 software'
+    else Result:='FFmpeg libx264 software';
+    Result:=Result+' (ultrafast, zerolatency)';
+  end;
+  {$ENDIF}
   if (FHandle<>nil) and Assigned(FNativeName) then Result:='FFmpeg '+string(FNativeName(FHandle));
   if FDirectGpu then Result:=Result+' GPU surface input' else Result:=Result+' CPU-memory input';
 end;
@@ -195,7 +207,8 @@ end;
 procedure TFFmpegH264Encoder.Check(Status: LongInt);
 begin
   if Status < 0 then
-    raise EVideoEncoder.Create('FFmpeg: ' + string(FError(FHandle)));
+    {$IFDEF DARWIN}raise EMacEncoderBackend.Create('FFmpeg: ' + string(FError(FHandle)));
+    {$ELSE}raise EVideoEncoder.Create('FFmpeg: ' + string(FError(FHandle)));{$ENDIF}
 end;
 
 procedure TFFmpegH264Encoder.EnsureOpen(Device: Pointer);
@@ -228,7 +241,11 @@ begin
       Pointer(FOpen) := Symbol('la_ffmpeg_open');
       Pointer(FOpenHardware) := GetProcedureAddress(FLibrary,'la_ffmpeg_open_hardware');
       Pointer(FNativeName) := GetProcedureAddress(FLibrary,'la_ffmpeg_encoder_name');
+      {$IFDEF DARWIN}
+      Pointer(FOpenSoftwareCodec):=Symbol('la_ffmpeg_open_software_codec');
+      {$ELSE}
       if FSoftware then Pointer(FOpenSoftware):=Symbol('la_ffmpeg_open_x264');
+      {$ENDIF}
       Pointer(FOpenCodec) := Symbol('la_ffmpeg_open_codec');
       {$IFDEF DARWIN}
       if FDirectGpu then begin
@@ -266,6 +283,13 @@ begin
   end;
   FillChar(Error, SizeOf(Error), 0);
   Started := PreparationTimeUs;
+  {$IFDEF DARWIN}
+  if FSoftware then
+    Status:=FOpenSoftwareCodec(Ord(FCodec),nil,FConfiguration.Width,FConfiguration.Height,
+      FConfiguration.FramesPerSecondNumerator,FConfiguration.FramesPerSecondDenominator,
+      FConfiguration.TargetBitrateBitsPerSecond,FHandle,@Error[0],SizeOf(Error))
+  else
+  {$ENDIF}
   if FSoftware then
     Status:=FOpenSoftware(FConfiguration.Width,FConfiguration.Height,
       FConfiguration.FramesPerSecondNumerator,FConfiguration.FramesPerSecondDenominator,
@@ -293,12 +317,31 @@ begin
     FConfiguration.FramesPerSecondNumerator, FConfiguration.FramesPerSecondDenominator,
     FConfiguration.TargetBitrateBitsPerSecond, FHandle, @Error[0], SizeOf(Error));
   FInputStatistics.OpenUs := PreparationTimeUs - Started;
-  if Status <> 0 then raise EVideoEncoder.Create('FFmpeg open: ' + string(PAnsiChar(@Error[0])));
+  if Status <> 0 then
+    {$IFDEF DARWIN}raise EMacEncoderBackend.Create('FFmpeg open: ' + string(PAnsiChar(@Error[0])));
+    {$ELSE}raise EVideoEncoder.Create('FFmpeg open: ' + string(PAnsiChar(@Error[0])));{$ENDIF}
   {$IFDEF DARWIN}
   Check(FNotify(FHandle, FReadyCallback, FReadyContext));
   {$ENDIF}
   if FLogger<>nil then FLogger.Log(llInfo,'Video encoder active: '+EncoderName);
 end;
+
+{$IFDEF DARWIN}
+procedure TFFmpegH264Encoder.RecoverSoftware(const Detail: string);
+begin
+  { Owner thread only. Do not drain the failed backend into the current stream.
+    The shared recovery state orders configuration + headers + IDR before
+    packets from the replacement encoder. Software errors remain fatal. }
+  if FSoftware then raise EVideoEncoder.Create(Detail);
+  if FLogger<>nil then
+    try FLogger.Log(llWarning,
+      'Video encoder hardware failed; reopening same codec in software: '+Detail);except end;
+  if FHandle<>nil then begin FClose(FHandle);FHandle:=nil;end;
+  FSoftware:=True;FDirectGpu:=False;
+  EnterCriticalSection(FLock);
+  try FRateRejected:=True; finally LeaveCriticalSection(FLock);end;
+end;
+{$ENDIF}
 
 procedure TFFmpegH264Encoder.Configure(const Configuration: TVideoEncoderConfiguration);
 begin
@@ -488,7 +531,9 @@ begin
     Status := SendInput;
   end;
   Check(Status);
-  if Status <> 0 then raise EVideoEncoder.Create('FFmpeg made no input progress');
+  if Status <> 0 then
+    {$IFDEF DARWIN}raise EMacEncoderBackend.Create('FFmpeg made no input progress');
+    {$ELSE}raise EVideoEncoder.Create('FFmpeg made no input progress');{$ENDIF}
   FLastCodecTimestamp:=CodecTimestamp;
   FInputStatistics.LastCaptureTimestamp:=Frame.TimestampMilliseconds;
   FInputStatistics.LastCodecTimestamp:=QWord(CodecTimestamp);
@@ -506,6 +551,9 @@ begin
   ReceivePackets(Sink);
   LogPerformance(False);
   except
+    {$IFDEF DARWIN}
+    on E: EMacEncoderBackend do RecoverSoftware(E.Message);
+    {$ENDIF}
     on E: Exception do begin
       if FDirectGpu and (FLogger<>nil) then
         try FLogger.Log(llWarning,'FFmpeg direct GPU input failed; compatibility fallback required: '+E.Message);except end;
@@ -567,6 +615,7 @@ end;
 function TFFmpegH264Encoder.PumpOutput(const Sink: IEncodedVideoPacketSink): Boolean;
 {$IFDEF DARWIN}var Completed: LongInt; Live: TLiveOutputStatistics;{$ENDIF}
 begin
+  {$IFDEF DARWIN}try{$ENDIF}
   if (FHandle <> nil) and not NeedsReconfiguration then
   begin
     ReceivePackets(Sink);
@@ -583,7 +632,10 @@ begin
     end;
     {$ENDIF}
   end;
-  {$IFDEF DARWIN}LogPerformance(False);{$ENDIF}
+  {$IFDEF DARWIN}
+  LogPerformance(False);
+  except on E:EMacEncoderBackend do RecoverSoftware(E.Message);end;
+  {$ENDIF}
   Result := False;
 end;
 
@@ -592,8 +644,11 @@ function TFFmpegH264Encoder.QueryCompletedInput(out TimestampMilliseconds: QWord
 var Timing: TNativeTiming; Stats: TNativeStatistics;
 begin
   TimestampMilliseconds := 0;
-  Result := (FHandle <> nil) and not FSoftware;
+  Result := FHandle<>nil;
   if not Result then Exit;
+  if FSoftware then begin
+    TimestampMilliseconds:=FInputStatistics.LastCaptureTimestamp;Exit;
+  end;
   Check(FNativeTiming(FHandle, Timing, SizeOf(Timing)));
   Check(FDiagnostics(FHandle, Stats, SizeOf(Stats)));
   { Output has already been drained on this owner thread. A dropped/null
@@ -613,8 +668,10 @@ begin
 end;
 procedure TFFmpegH264Encoder.PumpReadyOutput(const Sink: IEncodedVideoPacketSink);
 begin
-  if (FHandle <> nil) and not NeedsReconfiguration then ReceivePackets(Sink, True);
-  LogPerformance(False);
+  try
+    if (FHandle <> nil) and not NeedsReconfiguration then ReceivePackets(Sink, True);
+    LogPerformance(False);
+  except on E:EMacEncoderBackend do RecoverSoftware(E.Message);end;
 end;
 {$ENDIF}
 
@@ -657,8 +714,14 @@ begin
       if Assigned(FNativeName) and (Pos('_videotoolbox', string(FNativeName(FHandle))) > 0) then
         FLogger.Log(llInfo, Format('FFmpeg VideoToolbox: requested_bps=%d accepted_bps=%d limit_bps=%d (0 unconfirmed/unsupported)',
           [Requested, Accepted, Limit]))
+      {$IFDEF DARWIN}
+      else if FSoftware then
+        FLogger.Log(llInfo,Format('FFmpeg %s software: requested_bps=%d accepted_bps=%d; low delay, reopen on rate change',
+          [string(FNativeName(FHandle)),Requested,Accepted]))
+      {$ELSE}
       else if FSoftware then
         FLogger.Log(llInfo,Format('FFmpeg x264 software: requested_bps=%d accepted_bps=%d; CBR VBV=250KB; B-frames/lookahead=0/0', [Requested,Accepted]))
+      {$ENDIF}
       else if Assigned(FNativeName) and
         ((Pos('_amf',string(FNativeName(FHandle)))>0) or (Pos('_nvenc',string(FNativeName(FHandle)))>0)) then
         FLogger.Log(llInfo,Format('FFmpeg %s: requested_bps=%d accepted_bps=%d (0 pending driver confirmation); CBR, B-frames/lookahead=0/0',
@@ -699,17 +762,17 @@ begin
          S.GpuSetupUs div G,S.GpuSubmitUs div G,S.GpuReadbackUs div G,S.CpuMaterializeUs div C,
          S.BridgePrepareUs div N,S.CodecSendUs div N,S.CodecReceiveUs div N,BoolToStr(Final,True),S.TimestampAdjustments,S.LastCaptureTimestamp,S.LastCodecTimestamp]));
       {$IFDEF DARWIN}
-      if Assigned(FDiagnostics) and (FDiagnostics(FHandle, Native, SizeOf(Native)) = 0) then
+      if not FSoftware and Assigned(FDiagnostics) and (FDiagnostics(FHandle, Native, SizeOf(Native)) = 0) then
         FLogger.Log(llInfo, Format('VideoToolbox counters cumulative: callbacks=%d dropped=%d null=%d errors=%d pending=%d nodes allocated/freed=%d/%d requested/accepted/limit=%d/%d/%d rate failures=%d; final %s; pending includes completed output not yet extracted, not a capture-pool occupancy',
           [Native.Callbacks,Native.Dropped,Native.NullSamples,Native.CallbackErrors,
            Native.Pending,Native.NodesAllocated,Native.NodesFreed,Native.RequestedBps,
            Native.AcceptedBps,Native.LimitBps,Native.RateFailures,BoolToStr(Final,True)]));
-      if Assigned(FNativeTiming) and (FNativeTiming(FHandle, Timing, SizeOf(Timing)) = 0) then
+      if not FSoftware and Assigned(FNativeTiming) and (FNativeTiming(FHandle, Timing, SizeOf(Timing)) = 0) then
         FLogger.Log(llInfo, Format('VideoToolbox timing cumulative: submissions=%d submit average/max=%d/%d us callbacks=%d submit-to-callback average/max=%d/%d us; final %s; callback latency includes native queuing, not pure hardware cost',
           [Timing.Submissions,Timing.SubmitUs div Max(QWord(1),Timing.Submissions),
            Timing.SubmitMaxUs,Timing.Callbacks,Timing.CallbackUs div Max(QWord(1),Timing.Callbacks),
            Timing.CallbackMaxUs,BoolToStr(Final,True)]));
-      if Assigned(FLiveOutput) and (FLiveOutput(FHandle, Live, SizeOf(Live)) = 0) then
+      if not FSoftware and Assigned(FLiveOutput) and (FLiveOutput(FHandle, Live, SizeOf(Live)) = 0) then
         FLogger.Log(llInfo, Format('VideoToolbox live output: low-latency selection requested/created=%d/%d (creation acceptance, not measured latency); idle completions/pictures=%d/%d average/max=%d/%d us errors=%d; final %s',
           [Live.LowLatencyRequested,Live.LowLatencyCreated,Live.IdleCompletions,
            Live.IdleCompletedPictures,Live.IdleUs div Max(QWord(1),Live.IdleCompletions),

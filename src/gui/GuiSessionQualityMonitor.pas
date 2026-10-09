@@ -2,7 +2,7 @@ unit GuiSessionQualityMonitor;
 {$mode objfpc}{$H+}
 {$IFDEF DARWIN}{$modeswitch objectivec1}{$ENDIF}
 interface
-uses Classes, SysUtils, Types, Forms, Controls, ExtCtrls, StdCtrls, Menus;
+uses Classes, SysUtils, Types, Forms, Controls, ExtCtrls, StdCtrls, Menus, LetsAssistDisplayModes;
 type
   TReleaseQualityInput = procedure of object;
   TSessionQualityMonitor = class
@@ -14,7 +14,8 @@ type
     QualityMonitorItem:TMenuItem;
     FOverlay,FCollapseTab:TControl;
     FOverlayVisible,FClosingSession:Boolean;
-    FOverlayHeight,FVideoWidth,FVideoHeight:Integer;
+    FOverlayHeight,FVideoWidth,FVideoHeight,FVideoTopInset:Integer;
+    FRemoteLayout:TDesktopLayout;
     FNativeDisplayBounds:Boolean;
     FDisplayBounds:TRect;
     FSettingsDirectory:string;
@@ -31,7 +32,8 @@ type
       Item:TMenuItem;Overlay,CollapseTab:TControl;ReleaseInput:TReleaseQualityInput;
       const SettingsDirectory:string='');
     destructor Destroy;override;
-    procedure Layout(VideoWidth,VideoHeight:Integer;OverlayVisible,Closing:Boolean;NativeBounds:Types.PRect=nil);
+    procedure Layout(VideoWidth,VideoHeight:Integer;OverlayVisible,Closing:Boolean;NativeBounds:Types.PRect=nil;VideoTopInset:Integer=0);
+    procedure SetRemoteDesktopLayout(const Value:TDesktopLayout);
     procedure EndQualityDrag;
     procedure ResetQualityMonitor;
     procedure QualityMonitorClicked(Sender:TObject);
@@ -39,7 +41,7 @@ type
     procedure QualityMonitorMouseMove(Sender:TObject;Shift:TShiftState;X,Y:Integer);
     procedure QualityMonitorMouseUp(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
     function QualityMonitorSampleDue(ANow:QWord):Boolean;
-    procedure UpdateQualityMonitor(ANow,ABytes,AFrames:QWord;const ACodec,ANetBird,ARendezvous,AProxy:string);
+    procedure UpdateQualityMonitor(ANow,ABytes,AFrames:QWord;const ACodec,ANetBird,ARendezvous,AProxy:string;const ADecoder:string='--');
   end;
 implementation
 uses Math, Dialogs, LCLType, LetsAssistStrings, LetsAssistLogPaths,
@@ -56,7 +58,7 @@ begin
   FSettingsDirectory:=SettingsDirectory;
   if FSettingsDirectory='' then FSettingsDirectory:=LetsAssistDataDirectory;
   FSettingsDirectory:=IncludeTrailingPathDelimiter(FSettingsDirectory);
-  QualityMonitorNames.Caption := 'FPS' + LineEnding + 'Bitrate' + LineEnding + 'Codec' + LineEnding + 'NetBird' + LineEnding + 'Rendezvous' + LineEnding + 'Proxy Assisted' + LineEnding + 'Proxy Technician';
+  QualityMonitorNames.Caption := StrQualityMonitorNames;
   ResetQualityMonitor;
   Saved:=TStringList.Create;
   try
@@ -70,8 +72,9 @@ begin
 end;
 destructor TSessionQualityMonitor.Destroy;
 begin EndQualityDrag;inherited Destroy;end;
-procedure TSessionQualityMonitor.Layout(VideoWidth,VideoHeight:Integer;OverlayVisible,Closing:Boolean;NativeBounds:Types.PRect);
+procedure TSessionQualityMonitor.Layout(VideoWidth,VideoHeight:Integer;OverlayVisible,Closing:Boolean;NativeBounds:Types.PRect;VideoTopInset:Integer);
 begin
+  FVideoTopInset:=Max(0,VideoTopInset);
   FNativeDisplayBounds:=Assigned(NativeBounds);
   if FNativeDisplayBounds then FDisplayBounds:=NativeBounds^;
   FVideoWidth:=VideoWidth;FVideoHeight:=VideoHeight;FOverlayVisible:=OverlayVisible;
@@ -79,7 +82,18 @@ begin
   if Assigned(FOverlay) then FOverlayHeight:=FOverlay.Height;
   PositionQualityMonitor;
 end;
+procedure TSessionQualityMonitor.SetRemoteDesktopLayout(const Value:TDesktopLayout);
+begin
+  if (FRemoteLayout.Height=Value.Height) and (FRemoteLayout.TopInset=Value.TopInset) then Exit;
+  FRemoteLayout:=Value;
+  PositionQualityMonitor;
+end;
 procedure TSessionQualityMonitor.DisplayBounds(out X,Y,W,H:Integer);
+var TopInset:Integer;
+{$IFDEF DARWIN}
+  Work,NativeBounds:TRect;View:NSView;Window:NSWindow;Screen:NSScreen;
+  NativeFrame,NativeWork,Local:NSRect;MenuHeight,TopLimit:Double;
+{$ENDIF}
 begin
   { Cocoa TImage rounds its destination differently from the Windows presenter.
     Use the actual platform display rectangle for both layout and dragging. }
@@ -88,13 +102,61 @@ begin
     W:=FDisplayBounds.Width;H:=FDisplayBounds.Height;
   end else CalculatePreviewDisplayRect(PanelVideo.ClientWidth,PanelVideo.ClientHeight,
     FVideoWidth,FVideoHeight,X,Y,W,H);
+  { Scale the assisted menu band into the actual displayed image rectangle.
+    The ratio avoids mixing remote logical points, Retina backing pixels,
+    encoder output size and local DPI. Padding below it remains local LCL
+    units. The fallback supplied by the adapter is only for older peers. }
+  TopInset:=FVideoTopInset; { Conservative fallback for older peers. }
+  if FRemoteLayout.Height>0 then
+    TopInset:=(QWord(Max(0,H))*FRemoteLayout.TopInset+FRemoteLayout.Height-1) div FRemoteLayout.Height;
+  Inc(Y,Min(H,TopInset));H:=Max(0,H-TopInset);
+  {$IFDEF DARWIN}
+  { Intersect in LCL logical screen coordinates. A Cocoa borderless window can
+    overlap the menu/Dock even when the video destination itself starts at 0. }
+  if Assigned(FForm.Monitor) then begin
+    Work:=FForm.Monitor.WorkareaRect;
+    Work.TopLeft:=PanelVideo.ScreenToClient(Work.TopLeft);
+    Work.BottomRight:=PanelVideo.ScreenToClient(Work.BottomRight);
+    { Resolve the window's current screen natively. LCL work-area coordinates
+      can lag a borderless/fullscreen transition; ScreenToClient alone then
+      places the monitor partly over the menu bar when the toolbar collapses.
+      Keep menu-bar space reserved even while macOS auto-hides that bar. }
+    PanelVideo.HandleNeeded;View:=NSView(PanelVideo.Handle);Window:=View.window;
+    if Assigned(Window) then begin
+      Screen:=Window.screen;
+      if Assigned(Screen) then begin
+        NativeFrame:=Screen.frame;NativeWork:=Screen.visibleFrame;
+        MenuHeight:=22;
+        if Assigned(NSApp.mainMenu) then
+          MenuHeight:=Max(MenuHeight,NSApp.mainMenu.menuBarHeight);
+        TopLimit:=Min(NativeWork.origin.y+NativeWork.size.height,
+          NativeFrame.origin.y+NativeFrame.size.height-MenuHeight);
+        NativeWork.size.height:=Max(0,TopLimit-NativeWork.origin.y);
+        Local:=View.convertRect_fromView(Window.convertRectFromScreen(NativeWork),nil);
+        if not View.isFlipped then
+          Local.origin.y:=View.bounds.size.height-Local.origin.y-Local.size.height;
+        NativeBounds:=Types.Rect(Ceil(Local.origin.x),Ceil(Local.origin.y),
+          Floor(Local.origin.x+Local.size.width),Floor(Local.origin.y+Local.size.height));
+        { Keep both constraints: Cocoa and LCL may update at different points
+          during a DPI/window transition. Neither may place the overlay beyond
+          the current logical work area. }
+        Work:=Types.Rect(Max(Work.Left,NativeBounds.Left),Max(Work.Top,NativeBounds.Top),
+          Min(Work.Right,NativeBounds.Right),Min(Work.Bottom,NativeBounds.Bottom));
+      end;
+    end;
+    Work:=Types.Rect(Max(X,Work.Left),Max(Y,Work.Top),
+      Min(X+W,Work.Right),Min(Y+H,Work.Bottom));
+    X:=Work.Left;Y:=Work.Top;
+    W:=Max(0,Work.Width);H:=Max(0,Work.Height);
+  end;
+  {$ENDIF}
   if (FVideoWidth=0) or (FVideoHeight=0) then begin W:=0;H:=0;end;
 end;
 procedure TSessionQualityMonitor.ResetQualityMonitor;
 begin
   FQualitySampleValid := False;
   FQualityTick := 0; FQualityBytes := 0; FQualityFrames := 0;
-  QualityMonitorValues.Caption := '--' + LineEnding + '-- Mbps' + LineEnding + '--' + LineEnding + '--' + LineEnding + '--' + LineEnding + '--' + LineEnding + '--';
+  QualityMonitorValues.Caption := '--' + LineEnding + '-- Mbps' + LineEnding + '--' + LineEnding + '--' + LineEnding + '--' + LineEnding + '--' + LineEnding + '--' + LineEnding + '--';
 end;
 
 procedure TSessionQualityMonitor.QualityMonitorClicked(Sender: TObject);
@@ -133,10 +195,10 @@ begin
   Padding := Max(4, MulDiv(12, FForm.PixelsPerInch, 96));
   FForm.Canvas.Font.Assign(QualityMonitorPanel.Font);
   LabelWidth := Max(FForm.Canvas.TextWidth('Proxy Technician'), FForm.Canvas.TextWidth('Rendezvous'));
-  ValueWidth := Max(FForm.Canvas.TextWidth('999.99 Mbps'), FForm.Canvas.TextWidth('Disconnected'));
-  TextHeight := 7*FForm.Canvas.TextHeight('Ag');
+  ValueWidth := Max(FForm.Canvas.TextWidth('999.99 Mbps'), Max(FForm.Canvas.TextWidth('H.265 sw'), FForm.Canvas.TextWidth('Disconnected')));
+  TextHeight := 8*FForm.Canvas.TextHeight('Ag');
   { Use the labels' actual multiline metrics, including the widgetset's line
-    spacing. On Cocoa seven single-line glyph heights undercount the text and
+    spacing. On Cocoa single-line glyph heights undercount the text and
     clip Proxy Technician. Keep the existing minimum and logical padding. }
   QualityMonitorPanel.HandleNeeded;
   QualityMonitorNames.GetPreferredSize(MeasuredWidth,MeasuredHeight,True);
@@ -229,7 +291,7 @@ begin
     ((not FQualitySampleValid) or (ANow < FQualityTick) or (ANow-FQualityTick >= 1000));
 end;
 
-procedure TSessionQualityMonitor.UpdateQualityMonitor(ANow, ABytes, AFrames: QWord; const ACodec, ANetBird, ARendezvous, AProxy: string);
+procedure TSessionQualityMonitor.UpdateQualityMonitor(ANow, ABytes, AFrames: QWord; const ACodec, ANetBird, ARendezvous, AProxy: string; const ADecoder:string);
 var Seconds, BytesPerSecond, FramesPerSecond: Double; Rates: string; Numbers: TFormatSettings;
 begin
   if not QualityMonitorItem.Checked then Exit;
@@ -244,7 +306,7 @@ begin
   end;
   FQualitySampleValid := True; FQualityTick := ANow;
   FQualityBytes := ABytes; FQualityFrames := AFrames;
-  QualityMonitorValues.Caption := Rates + LineEnding + ACodec + LineEnding + ANetBird + LineEnding + ARendezvous + LineEnding + StringReplace(AProxy,'/',LineEnding,[rfReplaceAll]);
+  QualityMonitorValues.Caption := Rates + LineEnding + ACodec + LineEnding + ADecoder + LineEnding + ANetBird + LineEnding + ARendezvous + LineEnding + StringReplace(AProxy,'/',LineEnding,[rfReplaceAll]);
 end;
 
 end.

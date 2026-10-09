@@ -18,7 +18,8 @@ int ARGBToNV12(const uint8_t *,int,uint8_t *,int,uint8_t *,int,int,int);
 #include "letsassist_vt_encoder.h"
 typedef struct {
     AVCodecContext *codec;AVFrame *frame;AVPacket *packet;struct SwsContext *scale;
-    int opened;
+    int opened, software;
+    LAVTOutputReady ready; void *ready_context;
     int ready_only;
     LAVTOutputTrace output_trace;
     uint32_t requested;uint64_t frames,prep_us,send_us,receive_us;char error[512];
@@ -42,7 +43,7 @@ static void encoder_stats(MacEncoder *e,int final) {
     if(!final && now<e->next_statistics)return;
     LAVTEncoderStatistics stats={0};
     if(e->codec && e->codec->codec && e->codec->priv_data &&
-       av_letsassist_vt_statistics(e->codec,&stats,sizeof(stats))==0)
+       !e->software && av_letsassist_vt_statistics(e->codec,&stats,sizeof(stats))==0)
       fprintf(stderr,"VideoToolbox encoder%s: input=%llu pictures=%llu packets=%llu; VT callbacks=%llu dropped=%llu null=%llu errors=%llu pending=%llu nodes=%llu/%llu; rate requested/accepted/limit=%llu/%llu/%llu failure=%llu limits supported=%llu\n",
        final?" final":"",(unsigned long long)e->inputs,(unsigned long long)e->frames,
        (unsigned long long)e->packets_received,(unsigned long long)stats.callbacks,
@@ -53,7 +54,7 @@ static void encoder_stats(MacEncoder *e,int final) {
        (unsigned long long)stats.limit_bps,(unsigned long long)stats.rate_failures,
        (unsigned long long)stats.limit_supported);
     LAVTEncoderTiming timing={0};
-    if(e->codec && e->opened && av_letsassist_vt_timing(e->codec,&timing,sizeof(timing))==0)
+    if(e->codec && e->opened && !e->software && av_letsassist_vt_timing(e->codec,&timing,sizeof(timing))==0)
         fprintf(stderr,"VideoToolbox timing%s: submissions=%llu submit average/max=%llu/%llu us; timed callbacks=%llu submit-to-callback average/max=%llu/%llu us (includes native queue; not pure hardware time)\n",
             final?" final":"",(unsigned long long)timing.submissions,
             (unsigned long long)(timing.submissions?timing.submit_us/timing.submissions:0),
@@ -65,7 +66,7 @@ static void encoder_stats(MacEncoder *e,int final) {
 void la_ffmpeg_close(void *p) {
     if(!p)return;fenv_t saved;feholdexcept(&saved);MacEncoder *e=p;
     if(e->opened)encoder_stats(e,1);
-    if (e->opened) av_letsassist_vt_output_notify(e->codec, NULL, NULL);
+    if (e->opened && !e->software) av_letsassist_vt_output_notify(e->codec, NULL, NULL);
     avcodec_free_context(&e->codec);av_frame_free(&e->frame);av_packet_free(&e->packet);sws_freeContext(e->scale);free(e);fesetenv(&saved);
 }
 /* The SCK surface is requested as sRGB + BT.601 matrix, 420v. Explicit
@@ -93,17 +94,17 @@ static void release_capture_buffer(void *opaque,uint8_t *data) {
     (void)opaque;CVPixelBufferRelease((CVPixelBufferRef)data);
 }
 static int open_encoder(uint32_t codec,uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,void **out,char *error,uint32_t cap
-    ,CVPixelBufferRef input
+    ,CVPixelBufferRef input,int software
 ) {
     *out=NULL;
     if(codec>1 || !w || !h || (w&1) || (h&1) || w>8192 || h>8192 || (uint64_t)w*h>33554432 || !fn || !fd || !rate) {snprintf(error,cap,"Invalid encoder configuration");return -1;}
     MacEncoder *e=calloc(1,sizeof(*e));if(!e){snprintf(error,cap,"Encoder allocation failed");return -1;}
-    e->owner=pthread_self();e->last_idle_completed_pts=AV_NOPTS_VALUE;
-    const AVCodec *c=avcodec_find_encoder_by_name(codec?"hevc_videotoolbox":"h264_videotoolbox");
-    if(!c){snprintf(error,cap,"VideoToolbox encoder is unavailable");free(e);return -1;}
+    e->software=software;e->owner=pthread_self();e->last_idle_completed_pts=AV_NOPTS_VALUE;
+    const AVCodec *c=avcodec_find_encoder_by_name(software?(codec?"libx265":"libx264"):(codec?"hevc_videotoolbox":"h264_videotoolbox"));
+    if(!c){snprintf(error,cap,"Requested encoder is unavailable");free(e);return -1;}
     e->codec=avcodec_alloc_context3(c);e->frame=av_frame_alloc();e->packet=av_packet_alloc();
     if(!e->codec || !e->frame || !e->packet){snprintf(error,cap,"Encoder allocation failed");la_ffmpeg_close(e);return -1;}
-    AVCodecContext *v=e->codec;v->width=w;v->height=h;v->pix_fmt=AV_PIX_FMT_NV12;
+    AVCodecContext *v=e->codec;v->width=w;v->height=h;v->pix_fmt=software?AV_PIX_FMT_YUV420P:AV_PIX_FMT_NV12;
     v->time_base=(AVRational){1,1000};v->framerate=(AVRational){fn,fd};v->bit_rate=rate;e->requested=rate;
     v->gop_size=fn/fd*2;v->max_b_frames=0;v->flags|=AV_CODEC_FLAG_LOW_DELAY;
     v->colorspace=AVCOL_SPC_SMPTE170M;v->color_range=AVCOL_RANGE_MPEG;
@@ -119,6 +120,19 @@ static int open_encoder(uint32_t codec,uint32_t w,uint32_t h,uint32_t fn,uint32_
         v->profile=codec?FF_PROFILE_HEVC_MAIN:FF_PROFILE_H264_HIGH;v->flags|=AV_CODEC_FLAG2_LOCAL_HEADER;
         av_dict_set(&opts,"prio_speed","1",0);
     }
+    if(software) {
+        av_dict_free(&opts);
+        av_dict_set(&opts,"preset","ultrafast",0);
+        av_dict_set(&opts,"tune","zerolatency",0);
+        av_dict_set(&opts,"forced-idr","1",0);
+        v->gop_size=INT32_MAX;v->keyint_min=INT32_MAX;
+        v->thread_count=4;v->rc_max_rate=rate;v->rc_buffer_size=rate;
+        /* Single frame thread avoids queued-frame latency; WPP distributes CTU
+         * rows across a bounded CPU pool. SIMD uses runtime CPU detection. */
+        av_dict_set(&opts,codec?"x265-params":"x264-params",
+            codec?"repeat-headers=1:annexb=1:bframes=0:rc-lookahead=0:scenecut=0:frame-threads=1:pools=4:wpp=1:log-level=error":
+                  "repeat-headers=1:annexb=1:bframes=0:rc-lookahead=0:scenecut=0",0);
+    }
     if(input) {
         int pri,trc,matrix;
         if(la_surface_color(input,&matrix,&pri,&trc) ||
@@ -132,12 +146,12 @@ static int open_encoder(uint32_t codec,uint32_t w,uint32_t h,uint32_t fn,uint32_
         fprintf(stderr,"VideoToolbox input surface: AV_PIX_FMT_VIDEOTOOLBOX NV12; matrix=%d range=%d primaries=%d transfer=%d; retain only, no pixel copy\n",matrix,v->color_range,pri,trc);
     }
     int r=avcodec_open2(v,c,&opts);av_dict_free(&opts);
-    if(r<0){fail(e,r,"Open VideoToolbox");snprintf(error,cap,"%s",e->error);la_ffmpeg_close(e);return -1;}
+    if(r<0){fail(e,r,software?"Open software encoder":"Open VideoToolbox");snprintf(error,cap,"%s",e->error);la_ffmpeg_close(e);return -1;}
     e->opened=1;
     e->frame->format=v->pix_fmt;e->frame->width=w;e->frame->height=h;
     e->frame->colorspace=v->colorspace;e->frame->color_range=v->color_range;
     e->frame->color_primaries=v->color_primaries;e->frame->color_trc=v->color_trc;
-    r=av_letsassist_vt_set_rate(v,e->requested);
+    r=software?0:av_letsassist_vt_set_rate(v,e->requested);
     if(r<0){snprintf(error,cap,"VideoToolbox initial bitrate verification failed");la_ffmpeg_close(e);return -1;}
     if(!input)
     r=av_frame_get_buffer(e->frame,
@@ -148,10 +162,16 @@ static int open_encoder(uint32_t codec,uint32_t w,uint32_t h,uint32_t fn,uint32_
 }
 int la_ffmpeg_open_codec(uint32_t codec,void *device,uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,void **out,char *error,uint32_t cap) {
     (void)device;fenv_t saved;feholdexcept(&saved);int r=open_encoder(codec,w,h,fn,fd,rate,out,error,cap
-        ,NULL
+        ,NULL,0
     );fesetenv(&saved);return r;
 }
 int la_ffmpeg_open(uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,void **out,char *error,uint32_t cap) {return la_ffmpeg_open_codec(0,NULL,w,h,fn,fd,rate,out,error,cap);}
+int la_ffmpeg_open_software_codec(uint32_t codec,void *unused,uint32_t w,uint32_t h,
+    uint32_t fn,uint32_t fd,uint32_t rate,void **out,char *error,uint32_t cap) {
+    (void)unused;fenv_t saved;feholdexcept(&saved);
+    int r=open_encoder(codec,w,h,fn,fd,rate,out,error,cap,NULL,1);
+    fesetenv(&saved);return r;
+}
 static int submit_prepared(MacEncoder *e,int64_t pts,uint32_t key,int64_t started) {
     int r;
     e->frame->pts=pts;e->frame->pict_type=key?AV_PICTURE_TYPE_I:AV_PICTURE_TYPE_NONE;
@@ -167,13 +187,14 @@ static int submit_prepared(MacEncoder *e,int64_t pts,uint32_t key,int64_t starte
     e->inputs++;
     e->last_pts=e->frame->pts;e->repeats=0;e->next_repeat=av_gettime_relative()+33334;
     e->last_submit_finished_us=av_gettime_relative();
+    if(e->software && e->ready)e->ready(e->ready_context);
     return 0;
 }
 int la_ffmpeg_open_cvpixelbuffer(uint32_t codec,void *buffer,uint32_t w,uint32_t h,
     uint32_t fn,uint32_t fd,uint32_t rate,void **out,char *error,uint32_t cap) {
     if(!buffer){snprintf(error,cap,"Native capture buffer is required");return -1;}
     fenv_t saved;feholdexcept(&saved);
-    int r=open_encoder(codec,w,h,fn,fd,rate,out,error,cap,buffer);
+    int r=open_encoder(codec,w,h,fn,fd,rate,out,error,cap,buffer,0);
     fesetenv(&saved);return r;
 }
 int la_ffmpeg_send_cvpixelbuffer(void *handle,void *buffer,int64_t pts,uint32_t key) {
@@ -203,6 +224,18 @@ static int send_pixels(MacEncoder *e,const uint8_t *pixels,uint64_t bytes,uint32
     if(e->codec->pix_fmt==AV_PIX_FMT_VIDEOTOOLBOX)return fail(e,AVERROR(EINVAL),"Packed input to surface encoder");
     if(!pixels || stride<(uint32_t)w*(nv12?1:4) || bytes<(uint64_t)stride*(nv12?h+h/2:h))return fail(e,AVERROR(EINVAL),"Input frame");
     int64_t started=av_gettime_relative();int r=av_frame_make_writable(e->frame);if(r<0)return fail(e,r,"Writable frame");
+    if(e->software) {
+        const uint8_t *source[4]={pixels,nv12?pixels+(size_t)stride*h:NULL,NULL,NULL};
+        int lines[4]={(int)stride,nv12?(int)stride:0,0,0};
+        e->scale=sws_getCachedContext(e->scale,w,h,nv12?AV_PIX_FMT_NV12:AV_PIX_FMT_BGRA,
+            w,h,e->codec->pix_fmt,SWS_BILINEAR,NULL,NULL,NULL);
+        if(!e->scale)return fail(e,AVERROR(ENOMEM),"Software color converter");
+        const int *coeff=sws_getCoefficients(SWS_CS_ITU601);
+        sws_setColorspaceDetails(e->scale,coeff,nv12?0:1,coeff,0,0,1<<16,1<<16);
+        if(sws_scale(e->scale,source,lines,0,h,e->frame->data,e->frame->linesize)!=h)
+            return fail(e,AVERROR(EINVAL),"Software color conversion");
+        return submit_prepared(e,pts,key,started);
+    }
     if(nv12) {
         for(int y=0;y<h;y++)memcpy(e->frame->data[0]+y*e->frame->linesize[0],pixels+y*stride,w);
         for(int y=0;y<h/2;y++)memcpy(e->frame->data[1]+y*e->frame->linesize[1],pixels+(h+y)*stride,w);
@@ -222,13 +255,13 @@ int la_ffmpeg_send_nv12(void *p,const uint8_t *pixels,uint64_t bytes,uint32_t st
 int la_ffmpeg_receive(void *p,const uint8_t **data,uint32_t *bytes,int64_t *pts,uint32_t *key) {
     fenv_t saved;feholdexcept(&saved);MacEncoder *e=p;av_packet_unref(e->packet);int64_t start=av_gettime_relative();
     int r=avcodec_receive_packet(e->codec,e->packet);
-    if (r == AVERROR(EAGAIN) && e->packets_received > 0)
+    if (r == AVERROR(EAGAIN) && !e->software && e->packets_received > 0)
         r = av_letsassist_vt_receive_pending(e->codec, e->packet);
     /* Bounded startup feed of the retained picture, stopped by first output.
      * The shared refresh/idle policy owns subsequent input. Normal callback
      * draining never submits a picture or waits for CompleteFrames. */
     if(r==AVERROR(EAGAIN)
-        && !e->ready_only
+        && !e->software && !e->ready_only
         && e->frames && !e->packets_received &&
         e->repeats<10 && av_gettime_relative()>=e->next_repeat) {
         e->frame->pts=(av_gettime_relative()-e->clock_origin_us)/1000;
@@ -244,17 +277,20 @@ int la_ffmpeg_receive(void *p,const uint8_t **data,uint32_t *bytes,int64_t *pts,
         }
     }
     e->receive_us+=av_gettime_relative()-start;
+    if(r==AVERROR(EAGAIN) && !e->software && e->frames && !e->packets_received &&
+       av_gettime_relative()-e->first_send_us>2000000)
+        r=AVERROR(ETIMEDOUT);
     if(r==AVERROR(EAGAIN))r=1;else if(r==AVERROR_EOF)r=2;else if(r<0)r=fail(e,r,"Receive packet");
     else {
         memset(&e->output_trace, 0, sizeof(e->output_trace));
-        if (!av_letsassist_vt_output_trace(e->codec, e->packet->pts,
+        if (!e->software && !av_letsassist_vt_output_trace(e->codec, e->packet->pts,
                 &e->output_trace, sizeof(e->output_trace)))
             e->output_trace.received_us = av_gettime_relative();
         *data=e->packet->data;*bytes=e->packet->size;*pts=e->packet->pts;
         if(*pts!=AV_NOPTS_VALUE)*pts+=e->origin;
         *key=(e->packet->flags&AV_PKT_FLAG_KEY)!=0;
         e->packets_received++;
-        if(!e->packets++)fprintf(stderr,"VideoToolbox first packet: %s, %lld us from first submission, %u bytes, keyframe %u\n",
+        if(!e->packets++)fprintf(stderr,"FFmpeg first packet: %s, %lld us from first submission, %u bytes, keyframe %u\n",
             e->codec->codec->name,(long long)(av_gettime_relative()-e->first_send_us),*bytes,*key);
     }
     encoder_stats(e,0);
@@ -268,6 +304,7 @@ int la_ffmpeg_bitrate(void *p,uint32_t rate) {
     MacEncoder *e=p;
     if(rate<50000 || rate>100000000)return fail(e,AVERROR(EINVAL),"Bitrate");
     e->requested=rate;
+    if(e->software)return -2;
     fenv_t saved;feholdexcept(&saved);
     int status=av_letsassist_vt_set_rate(e->codec,rate);
     fesetenv(&saved);
@@ -279,13 +316,16 @@ int la_ffmpeg_bitrate(void *p,uint32_t rate) {
 }
 int la_ffmpeg_state(void *p,uint32_t *requested,uint32_t *accepted,uint32_t *limit) {
     MacEncoder *e=p;*requested=e->requested;*accepted=0;*limit=0;
+    if(e->software){*accepted=(uint32_t)e->codec->bit_rate;return 0;}
     LAVTEncoderStatistics stats;
     if(av_letsassist_vt_statistics(e->codec,&stats,sizeof(stats))<0)return -1;
     *accepted=(uint32_t)stats.accepted_bps;*limit=(uint32_t)stats.limit_bps;
     return 0;
 }
 int la_ffmpeg_encoder_diagnostics(void *p,LAVTEncoderStatistics *out,uint32_t size) {
-    return av_letsassist_vt_statistics(((MacEncoder*)p)->codec,out,size);
+    MacEncoder *e=p;
+    if(e->software){if(!out || size!=sizeof(*out))return -1;memset(out,0,size);return 0;}
+    return av_letsassist_vt_statistics(e->codec,out,size);
 }
 int la_ffmpeg_metrics(void *p,uint64_t *frames,uint64_t *prep,uint64_t *send,uint64_t *receive) {MacEncoder *e=p;*frames=e->frames;*prep=e->prep_us;*send=e->send_us;*receive=e->receive_us;return 0;}
 
@@ -336,6 +376,7 @@ uint32_t la_ffmpeg_probe_hevc(char *error,uint32_t cap) {
 
 int la_ffmpeg_output_notify(void *handle, LAVTOutputReady ready, void *context) {
     MacEncoder *e = handle;
+    if(e->software){e->ready=ready;e->ready_context=context;return 0;}
     return av_letsassist_vt_output_notify(e->codec,
         ready, context);
 }
@@ -356,6 +397,7 @@ int la_ffmpeg_receive_ready(void *handle, const uint8_t **data, uint32_t *bytes,
 int la_ffmpeg_native_timing(void *handle, LAVTEncoderTiming *out, uint32_t size) {
     MacEncoder *e = handle;
     if (!e || !out || size != sizeof(*out)) return -1;
+    if(e->software){memset(out,0,size);out->submissions=out->callbacks=e->inputs;return 0;}
     return av_letsassist_vt_timing(e->codec, out, size);
 }
 
@@ -365,6 +407,7 @@ int la_ffmpeg_native_timing(void *handle, LAVTEncoderTiming *out, uint32_t size)
 int la_ffmpeg_complete_idle(void *handle) {
     MacEncoder *e=handle;
     if(!e || !pthread_equal(e->owner,pthread_self()))return -1;
+    if(e->software)return 0;
     if(!e->opened || e->codec->codec_id!=AV_CODEC_ID_HEVC || !e->frames ||
        e->last_idle_completed_pts==e->last_pts ||
        av_gettime_relative()-e->last_submit_finished_us<68000)return 0;
@@ -380,5 +423,12 @@ int la_ffmpeg_complete_idle(void *handle) {
 int la_ffmpeg_live_output(void *handle, LAVTLiveOutputStatistics *out, uint32_t size) {
     MacEncoder *e=handle;
     if(!e || !out || size!=sizeof(*out))return -1;
+    if(e->software){memset(out,0,size);return 0;}
     return av_letsassist_vt_live_output(e->codec,out,size);
+}
+
+/* Catalogue availability is separate from the strict hardware output probes. */
+uint32_t la_ffmpeg_software_codecs(void) {
+    return (avcodec_find_encoder_by_name("libx264")?1:0) |
+           (avcodec_find_encoder_by_name("libx265")?2:0);
 }

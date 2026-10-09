@@ -2,9 +2,9 @@ unit MacVideoDecoder;
 {$mode objfpc}{$H+}
 {$interfaces com}
 interface
-uses SysUtils, Dynlibs, LetsAssistVideoDecoderIntf, LetsAssistVideoEncoderIntf;
+uses SysUtils, Dynlibs, LetsAssistVideoDecoderIntf, LetsAssistVideoEncoderIntf, LetsAssistLog;
 type
-  TMacVideoDecoder = class(TInterfacedObject, IVideoDecoder)
+  TMacVideoDecoder = class(TInterfacedObject, IVideoDecoder, IVideoDecoderBackendState)
   private
     FLibrary: TLibHandle;
     FHandle: Pointer;
@@ -17,6 +17,10 @@ type
     FSurfaceMaterialize:function(Surface:Pointer;out Pixels:PByte;out Stride:Cardinal):LongInt;cdecl;
     FHardware:function(Handle:Pointer):LongInt;cdecl;
     FHardwareLogged:Boolean;
+    FBackendKind:TVideoDecoderBackendKind;
+    FSoftwareFallback,FPacketProducedFrame:Boolean;
+    FConfiguration:TVideoEncoderConfiguration;
+    FLogger:ILogger;
 
     FCodec: TVideoCodec;
     FLastSink: IDecodedVideoFrameSink;
@@ -29,15 +33,18 @@ type
       out Pts: Int64; out Hardware: Cardinal): LongInt; cdecl;
     FDrain: function(Handle: Pointer): LongInt; cdecl;
     FError: function(Handle: Pointer): PAnsiChar; cdecl;
+    procedure OpenBackend(Hardware:Boolean);
     procedure Check(Status: LongInt);
     procedure Pull(const Sink: IDecodedVideoFrameSink);
   public
+    class function SoftwareEncoding(const LibraryPath:string):Cardinal;static;
     class function HardwareH264Encoding(const LibraryPath:string;out Detail:string):Boolean;static;
     class function HardwareHevcEncoding(const LibraryPath:string):Boolean;static;overload;
     class function HardwareHevcEncoding(const LibraryPath:string;out Detail:string):Boolean;static;overload;
-    constructor Create(const LibraryPath: string; PreferHardware: Boolean = True);
+    constructor Create(const LibraryPath: string; PreferHardware: Boolean = True; const Logger:ILogger=nil);
     destructor Destroy; override;
     function DecoderName: string;
+    function DecoderBackendInfo:TVideoDecoderBackendInfo;
     procedure Configure(const Configuration: TVideoEncoderConfiguration);
     procedure DecodePacket(const Packet: TEncodedVideoPacket; const Sink: IDecodedVideoFrameSink);
     procedure Drain(const Sink: IDecodedVideoFrameSink);
@@ -54,6 +61,7 @@ function TryMacDecodedFrameView(const Frame:TDecodedVideoFrame;out View:TDecoded
 
 implementation
 type
+  EMacDecoderBackend=class(EVideoDecoder);
   TMacVideoLibrary=class(TInterfacedObject)
     Handle:TLibHandle;
     constructor Create(const Path:string);
@@ -150,6 +158,15 @@ begin
   if Result then Pixels.View(View);
 end;
 
+class function TMacVideoDecoder.SoftwareEncoding(const LibraryPath:string):Cardinal;
+type TAvailable=function:Cardinal;cdecl;
+var Lib:TLibHandle;Available:TAvailable;
+begin
+  Result:=0;Lib:=LoadLibrary(LibraryPath);if Lib=NilHandle then Exit;
+  try Pointer(Available):=GetProcedureAddress(Lib,'la_ffmpeg_software_codecs');
+    if Assigned(Available) then Result:=Available();
+  finally UnloadLibrary(Lib);end;
+end;
 class function TMacVideoDecoder.HardwareHevcEncoding(const LibraryPath:string):Boolean;
 var Detail:string;
 begin Result:=HardwareHevcEncoding(LibraryPath,Detail);end;
@@ -172,7 +189,7 @@ class function TMacVideoDecoder.HardwareHevcEncoding(const LibraryPath:string;ou
 begin Result:=ProbeMacCodec(LibraryPath,'la_ffmpeg_probe_hevc',Detail);end;
 class function TMacVideoDecoder.HardwareH264Encoding(const LibraryPath:string;out Detail:string):Boolean;
 begin Result:=ProbeMacCodec(LibraryPath,'la_ffmpeg_probe_h264',Detail);end;
-constructor TMacVideoDecoder.Create(const LibraryPath: string; PreferHardware: Boolean);
+constructor TMacVideoDecoder.Create(const LibraryPath: string; PreferHardware: Boolean; const Logger:ILogger);
 type TAbi = function: Cardinal; cdecl;
 var Abi: TAbi; Lib:TMacVideoLibrary;
   function Symbol(const Name: string): Pointer;
@@ -182,7 +199,7 @@ var Abi: TAbi; Lib:TMacVideoLibrary;
   end;
 begin
   inherited Create;
-  FPreferHardware := PreferHardware;
+  FPreferHardware := PreferHardware;FLogger:=Logger;
   Lib:=TMacVideoLibrary.Create(LibraryPath);FNativeLibrary:=Lib;FLibrary:=Lib.Handle;
   Pointer(Abi) := Symbol('la_mac_video_abi');
   if Abi() <> 1 then raise EVideoDecoder.Create('Unsupported macOS video ABI');
@@ -201,21 +218,42 @@ destructor TMacVideoDecoder.Destroy;
 begin Reset;FNativeLibrary:=nil;FLibrary:=NilHandle;inherited Destroy;end;
 function TMacVideoDecoder.DecoderName: string;
 begin
-  if FPreferHardware then Result := 'FFmpeg / VideoToolbox with software fallback'
+  if FPreferHardware and not FSoftwareFallback then Result := 'FFmpeg / VideoToolbox with software fallback'
   else Result := 'FFmpeg software';
 end;
 procedure TMacVideoDecoder.Check(Status: LongInt);
-begin if Status < 0 then raise EVideoDecoder.Create(string(FError(FHandle))); end;
-procedure TMacVideoDecoder.Configure(const Configuration: TVideoEncoderConfiguration);
-var Error: array[0..255] of AnsiChar;
+begin if Status < 0 then raise EMacDecoderBackend.Create(string(FError(FHandle))); end;
+function TMacVideoDecoder.DecoderBackendInfo:TVideoDecoderBackendInfo;
 begin
-  if IsConfigured and Assigned(FLastSink) then Drain(FLastSink);
-  Reset; FillChar(Error, SizeOf(Error), 0);
-  if FOpen(Ord(Configuration.Codec),Configuration.Width,Configuration.Height,
-    Ord(FPreferHardware),FHandle,@Error[0],SizeOf(Error)) <> 0 then
-    raise EVideoDecoder.Create(string(PAnsiChar(@Error[0])));
-  FCodec := Configuration.Codec;
+  Result:=Default(TVideoDecoderBackendInfo);
+  Result.Configured:=FHandle<>nil;Result.Codec:=FCodec;Result.Kind:=FBackendKind;
+end;
+procedure TMacVideoDecoder.OpenBackend(Hardware:Boolean);
+var Error:array[0..255] of AnsiChar;
+begin
+  if FHandle<>nil then FClose(FHandle);
+  FHandle:=nil;FillChar(Error,SizeOf(Error),0);
+  if FOpen(Ord(FConfiguration.Codec),FConfiguration.Width,FConfiguration.Height,
+    Ord(Hardware),FHandle,@Error[0],SizeOf(Error))<>0 then
+    raise EMacDecoderBackend.Create(string(PAnsiChar(@Error[0])));
   FHardwareLogged:=False;
+  FBackendKind:=vdbUnknown;
+  if not Hardware then FBackendKind:=vdbSoftware;
+end;
+procedure TMacVideoDecoder.Configure(const Configuration:TVideoEncoderConfiguration);
+begin
+  ValidateVideoEncoderConfiguration(Configuration);
+  Reset;FConfiguration:=Configuration;FCodec:=Configuration.Codec;
+  { Once a hardware backend has failed, retain software for this decoder's
+    lifetime, including subsequent resolution/configuration boundaries. }
+  try OpenBackend(FPreferHardware and not FSoftwareFallback);
+  except on E:EMacDecoderBackend do begin
+    if not FPreferHardware or FSoftwareFallback then raise;
+    FSoftwareFallback:=True;
+    if FLogger<>nil then
+      try FLogger.Log(llWarning,'Video decoder hardware open failed; using software: '+E.Message);except end;
+    OpenBackend(False);
+  end;end;
 end;
 procedure TMacVideoDecoder.Pull(const Sink: IDecodedVideoFrameSink);
 var Frame: TDecodedVideoFrame; Pixels: PByte; Pts: Int64; Hardware: Cardinal; Status: LongInt;
@@ -229,16 +267,31 @@ begin
     Status:=FReceiveSurface(FHandle,Surface,Pixels,Frame.Width,Frame.Height,Frame.Stride,Pts,Hardware);
     Check(Status); if Status = 0 then Exit;
 
+    { Prefer the public physical-acceleration property when it is exposed.
+      Otherwise report the active VideoToolbox/CPU backend, not its preference.
+      Hardware=1 identifies an actual VideoToolbox output, independently of
+      the subsequent Metal/bitmap renderer. Physical verification stays in logs. }
+    if not FHardwareLogged then case FHardware(FHandle) of
+      0:FBackendKind:=vdbSoftware;
+      1:FBackendKind:=vdbHardware;
+      else if Hardware<>0 then FBackendKind:=vdbHardware
+        else FBackendKind:=vdbSoftware;
+    end;
+
       if not FHardwareLogged then begin
         WriteLn('Video decoder: VideoToolbox surface=',Hardware,'; physical hardware=',FHardware(FHandle),
-          ' (-1=not verified, 0=software, 1=hardware)');Flush(Output);FHardwareLogged:=True;
+          ' (-1=not verified, 0=software, 1=hardware)');Flush(Output);
+        if FLogger<>nil then
+          try FLogger.Log(llInfo,Format('Video decoder active: surface=%d physical_hardware=%d software_fallback=%s',
+            [Hardware,FHardware(FHandle),BoolToStr(FSoftwareFallback,True)]));except end;
+        FHardwareLogged:=True;
       end;
 
     if Surface<>nil then begin
       Frame.Surface:=TMacPixelBufferSurface.Create(Self,Surface,Frame.Height);
       Frame.PixelFormat:=vpfBgra32;
       if Pts>=0 then Frame.TimestampMilliseconds:=Pts;
-      try ValidateDecodedVideoFrame(Frame);Sink.ConsumeDecodedFrame(Frame);
+      try ValidateDecodedVideoFrame(Frame);Sink.ConsumeDecodedFrame(Frame);FPacketProducedFrame:=True;
       finally ClearDecodedVideoFrame(Frame);end;
       Continue;
     end;
@@ -253,24 +306,41 @@ begin
 
     OwnMacDecodedFrame(Frame);
 
-    try ValidateDecodedVideoFrame(Frame); Sink.ConsumeDecodedFrame(Frame);
+    try ValidateDecodedVideoFrame(Frame); Sink.ConsumeDecodedFrame(Frame);FPacketProducedFrame:=True;
     finally ClearDecodedVideoFrame(Frame); end;
   until False;
-  except on E: Exception do
+  except
+    on E:EMacDecoderBackend do raise;
+    on E: Exception do
     raise EVideoDecoder.Create('Frame receive: ' + E.Message + ' at ' + BackTraceStrFunc(ExceptAddr));
   end;
 end;
-procedure TMacVideoDecoder.DecodePacket(const Packet: TEncodedVideoPacket; const Sink: IDecodedVideoFrameSink);
-var Status: LongInt;
+procedure TMacVideoDecoder.DecodePacket(const Packet:TEncodedVideoPacket;const Sink:IDecodedVideoFrameSink);
+  procedure Submit;
+  var Status:LongInt;
+  begin
+    Status:=FSend(FHandle,@Packet.Data[0],Length(Packet.Data),Packet.TimestampMilliseconds);
+    if Status=1 then begin
+      Pull(Sink);Status:=FSend(FHandle,@Packet.Data[0],Length(Packet.Data),Packet.TimestampMilliseconds);
+    end;
+    if Status=1 then raise EMacDecoderBackend.Create('Video decoder made no progress');
+    Check(Status);Pull(Sink);
+  end;
 begin
   if not IsConfigured then raise EVideoDecoder.Create('Video decoder is not configured');
-  if (Packet.Codec <> FCodec) or (Length(Packet.Data) = 0) or
-    (Length(Packet.Data) > 32*1024*1024) then raise EVideoDecoder.Create('Invalid encoded video packet');
-  FLastSink := Sink;
-  Status := FSend(FHandle,@Packet.Data[0],Length(Packet.Data),Packet.TimestampMilliseconds);
-  if Status = 1 then begin Pull(Sink); Status := FSend(FHandle,@Packet.Data[0],Length(Packet.Data),Packet.TimestampMilliseconds); end;
-  if Status = 1 then raise EVideoDecoder.Create('Video decoder made no progress');
-  Check(Status); Pull(Sink);
+  if (Packet.Codec<>FCodec) or (Length(Packet.Data)=0) or
+    (Length(Packet.Data)>32*1024*1024) then raise EVideoDecoder.Create('Invalid encoded video packet');
+  FLastSink:=Sink;FPacketProducedFrame:=False;
+  try Submit;
+  except on E:EMacDecoderBackend do begin
+    if not FPreferHardware or FSoftwareFallback then raise;
+    if FLogger<>nil then
+      try FLogger.Log(llWarning,
+        'Video decoder hardware failed; reopening same codec in software: '+E.Message);except end;
+    FSoftwareFallback:=True;OpenBackend(False);
+    if (vpfKeyFrame in Packet.Flags) and not FPacketProducedFrame then Submit
+    else raise EVideoDecoderRecoveryNeeded.Create('Software decoder awaits a new keyframe');
+  end;end;
 end;
 procedure TMacVideoDecoder.Drain(const Sink: IDecodedVideoFrameSink);
 var Status: LongInt;
@@ -282,7 +352,7 @@ begin
   Check(Status); Pull(Sink);
 end;
 procedure TMacVideoDecoder.Reset;
-begin if FHandle <> nil then FClose(FHandle); FHandle := nil; FLastSink := nil; end;
+begin if FHandle <> nil then FClose(FHandle); FHandle := nil; FLastSink := nil;FBackendKind:=vdbUnknown; end;
 function TMacVideoDecoder.IsConfigured: Boolean;
 begin Result := FHandle <> nil; end;
 end.

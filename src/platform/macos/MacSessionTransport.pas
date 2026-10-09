@@ -2,7 +2,7 @@ unit MacSessionTransport;
 {$mode objfpc}{$H+}
 {$interfaces corba}
 interface
-uses SysUtils, Classes, LetsAssistTransportIntf, LetsAssistLog,
+uses LetsAssistEventTiming, SysUtils, Classes, LetsAssistTransportIntf, LetsAssistLog,
   MsQuicTransport, MsQuicCredentialIntf;
 type
   TQueuedTransportEvent = record
@@ -35,6 +35,7 @@ type
     FPumping: Boolean; { Owner thread only; nested event loops must not reorder. }
     FOnQueueReady: TNotifyEvent;
     FStatistics: TMacTransportQueueStatistics;
+    FDispatchTiming: TEventTimingAccumulator;
     procedure FilePacketReceived(const Packet: UTF8String);
     procedure Enqueue(const Event: TQueuedTransportEvent);
     procedure ClearQueue;
@@ -63,6 +64,9 @@ type
       Setting nil joins an in-flight notification before the owner is freed. }
     procedure SetQueueNotification(Notify: TNotifyEvent);
     function TakeQueueStatistics: TMacTransportQueueStatistics;
+    function TakeControlReceiveTiming:TEventTimingWindow;
+    function TakeControlCompletionTiming:TEventTimingWindow;
+    function TakeControlDispatchTiming:TEventTimingWindow;
     procedure Pump;
     procedure SetObserver(Observer: ILetsAssistTransportObserver);
     procedure StartListener(Port: Word);
@@ -77,6 +81,12 @@ type
     procedure TransportDataReceived(const Data: TBytes);
   end;
 implementation
+function TMacSessionTransport.TakeControlCompletionTiming:TEventTimingWindow;
+begin Result:=FTransport.TakeControlCompletionTiming;end;
+function TMacSessionTransport.TakeControlReceiveTiming:TEventTimingWindow;
+begin Result:=FTransport.TakeControlReceiveTiming;end;
+function TMacSessionTransport.TakeControlDispatchTiming:TEventTimingWindow;
+begin Result:=FDispatchTiming.Take;end;
 function TMacSessionTransport.ControlSendStatistics:TControlTransportStatistics;
 begin Result:=FTransport.ControlSendStatistics;end;
 function TMacSessionTransport.CanSendDiagnostic:Boolean;
@@ -136,6 +146,7 @@ begin
   try
     Inc(FGeneration); FEvents := nil; FBytes := 0; FFileBytes := 0;
     FFileCount := 0; FOverflow := False;
+    FDispatchTiming.Reset;
   finally LeaveCriticalSection(FLock); end;
 end;
 procedure TMacSessionTransport.Enqueue(const Event: TQueuedTransportEvent);
@@ -186,7 +197,7 @@ var
   Events: TQueuedTransportEvents;
   Event: TQueuedTransportEvent;
   Overflow: Boolean;
-  WaitMs: QWord;
+  WaitMs, DispatchTick: QWord;
   Bucket: Integer;
 begin
   if FPumping then Exit;
@@ -228,7 +239,17 @@ begin
           if Assigned(FFileHandler) then FFileHandler(Event.FilePacket);
         end
         else if Assigned(FObserver) then
-          if Event.IsData then FObserver.TransportDataReceived(Event.Data)
+          if Event.IsData then begin
+            DispatchTick:=GetTickCount64;
+            FDispatchTiming.Arrival(DispatchTick,Length(Event.Data));
+            try FObserver.TransportDataReceived(Event.Data);
+            finally
+              { A controller may stop/reconnect while consuming a disconnect
+                frame. Do not append its old call cost to the new generation. }
+              if Event.Generation=FGeneration then
+                FDispatchTiming.CallElapsed(DispatchTick,GetTickCount64);
+            end;
+          end
           else FObserver.TransportStateChanged(Event.State, Event.Detail);
       end;
   finally

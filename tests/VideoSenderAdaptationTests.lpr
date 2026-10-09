@@ -10,7 +10,7 @@ procedure TNullSink.ConsumeFrame(const Frame:TCaptureFrame);begin end;
 procedure Check(Value:Boolean;const Text:string);
 begin if not Value then raise Exception.Create(Text);end;
 var Parts:TVideoSenderParts;State:TVideoSenderAdaptationState;
- Sink,Changes:ICaptureFrameSink;Feedback:TVideoReceiverFeedback;I:Integer;
+ Sink,Changes:ICaptureFrameSink;Feedback:TVideoReceiverFeedback;I:Integer;Bitrate:Cardinal;
 begin
  try
   Parts:=Default(TVideoSenderParts);State:=Default(TVideoSenderAdaptationState);
@@ -37,6 +37,26 @@ begin
    Check(not Parts.Rate.StartupReceiverReady(20000),'Expired feedback still permits startup increases');
    Check(State.RemoteVideoFeedbackAvailable and (State.RemoteVideoFeedbackReceivedTick=8000),'Feedback freshness not retained');
    Check(Parts.Changes.Statistics.ExternalCongestionLevel=vclClear,'Recovered receiver remained under external pressure');
+   State.EncoderPacingState.IntervalMilliseconds:=250;
+   State.BitratePressureState.ConsecutiveSamples:=2;
+   State.HealthySamples:=6;
+   Parts.Changes.SetEncoderFrameIntervalMilliseconds(250);
+   Bitrate:=Parts.Rate.Statistics.CurrentBitrateBitsPerSecond;
+   ResetVideoSenderAfterCaptureRestart(State,Parts,9000);
+   Check((State.TransitionPacingUntil=14000) and
+     (State.EncoderPacingState.IntervalMilliseconds=0) and
+     (State.BitratePressureState.ConsecutiveSamples=0) and
+     (State.HealthySamples=0),'Restart retained stale local adaptation');
+   Check(not State.RemoteVideoFeedbackAvailable and
+     (State.RemoteVideoFeedbackReceivedTick=0),'Restart reused old receiver feedback');
+   Check((Parts.Rate.Statistics.CurrentBitrateBitsPerSecond=Bitrate) and
+     (Parts.Rate.Statistics.Reductions=0),'Restart changed validated bitrate');
+   Check(Parts.Changes.Statistics.EncoderFrameIntervalMilliseconds=0,
+     'Restart retained previous geometry encoder floor');
+   Feedback.CpuPercentTenths:=950;
+   ApplyVideoSenderFeedback(State,Parts,Feedback,9100,9100);
+   Check(Parts.Changes.Statistics.ExternalCongestionLevel=vclSevere,
+     'Restart suppressed fresh real receiver pressure');
    WriteLn('PASS shared adaptation wiring: receiver-only external pacing, CPU separated from bitrate, startup freshness and recovery');
   finally Parts.Rate.Free;Changes:=nil;Sink:=nil;end;
  except on E:Exception do begin WriteLn(StdErr,E.Message);Halt(1);end;end;

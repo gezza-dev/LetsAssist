@@ -60,7 +60,7 @@ type
     procedure Retire;
   end;
 
-  TWindowsMediaFoundationH264Decoder = class(TInterfacedObject, IVideoDecoder)
+  TWindowsMediaFoundationH264Decoder = class(TInterfacedObject, IVideoDecoder, IVideoDecoderBackendState)
   private
     FComInitialized: Boolean;
     FConfiguration: TVideoEncoderConfiguration;
@@ -104,6 +104,7 @@ type
     constructor Create(APreferHardware: Boolean = True);
     destructor Destroy; override;
     function DecoderName: string;
+    function DecoderBackendInfo:TVideoDecoderBackendInfo;
     procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
     procedure DecodePacket(const APacket: TEncodedVideoPacket;
       const AFrameSink: IDecodedVideoFrameSink);
@@ -372,6 +373,15 @@ begin
       FHardwareAccelerationFailure + ')'
   else
     Result := 'Windows Media Foundation H.264 decoder (initializing)';
+end;
+
+function TWindowsMediaFoundationH264Decoder.DecoderBackendInfo:TVideoDecoderBackendInfo;
+begin
+  Result:=Default(TVideoDecoderBackendInfo);
+  Result.Configured:=FConfigured;Result.Codec:=vcH264;
+  if Assigned(FTransform) then
+    if FHardwareAccelerationActive then Result.Kind:=vdbHardware
+    else Result.Kind:=vdbSoftware;
 end;
 
 procedure TWindowsMediaFoundationH264Decoder.Configure(

@@ -14,7 +14,7 @@ mkdir -p "$out"
 "$project_root/scripts/build-macos-settings.sh"
 "$lazbuild_bin" --build-all --ws=cocoa --build-mode="$LETSASSIST_MACOS_BUILD_MODE" --cpu="$LETSASSIST_MACOS_CPU" --os=darwin src/gui/macos/LetsAssistMac.lpi
 "$project_root/scripts/prepare-macos-runtime.sh"
-bundle_root="${LETSASSIST_MACOS_OUTPUT:-$HOME/Developer/Builds/LetsAssist-Universal/macos-$LETSASSIST_MACOS_ARCH}"
+bundle_root="${LETSASSIST_MACOS_OUTPUT:-${LETSASSIST_UNIVERSAL_BUILD_ROOT:-$HOME/Developer/Builds/LetsAssist}/macos-$LETSASSIST_MACOS_ARCH}"
 python3 - "$bundle_root" <<'PY'
 from pathlib import Path
 import os,plistlib,re,shutil,subprocess,sys
@@ -53,6 +53,7 @@ for path in [bundle, *bundle.rglob('*')]:
         if subprocess.run(['xattr', '-p', attribute, str(path)], capture_output=True).returncode == 0:
             subprocess.run(['xattr', '-d', attribute, str(path)], check=True)
 PY
+python3 "$project_root/scripts/install-macos-app-icon.py" "$bundle_root/LetsAssist.app"
 python3 "$project_root/scripts/sign-macos-bundle.py" "$bundle_root/LetsAssist.app"
 python3 "$project_root/scripts/audit-macos-bundle.py" "$bundle_root/LetsAssist.app"
 # Refresh the application record after changing a test bundle identifier at an

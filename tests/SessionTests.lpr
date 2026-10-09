@@ -26,6 +26,8 @@ type
     FCapabilityXorMask: Byte;
     FDisconnected: Boolean;
     FDropPong: Boolean;
+    FDropAuthentication: Boolean;
+    FDropMessageType: TMessageType;
     FObserver: ILetsAssistTransportObserver;
     FPeer: TMockTransport;
     FSent: TByteArrayList;
@@ -53,6 +55,8 @@ type
     function AuthenticationChannelBinding: TBytes;
     procedure EmitConnected;
     procedure SetPeer(APeer: TMockTransport);
+    property DropAuthentication: Boolean read FDropAuthentication write FDropAuthentication;
+    property DropMessageType: TMessageType read FDropMessageType write FDropMessageType;
     property Disconnected: Boolean read FDisconnected;
     property DropPong: Boolean read FDropPong write FDropPong;
     property ChannelBindingByte: Byte read FChannelBindingByte
@@ -224,6 +228,9 @@ begin
   Index := Length(FSent);
   SetLength(FSent, Index + 1);
   FSent[Index] := Copy(AData);
+  if FDropAuthentication and
+    (Length(AData) >= LETSASSIST_FRAME_HEADER_SIZE) and
+    (AData[6] = 0) and (AData[7] = Ord(FDropMessageType)) then Exit;
   if FDropPong and
     (Length(AData) >= LETSASSIST_FRAME_HEADER_SIZE) and
     (AData[6] = 0) and (AData[7] = Ord(mtPong)) then
@@ -820,6 +827,10 @@ begin
        Check(RO.LogLines=Request,'Codec request delivered');
        Check(Receiver.SendVideoCodecMessage(EncodeCodecCommand(ccApplied,1,vcpHevcHardware)),'Codec acknowledgement');
        Check(TO_.LogLines='applied:1:3','Codec acknowledgement delivered');
+       TO_.FLogLines:='';
+       Check(Receiver.SendVideoCodecMessage(EncodeCodecCommand(ccBackend,1,vcpH264Hardware)),'Sender backend status channel');
+       Check(TO_.LogLines=EncodeCodecCommand(ccBackend,1,vcpH264Hardware),'Sender backend status delivered');
+       Check(not Technician.SendVideoCodecMessage(EncodeCodecCommand(ccBackend,1,vcpH264Hardware)),'Assistant cannot forge backend status');
        Receiver.ConfirmCodecProfile(vcpHevcHardware);Technician.ConfirmCodecProfile(vcpHevcHardware);
        Check((Receiver.NegotiatedVideoCodec=nvcHevc) and (Technician.NegotiatedVideoCodec=nvcHevc),'Explicit HEVC overrides conservative default');
      end;
@@ -878,6 +889,58 @@ begin
   finally Logger.Free; Crypto.Free; end;
   WriteLn('PASS video quality protocol: capability, authentication, consent, roles, bounds and late messages.');
 end;
+procedure TestScreenResolutionCapability;
+var Crypto: TOpaqueCryptoLibrary; Logger: TNullLogger;
+  R, T: TMockTransport; Receiver, Technician: TSessionController;
+  RO, TO_: TMockSessionObserver; Enabled: Integer;
+  Injector: IRemoteInputInjector;
+begin
+  Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName); Logger := TNullLogger.Create;
+  try
+    for Enabled := 0 to 1 do begin
+      R := TMockTransport.Create; T := TMockTransport.Create; R.SetPeer(T); T.SetPeer(R);
+      RO := TMockSessionObserver.Create; TO_ := TMockSessionObserver.Create;
+      Injector := TMockInputInjector.Create;
+      Receiver := TSessionController.Create(R, Logger, 'receiver', Crypto, nil, Injector, R);
+      Technician := TSessionController.Create(T, Logger, 'technician', Crypto, nil, nil, T);
+      try
+        Receiver.ScreenResolutionReceiveSupported:=True;
+        Receiver.OnScreenResolutionMessage := @RO.SessionLogLinesReceived;
+        if Enabled = 1 then Technician.OnScreenResolutionMessage := @TO_.SessionLogLinesReceived;
+        Receiver.TransportDataReceived(EncodeTextMessage(mtScreenResolution, 'list|1'));
+        Check(RO.LogLines = '', 'ScreenResolution request admitted before authentication');
+        ConnectPair(Receiver, Technician, R, T, 'a1b2c3d4', 'a1b2c3d4');
+        Check(not Technician.SendScreenResolutionMessage('list|1'), 'ScreenResolution request admitted before consent');
+        Receiver.GrantConsent;
+        Check(Receiver.ScreenResolutionNegotiated = (Enabled = 1), 'ScreenResolution capability mismatch');
+
+        Check(not Technician.SendScreenResolutionMessage('list|1'), 'Resolution request before control grant');
+        Technician.RequestControl;Receiver.GrantControl;
+        Check(Technician.SendScreenResolutionMessage('list|1') = (Enabled = 1), 'Negotiated screen resolution request failed');
+        if Enabled = 1 then begin
+          Check(RO.LogLines = 'list|1', 'ScreenResolution request not delivered');
+          Check(Receiver.SendScreenResolutionMessage('catalog|1|1|1|1280,720,1280,720'), 'ScreenResolution response failed');
+          Check(TO_.LogLines = 'catalog|1|1|1|1280,720,1280,720', 'ScreenResolution response not delivered');
+          TO_.FLogLines:='';
+          Check(Receiver.SendScreenResolutionMessage('layout|1|800|24'), 'Assisted desktop layout not sent');
+          Check(TO_.LogLines='layout|1|800|24','Assisted desktop layout not delivered');
+          Check(not Receiver.SendScreenResolutionMessage('layout|1|800|201'), 'Invalid layout bounds admitted');
+        end;
+        Check(not Technician.SendScreenResolutionMessage('layout|1|800|24'), 'Assistant forged assisted desktop layout');
+        Check(not Receiver.SendScreenResolutionMessage('list|1'), 'Receiver sent a screen resolution request');
+        Check(not Technician.SendScreenResolutionMessage('catalog|1|1|1|1280,720,1280,720'), 'Assistant forged screen resolution state');
+        RO.FLogLines := '';
+        Receiver.TransportDataReceived(EncodeTextMessage(mtScreenResolution, StringOfChar('x', 8193)));
+        Receiver.TransportDataReceived(EncodeTextMessage(mtScreenResolution, 'invalid'));
+        Check(RO.LogLines = '', 'Invalid screen resolution payload admitted');
+        Receiver.Disconnect('screen resolution test');
+        Receiver.TransportDataReceived(EncodeTextMessage(mtScreenResolution, 'list|1'));
+        Check(RO.LogLines = '', 'Late screen resolution request dispatched');
+      finally Technician.Free; Receiver.Free; RO.Free; TO_.Free; R.Free; T.Free; Injector := nil; end;
+    end;
+  finally Logger.Free; Crypto.Free; end;
+  WriteLn('PASS screen resolution protocol: capability, authentication, consent, roles, bounds and late messages.');
+end;
 procedure TestDiagnosticLogConsent;
 var Crypto: TOpaqueCryptoLibrary; Logger: TNullLogger;
   Receiver, Technician: TSessionController; R, T: TMockTransport;
@@ -920,6 +983,115 @@ begin
   finally Logger.Free; Crypto.Free; end;
   WriteLn('PASS diagnostic log consent: default off, receiver authority, technician preference ignored, raw/archive ingress blocked.');
 end;
+{ Drop each leg independently. No sleeping: monotonic future ticks exercise the
+  deadline while genuine OPAQUE validates state transitions and reentrant sends. }
+procedure TestAuthenticationDeadlines;
+const
+  PASSWORD = 'a1b2c3d4';
+  DROPPED: array[1..4] of TMessageType = (mtOpaqueCredentialRequest,
+    mtOpaqueCredentialResponse, mtOpaqueCredentialFinalization,
+    mtAuthenticationSuccess);
+var
+  Scenario, BeforeCount: Integer;
+  Crypto: TOpaqueCryptoLibrary;
+  Logger: TNullLogger;
+  ServerTransport, ClientTransport: TMockTransport;
+  ServerSession, ClientSession: TSessionController;
+  Tick: QWord;
+begin
+  for Scenario := 0 to 5 do
+  begin
+    Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
+    Logger := TNullLogger.Create;
+    ServerTransport := TMockTransport.Create;
+    ClientTransport := TMockTransport.Create;
+    ServerTransport.SetPeer(ClientTransport);
+    ClientTransport.SetPeer(ServerTransport);
+    ServerSession := TSessionController.Create(ServerTransport, Logger, 'receiver', Crypto);
+    ClientSession := TSessionController.Create(ClientTransport, Logger, 'assistant', Crypto);
+    try
+      ServerSession.Listen(45820, PASSWORD);
+      ClientSession.Connect('127.0.0.1', 45820);
+      ServerTransport.EmitConnected;
+      ClientTransport.EmitConnected;
+      Tick := GetTickCount64;
+      Check(ClientSession.AwaitingTemporaryPassword, 'Missing password prompt');
+      Check(not ClientSession.CheckAuthenticationTimeout(Tick + 90000),
+        'Assistant applied the short OPAQUE timeout while the human was typing');
+      Check(not ServerSession.CheckAuthenticationTimeout(Tick + 90000),
+        'Receiver applied the short OPAQUE timeout before receiving a request');
+      if Scenario = 0 then
+      begin
+        Check(ClientSession.CheckAuthenticationTimeout(Tick + SESSION_PASSWORD_WAIT_TIMEOUT_MS),
+          'QUIC keepalive allowed an indefinite human password wait');
+        Check(ServerSession.CheckAuthenticationTimeout(Tick + SESSION_PASSWORD_WAIT_TIMEOUT_MS),
+          'Receiver retained an idle unauthenticated reservation');
+      end
+      else
+      begin
+        if Scenario in [1, 3] then
+        begin
+          ClientTransport.DropAuthentication := True;
+          ClientTransport.DropMessageType := DROPPED[Scenario];
+        end
+        else if Scenario in [2, 4] then
+        begin
+          ServerTransport.DropAuthentication := True;
+          ServerTransport.DropMessageType := DROPPED[Scenario];
+        end;
+        ClientSession.SupplyTemporaryPassword(PASSWORD);
+        Tick := GetTickCount64;
+        if Scenario = 5 then
+        begin
+          Check(not ClientSession.CheckAuthenticationTimeout(Tick + 300000),
+            'Completed OPAQUE retained a deadline during consent');
+          Check(not ServerSession.CheckAuthenticationTimeout(Tick + 300000),
+            'Receiver retained a deadline after authenticated finalization');
+          ServerSession.GrantConsent;
+          Check((ClientSession.State = ssReady) and (ServerSession.State = ssReady),
+            'Successful authentication failed to become ready');
+          Check(not ClientSession.CheckAuthenticationTimeout(Tick + 300000),
+            'Authentication deadline leaked into a ready session');
+        end
+        else
+        begin
+          Check(not ClientSession.CheckAuthenticationTimeout(Tick + 10000),
+            'OPAQUE deadline expired prematurely');
+          BeforeCount := Length(ClientTransport.Sent);
+          Check(ClientSession.CheckAuthenticationTimeout(Tick + SESSION_AUTHENTICATION_TIMEOUT_MS),
+            'Assistant failed to bound an incomplete OPAQUE exchange');
+          Check(ClientTransport.Disconnected and (Length(ClientTransport.Sent) = BeforeCount),
+            'Deadline queued a final message behind the stalled send');
+          Check(not ClientSession.CheckAuthenticationTimeout(Tick + 300000),
+            'Authentication timeout was triggered twice');
+          if Scenario = 1 then
+            Check(not ServerSession.CheckAuthenticationTimeout(Tick + 60000),
+              'Receiver shortened password entry when the first request was lost')
+          else if Scenario = 4 then
+            Check(not ServerSession.CheckAuthenticationTimeout(Tick + 300000),
+              'Receiver timed out after completing authentication')
+          else
+            Check(ServerSession.CheckAuthenticationTimeout(Tick + SESSION_AUTHENTICATION_TIMEOUT_MS),
+              'Receiver did not bound an OPAQUE exchange that had actually started');
+        end;
+      end;
+      ServerTransport.Stop;
+      ClientTransport.Stop;
+      Check(not ClientSession.CheckAuthenticationTimeout(GetTickCount64 + 300000),
+        'Closed assistant retained the old deadline');
+      Check(not ServerSession.CheckAuthenticationTimeout(GetTickCount64 + 300000),
+        'Closed receiver retained the old deadline');
+    finally
+      ClientSession.Free;
+      ServerSession.Free;
+      ClientTransport.Free;
+      ServerTransport.Free;
+      Logger.Free;
+      Crypto.Free;
+    end;
+  end;
+end;
+
 procedure TestAuthenticatedNegotiationAndHeartbeat;
 const
   TEMPORARY_PASSWORD = 'a1b2c3d4';
@@ -1614,6 +1786,8 @@ begin
     TestWallpaperCapability;
     TestCodecSelectionCapability;
     TestVideoQualityCapability;
+    TestScreenResolutionCapability;
+    TestAuthenticationDeadlines;
     TestAuthenticatedNegotiationAndHeartbeat;
     TestHevcRoleNegotiation;
     TestPrematureHeartbeatsRejected;

@@ -24,8 +24,9 @@ scripts/build-macos-preview.sh
 LETSASSIST_MACOS_ARCH=x86_64 LETSASSIST_SWIFTC=/path/to/swiftc scripts/build-macos-preview.sh
 ```
 
-The default output is `~/Developer/Builds/LetsAssist-Universal/macos-<CPU>`;
-`LETSASSIST_MACOS_OUTPUT` can override it. Artifacts remain in CPU-specific local
+The native intermediate bundles are written to
+`~/Developer/Builds/LetsAssist/macos-<CPU>` by default;
+`LETSASSIST_MACOS_OUTPUT` can override that destination. Artifacts remain in CPU-specific local
 caches. FFmpeg 7.1.1 and libyuv are pinned; the VT adaptation verifies its source
 anchors and prior patch hashes. No test feature flags are needed. Every bundled
 Mach-O is audited for CPU, minimum macOS, dependency closure and test-only exports.
@@ -36,6 +37,14 @@ The universal package script combines the audited ARM64 and Intel bundles and
 signs/audits the combined app. Both copies must contain the same version, bundle
 identity and runtime set. The generated app contains both CPU slices; it does
 not rely on Rosetta on an Intel Mac.
+
+After rebuilding both native bundles, run `scripts/package-macos-universal.sh`.
+The official Universal app is kept at
+`~/Developer/Builds/LetsAssist/Universal/LetsAssist.app`, including subsequent
+rebuilds. `LETSASSIST_UNIVERSAL_BUILD_ROOT` overrides the shared native build root;
+`LETSASSIST_UNIVERSAL_OUTPUT` overrides the Universal destination for explicit
+test packaging. The packaging script refreshes the application's LaunchServices
+registration after signing and auditing the bundle.
 
 ## Platform adaptations
 
@@ -68,6 +77,7 @@ images, temporary identities and loopback transport, never the user's desktop.
 Windows compilation/regression and real Mac–Windows candidate sessions remain
 mandatory before promotion, as do physical Intel/Monterey candidate checks.
 
-External dependency licenses continue to apply (including FFmpeg LGPL and libyuv
-BSD). Public binary distribution requires the applicable notices/source offer;
+External dependency licenses continue to apply. The software codec fallback adds
+libx264/libx265 to the pinned macOS FFmpeg build, changing that FFmpeg runtime to
+GPL version 2 or later; libyuv remains BSD. See [software codec recovery](macos-software-codecs.md). Public binary distribution requires the applicable notices/source offer;
 local candidate packaging and publishing this source branch are not a public release.

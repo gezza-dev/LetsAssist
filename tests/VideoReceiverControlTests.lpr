@@ -1,7 +1,7 @@
 program VideoReceiverControlTests;
 {$mode objfpc}{$H+}
 uses SysUtils, LetsAssistLog, LetsAssistProtocol, LetsAssistVideoReceiverControl,
-  LetsAssistLatestVideoFrame, LetsAssistAsyncVideoDecoder;
+  LetsAssistLatestVideoFrame, LetsAssistAsyncVideoDecoder, LetsAssistVideoSenderAdaptation, LetsAssistVideoEncodingPipeline;
 type
   TPeer=class
     Feedback:TVideoReceiverFeedback;
@@ -79,6 +79,26 @@ begin
   C.Observe(48200,Frames,Decoder);Check(P.Requests=6,'Expired idle must permit bounded recovery');
   P.FailRequest:=True;C.Observe(58200,Frames,Decoder);
   Check(Pos('Automatic video recovery request failed: fixture request failure',P.Logs)>0,'Watchdog error log');
+ finally C.Free;end;
+ { Cold Metal target: pre-visible replacements must not poison the next
+   interval. Genuine decoder loss after the one deferred sample still paces. }
+ C:=TSessionVideoReceiverControl.Create(100,@P.Request,@P.Send,@P.Log);
+ try
+  Frames:=Default(TLatestVideoFrameStatistics);Presenter:=Default(TVideoPresentationFeedback);
+  Presenter.Active:=True;Frames.FramesReceived:=40;Presenter.FramesPresented:=1;
+  Presenter.FramesReplaced:=33;Presenter.LastQueueAgeMilliseconds:=50;
+  Count:=P.Sends;C.TargetRecreated;
+  C.SendSample(1100,Frames,Presenter,9,0,0);
+  Check(P.Sends=Count,'Cold target emitted pre-visible pressure');
+  Frames.FramesReceived:=80;Presenter.FramesPresented:=40;Presenter.FramesReplaced:=34;
+  Presenter.LastQueueAgeMilliseconds:=20;
+  C.SendSample(2100,Frames,Presenter,5,0,0);
+  Check((P.Sends=Count+1) and (P.Feedback.StaleFramesReplacedSinceLastReport=1) and
+    (P.Feedback.DisplayedFramesPerSecondTenths=390) and
+    (ReceiverFeedbackCongestionLevel(P.Feedback)=vclClear),'Cold target baselines leaked initial replacements');
+  C.SendSample(3100,Frames,Presenter,0,12,0);
+  Check((P.Sends=Count+2) and (ReceiverFeedbackCongestionLevel(P.Feedback)=vclSevere),
+    'One-sample deferral hid subsequent real decoder stall');
  finally C.Free;end;
  C:=TSessionVideoReceiverControl.Create(0,@P.Request,@P.Send,@P.Log);
  try

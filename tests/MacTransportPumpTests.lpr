@@ -1,13 +1,13 @@
 program MacTransportPumpTests;
 {$mode objfpc}{$H+}{$interfaces corba}
 uses cthreads, Interfaces, Forms, Classes, SysUtils, MacSessionTransport,
-  MacTransportPump, LetsAssistTransportIntf;
+  MacTransportPump, LetsAssistTransportIntf, LetsAssistEventTiming;
 type
   TObserver = class(TObject, ILetsAssistTransportObserver)
     Transport: TMacSessionTransport;
     Owner: TThreadID;
     Count, NextValue, StateCount, Depth, MaxDepth: Integer;
-    Nest: Boolean;
+    Nest,StopDuringData: Boolean;
     procedure TransportStateChanged(State: TTransportState; const Detail: string);
     procedure TransportDataReceived(const Data: TBytes);
   end;
@@ -32,6 +32,7 @@ begin
   try
     Check((Length(Data)=2) and (Data[0]+256*Data[1]=NextValue),'Reordered or stale event');
     Inc(NextValue); Inc(Count);
+    if StopDuringData then begin StopDuringData:=False;Transport.Stop;end;
     if Nest then
     begin
       Nest:=False; SetLength(Extra,2); Extra[0]:=1;Extra[1]:=0;
@@ -63,7 +64,7 @@ end;
 var Transport:TMacSessionTransport; Wake:TMacTransportPump;
     Observer:TObserver; Producer:TProducer; Data:TBytes;
     Stats:TMacTransportQueueStatistics;Cycle:Integer;
-    Deadline:QWord;
+    Deadline:QWord;Timing:TEventTimingWindow;
 begin
   try
     Check(ParamCount=1,'Expected private runtime directory');Application.Initialize;
@@ -80,6 +81,9 @@ begin
         Stats:=Transport.TakeQueueStatistics;
         Check((Stats.Enqueued=1000) and (Stats.Dispatched=1000) and (Stats.Batches=1),'Burst not drained as a single batch');
         Check(Observer.MaxDepth=1,'Recursive dispatch');
+        Timing:=Transport.TakeControlDispatchTiming;
+        Check((Timing.Events=1000) and (Timing.Bytes=2000) and (Timing.Calls=1000),'Diagnostic stage must cover exactly the drained data events');
+        Check(Transport.TakeControlDispatchTiming.Events=0,'Owner diagnostic stage did not consume its window');
         for Cycle:=1 to 5 do
         begin
           Observer.NextValue:=0;Observer.Count:=0;
@@ -114,6 +118,12 @@ begin
         Data[0]:=2;Transport.TransportDataReceived(Data);FreeAndNil(Wake);
         Application.ProcessMessages;Check(Observer.Count=2,'Callback survived adapter destruction');
         Transport.Pump;Check(Observer.Count=3,'Timer fallback lost queued event');
+        Observer.Count:=0;Observer.NextValue:=0;Observer.StopDuringData:=True;
+        Data[0]:=0;Transport.TransportDataReceived(Data);
+        Data[0]:=1;Transport.TransportDataReceived(Data);Transport.Pump;
+        Check(Observer.Count=1,'A stop during dispatch must cancel the remainder of the old batch');
+        Timing:=Transport.TakeControlDispatchTiming;
+        Check((Timing.Events=0) and (Timing.Calls=0),'Old observer call cost leaked into the next generation');
         WriteLn('PASS worker burst, owner thread, FIFO, cancellation/generation, nested loop and pending destruction');
       finally Wake.Free;Transport.SetObserver(nil);Observer.Free;Transport.Free;end;
     end;

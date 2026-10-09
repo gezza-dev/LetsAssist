@@ -448,10 +448,11 @@ begin
     RemoteForm.SetVideoQualitySelection(0);
     Check(not RemoteForm.HideWallpaperItem.Checked and not RemoteForm.HideWallpaperItem.AutoCheck,
       'Wallpaper must start off and wait for remote confirmation');
-    Check((RemoteForm.ActionsMenu.Items.Count = 2) and
-      (RemoteForm.SendSasItem.Caption = 'Send Ctrl-Alt-Canc') and
-      not RemoteForm.SendSasItem.Enabled,
-      'Secure attention must remain visible and disabled until service integration');
+    Check((RemoteForm.ActionsMenu.Items.Count = 3) and
+      (RemoteForm.ActionsMenu.Items[1] = RemoteForm.QualityMonitorItem) and
+      (RemoteForm.ActionsMenu.Items[2] = RemoteForm.CodecMenu) and
+      (RemoteForm.FindComponent('SendSasItem') = nil),
+      'Control actions must contain wallpaper, session monitor and codec only');
 
     Check(not RemoteForm.OverlayVisible and not RemoteForm.OverlayToolbar.Visible and
       (RemoteForm.CollapseTabPanel.Top = 0), 'The toolbar must start collapsed');

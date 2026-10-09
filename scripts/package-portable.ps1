@@ -29,7 +29,9 @@ public static class PortableCompression {
 }
 $names=@('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-62.dll','ffmpeg/avutil-60.dll','ffmpeg/libvpl.dll')
 $manifest=Get-Content "$runtime/package-manifest.json" -Raw|ConvertFrom-Json
-$entries=@();$index=100;$rc=@();$header=@('static const Entry Entries[] = {')
+$appIcon=Join-Path $root 'src/gui/LetsAssist.ico'
+if(-not(Test-Path -LiteralPath $appIcon -PathType Leaf)){throw 'Approved application icon is missing'}
+$entries=@();$index=100;$rc=@("1 ICON `"$($appIcon.Replace('\','/'))`"");$header=@('static const Entry Entries[] = {')
 foreach($name in $names){
  $path=Join-Path $runtime $name;$hash=(Get-FileHash $path).Hash
  if($hash -ne ($manifest|Where-Object name -eq $name).sha256){throw "Runtime manifest mismatch: $name"}

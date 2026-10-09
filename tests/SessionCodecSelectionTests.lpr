@@ -17,10 +17,33 @@ function THarness.Query(out Id:Cardinal;out Error:string):Boolean;
 begin Id:=Completed;Error:=ErrorText;Result:=(Id<>0) or (Error<>'');end;
 procedure THarness.Change(Profile:TVideoCodecProfile);begin Changed:=Profile;end;
 procedure Check(Value:Boolean;const Text:string);begin if not Value then raise Exception.Create(Text);end;
+procedure BackendRetry(Hardware,Software:TVideoCodecProfile);
+var H:THarness;A,R:TSessionCodecSelection;Profiles:TVideoCodecProfiles;Text:UTF8String;
+begin
+ H:=THarness.Create;Profiles:=[Hardware,Software];
+ A:=TSessionCodecSelection.Create(@H.Send,nil,nil,@H.Change,nil);
+ R:=TSessionCodecSelection.Create(@H.Send,@H.Apply,@H.Query,@H.Change,nil);
+ try
+  A.Synchronize(True,False,Profiles,Hardware);R.Synchronize(True,True,Profiles,Hardware);
+  R.ReportBackend(Software);A.Receive(H.LastMessage,1);
+  Check(A.BackendProfile=Software,'Fallback profile must show actual software');
+  Check(not A.Request(Software,2),'Already active software must not reopen');
+  Check(A.Request(Hardware,3),'Explicit hardware retry after automatic fallback');
+  Text:=H.LastMessage;R.Receive(Text,4);
+  Check(R.Pending and (H.Applied=Hardware),'Receiver acknowledged failed hardware without reopening');
+  A.Receive('backend:2:'+UTF8String(IntToStr(Ord(Software))),5);
+  Check(A.Pending,'Backend report must not complete pending selection');
+  H.Completed:=H.Revision;R.Poll(6);A.Receive(H.LastMessage,7);
+  Check(not A.Pending and (A.BackendProfile=Hardware),'Retry must commit only at encoded IDR');
+  R.ReportBackend(Software);A.Receive(H.LastMessage,8);
+  Check(A.BackendProfile=Software,'Repeated hardware failure not reported');
+ finally R.Free;A.Free;H.Free;end;
+end;
 var H:THarness;A,R:TSessionCodecSelection;Caps,Peer:TSessionCapabilities;Cmd:TCodecCommand;
  Id:Cardinal;P,DecodedP:TVideoCodecProfile;Profiles:TVideoCodecProfiles;Text:UTF8String;
 begin
  try
+  BackendRetry(vcpH264Hardware,vcpH264Software);BackendRetry(vcpHevcHardware,vcpHevcSoftware);
   Check(PreferH264OnWindows(6,7601),'Windows 7 prefers H264');
   Check(PreferH264OnWindows(6,9600),'Windows 8.1 prefers H264');
   Check(PreferH264OnWindows(10,19045),'Windows 10 prefers H264');
@@ -53,6 +76,13 @@ begin
   try
    Check(not A.Request(vcpHevcHardware,1),'Inactive request');
    A.Synchronize(True,False,Profiles,vcpH264Hardware);R.Synchronize(True,True,Profiles,vcpH264Hardware);
+   R.ReportBackend(vcpH264Software);Text:=H.LastMessage;
+   Check(DecodeCodecCommand(Text,Cmd,Id,P) and (Cmd=ccBackend),'Backend status command');
+   A.Receive(Text,90);Check(A.BackendProfile=vcpH264Software,'Actual software fallback not reported');
+   A.Receive('backend:1:3',91);Check(A.BackendProfile=vcpH264Software,'Wrong codec/stale report accepted');
+   Check(CodecMonitorName(nvcH264,A.BackendProfile)='H.264 sw','SW monitor suffix');
+   Check(CodecMonitorName(nvcHevc,vcpHevcHardware)='H.265 hw','HW monitor suffix');
+   A.Receive('backend:0:1',92);Check(A.BackendProfile=vcpH264Software,'Invalid revision accepted');
    Check(A.Request(vcpHevcHardware,100),'Manual HEVC overrides default');Text:=H.LastMessage;
    R.Receive(Text,101);Check(R.Pending and (H.Revision=1),'Receiver waits for encoded key frame');
    Check(not A.Request(vcpH264Software,102),'Pending selection serialized');

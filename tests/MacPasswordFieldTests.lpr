@@ -894,6 +894,7 @@ begin
       FreeAndNil(F.PasswordEntry.Prompt);
       Application.ProcessMessages;
       R:=TCocoaWSCustomForm.GetWindowFromHandle(F).frame;
+      F.RemoteCombo.Enabled:=True;
       for I:=1 to 3 do begin
         Application.QueueAsyncCall(@F.MinimizeAfterFocus,0);
         Application.ProcessMessages;
@@ -901,12 +902,16 @@ begin
         Check(TCocoaWSCustomForm.GetWindowFromHandle(F).isMiniaturized,
           'Receiver session must actually minimize the Cocoa window');
         Check(F.WindowState=wsMinimized,'Native and LCL minimized state must agree');
-        RestoreMinimizedForm(F);Application.ProcessMessages;
+        RestoreMinimizedForm(F,F.RemoteCombo);Application.ProcessMessages;
         NSRunLoop.currentRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.5));
         { A fixed-size Cocoa window reports isZoomed even at its designed size. }
         Check(F.WindowState<>wsMinimized,'Session teardown must restore minimized MainForm');
         Check(not TCocoaWSCustomForm.GetWindowFromHandle(F).isMiniaturized,
           'Restored MainForm must leave the Dock');
+        Application.ProcessMessages;
+        Check(F.ActiveControl=F.RemoteCombo,'Session restore must focus Remote ID');
+        Check(Assigned(NSComboBox(F.RemoteCombo.Handle).currentEditor),
+          'Native restored first responder must be Remote ID editor');
         Check((Abs(TCocoaWSCustomForm.GetWindowFromHandle(F).frame.size.width-R.size.width)<1) and
           (Abs(TCocoaWSCustomForm.GetWindowFromHandle(F).frame.size.height-R.size.height)<1),
           'Dock round trip must preserve the designed window size');
@@ -919,5 +924,5 @@ begin
       WriteLn('PASS: three native Cocoa minimize/restore cycles, LCL state synchronization, non-minimized state preserved');
       WriteLn('PASS: original shared MainForm resource and controls, password dialog confirm/cancel/close, DPI and native secure password focus');
     finally F.Free; end;
-  except on E:Exception do begin WriteLn(StdErr,E.Message); Halt(1); end; end;
+  except on E:Exception do begin WriteLn(StdErr,E.Message); DumpExceptionBackTrace(StdErr); Halt(1); end; end;
 end.

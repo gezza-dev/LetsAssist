@@ -47,4 +47,5 @@ with (contents/'Info.plist').open('wb') as f: plistlib.dump(info,f)
 if (contents/'_CodeSignature').exists(): shutil.rmtree(contents/'_CodeSignature')
 print('Prepared Lazarus macOS development runtime.')
 PY
+python3 "$project_root/scripts/install-macos-app-icon.py" "$LETSASSIST_MACOS_ARTIFACTS/gui/LetsAssist.app"
 python3 "$project_root/scripts/audit-macos-bundle.py" --unsigned "$LETSASSIST_MACOS_ARTIFACTS/gui/LetsAssist.app"

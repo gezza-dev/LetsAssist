@@ -1,5 +1,5 @@
 interface
-uses MacGpuVideoPresenter, MacPermissionsPanel, GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry, LetsAssistSessionLifecycle, MacGraphicControlHint, LetsAssistVideoReceiverControl, MacProcessMetrics, LetsAssistProcessMetrics, LetsAssistVideoSenderAdaptation, LetsAssistVideoRecovery, GuiDiagnosticSharing, LetsAssistSessionDiagnostics, GuiCaptureMonitorSelection, LetsAssistDisplayPreference, Types, Classes, Menus, SysUtils, Forms, Buttons, LCLType, PasswordPromptForm, MacTokenCheck, SettingsPanel, WindowsNetBirdSettings, DiagnosticsForm, LetsAssistStrings, GuiLayout, GuiStatusLed, Controls, StdCtrls, ExtCtrls, Graphics,
+uses LetsAssistEventTiming, MacDisplayModes, LetsAssistDisplayModes, LetsAssistSessionScreenResolution, GuiSessionScreenResolution, MacGpuVideoPresenter, MacPermissionsPanel, GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry, LetsAssistSessionLifecycle, MacGraphicControlHint, LetsAssistVideoReceiverControl, MacProcessMetrics, LetsAssistProcessMetrics, LetsAssistVideoSenderAdaptation, LetsAssistVideoRecovery, GuiDiagnosticSharing, LetsAssistSessionDiagnostics, GuiCaptureMonitorSelection, LetsAssistDisplayPreference, Types, Classes, Menus, SysUtils, Forms, Buttons, LCLType, PasswordPromptForm, MacTokenCheck, SettingsPanel, WindowsNetBirdSettings, DiagnosticsForm, LetsAssistStrings, GuiLayout, GuiStatusLed, Controls, StdCtrls, ExtCtrls, Graphics,
   MacTransportPump, GuiSessionCodecMenu, LetsAssistSessionCodecSelection,
   LetsAssistSessionVideoQuality, LetsAssistSessionWallpaper, MacDesktopWallpaper, LetsAssistSessionTelemetry, LetsAssistVideoEncodingPipeline, FileTransferDisk, FileTransferForm, MacClipboard, LetsAssistSessionClipboard, MacPublicReceiver, LetsAssistPublicReceiver, LetsAssistAuthenticationThrottle,
   LetsAssistNostrRelays, LetsAssistNetworkSettingsGuard, LetsAssistProxyApplyState, MacInternetSession, MacNetBirdSettings, LetsAssistLog, LetsAssistLogPaths, LetsAssistSettingsStore, LetsAssistVersion,
@@ -209,6 +209,8 @@ type
     property PasswordPrompt:TPasswordPromptForm read GetPasswordPrompt;
   private
     FCodecSelection:TSessionCodecSelection;
+    FResolution:TSessionScreenResolution;
+    FResolutionMenu:TSessionResolutionMenu;
     FVideoQuality:TSessionVideoQuality;
     FWallpaperRequest:TSessionWallpaperRequest;
     FWallpaper:TSessionWallpaperReceiver;
@@ -252,6 +254,7 @@ type
     FTransport: TMacSessionTransport;
     FTransportPump: TMacTransportPump;
     FNextInputStatistics: QWord;
+    FInputEmissionTiming,FInputMoveEmissionTiming:TEventTimingAccumulator;
     FSession: TSessionController;
     FNextPing: QWord;
     FAutomaticFlow: TAutomaticSessionFlow;
@@ -288,6 +291,9 @@ type
     procedure ApplyCodecSelection(Profile:TVideoCodecProfile;Revision:Cardinal);
     function QueryCodecSelection(out Revision:Cardinal;out ErrorText:string):Boolean;
     procedure CodecSelectionChanged(Profile:TVideoCodecProfile);
+    function CreateResolutionCapture:IScreenCapture;
+    procedure ApplyScreenResolution(NativeId:Cardinal);
+    procedure ScreenResolutionMessageReceived(const Message:UTF8String);
     procedure VideoQualityClicked(Sender:TObject);
     procedure VideoQualityMessageReceived(const Message:UTF8String);
     procedure ApplyVideoProfile(Profile:TVideoQualityProfile);
@@ -323,6 +329,7 @@ type
     procedure BeginPublicIdDial(const Target:string);
     procedure PollIdentity;
     procedure SendRemoteInput(const Event: TRemoteInputEvent);
+    procedure LogInputEmissionTiming;
     procedure UpdateVideoControl;
     procedure StartVideo;
     procedure StopDesktopForDiagnostics;
@@ -522,7 +529,7 @@ begin
   if HandleAllocated then ApplyMacTextFocusStyle(Self);
 end;
 procedure TLetsAssistMainForm.FormCreate(Sender: TObject);
-var Values: TStringList; LibraryDirectory,HevcProbeDetail: string; HevcEncoding,H264Encoding:Boolean;EncodeProfiles:TVideoCodecProfiles;
+var Values: TStringList; LibraryDirectory,HevcProbeDetail: string; HevcEncoding,H264Encoding:Boolean;EncodeProfiles:TVideoCodecProfiles;SoftwareCodecs:Cardinal;
 begin
   FInternetControl:=TInternetController.Create;
   FInternetControl.OnLog:=@RecordEvent;FInternetControl.OnStatus:=@InternetStatus;
@@ -605,12 +612,16 @@ begin
     FInputInjector:=FMacInputInjector;
     H264Encoding:=TMacVideoDecoder.HardwareH264Encoding(LibraryDirectory+'libletsassist_video.dylib',HevcProbeDetail);
     FLogger.Log(llInfo,'VideoToolbox hardware H.264 encoding: '+BoolToStr(H264Encoding,True));
+    if not H264Encoding then FLogger.Log(llInfo,'H.264 capture probe: '+HevcProbeDetail);
+    SoftwareCodecs:=TMacVideoDecoder.SoftwareEncoding(LibraryDirectory+'libletsassist_video.dylib');
+    FLogger.Log(llInfo,Format('FFmpeg software encoder availability: H.264=%s HEVC=%s',
+      [BoolToStr((SoftwareCodecs and 1)<>0,True),BoolToStr((SoftwareCodecs and 2)<>0,True)]));
     HevcEncoding:=TMacVideoDecoder.HardwareHevcEncoding(LibraryDirectory+'libletsassist_video.dylib',HevcProbeDetail);
     FLogger.Log(llInfo,'VideoToolbox hardware HEVC encoding: '+BoolToStr(HevcEncoding,True));
     if not HevcEncoding then FLogger.Log(llInfo,'HEVC capture probe: '+HevcProbeDetail+'; negotiating H.264');
     FSession := TSessionController.Create(FTransport, FLogger, 'LetsAssist Mac',
       FCrypto, FTransport, FInputInjector, FTransport,
-      HevcEncoding, True, FTransport,
+      HevcEncoding or ((SoftwareCodecs and 2)<>0), True, FTransport,
       LETSASSIST_CAPABILITY_PROXY_STATUS or LETSASSIST_CAPABILITY_PROXY_ENABLED or LETSASSIST_CAPABILITY_SCREEN_VIEW or
       LETSASSIST_CAPABILITY_VIDEO_CODEC_H264 or LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC or
       LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
@@ -618,13 +629,16 @@ begin
       LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE or
       LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND or LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE or
       LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or LETSASSIST_CAPABILITY_FILE_TRANSFER_SHARED or
-      LETSASSIST_CAPABILITY_VIDEO_QUALITY or LETSASSIST_CAPABILITY_DESKTOP_WALLPAPER or
+      LETSASSIST_CAPABILITY_SCREEN_RESOLUTION or LETSASSIST_CAPABILITY_VIDEO_QUALITY or
+      LETSASSIST_CAPABILITY_DESKTOP_WALLPAPER or
       LETSASSIST_CAPABILITY_LOG_ARCHIVE or LETSASSIST_CAPABILITY_LOG_COMPRESSION or
       LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or LETSASSIST_CAPABILITY_VIDEO_CODEC_SELECTION or
       LETSASSIST_CAPABILITY_VIDEO_PREFER_H264 or CodecProfileCapabilities([vcpH264Hardware,vcpH264Software,vcpHevcHardware,vcpHevcSoftware]));
     EncodeProfiles:=[];
     if H264Encoding then Include(EncodeProfiles,vcpH264Hardware);
     if HevcEncoding then Include(EncodeProfiles,vcpHevcHardware);
+    if (SoftwareCodecs and 1)<>0 then Include(EncodeProfiles,vcpH264Software);
+    if (SoftwareCodecs and 2)<>0 then Include(EncodeProfiles,vcpHevcSoftware);
     FSession.ConfigureCodecSelection(EncodeProfiles,
       [vcpH264Hardware,vcpH264Software,vcpHevcHardware,vcpHevcSoftware],{$IFDEF CPUX86_64}True{$ELSE}False{$ENDIF});
     FCodecSelection:=TSessionCodecSelection.Create(@FSession.SendVideoCodecMessage,
@@ -637,6 +651,9 @@ begin
     FSession.OnWallpaperMessage:=@WallpaperMessageReceived;
     FVideoQuality:=TSessionVideoQuality.Create(@FSession.SendVideoQualityMessage,@ApplyVideoProfile,@FLogger.Log);
     FSession.OnVideoQualityMessage:=@VideoQualityMessageReceived;
+    FResolution:=TSessionScreenResolution.Create(@FSession.SendScreenResolutionMessage,@ApplyScreenResolution,@FLogger.Log);
+    FSession.OnScreenResolutionMessage:=@ScreenResolutionMessageReceived;
+    FSession.ScreenResolutionReceiveSupported:=True;
     FClipboard:=TSessionClipboard.Create(TMacTextClipboard.Create,@FSession.SendClipboardText,FLogger);
     FFiles:=TFileTransferForm.Create(Self);
     FFiles.OnSendPacket:=@SendFilePacket;
@@ -735,6 +752,9 @@ begin
   FreeAndNil(FSessionIndicator);
   EndMacSessionActivity(FCaptureNative,FSessionActivity);
   StopVideo;
+  if Assigned(FSession) then FSession.OnScreenResolutionMessage:=nil;
+  FreeAndNil(FResolution);
+  FResolutionMenu:=nil;
   FreeAndNil(FVideoWindow);
   if Assigned(FSession) then FSession.SetObserver(nil);
   FreeAndNil(FDialRetry);
@@ -946,6 +966,7 @@ begin
     end;
     ApplyPendingProxy;
     FTransport.Pump;
+    FSession.CheckAuthenticationTimeout(GetTickCount64);
     if Assigned(FLogArchive) then FLogArchive.Tick;
     if Assigned(FFiles) then begin
       FFiles.SetConnection(FSession.FilesNegotiated and not FLogArchive.Closing,FSession.PeerName,'LetsAssist Mac',not FAssistant);
@@ -958,6 +979,8 @@ begin
     SyncCodecSelection;
     FCodecSelection.Poll(GetTickCount64);
     FVideoQuality.Poll(GetTickCount64);
+    if Assigned(FResolutionMenu) then FResolutionMenu.Update(FSession.ScreenResolutionNegotiated,
+      FAssistant and FSession.CanSendRemoteInput,GetTickCount64);
     if Assigned(FVideoWindow) then FVideoWindow.VideoQualityMenu.Enabled:=
       FAssistant and FSession.VideoQualityNegotiated and not FVideoQuality.Pending;
     if Assigned(FClipboard) then FClipboard.Poll(FSession.CanExchangeClipboard,GetTickCount64);
@@ -966,6 +989,7 @@ begin
     PollProcessResources;
     if Assigned(FScreenSender) then begin
       FScreenSender.SetProcessResources(FProcessResources);FScreenSender.Poll;
+      FCodecSelection.ReportBackend(FScreenSender.ActiveCodecProfile);
     end;
     if FDialRetry.Take(GetTickCount64) then begin
       RecordEvent('Retrying the verified peer once with a fresh connection.');
@@ -979,8 +1003,10 @@ begin
     if FRestoreAfterCleanup and not Assigned(FInternetControl.Assistant) and
       not (Assigned(FInternetControl.Receiver) and FInternetControl.Receiver.Busy) then begin
       FRestoreAfterCleanup:=False;
-      if not FClosingRequested and (FSession.State in [ssIdle,ssListening,ssFailed]) then
-        RestoreMinimizedForm(Self);
+      if not FClosingRequested and (FSession.State in [ssIdle,ssListening,ssFailed]) then begin
+        UpdateSessionControls;
+        RestoreMinimizedForm(Self,RemoteCombo);
+      end;
     end;
     if not FLogArchive.Closing then FAutomaticFlow.Advance(FSession);
     UpdateSessionIndicator;
@@ -991,6 +1017,7 @@ begin
 
     if Tick >= FNextInputStatistics then
     begin
+      LogInputEmissionTiming;
       FTransportPump.LogStatistics(FLogger);
       if Assigned(FMacInputInjector) then FMacInputInjector.LogStatistics(FLogger);
       FNextInputStatistics := Tick + 2000;
@@ -1029,6 +1056,7 @@ end;
 function TLetsAssistMainForm.SessionResources:TSessionResources;
 begin
   Result:=Default(TSessionResources);
+  Result.Resolution:=FResolution;
   Result.Clipboard:=FClipboard;Result.Files:=FFiles;Result.Quality:=FVideoQuality;
   Result.Wallpaper:=FWallpaper;Result.WallpaperRequest:=FWallpaperRequest;
   Result.Diagnostics:=FLogArchive;Result.Logger:=FLogger;
@@ -1074,6 +1102,7 @@ begin
     end;
     slaClosePrompt:begin LocalPasswordEdit.Clear;ClosePasswordPrompt;end;
     slaStartDiagnostics:begin
+      FInputEmissionTiming.Reset;FInputMoveEmissionTiming.Reset;
       BeginMacSessionActivity(FCaptureNative,FSessionActivity);
       RecordEvent('macOS interactive session activity started (idle sleep unchanged).');
       FRestoreAfterCleanup:=False;FNextPing:=GetTickCount64;
@@ -1088,10 +1117,27 @@ begin
   if Assigned(FVideoWindow) and Assigned(FSession) then
     FVideoWindow.SetControlState(FSession.CanSendRemoteInput and not FLogArchive.Closing);
 end;
+procedure TLetsAssistMainForm.LogInputEmissionTiming;
+var AllEvents,Moves:TEventTimingWindow;
+begin
+  AllEvents:=FInputEmissionTiming.Take;Moves:=FInputMoveEmissionTiming.Take;
+  try
+    if AllEvents.Events<>0 then FLogger.Log(llInfo,EventTimingText('Input emission',AllEvents));
+    if Moves.Events<>0 then FLogger.Log(llInfo,EventTimingText('Input emission moves',Moves));
+  except { Diagnostics do not change session state. } end;
+end;
 procedure TLetsAssistMainForm.SendRemoteInput(const Event: TRemoteInputEvent);
+var StartTick,EndTick:QWord;
 begin
   if not Assigned(FSession) or not FSession.CanSendRemoteInput then Exit;
-  try FSession.SendRemoteInput(Event);
+  StartTick:=GetTickCount64;FInputEmissionTiming.Arrival(StartTick);
+  if Event.Kind=riekPointerMove then FInputMoveEmissionTiming.Arrival(StartTick);
+  try
+    try FSession.SendRemoteInput(Event);
+    finally
+      EndTick:=GetTickCount64;FInputEmissionTiming.CallElapsed(StartTick,EndTick);
+      if Event.Kind=riekPointerMove then FInputMoveEmissionTiming.CallElapsed(StartTick,EndTick);
+    end;
   except on E: Exception do begin
     FVideoWindow.Input.SetPermission(False);
     SessionError(E.Message);
@@ -1176,10 +1222,13 @@ begin
   Capture:=TMacScreenCapture.Create(FCaptureNative,FReceiverDisplay,
     ScreenVideoProfileConfiguration(vqpQuality).FramesPerSecond,
     (FSession.PeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE)=0,
-    FSessionIndicator.WindowId);
-  Encoder:=TFFmpegH264Encoder.Create(FLibraryDirectory+'libletsassist_video.dylib',FLogger,False,Codec);
+    FSessionIndicator.WindowId,FLogger);
+  Encoder:=TFFmpegH264Encoder.Create(FLibraryDirectory+'libletsassist_video.dylib',FLogger,False,Codec,
+    FSession.InitialCodecProfile in [vcpH264Software,vcpHevcSoftware]);
   ResetProcessResources;
   FScreenSender:=TScreenSender.Create(FSession,Capture,Encoder,Codec,FLogger);
+  try FResolution.SetBackend(CreateMacDisplayModeControl(FReceiverDisplay));
+  except on E:Exception do FLogger.Log(llWarning,'Screen resolution control unavailable: '+E.Message);end;
 end;
 procedure TLetsAssistMainForm.StartVideo;
 var Native: IVideoDecoder; Codec: TVideoCodec;
@@ -1194,13 +1243,16 @@ begin
     Exit;
   end;
   if FSession.NegotiatedVideoCodec = nvcHevc then Codec := vcHevc else Codec := vcH264;
-  Native := TMacVideoDecoder.Create(FLibraryDirectory + 'libletsassist_video.dylib');
+  Native := TMacVideoDecoder.Create(FLibraryDirectory + 'libletsassist_video.dylib',True,FLogger);
   FAsyncDecoder := TAsyncVideoDecoder.Create(Native);
   FDecoderRef := FAsyncDecoder;
   FLatestFrame := TLatestDecodedVideoFrame.Create;
   FFrameSink := FLatestFrame;
   if not Assigned(FVideoWindow) then begin
     FVideoWindow := TMacRemoteVideoForm.Create(Self);
+    FResolutionMenu:=TSessionResolutionMenu.Create(FVideoWindow,FVideoWindow.ScreenResolutionMenu,FResolution);
+    FVideoWindow.DisplayMenu.OnPopup:=@FResolutionMenu.MenuOpening;
+    FVideoWindow.DisplayMenu.OnClose:=@FResolutionMenu.MenuClosed;
     FVideoWindow.OnDisconnect := @StopButtonClick;
     FVideoWindow.HideWallpaperItem.OnClick:=@WallpaperClicked;
     FVideoWindow.QualityItem.OnClick:=@VideoQualityClicked;
@@ -1264,7 +1316,7 @@ var Frame: TDecodedVideoFrame; Generation: QWord; Statistics: TAsyncVideoDecoder
      Started,Elapsed:QWord;
     Frames: TLatestVideoFrameStatistics;
     NetBird,Rendezvous:string;
-     Presenter:TVideoPresentationFeedback;Gpu:TMacGpuVideoStatistics;
+     Presenter:TVideoPresentationFeedback;Gpu:TMacGpuVideoStatistics;GpuWindow:TMacGpuVideoDiagnostics;
 begin
   if not Assigned(FVideoPipeline) then Exit;
   if FVideoPipeline.Failed then raise EVideoDecoder.Create(FVideoPipeline.ErrorDetail);
@@ -1278,6 +1330,13 @@ begin
 
   if FLatestFrame.TryTakeLatest(Frame, Generation) then begin
      Started:=GetTickCount64;
+    { The first surface and a new decoded geometry recreate the native
+      presentation target. Reuse the shared one-sample accounting deferral;
+      pre-visible mailbox replacements do not measure steady viewer capacity. }
+    if Assigned(FVideoReceiverControl) and
+      ((FVideoWindow.ImageRemoteVideo.Picture.Width<>Frame.Width) or
+       (FVideoWindow.ImageRemoteVideo.Picture.Height<>Frame.Height)) then
+      FVideoReceiverControl.TargetRecreated;
     try FVideoWindow.DisplayFrame(Frame); finally ClearDecodedVideoFrame(Frame); end;
 
     Elapsed:=GetTickCount64-Started;Inc(FPresentationCalls);Inc(FPresentationTime,Elapsed);
@@ -1286,22 +1345,43 @@ begin
   end;
   Tick := GetTickCount64;
 
-  if (FPresentationCalls>0) and (Tick>=FNextPresentationLog) then begin
-    WriteLn(Format('Video presentation: %d frames, bitmap/UI average/max %d/%d ms; decoder last/smoothed/max %d/%d/%d ms, decode queue budget %d packets, lost %d',
-      [FPresentationCalls,FPresentationTime div FPresentationCalls,FPresentationMax,
+  if ((FPresentationCalls>0) or Assigned(FVideoWindow.GpuPresenter)) and
+    (Tick>=FNextPresentationLog) then begin
+    FLogger.Log(llInfo,Format('Video presentation: %d frames, bitmap/UI average/max %d/%d ms; decoder last/smoothed/max %d/%d/%d ms, decode queue budget %d packets, lost %d',
+      [FPresentationCalls,FPresentationTime div (FPresentationCalls+Ord(FPresentationCalls=0)),FPresentationMax,
        Statistics.LastDecodeCallMilliseconds,Statistics.SmoothedDecodeCallMilliseconds,
        Statistics.MaximumDecodeCallMilliseconds,Statistics.AdmissibleQueuedCommands,
-       Statistics.PacketsDroppedOnOverflow]));Flush(Output);
+       Statistics.PacketsDroppedOnOverflow]));
 
     if Assigned(FVideoWindow.GpuPresenter) then begin
       Gpu:=FVideoWindow.GpuPresenter.Statistics;
-      WriteLn(Format('Metal presentation: submitted=%d replaced=%d enqueued=%d completed=%d presented=%d skipped=%d; queue last/max=%d/%d ms, present interval last/max=%d/%d us; pending=%d in-flight=%d; GPU average/max=%d/%d us; failed=%d',
+      FLogger.Log(llInfo,Format('Metal presentation: submitted=%d replaced=%d enqueued=%d completed=%d presented=%d skipped=%d; queue last/max=%d/%d ms, present interval last/max=%d/%d us; pending=%d in-flight=%d; GPU average/max=%d/%d us; failed=%d',
         [Gpu.Submitted,Gpu.Replaced,Gpu.Enqueued,Gpu.Completed,Gpu.Presented,Gpu.Skipped,
          Gpu.LastQueueMs,Gpu.MaxQueueMs,Gpu.LastPresentIntervalUs,Gpu.MaxPresentIntervalUs,Gpu.Pending,Gpu.InFlight,
-         Gpu.GpuTotalUs div (Gpu.Completed+Ord(Gpu.Completed=0)),Gpu.MaxGpuUs,Gpu.Failed]));Flush(Output);
+         Gpu.GpuTotalUs div (Gpu.Completed+Ord(Gpu.Completed=0)),Gpu.MaxGpuUs,Gpu.Failed]));
+      if FVideoWindow.GpuPresenter.ReadDiagnostics(GpuWindow) then begin
+        FLogger.Log(llInfo,Format('Metal window: %d us; render/shown %d/%d, mailbox replacements %d, drawable unavailable %d, zero-time callbacks %d; '+
+          'render wait average/max %d/%d us, drawable acquisition average/max %d/%d us, decoded-to-present average/max %d/%d us; '+
+          'present intervals count/average/max %d/%d/%d us, histogram <=8.33/16.67/25/33.33/50/100/250/>250 ms %d/%d/%d/%d/%d/%d/%d/%d',
+          [GpuWindow.ElapsedUs,GpuWindow.RenderStarted,GpuWindow.Shown,GpuWindow.MailboxReplaced,
+           GpuWindow.DrawableUnavailable,GpuWindow.ZeroTime,
+           GpuWindow.RenderWaitTotalUs div (GpuWindow.RenderStarted+Ord(GpuWindow.RenderStarted=0)),GpuWindow.RenderWaitMaxUs,
+           GpuWindow.DrawableWaitTotalUs div (GpuWindow.RenderStarted+Ord(GpuWindow.RenderStarted=0)),GpuWindow.DrawableWaitMaxUs,
+           GpuWindow.PresentDelayTotalUs div (GpuWindow.Shown+Ord(GpuWindow.Shown=0)),GpuWindow.PresentDelayMaxUs,
+           GpuWindow.IntervalCount,GpuWindow.IntervalTotalUs div (GpuWindow.IntervalCount+Ord(GpuWindow.IntervalCount=0)),GpuWindow.IntervalMaxUs,
+           GpuWindow.IntervalBins[0],GpuWindow.IntervalBins[1],GpuWindow.IntervalBins[2],GpuWindow.IntervalBins[3],
+           GpuWindow.IntervalBins[4],GpuWindow.IntervalBins[5],GpuWindow.IntervalBins[6],GpuWindow.IntervalBins[7]]));
+        FLogger.Log(llInfo,Format('Metal geometry: layout calls/geometry/visibility/source changes %d/%d/%d/%d; '+
+          'view %.2f,%.2f %.2fx%.2f logical, contentsScale %.2f, drawable %.0fx%.0f pixels, visible %d; '+
+          'decoded %.0fx%.0f, texture %.0fx%.0f, CoreImage scale %.4fx%.4f',
+          [GpuWindow.LayoutCalls,GpuWindow.GeometryChanges,GpuWindow.VisibilityChanges,GpuWindow.SourceChanges,
+           GpuWindow.ViewX,GpuWindow.ViewY,GpuWindow.ViewWidth,GpuWindow.ViewHeight,GpuWindow.ContentsScale,
+           GpuWindow.DrawableWidth,GpuWindow.DrawableHeight,GpuWindow.Visible,
+           GpuWindow.SourceWidth,GpuWindow.SourceHeight,GpuWindow.TextureWidth,GpuWindow.TextureHeight,GpuWindow.ScaleX,GpuWindow.ScaleY]));
+      end;
     end;
 
-    FNextPresentationLog:=Tick+5000;FPresentationCalls:=0;FPresentationTime:=0;FPresentationMax:=0;
+    FNextPresentationLog:=Tick+VIDEO_FEEDBACK_INTERVAL_MS;FPresentationCalls:=0;FPresentationTime:=0;FPresentationMax:=0;
   end;
 
   if FVideoWindow.QualityMonitorSampleDue(Tick) then begin
@@ -1314,8 +1394,9 @@ begin
     if FLanPin<>'' then Rendezvous:='LAN';
     if Assigned(FInternetControl.Assistant) and FInternetControl.Dialed then FInternetControl.Assistant.MonitorStatus(NetBird,Rendezvous);
     FVideoWindow.UpdateQualityMonitor(Tick,Statistics.BytesReceived,Frames.FramesDisplayed,
-      NegotiatedVideoCodecName(FSession.NegotiatedVideoCodec),NetBird,Rendezvous,
-      VideoQualityProxyLabel(FSession.PeerCapabilities,FSession.LocalCapabilities));
+      CodecMonitorName(FSession.NegotiatedVideoCodec,FCodecSelection.BackendProfile),NetBird,Rendezvous,
+      VideoQualityProxyLabel(FSession.PeerCapabilities,FSession.LocalCapabilities),
+      DecoderMonitorName(Statistics.DecoderBackend));
   end;
   Frames:=FLatestFrame.Statistics;
   Presenter:=FVideoWindow.GpuFeedback;
@@ -1362,7 +1443,7 @@ begin
  FCodecSelection.Synchronize(FSession.CodecSelectionNegotiated,not FAssistant,
    FSession.AvailableCodecProfiles,FSession.InitialCodecProfile);
  if Assigned(FVideoWindow) then UpdateSessionCodecMenu(FVideoWindow.CodecMenu,
-   FCodecSelection.Available,FCodecSelection.Selected,FCodecSelection.Pending,@CodecClicked);
+   FCodecSelection.Available,FCodecSelection.BackendProfile,FCodecSelection.Pending,@CodecClicked);
 end;
 procedure TLetsAssistMainForm.CodecClicked(Sender:TObject);
 begin
@@ -1376,10 +1457,11 @@ procedure TLetsAssistMainForm.ApplyCodecSelection(Profile:TVideoCodecProfile;Rev
 var Codec:TVideoCodec;Encoder:IVideoEncoder;
 begin
  if not Assigned(FScreenSender) then raise EVideoEncoder.Create('Video sender is not ready');
- if not (Profile in [vcpH264Hardware,vcpHevcHardware]) then
-   raise EVideoEncoder.Create('Software encoding is not available in this bundle');
+ if not (Profile in [vcpH264Hardware,vcpHevcHardware,vcpH264Software,vcpHevcSoftware]) then
+   raise EVideoEncoder.Create('Unsupported codec profile');
  if CodecProfileCodec(Profile)=nvcHevc then Codec:=vcHevc else Codec:=vcH264;
- Encoder:=TFFmpegH264Encoder.Create(FLibraryDirectory+'libletsassist_video.dylib',FLogger,False,Codec);
+ Encoder:=TFFmpegH264Encoder.Create(FLibraryDirectory+'libletsassist_video.dylib',FLogger,False,Codec,
+   Profile in [vcpH264Software,vcpHevcSoftware]);
  FScreenSender.RequestEncoder(Encoder,Codec,Revision);
 end;
 function TLetsAssistMainForm.QueryCodecSelection(out Revision:Cardinal;out ErrorText:string):Boolean;
@@ -1389,6 +1471,30 @@ begin
 end;
 procedure TLetsAssistMainForm.CodecSelectionChanged(Profile:TVideoCodecProfile);
 begin FSession.ConfirmCodecProfile(Profile);SyncCodecSelection;end;
+function TLetsAssistMainForm.CreateResolutionCapture:IScreenCapture;
+begin
+  FMacInputInjector.SetTargetDisplay(FReceiverDisplay);
+  Result:=TMacScreenCapture.Create(FCaptureNative,FReceiverDisplay,
+    ScreenVideoProfileConfiguration(FVideoQuality.Profile).FramesPerSecond,
+    (FSession.PeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE)=0,
+    FSessionIndicator.WindowId,FLogger);
+end;
+procedure TLetsAssistMainForm.ApplyScreenResolution(NativeId:Cardinal);
+begin
+  if not Assigned(FScreenSender) then raise Exception.Create('Video sender is unavailable');
+  FScreenSender.ChangeDisplayMode(FResolution.Backend,NativeId,FInputInjector,
+    FSession.CanReceiveRemoteInput,@CreateResolutionCapture,FVideoQuality.Profile);
+  FLocalCursorInitialized:=False;
+end;
+procedure TLetsAssistMainForm.ScreenResolutionMessageReceived(const Message:UTF8String);
+begin
+  if FResolution.Receive(FSession.ScreenResolutionNegotiated and
+    ((FAssistant and FSession.CanSendRemoteInput) or (not FAssistant and FSession.CanReceiveRemoteInput)),
+    not FAssistant,Message) then MessageDlg(StrScreenResolutionFailed,mtWarning,[mbOK],0);
+  if Assigned(FVideoWindow) then FVideoWindow.SetRemoteDesktopLayout(FResolution.DesktopLayout);
+  if Assigned(FResolutionMenu) then FResolutionMenu.Update(FSession.ScreenResolutionNegotiated,
+    FAssistant and FSession.CanSendRemoteInput,GetTickCount64);
+end;
 procedure TLetsAssistMainForm.VideoQualityClicked(Sender:TObject);
 var Profile:TVideoQualityProfile;
 begin

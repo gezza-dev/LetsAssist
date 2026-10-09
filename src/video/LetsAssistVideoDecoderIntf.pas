@@ -10,6 +10,19 @@ uses
   SysUtils;
 
 type
+  TVideoDecoderBackendKind = (vdbUnknown, vdbHardware, vdbSoftware);
+  TVideoDecoderBackendInfo = record
+    Configured: Boolean;
+    Codec: TVideoCodec;
+    Kind: TVideoDecoderBackendKind;
+  end;
+  { Optional diagnostics, read on the decoder owner thread and published by
+    the async wrapper. It describes decoding, independently of rendering. }
+  IVideoDecoderBackendState = interface
+    ['{6CD1CC9B-C752-4055-8BB3-2DB520230B70}']
+    function DecoderBackendInfo: TVideoDecoderBackendInfo;
+  end;
+
   TVideoPixelFormat = (
     vpfBgra32
   );
@@ -57,8 +70,20 @@ type
 
 procedure ClearDecodedVideoFrame(var AFrame: TDecodedVideoFrame);
 procedure ValidateDecodedVideoFrame(const AFrame: TDecodedVideoFrame);
+function DecoderMonitorName(const Info: TVideoDecoderBackendInfo): string;
 
 implementation
+
+function DecoderMonitorName(const Info: TVideoDecoderBackendInfo): string;
+begin
+  if not Info.Configured then Exit('--');
+  if Info.Codec=vcHevc then Result:='H.265' else Result:='H.264';
+  case Info.Kind of
+    vdbHardware: Result:=Result+' hw';
+    vdbSoftware: Result:=Result+' sw';
+    else Result:=Result+' --';
+  end;
+end;
 
 procedure ClearDecodedVideoFrame(var AFrame: TDecodedVideoFrame);
 begin

@@ -4,9 +4,9 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/macos-build-environment.sh"
 cd "$(dirname "$0")/.."
 out="$LETSASSIST_MACOS_ARTIFACTS/universal-tests"
-runtime="${LETSASSIST_MACOS_OUTPUT:-$HOME/Developer/Builds/LetsAssist-Universal/macos-$LETSASSIST_MACOS_ARCH}/LetsAssist.app/Contents/Frameworks"
+runtime="${LETSASSIST_MACOS_OUTPUT:-${LETSASSIST_UNIVERSAL_BUILD_ROOT:-$HOME/Developer/Builds/LetsAssist}/macos-$LETSASSIST_MACOS_ARCH}/LetsAssist.app/Contents/Frameworks"
 mkdir -p "$out/tests" "$out/units/gui"
-for name in MacTransportPumpTests SessionCodecMenuTests MacRemoteInputSessionTests MacFileChannelTests MacDiagnosticChannelTests MacGpuVideoFormTests;do
+for name in MacTransportPumpTests ScreenResolutionMenuTests SessionCodecMenuTests MacRemoteInputSessionTests MacFileChannelTests MacDiagnosticChannelTests MacGpuVideoFormTests;do
  lazbuild --ws=cocoa --cpu="$LETSASSIST_MACOS_CPU" --os=darwin \
   --opt=-WM12.3 --opt=-k-no_fixup_chains --opt=-k-no_objc_relative_method_lists \
   --opt="-FU$out/units/gui" --opt="-o$out/tests/$name" "tests/$name.lpi" > "$out/$name-build.log" 2>&1
@@ -18,7 +18,7 @@ python3 - "$out" "$runtime" "$LETSASSIST_MACOS_ARCH" <<'PY'
 from pathlib import Path
 import subprocess,tempfile,sys,plistlib,shutil
 out,runtime=map(Path,sys.argv[1:3]);arch=sys.argv[3]
-for name in ('MacTransportPumpTests','SessionCodecMenuTests','MacRemoteInputSessionTests','MacFileChannelTests','MacDiagnosticChannelTests'):
+for name in ('MacTransportPumpTests','ScreenResolutionMenuTests','SessionCodecMenuTests','MacRemoteInputSessionTests','MacFileChannelTests','MacDiagnosticChannelTests'):
  with tempfile.TemporaryDirectory(prefix='letsassist-universal-gui-') as fixture:
   args=[str(out/'tests'/name)]
   if name=='MacTransportPumpTests':args.append(str(runtime))

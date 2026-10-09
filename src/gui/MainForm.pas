@@ -10,6 +10,7 @@ unit MainForm;
 interface
 
 uses
+  WindowsDisplayModes,LetsAssistDisplayModes,LetsAssistSessionScreenResolution,GuiSessionScreenResolution,
   GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry,WindowsInternetSession,
   Classes,
   Windows,
@@ -140,6 +141,7 @@ type
     uekVideoReceiverFeedback,
     uekVideoSenderActivity,
     uekVideoCodecMessage,
+    uekScreenResolutionMessage,
     uekVideoQualityMessage,
     uekWallpaperMessage,
     uekFileMessage
@@ -300,6 +302,10 @@ type
     procedure ApplyVideoProfile(Profile:TVideoQualityProfile);
     function SendVideoQuality(const Message:UTF8String):Boolean;
     procedure VideoQualityClicked(Sender: TObject);
+    function CreateResolutionCapture:IScreenCapture;
+    procedure ApplyScreenResolution(NativeId:Cardinal);
+    procedure ScreenResolutionMessageReceived(const Message:UTF8String);
+    procedure ApplyScreenResolutionMessage(const Message:UTF8String);
     procedure VideoQualityMessageReceived(const AMessage: UTF8String);
     procedure ApplyVideoQualityMessage(const AMessage: string);
     procedure WallpaperClicked(Sender: TObject);
@@ -443,6 +449,9 @@ type
     { True while the capture is being pointed at a screen. Rebuilding the list
       sets the selected index, which is indistinguishable from a person
       choosing, and without this the two would call each other. }
+    FResolution:TSessionScreenResolution;
+    FResolutionMenu:TSessionResolutionMenu;
+    FPendingResolutionMessages:LongInt;
     FSelectedCaptureRegion: TCaptureRegion;
     FAutomaticListening: Boolean;
     FIdentityStorePath: string;
@@ -1108,6 +1117,12 @@ begin
     FFiles.OnActivity := @FileActivity;
     FFiles.OnPriority := @FilePriority;
     FSession.OnVideoQualityMessage := @VideoQualityMessageReceived;
+    FResolution:=TSessionScreenResolution.Create(@FSession.SendScreenResolutionMessage,@ApplyScreenResolution,@Log);
+    FSession.OnScreenResolutionMessage:=@ScreenResolutionMessageReceived;
+    FSession.ScreenResolutionReceiveSupported:=True;
+    FResolutionMenu:=TSessionResolutionMenu.Create(FRemoteSessionForm,FRemoteSessionForm.ScreenResolutionMenu,FResolution);
+    FRemoteSessionForm.DisplayMenu.OnPopup:=@FResolutionMenu.MenuOpening;
+    FRemoteSessionForm.DisplayMenu.OnClose:=@FResolutionMenu.MenuClosed;
     FRemoteSessionForm.QualityItem.OnClick := @VideoQualityClicked;
     FRemoteSessionForm.BalancedItem.OnClick := @VideoQualityClicked;
     FRemoteSessionForm.DataSaverItem.OnClick := @VideoQualityClicked;
@@ -1206,6 +1221,9 @@ begin
   if Assigned(FSession) then FSession.OnVideoCodecMessage:=nil;
   FreeAndNil(FCodecSelection);
   FreeAndNil(FVideoQuality);
+  if Assigned(FSession) then FSession.OnScreenResolutionMessage:=nil;
+  FreeAndNil(FResolution);
+  FResolutionMenu:=nil;
   FreeAndNil(FWallpaperRequest);
   FreeAndNil(FMonitorSelection);
   if FSessionState = ssReady then
@@ -1915,6 +1933,10 @@ begin
   if Assigned(FVideoCaptureWorker) then
     Exit;
   try
+    ConfigureSelectedMonitor;
+    if not Assigned(FResolution.Backend) then
+      try FResolution.SetBackend(CreateWindowsDisplayModeControl(FSelectedCaptureRegion));
+      except on E:Exception do Log(llWarning,'Screen resolution control unavailable: '+E.Message);end;
     Profile := SelectedVideoProfileConfiguration;
     ProfileName := VideoQualityProfileName(FVideoQuality.Profile);
     FSession.StartVideoSend;
@@ -2372,7 +2394,7 @@ begin
  FCodecSelection.Synchronize(FSession.CodecSelectionNegotiated,FSessionRole=urReceiver,
    FSession.AvailableCodecProfiles,FSession.InitialCodecProfile);
  if Assigned(FRemoteSessionForm) then UpdateSessionCodecMenu(FRemoteSessionForm.CodecMenu,
-   FCodecSelection.Available,FCodecSelection.Selected,FCodecSelection.Pending,@CodecClicked);
+   FCodecSelection.Available,FCodecSelection.BackendProfile,FCodecSelection.Pending,@CodecClicked);
 end;
 procedure TLetsAssistMainForm.CodecClicked(Sender:TObject);
 begin SyncCodecSelection;FCodecSelection.Request(TVideoCodecProfile(TMenuItem(Sender).Tag),GetTickCount64);SyncCodecSelection;end;
@@ -2461,6 +2483,50 @@ begin
   else Profile:=vqpQuality;
   if FVideoQuality.Request(FSession.VideoQualityNegotiated and (FSessionRole=urAssistant),Profile,GetTickCount64) then
     FRemoteSessionForm.VideoQualityMenu.Enabled:=False;
+end;
+function TLetsAssistMainForm.CreateResolutionCapture:IScreenCapture;
+var Display:TCaptureDisplayInfo;
+begin
+  Display:=Default(TCaptureDisplayInfo);Display.Region:=FResolution.Backend.CaptureRegion;
+  ApplyCaptureDisplay(Display);Result:=FCapture;
+end;
+procedure TLetsAssistMainForm.ApplyScreenResolution(NativeId: Cardinal);
+begin
+  try
+    try
+      ChangeScreenCaptureDisplayMode(FResolution.Backend, NativeId, FInputInjector,
+        FSession.CanReceiveRemoteInput, @CreateResolutionCapture, FVideoCaptureSink,
+        FVideoEncodingPipeline, FVideoChangeSink, FVideoQuality.Profile, FVideoCaptureWorker);
+    except
+      if not Assigned(FVideoCaptureWorker) then FSession.Disconnect('Screen capture restart failed');
+      raise;
+    end;
+  finally
+    ResetVideoSenderAfterCaptureRestart(FVideoAdaptation,SenderVideoParts,GetTickCount64);
+    FNextVideoFlowTelemetryTick:=GetTickCount64+VIDEO_FLOW_TELEMETRY_INTERVAL_MS;
+    Log(llInfo,'Video display transition: new observation baselines, fresh key frame, local pacing sampled every second for five seconds');
+  end;
+  FLocalCursorInitialized := False;
+end;
+procedure TLetsAssistMainForm.ScreenResolutionMessageReceived(const Message:UTF8String);
+var E:TUiEvent;
+begin
+  if InterlockedIncrement(FPendingResolutionMessages)>8 then begin
+    InterlockedDecrement(FPendingResolutionMessages);Exit;
+  end;
+  E:=TUiEvent.Create;E.EventKind:=uekScreenResolutionMessage;E.Detail:=Message;
+  E.FileEpoch:=InterlockedCompareExchange(FFileEpoch,0,0);FQueue.Enqueue(E);
+end;
+procedure TLetsAssistMainForm.ApplyScreenResolutionMessage(const Message:UTF8String);
+begin
+  if not Assigned(FSession) then Exit;
+  if FResolution.Receive(FSession.ScreenResolutionNegotiated and
+    (((FSessionRole=urReceiver) and FSession.CanReceiveRemoteInput) or
+     ((FSessionRole=urAssistant) and FSession.CanSendRemoteInput)),FSessionRole=urReceiver,Message) then
+    MessageDlg(StrScreenResolutionFailed,mtWarning,[mbOK],0);
+  if Assigned(FRemoteSessionForm) then FRemoteSessionForm.SetRemoteDesktopLayout(FResolution.DesktopLayout);
+  if Assigned(FResolutionMenu) then FResolutionMenu.Update(FSession.ScreenResolutionNegotiated,
+    (FSessionRole=urAssistant) and FSession.CanSendRemoteInput,GetTickCount64);
 end;
 procedure TLetsAssistMainForm.VideoQualityMessageReceived(const AMessage: UTF8String);
 var E: TUiEvent;
@@ -2818,6 +2884,7 @@ begin if Assigned(FSession) then FSession.Disconnect(Detail);end;
 function TLetsAssistMainForm.SessionResources:TSessionResources;
 begin
   Result:=Default(TSessionResources);
+  Result.Resolution:=FResolution;
   Result.Clipboard:=FClipboard;Result.Files:=FFiles;Result.Quality:=FVideoQuality;
   Result.Wallpaper:=FWallpaper;Result.WallpaperRequest:=FWallpaperRequest;
   Result.Diagnostics:=FLogArchive;Result.Logger:=FCrashLogger;
@@ -2927,6 +2994,12 @@ begin
         if (UiEvent.FileEpoch=InterlockedCompareExchange(FFileEpoch,0,0)) and Assigned(FCodecSelection) then begin
           SyncCodecSelection;FCodecSelection.Receive(UiEvent.Detail,GetTickCount64);SyncCodecSelection;
         end;
+      end;
+      uekScreenResolutionMessage:
+      begin
+        InterlockedDecrement(FPendingResolutionMessages);
+        if UiEvent.FileEpoch=InterlockedCompareExchange(FFileEpoch,0,0) then
+          ApplyScreenResolutionMessage(UiEvent.Detail);
       end;
       uekVideoQualityMessage:
       begin
@@ -3164,6 +3237,8 @@ begin
   end;
   FVideoLastUiTimerTick := NowTick;
   DrainUiEvents;
+  if Assigned(FSession) then
+    FSession.CheckAuthenticationTimeout(GetTickCount64);
   if Assigned(FFiles) and Assigned(FSession) then
   begin
     FFiles.SetConnection(FSession.FilesNegotiated, FSession.PeerName, FLocalName, FSessionRole=urReceiver);
@@ -3174,6 +3249,8 @@ begin
     SyncCodecSelection;
     if Assigned(FCodecSelection) then FCodecSelection.Poll(GetTickCount64);
     FVideoQuality.Poll(GetTickCount64);
+    if Assigned(FResolutionMenu) then FResolutionMenu.Update(FSession.ScreenResolutionNegotiated,
+      (FSessionRole=urAssistant) and FSession.CanSendRemoteInput,GetTickCount64);
     FRemoteSessionForm.VideoQualityMenu.Enabled := FSession.VideoQualityNegotiated and
       (FSessionRole = urAssistant) and not FVideoQuality.Pending;
     FWallpaperRequest.Poll(GetTickCount64);
@@ -3195,8 +3272,9 @@ begin
       if Assigned(FRemotePresenterSink) then
         DisplayedFrameCount := FRemoteSessionForm.VideoPresenterFramesPresented;
       FRemoteSessionForm.UpdateQualityMonitor(NowTick, AsyncDecoderStatistics.BytesReceived,
-        DisplayedFrameCount, NegotiatedVideoCodecName(FSession.NegotiatedVideoCodec),
-        QualityMonitorNetBird,FSessionRendezvous,QualityMonitorProxy);
+        DisplayedFrameCount, CodecMonitorName(FSession.NegotiatedVideoCodec,FCodecSelection.BackendProfile),
+        QualityMonitorNetBird,FSessionRendezvous,QualityMonitorProxy,
+        DecoderMonitorName(AsyncDecoderStatistics.DecoderBackend));
     end;
     FRemoteSessionForm.RefreshPointerCursor;
     if FRemoteSessionForm.VideoPresenterResizeCount >

@@ -1,7 +1,7 @@
 unit MacTransportPump;
 {$mode objfpc}{$H+}
 interface
-uses Classes, SysUtils, Forms, MacSessionTransport, LetsAssistLog;
+uses LetsAssistEventTiming, LetsAssistTransportIntf, Classes, SysUtils, Forms, MacSessionTransport, LetsAssistLog;
 type
   TMacTransportPumpError = procedure(const Detail: string) of object;
   { LCL scheduling adapter only. Session/authentication/input logic stays in
@@ -84,14 +84,36 @@ var
   Posted, Delivered, Cumulative, Threshold: QWord;
   P95, I: Integer;
   Mean: Double;
+  ReceiveTiming,DispatchTiming,CompletionTiming:TEventTimingWindow;
+  Control:TControlTransportStatistics;
+  Tick,BusyMs,CompletionAgoMs:QWord;
 begin
   S := FTransport.TakeQueueStatistics;
+  ReceiveTiming:=FTransport.TakeControlReceiveTiming;
+  CompletionTiming:=FTransport.TakeControlCompletionTiming;
+  DispatchTiming:=FTransport.TakeControlDispatchTiming;
+  Control:=FTransport.ControlSendStatistics;
+  Tick:=GetTickCount64;BusyMs:=0;CompletionAgoMs:=0;
+  if (Control.BusySinceTick<>0) and (Tick>=Control.BusySinceTick) then BusyMs:=Tick-Control.BusySinceTick;
+  if (Control.LastCompletionTick<>0) and (Tick>=Control.LastCompletionTick) then CompletionAgoMs:=Tick-Control.LastCompletionTick;
+
   EnterCriticalSection(FLock);
   try
     Posted := FPosted; Delivered := FDelivered;
     FPosted := 0; FDelivered := 0;
   finally LeaveCriticalSection(FLock); end;
-  if (S.Dispatched = 0) or not Assigned(Logger) then Exit;
+  if not Assigned(Logger) then Exit;
+  try
+    if CompletionTiming.Events<>0 then Logger.Log(llInfo,EventTimingText('Control QUIC send completion',CompletionTiming));
+    if ReceiveTiming.Events<>0 then Logger.Log(llInfo,EventTimingText('Control QUIC receive',ReceiveTiming));
+    if DispatchTiming.Events<>0 then Logger.Log(llInfo,EventTimingText('Control GUI dispatch',DispatchTiming));
+    if (S.Dispatched<>0) or (Control.PendingSends<>0) then Logger.Log(llInfo,Format(
+      'Control send cumulative: submitted/completed=%d/%d bytes pending=%d bytes/%d sends peak-bytes=%d max-send-age-ms=%d busy-ms=%d last-completion-ago-ms=%d canceled/failed=%d/%d priority=%s',
+      [Control.SubmittedBytes,Control.CompletedBytes,Control.PendingBytes,Control.PendingSends,
+       Control.MaximumPendingBytes,Control.MaximumSendAgeMilliseconds,BusyMs,CompletionAgoMs,
+       Control.CanceledSends,Control.FailedSends,BoolToStr(Control.PriorityApplied,True)]));
+  except { Diagnostic failures must not interrupt owner-thread dispatch. } end;
+  if S.Dispatched=0 then Exit;
   Cumulative := 0; Threshold := (S.Dispatched * 95 + 99) div 100; P95 := 63;
   for I := 0 to High(S.WaitHistogram) do
   begin
@@ -99,9 +121,10 @@ begin
     if Cumulative >= Threshold then begin P95 := I; Break; end;
   end;
   Mean := S.WaitTotalMs / S.Dispatched;
-  Logger.Log(llInfo, Format(
+  try Logger.Log(llInfo, Format(
     'Transport queue: mode=%s enqueued=%d dispatched=%d batches=%d max-batch=%d wait-mean-ms=%.3f wait-p95-bucket-ms=%d wait-max-ms=%d wake-posted=%d wake-delivered=%d',
     ['notify', S.Enqueued, S.Dispatched, S.Batches, S.MaxBatch, Mean, P95,
      S.WaitMaxMs, Posted, Delivered]));
+  except { Diagnostics must not interrupt the session timer. } end;
 end;
 end.

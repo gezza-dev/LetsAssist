@@ -18,7 +18,8 @@ type
     FChanged: TCodecSelectionChanged;
     FLog: TCodecSelectionLog;
     FAvailable: TVideoCodecProfiles;
-    FSelected, FRequested: TVideoCodecProfile;
+    FSelected, FRequested, FBackend, FReportedBackend: TVideoCodecProfile;
+    FBackendRevision,FPeerBackendRevision:Cardinal;
     FInitialized, FReceiver, FPending, FWarned: Boolean;
     FRevision, FNextRevision: Cardinal;
     FRequestedAt: QWord;
@@ -31,6 +32,8 @@ type
     function Request(Profile: TVideoCodecProfile; NowTick: QWord): Boolean;
     procedure Receive(const Message: UTF8String; NowTick: QWord);
     procedure Poll(NowTick: QWord);
+    procedure ReportBackend(Profile:TVideoCodecProfile);
+    function BackendProfile:TVideoCodecProfile;
     property Available: TVideoCodecProfiles read FAvailable;
     property Selected: TVideoCodecProfile read FSelected;
     property Pending: Boolean read FPending;
@@ -53,7 +56,8 @@ procedure TSessionCodecSelection.Synchronize(Ready, Receiver: Boolean;
  const Available: TVideoCodecProfiles; Initial: TVideoCodecProfile);
 begin
  if not Ready then begin
-   FInitialized:=False;FPending:=False;FAvailable:=[];FSelected:=vcpNone;Exit;
+   FInitialized:=False;FPending:=False;FAvailable:=[];FSelected:=vcpNone;FBackend:=vcpNone;FReportedBackend:=vcpNone;
+   FPeerBackendRevision:=0;Exit;
  end;
  if FInitialized then Exit;
  FReceiver:=Receiver;FAvailable:=Available-[vcpNone];FSelected:=Initial;
@@ -61,7 +65,7 @@ begin
 end;
 procedure TSessionCodecSelection.Commit(Profile: TVideoCodecProfile);
 begin
- FSelected:=Profile;FPending:=False;
+ FSelected:=Profile;FBackend:=vcpNone;FReportedBackend:=vcpNone;FPending:=False;
  if Assigned(FChanged) then FChanged(Profile);
  if Assigned(FLog) then FLog(llInfo,'Session codec selected: '+CodecProfileName(Profile));
 end;
@@ -69,7 +73,7 @@ function TSessionCodecSelection.Request(Profile: TVideoCodecProfile; NowTick: QW
 begin
  Result:=False;
  if not FInitialized or FReceiver or FPending or not (Profile in FAvailable) or
-   (Profile=FSelected) or (FNextRevision=High(Cardinal)) then Exit;
+   (Profile=BackendProfile) or (FNextRevision=High(Cardinal)) then Exit;
  Inc(FNextRevision);FRevision:=FNextRevision;
  if not Assigned(FSend) or not FSend(EncodeCodecCommand(ccRequest,FRevision,Profile)) then Exit;
  FRequested:=Profile;FRequestedAt:=NowTick;FPending:=True;FWarned:=False;Result:=True;
@@ -78,12 +82,21 @@ procedure TSessionCodecSelection.Receive(const Message: UTF8String; NowTick: QWo
 var Command:TCodecCommand;Revision:Cardinal;Profile:TVideoCodecProfile;
 begin
  if not FInitialized or not DecodeCodecCommand(Message,Command,Revision,Profile) then Exit;
+ if Command=ccBackend then begin
+   { Sender status is advisory: it cannot change a pending selection or codec.
+     Old peers ignore this optional command. Revisions reject delayed reports. }
+   if not FReceiver and not FPending and (Revision>FPeerBackendRevision) and
+     (Profile in FAvailable) and (CodecProfileCodec(Profile)=CodecProfileCodec(FSelected)) then begin
+     FBackend:=Profile;FPeerBackendRevision:=Revision;
+   end;
+   Exit;
+ end;
  if FReceiver then begin
    if Command<>ccRequest then Exit;
    if FPending or not (Profile in FAvailable) then begin
      if Assigned(FSend) then FSend(EncodeCodecCommand(ccError,Revision,Profile));Exit;
    end;
-   if Profile=FSelected then begin
+   if Profile=BackendProfile then begin
      if Assigned(FSend) then FSend(EncodeCodecCommand(ccApplied,Revision,Profile));Exit;
    end;
    try
@@ -100,6 +113,20 @@ begin
      FPending:=False;
      if Assigned(FLog) then FLog(llWarning,'Codec selection rejected by the assisted peer');
    end;
+ end;
+end;
+function TSessionCodecSelection.BackendProfile:TVideoCodecProfile;
+begin
+ if FBackend<>vcpNone then Result:=FBackend else Result:=FSelected;
+end;
+procedure TSessionCodecSelection.ReportBackend(Profile:TVideoCodecProfile);
+begin
+ if not FInitialized or not FReceiver or FPending or (Profile=vcpNone) or
+   not (Profile in FAvailable) or (CodecProfileCodec(Profile)<>CodecProfileCodec(FSelected)) or
+   (Profile=FReportedBackend) or (FBackendRevision=High(Cardinal)) then Exit;
+ Inc(FBackendRevision);
+ if Assigned(FSend) and FSend(EncodeCodecCommand(ccBackend,FBackendRevision,Profile)) then begin
+   FReportedBackend:=Profile;FBackend:=Profile;
  end;
 end;
 procedure TSessionCodecSelection.Poll(NowTick: QWord);

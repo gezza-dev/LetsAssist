@@ -1,8 +1,26 @@
 unit MacScreenCapture;
 {$mode objfpc}{$H+}{$interfaces com}
 interface
-uses LetsAssistLog, LetsAssistDisplayPreference, SysUtils, Dynlibs, LetsAssistCaptureIntf, LetsAssistRemoteInputIntf, LetsAssistCursorProtocol;
+uses LetsAssistEventTiming, LetsAssistLog, LetsAssistDisplayPreference, SysUtils, Dynlibs, LetsAssistCaptureIntf, LetsAssistRemoteInputIntf, LetsAssistCursorProtocol;
 type
+  {$push}{$packrecords c}
+  TMacCaptureTiming=record
+    Count,TotalUs,MaxUs:QWord;
+    Bins:array[0..7] of QWord;
+  end;
+  TMacCaptureDiagnostics=record
+    ElapsedUs,CaptureId,Callbacks,Complete,Idle,Other,Invalid,
+      SizeRejected,NoImage,Replaced,Acquired,Empty,Errors,Notifications,
+      ConfigurationChanges,PtsInvalid,PtsNonmonotonic,
+      DisplayInvalid,DisplayNonmonotonic:QWord;
+    ArrivalGap,PtsGap,DisplayGap,DisplayLag,AcquireGap,LatestAge,
+      AcquireCost:TMacCaptureTiming;
+    LastArrivalUs,LastPtsUs,LastDisplayUs:QWord;
+    PtsHostOffsetUs,PtsDisplayOffsetUs:Int64;
+    SourceWidth,SourceHeight,TargetWidth,TargetHeight,Fps,QueueDepth:Cardinal;
+    ScaleFactor,ContentScale:Double;
+  end;
+  {$pop}
   TMacPermission=(mpAccessibility,mpScreenRecording,mpFullDisk);
   TMacPermissionState=(mpsDisabled,mpsEnabled,mpsUnknown);
   TMacPermissionsSnapshot=array[TMacPermission] of TMacPermissionState;
@@ -20,6 +38,7 @@ type
   public
     constructor Create(const Path:string);
     function Symbol(const Name:string):Pointer;
+    function OptionalSymbol(const Name:string):Pointer;
     function ScreenPermission(Request:Boolean):Boolean;
     function InputPermission(Request:Boolean):Boolean;
     function PermissionsSnapshot:TMacPermissionsSnapshot;
@@ -41,9 +60,12 @@ type
     FMaxWidth,FMaxHeight,FAppliedWidth,FAppliedHeight:Cardinal;
     FCallback:TCaptureFrameReady;
     FContext:Pointer;
+    FLogger:ILogger;
+    FNextDiagnostic:QWord;
+    procedure LogCaptureDiagnostics;
 
   public
-    constructor Create(ANative:TMacCaptureAccess;Display,Fps:Cardinal;ShowsCursor:Boolean=True;ExcludedWindow:Cardinal=0);
+    constructor Create(ANative:TMacCaptureAccess;Display,Fps:Cardinal;ShowsCursor:Boolean=True;ExcludedWindow:Cardinal=0;Logger:ILogger=nil);
     destructor Destroy;override;
     function BackendName:string;
     procedure Start;
@@ -60,6 +82,7 @@ type
     FNative:TMacCaptureAccess;
     FHandle:Pointer;
     FEnabled:Boolean;
+    FArrivalTiming,FMoveArrivalTiming:TEventTimingAccumulator;
 
     FInputCount, FMoveCount, FMoveGaps, FLastMoveTick, FMoveGapTotal,
       FMoveGapMax, FSameTickMoves: QWord;
@@ -99,6 +122,8 @@ begin
   Result:=GetProcedureAddress(FLibrary,Name);
   if Result=nil then raise Exception.Create('Missing macOS capture symbol: '+Name);
 end;
+function TMacCaptureAccess.OptionalSymbol(const Name:string):Pointer;
+begin Result:=GetProcedureAddress(FLibrary,Name);end;
 function TMacCaptureAccess.ScreenPermission(Request:Boolean):Boolean;
 begin Result:=TPermission(Symbol('la_capture_permission'))(Ord(Request))<>0;end;
 function TMacCaptureAccess.InputPermission(Request:Boolean):Boolean;
@@ -172,9 +197,10 @@ begin
   FillChar(Buffer,SizeOf(Buffer),0);
   if ReadDiagnostic(@Buffer[0],SizeOf(Buffer))<>0 then Result:=PChar(@Buffer[0]);
 end;
-constructor TMacScreenCapture.Create(ANative:TMacCaptureAccess;Display,Fps:Cardinal;ShowsCursor:Boolean;ExcludedWindow:Cardinal);
+constructor TMacScreenCapture.Create(ANative:TMacCaptureAccess;Display,Fps:Cardinal;ShowsCursor:Boolean;ExcludedWindow:Cardinal;Logger:ILogger);
 begin
   inherited Create;FNative:=ANative;FDisplay:=Display;FFps:=Fps;FShowsCursor:=ShowsCursor;FExcludedWindow:=ExcludedWindow;
+  FLogger:=Logger;
 
   InitCriticalSection(FLock);FMaxWidth:=8192;FMaxHeight:=8192;
 
@@ -208,6 +234,7 @@ begin
         Ord(FShowsCursor),FExcludedWindow,W,H,FHandle,@Error[0],SizeOf(Error));
       if Status<>0 then raise Exception.Create(string(PChar(@Error[0])));
       FAppliedWidth:=W;FAppliedHeight:=H;
+      FNextDiagnostic:=GetTickCount64+1000;
       SetFrameNotification(FCallback,FContext);
     end;
   finally SetExceptionMask(Mask);end;
@@ -228,7 +255,7 @@ begin
   Frame:=Default(TCaptureFrame);Result:=False;
   if FHandle=nil then Exit;
   FillChar(Error,SizeOf(Error),0);
-
+  try
   begin
     EnterCriticalSection(FLock);
     try W:=FMaxWidth;H:=FMaxHeight;finally LeaveCriticalSection(FLock);end;
@@ -249,7 +276,52 @@ begin
     Frame.Activity.Kind:=cakDesktop;Frame.Activity.Width:=Frame.Width;Frame.Activity.Height:=Frame.Height;
     Result:=True;Exit;
   end;
+  finally
+    { CaptureFrame runs on the capture worker; Stop/recreation is joined before
+      this handle is destroyed. Never read it from the GUI/native callback. }
+    try LogCaptureDiagnostics;
+    except { Diagnostic failures must not mask a capture error or stop video. }end;
+  end;
+end;
 
+procedure TMacScreenCapture.LogCaptureDiagnostics;
+type TRead=function(Handle:Pointer;out Value:TMacCaptureDiagnostics;Capacity:Cardinal):LongInt;cdecl;
+var Read:TRead;D:TMacCaptureDiagnostics;Tick:QWord;Prefix:string;
+  function Timing(const V:TMacCaptureTiming):string;
+  var Mean:Double;
+  begin
+    Mean:=0;if V.Count<>0 then Mean:=V.TotalUs/V.Count;
+    Result:=Format('%d/%.1f/%d',[V.Count,Mean,V.MaxUs]);
+  end;
+  procedure Gap(const Name:string;const V:TMacCaptureTiming);
+  begin
+    FLogger.Log(llInfo,Prefix+Name+' n/mean/max-us '+Timing(V)+
+      Format('; bins <=8.333/16.667/25/33.333/50/100/250/>250ms %d/%d/%d/%d/%d/%d/%d/%d',
+        [V.Bins[0],V.Bins[1],V.Bins[2],V.Bins[3],V.Bins[4],V.Bins[5],V.Bins[6],V.Bins[7]]));
+  end;
+begin
+  if not Assigned(FLogger) or (FHandle=nil) then Exit;
+  Tick:=GetTickCount64;if Tick<FNextDiagnostic then Exit;
+  FNextDiagnostic:=Tick+1000;
+  Pointer(Read):=FNative.OptionalSymbol('la_capture_diagnostics');
+  if not Assigned(Read) then Exit; { Validated older native runtimes remain usable. }
+  D:=Default(TMacCaptureDiagnostics);
+  if Read(FHandle,D,SizeOf(D))<>0 then Exit;
+  Prefix:=Format('Capture native [%d]: ',[D.CaptureId]);
+  FLogger.Log(llInfo,Prefix+Format('%d us; callbacks/complete/idle/other/invalid %d/%d/%d/%d/%d; '+
+    'size-rejected/no-image/replaced %d/%d/%d; acquired/empty/errors/notify %d/%d/%d/%d; reconfig %d; '+
+    'source %dx%d target %dx%d requested-fps %d pool %d scale/content %.3f/%.3f',
+    [D.ElapsedUs,D.Callbacks,D.Complete,D.Idle,D.Other,D.Invalid,D.SizeRejected,D.NoImage,D.Replaced,
+     D.Acquired,D.Empty,D.Errors,D.Notifications,D.ConfigurationChanges,
+     D.SourceWidth,D.SourceHeight,D.TargetWidth,D.TargetHeight,D.Fps,D.QueueDepth,D.ScaleFactor,D.ContentScale]));
+  Gap('arrival gap',D.ArrivalGap);Gap('PTS gap',D.PtsGap);Gap('display gap',D.DisplayGap);
+  FLogger.Log(llInfo,Prefix+'display-to-callback/acquire-gap/callback-to-acquire/acquire-cost n/mean/max-us '+
+    Timing(D.DisplayLag)+'; '+Timing(D.AcquireGap)+'; '+Timing(D.LatestAge)+'; '+Timing(D.AcquireCost));
+  FLogger.Log(llInfo,Prefix+Format('last arrival/PTS/display-us %d/%d/%d; '+
+    'PTS-host/PTS-display offsets-us %d/%d (clock observations only); '+
+    'PTS-invalid/nonmonotonic display-invalid/nonmonotonic %d/%d %d/%d',
+    [D.LastArrivalUs,D.LastPtsUs,D.LastDisplayUs,D.PtsHostOffsetUs,D.PtsDisplayOffsetUs,
+     D.PtsInvalid,D.PtsNonmonotonic,D.DisplayInvalid,D.DisplayNonmonotonic]));
 end;
 
 function TMacScreenCapture.SetMaximumDimensions(Width,Height:Cardinal):Boolean;
@@ -288,16 +360,25 @@ begin
     raise Exception.Create('Accessibility permission is required in macOS System Settings');
   TEnable(FNative.Symbol('la_input_enable'))(FHandle,Ord(Value));FEnabled:=Value;
   FLastMoveTick := 0;
+  FArrivalTiming.Reset;FMoveArrivalTiming.Reset;
 end;
 function TMacRemoteInputInjector.IsEnabled:Boolean;
 begin Result:=FEnabled;end;
 procedure TMacRemoteInputInjector.Inject(const Event:TRemoteInputEvent);
 var Status:LongInt;
-    Tick, Gap: QWord;
+    Tick, Gap, StartTick: QWord;
 begin
   if not FEnabled then Exit;
-  Status:=TInject(FNative.Symbol('la_input_inject'))(FHandle,Ord(Event.Kind),Ord(Event.Action),Ord(Event.Button),
-    Event.NormalizedX,Event.NormalizedY,Event.WheelDelta,Event.HidUsagePage,Event.HidUsageId,Event.CodePoint);
+  StartTick:=GetTickCount64;
+  FArrivalTiming.Arrival(StartTick);
+  if Event.Kind=riekPointerMove then FMoveArrivalTiming.Arrival(StartTick);
+  try
+    Status:=TInject(FNative.Symbol('la_input_inject'))(FHandle,Ord(Event.Kind),Ord(Event.Action),Ord(Event.Button),
+      Event.NormalizedX,Event.NormalizedY,Event.WheelDelta,Event.HidUsagePage,Event.HidUsageId,Event.CodePoint);
+  finally
+    Tick:=GetTickCount64;FArrivalTiming.CallElapsed(StartTick,Tick);
+    if Event.Kind=riekPointerMove then FMoveArrivalTiming.CallElapsed(StartTick,Tick);
+  end;
 
   if Status >= 0 then
   begin
@@ -329,14 +410,20 @@ begin
 end;
 
 procedure TMacRemoteInputInjector.LogStatistics(Logger: LetsAssistLog.ILogger);
-var Mean: Double;
+var Mean: Double;Arrival,Moves:TEventTimingWindow;
 begin
+  Arrival:=FArrivalTiming.Take;Moves:=FMoveArrivalTiming.Take;
+  if Assigned(Logger) then try
+    if Arrival.Events<>0 then Logger.Log(llInfo,EventTimingText('Input before native injection',Arrival));
+    if Moves.Events<>0 then Logger.Log(llInfo,EventTimingText('Input moves before native injection',Moves));
+  except { Diagnostic logger failures do not change input permission. } end;
   if (FInputCount <> 0) and Assigned(Logger) then
   begin
     Mean := 0; if FMoveGaps <> 0 then Mean := FMoveGapTotal / FMoveGaps;
-    Logger.Log(llInfo, Format(
+    try Logger.Log(llInfo, Format(
       'Input injection: events=%d moves=%d active-gaps=%d gap-mean-ms=%.3f gap-max-ms=%d same-ms-moves=%d',
       [FInputCount, FMoveCount, FMoveGaps, Mean, FMoveGapMax, FSameTickMoves]));
+    except { Logging must not abort an active input session. } end;
   end;
   FInputCount := 0; FMoveCount := 0; FMoveGaps := 0;
   FMoveGapTotal := 0; FMoveGapMax := 0; FSameTickMoves := 0;

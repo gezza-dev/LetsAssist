@@ -6,6 +6,7 @@ unit LetsAssistSession;
 interface
 
 uses
+  LetsAssistDisplayResolutionProtocol,
   LetsAssistAuthContext,
   LetsAssistAuthenticationThrottle,
   LetsAssistCrypto,
@@ -19,6 +20,10 @@ uses
   LetsAssistTransportIntf,
   LetsAssistVideoProtocol,
   SysUtils;
+
+const
+  SESSION_PASSWORD_WAIT_TIMEOUT_MS = 120000;
+  SESSION_AUTHENTICATION_TIMEOUT_MS = 30000;
 
 type
   TSessionState = (
@@ -63,12 +68,16 @@ type
     FEncodeProfiles, FDecodeProfiles: TVideoCodecProfiles;
     FPreferH264: Boolean;
     FActiveCodecProfile: TVideoCodecProfile;
+    FOnScreenResolutionMessage: TFileMessageEvent;
+    FScreenResolutionReceiveSupported: Boolean;
     FOnVideoQualityMessage: TFileMessageEvent;
     FOnWallpaperMessage: TFileMessageEvent;
     FWallpaperReceiveSupported: Boolean;
     FOnFileMessage: TFileMessageEvent;
     FDecoder: TProtocolDecoder;
     FAuthenticationContext: TBytes;
+    FPasswordWaitDeadline: QWord;
+    FAuthenticationDeadline: QWord;
     FAuthenticationThrottle: TAuthenticationThrottle;
     FClientLogin: TOpaqueClientLogin;
     FConsentRequestReceived: Boolean;
@@ -148,6 +157,7 @@ type
     function PeerName: UTF8String;
     procedure Ping(ANonce: QWord);
     function CheckHeartbeatTimeout(ANowTick: QWord): Boolean;
+    function CheckAuthenticationTimeout(ANowTick: QWord): Boolean;
     procedure Disconnect(const AReason: UTF8String);
     procedure DenyConsent(const AReason: UTF8String);
     procedure GrantConsent;
@@ -170,6 +180,11 @@ type
     procedure ConfirmCodecProfile(Profile: TVideoCodecProfile);
     function SendVideoCodecMessage(const Message: UTF8String): Boolean;
     property OnVideoCodecMessage: TFileMessageEvent read FOnVideoCodecMessage write FOnVideoCodecMessage;
+    function ValidScreenResolutionDirection(const Frame:TProtocolFrame):Boolean;
+    function ScreenResolutionNegotiated: Boolean;
+    function SendScreenResolutionMessage(const Message: UTF8String): Boolean;
+    property OnScreenResolutionMessage: TFileMessageEvent read FOnScreenResolutionMessage write FOnScreenResolutionMessage;
+    property ScreenResolutionReceiveSupported: Boolean read FScreenResolutionReceiveSupported write FScreenResolutionReceiveSupported;
     function VideoQualityNegotiated: Boolean;
     function SendVideoQualityMessage(const AMessage: UTF8String): Boolean;
     property OnVideoQualityMessage: TFileMessageEvent read FOnVideoQualityMessage write FOnVideoQualityMessage;
@@ -315,6 +330,8 @@ function TSessionController.DetermineLocalCapabilities: TSessionCapabilities;
 begin
   Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or LETSASSIST_CAPABILITY_PROXY_STATUS;
   if ProxyConfigured then Result:=Result or LETSASSIST_CAPABILITY_PROXY_ENABLED;
+  if Assigned(FOnScreenResolutionMessage) and ((FRole=arAssistant) or FScreenResolutionReceiveSupported) then
+    Result:=Result or LETSASSIST_CAPABILITY_SCREEN_RESOLUTION;
   if Assigned(FOnVideoQualityMessage) then Result := Result or LETSASSIST_CAPABILITY_VIDEO_QUALITY;
   if Assigned(FOnWallpaperMessage) and ((FRole=arAssistant) or FWallpaperReceiveSupported) then
     Result := Result or LETSASSIST_CAPABILITY_DESKTOP_WALLPAPER;
@@ -365,6 +382,8 @@ end;
 
 procedure TSessionController.ResetAuthentication;
 begin
+  FPasswordWaitDeadline := 0;
+  FAuthenticationDeadline := 0;
   FActiveCodecProfile:=vcpNone;
   FAwaitingTemporaryPassword := False;
   FHeartbeat.Reset;
@@ -566,6 +585,11 @@ end;
 procedure TSessionController.SetState(AState: TSessionState;
   const ADetail: string);
 begin
+  if not (AState in [ssNegotiating, ssAwaitingPassword, ssAuthenticating]) then
+  begin
+    FPasswordWaitDeadline := 0;
+    FAuthenticationDeadline := 0;
+  end;
   if (FState = ssReady) and (AState <> ssReady) then
   begin
     FHeartbeat.Reset;
@@ -685,6 +709,10 @@ end;
   Nothing can arrive between building them and sending them here. }
 procedure TSessionController.StartNegotiation;
 begin
+  { QUIC keepalive detects an unreachable peer, but must not let an idle,
+    unauthenticated connection reserve the receiver indefinitely. }
+  FPasswordWaitDeadline := GetTickCount64 + SESSION_PASSWORD_WAIT_TIMEOUT_MS;
+  FAuthenticationDeadline := 0;
   FLocalCapabilities := DetermineLocalCapabilities and FCapabilityMask;
   SecureClearBytes(FLocalNonce);
   FLocalNonce := FCrypto.RandomBytes(LETSASSIST_AUTH_NONCE_SIZE);
@@ -745,6 +773,8 @@ var
   ServerIdentity: TBytes;
 begin
   Request := nil;
+  { Arm before sending: transports can synchronously deliver the response. }
+  FAuthenticationDeadline := GetTickCount64 + SESSION_AUTHENTICATION_TIMEOUT_MS;
   SetState(ssAuthenticating, 'Authenticating the temporary password');
   ServerIdentity := OpaqueServerIdentityBytes;
   try
@@ -787,6 +817,30 @@ begin
   if not Result then
     Exit;
   SetState(ssDisconnecting, 'Heartbeat timeout: peer did not respond');
+  FTransport.Disconnect;
+end;
+
+function TSessionController.CheckAuthenticationTimeout(ANowTick: QWord): Boolean;
+var
+  Detail: string;
+begin
+  Result := False;
+  if not (FState in [ssNegotiating, ssAwaitingPassword, ssAuthenticating]) then
+    Exit;
+  if FAuthenticationDeadline <> 0 then
+  begin
+    if ANowTick < FAuthenticationDeadline then Exit;
+    Detail := 'Authentication timeout: peer did not complete OPAQUE';
+  end
+  else
+  begin
+    if (FPasswordWaitDeadline = 0) or (ANowTick < FPasswordWaitDeadline) then Exit;
+    Detail := 'Authentication timeout: temporary password wait expired';
+  end;
+  Result := True;
+  SetState(ssDisconnecting, Detail);
+  { Do not enqueue a final application message behind a stalled send. QUIC
+    shutdown is independent of the authentication stream's ACK progress. }
   FTransport.Disconnect;
 end;
 
@@ -975,6 +1029,31 @@ begin
  if not CodecSelectionNegotiated or not DecodeCodecCommand(Message,Command,Revision,Profile) then Exit;
  if ((FRole=arAssistant)<>(Command=ccRequest)) then Exit;
  try FTransport.Send(EncodeTextMessage(mtVideoCodec,Message));Result:=True;except Result:=False;end;
+end;
+function TSessionController.ValidScreenResolutionDirection(const Frame:TProtocolFrame):Boolean;
+var M:TResolutionMessage;
+begin
+  Result:=False;
+  if (Length(Frame.Payload)>MAX_RESOLUTION_MESSAGE) or
+    not DecodeResolutionMessage(DecodeTextPayload(Frame),M) then Exit;
+  if FRole=arReceiver then Result:=CanReceiveRemoteInput and (M.Command in [rcList,rcSet])
+  else Result:=CanSendRemoteInput and (M.Command in [rcCatalog,rcError,rcLayout]);
+end;
+function TSessionController.ScreenResolutionNegotiated: Boolean;
+begin
+  Result:=(FState=ssReady) and
+    ((FLocalCapabilities and FPeerCapabilities and LETSASSIST_CAPABILITY_SCREEN_RESOLUTION)<>0);
+end;
+function TSessionController.SendScreenResolutionMessage(const Message: UTF8String): Boolean;
+var M:TResolutionMessage;
+begin
+  Result:=False;
+  if not ScreenResolutionNegotiated or not DecodeResolutionMessage(Message,M) then Exit;
+  if FRole=arAssistant then begin
+    if not CanSendRemoteInput or not (M.Command in [rcList,rcSet]) then Exit;
+  end else if not CanReceiveRemoteInput or not (M.Command in [rcCatalog,rcError,rcLayout]) then Exit;
+  try FTransport.Send(EncodeTextMessage(mtScreenResolution,Message));Result:=True;
+  except on E:Exception do if Assigned(FLogger) then FLogger.Log(llWarning,'Screen resolution command failed: '+E.Message);end;
 end;
 function TSessionController.VideoQualityNegotiated: Boolean;
 begin
@@ -1238,6 +1317,9 @@ begin
           raise EProtocolError.Create('Unexpected OPAQUE credential request');
         AuthPayload := DecodeAuthenticationPayload(AFrame);
         try
+          { The receiver's ssAuthenticating also covers human password entry.
+            The short deadline starts only when the first request arrives. }
+          FAuthenticationDeadline := GetTickCount64 + SESSION_AUTHENTICATION_TIMEOUT_MS;
           FServerLogin := FServer.StartLogin(AuthPayload,
             FAuthenticationContext, Response);
           NotifyMessage(mtOpaqueCredentialRequest,
@@ -1473,6 +1555,11 @@ begin
         if not CodecSelectionNegotiated or (Length(AFrame.Payload)>40) then Exit;
         ClipboardText:=DecodeTextPayload(AFrame);
         if Assigned(FOnVideoCodecMessage) then FOnVideoCodecMessage(ClipboardText);
+      end;
+    mtScreenResolution:
+      begin
+        if not ScreenResolutionNegotiated or not ValidScreenResolutionDirection(AFrame) then Exit;
+        if Assigned(FOnScreenResolutionMessage) then FOnScreenResolutionMessage(DecodeTextPayload(AFrame));
       end;
     mtVideoQuality:
       begin

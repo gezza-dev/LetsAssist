@@ -2,6 +2,26 @@
 #define LA_CAPTURE_SURFACE_H
 #include <stdint.h>
 typedef void (*LACaptureNotify)(void *context);
+/* Independent, consume-on-read diagnostics. Never used for admission/pacing.
+ * Gaps include idle periods; the final bin (>250 ms) is not a loss counter. */
+typedef struct {
+    uint64_t count,total_us,max_us,bins[8];
+} LACaptureTiming;
+typedef struct {
+    uint64_t elapsed_us,capture_id,callbacks,complete,idle,other,invalid,
+        size_rejected,no_image,replaced,acquired,empty,errors,notifications,
+        configuration_changes,pts_invalid,pts_nonmonotonic,
+        display_invalid,display_nonmonotonic;
+    LACaptureTiming arrival_gap,pts_gap,display_gap,display_lag,
+        acquire_gap,latest_age,acquire_cost;
+    uint64_t last_arrival_us,last_pts_us,last_display_us;
+    /* Observation only: PTS clock domain is not assumed to match host time. */
+    int64_t pts_host_offset_us,pts_display_offset_us;
+    uint32_t source_width,source_height,target_width,target_height,fps,queue_depth;
+    double scale_factor,content_scale;
+} LACaptureDiagnostics;
+/* Capacity check precedes any write/reset. Retains geometry and last timestamps. */
+int la_capture_diagnostics(void *handle,LACaptureDiagnostics *out,uint32_t capacity);
 int la_capture_open_surface(uint32_t display,uint32_t fps,int cursor,
     uint32_t excluded,uint32_t maxWidth,uint32_t maxHeight,void **out,
     char *error,uint32_t capacity);

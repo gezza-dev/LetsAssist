@@ -38,6 +38,11 @@ int main(void) { @autoreleasepool {
         styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
     char error[512]={0};void *handle=la_mac_gpu_video_create((__bridge void*)window.contentView,error,sizeof(error));
     assert(handle);LAGpuViewer *v=(__bridge LAGpuViewer*)handle;
+    pthread_mutex_lock(&v->lock);v->inflight=YES;
+    completeRenderLocked(v,v->generation-1);assert(v->inflight);
+    completeRenderLocked(v,v->generation);assert(!v->inflight);
+    pthread_mutex_unlock(&v->lock);
+    puts("PASS render lifetime: callbacks from a retired epoch cannot release a new render");
     uint8_t a[4],b[4];
     CVPixelBufferRef black=pixels(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,16,128,128,kCVImageBufferYCbCrMatrix_ITU_R_601_4);
     CVPixelBufferRef white=pixels(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,235,128,128,kCVImageBufferYCbCrMatrix_ITU_R_601_4);
@@ -73,6 +78,12 @@ int main(void) { @autoreleasepool {
         for(int i=0;i<200;i++)assert(la_mac_gpu_video_submit(handle,colored));
         LAGpuVideoStats stats;la_mac_gpu_video_stats(handle,&stats);
         assert(stats.submitted==200 && stats.replaced==199 && stats.pending==1 && stats.enqueued==0 && stats.presented==0);
+        LAGpuVideoDiagnostics diagnostic;
+        assert(!la_mac_gpu_video_diagnostics(handle,&diagnostic,sizeof(diagnostic)-1));
+        assert(la_mac_gpu_video_diagnostics(handle,&diagnostic,sizeof(diagnostic)));
+        assert(diagnostic.mailbox_replaced==199 && diagnostic.render_started==0);
+        assert(la_mac_gpu_video_diagnostics(handle,&diagnostic,sizeof(diagnostic)));
+        assert(!diagnostic.mailbox_replaced && !diagnostic.render_started);
         [window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];pump(0.1);for(int retry=0;retry<20;retry++){la_mac_gpu_video_layout(handle,20,20,360,260,1);pump(0.02);}
         la_mac_gpu_video_stats(handle,&stats);
         printf("cycle=%d enqueued=%llu completed=%llu presented=%llu pending=%u inflight=%u failed=%u\n",cycle+1,stats.enqueued,stats.completed,stats.presented,stats.pending,stats.in_flight,stats.failed);
@@ -90,6 +101,53 @@ int main(void) { @autoreleasepool {
     la_mac_gpu_video_reset(handle);assert(la_mac_gpu_video_submit(handle,colored));
     puts("PASS renderer error: reject submission, hide failed layer, reset for a new session");
     printf("PASS GPU: latest-only burst, 5 reset/reopen cycles, Retina layout, transparent hit testing, no stale counters\n");
+    /* Arrival/completion pacing stays responsive across an on-screen geometry change.
+       Tiny luma differences make frames distinct without a flashing fixture. */
+    CVPixelBufferRef faint=pixels(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,119,90,160,kCVImageBufferYCbCrMatrix_ITU_R_601_4);
+    CVBufferSetAttachment(faint,kCVImageBufferYCbCrMatrixKey,kCVImageBufferYCbCrMatrix_ITU_R_709_2,kCVAttachmentMode_ShouldPropagate);
+    la_mac_gpu_video_reset(handle);
+    [window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];pump(.1);
+    double start=CACurrentMediaTime(),next=start;unsigned frames=0;
+    while(CACurrentMediaTime()-start<3) {
+      if(CACurrentMediaTime()>=next) {
+        assert(la_mac_gpu_video_submit(handle,(frames++%2)?faint:colored));next+=1.0/60;
+      }
+      la_mac_gpu_video_layout(handle,20,20,frames<90?360:320,frames<90?260:240,1);
+      [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.001]];
+    }
+    pump(.1);LAGpuVideoStats motion;la_mac_gpu_video_stats(handle,&motion);
+    printf("Arrival/completion motion: submitted=%u enqueued=%llu presented=%llu skipped=%llu replaced=%llu\n",
+      frames,motion.enqueued,motion.presented,motion.skipped,motion.replaced);
+    assert(!motion.failed && motion.presented>frames*7/10);
+    LAGpuVideoDiagnostics diagnostic;
+    assert(la_mac_gpu_video_diagnostics(handle,&diagnostic,sizeof(diagnostic)));
+    uint64_t intervals=0;for(int i=0;i<8;i++)intervals+=diagnostic.interval_bins[i];
+    assert(intervals==diagnostic.interval_count);
+    assert(diagnostic.shown==motion.presented && diagnostic.render_started==motion.enqueued+diagnostic.drawable_unavailable);
+    assert(diagnostic.zero_time+diagnostic.drawable_unavailable==motion.skipped);
+    assert(diagnostic.geometry_changes==2 && diagnostic.visibility_changes==1);
+    assert(diagnostic.source_width==64 && diagnostic.source_height==48 && diagnostic.source_changes==1);
+    assert(diagnostic.view_width==320 && diagnostic.view_height==240 && diagnostic.visible);
+    assert(diagnostic.texture_width==diagnostic.drawable_width && diagnostic.scale_x==diagnostic.texture_width/64);
+    assert(la_mac_gpu_video_diagnostics(handle,&diagnostic,sizeof(diagnostic)));
+    assert(!diagnostic.shown && !diagnostic.geometry_changes && !diagnostic.interval_count);
+    assert(diagnostic.view_width==320 && diagnostic.source_width==64);
+    puts("PASS diagnostic windows: separate drops, interval histogram, geometry/scaling, capacity check, consume without changing legacy feedback");
+    [window orderOut:nil];la_mac_gpu_video_layout(handle,20,20,320,240,0);
+    la_mac_gpu_video_stats(handle,&motion);uint64_t enqueued=motion.enqueued;
+    for(int j=0;j<50;j++)assert(la_mac_gpu_video_submit(handle,faint));
+    pump(.1);la_mac_gpu_video_stats(handle,&motion);
+    assert(motion.enqueued==enqueued && motion.pending);
+    [window makeKeyAndOrderFront:nil];
+    for(int j=0;j<20;j++){la_mac_gpu_video_layout(handle,20,20,320,240,1);pump(.01);}
+    la_mac_gpu_video_stats(handle,&motion);assert(motion.enqueued>enqueued && !motion.failed);
+    CVPixelBufferRelease(faint);
+    puts("PASS arrival/completion pacing: continuous motion, geometry change, hidden idle, latest static frame on reveal");
+    la_mac_gpu_video_reset(handle);
+    LAGpuVideoStats resetStats;la_mac_gpu_video_stats(handle,&resetStats);
+    assert(!resetStats.in_flight && !resetStats.pending);
+    assert(la_mac_gpu_video_diagnostics(handle,&diagnostic,sizeof(diagnostic)));
+    assert(!diagnostic.shown && !diagnostic.source_width && !diagnostic.geometry_changes);
     assert(la_mac_gpu_video_destroy(handle));
     CVPixelBufferRelease(black);CVPixelBufferRelease(white);CVPixelBufferRelease(full);CVPixelBufferRelease(colored);
     return 0;

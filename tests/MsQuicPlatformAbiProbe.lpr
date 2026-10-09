@@ -3,7 +3,7 @@ program MsQuicPlatformAbiProbe;
 {$packrecords c}
 uses MsQuicTypes;
 type TAddressAlignment = record Prefix: Byte; Address: TQuicAddr; end;
-var Address: TQuicAddr; Alignment: TAddressAlignment; CertificateFile: TQuicCertificateFile;
+var Address: TQuicAddr; Alignment: TAddressAlignment; CertificateFile: TQuicCertificateFile; Settings: TQuicSettings;
 begin
   WriteLn('status=', SizeOf(TQuicStatus), ',', LongInt(QUIC_STATUS_PENDING), ',',
     LongInt(QUIC_STATUS_INTERNAL_ERROR), ',', LongInt(QUIC_STATUS_ABORTED), ',',
@@ -21,4 +21,6 @@ begin
     PtrUInt(@CertificateFile.PrivateKeyFile)-PtrUInt(@CertificateFile), ',',
     PtrUInt(@CertificateFile.CertificateFile)-PtrUInt(@CertificateFile), ',',
     QUIC_CREDENTIAL_TYPE_CERTIFICATE_FILE);
+  WriteLn('keepalive=', QUIC_SETTINGS_IS_SET_KEEP_ALIVE_INTERVAL, ',',
+    PtrUInt(@Settings.KeepAliveIntervalMs)-PtrUInt(@Settings));
 end.

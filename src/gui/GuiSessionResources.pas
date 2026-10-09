@@ -5,13 +5,14 @@ Interface
 
 Uses Menus,FileTransferForm,LetsAssistSession,LetsAssistSessionLifecycle,
 LetsAssistSessionClipboard,LetsAssistSessionVideoQuality,LetsAssistSessionWallpaper,
-LetsAssistSessionDiagnostics,LetsAssistLog;
+LetsAssistSessionScreenResolution,LetsAssistSessionDiagnostics,LetsAssistLog;
 
 Type
   TQualitySelection = Procedure (Index:Integer) Of object;
   TSessionResources = Record
     Clipboard: TSessionClipboard;
     Files: TFileTransferForm;
+    Resolution: TSessionScreenResolution;
     Quality: TSessionVideoQuality;
     Wallpaper: TSessionWallpaperReceiver;
     WallpaperRequest: TSessionWallpaperRequest;
@@ -54,9 +55,10 @@ Begin
                     If Assigned(Quality) Then Quality.Reset;
                     If Assigned(SelectQuality) Then SelectQuality(0);
                   End;
-      slaFinishConnection: If Assigned(Clipboard) Then Clipboard.ClearCopiedPassword(False,
-                                                                                     GetTickCount64)
-      ;
+      slaFinishConnection: begin
+        if Assigned(Resolution) then Resolution.Reset;
+        if Assigned(Clipboard) then Clipboard.ClearCopiedPassword(False,GetTickCount64);
+      end;
       slaStartDiagnostics: If Assigned(Diagnostics) Then Diagnostics.Start(Receiver);
       slaFinishDiagnostics: If Assigned(Diagnostics) Then Diagnostics.Finalize;
       slaEndLog: If Assigned(Logger) Then Logger.EndSession;

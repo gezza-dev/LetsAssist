@@ -443,6 +443,7 @@ type
     FTargetBitrateBitsPerSecond: Cardinal;
     FRequestedTargetBitrateBitsPerSecond: Cardinal;
     FKeyFrameRequestPending: Boolean;
+    FEncoderRestartPending: Boolean;
     FBitrateChangePending: Cardinal;
     FCaptureSize: ICaptureOutputSizeControl;
     FRequestedEncoder: IVideoEncoder;
@@ -466,6 +467,7 @@ type
     procedure RequestEncoder(const Encoder: IVideoEncoder; Codec: TVideoCodec; Revision: Cardinal);
     function EncoderSelectionResult(out Revision: Cardinal; out ErrorText: string): Boolean;
     procedure RequestKeyFrame;
+    procedure RequestEncoderRestart;
     procedure RequestMaximumDimensions(AMaximumWidth,
       AMaximumHeight: Cardinal);
     procedure RequestProfile(const AProfile: TVideoProfileConfiguration; ABitrate: Cardinal);
@@ -1363,6 +1365,13 @@ begin
     FQueueEstimate := Default(TTransportQueueEstimateState);
     FCongestionCandidateLevel := vclClear;
     FCongestionCandidateSinceTick := 0;
+    { A restarted capture has new geometry and observation windows. Fresh
+      transport and receiver samples immediately reapply genuine pressure. }
+    FCongestionLevel:=vclClear;FExternalCongestionLevel:=vclClear;
+    FExternalClearSamples:=0;FExternalSevereSamples:=0;
+    FStatistics.CongestionLevel:=vclClear;
+    FStatistics.ExternalCongestionLevel:=vclClear;
+    FStatistics.ReceiverStarvedPacingActive:=False;
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -2170,6 +2179,7 @@ var
   AppliedBitrate: Cardinal;
   KeyFrameControl: IVideoEncoderKeyFrameControl;
   KeyFrameRequested: Boolean;
+  EncoderRestartRequested: Boolean;
   RequestedMaximumHeight: Cardinal;
   RequestedMaximumWidth: Cardinal;
   PacketSink: IEncodedVideoPacketSink;
@@ -2211,6 +2221,8 @@ begin
     EnterCriticalSection(FLock);
     try
       AccumulateFramePreparationStatistics(FStatistics.Preparation, Preparation);
+      EncoderRestartRequested := FEncoderRestartPending;
+      FEncoderRestartPending := False;
     finally
       LeaveCriticalSection(FLock);
     end;
@@ -2275,7 +2287,8 @@ begin
         WasKeyFrameReconfiguration := True;
     end;
     WasResolutionReconfiguration := FConfigured and
-      ((RequestedMaximumWidth <> FMaximumWidth) or
+      (EncoderRestartRequested or
+      (RequestedMaximumWidth <> FMaximumWidth) or
       (RequestedMaximumHeight <> FMaximumHeight) or
       (RequestedFramesPerSecond <> FFramesPerSecond) or
       (FStatistics.ConfiguredWidth <> Preparation.OutputWidth) or
@@ -2418,6 +2431,20 @@ end;
 function TAdaptiveVideoEncodingPipeline.IsConfigured: Boolean;
 begin
   Result := FConfigured;
+end;
+
+procedure TAdaptiveVideoEncodingPipeline.RequestEncoderRestart;
+begin
+  { Applied by the capture worker before its first fresh frame. Closing the
+    old backend joins its callbacks and discards pending output; do not drain
+    packets or send EOS into the continuing video stream. The existing ordered
+    configuration message precedes every packet from the replacement backend. }
+  EnterCriticalSection(FLock);
+  try
+    FEncoderRestartPending := True;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
 end;
 
 procedure TAdaptiveVideoEncodingPipeline.RequestEncoder(const Encoder: IVideoEncoder; Codec: TVideoCodec; Revision: Cardinal);

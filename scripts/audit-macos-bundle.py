@@ -61,6 +61,12 @@ def audit(bundle, unsigned=False):
         require(sum(n.startswith('lib' + stem + '.') for n in names) == 1,
                 'Missing or stale FFmpeg runtime: ' + stem)
     allowed = {executable, contents / 'Info.plist', *libraries}
+    require(info.get('CFBundleIconFile') == 'LetsAssist.icns', 'Application icon not declared')
+    icon = contents / 'Resources/LetsAssist.icns'
+    reference = Path(__file__).resolve().parent.parent / 'src/gui/assets/app-icon/LetsAssist.icns'
+    require(icon.is_file() and icon.read_bytes() == reference.read_bytes(),
+            'Application icon missing or differs from the approved resource')
+    allowed.add(icon)
     package_info = contents / 'PkgInfo'
     if package_info.exists():
         require(package_info.read_bytes() in (b'APPL????', b'APPL????\n'),
@@ -102,6 +108,7 @@ def audit(bundle, unsigned=False):
     if not unsigned:
         output('codesign', '--verify', '--deep', '--strict', str(bundle))
     print('PASS target CPU, macOS 12.3 deployment ceiling, runtime closure, payload allowlist, no test exports and Retina')
+    print('PASS application icon resource and Info.plist declaration')
     if not unsigned:
         print('PASS strict signature')
     print('Version: ' + info['CFBundleShortVersionString'])

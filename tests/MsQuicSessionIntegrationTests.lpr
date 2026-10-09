@@ -501,7 +501,7 @@ procedure Run(const AServerLibraryName, AClientLibraryName: string;
   const ACredential: IMsQuicCredentialSource; const AHost: string;
   APort: Word;
   AExpectAuthenticationRejection, AExpectConsentRejection,
-  AExpectChannelBindingRejection: Boolean);
+  AExpectChannelBindingRejection, AExpectPreAuthenticationLoss: Boolean);
 const
   CORRECT_TEMPORARY_PASSWORD = 'a1b2c3d4';
   WRONG_TEMPORARY_PASSWORD = 'z9y8x7w6';
@@ -606,6 +606,26 @@ begin
     if ProxyPort > 0 then ClientSession.Connect(AHost, ProxyPort)
     else ClientSession.Connect(AHost, APort);
     ClientObserver.WaitAwaitingPassword('client');
+    if AExpectPreAuthenticationLoss then
+    begin
+      { No OPAQUE traffic and no application heartbeat. The UDP fixture first
+        forwards QUIC PING/ACK, then drops both directions without sending FIN. }
+      Sleep(8000);
+      if (ClientSession.State <> ssAwaitingPassword) or
+        (ServerSession.State <> ssAuthenticating) then
+        raise Exception.Create('Healthy password wait was interrupted');
+      WriteLn('PREAUTH_BLACKHOLE'); Flush(Output);
+      WaitStarted := GetTickCount64;
+      if (ServerObserver.FIdleEvent.WaitFor(45000) <> wrSignaled) or
+        (ClientObserver.FIdleEvent.WaitFor(5000) <> wrSignaled) then
+        raise Exception.Create('QUIC keepalive failed to release the unauthenticated peers');
+      if (ServerSession.State <> ssIdle) or (ClientSession.State <> ssIdle) then
+        raise Exception.Create('Lost pre-authentication connection did not return to Idle');
+      WriteLn('Pre-authentication silent loss: both peers Idle after ',
+        GetTickCount64 - WaitStarted, ' ms; no password submitted');
+      Exit;
+    end;
+
     if SysUtils.GetEnvironmentVariable('LETSASSIST_TEST_DELAY_PASSWORD')='1' then begin
       WriteLn('Waiting 35 seconds before password entry (real QUIC idle regression)...');
       Sleep(35000);
@@ -915,6 +935,7 @@ var
   {$ifdef darwin}CredentialObject: TMacFileCredential;{$endif}
   ClientLibraryName: string;
   ExpectConsentRejection: Boolean;
+  ExpectPreAuthenticationLoss: Boolean;
   ExpectChannelBindingRejection: Boolean;
   MismatchedCredential: TMismatchedCredential;
   ExpectAuthenticationRejection: Boolean;
@@ -925,7 +946,7 @@ begin
     WriteLn(StdErr, 'Usage: MsQuicSessionIntegrationTests <library> ' +
       '<certificate-sha1 (Windows) or PEM path with .key companion (macOS)> <port> <host> ' +
       '[--expect-auth-rejection|--expect-consent-rejection|' +
-      '--expect-binding-rejection|--client-library <library>]');
+      '--expect-binding-rejection|--expect-preauth-loss|--client-library <library>]');
     Halt(2);
   end;
   try
@@ -938,8 +959,10 @@ begin
       SameText(ParamStr(5), '--expect-binding-rejection');
     ExpectConsentRejection := (ParamCount = 5) and
       SameText(ParamStr(5), '--expect-consent-rejection');
+    ExpectPreAuthenticationLoss := (ParamCount = 5) and
+      SameText(ParamStr(5), '--expect-preauth-loss');
     if (ParamCount = 5) and not (ExpectAuthenticationRejection or
-      ExpectConsentRejection or ExpectChannelBindingRejection) then
+      ExpectConsentRejection or ExpectChannelBindingRejection or ExpectPreAuthenticationLoss) then
       raise EConvertError.Create('Unknown test option: ' + ParamStr(5));
     if (ParamCount = 6) and not SameText(ParamStr(5),
       '--client-library') then
@@ -969,7 +992,7 @@ begin
     try
     Run(ParamStr(1), ClientLibraryName, Credential, ParamStr(4), Port,
       ExpectAuthenticationRejection,
-      ExpectConsentRejection, ExpectChannelBindingRejection);
+      ExpectConsentRejection, ExpectChannelBindingRejection, ExpectPreAuthenticationLoss);
     finally
       MismatchedCredential.Free;
       {$ifdef darwin}CredentialObject.Free;{$endif}

@@ -30,6 +30,7 @@ type
     SmoothedDecodeCallMilliseconds: QWord;
     AdmissibleQueuedCommands: Cardinal;
     LastError: string;
+    DecoderBackend: TVideoDecoderBackendInfo;
   end;
 
   TAsyncVideoDecoder = class;
@@ -108,6 +109,7 @@ type
     procedure StopWorker;
     procedure WaitUntilIdle;
     procedure WorkerExecute;
+    procedure PublishDecoderBackend;
   public
     { The ceiling on queued packets, and the byte budget beside it. The first
       bounds how far the picture may fall behind, the second bounds memory,
@@ -442,6 +444,7 @@ begin
       if Assigned(FrameSink) then
         FDecoder.Drain(FrameSink);
   end;
+  PublishDecoderBackend;
   ElapsedMilliseconds := GetTickCount64;
   if ElapsedMilliseconds >= StartTick then
     Dec(ElapsedMilliseconds, StartTick)
@@ -474,6 +477,17 @@ begin
   end;
 end;
 
+procedure TAsyncVideoDecoder.PublishDecoderBackend;
+var State: IVideoDecoderBackendState; Info: TVideoDecoderBackendInfo;
+begin
+  Info:=Default(TVideoDecoderBackendInfo);
+  if Supports(FDecoder,IVideoDecoderBackendState,State) then
+    Info:=State.DecoderBackendInfo;
+  EnterCriticalSection(FLock);
+  try FStatistics.DecoderBackend:=Info;
+  finally LeaveCriticalSection(FLock);end;
+end;
+
 procedure TAsyncVideoDecoder.WorkerExecute;
 var
   Command: TAsyncVideoDecoderCommand;
@@ -496,6 +510,7 @@ begin
         except
           on E: EVideoDecoderRecoveryNeeded do
           begin
+            PublishDecoderBackend;
             EnterCriticalSection(FLock);
             try
               DiscardBacklogAndAwaitKeyFrame(True);
@@ -694,6 +709,7 @@ begin
     FPendingQueueAgeHighWaterMilliseconds := 0;
     FSmoothedDecodeCallMilliseconds := 0;
     FStatistics.LastError := '';
+    FStatistics.DecoderBackend:=Default(TVideoDecoderBackendInfo);
   finally
     LeaveCriticalSection(FLock);
   end;

@@ -18,7 +18,7 @@ uses
   LCLType,
   LMessages,
   LetsAssistCursorProtocol, GuiRemoteCursor,
-  LetsAssistStrings, GuiSessionQualityMonitor,
+  LetsAssistStrings, GuiSessionQualityMonitor, LetsAssistDisplayModes,
   LetsAssistTheme,
   LetsAssistVideoDecoderIntf,
   StdCtrls,
@@ -42,13 +42,13 @@ type
     ButtonDisplay: TToolButton;
     DisplayMenu: TPopupMenu;
     VideoQualityMenu, QualityItem, BalancedItem, DataSaverItem: TMenuItem;
+    ScreenResolutionMenu: TMenuItem;
     QualityMonitorItem: TMenuItem;
     QualityMonitorPanel: TPanel;
     QualityMonitorNames, QualityMonitorValues: TLabel;
     CodecMenu, CodecH264HardwareItem, CodecH264SoftwareItem,
       CodecHevcHardwareItem, CodecHevcSoftwareItem: TMenuItem;
     ActionsMenu: TPopupMenu;
-    SendSasItem: TMenuItem;
     HideWallpaperItem: TMenuItem;
     ToolbarImages: TImageList;
     procedure QualityMonitorClicked(Sender: TObject);
@@ -177,7 +177,8 @@ type
     procedure SetRemoteCursorState(const AState: TRemoteCursorState);
     procedure SetVideoQualitySelection(Index: Integer);
     function QualityMonitorSampleDue(ANow: QWord): Boolean;
-    procedure UpdateQualityMonitor(ANow, ABytes, AFrames: QWord; const ACodec, ANetBird: string; const ARendezvous:string='--'; const AProxy:string='--/--');
+    procedure SetRemoteDesktopLayout(const Value:TDesktopLayout);
+    procedure UpdateQualityMonitor(ANow, ABytes, AFrames: QWord; const ACodec, ANetBird: string; const ARendezvous:string='--'; const AProxy:string='--/--';const ADecoder:string='--');
     procedure SetControlState(AAvailable, APending, AActive: Boolean);
     procedure SetSessionState(const AText: string; AConnected: Boolean);
     procedure SetVideoImage(AImage: TLazIntfImage; const AStatus: string;
@@ -329,6 +330,8 @@ end;
 
 procedure TRemoteSessionForm.ResetQualityMonitor;
 begin if Assigned(FQualityMonitor) then FQualityMonitor.ResetQualityMonitor;end;
+procedure TRemoteSessionForm.SetRemoteDesktopLayout(const Value:TDesktopLayout);
+begin if Assigned(FQualityMonitor) then FQualityMonitor.SetRemoteDesktopLayout(Value);end;
 procedure TRemoteSessionForm.PositionQualityMonitor;
 begin if Assigned(FQualityMonitor) then FQualityMonitor.Layout(FVideoWidth,FVideoHeight,FOverlayVisible,FClosingSession);end;
 procedure TRemoteSessionForm.EndQualityDrag;
@@ -343,8 +346,8 @@ procedure TRemoteSessionForm.QualityMonitorMouseUp(Sender:TObject;Button:TMouseB
 begin FQualityMonitor.QualityMonitorMouseUp(Sender,Button,Shift,X,Y);end;
 function TRemoteSessionForm.QualityMonitorSampleDue(ANow:QWord):Boolean;
 begin Result:=Assigned(FQualityMonitor) and FQualityMonitor.QualityMonitorSampleDue(ANow);end;
-procedure TRemoteSessionForm.UpdateQualityMonitor(ANow,ABytes,AFrames:QWord;const ACodec,ANetBird,ARendezvous,AProxy:string);
-begin FQualityMonitor.UpdateQualityMonitor(ANow,ABytes,AFrames,ACodec,ANetBird,ARendezvous,AProxy);end;
+procedure TRemoteSessionForm.UpdateQualityMonitor(ANow,ABytes,AFrames:QWord;const ACodec,ANetBird,ARendezvous,AProxy:string;const ADecoder:string);
+begin FQualityMonitor.UpdateQualityMonitor(ANow,ABytes,AFrames,ACodec,ANetBird,ARendezvous,AProxy,ADecoder);end;
 
 procedure TRemoteSessionForm.AfterConstruction;
 var Work: TRect; W, H: Integer;
@@ -978,6 +981,7 @@ end;
 
 procedure TRemoteSessionForm.ClearVideo(AHideWindow: Boolean);
 begin
+  SetRemoteDesktopLayout(Default(TDesktopLayout));
   BeginSessionClose;
   if Assigned(FVideoResizeTimer) then
     FVideoResizeTimer.Enabled := False;
@@ -1045,7 +1049,6 @@ begin
   if FControlActive and not AActive then
     NotifyInputCaptureLost;
   FControlActive := AActive;
-  SendSasItem.Enabled := False; { Requires the future Windows service. }
   if not AActive then
   begin
     FLocalCursorPresentationActive := False;

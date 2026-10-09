@@ -31,7 +31,7 @@ function ProbeFFmpegHevc(const Logger: ILogger): Cardinal;
 function ProbeFFmpegH264Profiles(const Logger: ILogger): Byte;
 
 type
-  TFFmpegH264Decoder = class(TInterfacedObject, IVideoDecoder)
+  TFFmpegH264Decoder = class(TInterfacedObject, IVideoDecoder, IVideoDecoderBackendState)
   private
     FModule: TFFmpegDecoderModule;
     FModuleRef: IInterface;
@@ -45,6 +45,7 @@ type
     FFrames, FLastLog: QWord;
     FNameLock: TRTLCriticalSection;
     FName: string;
+    FBackendKind:TVideoDecoderBackendKind;
     procedure SetName(const Value: string);
     procedure EnsureOpen;
     procedure Check(Status: LongInt);
@@ -58,6 +59,7 @@ type
       AllowFallback: Boolean = True);
     destructor Destroy; override;
     function DecoderName: string;
+    function DecoderBackendInfo:TVideoDecoderBackendInfo;
     procedure Configure(const Configuration: TVideoEncoderConfiguration);
     procedure DecodePacket(const Packet: TEncodedVideoPacket; const Sink: IDecodedVideoFrameSink);
     procedure Drain(const Sink: IDecodedVideoFrameSink);
@@ -207,6 +209,15 @@ procedure TFFmpegH264Decoder.SetName(const Value: string);
 begin EnterCriticalSection(FNameLock);try FName:=Value;finally LeaveCriticalSection(FNameLock);end;end;
 function TFFmpegH264Decoder.DecoderName: string;
 begin EnterCriticalSection(FNameLock);try Result:=FName;finally LeaveCriticalSection(FNameLock);end;end;
+function TFFmpegH264Decoder.DecoderBackendInfo:TVideoDecoderBackendInfo;
+var State:IVideoDecoderBackendState;
+begin
+  if (FMode=2) and Supports(FCompatibility,IVideoDecoderBackendState,State) then
+    Exit(State.DecoderBackendInfo);
+  Result:=Default(TVideoDecoderBackendInfo);
+  Result.Configured:=FConfigured;Result.Codec:=FConfiguration.Codec;
+  Result.Kind:=FBackendKind;
+end;
 procedure TFFmpegH264Decoder.Check(Status: LongInt);
 begin
   if Status<0 then raise EFFmpegDecodeNative.Create('FFmpeg decode: '+string(FModule.Error(FHandle)));
@@ -240,7 +251,7 @@ end;
 procedure TFFmpegH264Decoder.NextBackend(const Reason: string);
 begin
   if not FAllowFallback then raise EFFmpegDecodeNative.Create(Reason);
-  CloseNative;Inc(FMode);
+  CloseNative;FBackendKind:=vdbUnknown;Inc(FMode);
   if (FModule=nil) and (FMode=1) then Inc(FMode); { Missing DLL cannot provide software either. }
   if (FMode>2) or ((FMode=2) and ((FCompatibility=nil) or (FConfiguration.Codec<>vcH264))) then raise EFFmpegDecodeNative.Create(Reason);
   if FMode=2 then begin FCompatibility.Configure(FConfiguration);SetName('Compatibility H.264 decoder');end
@@ -252,6 +263,7 @@ procedure TFFmpegH264Decoder.Configure(const Configuration: TVideoEncoderConfigu
 begin
   ValidateVideoEncoderConfiguration(Configuration);Reset;
   FConfiguration:=Configuration;FConfigured:=True;FMode:=Ord(not FPreferHardware);
+  FBackendKind:=vdbUnknown;
 end;
 function TFFmpegH264Decoder.Pull(const Sink: IDecodedVideoFrameSink): LongInt;
 var P: Pointer; W,H,Gpu: Cardinal; Pts: Int64; Frame: TDecodedVideoFrame;
@@ -260,6 +272,7 @@ begin
   for I:=1 to 64 do begin
     P:=nil;Result:=FModule.Receive(FHandle,P,W,H,Pts,Gpu);Check(Result);
     if Result<>0 then Exit;
+    if Gpu<>0 then FBackendKind:=vdbHardware else FBackendKind:=vdbSoftware;
     try
       Frame:=Default(TDecodedVideoFrame);Frame.Width:=W;Frame.Height:=H;Frame.TimestampMilliseconds:=Pts;
       if Gpu<>0 then begin Frame.Surface:=TFFmpegDecodedSurface.Create(FModule,P,W,H);P:=nil;end
@@ -313,7 +326,7 @@ end;
 procedure TFFmpegH264Decoder.Reset;
 begin
   CloseNative;if FCompatibility<>nil then FCompatibility.Reset;
-  FConfigured:=False;FDrained:=False;FFrames:=0;FLastLog:=0;
+  FConfigured:=False;FDrained:=False;FFrames:=0;FLastLog:=0;FBackendKind:=vdbUnknown;
   SetName('FFmpeg H.264 decoder (initializing)');
 end;
 function TFFmpegH264Decoder.IsConfigured: Boolean;

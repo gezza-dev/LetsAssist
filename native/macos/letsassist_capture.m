@@ -15,6 +15,37 @@
 #include <fenv.h>
 #include "letsassist_capture_surface.h"
 #include <sys/time.h>
+#include <mach/mach_time.h>
+
+static uint64_t capture_ticks_us(uint64_t ticks) {
+    static mach_timebase_info_data_t base;static dispatch_once_t once;
+    dispatch_once(&once,^{mach_timebase_info(&base);});
+    return (uint64_t)((long double)ticks*base.numer/base.denom/1000);
+}
+#if defined(LETSASSIST_CAPTURE_SURFACE_FIXTURE)
+static uint64_t captureFixtureNowUs;
+#endif
+static uint64_t capture_now_us(void) {
+#if defined(LETSASSIST_CAPTURE_SURFACE_FIXTURE)
+    if(captureFixtureNowUs)return captureFixtureNowUs;
+#endif
+    return capture_ticks_us(mach_absolute_time());
+}
+static void capture_timing(LACaptureTiming *metric,uint64_t us) {
+    static const uint64_t limits[]={8333,16667,25000,33333,50000,100000,250000};
+    metric->count++;metric->total_us+=us;if(us>metric->max_us)metric->max_us=us;
+    unsigned bin=0;while(bin<7 && us>limits[bin])bin++;metric->bins[bin]++;
+}
+
+static NSString *capture_error(NSError *error) {
+    if(!error)return nil;
+    NSString *text=[NSString stringWithFormat:@"%@ (domain=%@ code=%ld)",
+        error.localizedDescription,error.domain,(long)error.code];
+    NSError *underlying=error.userInfo[NSUnderlyingErrorKey];
+    if(underlying)text=[text stringByAppendingFormat:@"; underlying %@ (domain=%@ code=%ld)",
+        underlying.localizedDescription,underlying.domain,(long)underlying.code];
+    return text;
+}
 
 @interface LACapture : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
@@ -27,6 +58,13 @@
 #endif
     uint32_t sourceWidth,sourceHeight,targetWidth,targetHeight;
     uint64_t timestamp,completeFrames,idleFrames,replacedFrames,surfacesAcquired;
+    LACaptureDiagnostics diagnostic;
+    uint64_t diagnosticStart,captureId,lastCompleteArrival,lastPts,lastDisplay,
+        lastAcquire,latestArrival;
+    int64_t ptsEpoch;
+    BOOL hasPts;
+    uint32_t diagnosticFps,diagnosticQueueDepth;
+    double lastScale,lastContentScale;
     LACaptureNotify notify;
     void *notifyContext;
     SCStreamConfiguration *configuration;
@@ -38,37 +76,69 @@
 @property(strong) dispatch_queue_t queue;
 @end
 @implementation LACapture
-- (id)init { if ((self=[super init])) pthread_mutex_init(&lock,NULL); return self; }
+- (id)init { if ((self=[super init])) {pthread_mutex_init(&lock,NULL);
+    diagnosticStart=captureId=capture_now_us();} return self; }
 - (void)dealloc { if(latest) CVPixelBufferRelease(latest);
     free(previous);
     pthread_mutex_destroy(&lock); }
 - (void)stream:(SCStream *)s didStopWithError:(NSError *)e {
-    (void)s; pthread_mutex_lock(&lock); failure=e.localizedDescription; pthread_mutex_unlock(&lock);
+    (void)s; pthread_mutex_lock(&lock); failure=capture_error(e); pthread_mutex_unlock(&lock);
 }
 - (void)stream:(SCStream *)s didOutputSampleBuffer:(CMSampleBufferRef)b ofType:(SCStreamOutputType)t {
     (void)s;
-    if(t!=SCStreamOutputTypeScreen || !CMSampleBufferIsValid(b)) return;
+    if(t!=SCStreamOutputTypeScreen)return;
+    uint64_t arrived=capture_now_us();
+    pthread_mutex_lock(&lock);
+    if(closed){pthread_mutex_unlock(&lock);return;}
+    diagnostic.callbacks++;
+    if(!CMSampleBufferIsValid(b)) {diagnostic.invalid++;pthread_mutex_unlock(&lock);return;}
     NSArray *a=(__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(b,false);
-    if(!a.count)return;
+    if(!a.count){diagnostic.invalid++;pthread_mutex_unlock(&lock);return;}
     SCFrameStatus status=[a[0][SCStreamFrameInfoStatus] integerValue];
     if(status==SCFrameStatusIdle) {
-        pthread_mutex_lock(&lock);if(!closed)idleFrames++;pthread_mutex_unlock(&lock);
-        return;
+        idleFrames++;diagnostic.idle++;pthread_mutex_unlock(&lock);return;
     }
-    if(status!=SCFrameStatusComplete)return;
-    CVPixelBufferRef p=CMSampleBufferGetImageBuffer(b); if(!p) return;
-    pthread_mutex_lock(&lock);
+    if(status!=SCFrameStatusComplete){diagnostic.other++;pthread_mutex_unlock(&lock);return;}
+    diagnostic.complete++;
+    if(lastCompleteArrival)capture_timing(&diagnostic.arrival_gap,arrived-lastCompleteArrival);
+    lastCompleteArrival=arrived;
+    CMTime pts=CMSampleBufferGetPresentationTimeStamp(b);
+    uint64_t ptsUs=0,displayUs=0;
+    if(CMTIME_IS_NUMERIC(pts) && pts.value>=0 && pts.timescale>0) {
+        ptsUs=(uint64_t)((long double)pts.value*1000000/pts.timescale);
+        if(hasPts) {
+            if(pts.epoch==ptsEpoch && ptsUs>lastPts)capture_timing(&diagnostic.pts_gap,ptsUs-lastPts);
+            else diagnostic.pts_nonmonotonic++;
+        }
+        lastPts=ptsUs;ptsEpoch=pts.epoch;hasPts=YES;
+    } else {diagnostic.pts_invalid++;hasPts=NO;}
+    NSNumber *display=a[0][SCStreamFrameInfoDisplayTime];
+    if([display isKindOfClass:NSNumber.class] && display.unsignedLongLongValue) {
+        displayUs=capture_ticks_us(display.unsignedLongLongValue);
+        if(lastDisplay) {
+            if(displayUs>lastDisplay)capture_timing(&diagnostic.display_gap,displayUs-lastDisplay);
+            else diagnostic.display_nonmonotonic++;
+        }
+        if(arrived>=displayUs)capture_timing(&diagnostic.display_lag,arrived-displayUs);
+        else diagnostic.display_invalid++; /* Do not underflow clocks/future timestamps. */
+        lastDisplay=displayUs;
+    } else {diagnostic.display_invalid++;lastDisplay=0;}
+    lastScale=[a[0][SCStreamFrameInfoScaleFactor] doubleValue];
+    lastContentScale=[a[0][SCStreamFrameInfoContentScale] doubleValue];
+    CVPixelBufferRef p=CMSampleBufferGetImageBuffer(b);
+    if(!p){diagnostic.no_image++;pthread_mutex_unlock(&lock);return;}
     if(!closed) {
         if((CVPixelBufferGetWidth(p)!=targetWidth ||
                            CVPixelBufferGetHeight(p)!=targetHeight)) {
-            pthread_mutex_unlock(&lock);return; /* Old size after a reconfiguration. */
+            diagnostic.size_rejected++;pthread_mutex_unlock(&lock);return; /* Old size after a reconfiguration. */
         }
         completeFrames++;
-        if(latest && generation!=consumed)replacedFrames++;
+        if(latest && generation!=consumed){replacedFrames++;diagnostic.replaced++;}
+        latestArrival=arrived;
         struct timeval now;gettimeofday(&now,NULL);
         timestamp=(uint64_t)now.tv_sec*1000+now.tv_usec/1000;
         CVPixelBufferRetain(p); if(latest) CVPixelBufferRelease(latest); latest=p; generation++;
-        if(notify)notify(notifyContext); /* Removal synchronizes on this lock. */
+        if(notify){diagnostic.notifications++;notify(notifyContext);} /* Removal synchronizes on this lock. */
     }
     pthread_mutex_unlock(&lock);
 }
@@ -151,7 +221,7 @@ static int capture_open(uint32_t display, uint32_t fps, int showsCursor,
         pthread_mutex_lock(&c->lock);
         if(c->closed) { pthread_mutex_unlock(&c->lock); dispatch_semaphore_signal(ready);return; }
         SCDisplay *chosen=nil;for(SCDisplay *d in content.displays) if(d.displayID==display) chosen=d;
-        if(e || !chosen) { c->failure=e.localizedDescription ?: @"Capture display is unavailable";pthread_mutex_unlock(&c->lock);dispatch_semaphore_signal(ready);return; }
+        if(e || !chosen) { c->failure=capture_error(e) ?: @"Capture display is unavailable";pthread_mutex_unlock(&c->lock);dispatch_semaphore_signal(ready);return; }
         SCStreamConfiguration *config=[SCStreamConfiguration new];
         uint32_t width,height;la_display_pixel_size(display,&width,&height);
         uint32_t sourceWidth=width,sourceHeight=height;capture_default_size(&width,&height);
@@ -175,6 +245,7 @@ static int capture_open(uint32_t display, uint32_t fps, int showsCursor,
          * until a recovery refresh releases a lease. Leave room for capture
          * to produce the next surface; application admission stays latest-only. */
         config.queueDepth=5;config.showsCursor=showsCursor!=0;
+        c->diagnosticFps=MAX(1,fps);c->diagnosticQueueDepth=5;
         NSArray *excluded=capture_excluded_windows(content.windows,excludedWindow);
         if(excludedWindow && excluded.count!=1) {
             c->failure=@"Session indicator could not be excluded from capture";
@@ -184,10 +255,10 @@ static int capture_open(uint32_t display, uint32_t fps, int showsCursor,
         c.stream=[[SCStream alloc] initWithFilter:filter configuration:config delegate:c];
         NSError *addError=nil;
         if(![c.stream addStreamOutput:c type:SCStreamOutputTypeScreen sampleHandlerQueue:c.queue error:&addError]) {
-            c->failure=addError.localizedDescription;pthread_mutex_unlock(&c->lock);dispatch_semaphore_signal(ready);return;
+            c->failure=capture_error(addError);pthread_mutex_unlock(&c->lock);dispatch_semaphore_signal(ready);return;
         }
         [c.stream startCaptureWithCompletionHandler:^(NSError *startError) {
-            pthread_mutex_lock(&c->lock);c->failure=startError.localizedDescription;
+            pthread_mutex_lock(&c->lock);c->failure=capture_error(startError);
             BOOL stop=c->closed;pthread_mutex_unlock(&c->lock);
             if(stop) [c.stream stopCaptureWithCompletionHandler:nil];
             dispatch_semaphore_signal(ready);

@@ -45,7 +45,7 @@ var Decoder:IVideoDecoder;Sink:IDecodedVideoFrameSink;Fixture:TFixtureSink;
     Config:TVideoEncoderConfiguration;Packet:TEncodedVideoPacket;
     V:TMacRemoteVideoForm;Latest:TLatestDecodedVideoFrame;Mailbox:IDecodedVideoFrameSink;
     SinkRef:IDecodedVideoFrameSink;Taken:TDecodedVideoFrame;Generation:QWord;
-    Tick,Started,UiMs,Calls:QWord;Gpu:TMacGpuVideoStatistics;
+    Tick,Started,UiMs,Calls:QWord;Gpu:TMacGpuVideoStatistics;Diagnostic:TMacGpuVideoDiagnostics;
     ResetFrames:array[1..5] of TDecodedVideoFrame;FrameTotal:Integer;
     I,Ppi,Retry:Integer;R:TRect;Producer:TFixtureProducer;Fallback:TBytes;Stride:Cardinal;Compat:TDecodedVideoFrame;
 procedure RunFixture;
@@ -137,6 +137,12 @@ begin
     Gpu:=V.GpuPresenter.Statistics;
     Check((Gpu.Enqueued>0) and (Gpu.Completed>0) and (Gpu.Failed=0),'GPU did not render');
     Check(Gpu.Presented<=Gpu.Enqueued,'Enqueue incorrectly counted as presentation');
+    Check(V.GpuPresenter.ReadDiagnostics(Diagnostic),'Optional diagnostics ABI unavailable or layout differs');
+    Check((Diagnostic.SourceWidth=W) and (Diagnostic.SourceHeight=H),'Diagnostic source dimensions differ from decoded frame');
+    Check((Diagnostic.ViewWidth>0) and (Diagnostic.ContentsScale>0),'Diagnostic geometry/scaling missing');
+    WriteLn('PASS diagnostic ABI: ',SizeOf(Diagnostic),' bytes; source=',Diagnostic.SourceWidth:0:0,'x',Diagnostic.SourceHeight:0:0,
+      ' mailbox/drawable unavailable/zero-time=',Diagnostic.MailboxReplaced,'/',Diagnostic.DrawableUnavailable,'/',Diagnostic.ZeroTime);
+    Check(V.GpuPresenter.Statistics.Presented=Gpu.Presented,'Reading diagnostics altered presentation feedback');
     WriteLn('GPU enqueued/completed/presented=',Gpu.Enqueued,'/',Gpu.Completed,'/',Gpu.Presented,
       ' GPU average=',Gpu.GpuTotalUs div (Gpu.Completed+Ord(Gpu.Completed=0)),' us; queue max=',Gpu.MaxQueueMs,' ms');
    end;

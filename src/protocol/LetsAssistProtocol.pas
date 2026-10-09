@@ -65,7 +65,8 @@ const
   LETSASSIST_CAPABILITY_H264_SOFTWARE: TSessionCapabilities = $1000000;
   LETSASSIST_CAPABILITY_HEVC_HARDWARE: TSessionCapabilities = $2000000;
   LETSASSIST_CAPABILITY_HEVC_SOFTWARE: TSessionCapabilities = $4000000;
-  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $7FFFFFF;
+  LETSASSIST_CAPABILITY_SCREEN_RESOLUTION: TSessionCapabilities = $8000000;
+  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $FFFFFFF;
 
 type
   { The codec both peers agreed on, expressed independently of the video
@@ -80,7 +81,7 @@ type
   TVideoCodecProfile = (vcpNone, vcpH264Hardware, vcpH264Software,
     vcpHevcHardware, vcpHevcSoftware);
   TVideoCodecProfiles = set of TVideoCodecProfile;
-  TCodecCommand = (ccRequest, ccApplied, ccError);
+  TCodecCommand = (ccRequest, ccApplied, ccError, ccBackend);
 
   EProtocolError = class(Exception);
 
@@ -117,7 +118,8 @@ type
     mtFileTransfer = 27,
     mtDesktopWallpaper = 28,
     mtVideoQuality = 29,
-    mtVideoCodec = 30
+    mtVideoCodec = 30,
+    mtScreenResolution = 31
   );
 
   { Timestamp is in the sender's video clock, never compared with local time.
@@ -194,6 +196,7 @@ function SessionCodecProfiles(Local, Peer: TSessionCapabilities): TVideoCodecPro
 function DefaultCodecProfile(Local, Peer: TSessionCapabilities): TVideoCodecProfile;
 function CodecProfileCodec(Profile: TVideoCodecProfile): TNegotiatedVideoCodec;
 function CodecProfileName(Profile: TVideoCodecProfile): string;
+function CodecMonitorName(Codec: TNegotiatedVideoCodec; Profile: TVideoCodecProfile): string;
 function EncodeCodecCommand(Command: TCodecCommand; Revision: Cardinal; Profile: TVideoCodecProfile): UTF8String;
 function DecodeCodecCommand(const Text: UTF8String; out Command: TCodecCommand;
   out Revision: Cardinal; out Profile: TVideoCodecProfile): Boolean;
@@ -563,10 +566,18 @@ begin case Profile of
 function CodecProfileName(Profile: TVideoCodecProfile): string;
 begin case Profile of
  vcpH264Hardware:Result:='H.264 hardware';vcpH264Software:Result:='H.264 software';
- vcpHevcHardware:Result:='H.265/HEVC hardware';vcpHevcSoftware:Result:='H.265/HEVC software';
+ vcpHevcHardware:Result:='H.265 hardware';vcpHevcSoftware:Result:='H.265 software';
  else Result:='None';end;end;
+function CodecMonitorName(Codec: TNegotiatedVideoCodec; Profile: TVideoCodecProfile): string;
+begin
+ Result:=NegotiatedVideoCodecName(Codec);
+ if Codec=nvcHevc then Result:='H.265';
+ if CodecProfileCodec(Profile)<>Codec then Exit;
+ if Profile in [vcpH264Software,vcpHevcSoftware] then Result:=Result+' sw'
+ else if Profile in [vcpH264Hardware,vcpHevcHardware] then Result:=Result+' hw';
+end;
 function EncodeCodecCommand(Command: TCodecCommand; Revision: Cardinal; Profile: TVideoCodecProfile): UTF8String;
-const Names: array[TCodecCommand] of string=('request','applied','error');
+const Names: array[TCodecCommand] of string=('request','applied','error','backend');
 begin
  if (Revision=0) or (Profile=vcpNone) then raise EProtocolError.Create('Invalid codec command');
  Result:=UTF8String(Names[Command]+':'+IntToStr(Revision)+':'+IntToStr(Ord(Profile)));
@@ -585,7 +596,8 @@ begin
  if (Length(Text)<>J+1) or not (Text[J+1] in ['1'..'4']) then Exit;
  P:=Ord(Text[J+1])-Ord('0');Prefix:=Copy(Text,1,I-1);
  if Prefix='request' then Command:=ccRequest else if Prefix='applied' then Command:=ccApplied
- else if Prefix='error' then Command:=ccError else Exit;
+ else if Prefix='error' then Command:=ccError
+ else if Prefix='backend' then Command:=ccBackend else Exit;
  Revision:=R;Profile:=TVideoCodecProfile(P);Result:=True;
 end;
 
@@ -950,6 +962,7 @@ begin
     mtLogLines:
       Result := 'LOG_LINES';
     mtVideoQuality: Result := 'VIDEO_QUALITY';
+    mtScreenResolution: Result := 'SCREEN_RESOLUTION';
     mtVideoCodec: Result := 'VIDEO_CODEC';
     mtDesktopWallpaper: Result := 'DESKTOP_WALLPAPER';
     mtFileTransfer:
@@ -1009,6 +1022,7 @@ begin
     AppendCapability('video-quality');
   if (ACapabilities and LETSASSIST_CAPABILITY_PROXY_STATUS) <> 0 then AppendCapability('proxy-status');
   if (ACapabilities and LETSASSIST_CAPABILITY_PROXY_ENABLED) <> 0 then AppendCapability('proxy-enabled');
+  if (ACapabilities and LETSASSIST_CAPABILITY_SCREEN_RESOLUTION)<>0 then AppendCapability('screen-resolution');
   if (ACapabilities and LETSASSIST_CAPABILITY_VIDEO_CODEC_SELECTION)<>0 then AppendCapability('video-codec-selection');
   if (ACapabilities and LETSASSIST_CAPABILITY_VIDEO_PREFER_H264)<>0 then AppendCapability('prefer-h264');
   if (ACapabilities and LETSASSIST_CAPABILITY_H264_HARDWARE)<>0 then AppendCapability('h264-hardware');

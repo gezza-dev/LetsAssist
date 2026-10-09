@@ -8,6 +8,7 @@ interface
 uses
   Classes,
   LetsAssistLog,
+  LetsAssistEventTiming,
   LetsAssistVersion,
   LetsAssistEndpoint,
   LetsAssistTransportIntf,
@@ -40,6 +41,7 @@ type
     FObserver: ILetsAssistTransportObserver;
     FPendingSendCount: Integer;
     FControlStatistics: TControlTransportStatistics;
+    FControlReceiveTiming, FControlCompletionTiming: TEventTimingAccumulator;
     FPendingVideoBytes: QWord;
     FPendingVideoSendCount: Integer;
     FVideoCompletedBytes: QWord;
@@ -108,6 +110,8 @@ type
     procedure SetFileHandler(Handler: TFilePacketHandler);
     procedure SetFileForeground(Foreground: Boolean);
     function ControlSendStatistics: TControlTransportStatistics;
+    function TakeControlReceiveTiming: TEventTimingWindow;
+    function TakeControlCompletionTiming: TEventTimingWindow;
     procedure SetVideoObserver(AObserver: ILetsAssistVideoTransportObserver);
     procedure OpenVideoSend;
     procedure SendVideo(const AData: TBytes);
@@ -139,6 +143,9 @@ const
   { Direct LAN/IP sessions ask for the password after QUIC connects. Allow
     human entry time; authenticated sessions retain their application heartbeat. }
   IDLE_TIMEOUT_MS = 120000;
+  { QUIC PING/ACK works before OPAQUE without accepting application messages
+    from unauthenticated peers. Loss detection remains MsQuic's own policy. }
+  KEEP_ALIVE_INTERVAL_MS = 5000;
   SHUTDOWN_WAIT_MS = 5000;
   MAX_PENDING_VIDEO_BYTES = 16 * 1024 * 1024;
   MAX_PENDING_VIDEO_SENDS = 64;
@@ -464,10 +471,12 @@ begin
   ASettings := Default(TQuicSettings);
   ASettings.IsSetFlags := QUIC_SETTINGS_IS_SET_HANDSHAKE_IDLE_TIMEOUT or
     QUIC_SETTINGS_IS_SET_IDLE_TIMEOUT or
+    QUIC_SETTINGS_IS_SET_KEEP_ALIVE_INTERVAL or
     QUIC_SETTINGS_IS_SET_PEER_BIDI_STREAM_COUNT or (QWord(1) shl 19) or
     QUIC_SETTINGS_IS_SET_SEND_BUFFERING_ENABLED;
   ASettings.HandshakeIdleTimeoutMs := HANDSHAKE_TIMEOUT_MS;
   ASettings.IdleTimeoutMs := IDLE_TIMEOUT_MS;
+  ASettings.KeepAliveIntervalMs := KEEP_ALIVE_INTERVAL_MS;
   ASettings.PeerBidiStreamCount := 2;
   ASettings.PeerUnidiStreamCount := 1;
   ASettings.BooleanFlags := ASettings.BooleanFlags and not Byte(1);
@@ -1071,6 +1080,7 @@ var
   BufferIndex: cuint32;
   Data: TBytes;
   Offset: SizeInt;
+  ReceiveTick: QWord;
   RequestShutdown: Boolean;
   SendContext: PSendContext;
 begin
@@ -1079,38 +1089,47 @@ begin
   case AEvent^.EventType of
     QUIC_STREAM_EVENT_RECEIVE:
       begin
-        if AEvent^.ReceiveData.TotalBufferLength > High(SizeInt) then
-        begin
-          SetState(tsFailed, 'Received QUIC segment is too large');
-          Exit;
-        end;
-        SetLength(Data, AEvent^.ReceiveData.TotalBufferLength);
-        Buffer := AEvent^.ReceiveData.Buffers;
-        Offset := 0;
-        if AEvent^.ReceiveData.BufferCount > 0 then
-          for BufferIndex := 0 to AEvent^.ReceiveData.BufferCount - 1 do
+        ReceiveTick:=GetTickCount64;
+        try
+          if AEvent^.ReceiveData.TotalBufferLength > High(SizeInt) then
           begin
-            if (Buffer^.Length > AEvent^.ReceiveData.TotalBufferLength -
-              QWord(Offset)) or
-              ((Buffer^.Length > 0) and not Assigned(Buffer^.Buffer)) then
-            begin
-              SetState(tsFailed, 'Invalid QUIC receive buffer layout');
-              Exit;
-            end;
-            if Buffer^.Length > 0 then
-            begin
-              Move(Buffer^.Buffer^, Data[Offset], Buffer^.Length);
-              Inc(Offset, Buffer^.Length);
-            end;
-            Inc(Buffer);
+            SetState(tsFailed, 'Received QUIC segment is too large');
+            Exit;
           end;
-        if Offset <> Length(Data) then
-        begin
-          SetState(tsFailed, 'Incomplete QUIC receive buffer layout');
-          Exit;
+          SetLength(Data, AEvent^.ReceiveData.TotalBufferLength);
+          Buffer := AEvent^.ReceiveData.Buffers;
+          Offset := 0;
+          if AEvent^.ReceiveData.BufferCount > 0 then
+            for BufferIndex := 0 to AEvent^.ReceiveData.BufferCount - 1 do
+            begin
+              if (Buffer^.Length > AEvent^.ReceiveData.TotalBufferLength -
+                QWord(Offset)) or
+                ((Buffer^.Length > 0) and not Assigned(Buffer^.Buffer)) then
+              begin
+                SetState(tsFailed, 'Invalid QUIC receive buffer layout');
+                Exit;
+              end;
+              if Buffer^.Length > 0 then
+              begin
+                Move(Buffer^.Buffer^, Data[Offset], Buffer^.Length);
+                Inc(Offset, Buffer^.Length);
+              end;
+              Inc(Buffer);
+            end;
+          if Offset <> Length(Data) then
+          begin
+            SetState(tsFailed, 'Incomplete QUIC receive buffer layout');
+            Exit;
+          end;
+          if Length(Data) > 0 then
+            NotifyData(Data);
+        finally
+          EnterCriticalSection(FLock);
+          try
+            FControlReceiveTiming.Arrival(ReceiveTick,AEvent^.ReceiveData.TotalBufferLength);
+            FControlReceiveTiming.CallElapsed(ReceiveTick,GetTickCount64);
+          finally LeaveCriticalSection(FLock);end;
         end;
-        if Length(Data) > 0 then
-          NotifyData(Data);
       end;
     QUIC_STREAM_EVENT_SEND_COMPLETE:
       begin
@@ -1129,6 +1148,8 @@ begin
             begin
               Inc(FControlStatistics.CompletedBytes, Length(SendContext^.Data));
               FControlStatistics.LastCompletionTick := GetTickCount64;
+              FControlCompletionTiming.Arrival(FControlStatistics.LastCompletionTick,Length(SendContext^.Data));
+              FControlCompletionTiming.CallElapsed(SendContext^.SubmittedTick,FControlStatistics.LastCompletionTick);
               if GetTickCount64 - SendContext^.SubmittedTick >
                 FControlStatistics.MaximumSendAgeMilliseconds then
                 FControlStatistics.MaximumSendAgeMilliseconds :=
@@ -1321,6 +1342,20 @@ begin
   end;
 end;
 
+function TMsQuicTransport.TakeControlReceiveTiming:TEventTimingWindow;
+begin
+  EnterCriticalSection(FLock);
+  try Result:=FControlReceiveTiming.Take;
+  finally LeaveCriticalSection(FLock);end;
+end;
+
+function TMsQuicTransport.TakeControlCompletionTiming:TEventTimingWindow;
+begin
+  EnterCriticalSection(FLock);
+  try Result:=FControlCompletionTiming.Take;
+  finally LeaveCriticalSection(FLock);end;
+end;
+
 procedure TMsQuicTransport.Disconnect;
 var
   Connection: HQUIC;
@@ -1374,6 +1409,7 @@ begin
   FDisconnectRequested := False;
   FPendingSendCount := 0;
   FControlStatistics := Default(TControlTransportStatistics);
+  FControlReceiveTiming.Reset;FControlCompletionTiming.Reset;
   FPendingVideoBytes := 0;
   FPendingVideoSendCount := 0;
   FVideoObserver := nil;

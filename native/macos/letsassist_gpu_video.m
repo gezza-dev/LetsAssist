@@ -8,6 +8,7 @@
 #import <QuartzCore/CATransaction.h>
 #include <pthread.h>
 #include <fenv.h>
+#include <stddef.h>
 #include "letsassist_gpu_video.h"
 
 @interface LAVideoView : NSView
@@ -35,12 +36,17 @@
     double previousPresented;
     BOOL scheduled, inflight, visible, stopped, retry;
     LAGpuVideoStats counters;
+    LAGpuVideoDiagnostics diagnostics;uint64_t diagnosticStart;
 }
 - (void)wakeLocked;
 - (void)renderLatest;
 - (void)reset;
 - (void)renderBuffer:(CVPixelBufferRef)buffer toTexture:(id<MTLTexture>)texture command:(id<MTLCommandBuffer>)command;
 @end
+/* Old GPU callbacks must not release a new session's in-flight render. */
+static void completeRenderLocked(LAGpuViewer *v,uint64_t epoch) {
+    if(epoch==v->generation && !v->stopped)v->inflight=NO;
+}
 static uint64_t hostUs(void) { return (uint64_t)(CACurrentMediaTime()*1000000.0); }
 @implementation LAGpuViewer
 - (instancetype)init {
@@ -48,6 +54,7 @@ static uint64_t hostUs(void) { return (uint64_t)(CACurrentMediaTime()*1000000.0)
         pthread_mutex_init(&lock,NULL);
         callbacks=dispatch_group_create();
         queue=dispatch_queue_create("org.letsassist.gpu-viewer",DISPATCH_QUEUE_SERIAL);
+        diagnosticStart=hostUs();
         device=MTLCreateSystemDefaultDevice();
         if(!device)return self;
         commands=[device newCommandQueue];
@@ -86,20 +93,39 @@ static uint64_t hostUs(void) { return (uint64_t)(CACurrentMediaTime()*1000000.0)
         pthread_mutex_unlock(&lock);fesetenv(&saved);return;
     }
     CVPixelBufferRef buffer=pending;pending=NULL;
-    uint64_t stamp=pendingAt,epoch=generation,serial=pendingSerial;inflight=YES;retry=NO;
+    uint64_t stamp=pendingAt,decodedAt=lastAt,epoch=generation,serial=pendingSerial;inflight=YES;retry=NO;
     if(attemptSerial!=serial){attemptSerial=serial;attempts=0;}
     uint32_t attempt=++attempts;
     pthread_mutex_unlock(&lock);
+    uint64_t startedAt=hostUs();
     id<CAMetalDrawable> drawable=[layer nextDrawable];
+    uint64_t acquiredAt=hostUs();
+    pthread_mutex_lock(&lock);
+    if(epoch==generation && !stopped) {
+        diagnostics.render_started++;
+        uint64_t wait=startedAt>=stamp?startedAt-stamp:0;
+        diagnostics.render_wait_total_us+=wait;
+        if(wait>diagnostics.render_wait_max_us)diagnostics.render_wait_max_us=wait;
+        wait=acquiredAt-startedAt;diagnostics.drawable_wait_total_us+=wait;
+        if(wait>diagnostics.drawable_wait_max_us)diagnostics.drawable_wait_max_us=wait;
+        double width=CVPixelBufferGetWidth(buffer),height=CVPixelBufferGetHeight(buffer);
+        if(width!=diagnostics.source_width || height!=diagnostics.source_height)diagnostics.source_changes++;
+        diagnostics.source_width=width;diagnostics.source_height=height;
+        if(drawable) {
+            diagnostics.texture_width=drawable.texture.width;diagnostics.texture_height=drawable.texture.height;
+            diagnostics.scale_x=diagnostics.texture_width/width;diagnostics.scale_y=diagnostics.texture_height/height;
+        }
+    }
+    pthread_mutex_unlock(&lock);
     if(!drawable) {
         pthread_mutex_lock(&lock);
-        inflight=NO;
+        completeRenderLocked(self,epoch);
         if(epoch==generation && !stopped) {
             /* Keep the last static image across an occlusion/timeout. A GUI
              * visibility/layout update or a new submission wakes it again. */
             if(!pending){pending=buffer;buffer=NULL;pendingAt=stamp;}
             else counters.replaced++;
-            counters.skipped++;retry=attempt<10;nextRetryUs=hostUs()+100000;
+            counters.skipped++;diagnostics.drawable_unavailable++;retry=attempt<10;nextRetryUs=hostUs()+100000;
         }
         pthread_mutex_unlock(&lock);
         if(buffer)CVPixelBufferRelease(buffer);
@@ -107,14 +133,16 @@ static uint64_t hostUs(void) { return (uint64_t)(CACurrentMediaTime()*1000000.0)
     }
     id<MTLCommandBuffer> command=[commands commandBuffer];
     if(!command) {
-        pthread_mutex_lock(&lock);counters.failed=1;inflight=NO;
+        pthread_mutex_lock(&lock);
+        if(epoch==generation && !stopped)counters.failed=1;completeRenderLocked(self,epoch);
         pthread_mutex_unlock(&lock);CVPixelBufferRelease(buffer);fesetenv(&saved);return;
     }
     @try {
         [self renderBuffer:buffer toTexture:drawable.texture command:command];
     } @catch(NSException *error) {
         fprintf(stderr,"GPU viewer conversion failed: %s\n",error.reason.UTF8String);
-        pthread_mutex_lock(&lock);counters.failed=1;inflight=NO;
+        pthread_mutex_lock(&lock);
+        if(epoch==generation && !stopped)counters.failed=1;completeRenderLocked(self,epoch);
         pthread_mutex_unlock(&lock);CVPixelBufferRelease(buffer);
         fesetenv(&saved);return;
     }
@@ -127,7 +155,7 @@ static uint64_t hostUs(void) { return (uint64_t)(CACurrentMediaTime()*1000000.0)
     }
     pthread_mutex_unlock(&lock);
     if(stale) {
-        pthread_mutex_lock(&lock);inflight=NO;[self wakeLocked];pthread_mutex_unlock(&lock);
+        pthread_mutex_lock(&lock);completeRenderLocked(self,epoch);[self wakeLocked];pthread_mutex_unlock(&lock);
         CVPixelBufferRelease(buffer);fesetenv(&saved);return;
     }
     dispatch_group_enter(callbacks);dispatch_group_enter(callbacks);
@@ -136,16 +164,26 @@ static uint64_t hostUs(void) { return (uint64_t)(CACurrentMediaTime()*1000000.0)
         pthread_mutex_lock(&self->lock);
         if(epoch==self->generation && !self->stopped) {
             if(time>0 && serial>self->presentedSerial) {
-                self->presentedSerial=serial;self->counters.presented++;
+                self->presentedSerial=serial;self->counters.presented++;self->diagnostics.shown++;
                 uint64_t interval=self->previousPresented>0?(uint64_t)((time-self->previousPresented)*1000000):0;
                 self->counters.last_present_interval_us=interval;
                 if(interval>self->counters.max_present_interval_us)self->counters.max_present_interval_us=interval;
+                if(self->previousPresented>0 && time>=self->previousPresented) {
+                    self->diagnostics.interval_count++;self->diagnostics.interval_total_us+=interval;
+                    if(interval>self->diagnostics.interval_max_us)self->diagnostics.interval_max_us=interval;
+                    const uint64_t limits[]={8333,16667,25000,33333,50000,100000,250000};
+                    unsigned bin=0;while(bin<7 && interval>limits[bin])bin++;
+                    self->diagnostics.interval_bins[bin]++;
+                }
                 self->previousPresented=time;
                 uint64_t delay=time*1000000>=stamp?(uint64_t)(time*1000000-stamp)/1000:age;
+                uint64_t delayUs=time*1000000>=decodedAt?(uint64_t)(time*1000000-decodedAt):age*1000;
+                self->diagnostics.present_delay_total_us+=delayUs;
+                if(delayUs>self->diagnostics.present_delay_max_us)self->diagnostics.present_delay_max_us=delayUs;
                 self->counters.last_queue_ms=delay;
                 if(delay>self->counters.max_queue_ms)self->counters.max_queue_ms=delay;
             } else if(time==0){
-                self->counters.skipped++;
+                self->counters.skipped++;self->diagnostics.zero_time++;
                 if(serial==self->lastSerial){self->retry=attempt<10;self->nextRetryUs=hostUs()+100000;}
             }
         }
@@ -153,7 +191,7 @@ static uint64_t hostUs(void) { return (uint64_t)(CACurrentMediaTime()*1000000.0)
     }];
     [command addCompletedHandler:^(id<MTLCommandBuffer> done) {
         pthread_mutex_lock(&self->lock);
-        self->inflight=NO;
+        completeRenderLocked(self,epoch);
         if(epoch==self->generation && !self->stopped) {
             self->counters.completed++;
             if(done.status==MTLCommandBufferStatusError)self->counters.failed=1;
@@ -189,11 +227,12 @@ static uint64_t hostUs(void) { return (uint64_t)(CACurrentMediaTime()*1000000.0)
     pthread_mutex_lock(&lock);generation++;visible=NO;
     if(pending){CVPixelBufferRelease(pending);pending=NULL;}
     if(lastFrame){CVPixelBufferRelease(lastFrame);lastFrame=NULL;}
-    counters=(LAGpuVideoStats){0};previousPresented=0;presentedSerial=lastSerial=pendingSerial=attemptSerial=0;attempts=0;nextRetryUs=0;retry=NO;
+    counters=(LAGpuVideoStats){0};diagnostics=(LAGpuVideoDiagnostics){0};diagnosticStart=hostUs();previousPresented=0;presentedSerial=lastSerial=pendingSerial=attemptSerial=0;attempts=0;nextRetryUs=0;retry=NO;
     pthread_mutex_unlock(&lock);
     /* Queue barrier prevents submission of an old render after return. GPU
      * callbacks retain this object but epoch checks suppress stale counters. */
     dispatch_sync(queue,^{});
+    pthread_mutex_lock(&lock);inflight=NO;scheduled=NO;pthread_mutex_unlock(&lock);
     view.hidden=YES;
     /* A Metal drawable can keep the last presented image even after hiding.
      * Give the new session a clean layer so reopening never exposes it. Old
@@ -224,7 +263,7 @@ void *la_mac_gpu_video_create(void *host,char *error,uint32_t capacity) {
     }
     NSView *parent=(__bridge NSView*)host;
     [parent addSubview:v->view positioned:NSWindowBelow relativeTo:nil];
-    fprintf(stderr,"GPU viewer: Metal/CoreImage, mailbox=1, in-flight=1, presentedTime callbacks; device=%s\n",v->device.name.UTF8String);
+    fprintf(stderr,"GPU viewer: Metal/CoreImage, mailbox=1, in-flight=1, arrival/completion pacing, presentedTime callbacks; device=%s\n",v->device.name.UTF8String);
     fesetenv(&saved);return (__bridge_retained void*)v;
 }
 void la_mac_gpu_video_layout(void *handle,double x,double y,double w,double h,uint32_t show) {
@@ -242,9 +281,16 @@ void la_mac_gpu_video_layout(void *handle,double x,double y,double w,double h,ui
     BOOL showNow=show && w>0 && h>0 && parent.window.isVisible &&
         !parent.window.isMiniaturized && parent.window.isOnActiveSpace;
     pthread_mutex_lock(&v->lock);
+    v->diagnostics.layout_calls++;
     BOOL geometry=!NSEqualRects(v->lastRect,rect) || v->lastScale!=scale;
     showNow=showNow && !v->counters.failed;
     BOOL changed=geometry || v->visible!=showNow;
+    if(geometry)v->diagnostics.geometry_changes++;
+    if(v->visible!=showNow)v->diagnostics.visibility_changes++;
+    v->diagnostics.view_x=x;v->diagnostics.view_y=y;
+    v->diagnostics.view_width=w;v->diagnostics.view_height=h;v->diagnostics.contents_scale=scale;
+    v->diagnostics.drawable_width=round(w*scale);v->diagnostics.drawable_height=round(h*scale);
+    v->diagnostics.visible=showNow;
     if(changed){v->attemptSerial=0;v->attempts=0;v->nextRetryUs=0;}
     v->visible=showNow;
     BOOL visible=v->visible;
@@ -277,7 +323,7 @@ int la_mac_gpu_video_submit(void *handle,void *pixel) {
     pthread_mutex_lock(&v->lock);
     if(v->stopped || v->counters.failed){pthread_mutex_unlock(&v->lock);return 0;}
     v->counters.submitted++;
-    if(v->pending){CVPixelBufferRelease(v->pending);v->counters.replaced++;}
+    if(v->pending){CVPixelBufferRelease(v->pending);v->counters.replaced++;v->diagnostics.mailbox_replaced++;}
     v->pending=CVPixelBufferRetain(buffer);v->pendingAt=hostUs();v->retry=NO;
     v->pendingSerial=++v->lastSerial;
     if(v->lastFrame)CVPixelBufferRelease(v->lastFrame);
@@ -290,6 +336,18 @@ void la_mac_gpu_video_stats(void *handle,LAGpuVideoStats *out) {
     pthread_mutex_lock(&v->lock);*out=v->counters;
     out->active=!v->stopped && !v->counters.failed;out->pending=v->pending!=NULL;out->in_flight=v->inflight;
     pthread_mutex_unlock(&v->lock);
+}
+/* Snapshot/reset only diagnostic interval data. Legacy stats and feedback
+ * remain unchanged. Geometry values survive the snapshot, not a session reset. */
+int la_mac_gpu_video_diagnostics(void *handle,LAGpuVideoDiagnostics *out,uint32_t capacity) {
+    if(!out || capacity!=sizeof(*out))return 0;
+    *out=(LAGpuVideoDiagnostics){0};if(!handle)return 0;
+    LAGpuViewer *v=(__bridge LAGpuViewer*)handle;
+    pthread_mutex_lock(&v->lock);
+    uint64_t now=hostUs();v->diagnostics.elapsed_us=now-v->diagnosticStart;
+    *out=v->diagnostics;
+    memset(&v->diagnostics,0,offsetof(LAGpuVideoDiagnostics,view_x));v->diagnosticStart=now;
+    pthread_mutex_unlock(&v->lock);return 1;
 }
 void la_mac_gpu_video_reset(void *handle) { if(handle)[(__bridge LAGpuViewer*)handle reset]; }
 int la_mac_gpu_video_destroy(void *handle) {

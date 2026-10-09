@@ -71,8 +71,10 @@ static int video_open(uint32_t codec, uint32_t width, uint32_t height,
     d->codec->thread_count=1; d->codec->pkt_timebase=(AVRational){1,1000};
     d->codec->thread_type=FF_THREAD_SLICE;
     if (prefer_hw) {
-        /* If initialization is unavailable, get_format selects software. */
-        av_hwdevice_ctx_create(&d->codec->hw_device_ctx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, NULL, NULL, 0);
+        /* Initialization failure is reported to the Pascal backend, which reopens
+         * the same codec in software and uses shared keyframe recovery. */
+        int hw=av_hwdevice_ctx_create(&d->codec->hw_device_ctx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, NULL, NULL, 0);
+        if(hw<0){fail(d,hw,"Open VideoToolbox device");snprintf(error,capacity,"%s",d->error);video_close(d);return -1;}
     }
     int r=avcodec_open2(d->codec,c,NULL);
     if (r<0) { fail(d,r,"Open decoder"); snprintf(error,capacity,"%s",d->error); video_close(d); return -1; }
@@ -203,6 +205,7 @@ int la_mac_video_decoder_hardware(void *handle) {
     Decoder *d=handle;
     /* Public FFmpeg hwaccel_context is optional. Never reinterpret its private
      * state to claim physical hardware use when the session isn't exposed. */
+    if(!d->prefer_hw)return 0;
     AVVideotoolboxContext *vt=d->codec->hwaccel_context;
     if(!vt || !vt->session)return -1;
     CFTypeRef value=NULL;

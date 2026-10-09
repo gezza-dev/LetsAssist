@@ -48,6 +48,8 @@ type
     RemoteVideoFeedback: TVideoReceiverFeedback;
     RemoteVideoFeedbackAvailable: Boolean;
     LastCaptureActivity: TCaptureActivityStatistics;
+    TransitionPacingUntil, TransitionReplacements, TransitionNativeDrops: QWord;
+    LastCpuPercentTenths: QWord;
  end;
 { Original Windows receiver-pressure diagnostic, also used by native senders. }
 function VideoReceiverPressureDiagnosticText(ALevel: TVideoCongestionLevel;
@@ -62,9 +64,52 @@ procedure ObserveVideoSenderFlow(var State:TVideoSenderAdaptationState;
 procedure ObserveVideoSenderSample(var State:TVideoSenderAdaptationState;
  const Parts:TVideoSenderParts;NowTick,StartTick:QWord;
  const ProcessResourceStatistics:TProcessResourceStatistics;const SessionKind:string;Log:TVideoAdaptationLog);
+{ Preserve the established rate/profile. Measurements from the old capture
+  geometry cannot describe the restarted stream. Fast observations apply only
+  to local pacing; bitrate growth/reduction retains its existing cadence. }
+procedure ResetVideoSenderAfterCaptureRestart(var State:TVideoSenderAdaptationState;
+ const Parts:TVideoSenderParts;NowTick:QWord);
 implementation
 uses LetsAssistTransportPressure, LetsAssistTransportQueueEstimate, LetsAssistVideoFramePreparation,
  LetsAssistVideoRecovery;
+procedure ResetVideoSenderAfterCaptureRestart(var State:TVideoSenderAdaptationState;
+ const Parts:TVideoSenderParts;NowTick:QWord);
+var Stats:TLatestFrameVideoEncoderStatistics;Encoding:TVideoEncodingStatistics;Cpu:QWord;
+begin
+ Cpu:=State.LastCpuPercentTenths;
+ State:=Default(TVideoSenderAdaptationState);
+ State.LastCpuPercentTenths:=Cpu;
+ State.TransitionPacingUntil:=NowTick+5000;
+ State.RateSnapshot.TimestampMilliseconds:=NowTick;
+ if Assigned(Parts.Worker) then State.RateSnapshot.InputFrames:=Parts.Worker.Statistics.FramesCaptured;
+ if Assigned(Parts.Pipeline) then begin
+  Encoding:=Parts.Pipeline.Statistics;
+  State.RateSnapshot.OutputFrames:=Encoding.PicturesProduced;
+  State.RateSnapshot.PayloadBytes:=Encoding.BytesProduced;
+ end;
+ State.RateSnapshotValid:=True;
+ State.FlowRateSnapshot:=State.RateSnapshot;State.FlowRateSnapshotValid:=True;
+ if Assigned(Parts.Session) then begin
+  State.FlowTransportSnapshot:=Parts.Session.VideoTransportSendStatistics;
+  State.FlowTransportSnapshotValid:=True;
+ end;
+ if Assigned(Parts.Pressure) then State.LastBackpressureDropped:=Parts.Pressure.Statistics.FramesDropped;
+ if Assigned(Parts.Latest) then begin
+  Stats:=Parts.Latest.Statistics;
+  State.LastEncoderFramesReplaced:=Stats.CumulativeFramesReplaced;
+  State.LastNativeEncoderDropped:=Stats.CumulativeNativeDroppedFrames;
+  State.LastPressureFramesEncoded:=Stats.CumulativeFramesEncoded;
+  State.TransitionReplacements:=Stats.CumulativeFramesReplaced;
+  State.TransitionNativeDrops:=Stats.CumulativeNativeDroppedFrames;
+  State.EncoderPacingState.Generation:=Stats.Generation;
+  State.EncoderPacingState.LastFrames:=Stats.FramesEncoded;
+  State.EncoderPacingState.LastCallMilliseconds:=Stats.EncoderCallMilliseconds;
+ end;
+ State.EncoderPacingState.LastObservationTick:=NowTick;
+ State.EncoderPacingState.LastOutputPictures:=State.RateSnapshot.OutputFrames;
+ State.EncoderPacingState.OutputBaselineValid:=Assigned(Parts.Pipeline);
+ if Assigned(Parts.Changes) then Parts.Changes.SetEncoderFrameIntervalMilliseconds(0);
+end;
 function VideoReceiverPressureDiagnosticText(ALevel: TVideoCongestionLevel;
   AReason: TVideoReceiverCongestionReason;
   const AFeedback: TVideoReceiverFeedback): string;
@@ -131,6 +176,9 @@ var
   VideoStatistics: TCaptureWorkerStatistics;
   RateStatisticsValid: Boolean;
   InitialActivity: TVideoSenderActivity;
+  TransitionReplaced,TransitionDropped:QWord;
+  TransitionInterval:Cardinal;
+  TransitionLimited:Boolean;
 begin
  VideoStatistics:=Parts.Worker.Statistics;
     EncodingStatistics := Parts.Pipeline.Statistics;
@@ -165,7 +213,7 @@ begin
         'transport submitted/completed %d/%d KiB, canceled %d, pending %d bytes ' +
         '(%d sends, ideal %d, peak %d), completion window %d kbit/s, queue estimate %s ' +
         '(max %d ms), budget clear/elevated/severe/drop %d/%d/%d/%d bytes, ' +
-        'pacing %d -> %d ms, estimate window %d bytes/%d ms, no progress %d ms',
+        'pacing %d -> %d ms, estimate window %d bytes/%d ms, no progress %d ms; network/external %s/%s, encoder floor %d ms',
         [FlowRateStatistics.InputFramesPerSecondTenths div 10,
         FlowRateStatistics.InputFramesPerSecondTenths mod 10,
         FlowRateStatistics.OutputFramesPerSecondTenths div 10,
@@ -187,7 +235,32 @@ begin
         ChangeStatistics.TargetFrameIntervalMilliseconds,
         ChangeStatistics.QueueEstimate.WindowBytes,
         ChangeStatistics.QueueEstimate.WindowMilliseconds,
-        ChangeStatistics.QueueEstimate.NoProgressMilliseconds]));
+        ChangeStatistics.QueueEstimate.NoProgressMilliseconds,
+        VideoCongestionLevelName(ChangeStatistics.CongestionLevel),
+        VideoCongestionLevelName(ChangeStatistics.ExternalCongestionLevel),
+        ChangeStatistics.EncoderFrameIntervalMilliseconds]));
+    if (State.TransitionPacingUntil>0) and (NowTick<=State.TransitionPacingUntil) then begin
+      TransitionReplaced:=0;TransitionDropped:=0;
+      if LatestEncoderStatistics.CumulativeFramesReplaced>=State.TransitionReplacements then
+        TransitionReplaced:=LatestEncoderStatistics.CumulativeFramesReplaced-State.TransitionReplacements;
+      if LatestEncoderStatistics.CumulativeNativeDroppedFrames>=State.TransitionNativeDrops then
+        TransitionDropped:=LatestEncoderStatistics.CumulativeNativeDroppedFrames-State.TransitionNativeDrops;
+      State.TransitionReplacements:=LatestEncoderStatistics.CumulativeFramesReplaced;
+      State.TransitionNativeDrops:=LatestEncoderStatistics.CumulativeNativeDroppedFrames;
+      TransitionLimited:=State.FlowRateSnapshotValid and
+        CalculateVideoRateStatistics(State.FlowRateSnapshot,FlowRateSnapshot,FlowRateStatistics) and
+        (FlowRateStatistics.InputFramesPerSecondTenths>0) and
+        (QWord(FlowRateStatistics.OutputFramesPerSecondTenths)*100<
+          QWord(FlowRateStatistics.InputFramesPerSecondTenths)*85);
+      TransitionInterval:=ObserveSenderEncoderPacing(State.EncoderPacingState,
+        LatestEncoderStatistics,NowTick,TransitionReplaced,TransitionDropped,State.LastCpuPercentTenths,
+        TransitionLimited,ChangeStatistics.ActiveFrameIntervalMilliseconds,
+        EncodingStatistics.PicturesProduced,True,not ChangeStatistics.IdlePacingActive);
+      Parts.Changes.SetEncoderFrameIntervalMilliseconds(TransitionInterval);
+      Log(llInfo,Format('Video display transition pacing: generation %d, mean service %d ms, floor %d ms, replacements/native drops %d/%d',
+        [LatestEncoderStatistics.Generation,State.EncoderPacingState.AverageCallMilliseconds,
+         TransitionInterval,TransitionReplaced,TransitionDropped]));
+    end;
     State.FlowRateSnapshot := FlowRateSnapshot;
     State.FlowRateSnapshotValid := True;
     State.FlowTransportSnapshot := TransportStatistics;
@@ -303,6 +376,7 @@ var
   ReceiverFresh, ThroughputLimited: Boolean;
   EncoderInterval: Cardinal;
 begin
+ State.LastCpuPercentTenths:=ProcessResourceStatistics.CpuPercentTenths;
  VideoStatistics:=Parts.Worker.Statistics;
       EncodingStatistics := Parts.Pipeline.Statistics;
       LatestEncoderStatistics := Parts.Latest.Statistics;
@@ -406,7 +480,9 @@ begin
       { Local pacing is independent of the receiver and of bitrate pressure. }
       State.LastSenderCongestionLevel := SenderCongestionLevel;
       State.LastSenderBitrateCongestionLevel := BitrateSenderCongestionLevel;
-      EncoderInterval := ObserveSenderEncoderPacing(State.EncoderPacingState,
+      if (State.TransitionPacingUntil>0) and (NowTick<=State.TransitionPacingUntil) then
+        EncoderInterval:=State.EncoderPacingState.IntervalMilliseconds
+      else EncoderInterval := ObserveSenderEncoderPacing(State.EncoderPacingState,
         LatestEncoderStatistics, NowTick, EncoderFramesReplacedSinceLastSample,
         NativeEncoderDroppedSinceLastSample, ProcessResourceStatistics.CpuPercentTenths,
         ThroughputLimited, ChangeStatistics.ActiveFrameIntervalMilliseconds,

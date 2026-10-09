@@ -10,6 +10,19 @@ type
     GpuTotalUs,MaxGpuUs:QWord;
     Active,Failed,Pending,InFlight:Cardinal;
   end;
+  { Optional native diagnostic window; never used as session feedback. }
+  TMacGpuVideoDiagnostics=record
+    ElapsedUs,MailboxReplaced,DrawableUnavailable,ZeroTime,Shown:QWord;
+    RenderStarted,GeometryChanges,VisibilityChanges,SourceChanges,LayoutCalls:QWord;
+    RenderWaitTotalUs,RenderWaitMaxUs,DrawableWaitTotalUs,DrawableWaitMaxUs:QWord;
+    PresentDelayTotalUs,PresentDelayMaxUs:QWord;
+    IntervalCount,IntervalTotalUs,IntervalMaxUs:QWord;
+    IntervalBins:array[0..7] of QWord;
+    ViewX,ViewY,ViewWidth,ViewHeight,ContentsScale:Double;
+    DrawableWidth,DrawableHeight,SourceWidth,SourceHeight:Double;
+    TextureWidth,TextureHeight,ScaleX,ScaleY:Double;
+    Visible,Reserved:Cardinal;
+  end;
   { Native metadata-only graphic preserves TImage's exact DestRect and all
     original input/toolbar geometry. It owns no pixels and paints nothing. }
   TMacVideoGeometryGraphic=class(TGraphic)
@@ -41,6 +54,7 @@ type
     FLayout:procedure(Handle:Pointer;X,Y,W,H:Double;Visible:Cardinal);cdecl;
     FReset:procedure(Handle:Pointer);cdecl;
     FStats:procedure(Handle:Pointer;out Stats:TMacGpuVideoStatistics);cdecl;
+    FDiagnostics:function(Handle:Pointer;out Data:TMacGpuVideoDiagnostics;Capacity:Cardinal):LongInt;cdecl;
     FDestroy:function(Handle:Pointer):LongInt;cdecl;
   public
     constructor Create(const LibraryPath:string;Host:Pointer;const Mailbox:IDecodedVideoFrameSink);
@@ -51,6 +65,7 @@ type
     procedure Reset;
     function Enabled:Boolean;
     function Statistics:TMacGpuVideoStatistics;
+    function ReadDiagnostics(out Data:TMacGpuVideoDiagnostics):Boolean;
     function Feedback:TVideoPresentationFeedback;
   end;
 implementation
@@ -85,6 +100,7 @@ begin
  Pointer(Open):=Symbol('la_mac_gpu_video_create');Pointer(FSubmit):=Symbol('la_mac_gpu_video_submit');
  Pointer(FLayout):=Symbol('la_mac_gpu_video_layout');Pointer(FReset):=Symbol('la_mac_gpu_video_reset');
  Pointer(FStats):=Symbol('la_mac_gpu_video_stats');Pointer(FDestroy):=Symbol('la_mac_gpu_video_destroy');
+ Pointer(FDiagnostics):=GetProcedureAddress(FLibrary,'la_mac_gpu_video_diagnostics');
  FillChar(Error,SizeOf(Error),0);FHandle:=Open(Host,@Error[0],SizeOf(Error));
  if FHandle=nil then raise EVideoDecoder.Create(string(PAnsiChar(@Error[0])));
  FEnabled:=1;
@@ -146,6 +162,11 @@ function TMacGpuVideoPresenter.Statistics:TMacGpuVideoStatistics;
 begin
  FStats(FHandle,Result);
  if Result.Failed<>0 then InterlockedExchange(FEnabled,0);
+end;
+function TMacGpuVideoPresenter.ReadDiagnostics(out Data:TMacGpuVideoDiagnostics):Boolean;
+begin
+ Data:=Default(TMacGpuVideoDiagnostics);Result:=False;
+ if Assigned(FDiagnostics) then Result:=FDiagnostics(FHandle,Data,SizeOf(Data))<>0;
 end;
 function TMacGpuVideoPresenter.Feedback:TVideoPresentationFeedback;
 var S:TMacGpuVideoStatistics;

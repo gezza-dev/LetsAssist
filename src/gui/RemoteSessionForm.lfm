@@ -102,7 +102,7 @@ object RemoteSessionForm: TRemoteSessionForm
         Height = 140
         AutoSize = False
         Alignment = taRightJustify
-        Caption = 'FPS'#10'Bitrate'#10'Codec'#10'NetBird'#10'Rendezvous'#10'Proxy Assisted'#10'Proxy Technician'
+        Caption = 'FPS'#10'Bitrate'#10'Encoder'#10'Decoder'#10'NetBird'#10'Rendezvous'#10'Proxy Assisted'#10'Proxy Technician'
       end
       object QualityMonitorValues: TLabel
         Cursor = crSizeAll
@@ -191,11 +191,9 @@ object RemoteSessionForm: TRemoteSessionForm
     end
   end
   object DisplayMenu: TPopupMenu
-    object QualityMonitorItem: TMenuItem
-      Caption = 'Session monitor'
-      AutoCheck = False
-      Checked = False
-      OnClick = QualityMonitorClicked
+    object ScreenResolutionMenu: TMenuItem
+      Caption = 'Screen resolution'
+      Enabled = False
     end
     object VideoQualityMenu: TMenuItem
       Caption = 'Video quality'
@@ -225,6 +223,12 @@ object RemoteSessionForm: TRemoteSessionForm
       AutoCheck = False
       Enabled = False
     end
+    object QualityMonitorItem: TMenuItem
+      Caption = 'Session monitor'
+      AutoCheck = False
+      Checked = False
+      OnClick = QualityMonitorClicked
+    end
     object CodecMenu: TMenuItem
       Caption = 'Codec'
       Enabled = False
@@ -244,10 +248,6 @@ object RemoteSessionForm: TRemoteSessionForm
         Caption = 'H.265/HEVC software'
         Tag = 4
       end
-    end
-    object SendSasItem: TMenuItem
-      Caption = 'Send Ctrl-Alt-Canc'
-      Enabled = False
     end
   end
   object ToolbarImages: TImageList

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title description">
+  <title id="title">LetsAssist</title>
+  <desc id="description">A white monitor with two opposing arrows on a rounded azure-blue tile.</desc>
+  <!-- Editable vector master. No embedded raster images, fonts or external assets. -->
+  <defs>
+    <linearGradient id="tile" x1="164" y1="88" x2="848" y2="936" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#27bdf5"/>
+      <stop offset="0.48" stop-color="#138fdf"/>
+      <stop offset="1" stop-color="#0067bf"/>
+    </linearGradient>
+    <linearGradient id="tileEdge" x1="180" y1="64" x2="852" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#68d7ff"/>
+      <stop offset="0.45" stop-color="#168ed8"/>
+      <stop offset="1" stop-color="#005da9"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="206" y1="118" x2="598" y2="742" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="monitor" x1="512" y1="232" x2="512" y2="784" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.70" stop-color="#f3fbff"/>
+      <stop offset="1" stop-color="#d5effd"/>
+    </linearGradient>
+    <linearGradient id="stem" x1="512" y1="678" x2="512" y2="750" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#95d5f1"/>
+      <stop offset="1" stop-color="#e9f8ff"/>
+    </linearGradient>
+    <linearGradient id="rightArrow" x1="334" y1="396" x2="668" y2="396" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="0.65" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#ffffff"/>
+    </linearGradient>
+    <linearGradient id="leftArrow" x1="690" y1="512" x2="356" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="0.65" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#ffffff"/>
+    </linearGradient>
+    <clipPath id="tileClip"><rect x="64" y="64" width="896" height="896" rx="192"/></clipPath>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="192" fill="url(#tile)"/>
+  <g clip-path="url(#tileClip)">
+    <path d="M64 710 910 64h50v896H64Z" fill="#005aac" opacity="0.07"/>
+    <path d="M64 64h896v108L64 848Z" fill="url(#glass)"/>
+  </g>
+  <rect x="65.5" y="65.5" width="893" height="893" rx="190.5" fill="none" stroke="url(#tileEdge)" stroke-width="3"/>
+  <!-- Stand behind the display; all silhouettes have rounded joins. -->
+  <path d="M470 680h84v29c0 19 7 32 21 41H449c14-9 21-22 21-41Z" fill="url(#stem)"/>
+  <rect x="352" y="744" width="320" height="44" rx="22" fill="url(#monitor)"/>
+  <!-- Even-odd aperture keeps the screen genuinely blue instead of covering it. -->
+  <path fill="url(#monitor)" fill-rule="evenodd" d="M272 232h480c35 0 64 29 64 64v332c0 35-29 64-64 64H272c-35 0-64-29-64-64V296c0-35 29-64 64-64Zm12 48c-15 0-28 13-28 28v274c0 15 13 28 28 28h456c15 0 28-13 28-28V308c0-15-13-28-28-28Z"/>
+  <circle cx="512" cy="650" r="20" fill="url(#tile)"/>
+  <!-- Directional heads stay solid white; only the tails fade into the screen. -->
+  <path d="M334 376h238v-22q0-22 18-8l72 38q32 12 0 24l-72 38q-18 14-18-8v-22H334Z" fill="url(#rightArrow)"/>
+  <path d="M690 492H452v-22q0-22-18-8l-72 38q-32 12 0 24l72 38q18 14 18-8v-22h238Z" fill="url(#leftArrow)"/>
+</svg>

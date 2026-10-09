@@ -4,7 +4,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/macos-build-environment.sh"
 cd "$(dirname "$0")/.."
 out="$LETSASSIST_MACOS_ARTIFACTS/universal-tests"
-base="${LETSASSIST_MACOS_OUTPUT:-$HOME/Developer/Builds/LetsAssist-Universal/macos-$LETSASSIST_MACOS_ARCH}/LetsAssist.app/Contents/Frameworks"
+base="${LETSASSIST_MACOS_OUTPUT:-${LETSASSIST_UNIVERSAL_BUILD_ROOT:-$HOME/Developer/Builds/LetsAssist}/macos-$LETSASSIST_MACOS_ARCH}/LetsAssist.app/Contents/Frameworks"
 mkdir -p "$out/session-runtime" "$out/units/session" "$out/tests"
 cp "$base/"*.dylib "$out/session-runtime/"
 clang -dynamiclib -arch "$LETSASSIST_MACOS_ARCH" -mmacosx-version-min=12.3 -fobjc-arc -O2 \

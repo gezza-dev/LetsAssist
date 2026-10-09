@@ -1,6 +1,6 @@
 {$modeswitch objectivec1}
 interface
-uses MacGpuVideoPresenter, LetsAssistVideoReceiverControl, GuiSessionQualityMonitor, Types,LetsAssistStrings,Classes, SysUtils, LCLType, Forms, Controls, ExtCtrls, StdCtrls, Graphics, ComCtrls, Buttons, Menus, ImgList,
+uses MacGpuVideoPresenter, LetsAssistVideoReceiverControl, GuiSessionQualityMonitor, LetsAssistDisplayModes, Types,LetsAssistStrings,Classes, SysUtils, LCLType, Forms, Controls, ExtCtrls, StdCtrls, Graphics, ComCtrls, Buttons, Menus, ImgList,
   LetsAssistVideoDecoderIntf, MacRemoteInput, LetsAssistRemoteInputIntf,
   LetsAssistCursorProtocol, GuiRemoteCursor, MacRemoteCursorPresentation, MacToolbarTracking;
 const
@@ -27,6 +27,7 @@ type
     CollapseTabPanel: TPanel;
     CollapseButton: TSpeedButton;
     DisplayMenu: TPopupMenu;
+    ScreenResolutionMenu: TMenuItem;
     QualityMonitorItem: TMenuItem;
     VideoQualityMenu: TMenuItem;
     QualityItem: TMenuItem;
@@ -36,7 +37,6 @@ type
       CodecHevcHardwareItem, CodecHevcSoftwareItem: TMenuItem;
     ActionsMenu: TPopupMenu;
     HideWallpaperItem: TMenuItem;
-    SendSasItem: TMenuItem;
     ToolbarImages: TImageList;
     constructor Create(AOwner:TComponent);override;
     destructor Destroy;override;
@@ -105,7 +105,8 @@ type
     property GpuPresenter:TMacGpuVideoPresenter read FGpuPresenter;
 
     function QualityMonitorSampleDue(ANow:QWord):Boolean;
-    procedure UpdateQualityMonitor(ANow,ABytes,AFrames:QWord;const ACodec,ANetBird,ARendezvous,AProxy:string);
+    procedure SetRemoteDesktopLayout(const Value:TDesktopLayout);
+    procedure UpdateQualityMonitor(ANow,ABytes,AFrames:QWord;const ACodec,ANetBird,ARendezvous,AProxy:string;const ADecoder:string='--');
     procedure SetVideoQualitySelection(Index:Integer);
     procedure SetControlState(Granted: Boolean);
     procedure SetRemoteCursorState(const State:TRemoteCursorState);
@@ -155,7 +156,7 @@ begin
   ButtonFiles.Enabled:=False;VideoQualityMenu.Enabled:=False;
   FQualityMonitor:=TSessionQualityMonitor.Create(Self,PanelVideo,QualityMonitorPanel,
     QualityMonitorNames,QualityMonitorValues,QualityMonitorItem,ToolbarPanel,CollapseTabPanel,@ReleaseRemoteInput);
-  HideWallpaperItem.Enabled:=False;SendSasItem.Enabled:=False;
+  HideWallpaperItem.Enabled:=False;
   ControlToolbar.OnPaintButton:=@PaintToolbarButton;
   CollapseButton.OnPaint:=@PaintCollapseButton;
 end;
@@ -163,12 +164,17 @@ destructor TRemoteSessionForm.Destroy;
 begin FormDestroy(Self);inherited Destroy;end;
 procedure TRemoteSessionForm.ImageRemoteVideoMouseLeave(Sender:TObject);
 begin ImageRemoteVideo.Cursor:=crDefault;PanelVideo.Cursor:=crDefault;end;
+procedure TRemoteSessionForm.SetRemoteDesktopLayout(const Value:TDesktopLayout);
+begin if Assigned(FQualityMonitor) then FQualityMonitor.SetRemoteDesktopLayout(Value);end;
 procedure TRemoteSessionForm.PositionQualityMonitor;
 var R:TRect;
 begin
   R:=ImageRemoteVideo.DestRect;
   if Assigned(FQualityMonitor) then FQualityMonitor.Layout(ImageRemoteVideo.Picture.Width,
-    ImageRemoteVideo.Picture.Height,ToolbarPanel.Visible,False,@R);
+    ImageRemoteVideo.Picture.Height,ToolbarPanel.Visible,False,@R,
+    ToolbarPanel.Height);
+  { Older assisted peers do not send desktop layout: retain their conservative
+    toolbar-height inset. Updated peers supply the actual remote menu ratio. }
 end;
 procedure TRemoteSessionForm.SetVideoQualitySelection(Index:Integer);
 begin QualityItem.Checked:=Index=0;BalancedItem.Checked:=Index=1;DataSaverItem.Checked:=Index=2;end;
@@ -182,8 +188,8 @@ procedure TRemoteSessionForm.QualityMonitorMouseUp(Sender:TObject;Button:TMouseB
 begin FQualityMonitor.QualityMonitorMouseUp(Sender,Button,Shift,X,Y);end;
 function TRemoteSessionForm.QualityMonitorSampleDue(ANow:QWord):Boolean;
 begin Result:=Assigned(FQualityMonitor) and FQualityMonitor.QualityMonitorSampleDue(ANow);end;
-procedure TRemoteSessionForm.UpdateQualityMonitor(ANow,ABytes,AFrames:QWord;const ACodec,ANetBird,ARendezvous,AProxy:string);
-begin FQualityMonitor.UpdateQualityMonitor(ANow,ABytes,AFrames,ACodec,ANetBird,ARendezvous,AProxy);end;
+procedure TRemoteSessionForm.UpdateQualityMonitor(ANow,ABytes,AFrames:QWord;const ACodec,ANetBird,ARendezvous,AProxy:string;const ADecoder:string);
+begin FQualityMonitor.UpdateQualityMonitor(ANow,ABytes,AFrames,ACodec,ANetBird,ARendezvous,AProxy,ADecoder);end;
 
 type TAccessibleToolButton=class(TToolButton);
   TAccessibleSpeedButton=class(TSpeedButton);
@@ -352,6 +358,7 @@ begin
 end;
 procedure TRemoteSessionForm.ClearVideo;
 begin
+  SetRemoteDesktopLayout(Default(TDesktopLayout));
 
   if Assigned(FGpuPresenter) then FGpuPresenter.Reset;
 

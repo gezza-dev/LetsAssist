@@ -14,10 +14,15 @@ begin
   Application.Initialize;V:=TRemoteSessionForm.Create(nil);C:=TClick.Create;
   try
    Check(V.CodecMenu.GetParentMenu=V.ActionsMenu,'Codec belongs to Control actions');
-   Check(V.CodecMenu.MenuIndex=V.HideWallpaperItem.MenuIndex+1,'Codec immediately below wallpaper');
+   Check(V.QualityMonitorItem.GetParentMenu=V.ActionsMenu,'Session monitor belongs to Control actions');
+   Check(V.QualityMonitorItem.MenuIndex=1,'Session monitor is the second Control actions item');
+   Check(V.CodecMenu.MenuIndex=V.QualityMonitorItem.MenuIndex+1,'Codec immediately below Session monitor');
    Check(V.CodecMenu.Count=4,'Original shared LFM codec children');
    UpdateSessionCodecMenu(V.CodecMenu,[vcpH264Hardware,vcpH264Software,vcpHevcHardware],vcpH264Hardware,False,@C.Click);
    Check(V.CodecMenu.Enabled and V.CodecH264HardwareItem.Checked,'Initial menu state');
+   Check((V.CodecH264HardwareItem.MenuIndex=0) and (V.CodecHevcHardwareItem.MenuIndex=1) and
+     (V.CodecH264SoftwareItem.MenuIndex=2),'Hardware must precede software');
+   Check(V.CodecHevcHardwareItem.Caption='H.265 hardware','Concise hardware HEVC caption');
    Check(not V.CodecHevcSoftwareItem.Visible,'Unsupported software HEVC must not be offered');
    Check(V.CodecH264SoftwareItem.Visible,'Available software encoder');
    V.CodecHevcHardwareItem.Click;Check(C.Profile=vcpHevcHardware,'HEVC item callback');

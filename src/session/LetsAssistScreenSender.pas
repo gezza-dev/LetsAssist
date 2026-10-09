@@ -1,13 +1,14 @@
 unit LetsAssistScreenSender;
 {$mode objfpc}{$H+}
 interface
-uses SysUtils, LetsAssistCaptureIntf, LetsAssistCaptureWorker, LetsAssistSession,
+uses SysUtils, LetsAssistCaptureActivity, LetsAssistDisplayModes, LetsAssistRemoteInputIntf, LetsAssistCaptureIntf, LetsAssistCaptureWorker, LetsAssistSession,
   LetsAssistVideoEncoderIntf, LetsAssistVideoEncodingPipeline, LetsAssistVideoProtocol, LetsAssistProtocol,
   LetsAssistVideoFramePreparation, LetsAssistProcessMetrics, LetsAssistLog,
   LetsAssistVideoSenderAdaptation, LetsAssistLatestFrameVideoEncoder;
 type
   { Native hosts supply only capture and encoder. Framing, latest-frame
     admission, desktop refresh and congestion policies are the existing pipeline. }
+  TResolutionCaptureFactory = function:IScreenCapture of object;
   TScreenSender=class
   private
     FWorker:TCaptureWorker;
@@ -30,11 +31,15 @@ type
     constructor Create(Session:TSessionController;const Capture:IScreenCapture;
       const Encoder:IVideoEncoder;Codec:TVideoCodec;Logger:ILogger=nil);
     destructor Destroy;override;
+    procedure ChangeDisplayMode(const Control:IDisplayModeControl;NativeId:Cardinal;
+      const Input:IRemoteInputInjector;CanControl:Boolean;Factory:TResolutionCaptureFactory;
+      Profile:TVideoQualityProfile);
     procedure ApplyProfile(Profile:TVideoQualityProfile);
     procedure SetProcessResources(const Value:TProcessResourceStatistics);
     procedure Poll;
     procedure RequestEncoder(const Encoder: IVideoEncoder; Codec: TVideoCodec; Revision: Cardinal);
     function EncoderSelectionResult(out Revision: Cardinal; out ErrorText: string): Boolean;
+    function ActiveCodecProfile:TVideoCodecProfile;
     procedure RequestKeyFrame;
     procedure ReceiverFeedback(const Feedback:TVideoReceiverFeedback);
   end;
@@ -47,6 +52,14 @@ procedure BuildScreenCapturePipeline(Session:TSessionController;
   const Scaler:IVideoFrameScaler;const StartupGate:ICaptureStartupGate;
   out Pipeline:TAdaptiveVideoEncodingPipeline;out Pressure:TBackpressureVideoFrameSink;
   out Changes:TDesktopChangeVideoFrameSink;out Sink:ICaptureFrameSink;out Worker:TCaptureWorker);
+procedure ChangeScreenCaptureDisplayMode(const Control:IDisplayModeControl;NativeId:Cardinal;
+  const Input:IRemoteInputInjector;CanControl:Boolean;Factory:TResolutionCaptureFactory;
+  const Sink:ICaptureFrameSink;Pipeline:TAdaptiveVideoEncodingPipeline;
+  Changes:TDesktopChangeVideoFrameSink;Profile:TVideoQualityProfile;var Worker:TCaptureWorker);
+procedure SuspendScreenCapture(var Worker:TCaptureWorker);
+procedure ResumeScreenCapture(const Capture:IScreenCapture;const Sink:ICaptureFrameSink;
+  Pipeline:TAdaptiveVideoEncodingPipeline;Changes:TDesktopChangeVideoFrameSink;
+  Profile:TVideoQualityProfile;var Worker:TCaptureWorker);
 function ScreenVideoProfileConfiguration(Profile:TVideoQualityProfile):TVideoProfileConfiguration;
 procedure ApplyScreenVideoProfile(Profile:TVideoQualityProfile;
   Pipeline:TAdaptiveVideoEncodingPipeline;Rate:TVideoBitrateAdaptationController;
@@ -108,6 +121,73 @@ begin
   Changes.SetProfileFrameRates(Configuration.FramesPerSecond,Configuration.IdleFramesPerSecond);
   Changes.SetTargetBitrateBitsPerSecond(Bitrate);
   Pressure.SetTargetBitrateBitsPerSecond(Bitrate);
+end;
+procedure SuspendScreenCapture(var Worker:TCaptureWorker);
+begin
+  if Assigned(Worker) then Worker.StopAndWait(False); { No EOS or encoder drain. }
+  FreeAndNil(Worker);
+end;
+procedure ResumeScreenCapture(const Capture:IScreenCapture;const Sink:ICaptureFrameSink;
+  Pipeline:TAdaptiveVideoEncodingPipeline;Changes:TDesktopChangeVideoFrameSink;
+  Profile:TVideoQualityProfile;var Worker:TCaptureWorker);
+begin
+  if Assigned(Worker) then raise Exception.Create('Capture must be suspended before changing its display');
+  Pipeline.AttachCaptureSizeControl(Capture);
+  { Native desktop geometry can change while encoded pixel dimensions remain
+    identical. Recreate the encoder even in that case, on the new worker. }
+  Pipeline.RequestEncoderRestart;
+  Pipeline.RequestKeyFrame;
+  Changes.RequestRefreshFrame;
+  Worker:=TCaptureWorker.Create(Capture,Sink,ScreenVideoProfileConfiguration(Profile).FramesPerSecond);
+  try Worker.StartCapture;except FreeAndNil(Worker);raise;end;
+end;
+procedure ChangeScreenCaptureDisplayMode(const Control:IDisplayModeControl;NativeId:Cardinal;
+  const Input:IRemoteInputInjector;CanControl:Boolean;Factory:TResolutionCaptureFactory;
+  const Sink:ICaptureFrameSink;Pipeline:TAdaptiveVideoEncodingPipeline;
+  Changes:TDesktopChangeVideoFrameSink;Profile:TVideoQualityProfile;var Worker:TCaptureWorker);
+var
+  Capture: IScreenCapture;
+  procedure RestartCapture;
+  begin
+    try
+      Capture := Factory();
+      ResumeScreenCapture(Capture, Sink, Pipeline, Changes, Profile, Worker);
+    except
+      { Restore the original desktop before retrying if capture recreation
+        failed. If this also fails, the host must terminate the video session. }
+      Control.Restore;
+      Capture := Factory();
+      ResumeScreenCapture(Capture, Sink, Pipeline, Changes, Profile, Worker);
+      raise;
+    end;
+  end;
+begin
+  if not Assigned(Control) or not Assigned(Worker) or not Assigned(Factory) then
+    raise Exception.Create('Screen resolution control is unavailable');
+  SuspendScreenCapture(Worker);
+  try
+    if Assigned(Input) then Input.SetEnabled(False); { Release held keys/buttons before changing geometry. }
+    Control.Apply(NativeId);
+  finally
+    try
+      RestartCapture;
+    finally
+      if Assigned(Input) then Input.SetEnabled(CanControl and Assigned(Worker));
+    end;
+  end;
+end;
+procedure TScreenSender.ChangeDisplayMode(const Control: IDisplayModeControl;
+  NativeId: Cardinal; const Input: IRemoteInputInjector; CanControl: Boolean;
+  Factory: TResolutionCaptureFactory; Profile: TVideoQualityProfile);
+begin
+  try
+    ChangeScreenCaptureDisplayMode(Control, NativeId, Input, CanControl, Factory,
+      FSink, FPipeline, FChange, Profile, FWorker);
+  finally
+    ResetVideoSenderAfterCaptureRestart(FAdaptation,Parts,GetTickCount64);
+    FNextFlow:=GetTickCount64+VIDEO_FLOW_TELEMETRY_INTERVAL_MS;
+    Log(llInfo,'Video display transition: encoder restart requested, new observation baselines, fresh key frame, local pacing sampled every second for five seconds');
+  end;
 end;
 procedure TScreenSender.ApplyProfile(Profile:TVideoQualityProfile);
 begin
@@ -171,6 +251,8 @@ begin FResources:=Value;end;
 procedure TScreenSender.Poll;
 var Stats:TCaptureWorkerStatistics;NowTick:QWord;Activity:TVideoSenderActivity;ErrorText:string;
 begin
+ if not Assigned(FWorker) then
+   raise EVideoEncoder.Create('Screen capture restart failed');
  Stats:=FWorker.Statistics;
  ErrorText:=Stats.LastError;
  if Stats.State<>cwsFailed then ErrorText:=FLatest.Statistics.LastError;
@@ -201,6 +283,19 @@ begin
 end;
 procedure TScreenSender.RequestEncoder(const Encoder: IVideoEncoder; Codec: TVideoCodec; Revision: Cardinal);
 begin FPipeline.RequestEncoder(Encoder,Codec,Revision);FChange.RequestRefreshFrame;FWorker.WakeCapture;end;
+function TScreenSender.ActiveCodecProfile:TVideoCodecProfile;
+var Name:string;Stats:TLatestFrameVideoEncoderStatistics;
+begin
+ Result:=vcpNone;
+ if not Assigned(FLatest) then Exit;
+ Stats:=FLatest.Statistics;
+ if (Stats.FramesEncoded=0) or (Stats.LastError<>'') then Exit;
+ Name:=FLatest.EncoderName;
+ if Pos('libx265',Name)>0 then Result:=vcpHevcSoftware
+ else if Pos('libx264',Name)>0 then Result:=vcpH264Software
+ else if Pos('h264_videotoolbox',Name)>0 then Result:=vcpH264Hardware
+ else if Pos('hevc_videotoolbox',Name)>0 then Result:=vcpHevcHardware;
+end;
 function TScreenSender.EncoderSelectionResult(out Revision: Cardinal; out ErrorText: string): Boolean;
 begin
  Result:=FPipeline.EncoderSelectionResult(Revision,ErrorText);

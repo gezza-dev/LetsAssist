@@ -3,6 +3,10 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/macos-build-environment.sh"
 cd "$(dirname "$0")/.."
+bash scripts/build-macos-software-codecs.sh
+software_prefix="$LETSASSIST_MACOS_ARTIFACTS/software-codecs"
+export PKG_CONFIG_PATH="$software_prefix/lib/pkgconfig"
+export PKG_CONFIG_LIBDIR="$software_prefix/lib/pkgconfig"
 ref="$PWD/artifacts/video-dependencies"
 source_dir="$LETSASSIST_MACOS_ARTIFACTS/ffmpeg-7.1.1"
 yuv_build="$LETSASSIST_MACOS_ARTIFACTS/libyuv"
@@ -38,16 +42,16 @@ cmake -S "$ref/libyuv" -B "$yuv_build" -DCMAKE_BUILD_TYPE=Release \
  -DCMAKE_OSX_DEPLOYMENT_TARGET=12.3
 cmake --build "$yuv_build" --target yuv -j6
 python3 scripts/prepare-macos-vt-rate.py "$source_dir"
-context="$(shasum -a 256 scripts/build-macos-ffmpeg.sh native/macos/letsassist_vt_rate.inc native/macos/letsassist_vt_encoder.h)
+context="$(shasum -a 256 scripts/build-macos-ffmpeg.sh scripts/build-macos-software-codecs.sh native/macos/letsassist_vt_rate.inc native/macos/letsassist_vt_encoder.h)
 $(xcrun --show-sdk-path)"
 if [[ ! -f "$source_dir/.letsassist-build-context" || "$(cat "$source_dir/.letsassist-build-context")" != "$context" ]]; then
  (cd "$source_dir"
   if [[ -f ffbuild/config.mak ]]; then make distclean; fi
   ./configure --cc=clang --arch="$LETSASSIST_MACOS_CPU" --target-os=darwin \
-   --extra-cflags="-arch $LETSASSIST_MACOS_ARCH -mmacosx-version-min=12.3" \
-   --extra-ldflags="-arch $LETSASSIST_MACOS_ARCH -mmacosx-version-min=12.3" \
+   --extra-cflags="-arch $LETSASSIST_MACOS_ARCH -mmacosx-version-min=12.3 -I$software_prefix/include" \
+   --extra-ldflags="-arch $LETSASSIST_MACOS_ARCH -mmacosx-version-min=12.3 -L$software_prefix/lib" \
    --disable-everything --disable-autodetect --enable-shared --disable-static --disable-doc \
-   --enable-videotoolbox --enable-encoder=h264_videotoolbox,hevc_videotoolbox \
+   --enable-gpl --enable-libx264 --enable-libx265 --pkg-config-flags=--static --enable-videotoolbox --enable-encoder=h264_videotoolbox,hevc_videotoolbox,libx264,libx265 \
    --enable-decoder=h264,hevc --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox \
    --enable-parser=h264,hevc --disable-programs)
 fi

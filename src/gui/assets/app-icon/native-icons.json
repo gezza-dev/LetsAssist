@@ -1,0 +1,7 @@
+{
+  "source_sha256": "d2a62636c7322a9f7dc96bc4476d4c2319f173f4e48471689c5d729450b0758f",
+  "files_sha256": {
+    "src/gui/LetsAssist.ico": "a78cbc1a2b2264394ab1f8d5aabd8f36cd349a0eafd01346eabdcacd38a8696a",
+    "src/gui/assets/app-icon/LetsAssist.icns": "44a8313f7e2022e93ea3db877bdd86073af3ea75f03b5f6caeef0cae4dc87c74"
+  }
+}

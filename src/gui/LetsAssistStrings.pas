@@ -52,7 +52,11 @@ resourcestring
   StrSessionActive = 'LetsAssist session active';
   StrRemoteControlActive = 'LetsAssist remote control active';
   StrWallpaperFailed = 'The remote computer could not change the desktop wallpaper.';
+  StrScreenResolutionFailed = 'The remote computer could not change the screen resolution.';
+  StrRetinaDisplayMode = 'Retina';
+  StrDefaultDisplayMode = 'default';
   StrVideoQualityFailed = 'The remote computer could not change the video quality.';
+  StrQualityMonitorNames = 'FPS'#10'Bitrate'#10'Encoder'#10'Decoder'#10'NetBird'#10'Rendezvous'#10'Proxy Assisted'#10'Proxy Technician';
   StrQualityMonitorSaveFailed = 'Unable to save the session monitor setting: %s';
   StrPreparingProxyConnection = 'Preparing connection through proxy...';
   StrProxyApplied = 'Proxy settings applied.';

@@ -27,7 +27,7 @@ type
   end;
 
 procedure MinimizeForm(AForm: TForm);
-procedure RestoreMinimizedForm(AForm: TForm);
+procedure RestoreMinimizedForm(AForm: TForm; FocusControl:TWinControl=nil);
 procedure FitChoiceCombo(ACombo: TComboBox);
 procedure CenterEdit(AEdit: TEdit; AHost: TPanel);
 procedure FitFormToWorkArea(AForm: TForm; var AUpdating: Boolean);
@@ -40,6 +40,40 @@ uses Windows;
 {$IFDEF DARWIN}
 uses CocoaAll, CocoaWSForms;
 {$ENDIF}
+
+type
+  TRestoredFormFocus=class(TComponent)
+  private
+    FControl:TWinControl;
+    procedure Apply(Data:PtrInt);
+  protected
+    procedure Notification(AComponent:TComponent;Operation:TOperation);override;
+  public
+    constructor Create(AForm:TForm;AControl:TWinControl);reintroduce;
+    destructor Destroy;override;
+  end;
+
+constructor TRestoredFormFocus.Create(AForm:TForm;AControl:TWinControl);
+begin
+  inherited Create(AForm);FControl:=AControl;FControl.FreeNotification(Self);
+  Application.QueueAsyncCall(@Apply,0);
+end;
+destructor TRestoredFormFocus.Destroy;
+begin Application.RemoveAsyncCalls(Self);inherited Destroy;end;
+procedure TRestoredFormFocus.Notification(AComponent:TComponent;Operation:TOperation);
+begin
+  if (Operation=opRemove) and (AComponent=FControl) then FControl:=nil;
+  inherited Notification(AComponent,Operation);
+end;
+procedure TRestoredFormFocus.Apply(Data:PtrInt);
+begin
+  { Cocoa restores its previous first responder during deminiaturization.
+    Apply the requested application focus again after that notification. }
+  try
+    if Assigned(FControl) and TForm(Owner).Visible and FControl.CanFocus then
+      FControl.SetFocus;
+  finally Free;end;
+end;
 
 procedure MinimizeForm(AForm: TForm);
 {$IFDEF DARWIN}var Native: NSWindow;{$ENDIF}
@@ -59,9 +93,11 @@ begin
 end;
 
 { Shared Windows behavior: restore only if the session left the form minimized. }
-procedure RestoreMinimizedForm(AForm: TForm);
+procedure RestoreMinimizedForm(AForm: TForm; FocusControl:TWinControl);
 {$IFDEF DARWIN}var Native: NSWindow;{$ENDIF}
 begin
+  if Assigned(FocusControl) and FocusControl.CanFocus then
+    AForm.ActiveControl:=FocusControl;
   {$IFDEF DARWIN}
   Native := nil;
   if AForm.HandleAllocated then Native := TCocoaWSCustomForm.GetWindowFromHandle(AForm);
@@ -71,6 +107,10 @@ begin
   if AForm.WindowState <> wsMinimized then Exit;
   AForm.WindowState := wsNormal;
   AForm.BringToFront;
+  if Assigned(FocusControl) then begin
+    if FocusControl.CanFocus then FocusControl.SetFocus;
+    TRestoredFormFocus.Create(AForm,FocusControl);
+  end;
 end;
 
 procedure CenterEdit(AEdit: TEdit; AHost: TPanel);

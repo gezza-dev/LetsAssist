@@ -8,6 +8,7 @@
         <MainUnitHasUsesSectionForAllUnits Value="False"/>
       </Flags>
       <Title Value="LetsAssist"/>
+      <Icon Value="False"/>
       <Scaled Value="True"/>
       <UseXPManifest Value="True"/>
       <XPManifest>

@@ -35,6 +35,8 @@ begin
     'SEND_COMPLETE client context offset mismatch');
   Check(QUIC_SETTINGS_IS_SET_SEND_BUFFERING_ENABLED = QWord(1) shl 24,
     'SendBufferingEnabled settings bit mismatch');
+  Check(QUIC_SETTINGS_IS_SET_KEEP_ALIVE_INTERVAL = QWord(1) shl 16,
+    'KeepAliveIntervalMs settings bit mismatch');
   Check(SizeOf(TMsQuicApiTable) = 256, 'TMsQuicApiTable size mismatch');
   { ERROR_QUIC_INTERNAL_ERROR from msquic_winuser.h. An event handler that
     refuses an event returns this, so a wrong value would tell MsQuic

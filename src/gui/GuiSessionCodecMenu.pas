@@ -7,8 +7,16 @@ procedure UpdateSessionCodecMenu(Menu: TMenuItem; const Available: TVideoCodecPr
 implementation
 procedure UpdateSessionCodecMenu(Menu: TMenuItem; const Available: TVideoCodecProfiles;
  Selected: TVideoCodecProfile; Pending: Boolean; Click: TNotifyEvent);
-var I:Integer;Profile:TVideoCodecProfile;Item:TMenuItem;
+const Order:array[0..3] of TVideoCodecProfile=(vcpH264Hardware,vcpHevcHardware,vcpH264Software,vcpHevcSoftware);
+var I,J:Integer;Profile:TVideoCodecProfile;Item:TMenuItem;
 begin
+ { Preserve the profile wire values and designer controls; reorder only their
+   presentation, which is shared by both widgetsets. }
+ for I:=0 to High(Order) do
+   for J:=I to Menu.Count-1 do
+     if Menu.Items[J].Tag=Ord(Order[I]) then begin
+       Menu.Items[J].MenuIndex:=I;Break;
+     end;
  Menu.Enabled:=(Available<>[]) and not Pending;
  for I:=0 to Menu.Count-1 do begin
    Item:=Menu.Items[I];Profile:=TVideoCodecProfile(Item.Tag);

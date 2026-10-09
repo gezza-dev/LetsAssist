@@ -22,5 +22,9 @@ int main(void) {
     printf("certificate_file=%zu,%zu,%zu,%d\n", sizeof(QUIC_CERTIFICATE_FILE),
         offsetof(QUIC_CERTIFICATE_FILE, PrivateKeyFile),
         offsetof(QUIC_CERTIFICATE_FILE, CertificateFile), QUIC_CREDENTIAL_TYPE_CERTIFICATE_FILE);
+    QUIC_SETTINGS settings = {0};
+    settings.IsSet.KeepAliveIntervalMs = 1;
+    printf("keepalive=%llu,%zu\n", (unsigned long long)settings.IsSetFlags,
+        offsetof(QUIC_SETTINGS, KeepAliveIntervalMs));
     return 0;
 }

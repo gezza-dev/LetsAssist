@@ -13,11 +13,13 @@ uses
 type
   { Records the order in which packets reach the inner decoder and can be told
     to block, so the queue behaviour under a slow decoder is observable. }
-  TRecordingDecoder = class(TInterfacedObject, IVideoDecoder)
+  TRecordingDecoder = class(TInterfacedObject, IVideoDecoder, IVideoDecoderBackendState)
   private
     FConfigured: Boolean;
     FLock: TRTLCriticalSection;
   public
+    BackendKind:TVideoDecoderBackendKind;
+    BackendCodec:TVideoCodec;
     BlockMilliseconds: Cardinal;
     DecodeEntered, DecodeRelease: PRTLEvent;
     RecoveryTimestamp: QWord;
@@ -27,6 +29,7 @@ type
     ResetCount: Cardinal;
     constructor Create;
     destructor Destroy; override;
+    function DecoderBackendInfo:TVideoDecoderBackendInfo;
     function DecoderName: string;
     procedure Configure(const AConfiguration: TVideoEncoderConfiguration);
     procedure DecodePacket(const APacket: TEncodedVideoPacket;
@@ -56,6 +59,12 @@ begin
   inherited Destroy;
 end;
 
+function TRecordingDecoder.DecoderBackendInfo:TVideoDecoderBackendInfo;
+begin
+  Result:=Default(TVideoDecoderBackendInfo);Result.Configured:=FConfigured;
+  Result.Codec:=BackendCodec;Result.Kind:=BackendKind;
+end;
+
 function TRecordingDecoder.DecoderName: string;
 begin
   Result := 'Recording test decoder';
@@ -66,6 +75,7 @@ procedure TRecordingDecoder.Configure(
 begin
   EnterCriticalSection(FLock);
   try
+    BackendCodec:=AConfiguration.Codec;
     Inc(ConfigureCount);
     FConfigured := True;
   finally
@@ -911,8 +921,30 @@ begin
   Check(Inner.DecodedTimestampAt(1)=160,'Delta was decoded into a broken chain');
   D.Drain(Sink);D.Reset;D:=nil;Sink:=nil;InnerRef:=nil;
 end;
+procedure TestBackendMonitorSnapshot;
+var Inner:TRecordingDecoder;InnerRef,D:IVideoDecoder;A:TAsyncVideoDecoder;
+  Sink:IDecodedVideoFrameSink;Configuration:TVideoEncoderConfiguration;
+begin
+  Inner:=TRecordingDecoder.Create;Inner.BackendKind:=vdbHardware;
+  InnerRef:=Inner;A:=TAsyncVideoDecoder.Create(InnerRef);D:=A;
+  Sink:=TCountingFrameSink.Create;
+  try
+    Check(DecoderMonitorName(A.Statistics.DecoderBackend)='--','No stale backend before configure');
+    D.Configure(DefaultConfiguration);D.Drain(Sink);
+    Check(DecoderMonitorName(A.Statistics.DecoderBackend)='H.264 hw','Hardware snapshot');
+    Inner.BackendKind:=vdbSoftware;
+    D.DecodePacket(MakePacket(40,True),Sink);D.Drain(Sink);
+    Check(DecoderMonitorName(A.Statistics.DecoderBackend)='H.264 sw','Software backend snapshot');
+    Configuration:=DefaultConfiguration;Configuration.Codec:=vcHevc;
+    D.Configure(Configuration);D.Drain(Sink);
+    Check(DecoderMonitorName(A.Statistics.DecoderBackend)='H.265 sw','Codec change snapshot');
+    D.Reset;
+    Check(DecoderMonitorName(A.Statistics.DecoderBackend)='--','Reset clears snapshot');
+  finally D:=nil;Sink:=nil;InnerRef:=nil;end;
+end;
 begin
   try
+    TestBackendMonitorSnapshot;
     TestBackendReplacementRequestsKeyFrame;
     TestDecodeDoesNotBlockCaller;
     TestPacketOrderIsPreserved;

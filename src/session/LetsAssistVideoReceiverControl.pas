@@ -91,7 +91,7 @@ procedure TSessionVideoReceiverControl.SendSample(NowTick:QWord;
   const Frames:TLatestVideoFrameStatistics;const Presenter:TVideoPresentationFeedback;
   DecodeBacklog,LostPackets:QWord;Cpu:Word);
 var Current:TVideoRateSnapshot;Rates:TVideoRateStatistics;
-  Feedback:TVideoReceiverFeedback;Stale:QWord;
+  Feedback:TVideoReceiverFeedback;Stale,PresentationQueue,Replacements:QWord;
 begin
   FNextFeedback:=NowTick+VIDEO_FEEDBACK_INTERVAL_MS;
   Current:=Default(TVideoRateSnapshot);Current.TimestampMilliseconds:=NowTick;
@@ -106,12 +106,14 @@ begin
     Feedback.DisplayQueueMilliseconds:=ClampToWord(Frames.LastDisplayQueueLatencyMilliseconds);
     Stale:=Frames.FramesReplaced;
   end;
+  PresentationQueue:=Feedback.DisplayQueueMilliseconds;
   { Preserve Windows' two-stage saturation before adding the decoder high-water. }
   Feedback.DisplayQueueMilliseconds:=ClampToWord(QWord(Feedback.DisplayQueueMilliseconds)+DecodeBacklog);
   Feedback.DecodedFramesPerSecondTenths:=ClampToWord(Rates.InputFramesPerSecondTenths);
   Feedback.DisplayedFramesPerSecondTenths:=ClampToWord(Rates.OutputFramesPerSecondTenths);
   if Stale>=FLastStaleFrames then
     Feedback.StaleFramesReplacedSinceLastReport:=ClampToWord(Stale-FLastStaleFrames);
+  Replacements:=Feedback.StaleFramesReplacedSinceLastReport;
   FLastStaleFrames:=Stale;
   Feedback.StaleFramesReplacedSinceLastReport:=ClampToWord(
     QWord(Feedback.StaleFramesReplacedSinceLastReport)+LostPackets);
@@ -121,6 +123,14 @@ begin
     Log(llInfo,'Video receiver feedback deferred for one sample after the presentation target was recreated');
     Exit;
   end;
+  Log(llDebug,Format('Video receiver sample: decoded/presented %d.%d/%d.%d FPS; '+
+    'presenter active %s, queue last/decoder high-water %d/%d ms; '+
+    'presenter replacements/decoder losses %d/%d',
+    [Feedback.DecodedFramesPerSecondTenths div 10,Feedback.DecodedFramesPerSecondTenths mod 10,
+     Feedback.DisplayedFramesPerSecondTenths div 10,Feedback.DisplayedFramesPerSecondTenths mod 10,
+     BoolToStr(Presenter.Active,True),
+     PresentationQueue,
+     DecodeBacklog,Replacements,LostPackets]));
   try if Assigned(FSend) then FSend(Feedback);
   except on E:Exception do Log(llWarning,'Video receiver feedback was not sent: '+E.Message);end;
 end;
