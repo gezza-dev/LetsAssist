@@ -9,6 +9,7 @@ type
   { Native hosts supply only capture and encoder. Framing, latest-frame
     admission, desktop refresh and congestion policies are the existing pipeline. }
   TResolutionCaptureFactory = function:IScreenCapture of object;
+  TResolutionInputPermission = function:Boolean of object;
   TScreenSender=class
   private
     FWorker:TCaptureWorker;
@@ -32,7 +33,7 @@ type
       const Encoder:IVideoEncoder;Codec:TVideoCodec;Logger:ILogger=nil);
     destructor Destroy;override;
     procedure ChangeDisplayMode(const Control:IDisplayModeControl;NativeId:Cardinal;
-      const Input:IRemoteInputInjector;CanControl:Boolean;Factory:TResolutionCaptureFactory;
+      const Input:IRemoteInputInjector;CanControl:TResolutionInputPermission;Factory:TResolutionCaptureFactory;
       Profile:TVideoQualityProfile);
     procedure ApplyProfile(Profile:TVideoQualityProfile);
     procedure SetProcessResources(const Value:TProcessResourceStatistics);
@@ -53,7 +54,7 @@ procedure BuildScreenCapturePipeline(Session:TSessionController;
   out Pipeline:TAdaptiveVideoEncodingPipeline;out Pressure:TBackpressureVideoFrameSink;
   out Changes:TDesktopChangeVideoFrameSink;out Sink:ICaptureFrameSink;out Worker:TCaptureWorker);
 procedure ChangeScreenCaptureDisplayMode(const Control:IDisplayModeControl;NativeId:Cardinal;
-  const Input:IRemoteInputInjector;CanControl:Boolean;Factory:TResolutionCaptureFactory;
+  const Input:IRemoteInputInjector;CanControl:TResolutionInputPermission;Factory:TResolutionCaptureFactory;
   const Sink:ICaptureFrameSink;Pipeline:TAdaptiveVideoEncodingPipeline;
   Changes:TDesktopChangeVideoFrameSink;Profile:TVideoQualityProfile;var Worker:TCaptureWorker);
 procedure SuspendScreenCapture(var Worker:TCaptureWorker);
@@ -142,7 +143,7 @@ begin
   try Worker.StartCapture;except FreeAndNil(Worker);raise;end;
 end;
 procedure ChangeScreenCaptureDisplayMode(const Control:IDisplayModeControl;NativeId:Cardinal;
-  const Input:IRemoteInputInjector;CanControl:Boolean;Factory:TResolutionCaptureFactory;
+  const Input:IRemoteInputInjector;CanControl:TResolutionInputPermission;Factory:TResolutionCaptureFactory;
   const Sink:ICaptureFrameSink;Pipeline:TAdaptiveVideoEncodingPipeline;
   Changes:TDesktopChangeVideoFrameSink;Profile:TVideoQualityProfile;var Worker:TCaptureWorker);
 var
@@ -172,12 +173,15 @@ begin
     try
       RestartCapture;
     finally
-      if Assigned(Input) then Input.SetEnabled(CanControl and Assigned(Worker));
+      { Control can be revoked or the session closed while the native change
+        blocks. Never restore permission from the snapshot taken beforehand. }
+      if Assigned(Input) then
+        Input.SetEnabled(Assigned(Worker) and Assigned(CanControl) and CanControl());
     end;
   end;
 end;
 procedure TScreenSender.ChangeDisplayMode(const Control: IDisplayModeControl;
-  NativeId: Cardinal; const Input: IRemoteInputInjector; CanControl: Boolean;
+  NativeId: Cardinal; const Input: IRemoteInputInjector; CanControl: TResolutionInputPermission;
   Factory: TResolutionCaptureFactory; Profile: TVideoQualityProfile);
 begin
   try

@@ -649,7 +649,9 @@ begin
   EnterCriticalSection(FLock);
   try
     if not FEnabled then
-      raise EWindowsRemoteInput.Create('Windows remote input is disabled');
+      { Geometry changes briefly suspend injection while session permission
+        remains granted. Discard these events, as the macOS injector does. }
+      Exit;
     Command := Default(TWindowsInputCommand);
     case AEvent.Kind of
     riekPointerMove:

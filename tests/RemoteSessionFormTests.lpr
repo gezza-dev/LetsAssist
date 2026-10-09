@@ -55,8 +55,10 @@ begin
     try
       Check(not Viewer.QualityMonitorItem.Checked, 'Quality monitor default is not off');
       Check(Viewer.QualityMonitorItem.Caption='Session monitor','Session monitor menu caption');
-      Check(Pos('Proxy Assisted'+LineEnding+'Proxy Technician',Viewer.QualityMonitorNames.Caption)>0,
+      Check(Pos('Proxy Assisted'+#10+'Proxy Technician',StringReplace(Viewer.QualityMonitorNames.Caption,#13,'',[rfReplaceAll]))>0,
         'Proxy roles must occupy separate rows');
+      Check(Pos('Encoder'+#10+'Decoder',StringReplace(Viewer.QualityMonitorNames.Caption,#13,'',[rfReplaceAll]))>0,
+        'Encoder and decoder must occupy separate rows');
       Picture.SetSize(1280,720); Picture.Canvas.Brush.Color := $706050;
       Picture.Canvas.FillRect(Types.Rect(0,0,1280,720));
       Viewer.SetVideoPicture(Picture,'Quality monitor fixture',True);
@@ -66,8 +68,8 @@ begin
         not FileExists(LetsAssistDataDirectory+'quality-monitor-v1.txt'), 'Quality monitor did not use JSON');
       Viewer.UpdateQualityMonitor(1000,100000,10,'H.265/HEVC','Relayed');
       Check(Pos('-- Mbps',Viewer.QualityMonitorValues.Caption) > 0, 'First monitor sample fabricated a rate');
-      Viewer.UpdateQualityMonitor(2000,120000,34,'H.265/HEVC','Direct','Nostr','NO/YES');
-      Check(Viewer.QualityMonitorValues.Caption = '24.0'+LineEnding+'0.16 Mbps'+LineEnding+'H.265/HEVC'+LineEnding+'Direct'+LineEnding+'Nostr'+LineEnding+'NO'+LineEnding+'YES', 'Quality monitor rate calculation is wrong');
+      Viewer.UpdateQualityMonitor(2000,120000,34,'H.265/HEVC','Direct','Nostr','NO/YES','H.265 sw');
+      Check(Viewer.QualityMonitorValues.Caption = '24.0'+LineEnding+'0.16 Mbps'+LineEnding+'H.265/HEVC'+LineEnding+'H.265 sw'+LineEnding+'Direct'+LineEnding+'Nostr'+LineEnding+'NO'+LineEnding+'YES', 'Quality monitor rate calculation or decoder row is wrong');
       Check(not Viewer.QualityMonitorSampleDue(2500) and Viewer.QualityMonitorSampleDue(3000),
         'Quality monitor sampling is not throttled');
       Viewer.UpdateQualityMonitor(2500,120000,34,'H.265/HEVC','Not used','LAN','NO/NO');

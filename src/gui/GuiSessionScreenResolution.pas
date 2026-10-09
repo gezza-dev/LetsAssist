@@ -40,10 +40,12 @@ procedure TSessionResolutionMenu.Update(Negotiated,CanControl:Boolean;NowTick:QW
 var Modes:TDisplayModes;Order:TDisplayModeIndices;I,Row,DefaultIndex,Count:Integer;
   Item:TMenuItem;
   procedure SetModeItem(Position,ModeIndex:Integer;const Mode:TDisplayMode;IsDefault:Boolean);
+  var Caption:string;
   begin
     Item:=FMenu.Items[Position];
-    Item.Caption:=Format('%d x %d',[Mode.Width,Mode.Height]);
-    if IsDefault then Item.Caption:=Item.Caption+' ('+StrDefaultDisplayMode+')';
+    Caption:=Format('%d x %d',[Mode.Width,Mode.Height]);
+    if IsDefault then Caption:=Caption+' ('+StrDefaultDisplayMode+')';
+    Item.Caption:=Caption;
     Item.Tag:=ModeIndex;Item.RadioItem:=True;Item.AutoCheck:=False;
     Item.Checked:=(ModeIndex>=0) and (FController.Selected>0) and
       (FController.Selected<=Cardinal(Length(Modes))) and
@@ -58,7 +60,10 @@ begin
     FMenu.Enabled:=False;FPopupOpen:=False;FRefreshAfterClose:=False;FNextQuery:=0;
     Exit;
   end;
-  if not FPopupOpen and not FController.Pending and
+  { Changing captions or rebuilding items during native menu tracking can
+    reopen the submenu repeatedly. Apply catalog changes after it closes. }
+  if FPopupOpen then Exit;
+  if not FController.Pending and
     (FRefreshAfterClose or (not FController.HaveCatalog and (NowTick>=FNextQuery))) then begin
     FRefreshAfterClose := False;
     FNextQuery:=NowTick+2000;FController.RequestCatalog(True,NowTick);

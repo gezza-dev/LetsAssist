@@ -39,6 +39,7 @@ type
     RecoveryAttempts: QWord;
     PacingChanges: QWord;
     CurrentFrameIntervalMilliseconds: Cardinal;
+    StartRequestedTimestampMilliseconds: QWord;
     StartedTimestampMilliseconds: QWord;
     StartupGateUsed: Boolean;
     StartupWaitMilliseconds: QWord;
@@ -122,8 +123,19 @@ type
   end;
 
 function CaptureWorkerStateName(AState: TCaptureWorkerState): string;
+function CaptureStartupTimedOut(const Stats: TCaptureWorkerStatistics;
+  NowTick: QWord; TimeoutMilliseconds: QWord = 10000): Boolean;
 
 implementation
+
+function CaptureStartupTimedOut(const Stats: TCaptureWorkerStatistics;
+  NowTick, TimeoutMilliseconds: QWord): Boolean;
+begin
+  Result := (Stats.FramesCaptured = 0) and
+    (Stats.StartRequestedTimestampMilliseconds > 0) and
+    (NowTick >= Stats.StartRequestedTimestampMilliseconds) and
+    (NowTick - Stats.StartRequestedTimestampMilliseconds >= TimeoutMilliseconds);
+end;
 
 procedure CaptureFrameReady(Context: Pointer); cdecl;
 begin
@@ -544,6 +556,14 @@ procedure TCaptureWorker.StartCapture;
 begin
   if Statistics.State <> cwsCreated then
     raise ECaptureWorker.Create('Capture worker can only be started once');
+  EnterCriticalSection(FLock);
+  try
+    { Every restarted worker gets its own first-frame deadline, including
+      time spent waiting for paint readiness or starting the backend. }
+    FStatistics.StartRequestedTimestampMilliseconds := GetTickCount64;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
   FHasStarted := True;
   Start;
 end;

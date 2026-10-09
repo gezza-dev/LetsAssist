@@ -20,6 +20,9 @@ var
   Menu: TSessionResolutionMenu;
   Reply, Request: TResolutionMessage;
   Temp: TDisplayMode;
+  DefaultItem:TMenuItem;
+  HeldEnabled:Boolean;
+  I:Integer;
   {$ifdef Darwin}
   Backend: IDisplayModeControl;
   LayoutControl: IDisplayLayoutControl;
@@ -27,7 +30,6 @@ var
   Modes: TDisplayModes;
   Current: Cardinal;
   Found: Boolean;
-  I: Integer;
   {$endif}
 begin
   try
@@ -85,14 +87,25 @@ begin
         'New current mode/native enumeration order changed presentation order');
       Menu.MenuOpening(Form.DisplayMenu);
       Check(not Controller.Pending, 'Popup request would block selection during native menu tracking');
+      DefaultItem:=Form.ScreenResolutionMenu.Items[0];
+      for I:=1 to 20 do Menu.Update(True,True,GetTickCount64);
+      Check((Form.ScreenResolutionMenu.Items[0]=DefaultItem) and
+        Form.ScreenResolutionMenu.Enabled and not Controller.Pending,
+        'Timer update rebuilt or disabled an open resolution menu');
       Menu.MenuClosed(Form.DisplayMenu);Menu.Update(True, True, GetTickCount64);
       Check(Controller.Pending, 'Closed popup does not refresh mode catalog');
       DecodeResolutionMessage(Peer.Last,Request);
       Reply.Sequence:=Request.Sequence;Reply.Catalog:=3;Reply.Selected:=1;
       Reply.Modes[1].Width:=1600;Reply.Modes[1].Height:=900;
       Reply.Modes[1].PixelWidth:=3200;Reply.Modes[1].PixelHeight:=1800;
+      HeldEnabled:=DefaultItem.Enabled;
+      Menu.MenuOpening(Form.DisplayMenu);
       Controller.Receive(True,False,EncodeResolutionMessage(Reply));
       Menu.Update(True,True,GetTickCount64);
+      Check((Form.ScreenResolutionMenu.Items[0]=DefaultItem) and
+        (DefaultItem.Tag=1) and (DefaultItem.Enabled=HeldEnabled),
+        'Late catalog changed items during native popup tracking');
+      Menu.MenuClosed(Form.DisplayMenu);Menu.Update(True,True,GetTickCount64);
       Check((Form.ScreenResolutionMenu.Items[0].Caption='1280 x 720 (default)') and
         not Form.ScreenResolutionMenu.Items[0].Enabled and
         (Form.ScreenResolutionMenu.Items[0].Tag=-1), 'Unavailable default silently replaced');

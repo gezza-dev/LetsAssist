@@ -752,6 +752,20 @@ begin
   WriteLn('PASS: production password validation/Cancel and diagnostics bounds.');
 end;
 
+procedure TestShutdownAfterCoordinatorRelease;
+var Main:TGuiMainFixture;
+begin
+  Main:=TGuiMainFixture.Create(nil);
+  try
+    Main.FBackgroundClosing:=True;
+    Main.ConnectButton.Enabled:=False;
+    FreeAndNil(Main.FInternetControl);
+    Main.StopVideoSession(False);
+    Check(not Main.ConnectButton.Enabled,'Video teardown re-enabled controls during application close');
+  finally Main.Free;end;
+  WriteLn('PASS video shutdown after connection coordinator release.');
+end;
+
 var MonitorFixture:string;MonitorGuid:TGuid;
 begin
   try
@@ -768,6 +782,7 @@ begin
     CreateGUID(MonitorGuid);MonitorFixture:=IncludeTrailingPathDelimiter(GetTempDir(False))+'LetsAssist-monitor-'+GUIDToString(MonitorGuid);
     try RunCaptureMonitorSelectionChecks(MonitorFixture);
     finally SysUtils.DeleteFile(IncludeTrailingPathDelimiter(MonitorFixture)+'settings.json');RemoveDir(MonitorFixture);end;
+    TestShutdownAfterCoordinatorRelease;
   except
     on E: Exception do begin WriteLn('FAIL: ', E.Message); Halt(1); end;
   end;

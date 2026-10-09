@@ -506,6 +506,11 @@ begin
       Worker.StartCapture;Sleep(50);
       Check((Sink.Count=0) and (Worker.Statistics.StartedTimestampMilliseconds=0),
         'Capture started before paint readiness');
+      Stats:=Worker.Statistics;
+      Check((Stats.StartRequestedTimestampMilliseconds>0) and
+        not CaptureStartupTimedOut(Stats,Stats.StartRequestedTimestampMilliseconds+9999) and
+        CaptureStartupTimedOut(Stats,Stats.StartRequestedTimestampMilliseconds+10000),
+        'Worker must get a fresh, bounded startup deadline even before backend readiness');
       if Mode=0 then InterlockedExchange(Gate.Opened,1);
       if Mode=1 then
       begin
@@ -521,6 +526,9 @@ begin
         Check(Sink.Count>0,'Startup gate prevented bounded capture');
       end;
       Stats:=Worker.Statistics;
+      if Mode<>1 then
+        Check(not CaptureStartupTimedOut(Stats,Stats.StartRequestedTimestampMilliseconds+60000),
+          'A worker that captured frames must not trigger the startup watchdog');
       Check(Stats.StartupGateUsed,'Startup wait was not measured');
       Check(Stats.StartupWaitTimedOut=(Mode=2),'Startup timeout result incorrect');
       if Mode=2 then Check((Stats.StartupWaitMilliseconds>=1000) and
@@ -530,8 +538,25 @@ begin
   WriteLn('PASS capture startup: no frames before paint readiness, cancellation, bounded timeout.');
 end;
 
+procedure TestCaptureStartupDeadline;
+var Stats:TCaptureWorkerStatistics;
+begin
+  Stats:=Default(TCaptureWorkerStatistics);
+  Check(not CaptureStartupTimedOut(Stats,60000),'Unstarted worker timed out');
+  { The session has run for a minute, but its replacement capture just started. }
+  Stats.StartRequestedTimestampMilliseconds:=60000;
+  Check(not CaptureStartupTimedOut(Stats,60111),
+    'Resolution restart inherited the old session deadline');
+  Check(not CaptureStartupTimedOut(Stats,59999),'Earlier clock caused unsigned timeout');
+  Check(CaptureStartupTimedOut(Stats,70000),'Missing first frame no longer times out');
+  Stats.FramesCaptured:=1;
+  Check(not CaptureStartupTimedOut(Stats,70000),'First frame did not clear startup watchdog');
+  WriteLn('PASS per-worker first-frame deadline after resolution restart.');
+end;
+
 begin
   try
+    TestCaptureStartupDeadline;
     TestStartupGate;
     TestDiagnosticTimeoutPropagation;
     TestInvalidFrameRate;

@@ -21,7 +21,11 @@ if (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'src\gui\LetsAssist.ico
     throw 'Approved application icon is missing: src\gui\LetsAssist.ico'
 }
 $iconManifest = Get-Content -LiteralPath (Join-Path $projectRoot 'src\gui\assets\app-icon\native-icons.json') -Raw | ConvertFrom-Json
-$masterHash = (Get-FileHash -LiteralPath (Join-Path $projectRoot 'src\gui\assets\app-icon\letsassist.svg') -Algorithm SHA256).Hash
+# Git may check out the text master with CRLF on Windows; approved hashes use LF.
+$masterBytes = [Text.Encoding]::UTF8.GetBytes([IO.File]::ReadAllText((Join-Path $projectRoot 'src\gui\assets\app-icon\letsassist.svg')).Replace("`r`n", "`n"))
+$masterHasher = [Security.Cryptography.SHA256]::Create()
+try { $masterHash = [BitConverter]::ToString($masterHasher.ComputeHash($masterBytes)).Replace('-', '') }
+finally { $masterHasher.Dispose() }
 if ($masterHash -ne $iconManifest.source_sha256) {
     throw 'Icon master changed: regenerate the approved native icon assets.'
 }

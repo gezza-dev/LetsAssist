@@ -7,6 +7,7 @@ type
   TFixture = class(TInterfacedObject, IDisplayModeControl, IRemoteInputInjector)
     Width, Height: Cardinal;
     FailApply, FailFactory, Enabled: Boolean;
+    Permission, RevokeDuringApply:Boolean;
     Restores: Integer;
     function Modes(out Current: Cardinal): TDisplayModes;
     procedure Apply(NativeId: Cardinal);
@@ -15,6 +16,7 @@ type
     function Capture: IScreenCapture;
     procedure SetEnabled(Value: Boolean);
     function IsEnabled: Boolean;
+    function CanControl:Boolean;
     procedure Inject(const Event: TRemoteInputEvent);
   end;
   TCapture = class(TInterfacedObject, IScreenCapture)
@@ -49,6 +51,7 @@ procedure TFixture.Apply(NativeId: Cardinal);
 begin
   if FailApply then raise Exception.Create('Unsupported mode');
   Check(not Enabled, 'Input was not disabled before native geometry change');
+  if RevokeDuringApply then Permission:=False;
   Width := NativeId; Height := 32;
 end;
 procedure TFixture.Restore;
@@ -63,6 +66,7 @@ begin
 end;
 procedure TFixture.SetEnabled(Value: Boolean); begin Enabled := Value; end;
 function TFixture.IsEnabled: Boolean; begin Result := Enabled; end;
+function TFixture.CanControl:Boolean;begin Result:=Permission;end;
 procedure TFixture.Inject(const Event: TRemoteInputEvent); begin end;
 function TCapture.BackendName: string; begin Result := 'synthetic resolution'; end;
 procedure TCapture.Start; begin Active := True; end;
@@ -118,6 +122,7 @@ begin
   try
     Fixture := TFixture.Create; Control := Fixture; Input := Fixture;
     Fixture.Width := 64; Fixture.Height := 32; Fixture.Enabled := True;
+    Fixture.Permission:=True;
     Encoder := TEncoder.Create; EncoderRef := Encoder;
     ConfigurationSink := Encoder; PacketSink := Encoder;
     Pipeline := TAdaptiveVideoEncodingPipeline.Create(EncoderRef, ConfigurationSink,
@@ -128,11 +133,18 @@ begin
     Worker := TCaptureWorker.Create(Fixture.Capture, Sink, 30);
     try
       Worker.StartCapture; WaitForWidth(Pipeline, 64);
-      ChangeScreenCaptureDisplayMode(Control, 128, Input, True, @Fixture.Capture,
+      ChangeScreenCaptureDisplayMode(Control, 128, Input, @Fixture.CanControl, @Fixture.Capture,
         Sink, Pipeline, Changes, vqpQuality, Worker);
       WaitForWidth(Pipeline, 128);
       Check(Fixture.Enabled and (Encoder.Drains = 0), 'Resolution change ended input or video stream');
       Check(Encoder.Configuration.TargetBitrateBitsPerSecond = 6000000, 'Resolution change reset bitrate');
+      ChangeScreenCaptureDisplayMode(Control,64,Input,@Fixture.CanControl,@Fixture.Capture,
+        Sink,Pipeline,Changes,vqpQuality,Worker);
+      WaitForWidth(Pipeline,64);
+      Check(Fixture.Enabled and (Encoder.Drains=0),'Returning to original resolution stopped input or video');
+      ChangeScreenCaptureDisplayMode(Control,128,Input,@Fixture.CanControl,@Fixture.Capture,
+        Sink,Pipeline,Changes,vqpQuality,Worker);
+      WaitForWidth(Pipeline,128);
       Sleep(100);Worker.StopAndWait(False);
       Parts:=Default(TVideoSenderParts);Parts.Worker:=Worker;Parts.Pipeline:=Pipeline;Parts.Changes:=Changes;
       State:=Default(TVideoSenderAdaptationState);State.RateSnapshot.InputFrames:=100000;
@@ -148,7 +160,7 @@ begin
       Changes.SetEncoderFrameIntervalMilliseconds(250);
       PreviousConfigurations := Encoder.Configurations;
       PreviousResets := Encoder.Resets;
-      ChangeScreenCaptureDisplayMode(Control,128,Input,True,@Fixture.Capture,
+      ChangeScreenCaptureDisplayMode(Control,128,Input,@Fixture.CanControl,@Fixture.Capture,
         Sink,Pipeline,Changes,vqpQuality,Worker);
       Sleep(100); Worker.StopAndWait(False);
       Check((Encoder.Configurations = PreviousConfigurations + 1) and
@@ -161,17 +173,22 @@ begin
         (Changes.Statistics.ExternalCongestionLevel=vclClear),
         'Old encoder/receiver pressure survived capture restart');
       Fixture.FailApply := True; Failed := False;
-      try ChangeScreenCaptureDisplayMode(Control, 192, Input, True, @Fixture.Capture,
+      try ChangeScreenCaptureDisplayMode(Control, 192, Input, @Fixture.CanControl, @Fixture.Capture,
         Sink, Pipeline, Changes, vqpQuality, Worker);
       except Failed := True; end;
       Check(Failed and Assigned(Worker) and Fixture.Enabled, 'Rejected mode did not resume capture');
       WaitForWidth(Pipeline, 128); Fixture.FailApply := False; Fixture.FailFactory := True;
       Failed := False;
-      try ChangeScreenCaptureDisplayMode(Control, 192, Input, True, @Fixture.Capture,
+      try ChangeScreenCaptureDisplayMode(Control, 192, Input, @Fixture.CanControl, @Fixture.Capture,
         Sink, Pipeline, Changes, vqpQuality, Worker);
       except Failed := True; end;
       Check(Failed and (Fixture.Restores = 1) and Fixture.Enabled, 'Failed recreation did not restore display');
       WaitForWidth(Pipeline, 64);
+      Fixture.RevokeDuringApply:=True;
+      ChangeScreenCaptureDisplayMode(Control,128,Input,@Fixture.CanControl,@Fixture.Capture,
+        Sink,Pipeline,Changes,vqpQuality,Worker);
+      WaitForWidth(Pipeline,128);
+      Check(not Fixture.Enabled,'Resolution restart re-enabled input after permission was withdrawn');
       Check(Encoder.Drains = 0, 'Resolution recovery drained the encoder');
     finally Worker.StopAndWait; Worker.Free; Sink := nil; PipelineRef := nil; end;
     WriteLn('PASS capture resize and same-size encoder recreation, ordered configuration, no EOS/drain, bitrate retained, input geometry gate, native failure and rollback');

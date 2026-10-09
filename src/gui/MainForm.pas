@@ -2495,7 +2495,7 @@ begin
   try
     try
       ChangeScreenCaptureDisplayMode(FResolution.Backend, NativeId, FInputInjector,
-        FSession.CanReceiveRemoteInput, @CreateResolutionCapture, FVideoCaptureSink,
+        @FSession.CanReceiveRemoteInput, @CreateResolutionCapture, FVideoCaptureSink,
         FVideoEncodingPipeline, FVideoChangeSink, FVideoQuality.Profile, FVideoCaptureWorker);
     except
       if not Assigned(FVideoCaptureWorker) then FSession.Disconnect('Screen capture restart failed');
@@ -3138,6 +3138,8 @@ var
   CanSendRemoteInput: Boolean;
   ControlRequestPending: Boolean;
 begin
+  { Shutdown can stop video after the connection coordinators are released. }
+  if FBackgroundClosing then Exit;
   FConnectButton.Enabled:=ConnectionAvailable(ConnectionAvailability);
   FRemoteIdEdit.Enabled:=FConnectButton.Enabled;
   Available := Assigned(FSession);
@@ -3408,8 +3410,7 @@ begin
       end;
     end;
     if Assigned(FVideoCaptureWorker) and
-      (VideoStatistics.FramesCaptured = 0) and (FVideoStartTick > 0) and
-      (GetTickCount64 >= FVideoStartTick + 10000) then
+      CaptureStartupTimedOut(VideoStatistics, GetTickCount64) then
     begin
       Log(llError, Format('Screen capture produced no frames in 10 seconds ' +
         'via %s (%d unavailable)', [VideoStatistics.BackendName,

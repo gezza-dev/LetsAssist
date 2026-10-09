@@ -1483,7 +1483,7 @@ procedure TLetsAssistMainForm.ApplyScreenResolution(NativeId:Cardinal);
 begin
   if not Assigned(FScreenSender) then raise Exception.Create('Video sender is unavailable');
   FScreenSender.ChangeDisplayMode(FResolution.Backend,NativeId,FInputInjector,
-    FSession.CanReceiveRemoteInput,@CreateResolutionCapture,FVideoQuality.Profile);
+    @FSession.CanReceiveRemoteInput,@CreateResolutionCapture,FVideoQuality.Profile);
   FLocalCursorInitialized:=False;
 end;
 procedure TLetsAssistMainForm.ScreenResolutionMessageReceived(const Message:UTF8String);

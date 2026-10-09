@@ -178,6 +178,7 @@ end;
 procedure RunFieldBorderChecks;
 var Form: TForm; Host: TPanel; Edit: TEdit; Combo: TComboBox; Memo: TMemo;
   Scale,Mode: Integer; Shot: Graphics.TBitmap; OldText: string; FocusSink: TButton;
+  ForegroundThread:DWORD; InputAttached:Boolean;
 begin
   Form:=TForm.CreateNew(nil);
   try
@@ -215,11 +216,22 @@ begin
       Check((GetWindowLongPtr(Memo.Handle,GWL_STYLE) and WS_HSCROLL)<>0,'Rounded memo lost native overflow scrollbar');
       OldText:=Memo.Text;Memo.SetFocus;SendMessage(Memo.Handle,WM_CHAR,Ord('Z'),0);
       Check(Memo.Text<>OldText,'Rounded memo lost native editing');Memo.Text:='Native memo text';
-      Edit.SetFocus;Application.ProcessMessages;StyleWindowsField(Edit);
+      { A build launched in the background does not automatically get native
+        foreground focus, which the blue border deliberately requires. }
+      ForegroundThread:=GetWindowThreadProcessId(GetForegroundWindow,nil);
+      InputAttached:=(ForegroundThread<>GetCurrentThreadId) and
+        AttachThreadInput(GetCurrentThreadId,ForegroundThread,True);
+      try
+        SetForegroundWindow(Form.Handle);Edit.SetFocus;
+      finally
+        if InputAttached then AttachThreadInput(GetCurrentThreadId,ForegroundThread,False);
+      end;
+      Application.ProcessMessages;StyleWindowsField(Edit);
       Shot:=Form.GetFormImage;
       try
         Check(ColorToRGB(Shot.Canvas.Pixels[Host.Left+Host.Width div 2,Host.Top])=$BD731F,
-          'Focused field did not acquire the blue rounded border');
+          Format('Focused field did not acquire the blue rounded border: mode=%d scale=%d pixel=%x focus=%x edit=%x foreground=%x form=%x',
+            [Mode,Scale,ColorToRGB(Shot.Canvas.Pixels[Host.Left+Host.Width div 2,Host.Top]),GetFocus,Edit.Handle,GetForegroundWindow,Form.Handle]));
         if Scale=1 then Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../rounded-fields-'+IntToStr(Mode)+'.bmp');
       finally Shot.Free;end;
     end;

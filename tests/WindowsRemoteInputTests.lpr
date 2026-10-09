@@ -52,7 +52,6 @@ var
   Injector: IRemoteInputInjector;
   InjectorObject: TWindowsRemoteInputInjector;
   Extended: Boolean;
-  Rejected: Boolean;
   ScanCode: Word;
   Sender: TMockWindowsInputSender;
   SenderInterface: IWindowsInputSender;
@@ -92,13 +91,8 @@ begin
   Event.Kind := riekPointerMove;
   Event.NormalizedX := High(Word);
   Event.NormalizedY := High(Word);
-  Rejected := False;
-  try
-    Injector.Inject(Event);
-  except
-    on E: EWindowsRemoteInput do Rejected := True;
-  end;
-  Check(Rejected, 'Disabled injector accepted pointer input');
+  Injector.Inject(Event);
+  Check(Length(Sender.Commands)=0, 'Disabled injector accepted pointer input');
 
   Injector.SetEnabled(True);
   Injector.Inject(Event);

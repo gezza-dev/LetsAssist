@@ -15,9 +15,16 @@ uses
   LetsAssistSession,
   LetsAssistTransportIntf,
   LetsAssistVideoSessionPipeline,
-  SysUtils;
+  SysUtils{$IFDEF MSWINDOWS}, WindowsRemoteInputInjector{$ENDIF};
 
 type
+  {$IFDEF MSWINDOWS}
+  TCountingWindowsInputSender = class(TInterfacedObject, IWindowsInputSender)
+    Count:Integer;
+    Fail:Boolean;
+    procedure SendCommand(const Command:TWindowsInputCommand);
+  end;
+  {$ENDIF}
   TByteArrayList = array of TBytes;
 
   TMockTransport = class(TObject, ILetsAssistTransport, ILetsAssistDiagnosticTransport, ILetsAssistFileTransport)
@@ -1776,8 +1783,57 @@ begin
   end;
 end;
 
+{$IFDEF MSWINDOWS}
+procedure TCountingWindowsInputSender.SendCommand(const Command:TWindowsInputCommand);
+begin
+  if Fail then raise Exception.Create('Synthetic native input failure');
+  Inc(Count);
+end;
+
+procedure TestWindowsInputPauseDuringResolution;
+var Crypto:TOpaqueCryptoLibrary;Logger:TNullLogger;
+  R,T:TMockTransport;Receiver,Technician:TSessionController;
+  Sender:TCountingWindowsInputSender;SenderRef:IWindowsInputSender;
+  Input:IRemoteInputInjector;Event:TRemoteInputEvent;I,Before:Integer;
+begin
+  Crypto:=TOpaqueCryptoLibrary.Create(CryptoLibraryName);Logger:=TNullLogger.Create;
+  R:=TMockTransport.Create;T:=TMockTransport.Create;R.SetPeer(T);T.SetPeer(R);
+  Sender:=TCountingWindowsInputSender.Create;SenderRef:=Sender;
+  Input:=TWindowsRemoteInputInjector.Create(SenderRef);
+  Receiver:=TSessionController.Create(R,Logger,'receiver',Crypto,nil,Input);
+  Technician:=TSessionController.Create(T,Logger,'technician',Crypto);
+  try
+    ConnectPair(Receiver,Technician,R,T,'a1b2c3d4','a1b2c3d4');
+    Receiver.GrantConsent;Technician.RequestControl;Receiver.GrantControl;
+    for I:=1 to 3 do begin
+      Before:=Sender.Count;Input.SetEnabled(False);
+      Event:=Default(TRemoteInputEvent);Event.Kind:=riekPointerMove;
+      Technician.SendRemoteInput(Event);
+      Event.Kind:=riekKey;Event.HidUsagePage:=7;Event.HidUsageId:=4;Event.Action:=riaPress;
+      Technician.SendRemoteInput(Event);
+      Check((Receiver.State=ssReady) and (Technician.State=ssReady) and
+        Receiver.CanReceiveRemoteInput and (Sender.Count=Before),
+        'Input arriving during display transition closed the session or was injected');
+      Input.SetEnabled(True);
+      Event:=Default(TRemoteInputEvent);Event.Kind:=riekPointerMove;
+      Technician.SendRemoteInput(Event);
+      Check((Receiver.State=ssReady) and (Sender.Count=Before+1),
+        'Input failed to resume with the next valid sequence after resolution change');
+    end;
+    Sender.Fail:=True;Technician.SendRemoteInput(Event);
+    Check(R.Disconnected and not Input.IsEnabled,
+      'Genuine native injection failure was ignored or left control enabled');
+  finally
+    Technician.Free;Receiver.Free;Input:=nil;SenderRef:=nil;
+    T.Free;R.Free;Logger.Free;Crypto.Free;
+  end;
+  WriteLn('PASS Windows resolution input pause: repeated in-flight mouse/key events, sequence validation, resumed input and genuine failure.');
+end;
+{$ENDIF}
+
 begin
   try
+    {$IFDEF MSWINDOWS}TestWindowsInputPauseDuringResolution;{$ENDIF}
     TestAuthenticationThrottle;
     WriteLn('LetsAssist authentication throttle tests: OK');
     TestDiagnosticLogConsent;
