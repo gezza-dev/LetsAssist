@@ -43,6 +43,8 @@ def audit(bundle, unsigned=False):
             'Bundle must explicitly declare MacOSX to avoid iOS classification')
     require(version(info['LSMinimumSystemVersion']) == version('12.3'),
             'Info.plist must declare macOS 12.3')
+    require(info.get('CFBundleAllowMixedLocalizations') is True,
+            'System framework localization must follow the peer language')
     executable = contents / 'MacOS' / info['CFBundleExecutable']
     libraries = sorted((contents / 'Frameworks').glob('*.dylib'))
     expected = {

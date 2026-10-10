@@ -6,32 +6,54 @@ function FileIconKey(const Path:string; Directory,Drive,Link:Boolean):string;
 function AddFileIcon(Images:TImageList;const Key:string):Integer;
 procedure SetFileActionGlyph(Button:TControl;const Kind:string);
 implementation
-uses Graphics, Types, Math, Buttons {$ifdef windows},Windows,ShellApi{$endif};
+uses Graphics, Types, Math, Buttons, IntfGraphics, FPImage, GraphType {$ifdef windows},Windows,ShellApi{$endif};
 procedure SetFileActionGlyph(Button:TControl;const Kind:string);
-var B:Graphics.TBitmap;S:Integer;
-  function P(Value:Integer):Integer;
-  begin Result:=Value*S div 24;end;
+const Samples=4;
+var B:Graphics.TBitmap;Pixels:TLazIntfImage;S,X,Y,SX,SY,N,I,Count:Integer;
+  Lines:array[0..15] of record X1,Y1,X2,Y2:Double;end;
+  Color:TFPColor;Radius,DX,DY,T,PX,PY,EX,EY:Double;Hit:Boolean;
   procedure Line(X1,Y1,X2,Y2:Integer);
-  begin B.Canvas.Line(P(X1),P(Y1),P(X2),P(Y2));end;
+  begin
+    Lines[Count].X1:=X1*S/24;Lines[Count].Y1:=Y1*S/24;
+    Lines[Count].X2:=X2*S/24;Lines[Count].Y2:=Y2*S/24;Inc(Count);
+  end;
 begin
   if not (Button is TSpeedButton) then Exit;
-  S:=Max(20,20*Button.Font.PixelsPerInch div 96);B:=Graphics.TBitmap.Create;
+  S:=Max(20,20*Button.Font.PixelsPerInch div 96);Count:=0;
+  if Kind='home' then begin
+    Line(2,11,12,2);Line(12,2,22,11);Line(5,9,5,21);Line(5,21,19,21);Line(19,21,19,9);
+    Line(10,21,10,14);Line(10,14,14,14);Line(14,14,14,21);
+  end else if Kind='up' then begin Line(12,21,12,3);Line(12,3,4,11);Line(12,3,20,11);end
+  else if Kind='new' then begin
+    Line(2,19,2,4);Line(2,4,10,4);Line(10,4,13,7);Line(13,7,21,7);Line(21,7,21,11);Line(2,19,11,19);
+    Line(17,12,17,22);Line(12,17,22,17);
+  end else begin
+    Line(4,6,20,6);Line(9,3,15,3);Line(6,7,7,21);Line(7,21,17,21);Line(17,21,18,7);
+    Line(10,10,10,18);Line(14,10,14,18);
+  end;
+  { Rasterize the shared line geometry into straight RGBA. Anti-aliased pixels
+    retain the icon color; coverage belongs in alpha, never in a magenta key
+    color which leaks into Cocoa's partially covered stroke edges. }
+  Pixels:=TLazIntfImage.Create(S,S,[riqfRGB,riqfAlpha]);B:=Graphics.TBitmap.Create;
   try
-    B.SetSize(S,S);B.Canvas.Brush.Color:=clFuchsia;B.Canvas.FillRect(Types.Rect(0,0,S,S));
-    B.Canvas.Pen.Color:=$B87838;B.Canvas.Pen.Width:=Max(1,S div 12);B.Canvas.Brush.Style:=bsClear;
-    if Kind='home' then begin
-      Line(2,11,12,2);Line(12,2,22,11);Line(5,9,5,21);Line(5,21,19,21);Line(19,21,19,9);
-      Line(10,21,10,14);Line(10,14,14,14);Line(14,14,14,21);
-    end else if Kind='up' then begin Line(12,21,12,3);Line(12,3,4,11);Line(12,3,20,11);end
-    else if Kind='new' then begin
-      Line(2,19,2,4);Line(2,4,10,4);Line(10,4,13,7);Line(13,7,21,7);Line(21,7,21,11);Line(2,19,11,19);
-      Line(17,12,17,22);Line(12,17,22,17);
-    end else begin
-      Line(4,6,20,6);Line(9,3,15,3);Line(6,7,7,21);Line(7,21,17,21);Line(17,21,18,7);
-      Line(10,10,10,18);Line(14,10,14,18);
+    { Brighter blue, retaining the original 210-degree hue. }
+    Color:=TColorToFPColor($EC9B4A);Radius:=Max(1,S div 12)/2;
+    for Y:=0 to S-1 do for X:=0 to S-1 do begin
+      N:=0;
+      for SY:=0 to Samples-1 do for SX:=0 to Samples-1 do begin
+        PX:=X+(SX+0.5)/Samples;PY:=Y+(SY+0.5)/Samples;Hit:=False;
+        for I:=0 to Count-1 do begin
+          DX:=Lines[I].X2-Lines[I].X1;DY:=Lines[I].Y2-Lines[I].Y1;
+          T:=EnsureRange(((PX-Lines[I].X1)*DX+(PY-Lines[I].Y1)*DY)/(DX*DX+DY*DY),0.0,1.0);
+          EX:=PX-Lines[I].X1-T*DX;EY:=PY-Lines[I].Y1-T*DY;
+          if EX*EX+EY*EY<=Radius*Radius then begin Hit:=True;Break;end;
+        end;
+        if Hit then Inc(N);
+      end;
+      Color.Alpha:=N*65535 div (Samples*Samples);Pixels.Colors[X,Y]:=Color;
     end;
-    B.Transparent:=True;B.TransparentColor:=clFuchsia;TSpeedButton(Button).Glyph.Assign(B);
-  finally B.Free;end;
+    B.LoadFromIntfImage(Pixels);TSpeedButton(Button).Glyph.Assign(B);
+  finally B.Free;Pixels.Free;end;
 end;
 function FileIconKey(const Path:string; Directory,Drive,Link:Boolean):string;
 begin

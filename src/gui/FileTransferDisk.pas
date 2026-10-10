@@ -70,6 +70,8 @@ begin
     Result:=UTF8Encode(UnicodeString(PWideChar(@Info.szDisplayName[0])));
   {$endif}
   {$ifdef darwin}
+  { The bundle allows mixed localizations so Finder resources follow the
+    peer system language, independently of our English application strings. }
   DisplayName:=NSFileManager.defaultManager.displayNameAtPath(NSSTR(PChar(Path)));
   if Assigned(DisplayName) then Result:=string(DisplayName.UTF8String);
   {$endif}

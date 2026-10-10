@@ -1,4 +1,4 @@
-/* Native equivalent of the Windows no-activate, click-through session badge.
+/* Native equivalent of the Windows no-activate session badge with local control revocation.
  * Text and logical padding/opacity are supplied by the shared Pascal code. */
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -11,10 +11,15 @@
 - (BOOL)canBecomeKeyWindow { return NO; }
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
+typedef void (*LAIndicatorClick)(void *context);
+
 @interface LAIndicatorView : NSView
 @property(copy) NSString *text;
 @property(strong) NSDictionary *attributes;
 @property CGFloat paddingX,paddingY;
+@property LAIndicatorClick click;
+@property void *clickContext;
+@property BOOL clickEnabled;
 @end
 @implementation LAIndicatorView
 - (void)drawRect:(NSRect)dirty {
@@ -24,9 +29,19 @@
     [self.text drawInRect:NSInsetRect(self.bounds,self.paddingX,self.paddingY)
           withAttributes:self.attributes];
 }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event;return YES; }
+- (void)mouseUp:(NSEvent *)event {
+    if (self.clickEnabled && self.window.visible &&
+        NSPointInRect([self convertPoint:event.locationInWindow fromView:nil],self.bounds))
+        [self accessibilityPerformPress];
+}
+- (BOOL)accessibilityPerformPress {
+    if (!self.clickEnabled || !self.window.visible || !self.click) return NO;
+    self.click(self.clickContext);return YES;
+}
 - (BOOL)isAccessibilityElement { return YES; }
 - (NSString *)accessibilityLabel { return self.text; }
-- (NSString *)accessibilityRole { return NSAccessibilityStaticTextRole; }
+- (NSString *)accessibilityRole { return self.clickEnabled ? NSAccessibilityButtonRole : NSAccessibilityStaticTextRole; }
 @end
 @interface LAIndicator : NSObject
 @property(strong) LAIndicatorPanel *panel;
@@ -71,6 +86,13 @@ uint32_t la_indicator_window(void *handle) {
 int la_indicator_visible(void *handle) {
     return handle && ((__bridge LAIndicator *)handle).panel.visible;
 }
+void la_indicator_set_click(void *handle,LAIndicatorClick callback,void *context,int enabled) {
+    if (!handle || !NSThread.isMainThread) return;
+    LAIndicator *s=(__bridge LAIndicator *)handle;
+    s.view.click=callback;s.view.clickContext=context;
+    s.view.clickEnabled=enabled && callback;
+    s.panel.ignoresMouseEvents=!s.view.clickEnabled;
+}
 int la_indicator_show(void *handle,const char *text) {
     if(!handle || !NSThread.isMainThread)return -1;
     @autoreleasepool {
@@ -104,6 +126,7 @@ void la_indicator_close(void *handle) {
     if(!handle)return;
     @autoreleasepool {
         LAIndicator *s=(__bridge_transfer LAIndicator *)handle;
+        s.view.click=NULL;s.view.clickContext=NULL;s.view.clickEnabled=NO;
         [s.panel orderOut:nil];[s.panel close];
     }
 }
@@ -111,6 +134,7 @@ void la_indicator_close(void *handle) {
 #ifdef LETSASSIST_INDICATOR_TEST
 #include <assert.h>
 #include <stdio.h>
+static void test_click(void *context) { ++*(unsigned *)context; }
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -121,6 +145,7 @@ int main(void) {
         NSWindow *key=NSApp.keyWindow,*main=NSApp.mainWindow;
         uint32_t number=la_indicator_window(handle);assert(number>0 && number<INT32_MAX);
         assert(!la_indicator_visible(handle));
+        unsigned clicks=0;
         const char *texts[]={"LetsAssist session active","LetsAssist remote control active"};
         for(unsigned i=0;i<6;i++) {
             assert(la_indicator_show(handle,texts[i%2])==0);
@@ -134,6 +159,18 @@ int main(void) {
             assert((s.panel.collectionBehavior&NSWindowCollectionBehaviorFullScreenAuxiliary)!=0);
             la_indicator_hide(handle);assert(!la_indicator_visible(handle));
         }
+        la_indicator_show(handle,"LetsAssist remote control active. Click here to immediately stop remote support");
+        la_indicator_set_click(handle,test_click,&clicks,1);
+        assert(!s.panel.ignoresMouseEvents && [s.view acceptsFirstMouse:nil]);
+        assert([s.view accessibilityPerformPress] && clicks==1);
+        NSEvent *event=[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp
+          location:NSMakePoint(10,10) modifierFlags:0 timestamp:0
+          windowNumber:s.panel.windowNumber context:nil eventNumber:1 clickCount:1 pressure:0];
+        [s.view mouseUp:event];assert(clicks==2);
+        la_indicator_set_click(handle,test_click,&clicks,0);
+        assert(s.panel.ignoresMouseEvents && ![s.view accessibilityPerformPress] && clicks==2);
+        la_indicator_set_click(handle,test_click,&clicks,1);la_indicator_hide(handle);
+        assert(![s.view accessibilityPerformPress] && clicks==2);
         NSRect work[]={NSMakeRect(0,25,2560,1370),NSMakeRect(-1200,-300,1200,1880),
           NSMakeRect(1920,-1080,1920,1050)};
         for(unsigned i=0;i<sizeof(work)/sizeof(work[0]);i++) {
@@ -143,7 +180,7 @@ int main(void) {
             assert(fabs(NSMidX(work[i])-NSMidX(f))<=0.5);
         }
         la_indicator_close(handle);
-        puts("PASS native session indicator: show/hide, stable window ID, no focus, click-through, opacity, fullscreen spaces, portrait/negative-origin placement");
+        puts("PASS native session indicator: show/hide, stable window ID, no focus, local click/accessibility stop, passive click-through, opacity, fullscreen spaces, portrait/negative-origin placement");
     }
     return 0;
 }

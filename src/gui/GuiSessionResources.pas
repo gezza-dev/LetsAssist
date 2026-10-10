@@ -21,6 +21,7 @@ Type
     WallpaperItem: TMenuItem;
     SelectQuality: TQualitySelection;
   End;
+function ToggleSessionIndicatorControl(Session:TSessionController):Boolean;
 Procedure ApplySessionResourceAction(Action:TSessionLifecycleAction;
                                      Const T:TSessionTransition;Session:TSessionController;Receiver:
                                      Boolean;
@@ -29,6 +30,10 @@ Procedure ApplySessionResourceAction(Action:TSessionLifecycleAction;
 Implementation
 
 Uses SysUtils,LetsAssistLogPaths;
+function ToggleSessionIndicatorControl(Session:TSessionController):Boolean;
+begin
+  Result:=Assigned(Session) and Session.ToggleRemoteControlSuspension;
+end;
 Procedure ApplySessionResourceAction(Action:TSessionLifecycleAction;
                                      Const T:TSessionTransition;Session:TSessionController;Receiver:
                                      Boolean;

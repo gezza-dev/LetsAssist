@@ -215,7 +215,13 @@ begin
     TTreeView(AControl).Color := THEME_FIELD; TTreeView(AControl).Font.Color := THEME_TEXT;
   end
   else if AControl is TListView then
-  begin TListView(AControl).Color := THEME_FIELD; TListView(AControl).Font.Color := THEME_TEXT; end
+  begin
+    TListView(AControl).Color := THEME_FIELD; TListView(AControl).Font.Color := THEME_TEXT;
+    { Custom-draw canvases survive a live theme change. Reset their base
+      colours too, before the native table paints its background and cells. }
+    TListView(AControl).Canvas.Brush.Color := THEME_FIELD;
+    TListView(AControl).Canvas.Font.Assign(TListView(AControl).Font);
+  end
   else if AControl is TRadioButton then TRadioButton(AControl).Font.Color := THEME_TEXT
   else if AControl is TCheckBox then TCheckBox(AControl).Font.Color := THEME_TEXT
   else if AControl is TLabel then

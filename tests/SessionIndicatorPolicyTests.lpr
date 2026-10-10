@@ -21,6 +21,9 @@ begin
       Check(I.Visible=(Receiver and Ready),'Wrong live session visibility');
       if I.Visible then Check(I.Control=Control,'Wrong view/control state');
     end;
+    I.Update(True,True,False,True);
+    Check(I.Visible and I.ControlSuspended and not I.Control,'Suspended indicator state');
+    I.Update(True,True,True);Check(not I.ControlSuspended,'Resume retained suspension');
     I.Update(True,True,True);I.Update(True,False,False);
     Check(not I.Visible,'Disconnected indicator survived');
     I.Update(True,True,False);Check(I.Visible and not I.Control,'View-only reconnect');

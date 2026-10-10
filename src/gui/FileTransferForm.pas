@@ -2,7 +2,8 @@ unit FileTransferForm;
 {$mode objfpc}{$H+}
 interface
 uses Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, Dialogs,
-  fpjson, jsonparser, base64, FileTransferDisk, ImgList, Types, Buttons;
+  fpjson, jsonparser, base64, FileTransferDisk, ImgList, Types, Buttons
+  {$ifdef darwin}, MacGraphicControlHint{$endif};
 type
   TSendFilePacket = function(const Packet: UTF8String): Boolean of object;
   TFilePriority = procedure(Foreground:Boolean) of object;
@@ -29,6 +30,10 @@ type
     Progress: TProgressBar;
     PendingList: TListBox;
     PollTimer: TTimer;
+    procedure DrawFileItem(Sender:TCustomListView;Item:TListItem;
+      State:TCustomDrawState;var DefaultDraw:Boolean);
+    procedure DrawFileSubItem(Sender:TCustomListView;Item:TListItem;
+      SubItem:Integer;State:TCustomDrawState;var DefaultDraw:Boolean);
     procedure FocusChanged(Sender:TObject);
     procedure FormResize(Sender: TObject);
     procedure TreeDeletion(Sender:TObject; Item:TListItem);
@@ -58,6 +63,9 @@ type
     FLocalNext, FRemoteNext:Integer;
     FUpdatingPlaces:Boolean;
     FIconCache:TStringList;
+    {$ifdef darwin}
+    FActionHints:array[0..7]of TMacGraphicControlHint;
+    {$endif}
     FLocalLocations, FRemoteLocations:TStringList;
     FMutationJob:TDiskJob;
     FMutationReplyID, FRemoteMutationID, FRemoteMutationPath:string;
@@ -79,6 +87,7 @@ type
     FLastActivity, FStarted: QWord;
     FRemoteListTick: QWord;
     FSentPosition: Int64;
+    {$ifdef darwin}procedure RefreshActionHints;{$endif}
     procedure Queue(O: TJSONObject);
     procedure StartJob(Op: TDiskOperation; const Path: string = ''; const Data: string = '');
     procedure ResetTransfer(const AText: string);
@@ -99,7 +108,7 @@ type
     procedure SetStatus(const AText: string);
     procedure QueueSelection(Tree:TListView; const Direction:string);
   protected
-
+    {$ifdef darwin}procedure DoShow; override;{$endif}
     function ApproveIncoming(const AName: string; ASize: Int64; out APath: string): Boolean; virtual;
     function ConfirmDeletion(Count:Integer;const Path:string):Boolean;virtual;
   public
@@ -134,11 +143,52 @@ begin inherited Create(AOwner); FOutgoing:=TStringList.Create; FIncoming:=TStrin
   FTransfers:=TStringList.Create; FRefreshLocal:=TStringList.Create; FRefreshRemote:=TStringList.Create;
   FIconCache:=TStringList.Create;FLocalLocations:=TStringList.Create;FRemoteLocations:=TStringList.Create;
   LocalShowHidden.AccessibleName:=LocalHiddenLabel.Caption;RemoteShowHidden.AccessibleName:=RemoteHiddenLabel.Caption;
+  LocalTree.OnCustomDrawItem:=@DrawFileItem;RemoteTree.OnCustomDrawItem:=@DrawFileItem;
+  LocalTree.OnCustomDrawSubItem:=@DrawFileSubItem;RemoteTree.OnCustomDrawSubItem:=@DrawFileSubItem;
   FLocalNext:=-1;FRemoteNext:=-1;ApplyTheme(Self);FormResize(nil);
-  {$ifdef darwin}StyleMacSettingsButtons(Self);{$endif}
+  {$ifdef darwin}
+  StyleMacSettingsButtons(Self);
+  FActionHints[0]:=TMacGraphicControlHint.CreateBound(Self,LocalHomeButton);
+  FActionHints[1]:=TMacGraphicControlHint.CreateBound(Self,LocalUpButton);
+  FActionHints[2]:=TMacGraphicControlHint.CreateBound(Self,LocalNewFolder);
+  FActionHints[3]:=TMacGraphicControlHint.CreateBound(Self,LocalDelete);
+  FActionHints[4]:=TMacGraphicControlHint.CreateBound(Self,RemoteHomeButton);
+  FActionHints[5]:=TMacGraphicControlHint.CreateBound(Self,RemoteUpButton);
+  FActionHints[6]:=TMacGraphicControlHint.CreateBound(Self,RemoteNewFolder);
+  FActionHints[7]:=TMacGraphicControlHint.CreateBound(Self,RemoteDelete);
+  {$endif}
 end;
-destructor TFileTransferForm.Destroy;
+{$ifdef darwin}
+procedure TFileTransferForm.RefreshActionHints;
+var I:Integer;
 begin
+  for I:=Low(FActionHints) to High(FActionHints) do
+    if Assigned(FActionHints[I]) then FActionHints[I].Refresh;
+end;
+procedure TFileTransferForm.DoShow;
+begin
+  inherited DoShow;RefreshActionHints;
+end;
+{$endif}
+procedure TFileTransferForm.DrawFileItem(Sender:TCustomListView;Item:TListItem;
+  State:TCustomDrawState;var DefaultDraw:Boolean);
+begin
+  DefaultDraw:=True;
+  if cdsSelected in State then Sender.Canvas.Font.Color:=clWhite
+  else Sender.Canvas.Font.Color:=THEME_TEXT;
+  { Keep the native selection background in both themes. Cocoa also uses
+    this brush for the table background, so it must retain the base colour. }
+  Sender.Canvas.Brush.Color:=Sender.Color;
+end;
+procedure TFileTransferForm.DrawFileSubItem(Sender:TCustomListView;Item:TListItem;
+  SubItem:Integer;State:TCustomDrawState;var DefaultDraw:Boolean);
+begin DrawFileItem(Sender,Item,State,DefaultDraw);end;
+destructor TFileTransferForm.Destroy;
+{$ifdef darwin}var I:Integer;{$endif}
+begin
+  {$ifdef darwin}
+  for I:=Low(FActionHints) to High(FActionHints) do FreeAndNil(FActionHints[I]);
+  {$endif}
   FConnected:=False; FPriority:=nil; PollTimer.Enabled:=False; FSend:=nil; ResetTransfer('');
   if Assigned(FLocalJob) then FLocalJob.Release;
   if Assigned(FListJob) then FListJob.Release;
@@ -194,7 +244,7 @@ begin
   SetFileActionGlyph(LocalUpButton,'up');SetFileActionGlyph(RemoteUpButton,'up');
   SetFileActionGlyph(LocalNewFolder,'new');SetFileActionGlyph(RemoteNewFolder,'new');
   SetFileActionGlyph(LocalDelete,'delete');SetFileActionGlyph(RemoteDelete,'delete');
-  {$ifdef darwin}StyleMacSettingsButtons(Self);{$endif}
+  {$ifdef darwin}StyleMacSettingsButtons(Self);RefreshActionHints;{$endif}
 end;
 procedure TFileTransferForm.OpenBrowser;
 var R:TRect;

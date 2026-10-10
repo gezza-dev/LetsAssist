@@ -6,6 +6,6 @@
   </ProjectOptions>
   <CompilerOptions><Version Value="11"/><Target><Filename Value="../artifacts/macos-arm64/bin/MacFileTransferTests"/></Target>
     <SearchPaths><OtherUnitFiles Value="../src/gui;../src/gui/macos;../src/platform/macos;../src/platform/netbird;../src/platform/windows;../src/input;../src/video;../src/capture;../src/common;../src/session;../src/security;../src/protocol;../src/transport/msquic"/><UnitOutputDirectory Value="../artifacts/macos-arm64/units/file-transfer"/></SearchPaths>
-    <Other><CustomOptions Value="-WM10.15 -dLETSASSIST_TEST_ACCESS"/></Other>
+    <Other><CustomOptions Value="-WM12.3 -dLETSASSIST_TEST_ACCESS -k-sectcreate -k__TEXT -k__info_plist -k$(ProjPath)fixtures/macos-system-localization.plist"/></Other>
   </CompilerOptions>
 </CONFIG>

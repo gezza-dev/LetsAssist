@@ -24,7 +24,15 @@ type
   TWindow=function(Handle:Pointer):Cardinal;cdecl;
   TVisible=function(Handle:Pointer):LongInt;cdecl;
   TShow=function(Handle:Pointer;Text:PChar):LongInt;cdecl;
+  TClick=procedure(Context:Pointer);cdecl;
+  TSetClick=procedure(Handle:Pointer;Callback:TClick;Context:Pointer;Enabled:LongInt);cdecl;
   TAction=procedure(Handle:Pointer);cdecl;
+procedure IndicatorClicked(Context:Pointer);cdecl;
+begin
+  { AppKit delivers this synchronously on the owner/UI thread. The native
+    callback is cleared before closing the panel; no queued Pascal pointer. }
+  TMacSessionIndicator(Context).RequestControlToggle;
+end;
 constructor TMacSessionIndicator.Create(Native:TMacCaptureAccess);
 begin
   inherited Create;FNative:=Native;
@@ -34,6 +42,7 @@ begin
 end;
 destructor TMacSessionIndicator.Destroy;
 begin
+  if FHandle<>nil then TSetClick(FNative.Symbol('la_indicator_set_click'))(FHandle,nil,nil,0);
   if FHandle<>nil then TAction(FNative.Symbol('la_indicator_close'))(FHandle);
   inherited Destroy;
 end;
@@ -50,10 +59,16 @@ begin Result:=TVisible(FNative.Symbol('la_indicator_visible'))(FHandle)<>0;end;
 procedure TMacSessionIndicator.Show(ControlActive:Boolean);
 var Caption:UTF8String;
 begin
-  if ControlActive then Caption:=StrRemoteControlActive else Caption:=StrSessionActive;
+  TSetClick(FNative.Symbol('la_indicator_set_click'))(FHandle,@IndicatorClicked,Self,Ord(ControlActive or ControlSuspended));
+  if ControlActive then Caption:=StrRemoteControlActive
+  else if ControlSuspended then Caption:=StrRemoteControlSuspended
+  else Caption:=StrSessionActive;
   if TShow(FNative.Symbol('la_indicator_show'))(FHandle,PChar(Caption))<>0 then
     raise Exception.Create('Session indicator layout is invalid');
 end;
 procedure TMacSessionIndicator.Hide;
-begin TAction(FNative.Symbol('la_indicator_hide'))(FHandle);end;
+begin
+  TSetClick(FNative.Symbol('la_indicator_set_click'))(FHandle,nil,nil,0);
+  TAction(FNative.Symbol('la_indicator_hide'))(FHandle);
+end;
 end.

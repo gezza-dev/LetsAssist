@@ -38,7 +38,7 @@ for destination in (out/'Frameworks',contents/'Frameworks'):
     for source in list((out/'video-runtime').glob('*.dylib')) + list((out/'network-runtime').glob('*.dylib')) + list((out/'http-runtime').glob('*.dylib')) + list((out/'settings-runtime').glob('*.dylib')) + list((out/'capture-runtime').glob('*.dylib')):
         shutil.copy2(source,destination/source.name)
 version=re.search(r"LETSASSIST_VERSION = '([^']+)'",(root/'src/common/LetsAssistVersion.pas').read_text()).group(1)
-info={'CFBundleExecutable':'LetsAssist','CFBundleIdentifier':'org.letsassist.LetsAssist.development',
+info={'CFBundleAllowMixedLocalizations':True,'CFBundleExecutable':'LetsAssist','CFBundleIdentifier':'org.letsassist.LetsAssist.development',
       'CFBundleName':'LetsAssist','CFBundlePackageType':'APPL','CFBundleVersion':version,
       'CFBundleSupportedPlatforms':['MacOSX'],
       'CFBundleShortVersionString':version,'LSMinimumSystemVersion':'12.3','NSHighResolutionCapable':True, 'NSLocalNetworkUsageDescription':'Find and connect to LetsAssist computers by ID on your local network.'}

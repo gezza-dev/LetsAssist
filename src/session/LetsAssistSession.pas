@@ -82,6 +82,7 @@ type
     FClientLogin: TOpaqueClientLogin;
     FConsentRequestReceived: Boolean;
     FControlGranted: Boolean;
+    FRemoteControlSuspended: Boolean;
     FControlRequestReceived: Boolean;
     FControlRequestSent: Boolean;
     FCrypto: TOpaqueCryptoLibrary;
@@ -165,6 +166,8 @@ type
     procedure GrantControl;
     procedure DenyControl(const AReason: UTF8String);
     procedure RevokeControl(const AReason: UTF8String);
+    function ToggleRemoteControlSuspension: Boolean;
+    function IsRemoteControlSuspended: Boolean;
     procedure SendRemoteInput(const AEvent: TRemoteInputEvent);
     function CanExchangeClipboard:Boolean;
     procedure SendClipboardText(const AText: UTF8String);
@@ -414,6 +417,7 @@ begin
   FPeerVideoReceiveReady := False;
   FPeerName := '';
   FConsentRequestReceived := False;
+  FRemoteControlSuspended := False;
   FControlGranted := False;
   FControlRequestReceived := False;
   FControlRequestSent := False;
@@ -895,7 +899,7 @@ end;
 function TSessionController.CanGrantControl: Boolean;
 begin
   Result := (FRole = arReceiver) and (FState = ssReady) and
-    FControlRequestReceived and not FControlGranted and
+    FControlRequestReceived and not FControlGranted and not FRemoteControlSuspended and
     ((FLocalCapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE) <> 0) and
     ((FPeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND) <> 0);
 end;
@@ -948,11 +952,36 @@ begin
   FTransport.Send(EncodeControlPermissionMessage(mtControlDenied, AReason));
 end;
 
+function TSessionController.IsRemoteControlSuspended: Boolean;
+begin
+  Result := (FRole=arReceiver) and (FState=ssReady) and FControlGranted and
+    FRemoteControlSuspended;
+end;
+
+function TSessionController.ToggleRemoteControlSuspension: Boolean;
+begin
+  Result:=False;
+  { Only the assisted user's local action may reopen the input gate. Keep the
+    authenticated grant and wire protocol unchanged, so existing assistants
+    can resume without reconnecting or receiving an unsolicited grant. }
+  if IsRemoteControlSuspended then begin
+    if not Assigned(FInputInjector) then Exit;
+    FInputInjector.SetEnabled(True);
+    FRemoteControlSuspended:=False;
+    Result:=True;
+  end else if CanReceiveRemoteInput then begin
+    FRemoteControlSuspended:=True;
+    DisableInputInjector; { Also releases held keys and mouse buttons. }
+    Result:=True;
+  end;
+end;
+
 procedure TSessionController.RevokeControl(const AReason: UTF8String);
 begin
   if (FState <> ssReady) or not FControlGranted then
     raise Exception.Create('Remote control is not enabled');
   FControlGranted := False;
+  FRemoteControlSuspended := False;
   FControlRequestReceived := False;
   FControlRequestSent := False;
   DisableInputInjector;
@@ -1169,6 +1198,7 @@ end;
 function TSessionController.CanReceiveRemoteInput: Boolean;
 begin
   Result := (FRole = arReceiver) and (FState = ssReady) and FControlGranted and
+    not FRemoteControlSuspended and
     ((FLocalCapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE) <> 0) and
     ((FPeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND) <> 0);
 end;
@@ -1517,7 +1547,10 @@ begin
       end;
     mtRemoteInputEvent:
       begin
-        if not CanReceiveRemoteInput or not Assigned(FInputInjector) then
+        { Suspended input is still decoded and sequence-checked. It must not
+          reach the injector, and its sequence must not be replayed on resume. }
+        if (not CanReceiveRemoteInput and not IsRemoteControlSuspended) or
+          not Assigned(FInputInjector) then
           raise EProtocolError.Create(
             'Remote input received without active permission');
         if Length(AFrame.Payload) <> INPUT_WIRE_MESSAGE_SIZE then
@@ -1527,7 +1560,7 @@ begin
           try
             InputEvent := DecodeRemoteInputEvent(AuthPayload);
             FInputSequenceValidator.Accept(InputEvent);
-            FInputInjector.Inject(InputEvent);
+            if not IsRemoteControlSuspended then FInputInjector.Inject(InputEvent);
           finally
             AuthPayload := nil;
           end;

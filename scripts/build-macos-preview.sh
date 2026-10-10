@@ -40,7 +40,10 @@ for source,name in [(Path(os.environ['LETSASSIST_MACOS_ARTIFACTS'])/'bin/libLets
 for source in list((Path(os.environ['LETSASSIST_MACOS_ARTIFACTS'])/'video-runtime').glob('*.dylib')) + list((Path(os.environ['LETSASSIST_MACOS_ARTIFACTS'])/'network-runtime').glob('*.dylib')) + list((Path(os.environ['LETSASSIST_MACOS_ARTIFACTS'])/'http-runtime').glob('*.dylib')) + list((Path(os.environ['LETSASSIST_MACOS_ARTIFACTS'])/'settings-runtime').glob('*.dylib')) + list((Path(os.environ['LETSASSIST_MACOS_ARTIFACTS'])/'capture-runtime').glob('*.dylib')) + [Path(os.environ['LETSASSIST_MACOS_ARTIFACTS'])/'vault-runtime/libletsassist_user_vault.dylib']:
     shutil.copy2(source,frameworks/source.name)
 version=re.search(r"LETSASSIST_VERSION = '([^']+)'",(root/'src/common/LetsAssistVersion.pas').read_text()).group(1)
-info={'CFBundleDevelopmentRegion':'en','CFBundleExecutable':'LetsAssist',
+# Keep application strings in English, but let Foundation/Finder resources use
+# the peer's preferred system language (for example localized Home folders).
+info={'CFBundleDevelopmentRegion':'en','CFBundleAllowMixedLocalizations':True,
+      'CFBundleExecutable':'LetsAssist',
       'CFBundleIdentifier':bundle_id,'CFBundleName':'LetsAssist',
       'CFBundlePackageType':'APPL','CFBundleVersion':version,
       'CFBundleSupportedPlatforms':['MacOSX'],

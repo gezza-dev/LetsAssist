@@ -50,7 +50,8 @@ resourcestring
   StrFullDiskDescription = 'Allow file transfers to access protected folders.';
   StrDiagnosticPreferencesFailed = 'Unable to save diagnostic preferences: ';
   StrSessionActive = 'LetsAssist session active';
-  StrRemoteControlActive = 'LetsAssist remote control active';
+  StrRemoteControlActive = 'Remote support in progress. Click here to suspend it immediately';
+  StrRemoteControlSuspended = 'Remote support suspended. Click here to reactivate it';
   StrWallpaperFailed = 'The remote computer could not change the desktop wallpaper.';
   StrScreenResolutionFailed = 'The remote computer could not change the screen resolution.';
   StrRetinaDisplayMode = 'Retina';

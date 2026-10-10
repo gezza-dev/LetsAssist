@@ -9,6 +9,7 @@ uses
   LetsAssistCrypto,
   LetsAssistCursorProtocol,
   LetsAssistHeartbeat,
+  LetsAssistInputProtocol,
   LetsAssistRemoteInputIntf,
   LetsAssistLog,
   LetsAssistProtocol,
@@ -1407,6 +1408,39 @@ begin
       not ServerSession.CanReceiveRemoteInput,
       'Control denial enabled remote input');
 
+    Check(not ServerSession.ToggleRemoteControlSuspension,
+      'Banner enabled input without an authenticated grant');
+    ClientSession.RequestControl;ServerSession.GrantControl;
+    Check(not ClientSession.ToggleRemoteControlSuspension,
+      'Assistant can toggle the assisted user input gate');
+    Check(ServerSession.ToggleRemoteControlSuspension and ServerSession.IsRemoteControlSuspended,
+      'Local banner did not suspend remote input');
+    Check((ServerSession.State=ssReady) and (ClientSession.State=ssReady) and
+      ServerSession.CanSendVideo,'Suspension closed the authenticated video session');
+    Check(ClientSession.CanSendRemoteInput and not ServerSession.CanReceiveRemoteInput and
+      not InputInjector.Enabled,'Suspension did not disable the receiver injector');
+    ServerSession.SendVideo(VideoData);
+    Check(ServerVideo.SentBytes=8,'Suspension blocked video delivery');
+    ClientSession.SendRemoteInput(InputEvent);
+    Check((InputInjector.InjectedCount=1) and (ServerSession.State=ssReady),
+      'Suspended input was injected or closed the view-only session');
+    Check(not ServerSession.CanGrantControl and not ClientSession.CanRequestControl,
+      'Suspension allows an automatic grant/request to reopen the input gate');
+    Check(ServerSession.ToggleRemoteControlSuspension and not ServerSession.IsRemoteControlSuspended,
+      'Second banner click did not resume remote control');
+    Check(ServerSession.CanReceiveRemoteInput and InputInjector.Enabled,
+      'Resume left the receiver injector disabled');
+    ClientSession.SendRemoteInput(InputEvent);
+    Check((InputInjector.InjectedCount=2) and (InputInjector.LastEvent.Sequence=2),
+      'Resume lost sequence continuity or failed to deliver fresh input');
+    Check(ServerSession.ToggleRemoteControlSuspension,'Second suspension failed');
+    ClientSession.SendRemoteInput(InputEvent);
+    Check(InputInjector.InjectedCount=2,'Second suspension injected input');
+    Check(ServerSession.ToggleRemoteControlSuspension,'Second resume failed');
+    ClientSession.SendRemoteInput(InputEvent);
+    Check((InputInjector.InjectedCount=3) and (InputInjector.LastEvent.Sequence=4),
+      'Repeated suspend/resume failed');
+    Check(ServerSession.ToggleRemoteControlSuspension,'Final suspension failed');
     ClientSession.Ping(84);
     Check(ClientObserver.LastMessage = mtPong, 'PONG was not observed');
     Check(ClientObserver.LastMessageDetail = '84',
@@ -1451,6 +1485,15 @@ begin
       'mock authenticated session closed');
     Check(ServerSession.AuthenticationFailureCount = 0,
       'Completed authentication was counted as a failed attempt');
+    ClientSession.TransportStateChanged(tsIdle,'mock assistant closed');
+    ConnectPair(ServerSession,ClientSession,ServerTransport,ClientTransport,
+      TEMPORARY_PASSWORD,TEMPORARY_PASSWORD);
+    ServerSession.GrantConsent;ClientSession.RequestControl;
+    Check(ServerSession.CanGrantControl,'Local stop survived a new authenticated session');
+    ServerSession.GrantControl;
+    Check(ClientSession.CanSendRemoteInput and InputInjector.Enabled,
+      'New session cannot enable remote control');
+    WriteLn('PASS local banner toggle: suspended input drained and sequence-checked, local-only resume, repeated cycles, video/heartbeat active and new session reset.');
   finally
     ClientSession.Free;
     ServerSession.Free;

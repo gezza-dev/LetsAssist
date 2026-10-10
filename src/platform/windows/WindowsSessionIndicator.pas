@@ -205,6 +205,13 @@ begin
   if Assigned(Indicator) then
     case AMessage of
       WM_ERASEBKGND: Exit(1);
+      WM_MOUSEACTIVATE: Exit(MA_NOACTIVATE);
+      WM_LBUTTONUP:
+        begin
+          if Indicator.FVisible and (Indicator.FControlActive or Indicator.ControlSuspended) then
+            Indicator.RequestControlToggle;
+          Exit(0);
+        end;
       WM_GETFONT: Exit(LRESULT(Indicator.FFont));
       WM_SETTINGCHANGE, WINDOWS_WM_DPICHANGED:
         begin
@@ -322,17 +329,23 @@ var
   DC: HDC;
   NewFont, OldFont: HGDIOBJ;
   NeedsRedraw: Boolean;
+  Caption:UnicodeString;
 begin
   if FHandle = 0 then Exit;
   Dpi := NativeGetDpiForWindow(FHandle);
   if Dpi = 0 then Dpi := 96;
   ScreenWidth := GetSystemMetrics(SM_CXSCREEN);
-  if FControlActive <> AControlActive then
+  if AControlActive then Caption:=UnicodeString(StrRemoteControlActive)
+  else if ControlSuspended then Caption:=UnicodeString(StrRemoteControlSuspended)
+  else Caption:=UnicodeString(StrSessionActive);
+  if (FControlActive <> AControlActive) or (FText<>Caption) then
   begin
-    if AControlActive then FText := UnicodeString(StrRemoteControlActive)
-    else FText := UnicodeString(StrSessionActive);
+    FText:=Caption;
     SetWindowTextW(FHandle, PWideChar(FText));
     FControlActive := AControlActive;
+    if AControlActive or ControlSuspended then
+      SetWindowLongPtr(FHandle,GWL_EXSTYLE,GetWindowLongPtr(FHandle,GWL_EXSTYLE) and not WS_EX_TRANSPARENT)
+    else SetWindowLongPtr(FHandle,GWL_EXSTYLE,GetWindowLongPtr(FHandle,GWL_EXSTYLE) or WS_EX_TRANSPARENT);
     FLayoutDirty := True;
   end;
   if FFontDirty or (FDpi <> Dpi) then

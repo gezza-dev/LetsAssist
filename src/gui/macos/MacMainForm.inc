@@ -310,6 +310,7 @@ type
     procedure SuspendPublicReceiver;
     procedure ResumeListening;
     procedure UpdateSessionIndicator;
+    procedure ToggleControlFromBanner(Sender:TObject);
     procedure StartScreenSender;
     procedure ApplyCaptureDisplay(const Display:TCaptureDisplayInfo);
     function CaptureIsActive:Boolean;
@@ -607,6 +608,7 @@ begin
 
     FCaptureNative:=TMacCaptureAccess.Create(LibraryDirectory+'libletsassist_capture.dylib');
     FSessionIndicator:=TMacSessionIndicator.Create(FCaptureNative);
+    FSessionIndicator.OnControlToggleRequested:=@ToggleControlFromBanner;
     FMonitorSelection:=TCaptureMonitorSelection.Create(ComboMonitor,@FCaptureNative.CaptureDisplays,
       @ApplyCaptureDisplay,@CaptureIsActive,@FLogger.Log,LetsAssistDataDirectory+'display-v1.txt');
     FMonitorSelection.PopulateMonitorList;FMonitorSelection.SelectRememberedDisplay;
@@ -1208,12 +1210,21 @@ begin
   FReceiverDisplay:=Display.NativeId;
   FLocalCursorInitialized:=False;
 end;
+procedure TLetsAssistMainForm.ToggleControlFromBanner(Sender:TObject);
+begin
+  try
+    if ToggleSessionIndicatorControl(FSession) then
+      FLogger.Log(llInfo,'Local user toggled remote control; suspended='+BoolToStr(FSession.IsRemoteControlSuspended,True)+'; video session remains active');
+  except on E:Exception do FLogger.Log(llError,'Cannot toggle remote control: '+E.Message);end;
+  UpdateSessionIndicator;UpdateSessionControls;
+end;
 procedure TLetsAssistMainForm.UpdateSessionIndicator;
 begin
   if Assigned(FSessionIndicator) then FSessionIndicator.Update(not FAssistant,
     not FClosingRequested and Assigned(FSession) and (FSession.State=ssReady) and
       not (Assigned(FLogArchive) and FLogArchive.Closing),
-    Assigned(FSession) and FSession.CanReceiveRemoteInput);
+    Assigned(FSession) and FSession.CanReceiveRemoteInput,
+    Assigned(FSession) and FSession.IsRemoteControlSuspended);
 end;
 procedure TLetsAssistMainForm.StartScreenSender;
 var Capture:IScreenCapture;Encoder:IVideoEncoder;Codec:TVideoCodec;

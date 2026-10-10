@@ -4,7 +4,7 @@ unit FileTransferChecks;
 interface
 procedure RunFileTransferChecks;
 implementation
-uses Classes, SysUtils, Forms, Graphics, FileTransferForm, FileTransferDisk, FileTransferPaths,
+uses Classes, SysUtils, Forms, Graphics, Buttons, IntfGraphics, FPImage, FileTransferIcons, FileTransferForm, FileTransferDisk, FileTransferPaths,
   {$ifdef darwin}CocoaAll, CocoaWSForms, BaseUnix,{$endif} LetsAssistTheme, LazFileUtils, fpjson, jsonparser, sha1, ComCtrls, Controls;
 type
   TTestFileForm=class(TFileTransferForm)
@@ -98,6 +98,53 @@ begin
   until GetTickCount64>Stop;
   raise Exception.Create('Folder action timeout: '+A.StatusLabel.Caption);
 end;
+procedure CheckFileActionColors;
+const Kinds:array[0..3]of string=('home','up','new','delete');
+var Button:TSpeedButton;Pixels:TLazIntfImage;Color:TFPColor;I,X,Y,PPI,Ink,Soft:Integer;
+begin
+  Button:=TSpeedButton.Create(nil);
+  try
+    for PPI in [96,192] do for I:=0 to High(Kinds) do begin
+      Button.Font.PixelsPerInch:=PPI;SetFileActionGlyph(Button,Kinds[I]);
+      Pixels:=Button.Glyph.CreateIntfImage;
+      try
+        Ink:=0;Soft:=0;
+        Check(Pixels.Colors[0,0].Alpha=0,'Action icon lost its transparent background');
+        for Y:=0 to Pixels.Height-1 do for X:=0 to Pixels.Width-1 do begin
+          Color:=Pixels.Colors[X,Y];
+          if Color.Alpha=0 then Continue;
+          Inc(Ink);if Color.Alpha<65535 then Inc(Soft);
+          Check((Color.Blue>Color.Green) and (Color.Green>Color.Red),
+            'Magenta or wrong color in action icon '+Kinds[I]);
+        end;
+        Check((Ink>10) and (Soft>0),'Action stroke or alpha antialiasing missing');
+      finally Pixels.Free;end;
+    end;
+    WriteLn('PASS toolbar icons: RGBA strokes, transparent background and no magenta fringe at 96/192 DPI.');
+  finally Button.Free;end;
+end;
+{$ifdef darwin}
+procedure CheckMacHomeNames(A,B:TTestFileForm);
+const Names:array[0..5]of string=('Documents','Downloads','Music','Movies','Pictures','Public');
+var I,J:Integer;Path,Expected:string;Tree:TListView;Node:TListItem;
+begin
+  Check(Assigned(NSBundle.mainBundle.objectForInfoDictionaryKey(NSSTR('CFBundleAllowMixedLocalizations'))),
+    'File browser test must declare system framework localization like the app');
+  for I:=0 to High(Names) do begin
+    Path:=IncludeTrailingPathDelimiter(GetUserDir)+Names[I];
+    if not DirectoryExistsUTF8(Path) then Continue;
+    Expected:=string(NSFileManager.defaultManager.displayNameAtPath(NSSTR(PChar(Path))).UTF8String);
+    for J:=0 to 1 do begin
+      if J=0 then Tree:=A.LocalTree else Tree:=A.RemoteTree;
+      Node:=Tree.FindCaption(0,Expected,False,True,False);
+      Check(Assigned(Node),'Finder name missing from local/remote Home: '+Expected);
+      Check((TFileNode(Node.Data).RealName=Names[I]) and (TFileNode(Node.Data).Path=Path),
+        'Localized name changed the native filesystem path');
+    end;
+  end;
+  WriteLn('PASS Finder system names on both peers with unchanged native paths.');
+end;
+{$endif}
 procedure RunFileTransferChecks;
 var A,B:TTestFileForm; Base,Source,Dest,UnicodeFile:string; S:TFileStream;
   TargetDir,OtherDir,VisibilityDir,NativeFolder,FixtureText:string;
@@ -105,6 +152,7 @@ var A,B:TTestFileForm; Base,Source,Dest,UnicodeFile:string; S:TFileStream;
   J:TDiskJob; F:TTransferFile; Deadline:QWord; SourceHash:string; D:TFileNode;
   Node:TListItem;Place:TFileNode; O:TJSONObject; OldPPI:Integer; Search:TSearchRec;
 begin
+  CheckFileActionColors;
   CreateGUID(G);
   {$ifdef windows}Base:=IncludeTrailingPathDelimiter(GetEnvironmentVariable('LOCALAPPDATA'));
   {$else}Base:='/private/tmp/';{$endif}
@@ -171,6 +219,7 @@ begin
     Check(A.LocalTree.FindCaption(0,ExcludeTrailingPathDelimiter(GetUserDir),False,True,False)=nil,'Home itself must not appear in its contents');
     Check(A.SelectedDirectory(A.LocalTree)=ExcludeTrailingPathDelimiter(GetUserDir),'Local default not Home');
     Check(A.SelectedDirectory(A.RemoteTree)=ExcludeTrailingPathDelimiter(GetUserDir),'Remote default not peer Home');
+    {$ifdef darwin}CheckMacHomeNames(A,B);{$endif}
     Check(A.FindComponent('SaveDialog')=nil,'Save dialog still exists');
     Check((A.LocalTree.Columns.Count=2) and (A.RemoteTree.Columns.Count=2),'Missing file columns');
     Check((A.LocalPlaces.Items.Count>1) and (A.RemotePlaces.Items.Count>1),'Peer location dropdowns are empty');

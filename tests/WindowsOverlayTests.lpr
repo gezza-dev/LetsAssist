@@ -2,10 +2,14 @@ program WindowsOverlayTests;
 
 {$mode objfpc}{$H+}
 
-uses SysUtils, Types, Windows, LetsAssistCaptureIntf, LetsAssistLog,
+uses SysUtils, Types, Windows, LetsAssistStrings, LetsAssistCaptureIntf, LetsAssistLog,
   LetsAssistCursorProtocol, WindowsSessionIndicator, WindowsRemoteCursorOverlay;
 
 type
+  TStopProbe=class
+    Count:Integer;
+    procedure Stop(Sender:TObject);
+  end;
   TDiagnosticLogger = class(TObject, ILogger)
   public
     PowerEvents: Integer;
@@ -16,6 +20,9 @@ type
     Positions, Paints, Captions: Integer;
   end;
   PObservation = ^TObservation;
+
+procedure TStopProbe.Stop(Sender:TObject);
+begin Inc(Count);end;
 
 procedure TDiagnosticLogger.Log(ALevel: TLogLevel; const AMessage: string);
 begin
@@ -73,7 +80,7 @@ procedure CheckLayoutAndPixels;
 const
   Dpis: array[0..5] of UINT = (96, 120, 144, 192, 240, 288);
   Captions: array[0..1] of UnicodeString =
-    ('LetsAssist session active', 'LetsAssist remote control active');
+    ('LetsAssist session active', StrRemoteControlActive);
 var
   DC: HDC;
   Font: HFONT;
@@ -149,6 +156,7 @@ end;
 
 procedure CheckNativeOverlays;
 var
+  StopProbe:TStopProbe;
   Indicator: TWindowsSessionIndicator;
   Cursor: TWindowsRemoteCursorOverlay;
   IndicatorObservation, CursorObservation: TObservation;
@@ -161,15 +169,21 @@ var
   I: Integer;
   Foreground: HWND;
 begin
+  StopProbe:=TStopProbe.Create;
   Foreground := GetForegroundWindow;
   Indicator := TWindowsSessionIndicator.Create;
   Cursor := TWindowsRemoteCursorOverlay.Create;
   try
+    Indicator.OnControlToggleRequested:=@StopProbe.Stop;
     Observe(Indicator.Handle, IndicatorObservation);
     Observe(Cursor.Handle, CursorObservation);
     try
       Indicator.Show(True);
       Check(IsWindowVisible(Indicator.Handle), 'Indicator did not show');
+      Check((GetWindowLongPtr(Indicator.Handle,GWL_EXSTYLE) and WS_EX_TRANSPARENT)=0,
+        'Active banner remains click-through');
+      SendMessage(Indicator.Handle,WM_LBUTTONUP,0,0);
+      Check(StopProbe.Count=1,'Banner click did not request revocation');
       Check(GetForegroundWindow = Foreground, 'Indicator stole focus');
       GetWindowRect(Indicator.Handle, Bounds);
       Check(Bounds.Left = (GetSystemMetrics(SM_CXSCREEN) -
@@ -177,7 +191,7 @@ begin
       DC := GetDC(Indicator.Handle);
       OldFont := SelectObject(DC, HGDIOBJ(SendMessage(Indicator.Handle, WM_GETFONT, 0, 0)));
       try
-        Caption := 'LetsAssist remote control active';
+        Caption := StrRemoteControlActive;
         GetTextExtentPoint32W(DC, PWideChar(Caption), Length(Caption), TextSize);
         GetClientRect(Indicator.Handle, ClientBounds);
         Check((TextSize.cx < ClientBounds.Right) and
@@ -208,7 +222,21 @@ begin
       Check((CursorObservation.Positions = 0) and (CursorObservation.Paints = 0),
         'Unchanged cursor triggers native updates');
       WriteLn('100 paired unchanged updates: no positioning, painting or caption messages: OK');
-      Indicator.Show(False);
+      Indicator.Update(True,True,False,True);
+      SetLength(Caption,512);
+      SetLength(Caption,GetWindowTextW(Indicator.Handle,PWideChar(Caption),Length(Caption)));
+      Check(Caption=UnicodeString(StrRemoteControlSuspended),
+        'Suspended banner caption incorrect');
+      SendMessage(Indicator.Handle,WM_LBUTTONUP,0,0);
+      Check(StopProbe.Count=2,'Suspended banner cannot resume');
+      Check((GetWindowLongPtr(Indicator.Handle,GWL_EXSTYLE) and WS_EX_TRANSPARENT)=0,
+        'Suspended banner is click-through');
+      ResetObservation(IndicatorObservation);
+      Indicator.Update(True,True,False);
+      SendMessage(Indicator.Handle,WM_LBUTTONUP,0,0);
+      Check(StopProbe.Count=2,'View-only banner still requests control');
+      Check((GetWindowLongPtr(Indicator.Handle,GWL_EXSTYLE) and WS_EX_TRANSPARENT)<>0,
+        'Passive banner is not click-through');
       Check((IndicatorObservation.Captions = 1) and
         (IndicatorObservation.Paints > 0), 'Caption transition did not repaint');
       ResetObservation(IndicatorObservation);
@@ -282,7 +310,7 @@ begin
     end;
   finally
     Cursor.Free;
-    Indicator.Free;
+    Indicator.Free;StopProbe.Free;
   end;
 end;
 

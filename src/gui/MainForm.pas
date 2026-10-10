@@ -645,6 +645,7 @@ type
     procedure SendLocalCursorState;
     procedure UpdateRemoteControlCursorOverlay;
     procedure UpdateSessionIndicator;
+    procedure ToggleControlFromBanner(Sender:TObject);
     procedure StartVideoReceive;
     function SenderVideoParts:TVideoSenderParts;
     procedure StartVideoSend;
@@ -906,6 +907,7 @@ begin
   FAutomaticListening := True;
   FNextAutomaticListenTick := 0;
   FSessionIndicator := TWindowsSessionIndicator.Create(Self);
+  FSessionIndicator.OnControlToggleRequested:=@ToggleControlFromBanner;
   FRemoteSessionForm := TRemoteSessionForm.Create(Self);
   FRemoteSessionForm.OnDisconnectRequested := @RemoteSessionDisconnectRequested;
   FRemoteSessionForm.OnInputCaptureLost := @RemoteSessionInputCaptureLost;
@@ -3752,6 +3754,14 @@ begin
     FRemoteCursorOverlay.Hide;
 end;
 
+procedure TLetsAssistMainForm.ToggleControlFromBanner(Sender:TObject);
+begin
+  try
+    if ToggleSessionIndicatorControl(FSession) then
+      Log(llInfo,'Local user toggled remote control; suspended='+BoolToStr(FSession.IsRemoteControlSuspended,True)+'; video session remains active');
+  except on E:Exception do Log(llError,'Cannot toggle remote control: '+E.Message);end;
+  UpdateButtons;
+end;
 procedure TLetsAssistMainForm.UpdateSessionIndicator;
 begin
   if not Assigned(FSessionIndicator) then
@@ -3761,7 +3771,8 @@ begin
     able to outlive the session because a copy of the state got stuck. }
   FSessionIndicator.Update(FSessionRole=urReceiver,
     Assigned(FSession) and (FSession.State=ssReady),
-    Assigned(FSession) and FSession.CanReceiveRemoteInput);
+    Assigned(FSession) and FSession.CanReceiveRemoteInput,
+    Assigned(FSession) and FSession.IsRemoteControlSuspended);
 end;
 
 { Anything that escapes an event handler ends here. Written straight to the
