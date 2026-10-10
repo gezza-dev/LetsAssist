@@ -3,9 +3,10 @@ unit WindowsFieldStyle;
 interface
 uses Controls;
 procedure StyleWindowsField(Control: TWinControl);
+procedure StyleWindowsMemoScrollBars(Memo: TWinControl);
 implementation
 uses Classes, Forms, ExtCtrls, StdCtrls, Graphics, Types, Math, Windows,
-  CommCtrl, LMessages, LetsAssistTheme, WindowsButtonStyle;
+  CommCtrl, LMessages, LetsAssistTheme, WindowsButtonStyle, GuiPageScrollBar;
 type
   { Decorate the existing field panel or native control. No added editor,
     window region or hit target: input and scrollbars remain native. }
@@ -16,10 +17,12 @@ type
     FHandle: HWND;
     FFocused: Boolean;
     FPPI: Integer;
+    FScrollBars: Boolean;
     procedure WindowProc(var Msg: TLMessage);
     procedure BindHandle;
     procedure Idle(Sender: TObject; var Done: Boolean);
     procedure Draw(DC: HDC; ClientOnly: Boolean = False);
+    procedure DrawScrollBars(DC: HDC);
   public
     constructor CreateBound(Target: TWinControl);
     destructor Destroy; override;
@@ -49,7 +52,69 @@ begin
       end;
     WM_PRINT: Border.Draw(HDC(WParam));
     WM_PRINTCLIENT: Border.Draw(HDC(WParam),True);
+    WM_VSCROLL, WM_HSCROLL, WM_MOUSEWHEEL, WM_NCMOUSEMOVE, WM_MOUSEMOVE,
+    WM_TIMER, WM_CAPTURECHANGED, WM_KEYUP, WM_SETTEXT, EM_REPLACESEL,
+    EM_LINESCROLL, EM_SCROLLCARET, WM_SIZE, WM_ENABLE:
+      if Border.FScrollBars then begin
+        DC:=GetWindowDC(Window);
+        try Border.DrawScrollBars(DC);finally ReleaseDC(Window,DC);end;
+      end;
   end;
+end;
+
+type TNativeScrollBarInfo=record
+  cbSize:DWORD;rcScrollBar:Windows.TRect;
+  dxyLineButton,xyThumbTop,xyThumbBottom,reserved:LongInt;
+  rgstate:array[0..5] of DWORD;
+end;
+function GetNativeScrollBarInfo(Wnd:HWND;ObjectID:LongInt;
+  var Info:TNativeScrollBarInfo):BOOL;stdcall;external 'user32.dll' name 'GetScrollBarInfo';
+
+procedure TFieldBorder.DrawScrollBars(DC:HDC);
+const StateInvisible=$8000;StateOffscreen=$10000;StatePressed=$8;
+var Info:TNativeScrollBarInfo;Bounds,R,Thumb,V,H:TRect;
+  Canvas:TCanvas;Horizontal:Boolean;Axis,C,D,N,Saved:Integer;HotPoint:TPoint;
+begin
+  if not FScrollBars or not FTarget.IsVisible or (DC=0) or
+    not GetWindowRect(FHandle,Bounds) then Exit;
+  Saved:=SaveDC(DC);Canvas:=TCanvas.Create;V:=Types.Rect(0,0,0,0);H:=V;
+  try
+    Canvas.Handle:=DC;HotPoint:=Mouse.CursorPos;
+    Dec(HotPoint.X,Bounds.Left);Dec(HotPoint.Y,Bounds.Top);
+    for Axis:=0 to 1 do begin
+      Horizontal:=Axis=0;
+      FillChar(Info,SizeOf(Info),0);Info.cbSize:=SizeOf(Info);
+      if not GetNativeScrollBarInfo(FHandle,-6+Axis,Info) or
+        ((Info.rgstate[0] and (StateInvisible or StateOffscreen))<>0) then Continue;
+      R:=Info.rcScrollBar;Types.OffsetRect(R,-Bounds.Left,-Bounds.Top);
+      if (R.Width<=0) or (R.Height<=0) then Continue;
+      if Horizontal then H:=R else V:=R;
+      Canvas.Brush.Color:=FTarget.Color;Canvas.FillRect(R);
+      Thumb:=R;
+      if Horizontal then begin
+        Thumb.Left:=R.Left+Info.xyThumbTop;Thumb.Right:=R.Left+Info.xyThumbBottom;
+      end else begin
+        Thumb.Top:=R.Top+Info.xyThumbTop;Thumb.Bottom:=R.Top+Info.xyThumbBottom;
+      end;
+      DrawPageScrollThumb(Canvas,Thumb,FTarget.Color,Horizontal,Types.PtInRect(Thumb,HotPoint),
+        (Info.rgstate[3] and StatePressed)<>0);
+      Canvas.Pen.Color:=FTarget.Font.Color;Canvas.Brush.Color:=FTarget.Font.Color;
+      N:=Info.dxyLineButton;
+      if Horizontal then begin
+        C:=R.Top+R.Height div 2;D:=Max(2,R.Height div 5);
+        Canvas.Polygon([Types.Point(R.Left+N div 2+1,C-D),Types.Point(R.Left+N div 2+1,C+D),Types.Point(R.Left+N div 2-D+1,C)]);
+        Canvas.Polygon([Types.Point(R.Right-N div 2-1,C-D),Types.Point(R.Right-N div 2-1,C+D),Types.Point(R.Right-N div 2+D-1,C)]);
+      end else begin
+        C:=R.Left+R.Width div 2;D:=Max(2,R.Width div 5);
+        Canvas.Polygon([Types.Point(C-D,R.Top+N div 2+1),Types.Point(C+D,R.Top+N div 2+1),Types.Point(C,R.Top+N div 2-D+1)]);
+        Canvas.Polygon([Types.Point(C-D,R.Bottom-N div 2-1),Types.Point(C+D,R.Bottom-N div 2-1),Types.Point(C,R.Bottom-N div 2+D-1)]);
+      end;
+    end;
+    if (V.Width>0) and (H.Height>0) then begin
+      Canvas.Brush.Color:=FTarget.Color;
+      Canvas.FillRect(Types.Rect(V.Left,H.Top,V.Right,H.Bottom));
+    end;
+  finally Canvas.Handle:=0;Canvas.Free;RestoreDC(DC,Saved);end;
 end;
 
 constructor TFieldBorder.CreateBound(Target: TWinControl);
@@ -127,8 +192,9 @@ begin
   Saved:=SaveDC(DC);Canvas:=TCanvas.Create;Surface:=Graphics.TBitmap.Create;
   try
     if ClientOnly then OffsetViewportOrgEx(DC,Bounds.Left-Origin.X,Bounds.Top-Origin.Y,nil);
+    DrawScrollBars(DC);
     Canvas.Handle:=DC;
-    { Erase the old square edge only; never repaint the editor or scrollbar. }
+    { Erase the old square edge only; never repaint the editor. }
     Canvas.Brush.Color:=FTarget.Color;
     Canvas.FillRect(0,0,W,Erase);Canvas.FillRect(0,H-Erase,W,H);
     Canvas.FillRect(0,Erase,Erase,H-Erase);Canvas.FillRect(W-Erase,Erase,W,H-Erase);
@@ -181,5 +247,16 @@ begin
   Border:=TFieldBorder(Target.FindComponent('LetsAssistFieldBorder'));
   if Border=nil then Border:=TFieldBorder.CreateBound(Target);
   Border.Refresh;
+end;
+
+procedure StyleWindowsMemoScrollBars(Memo:TWinControl);
+var Border:TFieldBorder;
+begin
+  if not (Memo is TMemo) then Exit;
+  StyleWindowsField(Memo);
+  Border:=TFieldBorder(Memo.FindComponent('LetsAssistFieldBorder'));
+  if not Assigned(Border) then Exit;
+  Border.FScrollBars:=True;Border.Refresh;
+  if Memo.HandleAllocated then RedrawWindow(Memo.Handle,nil,0,RDW_INVALIDATE or RDW_FRAME);
 end;
 end.

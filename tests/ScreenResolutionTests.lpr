@@ -1,7 +1,8 @@
 program ScreenResolutionTests;
 {$mode objfpc}{$H+}{$interfaces com}
 uses SysUtils,LetsAssistCaptureIntf,LetsAssistDisplayModes,LetsAssistDisplayResolutionProtocol,
-  LetsAssistSessionScreenResolution,LetsAssistLog;
+  LetsAssistSessionScreenResolution,LetsAssistLog
+  {$ifdef windows},Types,WindowsDisplayModes{$endif};
 type
   TBackend=class(TInterfacedObject,IDisplayModeControl,IDisplayLayoutControl)
     LayoutInfo:TDesktopLayout;
@@ -39,6 +40,16 @@ begin end;
 var A,R:TPeer;Viewer,Receiver:TSessionScreenResolution;Hold:IDisplayModeControl;
  M:TResolutionMessage;Original,Request:UTF8String;I,Before:Integer;D:TDisplayMode;List:TDisplayModes;Order:TDisplayModeIndices;DefaultIndex:Integer;
 begin
+  {$ifdef windows}
+  Check(WindowsDesktopLayout(Types.Rect(-1920,-100,0,980),Types.Rect(-1920,-100,0,932)).TopInset=0,
+    'Bottom taskbar reserved a top band');
+  Check(WindowsDesktopLayout(Types.Rect(-1920,-100,0,980),Types.Rect(-1872,-100,0,980)).TopInset=0,
+    'Side taskbar reserved a top band');
+  Check(WindowsDesktopLayout(Types.Rect(-1920,-100,0,980),Types.Rect(-1920,-52,0,980)).TopInset=48,
+    'Top taskbar not relative to captured monitor');
+  Check(WindowsDesktopLayout(Types.Rect(0,0,3840,2160),Types.Rect(0,96,3840,2160)).Height=2160,
+    'Desktop layout lost captured 4K height');
+  {$endif}
   A:=TPeer.Create;R:=TPeer.Create;A.SendOK:=True;R.SendOK:=True;
   R.Backend:=TBackend.Create;Hold:=R.Backend;R.Backend.Current:=10;
   SetLength(R.Backend.List,2);
@@ -93,6 +104,11 @@ begin
     M.Command:=rcLayout;M.Layout.TopInset:=40;
     Viewer.Receive(True,False,EncodeResolutionMessage(M));
     Check(Viewer.DesktopLayout.TopInset=24,'Late layout changed committed geometry');
+    R.Backend.LayoutInfo.Height:=1080;R.Backend.LayoutInfo.TopInset:=0;
+    Viewer.RequestCatalog(True,550);Receiver.Receive(True,True,A.Last);
+    Viewer.Receive(True,False,R.LastLayout);Viewer.Receive(True,False,R.Last);
+    Check((Viewer.DesktopLayout.Height=1080) and (Viewer.DesktopLayout.TopInset=0),
+      'Zero-inset Windows layout was treated as missing layout');
     Viewer.RequestCatalog(True,600);Request:=A.Last;Viewer.Reset;
     Check(Viewer.DesktopLayout.Height=0,'Layout leaked into next session');
     Viewer.Receive(True,False,Original);Check(not Viewer.HaveCatalog,'Stale reply after session reset');

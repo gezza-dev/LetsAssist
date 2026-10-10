@@ -5,8 +5,18 @@ interface
 function TransferChildPath(const Parent, Name: string): string;
 function TransferParentPath(const Path: string): string;
 function SameTransferPath(const Left, Right: string): Boolean;
+function TransferNameAllowed(const Name:string):Boolean;
 implementation
 uses SysUtils, LazUTF8;
+function TransferNameAllowed(const Name:string):Boolean;
+var I:Integer;
+begin
+  Result:=False;
+  if (Name='') or (Name='.') or (Name='..') or (Length(Name)>1024) then Exit;
+  for I:=1 to Length(Name) do
+    if (Ord(Name[I])<32) or (Name[I] in ['/', '\', ':']) then Exit;
+  Result:=True;
+end;
 function Separator(const Path: string): Char;
 begin
   if (Length(Path)>=3) and (Path[2]=':') and (Path[3]='\') then Result:='\'

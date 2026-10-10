@@ -1,5 +1,6 @@
 unit FileTransferDisk;
 {$mode objfpc}{$H+}
+{$ifdef darwin}{$modeswitch objectivec1}{$endif}
 interface
 uses Classes, SysUtils, LazFileUtils, LazUTF8, fpjson, sha1;
 const FILE_BLOCK = 32768;
@@ -21,7 +22,8 @@ type
     procedure Release;
     destructor Destroy; override;
   end;
-  TDiskOperation = (doList, doOpenRead, doOpenWrite, doRead, doWrite, doFinish);
+  TDiskOperation = (doList, doOpenRead, doOpenWrite, doRead, doWrite, doFinish,
+    doCreateDirectory, doDelete);
   TDiskJob = class
   private
     FRefs, FDone, FCancelled: LongInt;
@@ -30,6 +32,7 @@ type
     FileState: TTransferFile;
     Path, Data, Output, Error: string;
     Offset: Integer;
+    ShowHidden:Boolean;
     constructor Create(AOperation: TDiskOperation; AFile: TTransferFile = nil);
     procedure Start;
     procedure Cancel;
@@ -40,7 +43,8 @@ type
 function FilePathAllowed(const Path: string): Boolean;
 function FileJobsPending: LongInt;
 implementation
-uses {$ifdef windows}Windows,{$else}BaseUnix, Unix,{$endif} {$ifdef darwin}MacFileTransferPaths,{$endif} jsonparser;
+uses {$ifdef windows}Windows, ShellApi, ActiveX,{$else}BaseUnix, Unix,{$endif}
+  {$ifdef darwin}MacFileTransferPaths, CocoaAll,{$endif} jsonparser, FileTransferPaths;
 var ActiveJobs: LongInt = 0;
 type
   TOwnedStream = class(THandleStream)
@@ -55,6 +59,33 @@ destructor TOwnedStream.Destroy;
 begin FileClose(Handle); inherited Destroy; end;
 function FileJobsPending: LongInt;
 begin Result:=InterlockedCompareExchange(ActiveJobs,0,0); end;
+function FileDisplayName(const Path,Name:string):string;
+{$ifdef windows}var Info:TSHFileInfoW;{$endif}
+{$ifdef darwin}var DisplayName:NSString;{$endif}
+begin
+  Result:=Name;
+  {$ifdef windows}
+  Info:=Default(TSHFileInfoW);
+  if SHGetFileInfoW(PWideChar(UTF8Decode(Path)),0,Info,SizeOf(Info),SHGFI_DISPLAYNAME)<>0 then
+    Result:=UTF8Encode(UnicodeString(PWideChar(@Info.szDisplayName[0])));
+  {$endif}
+  {$ifdef darwin}
+  DisplayName:=NSFileManager.defaultManager.displayNameAtPath(NSSTR(PChar(Path)));
+  if Assigned(DisplayName) then Result:=string(DisplayName.UTF8String);
+  {$endif}
+  if (Result='') or (Result=Path) then Result:=Name;
+end;
+function FileEntryHidden(const Path:string;const Search:TSearchRec):Boolean;
+{$ifdef darwin}var Value:id;URL:NSURL;{$endif}
+begin
+  {$ifdef windows}Result:=(Search.Attr and FILE_ATTRIBUTE_HIDDEN)<>0;
+  {$else}Result:=(Search.Name<>'') and (Search.Name[1]='.');{$endif}
+  {$ifdef darwin}
+  Value:=nil;URL:=NSURL.fileURLWithPath(NSSTR(PChar(Path)));
+  if Assigned(URL) and URL.getResourceValue_forKey_error(@Value,NSURLIsHiddenKey,nil) and Assigned(Value) then
+    Result:=Result or NSNumber(Value).boolValue;
+  {$endif}
+end;
 function OpenStream(const Path:string; Mode:Integer):THandleStream;
 var H:THandle;
   {$ifdef darwin}Info:Stat;{$endif}
@@ -72,6 +103,7 @@ begin
 end;
 function FilePathAllowed(const Path: string): Boolean;
 var I, K: Integer; Part, BaseName, Prefix: string;
+  {$if not defined(windows) and not defined(darwin)}Info:Stat;{$endif}
 begin
   Result := False;
   if (Path = '') or (Length(Path) > 1400) then Exit;
@@ -104,6 +136,20 @@ begin
   {$else}
   if Path[1] <> '/' then Exit;
   {$ifdef darwin}if not MacTransferPathAllowed(Path) then Exit;{$endif}
+  {$ifndef darwin}
+  Prefix:='';Part:='';
+  for I:=2 to Length(Path)+1 do begin
+    if (I>Length(Path)) or (Path[I]='/') then begin
+      if (Part='.') or (Part='..') then Exit;
+      if Part<>'' then begin
+        Prefix:=Prefix+'/'+Part;
+        if (fpLStat(PChar(Prefix),Info)=0) and
+          not (fpS_ISREG(Info.st_mode) or fpS_ISDIR(Info.st_mode)) then Exit;
+      end;
+      Part:='';
+    end else Part:=Part+Path[I];
+  end;
+  {$endif}
   {$endif}
   Result := True;
 end;
@@ -135,13 +181,83 @@ procedure TDiskWorker.Execute;
 var J: TDiskJob; F: TTransferFile; S: TSearchRec; A: TJSONArray;
   O, Entry: TJSONObject; Index, N, Code, SuffixAt, SuffixValue, FirstSuffix, DigitIndex: Integer; More: Boolean;
   C: Char; Root, TempName, OriginalPath, Stem, Extension, Candidate, SuffixText: string; Digest: TSHA1Digest; G: TGUID;
+  Values:TJSONData;ChildPath,DisplayName:string;Hidden:Boolean;
+  {$ifdef windows}ComInitialized:Boolean;{$endif}
+  {$ifdef darwin}Pool:NSAutoreleasePool;{$endif}
   {$ifdef windows}H: THandle;{$else}H: cint;{$endif}
+  procedure CheckCancelled;
+  begin
+    if InterlockedCompareExchange(J.FCancelled,0,0)<>0 then raise Exception.Create('File operation canceled.');
+  end;
+  procedure DeleteEntry(const Path:string;Depth:Integer);
+  var Search:TSearchRec;ResultCode:Integer;
+    {$ifdef windows}Attributes:DWORD;{$else}Info,ParentInfo:Stat;{$endif}
+  begin
+    CheckCancelled;
+    if (Depth>128) or not FilePathAllowed(Path) or
+      SameTransferPath(ExcludeTrailingPathDelimiter(Path),ExcludeTrailingPathDelimiter(GetUserDir)) or
+      SameTransferPath(Path,TransferParentPath(Path)) then
+      raise Exception.Create('This location cannot be deleted.');
+    {$ifdef windows}
+    Attributes:=GetFileAttributesW(PWideChar(UTF8Decode(Path)));
+    if (Attributes=INVALID_FILE_ATTRIBUTES) or ((Attributes and FILE_ATTRIBUTE_REPARSE_POINT)<>0) then
+      raise Exception.Create('Item is unavailable or is a symbolic link/reparse point.');
+    {$else}
+    if (fpLStat(PChar(Path),Info)<>0) or
+      not (fpS_ISREG(Info.st_mode) or fpS_ISDIR(Info.st_mode)) then
+      raise Exception.Create('Only regular local files and folders can be deleted.');
+    { Do not descend into mounted drive roots, including /Volumes on macOS. }
+    if fpS_ISDIR(Info.st_mode) and
+      (fpLStat(PChar(TransferParentPath(Path)),ParentInfo)=0) and
+      (Info.st_dev<>ParentInfo.st_dev) then raise Exception.Create('Drive roots cannot be deleted.');
+    {$endif}
+    if DirectoryExistsUTF8(Path) then begin
+      ResultCode:=FindFirstUTF8(IncludeTrailingPathDelimiter(Path)+'*',faAnyFile,Search);
+      if ResultCode=0 then try
+        repeat
+          if (Search.Name='.') or (Search.Name='..') then Continue;
+          DeleteEntry(TransferChildPath(Path,Search.Name),Depth+1);
+        until FindNextUTF8(Search)<>0;
+      finally FindCloseUTF8(Search);end;
+      CheckCancelled;
+      if not RemoveDirUTF8(Path) then raise Exception.Create('Cannot delete folder: '+Path);
+    end else if not DeleteFileUTF8(Path) then raise Exception.Create('Cannot delete file: '+Path);
+  end;
 begin
   J:=FJob; F:=J.FileState;
+  {$ifdef windows}ComInitialized:=False;{$endif}
+  {$ifdef darwin}Pool:=nil;{$endif}
   try
     try
       if InterlockedCompareExchange(J.FCancelled,0,0)<>0 then Exit;
+      if J.Operation=doList then begin
+        {$ifdef windows}ComInitialized:=CoInitializeEx(nil,COINIT_APARTMENTTHREADED)>=0;{$endif}
+        {$ifdef darwin}Pool:=NSAutoreleasePool.alloc.init;{$endif}
+      end;
       case J.Operation of
+        doCreateDirectory:
+          begin
+            if not FilePathAllowed(J.Path) or not DirectoryExistsUTF8(J.Path) or
+              not TransferNameAllowed(J.Data) then raise Exception.Create('Invalid folder name or parent folder.');
+            Candidate:=TransferChildPath(J.Path,J.Data);
+            if not FilePathAllowed(Candidate) then raise Exception.Create('Folder name or location is not supported.');
+            CheckCancelled;
+            if not CreateDirUTF8(Candidate) then raise Exception.Create('Cannot create folder. It may already exist, or access is denied.');
+          end;
+        doDelete:
+          begin
+            if not FilePathAllowed(J.Path) or not DirectoryExistsUTF8(J.Path) then raise Exception.Create('Folder is unavailable.');
+            Values:=GetJSON(J.Data);
+            try
+              if not (Values is TJSONArray) or (Values.Count=0) or (Values.Count>256) then
+                raise Exception.Create('Select between 1 and 256 items to delete.');
+              { Validate the entire batch before deleting its first entry. }
+              for Index:=0 to Values.Count-1 do
+                if (Values.Items[Index].JSONType<>jtString) or not TransferNameAllowed(Values.Items[Index].AsString) then
+                  raise Exception.Create('Invalid item name.');
+              for Index:=0 to Values.Count-1 do DeleteEntry(TransferChildPath(J.Path,Values.Items[Index].AsString),0);
+            finally Values.Free;end;
+          end;
         doList:
           begin
             A:=TJSONArray.Create; O:=TJSONObject.Create;
@@ -154,9 +270,24 @@ begin
                 for C:='A' to 'Z' do begin
                   Root:=C+':\';
                   if GetDriveTypeW(PWideChar(UTF8Decode(Root))) in [DRIVE_FIXED,DRIVE_REMOVABLE,DRIVE_CDROM] then
-                    A.Add(TJSONObject.Create(['name',Root,'dir',True]));
+                    A.Add(TJSONObject.Create(['name',Root,'dir',True,'drive',True]));
                 end;
-                {$else}A.Add(TJSONObject.Create(['name','/','dir',True]));{$endif}
+                {$else}
+                A.Add(TJSONObject.Create(['name','/','dir',True,'drive',True]));
+                {$ifdef darwin}
+                { Mounted local volumes, including removable drives. Keep the
+                  same no-network/no-symlink policy as file operations. }
+                Code:=FindFirstUTF8('/Volumes/*',faDirectory,S);
+                if Code=0 then try
+                  repeat
+                    if (S.Name='.') or (S.Name='..') or ((S.Attr and faDirectory)=0) then Continue;
+                    Root:='/Volumes/'+S.Name;
+                    if FilePathAllowed(Root) then
+                      A.Add(TJSONObject.Create(['name',Root,'dir',True,'drive',True]));
+                  until FindNextUTF8(S)<>0;
+                finally FindCloseUTF8(S);end;
+                {$endif}
+                {$endif}
               end else begin
                 if not FilePathAllowed(J.Path) then raise Exception.Create('Only local filesystem paths are supported.');
                 Code:=FindFirstUTF8(IncludeTrailingPathDelimiter(J.Path)+'*', faAnyFile, S);
@@ -167,9 +298,22 @@ begin
                     if InterlockedCompareExchange(J.FCancelled,0,0)<>0 then Exit;
                     if (S.Name='.') or (S.Name='..') then Continue;
                     if Index<J.Offset then begin Inc(Index); Continue; end;
+                    ChildPath:=TransferChildPath(J.Path,S.Name);
+                    { Never advertise compatibility junctions or other entries
+                      rejected by the existing local-files-only policy. }
+                    if not FilePathAllowed(ChildPath) then begin Inc(Index);Continue;end;
+                    Hidden:=FileEntryHidden(ChildPath,S);
+                    if Hidden and not J.ShowHidden then begin Inc(Index);Continue;end;
                     Entry:=TJSONObject.Create(['name',S.Name,'dir',(S.Attr and faDirectory)<>0]);
+                    if (S.Attr and faDirectory)<>0 then begin
+                      DisplayName:=FileDisplayName(ChildPath,S.Name);
+                      if DisplayName<>S.Name then Entry.Add('display',DisplayName);
+                    end;
+                    if Hidden then Entry.Add('hidden',True);
                     if (S.Attr and faDirectory)=0 then Entry.Add('size',S.Size);
-                    if (Length(O.AsJSON)+Length(Entry.AsJSON)>1600) then begin Entry.Free; More:=True; Break; end;
+                    { A localized label can make one item exceed the usual
+                      page budget. Always make progress with that single item. }
+                    if (A.Count>0) and (Length(O.AsJSON)+Length(Entry.AsJSON)>1600) then begin Entry.Free; More:=True; Break; end;
                     A.Add(Entry); Inc(Index);
                   until FindNextUTF8(S)<>0;
                 finally FindCloseUTF8(S); end;
@@ -265,6 +409,10 @@ begin
       end;
     except on E:Exception do J.Error:=E.Message; end;
     InterlockedExchange(J.FDone,1);
-  finally J.Release; InterlockedDecrement(ActiveJobs); end;
+  finally
+    {$ifdef windows}if ComInitialized then CoUninitialize;{$endif}
+    {$ifdef darwin}if Assigned(Pool) then Pool.drain;{$endif}
+    J.Release; InterlockedDecrement(ActiveJobs);
+  end;
 end;
 end.

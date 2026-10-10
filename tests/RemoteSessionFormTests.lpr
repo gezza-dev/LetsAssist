@@ -15,6 +15,7 @@ uses
   LetsAssistStrings,
   LetsAssistSettingsStore, LetsAssistLogPaths,
   LetsAssistRemoteInputCoordinates,
+  LetsAssistDisplayModes,
   LetsAssistWindowGeometry,
   Math,
   Types,
@@ -35,6 +36,7 @@ procedure CheckQualityMonitor;
 var Viewer, Reopened: TRemoteSessionForm; Picture, Shot: Graphics.TBitmap;
   SavedLocal, Fixture: string; ID: TGUID; Key: Word; Aspect: Integer;
   Alpha: Byte; Flags: DWORD; ColorKey: COLORREF; OldLeft:Integer;
+  Layout:TDesktopLayout;DX,DY,DW,DH,OriginalTop:Integer;
   procedure CheckImageBounds;
   var X,Y,W,H: Integer; R: Types.TRect;
   begin
@@ -64,6 +66,17 @@ begin
       Viewer.SetVideoPicture(Picture,'Quality monitor fixture',True);
       Viewer.QualityMonitorItem.Click;
       Check(Viewer.QualityMonitorPanel.Visible, 'Quality monitor toggle did not show overlay');
+      CalculatePreviewDisplayRect(Viewer.PanelVideo.ClientWidth,Viewer.PanelVideo.ClientHeight,
+        Picture.Width,Picture.Height,DX,DY,DW,DH);
+      Layout:=Default(TDesktopLayout);Layout.Height:=720;Viewer.SetRemoteDesktopLayout(Layout);
+      OriginalTop:=Viewer.QualityMonitorPanel.Top;
+      Check(OriginalTop=DY+Max(4,MulDiv(12,Viewer.PixelsPerInch,96)),
+        'Windows desktop with no top taskbar retained a menu-height gap');
+      Layout.TopInset:=40;Viewer.SetRemoteDesktopLayout(Layout);
+      Check(Viewer.QualityMonitorPanel.Top=OriginalTop+Ceil(DH*40/720),
+        'Top taskbar inset was not scaled from the assisted desktop');
+      Layout.TopInset:=0;Viewer.SetRemoteDesktopLayout(Layout);
+      Check(Viewer.QualityMonitorPanel.Top=OriginalTop,'Bottom/side taskbar did not restore top-edge position');
       Check(FileExists(LetsAssistDataDirectory+'settings.json') and
         not FileExists(LetsAssistDataDirectory+'quality-monitor-v1.txt'), 'Quality monitor did not use JSON');
       Viewer.UpdateQualityMonitor(1000,100000,10,'H.265/HEVC','Relayed');

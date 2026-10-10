@@ -1,7 +1,7 @@
-# File transfer — validated release 0.4.5
+# File transfer — implementation notes
 
-The user has validated this file-transfer implementation as the new reference
-release. Use LetsAssist 0.4.5 on both peers: the QUIC ALPN includes the release
+The file-transfer implementation originated in validated release 0.4.5.
+Use matching LetsAssist releases on both peers: the QUIC ALPN includes the release
 version. Shared file transport uses capability 0x10000 and FILE_TRANSFER message
 27; the earlier experimental capabilities 0x4000/0x8000 are not advertised.
 
@@ -20,15 +20,17 @@ same selections, pending queue and progress. The technician still needs remote
 control to interact through the video view.
 
 The assisted computer is on the left and the technician's computer on the right,
-with explicit computer labels. The trees show each user's Home selected and
-expanded. Large directories load in pages using Load more. Paths appear under
-each tree. Send (<) copies technician files to the assisted computer; Receive (>)
+with explicit computer labels. Each pane initially lists the contents of its
+user's Home. Large directories load asynchronously in bounded pages, appended
+to the same flat list. Paths appear below each list. Send (<) copies technician
+files to the assisted computer; Receive (>)
 copies assisted files to the technician. Source and destination locations remain
 unambiguous even though the window itself runs on the assisted computer.
 
 Select source files with Ctrl+click (individual files) or Shift+click (a range)
-and a destination folder in the other pane. Both trees support full-row selection.
-If a destination file is selected, its parent folder is used. Destinations are
+and open the destination folder in the other pane. Both lists support full-row
+selection. Copies go to the directory currently displayed in the destination pane,
+regardless of which child item is selected. Destinations are
 captured when queuing files, so later selection changes do not redirect copies.
 No Save dialog opens. A name collision uses the first available numbered name
 (e.g. DOCET (1).exe, then DOCET (2).exe); existing files are never overwritten. At most 100 files are queued, copied sequentially.
@@ -38,16 +40,66 @@ available only within an authenticated, consented session with the shared-file
 capability negotiated. Disconnect clears session access and pending operations.
 The revoke button has been removed. Normal OS filesystem permissions still apply.
 
-Both trees have Name and Size columns. The size column uses B, KB, MB or GB
+Both standard LCL TListView controls integrate Name and Size column headers.
+The size column uses B, KB, MB or GB
 (binary multiples); directories have no file size. Metadata uses 64-bit byte
-counts from the corresponding computer. Standard LCL header controls and tree
-paint events are declared in the .lfm; no IDE component package is required.
+counts from the corresponding computer. The standard report columns and event
+bindings are declared in the .lfm; no
+IDE component package is required.
 
 After a successful, integrity-verified copy, the destination folder is reloaded
 asynchronously. This works for the assisted folder and the technician folder.
-Refresh waits for an in-flight listing to finish, affects only the destination
-folder and preserves selections outside it. Large folders retain paged listing.
+Refresh waits for an in-flight listing to finish. Automatic refresh affects the
+current destination folder only; it never changes navigation to another directory.
+Large folders retain paged listing.
 Failed or canceled copies do not trigger a success refresh.
+
+In 0.6.1 each pane has a standard LCL ComboBox listing Home, its immediate
+subfolders and supported drive roots, plus the current directory. Home and Up
+icons sit to its left. Double-clicking a folder replaces the list with only its
+contents; Up returns to the immediate parent. No ancestor or descendant items
+are mixed into the current directory. All pages of the listing are fetched
+asynchronously. Reopening the window preserves even an empty current directory.
+
+The folder-plus and trash icons are immediately above the integrated headers.
+New folder prompts for a single child name and never overwrites an existing
+item. Delete requires explicit confirmation, supports multiple files/folders,
+and recursively removes folder contents without following symbolic links or
+reparse points. Deletion is permanent. Root and the user's Home cannot be
+deleted. Successful actions refresh the current folder; failures also refresh
+to reflect any partial deletion. Actions are serialized against file transfers,
+run on cancellable disk workers and obey the session's file-access permissions.
+Remote mkdir/delete requests and changed/error replies are correlated with
+session-scoped request IDs on the existing authenticated file channel. Both
+peers need the updated build to use remote creation/deletion.
+
+Lists and location menus share type icons. Windows resolves file associations by
+extension, using file attributes rather than opening peer files; other platforms
+use portable folder/drive/shortcut/file-type icons. Icons scale with local DPI.
+The existing local-files-only policy still excludes network drives, UNC paths
+and symbolic links/reparse points. macOS roots include supported local volumes
+under `/Volumes`. No new file protocol capability or external library is required.
+
+Folder display names are supplied by the owning peer's OS: Windows uses
+[SHGetFileInfoW with SHGFI_DISPLAYNAME](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shgetfileinfow),
+and macOS uses [NSFileManager displayNameAtPath](https://developer.apple.com/documentation/foundation/filemanager/displayname(atpath:)).
+Localized labels travel in an optional `display` field; `name` and the actual
+path remain unchanged for navigation, copies and deletion. Compatibility
+junctions, symbolic links and other entries rejected by the file-access policy
+are omitted rather than offering destinations that cannot be opened.
+
+Each pane has its own unchecked-by-default "Show hidden files" checkbox on the
+right of the action row, with its label aligned to the list's right edge.
+Changing it reloads only that pane's current directory; no OS
+Explorer/Finder preference is changed or app setting persisted. The listing
+request carries an optional `showHidden` flag (default false). Windows uses its
+hidden attribute; macOS includes dot-prefixed names and the native
+[NSURLIsHiddenKey](https://developer.apple.com/documentation/foundation/urlresourcekey/ishiddenkey)
+resource flag, while Linux uses dot-prefixed names. Stale replies from a previous
+filter are ignored and replaced by a fresh listing. Root discovery remains
+independent of the filter, and unsupported link aliases stay omitted even when
+hidden entries are enabled. Both peers need the updated code for native display
+names and hidden-file filtering.
 
 ## Transfer, priority and shutdown
 

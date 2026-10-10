@@ -24,6 +24,7 @@ object LetsAssistDiagnosticsForm: TLetsAssistDiagnosticsForm
       Align = alClient
       BorderSpacing.Around = 16
       Color = 3353897
+      BorderStyle = bsSingle
       ReadOnly = True
       ScrollBars = ssAutoBoth
       WordWrap = False

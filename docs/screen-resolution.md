@@ -379,5 +379,13 @@ fullscreen without applying backing scale twice. An expanded LetsAssist toolbar
 still has priority. Manual drag remains constrained to the safe video area.
 Both peers must be updated to use the measured remote geometry. Older assisted
 peers retain the conservative Mac toolbar-height fallback. Windows viewers use
-the same geometry received from a Mac; Windows assisted desktops do not advertise
-a Mac menu inset. Windows compilation/runtime verification remains pending.
+the same geometry received from a Mac.
+
+The Windows backend now implements the same optional layout interface. It reads
+the captured monitor's bounds and work area with `GetMonitorInfoW`. Only a top
+taskbar reserves a top band; bottom/side taskbars advertise a measured desktop
+height with a zero inset, overriding the older Mac fallback. The selected
+monitor and any negative desktop origin are accounted for. This uses the same
+layout sidecar and changes neither video framing nor protocol version.
+Windows build, layout/zero-inset correlation and viewer scaling checks pass;
+physical Windows/Mac verification remains necessary.

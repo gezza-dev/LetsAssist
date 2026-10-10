@@ -82,6 +82,9 @@ begin
   Key := VK_END;
   Main.GeneralScroll.OnKeyDown(Main.GeneralScroll, Key, []);
   Check(Main.GeneralScroll.Controls[0].Top < 0, 'Settings End key failed');
+  Check(Main.SectionAdministrator.ClientToScreen(Types.Point(0,Main.SectionAdministrator.Height)).Y <=
+    Main.GeneralScroll.ClientToScreen(Types.Point(0,Main.GeneralScroll.ClientHeight)).Y,
+    'Bottom administrator section cannot be reached by scrolling');
   Key := VK_HOME;
   Main.GeneralScroll.OnKeyDown(Main.GeneralScroll, Key, []);
   Check(Main.GeneralScroll.Controls[0].Top = 0, 'Settings Home key failed');
@@ -109,6 +112,11 @@ begin
     Application.ProcessMessages; Sleep(70); Application.ProcessMessages;
     Shot := Main.GetFormImage;
     try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../settings-scroll-'+IntToStr(Mode)+'.bmp');
+    finally Shot.Free; end;
+    Key := VK_END; Main.GeneralScroll.OnKeyDown(Main.GeneralScroll, Key, []);
+    Application.ProcessMessages;
+    Shot := Main.GetFormImage;
+    try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../administrator-settings-'+IntToStr(Mode)+'.bmp');
     finally Shot.Free; end;
   end;
   Main.SettingsButton.Click;
@@ -150,6 +158,46 @@ begin
   Check(Main.CustomRelaysMemo.SelStart=4,'Automatic bars changed caret');
   WriteLn('PASS native memo: auto-hide, independent axes, scrolling and caret retained.');
  finally Main.CustomRelaysMemo.Text:=Saved;Flush;end;
+end;
+
+procedure TestLogScrollStyle(Log:TLetsAssistDiagnosticsForm);
+var I,Mode:Integer;DC:HDC;R:TRect;Shot:Graphics.TBitmap;
+  procedure Flush;
+  begin Application.ProcessMessages;Sleep(150);Application.ProcessMessages;end;
+begin
+  Log.LogMemo.Clear;Flush;
+  Check((GetWindowLongPtr(Log.LogMemo.Handle,GWL_STYLE) and (WS_HSCROLL or WS_VSCROLL))=0,
+    'Empty log displays scrollbars');
+  for I:=1 to 160 do Log.LogMemo.Lines.Add(Format('Diagnostic line %d: ',[I])+StringOfChar('x',400));
+  for Mode:=0 to 1 do begin
+    SetApplicationTheme(Mode);ApplyTheme(Log);Flush;
+    Check((GetWindowLongPtr(Log.LogMemo.Handle,GWL_STYLE) and (WS_HSCROLL or WS_VSCROLL))=
+      (WS_HSCROLL or WS_VSCROLL),'Overflowing log is missing a scrollbar');
+    Windows.SendMessage(Log.LogMemo.Handle,WM_VSCROLL,SB_TOP,0);
+    Windows.SendMessage(Log.LogMemo.Handle,WM_HSCROLL,SB_LEFT,0);
+    Log.LogMemo.Repaint;Flush;
+    Windows.GetWindowRect(Log.LogMemo.Handle,R);DC:=GetWindowDC(Log.LogMemo.Handle);
+    try
+      Check(GetPixel(DC,R.Width-8,R.Height-40)=ColorToRGB(Log.LogMemo.Color),
+        'Log vertical scrollbar track does not match the memo');
+      Check(GetPixel(DC,R.Width-40,R.Height-8)=ColorToRGB(Log.LogMemo.Color),
+        'Log horizontal scrollbar track does not match the memo');
+    finally ReleaseDC(Log.LogMemo.Handle,DC);end;
+    Windows.SendMessage(Log.LogMemo.Handle,WM_VSCROLL,SB_LINEDOWN,0);
+    Check(Windows.SendMessage(Log.LogMemo.Handle,EM_GETFIRSTVISIBLELINE,0,0)>0,
+      'Styled log no longer scrolls vertically');
+    Windows.SendMessage(Log.LogMemo.Handle,WM_HSCROLL,SB_LINERIGHT,0);
+    Check(GetScrollPos(Log.LogMemo.Handle,SB_HORZ)>0,'Styled log no longer scrolls horizontally');
+    Shot:=Log.GetFormImage;
+    try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../log-scroll-'+IntToStr(Mode)+'.bmp');
+    finally Shot.Free;end;
+  end;
+  Log.LogMemo.WordWrap:=True;Log.LogMemo.WordWrap:=False;Flush;
+  Log.LogMemo.Text:='Short diagnostic line';Log.LogMemo.SelStart:=5;Flush;
+  Check((GetWindowLongPtr(Log.LogMemo.Handle,GWL_STYLE) and (WS_HSCROLL or WS_VSCROLL))=0,
+    'Log scrollbars did not disappear after shortening');
+  Check(Log.LogMemo.SelStart=5,'Styled log changed the caret');
+  WriteLn('PASS log scrollbars: shared track/thumb style, light/dark, native scrolling, auto-hide and handle recreation.');
 end;
 
 procedure TestNostrRelays(Main:TLetsAssistMainForm; PPI:Integer);
@@ -417,9 +465,21 @@ begin
     Check(LoadGrayscaleFontSmoothing(LetsAssistDataDirectory),'Font smoothing enable did not persist');
     Check(Main.FindComponent('SectionConsent')=nil,'Removed connection approval section still exists');
     Check(Main.FindComponent('CheckAutoAcceptConsent')=nil,'Removed auto-approval checkbox still exists');
+    Check(Main.SendDiagnosticLogsLabel.Caption='Send diagnostic logs to the technician',
+      'Diagnostic sharing caption has a trailing period');
+    Check(not Main.AlwaysAdministratorCheck.Checked, 'Administrator startup is not off by default');
+    Main.FElevated := False;
+    PageHeight := Main.HeaderArea.Height;
+    Main.AlwaysAdministratorLabel.OnClick(Main.AlwaysAdministratorLabel);
+    Check(Main.ElevationBanner.Visible, 'Administrator preference hid banner before restart');
+    Check(Main.HeaderArea.Height = PageHeight, 'Administrator preference changed current header layout');
+    Main.AlwaysAdministratorLabel.OnClick(Main.AlwaysAdministratorLabel);
+    Check(Main.ElevationBanner.Visible, 'Disabling administrator preference hid user-mode banner');
     Check(
       (TControl(Main.FindComponent('SectionDisplay')).Top < TControl(Main.FindComponent('SectionTheme')).Top) and
-      (TControl(Main.FindComponent('SectionTheme')).Top < TControl(Main.FindComponent('SectionConnection')).Top),
+      (TControl(Main.FindComponent('SectionTheme')).Top < TControl(Main.FindComponent('SectionConnection')).Top) and
+      (Main.SectionAdministrator.Top >= TControl(Main.FindComponent('SectionConnection')).Top +
+        TControl(Main.FindComponent('SectionConnection')).Height),
       'General sections are not in the requested order');
     Main.ListeningPortEdit.Text := '0';
     Main.SavePortButton.Click;
@@ -625,6 +685,12 @@ begin
         Check(Main.GrayscaleFontsLabel.Top>=Main.ComboMonitor.Top+Main.ComboMonitor.Height,'Font smoothing overlaps screen selector');
         Check(Main.GrayscaleFontsNote.Top>=Main.GrayscaleFontsLabel.Top+Main.GrayscaleFontsLabel.Height,'Font smoothing note overlaps label');
         Check(Main.GrayscaleFontsNote.Top+Main.GrayscaleFontsNote.Height<=Main.GrayscaleFontsNote.Parent.ClientHeight,'Screen sharing note clipped');
+        Check(Main.AlwaysAdministratorLabel.Top >= Main.SectionAdministratorTitle.Top +
+          Main.SectionAdministratorTitle.Height, 'Administrator checkbox overlaps section title');
+        Check(Main.AlwaysAdministratorNote.Top >= Main.AlwaysAdministratorLabel.Top +
+          Main.AlwaysAdministratorLabel.Height, 'Administrator note overlaps checkbox label');
+        Check(Main.AlwaysAdministratorNote.Top + Main.AlwaysAdministratorNote.Height <=
+          Main.SectionAdministrator.ClientHeight, 'Administrator section text is clipped');
         Shot:=Main.GetFormImage;
         try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../font-smoothing-'+IntToStr(TargetPPI)+'.bmp');finally Shot.Free;end;
         Main.SettingsButton.Click;
@@ -748,6 +814,7 @@ begin
     Check((Log.LogMemo.Left > 0) and
       (Log.LogMemo.Left + Log.LogMemo.Width < Log.LogHost.ClientWidth),
       'Log memo side margins missing');
+    TestLogScrollStyle(Log);
   finally Log.Free; end;
   WriteLn('PASS: production password validation/Cancel and diagnostics bounds.');
 end;

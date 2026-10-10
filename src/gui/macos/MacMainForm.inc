@@ -58,6 +58,9 @@ type
     ComboMonitor: TComboBox;
     GrayscaleFontsCheck: TCheckBox;
     GrayscaleFontsLabel, GrayscaleFontsNote: TLabel;
+    SectionAdministrator: TPanel;
+    SectionAdministratorTitle, AlwaysAdministratorLabel, AlwaysAdministratorNote: TLabel;
+    AlwaysAdministratorCheck: TCheckBox;
     SectionTheme: TPanel;
     SectionThemeTitle: TLabel;
     ThemeLight: TRadioButton;
@@ -358,6 +361,7 @@ begin
   GrayscaleFontsCheck.Visible:=False;
   GrayscaleFontsLabel.Visible:=False;
   GrayscaleFontsNote.Visible:=False;
+  SectionAdministrator.Visible:=False;
   { Windows resource is authored at 120 DPI. Cocoa geometry uses logical
     points; backing pixels (Retina) must not scale the logical window again. }
   Scaled:=True;

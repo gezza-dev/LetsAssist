@@ -55,7 +55,8 @@ implementation
 
 {$R *.lfm}
 
-uses Types, {$IFDEF WINDOWS}Windows,{$ENDIF} LetsAssistWindowGeometry;
+uses Types, {$IFDEF WINDOWS}Windows,WindowsFieldStyle,{$ENDIF}
+  GuiMemoAutoScroll, LetsAssistWindowGeometry;
 
 procedure TLetsAssistDiagnosticsForm.ClampToMonitor;
 var R: TRect;
@@ -102,6 +103,8 @@ constructor TLetsAssistDiagnosticsForm.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   ApplyTheme(Self);
+  {$IFDEF WINDOWS}StyleWindowsMemoScrollBars(LogMemo);{$ENDIF}
+  TNativeMemoAutoScroll.CreateBound(Self,LogMemo);
   FHost := LogHost;
 end;
 

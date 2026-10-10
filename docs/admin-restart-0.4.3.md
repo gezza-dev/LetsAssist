@@ -74,3 +74,24 @@ Manual acceptance on 0.4.3:
 
 Real UAC approval/cancellation and cross-account rejection require physical
 validation; automated handoff tests do not claim to exercise Windows consent UI.
+
+## Always run as administrator (0.6.1)
+
+Settings → General ends with an **Administrator privileges** section on Windows.
+**Always open LetsAssist with administrator privileges** is off by default and
+is saved in `settings.json` under `administrator.alwaysElevate`. It applies at
+the next launch; changing it never interrupts a session or hides the banner
+in the current user-mode instance. The yellow banner disappears only when
+LetsAssist actually runs as administrator. macOS does not show this section.
+
+Startup requests UAC before creating the main form or starting connections.
+It uses the existing same-account restart handshake, so the child waits for
+the original process to exit. Already elevated processes do not request UAC
+again. Cancelling UAC cancels startup; a failed restart reports an error.
+
+Manual check: enable the option, close LetsAssist and open the portable again.
+Approve UAC with the same account; confirm a single application instance, no
+yellow banner, the same ID, and `Privilege mode: administrator` in its log.
+Repeat once cancelling UAC and confirm no peer starts. Finally, open as
+administrator, disable the option, close and launch from Explorer: it should
+open normally without UAC and show the banner.

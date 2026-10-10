@@ -775,6 +775,77 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 WordWrap = True
               end
               end
+            object SectionAdministrator: TPanel
+              AnchorSideLeft.Control = GeneralContent
+              AnchorSideTop.Control = SectionConnection
+              AnchorSideTop.Side = asrBottom
+              AnchorSideRight.Control = GeneralContent
+              AnchorSideRight.Side = asrBottom
+              Anchors = [akLeft, akTop, akRight]
+              BorderSpacing.Left = 18
+              BorderSpacing.Right = 18
+              BorderSpacing.Top = 18
+              BorderSpacing.Bottom = 18
+              ChildSizing.TopBottomSpacing = 18
+              AutoSize = True
+              BevelOuter = bvNone
+              Color = 3353897
+              ParentColor = False
+              ParentBackground = False
+              Width = 610
+              Height = 150
+              object SectionAdministratorTitle: TLabel
+                AnchorSideLeft.Control = SectionAdministrator
+                AnchorSideTop.Control = SectionAdministrator
+                BorderSpacing.Left = 18
+                BorderSpacing.Top = 16
+                Left = 18
+                Top = 16
+                Caption = 'Administrator privileges'
+                Font.Style = [fsBold]
+                ParentFont = False
+                Font.Height = -16
+              end
+              object AlwaysAdministratorCheck: TCheckBox
+                AnchorSideLeft.Control = SectionAdministrator
+                AnchorSideTop.Control = SectionAdministratorTitle
+                AnchorSideTop.Side = asrBottom
+                BorderSpacing.Left = 18
+                BorderSpacing.Top = 18
+                AutoSize = False
+                Width = 21
+                Height = 20
+                Caption = ''
+                TabOrder = 0
+              end
+              object AlwaysAdministratorLabel: TLabel
+                AnchorSideLeft.Control = AlwaysAdministratorCheck
+                AnchorSideLeft.Side = asrBottom
+                AnchorSideTop.Control = AlwaysAdministratorCheck
+                AnchorSideRight.Control = SectionAdministrator
+                AnchorSideRight.Side = asrBottom
+                Anchors = [akLeft, akTop, akRight]
+                BorderSpacing.Left = 6
+                BorderSpacing.Right = 18
+                Caption = 'Always open LetsAssist with administrator privileges'
+                WordWrap = True
+                Cursor = crHandPoint
+                FocusControl = AlwaysAdministratorCheck
+              end
+              object AlwaysAdministratorNote: TLabel
+                AnchorSideLeft.Control = SectionAdministrator
+                AnchorSideTop.Control = AlwaysAdministratorLabel
+                AnchorSideTop.Side = asrBottom
+                AnchorSideRight.Control = SectionAdministrator
+                AnchorSideRight.Side = asrBottom
+                Anchors = [akLeft, akTop, akRight]
+                BorderSpacing.Left = 18
+                BorderSpacing.Right = 18
+                BorderSpacing.Top = 12
+                Caption = 'Applies the next time you open LetsAssist. Windows will ask for permission, and the yellow banner will disappear after restarting as administrator.'
+                WordWrap = True
+              end
+            end
             end
           end
         end
@@ -1790,7 +1861,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 Anchors = [akTop, akLeft, akRight]
                 BorderSpacing.Left = 8
                 BorderSpacing.Right = 18
-                Caption = 'Send diagnostic logs to the technician.'
+                Caption = 'Send diagnostic logs to the technician'
                 FocusControl = SendDiagnosticLogsCheck
                 WordWrap = True
                 Cursor = crHandPoint

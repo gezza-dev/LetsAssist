@@ -7,21 +7,25 @@ implementation
 uses Classes, SysUtils, Forms, Graphics, FileTransferForm, FileTransferDisk, FileTransferPaths,
   {$ifdef darwin}CocoaAll, CocoaWSForms, BaseUnix,{$endif} LetsAssistTheme, LazFileUtils, fpjson, jsonparser, sha1, ComCtrls, Controls;
 type
-  TTreeGesture = class(TTreeView);
   TTestFileForm=class(TFileTransferForm)
   public
     AllowFiles, AllowReceive, UseSelectedDestination, LastPriority: Boolean;
     Destination: string;
     Peer: TTestFileForm;
-    BlockTraffic, CorruptHash, CreateCollisionOnAccept, HoldEnd: Boolean;
+    BlockTraffic, CorruptHash, CreateCollisionOnAccept, HoldEnd, ConfirmDelete: Boolean;
     protected
 
+      function ConfirmDeletion(Count:Integer;const Path:string):Boolean;override;
       function ApproveIncoming(const AName:string; ASize:Int64; out APath:string):Boolean; override;
     public
       function Deliver(const Packet:UTF8String):Boolean;
       procedure PriorityChanged(Foreground:Boolean);
   end;
 
+function TTestFileForm.ConfirmDeletion(Count:Integer;const Path:string):Boolean;
+begin Result:=ConfirmDelete;end;
+function AddItem(Tree:TListView;const Caption:string;Data:TFileNode):TListItem;
+begin Result:=Tree.Items.Add;Result.Caption:=Caption;Result.Data:=Data;end;
 function TTestFileForm.ApproveIncoming(const AName:string; ASize:Int64; out APath:string):Boolean;
 begin
   if UseSelectedDestination then Exit(inherited ApproveIncoming(AName,ASize,APath));
@@ -63,43 +67,43 @@ begin
   until GetTickCount64>Stop;
   raise Exception.Create('File transfer timeout in test: '+A.StatusLabel.Caption+' / '+B.StatusLabel.Caption);
 end;
-procedure CheckRefreshed(A,B:TTestFileForm; Tree:TTreeView; const Path:string; ExpectedSize:Int64);
-var Deadline:QWord; Node:TTreeNode; D:TFileNode;
+procedure CheckRefreshed(A,B:TTestFileForm;Tree:TListView;const Path:string;ExpectedSize:Int64);
+var Deadline:QWord;I:Integer;D:TFileNode;
 begin
   Deadline:=GetTickCount64+5000;
   repeat
-    Pump(A,B,1); Node:=Tree.Items.GetFirstNode;
-    while Assigned(Node) do begin
-      D:=TFileNode(Node.Data);
+    Pump(A,B,1);
+    for I:=0 to Tree.Items.Count-1 do begin
+      D:=TFileNode(Tree.Items[I].Data);
       if Assigned(D) and (D.Path=Path) then begin
-        Check(D.Size=ExpectedSize,'File listing size mismatch'); Exit;
+        Check(D.Size=ExpectedSize,'File listing size mismatch');Exit;
       end;
-      Node:=Node.GetNext;
     end;
   until GetTickCount64>Deadline;
   raise Exception.Create('Destination did not refresh automatically: '+Path);
 end;
-procedure CheckMultipleSelection(Tree:TTreeView);
-var FirstNode,LastNode:TTreeNode; R:TRect;
-  procedure ClickNode(Node:TTreeNode; Shift:TShiftState);
-  begin
-    R:=Node.DisplayRect(True);
-    TTreeGesture(Tree).MouseDown(mbLeft,Shift,R.Left+4,(R.Top+R.Bottom) div 2);
-    TTreeGesture(Tree).MouseUp(mbLeft,Shift,R.Left+4,(R.Top+R.Bottom) div 2);
-  end;
+procedure CheckMultipleSelection(Tree:TListView);
 begin
-  FirstNode:=Tree.Items.GetFirstNode; LastNode:=FirstNode.GetNextSibling;
-  Tree.SetFocus; Application.ProcessMessages;
-  ClickNode(FirstNode,[]); ClickNode(LastNode,[ssCtrl]);
-  Check(Tree.SelectionCount=2,'Ctrl selection did not retain both files');
-  ClickNode(FirstNode,[]); ClickNode(LastNode,[ssShift]);
-  Check(Tree.SelectionCount=2,'Shift range selection failed');
+  Tree.Items[0].Selected:=True;Tree.Items[1].Selected:=True;
+  Check(Tree.SelCount=2,'Multiple file selection failed');
+end;
+procedure WaitAction(A,B:TTestFileForm);
+var Stop:QWord;
+begin
+  Stop:=GetTickCount64+10000;
+  repeat
+    Pump(A,B,1);
+    if not Assigned(A.FMutationJob) and not Assigned(B.FMutationJob) and
+      (A.FRemoteMutationID='') and (A.FOutgoing.Count=0) and (B.FOutgoing.Count=0) then Exit;
+  until GetTickCount64>Stop;
+  raise Exception.Create('Folder action timeout: '+A.StatusLabel.Caption);
 end;
 procedure RunFileTransferChecks;
 var A,B:TTestFileForm; Base,Source,Dest,UnicodeFile:string; S:TFileStream;
-  TargetDir,OtherDir:string;
+  TargetDir,OtherDir,VisibilityDir,NativeFolder,FixtureText:string;
   Bytes:array[0..10239]of Byte; I:Integer; G:TGUID; Shot:TBitmap; PNG:TPortableNetworkGraphic;
-  J:TDiskJob; F:TTransferFile; Deadline:QWord; SourceHash:string; D:TFileNode; Node:TTreeNode; O:TJSONObject; OldPPI:Integer; Search:TSearchRec;
+  J:TDiskJob; F:TTransferFile; Deadline:QWord; SourceHash:string; D:TFileNode;
+  Node:TListItem;Place:TFileNode; O:TJSONObject; OldPPI:Integer; Search:TSearchRec;
 begin
   CreateGUID(G);
   {$ifdef windows}Base:=IncludeTrailingPathDelimiter(GetEnvironmentVariable('LOCALAPPDATA'));
@@ -133,26 +137,113 @@ begin
     A.Peer:=B; B.Peer:=A; A.OnSendPacket:=@A.Deliver; B.OnSendPacket:=@B.Deliver;
     A.AllowFiles:=True; B.AllowFiles:=True; A.AllowReceive:=True; B.AllowReceive:=True; B.Destination:=Dest;
     A.SetConnection(True,'Technician test peer','Assisted test peer',True); B.SetConnection(True,'Local test peer','Remote test peer');
-    A.FillTree(A.RemoteTree,nil,'{"items":[{"name":"C:\\Users\\Test","dir":true}]}');
-    A.FillTree(A.RemoteTree,A.RemoteTree.Items.GetFirstNode,'{"items":[{"name":"file.txt","dir":false}]}');
-    Node:=A.RemoteTree.Items.GetFirstNode.GetFirstChild; A.RemoteTree.Selected:=Node;
-    Check(TFileNode(Node.Data).Path='C:\Users\Test\file.txt','Tree joined peer path using local OS');
-    Check(A.SelectedDirectory(A.RemoteTree)='C:\Users\Test','Tree extracted wrong peer directory');
-    A.RemoteTree.Items.Clear;
-    B.OpenBrowser; Pump(A,B,100);
+    A.FillTree(A.RemoteTree,'','{"items":[{"name":"C:\\Users\\Test","dir":true,"home":true},{"name":"C:\\","dir":true,"drive":true}]}');
+    A.FRemoteNavigate:='';
+    A.FillTree(A.RemoteTree,'C:\Users\Test','{"items":[{"name":"file.txt","dir":false},{"name":"Desktop","dir":true}],"next":2}');
+    Check(A.RemotePlaces.Items.Count=3,'Home/folder/drive shortcuts missing');
+    A.FillTree(A.RemoteTree,'C:\Users\Test','{"items":[{"name":"Documents","display":"Documenti","dir":true},{"name":"browser.lnk","dir":false}],"next":-1}',2);
+    Check(A.RemotePlaces.Items.Count=4,'Paged Home folder missing from shortcuts');
+    Check(A.RemoteTree.Items.Count=4,'Pages did not append to flat directory');
+    Check(A.RemoteTree.Items[2].Caption='Documenti','Peer localized name ignored');
+    Check((TFileNode(A.RemoteTree.Items[2].Data).Path='C:\Users\Test\Documents') and
+      (TFileNode(A.RemoteTree.Items[2].Data).RealName='Documents'),'Localized name replaced actual filesystem name');
+    Check(A.RemotePlaces.Items.IndexOf('Documenti')>=0,'Localized Home shortcut missing');
+    Check(TFileNode(A.FRemoteLocations.Objects[0]).ImageIndex<>TFileNode(A.FRemoteLocations.Objects[1]).ImageIndex,'Folder and drive icons are identical');
+    Check(A.RemoteTree.Items[0].ImageIndex<>A.RemoteTree.Items[3].ImageIndex,'File and shortcut icons are identical');
+    Node:=A.RemoteTree.Items[0];Node.Selected:=True;
+    Check(TFileNode(Node.Data).Path='C:\Users\Test\file.txt','List joined peer path using local OS');
+    Check(A.SelectedDirectory(A.RemoteTree)='C:\Users\Test','Wrong current peer directory');
+    A.RemoteTree.Items.Clear;A.FRemotePath:='';A.FRemoteNext:=-1;A.FRemoteHome:='';
+    A.ClearLocations(A.FRemoteLocations);
+    Check(not A.LocalShowHidden.Checked and not A.RemoteShowHidden.Checked,'Hidden files must default off');
+    Check((A.LocalHiddenLabel.Font.Color=THEME_TEXT) and (A.RemoteHiddenLabel.Font.Color=THEME_TEXT),'Hidden file labels ignore theme');
+    B.BlockTraffic:=True;B.OpenBrowser;Pump(A,B,10);
+    A.RemoteShowHidden.Checked:=True;B.BlockTraffic:=False;Pump(A,B,100);
+    Check(A.FRemoteHome<>'','Changing filter during root discovery discarded Home metadata');
+    A.RemoteShowHidden.Checked:=False;Pump(A,B,100);
     Check(A.Visible and not B.Visible,'File browser must open only on the assisted peer');
     Check(A.FRemoteAllowed,'permission negotiation failed');
     Check(A.RemoteTree.Items.Count>0,'remote roots missing');
     Check(A.LocalTree.Items.Count>0,'local roots missing');
     Check((A.LocalTree.Font.Color=THEME_TEXT) and (A.RemoteTree.Font.Color=THEME_TEXT), 'File browser text ignores theme');
-    Check(not(tvoThemedDraw in A.LocalTree.Options) and not(tvoThemedDraw in A.RemoteTree.Options), 'System theme overrides file tree text');
+    Check((A.LocalTree.ViewStyle=vsReport) and (A.RemoteTree.ViewStyle=vsReport),'File lists must integrate report headers');
     Shot:=A.GetFormImage;try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../preview-052-file-browser.bmp');finally Shot.Free;end;
-    Check(Assigned(A.LocalTree.Selected) and A.LocalTree.Selected.Expanded,'Local Home not expanded');
-    Check(Assigned(A.RemoteTree.Selected) and A.RemoteTree.Selected.Expanded,'Remote Home not expanded');
+    Check(A.LocalTree.FindCaption(0,ExcludeTrailingPathDelimiter(GetUserDir),False,True,False)=nil,'Home itself must not appear in its contents');
     Check(A.SelectedDirectory(A.LocalTree)=ExcludeTrailingPathDelimiter(GetUserDir),'Local default not Home');
     Check(A.SelectedDirectory(A.RemoteTree)=ExcludeTrailingPathDelimiter(GetUserDir),'Remote default not peer Home');
     Check(A.FindComponent('SaveDialog')=nil,'Save dialog still exists');
-    Check((A.LocalHeader.Sections.Count=2) and (A.RemoteHeader.Sections.Count=2),'Missing file columns');
+    Check((A.LocalTree.Columns.Count=2) and (A.RemoteTree.Columns.Count=2),'Missing file columns');
+    Check((A.LocalPlaces.Items.Count>1) and (A.RemotePlaces.Items.Count>1),'Peer location dropdowns are empty');
+    Check(not A.LocalShowHidden.Checked and not A.RemoteShowHidden.Checked,'Hidden files must default off');
+    Check((A.LocalNavigation.Top>=A.LocalLabel.Top+A.LocalLabel.Height) and
+      (A.LocalTree.Top>=A.LocalActions.Top+A.LocalActions.Height),'Navigation/actions overlap file list');
+    Check(A.FindComponent('LocalHeader')=nil,'External column header remains');
+    for I:=0 to A.LocalPlaces.Items.Count-1 do begin
+      Place:=TFileNode(A.LocalPlaces.Items.Objects[I]);if Assigned(Place) and Place.IsDrive then Break;
+    end;
+    Check(Assigned(Place) and Place.IsDrive,'Local drive shortcut missing');
+    TargetDir:=Place.Path;A.LocalPlaces.ItemIndex:=I;A.PlaceChanged(A.LocalPlaces);
+    Pump(A,B,100);Check(A.FLocalPath=TargetDir,'Local drive dropdown did not navigate');
+    for I:=0 to A.RemotePlaces.Items.Count-1 do begin
+      Place:=TFileNode(A.RemotePlaces.Items.Objects[I]);if Assigned(Place) and Place.IsDrive then Break;
+    end;
+    Check(Assigned(Place) and Place.IsDrive,'Remote drive shortcut missing');
+    TargetDir:=Place.Path;A.RemotePlaces.ItemIndex:=I;A.PlaceChanged(A.RemotePlaces);
+    Pump(A,B,100);Check(A.FRemotePath=TargetDir,'Remote drive dropdown did not navigate');
+    A.HomeClicked(A.LocalHomeButton);A.HomeClicked(A.RemoteHomeButton);Pump(A,B,100);
+    Check((A.FLocalPath=A.FLocalHome) and (A.FRemotePath=A.FRemoteHome),'Home buttons did not return Home');
+    A.RefreshClicked(nil);Pump(A,B,100);
+    Check(A.LocalPlaces.ItemIndex>=0,'Refresh lost local current location');
+    Check(A.RemotePlaces.ItemIndex>=0,'Refresh lost remote current location');
+    WriteLn('PASS peer locations: Home, paged folders, drives, flat lists, integrated headers and type icons.');
+    VisibilityDir:=Base+PathDelim+'visibility';ForceDirectoriesUTF8(VisibilityDir);
+    S:=TFileStream.Create(VisibilityDir+PathDelim+'visible.txt',fmCreate);S.Free;
+    S:=TFileStream.Create(VisibilityDir+PathDelim+'.hidden.txt',fmCreate);S.Free;
+    ForceDirectoriesUTF8(VisibilityDir+PathDelim+'.hidden-folder');
+    {$ifdef windows}
+    Check(FileSetAttrUTF8(VisibilityDir+PathDelim+'.hidden.txt',faHidden)=0,'Cannot mark hidden fixture file');
+    Check(FileSetAttrUTF8(VisibilityDir+PathDelim+'.hidden-folder',faHidden or faDirectory)=0,'Cannot mark hidden fixture directory');
+    {$else}
+    Check(fpSymlink(PChar(VisibilityDir),PChar(VisibilityDir+PathDelim+'unsupported-link'))=0,'Cannot create link fixture');
+    {$endif}
+    NativeFolder:=VisibilityDir+PathDelim+'native-folder';ForceDirectoriesUTF8(NativeFolder);
+    {$ifdef windows}
+    FixtureText:='[.ShellClassInfo]'+#13#10+'LocalizedResourceName=LetsAssist localized folder'+#13#10;
+    S:=TFileStream.Create(NativeFolder+PathDelim+'desktop.ini',fmCreate);
+    try S.WriteBuffer(FixtureText[1],Length(FixtureText));finally S.Free;end;
+    Check(FileSetAttrUTF8(NativeFolder,faDirectory or faReadOnly)=0,'Cannot enable shell folder localization');
+    {$endif}
+    A.Navigate(VisibilityDir,False);A.Navigate(VisibilityDir,True);Pump(A,B,150);
+    Check(A.LocalTree.FindCaption(0,'.hidden.txt',False,True,False)=nil,'Default local list leaks hidden file');
+    Check(A.RemoteTree.FindCaption(0,'.hidden-folder',False,True,False)=nil,'Default remote list leaks hidden folder');
+    Check(A.LocalTree.FindCaption(0,'unsupported-link',False,True,False)=nil,'Nonfunctional link still listed');
+    {$ifdef windows}
+    Node:=A.LocalTree.FindCaption(0,'LetsAssist localized folder',False,True,False);
+    Check(Assigned(Node),'Windows shell display name not used');
+    Check(TFileNode(Node.Data).RealName='native-folder','Shell name changed filesystem basename');
+    Check(Assigned(A.RemoteTree.FindCaption(0,'LetsAssist localized folder',False,True,False)),'Remote shell display name not transmitted');
+    {$endif}
+    A.HiddenLabelClicked(A.LocalHiddenLabel);Pump(A,B,100);
+    Check(Assigned(A.LocalTree.FindCaption(0,'.hidden.txt',False,True,False)),'Local hidden checkbox did not show file');
+    Check(Assigned(A.LocalTree.FindCaption(0,'.hidden-folder',False,True,False)),'Local hidden checkbox did not show directory');
+    Check(A.RemoteTree.FindCaption(0,'.hidden.txt',False,True,False)=nil,'Local hidden checkbox changed remote filter');
+    B.BlockTraffic:=True;A.RefreshClicked(nil);Pump(A,B,10);
+    Check(A.FRemoteListID<>'','Remote list fixture was not held');
+    A.RemoteShowHidden.Checked:=True;B.BlockTraffic:=False;Pump(A,B,150);
+    Check(Assigned(A.RemoteTree.FindCaption(0,'.hidden.txt',False,True,False)),'Remote filter did not supersede in-flight listing');
+    A.LocalShowHidden.Checked:=False;A.RemoteShowHidden.Checked:=False;Pump(A,B,150);
+    Check((A.LocalTree.FindCaption(0,'.hidden.txt',False,True,False)=nil) and
+      (A.RemoteTree.FindCaption(0,'.hidden-folder',False,True,False)=nil),'Hidden files not removed after unchecking');
+    {$ifdef windows}
+    Check(FileSetAttrUTF8(NativeFolder,faDirectory)=0,'Cannot clear folder readonly fixture attribute');
+    {$endif}
+    Node:=A.RemoteTree.Items[0];
+    for I:=0 to A.RemoteTree.Items.Count-1 do
+      if TFileNode(A.RemoteTree.Items[I].Data).RealName='native-folder' then Node:=A.RemoteTree.Items[I];
+    A.RemoteTree.Selected:=Node;A.ConfirmDelete:=True;A.DeleteClicked(A.RemoteDelete);WaitAction(A,B);Pump(A,B,100);
+    Check(not DirectoryExistsUTF8(NativeFolder),'Delete used localized caption instead of actual basename');
+    A.HomeClicked(A.LocalHomeButton);A.HomeClicked(A.RemoteHomeButton);Pump(A,B,100);
+    WriteLn('PASS native folder names, real-path deletion, independent hidden files/folders and in-flight filter changes.');
     A.OnPriority:=@A.PriorityChanged; B.OnPriority:=@B.PriorityChanged;
     A.FForeground:=False; A.Show; A.BringToFront;
     {$ifdef darwin}NSApp.activateIgnoringOtherApps(True);
@@ -224,8 +315,8 @@ begin
       try Check(O.Get('next',-1)>0,'Large directory has no continuation'); finally O.Free; end;
     finally J.Release; end;
     A.LocalTree.Items.Clear;
-    D:=TFileNode.Create; D.Path:=Source; Node:=A.LocalTree.Items.AddObject(nil,'source',D); Node.MultiSelected:=True;
-    D:=TFileNode.Create; D.Path:=Base+PathDelim+'empty.bin'; Node:=A.LocalTree.Items.AddObject(nil,'empty',D); Node.MultiSelected:=True;
+    D:=TFileNode.Create; D.Path:=Source; Node:=AddItem(A.LocalTree,'source',D); Node.Selected:=True;
+    D:=TFileNode.Create; D.Path:=Base+PathDelim+'empty.bin'; Node:=AddItem(A.LocalTree,'empty',D); Node.Selected:=True;
     Application.ProcessMessages; CheckMultipleSelection(A.LocalTree);
     A.ReceiveClicked(nil); Check(A.FTransfers.Count=2,'Multi-selection not queued'); A.CancelClicked(nil);
     Check(A.FTransfers.Count=0,'Cancel did not clear pending queue');
@@ -234,6 +325,16 @@ begin
       A.AutoAdjustLayout(lapAutoAdjustForDPI,OldPPI,I*96,A.Width,A.Width*I*96 div OldPPI);
       OldPPI:=I*96; A.FormResize(nil); Application.ProcessMessages;
       Check(Abs(A.RemotePanel.Width-A.LocalPanel.Width)<=2,'DPI panel proportions');
+      Check(A.LocalTree.Top>=A.LocalActions.Top+A.LocalActions.Height,'DPI actions overlap file list');
+      Check(A.LocalPlaces.ItemHeight>=A.FileImages.Height,'DPI location icons clipped');
+      Check((A.LocalShowHidden.Left>=A.LocalDelete.Left+A.LocalDelete.Width) and
+        (A.LocalShowHidden.Left+A.LocalShowHidden.Width<=A.LocalActions.ClientWidth),'DPI hidden checkbox misplaced');
+      Check((A.LocalHiddenLabel.Left+A.LocalHiddenLabel.Width=A.LocalActions.ClientWidth) and
+        (A.RemoteHiddenLabel.Left+A.RemoteHiddenLabel.Width=A.RemoteActions.ClientWidth),
+        'DPI hidden file labels are not aligned to the right edge');
+      Check((A.LocalShowHidden.Left+A.LocalShowHidden.Width<=A.LocalHiddenLabel.Left) and
+        (A.RemoteShowHidden.Left+A.RemoteShowHidden.Width<=A.RemoteHiddenLabel.Left),
+        'DPI hidden file checkboxes overlap labels');
       Check(A.PendingList.Top+A.PendingList.Height<=A.Footer.ClientHeight,'DPI queue clipped');
       Check(A.PendingList.Left+A.PendingList.Width<=A.Footer.ClientWidth,'DPI queue extends beyond right edge');
     end;
@@ -251,18 +352,19 @@ begin
     A.UseSelectedDestination:=True; B.UseSelectedDestination:=True;
     TargetDir:=Base+PathDelim+'selected'; OtherDir:=Base+PathDelim+'other'; ForceDirectoriesUTF8(TargetDir); ForceDirectoriesUTF8(OtherDir);
     A.LocalTree.Items.Clear; A.RemoteTree.Items.Clear;
-    D:=TFileNode.Create; D.Path:=Source; Node:=A.LocalTree.Items.AddObject(nil,'source',D); Node.MultiSelected:=True;
-    D:=TFileNode.Create; D.Path:=TargetDir; D.IsDirectory:=True; Node:=A.RemoteTree.Items.AddObject(nil,'destination',D); A.RemoteTree.Selected:=Node;
+    A.FLocalPath:=Base;A.FRemotePath:=TargetDir;
+    D:=TFileNode.Create; D.Path:=Source; Node:=AddItem(A.LocalTree,'source',D); Node.Selected:=True;
+    D:=TFileNode.Create; D.Path:=TargetDir; D.IsDirectory:=True; Node:=AddItem(A.RemoteTree,'destination',D); A.RemoteTree.Selected:=Node;
     A.ReceiveClicked(nil);
-    D:=TFileNode.Create; D.Path:=OtherDir; D.IsDirectory:=True; Node:=A.RemoteTree.Items.AddObject(nil,'changed destination',D); A.RemoteTree.Selected:=Node;
+    A.Navigate(OtherDir,True);
     WaitTransfer(A,B);
     Check(FileExistsUTF8(TargetDir+PathDelim+'source.bin'),'Send ignored destination snapshot');
     Check(not FileExistsUTF8(OtherDir+PathDelim+'source.bin'),'Send followed changed destination');
-    CheckRefreshed(A,B,A.RemoteTree,TargetDir+PathDelim+'source.bin',SizeOf(Bytes));
-    Check(A.SelectedDirectory(A.RemoteTree)=OtherDir,'Refresh changed selection outside destination');
+    Pump(A,B,100);Check(A.SelectedDirectory(A.RemoteTree)=OtherDir,'Refresh changed current folder outside destination');
+    A.Navigate(TargetDir,True);CheckRefreshed(A,B,A.RemoteTree,TargetDir+PathDelim+'source.bin',SizeOf(Bytes));
     A.LocalTree.Items.Clear; A.RemoteTree.Items.Clear;
-    D:=TFileNode.Create; D.Path:=Source; Node:=A.RemoteTree.Items.AddObject(nil,'remote source',D); Node.MultiSelected:=True;
-    D:=TFileNode.Create; D.Path:=OtherDir; D.IsDirectory:=True; Node:=A.LocalTree.Items.AddObject(nil,'download destination',D); A.LocalTree.Selected:=Node;
+    D:=TFileNode.Create; D.Path:=Source; Node:=AddItem(A.RemoteTree,'remote source',D); Node.Selected:=True;
+    A.FLocalPath:=OtherDir;
     A.FAllowed:=False; { A requested download needs no reverse browsing grant. }
     A.SendClicked(nil); WaitTransfer(A,B);
     Check(SHA1Print(SHA1File(OtherDir+PathDelim+'source.bin'))=SourceHash,'Receive ignored selected directory');
@@ -281,6 +383,50 @@ begin
     Check(Pos('Assisted computer:',A.LocalLabel.Caption)=1,'Left peer label ambiguous');
     Check(Pos('Technician computer:',A.RemoteLabel.Caption)=1,'Right peer label ambiguous');
     Check(A.FindComponent('RevokeButton')=nil,'Revocation button still exists');
+    A.FAllowed:=True;A.FRemoteAllowed:=True;
+    A.Navigate(Base,False);A.Navigate(Base,True);Pump(A,B,150);
+    A.StartMutation(False,doCreateDirectory,Base,'local-new');WaitAction(A,B);Pump(A,B,100);
+    Check(DirectoryExistsUTF8(Base+PathDelim+'local-new'),'Local create failed');
+    A.StartMutation(True,doCreateDirectory,Base,'remote-new');WaitAction(A,B);Pump(A,B,100);
+    Check(DirectoryExistsUTF8(Base+PathDelim+'remote-new'),'Remote create failed');
+    Node:=A.RemoteTree.FindCaption(0,'remote-new',False,True,False);
+    Check(Assigned(Node),'New remote folder not refreshed');A.RemoteTree.Selected:=Node;A.OpenFolder(A.RemoteTree);Pump(A,B,100);
+    Check((A.FRemotePath=Base+PathDelim+'remote-new') and (A.RemoteTree.Items.Count=0),'Double-click did not display only child folder');
+    A.Hide;A.OpenBrowser;Pump(A,B,25);
+    Check(A.FRemotePath=Base+PathDelim+'remote-new','Reopening empty folder reset navigation to Home');
+    A.UpClicked(A.RemoteUpButton);Pump(A,B,150);Check(A.FRemotePath=Base,'Up did not return parent');
+    S:=TFileStream.Create(Base+PathDelim+'remote-new'+PathDelim+'nested.txt',fmCreate);S.Free;
+    A.RemoteTree.Selected:=A.RemoteTree.FindCaption(0,'remote-new',False,True,False);
+    A.ConfirmDelete:=False;A.DeleteClicked(A.RemoteDelete);Pump(A,B,10);
+    Check(DirectoryExistsUTF8(Base+PathDelim+'remote-new'),'Cancel delete modified filesystem');
+    A.ConfirmDelete:=True;A.DeleteClicked(A.RemoteDelete);WaitAction(A,B);Pump(A,B,150);
+    Check(not DirectoryExistsUTF8(Base+PathDelim+'remote-new'),'Remote recursive delete failed');
+    Check(A.RemoteTree.FindCaption(0,'remote-new',False,True,False)=nil,'Remote delete not refreshed');
+    A.LocalTree.Selected:=A.LocalTree.FindCaption(0,'local-new',False,True,False);
+    A.DeleteClicked(A.LocalDelete);WaitAction(A,B);Pump(A,B,150);
+    Check(not DirectoryExistsUTF8(Base+PathDelim+'local-new'),'Local delete failed');
+    S:=TFileStream.Create(Base+PathDelim+'delete-one.txt',fmCreate);S.Free;
+    S:=TFileStream.Create(Base+PathDelim+'delete-two.txt',fmCreate);S.Free;
+    A.RefreshClicked(nil);Pump(A,B,150);
+    Node:=A.LocalTree.FindCaption(0,'delete-one.txt',False,True,False);Check(Assigned(Node),'First delete selection missing');Node.Selected:=True;
+    Node:=A.LocalTree.FindCaption(0,'delete-two.txt',False,True,False);Check(Assigned(Node),'Second delete selection missing');Node.Selected:=True;
+    Check(A.LocalTree.SelCount=2,'Delete multi-selection failed');
+    A.DeleteClicked(A.LocalDelete);WaitAction(A,B);Pump(A,B,150);
+    Check(not FileExistsUTF8(Base+PathDelim+'delete-one.txt') and not FileExistsUTF8(Base+PathDelim+'delete-two.txt'),'Multiple delete failed');
+    CreateGUID(G);A.FRemoteMutationID:=GUIDToString(G);A.FRemoteMutationPath:=Base;A.FRemoteMutationTick:=GetTickCount64;
+    O:=TJSONObject.Create(['op','mkdir','id',A.FRemoteMutationID,'path',Base,'data','../escape']);
+    try B.ReceivePacket(O.AsJSON);finally O.Free;end;
+    WaitAction(A,B);Check(Pos('failed',A.StatusLabel.Caption)>0,'Remote invalid-name error missing');
+    A.StartMutation(False,doDelete,Base,'["source.bin","../escape"]');WaitAction(A,B);
+    Check(FileExistsUTF8(Source),'Invalid delete batch removed first file before validation');
+    A.FAllowed:=False;CreateGUID(G);
+    O:=TJSONObject.Create(['op','mkdir','id',GUIDToString(G),'path',Base,'data','unauthorized']);
+    try A.ReceivePacket(O.AsJSON);finally O.Free;end;
+    Pump(A,B,20);Check(not DirectoryExistsUTF8(Base+PathDelim+'unauthorized'),'Unauthorized folder create accepted');A.FAllowed:=True;
+    A.Navigate(A.FLocalHome,False);Pump(A,B,100);
+    A.UpClicked(A.LocalUpButton);Pump(A,B,100);Check(A.FLocalPath=TransferParentPath(A.FLocalHome),'Local Up button failed');
+    A.HomeClicked(A.LocalHomeButton);Pump(A,B,100);Check(A.FLocalPath=A.FLocalHome,'Local Home button failed');
+    WriteLn('PASS folder navigation/actions: local and remote create, recursive delete, canceled confirmation, refresh, invalid names/batches and session permission.');
     A.SetConnection(False,'',''); B.SetConnection(False,'','');
     Check(not A.PollTimer.Enabled and not B.PollTimer.Enabled,'timers survive disconnect');
     Check(not B.FAllowed,'consent survives disconnect');

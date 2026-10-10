@@ -21,9 +21,36 @@ function ProcessIsElevated: Boolean;
 function SameProcessUser(A, B: THandle): Boolean;
 { Invoked before creating forms, loading identity or opening transports. }
 function PrepareElevatedStartup: Integer;
+function LoadAlwaysAdministrator(const Directory: string): Boolean;
+procedure SaveAlwaysAdministrator(const Directory: string; Enabled: Boolean);
 
 implementation
-uses ShellApi;
+uses ShellApi, Classes, LetsAssistSettingsStore;
+
+function LoadAlwaysAdministrator(const Directory: string): Boolean;
+var Lines: TStringList; Path: string;
+begin
+  Result := False;
+  Path := IncludeTrailingPathDelimiter(Directory) + 'administrator-v1.txt';
+  if not SettingsExist(Path) then Exit;
+  Lines := TStringList.Create;
+  try
+    ReadSettings(Path, Lines);
+    if Lines.Count = 0 then Exit;
+    if (Lines.Count <> 1) or not TryStrToBool(Lines[0], Result) then
+      raise EConvertError.Create('Invalid administrator startup preference');
+  finally Lines.Free; end;
+end;
+
+procedure SaveAlwaysAdministrator(const Directory: string; Enabled: Boolean);
+var Lines: TStringList;
+begin
+  Lines := TStringList.Create;
+  try
+    Lines.Add(BoolToStr(Enabled, True));
+    WriteSettings(IncludeTrailingPathDelimiter(Directory) + 'administrator-v1.txt', Lines);
+  finally Lines.Free; end;
+end;
 
 function ProcessIsElevated: Boolean;
 var Token: THandle; Value: TTokenElevation; Size: DWORD;
@@ -162,6 +189,6 @@ begin
   Code := 0; GetExitCodeProcess(FProcess, Code);
   if Code = ELEVATION_OTHER_USER then
     ErrorText := 'Restart using the same Windows account. Another account cannot use this account''s protected LetsAssist identity and credentials.'
-  else ErrorText := 'The administrator instance could not prepare the restart. LetsAssist is still running in User mode.';
+  else ErrorText := 'The administrator instance could not prepare the restart.';
 end;
 end.

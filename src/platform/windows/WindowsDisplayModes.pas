@@ -1,10 +1,11 @@
 unit WindowsDisplayModes;
 {$mode objfpc}{$H+}{$interfaces com}
 interface
-uses LetsAssistDisplayModes, LetsAssistCaptureIntf;
+uses Types, LetsAssistDisplayModes, LetsAssistCaptureIntf;
 function CreateWindowsDisplayModeControl(const Region: TCaptureRegion): IDisplayModeControl;
+function WindowsDesktopLayout(const Bounds, Work: Types.TRect): TDesktopLayout;
 implementation
-uses Windows, SysUtils;
+uses Windows, SysUtils, Math;
 type
   TMonitorInfoExW = record
     Size: DWORD;
@@ -21,7 +22,7 @@ function DisplaySettings(Device:PWideChar;Index:DWORD;var Mode:DEVMODEW;Flags:DW
 function ChangeSettings(Device:PWideChar;Mode:LPDEVMODEW;Window:HWND;Flags:DWORD;Reserved:Pointer):LONG;stdcall;
   external 'user32' name 'ChangeDisplaySettingsExW';
 type
-  TWindowsDisplayModeControl = class(TInterfacedObject, IDisplayModeControl)
+  TWindowsDisplayModeControl = class(TInterfacedObject, IDisplayModeControl, IDisplayLayoutControl)
   private
     FDevice: UnicodeString;
     FOriginal, FLastApplied: DEVMODEW;
@@ -34,6 +35,7 @@ type
     procedure Apply(NativeId: Cardinal);
     procedure Restore;
     function CaptureRegion: TCaptureRegion;
+    function DesktopLayout: TDesktopLayout;
   end;
 function SameMode(const A,B:DEVMODEW):Boolean;
 begin
@@ -122,4 +124,25 @@ begin
 end;
 function CreateWindowsDisplayModeControl(const Region:TCaptureRegion):IDisplayModeControl;
 begin Result:=TWindowsDisplayModeControl.Create(Region);end;
+function WindowsDesktopLayout(const Bounds, Work: Types.TRect): TDesktopLayout;
+begin
+  Result:=Default(TDesktopLayout);
+  if Bounds.Height<=0 then Exit;
+  Result.Height:=Bounds.Height;
+  { Only a reserved band at the TOP moves the overlay. Bottom/side taskbars
+    leave TopInset at zero. These coordinates belong to the captured monitor. }
+  if Work.Top>Bounds.Top then
+    Result.TopInset:=Min(Work.Top-Bounds.Top,Bounds.Height div 4);
+end;
+function TWindowsDisplayModeControl.DesktopLayout: TDesktopLayout;
+var Region:TCaptureRegion;R:TRect;Info:TMonitorInfoExW;Monitor:THandle;
+begin
+  Region:=CaptureRegion;
+  R:=Types.Rect(Region.Left,Region.Top,Region.Left+Integer(Region.Width),Region.Top+Integer(Region.Height));
+  Monitor:=DisplayMonitorFromRect(@R,0);
+  Info:=Default(TMonitorInfoExW);Info.Size:=SizeOf(Info);
+  if (Monitor=0) or not DisplayMonitorInfo(Monitor,Info) then
+    raise Exception.Create('Cannot read captured display work area');
+  Result:=WindowsDesktopLayout(Info.Monitor,Info.Work);
+end;
 end.

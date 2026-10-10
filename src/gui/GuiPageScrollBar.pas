@@ -2,6 +2,8 @@ unit GuiPageScrollBar;
 {$mode objfpc}{$H+}
 interface
 uses Classes, Controls, Forms, ExtCtrls, Graphics, Types;
+procedure DrawPageScrollThumb(Canvas:TCanvas;const R:TRect;BackgroundColor:TColor;
+  Horizontal,Hot,Pressed:Boolean);
 type
   { Binds standard designer controls without populating a native scroll range. }
   TPageScrollBar = class(TComponent)
@@ -118,19 +120,38 @@ begin
 end;
 
 procedure TPageScrollBar.Paint(Sender: TObject);
-var R: TRect; Part: TThemedScrollBar; C, D, X, Y: Integer; Image: TBitmap;
-  Pixels: TLazIntfImage; Pixel, Background, Face, Edge: TFPColor;
+var R: TRect; C, D: Integer;
 begin
   if not Assigned(FPage) or not Assigned(FBar) or not Assigned(FContent) then Exit;
   FBar.Canvas.Brush.Color := FPage.Color;
   FBar.Canvas.FillRect(FBar.ClientRect);
   if Maximum = 0 then Exit;
   R := Thumb;
+  DrawPageScrollThumb(FBar.Canvas,R,FPage.Color,False,FHot,FDragging);
+  C := FBar.Width div 2; D := Max(2, FBar.Width div 5);
+  FBar.Canvas.Pen.Color := FPage.Font.Color;
+  FBar.Canvas.Brush.Color := FPage.Font.Color;
+  FBar.Canvas.Polygon([Point(C-D,C+1), Point(C+D,C+1), Point(C,C-D+1)]);
+  C := FBar.Height - FBar.Width div 2;
+  FBar.Canvas.Polygon([Point(FBar.Width div 2-D,C-1), Point(FBar.Width div 2+D,C-1),
+    Point(FBar.Width div 2,C+D-1)]);
+end;
+
+procedure DrawPageScrollThumb(Canvas:TCanvas;const R:TRect;BackgroundColor:TColor;
+  Horizontal,Hot,Pressed:Boolean);
+var Part: TThemedScrollBar; X, Y: Integer; Image: TBitmap;
+  Pixels: TLazIntfImage; Pixel, Background, Face, Edge: TFPColor;
+begin
+  if (R.Width<=0) or (R.Height<=0) then Exit;
   {$IFDEF DARWIN}
-  DrawMacPageScrollThumb(FBar.Canvas,R,FHot or FDragging);
+  DrawMacPageScrollThumb(Canvas,R,Hot or Pressed);
   {$ELSE}
   Part := tsThumbBtnVertNormal;
-  if FDragging then Part := tsThumbBtnVertPressed else if FHot then Part := tsThumbBtnVertHot;
+  if Pressed then Part := tsThumbBtnVertPressed else if Hot then Part := tsThumbBtnVertHot;
+  if Horizontal then begin
+    Part:=tsThumbBtnHorzNormal;
+    if Pressed then Part:=tsThumbBtnHorzPressed else if Hot then Part:=tsThumbBtnHorzHot;
+  end;
   { Keep the platform's thumb renderer/colors; only the track is page-colored. }
   Image := TBitmap.Create;
   try
@@ -145,7 +166,7 @@ begin
     if ThemeServices.ThemesEnabled then begin
       Pixels := Image.CreateIntfImage;
       try
-        Background := TColorToFPColor(ColorToRGB(FPage.Color));
+        Background := TColorToFPColor(ColorToRGB(BackgroundColor));
         Face := TColorToFPColor(ColorToRGB(clBtnFace));
         Edge := Pixels.Colors[0,0];
         for Y := 0 to Pixels.Height-1 do
@@ -158,16 +179,9 @@ begin
         Image.LoadFromIntfImage(Pixels);
       finally Pixels.Free; end;
     end;
-    FBar.Canvas.Draw(R.Left,R.Top,Image);
+    Canvas.Draw(R.Left,R.Top,Image);
   finally Image.Free; end;
   {$ENDIF}
-  C := FBar.Width div 2; D := Max(2, FBar.Width div 5);
-  FBar.Canvas.Pen.Color := FPage.Font.Color;
-  FBar.Canvas.Brush.Color := FPage.Font.Color;
-  FBar.Canvas.Polygon([Point(C-D,C+1), Point(C+D,C+1), Point(C,C-D+1)]);
-  C := FBar.Height - FBar.Width div 2;
-  FBar.Canvas.Polygon([Point(FBar.Width div 2-D,C-1), Point(FBar.Width div 2+D,C-1),
-    Point(FBar.Width div 2,C+D-1)]);
 end;
 
 {$IFDEF DARWIN}

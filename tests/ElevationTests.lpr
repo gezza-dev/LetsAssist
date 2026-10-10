@@ -1,6 +1,6 @@
 program ElevationTests;
 {$mode objfpc}{$H+}
-uses Windows, SysUtils, Classes, WindowsElevation;
+uses Windows, SysUtils, Classes, WindowsElevation, LetsAssistSettingsStore;
 
 procedure Check(Condition: Boolean; const Message: string);
 begin if not Condition then raise Exception.Create(Message); end;
@@ -52,6 +52,28 @@ begin
   finally CloseHandle(Child); CloseHandle(Ready); CloseHandle(Cancel); end;
 end;
 
+procedure TestPreference;
+var Directory: string; Lines: TStringList; Rejected: Boolean;
+begin
+  Directory := IncludeTrailingPathDelimiter(GetTempDir) + 'LetsAssist-admin-' + Nonce + DirectorySeparator;
+  EnableUnifiedSettings(Directory);
+  Check(not LoadAlwaysAdministrator(Directory), 'Administrator startup must default to off');
+  SaveAlwaysAdministrator(Directory, True);
+  EnableUnifiedSettings(Directory);
+  Check(LoadAlwaysAdministrator(Directory), 'Administrator preference lost after settings reload');
+  Check(not FileExists(Directory + 'administrator-v1.txt'), 'Administrator preference created a TXT file');
+  SaveAlwaysAdministrator(Directory, False);
+  Check(not LoadAlwaysAdministrator(Directory), 'Disabling administrator startup was not saved');
+  Lines := TStringList.Create;
+  try
+    Lines.Add('invalid'); WriteSettings(Directory + 'administrator-v1.txt', Lines);
+    Rejected := False;
+    try LoadAlwaysAdministrator(Directory); except on E: EConvertError do Rejected := True; end;
+    Check(Rejected, 'Malformed administrator preference was accepted');
+  finally Lines.Free; end;
+  SysUtils.DeleteFile(Directory + 'settings.json'); RemoveDir(ExcludeTrailingPathDelimiter(Directory));
+end;
+
 var ID: string; Child: THandle; Code: DWORD; Deadline: QWord; Lines: TStringList;
 begin
   if ParamStr(1) = '--elevation-restart' then
@@ -68,6 +90,7 @@ begin
   try
     if ParamStr(1) = '--parent-exit' then
     begin ParentFixture(ParamStr(2), False); Halt(0); end;
+    TestPreference;
     Check(SameProcessUser(GetCurrentProcess, GetCurrentProcess), 'Same-account token comparison failed');
     ID := Nonce;
     ParentFixture(ID, True);
@@ -87,6 +110,7 @@ begin
       Check(FileExists(Marker(ID)), 'Child did not start after parent exit');
       SysUtils.DeleteFile(Marker(ID));
     finally CloseHandle(Child); end;
+    WriteLn('Administrator preference: default off, JSON persistence, reload, disable, invalid value: OK');
     WriteLn('Elevation handoff: same account, no startup before parent exit, cancellation, invalid arguments, orderly restart: OK (no UAC invoked)');
   except on E: Exception do begin WriteLn(StdErr, E.Message); Halt(1); end; end;
 end.

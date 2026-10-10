@@ -97,6 +97,8 @@ begin
       D := GetJSON(ReadRaw(Dir + 'settings.json'));
       try TJSONObject(D).Add('futureSetting', 'retain'); Put(Dir + 'settings.json', D.AsJSON);
       finally D.Free; end;
+      Items.Clear; Items.Add('True');
+      WriteSettings(Dir + 'administrator-v1.txt', Items);
       A := TWriter.Create(True); B := TWriter.Create(True);
       try
         A.Dir := Dir; A.Kind := 0; B.Dir := Dir; B.Kind := 1;
@@ -106,6 +108,9 @@ begin
       Check(LoadDiagnosticSharing(Dir + 'diagnostics-v1.txt') and
         (LoadListeningPort(Dir + 'listening-port.txt') = 45999), 'Concurrent update lost settings');
       Check(Pos('futureSetting', ReadRaw(Dir + 'settings.json')) > 0, 'Unknown setting lost');
+      ReadSettings(Dir + 'administrator-v1.txt', Items);
+      Check((Items.Count = 1) and (Items[0] = 'True'), 'Concurrent update lost administrator preference');
+      Check(not FileExists(Dir + 'administrator-v1.txt'), 'Administrator preference created a legacy TXT file');
       Check(NetBird.Load(Recovered) and (Recovered.SetupKey = Values.SetupKey), 'Unrelated write lost credentials');
       Before := ReadRaw(Dir + 'settings.json');
       Put(Dir + 'settings.json', '{invalid');

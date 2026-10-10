@@ -246,6 +246,9 @@ type
     PortStatus: TLabel;
     GrayscaleFontsCheck: TCheckBox;
     GrayscaleFontsLabel, GrayscaleFontsNote: TLabel;
+    SectionAdministrator: TPanel;
+    SectionAdministratorTitle, AlwaysAdministratorLabel, AlwaysAdministratorNote: TLabel;
+    AlwaysAdministratorCheck: TCheckBox;
     MonitorLabel: TLabel;
     NetworkTab: TPage;
     NetworkScroll: TScrollBox;
@@ -316,6 +319,8 @@ type
     procedure RestoreFontSmoothing;
     procedure GrayscaleFontsChanged(Sender:TObject);
     procedure GrayscaleFontsLabelClicked(Sender:TObject);
+    procedure AlwaysAdministratorChanged(Sender: TObject);
+    procedure AlwaysAdministratorLabelClicked(Sender: TObject);
     procedure FilesClicked(Sender: TObject);
     procedure FileMessageReceived(const AMessage: UTF8String);
     procedure FilePriority(Foreground:Boolean);
@@ -2580,6 +2585,26 @@ begin
     Log(llWarning,'Could not save font smoothing preference: '+E.Message);
   end;end;
 end;
+procedure TLetsAssistMainForm.AlwaysAdministratorLabelClicked(Sender: TObject);
+begin
+  if AlwaysAdministratorCheck.Enabled then
+    AlwaysAdministratorCheck.Checked := not AlwaysAdministratorCheck.Checked;
+end;
+
+procedure TLetsAssistMainForm.AlwaysAdministratorChanged(Sender: TObject);
+begin
+  try SaveAlwaysAdministrator(LetsAssistDataDirectory, AlwaysAdministratorCheck.Checked);
+  except on E: Exception do begin
+    AlwaysAdministratorCheck.OnChange := nil;
+    AlwaysAdministratorCheck.Checked := not AlwaysAdministratorCheck.Checked;
+    AlwaysAdministratorCheck.OnChange := @AlwaysAdministratorChanged;
+    Log(llWarning, 'Could not save administrator startup preference: ' + E.Message);
+    MessageDlg('Administrator privileges', 'Could not save this setting: ' + E.Message,
+      mtError, [mbOK], 0);
+  end; end;
+  UpdateElevationBanner;
+end;
+
 procedure TLetsAssistMainForm.RestoreFontSmoothing;
 var WasPending:Boolean;
 begin
@@ -3780,11 +3805,12 @@ begin
 end;
 
 procedure TLetsAssistMainForm.UpdateElevationBanner;
-var Available, VisibilityChanged: Boolean;
+var Available, VisibilityChanged, ShowBanner: Boolean;
 begin
   if not Assigned(ElevationBanner) then Exit;
-  VisibilityChanged := ElevationBanner.Visible <> (FElevationKnown and not FElevated);
-  ElevationBanner.Visible := FElevationKnown and not FElevated;
+  ShowBanner := FElevationKnown and not FElevated;
+  VisibilityChanged := ElevationBanner.Visible <> ShowBanner;
+  ElevationBanner.Visible := ShowBanner;
   Available := CanRestartElevated and not FElevationClosing;
   ElevationLabel.Enabled := Available;
   if Available then ElevationBanner.Cursor := crHandPoint
@@ -3846,6 +3872,13 @@ begin
   else Log(llWarning, 'Privilege mode could not be determined; administrator restart disabled');
   ElevationBanner.OnClick := @ElevationClicked;
   ElevationLabel.OnClick := @ElevationClicked;
+  try AlwaysAdministratorCheck.Checked := LoadAlwaysAdministrator(LetsAssistDataDirectory);
+  except on E: Exception do
+    Log(llWarning, 'Could not load administrator startup preference: ' + E.Message);
+  end;
+  AlwaysAdministratorCheck.AccessibleName := AlwaysAdministratorLabel.Caption;
+  AlwaysAdministratorCheck.OnChange := @AlwaysAdministratorChanged;
+  AlwaysAdministratorLabel.OnClick := @AlwaysAdministratorLabelClicked;
   UpdateElevationBanner;
 
   FHomePanel := HomePanel;
@@ -3949,6 +3982,7 @@ begin
       ElevationLabel.SetBounds(Padding, VerticalPadding, TextWidth, ElevationBanner.Height - VerticalPadding * 2);
     end;
     GrayscaleFontsLabel.BorderSpacing.Left := Round(6 * PixelsPerInch / 96);
+    AlwaysAdministratorLabel.BorderSpacing.Left := Round(6 * PixelsPerInch / 96);
     SendDiagnosticLogsLabel.BorderSpacing.Left := Round(6 * PixelsPerInch / 96);
     ListeningPortField.Width := SavePortButton.Width;
     CenterEdit(ListeningPortEdit, ListeningPortField);

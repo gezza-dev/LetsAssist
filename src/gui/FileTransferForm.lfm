@@ -79,41 +79,120 @@ object FileTransferForm: TFileTransferForm
       WordWrap = True
       BorderSpacing.Around = 6
     end
-    object RemoteHeader: THeaderControl
+    object RemoteNavigation: TPanel
       Align = alTop
-      Top = 44
-      Height = 24
+      Top = 50
+      Height = 36
+      BevelOuter = bvNone
+      BorderSpacing.Around = 6
+      object RemoteHomeButton: TSpeedButton
+        Align = alLeft
+        Width = 36
+        Height = 36
+        Flat = True
+        Hint = 'Go to Home'
+        ShowHint = True
+        OnClick = HomeClicked
+      end
+      object RemoteUpButton: TSpeedButton
+        Left = 36
+        Align = alLeft
+        Width = 36
+        Height = 36
+        Flat = True
+        Hint = 'Go up one folder'
+        ShowHint = True
+        OnClick = UpClicked
+      end
+      object RemotePlaces: TComboBox
+        Align = alClient
+        Left = 72
+        Height = 36
+        Style = csOwnerDrawFixed
+        ItemHeight = 26
+        DropDownCount = 16
+        OnChange = PlaceChanged
+        OnDrawItem = DrawPlace
+        Hint = 'Go to Home, a Home folder, or a drive.'
+        ShowHint = True
+      end
+    end
+    object RemoteActions: TPanel
+      Align = alTop
+      Top = 98
+      Height = 34
+      BevelOuter = bvNone
       BorderSpacing.Left = 6
       BorderSpacing.Right = 6
-      OnSectionResize = HeaderResized
-      Sections = <
-        item
-          Text = 'Name'
-          Width = 300
-        end
-        item
-          Text = 'Size'
-          Width = 110
-          Alignment = taRightJustify
-        end>
+      object RemoteNewFolder: TSpeedButton
+        Align = alLeft
+        Width = 36
+        Height = 36
+        Flat = True
+        Hint = 'Create a new folder'
+        ShowHint = True
+        OnClick = NewFolderClicked
+      end
+      object RemoteDelete: TSpeedButton
+        Left = 36
+        Align = alLeft
+        Width = 36
+        Height = 36
+        Flat = True
+        Hint = 'Delete selected files and folders'
+        ShowHint = True
+        OnClick = DeleteClicked
+      end
+      object RemoteShowHidden: TCheckBox
+        Align = alRight
+        Left = 266
+        Width = 24
+        Height = 34
+        BorderSpacing.Left = 8
+        AutoSize = False
+        Caption = ''
+        Checked = False
+        OnChange = HiddenFilesChanged
+      end
+      object RemoteHiddenLabel: TLabel
+        Align = alRight
+        Left = 294
+        Width = 124
+        Height = 34
+        BorderSpacing.Left = 4
+        AutoSize = True
+        Alignment = taRightJustify
+        Layout = tlCenter
+        Caption = 'Show hidden files'
+        FocusControl = RemoteShowHidden
+        OnClick = HiddenLabelClicked
+      end
     end
-    object RemoteTree: TTreeView
+    object RemoteTree: TListView
       Align = alClient
       Font.Color = 14473428
       ParentFont = False
-      Options = [tvoAutoItemHeight, tvoKeepCollapsedNodes, tvoShowButtons, tvoShowLines, tvoShowRoot, tvoToolTips]
       BorderSpacing.Around = 6
+      ViewStyle = vsReport
       ReadOnly = True
       MultiSelect = True
-      MultiSelectStyle = [msControlSelect, msShiftSelect, msVisibleOnly]
+      SmallImages = FileImages
       RowSelect = True
-      Hint = 'Ctrl+click to select files; Shift+click to select a range.'
-      ShowHint = True
-      OnChange = TreeChanged
-      OnAdvancedCustomDrawItem = DrawFileColumns
       HideSelection = False
-      OnExpanding = TreeExpanding
+      Hint = 'Double-click a folder to open it. Ctrl+click or Shift+click to select multiple items.'
+      ShowHint = True
+      OnDblClick = OpenFolder
       OnDeletion = TreeDeletion
+      Columns = <
+        item
+          Caption = 'Name'
+          Width = 280
+        end
+        item
+          Caption = 'Size'
+          Width = 110
+          Alignment = taRightJustify
+        end>
     end
   end
   object ActionPanel: TPanel
@@ -178,46 +257,129 @@ object FileTransferForm: TFileTransferForm
       WordWrap = True
       BorderSpacing.Around = 6
     end
-    object LocalHeader: THeaderControl
+    object LocalNavigation: TPanel
       Align = alTop
-      Top = 44
-      Height = 24
+      Top = 50
+      Height = 36
+      BevelOuter = bvNone
+      BorderSpacing.Around = 6
+      object LocalHomeButton: TSpeedButton
+        Align = alLeft
+        Width = 36
+        Height = 36
+        Flat = True
+        Hint = 'Go to Home'
+        ShowHint = True
+        OnClick = HomeClicked
+      end
+      object LocalUpButton: TSpeedButton
+        Left = 36
+        Align = alLeft
+        Width = 36
+        Height = 36
+        Flat = True
+        Hint = 'Go up one folder'
+        ShowHint = True
+        OnClick = UpClicked
+      end
+      object LocalPlaces: TComboBox
+        Align = alClient
+        Left = 72
+        Height = 36
+        Style = csOwnerDrawFixed
+        ItemHeight = 26
+        DropDownCount = 16
+        OnChange = PlaceChanged
+        OnDrawItem = DrawPlace
+        Hint = 'Go to Home, a Home folder, or a drive.'
+        ShowHint = True
+      end
+    end
+    object LocalActions: TPanel
+      Align = alTop
+      Top = 98
+      Height = 34
+      BevelOuter = bvNone
       BorderSpacing.Left = 6
       BorderSpacing.Right = 6
-      OnSectionResize = HeaderResized
-      Sections = <
-        item
-          Text = 'Name'
-          Width = 300
-        end
-        item
-          Text = 'Size'
-          Width = 110
-          Alignment = taRightJustify
-        end>
+      object LocalNewFolder: TSpeedButton
+        Align = alLeft
+        Width = 36
+        Height = 36
+        Flat = True
+        Hint = 'Create a new folder'
+        ShowHint = True
+        OnClick = NewFolderClicked
+      end
+      object LocalDelete: TSpeedButton
+        Left = 36
+        Align = alLeft
+        Width = 36
+        Height = 36
+        Flat = True
+        Hint = 'Delete selected files and folders'
+        ShowHint = True
+        OnClick = DeleteClicked
+      end
+      object LocalShowHidden: TCheckBox
+        Align = alRight
+        Left = 266
+        Width = 24
+        Height = 34
+        BorderSpacing.Left = 8
+        AutoSize = False
+        Caption = ''
+        Checked = False
+        OnChange = HiddenFilesChanged
+      end
+      object LocalHiddenLabel: TLabel
+        Align = alRight
+        Left = 294
+        Width = 124
+        Height = 34
+        BorderSpacing.Left = 4
+        AutoSize = True
+        Alignment = taRightJustify
+        Layout = tlCenter
+        Caption = 'Show hidden files'
+        FocusControl = LocalShowHidden
+        OnClick = HiddenLabelClicked
+      end
     end
-    object LocalTree: TTreeView
+    object LocalTree: TListView
       Align = alClient
       Font.Color = 14473428
       ParentFont = False
-      Options = [tvoAutoItemHeight, tvoKeepCollapsedNodes, tvoShowButtons, tvoShowLines, tvoShowRoot, tvoToolTips]
       BorderSpacing.Around = 6
+      ViewStyle = vsReport
       ReadOnly = True
       MultiSelect = True
-      MultiSelectStyle = [msControlSelect, msShiftSelect, msVisibleOnly]
+      SmallImages = FileImages
       RowSelect = True
-      Hint = 'Ctrl+click to select files; Shift+click to select a range.'
-      ShowHint = True
-      OnChange = TreeChanged
-      OnAdvancedCustomDrawItem = DrawFileColumns
       HideSelection = False
-      OnExpanding = TreeExpanding
+      Hint = 'Double-click a folder to open it. Ctrl+click or Shift+click to select multiple items.'
+      ShowHint = True
+      OnDblClick = OpenFolder
       OnDeletion = TreeDeletion
+      Columns = <
+        item
+          Caption = 'Name'
+          Width = 280
+        end
+        item
+          Caption = 'Size'
+          Width = 110
+          Alignment = taRightJustify
+        end>
     end
   end
   object PollTimer: TTimer
     Enabled = False
     Interval = 15
     OnTimer = Poll
+  end
+  object FileImages: TImageList
+    Width = 16
+    Height = 16
   end
 end

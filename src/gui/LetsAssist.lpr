@@ -9,7 +9,7 @@ uses
   {$ifdef darwin}
   BaseUnix, MainForm;
   {$else}
-  WindowsElevation,
+  Windows, SysUtils, WindowsElevation, LetsAssistSettingsStore, LetsAssistLogPaths,
   MainForm;
   {$endif}
 
@@ -18,7 +18,7 @@ uses
 {$endif}
 
 {$ifndef darwin}
-var StartupStatus: Integer;
+var StartupStatus: Integer; Restart: TElevationRestart; Failure: string;
 {$endif}
 begin
   {$ifdef darwin}
@@ -29,6 +29,26 @@ begin
   {$ifndef darwin}
   StartupStatus := PrepareElevatedStartup;
   if StartupStatus <> 0 then Halt(StartupStatus);
+  try
+    EnableUnifiedSettings(LetsAssistDataDirectory);
+    if LoadAlwaysAdministrator(LetsAssistDataDirectory) and not ProcessIsElevated then
+    begin
+      { The child validates the same account and executable, then waits for
+        this process to exit. No forms, identity or transports exist yet. }
+      Restart := TElevationRestart.Create;
+      try
+        if Restart.Request(0, Failure) then Restart.Accept
+        else if Failure <> '' then
+          raise Exception.Create(Failure);
+      finally Restart.Free; end;
+      { Cancelling UAC cancels startup rather than starting a user-mode peer. }
+      Halt(0);
+    end;
+  except on E: Exception do begin
+    MessageBoxW(0, PWideChar(UTF8Decode('LetsAssist could not start: ' + E.Message)),
+      'LetsAssist', MB_OK or MB_ICONERROR);
+    Halt(ELEVATION_STARTUP_FAILED);
+  end; end;
   {$endif}
   RequireDerivedFormResource := True;
   Application.Scaled := True;
