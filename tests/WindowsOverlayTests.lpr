@@ -59,13 +59,13 @@ begin
   AObservation := Default(TObservation);
   Check(SetProp(AWindow, 'LetsAssistOverlayTest', HANDLE(@AObservation)),
     'Cannot install window observation');
-  AObservation.OriginalProc := Pointer(SetWindowLongPtr(AWindow, GWLP_WNDPROC,
+  AObservation.OriginalProc := Pointer(SetWindowLongPtrW(AWindow, GWLP_WNDPROC,
     LONG_PTR(@ObserveProc)));
 end;
 
 procedure Unobserve(AWindow: HWND; var AObservation: TObservation);
 begin
-  SetWindowLongPtr(AWindow, GWLP_WNDPROC, LONG_PTR(AObservation.OriginalProc));
+  SetWindowLongPtrW(AWindow, GWLP_WNDPROC, LONG_PTR(AObservation.OriginalProc));
   RemoveProp(AWindow, 'LetsAssistOverlayTest');
 end;
 
@@ -79,9 +79,8 @@ end;
 procedure CheckLayoutAndPixels;
 const
   Dpis: array[0..5] of UINT = (96, 120, 144, 192, 240, 288);
-  Captions: array[0..1] of UnicodeString =
-    ('LetsAssist session active', StrRemoteControlActive);
 var
+  Captions: array[0..1] of UnicodeString;
   DC: HDC;
   Font: HFONT;
   Bitmap: HBITMAP;
@@ -93,6 +92,8 @@ var
   TextSize: TSize;
   Color: COLORREF;
 begin
+  Captions[0]:=StrSessionActive;
+  Captions[1]:=StrRemoteControlActive;
   DC := CreateCompatibleDC(0);
   Check(DC <> 0, 'Cannot create measurement DC');
   try
