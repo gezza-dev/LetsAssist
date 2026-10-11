@@ -8,6 +8,8 @@ begin
   Form:=TForm.CreateNew(nil);View:=nil;Area:=nil;
   try
     Button:=TButton.Create(Form);Button.Parent:=Form;Button.SetBounds(10,10,160,44);
+    { RecreateWnd is deferred for a hidden control; exercise a live Cocoa view. }
+    Form.Show;Application.ProcessMessages;
     Button.HandleNeeded;StyleMacConnectButton(Button);
     View:=NSView(NSView(Button.Handle).retain);
     Area:=NSTrackingArea(MacButtonHoverArea(Button).retain);

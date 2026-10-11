@@ -30,7 +30,7 @@ static NSColor *indicator_background(void) {
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     [indicator_background() setFill];NSRectFill(self.bounds);
-    [NSColor.blackColor setStroke];NSFrameRectWithWidth(self.bounds,1);
+    [NSColor.blackColor setFill];NSFrameRectWithWidth(self.bounds,1);
     [self.text drawInRect:NSInsetRect(self.bounds,self.paddingX,self.paddingY)
           withAttributes:self.attributes];
 }
@@ -59,7 +59,8 @@ static NSColor *indicator_background(void) {
     (void)dirty;
     [NSColor.clearColor setFill];NSRectFillUsingOperation(self.bounds,NSCompositingOperationCopy);
     [(self.suspended ? [NSColor colorWithSRGBRed:0 green:180/255. blue:0 alpha:1] :
-        [NSColor colorWithSRGBRed:220/255. green:30/255. blue:30/255. alpha:1]) setStroke];
+        [NSColor colorWithSRGBRed:220/255. green:30/255. blue:30/255. alpha:1]) setFill];
+    /* NSFrameRectWithWidth uses the fill color, not the stroke color. */
     NSFrameRectWithWidth(self.bounds,3);
 }
 @end
@@ -105,7 +106,9 @@ void *la_indicator_open(uint32_t paddingX,uint32_t paddingY,uint32_t margin,uint
           styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
           backing:NSBackingStoreBuffered defer:NO];
         s.border.releasedWhenClosed=NO;s.border.hidesOnDeactivate=NO;s.border.canHide=NO;
-        s.border.level=NSFloatingWindowLevel;s.border.ignoresMouseEvents=YES;
+        /* Keep the passive perimeter above the menu bar and Dock, while
+           leaving menus/popups and all pointer interaction to macOS. */
+        s.border.level=NSStatusWindowLevel;s.border.ignoresMouseEvents=YES;
         s.border.collectionBehavior=s.panel.collectionBehavior;
         s.border.excludedFromWindowsMenu=YES;s.border.hasShadow=NO;
         s.border.backgroundColor=NSColor.clearColor;s.border.opaque=NO;
@@ -187,6 +190,33 @@ void la_indicator_close(void *handle) {
 #include <assert.h>
 #include <stdio.h>
 static void test_click(void *context) { ++*(unsigned *)context; }
+static void test_border_pixels(LABorderView *view,BOOL suspended) {
+    NSBitmapImageRep *image=[view bitmapImageRepForCachingDisplayInRect:view.bounds];
+    assert(image && image.pixelsWide>16 && image.pixelsHigh>16);
+    [view cacheDisplayInRect:view.bounds toBitmapImageRep:image];
+    CGFloat scaleX=image.pixelsWide/view.bounds.size.width;
+    CGFloat scaleY=image.pixelsHigh/view.bounds.size.height;
+    NSInteger x=(NSInteger)scaleX,y=(NSInteger)scaleY;
+    NSInteger points[][2]={{x,image.pixelsHigh/2},{image.pixelsWide-1-x,image.pixelsHigh/2},
+      {image.pixelsWide/2,y},{image.pixelsWide/2,image.pixelsHigh-1-y}};
+    for(unsigned i=0;i<4;i++) {
+        NSColor *color=[[image colorAtX:points[i][0] y:points[i][1]]
+          colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(fabs(color.alphaComponent-1)<0.001);
+        /* AppKit caches in the display's color profile; verify the visible
+           hue rather than assuming byte-identical sRGB on every monitor. */
+        if(suspended) {
+            assert(color.greenComponent>color.redComponent+0.25);
+            assert(color.greenComponent>color.blueComponent+0.25);
+        } else {
+            assert(color.redComponent>color.greenComponent+0.4);
+            assert(color.redComponent>color.blueComponent+0.4);
+        }
+    }
+    /* Only the three-point perimeter may be painted: the desktop stays clear. */
+    assert([image colorAtX:(NSInteger)(4*scaleX) y:image.pixelsHigh/2].alphaComponent<0.001);
+    assert([image colorAtX:image.pixelsWide/2 y:image.pixelsHigh/2].alphaComponent<0.001);
+}
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -202,6 +232,7 @@ int main(void) {
         uint32_t number=la_indicator_window(handle);assert(number>0 && number<INT32_MAX);
         assert(s.border.windowNumber>0 && s.border.windowNumber!=number);
         assert(s.border.ignoresMouseEvents && !s.border.opaque && !s.border.hasShadow);
+        assert(s.border.level>NSMainMenuWindowLevel && s.border.level<NSPopUpMenuWindowLevel);
         assert([s.border.title isEqualToString:LA_SCREEN_BORDER_TITLE]);
         assert(!la_indicator_visible(handle));
         unsigned clicks=0;
@@ -210,6 +241,7 @@ int main(void) {
             assert(la_indicator_show(handle,texts[i%2])==0);
             assert(la_indicator_visible(handle) && la_indicator_window(handle)==number);
             assert(s.border.visible && !s.border.canBecomeKeyWindow);
+            assert(NSEqualRects(s.border.frame,NSScreen.mainScreen.frame));
             assert(NSApp.keyWindow==key && NSApp.mainWindow==main);
             assert(!s.panel.canBecomeKeyWindow && !s.panel.canBecomeMainWindow);
             assert(s.panel.ignoresMouseEvents && !s.panel.hidesOnDeactivate && !s.panel.canHide);
@@ -234,8 +266,11 @@ int main(void) {
         assert(![s.view accessibilityPerformPress] && clicks==2);
         la_indicator_set_border(handle,CGMainDisplayID(),1);
         la_indicator_show(handle,texts[0]);assert(s.borderView.suspended && s.border.visible);
+        test_border_pixels(s.borderView,YES);
         la_indicator_set_border(handle,CGMainDisplayID(),0);
-        assert(!s.borderView.suspended);la_indicator_hide(handle);
+        assert(!s.borderView.suspended);
+        [s.border displayIfNeeded];test_border_pixels(s.borderView,NO);
+        la_indicator_hide(handle);
         NSRect work[]={NSMakeRect(0,25,2560,1370),NSMakeRect(-1200,-300,1200,1880),
           NSMakeRect(1920,-1080,1920,1050)};
         for(unsigned i=0;i<sizeof(work)/sizeof(work[0]);i++) {
@@ -245,7 +280,7 @@ int main(void) {
             assert(fabs(NSMidX(work[i])-NSMidX(f))<=0.5);
         }
         la_indicator_close(handle);
-        puts("PASS native session indicator: show/hide, stable window ID, no focus, local click/accessibility stop, passive click-through, opacity, fullscreen spaces, portrait/negative-origin placement");
+        puts("PASS native session indicator: red/green perimeter pixels, transparent interior, show/hide, stable window ID, no focus, local click/accessibility stop, passive click-through, opacity, fullscreen spaces, portrait/negative-origin placement");
     }
     return 0;
 }

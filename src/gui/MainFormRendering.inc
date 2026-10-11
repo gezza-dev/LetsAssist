@@ -27,7 +27,7 @@ begin
     X := (SettingsButton.Width - D) div 2;
     Y := (SettingsButton.Height - D) div 2;
     Brush.Color := SettingsIconBackground.Brush.Color;
-    if FSettingsIconHovered or SettingsPanel.Visible then Brush.Color := TColor($48423E);
+    if FSettingsIconHovered then Brush.Color := TColor($48423E);
     Pen.Color := SettingsIconBackground.Pen.Color;
     Ellipse(X, Y, X + D, Y + D);
     Surface := Brush.Color;

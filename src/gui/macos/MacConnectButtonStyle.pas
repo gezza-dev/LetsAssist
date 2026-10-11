@@ -34,13 +34,13 @@ procedure TButtonHoverOwner.mouseEntered(Event:NSEvent);
 begin
   if not Assigned(View) then Exit;
   TConnectButtonCell(NSButton(View).cell).Hovered:=True;
-  View.setNeedsDisplay(True);
+  View.setNeedsDisplayInRect(View.bounds);
 end;
 procedure TButtonHoverOwner.mouseExited(Event:NSEvent);
 begin
   if not Assigned(View) then Exit;
   TConnectButtonCell(NSButton(View).cell).Hovered:=False;
-  View.setNeedsDisplay(True);
+  View.setNeedsDisplayInRect(View.bounds);
 end;
 procedure TButtonHover.Detach;
 begin

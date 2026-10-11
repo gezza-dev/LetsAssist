@@ -1,6 +1,6 @@
 program MacPasswordFieldTests;
 {$mode objfpc}{$H+}{$modeswitch objectivec1}
-uses cthreads, Classes, GuiPageScrollBar, Types, LCLType, LCLIntf, GuiPasswordEntry, GuiDiagnosticSharing, LetsAssistDiagnosticSettings, GuiLayout, CocoaWSForms, Interfaces, Forms, Controls, ExtCtrls, StdCtrls, SysUtils, Graphics, CocoaAll, MacOSAll, MacMainForm, ShellMetrics, MacControlMetrics, LetsAssistTheme, MacAppearance;
+uses cthreads, Classes, GuiPageScrollBar, Types, LCLType, LCLIntf, GuiPasswordEntry, GuiDiagnosticSharing, LetsAssistDiagnosticSettings, GuiLayout, CocoaWSForms, Interfaces, Forms, Controls, ExtCtrls, StdCtrls, SysUtils, Graphics, CocoaAll, MacOSAll, MacMainForm, ShellMetrics, MacControlMetrics, LetsAssistTheme, MacAppearance, MacGraphicControlHint;
 type TTestForm=class(TLetsAssistMacForm)
   public Clicks:Integer;
     procedure ObserveClick(Sender:TObject);
@@ -107,6 +107,32 @@ begin
   ScaleY:=Rep.pixelsHigh/View.bounds.size.height;
   C:=Rep.colorAtX_y(Round(X*ScaleX),Round(Y*ScaleY)).colorUsingColorSpaceName(NSCalibratedRGBColorSpace);
   Result:=RGBToColor(Round(C.redComponent*255),Round(C.greenComponent*255),Round(C.blueComponent*255));
+end;
+procedure CheckSettingsIconHover(F:TTestForm);
+var Hint:TMacGraphicControlHint;Idle,Hovered,Restored:TColor;Page,Theme:Integer;
+  function Surface:TColor;
+  begin
+    F.SettingsButton.Repaint;Application.ProcessMessages;
+    Result:=NativePixel(NSView(F.SettingsIconArea.Handle),
+      F.SettingsButton.Left+F.SettingsButton.Width div 2,
+      F.SettingsButton.Top+F.SettingsButton.Height-4);
+  end;
+begin
+  Hint:=TMacGraphicControlHint.CreateBound(F,F.SettingsButton);
+  try
+    for Theme:=0 to 1 do begin
+      SetMacApplicationAppearance(Theme);SetApplicationTheme(Theme);ApplyTheme(F);
+      for Page:=0 to 1 do begin
+        F.SettingsPanel.Visible:=Page=1;F.HomePanel.Visible:=Page=0;
+        Hint.Refresh;Hint.NativeOwner.mouseExited(nil);Idle:=Surface;
+        Hint.NativeOwner.mouseEntered(nil);Hovered:=Surface;
+        Check(Idle<>Hovered,'Settings icon must visibly react to native hover, page '+IntToStr(Page));
+        Hint.NativeOwner.mouseExited(nil);Restored:=Surface;
+        Check(Restored=Idle,'Settings icon must restore idle surface on exit');
+      end;
+    end;
+  finally Hint.Free;F.SettingsPanel.Visible:=False;F.HomePanel.Visible:=True;end;
+  WriteLn('PASS native Settings/Home icon hover and exit, both themes');
 end;
 function SameRenderedColor(A,B:TColor):Boolean;
 begin
@@ -714,6 +740,11 @@ begin
     try
       F.ElevationBanner.Visible:=False;F.HeaderArea.Height:=F.HeaderPanel.Height;
       F.Show; Application.ProcessMessages;
+      if ParamStr(1)='--settings-icon' then begin
+        CheckSettingsIconHover(F);
+        F.AutoAdjustLayout(lapAutoAdjustForDPI,96,192,F.Width,F.Width*2);
+        F.GuiResized(nil);CheckSettingsIconHover(F);Halt(0);
+      end;
       if ParamStr(1)='--combo-focus' then begin CheckRemoteTextPosition(F);Halt(0);end;
       if ParamStr(1)='--settings-scroll' then begin
         CheckSettingsScrolling(F);
