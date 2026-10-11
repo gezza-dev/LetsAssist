@@ -91,6 +91,7 @@ var
   Bounds, TextBounds: TRect;
   TextSize: TSize;
   Color: COLORREF;
+  FontInfo: TLogFontW;
 begin
   Captions[0]:=StrSessionActive;
   Captions[1]:=StrRemoteControlActive;
@@ -100,6 +101,8 @@ begin
     for Dpi in Dpis do
     begin
       Font := CreateSessionIndicatorFont(Dpi);
+      Check((GetObjectW(Font, SizeOf(FontInfo), @FontInfo) = SizeOf(FontInfo)) and
+        (FontInfo.lfQuality = ANTIALIASED_QUALITY), 'Banner font is not antialiased');
       OldFont := SelectObject(DC, Font);
       try
         for Caption in Captions do
@@ -125,7 +128,7 @@ begin
                 Color := GetPixel(DC, X, Y);
                 if (X < PaddingX - 1) or (X >= Width - PaddingX + 1) or
                   (Y < PaddingY - 1) or (Y >= Height - PaddingY + 1) then
-                  Check(Color = RGB(255, 255, 255),
+                  Check(Color = SESSION_INDICATOR_BACKGROUND,
                     'Text/background extends into the padding');
                 if (X > Width div 2) and (Color = RGB(0, 0, 0)) then Inc(Ink);
               end;
@@ -169,6 +172,7 @@ var
   Caption: UnicodeString;
   I: Integer;
   Foreground: HWND;
+  PreviousCursor: HCURSOR;
 begin
   StopProbe:=TStopProbe.Create;
   Foreground := GetForegroundWindow;
@@ -180,6 +184,15 @@ begin
     Observe(Cursor.Handle, CursorObservation);
     try
       Indicator.Show(True);
+      PreviousCursor := Windows.SetCursor(LoadCursor(0, IDC_SIZEWE));
+      try
+        Check(SendMessage(Indicator.Handle, WM_SETCURSOR, Indicator.Handle,
+          HTCLIENT or (WM_MOUSEMOVE shl 16)) = 1, 'Banner did not handle cursor');
+        Check(Windows.GetCursor = LoadCursor(0, IDC_ARROW),
+          'Banner retained a remote resize cursor');
+      finally
+        Windows.SetCursor(PreviousCursor);
+      end;
       Check(IsWindowVisible(Indicator.Handle), 'Indicator did not show');
       Check((GetWindowLongPtr(Indicator.Handle,GWL_EXSTYLE) and WS_EX_TRANSPARENT)=0,
         'Active banner remains click-through');

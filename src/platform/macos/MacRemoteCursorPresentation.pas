@@ -24,8 +24,8 @@ uses Math, Forms, CocoaCursor, GuiRemoteCursor;
 function NativeCursor(Shape:TRemoteCursorShape):NSCursor;
 var Handle:PtrUInt;
 begin
-  { The overlay and local pointer use the same shared shape->LCL mapping.
-    Cocoa supplies the diagonal native cursor too, including on Monterey. }
+  { The overlay and local pointer share the same OS-native resize cursors;
+    older macOS versions retain the LCL fallback. }
   Handle:=Screen.Cursors[RemoteCursorToLCL(Shape)];
   if Handle<>0 then Result:=TCocoaCursor(Handle).Cursor
   else Result:=NSCursor.arrowCursor;

@@ -352,6 +352,8 @@ begin
     RemoteForm.ActivateLocalCursorPresentation;
     Check(RemoteForm.ImageRemoteVideo.Cursor = crHandPoint,
       'Native local cursor presentation did not follow the remote shape');
+    Check(RemoteForm.Cursor = crDefault,
+      'Remote cursor leaked onto the viewer chrome');
     RemoteForm.ClearLocalCursorPresentation;
     RemoteForm.BeginSessionClose;
     RemoteForm.Hide;

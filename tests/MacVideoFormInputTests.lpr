@@ -5,6 +5,14 @@ uses cthreads,ComCtrls,Buttons,CocoaAll,CocoaGDIObjects,CocoaWSForms,GuiLayout,G
 type TSpeedButtonProbe=class(TSpeedButton)
   public procedure EnterForTest;procedure LeaveForTest;
 end;
+
+type TFrameCursorTest = objccategory external(NSCursor)
+  class function supportsSelector(Selector: SEL): ObjCBOOL;
+    message 'respondsToSelector:';
+  class function frameResizeCursorFromPosition_inDirections(Position,
+    Directions: NSUInteger): NSCursor;
+    message 'frameResizeCursorFromPosition:inDirections:';
+end;
 type TToolButtonProbe=class(TToolButton);
 type TCursorViewer=class(TMacRemoteVideoForm)
   public
@@ -172,6 +180,7 @@ begin
 end;
 procedure CheckResizeCursorPresentation(Viewer:TMacRemoteVideoForm);
 const Shapes:array[0..3] of TRemoteCursorShape=(rcsSizeWE,rcsSizeNS,rcsSizeNWSE,rcsSizeNESW);
+  Positions:array[0..3] of NSUInteger=(2,1,3,9);
 var Overlay:TMacRemoteCursorOverlay;State:TRemoteCursorState;I,J:Integer;
   Native:NSView;View:TMacCursorView;C:NSCursor;R:TRect;
 begin
@@ -192,6 +201,10 @@ begin
       Check(Assigned(View),'Resize cursor overlay is absent');
       Check(View.CursorImage<>NSCursor.arrowCursor.image,'Resize overlay fell back to arrow');
       C:=TCocoaCursor(Screen.Cursors[RemoteCursorToLCL(State.Shape)]).Cursor;
+      if NSCursor.supportsSelector(ObjCSelector('frameResizeCursorFromPosition:inDirections:')) then
+        Check(C.image.TIFFRepresentation.isEqualToData(
+          NSCursor.frameResizeCursorFromPosition_inDirections(Positions[I],3).image.TIFFRepresentation),
+          'Viewer resize cursor differs from the OS frame resize cursor');
       Check(View.CursorImage=C.image,'Local pointer and overlay use different cursor shapes');
       Check(View.hitTest(NSMakePoint(0,0))=nil,'Resize decoration intercepted input');
     end;

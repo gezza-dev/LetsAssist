@@ -6,6 +6,9 @@ interface
 
 uses SysUtils, Types, Windows, LetsAssistLog, LetsAssistSessionIndicator;
 
+const
+  SESSION_INDICATOR_BACKGROUND = $00C2F4FF; { RGB(255,244,194), light yellow }
+
 type
   EWindowsSessionIndicator = class(Exception);
 
@@ -143,6 +146,9 @@ begin
     Move(PWideChar(UnicodeString('Segoe UI'))^, FontInfo.lfFaceName[0],
       8 * SizeOf(WideChar));
   end;
+  { Greyscale antialiasing stays readable on a layered window, including while
+    screen sharing temporarily disables ClearType. }
+  FontInfo.lfQuality := ANTIALIASED_QUALITY;
   Result := CreateFontIndirectW(FontInfo);
   if Result = 0 then
     raise EWindowsSessionIndicator.Create('Session indicator font creation failed');
@@ -174,10 +180,16 @@ procedure PaintSessionIndicator(ADC: HDC; const AText: UnicodeString;
   ADpi: UINT; const ABounds: TRect);
 var
   TextBounds: TRect;
+  Background: HBRUSH;
 begin
   { Paint the complete background explicitly, with the same font, padding and
-    wrapping flags used to measure it. There is no separate fixed white strip. }
-  FillRect(ADC, ABounds, HBRUSH(GetStockObject(WHITE_BRUSH)));
+    wrapping flags used to measure it. There is no separate fixed strip. }
+  Background := CreateSolidBrush(SESSION_INDICATOR_BACKGROUND);
+  try
+    FillRect(ADC, ABounds, Background);
+  finally
+    DeleteObject(Background);
+  end;
   FrameRect(ADC, ABounds, HBRUSH(GetStockObject(BLACK_BRUSH)));
   TextBounds := ABounds;
   InflateRect(TextBounds, -MulDiv(INDICATOR_PADDING_X, ADpi, 96),
@@ -206,6 +218,11 @@ begin
     case AMessage of
       WM_ERASEBKGND: Exit(1);
       WM_MOUSEACTIVATE: Exit(MA_NOACTIVATE);
+      WM_SETCURSOR:
+        begin
+          Windows.SetCursor(LoadCursor(0, IDC_ARROW));
+          Exit(1);
+        end;
       WM_LBUTTONUP:
         begin
           if Indicator.FVisible and (Indicator.FControlActive or Indicator.ControlSuspended) then
@@ -256,6 +273,7 @@ begin
   WindowClass.cbSize := SizeOf(WindowClass);
   WindowClass.lpfnWndProc := @IndicatorWindowProc;
   WindowClass.hInstance := HInstance;
+  WindowClass.hCursor := LoadCursor(0, IDC_ARROW);
   WindowClass.lpszClassName := INDICATOR_WINDOW_CLASS;
   if RegisterClassExW(WindowClass) = 0 then
   begin

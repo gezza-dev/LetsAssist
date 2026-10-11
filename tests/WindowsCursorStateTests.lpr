@@ -88,6 +88,9 @@ end;
 
 var
   CursorHandle: HCURSOR;
+  CursorCopy: HCURSOR;
+  CommonControls: HMODULE;
+  ResourceID: Integer;
   Indicator: TWindowsSessionIndicator;
   HotspotX: Integer;
   HotspotY: Integer;
@@ -104,12 +107,42 @@ begin
   begin
     CursorHandle := WindowsCursorHandle(Shape);
     Check(CursorHandle <> 0, 'Windows system cursor could not be loaded');
+    Check(WindowsCursorShape(CursorHandle) = Shape, 'Native cursor shape lost');
+    CursorCopy := CopyIcon(CursorHandle);
+    Check(CursorCopy <> 0, 'Could not copy native cursor');
+    try
+      Check(WindowsCursorShape(CursorCopy) = Shape,
+        'Copied native cursor shape lost: ' + IntToStr(Ord(Shape)));
+    finally
+      DestroyIcon(CursorCopy);
+    end;
     Check(WindowsCursorHotspot(CursorHandle, HotspotX, HotspotY),
       'Windows system cursor hotspot could not be read');
     Check((HotspotX >= 0) and (HotspotY >= 0),
       'Windows system cursor hotspot is invalid');
     CheckOverlaySurface(Shape);
+    if Shape in [rcsSizeNWSE..rcsSizeNS] then
+    begin
+      CursorHandle := LoadImage(0, PChar(PtrUInt(32642 + Ord(Shape) - Ord(rcsSizeNWSE))),
+        IMAGE_CURSOR, 48, 48, LR_SHARED);
+      Check((CursorHandle <> 0) and (WindowsCursorShape(CursorHandle) = Shape),
+        'High DPI resize cursor shape lost');
+    end;
   end;
+  CommonControls := LoadLibrary('comctl32.dll');
+  Check(CommonControls <> 0, 'Common controls unavailable');
+  try
+    for ResourceID := 106 to 107 do
+    begin
+      CursorHandle := LoadCursor(CommonControls, PChar(PtrUInt(ResourceID)));
+      Check(CursorHandle <> 0, 'Native column divider unavailable');
+      Check(WindowsCursorShape(CursorHandle) = rcsSizeWE,
+        'Explorer column divider was not recognized');
+    end;
+  finally
+    FreeLibrary(CommonControls);
+  end;
+  WriteLn('Native/copied system cursors and Explorer column dividers: OK');
   State := Default(TRemoteCursorState);
   State.NormalizedX := High(Word);
   State.NormalizedY := High(Word);

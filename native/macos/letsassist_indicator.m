@@ -13,6 +13,10 @@
 @end
 typedef void (*LAIndicatorClick)(void *context);
 
+static NSColor *indicator_background(void) {
+    return [NSColor colorWithSRGBRed:255/255. green:244/255. blue:194/255. alpha:1];
+}
+
 @interface LAIndicatorView : NSView
 @property(copy) NSString *text;
 @property(strong) NSDictionary *attributes;
@@ -24,10 +28,13 @@ typedef void (*LAIndicatorClick)(void *context);
 @implementation LAIndicatorView
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
-    [NSColor.whiteColor setFill];NSRectFill(self.bounds);
+    [indicator_background() setFill];NSRectFill(self.bounds);
     [NSColor.blackColor setStroke];NSFrameRectWithWidth(self.bounds,1);
     [self.text drawInRect:NSInsetRect(self.bounds,self.paddingX,self.paddingY)
           withAttributes:self.attributes];
+}
+- (void)resetCursorRects {
+    [self addCursorRect:self.bounds cursor:NSCursor.arrowCursor];
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event;return YES; }
 - (void)mouseUp:(NSEvent *)event {
@@ -67,7 +74,7 @@ void *la_indicator_open(uint32_t paddingX,uint32_t paddingY,uint32_t margin,uint
         s.panel.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|
           NSWindowCollectionBehaviorFullScreenAuxiliary|NSWindowCollectionBehaviorIgnoresCycle;
         s.panel.excludedFromWindowsMenu=YES;s.panel.hasShadow=NO;
-        s.panel.backgroundColor=NSColor.whiteColor;s.panel.alphaValue=MIN(alpha,255)/255.;
+        s.panel.backgroundColor=indicator_background();s.panel.alphaValue=MIN(alpha,255)/255.;
         s.panel.animationBehavior=NSWindowAnimationBehaviorNone;
         /* Explicit SCContentFilter exclusion is used, not sharingType=None. */
         s.view=[[LAIndicatorView alloc] initWithFrame:NSMakeRect(0,0,1,1)];
@@ -142,6 +149,10 @@ int main(void) {
         [NSApp finishLaunching];
         void *handle=la_indicator_open(12,5,8,230);assert(handle);
         LAIndicator *s=(__bridge LAIndicator *)handle;
+        NSColor *background=[s.panel.backgroundColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(fabs(background.redComponent-1)<0.001);
+        assert(fabs(background.greenComponent-244/255.)<0.001);
+        assert(fabs(background.blueComponent-194/255.)<0.001);
         NSWindow *key=NSApp.keyWindow,*main=NSApp.mainWindow;
         uint32_t number=la_indicator_window(handle);assert(number>0 && number<INT32_MAX);
         assert(!la_indicator_visible(handle));

@@ -498,7 +498,7 @@ begin
   begin
     ImageRemoteVideo.Cursor := crNone;
     PanelVideo.Cursor := crNone;
-    Cursor := crNone;
+    Cursor := crDefault;
     if OverVideo then Windows.SetCursor(0);
   end
   else
@@ -512,7 +512,7 @@ begin
     end;
     ImageRemoteVideo.Cursor := LocalCursor;
     PanelVideo.Cursor := LocalCursor;
-    Cursor := LocalCursor;
+    Cursor := crDefault;
     if OverVideo then Windows.SetCursor(NativeCursor);
   end;
 end;
