@@ -17,13 +17,77 @@ procedure NormalizeCursorPositionForRegion(const APosition: TPoint;
   out ANormalizedX, ANormalizedY: Word);
 function WindowsCursorHandle(AShape: TRemoteCursorShape): HCURSOR;
 function WindowsCursorShape(ACursor: HCURSOR): TRemoteCursorShape;
+procedure ReadWindowsCursorImage(ACursor: HCURSOR; var AState: TRemoteCursorState);
 function WindowsCursorHotspot(ACursor: HCURSOR; out AX, AY: Integer): Boolean;
 function WindowsCursorMetrics(ACursor: HCURSOR; out AWidth, AHeight,
   AHotspotX, AHotspotY: Integer): Boolean;
 
 implementation
 
-uses SysUtils;
+uses SysUtils, Math;
+
+procedure ReadWindowsCursorImage(ACursor: HCURSOR; var AState: TRemoteCursorState);
+var
+  Info: TBitmapInfo;
+  ColorDC, MaskDC: HDC;
+  ColorBitmap, MaskBitmap, OldColor, OldMask: HGDIOBJ;
+  ColorBits, MaskBits: Pointer;
+  I, J, Alpha, W, H: Integer;
+  Scale: Double;
+  Pixels: TBytes;
+begin
+  if (ACursor = 0) or (AState.Width = 0) or (AState.Height = 0) then Exit;
+  Scale := Min(1, REMOTE_CURSOR_MAX_IMAGE_DIMENSION / Max(AState.Width, AState.Height));
+  W := Max(1, Round(AState.Width * Scale));
+  H := Max(1, Round(AState.Height * Scale));
+  ColorDC := CreateCompatibleDC(0); MaskDC := CreateCompatibleDC(0);
+  ColorBitmap := 0; MaskBitmap := 0; OldColor := 0; OldMask := 0;
+  try
+    if (ColorDC = 0) or (MaskDC = 0) then Exit;
+    Info := Default(TBitmapInfo);
+    Info.bmiHeader.biSize := SizeOf(TBitmapInfoHeader);
+    Info.bmiHeader.biWidth := W; Info.bmiHeader.biHeight := -H;
+    Info.bmiHeader.biPlanes := 1; Info.bmiHeader.biBitCount := 32;
+    ColorBitmap := CreateDIBSection(ColorDC, Info, DIB_RGB_COLORS, ColorBits, 0, 0);
+    MaskBitmap := CreateDIBSection(MaskDC, Info, DIB_RGB_COLORS, MaskBits, 0, 0);
+    if (ColorBitmap = 0) or (MaskBitmap = 0) then Exit;
+    OldColor := SelectObject(ColorDC, ColorBitmap);
+    OldMask := SelectObject(MaskDC, MaskBitmap);
+    FillChar(ColorBits^, W * H * 4, 0); FillChar(MaskBits^, W * H * 4, 0);
+    if not DrawIconEx(ColorDC, 0, 0, ACursor, W, H, 0, 0, DI_NORMAL) or
+      not DrawIconEx(MaskDC, 0, 0, ACursor, W, H, 0, 0, DI_MASK) then Exit;
+    GdiFlush;
+    SetLength(Pixels, W * H * 4); Move(ColorBits^, Pixels[0], Length(Pixels));
+    for I := 0 to W * H - 1 do
+    begin
+      J := I * 4; Alpha := Pixels[J + 3];
+      if Alpha = 0 then
+      begin
+        { Legacy monochrome cursors have an AND/XOR mask, not alpha. Preserve
+          opaque black and white pixels, with transparent pixels outside. }
+        if (PByte(MaskBits)[J] = 0) or (Pixels[J] <> 0) or
+          (Pixels[J + 1] <> 0) or (Pixels[J + 2] <> 0) then Pixels[J + 3] := 255;
+      end
+      else if Alpha < 255 then
+      begin
+        Pixels[J] := Min(255, (Integer(Pixels[J]) * 255 + Alpha div 2) div Alpha);
+        Pixels[J + 1] := Min(255, (Integer(Pixels[J + 1]) * 255 + Alpha div 2) div Alpha);
+        Pixels[J + 2] := Min(255, (Integer(Pixels[J + 2]) * 255 + Alpha div 2) div Alpha);
+      end;
+    end;
+    AState.ImageWidth := W; AState.ImageHeight := H;
+    AState.ImageHotspotX := Min(W - 1, Round(AState.HotspotX * Scale));
+    AState.ImageHotspotY := Min(H - 1, Round(AState.HotspotY * Scale));
+    AState.ImagePixels := Pixels; AState.ImageID := CursorImageFingerprint(AState);
+  finally
+    if OldColor <> 0 then SelectObject(ColorDC, OldColor);
+    if OldMask <> 0 then SelectObject(MaskDC, OldMask);
+    if ColorBitmap <> 0 then DeleteObject(ColorBitmap);
+    if MaskBitmap <> 0 then DeleteObject(MaskBitmap);
+    if ColorDC <> 0 then DeleteDC(ColorDC);
+    if MaskDC <> 0 then DeleteDC(MaskDC);
+  end;
+end;
 
 type
   TCursorResourceInfo = record
@@ -233,6 +297,7 @@ begin
   AState.Height := Word(CursorHeight);
   AState.HotspotX := Word(HotspotX);
   AState.HotspotY := Word(HotspotY);
+  ReadWindowsCursorImage(CursorInfo.hCursor, AState);
 end;
 
 function WindowsCursorHotspot(ACursor: HCURSOR; out AX, AY: Integer): Boolean;

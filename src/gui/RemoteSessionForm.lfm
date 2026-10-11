@@ -90,7 +90,7 @@ object RemoteSessionForm: TRemoteSessionForm
       ParentFont = False
       Visible = False
       ShowHint = True
-      Hint = 'Drag to move within the remote desktop. Received video bitrate in Mbps and displayed FPS. Proxy flags show the active LetsAssist proxy routing policy: Assisted/Technician. NetBird Direct/Relayed is separate.'
+      Hint = 'Drag to move within the remote desktop'
       object QualityMonitorNames: TLabel
         Cursor = crSizeAll
         OnMouseDown = QualityMonitorMouseDown

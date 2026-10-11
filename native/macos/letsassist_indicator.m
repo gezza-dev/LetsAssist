@@ -4,6 +4,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #include <stdint.h>
 #include <math.h>
+#include "letsassist_indicator.h"
 
 @interface LAIndicatorPanel : NSPanel
 @end
@@ -50,10 +51,25 @@ static NSColor *indicator_background(void) {
 - (NSString *)accessibilityLabel { return self.text; }
 - (NSString *)accessibilityRole { return self.clickEnabled ? NSAccessibilityButtonRole : NSAccessibilityStaticTextRole; }
 @end
+@interface LABorderView : NSView
+@property BOOL suspended;
+@end
+@implementation LABorderView
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    [NSColor.clearColor setFill];NSRectFillUsingOperation(self.bounds,NSCompositingOperationCopy);
+    [(self.suspended ? [NSColor colorWithSRGBRed:0 green:180/255. blue:0 alpha:1] :
+        [NSColor colorWithSRGBRed:220/255. green:30/255. blue:30/255. alpha:1]) setStroke];
+    NSFrameRectWithWidth(self.bounds,3);
+}
+@end
 @interface LAIndicator : NSObject
 @property(strong) LAIndicatorPanel *panel;
 @property(strong) LAIndicatorView *view;
 @property CGFloat margin;
+@property(strong) LAIndicatorPanel *border;
+@property(strong) LABorderView *borderView;
+@property uint32_t display;
 @end
 @implementation LAIndicator
 @end
@@ -84,6 +100,19 @@ void *la_indicator_open(uint32_t paddingX,uint32_t paddingY,uint32_t margin,uint
         s.view.attributes=@{NSFontAttributeName:[NSFont systemFontOfSize:12],
           NSForegroundColorAttributeName:NSColor.blackColor,NSParagraphStyleAttributeName:paragraph};
         s.panel.contentView=s.view;
+        s.display=CGMainDisplayID();
+        s.border=[[LAIndicatorPanel alloc] initWithContentRect:NSMakeRect(0,0,1,1)
+          styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
+          backing:NSBackingStoreBuffered defer:NO];
+        s.border.releasedWhenClosed=NO;s.border.hidesOnDeactivate=NO;s.border.canHide=NO;
+        s.border.level=NSFloatingWindowLevel;s.border.ignoresMouseEvents=YES;
+        s.border.collectionBehavior=s.panel.collectionBehavior;
+        s.border.excludedFromWindowsMenu=YES;s.border.hasShadow=NO;
+        s.border.backgroundColor=NSColor.clearColor;s.border.opaque=NO;
+        s.border.animationBehavior=NSWindowAnimationBehaviorNone;
+        s.border.title=LA_SCREEN_BORDER_TITLE;
+        s.borderView=[[LABorderView alloc] initWithFrame:NSMakeRect(0,0,1,1)];
+        s.border.contentView=s.borderView;
         return (__bridge_retained void *)s;
     }
 }
@@ -92,6 +121,14 @@ uint32_t la_indicator_window(void *handle) {
 }
 int la_indicator_visible(void *handle) {
     return handle && ((__bridge LAIndicator *)handle).panel.visible;
+}
+void la_indicator_set_border(void *handle,uint32_t display,int suspended) {
+    if(!handle || !NSThread.isMainThread)return;
+    LAIndicator *s=(__bridge LAIndicator *)handle;
+    s.display=display ?: CGMainDisplayID();
+    if(s.borderView.suspended!=(suspended!=0)) {
+        s.borderView.suspended=suspended!=0;s.borderView.needsDisplay=YES;
+    }
 }
 void la_indicator_set_click(void *handle,LAIndicatorClick callback,void *context,int enabled) {
     if (!handle || !NSThread.isMainThread) return;
@@ -105,8 +142,8 @@ int la_indicator_show(void *handle,const char *text) {
     @autoreleasepool {
         LAIndicator *s=(__bridge LAIndicator *)handle;NSScreen *screen=nil;
         for(NSScreen *candidate in NSScreen.screens)
-            if([candidate.deviceDescription[@"NSScreenNumber"] unsignedIntValue]==CGMainDisplayID())screen=candidate;
-        if(!screen) { [s.panel orderOut:nil];return 0; }
+            if([candidate.deviceDescription[@"NSScreenNumber"] unsignedIntValue]==s.display)screen=candidate;
+        if(!screen) { [s.panel orderOut:nil];[s.border orderOut:nil];return 0; }
         NSString *caption=[NSString stringWithUTF8String:text];if(!caption)return -1;
         NSRect work=screen.visibleFrame;
         CGFloat maxWidth=work.size.width-2*s.view.paddingX;
@@ -121,13 +158,20 @@ int la_indicator_show(void *handle,const char *text) {
         if(changed) { s.view.text=caption;s.panel.title=caption; }
         if(!NSEqualRects(s.panel.frame,frame)) { [s.panel setFrame:frame display:YES];changed=YES; }
         if(changed)s.view.needsDisplay=YES;
+        if(!NSEqualRects(s.border.frame,screen.frame))[s.border setFrame:screen.frame display:YES];
+        if(!s.border.visible)[s.border orderFrontRegardless];
+        [s.border displayIfNeeded];
         if(!s.panel.visible)[s.panel orderFrontRegardless];
         if(changed)[s.panel displayIfNeeded];
         return 0;
     }
 }
 void la_indicator_hide(void *handle) {
-    if(handle && NSThread.isMainThread)[((__bridge LAIndicator *)handle).panel orderOut:nil];
+    if(handle && NSThread.isMainThread) {
+        LAIndicator *s=(__bridge LAIndicator *)handle;
+        if(s.panel.visible)[s.panel orderOut:nil];
+        if(s.border.visible)[s.border orderOut:nil];
+    }
 }
 void la_indicator_close(void *handle) {
     if(!handle)return;
@@ -135,6 +179,7 @@ void la_indicator_close(void *handle) {
         LAIndicator *s=(__bridge_transfer LAIndicator *)handle;
         s.view.click=NULL;s.view.clickContext=NULL;s.view.clickEnabled=NO;
         [s.panel orderOut:nil];[s.panel close];
+        [s.border orderOut:nil];[s.border close];
     }
 }
 
@@ -155,12 +200,16 @@ int main(void) {
         assert(fabs(background.blueComponent-194/255.)<0.001);
         NSWindow *key=NSApp.keyWindow,*main=NSApp.mainWindow;
         uint32_t number=la_indicator_window(handle);assert(number>0 && number<INT32_MAX);
+        assert(s.border.windowNumber>0 && s.border.windowNumber!=number);
+        assert(s.border.ignoresMouseEvents && !s.border.opaque && !s.border.hasShadow);
+        assert([s.border.title isEqualToString:LA_SCREEN_BORDER_TITLE]);
         assert(!la_indicator_visible(handle));
         unsigned clicks=0;
         const char *texts[]={"LetsAssist session active","LetsAssist remote control active"};
         for(unsigned i=0;i<6;i++) {
             assert(la_indicator_show(handle,texts[i%2])==0);
             assert(la_indicator_visible(handle) && la_indicator_window(handle)==number);
+            assert(s.border.visible && !s.border.canBecomeKeyWindow);
             assert(NSApp.keyWindow==key && NSApp.mainWindow==main);
             assert(!s.panel.canBecomeKeyWindow && !s.panel.canBecomeMainWindow);
             assert(s.panel.ignoresMouseEvents && !s.panel.hidesOnDeactivate && !s.panel.canHide);
@@ -169,6 +218,7 @@ int main(void) {
             assert(s.panel.frame.size.height>s.view.paddingY*2);
             assert((s.panel.collectionBehavior&NSWindowCollectionBehaviorFullScreenAuxiliary)!=0);
             la_indicator_hide(handle);assert(!la_indicator_visible(handle));
+            assert(!s.border.visible);
         }
         la_indicator_show(handle,"LetsAssist remote control active. Click here to immediately stop remote support");
         la_indicator_set_click(handle,test_click,&clicks,1);
@@ -182,6 +232,10 @@ int main(void) {
         assert(s.panel.ignoresMouseEvents && ![s.view accessibilityPerformPress] && clicks==2);
         la_indicator_set_click(handle,test_click,&clicks,1);la_indicator_hide(handle);
         assert(![s.view accessibilityPerformPress] && clicks==2);
+        la_indicator_set_border(handle,CGMainDisplayID(),1);
+        la_indicator_show(handle,texts[0]);assert(s.borderView.suspended && s.border.visible);
+        la_indicator_set_border(handle,CGMainDisplayID(),0);
+        assert(!s.borderView.suspended);la_indicator_hide(handle);
         NSRect work[]={NSMakeRect(0,25,2560,1370),NSMakeRect(-1200,-300,1200,1880),
           NSMakeRect(1920,-1080,1920,1050)};
         for(unsigned i=0;i<sizeof(work)/sizeof(work[0]);i++) {

@@ -1220,6 +1220,7 @@ begin
 end;
 procedure TLetsAssistMainForm.UpdateSessionIndicator;
 begin
+  if Assigned(FSessionIndicator) then FSessionIndicator.SetTargetDisplay(FReceiverDisplay);
   if Assigned(FSessionIndicator) then FSessionIndicator.Update(not FAssistant,
     not FClosingRequested and Assigned(FSession) and (FSession.State=ssReady) and
       not (Assigned(FLogArchive) and FLogArchive.Closing),

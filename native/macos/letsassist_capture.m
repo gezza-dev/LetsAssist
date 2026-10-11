@@ -7,6 +7,7 @@
 #import <AppKit/AppKit.h>
 #include <stdint.h>
 #include "letsassist_display.h"
+#include "letsassist_indicator.h"
 #include <stdio.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -206,6 +207,10 @@ static NSArray<SCWindow *> *capture_excluded_windows(NSArray<SCWindow *> *window
     NSMutableArray *result=[NSMutableArray new];
     if(excludedWindow)for(SCWindow *w in windows)
         if(w.windowID==excludedWindow && w.owningApplication.processID==getpid())[result addObject:w];
+    /* Never substitute an arbitrary overlay for the requested primary badge. */
+    if(result.count)for(SCWindow *w in windows)
+        if(w.windowID!=excludedWindow && w.owningApplication.processID==getpid() &&
+            [w.title isEqualToString:LA_SCREEN_BORDER_TITLE])[result addObject:w];
     return result;
 }
 static int capture_open(uint32_t display, uint32_t fps, int showsCursor,
@@ -247,7 +252,7 @@ static int capture_open(uint32_t display, uint32_t fps, int showsCursor,
         config.queueDepth=5;config.showsCursor=showsCursor!=0;
         c->diagnosticFps=MAX(1,fps);c->diagnosticQueueDepth=5;
         NSArray *excluded=capture_excluded_windows(content.windows,excludedWindow);
-        if(excludedWindow && excluded.count!=1) {
+        if(excludedWindow && excluded.count==0) {
             c->failure=@"Session indicator could not be excluded from capture";
             pthread_mutex_unlock(&c->lock);dispatch_semaphore_signal(ready);return;
         }
@@ -456,6 +461,7 @@ int la_input_inject(void *handle,uint32_t kind,uint32_t action,uint32_t button,u
 @interface LAWindowFixture : NSObject
 @property uint32_t windowID;
 @property pid_t processID;
+@property(copy) NSString *title;
 - (id)owningApplication;
 @end
 @implementation LAWindowFixture
@@ -486,6 +492,13 @@ int main(void) {
         NSArray *selected=capture_excluded_windows(windows,42);
         assert(selected.count==1 && selected.firstObject==badge);
         assert(capture_excluded_windows(windows,0).count==0);
+        assert(capture_excluded_windows(windows,44).count==0);
+        LAWindowFixture *border=[LAWindowFixture new],*foreignBorder=[LAWindowFixture new];
+        border.windowID=45;border.processID=getpid();border.title=LA_SCREEN_BORDER_TITLE;
+        foreignBorder.windowID=46;foreignBorder.processID=getpid()+1;foreignBorder.title=LA_SCREEN_BORDER_TITLE;
+        windows=@[border,foreignBorder,other,badge];
+        selected=capture_excluded_windows(windows,42);
+        assert(selected.count==2 && [selected containsObject:badge] && [selected containsObject:border]);
         assert(capture_excluded_windows(windows,44).count==0);
         puts("PASS capture exclusion: exact indicator window in this process only, no whole-app exclusion, missing/stale ID rejected");
     }

@@ -431,7 +431,8 @@ begin
   ScaledState.HotspotY := EnsureRange(
     Round(FRemoteCursorState.HotspotY * Scale), 0,
     ScaledState.Height - 1);
-  Overlay.Show(ScaledState);
+  Overlay.Show(ScaledState, HCURSOR(Screen.Cursors[
+    RemoteCursorStateToLCL(FRemoteCursorState, Scale)]));
 end;
 
 procedure TRemoteSessionForm.ClearLocalCursorPresentation;
@@ -485,14 +486,23 @@ var
   NativeCursor: HCURSOR;
   PointerPosition: TPoint;
   PointerWindow: HWND;
-  OverVideo: Boolean;
+  OverVideo, OverMonitor: Boolean;
+  L,T,W,H:Integer;
+  Scale:Double;
 begin
   OverVideo := False;
+  OverMonitor := False;
   if Visible and PanelVideo.HandleAllocated and GetCursorPos(PointerPosition) then
   begin
     PointerWindow := WindowFromPoint(PointerPosition);
     OverVideo := (PointerWindow = PanelVideo.Handle) or
       Windows.IsChild(PanelVideo.Handle, PointerWindow);
+    OverMonitor := QualityMonitorPanel.Visible and
+      ((PointerWindow = QualityMonitorPanel.Handle) or
+       Windows.IsChild(QualityMonitorPanel.Handle, PointerWindow));
+    if OverMonitor or (ToolbarPanel.Visible and
+      ((PointerWindow = ToolbarPanel.Handle) or Windows.IsChild(ToolbarPanel.Handle, PointerWindow))) then
+      OverVideo := False;
   end;
   if AHide then
   begin
@@ -507,14 +517,18 @@ begin
     NativeCursor := Windows.LoadCursor(0, IDC_ARROW);
     if FLocalCursorPresentationActive and FRemoteCursorAvailable then
     begin
-      LocalCursor := RemoteCursorToLCL(FRemoteCursorState.Shape);
-      NativeCursor := WindowsCursorHandle(FRemoteCursorState.Shape);
+      CalculatePreviewDisplayRect(PanelVideo.Width, PanelVideo.Height,
+        FVideoWidth,FVideoHeight,L,T,W,H);
+      Scale:=1;if FVideoWidth>0 then Scale:=W/FVideoWidth;
+      LocalCursor := RemoteCursorStateToLCL(FRemoteCursorState,Scale);
+      NativeCursor := HCURSOR(Screen.Cursors[LocalCursor]);
     end;
     ImageRemoteVideo.Cursor := LocalCursor;
     PanelVideo.Cursor := LocalCursor;
     Cursor := crDefault;
     if OverVideo then Windows.SetCursor(NativeCursor);
   end;
+  if OverMonitor then Windows.SetCursor(LoadCursor(0, IDC_SIZEALL));
 end;
 
 procedure TRemoteSessionForm.NotifyInputCaptureLost;

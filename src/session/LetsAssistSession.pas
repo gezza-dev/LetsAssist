@@ -101,6 +101,8 @@ type
     FNextInputSequence: QWord;
     FObserver: ILetsAssistSessionObserver;
     FPeerCapabilities: TSessionCapabilities;
+    FLastSentCursorImage:QWord;
+    FLastReceivedCursor:TRemoteCursorState;
     FPeerVersion: TProtocolVersion;
     FPeerCapabilitiesReceived: Boolean;
     FPeerHelloReceived: Boolean;
@@ -331,7 +333,8 @@ end;
 
 function TSessionController.DetermineLocalCapabilities: TSessionCapabilities;
 begin
-  Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or LETSASSIST_CAPABILITY_PROXY_STATUS;
+  Result := LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or LETSASSIST_CAPABILITY_PROXY_STATUS or
+    LETSASSIST_CAPABILITY_CURSOR_IMAGES;
   if ProxyConfigured then Result:=Result or LETSASSIST_CAPABILITY_PROXY_ENABLED;
   if Assigned(FOnScreenResolutionMessage) and ((FRole=arAssistant) or FScreenResolutionReceiveSupported) then
     Result:=Result or LETSASSIST_CAPABILITY_SCREEN_RESOLUTION;
@@ -409,6 +412,8 @@ begin
   FLocalCapabilities := 0;
   FLocalVideoReceiveReady := False;
   FPeerCapabilities := 0;
+  FLastSentCursorImage:=0;
+  FLastReceivedCursor:=Default(TRemoteCursorState);
   FPeerVersion := Default(TProtocolVersion);
   FPeerCapabilitiesReceived := False;
   FPeerHelloReceived := False;
@@ -1182,8 +1187,11 @@ begin
     ((FPeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE) = 0) then
     raise Exception.Create(
       'Remote cursor state requires negotiated support and a ready receiver');
-  Payload := EncodeRemoteCursorState(AState);
+  if (FLocalCapabilities and FPeerCapabilities and LETSASSIST_CAPABILITY_CURSOR_IMAGES)<>0 then
+    Payload:=EncodeRemoteCursorImageState(AState,AState.ImageID<>FLastSentCursorImage)
+  else Payload := EncodeRemoteCursorState(AState);
   FTransport.Send(EncodeFrame(mtRemoteCursorState, Payload));
+  FLastSentCursorImage:=AState.ImageID;
 end;
 
 procedure TSessionController.SendVideoReceiverFeedback(
@@ -1239,6 +1247,7 @@ end;
 
 procedure TSessionController.HandleFrame(const AFrame: TProtocolFrame);
 var
+  CursorState:TRemoteCursorState;
   AuthPayload: TBytes;
   ClipboardText: UTF8String;
   CredentialFinalization: TBytes;
@@ -1645,9 +1654,14 @@ begin
             'Remote cursor state received without negotiated support');
         try
           AuthPayload := Copy(AFrame.Payload);
+          if (Length(AuthPayload)>0) and (AuthPayload[0]=REMOTE_CURSOR_IMAGE_VERSION) and
+            ((FLocalCapabilities and FPeerCapabilities and LETSASSIST_CAPABILITY_CURSOR_IMAGES)=0) then
+            raise ERemoteCursorProtocol.Create('Cursor images were not negotiated');
+          CursorState:=DecodeRemoteCursorState(AuthPayload);
+          ResolveRemoteCursorImage(CursorState,FLastReceivedCursor);
+          FLastReceivedCursor:=CursorState;
           if Assigned(FObserver) then
-            FObserver.SessionRemoteCursorStateReceived(
-              DecodeRemoteCursorState(AuthPayload));
+            FObserver.SessionRemoteCursorStateReceived(CursorState);
         except
           on E: ERemoteCursorProtocol do
             raise EProtocolError.Create(

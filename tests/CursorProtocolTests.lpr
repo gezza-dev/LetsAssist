@@ -30,6 +30,8 @@ var
   Data: TBytes;
   Decoded: TRemoteCursorState;
   State: TRemoteCursorState;
+  Previous,Reference:TRemoteCursorState;
+  Rejected:Boolean;
 begin
   State := Default(TRemoteCursorState);
   State.Visible := True;
@@ -46,6 +48,29 @@ begin
     'Remote cursor round trip failed');
   Data[0] := REMOTE_CURSOR_WIRE_VERSION + 1;
   CheckRejected(Data);
+  { Actual assisted artwork is independent of the semantic fallback. }
+  State.ImageWidth:=2;State.ImageHeight:=2;State.ImageHotspotX:=1;
+  SetLength(State.ImagePixels,16);State.ImagePixels[2]:=255;State.ImagePixels[3]:=255;
+  State.ImagePixels[5]:=100;State.ImagePixels[7]:=128;
+  State.ImageID:=CursorImageFingerprint(State);
+  Data:=EncodeRemoteCursorImageState(State,True);
+  Previous:=DecodeRemoteCursorState(Data);
+  Check(RemoteCursorStatesEqual(State,Previous) and
+    CompareMem(@State.ImagePixels[0],@Previous.ImagePixels[0],16),'Cursor artwork round trip failed');
+  Data[High(Data)]:=Data[High(Data)] xor 1;CheckRejected(Data);
+  Inc(State.NormalizedX);
+  Data:=EncodeRemoteCursorImageState(State,False);
+  Check(Length(Data)=REMOTE_CURSOR_IMAGE_HEADER,'Movement resent the cursor bitmap');
+  Reference:=DecodeRemoteCursorState(Data);ResolveRemoteCursorImage(Reference,Previous);
+  Check(RemoteCursorStatesEqual(State,Reference) and (Length(Reference.ImagePixels)=16),
+    'Position reference lost cursor artwork');
+  Reference:=DecodeRemoteCursorState(Data);Inc(Previous.ImageID);Rejected:=False;
+  try ResolveRemoteCursorImage(Reference,Previous);except on E:ERemoteCursorProtocol do Rejected:=True;end;
+  Check(Rejected,'Unknown cursor reference accepted');
+  Data[24]:=255;CheckRejected(Data);
+  Data:=EncodeRemoteCursorState(State);
+  Check((Length(Data)=16) and (DecodeRemoteCursorState(Data).ImageID=0),
+    'Legacy peers received an image extension');
   Data := EncodeRemoteCursorState(State);
   Data[1] := $80;
   CheckRejected(Data);

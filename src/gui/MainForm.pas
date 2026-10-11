@@ -3766,6 +3766,7 @@ procedure TLetsAssistMainForm.UpdateSessionIndicator;
 begin
   if not Assigned(FSessionIndicator) then
     Exit;
+  FSessionIndicator.SetTargetRegion(FSelectedCaptureRegion);
   { Asked of the session rather than of the cached state. This window is the
     assisted person's only sign that someone is watching, so it must never be
     able to outlive the session because a copy of the state got stuck. }

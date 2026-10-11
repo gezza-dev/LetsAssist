@@ -33,6 +33,8 @@ function NativeSetProcessDpiAwarenessContext(AContext: Pointer): BOOL; stdcall;
   external 'user32.dll' name 'SetProcessDpiAwarenessContext';
 function NativeGetGuiResources(AProcess: HANDLE; AFlags: DWORD): DWORD; stdcall;
   external 'user32.dll' name 'GetGuiResources';
+function GetLayeredWindowAttributes(Window:HWND;out Key:COLORREF;out Alpha:Byte;out Flags:DWORD):BOOL;stdcall;
+  external 'user32.dll';
 
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
@@ -87,7 +89,7 @@ var
   OldFont, OldBitmap: HGDIOBJ;
   Dpi: UINT;
   Caption: UnicodeString;
-  Width, Height, X, Y, Ink, PaddingX, PaddingY: Integer;
+  Width, Height, X, Y, Ink, PaddingX, PaddingY,Smoothed: Integer;
   Bounds, TextBounds: TRect;
   TextSize: TSize;
   Color: COLORREF;
@@ -122,6 +124,7 @@ begin
             Bounds := Types.Rect(0, 0, Width, Height);
             PaintSessionIndicator(DC, Caption, Dpi, Bounds);
             Ink := 0;
+            Smoothed:=0;
             for Y := 1 to Height - 2 do
               for X := 1 to Width - 2 do
               begin
@@ -131,8 +134,11 @@ begin
                   Check(Color = SESSION_INDICATOR_BACKGROUND,
                     'Text/background extends into the padding');
                 if (X > Width div 2) and (Color = RGB(0, 0, 0)) then Inc(Ink);
+                if (GetRValue(Color)>0) and (GetRValue(Color)<240) and
+                  (GetGValue(Color)>0) and (GetGValue(Color)<240) then Inc(Smoothed);
               end;
             Check(Ink > 10, 'Right half of the caption is missing');
+            Check(Smoothed>10,'Supersampled text has no smoothed edges');
           finally
             SelectObject(DC, OldBitmap);
             DeleteObject(Bitmap);
@@ -156,6 +162,51 @@ begin
   finally
     DeleteDC(DC);
   end;
+end;
+
+procedure CheckSharingBorder;
+var Indicator:TWindowsSessionIndicator;DC:HDC;Bitmap,OldBitmap:HGDIOBJ;
+  Bounds:TRect;Key:COLORREF;Alpha:Byte;Flags:DWORD;Handle:HWND;
+  Observation:TObservation;I:Integer;
+  procedure CheckColor(Color:COLORREF);
+  begin
+    SendMessage(Indicator.BorderHandle,WM_PRINTCLIENT,WPARAM(DC),0);
+    Check(GetPixel(DC,1,1)=Color,'Sharing border state color');
+    Check(GetPixel(DC,200,100)=$00FF00FF,'Sharing border interior is not transparent');
+  end;
+begin
+  Indicator:=TWindowsSessionIndicator.Create;DC:=CreateCompatibleDC(0);
+  Bitmap:=CreateBitmap(400,200,1,32,nil);OldBitmap:=SelectObject(DC,Bitmap);
+  Handle:=Indicator.BorderHandle;
+  try
+    Check(not IsWindowVisible(Handle),'Sharing border visible before session');
+    Indicator.SetTargetRegion(CreateCaptureRegion(-400,20,400,200));
+    Indicator.Update(True,True,True);
+    GetWindowRect(Handle,Bounds);
+    Check((Bounds.Left=-400) and (Bounds.Top=20) and (Bounds.Right=0) and (Bounds.Bottom=220),
+      'Border does not follow selected capture monitor');
+    Check((GetWindowLongPtr(Handle,GWL_EXSTYLE) and (WS_EX_TRANSPARENT or WS_EX_NOACTIVATE))=
+      (WS_EX_TRANSPARENT or WS_EX_NOACTIVATE),'Border intercepts input/activation');
+    Check(GetLayeredWindowAttributes(Indicator.Handle,Key,Alpha,Flags) and (Alpha=255),
+      'Banner text remains faded by layer opacity');
+    Check(GetLayeredWindowAttributes(Handle,Key,Alpha,Flags) and (Key=$00FF00FF) and ((Flags and 1)<>0),
+      'Border has no transparent color key');
+    CheckColor(RGB(220,30,30));
+    Indicator.Update(True,True,False,True);CheckColor(RGB(0,180,0));
+    Observe(Handle,Observation);
+    try
+      ResetObservation(Observation);
+      for I:=1 to 100 do Indicator.Update(True,True,False,True);
+      Check((Observation.Paints=0) and (Observation.Positions=0),'Idle border keeps repainting');
+    finally Unobserve(Handle,Observation);end;
+    Indicator.Update(True,True,True);CheckColor(RGB(220,30,30));
+    Indicator.Update(True,False,False);Check(not IsWindowVisible(Handle),'Disconnected border remains');
+    Indicator.Update(False,True,True);Check(not IsWindowVisible(Handle),'Border shown on technician');
+  finally
+    SelectObject(DC,OldBitmap);DeleteObject(Bitmap);DeleteDC(DC);Indicator.Free;
+  end;
+  Check(not IsWindow(Handle),'Sharing border window leaked');
+  WriteLn('Sharing border: monitor bounds, red/green, click-through, idle, teardown: OK');
 end;
 
 procedure CheckNativeOverlays;
@@ -390,5 +441,6 @@ begin
   CheckNativeOverlays;
   CheckResourceLifetime;
   CheckDisplayNotifications;
+  CheckSharingBorder;
   WriteLn('LetsAssist native overlay tests: OK');
 end.

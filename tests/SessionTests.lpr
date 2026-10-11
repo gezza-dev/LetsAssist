@@ -949,6 +949,57 @@ begin
   finally Logger.Free; Crypto.Free; end;
   WriteLn('PASS screen resolution protocol: capability, authentication, consent, roles, bounds and late messages.');
 end;
+procedure TestCursorImageCompatibility;
+var Crypto:TOpaqueCryptoLibrary;Logger:TNullLogger;R,T:TMockTransport;
+  Receiver,Technician:TSessionController;RO,TO_:TMockSessionObserver;
+  RV,TV:TMockVideoTransport;State:TRemoteCursorState;
+  Scenario:Integer;ReceiverMask,TechnicianMask:TSessionCapabilities;
+begin
+  Crypto:=TOpaqueCryptoLibrary.Create(CryptoLibraryName);Logger:=TNullLogger.Create;
+  try
+    for Scenario:=0 to 2 do begin
+      R:=TMockTransport.Create;T:=TMockTransport.Create;R.SetPeer(T);T.SetPeer(R);
+      RO:=TMockSessionObserver.Create;TO_:=TMockSessionObserver.Create;
+      RV:=TMockVideoTransport.Create;TV:=TMockVideoTransport.Create;
+      ReceiverMask:=High(QWord);TechnicianMask:=High(QWord);
+      if Scenario=1 then ReceiverMask:=ReceiverMask and not LETSASSIST_CAPABILITY_CURSOR_IMAGES;
+      if Scenario=2 then TechnicianMask:=TechnicianMask and not LETSASSIST_CAPABILITY_CURSOR_IMAGES;
+      Receiver:=TSessionController.Create(R,Logger,'receiver',Crypto,RV,nil,nil,False,False,nil,ReceiverMask);
+      Technician:=TSessionController.Create(T,Logger,'technician',Crypto,TV,nil,nil,False,False,nil,TechnicianMask);
+      try
+        Receiver.SetObserver(RO);Technician.SetObserver(TO_);
+        ConnectPair(Receiver,Technician,R,T,'a1b2c3d4','a1b2c3d4');Receiver.GrantConsent;
+        State:=Default(TRemoteCursorState);State.Visible:=True;State.Shape:=rcsSizeWE;
+        State.Width:=32;State.Height:=32;State.ImageWidth:=2;State.ImageHeight:=2;
+        SetLength(State.ImagePixels,16);State.ImagePixels[3]:=255;
+        State.ImageID:=CursorImageFingerprint(State);
+        Receiver.SendRemoteCursorState(State);
+        if Scenario=0 then begin
+          Check((TO_.CursorState.ImageID=State.ImageID) and (Length(TO_.CursorState.ImagePixels)=16),
+            'New peers lost original cursor image');
+          Inc(State.NormalizedX);Receiver.SendRemoteCursorState(State);
+          Check(Length(R.FSent[High(R.FSent)])=LETSASSIST_FRAME_HEADER_SIZE+REMOTE_CURSOR_IMAGE_HEADER,
+            'Position update sent full artwork');
+          Receiver.TransportStateChanged(tsIdle,'fixture close');Technician.TransportStateChanged(tsIdle,'fixture close');
+          ConnectPair(Receiver,Technician,R,T,'a1b2c3d4','a1b2c3d4');Receiver.GrantConsent;
+          Receiver.SendRemoteCursorState(State);
+          Check(Length(R.FSent[High(R.FSent)])=LETSASSIST_FRAME_HEADER_SIZE+REMOTE_CURSOR_IMAGE_HEADER+16,
+            'Reconnected session referenced stale artwork');
+        end else begin
+          Check((TO_.CursorState.ImageID=0) and (TO_.CursorState.Shape=rcsSizeWE) and
+            (Length(R.FSent[High(R.FSent)])=LETSASSIST_FRAME_HEADER_SIZE+REMOTE_CURSOR_WIRE_SIZE),
+            'Legacy peer did not retain version 2 cursor fallback');
+          Technician.TransportDataReceived(EncodeFrame(mtRemoteCursorState,EncodeRemoteCursorImageState(State,True)));
+          Check(Technician.State=ssFailed,'Unnegotiated cursor artwork was accepted');
+        end;
+      finally
+        Technician.Free;Receiver.Free;TO_.Free;RO.Free;TV.Free;RV.Free;T.Free;R.Free;
+      end;
+    end;
+  finally Logger.Free;Crypto.Free;end;
+  WriteLn('PASS cursor images: negotiated artwork, movement references, reconnect reset, both legacy roles and unnegotiated rejection.');
+end;
+
 procedure TestDiagnosticLogConsent;
 var Crypto: TOpaqueCryptoLibrary; Logger: TNullLogger;
   Receiver, Technician: TSessionController; R, T: TMockTransport;
@@ -1194,7 +1245,7 @@ begin
        LETSASSIST_CAPABILITY_REMOTE_INPUT_RECEIVE or
        LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
        LETSASSIST_CAPABILITY_LOG_ARCHIVE or LETSASSIST_CAPABILITY_LOG_COMPRESSION or
-       LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND or
+       LETSASSIST_CAPABILITY_REMOTE_CURSOR_SEND or LETSASSIST_CAPABILITY_CURSOR_IMAGES or
        LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_RECEIVE or
        LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or
        LETSASSIST_CAPABILITY_VIDEO_CODEC_H264),
@@ -1204,7 +1255,7 @@ begin
        LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
        LETSASSIST_CAPABILITY_CLIPBOARD_TEXT or
        LETSASSIST_CAPABILITY_LOG_ARCHIVE or LETSASSIST_CAPABILITY_LOG_COMPRESSION or
-       LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE or
+       LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE or LETSASSIST_CAPABILITY_CURSOR_IMAGES or
        LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or
        LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or
        LETSASSIST_CAPABILITY_VIDEO_CODEC_H264),
@@ -1270,6 +1321,20 @@ begin
     Check((ClientObserver.CursorCount = 1) and
       RemoteCursorStatesEqual(ClientObserver.CursorState, CursorState),
       'Receiver cursor state was not delivered to the assistant');
+    CursorState.ImageWidth:=2;CursorState.ImageHeight:=2;
+    SetLength(CursorState.ImagePixels,16);CursorState.ImagePixels[2]:=255;
+    CursorState.ImagePixels[3]:=255;
+    CursorState.ImageID:=CursorImageFingerprint(CursorState);
+    ServerSession.SendRemoteCursorState(CursorState);
+    Check((Length(ClientObserver.CursorState.ImagePixels)=16) and
+      (ClientObserver.CursorState.ImageID=CursorState.ImageID),'Negotiated cursor image missing');
+    Inc(CursorState.NormalizedX);
+    ServerSession.SendRemoteCursorState(CursorState);
+    Check((ClientObserver.CursorCount=3) and
+      (Length(ClientObserver.CursorState.ImagePixels)=16) and
+      RemoteCursorStatesEqual(ClientObserver.CursorState,CursorState),'Cursor reference failed in authenticated session');
+    Check(Length(ServerTransport.FSent[High(ServerTransport.FSent)])=LETSASSIST_FRAME_HEADER_SIZE+REMOTE_CURSOR_IMAGE_HEADER,
+      'Session resent cursor bitmap during movement');
 
     VideoRejectedBeforeConsent := False;
     try
@@ -1880,6 +1945,7 @@ begin
     TestAuthenticationThrottle;
     WriteLn('LetsAssist authentication throttle tests: OK');
     TestDiagnosticLogConsent;
+    TestCursorImageCompatibility;
     TestClipboardCapability;
     TestFileCapability;
     TestWallpaperCapability;

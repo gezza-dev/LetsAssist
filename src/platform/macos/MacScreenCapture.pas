@@ -178,7 +178,9 @@ begin
 end;
 function TMacCaptureAccess.ReadCursor(Display:Cardinal;out State:TRemoteCursorState):Boolean;
 type TRead=function(Display:Cardinal;Values:Pointer):LongInt;cdecl;
-var V:array[0..7] of Cardinal;
+  TImage=function(Pixels:Pointer;Capacity:Cardinal;Metrics:Pointer):LongInt;cdecl;
+var V:array[0..7] of Cardinal; M:array[0..3] of Cardinal;
+  Image:TImage;Count:LongInt;
 begin
   State:=Default(TRemoteCursorState);
   Result:=TRead(Symbol('la_cursor_read'))(Display,@V[0])<>0;
@@ -186,6 +188,20 @@ begin
   State.Visible:=V[0]<>0;State.NormalizedX:=V[1];State.NormalizedY:=V[2];
   State.Shape:=TRemoteCursorShape(V[3]);State.Width:=V[4];State.Height:=V[5];
   State.HotspotX:=V[6];State.HotspotY:=V[7];
+  Pointer(Image):=GetProcedureAddress(FLibrary,'la_cursor_image');
+  if Assigned(Image) then begin
+    SetLength(State.ImagePixels,REMOTE_CURSOR_MAX_IMAGE_DIMENSION*REMOTE_CURSOR_MAX_IMAGE_DIMENSION*4);
+    Count:=Image(@State.ImagePixels[0],Length(State.ImagePixels),@M[0]);
+    if (Count>0) and (Count<=Length(State.ImagePixels)) and
+      (M[0]>0) and (M[0]<=REMOTE_CURSOR_MAX_IMAGE_DIMENSION) and
+      (M[1]>0) and (M[1]<=REMOTE_CURSOR_MAX_IMAGE_DIMENSION) and
+      (M[2]<M[0]) and (M[3]<M[1]) and (Count=M[0]*M[1]*4) then begin
+      SetLength(State.ImagePixels,Count);
+      State.ImageWidth:=M[0];State.ImageHeight:=M[1];
+      State.ImageHotspotX:=M[2];State.ImageHotspotY:=M[3];
+      State.ImageID:=CursorImageFingerprint(State);
+    end else State.ImagePixels:=nil;
+  end;
 end;
 function TMacCaptureAccess.CursorDiagnostic:string;
 type TReadDiagnostic=function(Buffer:PChar;Capacity:Cardinal):LongInt;cdecl;

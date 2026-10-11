@@ -21,12 +21,11 @@ type
   end;
 implementation
 uses Math, Forms, CocoaCursor, GuiRemoteCursor;
-function NativeCursor(Shape:TRemoteCursorShape):NSCursor;
+function NativeCursor(const State:TRemoteCursorState;Scale:Double):NSCursor;
 var Handle:PtrUInt;
 begin
-  { The overlay and local pointer share the same OS-native resize cursors;
-    older macOS versions retain the LCL fallback. }
-  Handle:=Screen.Cursors[RemoteCursorToLCL(Shape)];
+  { Prefer the assisted peer's actual pixels. Older peers send only a shape. }
+  Handle:=Screen.Cursors[RemoteCursorStateToLCL(State,Scale)];
   if Handle<>0 then Result:=TCocoaCursor(Handle).Cursor
   else Result:=NSCursor.arrowCursor;
 end;
@@ -62,7 +61,7 @@ begin
   Y:=Dest.Top+Round(State.NormalizedY*(Dest.Bottom-Dest.Top-1)/65535)-Round(State.HotspotY*Scale);
   if not Native.isFlipped then Y:=Round(Native.bounds.size.height)-Y-H;
   R:=NSMakeRect(X,Y,W,H);FView.setFrame(R);
-  C:=NativeCursor(State.Shape);FView.CursorImage:=C.image;
+  C:=NativeCursor(State,Scale);FView.CursorImage:=C.image;
   FView.setNeedsDisplay_(True);FView.setHidden(False);
 end;
 end.

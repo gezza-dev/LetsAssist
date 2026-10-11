@@ -11,6 +11,9 @@ const
   REMOTE_CURSOR_WIRE_VERSION = 2;
   REMOTE_CURSOR_WIRE_SIZE = 16;
   REMOTE_CURSOR_MAX_DIMENSION = 512;
+  REMOTE_CURSOR_IMAGE_VERSION = 3;
+  REMOTE_CURSOR_IMAGE_HEADER = 32;
+  REMOTE_CURSOR_MAX_IMAGE_DIMENSION = 96;
 
 type
   ERemoteCursorProtocol = class(Exception);
@@ -40,14 +43,67 @@ type
     Height: Word;
     HotspotX: Word;
     HotspotY: Word;
+    { Original assisted cursor, straight-alpha BGRA. Sent once per image;
+      subsequent position updates reference ImageID on the reliable stream. }
+    ImageID: QWord;
+    ImageWidth, ImageHeight, ImageHotspotX, ImageHotspotY: Word;
+    ImagePixels: TBytes;
   end;
 
 function EncodeRemoteCursorState(const AState: TRemoteCursorState): TBytes;
+function EncodeRemoteCursorImageState(const AState: TRemoteCursorState;
+  IncludeImage: Boolean): TBytes;
+function CursorImageFingerprint(const State: TRemoteCursorState): QWord;
+procedure ResolveRemoteCursorImage(var State:TRemoteCursorState;
+  const Previous:TRemoteCursorState);
 function DecodeRemoteCursorState(const AData: TBytes): TRemoteCursorState;
 function RemoteCursorStatesEqual(const ALeft,
   ARight: TRemoteCursorState): Boolean;
 
 implementation
+
+function CursorImageFingerprint(const State: TRemoteCursorState): QWord;
+var B:Byte;
+begin
+  if Length(State.ImagePixels)=0 then Exit(0);
+  {$push}{$Q-}{$R-}
+  Result:=QWord($CBF29CE484222325) xor State.ImageWidth xor
+    (QWord(State.ImageHeight) shl 16) xor (QWord(State.ImageHotspotX) shl 32) xor
+    (QWord(State.ImageHotspotY) shl 48);
+  for B in State.ImagePixels do Result:=(Result xor B)*QWord($100000001B3);
+  {$pop}
+  if Result=0 then Result:=1;
+end;
+
+procedure ValidateCursorImage(const State:TRemoteCursorState; RequirePixels:Boolean);
+begin
+  if State.ImageID=0 then begin
+    if (State.ImageWidth<>0) or (State.ImageHeight<>0) or
+      (State.ImageHotspotX<>0) or (State.ImageHotspotY<>0) or
+      (Length(State.ImagePixels)<>0) then
+      raise ERemoteCursorProtocol.Create('Cursor image without identity');
+    Exit;
+  end;
+  if (State.ImageWidth=0) or (State.ImageHeight=0) or
+    (State.ImageWidth>REMOTE_CURSOR_MAX_IMAGE_DIMENSION) or
+    (State.ImageHeight>REMOTE_CURSOR_MAX_IMAGE_DIMENSION) or
+    (State.ImageHotspotX>=State.ImageWidth) or (State.ImageHotspotY>=State.ImageHeight) then
+    raise ERemoteCursorProtocol.Create('Cursor image metrics are invalid');
+  if (RequirePixels or (Length(State.ImagePixels)>0)) and
+    (Length(State.ImagePixels)<>State.ImageWidth*State.ImageHeight*4) then
+    raise ERemoteCursorProtocol.Create('Cursor image pixels are invalid');
+end;
+
+procedure ResolveRemoteCursorImage(var State:TRemoteCursorState;
+  const Previous:TRemoteCursorState);
+begin
+  if (State.ImageID=0) or (Length(State.ImagePixels)>0) then Exit;
+  if (State.ImageID<>Previous.ImageID) or (Length(Previous.ImagePixels)=0) or
+    (State.ImageWidth<>Previous.ImageWidth) or (State.ImageHeight<>Previous.ImageHeight) or
+    (State.ImageHotspotX<>Previous.ImageHotspotX) or (State.ImageHotspotY<>Previous.ImageHotspotY) then
+    raise ERemoteCursorProtocol.Create('Cursor image reference is unavailable');
+  State.ImagePixels:=Previous.ImagePixels;
+end;
 
 procedure WriteWordBigEndian(var AData: TBytes; AOffset: Integer;
   AValue: Word);
@@ -94,10 +150,13 @@ begin
 end;
 
 function DecodeRemoteCursorState(const AData: TBytes): TRemoteCursorState;
+var I:Integer; ImageVersion:Boolean;
 begin
-  if Length(AData) <> REMOTE_CURSOR_WIRE_SIZE then
+  ImageVersion:=(Length(AData)>=REMOTE_CURSOR_IMAGE_HEADER) and
+    (AData[0]=REMOTE_CURSOR_IMAGE_VERSION);
+  if not ImageVersion and (Length(AData) <> REMOTE_CURSOR_WIRE_SIZE) then
     raise ERemoteCursorProtocol.Create('Remote cursor payload has an invalid size');
-  if AData[0] <> REMOTE_CURSOR_WIRE_VERSION then
+  if not ImageVersion and (AData[0] <> REMOTE_CURSOR_WIRE_VERSION) then
     raise ERemoteCursorProtocol.Create('Remote cursor version is unsupported');
   if (AData[1] and not Byte(1)) <> 0 then
     raise ERemoteCursorProtocol.Create('Remote cursor flags are invalid');
@@ -105,6 +164,7 @@ begin
     raise ERemoteCursorProtocol.Create('Remote cursor shape is invalid');
   if AData[3] <> 0 then
     raise ERemoteCursorProtocol.Create('Remote cursor reserved byte is non-zero');
+  Result:=Default(TRemoteCursorState);
   Result.Visible := (AData[1] and 1) <> 0;
   Result.Shape := TRemoteCursorShape(AData[2]);
   Result.NormalizedX := ReadWordBigEndian(AData, 4);
@@ -114,6 +174,36 @@ begin
   Result.HotspotX := ReadWordBigEndian(AData, 12);
   Result.HotspotY := ReadWordBigEndian(AData, 14);
   ValidateRemoteCursorMetrics(Result);
+  if ImageVersion then begin
+    for I:=16 to 23 do Result.ImageID:=(Result.ImageID shl 8) or AData[I];
+    Result.ImageWidth:=ReadWordBigEndian(AData,24);
+    Result.ImageHeight:=ReadWordBigEndian(AData,26);
+    Result.ImageHotspotX:=ReadWordBigEndian(AData,28);
+    Result.ImageHotspotY:=ReadWordBigEndian(AData,30);
+    Result.ImagePixels:=Copy(AData,REMOTE_CURSOR_IMAGE_HEADER,Length(AData)-REMOTE_CURSOR_IMAGE_HEADER);
+    ValidateCursorImage(Result,False);
+    if Length(Result.ImagePixels)>0 then
+      if CursorImageFingerprint(Result)<>Result.ImageID then
+        raise ERemoteCursorProtocol.Create('Cursor image identity mismatch');
+  end;
+end;
+
+function EncodeRemoteCursorImageState(const AState:TRemoteCursorState;
+  IncludeImage:Boolean):TBytes;
+var I,Count:Integer;Identity:QWord;
+begin
+  ValidateCursorImage(AState,IncludeImage);
+  Result:=EncodeRemoteCursorState(AState);
+  Count:=0;if IncludeImage then Count:=Length(AState.ImagePixels);
+  SetLength(Result,REMOTE_CURSOR_IMAGE_HEADER+Count);
+  Result[0]:=REMOTE_CURSOR_IMAGE_VERSION;
+  Identity:=AState.ImageID;
+  for I:=23 downto 16 do begin Result[I]:=Byte(Identity);Identity:=Identity shr 8;end;
+  WriteWordBigEndian(Result,24,AState.ImageWidth);
+  WriteWordBigEndian(Result,26,AState.ImageHeight);
+  WriteWordBigEndian(Result,28,AState.ImageHotspotX);
+  WriteWordBigEndian(Result,30,AState.ImageHotspotY);
+  if Count>0 then Move(AState.ImagePixels[0],Result[REMOTE_CURSOR_IMAGE_HEADER],Count);
 end;
 
 function RemoteCursorStatesEqual(const ALeft,
@@ -126,7 +216,7 @@ begin
     (ALeft.Width = ARight.Width) and
     (ALeft.Height = ARight.Height) and
     (ALeft.HotspotX = ARight.HotspotX) and
-    (ALeft.HotspotY = ARight.HotspotY);
+    (ALeft.HotspotY = ARight.HotspotY) and (ALeft.ImageID=ARight.ImageID);
 end;
 
 end.

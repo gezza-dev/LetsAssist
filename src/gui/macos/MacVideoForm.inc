@@ -2,7 +2,7 @@
 interface
 uses MacGpuVideoPresenter, LetsAssistVideoReceiverControl, GuiSessionQualityMonitor, LetsAssistDisplayModes, Types,LetsAssistStrings,Classes, SysUtils, LCLType, Forms, Controls, ExtCtrls, StdCtrls, Graphics, ComCtrls, Buttons, Menus, ImgList,
   LetsAssistVideoDecoderIntf, MacRemoteInput, LetsAssistRemoteInputIntf,
-  LetsAssistCursorProtocol, GuiRemoteCursor, MacRemoteCursorPresentation, MacToolbarTracking;
+  LetsAssistCursorProtocol, GuiRemoteCursor, MacRemoteCursorPresentation, MacToolbarTracking, CocoaCursor;
 const
   { ponytail: packets do not identify input origin; 300 ms filters recent echoes.
     Add protocol origin/sequence tracking if high-latency echoes cause warps. }
@@ -475,10 +475,12 @@ begin
       (QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P)));
 end;
 procedure TRemoteSessionForm.ApplyPointerCursor(X,Y:Integer);
-var P:TPoint;OverVideo,OverToolbar:Boolean;LocalCursor:TCursor;
+var P:TPoint;OverVideo,OverToolbar,OverMonitor:Boolean;LocalCursor:TCursor;
+  Scale:Double;NativeHandle:PtrUInt;
 begin
   if not Assigned(FCursorOverlay) then Exit;
   P:=Point(X,Y);
+  OverMonitor:=QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P);
   OverToolbar:=(ToolbarPanel.Visible and PtInRect(ToolbarPanel.BoundsRect,P)) or
     (CollapseTabPanel.Visible and PtInRect(CollapseTabPanel.BoundsRect,P)) or
     (QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P));
@@ -492,12 +494,24 @@ begin
   if (FGranted and FLocalCursorPresentationActive) or OverToolbar then begin
     FCursorOverlay.Hide;
     if OverVideo and FGranted and FLocalCursorPresentationActive and FRemoteCursorAvailable then
-      LocalCursor:=RemoteCursorToLCL(FRemoteCursorState.Shape);
+    begin
+      Scale:=1;
+      if ImageRemoteVideo.Picture.Width>0 then Scale:=
+        (ImageRemoteVideo.DestRect.Right-ImageRemoteVideo.DestRect.Left)/ImageRemoteVideo.Picture.Width;
+      LocalCursor:=RemoteCursorStateToLCL(FRemoteCursorState,Scale);
+    end;
   end else if Visible and Active and FRemoteCursorAvailable then
     FCursorOverlay.Show(PanelVideo,ImageRemoteVideo.DestRect,
       ImageRemoteVideo.Picture.Width,FRemoteCursorState)
   else FCursorOverlay.Hide;
   ImageRemoteVideo.Cursor:=LocalCursor;PanelVideo.Cursor:=LocalCursor;
+  if OverMonitor then begin
+    NativeHandle:=Screen.Cursors[QualityMonitorPanel.Cursor];
+    if NativeHandle<>0 then TCocoaCursor(NativeHandle).SetCursor;
+  end else if OverVideo then begin
+    NativeHandle:=Screen.Cursors[LocalCursor];
+    if NativeHandle<>0 then TCocoaCursor(NativeHandle).SetCursor;
+  end;
 end;
 function TRemoteSessionForm.MovePointer(X,Y: Integer): Boolean;
 var NX,NY: Word;

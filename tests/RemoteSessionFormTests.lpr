@@ -11,7 +11,7 @@ uses
   Forms,
   Graphics,
   LCLType,
-  LetsAssistCursorProtocol,
+  LetsAssistCursorProtocol, GuiRemoteCursor, WindowsRemoteCursorOverlay,
   LetsAssistStrings,
   LetsAssistSettingsStore, LetsAssistLogPaths,
   LetsAssistRemoteInputCoordinates,
@@ -37,6 +37,7 @@ var Viewer, Reopened: TRemoteSessionForm; Picture, Shot: Graphics.TBitmap;
   SavedLocal, Fixture: string; ID: TGUID; Key: Word; Aspect: Integer;
   Alpha: Byte; Flags: DWORD; ColorKey: COLORREF; OldLeft:Integer;
   Layout:TDesktopLayout;DX,DY,DW,DH,OriginalTop:Integer;
+  SavedPointer,MonitorPointer:TPoint;State:TRemoteCursorState;I:Integer;
   procedure CheckImageBounds;
   var X,Y,W,H: Integer; R: Types.TRect;
   begin
@@ -66,6 +67,21 @@ begin
       Viewer.SetVideoPicture(Picture,'Quality monitor fixture',True);
       Viewer.QualityMonitorItem.Click;
       Check(Viewer.QualityMonitorPanel.Visible, 'Quality monitor toggle did not show overlay');
+      Check(Viewer.QualityMonitorPanel.Hint='Drag to move within the remote desktop','Monitor tooltip');
+      GetCursorPos(SavedPointer);
+      try
+        Viewer.ShowRemoteWindow;Viewer.BringToFront;Application.ProcessMessages;
+        Viewer.SetControlState(False,False,True);Viewer.ActivateLocalCursorPresentation;
+        MonitorPointer:=Viewer.QualityMonitorPanel.ClientToScreen(Types.Point(8,8));
+        Windows.SetCursorPos(MonitorPointer.X,MonitorPointer.Y);
+        State:=Default(TRemoteCursorState);State.Width:=32;State.Height:=32;
+        State.Visible:=True;State.Shape:=rcsArrow;
+        for I:=1 to 12 do begin
+          Inc(State.NormalizedX);Viewer.SetRemoteCursorState(State);
+          Check(Windows.GetCursor=Windows.LoadCursor(0,IDC_SIZEALL),
+            'Remote updates replaced monitor move cursor');
+        end;
+      finally Windows.SetCursorPos(SavedPointer.X,SavedPointer.Y);Viewer.SetControlState(True,False,False);end;
       CalculatePreviewDisplayRect(Viewer.PanelVideo.ClientWidth,Viewer.PanelVideo.ClientHeight,
         Picture.Width,Picture.Height,DX,DY,DW,DH);
       Layout:=Default(TDesktopLayout);Layout.Height:=720;Viewer.SetRemoteDesktopLayout(Layout);
@@ -162,6 +178,44 @@ begin
     finally Picture.Free; Viewer.Free; end;
   finally SetEnvironmentVariable('LOCALAPPDATA',PChar(SavedLocal)); end;
   WriteLn('PASS quality monitor: measured rates, idle/reset, JSON preference, close/reopen, fullscreen and scaling.');
+end;
+
+procedure CheckReceivedCursorImages;
+var State:TRemoteCursorState;C,C2:HCURSOR;Info:TIconInfo;
+  DC:HDC;Bitmap,OldBitmap:HGDIOBJ;Bounds:TRect;Color:COLORREF;
+  Overlay:TWindowsRemoteCursorOverlay;
+begin
+  State:=Default(TRemoteCursorState);State.Width:=8;State.Height:=8;
+  State.ImageWidth:=8;State.ImageHeight:=8;State.HotspotX:=1;State.HotspotY:=2;
+  State.ImageHotspotX:=1;State.ImageHotspotY:=2;
+  SetLength(State.ImagePixels,8*8*4);
+  State.ImagePixels[6]:=255;State.ImagePixels[7]:=255; { Red at 1,0. }
+  State.ImagePixels[8]:=128;State.ImagePixels[11]:=128; { Half-alpha blue at 2,0. }
+  State.ImageID:=CursorImageFingerprint(State);
+  C:=HCURSOR(Screen.Cursors[RemoteCursorStateToLCL(State)]);
+  Check((C<>0) and (C<>Windows.LoadCursor(0,IDC_ARROW)), 'Received artwork used local arrow');
+  Info:=Default(TIconInfo);Check(GetIconInfo(C,Info),'Received cursor unavailable');
+  try Check((Info.xHotspot=1) and (Info.yHotspot=2),'Original hotspot lost');
+  finally DeleteObject(Info.hbmColor);DeleteObject(Info.hbmMask);end;
+  Inc(State.NormalizedX);
+  C2:=HCURSOR(Screen.Cursors[RemoteCursorStateToLCL(State)]);
+  Check(C=C2,'Position-only update rebuilt native cursor');
+  DC:=CreateCompatibleDC(0);Bitmap:=CreateBitmap(8,8,1,32,nil);
+  OldBitmap:=SelectObject(DC,Bitmap);
+  try
+    Bounds:=Types.Rect(0,0,8,8);FillRect(DC,Bounds,HBRUSH(GetStockObject(BLACK_BRUSH)));
+    Check(DrawIconEx(DC,0,0,C,8,8,0,0,DI_NORMAL),'Received cursor rendering failed');
+    Check(GetPixel(DC,1,0)=RGB(255,0,0),'Cursor artwork color/orientation changed');
+    Color:=GetPixel(DC,2,0);
+    Check((GetBValue(Color)>=62) and (GetBValue(Color)<=66),'Cursor alpha was not composited correctly');
+    Overlay:=TWindowsRemoteCursorOverlay.Create;
+    try
+      State.Visible:=True;State.Shape:=rcsIBeam;Overlay.Show(State,C);
+      SendMessage(Overlay.Handle,WM_PRINTCLIENT,WPARAM(DC),0);
+      Check(GetPixel(DC,1,0)=RGB(255,0,0),'Overlay recolored original assisted cursor artwork');
+    finally Overlay.Free;end;
+  finally SelectObject(DC,OldBitmap);DeleteObject(Bitmap);DeleteDC(DC);end;
+  WriteLn('Received cursor artwork, color, alpha, hotspot and position cache: OK');
 end;
 
 type
@@ -564,6 +618,7 @@ begin
   CheckViewerSurvivesMinimisedMain;
   CheckWindowAspect;
   CheckQualityMonitor;
+  CheckReceivedCursorImages;
   WriteLn('LetsAssist dedicated remote session window tests: OK');
 end;
 

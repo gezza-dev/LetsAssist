@@ -66,7 +66,8 @@ const
   LETSASSIST_CAPABILITY_HEVC_HARDWARE: TSessionCapabilities = $2000000;
   LETSASSIST_CAPABILITY_HEVC_SOFTWARE: TSessionCapabilities = $4000000;
   LETSASSIST_CAPABILITY_SCREEN_RESOLUTION: TSessionCapabilities = $8000000;
-  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $FFFFFFF;
+  LETSASSIST_CAPABILITY_CURSOR_IMAGES: TSessionCapabilities = $10000000;
+  LETSASSIST_KNOWN_CAPABILITIES: TSessionCapabilities = $1FFFFFFF;
 
 type
   { The codec both peers agreed on, expressed independently of the video
@@ -1030,6 +1031,7 @@ begin
   if (ACapabilities and LETSASSIST_CAPABILITY_HEVC_HARDWARE)<>0 then AppendCapability('hevc-hardware');
   if (ACapabilities and LETSASSIST_CAPABILITY_HEVC_SOFTWARE)<>0 then AppendCapability('hevc-software');
   UnknownCapabilities := ACapabilities and not LETSASSIST_KNOWN_CAPABILITIES;
+  if (ACapabilities and LETSASSIST_CAPABILITY_CURSOR_IMAGES)<>0 then AppendCapability('cursor-images');
   if UnknownCapabilities <> 0 then
     AppendCapability('unknown=0x' + IntToHex(UnknownCapabilities, 16));
   if Result = '' then

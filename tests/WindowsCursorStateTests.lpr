@@ -17,6 +17,22 @@ begin
     raise Exception.Create(AMessage);
 end;
 
+procedure CheckOriginalImage(Cursor:HCURSOR);
+var State,Decoded:TRemoteCursorState;W,H,X,Y,I,Opaque:Integer;
+begin
+  Check(WindowsCursorMetrics(Cursor,W,H,X,Y),'Source cursor metrics missing');
+  State:=Default(TRemoteCursorState);State.Width:=W;State.Height:=H;
+  State.HotspotX:=X;State.HotspotY:=Y;ReadWindowsCursorImage(Cursor,State);
+  Check((State.ImageID<>0) and (Length(State.ImagePixels)=State.ImageWidth*State.ImageHeight*4),
+    'Original system/custom cursor image missing');
+  Opaque:=0;for I:=0 to Length(State.ImagePixels) div 4-1 do
+    if State.ImagePixels[I*4+3]>0 then Inc(Opaque);
+  Check((Opaque>0) and (Opaque<State.ImageWidth*State.ImageHeight),'Cursor alpha mask lost');
+  Decoded:=DecodeRemoteCursorState(EncodeRemoteCursorImageState(State,True));
+  Check((Decoded.ImageID=State.ImageID) and (Decoded.ImageHotspotX=State.ImageHotspotX),
+    'Original cursor artwork/anchor did not survive wire encoding');
+end;
+
 procedure CheckOverlaySurface(AShape: TRemoteCursorShape);
 var
   Background: COLORREF;
@@ -107,6 +123,7 @@ begin
   begin
     CursorHandle := WindowsCursorHandle(Shape);
     Check(CursorHandle <> 0, 'Windows system cursor could not be loaded');
+    CheckOriginalImage(CursorHandle);
     Check(WindowsCursorShape(CursorHandle) = Shape, 'Native cursor shape lost');
     CursorCopy := CopyIcon(CursorHandle);
     Check(CursorCopy <> 0, 'Could not copy native cursor');
@@ -136,6 +153,7 @@ begin
     begin
       CursorHandle := LoadCursor(CommonControls, PChar(PtrUInt(ResourceID)));
       Check(CursorHandle <> 0, 'Native column divider unavailable');
+      CheckOriginalImage(CursorHandle);
       Check(WindowsCursorShape(CursorHandle) = rcsSizeWE,
         'Explorer column divider was not recognized');
     end;

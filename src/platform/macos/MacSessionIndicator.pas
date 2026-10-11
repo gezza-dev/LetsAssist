@@ -7,6 +7,7 @@ type
   private
     FNative:TMacCaptureAccess;
     FHandle:Pointer;
+    FDisplay:Cardinal;
     function GetWindowId:Cardinal;
     function GetVisible:Boolean;
   public
@@ -14,6 +15,7 @@ type
     destructor Destroy;override;
     procedure Show(ControlActive:Boolean);override;
     procedure Hide;override;
+    procedure SetTargetDisplay(Display:Cardinal);
     property WindowId:Cardinal read GetWindowId;
     property Visible:Boolean read GetVisible;
   end;
@@ -27,6 +29,7 @@ type
   TClick=procedure(Context:Pointer);cdecl;
   TSetClick=procedure(Handle:Pointer;Callback:TClick;Context:Pointer;Enabled:LongInt);cdecl;
   TAction=procedure(Handle:Pointer);cdecl;
+  TBorder=procedure(Handle:Pointer;Display:Cardinal;Suspended:LongInt);cdecl;
 procedure IndicatorClicked(Context:Pointer);cdecl;
 begin
   { AppKit delivers this synchronously on the owner/UI thread. The native
@@ -57,8 +60,12 @@ end;
 function TMacSessionIndicator.GetVisible:Boolean;
 begin Result:=TVisible(FNative.Symbol('la_indicator_visible'))(FHandle)<>0;end;
 procedure TMacSessionIndicator.Show(ControlActive:Boolean);
-var Caption:UTF8String;
+var Caption:UTF8String;Border:TBorder;
 begin
+  { Keep older helpers usable; rebuilding the native capture library enables
+    the border and selected-display placement. }
+  Pointer(Border):=FNative.OptionalSymbol('la_indicator_set_border');
+  if Assigned(Border) then Border(FHandle,FDisplay,Ord(ControlSuspended));
   TSetClick(FNative.Symbol('la_indicator_set_click'))(FHandle,@IndicatorClicked,Self,Ord(ControlActive or ControlSuspended));
   if ControlActive then Caption:=StrRemoteControlActive
   else if ControlSuspended then Caption:=StrRemoteControlSuspended
@@ -66,6 +73,8 @@ begin
   if TShow(FNative.Symbol('la_indicator_show'))(FHandle,PChar(Caption))<>0 then
     raise Exception.Create('Session indicator layout is invalid');
 end;
+procedure TMacSessionIndicator.SetTargetDisplay(Display:Cardinal);
+begin FDisplay:=Display;end;
 procedure TMacSessionIndicator.Hide;
 begin
   TSetClick(FNative.Symbol('la_indicator_set_click'))(FHandle,nil,nil,0);

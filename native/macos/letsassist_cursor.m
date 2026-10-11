@@ -6,9 +6,43 @@
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
+#include <assert.h>
 
 static NSString *cursorDiagnostic;
 static NSMutableSet *cursorDiagnosticMasks;
+static NSCursor *sampledCursor;
+static uint32_t sampledCursorMetrics[4];
+
+/* A separate optional ABI keeps older native helpers usable. Output is bounded,
+   top-down straight-alpha BGRA, matching the shared cursor protocol. */
+int la_cursor_image(uint8_t *pixels,uint32_t capacity,uint32_t *metrics) {
+    @autoreleasepool {
+        if(!sampledCursor || !pixels || !metrics) return 0;
+        uint32_t w=sampledCursorMetrics[0],h=sampledCursorMetrics[1];
+        double scale=fmin(1.,96./fmax(w,h));
+        w=MAX(1,llround(w*scale));h=MAX(1,llround(h*scale));
+        if(capacity<w*h*4) return 0;
+        memset(pixels,0,w*h*4);
+        NSRect rect=NSMakeRect(0,0,w,h); /* Choose the matching Retina/vector representation. */
+        CGImageRef image=[sampledCursor.image CGImageForProposedRect:&rect context:nil hints:nil];
+        if(!image) return 0;
+        CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef context=CGBitmapContextCreate(pixels,w,h,8,w*4,space,
+            kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(space);
+        if(!context) return 0;
+        CGContextDrawImage(context,CGRectMake(0,0,w,h),image);CGContextRelease(context);
+        for(uint32_t i=0;i<w*h;i++) {
+            uint8_t *p=pixels+i*4;unsigned a=p[3],r=p[0],g=p[1],b=p[2];
+            if(a>0 && a<255) { r=MIN(255,(r*255+a/2)/a);g=MIN(255,(g*255+a/2)/a);b=MIN(255,(b*255+a/2)/a); }
+            p[0]=b;p[1]=g;p[2]=r;
+        }
+        metrics[0]=w;metrics[1]=h;
+        metrics[2]=MIN(w-1,llround(sampledCursorMetrics[2]*scale));
+        metrics[3]=MIN(h-1,llround(sampledCursorMetrics[3]*scale));
+        return (int)(w*h*4);
+    }
+}
 
 /* Compare the opaque glyph at native resolution before normalization.
    Resizing a padded snapshot to64 first aliases its outline differently from
@@ -205,6 +239,8 @@ int la_cursor_read(uint32_t display,uint32_t *state) {
     state[5]=(uint32_t)fmax(1,fmin(512,llround(size.height*sy)));
     state[6]=(uint32_t)fmax(0,fmin(state[4]-1,llround(hot.x*sx)));
     state[7]=(uint32_t)fmax(0,fmin(state[5]-1,llround(hot.y*sy)));
+    sampledCursor=cursor;
+    memcpy(sampledCursorMetrics,state+4,sizeof(sampledCursorMetrics));
     return 1;
     }
 }
@@ -250,6 +286,11 @@ int main(void) {
         [unknown lockFocus];[[NSColor blackColor] setFill];NSRectFill(NSMakeRect(0,0,32,32));[unknown unlockFocus];
         if(cursorShape([[NSCursor alloc] initWithImage:unknown hotSpot:NSZeroPoint])!=0) return 5;
         uint32_t state[8];int ok=la_cursor_read(CGMainDisplayID(),state);
+        uint8_t pixels[96*96*4];uint32_t metrics[4];
+        int bytes=la_cursor_image(pixels,sizeof(pixels),metrics);
+        assert(bytes>0 && bytes==(int)(metrics[0]*metrics[1]*4));
+        assert(metrics[0]<=96 && metrics[1]<=96 && metrics[2]<metrics[0] && metrics[3]<metrics[1]);
+        assert(la_cursor_image(pixels,1,metrics)==0);
         char diagnostic[2048];
         if(!la_cursor_diagnostic(diagnostic,sizeof(diagnostic)) ||
            la_cursor_diagnostic(diagnostic,sizeof(diagnostic))) return 7;

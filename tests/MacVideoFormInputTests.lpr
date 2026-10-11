@@ -216,7 +216,21 @@ end;
 procedure CheckRemoteCursor(Viewer:TMacRemoteVideoForm;Probe:TProbe);
 var State:TRemoteCursorState;R:TRect;Expanded,TabVisible:Boolean;Scale,Before:Integer;
   CursorViewer:TCursorViewer;Expected:TPoint;Shape:TRemoteCursorShape;
+  MonitorVisible:Boolean;I:Integer;NativeMove:NSCursor;
+  Artwork:TRemoteCursorState;NativeArtwork:NSCursor;ArtworkHandle:PtrUInt;
 begin
+  Artwork:=Default(TRemoteCursorState);Artwork.Width:=8;Artwork.Height:=8;
+  Artwork.HotspotX:=1;Artwork.HotspotY:=2;Artwork.ImageWidth:=8;Artwork.ImageHeight:=8;
+  Artwork.ImageHotspotX:=1;Artwork.ImageHotspotY:=2;
+  SetLength(Artwork.ImagePixels,8*8*4);Artwork.ImagePixels[6]:=255;Artwork.ImagePixels[7]:=255;
+  Artwork.ImageID:=CursorImageFingerprint(Artwork);
+  ArtworkHandle:=Screen.Cursors[RemoteCursorStateToLCL(Artwork)];
+  Check(ArtworkHandle<>0,'Assisted cursor artwork unavailable');
+  NativeArtwork:=TCocoaCursor(ArtworkHandle).Cursor;
+  Check((NativeArtwork<>NSCursor.arrowCursor) and (NativeArtwork.image.size.width=8) and
+    (NativeArtwork.hotSpot.x=1) and (NativeArtwork.hotSpot.y=2),'Assisted cursor image size/anchor lost');
+  Inc(Artwork.NormalizedX);
+  Check(Screen.Cursors[RemoteCursorStateToLCL(Artwork)]=ArtworkHandle,'Position update rebuilt cursor image');
   { Exercise LCL activation deterministically without moving the system pointer. }
   Viewer.Perform(LM_ACTIVATE,WA_ACTIVE,0);
   State:=Default(TRemoteCursorState);State.Visible:=True;
@@ -237,6 +251,20 @@ begin
   end;
   State.Shape:=rcsIBeam;Viewer.SetRemoteCursorState(State);
   CheckResizeCursorPresentation(Viewer);
+  CursorViewer:=TCursorViewer(Viewer);MonitorVisible:=Viewer.QualityMonitorPanel.Visible;
+  try
+    Viewer.QualityMonitorPanel.Visible:=True;
+    CursorViewer.TestPointer:=True;
+    CursorViewer.PointerPosition:=Viewer.QualityMonitorPanel.ClientToScreen(Point(8,8));
+    NativeMove:=TCocoaCursor(Screen.Cursors[Viewer.QualityMonitorPanel.Cursor]).Cursor;
+    Check(Viewer.QualityMonitorPanel.Hint='Drag to move within the remote desktop','Monitor tooltip');
+    for I:=1 to 10 do begin
+      Inc(State.NormalizedX);Viewer.SetRemoteCursorState(State);
+      Check(NSCursor.currentCursor=NativeMove,'Remote updates replace monitor move cursor');
+    end;
+  finally
+    CursorViewer.TestPointer:=False;Viewer.QualityMonitorPanel.Visible:=MonitorVisible;
+  end;
   { Remote motion must reposition the single local cursor without input echo. }
   CursorViewer:=TCursorViewer(Viewer);CursorViewer.TestPointer:=True;
   CursorViewer.PointerPosition:=Viewer.PanelVideo.ClientToScreen(Point(R.Left+100,R.Top+100));

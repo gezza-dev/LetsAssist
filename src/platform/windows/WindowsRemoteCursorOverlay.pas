@@ -18,6 +18,7 @@ type
     FCaptureExcluded: Boolean;
     FCursorHandle: HCURSOR;
     FCursorShape: TRemoteCursorShape;
+    FOriginalImage: Boolean;
     FHandle: HWND;
     FVisible: Boolean;
     FTargetRegion: TCaptureRegion;
@@ -26,7 +27,7 @@ type
     constructor Create;
     destructor Destroy; override;
     procedure Hide;
-    procedure Show(const AState: TRemoteCursorState);
+    procedure Show(const AState: TRemoteCursorState; ANativeCursor: HCURSOR = 0);
     procedure SetTargetRegion(const ARegion: TCaptureRegion);
     property CaptureExcluded: Boolean read FCaptureExcluded;
     property Handle: HWND read FHandle;
@@ -246,11 +247,14 @@ end;
 procedure TWindowsRemoteCursorOverlay.PaintWindow(ADC: HDC);
 var
   WindowRect: TRect;
+  Shape:TRemoteCursorShape;
 begin
   if (ADC = 0) or not GetClientRect(FHandle, WindowRect) then
     Exit;
+  Shape:=FCursorShape;
+  if FOriginalImage then Shape:=rcsArrow; { Do not recolor assisted artwork. }
   PaintRemoteCursorOverlaySurface(ADC, WindowRect.Right - WindowRect.Left,
-    WindowRect.Bottom - WindowRect.Top, FCursorHandle, FCursorShape);
+    WindowRect.Bottom - WindowRect.Top, FCursorHandle, Shape);
 end;
 
 procedure TWindowsRemoteCursorOverlay.SetTargetRegion(
@@ -266,7 +270,7 @@ begin
   Hide;
 end;
 
-procedure TWindowsRemoteCursorOverlay.Show(const AState: TRemoteCursorState);
+procedure TWindowsRemoteCursorOverlay.Show(const AState: TRemoteCursorState; ANativeCursor: HCURSOR);
 var
   CursorHandle: HCURSOR;
   Height: Integer;
@@ -287,7 +291,8 @@ begin
     Hide;
     Exit;
   end;
-  CursorHandle := WindowsCursorHandle(AState.Shape);
+  CursorHandle := ANativeCursor;
+  if CursorHandle = 0 then CursorHandle := WindowsCursorHandle(AState.Shape);
   if CursorHandle = 0 then
   begin
     Hide;
@@ -308,9 +313,11 @@ begin
   NeedsRedraw := not IsWindowVisible(FHandle) or
     (Bounds.Right - Bounds.Left <> Width) or
     (Bounds.Bottom - Bounds.Top <> Height) or (FCursorHandle <> CursorHandle) or
-    (FCursorShape <> AState.Shape);
+    (FCursorShape <> AState.Shape) or
+    (FOriginalImage<>((ANativeCursor<>0) and (AState.ImageID<>0)));
   FCursorHandle := CursorHandle;
   FCursorShape := AState.Shape;
+  FOriginalImage:=(ANativeCursor<>0) and (AState.ImageID<>0);
   if not ShowOverlayAt(FHandle, PositionX, PositionY, Width, Height) then Exit;
   if NeedsRedraw then
     RedrawWindow(FHandle, nil, 0, RDW_INVALIDATE or RDW_UPDATENOW or

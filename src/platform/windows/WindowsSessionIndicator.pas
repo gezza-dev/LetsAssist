@@ -4,7 +4,7 @@ unit WindowsSessionIndicator;
 
 interface
 
-uses SysUtils, Types, Windows, LetsAssistLog, LetsAssistSessionIndicator;
+uses SysUtils, Types, Windows, LetsAssistLog, LetsAssistSessionIndicator, LetsAssistCaptureIntf;
 
 const
   SESSION_INDICATOR_BACKGROUND = $00C2F4FF; { RGB(255,244,194), light yellow }
@@ -20,6 +20,9 @@ type
     FCaptureExcluded: Boolean;
     FControlActive: Boolean;
     FHandle: HWND;
+    FBorderHandle: HWND;
+    FTargetRegion: TCaptureRegion;
+    FBorderColor: COLORREF;
     FVisible: Boolean;
     FFont: HFONT;
     FDpi: UINT;
@@ -30,15 +33,18 @@ type
     FText: UnicodeString;
     procedure DiagnoseMessage(AMessage: UINT; AWParam: WPARAM; ALParam: LPARAM);
     procedure Diagnostic(const AText: string);
-    procedure PaintWindow(ADC: HDC);
+    procedure PaintWindow(AWindow: HWND; ADC: HDC);
+    procedure ShowBorder;
   public
     constructor Create(ALogger: ILogger = nil);
     destructor Destroy; override;
     procedure Hide; override;
     procedure Show(AControlActive: Boolean); override;
+    procedure SetTargetRegion(const ARegion: TCaptureRegion);
     property CaptureExcluded: Boolean read FCaptureExcluded;
     { Expose the native handle so tests verify Windows state and rendering. }
     property Handle: HWND read FHandle;
+    property BorderHandle: HWND read FBorderHandle;
     property Visible: Boolean read FVisible;
   end;
 
@@ -61,6 +67,7 @@ const
   INDICATOR_PADDING_Y = SESSION_INDICATOR_PADDING_Y;
   WINDOWS_WM_DPICHANGED = $02E0;
   SESSION_DISPLAY_STATUS: TGUID = '{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}';
+  BORDER_COLOR_KEY = $00FF00FF;
 
 type
   PDisplayPowerSetting = ^TDisplayPowerSetting;
@@ -83,6 +90,15 @@ begin
   except
     { Diagnostics in a native window callback must never escape through Win32. }
   end;
+end;
+
+function MagnifiedSelectedFont(ADC:HDC;Scale:Integer):HFONT;
+var Info:TLogFontW;
+begin
+  Result:=0;
+  if GetObjectW(GetCurrentObject(ADC,OBJ_FONT),SizeOf(Info),@Info)<>SizeOf(Info) then Exit;
+  Info.lfHeight:=Info.lfHeight*Scale;Info.lfWidth:=Info.lfWidth*Scale;
+  Result:=CreateFontIndirectW(Info);
 end;
 
 procedure TWindowsSessionIndicator.DiagnoseMessage(AMessage: UINT;
@@ -160,6 +176,7 @@ var
   TextSize: TSize;
   Bounds: TRect;
   PaddingX, PaddingY: Integer;
+  LargeFont,OldFont:HGDIOBJ;LargeSize:TSize;LargeBounds:TRect;ScaledHeight:Integer;
 begin
   PaddingX := MulDiv(INDICATOR_PADDING_X, ADpi, 96);
   PaddingY := MulDiv(INDICATOR_PADDING_Y, ADpi, 96);
@@ -174,6 +191,24 @@ begin
     DT_CALCRECT or DT_CENTER or DT_WORDBREAK or DT_NOPREFIX) = 0 then
     raise EWindowsSessionIndicator.Create('Session indicator text layout failed');
   AHeight := Bounds.Bottom - Bounds.Top + 2 * PaddingY;
+  { Measure the supersampled font too; hinting can change character widths.
+    Both layouts must fit at every DPI, including on narrow displays. }
+  LargeFont:=MagnifiedSelectedFont(ADC,3);
+  if LargeFont<>0 then begin
+    OldFont:=SelectObject(ADC,LargeFont);
+    try
+      if GetTextExtentPoint32W(ADC,PWideChar(AText),Length(AText),LargeSize) then begin
+        if (LargeSize.cx+2) div 3+2*PaddingX>AWidth then
+          AWidth:=(LargeSize.cx+2) div 3+2*PaddingX;
+        if AWidth>AMaximumWidth then AWidth:=AMaximumWidth;
+      end;
+      LargeBounds:=Types.Rect(0,0,(AWidth-2*PaddingX)*3,0);
+      DrawTextW(ADC,PWideChar(AText),Length(AText),LargeBounds,
+        DT_CALCRECT or DT_CENTER or DT_WORDBREAK or DT_NOPREFIX);
+      ScaledHeight:=(LargeBounds.Bottom+2) div 3+2*PaddingY;
+      if ScaledHeight>AHeight then AHeight:=ScaledHeight;
+    finally SelectObject(ADC,OldFont);DeleteObject(LargeFont);end;
+  end;
 end;
 
 procedure PaintSessionIndicator(ADC: HDC; const AText: UnicodeString;
@@ -181,6 +216,8 @@ procedure PaintSessionIndicator(ADC: HDC; const AText: UnicodeString;
 var
   TextBounds: TRect;
   Background: HBRUSH;
+  BufferDC:HDC; Bitmap,OldBitmap,Font,OldFont:HGDIOBJ;
+  W,H,Scale,OldMode:Integer;
 begin
   { Paint the complete background explicitly, with the same font, padding and
     wrapping flags used to measure it. There is no separate fixed strip. }
@@ -189,6 +226,39 @@ begin
     FillRect(ADC, ABounds, Background);
   finally
     DeleteObject(Background);
+  end;
+  { Rasterize at 3x and downsample once. This remains smooth when Windows
+    font smoothing is disabled or switched to greyscale for screen sharing. }
+  W:=ABounds.Right-ABounds.Left;H:=ABounds.Bottom-ABounds.Top;Scale:=3;
+  BufferDC:=CreateCompatibleDC(ADC);Bitmap:=0;Font:=0;OldBitmap:=0;OldFont:=0;
+  try
+    if BufferDC<>0 then Bitmap:=CreateCompatibleBitmap(ADC,W*Scale,H*Scale);
+    if (BufferDC<>0) and (Bitmap<>0) then
+    begin
+      Font:=MagnifiedSelectedFont(ADC,Scale);
+      if Font<>0 then begin
+        OldBitmap:=SelectObject(BufferDC,Bitmap);OldFont:=SelectObject(BufferDC,Font);
+        TextBounds:=Types.Rect(0,0,W*Scale,H*Scale);
+        Background:=CreateSolidBrush(SESSION_INDICATOR_BACKGROUND);
+        try FillRect(BufferDC,TextBounds,Background);finally DeleteObject(Background);end;
+        InflateRect(TextBounds,-MulDiv(INDICATOR_PADDING_X,ADpi,96)*Scale,
+          -MulDiv(INDICATOR_PADDING_Y,ADpi,96)*Scale);
+        SetTextColor(BufferDC,RGB(0,0,0));SetBkMode(BufferDC,TRANSPARENT);
+        DrawTextW(BufferDC,PWideChar(AText),Length(AText),TextBounds,
+          DT_CENTER or DT_WORDBREAK or DT_NOPREFIX);
+        OldMode:=SetStretchBltMode(ADC,HALFTONE);SetBrushOrgEx(ADC,0,0,nil);
+        StretchBlt(ADC,ABounds.Left,ABounds.Top,W,H,BufferDC,0,0,W*Scale,H*Scale,SRCCOPY);
+        SetStretchBltMode(ADC,OldMode);
+        FrameRect(ADC,ABounds,HBRUSH(GetStockObject(BLACK_BRUSH)));
+        Exit;
+      end;
+    end;
+  finally
+    if OldFont<>0 then SelectObject(BufferDC,OldFont);
+    if OldBitmap<>0 then SelectObject(BufferDC,OldBitmap);
+    if Font<>0 then DeleteObject(Font);
+    if Bitmap<>0 then DeleteObject(Bitmap);
+    if BufferDC<>0 then DeleteDC(BufferDC);
   end;
   FrameRect(ADC, ABounds, HBRUSH(GetStockObject(BLACK_BRUSH)));
   TextBounds := ABounds;
@@ -225,7 +295,7 @@ begin
         end;
       WM_LBUTTONUP:
         begin
-          if Indicator.FVisible and (Indicator.FControlActive or Indicator.ControlSuspended) then
+          if (AWindow=Indicator.FHandle) and Indicator.FVisible and (Indicator.FControlActive or Indicator.ControlSuspended) then
             Indicator.RequestControlToggle;
           Exit(0);
         end;
@@ -239,7 +309,7 @@ begin
         begin
           DC := BeginPaint(AWindow, PaintInfo);
           try
-            Indicator.PaintWindow(DC);
+            Indicator.PaintWindow(AWindow, DC);
           finally
             EndPaint(AWindow, PaintInfo);
           end;
@@ -247,7 +317,7 @@ begin
         end;
       WM_PRINTCLIENT:
         begin
-          Indicator.PaintWindow(HDC(AWParam));
+          Indicator.PaintWindow(AWindow, HDC(AWParam));
           Exit(0);
         end;
       WM_NCDESTROY: SetWindowLongPtr(AWindow, GWLP_USERDATA, 0);
@@ -292,9 +362,17 @@ begin
   if FHandle = 0 then
     raise EWindowsSessionIndicator.CreateFmt('Session indicator creation failed: %s',
       [SysErrorMessage(GetLastError)]);
-  if not NativeSetLayeredWindowAttributes(FHandle, 0, SESSION_INDICATOR_ALPHA, $00000002) then
+  if not NativeSetLayeredWindowAttributes(FHandle, 0, 255, $00000002) then
     raise EWindowsSessionIndicator.Create('Session indicator transparency failed');
   FCaptureExcluded := NativeSetWindowDisplayAffinity(FHandle, $00000011);
+  FTargetRegion:=CreateCaptureRegion(0,0,GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN));
+  FBorderHandle:=CreateWindowExW(WS_EX_LAYERED or WS_EX_NOACTIVATE or
+    WS_EX_TOOLWINDOW or WS_EX_TOPMOST or WS_EX_TRANSPARENT,INDICATOR_WINDOW_CLASS,
+    'LetsAssist screen sharing border',WS_POPUP,0,0,1,1,0,0,HInstance,Self);
+  if FBorderHandle=0 then raise EWindowsSessionIndicator.Create('Screen sharing border creation failed');
+  if not NativeSetLayeredWindowAttributes(FBorderHandle,BORDER_COLOR_KEY,255,$00000001) then
+    raise EWindowsSessionIndicator.Create('Screen sharing border transparency failed');
+  FCaptureExcluded:=NativeSetWindowDisplayAffinity(FBorderHandle,$00000011) and FCaptureExcluded;
   FPowerNotification := NativeRegisterPowerSettingNotification(FHandle,
     SESSION_DISPLAY_STATUS, 0);
   if FPowerNotification = 0 then
@@ -304,6 +382,7 @@ end;
 
 destructor TWindowsSessionIndicator.Destroy;
 begin
+  if FBorderHandle<>0 then DestroyWindow(FBorderHandle);
   if FPowerNotification <> 0 then
     NativeUnregisterPowerSettingNotification(FPowerNotification);
   if FHandle <> 0 then
@@ -316,11 +395,26 @@ begin
   inherited Destroy;
 end;
 
-procedure TWindowsSessionIndicator.PaintWindow(ADC: HDC);
+procedure TWindowsSessionIndicator.PaintWindow(AWindow: HWND; ADC: HDC);
 var
   Bounds: TRect;
   OldFont: HGDIOBJ;
+  Brush:HBRUSH;Edge:TRect;Thickness:Integer;
 begin
+  if AWindow=FBorderHandle then begin
+    if (ADC=0) or not GetClientRect(AWindow,Bounds) then Exit;
+    Brush:=CreateSolidBrush(BORDER_COLOR_KEY);
+    try FillRect(ADC,Bounds,Brush);finally DeleteObject(Brush);end;
+    Thickness:=MulDiv(3,FDpi,96);if Thickness<2 then Thickness:=2;
+    Brush:=CreateSolidBrush(FBorderColor);
+    try
+      Edge:=Types.Rect(0,0,Bounds.Right,Thickness);FillRect(ADC,Edge,Brush);
+      Edge:=Types.Rect(0,Bounds.Bottom-Thickness,Bounds.Right,Bounds.Bottom);FillRect(ADC,Edge,Brush);
+      Edge:=Types.Rect(0,0,Thickness,Bounds.Bottom);FillRect(ADC,Edge,Brush);
+      Edge:=Types.Rect(Bounds.Right-Thickness,0,Bounds.Right,Bounds.Bottom);FillRect(ADC,Edge,Brush);
+    finally DeleteObject(Brush);end;
+    Exit;
+  end;
   if (ADC = 0) or (FFont = 0) or not GetClientRect(FHandle, Bounds) then Exit;
   OldFont := SelectObject(ADC, FFont);
   try
@@ -332,12 +426,36 @@ end;
 
 procedure TWindowsSessionIndicator.Hide;
 begin
+  if (FBorderHandle<>0) and IsWindowVisible(FBorderHandle) then ShowWindow(FBorderHandle,SW_HIDE);
   if (FHandle <> 0) and IsWindowVisible(FHandle) then
   begin
     Diagnostic('indicator hidden');
     ShowWindow(FHandle, SW_HIDE);
   end;
   FVisible := False;
+end;
+
+procedure TWindowsSessionIndicator.SetTargetRegion(const ARegion:TCaptureRegion);
+begin
+  ValidateCaptureRegion(ARegion);
+  if (FTargetRegion.Left=ARegion.Left) and (FTargetRegion.Top=ARegion.Top) and
+    (FTargetRegion.Width=ARegion.Width) and (FTargetRegion.Height=ARegion.Height) then Exit;
+  FTargetRegion:=ARegion;FLayoutDirty:=True;
+end;
+
+procedure TWindowsSessionIndicator.ShowBorder;
+var Bounds:TRect;Color:COLORREF;Changed:Boolean;
+begin
+  if ControlSuspended then Color:=RGB(0,180,0) else Color:=RGB(220,30,30);
+  GetWindowRect(FBorderHandle,Bounds);
+  Changed:=(FBorderColor<>Color) or not IsWindowVisible(FBorderHandle) or
+    (Bounds.Left<>FTargetRegion.Left) or (Bounds.Top<>FTargetRegion.Top) or
+    (Bounds.Right-Bounds.Left<>FTargetRegion.Width) or
+    (Bounds.Bottom-Bounds.Top<>FTargetRegion.Height) or FLayoutDirty;
+  FBorderColor:=Color;
+  if ShowOverlayAt(FBorderHandle,FTargetRegion.Left,FTargetRegion.Top,
+    FTargetRegion.Width,FTargetRegion.Height) and Changed then
+    RedrawWindow(FBorderHandle,nil,0,RDW_INVALIDATE or RDW_UPDATENOW or RDW_NOERASE);
 end;
 
 procedure TWindowsSessionIndicator.Show(AControlActive: Boolean);
@@ -352,7 +470,7 @@ begin
   if FHandle = 0 then Exit;
   Dpi := NativeGetDpiForWindow(FHandle);
   if Dpi = 0 then Dpi := 96;
-  ScreenWidth := GetSystemMetrics(SM_CXSCREEN);
+  ScreenWidth := FTargetRegion.Width;
   if AControlActive then Caption:=UnicodeString(StrRemoteControlActive)
   else if ControlSuspended then Caption:=UnicodeString(StrRemoteControlSuspended)
   else Caption:=UnicodeString(StrSessionActive);
@@ -376,6 +494,7 @@ begin
     FLayoutDirty := True;
   end;
   if FScreenWidth <> ScreenWidth then FLayoutDirty := True;
+  ShowBorder;
   NeedsRedraw := FLayoutDirty or not IsWindowVisible(FHandle);
   if FLayoutDirty then
   begin
@@ -393,6 +512,7 @@ begin
   end;
   CalculateSessionIndicatorPosition(ScreenWidth, FWidth,
     MulDiv(INDICATOR_TOP_MARGIN, Dpi, 96), PositionX, PositionY);
+  Inc(PositionX,FTargetRegion.Left);Inc(PositionY,FTargetRegion.Top);
   if not ShowOverlayAt(FHandle, PositionX, PositionY, FWidth, FHeight) then Exit;
   if NeedsRedraw then
   begin
