@@ -8,6 +8,8 @@ type
     Bridge:TMacGraphicControlHint;
     function view_stringForToolTip_point_userData(View:NSView;Tag:NSToolTipTag;
       Point:NSPoint;Data:Pointer):NSString;override;
+    procedure mouseEntered(Event:NSEvent);message 'mouseEntered:';
+    procedure mouseExited(Event:NSEvent);message 'mouseExited:';
   end;
   { TPaintBox has no NSView. Register its existing bounds on its parent's
     Cocoa view; preserve the original LFM control and read its Hint on demand.
@@ -18,6 +20,7 @@ type
     FOwner:TGraphicHintOwner;
     FView:NSView;
     FTag:NSToolTipTag;
+    FHoverArea:NSTrackingArea;
     FRegistered,FShowHint:Boolean;
     FRect:NSRect;
     procedure Detach;
@@ -36,7 +39,18 @@ type
     {$endif}
   end;
 implementation
-uses Forms, SysUtils, CocoaUtils, Types;
+uses Forms, SysUtils, CocoaUtils, Types, Buttons, LMessages;
+procedure TGraphicHintOwner.mouseEntered(Event:NSEvent);
+begin
+  if Assigned(Bridge) and Assigned(Bridge.FControl) then
+    Bridge.FControl.Perform(CM_MOUSEENTER,0,0);
+end;
+procedure TGraphicHintOwner.mouseExited(Event:NSEvent);
+begin
+  if Assigned(Bridge) and Assigned(Bridge.FControl) and
+    not (csDestroying in Bridge.FControl.ComponentState) then
+    Bridge.FControl.Perform(CM_MOUSELEAVE,0,0);
+end;
 function TGraphicHintOwner.view_stringForToolTip_point_userData(View:NSView;
   Tag:NSToolTipTag;Point:NSPoint;Data:Pointer):NSString;
 begin
@@ -56,6 +70,10 @@ end;
 procedure TMacGraphicControlHint.Detach;
 begin
   if Assigned(FView) then begin
+    if Assigned(FHoverArea) then begin
+      FOwner.mouseExited(nil);FView.removeTrackingArea(FHoverArea);
+      FHoverArea.release;FHoverArea:=nil;
+    end;
     if FRegistered then FView.removeToolTip(FTag);
     FView.release;FView:=nil;
   end;
@@ -94,5 +112,10 @@ begin
   if FRegistered and (View=FView) and NSEqualRects(R,FRect) then Exit;
   Detach;FView:=NSView(View.retain);FRect:=R;
   FTag:=FView.addToolTipRect_owner_userData(FRect,FOwner,nil);FRegistered:=True;
+  if FControl is TSpeedButton then begin
+    FHoverArea:=NSTrackingArea.alloc.initWithRect_options_owner_userInfo(FRect,
+      NSTrackingMouseEnteredAndExited or NSTrackingActiveInActiveApp,FOwner,nil);
+    FView.addTrackingArea(FHoverArea);
+  end;
 end;
 end.

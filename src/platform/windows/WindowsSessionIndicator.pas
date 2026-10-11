@@ -454,8 +454,16 @@ begin
     (Bounds.Bottom-Bounds.Top<>FTargetRegion.Height) or FLayoutDirty;
   FBorderColor:=Color;
   if ShowOverlayAt(FBorderHandle,FTargetRegion.Left,FTargetRegion.Top,
-    FTargetRegion.Width,FTargetRegion.Height) and Changed then
-    RedrawWindow(FBorderHandle,nil,0,RDW_INVALIDATE or RDW_UPDATENOW or RDW_NOERASE);
+    FTargetRegion.Width,FTargetRegion.Height) then begin
+    if RaiseOverlayAboveTaskbar(FBorderHandle) then begin
+      Diagnostic('sharing border restored above the Windows taskbar');
+      { Layered GDI windows can retain pixels clipped by the taskbar on their
+        first paint. Repaint the entire border after restoring its order. }
+      Changed:=True;
+    end;
+    if Changed then
+      RedrawWindow(FBorderHandle,nil,0,RDW_INVALIDATE or RDW_UPDATENOW or RDW_NOERASE);
+  end;
 end;
 
 procedure TWindowsSessionIndicator.Show(AControlActive: Boolean);

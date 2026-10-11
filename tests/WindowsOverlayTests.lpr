@@ -3,7 +3,8 @@ program WindowsOverlayTests;
 {$mode objfpc}{$H+}
 
 uses SysUtils, Types, Windows, LetsAssistStrings, LetsAssistCaptureIntf, LetsAssistLog,
-  LetsAssistCursorProtocol, WindowsSessionIndicator, WindowsRemoteCursorOverlay;
+  LetsAssistCursorProtocol, WindowsSessionIndicator, WindowsRemoteCursorOverlay,
+  WindowsOverlayPlacement;
 
 type
   TStopProbe=class
@@ -167,7 +168,13 @@ end;
 procedure CheckSharingBorder;
 var Indicator:TWindowsSessionIndicator;DC:HDC;Bitmap,OldBitmap:HGDIOBJ;
   Bounds:TRect;Key:COLORREF;Alpha:Byte;Flags:DWORD;Handle:HWND;
-  Observation:TObservation;I:Integer;
+  Observation:TObservation;I:Integer;Cover,NextWindow:HWND;
+  procedure CheckAboveCover;
+  begin
+    NextWindow:=GetWindow(Handle,GW_HWNDNEXT);
+    while (NextWindow<>0) and (NextWindow<>Cover) do NextWindow:=GetWindow(NextWindow,GW_HWNDNEXT);
+    Check(NextWindow=Cover,'Sharing border starts behind another topmost window');
+  end;
   procedure CheckColor(Color:COLORREF);
   begin
     SendMessage(Indicator.BorderHandle,WM_PRINTCLIENT,WPARAM(DC),0);
@@ -178,10 +185,13 @@ begin
   Indicator:=TWindowsSessionIndicator.Create;DC:=CreateCompatibleDC(0);
   Bitmap:=CreateBitmap(400,200,1,32,nil);OldBitmap:=SelectObject(DC,Bitmap);
   Handle:=Indicator.BorderHandle;
+  Cover:=CreateWindowExW(WS_EX_TOPMOST or WS_EX_NOACTIVATE or WS_EX_TOOLWINDOW,
+    'STATIC','Taskbar fixture',WS_POPUP or WS_VISIBLE,0,0,40,40,0,0,HInstance,nil);
   try
     Check(not IsWindowVisible(Handle),'Sharing border visible before session');
     Indicator.SetTargetRegion(CreateCaptureRegion(-400,20,400,200));
     Indicator.Update(True,True,True);
+    CheckAboveCover;
     GetWindowRect(Handle,Bounds);
     Check((Bounds.Left=-400) and (Bounds.Top=20) and (Bounds.Right=0) and (Bounds.Bottom=220),
       'Border does not follow selected capture monitor');
@@ -201,12 +211,93 @@ begin
     finally Unobserve(Handle,Observation);end;
     Indicator.Update(True,True,True);CheckColor(RGB(220,30,30));
     Indicator.Update(True,False,False);Check(not IsWindowVisible(Handle),'Disconnected border remains');
+    SetWindowPos(Cover,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE);
+    Indicator.Update(True,True,True);CheckAboveCover;
+    Indicator.Update(True,False,False);
     Indicator.Update(False,True,True);Check(not IsWindowVisible(Handle),'Border shown on technician');
   finally
-    SelectObject(DC,OldBitmap);DeleteObject(Bitmap);DeleteDC(DC);Indicator.Free;
+    SelectObject(DC,OldBitmap);DeleteObject(Bitmap);DeleteDC(DC);Indicator.Free;DestroyWindow(Cover);
   end;
   Check(not IsWindow(Handle),'Sharing border window leaked');
   WriteLn('Sharing border: monitor bounds, red/green, click-through, idle, teardown: OK');
+end;
+
+procedure CheckTaskbarOrderRecovery;
+const
+  TaskbarClasses:array[0..1]of PWideChar=('Shell_TrayWnd','Shell_SecondaryTrayWnd');
+var
+  Indicator:TWindowsSessionIndicator;
+  ClassInfo:WNDCLASSW;
+  ClassName:PWideChar;
+  Taskbar,Foreground:HWND;
+  Observation:TObservation;
+  OriginalBounds,Bounds:TRect;
+  I:Integer;
+  function IsAbove(AWindow,ATarget:HWND):Boolean;
+  begin
+    AWindow:=GetWindow(AWindow,GW_HWNDNEXT);
+    while (AWindow<>0) and (AWindow<>ATarget) do AWindow:=GetWindow(AWindow,GW_HWNDNEXT);
+    Result:=AWindow=ATarget;
+  end;
+begin
+  Check(not RaiseOverlayAboveTaskbar(0),'Null overlay is raised');
+  for ClassName in TaskbarClasses do begin
+    ClassInfo:=Default(WNDCLASSW);
+    ClassInfo.lpfnWndProc:=@DefWindowProcW;
+    ClassInfo.hInstance:=HInstance;
+    ClassInfo.lpszClassName:=ClassName;
+    Check(RegisterClassW(ClassInfo)<>0,'Cannot register taskbar fixture');
+    Indicator:=TWindowsSessionIndicator.Create;
+    Taskbar:=CreateWindowExW(WS_EX_TOPMOST or WS_EX_NOACTIVATE or WS_EX_TOOLWINDOW,
+      ClassName,'Taskbar fixture',WS_POPUP or WS_VISIBLE,-400,200,400,20,0,0,HInstance,nil);
+    try
+      Check(Taskbar<>0,'Cannot create taskbar fixture');
+      Indicator.SetTargetRegion(CreateCaptureRegion(-400,20,400,200));
+      Indicator.Update(True,True,True);
+      Check(IsAbove(Indicator.BorderHandle,Taskbar),'Initial border is behind taskbar');
+      GetWindowRect(Indicator.BorderHandle,OriginalBounds);
+      Observe(Indicator.BorderHandle,Observation);
+      try
+        { Explorer can do this after the first show, with no input from either peer. }
+        SetWindowPos(Taskbar,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE);
+        Check(IsAbove(Taskbar,Indicator.BorderHandle),'Fixture did not obscure already visible border');
+        Foreground:=GetForegroundWindow;
+        ResetObservation(Observation);
+        Indicator.Update(True,True,True);
+        Check(IsAbove(Indicator.BorderHandle,Taskbar),'Visible border did not recover above taskbar');
+        Check((Observation.Positions=1) and (Observation.Paints>0),
+          'Taskbar recovery did not raise and repaint the entire border');
+        GetWindowRect(Indicator.BorderHandle,Bounds);
+        Check(CompareMem(@Bounds,@OriginalBounds,SizeOf(Bounds)),
+          'Taskbar recovery changed border bounds');
+        Check(GetForegroundWindow=Foreground,'Taskbar recovery stole focus');
+        ResetObservation(Observation);
+        for I:=1 to 100 do Indicator.Update(True,True,True);
+        Check((Observation.Positions=0) and (Observation.Paints=0),
+          'Recovered border does not settle');
+        { A taskbar on a different monitor must not cause continuous z-order updates. }
+        SetWindowPos(Taskbar,HWND_TOPMOST,400,200,400,20,SWP_NOACTIVATE);
+        ResetObservation(Observation);
+        Indicator.Update(True,True,True);
+        Check((Observation.Positions=0) and (Observation.Paints=0),
+          'Disjoint taskbar raises border');
+        SetWindowPos(Taskbar,HWND_TOPMOST,-400,200,400,20,SWP_NOACTIVATE);
+        ShowWindow(Taskbar,SW_HIDE);
+        ResetObservation(Observation);
+        Indicator.Update(True,True,True);
+        Check((Observation.Positions=0) and (Observation.Paints=0),
+          'Hidden taskbar raises border');
+        Indicator.Hide;
+        ShowWindow(Taskbar,SW_SHOWNOACTIVATE);
+        Check(not RaiseOverlayAboveTaskbar(Indicator.BorderHandle),'Hidden border is raised');
+      finally Unobserve(Indicator.BorderHandle,Observation);end;
+    finally
+      Indicator.Free;
+      DestroyWindow(Taskbar);
+      UnregisterClassW(ClassName,HInstance);
+    end;
+  end;
+  WriteLn('Taskbar recovery after first show: primary/secondary, redraw, idle, focus, other monitors: OK');
 end;
 
 procedure CheckNativeOverlays;
@@ -442,5 +533,6 @@ begin
   CheckResourceLifetime;
   CheckDisplayNotifications;
   CheckSharingBorder;
+  CheckTaskbarOrderRecovery;
   WriteLn('LetsAssist native overlay tests: OK');
 end.

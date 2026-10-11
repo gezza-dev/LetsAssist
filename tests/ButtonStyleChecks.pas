@@ -4,7 +4,7 @@ interface
 procedure RunButtonStyleChecks;
 implementation
 uses Classes, SysUtils, Forms, Controls, StdCtrls, Graphics, Windows,
-  LetsAssistTheme, GuiButtonPalette;
+  LetsAssistTheme, GuiButtonPalette, LMessages, Buttons;
 type
   TClickCounter = class
     Count: Integer;
@@ -23,7 +23,9 @@ begin
   try
     Check(ColorToRGB(Shot.Canvas.Pixels[Button.Left+Button.Width div 5,
       Button.Top+Button.Height div 2]) = Expected,
-      'Native button did not paint the requested state');
+      Format('Native button state color: expected %x, got %x; hover %s',
+        [Expected,ColorToRGB(Shot.Canvas.Pixels[Button.Left+Button.Width div 5,
+        Button.Top+Button.Height div 2]),BoolToStr(Button.MouseInClient,True)]));
     Radius := Round(Button.Height*0.15);
     Background := ColorToRGB(Form.Color);
     Blended := 0;
@@ -39,7 +41,7 @@ begin
 end;
 procedure RunButtonStyleChecks;
 var Form: TForm; Button: TButton; Counter: TClickCounter;
-  Mode, Scale: Integer;
+  Mode, Scale: Integer;Action:TSpeedButton;Normal,Hot:Graphics.TBitmap;
 begin
   Counter := TClickCounter.Create;
   Form := TForm.CreateNew(nil);
@@ -51,15 +53,19 @@ begin
     for Mode := 0 to 1 do
       for Scale := 1 to 3 do
       begin
-        Form.ClientWidth := 350*Scale;Form.ClientHeight := 100*Scale;
+        Form.ClientWidth := 400*Scale;Form.ClientHeight := 100*Scale;
         Button.SetBounds(20*Scale,20*Scale,280*Scale,44*Scale);
         Button.Font.Height := -19*Scale;
         SetApplicationTheme(Mode);ApplyTheme(Form);ApplyTheme(Form);
         Form.Show;Application.ProcessMessages;
         CheckPaint(Form,Button,BUTTON_NORMAL);
+        Button.Perform(CM_MOUSEENTER,0,0);
+        CheckPaint(Form,Button,BUTTON_HOVER);
         SendMessage(Button.Handle,BM_SETSTATE,1,0);
         CheckPaint(Form,Button,BUTTON_PRESSED);
         SendMessage(Button.Handle,BM_SETSTATE,0,0);
+        Button.Perform(CM_MOUSELEAVE,0,0);
+        CheckPaint(Form,Button,BUTTON_NORMAL);
         Button.Enabled := False;
         CheckPaint(Form,Button,BUTTON_DISABLED);
         Button.Enabled := True;
@@ -71,7 +77,19 @@ begin
         Check(Counter.Count = Mode*3+Scale,
           'Native Space activation lost or duplicated after theme changes');
       end;
-    WriteLn('PASS button palette: light/dark, normal/pressed/disabled, 100/200/300%, handle recreation and native keyboard activation');
+    Action:=TSpeedButton.Create(Form);Action.Parent:=Form;Action.Flat:=True;
+    Action.SetBounds(330,20,44,44);Action.Caption:='+';
+    for Mode:=0 to 1 do begin
+      SetApplicationTheme(Mode);ApplyTheme(Form);
+      Action.Perform(CM_MOUSELEAVE,0,0);Normal:=Form.GetFormImage;
+      Action.Perform(CM_MOUSEENTER,0,0);Hot:=Form.GetFormImage;
+      try
+        Check(ColorToRGB(Normal.Canvas.Pixels[Action.Left+4,Action.Top+4])<>
+          ColorToRGB(Hot.Canvas.Pixels[Action.Left+4,Action.Top+4]),
+          'Flat file action buttons have no native hover feedback');
+      finally Normal.Free;Hot.Free;Action.Perform(CM_MOUSELEAVE,0,0);end;
+    end;
+    WriteLn('PASS button palette: light/dark, normal/hover/pressed/disabled, 100/200/300%, handle recreation and native keyboard activation');
   finally Form.Free;Counter.Free;SetApplicationTheme(1);end;
 end;
 end.

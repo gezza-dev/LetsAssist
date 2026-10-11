@@ -10,7 +10,7 @@ type
   TFileActivity = procedure(const AText: UTF8String) of object;
   TFileNode = class
     Path, RealName:string;
-    IsDirectory, IsHome, IsDrive, IsLink, IsHidden:Boolean;
+    IsDirectory, IsHome, IsDrive, IsLink, IsHidden, IsParent:Boolean;
     ImageIndex: Integer;
     Size: Int64;
   end;
@@ -385,7 +385,7 @@ begin
 end;
 procedure TFileTransferForm.FillTree(Tree:TListView;const Path,AText:string;Offset:Integer);
 var O,E:TJSONObject;A:TJSONArray;I,NextOffset:Integer;D,Place:TFileNode;Item:TListItem;
-  Locations:TStringList;Home,EntryName,DisplayName:string;
+  Locations:TStringList;Home,EntryName,DisplayName,ParentPath:string;
 begin
   if Tree=LocalTree then begin Locations:=FLocalLocations;Home:=FLocalHome;end
   else begin Locations:=FRemoteLocations;Home:=FRemoteHome;end;
@@ -413,6 +413,14 @@ begin
     end;
     Tree.Items.BeginUpdate;
     try
+      if Offset=0 then begin
+        ParentPath:=TransferParentPath(Path);
+        if (ParentPath<>'') and not SameTransferPath(Path,ParentPath) then begin
+          D:=TFileNode.Create;D.Path:=ParentPath;D.IsDirectory:=True;D.IsParent:=True;
+          Item:=Tree.Items.Add;Item.Caption:='..';Item.Data:=D;
+          Item.ImageIndex:=IconIndex(D);Item.SubItems.Add('');
+        end;
+      end;
       for I:=0 to A.Count-1 do begin
         E:=A.Objects[I];EntryName:=E.Get('name','');
         if (EntryName='') or (EntryName='.') or (EntryName='..') or (Pos('/',EntryName)>0) or
@@ -541,7 +549,7 @@ begin
   try try
     for I:=0 to Tree.Items.Count-1 do if Tree.Items[I].Selected then begin
       D:=TFileNode(Tree.Items[I].Data);
-      if Assigned(D) then Names.Add(D.RealName);
+      if Assigned(D) and not D.IsParent then Names.Add(D.RealName);
     end;
     if (Names.Count=0) or (Names.Count>256) then raise Exception.Create('Select between 1 and 256 items to delete.');
     Generation:=FGeneration;FDialog:=True;

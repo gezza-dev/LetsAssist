@@ -191,16 +191,29 @@ begin
     Check(A.RemotePlaces.Items.Count=3,'Home/folder/drive shortcuts missing');
     A.FillTree(A.RemoteTree,'C:\Users\Test','{"items":[{"name":"Documents","display":"Documenti","dir":true},{"name":"browser.lnk","dir":false}],"next":-1}',2);
     Check(A.RemotePlaces.Items.Count=4,'Paged Home folder missing from shortcuts');
-    Check(A.RemoteTree.Items.Count=4,'Pages did not append to flat directory');
-    Check(A.RemoteTree.Items[2].Caption='Documenti','Peer localized name ignored');
-    Check((TFileNode(A.RemoteTree.Items[2].Data).Path='C:\Users\Test\Documents') and
-      (TFileNode(A.RemoteTree.Items[2].Data).RealName='Documents'),'Localized name replaced actual filesystem name');
+    Check(A.RemoteTree.Items.Count=5,'Pages did not append to flat directory');
+    Check((A.RemoteTree.Items[0].Caption='..') and
+      TFileNode(A.RemoteTree.Items[0].Data).IsParent,'Parent entry is missing');
+    Check(A.RemoteTree.Items[3].Caption='Documenti','Peer localized name ignored');
+    Check((TFileNode(A.RemoteTree.Items[3].Data).Path='C:\Users\Test\Documents') and
+      (TFileNode(A.RemoteTree.Items[3].Data).RealName='Documents'),'Localized name replaced actual filesystem name');
     Check(A.RemotePlaces.Items.IndexOf('Documenti')>=0,'Localized Home shortcut missing');
     Check(TFileNode(A.FRemoteLocations.Objects[0]).ImageIndex<>TFileNode(A.FRemoteLocations.Objects[1]).ImageIndex,'Folder and drive icons are identical');
-    Check(A.RemoteTree.Items[0].ImageIndex<>A.RemoteTree.Items[3].ImageIndex,'File and shortcut icons are identical');
-    Node:=A.RemoteTree.Items[0];Node.Selected:=True;
+    Check(A.RemoteTree.Items[1].ImageIndex<>A.RemoteTree.Items[4].ImageIndex,'File and shortcut icons are identical');
+    Node:=A.RemoteTree.Items[1];Node.Selected:=True;
     Check(TFileNode(Node.Data).Path='C:\Users\Test\file.txt','List joined peer path using local OS');
     Check(A.SelectedDirectory(A.RemoteTree)='C:\Users\Test','Wrong current peer directory');
+    Node.Selected:=False;A.RemoteTree.Selected:=A.RemoteTree.Items[0];
+    A.OpenFolder(A.RemoteTree);
+    Check(A.FRemoteNavigate='C:\Users','Parent entry did not navigate up');
+    A.FRemoteNavigate:='';A.ConfirmDelete:=True;
+    A.DeleteClicked(A.RemoteDelete);
+    Check(A.FRemoteMutationID='','Parent entry was sent for deletion');
+    A.SendClicked(nil);Check(A.FTransfers.Count=0,'Parent entry was queued for copying');
+    A.FillTree(A.RemoteTree,'C:\','{"items":[]}');
+    Check(A.RemoteTree.Items.Count=0,'Drive root must not contain a parent entry');
+    A.FillTree(A.RemoteTree,'/','{"items":[]}');
+    Check(A.RemoteTree.Items.Count=0,'POSIX root must not contain a parent entry');
     A.RemoteTree.Items.Clear;A.FRemotePath:='';A.FRemoteNext:=-1;A.FRemoteHome:='';
     A.ClearLocations(A.FRemoteLocations);
     Check(not A.LocalShowHidden.Checked and not A.RemoteShowHidden.Checked,'Hidden files must default off');
@@ -213,6 +226,22 @@ begin
     Check(A.FRemoteAllowed,'permission negotiation failed');
     Check(A.RemoteTree.Items.Count>0,'remote roots missing');
     Check(A.LocalTree.Items.Count>0,'local roots missing');
+    {$ifdef darwin}
+    for I:=0 to 7 do begin
+      A.FActionHints[I].NativeOwner.mouseEntered(nil);
+      case I of
+        0:Check(A.LocalHomeButton.MouseInClient,'Local Home has no hover');
+        1:Check(A.LocalUpButton.MouseInClient,'Local Up has no hover');
+        2:Check(A.LocalNewFolder.MouseInClient,'Local create folder has no hover');
+        3:Check(A.LocalDelete.MouseInClient,'Local delete has no hover');
+        4:Check(A.RemoteHomeButton.MouseInClient,'Remote Home has no hover');
+        5:Check(A.RemoteUpButton.MouseInClient,'Remote Up has no hover');
+        6:Check(A.RemoteNewFolder.MouseInClient,'Remote create folder has no hover');
+        7:Check(A.RemoteDelete.MouseInClient,'Remote delete has no hover');
+      end;
+      A.FActionHints[I].NativeOwner.mouseExited(nil);
+    end;
+    {$endif}
     Check((A.LocalTree.Font.Color=THEME_TEXT) and (A.RemoteTree.Font.Color=THEME_TEXT), 'File browser text ignores theme');
     Check((A.LocalTree.ViewStyle=vsReport) and (A.RemoteTree.ViewStyle=vsReport),'File lists must integrate report headers');
     Shot:=A.GetFormImage;try Shot.SaveToFile(ExtractFilePath(ParamStr(0))+'../preview-052-file-browser.bmp');finally Shot.Free;end;
@@ -262,6 +291,15 @@ begin
     try S.WriteBuffer(FixtureText[1],Length(FixtureText));finally S.Free;end;
     Check(FileSetAttrUTF8(NativeFolder,faDirectory or faReadOnly)=0,'Cannot enable shell folder localization');
     {$endif}
+    A.Navigate(VisibilityDir,False);A.Navigate(VisibilityDir,True);Pump(A,B,150);
+    for I:=0 to 1 do begin
+      if I=0 then Node:=A.LocalTree.Items[0] else Node:=A.RemoteTree.Items[0];
+      Check((Node.Caption='..') and TFileNode(Node.Data).IsParent,'Missing parent in live directory');
+      Check(TFileNode(Node.Data).Path=Base,'Parent path uses the wrong peer separator');
+    end;
+    A.LocalTree.Selected:=A.LocalTree.Items[0];A.OpenFolder(A.LocalTree);
+    A.RemoteTree.Selected:=A.RemoteTree.Items[0];A.OpenFolder(A.RemoteTree);Pump(A,B,150);
+    Check((A.FLocalPath=Base) and (A.FRemotePath=Base),'Parent navigation failed on either pane');
     A.Navigate(VisibilityDir,False);A.Navigate(VisibilityDir,True);Pump(A,B,150);
     Check(A.LocalTree.FindCaption(0,'.hidden.txt',False,True,False)=nil,'Default local list leaks hidden file');
     Check(A.RemoteTree.FindCaption(0,'.hidden-folder',False,True,False)=nil,'Default remote list leaks hidden folder');
@@ -440,7 +478,9 @@ begin
     Check(DirectoryExistsUTF8(Base+PathDelim+'remote-new'),'Remote create failed');
     Node:=A.RemoteTree.FindCaption(0,'remote-new',False,True,False);
     Check(Assigned(Node),'New remote folder not refreshed');A.RemoteTree.Selected:=Node;A.OpenFolder(A.RemoteTree);Pump(A,B,100);
-    Check((A.FRemotePath=Base+PathDelim+'remote-new') and (A.RemoteTree.Items.Count=0),'Double-click did not display only child folder');
+    Check((A.FRemotePath=Base+PathDelim+'remote-new') and
+      (A.RemoteTree.Items.Count=1) and TFileNode(A.RemoteTree.Items[0].Data).IsParent,
+      'Double-click did not display only the child folder and its parent entry');
     A.Hide;A.OpenBrowser;Pump(A,B,25);
     Check(A.FRemotePath=Base+PathDelim+'remote-new','Reopening empty folder reset navigation to Home');
     A.UpClicked(A.RemoteUpButton);Pump(A,B,150);Check(A.FRemotePath=Base,'Up did not return parent');

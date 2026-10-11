@@ -85,7 +85,8 @@ begin
     Surface.Canvas.Brush.Color := FParent.Color;
     Surface.Canvas.FillRect(0,0,Surface.Width,Surface.Height);
     Surface.Canvas.Brush.Color := ButtonFillColor(Button.Enabled,
-      (Data^.uItemState and CDIS_SELECTED) <> 0);
+      (Data^.uItemState and CDIS_SELECTED) <> 0,
+      Button.MouseInClient);
     SelectObject(Surface.Canvas.Handle,Surface.Canvas.Brush.Handle);
     Radius := H*BUTTON_CORNER_RADIUS_RATIO*Samples;
     RoundedPath(Surface.Canvas.Handle,0,0,Surface.Width,Surface.Height,Radius);
@@ -127,6 +128,13 @@ end;
 procedure TButtonPainter.WindowProc(var Msg: TLMessage);
 var Data: PNMCustomDraw; Button: TWinControl;
 begin
+  { LCL sends these through the parent for the original standard control.
+    Native custom draw does not reliably mark buttons with CDIS_HOT. }
+  if (Msg.Msg in [CM_MOUSEENTER, CM_MOUSELEAVE]) and (Msg.LParam<>0) then
+  begin
+    Button:=TWinControl(Pointer(Msg.LParam));
+    if (Button is TButton) and (Button.Parent=FParent) then Button.Invalidate;
+  end;
   if (Msg.Msg = LM_NOTIFY) and (TLMNotify(Msg).NMHdr <> nil) and
     (TLMNotify(Msg).NMHdr^.code = NM_CUSTOMDRAW) then
   begin
