@@ -105,8 +105,15 @@ var View:NSView;R:NSRect;P:TPoint;
 begin
   if not Assigned(FControl) or not Assigned(FControl.Parent) or
     not FControl.Parent.HandleAllocated or not FControl.IsVisible then begin Detach;Exit;end;
-  View:=NSView(FControl.Parent.Handle);
-  P:=FControl.ClientToParent(Point(0,0));
+  if FControl is TWinControl then begin
+    { Register on the native control itself: its child view covers the parent
+      tooltip area, including the graphic labels drawn inside a TPanel. }
+    TWinControl(FControl).HandleNeeded;
+    View:=NSView(TWinControl(FControl).Handle);P:=Point(0,0);
+  end else begin
+    View:=NSView(FControl.Parent.Handle);
+    P:=FControl.ClientToParent(Point(0,0));
+  end;
   R:=NSMakeRect(P.X,P.Y,FControl.Width,FControl.Height);
   if not View.isFlipped then R.origin.y:=View.bounds.size.height-R.origin.y-R.size.height;
   if FRegistered and (View=FView) and NSEqualRects(R,FRect) then Exit;

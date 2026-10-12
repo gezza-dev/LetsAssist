@@ -5,7 +5,7 @@
     <Units Count="1"><Unit0><Filename Value="MacVideoFormInputTests.lpr"/><IsPartOfProject Value="True"/></Unit0></Units>
   </ProjectOptions>
   <CompilerOptions><Version Value="11"/><Target><Filename Value="../artifacts/macos-arm64/bin/MacVideoFormInputTests"/></Target>
-    <SearchPaths><OtherUnitFiles Value="../src/gui;../src/gui/macos;../src/platform/macos;../src/input;../src/video;../src/capture;../src/common"/><UnitOutputDirectory Value="../artifacts/macos-arm64/units/input-form"/></SearchPaths>
-    <Other><CustomOptions Value="-WM10.15"/></Other>
+    <SearchPaths><OtherUnitFiles Value="../src/gui;../src/gui/macos;../src/platform/macos;../src/input;../src/video;../src/capture;../src/common;../src/session;../src/protocol;../src/security;../src/transport;../src/transport/msquic"/><UnitOutputDirectory Value="../artifacts/macos-arm64/units/input-form"/></SearchPaths>
+    <Other><CustomOptions Value="-WM12.3 -dLETSASSIST_TEST_ACCESS"/></Other>
   </CompilerOptions>
 </CONFIG>

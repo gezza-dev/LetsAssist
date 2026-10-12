@@ -1,7 +1,7 @@
 # LetsAssist application icon
 
-`letsassist.svg` is the editable vector master for the selected monitor with
-opposing arrows (proposal 2). It contains only vector shapes and gradients,
+`letsassist.svg` is the editable vector master for the approved LA ribbon monogram and pointer
+(proposal 3, revision 5). It contains only vector shapes and gradients,
 with transparent space outside the rounded azure tile. There are no embedded
 images, fonts, external references or dependencies on the generated mockup.
 
@@ -40,8 +40,8 @@ browser zoom; CSS and physical pixels differ on Retina displays. The manifest
 records the master hash, renderer versions, sizes and file hashes.
 
 Visual legibility tests on physical ARM64/Intel Macs and Windows computers,
-including Retina and different DPI scaling, are pending. Check the arrows,
-monitor outline and transparency in Finder/Dock, Explorer/taskbar and small
+including Retina and different DPI scaling, are pending. Check the LA monogram,
+pointer outline and transparency in Finder/Dock, Explorer/taskbar and small
 list views. If a small version needs optical adjustment, modify or extend the
 vector master and regenerate; do not edit the bitmap independently.
 

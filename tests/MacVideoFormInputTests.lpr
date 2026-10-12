@@ -1,7 +1,7 @@
 program MacVideoFormInputTests;
 {$mode objfpc}{$H+}{$codepage utf8}{$modeswitch objectivec1}
 uses cthreads,ComCtrls,Buttons,CocoaAll,CocoaGDIObjects,CocoaWSForms,GuiLayout,GuiViewerGeometry,GuiStatusLed,ExtCtrls,Graphics,LetsAssistStrings, Classes, Interfaces, Forms, Controls, LCLType, LMessages, SysUtils, Types,
-  CocoaUtils, CocoaPrivate, CocoaCursor, MacRemoteCursorPresentation, GuiRemoteCursor, MacVideoForm, LetsAssistVideoDecoderIntf, LetsAssistRemoteInputIntf, LetsAssistCursorProtocol;
+  CocoaUtils, CocoaPrivate, CocoaCursor, MacGraphicControlHint, MacRemoteCursorPresentation, GuiRemoteCursor, MacVideoForm, LetsAssistVideoDecoderIntf, LetsAssistRemoteInputIntf, LetsAssistCursorProtocol;
 type TSpeedButtonProbe=class(TSpeedButton)
   public procedure EnterForTest;procedure LeaveForTest;
 end;
@@ -216,8 +216,8 @@ end;
 procedure CheckRemoteCursor(Viewer:TMacRemoteVideoForm;Probe:TProbe);
 var State:TRemoteCursorState;R:TRect;Expanded,TabVisible:Boolean;Scale,Before:Integer;
   CursorViewer:TCursorViewer;Expected:TPoint;Shape:TRemoteCursorShape;
-  MonitorVisible:Boolean;I:Integer;NativeMove:NSCursor;
-  Artwork:TRemoteCursorState;NativeArtwork:NSCursor;ArtworkHandle:PtrUInt;
+  MonitorVisible,MonitorChecked:Boolean;I:Integer;NativeMove:NSCursor;
+  Artwork:TRemoteCursorState;NativeArtwork:NSCursor;ArtworkHandle:PtrUInt;ArtworkPixels:NSBitmapImageRep;
 begin
   Artwork:=Default(TRemoteCursorState);Artwork.Width:=8;Artwork.Height:=8;
   Artwork.HotspotX:=1;Artwork.HotspotY:=2;Artwork.ImageWidth:=8;Artwork.ImageHeight:=8;
@@ -231,6 +231,26 @@ begin
     (NativeArtwork.hotSpot.x=1) and (NativeArtwork.hotSpot.y=2),'Assisted cursor image size/anchor lost');
   Inc(Artwork.NormalizedX);
   Check(Screen.Cursors[RemoteCursorStateToLCL(Artwork)]=ArtworkHandle,'Position update rebuilt cursor image');
+  { An Explorer header divider is an application cursor; its semantic fallback
+    can be an arrow. Round-trip its artwork instead of relying on IDC_SIZEWE. }
+  Artwork.Shape:=rcsArrow;Artwork.Width:=32;Artwork.Height:=32;
+  Artwork.ImageWidth:=32;Artwork.ImageHeight:=32;Artwork.HotspotX:=16;Artwork.HotspotY:=16;
+  Artwork.ImageHotspotX:=16;Artwork.ImageHotspotY:=16;
+  SetLength(Artwork.ImagePixels,32*32*4);FillChar(Artwork.ImagePixels[0],Length(Artwork.ImagePixels),0);
+  for I:=6 to 25 do Artwork.ImagePixels[(16*32+I)*4+3]:=255;
+  Artwork.ImageID:=CursorImageFingerprint(Artwork);
+  Artwork:=DecodeRemoteCursorState(EncodeRemoteCursorImageState(Artwork,True));
+  NativeArtwork:=TCocoaCursor(Screen.Cursors[RemoteCursorStateToLCL(Artwork,0.5)]).Cursor;
+  Check((NativeArtwork<>NSCursor.arrowCursor) and (NativeArtwork.image.size.width=16) and
+    (NativeArtwork.hotSpot.x=8),'Windows divider artwork must survive wire decoding and viewer scaling');
+  ArtworkPixels:=NSBitmapImageRep(NSBitmapImageRep.imageRepWithData(NativeArtwork.image.TIFFRepresentation));
+  Check((ArtworkPixels.colorAtX_y(8,8).alphaComponent>0.99) and
+    (ArtworkPixels.colorAtX_y(0,0).alphaComponent<0.01),
+    'Monochrome Windows divider must retain opaque artwork and transparent background');
+  State:=DecodeRemoteCursorState(EncodeRemoteCursorImageState(Artwork,False));
+  ResolveRemoteCursorImage(State,Artwork);
+  Check(Screen.Cursors[RemoteCursorStateToLCL(State,0.5)]=Screen.Cursors[RemoteCursorStateToLCL(Artwork,0.5)],
+    'Cached divider cursor image must survive position-only updates');
   { Exercise LCL activation deterministically without moving the system pointer. }
   Viewer.Perform(LM_ACTIVATE,WA_ACTIVE,0);
   State:=Default(TRemoteCursorState);State.Visible:=True;
@@ -249,21 +269,40 @@ begin
     Check(Viewer.ImageRemoteVideo.Cursor=RemoteCursorToLCL(Shape),'Resize shape lost under local control');
     Check(not Viewer.RemoteCursorOverlayVisible,'Resize added a second cursor under local control');
   end;
+  CursorViewer:=TCursorViewer(Viewer);CursorViewer.TestPointer:=True;
+  CursorViewer.PointerPosition:=Viewer.PanelVideo.ClientToScreen(Point(R.Left+100,R.Top+100));
+  Artwork.Visible:=True;Viewer.SetRemoteCursorState(Artwork);
+  Check((Viewer.ImageRemoteVideo.Cursor<>crArrow) and
+    (NSCursor.currentCursor=TCocoaCursor(Screen.Cursors[Viewer.ImageRemoteVideo.Cursor]).Cursor),
+    'Viewer must activate received divider artwork instead of its arrow fallback');
+  CursorViewer.TestPointer:=False;
   State.Shape:=rcsIBeam;Viewer.SetRemoteCursorState(State);
   CheckResizeCursorPresentation(Viewer);
   CursorViewer:=TCursorViewer(Viewer);MonitorVisible:=Viewer.QualityMonitorPanel.Visible;
+  MonitorChecked:=Viewer.QualityMonitorItem.Checked;
   try
+    Viewer.QualityMonitorItem.Checked:=True;Viewer.FormResize(nil);
     Viewer.QualityMonitorPanel.Visible:=True;
     CursorViewer.TestPointer:=True;
     CursorViewer.PointerPosition:=Viewer.QualityMonitorPanel.ClientToScreen(Point(8,8));
     NativeMove:=TCocoaCursor(Screen.Cursors[Viewer.QualityMonitorPanel.Cursor]).Cursor;
     Check(Viewer.QualityMonitorPanel.Hint='Drag to move within the remote desktop','Monitor tooltip');
+    Viewer.RefreshGpuVideo;Viewer.FormResize(nil);
+    Check(Viewer.QualityMonitorHint.NativeView=NSView(Viewer.QualityMonitorPanel.Handle),
+      'Monitor hint must cover its native panel, including both labels');
+    Check(NSStringToString(Viewer.QualityMonitorHint.NativeOwner.view_stringForToolTip_point_userData(
+      Viewer.QualityMonitorHint.NativeView,Viewer.QualityMonitorHint.NativeTag,NSMakePoint(20,20),nil))=
+      Viewer.QualityMonitorPanel.Hint,'AppKit must receive the shared monitor tooltip');
+    Check(Round(Viewer.QualityMonitorHint.NativeRect.size.width)=Viewer.QualityMonitorPanel.Width,
+      'Tooltip must span the monitor after layout');
     for I:=1 to 10 do begin
       Inc(State.NormalizedX);Viewer.SetRemoteCursorState(State);
       Check(NSCursor.currentCursor=NativeMove,'Remote updates replace monitor move cursor');
     end;
   finally
+    Viewer.QualityMonitorItem.Checked:=MonitorChecked;
     CursorViewer.TestPointer:=False;Viewer.QualityMonitorPanel.Visible:=MonitorVisible;
+    Viewer.QualityMonitorHint.Refresh;
   end;
   { Remote motion must reposition the single local cursor without input echo. }
   CursorViewer:=TCursorViewer(Viewer);CursorViewer.TestPointer:=True;
@@ -287,6 +326,9 @@ begin
   State.NormalizedX:=50000;Viewer.SetRemoteCursorState(State);
   Check(CursorViewer.Warps=1,'Remote motion must not steal the cursor outside video');
   CursorViewer.PointerPosition:=Expected;
+  { Monitor hover releases capture. Reacquire before testing input echoes. }
+  Viewer.ImageRemoteVideoMouseDown(Viewer.ImageRemoteVideo,mbLeft,[],R.Left+100,R.Top+100);
+  Viewer.ImageRemoteVideoMouseUp(Viewer.ImageRemoteVideo,mbLeft,[],R.Left+100,R.Top+100);
   Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+100,R.Top+100);
   Check(not Viewer.RemoteCursorOverlayVisible,'Local motion takes cursor presentation back immediately');
   State.NormalizedX:=45000;Viewer.SetRemoteCursorState(State);

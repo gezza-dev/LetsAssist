@@ -2,7 +2,7 @@
 interface
 uses MacGpuVideoPresenter, LetsAssistVideoReceiverControl, GuiSessionQualityMonitor, LetsAssistDisplayModes, Types,LetsAssistStrings,Classes, SysUtils, LCLType, Forms, Controls, ExtCtrls, StdCtrls, Graphics, ComCtrls, Buttons, Menus, ImgList,
   LetsAssistVideoDecoderIntf, MacRemoteInput, LetsAssistRemoteInputIntf,
-  LetsAssistCursorProtocol, GuiRemoteCursor, MacRemoteCursorPresentation, MacToolbarTracking, CocoaCursor;
+  LetsAssistCursorProtocol, GuiRemoteCursor, MacRemoteCursorPresentation, MacToolbarTracking, MacGraphicControlHint, CocoaCursor;
 const
   { ponytail: packets do not identify input origin; 300 ms filters recent echoes.
     Add protocol origin/sequence tracking if high-latency echoes cause warps. }
@@ -69,6 +69,7 @@ type
     FGpuRef:IDecodedVideoFrameSink;
 
     FQualityMonitor:TSessionQualityMonitor;
+    FQualityMonitorHint:TMacGraphicControlHint;
     FFullScreen,FInitialWindowSized,FConsumedEscapeKey:Boolean;
     FNormalBounds:TRect;
     FNormalState:TWindowState;
@@ -112,6 +113,9 @@ type
     procedure SetRemoteCursorState(const State:TRemoteCursorState);
     procedure RefreshPointerCursor;
     function RemoteCursorOverlayVisible:Boolean;
+    {$ifdef LETSASSIST_TEST_ACCESS}
+    property QualityMonitorHint:TMacGraphicControlHint read FQualityMonitorHint;
+    {$endif}
     property Input: TMacRemoteInput read FInput;
     procedure DisplayFrame(const Frame: TDecodedVideoFrame);
     procedure ClearVideo;
@@ -156,6 +160,7 @@ begin
   ButtonFiles.Enabled:=False;VideoQualityMenu.Enabled:=False;
   FQualityMonitor:=TSessionQualityMonitor.Create(Self,PanelVideo,QualityMonitorPanel,
     QualityMonitorNames,QualityMonitorValues,QualityMonitorItem,ToolbarPanel,CollapseTabPanel,@ReleaseRemoteInput);
+  FQualityMonitorHint:=TMacGraphicControlHint.CreateBound(Self,QualityMonitorPanel);
   HideWallpaperItem.Enabled:=False;
   ControlToolbar.OnPaintButton:=@PaintToolbarButton;
   CollapseButton.OnPaint:=@PaintCollapseButton;
@@ -173,13 +178,14 @@ begin
   if Assigned(FQualityMonitor) then FQualityMonitor.Layout(ImageRemoteVideo.Picture.Width,
     ImageRemoteVideo.Picture.Height,ToolbarPanel.Visible,False,@R,
     ToolbarPanel.Height);
+  if Assigned(FQualityMonitorHint) then FQualityMonitorHint.Refresh;
   { Older assisted peers do not send desktop layout: retain their conservative
     toolbar-height inset. Updated peers supply the actual remote menu ratio. }
 end;
 procedure TRemoteSessionForm.SetVideoQualitySelection(Index:Integer);
 begin QualityItem.Checked:=Index=0;BalancedItem.Checked:=Index=1;DataSaverItem.Checked:=Index=2;end;
 procedure TRemoteSessionForm.QualityMonitorClicked(Sender:TObject);
-begin FQualityMonitor.QualityMonitorClicked(Sender);end;
+begin FQualityMonitor.QualityMonitorClicked(Sender);PositionQualityMonitor;end;
 procedure TRemoteSessionForm.QualityMonitorMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
 begin FQualityMonitor.QualityMonitorMouseDown(Sender,Button,Shift,X,Y);end;
 procedure TRemoteSessionForm.QualityMonitorMouseMove(Sender:TObject;Shift:TShiftState;X,Y:Integer);
@@ -189,7 +195,10 @@ begin FQualityMonitor.QualityMonitorMouseUp(Sender,Button,Shift,X,Y);end;
 function TRemoteSessionForm.QualityMonitorSampleDue(ANow:QWord):Boolean;
 begin Result:=Assigned(FQualityMonitor) and FQualityMonitor.QualityMonitorSampleDue(ANow);end;
 procedure TRemoteSessionForm.UpdateQualityMonitor(ANow,ABytes,AFrames:QWord;const ACodec,ANetBird,ARendezvous,AProxy:string;const ADecoder:string);
-begin FQualityMonitor.UpdateQualityMonitor(ANow,ABytes,AFrames,ACodec,ANetBird,ARendezvous,AProxy,ADecoder);end;
+begin
+  FQualityMonitor.UpdateQualityMonitor(ANow,ABytes,AFrames,ACodec,ANetBird,ARendezvous,AProxy,ADecoder);
+  FQualityMonitorHint.Refresh;
+end;
 
 type TAccessibleToolButton=class(TToolButton);
   TAccessibleSpeedButton=class(TSpeedButton);
@@ -381,7 +390,7 @@ end;
 procedure TRemoteSessionForm.FormDestroy(Sender: TObject);
 begin
   FGpuPresenter:=nil;FGpuRef:=nil;
-  FreeAndNil(FQualityMonitor); FreeAndNil(FToolbarTracking);FreeAndNil(FCursorOverlay);FreeAndNil(FInput); end;
+  FreeAndNil(FQualityMonitorHint);FreeAndNil(FQualityMonitor); FreeAndNil(FToolbarTracking);FreeAndNil(FCursorOverlay);FreeAndNil(FInput); end;
 procedure TRemoteSessionForm.UpdateStatus;
 begin
   if ImageRemoteVideo.Picture.Width=0 then LabelSessionState.Caption:=StrViewerNoVideo
