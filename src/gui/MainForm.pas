@@ -694,6 +694,8 @@ var
 
 implementation
 
+uses WindowsBannerText, WindowsBannerLabel;
+
 {$R *.lfm}
 
 const
@@ -3884,6 +3886,7 @@ begin
   else Log(llWarning, 'Privilege mode could not be determined; administrator restart disabled');
   ElevationBanner.OnClick := @ElevationClicked;
   ElevationLabel.OnClick := @ElevationClicked;
+  StyleWindowsBannerLabel(ElevationLabel);
   try AlwaysAdministratorCheck.Checked := LoadAlwaysAdministrator(LetsAssistDataDirectory);
   except on E: Exception do
     Log(llWarning, 'Could not load administrator startup preference: ' + E.Message);
@@ -3973,6 +3976,7 @@ end;
 
 procedure TLetsAssistMainForm.GuiResized(Sender: TObject);
 var TextBounds: TRect; Padding, VerticalPadding, TextWidth: Integer; BannerText: UnicodeString;
+  BannerSize:TSize;
 begin
   if FGuiUpdating or (csLoading in ComponentState) or not HandleAllocated or
     not Assigned(FGuiComboLayout) or (WindowState = wsMinimized) then Exit;
@@ -3986,7 +3990,9 @@ begin
       Canvas.Font.Assign(ElevationLabel.Font);
       Windows.SetRect(TextBounds, 0, 0, TextWidth, 0);
       BannerText := UTF8Decode(ElevationLabel.Caption);
-      Windows.DrawTextW(Canvas.Handle, PWideChar(BannerText), Length(BannerText), TextBounds,
+      if MeasureBannerText(Canvas.Handle,BannerText,TextWidth,BannerSize) then
+        TextBounds.Bottom:=BannerSize.cy
+      else Windows.DrawTextW(Canvas.Handle, PWideChar(BannerText), Length(BannerText), TextBounds,
         DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
       ElevationBanner.Height := Max(Round(26 * PixelsPerInch / 96), TextBounds.Bottom) + VerticalPadding * 2;
       if ElevationBanner.Visible then HeaderArea.Height := HeaderPanel.Height + ElevationBanner.Height

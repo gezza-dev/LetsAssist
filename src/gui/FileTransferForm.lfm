@@ -179,7 +179,7 @@ object FileTransferForm: TFileTransferForm
       SmallImages = FileImages
       RowSelect = True
       HideSelection = False
-      Hint = 'Double-click a folder to open it. Ctrl+click or Shift+click to select multiple items.'
+      Hint = 'Double-click a folder to open it or the up arrow to go up one folder. Ctrl+click or Shift+click to select multiple items.'
       ShowHint = True
       OnDblClick = OpenFolder
       OnDeletion = TreeDeletion
@@ -357,7 +357,7 @@ object FileTransferForm: TFileTransferForm
       SmallImages = FileImages
       RowSelect = True
       HideSelection = False
-      Hint = 'Double-click a folder to open it. Ctrl+click or Shift+click to select multiple items.'
+      Hint = 'Double-click a folder to open it or the up arrow to go up one folder. Ctrl+click or Shift+click to select multiple items.'
       ShowHint = True
       OnDblClick = OpenFolder
       OnDeletion = TreeDeletion

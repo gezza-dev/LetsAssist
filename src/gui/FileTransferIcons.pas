@@ -7,9 +7,9 @@ function AddFileIcon(Images:TImageList;const Key:string):Integer;
 procedure SetFileActionGlyph(Button:TControl;const Kind:string);
 implementation
 uses Graphics, Types, Math, Buttons, IntfGraphics, FPImage, GraphType {$ifdef windows},Windows,ShellApi{$endif};
-procedure SetFileActionGlyph(Button:TControl;const Kind:string);
+function FileActionBitmap(const Kind:string;S:Integer):Graphics.TBitmap;
 const Samples=4;
-var B:Graphics.TBitmap;Pixels:TLazIntfImage;S,X,Y,SX,SY,N,I,Count:Integer;
+var B:Graphics.TBitmap;Pixels:TLazIntfImage;X,Y,SX,SY,N,I,Count:Integer;
   Lines:array[0..15] of record X1,Y1,X2,Y2:Double;end;
   Color:TFPColor;Radius,DX,DY,T,PX,PY,EX,EY:Double;Hit:Boolean;
   procedure Line(X1,Y1,X2,Y2:Integer);
@@ -18,8 +18,7 @@ var B:Graphics.TBitmap;Pixels:TLazIntfImage;S,X,Y,SX,SY,N,I,Count:Integer;
     Lines[Count].X2:=X2*S/24;Lines[Count].Y2:=Y2*S/24;Inc(Count);
   end;
 begin
-  if not (Button is TSpeedButton) then Exit;
-  S:=Max(20,20*Button.Font.PixelsPerInch div 96);Count:=0;
+  Count:=0;
   if Kind='home' then begin
     Line(2,11,12,2);Line(12,2,22,11);Line(5,9,5,21);Line(5,21,19,21);Line(19,21,19,9);
     Line(10,21,10,14);Line(10,14,14,14);Line(14,14,14,21);
@@ -52,8 +51,15 @@ begin
       end;
       Color.Alpha:=N*65535 div (Samples*Samples);Pixels.Colors[X,Y]:=Color;
     end;
-    B.LoadFromIntfImage(Pixels);TSpeedButton(Button).Glyph.Assign(B);
+    B.LoadFromIntfImage(Pixels);Result:=B;B:=nil;
   finally B.Free;Pixels.Free;end;
+end;
+procedure SetFileActionGlyph(Button:TControl;const Kind:string);
+var B:Graphics.TBitmap;
+begin
+  if not (Button is TSpeedButton) then Exit;
+  B:=FileActionBitmap(Kind,Max(20,20*Button.Font.PixelsPerInch div 96));
+  try TSpeedButton(Button).Glyph.Assign(B);finally B.Free;end;
 end;
 function FileIconKey(const Path:string; Directory,Drive,Link:Boolean):string;
 begin
@@ -72,6 +78,11 @@ var B:Graphics.TBitmap;S:Integer;
   begin B.Canvas.Brush.Color:=Color;B.Canvas.Pen.Color:=Color;
     B.Canvas.Rectangle(P(L),P(T),P(R),P(Bottom));end;
 begin
+  if Key='@parent' then begin
+    B:=FileActionBitmap('up',Max(16,Images.Width));
+    try Result:=Images.Add(B,nil);finally B.Free;end;
+    Exit;
+  end;
   {$ifdef windows}
   { Resolve associations by extension only. Never open a peer-supplied path
     or extract icons from remote executables/network shares on the UI thread. }

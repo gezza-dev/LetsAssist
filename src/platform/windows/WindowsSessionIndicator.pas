@@ -58,7 +58,7 @@ procedure PaintSessionIndicator(ADC: HDC; const AText: UnicodeString;
 
 implementation
 
-uses WindowsOverlayPlacement, LetsAssistStrings;
+uses WindowsOverlayPlacement, LetsAssistStrings, WindowsBannerText;
 
 const
   INDICATOR_WINDOW_CLASS = 'LetsAssistSessionIndicator';
@@ -90,15 +90,6 @@ begin
   except
     { Diagnostics in a native window callback must never escape through Win32. }
   end;
-end;
-
-function MagnifiedSelectedFont(ADC:HDC;Scale:Integer):HFONT;
-var Info:TLogFontW;
-begin
-  Result:=0;
-  if GetObjectW(GetCurrentObject(ADC,OBJ_FONT),SizeOf(Info),@Info)<>SizeOf(Info) then Exit;
-  Info.lfHeight:=Info.lfHeight*Scale;Info.lfWidth:=Info.lfWidth*Scale;
-  Result:=CreateFontIndirectW(Info);
 end;
 
 procedure TWindowsSessionIndicator.DiagnoseMessage(AMessage: UINT;
@@ -176,12 +167,18 @@ var
   TextSize: TSize;
   Bounds: TRect;
   PaddingX, PaddingY: Integer;
-  LargeFont,OldFont:HGDIOBJ;LargeSize:TSize;LargeBounds:TRect;ScaledHeight:Integer;
 begin
   PaddingX := MulDiv(INDICATOR_PADDING_X, ADpi, 96);
   PaddingY := MulDiv(INDICATOR_PADDING_Y, ADpi, 96);
   if (ADC = 0) or (ADpi = 0) or (AMaximumWidth <= 2 * PaddingX) then
     raise EWindowsSessionIndicator.Create('Session indicator layout is invalid');
+  if MeasureBannerText(ADC,AText,AMaximumWidth-2*PaddingX,TextSize) then begin
+    AWidth:=TextSize.cx+2*PaddingX+2;
+    if AWidth>AMaximumWidth then AWidth:=AMaximumWidth;
+    if MeasureBannerText(ADC,AText,AWidth-2*PaddingX,TextSize) then begin
+      AHeight:=TextSize.cy+2*PaddingY;Exit;
+    end;
+  end;
   if not GetTextExtentPoint32W(ADC, PWideChar(AText), Length(AText), TextSize) then
     raise EWindowsSessionIndicator.Create('Session indicator text measurement failed');
   AWidth := TextSize.cx + 2 * PaddingX;
@@ -191,24 +188,6 @@ begin
     DT_CALCRECT or DT_CENTER or DT_WORDBREAK or DT_NOPREFIX) = 0 then
     raise EWindowsSessionIndicator.Create('Session indicator text layout failed');
   AHeight := Bounds.Bottom - Bounds.Top + 2 * PaddingY;
-  { Measure the supersampled font too; hinting can change character widths.
-    Both layouts must fit at every DPI, including on narrow displays. }
-  LargeFont:=MagnifiedSelectedFont(ADC,3);
-  if LargeFont<>0 then begin
-    OldFont:=SelectObject(ADC,LargeFont);
-    try
-      if GetTextExtentPoint32W(ADC,PWideChar(AText),Length(AText),LargeSize) then begin
-        if (LargeSize.cx+2) div 3+2*PaddingX>AWidth then
-          AWidth:=(LargeSize.cx+2) div 3+2*PaddingX;
-        if AWidth>AMaximumWidth then AWidth:=AMaximumWidth;
-      end;
-      LargeBounds:=Types.Rect(0,0,(AWidth-2*PaddingX)*3,0);
-      DrawTextW(ADC,PWideChar(AText),Length(AText),LargeBounds,
-        DT_CALCRECT or DT_CENTER or DT_WORDBREAK or DT_NOPREFIX);
-      ScaledHeight:=(LargeBounds.Bottom+2) div 3+2*PaddingY;
-      if ScaledHeight>AHeight then AHeight:=ScaledHeight;
-    finally SelectObject(ADC,OldFont);DeleteObject(LargeFont);end;
-  end;
 end;
 
 procedure PaintSessionIndicator(ADC: HDC; const AText: UnicodeString;
@@ -216,8 +195,6 @@ procedure PaintSessionIndicator(ADC: HDC; const AText: UnicodeString;
 var
   TextBounds: TRect;
   Background: HBRUSH;
-  BufferDC:HDC; Bitmap,OldBitmap,Font,OldFont:HGDIOBJ;
-  W,H,Scale,OldMode:Integer;
 begin
   { Paint the complete background explicitly, with the same font, padding and
     wrapping flags used to measure it. There is no separate fixed strip. }
@@ -227,43 +204,11 @@ begin
   finally
     DeleteObject(Background);
   end;
-  { Rasterize at 3x and downsample once. This remains smooth when Windows
-    font smoothing is disabled or switched to greyscale for screen sharing. }
-  W:=ABounds.Right-ABounds.Left;H:=ABounds.Bottom-ABounds.Top;Scale:=3;
-  BufferDC:=CreateCompatibleDC(ADC);Bitmap:=0;Font:=0;OldBitmap:=0;OldFont:=0;
-  try
-    if BufferDC<>0 then Bitmap:=CreateCompatibleBitmap(ADC,W*Scale,H*Scale);
-    if (BufferDC<>0) and (Bitmap<>0) then
-    begin
-      Font:=MagnifiedSelectedFont(ADC,Scale);
-      if Font<>0 then begin
-        OldBitmap:=SelectObject(BufferDC,Bitmap);OldFont:=SelectObject(BufferDC,Font);
-        TextBounds:=Types.Rect(0,0,W*Scale,H*Scale);
-        Background:=CreateSolidBrush(SESSION_INDICATOR_BACKGROUND);
-        try FillRect(BufferDC,TextBounds,Background);finally DeleteObject(Background);end;
-        InflateRect(TextBounds,-MulDiv(INDICATOR_PADDING_X,ADpi,96)*Scale,
-          -MulDiv(INDICATOR_PADDING_Y,ADpi,96)*Scale);
-        SetTextColor(BufferDC,RGB(0,0,0));SetBkMode(BufferDC,TRANSPARENT);
-        DrawTextW(BufferDC,PWideChar(AText),Length(AText),TextBounds,
-          DT_CENTER or DT_WORDBREAK or DT_NOPREFIX);
-        OldMode:=SetStretchBltMode(ADC,HALFTONE);SetBrushOrgEx(ADC,0,0,nil);
-        StretchBlt(ADC,ABounds.Left,ABounds.Top,W,H,BufferDC,0,0,W*Scale,H*Scale,SRCCOPY);
-        SetStretchBltMode(ADC,OldMode);
-        FrameRect(ADC,ABounds,HBRUSH(GetStockObject(BLACK_BRUSH)));
-        Exit;
-      end;
-    end;
-  finally
-    if OldFont<>0 then SelectObject(BufferDC,OldFont);
-    if OldBitmap<>0 then SelectObject(BufferDC,OldBitmap);
-    if Font<>0 then DeleteObject(Font);
-    if Bitmap<>0 then DeleteObject(Bitmap);
-    if BufferDC<>0 then DeleteDC(BufferDC);
-  end;
   FrameRect(ADC, ABounds, HBRUSH(GetStockObject(BLACK_BRUSH)));
   TextBounds := ABounds;
   InflateRect(TextBounds, -MulDiv(INDICATOR_PADDING_X, ADpi, 96),
     -MulDiv(INDICATOR_PADDING_Y, ADpi, 96));
+  if DrawBannerText(ADC,AText,TextBounds,RGB(0,0,0)) then Exit;
   SetTextColor(ADC, RGB(0, 0, 0));
   SetBkMode(ADC, TRANSPARENT);
   DrawTextW(ADC, PWideChar(AText), Length(AText), TextBounds,
@@ -446,7 +391,7 @@ end;
 procedure TWindowsSessionIndicator.ShowBorder;
 var Bounds:TRect;Color:COLORREF;Changed:Boolean;
 begin
-  if ControlSuspended then Color:=RGB(0,180,0) else Color:=RGB(220,30,30);
+  if ControlSuspended then Color:=RGB(0,180,0) else Color:=RGB(255,0,0);
   GetWindowRect(FBorderHandle,Bounds);
   Changed:=(FBorderColor<>Color) or not IsWindowVisible(FBorderHandle) or
     (Bounds.Left<>FTargetRegion.Left) or (Bounds.Top<>FTargetRegion.Top) or

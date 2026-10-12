@@ -7,7 +7,8 @@ uses Interfaces, Classes, SysUtils, Types, Forms, Controls, StdCtrls,
   WindowsNetBirdSettings, GuiLayout, GuiViewerGeometry, RemoteSessionForm, Windows,
   LetsAssistDiagnosticSettings, LetsAssistSettingsStore, LetsAssistLogPaths, LetsAssistLog, LetsAssistSecurityAudit,
   LetsAssistScreenSharingSettings,LetsAssistNostrRelays,LetsAssistSession, FileTransferChecks, LetsAssistTheme, LetsAssistProxySettings,
-  GuiInternetController, LetsAssistIdentityDial, CaptureMonitorSelectionChecks, ButtonStyleChecks, ComboStyleChecks;
+  GuiInternetController, LetsAssistIdentityDial, CaptureMonitorSelectionChecks, ButtonStyleChecks, ComboStyleChecks,
+  WindowsBannerLabel, WindowsBannerText;
 
 type
   TPasswordValidityFixture=class
@@ -50,6 +51,37 @@ end;
 
 procedure Check(AValue: Boolean; const AMessage: string);
 begin if not AValue then raise Exception.Create(AMessage); end;
+
+procedure CheckElevationText(Main:TLetsAssistMainForm);
+var Shot:Graphics.TBitmap;Origin:TPoint;X,Y,R,Soft,Ink,Count:Integer;
+  Pixel,Background,Foreground:COLORREF;Alpha:Double;
+begin
+  Count:=Main.ElevationLabel.ComponentCount;
+  StyleWindowsBannerLabel(Main.ElevationLabel);
+  Check(Main.ElevationLabel.ComponentCount=Count,'Banner restyle duplicated its painter');
+  Application.ProcessMessages;
+  Shot:=Main.GetFormImage;
+  try
+    Origin:=Main.ScreenToClient(Main.ElevationLabel.ClientToScreen(Types.Point(0,0)));
+    Background:=ColorToRGB(Main.ElevationBanner.Color);
+    Foreground:=ColorToRGB(Main.ElevationLabel.Font.Color);Soft:=0;Ink:=0;
+    for Y:=0 to Main.ElevationLabel.Height-1 do
+      for X:=0 to Main.ElevationLabel.Width-1 do begin
+        Pixel:=ColorToRGB(Shot.Canvas.Pixels[Origin.X+X,Origin.Y+Y]);R:=GetRValue(Pixel);
+        if R<=GetRValue(Foreground)+2 then Inc(Ink);
+        if (R>GetRValue(Foreground)+8) and (R<GetRValue(Background)-8) then begin
+          Inc(Soft);Alpha:=(GetRValue(Background)-R)/(GetRValue(Background)-GetRValue(Foreground));
+          Check((Abs(GetGValue(Pixel)-Round(GetGValue(Background)+Alpha*
+            (GetGValue(Foreground)-GetGValue(Background))))<=2) and
+            (Abs(GetBValue(Pixel)-Round(GetBValue(Background)+Alpha*
+            (GetBValue(Foreground)-GetBValue(Background))))<=2),
+            'Banner has colored subpixel text');
+        end;
+      end;
+    Check((Ink>10) and (Soft>20),'Elevation banner text is missing or not antialiased');
+  finally Shot.Free;end;
+  WriteLn('PASS elevation banner grayscale rendering and idempotent styling at DPI ',Main.PixelsPerInch);
+end;
 
 procedure WaitSystemProxy(Main:TLetsAssistMainForm);
 var Started:QWord;
@@ -674,6 +706,7 @@ begin
         Windows.DrawTextW(Main.Canvas.Handle, PWideChar(BannerText), Length(BannerText), Bounds,
           DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
         Check(Bounds.Bottom <= Main.ElevationLabel.Height, 'Banner text clipped vertically');
+        CheckElevationText(Main);
         Check(Main.RendezvousLed.Width=Main.RendezvousLed.Height,'Rendezvous LED is not round');
         Check(Main.LanPeerLed.Width=Main.RendezvousLed.Width,'LED sizes differ');
         Check(Main.LanPeerLed.Left>Main.RendezvousLed.Left+Main.RendezvousLed.Width,'LEDs overlap or order is reversed');

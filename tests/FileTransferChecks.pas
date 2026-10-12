@@ -192,8 +192,10 @@ begin
     A.FillTree(A.RemoteTree,'C:\Users\Test','{"items":[{"name":"Documents","display":"Documenti","dir":true},{"name":"browser.lnk","dir":false}],"next":-1}',2);
     Check(A.RemotePlaces.Items.Count=4,'Paged Home folder missing from shortcuts');
     Check(A.RemoteTree.Items.Count=5,'Pages did not append to flat directory');
-    Check((A.RemoteTree.Items[0].Caption='..') and
+    Check((A.RemoteTree.Items[0].Caption='Up one folder') and
       TFileNode(A.RemoteTree.Items[0].Data).IsParent,'Parent entry is missing');
+    Check(A.RemoteTree.Items[0].ImageIndex<>A.RemoteTree.Items[2].ImageIndex,
+      'Parent entry still uses a folder icon');
     Check(A.RemoteTree.Items[3].Caption='Documenti','Peer localized name ignored');
     Check((TFileNode(A.RemoteTree.Items[3].Data).Path='C:\Users\Test\Documents') and
       (TFileNode(A.RemoteTree.Items[3].Data).RealName='Documents'),'Localized name replaced actual filesystem name');
@@ -294,12 +296,34 @@ begin
     A.Navigate(VisibilityDir,False);A.Navigate(VisibilityDir,True);Pump(A,B,150);
     for I:=0 to 1 do begin
       if I=0 then Node:=A.LocalTree.Items[0] else Node:=A.RemoteTree.Items[0];
-      Check((Node.Caption='..') and TFileNode(Node.Data).IsParent,'Missing parent in live directory');
+      Check((Node.Caption='Up one folder') and TFileNode(Node.Data).IsParent,'Missing parent in live directory');
       Check(TFileNode(Node.Data).Path=Base,'Parent path uses the wrong peer separator');
     end;
     A.LocalTree.Selected:=A.LocalTree.Items[0];A.OpenFolder(A.LocalTree);
     A.RemoteTree.Selected:=A.RemoteTree.Items[0];A.OpenFolder(A.RemoteTree);Pump(A,B,150);
     Check((A.FLocalPath=Base) and (A.FRemotePath=Base),'Parent navigation failed on either pane');
+    { Alternate the row and toolbar before the queued listing can update either pane. }
+    A.Navigate(VisibilityDir,False);A.Navigate(VisibilityDir,True);Pump(A,B,150);
+    A.LocalTree.Selected:=A.LocalTree.Items[0];A.RemoteTree.Selected:=A.RemoteTree.Items[0];
+    A.OpenFolder(A.LocalTree);A.UpClicked(A.LocalUpButton);
+    A.OpenFolder(A.RemoteTree);A.UpClicked(A.RemoteUpButton);
+    Check((A.FLocalNavigate=TransferParentPath(Base)) and
+      (A.FRemoteNavigate=TransferParentPath(Base)),
+      'Toolbar did not follow pending parent-row navigation');
+    Pump(A,B,150);
+    Check((A.FLocalPath=TransferParentPath(Base)) and (A.FRemotePath=TransferParentPath(Base)),
+      'Mixed row/toolbar navigation did not update both panes');
+    A.Navigate(VisibilityDir,False);A.Navigate(VisibilityDir,True);Pump(A,B,150);
+    A.LocalTree.Selected:=A.LocalTree.Items[0];A.RemoteTree.Selected:=A.RemoteTree.Items[0];
+    A.UpClicked(A.LocalUpButton);A.OpenFolder(A.LocalTree);
+    A.UpClicked(A.RemoteUpButton);A.OpenFolder(A.RemoteTree);
+    Check((A.FLocalNavigate=TransferParentPath(Base)) and
+      (A.FRemoteNavigate=TransferParentPath(Base)),
+      'Parent row did not follow pending toolbar navigation');
+    Pump(A,B,150);
+    Check((A.FLocalPath=TransferParentPath(Base)) and (A.FRemotePath=TransferParentPath(Base)),
+      'Mixed toolbar/row navigation did not update both panes');
+    WriteLn('PASS parent up arrow and shared row/toolbar navigation in both orders on both peers.');
     A.Navigate(VisibilityDir,False);A.Navigate(VisibilityDir,True);Pump(A,B,150);
     Check(A.LocalTree.FindCaption(0,'.hidden.txt',False,True,False)=nil,'Default local list leaks hidden file');
     Check(A.RemoteTree.FindCaption(0,'.hidden-folder',False,True,False)=nil,'Default remote list leaks hidden folder');

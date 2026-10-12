@@ -103,6 +103,8 @@ object LetsAssistMainForm: TLetsAssistMainForm
         Caption = 'LetsAssist is running without administrator privileges. Click here to restart as administrator.'
         Font.Color = 1973790
         Font.Height = -16
+        Font.Name = 'Segoe UI'
+        Font.Quality = fqAntialiased
         ParentFont = False
         Cursor = crHandPoint
       end

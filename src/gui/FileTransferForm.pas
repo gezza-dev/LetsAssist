@@ -308,7 +308,8 @@ end;
 function TFileTransferForm.IconIndex(Data:TFileNode):Integer;
 var Key:string;I:Integer;
 begin
-  Key:=FileIconKey(Data.Path,Data.IsDirectory,Data.IsDrive,Data.IsLink);
+  if Data.IsParent then Key:='@parent'
+  else Key:=FileIconKey(Data.Path,Data.IsDirectory,Data.IsDrive,Data.IsLink);
   I:=FIconCache.IndexOf(Key);
   if I<0 then I:=FIconCache.AddObject(Key,TObject(PtrInt(AddFileIcon(FileImages,Key))));
   Result:=PtrInt(FIconCache.Objects[I]);Data.ImageIndex:=Result;
@@ -417,7 +418,7 @@ begin
         ParentPath:=TransferParentPath(Path);
         if (ParentPath<>'') and not SameTransferPath(Path,ParentPath) then begin
           D:=TFileNode.Create;D.Path:=ParentPath;D.IsDirectory:=True;D.IsParent:=True;
-          Item:=Tree.Items.Add;Item.Caption:='..';Item.Data:=D;
+          Item:=Tree.Items.Add;Item.Caption:='Up one folder';Item.Data:=D;
           Item.ImageIndex:=IconIndex(D);Item.SubItems.Add('');
         end;
       end;
@@ -485,7 +486,10 @@ var Tree:TListView;D:TFileNode;
 begin
   Tree:=TListView(Sender);if not Assigned(Tree.Selected) then Exit;
   D:=TFileNode(Tree.Selected.Data);
-  if Assigned(D) and D.IsDirectory then Navigate(D.Path,Tree=RemoteTree);
+  if not Assigned(D) or not D.IsDirectory then Exit;
+  if D.IsParent then begin
+    if Tree=RemoteTree then UpClicked(RemoteUpButton) else UpClicked(LocalUpButton);
+  end else Navigate(D.Path,Tree=RemoteTree);
 end;
 procedure TFileTransferForm.HomeClicked(Sender:TObject);
 begin
@@ -495,7 +499,8 @@ procedure TFileTransferForm.UpClicked(Sender:TObject);
 var Path,ParentPath:string;Remote:Boolean;
 begin
   Remote:=Sender=RemoteUpButton;
-  if Remote then Path:=FRemotePath else Path:=FLocalPath;
+  if Remote then begin Path:=FRemoteNavigate;if Path='' then Path:=FRemotePath;end
+  else begin Path:=FLocalNavigate;if Path='' then Path:=FLocalPath;end;
   ParentPath:=TransferParentPath(Path);
   if (ParentPath<>'') and not SameTransferPath(Path,ParentPath) then Navigate(ParentPath,Remote);
 end;

@@ -139,7 +139,7 @@ begin
                   (GetGValue(Color)>0) and (GetGValue(Color)<240) then Inc(Smoothed);
               end;
             Check(Ink > 10, 'Right half of the caption is missing');
-            Check(Smoothed>10,'Supersampled text has no smoothed edges');
+            Check(Smoothed>10,'Banner text has no grayscale antialiasing');
           finally
             SelectObject(DC, OldBitmap);
             DeleteObject(Bitmap);
@@ -201,7 +201,7 @@ begin
       'Banner text remains faded by layer opacity');
     Check(GetLayeredWindowAttributes(Handle,Key,Alpha,Flags) and (Key=$00FF00FF) and ((Flags and 1)<>0),
       'Border has no transparent color key');
-    CheckColor(RGB(220,30,30));
+    CheckColor(RGB(255,0,0));
     Indicator.Update(True,True,False,True);CheckColor(RGB(0,180,0));
     Observe(Handle,Observation);
     try
@@ -209,7 +209,7 @@ begin
       for I:=1 to 100 do Indicator.Update(True,True,False,True);
       Check((Observation.Paints=0) and (Observation.Positions=0),'Idle border keeps repainting');
     finally Unobserve(Handle,Observation);end;
-    Indicator.Update(True,True,True);CheckColor(RGB(220,30,30));
+    Indicator.Update(True,True,True);CheckColor(RGB(255,0,0));
     Indicator.Update(True,False,False);Check(not IsWindowVisible(Handle),'Disconnected border remains');
     SetWindowPos(Cover,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE);
     Indicator.Update(True,True,True);CheckAboveCover;

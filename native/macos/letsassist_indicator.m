@@ -59,7 +59,7 @@ static NSColor *indicator_background(void) {
     (void)dirty;
     [NSColor.clearColor setFill];NSRectFillUsingOperation(self.bounds,NSCompositingOperationCopy);
     [(self.suspended ? [NSColor colorWithSRGBRed:0 green:180/255. blue:0 alpha:1] :
-        [NSColor colorWithSRGBRed:220/255. green:30/255. blue:30/255. alpha:1]) setFill];
+        [NSColor colorWithSRGBRed:1 green:0 blue:0 alpha:1]) setFill];
     /* NSFrameRectWithWidth uses the fill color, not the stroke color. */
     NSFrameRectWithWidth(self.bounds,3);
 }
