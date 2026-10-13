@@ -152,6 +152,9 @@ begin
       Inc(P.X,20);RemoteMoveTo(P);Check(Viewer.Warps=Before+2,'Remote cursor stole local monitor input');
       Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorPanel,mbLeft,[],5,5);
       Viewer.QualityMonitorItem.Checked:=False;Viewer.FormResize(nil);
+      { Restore view-only before changing window mode. Otherwise the real
+        resize mouse messages enter the synthetic fixture's echo grace. }
+      Viewer.SetControlState(True,False,False);
       Probe.Moves:=0;
     end;
     Viewer.BeginSessionClose;Before:=Viewer.Warps;Inc(State.NormalizedX);Viewer.SetRemoteCursorState(State);
