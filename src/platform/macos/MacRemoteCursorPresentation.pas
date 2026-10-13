@@ -54,7 +54,10 @@ var Native:NSView;R:NSRect;Scale:Double;W,H,X,Y:Integer;C:NSCursor;
 begin
   if not Host.HandleAllocated or (VideoWidth<=0) or not State.Visible then begin Hide;Exit;end;
   Native:=NSView(Host.Handle);
-  if FView.superview<>Native then begin FView.removeFromSuperview;Native.addSubview(FView);end;
+  if FView.superview<>Native then FView.removeFromSuperview;
+  { A view-only cursor must also remain visible over the local Session monitor.
+    This decoration's hitTest returns nil, so its z-order never consumes input. }
+  Native.addSubview_positioned_relativeTo(FView,NSWindowAbove,nil);
   Scale:=(Dest.Right-Dest.Left)/VideoWidth;
   W:=Max(1,Round(State.Width*Scale));H:=Max(1,Round(State.Height*Scale));
   X:=Dest.Left+Round(State.NormalizedX*(Dest.Right-Dest.Left-1)/65535)-Round(State.HotspotX*Scale);

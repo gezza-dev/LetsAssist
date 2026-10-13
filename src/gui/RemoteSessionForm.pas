@@ -141,7 +141,7 @@ type
     procedure PositionQualityMonitor;
     procedure ResetQualityMonitor;
     procedure ApplyPointerCursor(X, Y: Integer);
-    function PointerOverVideo(const P:TPoint;IncludeToolbar:Boolean=False):Boolean;
+    function PointerOverVideo(const P:TPoint;IncludeLocalOverlays:Boolean=False):Boolean;
     function ReplicatedPointerAtCurrentPosition:Boolean;
     procedure NoteLocalPointer(X,Y:Integer);
     procedure InstallPointerSubclass(Enable:Boolean=True);
@@ -337,10 +337,11 @@ begin
 end;
 
 procedure TRemoteSessionForm.InstallPointerSubclass(Enable:Boolean);
-var Control:TWinControl;Items:array[0..3] of TWinControl;
+var Control:TWinControl;Items:array[0..4] of TWinControl;
 begin
   Items[0]:=PanelVideo;Items[1]:=ToolbarPanel;
   Items[2]:=ControlToolbar;Items[3]:=CollapseTabPanel;
+  Items[4]:=QualityMonitorPanel;
   for Control in Items do begin
     if not Assigned(Control) then Continue;
     if Enable then begin
@@ -392,9 +393,17 @@ begin if Assigned(FQualityMonitor) then FQualityMonitor.EndQualityDrag;end;
 procedure TRemoteSessionForm.QualityMonitorClicked(Sender:TObject);
 begin FQualityMonitor.QualityMonitorClicked(Sender);end;
 procedure TRemoteSessionForm.QualityMonitorMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
-begin FQualityMonitor.QualityMonitorMouseDown(Sender,Button,Shift,X,Y);end;
+begin
+  FReplicatedPointer:=False;FQualityMonitor.SetPointerPassthrough(False);
+  FQualityMonitor.QualityMonitorMouseDown(Sender,Button,Shift,X,Y);
+end;
 procedure TRemoteSessionForm.QualityMonitorMouseMove(Sender:TObject;Shift:TShiftState;X,Y:Integer);
-begin FQualityMonitor.QualityMonitorMouseMove(Sender,Shift,X,Y);end;
+begin
+  if ReplicatedPointerAtCurrentPosition then begin SetPreviewCursor(False);Exit;end;
+  FReplicatedPointer:=False;FQualityMonitor.SetPointerPassthrough(False);
+  FQualityMonitor.QualityMonitorMouseMove(Sender,Shift,X,Y);
+  SetPreviewCursor(False);
+end;
 procedure TRemoteSessionForm.QualityMonitorMouseUp(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
 begin FQualityMonitor.QualityMonitorMouseUp(Sender,Button,Shift,X,Y);end;
 function TRemoteSessionForm.QualityMonitorSampleDue(ANow:QWord):Boolean;
@@ -493,6 +502,7 @@ end;
 procedure TRemoteSessionForm.ClearLocalCursorPresentation;
 begin
   FReplicatedPointer:=False;
+  if Assigned(FQualityMonitor) then FQualityMonitor.SetPointerPassthrough(False);
   FLocalCursorTick:=0;
   FLocalCursorPresentationActive := False;
   RefreshRemoteCursorOverlay;
@@ -551,6 +561,7 @@ var
 begin
   OverVideo := False;
   OverMonitor := False;
+  LocalCursor := crDefault;
   if Visible and PanelVideo.HandleAllocated and GetCursorPos(PointerPosition) then
   begin
     PointerWindow := WindowFromPoint(PointerPosition);
@@ -566,6 +577,7 @@ begin
   end;
   if AHide then
   begin
+    LocalCursor := crNone;
     ImageRemoteVideo.Cursor := crNone;
     PanelVideo.Cursor := crNone;
     Cursor := crDefault;
@@ -588,7 +600,10 @@ begin
     Cursor := crDefault;
     if OverVideo then Windows.SetCursor(NativeCursor);
   end;
-  if OverMonitor then Windows.SetCursor(LoadCursor(0, IDC_SIZEALL));
+  if Assigned(FQualityMonitor) then
+    FQualityMonitor.SetPointerPassthrough(ReplicatedPointerAtCurrentPosition,LocalCursor);
+  if OverMonitor and not ReplicatedPointerAtCurrentPosition then
+    Windows.SetCursor(LoadCursor(0, IDC_SIZEALL));
 end;
 
 procedure TRemoteSessionForm.NotifyInputCaptureLost;
@@ -1139,14 +1154,13 @@ function TRemoteSessionForm.SetLocalPointerPosition(const P:TPoint):Boolean;
 begin Result:=Windows.SetCursorPos(P.X,P.Y);end;
 function TRemoteSessionForm.ReplicatedPointerAtCurrentPosition:Boolean;
 begin Result:=FReplicatedPointer and (LocalPointerPosition=FReplicatedPointerPosition);end;
-function TRemoteSessionForm.PointerOverVideo(const P:TPoint;IncludeToolbar:Boolean):Boolean;
+function TRemoteSessionForm.PointerOverVideo(const P:TPoint;IncludeLocalOverlays:Boolean):Boolean;
 var L,T,W,H:Integer;
 begin
   CalculatePreviewDisplayRect(PanelVideo.Width,PanelVideo.Height,FVideoWidth,FVideoHeight,L,T,W,H);
-  Result:=Visible and Active and (W>1) and (H>1) and PtInRect(Types.Rect(L,T,L+W,T+H),P) and
-    not (QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P)) and
-    (IncludeToolbar or not ((ToolbarPanel.Visible and PtInRect(ToolbarPanel.BoundsRect,P)) or
-      (CollapseTabPanel.Visible and PtInRect(CollapseTabPanel.BoundsRect,P))));
+  Result:=Visible and Active and ViewerPointInVideo(P,Types.Rect(L,T,L+W,T+H),
+    ToolbarPanel.BoundsRect,CollapseTabPanel.BoundsRect,QualityMonitorPanel.BoundsRect,
+    ToolbarPanel.Visible,CollapseTabPanel.Visible,QualityMonitorPanel.Visible,IncludeLocalOverlays);
 end;
 procedure TRemoteSessionForm.NoteLocalPointer(X,Y:Integer);
 begin

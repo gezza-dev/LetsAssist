@@ -65,6 +65,7 @@ procedure CheckCursorSynchronization;
 var Viewer:TCursorViewer;Picture:Graphics.TBitmap;Probe:TPointerProbe;
   State,Previous:TRemoteCursorState;P,Expected,SavedPointer:TPoint;L,T,W,H,Before,Mode:Integer;
   BeforeHover:Integer;
+  MonitorBounds:TRect;
   procedure RemoteMoveTo(const Target:TPoint);
   begin
     State.NormalizedX:=Round(Int64(Target.X-L)*65535/(W-1));
@@ -130,6 +131,27 @@ begin
       RemoteMoveTo(P);Check(Viewer.Warps=Before+5,'Remote cursor stopped at collapsed toolbar tab');
       Viewer.SetControlState(True,False,False);Inc(P.X,2);RemoteMoveTo(P);
       Check(Viewer.Warps=Before+5,'View-only state warped local cursor');
+      Viewer.QualityMonitorItem.Checked:=True;Viewer.FormResize(nil);Application.ProcessMessages;
+      Viewer.SetControlState(False,False,True);Viewer.ActivateLocalCursorPresentation;
+      Viewer.PointerPosition:=Viewer.PanelVideo.ClientToScreen(Types.Point(L+W div 3,T+H div 2));
+      Before:=Viewer.Warps;Probe.Moves:=0;MonitorBounds:=Viewer.QualityMonitorPanel.BoundsRect;
+      State.Shape:=rcsIBeam;
+      P:=Types.Point(MonitorBounds.Left+MonitorBounds.Width div 2,MonitorBounds.Top+MonitorBounds.Height div 2);
+      RemoteMoveTo(P);
+      Check(Viewer.Warps=Before+1,'Remote cursor stopped at Session monitor');
+      Check((Viewer.QualityMonitorPanel.Cursor=crIBeam) and
+        (Viewer.QualityMonitorNames.Cursor=crIBeam) and (Viewer.QualityMonitorValues.Cursor=crIBeam),
+        'Monitor drag cursor replaced replicated pointer');
+      SendMessage(Viewer.QualityMonitorPanel.Handle,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(10,10));
+      Check((Probe.Moves=0) and (GetCaptureControl<>Viewer.QualityMonitorPanel) and
+        EqualRect(MonitorBounds,Viewer.QualityMonitorPanel.BoundsRect),'Replicated monitor event dragged or echoed');
+      Inc(P.X,20);RemoteMoveTo(P);Check(Viewer.Warps=Before+2,'Remote cursor could not cross Session monitor');
+      Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorValues,mbLeft,[ssLeft],5,5);
+      Check((GetCaptureControl=Viewer.QualityMonitorPanel) and (Viewer.QualityMonitorPanel.Cursor=crSizeAll),
+        'Local monitor click failed to restore dragging');
+      Inc(P.X,20);RemoteMoveTo(P);Check(Viewer.Warps=Before+2,'Remote cursor stole local monitor input');
+      Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorPanel,mbLeft,[],5,5);
+      Viewer.QualityMonitorItem.Checked:=False;Viewer.FormResize(nil);
       Probe.Moves:=0;
     end;
     Viewer.BeginSessionClose;Before:=Viewer.Warps;Inc(State.NormalizedX);Viewer.SetRemoteCursorState(State);
@@ -157,6 +179,26 @@ begin
       'Actual remote warp activated native toolbar hover');
     Inc(P.X,20);RemoteMoveTo(P);Sleep(30);Application.ProcessMessages;
     Check((Viewer.Warps=Before+2) and (Probe.Moves=0),'Actual native toolbar motion stalled or echoed');
+    Viewer.QualityMonitorItem.Checked:=True;Viewer.FormResize(nil);Application.ProcessMessages;
+    Viewer.QualityMonitorPanel.OnMouseEnter:=@Probe.Enter;BeforeHover:=Probe.Hovers;
+    MonitorBounds:=Viewer.QualityMonitorPanel.BoundsRect;
+    P:=Types.Point(MonitorBounds.Left+MonitorBounds.Width div 2,MonitorBounds.Top+MonitorBounds.Height div 2);
+    RemoteMoveTo(P);Sleep(30);Application.ProcessMessages;
+    Check((Viewer.Warps=Before+3) and (Probe.Moves=0) and (Probe.Hovers=BeforeHover),
+      'Actual replicated monitor motion stalled, echoed or activated hover');
+    Check(Windows.GetCursor=HCURSOR(Screen.Cursors[Viewer.PanelVideo.Cursor]),
+      'Actual replicated monitor cursor became a drag cursor');
+    Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorPanel,mbLeft,[ssLeft],5,5);
+    Check(GetCaptureControl=Viewer.QualityMonitorPanel,'Actual local monitor click did not take over');
+    Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorPanel,mbLeft,[],5,5);
+    Viewer.QualityMonitorItem.Checked:=False;Viewer.FormResize(nil);
+    { Return to a replicated toolbar position before the original local hover check. }
+    P:=Viewer.PanelVideo.ScreenToClient(Viewer.ButtonActions.ClientToScreen(Types.Point(Viewer.ButtonActions.Width div 2,5)));
+    P.Y:=Max(T,P.Y)+5;
+    Viewer.PointerPosition:=Viewer.PanelVideo.ClientToScreen(Types.Point(L+W div 3,T+H div 2));
+    Windows.SetCursorPos(Viewer.PointerPosition.X,Viewer.PointerPosition.Y);
+    Viewer.ActivateLocalCursorPresentation;RemoteMoveTo(P);Sleep(30);Application.ProcessMessages;
+    Before:=Viewer.Warps-2;
     Inc(P.X,3);Expected:=Viewer.PanelVideo.ClientToScreen(P);
     Windows.SetCursorPos(Expected.X,Expected.Y);Sleep(30);Application.ProcessMessages;
     Check(Probe.Hovers>0,'Actual local toolbar hover did not resume');

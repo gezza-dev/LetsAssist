@@ -92,7 +92,7 @@ type
     procedure ReleaseRemoteInput;
     procedure UpdateStatus;
     procedure ApplyPointerCursor(X,Y:Integer);
-    function PointerOverVideo(const P:TPoint;IncludeToolbar:Boolean=False):Boolean;
+    function PointerOverVideo(const P:TPoint;IncludeLocalOverlays:Boolean=False):Boolean;
     function LocalToolbarInputAllowed:Boolean;
     function MovePointer(X,Y: Integer): Boolean;
   protected
@@ -161,6 +161,7 @@ begin
   FQualityMonitor:=TSessionQualityMonitor.Create(Self,PanelVideo,QualityMonitorPanel,
     QualityMonitorNames,QualityMonitorValues,QualityMonitorItem,ToolbarPanel,CollapseTabPanel,@ReleaseRemoteInput);
   FQualityMonitorHint:=TMacGraphicControlHint.CreateBound(Self,QualityMonitorPanel);
+  FQualityMonitorHint.InputAllowed:=@LocalToolbarInputAllowed;
   HideWallpaperItem.Enabled:=False;
   ControlToolbar.OnPaintButton:=@PaintToolbarButton;
   CollapseButton.OnPaint:=@PaintCollapseButton;
@@ -187,9 +188,18 @@ begin QualityItem.Checked:=Index=0;BalancedItem.Checked:=Index=1;DataSaverItem.C
 procedure TRemoteSessionForm.QualityMonitorClicked(Sender:TObject);
 begin FQualityMonitor.QualityMonitorClicked(Sender);PositionQualityMonitor;end;
 procedure TRemoteSessionForm.QualityMonitorMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
-begin FQualityMonitor.QualityMonitorMouseDown(Sender,Button,Shift,X,Y);end;
+begin
+  FReplicatedPointer:=False;FQualityMonitor.SetPointerPassthrough(False);
+  FQualityMonitor.QualityMonitorMouseDown(Sender,Button,Shift,X,Y);
+  RefreshPointerCursor;
+end;
 procedure TRemoteSessionForm.QualityMonitorMouseMove(Sender:TObject;Shift:TShiftState;X,Y:Integer);
-begin FQualityMonitor.QualityMonitorMouseMove(Sender,Shift,X,Y);end;
+begin
+  if not LocalToolbarInputAllowed then begin RefreshPointerCursor;Exit;end;
+  FReplicatedPointer:=False;FQualityMonitor.SetPointerPassthrough(False);
+  FQualityMonitor.QualityMonitorMouseMove(Sender,Shift,X,Y);
+  RefreshPointerCursor;
+end;
 procedure TRemoteSessionForm.QualityMonitorMouseUp(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
 begin FQualityMonitor.QualityMonitorMouseUp(Sender,Button,Shift,X,Y);end;
 function TRemoteSessionForm.QualityMonitorSampleDue(ANow:QWord):Boolean;
@@ -358,12 +368,14 @@ begin
     FormResize(Self);
     Show;BringToFront;
     FormResize(Self);
-    FQualityMonitor.CompleteInitialPlacement;
     FToolbarTracking.Update(ControlToolbar,CollapseButton);
     { Same first-frame behavior as Windows ShowRemoteWindow. Subsequent frames
       must not minimize Home again if the user restores it during the session. }
     if Owner is TForm then MinimizeForm(TForm(Owner));
   end;
+  { ClearVideo can reset a session while the viewer is still visible. Finish
+    the initial placement for that path as well as the first Show. }
+  FQualityMonitor.CompleteInitialPlacement;
   LayoutGpuVideo;
   ActivateInitialInput;
   UpdateStatus;
@@ -434,6 +446,7 @@ end;
 procedure TRemoteSessionForm.ReleaseRemoteInput;
 begin
   FReplicatedPointer:=False;
+  if Assigned(FQualityMonitor) then FQualityMonitor.SetPointerPassthrough(False);
   FAutoCapturePending:=False;
   if Assigned(FInput) then FInput.Release;
   ImageRemoteVideoMouseLeave(Self);
@@ -484,24 +497,24 @@ procedure TRemoteSessionForm.LocalToolbarMouseMove(Sender:TObject;Shift:TShiftSt
 begin if LocalToolbarInputAllowed then FReplicatedPointer:=False;end;
 procedure TRemoteSessionForm.LocalToolbarMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
 begin FReplicatedPointer:=False;end;
-function TRemoteSessionForm.PointerOverVideo(const P:TPoint;IncludeToolbar:Boolean):Boolean;
+function TRemoteSessionForm.PointerOverVideo(const P:TPoint;IncludeLocalOverlays:Boolean):Boolean;
 begin
-  Result:=Visible and Active and PtInRect(ImageRemoteVideo.DestRect,P) and
-    not (QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P)) and
-    (IncludeToolbar or not ((ToolbarPanel.Visible and PtInRect(ToolbarPanel.BoundsRect,P)) or
-      (CollapseTabPanel.Visible and PtInRect(CollapseTabPanel.BoundsRect,P))));
+  Result:=Visible and Active and ViewerPointInVideo(P,ImageRemoteVideo.DestRect,
+    ToolbarPanel.BoundsRect,CollapseTabPanel.BoundsRect,QualityMonitorPanel.BoundsRect,
+    ToolbarPanel.Visible,CollapseTabPanel.Visible,QualityMonitorPanel.Visible,IncludeLocalOverlays);
 end;
 procedure TRemoteSessionForm.ApplyPointerCursor(X,Y:Integer);
 var P:TPoint;OverVideo,OverToolbar,OverMonitor:Boolean;LocalCursor:TCursor;
-  Scale:Double;NativeHandle:PtrUInt;
+  Scale:Double;NativeHandle:PtrUInt;Replicated:Boolean;
 begin
   if not Assigned(FCursorOverlay) then Exit;
   P:=Point(X,Y);
-  OverMonitor:=QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P);
-  OverToolbar:=(ToolbarPanel.Visible and PtInRect(ToolbarPanel.BoundsRect,P)) or
+  Replicated:=not LocalToolbarInputAllowed;
+  OverMonitor:=not Replicated and QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P);
+  OverToolbar:=not Replicated and ((ToolbarPanel.Visible and PtInRect(ToolbarPanel.BoundsRect,P)) or
     (CollapseTabPanel.Visible and PtInRect(CollapseTabPanel.BoundsRect,P)) or
-    (QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P));
-  OverVideo:=PointerOverVideo(P,not LocalToolbarInputAllowed);
+    (QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P)));
+  OverVideo:=PointerOverVideo(P,Replicated);
   LocalCursor:=crDefault;
   { Match the Windows viewer: cursor presentation starts on hover, independently
     of input capture. Toolbar actions release keys without reactivating the
@@ -522,6 +535,8 @@ begin
       ImageRemoteVideo.Picture.Width,FRemoteCursorState)
   else FCursorOverlay.Hide;
   ImageRemoteVideo.Cursor:=LocalCursor;PanelVideo.Cursor:=LocalCursor;
+  FQualityMonitor.SetPointerPassthrough(Replicated,LocalCursor);
+  FQualityMonitorHint.Refresh;
   if OverMonitor then begin
     NativeHandle:=Screen.Cursors[QualityMonitorPanel.Cursor];
     if NativeHandle<>0 then TCocoaCursor(NativeHandle).SetCursor;

@@ -170,6 +170,11 @@ begin
     Check(not Viewer.QualityMonitorPanel.Visible,'Reused session also starts with hidden monitor');
     Application.ProcessMessages;
     Check(Viewer.QualityMonitorPanel.Visible,'Reused session reveals monitor after layout');CheckBounds(Viewer);
+    Viewer.ClearVideo;
+    Viewer.DisplayFrame(Frame);
+    Check(not Viewer.QualityMonitorPanel.Visible,'Visible viewer reset must still defer monitor placement');
+    Application.ProcessMessages;
+    Check(Viewer.QualityMonitorPanel.Visible,'Visible viewer reset must finalize monitor placement');CheckBounds(Viewer);
     Viewer.ClearVideo;Viewer.Hide;
     Viewer.QualityMonitorItem.Checked:=False;
     Viewer.DisplayFrame(Frame);Application.ProcessMessages;

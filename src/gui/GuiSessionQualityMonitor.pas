@@ -27,6 +27,8 @@ type
     FQualityPositionX, FQualityPositionY: Double;
     FInitialPlacementPending,FInitialPlacementArmed,FInitialPlacementQueued:Boolean;
     FInitialPlacementBounds:TRect;
+    FPointerPassthrough:Boolean;
+    FPanelCursor,FNamesCursor,FValuesCursor:TCursor;
     procedure DisplayBounds(out X,Y,W,H:Integer);
     procedure PositionQualityMonitor;
     procedure QueueInitialPlacement;
@@ -41,6 +43,7 @@ type
     procedure Layout(VideoWidth,VideoHeight:Integer;OverlayVisible,Closing:Boolean;NativeBounds:Types.PRect=nil;VideoTopInset:Integer=0);
     procedure SetRemoteDesktopLayout(const Value:TDesktopLayout);
     procedure EndQualityDrag;
+    procedure SetPointerPassthrough(Value:Boolean;RemoteCursor:TCursor=crDefault);
     procedure ResetQualityMonitor;
     procedure QualityMonitorClicked(Sender:TObject);
     procedure QualityMonitorMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
@@ -60,6 +63,7 @@ begin
   inherited Create;
   FForm:=Form;PanelVideo:=Video;QualityMonitorPanel:=Panel;
   QualityMonitorNames:=Names;QualityMonitorValues:=Values;QualityMonitorItem:=Item;
+  FPanelCursor:=Panel.Cursor;FNamesCursor:=Names.Cursor;FValuesCursor:=Values.Cursor;
   FOverlay:=Overlay;FCollapseTab:=CollapseTab;FReleaseInput:=ReleaseInput;
   FSettingsDirectory:=SettingsDirectory;
   if FSettingsDirectory='' then FSettingsDirectory:=LetsAssistDataDirectory;
@@ -80,6 +84,7 @@ destructor TSessionQualityMonitor.Destroy;
 begin Application.RemoveAsyncCalls(Self);EndQualityDrag;inherited Destroy;end;
 procedure TSessionQualityMonitor.BeginInitialPlacement;
 begin
+  SetPointerPassthrough(False);
   Application.RemoveAsyncCalls(Self);
   FInitialPlacementQueued:=False;
   FInitialPlacementPending:=True;
@@ -305,11 +310,27 @@ begin
     SetCaptureControl(nil);
 end;
 
+procedure TSessionQualityMonitor.SetPointerPassthrough(Value:Boolean;RemoteCursor:TCursor);
+begin
+  if Value then begin
+    if not FPointerPassthrough then Application.CancelHint;
+    EndQualityDrag;
+    QualityMonitorPanel.Cursor:=RemoteCursor;
+    QualityMonitorNames.Cursor:=RemoteCursor;
+    QualityMonitorValues.Cursor:=RemoteCursor;
+  end else begin
+    QualityMonitorPanel.Cursor:=FPanelCursor;
+    QualityMonitorNames.Cursor:=FNamesCursor;
+    QualityMonitorValues.Cursor:=FValuesCursor;
+  end;
+  FPointerPassthrough:=Value;
+end;
+
 procedure TSessionQualityMonitor.QualityMonitorMouseDown(Sender:TObject;
   Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
 var P:TPoint;
 begin
-  if (Button<>mbLeft) or FClosingSession then Exit;
+  if FPointerPassthrough or (Button<>mbLeft) or FClosingSession then Exit;
   if Assigned(FReleaseInput) then FReleaseInput;
   P:=QualityMonitorPanel.ScreenToClient(TControl(Sender).ClientToScreen(Types.Point(X,Y)));
   FQualityDragOffset:=P;FQualityDragging:=True;
@@ -320,7 +341,7 @@ procedure TSessionQualityMonitor.QualityMonitorMouseMove(Sender:TObject;
   Shift:TShiftState;X,Y:Integer);
 var P:TPoint;DX,DY,DW,DH,RX,RY:Integer;
 begin
-  if not FQualityDragging then Exit;
+  if FPointerPassthrough or not FQualityDragging then Exit;
   if not (ssLeft in Shift) or not (GetCaptureControl=QualityMonitorPanel) then begin EndQualityDrag;Exit;end;
   P:=PanelVideo.ScreenToClient(TControl(Sender).ClientToScreen(Types.Point(X,Y)));
   DisplayBounds(DX,DY,DW,DH);

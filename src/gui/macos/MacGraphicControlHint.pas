@@ -3,6 +3,7 @@ unit MacGraphicControlHint;
 interface
 uses Classes, Controls, CocoaAll;
 type
+  TGraphicHintInputAllowed=function:Boolean of object;
   TMacGraphicControlHint=class;
   TGraphicHintOwner=objcclass(NSObject)
     Bridge:TMacGraphicControlHint;
@@ -23,6 +24,7 @@ type
     FHoverArea:NSTrackingArea;
     FRegistered,FShowHint:Boolean;
     FRect:NSRect;
+    FInputAllowed:TGraphicHintInputAllowed;
     procedure Detach;
     function Text:NSString;
   protected
@@ -31,6 +33,7 @@ type
     constructor CreateBound(AOwner:TComponent;Control:TControl);
     destructor Destroy;override;
     procedure Refresh;
+    property InputAllowed:TGraphicHintInputAllowed read FInputAllowed write FInputAllowed;
     {$ifdef LETSASSIST_TEST_ACCESS}
     property NativeRect:NSRect read FRect;
     property NativeTag:NSToolTipTag read FTag;
@@ -42,6 +45,8 @@ implementation
 uses Forms, SysUtils, CocoaUtils, Types, Buttons, LMessages;
 procedure TGraphicHintOwner.mouseEntered(Event:NSEvent);
 begin
+  if Assigned(Bridge) and Assigned(Bridge.FInputAllowed) and
+    not Bridge.FInputAllowed() then Exit;
   if Assigned(Bridge) and Assigned(Bridge.FControl) then
     Bridge.FControl.Perform(CM_MOUSEENTER,0,0);
 end;
@@ -96,6 +101,7 @@ end;
 function TMacGraphicControlHint.Text:NSString;
 begin
   Result:=nil;
+  if Assigned(FInputAllowed) and not FInputAllowed() then Exit;
   if not Assigned(FControl) or not FShowHint or not Application.ShowHint or
     not FControl.IsVisible or (csDestroying in FControl.ComponentState) then Exit;
   Result:=StrToNSString(GetShortHint(FControl.Hint));
@@ -103,6 +109,7 @@ end;
 procedure TMacGraphicControlHint.Refresh;
 var View:NSView;R:NSRect;P:TPoint;
 begin
+  if Assigned(FInputAllowed) and not FInputAllowed() then begin Detach;Exit;end;
   if not Assigned(FControl) or not Assigned(FControl.Parent) or
     not FControl.Parent.HandleAllocated or not FControl.IsVisible then begin Detach;Exit;end;
   if FControl is TWinControl then begin

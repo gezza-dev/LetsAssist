@@ -409,9 +409,44 @@ begin
   State.NormalizedY:=Round(Int64(Viewer.CollapseTabPanel.Top+3-R.Top)*65535/(R.Height-1));
   Viewer.SetRemoteCursorState(State);
   Check(CursorViewer.Warps=BeforeWarps+3,'Assisted movement stopped at collapsed toolbar');
+  MonitorChecked:=Viewer.QualityMonitorItem.Checked;
+  Viewer.QualityMonitorItem.Checked:=True;Viewer.FormResize(nil);Application.ProcessMessages;
+  Check(Viewer.QualityMonitorPanel.Visible,'Monitor crossing fixture must be visible');
+  R:=Viewer.ImageRemoteVideo.DestRect;
+  BeforeWarps:=CursorViewer.Warps;Before:=Length(Probe.Events);
+  Expected:=Point(Viewer.QualityMonitorPanel.Left+Viewer.QualityMonitorPanel.Width div 2,
+    Viewer.QualityMonitorPanel.Top+Viewer.QualityMonitorPanel.Height div 2);
+  State.Shape:=rcsIBeam;
+  State.NormalizedX:=Round(Int64(Expected.X-R.Left)*65535/(R.Width-1));
+  State.NormalizedY:=Round(Int64(Expected.Y-R.Top)*65535/(R.Height-1));
+  Viewer.SetRemoteCursorState(State);
+  Check(CursorViewer.Warps=BeforeWarps+1,'Assisted cursor stopped at Session monitor');
+  Check((Viewer.QualityMonitorPanel.Cursor=crIBeam) and
+    (Viewer.QualityMonitorNames.Cursor=crIBeam) and (Viewer.QualityMonitorValues.Cursor=crIBeam),
+    'Session monitor replaced replicated cursor with its drag cursor');
+  Check(Viewer.QualityMonitorHint.NativeView=nil,'Replicated monitor hover registered a local tooltip');
+  Viewer.QualityMonitorMouseMove(Viewer.QualityMonitorNames,[ssLeft],5,5);
+  Check((GetCaptureControl<>Viewer.QualityMonitorPanel) and (Length(Probe.Events)=Before),
+    'Replicated monitor event captured drag or echoed input');
+  Inc(State.NormalizedX,500);Viewer.SetRemoteCursorState(State);
+  Check(CursorViewer.Warps=BeforeWarps+2,'Assisted cursor could not cross Session monitor');
+  Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorValues,mbLeft,[ssLeft],5,5);
+  Check((GetCaptureControl=Viewer.QualityMonitorPanel) and
+    (Viewer.QualityMonitorPanel.Cursor=crSizeAll),'Real local monitor click did not resume dragging');
+  Check(Viewer.QualityMonitorHint.NativeView<>nil,'Local monitor input did not restore tooltip');
+  Inc(State.NormalizedX,500);Viewer.SetRemoteCursorState(State);
+  Check(CursorViewer.Warps=BeforeWarps+2,'Assisted cursor stole local monitor drag');
+  Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorPanel,mbLeft,[],5,5);
   Viewer.SetControlState(False);
+  { A physical mouse move updates the cursor position before its notification.
+    Move the synthetic pointer away from the preceding replicated position. }
+  CursorViewer.PointerPosition:=Viewer.PanelVideo.ClientToScreen(Point(-5,-5));
   Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],-5,-5);
   Check(Viewer.RemoteCursorOverlayVisible,'Observation without control must retain the remote cursor');
+  Check(NSView(Viewer.PanelVideo.Handle).subviews.lastObject.isKindOfClass(TMacCursorView),
+    'View-only cursor must remain above the Session monitor');
+  Viewer.QualityMonitorItem.Checked:=MonitorChecked;Viewer.FormResize(nil);
+  WriteLn('PASS replicated Session monitor crossing: original cursor, no tooltip/drag/echo, local drag takeover and view-only z-order');
   Viewer.FormDeactivate(Viewer);
   Check(not Viewer.RemoteCursorOverlayVisible,'Actual deactivation must hide the remote decoration');
   State.Visible:=False;Viewer.SetRemoteCursorState(State);
