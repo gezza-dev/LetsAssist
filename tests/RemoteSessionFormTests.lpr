@@ -66,6 +66,9 @@ begin
       Picture.Canvas.FillRect(Types.Rect(0,0,1280,720));
       Viewer.SetVideoPicture(Picture,'Quality monitor fixture',True);
       Viewer.QualityMonitorItem.Click;
+      Check(not Viewer.QualityMonitorPanel.Visible,'Startup monitor exposed provisional coordinates');
+      Viewer.SetBounds(Viewer.Left,Viewer.Top,900,600);
+      Application.ProcessMessages;
       Check(Viewer.QualityMonitorPanel.Visible, 'Quality monitor toggle did not show overlay');
       Check(Viewer.QualityMonitorPanel.Hint='Drag to move within the remote desktop','Monitor tooltip');
       GetCursorPos(SavedPointer);

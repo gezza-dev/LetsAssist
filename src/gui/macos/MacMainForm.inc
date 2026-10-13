@@ -1,5 +1,5 @@
 interface
-uses LetsAssistEventTiming, MacDisplayModes, LetsAssistDisplayModes, LetsAssistSessionScreenResolution, GuiSessionScreenResolution, MacGpuVideoPresenter, MacPermissionsPanel, GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry, LetsAssistSessionLifecycle, MacGraphicControlHint, LetsAssistVideoReceiverControl, MacProcessMetrics, LetsAssistProcessMetrics, LetsAssistVideoSenderAdaptation, LetsAssistVideoRecovery, GuiDiagnosticSharing, LetsAssistSessionDiagnostics, GuiCaptureMonitorSelection, LetsAssistDisplayPreference, Types, Classes, Menus, SysUtils, Forms, Buttons, LCLType, PasswordPromptForm, MacTokenCheck, SettingsPanel, WindowsNetBirdSettings, DiagnosticsForm, LetsAssistStrings, GuiLayout, GuiStatusLed, Controls, StdCtrls, ExtCtrls, Graphics,
+uses LetsAssistFallbackVideoEncoder, LetsAssistEventTiming, MacDisplayModes, LetsAssistDisplayModes, LetsAssistSessionScreenResolution, GuiSessionScreenResolution, MacGpuVideoPresenter, MacPermissionsPanel, GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry, LetsAssistSessionLifecycle, MacGraphicControlHint, LetsAssistVideoReceiverControl, MacProcessMetrics, LetsAssistProcessMetrics, LetsAssistVideoSenderAdaptation, LetsAssistVideoRecovery, GuiDiagnosticSharing, LetsAssistSessionDiagnostics, GuiCaptureMonitorSelection, LetsAssistDisplayPreference, Types, Classes, Menus, SysUtils, Forms, Buttons, LCLType, PasswordPromptForm, MacTokenCheck, SettingsPanel, WindowsNetBirdSettings, DiagnosticsForm, LetsAssistStrings, GuiLayout, GuiStatusLed, Controls, StdCtrls, ExtCtrls, Graphics,
   MacTransportPump, GuiSessionCodecMenu, LetsAssistSessionCodecSelection,
   LetsAssistSessionVideoQuality, LetsAssistSessionWallpaper, MacDesktopWallpaper, LetsAssistSessionTelemetry, LetsAssistVideoEncodingPipeline, FileTransferDisk, FileTransferForm, MacClipboard, LetsAssistSessionClipboard, MacPublicReceiver, LetsAssistPublicReceiver, LetsAssistAuthenticationThrottle,
   LetsAssistNostrRelays, LetsAssistNetworkSettingsGuard, LetsAssistProxyApplyState, MacInternetSession, MacNetBirdSettings, LetsAssistLog, LetsAssistLogPaths, LetsAssistSettingsStore, LetsAssistVersion,
@@ -291,6 +291,7 @@ type
     procedure SyncCodecSelection;
     procedure CodecClicked(Sender:TObject);
     procedure CodecMessageReceived(const Message:UTF8String);
+    function CreateSessionEncoder(Profile:TVideoCodecProfile):IVideoEncoder;
     procedure ApplyCodecSelection(Profile:TVideoCodecProfile;Revision:Cardinal);
     function QueryCodecSelection(out Revision:Cardinal;out ErrorText:string):Boolean;
     procedure CodecSelectionChanged(Profile:TVideoCodecProfile);
@@ -620,14 +621,13 @@ begin
     FLogger.Log(llInfo,'VideoToolbox hardware H.264 encoding: '+BoolToStr(H264Encoding,True));
     if not H264Encoding then FLogger.Log(llInfo,'H.264 capture probe: '+HevcProbeDetail);
     SoftwareCodecs:=TMacVideoDecoder.SoftwareEncoding(LibraryDirectory+'libletsassist_video.dylib');
-    FLogger.Log(llInfo,Format('FFmpeg software encoder availability: H.264=%s HEVC=%s',
-      [BoolToStr((SoftwareCodecs and 1)<>0,True),BoolToStr((SoftwareCodecs and 2)<>0,True)]));
+    FLogger.Log(llInfo,'FFmpeg H.264/x264 software encoder: '+BoolToStr((SoftwareCodecs and 1)<>0,True));
     HevcEncoding:=TMacVideoDecoder.HardwareHevcEncoding(LibraryDirectory+'libletsassist_video.dylib',HevcProbeDetail);
     FLogger.Log(llInfo,'VideoToolbox hardware HEVC encoding: '+BoolToStr(HevcEncoding,True));
     if not HevcEncoding then FLogger.Log(llInfo,'HEVC capture probe: '+HevcProbeDetail+'; negotiating H.264');
     FSession := TSessionController.Create(FTransport, FLogger, 'LetsAssist Mac',
       FCrypto, FTransport, FInputInjector, FTransport,
-      HevcEncoding or ((SoftwareCodecs and 2)<>0), True, FTransport,
+      HevcEncoding, True, FTransport,
       LETSASSIST_CAPABILITY_PROXY_STATUS or LETSASSIST_CAPABILITY_PROXY_ENABLED or LETSASSIST_CAPABILITY_SCREEN_VIEW or
       LETSASSIST_CAPABILITY_VIDEO_CODEC_H264 or LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC or
       LETSASSIST_CAPABILITY_VIDEO_FEEDBACK_SEND or LETSASSIST_CAPABILITY_REMOTE_INPUT_SEND or
@@ -645,7 +645,6 @@ begin
     if H264Encoding then Include(EncodeProfiles,vcpH264Hardware);
     if HevcEncoding then Include(EncodeProfiles,vcpHevcHardware);
     if (SoftwareCodecs and 1)<>0 then Include(EncodeProfiles,vcpH264Software);
-    if (SoftwareCodecs and 2)<>0 then Include(EncodeProfiles,vcpHevcSoftware);
     FSession.ConfigureCodecSelection(EncodeProfiles,
       [vcpH264Hardware,vcpH264Software,vcpHevcHardware,vcpHevcSoftware],{$IFDEF CPUX86_64}True{$ELSE}False{$ENDIF});
     FCodecSelection:=TSessionCodecSelection.Create(@FSession.SendVideoCodecMessage,
@@ -1247,8 +1246,9 @@ begin
     ScreenVideoProfileConfiguration(vqpQuality).FramesPerSecond,
     (FSession.PeerCapabilities and LETSASSIST_CAPABILITY_REMOTE_CURSOR_RECEIVE)=0,
     FSessionIndicator.WindowId,FLogger);
-  Encoder:=TFFmpegH264Encoder.Create(FLibraryDirectory+'libletsassist_video.dylib',FLogger,False,Codec,
-    FSession.InitialCodecProfile in [vcpH264Software,vcpHevcSoftware]);
+  if FSession.InitialCodecProfile<>vcpNone then Encoder:=CreateSessionEncoder(FSession.InitialCodecProfile)
+  else if Codec=vcHevc then Encoder:=CreateSessionEncoder(vcpHevcHardware)
+  else Encoder:=CreateSessionEncoder(vcpH264Hardware);
   ResetProcessResources;
   FScreenSender:=TScreenSender.Create(FSession,Capture,Encoder,Codec,FLogger);
   try FResolution.SetBackend(CreateMacDisplayModeControl(FReceiverDisplay));
@@ -1477,16 +1477,26 @@ begin
 end;
 procedure TLetsAssistMainForm.CodecMessageReceived(const Message:UTF8String);
 begin SyncCodecSelection;FCodecSelection.Receive(Message,GetTickCount64);SyncCodecSelection;end;
+function TLetsAssistMainForm.CreateSessionEncoder(Profile:TVideoCodecProfile):IVideoEncoder;
+var Hevc,H264,Software:IVideoEncoder;Guard:TFallbackVideoEncoder;AllowChange:Boolean;
+begin
+  if not (Profile in [vcpH264Hardware,vcpH264Software,vcpHevcHardware]) then
+    raise EVideoEncoder.Create('Unsupported encoder profile');
+  Software:=TFFmpegH264Encoder.Create(FLibraryDirectory+'libletsassist_video.dylib',FLogger,False,vcH264,True);
+  if Profile=vcpH264Software then Exit(Software);
+  if (FSession.LocalCapabilities and LETSASSIST_CAPABILITY_H264_HARDWARE)<>0 then
+    H264:=TFFmpegH264Encoder.Create(FLibraryDirectory+'libletsassist_video.dylib',FLogger,False,vcH264);
+  if Profile=vcpHevcHardware then
+    Hevc:=TFFmpegH264Encoder.Create(FLibraryDirectory+'libletsassist_video.dylib',FLogger,False,vcHevc);
+  AllowChange:=FSession.CodecSelectionNegotiated and (vcpH264Software in FSession.AvailableCodecProfiles);
+  Result:=BuildCodecFallbackChain(Hevc,H264,Software,AllowChange,Guard);
+end;
 procedure TLetsAssistMainForm.ApplyCodecSelection(Profile:TVideoCodecProfile;Revision:Cardinal);
-var Codec:TVideoCodec;Encoder:IVideoEncoder;
+var Codec:TVideoCodec;
 begin
  if not Assigned(FScreenSender) then raise EVideoEncoder.Create('Video sender is not ready');
- if not (Profile in [vcpH264Hardware,vcpHevcHardware,vcpH264Software,vcpHevcSoftware]) then
-   raise EVideoEncoder.Create('Unsupported codec profile');
  if CodecProfileCodec(Profile)=nvcHevc then Codec:=vcHevc else Codec:=vcH264;
- Encoder:=TFFmpegH264Encoder.Create(FLibraryDirectory+'libletsassist_video.dylib',FLogger,False,Codec,
-   Profile in [vcpH264Software,vcpHevcSoftware]);
- FScreenSender.RequestEncoder(Encoder,Codec,Revision);
+ FScreenSender.RequestEncoder(CreateSessionEncoder(Profile),Codec,Revision);
 end;
 function TLetsAssistMainForm.QueryCodecSelection(out Revision:Cardinal;out ErrorText:string):Boolean;
 begin

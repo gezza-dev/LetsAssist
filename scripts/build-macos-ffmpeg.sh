@@ -51,7 +51,7 @@ if [[ ! -f "$source_dir/.letsassist-build-context" || "$(cat "$source_dir/.letsa
    --extra-cflags="-arch $LETSASSIST_MACOS_ARCH -mmacosx-version-min=12.3 -I$software_prefix/include" \
    --extra-ldflags="-arch $LETSASSIST_MACOS_ARCH -mmacosx-version-min=12.3 -L$software_prefix/lib" \
    --disable-everything --disable-autodetect --enable-shared --disable-static --disable-doc \
-   --enable-gpl --enable-libx264 --enable-libx265 --pkg-config-flags=--static --enable-videotoolbox --enable-encoder=h264_videotoolbox,hevc_videotoolbox,libx264,libx265 \
+   --enable-gpl --enable-libx264 --pkg-config-flags=--static --enable-videotoolbox --enable-encoder=h264_videotoolbox,hevc_videotoolbox,libx264 \
    --enable-decoder=h264,hevc --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox \
    --enable-parser=h264,hevc --disable-programs)
 fi

@@ -2191,7 +2191,8 @@ var
   UsesPreparedFrame: Boolean;
   NextEncoder: IVideoEncoder;
   Replacement: IVideoEncoderReplacement;
-  NextCodec: TVideoCodec;
+  NextCodec,ActualCodec: TVideoCodec;
+  CodecState:IVideoEncoderCodecState;
   SelectionRevision: Cardinal;
 begin
   if FFinished then
@@ -2242,6 +2243,8 @@ begin
     RateRejected := FConfigured and
       Supports(FEncoder, IVideoEncoderRecoveryState, RecoveryState) and
       RecoveryState.NeedsReconfiguration;
+    if RateRejected and Supports(FEncoder,IVideoEncoderCodecState,CodecState) and
+      CodecState.QueryActiveCodec(ActualCodec) then FCodec:=ActualCodec;
     if FBitrateChangePending <> 0 then
     begin
       if RateRejected then FBitrateChangePending := 0
@@ -2316,6 +2319,10 @@ begin
       try
         Configuration.Codec:=FCodec;
         FEncoder.Configure(Configuration);
+        if Supports(FEncoder,IVideoEncoderCodecState,CodecState) and
+          CodecState.QueryActiveCodec(ActualCodec) then begin
+          FCodec:=ActualCodec;Configuration.Codec:=ActualCodec;
+        end;
         FConfigurationOutput.SendConfiguration(Configuration);
         EnterCriticalSection(FLock);
         try

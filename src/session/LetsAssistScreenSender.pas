@@ -67,7 +67,7 @@ procedure ApplyScreenVideoProfile(Profile:TVideoQualityProfile;
   Changes:TDesktopChangeVideoFrameSink;Pressure:TBackpressureVideoFrameSink;
   var Resolution:TVideoResolutionAdaptationController);
 implementation
-uses Math, LetsAssistVideoRecovery, LetsAssistVideoSessionPipeline;
+uses Math, LetsAssistSessionCodecSelection, LetsAssistVideoRecovery, LetsAssistVideoSessionPipeline;
 function ScreenVideoProfileConfiguration(Profile:TVideoQualityProfile):TVideoProfileConfiguration;
 
 begin
@@ -295,10 +295,7 @@ begin
  Stats:=FLatest.Statistics;
  if (Stats.FramesEncoded=0) or (Stats.LastError<>'') then Exit;
  Name:=FLatest.EncoderName;
- if Pos('libx265',Name)>0 then Result:=vcpHevcSoftware
- else if Pos('libx264',Name)>0 then Result:=vcpH264Software
- else if Pos('h264_videotoolbox',Name)>0 then Result:=vcpH264Hardware
- else if Pos('hevc_videotoolbox',Name)>0 then Result:=vcpHevcHardware;
+ Result:=EncoderNameCodecProfile(Name);
 end;
 function TScreenSender.EncoderSelectionResult(out Revision: Cardinal; out ErrorText: string): Boolean;
 begin

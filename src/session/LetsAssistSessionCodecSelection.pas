@@ -41,8 +41,24 @@ type
 { Windows 11 still reports kernel major version 10. Build 22000 is its
   first release. This policy does not change the supported Windows baseline. }
 function PreferH264OnWindows(AMajorVersion, ABuildNumber: Cardinal): Boolean;
+function IsCodecFallback(FromProfile,ToProfile:TVideoCodecProfile):Boolean;
+function EncoderNameCodecProfile(const Name:string):TVideoCodecProfile;
 
 implementation
+function IsCodecFallback(FromProfile,ToProfile:TVideoCodecProfile):Boolean;
+begin
+  Result:=((FromProfile=vcpHevcHardware) and (ToProfile in [vcpH264Hardware,vcpH264Software])) or
+    ((FromProfile=vcpH264Hardware) and (ToProfile=vcpH264Software));
+end;
+function EncoderNameCodecProfile(const Name:string):TVideoCodecProfile;
+var N:string;I:Integer;
+begin
+  N:=LowerCase(Name);Result:=vcpNone;
+  I:=Pos('(automatic fallback',N);if I>0 then N:=Copy(N,1,I-1);
+  if (Pos('libx264',N)>0) or (Pos('x264 software',N)>0) then Result:=vcpH264Software
+  else if (Pos('hevc',N)>0) or (Pos('h.265',N)>0) then Result:=vcpHevcHardware
+  else if (Pos('h264',N)>0) or (Pos('h.264',N)>0) then Result:=vcpH264Hardware;
+end;
 function PreferH264OnWindows(AMajorVersion, ABuildNumber: Cardinal): Boolean;
 begin
   Result := (AMajorVersion < 10) or
@@ -60,7 +76,7 @@ begin
    FPeerBackendRevision:=0;Exit;
  end;
  if FInitialized then Exit;
- FReceiver:=Receiver;FAvailable:=Available-[vcpNone];FSelected:=Initial;
+ FReceiver:=Receiver;FAvailable:=Available-[vcpNone,vcpHevcSoftware];FSelected:=Initial;
  FPending:=False;FWarned:=False;FInitialized:=True;
 end;
 procedure TSessionCodecSelection.Commit(Profile: TVideoCodecProfile);
@@ -83,11 +99,13 @@ var Command:TCodecCommand;Revision:Cardinal;Profile:TVideoCodecProfile;
 begin
  if not FInitialized or not DecodeCodecCommand(Message,Command,Revision,Profile) then Exit;
  if Command=ccBackend then begin
-   { Sender status is advisory: it cannot change a pending selection or codec.
+   { Sender status cannot supersede a pending selection. A codec change is
+     accepted only along the negotiated hardware/H.264 fallback chain.
      Old peers ignore this optional command. Revisions reject delayed reports. }
    if not FReceiver and not FPending and (Revision>FPeerBackendRevision) and
-     (Profile in FAvailable) and (CodecProfileCodec(Profile)=CodecProfileCodec(FSelected)) then begin
+     (Profile in FAvailable) and ((Profile=BackendProfile) or IsCodecFallback(BackendProfile,Profile)) then begin
      FBackend:=Profile;FPeerBackendRevision:=Revision;
+     if Assigned(FChanged) then FChanged(Profile);
    end;
    Exit;
  end;
@@ -122,11 +140,12 @@ end;
 procedure TSessionCodecSelection.ReportBackend(Profile:TVideoCodecProfile);
 begin
  if not FInitialized or not FReceiver or FPending or (Profile=vcpNone) or
-   not (Profile in FAvailable) or (CodecProfileCodec(Profile)<>CodecProfileCodec(FSelected)) or
+   not (Profile in FAvailable) or ((Profile<>BackendProfile) and not IsCodecFallback(BackendProfile,Profile)) or
    (Profile=FReportedBackend) or (FBackendRevision=High(Cardinal)) then Exit;
  Inc(FBackendRevision);
  if Assigned(FSend) and FSend(EncodeCodecCommand(ccBackend,FBackendRevision,Profile)) then begin
    FReportedBackend:=Profile;FBackend:=Profile;
+   if Assigned(FChanged) then FChanged(Profile);
  end;
 end;
 procedure TSessionCodecSelection.Poll(NowTick: QWord);

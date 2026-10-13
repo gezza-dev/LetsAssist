@@ -99,8 +99,9 @@ static int open_encoder(uint32_t codec,uint32_t w,uint32_t h,uint32_t fn,uint32_
     *out=NULL;
     if(codec>1 || !w || !h || (w&1) || (h&1) || w>8192 || h>8192 || (uint64_t)w*h>33554432 || !fn || !fd || !rate) {snprintf(error,cap,"Invalid encoder configuration");return -1;}
     MacEncoder *e=calloc(1,sizeof(*e));if(!e){snprintf(error,cap,"Encoder allocation failed");return -1;}
+    if(software && codec) { snprintf(error,cap,"Software encoding supports H.264/x264 only");free(e);return -1; }
     e->software=software;e->owner=pthread_self();e->last_idle_completed_pts=AV_NOPTS_VALUE;
-    const AVCodec *c=avcodec_find_encoder_by_name(software?(codec?"libx265":"libx264"):(codec?"hevc_videotoolbox":"h264_videotoolbox"));
+    const AVCodec *c=avcodec_find_encoder_by_name(software?"libx264":(codec?"hevc_videotoolbox":"h264_videotoolbox"));
     if(!c){snprintf(error,cap,"Requested encoder is unavailable");free(e);return -1;}
     e->codec=avcodec_alloc_context3(c);e->frame=av_frame_alloc();e->packet=av_packet_alloc();
     if(!e->codec || !e->frame || !e->packet){snprintf(error,cap,"Encoder allocation failed");la_ffmpeg_close(e);return -1;}
@@ -127,11 +128,8 @@ static int open_encoder(uint32_t codec,uint32_t w,uint32_t h,uint32_t fn,uint32_
         av_dict_set(&opts,"forced-idr","1",0);
         v->gop_size=INT32_MAX;v->keyint_min=INT32_MAX;
         v->thread_count=4;v->rc_max_rate=rate;v->rc_buffer_size=rate;
-        /* Single frame thread avoids queued-frame latency; WPP distributes CTU
-         * rows across a bounded CPU pool. SIMD uses runtime CPU detection. */
-        av_dict_set(&opts,codec?"x265-params":"x264-params",
-            codec?"repeat-headers=1:annexb=1:bframes=0:rc-lookahead=0:scenecut=0:frame-threads=1:pools=4:wpp=1:log-level=error":
-                  "repeat-headers=1:annexb=1:bframes=0:rc-lookahead=0:scenecut=0",0);
+        av_dict_set(&opts,"x264-params",
+            "repeat-headers=1:annexb=1:bframes=0:rc-lookahead=0:scenecut=0",0);
     }
     if(input) {
         int pri,trc,matrix;
@@ -429,6 +427,5 @@ int la_ffmpeg_live_output(void *handle, LAVTLiveOutputStatistics *out, uint32_t 
 
 /* Catalogue availability is separate from the strict hardware output probes. */
 uint32_t la_ffmpeg_software_codecs(void) {
-    return (avcodec_find_encoder_by_name("libx264")?1:0) |
-           (avcodec_find_encoder_by_name("libx265")?2:0);
+    return avcodec_find_encoder_by_name("libx264")?1:0;
 }

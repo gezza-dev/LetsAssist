@@ -129,6 +129,18 @@ type
     function NativeDroppedFrames: QWord;
   end;
 
+  { A software fallback can change the bitstream codec. The capture pipeline
+    reads this before publishing its next ordered configuration. }
+  IVideoEncoderFallbackControl = interface
+    ['{62BA54AF-06D5-4D5B-BBEC-BE88391D8AE1}']
+    function RequestFallback(const Reason:string):Boolean;
+  end;
+
+  IVideoEncoderCodecState = interface
+    ['{A9A94C4B-2D92-48B3-A536-04B93745CC11}']
+    function QueryActiveCodec(out Codec:TVideoCodec):Boolean;
+  end;
+
   EVideoEncoder = class(Exception);
 
 procedure ClearEncodedVideoPacket(var APacket: TEncodedVideoPacket);

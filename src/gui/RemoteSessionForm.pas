@@ -1220,6 +1220,7 @@ end;
 procedure TRemoteSessionForm.ShowRemoteWindow;
 begin
   if (FVideoWidth = 0) or (FVideoHeight = 0) then Exit;
+  if not Visible then FQualityMonitor.BeginInitialPlacement;
   FClosingSession := False;
   PositionQualityMonitor;
   if not Visible then SetOverlayVisible(False);
@@ -1230,6 +1231,7 @@ begin
   Show;
   FitWindowToVideo;
   BringToFront;
+  FQualityMonitor.CompleteInitialPlacement;
   if Owner is TCustomForm then
     TCustomForm(Owner).WindowState := wsMinimized;
 end;

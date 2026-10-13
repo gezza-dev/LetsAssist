@@ -818,8 +818,8 @@ begin
    Receiver:=TSessionController.Create(R,Logger,'receiver',Crypto,RV,nil,R,True,True);
    Technician:=TSessionController.Create(T,Logger,'technician',Crypto,TV,nil,T,True,True);
    try
-     Receiver.ConfigureCodecSelection([vcpH264Hardware,vcpHevcHardware],[vcpH264Hardware,vcpHevcHardware],True);
-     Technician.ConfigureCodecSelection([vcpH264Hardware,vcpHevcHardware],[vcpH264Hardware,vcpHevcHardware],False);
+     Receiver.ConfigureCodecSelection([vcpH264Hardware,vcpHevcHardware,vcpHevcSoftware],[vcpH264Hardware,vcpHevcHardware,vcpHevcSoftware],True);
+     Technician.ConfigureCodecSelection([vcpH264Hardware,vcpHevcHardware,vcpHevcSoftware],[vcpH264Hardware,vcpHevcHardware,vcpHevcSoftware],False);
      Receiver.OnVideoCodecMessage:=@RO.SessionLogLinesReceived;
      if Enabled=1 then Technician.OnVideoCodecMessage:=@TO_.SessionLogLinesReceived;
      Request:=EncodeCodecCommand(ccRequest,1,vcpHevcHardware);
@@ -829,6 +829,10 @@ begin
      Check((Receiver.NegotiatedVideoCodec=nvcH264) and (Technician.NegotiatedVideoCodec=nvcH264),'Authenticated conservative default/legacy H264');
      Check(not Technician.SendVideoCodecMessage(Request),'Codec admitted before session ready');
      Receiver.GrantConsent;
+     Check((Receiver.LocalCapabilities and LETSASSIST_CAPABILITY_HEVC_SOFTWARE)=0,
+       'Receiver advertised removed HEVC software encoder');
+     if Enabled=1 then Check((Technician.LocalCapabilities and LETSASSIST_CAPABILITY_HEVC_SOFTWARE)<>0,
+       'Assistant lost HEVC software decoder capability');
      Check(Receiver.CodecSelectionNegotiated=(Enabled=1),'Codec feature capability gate');
      Check(Technician.SendVideoCodecMessage(Request)=(Enabled=1),'Codec request channel');
      if Enabled=1 then begin

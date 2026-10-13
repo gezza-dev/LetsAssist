@@ -331,6 +331,7 @@ begin
   end;
   GeometryChanged:=(ImageRemoteVideo.Picture.Width<>Frame.Width) or
     (ImageRemoteVideo.Picture.Height<>Frame.Height);
+  if not Visible then FQualityMonitor.BeginInitialPlacement;
 
   if Gpu then begin
     if GeometryChanged or not (ImageRemoteVideo.Picture.Graphic is TMacVideoGeometryGraphic) then begin
@@ -356,6 +357,8 @@ begin
     ActiveControl:=nil;
     FormResize(Self);
     Show;BringToFront;
+    FormResize(Self);
+    FQualityMonitor.CompleteInitialPlacement;
     FToolbarTracking.Update(ControlToolbar,CollapseButton);
     { Same first-frame behavior as Windows ShowRemoteWindow. Subsequent frames
       must not minimize Home again if the user restores it during the session. }
@@ -367,6 +370,7 @@ begin
 end;
 procedure TRemoteSessionForm.ClearVideo;
 begin
+  if Assigned(FQualityMonitor) then FQualityMonitor.BeginInitialPlacement;
   SetRemoteDesktopLayout(Default(TDesktopLayout));
 
   if Assigned(FGpuPresenter) then FGpuPresenter.Reset;

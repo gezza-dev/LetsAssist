@@ -302,6 +302,17 @@ void la_indicator_close(void *handle) {
 #include <assert.h>
 #include <stdio.h>
 static void test_click(void *context) { ++*(unsigned *)context; }
+static void test_drain_main_queue(void) {
+    /* The callback is asynchronous. A fixed 50 ms run is not a completion
+       barrier, particularly under Rosetta; preserve FIFO with a sentinel. */
+    __block BOOL drained=NO;
+    dispatch_async(dispatch_get_main_queue(),^{drained=YES;});
+    NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:2];
+    while(!drained && deadline.timeIntervalSinceNow>0)
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
+          beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    assert(drained);
+}
 static void test_border_pixels(LABorderView *view,BOOL suspended) {
     NSBitmapImageRep *image=[view bitmapImageRepForCachingDisplayInRect:view.bounds];
     assert(image && image.pixelsWide>16 && image.pixelsHigh>16);
@@ -379,12 +390,18 @@ int main(void) {
         CGEventSetIntegerValueField(down,kCGEventSourceUserData,LA_REMOTE_INPUT_MARKER);
         CGEventSetIntegerValueField(up,kCGEventSourceUserData,LA_REMOTE_INPUT_MARKER);
         assert(![filter filter:down down:YES] && ![filter filter:up down:NO] && clicks==1);
-        CGEventSetIntegerValueField(down,kCGEventSourceUserData,0);
+        /* Do not clear/reuse a tagged event: CoreGraphics can retain its
+           cached source metadata. Physical input arrives as a fresh event. */
+        CFRelease(down);
+        down=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseDown,CGPointMake(10,10),kCGMouseButtonLeft);
+        assert(CGEventGetIntegerValueField(down,kCGEventSourceUserData)!=LA_REMOTE_INPUT_MARKER);
         assert([filter filter:down down:YES]);
         assert(![filter filter:up down:NO] && filter.pressed);
-        CGEventSetIntegerValueField(up,kCGEventSourceUserData,0);
+        CFRelease(up);
+        up=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseUp,CGPointMake(10,10),kCGMouseButtonLeft);
+        assert(CGEventGetIntegerValueField(up,kCGEventSourceUserData)!=LA_REMOTE_INPUT_MARKER);
         assert([filter filter:up down:NO]);
-        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        test_drain_main_queue();
         assert(clicks==2);
         assert([filter filter:down down:YES] && [filter filter:up down:NO]);
         la_indicator_hide(handle);
@@ -393,7 +410,7 @@ int main(void) {
         puts(inputStatus==-2 ? "SKIP live event tap: Accessibility unavailable; synthetic routing tested" :
           "PASS live event tap installed; physical routing requires the two-peer test");
         /* A queued local action from before hide must not affect a new show. */
-        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        test_drain_main_queue();
         assert(clicks==2);CFRelease(down);CFRelease(up);
         puts("PASS native pointer filter: remote bypass, local press/release, mixed events, stale action rejected; no input posted");
         la_indicator_set_click(handle,test_click,&clicks,0);

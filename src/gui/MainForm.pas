@@ -1078,18 +1078,17 @@ begin
       HevcCapabilities:=ProbeFFmpegHevc(Self);
     FSession := TSessionController.Create(FTransport, Self, LocalName,
       FCrypto, FTransport, FInputInjector, FTransport,
-      (HevcCapabilities and 1)<>0,(HevcCapabilities and 6)<>0,FTransport);
+      ((HevcCapabilities and 1)<>0) and FVideoBackendPolicy.UseFFmpegEncoder and not FVideoBackendPolicy.ForceSoftware,(HevcCapabilities and 6)<>0,FTransport);
     EncodeProfiles:=[];DecodeProfiles:=[vcpH264Hardware,vcpH264Software];
     if (HevcCapabilities and 6)<>0 then DecodeProfiles:=DecodeProfiles+[vcpHevcHardware,vcpHevcSoftware];
+    FFFmpegH264Profiles:=ProbeFFmpegH264Profiles(Self);
+    if (FFFmpegH264Profiles and 2)<>0 then Include(EncodeProfiles,vcpH264Software);
     if FVideoBackendPolicy.UseFFmpegEncoder then begin
-      FFFmpegH264Profiles:=ProbeFFmpegH264Profiles(Self);
       if not FVideoBackendPolicy.ForceSoftware and ((FFFmpegH264Profiles and 1)<>0) then Include(EncodeProfiles,vcpH264Hardware);
-      if (FFFmpegH264Profiles and 2)<>0 then Include(EncodeProfiles,vcpH264Software);
-      if (HevcCapabilities and 1)<>0 then Include(EncodeProfiles,vcpHevcHardware);
+      if not FVideoBackendPolicy.ForceSoftware and ((HevcCapabilities and 1)<>0) then Include(EncodeProfiles,vcpHevcHardware);
     end;
-    { Compatibility encoders remain selectable without FFmpeg. Keep hardware
-      and software groups separate: an explicit hardware choice never silently
-      selects x264 or the software MFT. These probes do not capture the desktop. }
+    { Keep the native hardware adapter available; all software encoding and
+      the final fallback use FFmpeg/x264. These probes do not capture the desktop. }
     if not FVideoBackendPolicy.ForceSoftware then
     begin
       MftProbe := TWindowsMediaFoundationHardwareH264Encoder.Create;
@@ -1101,15 +1100,7 @@ begin
         end
         else Log(llInfo, 'Codec catalog: MFT hardware H.264 unavailable: ' + MftProbeError);
       finally MftProbe.Free; end;
-      MftProbe := TWindowsMediaFoundationH264Encoder.Create;
-      try
-        if MftProbe.ProbeAvailability(MftProbeError) then
-        begin
-          FMftH264Profiles := FMftH264Profiles or 2;
-          Include(EncodeProfiles, vcpH264Software);
-        end
-        else Log(llInfo, 'Codec catalog: MFT software H.264 unavailable: ' + MftProbeError);
-      finally MftProbe.Free; end;
+
     end;
     FSession.ConfigureCodecSelection(EncodeProfiles,DecodeProfiles,
       PreferH264OnWindows(PlatformCompatibility.MajorVersion,PlatformCompatibility.BuildNumber));
@@ -1964,37 +1955,10 @@ begin
     FVideoFramerObject := TVideoPacketFramer.Create(FVideoWireSink,FSession.CodecSelectionNegotiated);
     FVideoFramer := FVideoFramerObject;
     FVideoConfigurationSink := FVideoFramerObject;
-    if FSession.CodecSelectionNegotiated then
-      RawEncoder:=CreateSessionEncoder(FSession.InitialCodecProfile)
-    else if FVideoBackendPolicy.ForceSoftware then
-    begin
-      Log(llInfo,'Forced FFmpeg x264 software encoding selected');
-      RawEncoder:=TFFmpegH264Encoder.Create('',Self,False,vcH264,True);
-    end else begin
-    if SessionVideoCodec=vcHevc then
-    begin
-      Log(llInfo,'HEVC selected; FFmpeg automatic hardware GPU/memory input, no H.264 MFT fallback within HEVC stream');
-      FVideoFallbackEncoder:=TFallbackVideoEncoder.Create(
-        TFFmpegH264Encoder.Create('',Self,True,vcHevc),
-        TFFmpegH264Encoder.Create('',Self,False,vcHevc));
-    end
-    else if FVideoBackendPolicy.UseFFmpegEncoder then
-    begin
-      Log(llInfo, 'FFmpeg H264 automatic hardware selected; x264 and compatibility encoders remain available as fallback');
-      FVideoFallbackEncoder := TFallbackVideoEncoder.Create(
-        TFallbackVideoEncoder.Create(TFFmpegH264Encoder.Create('', Self, True),
-          TFFmpegH264Encoder.Create('', Self)),
-        TFallbackVideoEncoder.Create(TFFmpegH264Encoder.Create('',Self,False,vcH264,True),
-        TFallbackVideoEncoder.Create(
-          TWindowsMediaFoundationHardwareH264Encoder.Create,
-          TWindowsMediaFoundationH264Encoder.Create)));
-    end
-    else
-      FVideoFallbackEncoder := TFallbackVideoEncoder.Create(
-        TWindowsMediaFoundationHardwareH264Encoder.Create,
-        TWindowsMediaFoundationH264Encoder.Create);
-    RawEncoder:=FVideoFallbackEncoder;
-    end;
+    if FVideoBackendPolicy.ForceSoftware then RawEncoder:=CreateSessionEncoder(vcpH264Software)
+    else if FSession.CodecSelectionNegotiated then RawEncoder:=CreateSessionEncoder(FSession.InitialCodecProfile)
+    else if SessionVideoCodec=vcHevc then RawEncoder:=CreateSessionEncoder(vcpHevcHardware)
+    else RawEncoder:=CreateSessionEncoder(vcpH264Hardware);
     FVideoLatestFrameEncoder := TLatestFrameVideoEncoder.Create(RawEncoder);
     FVideoEncoder := FVideoLatestFrameEncoder;
     FVideoBitrateController := TVideoBitrateAdaptationController.Create(
@@ -2417,45 +2381,18 @@ begin
  E.FileEpoch:=InterlockedCompareExchange(FFileEpoch,0,0);FQueue.Enqueue(E);
 end;
 function TLetsAssistMainForm.CreateSessionEncoder(Profile:TVideoCodecProfile):IVideoEncoder;
-var
-  MftEncoder: IVideoEncoder;
+var Hevc,H264,Software:IVideoEncoder;AllowChange:Boolean;
 begin
-  Result := nil;
-  case Profile of
-    vcpH264Hardware:
-      begin
-        if not FVideoBackendPolicy.ForceSoftware and
-          ((FFFmpegH264Profiles and 1) <> 0) then
-          Result := TFallbackVideoEncoder.Create(
-            TFFmpegH264Encoder.Create('', Self, True, vcH264),
-            TFFmpegH264Encoder.Create('', Self, False, vcH264));
-        if (FMftH264Profiles and 1) <> 0 then
-        begin
-          MftEncoder := TWindowsMediaFoundationHardwareH264Encoder.Create;
-          if Assigned(Result) then
-            Result := TFallbackVideoEncoder.Create(Result, MftEncoder)
-          else Result := MftEncoder;
-        end;
-      end;
-    vcpH264Software:
-      begin
-        if (FFFmpegH264Profiles and 2) <> 0 then
-          Result := TFFmpegH264Encoder.Create('', Self, False, vcH264, True);
-        if (FMftH264Profiles and 2) <> 0 then
-        begin
-          MftEncoder := TWindowsMediaFoundationH264Encoder.Create;
-          if Assigned(Result) then
-            Result := TFallbackVideoEncoder.Create(Result, MftEncoder)
-          else Result := MftEncoder;
-        end;
-      end;
-    vcpHevcHardware:
-      Result := TFallbackVideoEncoder.Create(
-        TFFmpegH264Encoder.Create('', Self, True, vcHevc),
-        TFFmpegH264Encoder.Create('', Self, False, vcHevc));
-  end;
-  if not Assigned(Result) then
-    raise EVideoEncoder.Create('Selected encoder is unavailable');
+  if not (Profile in [vcpH264Hardware,vcpH264Software,vcpHevcHardware]) then
+    raise EVideoEncoder.Create('Unsupported encoder profile');
+  Software:=TFFmpegH264Encoder.Create('',Self,False,vcH264,True);
+  if Profile=vcpH264Software then begin FVideoFallbackEncoder:=nil;Exit(Software);end;
+  if FVideoBackendPolicy.UseFFmpegEncoder and ((FFFmpegH264Profiles and 1)<>0) then
+    H264:=TFFmpegH264Encoder.Create('',Self,True,vcH264)
+  else if (FMftH264Profiles and 1)<>0 then H264:=TWindowsMediaFoundationHardwareH264Encoder.Create;
+  if Profile=vcpHevcHardware then Hevc:=TFFmpegH264Encoder.Create('',Self,True,vcHevc);
+  AllowChange:=FSession.CodecSelectionNegotiated and (vcpH264Software in FSession.AvailableCodecProfiles);
+  Result:=BuildCodecFallbackChain(Hevc,H264,Software,AllowChange,FVideoFallbackEncoder);
 end;
 procedure TLetsAssistMainForm.ApplyCodecSelection(Profile:TVideoCodecProfile;Revision:Cardinal);
 var Codec:TVideoCodec;
@@ -3418,8 +3355,8 @@ begin
           FVideoLatestFrameEncoder.RetryRecoveryFrame;
         if Assigned(FVideoChangeSink) then
           FVideoChangeSink.RequestRefreshFrame;
-        Log(llWarning, Format('H.264 hardware encoder produced no packets ' +
-          'after %d submitted frames at %dx%d; software fallback requested ' +
+        Log(llWarning, Format('Hardware encoder produced no packets ' +
+          'after %d submitted frames at %dx%d; next fallback backend requested ' +
           'without disconnecting (cached frame queued: %s)',
           [EncodingStatistics.FramesSubmitted,
           EncodingStatistics.ConfiguredWidth,
@@ -3430,12 +3367,16 @@ begin
         (NowTick >= FVideoNoOutputFallbackRequestTick +
         VIDEO_ENCODER_NO_OUTPUT_FALLBACK_GRACE_MS) then
       begin
-        Log(llError, Format('H.264 encoder still produced no packets %d ms ' +
-          'after software fallback request',
-          [VIDEO_ENCODER_NO_OUTPUT_FALLBACK_GRACE_MS]));
-        StopVideoSession(False);
-        if Assigned(FSession) and (FSessionState = ssReady) then
-          FSession.Disconnect('H.264 encoder fallback produced no packets');
+        if Assigned(FVideoFallbackEncoder) and FVideoFallbackEncoder.RequestFallback(
+          'hardware encoder fallback produced no startup packets') then begin
+          FVideoFailureReported:=False;FVideoNoOutputFallbackRequestTick:=NowTick;
+          if Assigned(FVideoLatestFrameEncoder) then FVideoLatestFrameEncoder.RetryRecoveryFrame;
+        end else begin
+          Log(llError,'Encoder fallback chain produced no startup packets');
+          StopVideoSession(False);
+          if Assigned(FSession) and (FSessionState=ssReady) then
+            FSession.Disconnect('Encoder fallback chain produced no packets');
+        end;
       end;
     end;
     if Assigned(FVideoCaptureWorker) and
@@ -3535,6 +3476,8 @@ begin
       Assigned(FSession) then
     begin
       CurrentEncoderName := FVideoEncoder.EncoderName;
+      if FVideoEncodingPipeline.Statistics.PacketsProduced>0 then
+        FCodecSelection.ReportBackend(EncoderNameCodecProfile(CurrentEncoderName));
       if CurrentEncoderName <> FVideoEncoderNameLogged then
       begin
         Log(llWarning, 'Video encoder changed: ' + CurrentEncoderName);

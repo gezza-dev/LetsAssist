@@ -78,6 +78,6 @@ Windows compilation/regression and real Mac–Windows candidate sessions remain
 mandatory before promotion, as do physical Intel/Monterey candidate checks.
 
 External dependency licenses continue to apply. The software codec fallback adds
-libx264/libx265 to the pinned macOS FFmpeg build, changing that FFmpeg runtime to
+libx264 to the pinned macOS FFmpeg build, changing that FFmpeg runtime to
 GPL version 2 or later; libyuv remains BSD. See [software codec recovery](macos-software-codecs.md). Public binary distribution requires the applicable notices/source offer;
 local candidate packaging and publishing this source branch are not a public release.

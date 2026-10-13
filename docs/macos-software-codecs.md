@@ -1,41 +1,36 @@
 # macOS hardware codec recovery
 
-## Encoder and catalog
+## Shared encoder policy and catalog
 
-Hardware remains preferred. The Darwin FFmpeg adapter reuses the shared
-IVideoEncoderRecoveryState and adaptive pipeline: H.264/HEVC native open, submit,
-output or initial no-progress failure closes the failed backend without draining
-stale packets. The next capture orders a new configuration, SPS/PPS and IDR from
-libx264/libx265. Software stays selected across reconfiguration of that instance; a new
-session or explicit selection may try hardware again. Sink/transport errors and
-subsequent software failures remain fatal. There are no endless retries.
+Windows and macOS use the same `BuildCodecFallbackChain` and adaptive capture
+pipeline. The order is H.265 hardware -> H.264 hardware -> H.264/x264 software.
+Unavailable hardware stages are skipped. H.264 software is the only software
+encoder; x265 is neither built nor linked. Native capture and hardware APIs stay
+platform-specific. A ScreenCaptureKit failure is not an encoder failure.
 
-The CPU encoders are H.264 libx264 and H.265 libx265, ultrafast + zerolatency,
-without B frames or lookahead, with repeated Annex-B headers and forced IDR.
-x265 uses one frame thread (no queued-frame latency) and a four-worker WPP pool.
-Its pinned build recognizes AppleClang and enables SIMD/assembly: SSE/AVX with
-runtime feature detection on Intel, baseline NEON on ARM64; SVE/SVE2, DotProd
-and I8MM are not required. The previous software candidate disabled assembly.
-The retained SCK surface is materialized using CPU Core Image only for software
-encoding; the successful hardware Surface path remains unchanged. This is a
-conversion of an existing captured surface, **not a BGRA capture retry**.
-BT.601 limited range / sRGB are preserved. Rate changes reopen through the
-shared pipeline. Software HEVC is again compiled and offered for same-codec
-fallback; no cross-codec protocol transition is needed.
+The wrapper handles configuration, submission, output and startup no-output
+failures. It closes failed hardware without draining stale output into the live
+stream. A replacement is held behind `IVideoEncoderRecoveryState`; the pipeline
+queries `IVideoEncoderCodecState` and sends the new configuration before any
+SPS/PPS + IDR from H.264. Every codec/backend change receives a fresh configuration,
+including H.264 hardware -> x264. Callback notification, completion and native
+drop counters are forwarded so wrapping the encoder preserves the successful
+Surface/Callback path. The chosen fallback survives resolution/rate changes;
+a new session or explicit menu selection can retry hardware.
 
-The shared menu orders hardware profiles before software, preserving all wire
-profile numbers. Its HEVC hardware caption is H.265 hardware. The Session monitor
-has independent Encoder and Decoder rows, with lowercase hw/sw suffixes.
-Encoder describes the assisted peer; Decoder describes the assistant's local
-decoder, independently of whether presentation uses Metal or a CPU bitmap.
-The shared codec controller accepts an optional sender-only backend status with
-monotonic revisions, without changing the selected codec or committing a pending
-request. macOS reports its actual owner-thread-published encoder name, including
-automatic H.264/HEVC fallback; old peers ignore the additional status command.
-The menu checkmark also follows the actual backend; explicit hardware retry
-reopens instead of acknowledging the formerly requested, failed backend.
-Without a status report the confirmed negotiated profile is displayed. Legacy
-peers without profile negotiation cannot reliably supply that suffix.
+Cross-codec recovery requires negotiated codec selection/extended video framing
+and H.264 support. A legacy HEVC-only stream fails explicitly rather than sending
+H.264 packets under an HEVC configuration. Sink/transport errors and errors in
+the final software encoder remain fatal; there is no unbounded retry cycle.
+
+The codec menu offers H.264 hardware, H.265 hardware and H.264 software according
+to encoder availability. The old HEVC-software profile wire value is retained
+for protocol compatibility and decoder capability, but cannot be selected as an
+encoder. CPU HEVC decoding does not require an HEVC software encoder.
+The Session monitor's Encoder/Decoder hw/sw rows remain independent. The shared
+controller accepts ordered backend reports only along this fallback sequence;
+reports cannot commit a pending manual selection or undo a fallback. Both hosts
+report the actual active encoder rather than the initial negotiated choice.
 
 ## Decoder
 
@@ -54,37 +49,32 @@ to infer a software fallback.
 
 ## Dependencies and verification
 
-scripts/build-macos-software-codecs.sh builds private static x264 at pin
-0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee (the Windows source pin) and x265 4.1
-at 1d117bed4747758b51bd2c124d738527e30392cb. Its CMake adaptations recognize
-AppleClang and update removed OLD policies; they do not alter codec algorithms.
-FFmpeg 7.1.1 and its VT adaptations stay pinned, enabled with --enable-gpl
---enable-libx264 --enable-libx265. No Homebrew runtime is required. Bundle audit
-checks deployment 12.3, ARM64/x86_64, dependency closure and code signatures.
-x264/x265/FFmpeg notices and pinned sources accompany the candidate.
+`scripts/build-macos-software-codecs.sh` builds private static x264 at pin
+0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee, matching the Windows source pin.
+FFmpeg 7.1.1 and its VT adaptations stay pinned, with `--enable-gpl
+--enable-libx264`, both native H.264/HEVC decoders, and the two VT hardware encoders.
+No Homebrew runtime is required. Obsolete private x265 build products are removed
+from the codec prefix; FFmpeg is reconfigured through its build-context hash.
+x264/FFmpeg notices and corresponding sources accompany the bundle.
 
-scripts/test-macos-video-fallback.sh injects native open/submit/output/initial
-no-progress errors in a separate runtime. It verifies both same-codec encoder
-fallbacks, configuration/headers/IDR order, resize, async recovery, notification/
-completion, fatal sink/software errors and both CPU decoder recoveries. Fault
-symbols never appear in production. Hardware tests skipped under Rosetta are
-reported explicitly; Rosetta is not a physical Intel GPU/OCLP validation.
-Windows compilation/regression remains pending for shared changes.
+`CodecFallbackChainTests` exercises startup, submission and output failures,
+missing hardware, codec/configuration ordering, async latest-frame ownership,
+resolution changes, legacy rejection and fatal software errors. It runs on both
+platforms. Existing bitrate and session/protocol tests remain in use.
+`scripts/test-macos-video-fallback.sh` injects real native open/submit/output and
+no-progress failures in a separate runtime, verifies H.264 headers/IDR and decode,
+and verifies FFmpeg software decoding for H.264 and HEVC. Fault symbols never
+appear in the production bundle. Rosetta tests are not physical Intel GPU/OCLP
+validation. Windows compilation/regression remains a separate required check.
 
-scripts/test-macos-software-codec-rate.sh measures the production software
-encoder with a synthetic moving desktop at 1280x720/2560x1440 and targets of
-2/6 Mbps. It records startup, average/max encoding time, codec capacity, total
-capacity (including synthetic image preparation), throughput and the stream's
-bitrate normalized to 30 FPS. It verifies immediate output/IDR with no queued
-frames. These are CPU capacity measurements, not end-to-end session FPS or a
-quality comparison. A static/easily compressed desktop need not fill its target
-bitrate. Compare physical iMac logs for encode cost, local encoder pacing,
-activity, transport pressure, requested/accepted bitrate and delivered FPS.
+`MacHevcSoftwareDecoderTests` also decodes a synthetic HEVC IDR using the
+production FFmpeg runtime with hardware disabled. The ARM64 fallback test exports
+this fixture; set `LETSASSIST_HEVC_TEST_FIXTURE` to its path when running the Intel
+test without a hardware HEVC encoder. CPU decoding passes on both architectures
+without an x265 encoder dependency.
 
-The earlier iMac log at 15:08:48 UTC on 8 October accepted an 8 Mbps target;
-its first x265 send cost about 386 ms, subsequently about 166 ms average.
-It did not show a configured 2 Mbps cap. SIMD build correction and WPP can
-reduce CPU work, but the exact physical-iMac improvement must still be tested.
+The software-rate benchmark now covers x264 only. Earlier x265 measurements are
+historical and no longer describe a supported encoding path.
 
 ## Separate ScreenCaptureKit limitation
 

@@ -1046,7 +1046,7 @@ end;
 procedure TSessionController.ConfigureCodecSelection(const EncodeProfiles, DecodeProfiles: TVideoCodecProfiles; PreferH264: Boolean);
 begin
  if not (FState in [ssIdle,ssListening]) then raise EProtocolError.Create('Codec catalog cannot change in a session');
- FEncodeProfiles:=EncodeProfiles-[vcpNone];FDecodeProfiles:=DecodeProfiles-[vcpNone];FPreferH264:=PreferH264;
+ FEncodeProfiles:=EncodeProfiles-[vcpNone,vcpHevcSoftware];FDecodeProfiles:=DecodeProfiles-[vcpNone];FPreferH264:=PreferH264;
 end;
 function TSessionController.CodecSelectionNegotiated: Boolean;
 begin Result:=(FState=ssReady) and (AvailableCodecProfiles<>[]);end;

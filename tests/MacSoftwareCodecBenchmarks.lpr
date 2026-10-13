@@ -46,6 +46,6 @@ begin
  try
   N:=StrToIntDef(ParamStr(2),30);if (N<2) or (N>300) then raise Exception.Create('Frame count must be 2..300');
   WriteLn('codec,width,height,target_bps,frames,first_ms,encode_avg_ms,encode_max_ms,codec_capacity_fps,steady_encode_avg_ms,steady_codec_capacity_fps,total_capacity_fps,wall_bps,stream_bps_at_30fps');
-  for Codec:=vcH264 to vcHevc do for Size:=0 to 1 do for R:=0 to 1 do Run(ParamStr(1),Codec,Widths[Size],Heights[Size],Rates[R],N);
+  for Size:=0 to 1 do for R:=0 to 1 do Run(ParamStr(1),vcH264,Widths[Size],Heights[Size],Rates[R],N);
  except on E:Exception do begin WriteLn(StdErr,E.ClassName,': ',E.Message);Halt(1);end;end;
 end.

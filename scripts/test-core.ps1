@@ -29,6 +29,7 @@ foreach ($testName in @(
     'ClipboardSecurityTests',
     'SessionClipboardTests',
     'SessionCodecSelectionTests',
+    'CodecFallbackChainTests',
     'SessionVideoQualityTests',
     'EventTimingTests',
     'ScreenResolutionTests',

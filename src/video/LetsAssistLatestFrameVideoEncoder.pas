@@ -61,7 +61,7 @@ type
     blocks. At most one not-yet-submitted frame is retained; a newer desktop
     image replaces stale work that has not reached the encoder yet. }
   TLatestFrameVideoEncoder = class(TInterfacedObject, IVideoEncoder,
-    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl, IVideoEncoderRecoveryState, IVideoEncoderReplacement, IVideoEncoderInputCompletion)
+    IVideoEncoderKeyFrameControl, IVideoEncoderBitrateControl, IVideoEncoderRecoveryState, IVideoEncoderReplacement, IVideoEncoderInputCompletion, IVideoEncoderCodecState)
   private
     FConfiguration: TVideoEncoderConfiguration;
     FGeneration: QWord;
@@ -110,6 +110,7 @@ type
     function RetryRecoveryFrame: Boolean;
     function IsConfigured: Boolean;
     function RequestKeyFrame: Boolean;
+    function QueryActiveCodec(out Codec:TVideoCodec):Boolean;
     function NeedsReconfiguration: Boolean;
     function QueryAppliedBitrate(out BitsPerSecond: Cardinal): Boolean;
     function SetTargetBitrate(ABitsPerSecond: Cardinal): Boolean;
@@ -494,6 +495,10 @@ begin
     LeaveCriticalSection(FLock);
   end;
 end;
+
+function TLatestFrameVideoEncoder.QueryActiveCodec(out Codec:TVideoCodec):Boolean;
+var State:IVideoEncoderCodecState;
+begin Result:=Supports(FEncoder,IVideoEncoderCodecState,State) and State.QueryActiveCodec(Codec);end;
 
 function TLatestFrameVideoEncoder.NeedsReconfiguration: Boolean;
 var Recovery: IVideoEncoderRecoveryState;

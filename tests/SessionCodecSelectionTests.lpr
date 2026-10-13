@@ -39,11 +39,29 @@ begin
   Check(A.BackendProfile=Software,'Repeated hardware failure not reported');
  finally R.Free;A.Free;H.Free;end;
 end;
+procedure BackendChain;
+var H:THarness;A,R:TSessionCodecSelection;Profiles:TVideoCodecProfiles;
+begin
+ H:=THarness.Create;Profiles:=[vcpHevcHardware,vcpH264Hardware,vcpH264Software];
+ A:=TSessionCodecSelection.Create(@H.Send,nil,nil,@H.Change,nil);
+ R:=TSessionCodecSelection.Create(@H.Send,@H.Apply,@H.Query,@H.Change,nil);
+ try
+  A.Synchronize(True,False,Profiles,vcpHevcHardware);R.Synchronize(True,True,Profiles,vcpHevcHardware);
+  R.ReportBackend(vcpH264Hardware);A.Receive(H.LastMessage,1);
+  Check((A.BackendProfile=vcpH264Hardware) and (H.Changed=vcpH264Hardware),'HEVC -> H264 hardware status');
+  R.ReportBackend(vcpH264Software);A.Receive(H.LastMessage,2);
+  Check((A.BackendProfile=vcpH264Software) and (H.Changed=vcpH264Software),'H264 hardware -> x264 status');
+  A.Receive(EncodeCodecCommand(ccBackend,100,vcpHevcHardware),3);
+  Check(A.BackendProfile=vcpH264Software,'Backend report undid a fallback without a request');
+ finally A.Free;R.Free;H.Free;end;
+end;
 var H:THarness;A,R:TSessionCodecSelection;Caps,Peer:TSessionCapabilities;Cmd:TCodecCommand;
  Id:Cardinal;P,DecodedP:TVideoCodecProfile;Profiles:TVideoCodecProfiles;Text:UTF8String;
 begin
  try
-  BackendRetry(vcpH264Hardware,vcpH264Software);BackendRetry(vcpHevcHardware,vcpHevcSoftware);
+  BackendChain;BackendRetry(vcpH264Hardware,vcpH264Software);BackendRetry(vcpHevcHardware,vcpH264Software);
+  Check(EncoderNameCodecProfile('FFmpeg h264_videotoolbox (automatic fallback: failed hevc)')=vcpH264Hardware,'History must not mislabel active codec');
+  Check(EncoderNameCodecProfile('FFmpeg libx264 software (automatic fallback: hevc failure)')=vcpH264Software,'x264 fallback classifier');
   Check(PreferH264OnWindows(6,7601),'Windows 7 prefers H264');
   Check(PreferH264OnWindows(6,9600),'Windows 8.1 prefers H264');
   Check(PreferH264OnWindows(10,19045),'Windows 10 prefers H264');
@@ -59,6 +77,8 @@ begin
   Check(NegotiateVideoCodec(Caps,Peer or LETSASSIST_CAPABILITY_VIDEO_PREFER_H264)=nvcH264,'Remote Intel/Windows10 preference');
   Check(SessionCodecProfiles(Caps,Peer)=Profiles,'Catalog intersection');
   Check(DefaultCodecProfile(Caps,LETSASSIST_CAPABILITY_VIDEO_CODEC_H264)=vcpNone,'Legacy peer has no selection menu');
+  Check(not (vcpHevcSoftware in SessionCodecProfiles(Caps or LETSASSIST_CAPABILITY_HEVC_SOFTWARE,
+    Peer or LETSASSIST_CAPABILITY_HEVC_SOFTWARE)),'HEVC software encoder exposed by decode capability');
   Check(DefaultCodecProfile(Caps,LETSASSIST_CAPABILITY_VIDEO_CODEC_SELECTION or LETSASSIST_CAPABILITY_H264_SOFTWARE)=vcpH264Software,'Only software available');
   Check(NegotiateVideoCodec(LETSASSIST_CAPABILITY_VIDEO_CODEC_H264,LETSASSIST_CAPABILITY_VIDEO_CODEC_H264 or LETSASSIST_CAPABILITY_VIDEO_CODEC_HEVC)=nvcH264,'Conservative legacy interoperability');
   for P:=vcpH264Hardware to vcpHevcSoftware do begin

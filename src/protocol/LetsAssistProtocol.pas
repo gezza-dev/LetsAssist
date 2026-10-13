@@ -541,7 +541,7 @@ function SessionCodecProfiles(Local, Peer: TSessionCapabilities): TVideoCodecPro
 var P: TVideoCodecProfile;
 begin Result:=[];
  if (Local and Peer and LETSASSIST_CAPABILITY_VIDEO_CODEC_SELECTION)=0 then Exit;
- for P:=vcpH264Hardware to vcpHevcSoftware do
+ for P:=vcpH264Hardware to vcpHevcHardware do
    if (Local and Peer and ProfileCaps[P])<>0 then Include(Result,P);
 end;
 function DefaultCodecProfile(Local, Peer: TSessionCapabilities): TVideoCodecProfile;
@@ -551,12 +551,10 @@ begin
  Prefer:=((Local or Peer) and LETSASSIST_CAPABILITY_VIDEO_PREFER_H264)<>0;
  if not Prefer then begin
    if vcpHevcHardware in Available then Exit(vcpHevcHardware);
-   if vcpHevcSoftware in Available then Exit(vcpHevcSoftware);
  end;
  if vcpH264Hardware in Available then Exit(vcpH264Hardware);
  if vcpH264Software in Available then Exit(vcpH264Software);
  if vcpHevcHardware in Available then Exit(vcpHevcHardware);
- if vcpHevcSoftware in Available then Exit(vcpHevcSoftware);
  Result:=vcpNone;
 end;
 function CodecProfileCodec(Profile: TVideoCodecProfile): TNegotiatedVideoCodec;

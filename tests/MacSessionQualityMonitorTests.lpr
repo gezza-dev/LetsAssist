@@ -86,7 +86,6 @@ begin
   Viewer:=TMacRemoteVideoForm.Create(nil);
   Frame:=Default(TDecodedVideoFrame);
   try
-    Viewer.Show;Application.ProcessMessages;
     Viewer.QualityMonitorItem.Checked:=True;
     Check(Viewer.QualityMonitorItem.Enabled,'Original monitor menu enabled');
     Check((Viewer.ActionsMenu.Items.Count=3) and
@@ -97,8 +96,15 @@ begin
     Frame.Width:=1920;Frame.Height:=1080;Frame.Stride:=Frame.Width*4;
     SetLength(Frame.Pixels,Frame.Stride*Frame.Height);
     for I:=0 to Frame.Width*Frame.Height-1 do Frame.Pixels[I*4+3]:=255;
-    Viewer.DisplayFrame(Frame);Viewer.FormResize(nil);Application.ProcessMessages;
+    Viewer.DisplayFrame(Frame);
+    Check(Viewer.Visible,'First frame opens viewer');
+    Check(not Viewer.QualityMonitorPanel.Visible,'Initial monitor stays hidden until queued layout settles');
+    Viewer.SetBounds(80,100,1100,650);Viewer.FormResize(nil);
+    Check(not Viewer.QualityMonitorPanel.Visible,'Startup resize must not expose provisional coordinates');
+    Application.ProcessMessages;
     Check(Viewer.QualityMonitorPanel.Visible,'First frame monitor visible');CheckBounds(Viewer);
+    R:=Viewer.QualityMonitorPanel.BoundsRect;Application.ProcessMessages;
+    Check(EqualRect(R,Viewer.QualityMonitorPanel.BoundsRect),'First revealed monitor must stay at settled coordinates');
     Check(Abs(NSView(Viewer.QualityMonitorPanel.Handle).alphaValue-195/255)<0.001,'Native Cocoa monitor opacity');
     Check(Viewer.QualityMonitorSampleDue(1000),'Initial sample');
     Viewer.UpdateQualityMonitor(1000,100,10,'H.264 hw','Direct','LAN','NO/YES','H.264 sw');
@@ -159,8 +165,21 @@ begin
     Viewer.SetVideoQualitySelection(2);
     Check(Viewer.DataSaverItem.Checked and not Viewer.QualityItem.Checked and not Viewer.BalancedItem.Checked,'Menu profile selection');
     Viewer.ClearVideo;ExpectedLayout:=Default(TDesktopLayout);Check(not Viewer.QualityMonitorPanel.Visible,'Clear hides monitor');
+    Viewer.Hide;
+    Viewer.DisplayFrame(Frame);
+    Check(not Viewer.QualityMonitorPanel.Visible,'Reused session also starts with hidden monitor');
+    Application.ProcessMessages;
+    Check(Viewer.QualityMonitorPanel.Visible,'Reused session reveals monitor after layout');CheckBounds(Viewer);
+    Viewer.ClearVideo;Viewer.Hide;
     Viewer.QualityMonitorItem.Checked:=False;
+    Viewer.DisplayFrame(Frame);Application.ProcessMessages;
+    Check(not Viewer.QualityMonitorPanel.Visible,'Disabled menu preference must not reveal monitor');
     Check(not Viewer.QualityMonitorSampleDue(4000),'Disabled monitor skips sampling');
+    Viewer.ClearVideo;Viewer.Hide;Viewer.QualityMonitorItem.Checked:=True;
+    Viewer.DisplayFrame(Frame);Viewer.ClearVideo;
+    Application.ProcessMessages;
+    Check(not Viewer.QualityMonitorPanel.Visible,'Closing before deferred reveal must keep monitor hidden');
+    WriteLn('PASS deferred initial reveal, resize before reveal, reused session, disabled preference and close before reveal');
     WriteLn('PASS original viewer monitor values, reset, drag/input release, portrait, 96/192/288 DPI, fullscreen and menu');
   finally ClearDecodedVideoFrame(Frame);Viewer.Free;end;
 end;

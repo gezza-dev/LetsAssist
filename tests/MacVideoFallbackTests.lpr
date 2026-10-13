@@ -1,6 +1,6 @@
 program MacVideoFallbackTests;
 {$mode objfpc}{$H+}{$interfaces com}
-uses cthreads,SysUtils,Dynlibs,MacCaptureSurface,LetsAssistCaptureIntf,LetsAssistCaptureWorker,
+uses cthreads,Classes,SysUtils,Dynlibs,LetsAssistFallbackVideoEncoder,MacCaptureSurface,LetsAssistCaptureIntf,LetsAssistCaptureWorker,
   LetsAssistVideoEncoderIntf,LetsAssistVideoDecoderIntf,LetsAssistFFmpegH264Encoder,
   LetsAssistVideoEncodingPipeline,LetsAssistVideoProtocol,LetsAssistVideoSessionPipeline,
   MacVideoDecoder,LetsAssistLatestVideoFrame,LetsAssistAsyncVideoDecoder,LetsAssistLatestFrameVideoEncoder;
@@ -95,6 +95,14 @@ begin
  end;
  Check(Packets.Count>Before,'Encoder did not provide fixture packet');
 end;
+function RecoveryEncoder(Codec:TVideoCodec):IVideoEncoder;
+var HE,H,S:IVideoEncoder;Guard:TFallbackVideoEncoder;
+begin
+ if Codec=vcHevc then HE:=TFFmpegH264Encoder.Create(Runtime+'/libletsassist_video.dylib',nil,False,vcHevc);
+ H:=TFFmpegH264Encoder.Create(Runtime+'/libletsassist_video.dylib',nil,False,vcH264);
+ S:=TFFmpegH264Encoder.Create(Runtime+'/libletsassist_video.dylib',nil,False,vcH264,True);
+ Result:=BuildCodecFallbackChain(HE,H,S,True,Guard);
+end;
 procedure EncoderRecovery(Codec:TVideoCodec;Mode:Integer;Late:Boolean);
 var
  Encoder:IVideoEncoder;Pump:IVideoEncoderOutputPump;Recovery:IVideoEncoderRecoveryState;
@@ -102,14 +110,15 @@ var
  Pipeline:TAdaptiveVideoEncodingPipeline;CaptureSink:ICaptureFrameSink;
  Output:IEncodedVideoPacketSink;ConfigSink:IVideoEncoderConfigurationSink;
  Latest:TLatestDecodedVideoFrame;FrameSink:IDecodedVideoFrameSink;
- Frame:TCaptureFrame;Deadline,Before:QWord;I,BeforeKeys:Integer;Injected:Boolean;
+ Frame:TCaptureFrame;Deadline,Before:QWord;I,BeforeKeys:Integer;Injected:Boolean;Expected:string;
 begin
- Fault(0,0);Encoder:=TFFmpegH264Encoder.Create(Runtime+'/libletsassist_video.dylib',nil,False,Codec);
+ Fault(0,0);Encoder:=RecoveryEncoder(Codec);
+ if (Codec=vcHevc) and (Mode<>9) then Expected:='h264_videotoolbox' else Expected:='libx264';
  Supports(Encoder,IVideoEncoderOutputPump,Pump);Supports(Encoder,IVideoEncoderRecoveryState,Recovery);
  Latest:=TLatestDecodedVideoFrame.Create;FrameSink:=Latest;
  Wire:=TWire.Create;WireRef:=Wire;Wire.Parser:=TVideoStreamParser.Create;
  Wire.Decoder:=TMacVideoDecoder.Create(Runtime+'/libletsassist_video.dylib',False);
- Wire.Frames:=FrameSink;Framer:=TVideoPacketFramer.Create(WireRef);ConfigSink:=Framer;Output:=Framer;
+ Wire.Frames:=FrameSink;Framer:=TVideoPacketFramer.Create(WireRef,True);ConfigSink:=Framer;Output:=Framer;
  Pipeline:=TAdaptiveVideoEncodingPipeline.Create(Encoder,ConfigSink,Output,30,6000000,1920,1088,nil,Codec);
  CaptureSink:=Pipeline;Output:=Pipeline;
  try
@@ -124,19 +133,22 @@ begin
     Fault(Mode,0);Injected:=True;Before:=Latest.Statistics.FramesReceived;
    end;
    Inc(I);Sleep(10);
-  until ((Pos('libx',Encoder.EncoderName)>0) and not Recovery.NeedsReconfiguration and
+  until ((Pos(Expected,Encoder.EncoderName)>0) and not Recovery.NeedsReconfiguration and
     (Wire.Headers>=2) and (Latest.Statistics.FramesReceived>Before)) or
     (GetTickCount64>Deadline);
-  Check(Pos('libx',Encoder.EncoderName)>0,'encoder did not enter software');
+  Check(Pos(Expected,Encoder.EncoderName)>0,'encoder did not reach the next codec stage');
   Check(FaultCount()=1,'encoder injected error did not run exactly once');
-  Check(Wire.Headers>=2,'software encoder did not order new configuration');
+  Check(Wire.Headers>=2,'fallback encoder did not order new configuration');
   Check(Wire.Keys>=1,'software encoder never emitted first IDR');
   Check(Latest.Statistics.FramesReceived>Before,'software encoder did not decode');
-  BeforeKeys:=Wire.Keys;Frame:=FrameAt(640,480,20000);Pipeline.ConsumeFrame(Frame);ClearCaptureFrame(Frame);Pump.PumpOutput(Output);
-  Check(Pos('libx',Encoder.EncoderName)>0,'resolution reset retried failed hardware');
+  BeforeKeys:=Wire.Keys;Frame:=FrameAt(640,480,20000);Pipeline.ConsumeFrame(Frame);ClearCaptureFrame(Frame);
+  Deadline:=GetTickCount64+3000;
+  repeat Pump.PumpOutput(Output);if Wire.Keys>BeforeKeys then Break;Sleep(2);
+  until GetTickCount64>=Deadline;
+  Check(Pos(Expected,Encoder.EncoderName)>0,'resolution reset retried failed hardware');
   Check(Wire.Keys=BeforeKeys+1,'resize/fallback configuration lacks IDR');
   Pipeline.Finish;
-  WriteLn('PASS encoder codec=',Ord(Codec),' failure=',Mode,' late=',Late,': config+IDR, decode, resize retains software');
+  WriteLn('PASS encoder codec=',Ord(Codec),' failure=',Mode,' late=',Late,': config+IDR, decode, resize retains active fallback: ',Encoder.EncoderName);
  finally
   ClearCaptureFrame(Frame);Wire.Decoder:=nil;Wire.Frames:=nil;Wire.Parser.Free;
   Output:=nil;CaptureSink:=nil;ConfigSink:=nil;WireRef:=nil;FrameSink:=nil;
@@ -147,10 +159,10 @@ procedure DecoderRecovery(Codec:TVideoCodec;Mode:Integer;Late:Boolean);
 var Encoder:IVideoEncoder;Decoder:IVideoDecoder;Packets:TPackets;PacketSink:IEncodedVideoPacketSink;
  Latest:TLatestDecodedVideoFrame;FrameSink:IDecodedVideoFrameSink;
  Frame:TCaptureFrame;Config:TVideoEncoderConfiguration;Key:IVideoEncoderKeyFrameControl;
- Count:QWord;Recovered:Boolean;Pixels:TBytes;Stride:Cardinal;Decoded:TDecodedVideoFrame;I:Integer;Backend:IVideoDecoderBackendState;Info:TVideoDecoderBackendInfo;
+ Count:QWord;Recovered:Boolean;Pixels:TBytes;Stride:Cardinal;Decoded:TDecodedVideoFrame;I:Integer;Backend:IVideoDecoderBackendState;Info:TVideoDecoderBackendInfo;Fixture:TFileStream;
 begin
  Fault(0,0);Packets:=TPackets.Create;PacketSink:=Packets;
- Encoder:=TFFmpegH264Encoder.Create(Runtime+'/libletsassist_video.dylib',nil,False,Codec,True);
+ Encoder:=TFFmpegH264Encoder.Create(Runtime+'/libletsassist_video.dylib',nil,False,Codec,Codec=vcH264);
  Decoder:=TMacVideoDecoder.Create(Runtime+'/libletsassist_video.dylib');
  Config:=DefaultH264EncoderConfiguration(320,240,30,6000000);Config.Codec:=Codec;
  Encoder.Configure(Config);
@@ -160,6 +172,10 @@ begin
   Decoder.Configure(Config);
   Frame:=FrameAt(320,240,1000);EmitFrame(Encoder,Frame,Packets,PacketSink);ClearCaptureFrame(Frame);
   Check(Packets.Count>0,'software encoder buffered first frame');
+  if (Codec=vcHevc) and (Mode=4) and not Late and (ParamStr(2)<>'') then begin
+    Fixture:=TFileStream.Create(ParamStr(2),fmCreate);
+    try Fixture.WriteBuffer(Packets.Last.Data[0],Length(Packets.Last.Data));finally Fixture.Free;end;
+  end;
   Check(vpfKeyFrame in Packets.Last.Flags,'software startup missing keyframe');
   Decoder.DecodePacket(Packets.Last,FrameSink);
   if Late then begin
@@ -203,7 +219,7 @@ var Encoder:IVideoEncoder;Packets:TPackets;PacketSink:IEncodedVideoPacketSink;
  Latest:TLatestDecodedVideoFrame;Frames:IDecodedVideoFrameSink;
  Configuration:TVideoEncoderConfiguration;Frame:TCaptureFrame;Deadline:QWord;Key:IVideoEncoderKeyFrameControl;
 begin
- Fault(0,0);Encoder:=TFFmpegH264Encoder.Create(Runtime+'/libletsassist_video.dylib',nil,False,Codec,True);
+ Fault(0,0);Encoder:=TFFmpegH264Encoder.Create(Runtime+'/libletsassist_video.dylib',nil,False,Codec,Codec=vcH264);
  Configuration:=DefaultH264EncoderConfiguration(320,240,30,6000000);Configuration.Codec:=Codec;
  Encoder.Configure(Configuration);Packets:=TPackets.Create;PacketSink:=Packets;
  Native:=TMacVideoDecoder.Create(Runtime+'/libletsassist_video.dylib');Async:=TAsyncVideoDecoder.Create(Native);Decoder:=Async;
@@ -243,12 +259,12 @@ var Native:IVideoEncoder;Encoder:IVideoEncoder;LatestEncoder:TLatestFrameVideoEn
  Latest:TLatestDecodedVideoFrame;Frames:IDecodedVideoFrameSink;
  Frame:TCaptureFrame;I:Integer;Deadline:QWord;
 begin
- Fault(1,0);Native:=TFFmpegH264Encoder.Create(Runtime+'/libletsassist_video.dylib',nil,False,Codec);
+ Fault(1,0);Native:=RecoveryEncoder(Codec);
  LatestEncoder:=TLatestFrameVideoEncoder.Create(Native);Encoder:=LatestEncoder;
  Latest:=TLatestDecodedVideoFrame.Create;Frames:=Latest;
  Wire:=TWire.Create;WireRef:=Wire;Wire.Parser:=TVideoStreamParser.Create;
  Wire.Decoder:=TMacVideoDecoder.Create(Runtime+'/libletsassist_video.dylib',False);Wire.Frames:=Frames;
- Framer:=TVideoPacketFramer.Create(WireRef);Config:=Framer;Packets:=Framer;
+ Framer:=TVideoPacketFramer.Create(WireRef,True);Config:=Framer;Packets:=Framer;
  Pipeline:=TAdaptiveVideoEncodingPipeline.Create(Encoder,Config,Packets,30,6000000,1920,1088,nil,Codec);
  CaptureSink:=Pipeline;
  try
@@ -260,7 +276,7 @@ begin
   Pipeline.Finish;
   Check((Latest.Statistics.FramesReceived>0) and (FaultCount()=1),'async encoder fallback failed');
   Check(LatestEncoder.Statistics.LastError='','native failure escaped encoder recovery');
-  Check(LatestEncoder.Statistics.InputCompletionKnown,'software input completion not exposed');
+  Check(LatestEncoder.Statistics.InputCompletionKnown,'active backend input completion not exposed');
   Check((Wire.Headers>=2) and (Wire.Keys>=1),'async configuration/IDR missing');
   WriteLn('PASS async encoder codec=',Ord(Codec),': native owner, notifications, shared reopen, software input completion');
  finally
@@ -272,7 +288,7 @@ procedure FatalErrors(Codec:TVideoCodec);
 var Encoder:IVideoEncoder;Packets:TPackets;Sink:IEncodedVideoPacketSink;Frame:TCaptureFrame;
  Config:TVideoEncoderConfiguration;Failed:Boolean;
 begin
- Encoder:=TFFmpegH264Encoder.Create(Runtime+'/libletsassist_video.dylib',nil,False,Codec,True);
+ Encoder:=TFFmpegH264Encoder.Create(Runtime+'/libletsassist_video.dylib',nil,False,Codec,Codec=vcH264);
  Packets:=TPackets.Create;Sink:=Packets;Config:=DefaultH264EncoderConfiguration(320,240,30,6000000);
  Config.Codec:=Codec;Encoder.Configure(Config);Fault(7,0);Frame:=FrameAt(320,240,1000);
  Failed:=False;try Encoder.EncodeFrame(Frame,Sink);except on E:EVideoEncoder do Failed:=True;end;
@@ -293,8 +309,8 @@ begin
  Pointer(ReleaseSurface):=GetProcedureAddress(CaptureLib,'la_capture_surface_release');
  Pointer(BgraSurface):=GetProcedureAddress(CaptureLib,'la_capture_surface_bgra');
  Check(Assigned(Fault) and Assigned(CreateSurface) and Assigned(BgraSurface),'fixture symbols');
- Check(TMacVideoDecoder.SoftwareEncoding(Runtime+'/libletsassist_video.dylib')=3,'software catalog');
- WriteLn('PASS libx264/libx265 software catalog');
+ Check(TMacVideoDecoder.SoftwareEncoding(Runtime+'/libletsassist_video.dylib')=1,'software catalog');
+ WriteLn('PASS x264-only software encoder catalog; HEVC CPU decoder retained');
  for Codec:=vcH264 to vcHevc do begin
   Fault(0,0);
   if Codec=vcH264 then HasHardware:=TMacVideoDecoder.HardwareH264Encoding(Runtime+'/libletsassist_video.dylib',Detail)
@@ -305,9 +321,9 @@ begin
    EncoderRecovery(Codec,9,False);
   end
   else WriteLn('SKIP hardware send/receive codec=',Ord(Codec),': ',Detail);
-  for Mode:=4 to 6 do begin DecoderRecovery(Codec,Mode,False);if Mode>4 then DecoderRecovery(Codec,Mode,True);end;
-  AsyncRecovery(Codec);
-  AsyncEncoderRecovery(Codec);FatalErrors(Codec);
+  if (Codec=vcH264) or HasHardware then for Mode:=4 to 6 do begin DecoderRecovery(Codec,Mode,False);if Mode>4 then DecoderRecovery(Codec,Mode,True);end;
+  if (Codec=vcH264) or HasHardware then AsyncRecovery(Codec);
+  AsyncEncoderRecovery(Codec);if Codec=vcH264 then FatalErrors(Codec);
  end;
  UnloadLibrary(FixtureLib);UnloadLibrary(CaptureLib);UnloadLibrary(Lib);
  except on E:Exception do begin WriteLn(StdErr,E.ClassName,': ',E.Message);DumpExceptionBackTrace(StdErr);Halt(1);end;end;

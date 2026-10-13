@@ -110,7 +110,6 @@ type
     FLowPower: TDrain;
     FOpenHardware: TOpenHardware;
     FNativeName: TError;
-    {$IFDEF DARWIN}procedure RecoverSoftware(const Detail: string);{$ENDIF}
     procedure LogPerformance(Final: Boolean);
     procedure LogState;
     procedure EnsureOpen(Device: Pointer = nil);
@@ -168,10 +167,8 @@ begin
   {$IFDEF DARWIN}
   FDirectGpu:=not Software;
   {$ENDIF}
-  {$IFNDEF DARWIN}
   if Software and ((Codec<>vcH264) or DirectGpu) then
     raise EVideoEncoder.Create('x264 requires H.264 memory input');
-  {$ENDIF}
   FSoftware:=Software;FCodec:=Codec;
   FPath := LibraryPath;
   if FPath = '' then
@@ -195,8 +192,7 @@ begin
   if FCodec=vcHevc then Result:='FFmpeg H.265 automatic hardware (Main 8-bit)';
   {$IFDEF DARWIN}
   if FSoftware then begin
-    if FCodec=vcHevc then Result:='FFmpeg libx265 software'
-    else Result:='FFmpeg libx264 software';
+    Result:='FFmpeg libx264 software';
     Result:=Result+' (ultrafast, zerolatency)';
   end;
   {$ENDIF}
@@ -325,23 +321,6 @@ begin
   {$ENDIF}
   if FLogger<>nil then FLogger.Log(llInfo,'Video encoder active: '+EncoderName);
 end;
-
-{$IFDEF DARWIN}
-procedure TFFmpegH264Encoder.RecoverSoftware(const Detail: string);
-begin
-  { Owner thread only. Do not drain the failed backend into the current stream.
-    The shared recovery state orders configuration + headers + IDR before
-    packets from the replacement encoder. Software errors remain fatal. }
-  if FSoftware then raise EVideoEncoder.Create(Detail);
-  if FLogger<>nil then
-    try FLogger.Log(llWarning,
-      'Video encoder hardware failed; reopening same codec in software: '+Detail);except end;
-  if FHandle<>nil then begin FClose(FHandle);FHandle:=nil;end;
-  FSoftware:=True;FDirectGpu:=False;
-  EnterCriticalSection(FLock);
-  try FRateRejected:=True; finally LeaveCriticalSection(FLock);end;
-end;
-{$ENDIF}
 
 procedure TFFmpegH264Encoder.Configure(const Configuration: TVideoEncoderConfiguration);
 begin
@@ -551,9 +530,6 @@ begin
   ReceivePackets(Sink);
   LogPerformance(False);
   except
-    {$IFDEF DARWIN}
-    on E: EMacEncoderBackend do RecoverSoftware(E.Message);
-    {$ENDIF}
     on E: Exception do begin
       if FDirectGpu and (FLogger<>nil) then
         try FLogger.Log(llWarning,'FFmpeg direct GPU input failed; compatibility fallback required: '+E.Message);except end;
@@ -634,7 +610,7 @@ begin
   end;
   {$IFDEF DARWIN}
   LogPerformance(False);
-  except on E:EMacEncoderBackend do RecoverSoftware(E.Message);end;
+  except on E:EMacEncoderBackend do raise;end;
   {$ENDIF}
   Result := False;
 end;
@@ -671,7 +647,7 @@ begin
   try
     if (FHandle <> nil) and not NeedsReconfiguration then ReceivePackets(Sink, True);
     LogPerformance(False);
-  except on E:EMacEncoderBackend do RecoverSoftware(E.Message);end;
+  except on E:EMacEncoderBackend do raise;end;
 end;
 {$ENDIF}
 

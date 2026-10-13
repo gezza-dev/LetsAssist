@@ -25,13 +25,19 @@ type
     FQualityDragging, FQualityMoved: Boolean;
     FQualityDragOffset: TPoint;
     FQualityPositionX, FQualityPositionY: Double;
+    FInitialPlacementPending,FInitialPlacementArmed,FInitialPlacementQueued:Boolean;
+    FInitialPlacementBounds:TRect;
     procedure DisplayBounds(out X,Y,W,H:Integer);
     procedure PositionQualityMonitor;
+    procedure QueueInitialPlacement;
+    procedure CompleteDeferredPlacement(Data:PtrInt);
   public
     constructor Create(Form:TForm;Video:TWinControl;Panel:TPanel;Names,Values:TLabel;
       Item:TMenuItem;Overlay,CollapseTab:TControl;ReleaseInput:TReleaseQualityInput;
       const SettingsDirectory:string='');
     destructor Destroy;override;
+    procedure BeginInitialPlacement;
+    procedure CompleteInitialPlacement;
     procedure Layout(VideoWidth,VideoHeight:Integer;OverlayVisible,Closing:Boolean;NativeBounds:Types.PRect=nil;VideoTopInset:Integer=0);
     procedure SetRemoteDesktopLayout(const Value:TDesktopLayout);
     procedure EndQualityDrag;
@@ -71,7 +77,53 @@ begin
   finally Saved.Free;end;
 end;
 destructor TSessionQualityMonitor.Destroy;
-begin EndQualityDrag;inherited Destroy;end;
+begin Application.RemoveAsyncCalls(Self);EndQualityDrag;inherited Destroy;end;
+procedure TSessionQualityMonitor.BeginInitialPlacement;
+begin
+  Application.RemoveAsyncCalls(Self);
+  FInitialPlacementQueued:=False;
+  FInitialPlacementPending:=True;
+  FInitialPlacementArmed:=False;
+  EndQualityDrag;
+  QualityMonitorPanel.Visible:=False;
+end;
+procedure TSessionQualityMonitor.CompleteInitialPlacement;
+begin
+  if not FInitialPlacementPending then Exit;
+  FInitialPlacementArmed:=True;
+  PositionQualityMonitor;
+end;
+procedure TSessionQualityMonitor.QueueInitialPlacement;
+begin
+  if not FInitialPlacementPending or not FInitialPlacementArmed or
+    FInitialPlacementQueued or not FForm.Visible or FClosingSession or
+    (FVideoWidth<=0) or (FVideoHeight<=0) then Exit;
+  FInitialPlacementBounds:=QualityMonitorPanel.BoundsRect;
+  FInitialPlacementQueued:=True;
+  Application.QueueAsyncCall(@CompleteDeferredPlacement,0);
+end;
+procedure TSessionQualityMonitor.CompleteDeferredPlacement(Data:PtrInt);
+var PreviousBounds:TRect;X,Y,W,H:Integer;
+begin
+  if not FInitialPlacementPending or not FInitialPlacementArmed then begin
+    FInitialPlacementQueued:=False;Exit;
+  end;
+  PreviousBounds:=FInitialPlacementBounds;
+  { Recalculate after Show/resize/native work-area updates have been delivered.
+    Keep the queue flag set while laying out so this pass cannot queue itself. }
+  PositionQualityMonitor;
+  FInitialPlacementQueued:=False;
+  if not FForm.Visible or FClosingSession or (FVideoWidth<=0) or
+    (FVideoHeight<=0) then Exit;
+  DisplayBounds(X,Y,W,H);
+  if (W<=0) or (H<=0) then Exit;
+  if not EqualRect(PreviousBounds,QualityMonitorPanel.BoundsRect) then begin
+    QueueInitialPlacement;Exit;
+  end;
+  FInitialPlacementPending:=False;
+  FInitialPlacementArmed:=False;
+  PositionQualityMonitor;
+end;
 procedure TSessionQualityMonitor.Layout(VideoWidth,VideoHeight:Integer;OverlayVisible,Closing:Boolean;NativeBounds:Types.PRect;VideoTopInset:Integer);
 begin
   FVideoTopInset:=Max(0,VideoTopInset);
@@ -221,7 +273,8 @@ begin
   QualityMonitorNames.SetBounds(Padding,Padding,LabelWidth,TextHeight);
   QualityMonitorValues.SetBounds(LabelWidth+2*Padding,Padding,
     Max(0,QualityMonitorPanel.Width-LabelWidth-3*Padding),TextHeight);
-  QualityMonitorPanel.Visible := QualityMonitorItem.Checked and not FClosingSession and (FVideoWidth > 0);
+  QualityMonitorPanel.Visible := QualityMonitorItem.Checked and not FClosingSession and
+    not FInitialPlacementPending and (FVideoWidth > 0);
   if not QualityMonitorPanel.Visible then EndQualityDrag;
   {$IFDEF WINDOWS}
   { A layered child is composed by Windows over both GDI and D3D video.
@@ -242,6 +295,7 @@ begin
   if QualityMonitorPanel.Visible then QualityMonitorPanel.BringToFront;
   if Assigned(FOverlay) and FOverlayVisible then FOverlay.BringToFront;
   if Assigned(FCollapseTab) then FCollapseTab.BringToFront;
+  QueueInitialPlacement;
 end;
 
 procedure TSessionQualityMonitor.EndQualityDrag;

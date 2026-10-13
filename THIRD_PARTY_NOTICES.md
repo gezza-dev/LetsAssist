@@ -86,14 +86,13 @@ at runtime from the user's driver installation and are not redistributed.
 
 ## macOS software encoder fallback
 
-The macOS FFmpeg 7.1.1 runtime includes libx264 and libx265 as private static
-dependencies, in addition to VideoToolbox and the H.264/HEVC CPU decoders.
+The macOS FFmpeg 7.1.1 runtime includes libx264 as a private static dependency,
+in addition to VideoToolbox and the H.264/HEVC CPU decoders. x265 is not built
+or linked; HEVC software decoding uses FFmpeg's native decoder.
 
 - FFmpeg: https://github.com/FFmpeg/FFmpeg/tree/n7.1.1, GPL version 2 or later
-  with --enable-gpl --enable-libx264 --enable-libx265 (formerly LGPL-only).
+  with --enable-gpl --enable-libx264 (formerly LGPL-only).
 - x264: https://code.videolan.org/videolan/x264/-/tree/0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee,
-  GPL version 2 or later; upstream COPYING.
-- x265 4.1: https://github.com/videolan/x265/tree/1d117bed4747758b51bd2c124d738527e30392cb,
   GPL version 2 or later; upstream COPYING.
 
 The local test package includes license texts and pinned sources alongside the
