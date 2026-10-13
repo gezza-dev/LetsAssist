@@ -118,6 +118,8 @@ object RemoteSessionForm: TRemoteSessionForm
       end
     end
     object ToolbarPanel: TPanel
+      OnMouseMove = LocalToolbarMouseMove
+      OnMouseDown = LocalToolbarMouseDown
       Left = 103
       Top = 0
       Width = 754
@@ -127,6 +129,8 @@ object RemoteSessionForm: TRemoteSessionForm
       ParentColor = False
       Anchors = [akTop]
       object ControlToolbar: TToolBar
+        OnMouseMove = LocalToolbarMouseMove
+        OnMouseDown = LocalToolbarMouseDown
         Align = alClient
         ButtonHeight = 42
         ButtonWidth = 150
@@ -142,26 +146,36 @@ object RemoteSessionForm: TRemoteSessionForm
         Images = ToolbarImages
         ImagesWidth = 24
         object ButtonFullScreen: TToolButton
+          OnMouseMove = LocalToolbarMouseMove
+          OnMouseDown = LocalToolbarMouseDown
           Caption = 'Full screen'
           ImageIndex = 0
           OnClick = ButtonFullScreenClick
         end
         object ButtonFiles: TToolButton
+          OnMouseMove = LocalToolbarMouseMove
+          OnMouseDown = LocalToolbarMouseDown
           Caption = 'File transfer'
           ImageIndex = 1
           Enabled = False
         end
         object ButtonActions: TToolButton
+          OnMouseMove = LocalToolbarMouseMove
+          OnMouseDown = LocalToolbarMouseDown
           Caption = 'Control actions ▾'
           ImageIndex = 2
           DropdownMenu = ActionsMenu
         end
         object ButtonDisplay: TToolButton
+          OnMouseMove = LocalToolbarMouseMove
+          OnMouseDown = LocalToolbarMouseDown
           Caption = 'Display settings ▾'
           ImageIndex = 4
           DropdownMenu = DisplayMenu
         end
         object ButtonClose: TToolButton
+          OnMouseMove = LocalToolbarMouseMove
+          OnMouseDown = LocalToolbarMouseDown
           Caption = 'Disconnect'
           ImageIndex = 3
           OnClick = ButtonCloseClick
@@ -169,6 +183,8 @@ object RemoteSessionForm: TRemoteSessionForm
       end
     end
     object CollapseTabPanel: TPanel
+      OnMouseMove = LocalToolbarMouseMove
+      OnMouseDown = LocalToolbarMouseDown
       Left = 454
       Top = 44
       Width = 52
@@ -177,6 +193,8 @@ object RemoteSessionForm: TRemoteSessionForm
       Color = clWhite
       ParentColor = False
       object CollapseButton: TSpeedButton
+        OnMouseMove = LocalToolbarMouseMove
+        OnMouseDown = LocalToolbarMouseDown
         Align = alClient
         Width = 52
         Height = 18

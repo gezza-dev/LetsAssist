@@ -214,7 +214,7 @@ begin
   finally Overlay.Free;end;
 end;
 procedure CheckRemoteCursor(Viewer:TMacRemoteVideoForm;Probe:TProbe);
-var State:TRemoteCursorState;R:TRect;Expanded,TabVisible:Boolean;Scale,Before:Integer;
+var State:TRemoteCursorState;R:TRect;Expanded,TabVisible:Boolean;Scale,Before,BeforeWarps:Integer;
   CursorViewer:TCursorViewer;Expected:TPoint;Shape:TRemoteCursorShape;
   MonitorVisible,MonitorChecked:Boolean;I:Integer;NativeMove:NSCursor;
   Artwork:TRemoteCursorState;NativeArtwork:NSCursor;ArtworkHandle:PtrUInt;ArtworkPixels:NSBitmapImageRep;
@@ -381,6 +381,34 @@ begin
   end;
   Viewer.AutoAdjustLayout(lapAutoAdjustForDPI,192,96,Viewer.Width,Viewer.Width div 2);
   Viewer.ToolbarPanel.Visible:=Expanded;Viewer.FormResize(nil);
+  { Replicated motion may traverse the toolbar; real local toolbar input
+    still takes precedence. Keep the pointer synthetic on this GUI bench. }
+  Viewer.ClientWidth:=960;Viewer.ClientHeight:=570;Application.ProcessMessages;
+  if not Viewer.ToolbarPanel.Visible then Viewer.CollapseButtonClick(nil);
+  R:=Viewer.ImageRemoteVideo.DestRect;
+  Viewer.SetControlState(True);
+  CursorViewer.PointerPosition:=Viewer.PanelVideo.ClientToScreen(Point(R.Left+R.Width div 2,R.Top+R.Height div 2));
+  Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+R.Width div 2,R.Top+R.Height div 2);
+  Sleep(350);BeforeWarps:=CursorViewer.Warps;Before:=Length(Probe.Events);
+  State.NormalizedX:=Round(Int64(Viewer.ToolbarPanel.Left+Viewer.ToolbarPanel.Width div 2-R.Left)*65535/(R.Width-1));
+  State.NormalizedY:=Round(Int64(Viewer.ToolbarPanel.Top+5-R.Top)*65535/(R.Height-1));
+  Viewer.SetRemoteCursorState(State);
+  Check(CursorViewer.Warps=BeforeWarps+1,'Assisted movement stopped at expanded toolbar');
+  Inc(State.NormalizedX,500);Viewer.SetRemoteCursorState(State);
+  Check(CursorViewer.Warps=BeforeWarps+2,'Assisted movement could not cross toolbar');
+  Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],Viewer.ToolbarPanel.Left+10,Viewer.ToolbarPanel.Top+5);
+  Check(Length(Probe.Events)=Before,'Replicated toolbar motion echoed input');
+  Viewer.LocalToolbarMouseDown(Viewer.ControlToolbar,mbLeft,[],10,5);
+  Inc(State.NormalizedX,500);Viewer.SetRemoteCursorState(State);
+  Check(CursorViewer.Warps=BeforeWarps+2,'Assisted movement stole local toolbar input');
+  CursorViewer.PointerPosition:=Viewer.PanelVideo.ClientToScreen(Point(R.Left+R.Width div 2,R.Top+R.Height div 2));
+  Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],R.Left+R.Width div 2,R.Top+R.Height div 2);
+  Check(Length(Probe.Events)>Before,'Local pointer movement did not resume after replication');
+  Sleep(350);Viewer.CollapseButtonClick(nil);
+  State.NormalizedX:=Round(Int64(Viewer.CollapseTabPanel.Left+Viewer.CollapseTabPanel.Width div 2-R.Left)*65535/(R.Width-1));
+  State.NormalizedY:=Round(Int64(Viewer.CollapseTabPanel.Top+3-R.Top)*65535/(R.Height-1));
+  Viewer.SetRemoteCursorState(State);
+  Check(CursorViewer.Warps=BeforeWarps+3,'Assisted movement stopped at collapsed toolbar');
   Viewer.SetControlState(False);
   Viewer.ImageRemoteVideoMouseMove(Viewer.ImageRemoteVideo,[],-5,-5);
   Check(Viewer.RemoteCursorOverlayVisible,'Observation without control must retain the remote cursor');

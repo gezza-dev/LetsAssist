@@ -11,10 +11,12 @@ uses
   Forms,
   Graphics,
   LCLType,
+  ComCtrls, LMessages,
   LetsAssistCursorProtocol, GuiRemoteCursor, WindowsRemoteCursorOverlay,
   LetsAssistStrings,
   LetsAssistSettingsStore, LetsAssistLogPaths,
   LetsAssistRemoteInputCoordinates,
+  LetsAssistViewerCursorSync,
   LetsAssistDisplayModes,
   LetsAssistWindowGeometry,
   Math,
@@ -23,6 +25,33 @@ uses
   SysUtils,
   Windows;
 
+type
+  TCursorViewer=class(TRemoteSessionForm)
+    public
+    NativePointer:Boolean;
+    PointerPosition:TPoint;
+    Warps:Integer;
+    protected
+      function LocalPointerPosition:TPoint;override;
+      function SetLocalPointerPosition(const P:TPoint):Boolean;override;
+  end;
+  TPointerProbe=class
+    Moves,Hovers:Integer;
+    procedure Move(Sender:TObject;Shift:TShiftState;X,Y:Integer);
+    procedure Enter(Sender:TObject);
+  end;
+function TCursorViewer.LocalPointerPosition:TPoint;
+begin if NativePointer then Result:=inherited LocalPointerPosition else Result:=PointerPosition;end;
+function TCursorViewer.SetLocalPointerPosition(const P:TPoint):Boolean;
+begin
+  if NativePointer then Result:=inherited SetLocalPointerPosition(P) else begin PointerPosition:=P;Result:=True;end;
+  if Result then Inc(Warps);
+end;
+procedure TPointerProbe.Move(Sender:TObject;Shift:TShiftState;X,Y:Integer);
+begin Inc(Moves);end;
+procedure TPointerProbe.Enter(Sender:TObject);
+begin Inc(Hovers);end;
+
 function GetLayeredWindowAttributes(Wnd:HWND; Key:Pointer; Alpha:Pointer; Flags:Pointer):BOOL;stdcall;
   external 'user32.dll';
 
@@ -30,6 +59,111 @@ procedure Check(ACondition: Boolean; const AMessage: string);
 begin
   if not ACondition then
     raise Exception.Create(AMessage);
+end;
+
+procedure CheckCursorSynchronization;
+var Viewer:TCursorViewer;Picture:Graphics.TBitmap;Probe:TPointerProbe;
+  State,Previous:TRemoteCursorState;P,Expected,SavedPointer:TPoint;L,T,W,H,Before,Mode:Integer;
+  BeforeHover:Integer;
+  procedure RemoteMoveTo(const Target:TPoint);
+  begin
+    State.NormalizedX:=Round(Int64(Target.X-L)*65535/(W-1));
+    State.NormalizedY:=Round(Int64(Target.Y-T)*65535/(H-1));
+    Viewer.SetRemoteCursorState(State);
+  end;
+begin
+  Previous:=Default(TRemoteCursorState);State:=Previous;
+  State.Visible:=True;State.NormalizedX:=2000;
+  Check(not ShouldFollowRemoteCursor(State,Previous,False,0,1000,0,0),'First report must not move local cursor');
+  Check(not ShouldFollowRemoteCursor(State,Previous,True,1000,1200,0,0),'Local echo grace missing');
+  Check(not ShouldFollowRemoteCursor(State,Previous,True,1000,999,0,0),'Clock rollback bypassed echo grace');
+  Check(not ShouldFollowRemoteCursor(State,Previous,True,1000,1400,2001,0),'Local position tolerance missing');
+  Check(ShouldFollowRemoteCursor(State,Previous,True,1000,1400,1000,0),'Independent remote movement filtered out');
+  GetCursorPos(SavedPointer);
+  Viewer:=TCursorViewer.Create(nil);Picture:=Graphics.TBitmap.Create;Probe:=TPointerProbe.Create;
+  try
+    Picture.SetSize(1280,720);Viewer.SetVideoPicture(Picture,'Cursor synchronization',True);
+    Viewer.ShowRemoteWindow;Viewer.BringToFront;Application.ProcessMessages;
+    Viewer.OnRemoteMouseMove:=@Probe.Move;
+    Viewer.ButtonActions.OnMouseEnter:=@Probe.Enter;
+    for Mode:=0 to 1 do begin
+      if Mode=1 then begin Viewer.ButtonFullScreen.Click;Application.ProcessMessages;end;
+      if not Viewer.ToolbarPanel.Visible then Viewer.CollapseButton.Click;
+      Viewer.SetControlState(False,False,True);Viewer.ActivateLocalCursorPresentation;
+      CalculatePreviewDisplayRect(Viewer.PanelVideo.Width,Viewer.PanelVideo.Height,
+        Viewer.VideoWidth,Viewer.VideoHeight,L,T,W,H);
+      Viewer.PointerPosition:=Viewer.PanelVideo.ClientToScreen(Types.Point(L+W div 3,T+H div 2));
+      State:=Default(TRemoteCursorState);State.Visible:=True;State.Shape:=rcsHand;
+      State.Width:=32;State.Height:=32;State.NormalizedX:=1000;State.NormalizedY:=1000;
+      Viewer.SetRemoteCursorState(State);Before:=Viewer.Warps;
+      Probe.Moves:=0;
+      P:=Types.Point(L+W div 2,T+H div 2);RemoteMoveTo(P);
+      Expected:=Viewer.PanelVideo.ClientToScreen(Types.Point(
+        L+Round(Int64(State.NormalizedX)*(W-1)/65535),T+Round(Int64(State.NormalizedY)*(H-1)/65535)));
+      Check((Viewer.Warps=Before+1) and (Viewer.PointerPosition=Expected),'Windows did not follow assisted motion');
+      Viewer.SetRemoteCursorState(State);Check(Viewer.Warps=Before+1,'Duplicate cursor position warped');
+      Viewer.PointerPosition:=Viewer.PanelVideo.ClientToScreen(Types.Point(-5,-5));
+      Inc(State.NormalizedX);Viewer.SetRemoteCursorState(State);
+      Check(Viewer.Warps=Before+1,'Remote update stole pointer outside viewer');
+      Viewer.PointerPosition:=Expected;
+      SendMessage(Viewer.PanelVideo.Handle,WM_MOUSEMOVE,0,MAKELPARAM(P.X,P.Y));
+      Check(Probe.Moves=0,'Replicated movement echoed to assisted peer');
+      P:=Types.Point(Viewer.ToolbarPanel.Left+Viewer.ToolbarPanel.Width div 2,Max(T,Viewer.ToolbarPanel.Top)+5);
+      BeforeHover:=Probe.Hovers;
+      RemoteMoveTo(P);
+      Check(Viewer.Warps=Before+2,'Remote cursor stopped at expanded toolbar');
+      SendMessage(Viewer.ControlToolbar.Handle,WM_MOUSEMOVE,0,MAKELPARAM(10,5));
+      Check(Probe.Hovers=BeforeHover,'Remote cursor activated toolbar hover');
+      Check(Probe.Moves=0,'Remote toolbar movement echoed');
+      Inc(P.X,20);RemoteMoveTo(P);Check(Viewer.Warps=Before+3,'Remote cursor could not traverse toolbar');
+      { A local click at the replicated position still belongs to the toolbar. }
+      Viewer.LocalToolbarMouseDown(Viewer.ControlToolbar,mbLeft,[],10,5);
+      Inc(P.X,20);RemoteMoveTo(P);Check(Viewer.Warps=Before+3,'Remote cursor stole local toolbar input');
+      Viewer.PointerPosition:=Viewer.PanelVideo.ClientToScreen(Types.Point(L+W div 3,T+H div 2));
+      Viewer.ImageRemoteVideoMouseMove(Viewer.PanelVideo,[],L+W div 3,T+H div 2);
+      Check(Probe.Moves=1,'Local video movement did not resume immediately');
+      P:=Types.Point(L+W div 2,T+H div 2);RemoteMoveTo(P);
+      Check(Viewer.Warps=Before+3,'Recent local input echoed back as a warp');
+      Sleep(310);Inc(P.X,30);RemoteMoveTo(P);Check(Viewer.Warps=Before+4,'Remote movement did not resume after local input');
+      Viewer.CollapseButton.Click;Application.ProcessMessages;
+      P:=Types.Point(Viewer.CollapseTabPanel.Left+Viewer.CollapseTabPanel.Width div 2,Max(T,Viewer.CollapseTabPanel.Top)+3);
+      RemoteMoveTo(P);Check(Viewer.Warps=Before+5,'Remote cursor stopped at collapsed toolbar tab');
+      Viewer.SetControlState(True,False,False);Inc(P.X,2);RemoteMoveTo(P);
+      Check(Viewer.Warps=Before+5,'View-only state warped local cursor');
+      Probe.Moves:=0;
+    end;
+    Viewer.BeginSessionClose;Before:=Viewer.Warps;Inc(State.NormalizedX);Viewer.SetRemoteCursorState(State);
+    Check(Viewer.Warps=Before,'Closing viewer accepted remote cursor movement');
+    { Exercise actual SetCursorPos and queued Win32 messages, with no network
+      peer and no injected click. Restore the user's pointer in finally. }
+    Viewer.ShowRemoteWindow;Viewer.NativePointer:=True;
+    if not Viewer.ToolbarPanel.Visible then Viewer.CollapseButton.Click;
+    Viewer.SetControlState(False,False,True);Viewer.ActivateLocalCursorPresentation;
+    CalculatePreviewDisplayRect(Viewer.PanelVideo.Width,Viewer.PanelVideo.Height,
+      Viewer.VideoWidth,Viewer.VideoHeight,L,T,W,H);
+    P:=Types.Point(L+W div 3,T+H div 2);Expected:=Viewer.PanelVideo.ClientToScreen(P);
+    Windows.SetCursorPos(Expected.X,Expected.Y);Sleep(30);Application.ProcessMessages;Sleep(350);
+    Probe.Moves:=0;Before:=Viewer.Warps;
+    P:=Viewer.PanelVideo.ScreenToClient(Viewer.ButtonActions.ClientToScreen(Types.Point(Viewer.ButtonActions.Width div 2,5)));
+    P.Y:=Max(T,P.Y)+5;
+    Viewer.ButtonActions.Perform(CM_MOUSELEAVE,0,0);
+    Probe.Hovers:=0;
+    RemoteMoveTo(P);Sleep(30);Application.ProcessMessages;
+    GetCursorPos(Expected);
+    Check((Viewer.Warps=Before+1) and (Expected=Viewer.PanelVideo.ClientToScreen(P)),
+      'Actual native cursor did not traverse toolbar');
+    Check(Probe.Moves=0,'Actual native cursor warp echoed remote input');
+    Check(Probe.Hovers=0,
+      'Actual remote warp activated native toolbar hover');
+    Inc(P.X,20);RemoteMoveTo(P);Sleep(30);Application.ProcessMessages;
+    Check((Viewer.Warps=Before+2) and (Probe.Moves=0),'Actual native toolbar motion stalled or echoed');
+    Inc(P.X,3);Expected:=Viewer.PanelVideo.ClientToScreen(P);
+    Windows.SetCursorPos(Expected.X,Expected.Y);Sleep(30);Application.ProcessMessages;
+    Check(Probe.Hovers>0,'Actual local toolbar hover did not resume');
+    Inc(P.X,10);RemoteMoveTo(P);
+    Check(Viewer.Warps=Before+2,'Actual remote update stole local toolbar input');
+    WriteLn('PASS viewer cursor sync: Windows native and synthetic motion; toolbar/tab crossing, no hover/echo, local takeover, window/fullscreen, view-only/close guards');
+  finally Viewer.Free;Windows.SetCursorPos(SavedPointer.X,SavedPointer.Y);Picture.Free;Probe.Free;end;
 end;
 
 procedure CheckQualityMonitor;
@@ -622,6 +756,7 @@ begin
   CheckWindowAspect;
   CheckQualityMonitor;
   CheckReceivedCursorImages;
+  CheckCursorSynchronization;
   WriteLn('LetsAssist dedicated remote session window tests: OK');
 end;
 

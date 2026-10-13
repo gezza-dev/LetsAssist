@@ -2,12 +2,7 @@
 interface
 uses MacGpuVideoPresenter, LetsAssistVideoReceiverControl, GuiSessionQualityMonitor, LetsAssistDisplayModes, Types,LetsAssistStrings,Classes, SysUtils, LCLType, Forms, Controls, ExtCtrls, StdCtrls, Graphics, ComCtrls, Buttons, Menus, ImgList,
   LetsAssistVideoDecoderIntf, MacRemoteInput, LetsAssistRemoteInputIntf,
-  LetsAssistCursorProtocol, GuiRemoteCursor, MacRemoteCursorPresentation, MacToolbarTracking, MacGraphicControlHint, CocoaCursor;
-const
-  { ponytail: packets do not identify input origin; 300 ms filters recent echoes.
-    Add protocol origin/sequence tracking if high-latency echoes cause warps. }
-  REMOTE_CURSOR_ECHO_GRACE_MS=300;
-  REMOTE_CURSOR_POSITION_TOLERANCE=64;
+  LetsAssistCursorProtocol, LetsAssistViewerCursorSync, GuiRemoteCursor, MacRemoteCursorPresentation, MacToolbarTracking, MacGraphicControlHint, CocoaCursor;
 type
   TRemoteSessionForm = class(TForm)
     ViewerStatusPanel: TPanel;
@@ -63,6 +58,8 @@ type
     procedure FormUTF8KeyPress(Sender: TObject; var UTF8Key: TUTF8Char);
     procedure ButtonCloseClick(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
+    procedure LocalToolbarMouseMove(Sender:TObject;Shift:TShiftState;X,Y:Integer);
+    procedure LocalToolbarMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
   private
 
     FGpuPresenter:TMacGpuVideoPresenter;
@@ -80,6 +77,8 @@ type
     FLocalCursorPresentationActive:Boolean;
     FLocalPointerX,FLocalPointerY:Word;
     FLocalCursorTick:QWord;
+    FReplicatedPointer:Boolean;
+    FReplicatedPointerPosition:TPoint;
     FRemoteCursorState:TRemoteCursorState;
     FCursorOverlay:TMacRemoteCursorOverlay;
     FToolbarTracking:TMacToolbarTracking;
@@ -93,7 +92,8 @@ type
     procedure ReleaseRemoteInput;
     procedure UpdateStatus;
     procedure ApplyPointerCursor(X,Y:Integer);
-    function PointerOverVideo(const P:TPoint):Boolean;
+    function PointerOverVideo(const P:TPoint;IncludeToolbar:Boolean=False):Boolean;
+    function LocalToolbarInputAllowed:Boolean;
     function MovePointer(X,Y: Integer): Boolean;
   protected
     function LocalPointerPosition:TPoint;virtual;
@@ -370,6 +370,7 @@ begin
 end;
 procedure TRemoteSessionForm.ClearVideo;
 begin
+  FReplicatedPointer:=False;
   if Assigned(FQualityMonitor) then FQualityMonitor.BeginInitialPlacement;
   SetRemoteDesktopLayout(Default(TDesktopLayout));
 
@@ -387,7 +388,7 @@ procedure TRemoteSessionForm.FormCreate(Sender: TObject);
 begin
   FInput:=TMacRemoteInput.Create;
   FCursorOverlay:=TMacRemoteCursorOverlay.Create;
-  FToolbarTracking:=TMacToolbarTracking.Create;
+  FToolbarTracking:=TMacToolbarTracking.Create(@LocalToolbarInputAllowed);
   SetRemoteToolbarExpanded(ToolbarPanel,CollapseButton,False);
   FormResize(Self);
 end;
@@ -432,6 +433,7 @@ begin
 end;
 procedure TRemoteSessionForm.ReleaseRemoteInput;
 begin
+  FReplicatedPointer:=False;
   FAutoCapturePending:=False;
   if Assigned(FInput) then FInput.Release;
   ImageRemoteVideoMouseLeave(Self);
@@ -450,21 +452,17 @@ begin
   { A real move on the assisted computer must remain visible after the local
     pointer stops. Ignore shape-only updates and recent echoes of our input. }
   if FGranted and FLocalCursorPresentationActive and
-     PointerOverVideo(PanelVideo.ScreenToClient(LocalPointerPosition)) and
-     FRemoteCursorAvailable and State.Visible and ((FLocalCursorTick=0) or
-     (GetTickCount64>=FLocalCursorTick+REMOTE_CURSOR_ECHO_GRACE_MS)) and
-    ((State.NormalizedX<>FRemoteCursorState.NormalizedX) or
-     (State.NormalizedY<>FRemoteCursorState.NormalizedY)) and
-    ((FLocalCursorTick=0) or
-     (Abs(Integer(State.NormalizedX)-FLocalPointerX)>REMOTE_CURSOR_POSITION_TOLERANCE) or
-     (Abs(Integer(State.NormalizedY)-FLocalPointerY)>REMOTE_CURSOR_POSITION_TOLERANCE)) then begin
+     PointerOverVideo(PanelVideo.ScreenToClient(LocalPointerPosition),not LocalToolbarInputAllowed) and
+     ShouldFollowRemoteCursor(State,FRemoteCursorState,FRemoteCursorAvailable,
+       FLocalCursorTick,GetTickCount64,FLocalPointerX,FLocalPointerY) then begin
     R:=ImageRemoteVideo.DestRect;
     P:=Point(R.Left+Round(Int64(State.NormalizedX)*(R.Width-1)/65535),
       R.Top+Round(Int64(State.NormalizedY)*(R.Height-1)/65535));
     { Cocoa's LCL SetCursorPos uses CGWarpMouseCursorPosition: no input event
       is generated, so the position is not echoed back to the assisted peer. }
-    if PointerOverVideo(P) and SetLocalPointerPosition(PanelVideo.ClientToScreen(P)) then begin
-      FLocalPointerX:=State.NormalizedX;FLocalPointerY:=State.NormalizedY;
+    if PointerOverVideo(P,True) then begin
+      FReplicatedPointerPosition:=PanelVideo.ClientToScreen(P);FReplicatedPointer:=True;
+      if not SetLocalPointerPosition(FReplicatedPointerPosition) then FReplicatedPointer:=False;
     end;
   end;
   FRemoteCursorState:=State;FRemoteCursorAvailable:=True;RefreshPointerCursor;
@@ -480,12 +478,18 @@ function TRemoteSessionForm.LocalPointerPosition:TPoint;
 begin Result:=Mouse.CursorPos;end;
 function TRemoteSessionForm.SetLocalPointerPosition(const P:TPoint):Boolean;
 begin Result:=LCLIntf.SetCursorPos(P.X,P.Y);end;
-function TRemoteSessionForm.PointerOverVideo(const P:TPoint):Boolean;
+function TRemoteSessionForm.LocalToolbarInputAllowed:Boolean;
+begin Result:=not (FReplicatedPointer and (LocalPointerPosition=FReplicatedPointerPosition));end;
+procedure TRemoteSessionForm.LocalToolbarMouseMove(Sender:TObject;Shift:TShiftState;X,Y:Integer);
+begin if LocalToolbarInputAllowed then FReplicatedPointer:=False;end;
+procedure TRemoteSessionForm.LocalToolbarMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
+begin FReplicatedPointer:=False;end;
+function TRemoteSessionForm.PointerOverVideo(const P:TPoint;IncludeToolbar:Boolean):Boolean;
 begin
   Result:=Visible and Active and PtInRect(ImageRemoteVideo.DestRect,P) and
-    not ((ToolbarPanel.Visible and PtInRect(ToolbarPanel.BoundsRect,P)) or
-      (CollapseTabPanel.Visible and PtInRect(CollapseTabPanel.BoundsRect,P)) or
-      (QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P)));
+    not (QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P)) and
+    (IncludeToolbar or not ((ToolbarPanel.Visible and PtInRect(ToolbarPanel.BoundsRect,P)) or
+      (CollapseTabPanel.Visible and PtInRect(CollapseTabPanel.BoundsRect,P))));
 end;
 procedure TRemoteSessionForm.ApplyPointerCursor(X,Y:Integer);
 var P:TPoint;OverVideo,OverToolbar,OverMonitor:Boolean;LocalCursor:TCursor;
@@ -497,7 +501,7 @@ begin
   OverToolbar:=(ToolbarPanel.Visible and PtInRect(ToolbarPanel.BoundsRect,P)) or
     (CollapseTabPanel.Visible and PtInRect(CollapseTabPanel.BoundsRect,P)) or
     (QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P));
-  OverVideo:=PointerOverVideo(P);
+  OverVideo:=PointerOverVideo(P,not LocalToolbarInputAllowed);
   LocalCursor:=crDefault;
   { Match the Windows viewer: cursor presentation starts on hover, independently
     of input capture. Toolbar actions release keys without reactivating the
@@ -529,6 +533,7 @@ end;
 function TRemoteSessionForm.MovePointer(X,Y: Integer): Boolean;
 var NX,NY: Word;
 begin
+  FReplicatedPointer:=False;
   { Use the image's actual integer-rounded destination rectangle, including
     Cocoa logical coordinates and letterboxing. }
   Result:=NormalizeMacImagePoint(ImageRemoteVideo.DestRect,X,Y,NX,NY);
@@ -549,6 +554,7 @@ procedure TRemoteSessionForm.ImageRemoteVideoMouseDown(Sender: TObject; Button: 
   Shift: TShiftState; X,Y: Integer);
 var NX,NY: Word;
 begin
+  FReplicatedPointer:=False;
   if not FGranted or (ssMeta in Shift) then Exit;
   if not NormalizeMacImagePoint(ImageRemoteVideo.DestRect,X,Y,NX,NY) then begin FormDeactivate(Self); Exit; end;
   if not CaptureVideoInput then Exit;
@@ -565,6 +571,8 @@ begin
 end;
 procedure TRemoteSessionForm.ImageRemoteVideoMouseMove(Sender: TObject; Shift: TShiftState; X,Y: Integer);
 begin
+  if not LocalToolbarInputAllowed then Exit;
+  FReplicatedPointer:=False;
   ApplyPointerCursor(X,Y);
   if not FInput.Captured or (GetTickCount64<FLastPointerTick+16) then Exit;
   if MovePointer(X,Y) then FLastPointerTick:=GetTickCount64;
