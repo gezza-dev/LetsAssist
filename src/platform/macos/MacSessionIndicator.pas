@@ -3,6 +3,7 @@ unit MacSessionIndicator;
 interface
 uses SysUtils, LetsAssistSessionIndicator, MacScreenCapture;
 type
+  EMacSessionIndicatorInput=class(Exception);
   TMacSessionIndicator=class(TSessionIndicator)
   private
     FNative:TMacCaptureAccess;
@@ -32,8 +33,8 @@ type
   TBorder=procedure(Handle:Pointer;Display:Cardinal;Suspended:LongInt);cdecl;
 procedure IndicatorClicked(Context:Pointer);cdecl;
 begin
-  { AppKit delivers this synchronously on the owner/UI thread. The native
-    callback is cleared before closing the panel; no queued Pascal pointer. }
+  { The native tap queues only a weak native owner + session generation.
+    AppKit invokes Pascal on the UI thread after rechecking visibility. }
   TMacSessionIndicator(Context).RequestControlToggle;
 end;
 constructor TMacSessionIndicator.Create(Native:TMacCaptureAccess);
@@ -60,7 +61,7 @@ end;
 function TMacSessionIndicator.GetVisible:Boolean;
 begin Result:=TVisible(FNative.Symbol('la_indicator_visible'))(FHandle)<>0;end;
 procedure TMacSessionIndicator.Show(ControlActive:Boolean);
-var Caption:UTF8String;Border:TBorder;
+var Caption:UTF8String;Border:TBorder;Status:LongInt;
 begin
   { Keep older helpers usable; rebuilding the native capture library enables
     the border and selected-display placement. }
@@ -70,7 +71,10 @@ begin
   if ControlActive then Caption:=StrRemoteControlActive
   else if ControlSuspended then Caption:=StrRemoteControlSuspended
   else Caption:=StrSessionActive;
-  if TShow(FNative.Symbol('la_indicator_show'))(FHandle,PChar(Caption))<>0 then
+  Status:=TShow(FNative.Symbol('la_indicator_show'))(FHandle,PChar(Caption));
+  if Status=-2 then
+    raise EMacSessionIndicatorInput.Create('Local banner input unavailable; check macOS Accessibility permission');
+  if Status<>0 then
     raise Exception.Create('Session indicator layout is invalid');
 end;
 procedure TMacSessionIndicator.SetTargetDisplay(Display:Cardinal);

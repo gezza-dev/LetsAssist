@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <math.h>
 #include "letsassist_indicator.h"
+#include "letsassist_banner_input.h"
 
 @interface LAIndicatorPanel : NSPanel
 @end
@@ -39,9 +40,7 @@ static NSColor *indicator_background(void) {
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event;return YES; }
 - (void)mouseUp:(NSEvent *)event {
-    if (self.clickEnabled && self.window.visible &&
-        NSPointInRect([self convertPoint:event.locationInWindow fromView:nil],self.bounds))
-        [self accessibilityPerformPress];
+    (void)event; /* Pointer actions are accepted only by the local input tap. */
 }
 - (BOOL)accessibilityPerformPress {
     if (!self.clickEnabled || !self.window.visible || !self.click) return NO;
@@ -64,6 +63,21 @@ static NSColor *indicator_background(void) {
     NSFrameRectWithWidth(self.bounds,3);
 }
 @end
+@class LAIndicator;
+@interface LAIndicatorMouseTap : NSObject
+@property(strong) NSCondition *condition;
+@property(strong) NSThread *thread;
+@property(weak) LAIndicator *owner;
+@property CGRect bounds;
+@property BOOL enabled,ready,finished,stopping;
+@property int pressed;
+@property uint64_t generation;
+@property CFMachPortRef port;
+@property CFRunLoopRef loop;
+- (BOOL)start;
+- (void)stop;
+- (BOOL)filter:(CGEventRef)event down:(BOOL)down;
+@end
 @interface LAIndicator : NSObject
 @property(strong) LAIndicatorPanel *panel;
 @property(strong) LAIndicatorView *view;
@@ -71,9 +85,88 @@ static NSColor *indicator_background(void) {
 @property(strong) LAIndicatorPanel *border;
 @property(strong) LABorderView *borderView;
 @property uint32_t display;
+@property(strong) LAIndicatorMouseTap *input;
+@property uint64_t clickGeneration;
+@property NSTimeInterval nextInputAttempt;
 @end
 @implementation LAIndicator
 @end
+static CGEventRef indicator_mouse_tap(CGEventTapProxy proxy,CGEventType type,
+                                     CGEventRef event,void *context) {
+    (void)proxy;
+    LAIndicatorMouseTap *input=(__bridge LAIndicatorMouseTap *)context;
+    if(type==kCGEventTapDisabledByTimeout || type==kCGEventTapDisabledByUserInput) {
+        [input.condition lock];input.pressed=0;[input.condition unlock];
+        CGEventTapEnable(input.port,true);return event;
+    }
+    if(type!=kCGEventLeftMouseDown && type!=kCGEventLeftMouseUp)return event;
+    return [input filter:event down:type==kCGEventLeftMouseDown] ? NULL : event;
+}
+@implementation LAIndicatorMouseTap
+- (instancetype)init {
+    if((self=[super init]))self.condition=[NSCondition new];return self;
+}
+- (BOOL)start {
+    self.thread=[[NSThread alloc] initWithTarget:self selector:@selector(run) object:nil];
+    self.thread.name=@"LetsAssist local banner input";
+    [self.condition lock];[self.thread start];
+    while(!self.ready)[self.condition wait];
+    BOOL available=self.port!=NULL;[self.condition unlock];return available;
+}
+- (void)run {
+    @autoreleasepool {
+        CFMachPortRef port=CGEventTapCreate(kCGSessionEventTap,kCGHeadInsertEventTap,
+          kCGEventTapOptionDefault,CGEventMaskBit(kCGEventLeftMouseDown)|
+          CGEventMaskBit(kCGEventLeftMouseUp),indicator_mouse_tap,(__bridge void *)self);
+        CFRunLoopSourceRef source=port ? CFMachPortCreateRunLoopSource(NULL,port,0) : NULL;
+        [self.condition lock];
+        self.port=source ? port : NULL;self.loop=source ? CFRunLoopGetCurrent() : NULL;
+        if(source)CFRunLoopAddSource(self.loop,source,kCFRunLoopCommonModes);
+        self.ready=YES;[self.condition broadcast];[self.condition unlock];
+        if(source) { CGEventTapEnable(port,true);CFRunLoopRun(); }
+        if(source) { CFRunLoopRemoveSource(CFRunLoopGetCurrent(),source,kCFRunLoopCommonModes);CFRelease(source); }
+        [self.condition lock];
+        self.loop=NULL;self.port=NULL;
+        if(port) { CFMachPortInvalidate(port);CFRelease(port); }
+        self.finished=YES;[self.condition broadcast];[self.condition unlock];
+    }
+}
+- (void)stop {
+    [self.condition lock];self.stopping=YES;self.enabled=NO;
+    if(self.loop) {
+        CFRunLoopRef loop=self.loop;
+        CFRunLoopPerformBlock(loop,kCFRunLoopCommonModes,^{CFRunLoopStop(loop);});
+        CFRunLoopWakeUp(loop);
+    }
+    while(self.thread && !self.finished)[self.condition wait];
+    [self.condition unlock];self.thread=nil;
+}
+- (BOOL)filter:(CGEventRef)event down:(BOOL)down {
+    if(!event)return NO;
+    CGPoint point=CGEventGetLocation(event);int toggle=0;
+    BOOL remote=CGEventGetIntegerValueField(event,kCGEventSourceUserData)==LA_REMOTE_INPUT_MARKER;
+    [self.condition lock];
+    int pressed=self.pressed;
+    BOOL consumed=la_banner_filter(&pressed,down,CGRectContainsPoint(self.bounds,point),
+      self.enabled && !self.stopping,remote,&toggle);
+    self.pressed=pressed;
+    uint64_t generation=self.generation;
+    [self.condition unlock];
+    if(toggle) {
+        __weak LAIndicator *owner=self.owner;
+        dispatch_async(dispatch_get_main_queue(),^{
+            LAIndicator *s=owner;
+            if(s && s.clickGeneration==generation)[s.view accessibilityPerformPress];
+        });
+    }
+    return consumed;
+}
+@end
+static void indicator_stop_input(LAIndicator *s) {
+    ++s.clickGeneration;
+    s.nextInputAttempt=0;
+    [s.input stop];s.input=nil;
+}
 static NSRect indicator_frame(NSRect work,NSSize size,CGFloat margin) {
     return NSMakeRect(NSMinX(work)+floor((work.size.width-size.width)/2),
                       NSMaxY(work)-margin-size.height,size.width,size.height);
@@ -138,7 +231,8 @@ void la_indicator_set_click(void *handle,LAIndicatorClick callback,void *context
     LAIndicator *s=(__bridge LAIndicator *)handle;
     s.view.click=callback;s.view.clickContext=context;
     s.view.clickEnabled=enabled && callback;
-    s.panel.ignoresMouseEvents=!s.view.clickEnabled;
+    s.panel.ignoresMouseEvents=YES;
+    if(!s.view.clickEnabled && s.input)indicator_stop_input(s);
 }
 int la_indicator_show(void *handle,const char *text) {
     if(!handle || !NSThread.isMainThread)return -1;
@@ -146,7 +240,7 @@ int la_indicator_show(void *handle,const char *text) {
         LAIndicator *s=(__bridge LAIndicator *)handle;NSScreen *screen=nil;
         for(NSScreen *candidate in NSScreen.screens)
             if([candidate.deviceDescription[@"NSScreenNumber"] unsignedIntValue]==s.display)screen=candidate;
-        if(!screen) { [s.panel orderOut:nil];[s.border orderOut:nil];return 0; }
+        if(!screen) { indicator_stop_input(s);[s.panel orderOut:nil];[s.border orderOut:nil];return 0; }
         NSString *caption=[NSString stringWithUTF8String:text];if(!caption)return -1;
         NSRect work=screen.visibleFrame;
         CGFloat maxWidth=work.size.width-2*s.view.paddingX;
@@ -166,12 +260,29 @@ int la_indicator_show(void *handle,const char *text) {
         [s.border displayIfNeeded];
         if(!s.panel.visible)[s.panel orderFrontRegardless];
         if(changed)[s.panel displayIfNeeded];
+        if(s.view.clickEnabled) {
+            if(!s.input) {
+                NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+                if(now<s.nextInputAttempt)return -2;
+                LAIndicatorMouseTap *input=[LAIndicatorMouseTap new];input.owner=s;
+                if(![input start]) { [input stop];s.nextInputAttempt=now+5;return -2; }
+                s.input=input;s.nextInputAttempt=0;
+            }
+            /* Quartz uses the primary display's top-left origin; AppKit uses
+               its bottom-left origin, including on secondary displays. */
+            [s.input.condition lock];
+            s.input.bounds=CGRectMake(NSMinX(frame),CGDisplayBounds(CGMainDisplayID()).size.height-
+              NSMaxY(frame),frame.size.width,frame.size.height);
+            s.input.enabled=YES;s.input.generation=s.clickGeneration;
+            [s.input.condition unlock];
+        }
         return 0;
     }
 }
 void la_indicator_hide(void *handle) {
     if(handle && NSThread.isMainThread) {
         LAIndicator *s=(__bridge LAIndicator *)handle;
+        indicator_stop_input(s);
         if(s.panel.visible)[s.panel orderOut:nil];
         if(s.border.visible)[s.border orderOut:nil];
     }
@@ -180,6 +291,7 @@ void la_indicator_close(void *handle) {
     if(!handle)return;
     @autoreleasepool {
         LAIndicator *s=(__bridge_transfer LAIndicator *)handle;
+        indicator_stop_input(s);
         s.view.click=NULL;s.view.clickContext=NULL;s.view.clickEnabled=NO;
         [s.panel orderOut:nil];[s.panel close];
         [s.border orderOut:nil];[s.border close];
@@ -254,16 +366,41 @@ int main(void) {
         }
         la_indicator_show(handle,"LetsAssist remote control active. Click here to immediately stop remote support");
         la_indicator_set_click(handle,test_click,&clicks,1);
-        assert(!s.panel.ignoresMouseEvents && [s.view acceptsFirstMouse:nil]);
+        assert(s.panel.ignoresMouseEvents && [s.view acceptsFirstMouse:nil]);
         assert([s.view accessibilityPerformPress] && clicks==1);
         NSEvent *event=[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp
           location:NSMakePoint(10,10) modifierFlags:0 timestamp:0
           windowNumber:s.panel.windowNumber context:nil eventNumber:1 clickCount:1 pressure:0];
-        [s.view mouseUp:event];assert(clicks==2);
+        [s.view mouseUp:event];assert(clicks==1);
+        LAIndicatorMouseTap *filter=[LAIndicatorMouseTap new];filter.owner=s;
+        filter.bounds=CGRectMake(0,0,20,20);filter.enabled=YES;filter.generation=s.clickGeneration;
+        CGEventRef down=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseDown,CGPointMake(10,10),kCGMouseButtonLeft);
+        CGEventRef up=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseUp,CGPointMake(10,10),kCGMouseButtonLeft);
+        CGEventSetIntegerValueField(down,kCGEventSourceUserData,LA_REMOTE_INPUT_MARKER);
+        CGEventSetIntegerValueField(up,kCGEventSourceUserData,LA_REMOTE_INPUT_MARKER);
+        assert(![filter filter:down down:YES] && ![filter filter:up down:NO] && clicks==1);
+        CGEventSetIntegerValueField(down,kCGEventSourceUserData,0);
+        assert([filter filter:down down:YES]);
+        assert(![filter filter:up down:NO] && filter.pressed);
+        CGEventSetIntegerValueField(up,kCGEventSourceUserData,0);
+        assert([filter filter:up down:NO]);
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        assert(clicks==2);
+        assert([filter filter:down down:YES] && [filter filter:up down:NO]);
+        la_indicator_hide(handle);
+        int inputStatus=la_indicator_show(handle,texts[0]);
+        assert(inputStatus==-2 || s.input!=nil);
+        puts(inputStatus==-2 ? "SKIP live event tap: Accessibility unavailable; synthetic routing tested" :
+          "PASS live event tap installed; physical routing requires the two-peer test");
+        /* A queued local action from before hide must not affect a new show. */
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        assert(clicks==2);CFRelease(down);CFRelease(up);
+        puts("PASS native pointer filter: remote bypass, local press/release, mixed events, stale action rejected; no input posted");
         la_indicator_set_click(handle,test_click,&clicks,0);
         assert(s.panel.ignoresMouseEvents && ![s.view accessibilityPerformPress] && clicks==2);
         la_indicator_set_click(handle,test_click,&clicks,1);la_indicator_hide(handle);
         assert(![s.view accessibilityPerformPress] && clicks==2);
+        la_indicator_set_click(handle,NULL,NULL,0);
         la_indicator_set_border(handle,CGMainDisplayID(),1);
         la_indicator_show(handle,texts[0]);assert(s.borderView.suspended && s.border.visible);
         test_border_pixels(s.borderView,YES);
@@ -280,7 +417,7 @@ int main(void) {
             assert(fabs(NSMidX(work[i])-NSMidX(f))<=0.5);
         }
         la_indicator_close(handle);
-        puts("PASS native session indicator: red/green perimeter pixels, transparent interior, show/hide, stable window ID, no focus, local click/accessibility stop, passive click-through, opacity, fullscreen spaces, portrait/negative-origin placement");
+        puts("PASS native session indicator: red/green perimeter, transparent input for remote clicks, show/hide, stable window ID, no focus, local/accessibility stop, opacity, fullscreen spaces, multi-monitor placement");
     }
     return 0;
 }

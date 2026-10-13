@@ -42,6 +42,9 @@ if ($LASTEXITCODE -ne 0) {
     throw 'Native overlay tests failed.'
 }
 
+& (Join-Path $projectRoot 'artifacts\bin\BannerClickThroughTests.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Banner click-through tests failed.' }
+
 & $cursorTestExecutable
 if ($LASTEXITCODE -ne 0) {
     throw 'Remote cursor protocol tests failed.'

@@ -1,14 +1,17 @@
-param([switch]$ReuseValidatedCodec, [switch]$ReuseValidatedApp, [string]$ArtifactLabel='')
+param([switch]$ReuseValidatedCodec, [switch]$ReuseValidatedApp, [string]$ArtifactLabel='', [string]$DependencyRoot='')
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 if(-not $ReuseValidatedCodec){& "$PSScriptRoot/build-ffmpeg-integration.ps1"}
-$codecWork=Join-Path $root 'artifacts/ffmpeg-integration-229'
+if(-not $DependencyRoot){$DependencyRoot=Join-Path $root 'artifacts'}
+$codecWork=Join-Path $DependencyRoot 'ffmpeg-integration-229'
 if($ArtifactLabel -and $ArtifactLabel -notmatch '^[A-Za-z0-9.-]+$'){throw 'Invalid artifact label'}
-$releaseName='LetsAssist-0.6.0'
-$workName='release-0.6.0'
+$version=[regex]::Match([IO.File]::ReadAllText("$root/src/common/LetsAssistVersion.pas"),"LETSASSIST_VERSION\s*=\s*'([^']+)'").Groups[1].Value
+if(-not $version){throw 'Application version not found'}
+$releaseName="LetsAssist-$version"
+$workName="release-$version"
 if($ArtifactLabel){$releaseName+='-'+$ArtifactLabel;$workName+='-'+$ArtifactLabel}
 $work=Join-Path $root "artifacts/$workName"
-& "$PSScriptRoot/build-private-vpl.ps1"
+if(-not $ReuseValidatedCodec){& "$PSScriptRoot/build-private-vpl.ps1"}
 $stage=Join-Path $work 'app-source'
 New-Item -ItemType Directory -Force "$stage/src"|Out-Null
 robocopy "$root/src" "$stage/src" /E /R:0 /W:0 /NFL /NDL /NJH /NJS /NP
@@ -33,11 +36,11 @@ foreach($entry in $codecManifest){
  if((Get-FileHash $source).Hash -ne $entry.sha256){throw 'Tested codec changed'}
  Copy-Item $source "$out/ffmpeg"
 }
-Copy-Item "$root/artifacts/ffmpeg-integration-227/ffmpeg/libvpl.dll" "$out/ffmpeg"
-Copy-Item "$root/artifacts/ffmpeg-integration-227/libvpl-source.tar.gz","$root/artifacts/ffmpeg-integration-227/Intel-VPL-LICENSE.txt" "$out/sources"
+Copy-Item "$DependencyRoot/ffmpeg-integration-227/ffmpeg/libvpl.dll" "$out/ffmpeg"
+Copy-Item "$DependencyRoot/ffmpeg-integration-227/libvpl-source.tar.gz","$DependencyRoot/ffmpeg-integration-227/Intel-VPL-LICENSE.txt" "$out/sources"
 & "$PSScriptRoot/collect-crypto-licenses.ps1" -OutputPath "$out/sources/CRYPTO-DEPENDENCIES.txt"
 Copy-Item "$root/tools/ffmpeg/Start-LetsAssist-Auto.cmd","$root/tools/ffmpeg/Start-LetsAssist-x264.cmd","$root/tools/ffmpeg/Start-LetsAssist-HEVC.cmd","$root/tools/ffmpeg/Start-LetsAssist-FFmpeg.cmd","$root/tools/ffmpeg/Start-LetsAssist-Standard.cmd","$root/tools/ffmpeg/README.txt","$root/LICENSE","$root/THIRD_PARTY_NOTICES.md" $out
-$validated=Join-Path $root 'artifacts/ffmpeg-validation/v6 shipped archive'
+$validated=Join-Path $DependencyRoot 'ffmpeg-validation/v6 shipped archive'
 foreach($name in @('ffmpeg-source.tar.gz','x264-source.tar.gz','bitrate-limit-v6.patch','FFmpeg-LICENSE.txt','x264-LICENSE.txt','BUILD-NOTES.txt')){
  Copy-Item "$validated/experiment/$name" "$out/sources"
 }
@@ -50,11 +53,17 @@ Decoder acceleration is D3D11VA through libavcodec, not Media Foundation.
 Reproduction: project scripts/build-ffmpeg-decoder-libraries.ps1 and
 configure-ffmpeg-decoder.sh, included in letsassist-source.tar.gz.
 '@
-& tar -czf "$out/sources/letsassist-source.tar.gz" -C $root src scripts tests tools languages native/netbird native/crypto/Cargo.toml native/crypto/Cargo.lock native/crypto/src native/crypto/include LICENSE THIRD_PARTY_NOTICES.md docs/ffmpeg-integration-0.3.225.md docs/ffmpeg-integration-0.3.226.md docs/ffmpeg-integration-0.3.227.md docs/ffmpeg-integration-0.3.228.md docs/ffmpeg-integration-0.3.229.md docs/recent-targets-0.3.230.md docs/settings-cleanup-0.3.236.md docs/gui-0.4.0.md docs/diagnostic-consent-0.4.1.md docs/log-settings-0.4.2.md docs/admin-restart-0.4.3.md docs/banner-layout-0.4.4.md docs/file-transfer-0.4.5.md docs/control-actions-0.4.6.md docs/release-0.4.7.md docs/release-0.4.8.md docs/release-0.4.9.md docs/release-0.4.10.md docs/release-0.5.0.md docs/release-0.5.2.md docs/release-0.5.3.md docs/release-0.5.4.md docs/release-0.5.5.md docs/release-0.6.0.md docs/lan-id-preview.md docs/quick-rendezvous-preview.md
+# Include current release source and native macOS changes, but never private
+# handoffs, ignored credentials/builds or the separate untracked static lab.
+$sourceFiles=@(& git -C $root -c core.quotepath=false ls-files --cached --others --exclude-standard -- src scripts tests tools languages native docs LICENSE THIRD_PARTY_NOTICES.md)
+if($LASTEXITCODE -ne 0){throw 'Source file enumeration failed'}
+$sourceFiles=@($sourceFiles|Where-Object {$_ -notlike 'tools/windows-static-lab/*' -and $_ -notmatch '(?i)handoff|REGISTRO_TEST_LOCALE'})
+[IO.File]::WriteAllLines("$work/source-files.txt",$sourceFiles,[Text.UTF8Encoding]::new($false))
+& tar -czf "$out/sources/letsassist-source.tar.gz" -C $root -T "$work/source-files.txt"
 if($LASTEXITCODE -ne 0){throw 'Project source archive failed'}
-Copy-Item "$root/artifacts/vendor-amf-1.4.36/LICENSE.txt" "$out/sources/AMF-LICENSE.txt"
-Copy-Item "$root/artifacts/vendor-nv-codec-12.0/README" "$out/sources/NV-CODEC-README.txt"
-& tar -czf "$out/sources/encoder-headers.tar.gz" -C "$root/artifacts/vendor-encoder-headers" include lib
+Copy-Item "$DependencyRoot/vendor-amf-1.4.36/LICENSE.txt" "$out/sources/AMF-LICENSE.txt"
+Copy-Item "$DependencyRoot/vendor-nv-codec-12.0/README" "$out/sources/NV-CODEC-README.txt"
+& tar -czf "$out/sources/encoder-headers.tar.gz" -C "$DependencyRoot/vendor-encoder-headers" include lib
 if($LASTEXITCODE -ne 0){throw 'Header source archive failed'}
 Add-Content "$out/sources/BUILD-NOTES.txt" -Value '0.3.229: also run scripts/patch-ffmpeg-multivendor.ps1 after the v6 patch; configure includes AMF/NVENC with the pinned headers supplied in encoder-headers.tar.gz. Full reproduction: scripts/build-ffmpeg-decoder-libraries.ps1, prepare-vendor-headers.ps1 and configure-ffmpeg-decoder.sh. AMF v1.4.36 (16f7d73e0b45c473e903e46981ed0b91efc4c091), nv-codec-headers n12.0.16.1 (451da99614412a7f9526ef301a5ee0c7a6f9ad76).'
 $files=@('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','Start-LetsAssist-Auto.cmd','Start-LetsAssist-x264.cmd','Start-LetsAssist-HEVC.cmd','Start-LetsAssist-FFmpeg.cmd','Start-LetsAssist-Standard.cmd','README.txt','LICENSE','THIRD_PARTY_NOTICES.md','ffmpeg/libvpl.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-62.dll','ffmpeg/avutil-60.dll','sources/libvpl-source.tar.gz','sources/ffmpeg-source.tar.gz','sources/x264-source.tar.gz','sources/bitrate-limit-v6.patch','sources/FFmpeg-LICENSE.txt','sources/x264-LICENSE.txt','sources/BUILD-NOTES.txt','sources/GPLv3.txt','sources/Intel-VPL-LICENSE.txt','sources/letsassist-source.tar.gz','sources/AMF-LICENSE.txt','sources/NV-CODEC-README.txt','sources/encoder-headers.tar.gz')
@@ -75,7 +84,7 @@ $files+='TEST-PROXY-LIVE.txt'
 Copy-Item "$root/tools/proxy/TEST-SYSTEM-PROXY-AUTH.txt" $out
 $files+='TEST-SYSTEM-PROXY-AUTH.txt'
 Copy-Item "$root/tools/rendezvous/Start-LetsAssist-Ntfy-Test.cmd" $out
-Copy-Item "$root/docs/release-0.6.0.md" "$out/RELEASE-NOTES.md"
+Copy-Item "$root/docs/release-$version.md" "$out/RELEASE-NOTES.md"
 $files+=@('sources/CRYPTO-DEPENDENCIES.txt','Start-LetsAssist-Ntfy-Test.cmd','RELEASE-NOTES.md')
 if($ArtifactLabel -like 'lan-id-*'){
  Copy-Item "$root/docs/lan-id-preview.md" "$out/LAN-ID-PREVIEW.md"

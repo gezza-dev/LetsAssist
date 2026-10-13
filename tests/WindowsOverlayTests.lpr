@@ -22,8 +22,20 @@ type
   end;
   PObservation = ^TObservation;
 
+procedure Check(ACondition: Boolean; const AMessage: string);forward;
+
 procedure TStopProbe.Stop(Sender:TObject);
 begin Inc(Count);end;
+procedure LocalBannerClick(Indicator:TWindowsSessionIndicator);
+var Bounds:TRect;Point:TPoint;Message:TMsg;
+begin
+  GetWindowRect(Indicator.Handle,Bounds);
+  Point:=Types.Point((Bounds.Left+Bounds.Right) div 2,(Bounds.Top+Bounds.Bottom) div 2);
+  Check(Assigned(Indicator.LocalInput),'Local banner input missing');
+  Check(Indicator.LocalInput.FilterMouse(WM_LBUTTONDOWN,Point,False),'Local press was not intercepted');
+  Check(Indicator.LocalInput.FilterMouse(WM_LBUTTONUP,Point,False),'Local release was not intercepted');
+  while PeekMessage(Message,0,0,0,PM_REMOVE) do begin TranslateMessage(Message);DispatchMessage(Message);end;
+end;
 
 procedure TDiagnosticLogger.Log(ALevel: TLogLevel; const AMessage: string);
 begin
@@ -50,7 +62,7 @@ begin
   Observation := PObservation(GetProp(AWindow, 'LetsAssistOverlayTest'));
   case AMessage of
     WM_WINDOWPOSCHANGING: Inc(Observation^.Positions);
-    WM_PAINT: Inc(Observation^.Paints);
+    WM_PAINT, WM_PRINTCLIENT: Inc(Observation^.Paints);
     WM_SETTEXT: Inc(Observation^.Captions);
   end;
   Result := CallWindowProcW(WNDPROC(Observation^.OriginalProc), AWindow, AMessage,
@@ -336,9 +348,11 @@ begin
         Windows.SetCursor(PreviousCursor);
       end;
       Check(IsWindowVisible(Indicator.Handle), 'Indicator did not show');
-      Check((GetWindowLongPtr(Indicator.Handle,GWL_EXSTYLE) and WS_EX_TRANSPARENT)=0,
-        'Active banner remains click-through');
+      Check((GetWindowLongPtr(Indicator.Handle,GWL_EXSTYLE) and WS_EX_TRANSPARENT)<>0,
+        'Active banner blocks underlying input');
       SendMessage(Indicator.Handle,WM_LBUTTONUP,0,0);
+      Check(StopProbe.Count=0,'Raw banner mouse message requested revocation');
+      LocalBannerClick(Indicator);
       Check(StopProbe.Count=1,'Banner click did not request revocation');
       Check(GetForegroundWindow = Foreground, 'Indicator stole focus');
       GetWindowRect(Indicator.Handle, Bounds);
@@ -383,10 +397,10 @@ begin
       SetLength(Caption,GetWindowTextW(Indicator.Handle,PWideChar(Caption),Length(Caption)));
       Check(Caption=UnicodeString(StrRemoteControlSuspended),
         'Suspended banner caption incorrect');
-      SendMessage(Indicator.Handle,WM_LBUTTONUP,0,0);
+      LocalBannerClick(Indicator);
       Check(StopProbe.Count=2,'Suspended banner cannot resume');
-      Check((GetWindowLongPtr(Indicator.Handle,GWL_EXSTYLE) and WS_EX_TRANSPARENT)=0,
-        'Suspended banner is click-through');
+      Check((GetWindowLongPtr(Indicator.Handle,GWL_EXSTYLE) and WS_EX_TRANSPARENT)<>0,
+        'Suspended banner blocks underlying input');
       ResetObservation(IndicatorObservation);
       Indicator.Update(True,True,False);
       SendMessage(Indicator.Handle,WM_LBUTTONUP,0,0);

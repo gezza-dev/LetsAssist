@@ -4,7 +4,8 @@ unit WindowsSessionIndicator;
 
 interface
 
-uses SysUtils, Types, Windows, LetsAssistLog, LetsAssistSessionIndicator, LetsAssistCaptureIntf;
+uses SysUtils, Types, Windows, LetsAssistLog, LetsAssistSessionIndicator, LetsAssistCaptureIntf,
+  WindowsLocalBannerInput;
 
 const
   SESSION_INDICATOR_BACKGROUND = $00C2F4FF; { RGB(255,244,194), light yellow }
@@ -31,6 +32,9 @@ type
     FScreenWidth: Integer;
     FWidth, FHeight: Integer;
     FText: UnicodeString;
+    FLocalInput: TWindowsLocalBannerInput;
+    FInputCookie: WPARAM;
+    FNextInputAttempt: QWord;
     procedure DiagnoseMessage(AMessage: UINT; AWParam: WPARAM; ALParam: LPARAM);
     procedure Diagnostic(const AText: string);
     procedure PaintWindow(AWindow: HWND; ADC: HDC);
@@ -46,6 +50,7 @@ type
     property Handle: HWND read FHandle;
     property BorderHandle: HWND read FBorderHandle;
     property Visible: Boolean read FVisible;
+    property LocalInput: TWindowsLocalBannerInput read FLocalInput;
   end;
 
 procedure CalculateSessionIndicatorPosition(AScreenWidth, AIndicatorWidth,
@@ -238,9 +243,11 @@ begin
           Windows.SetCursor(LoadCursor(0, IDC_ARROW));
           Exit(1);
         end;
-      WM_LBUTTONUP:
+      WM_LOCAL_BANNER_CLICK:
         begin
-          if (AWindow=Indicator.FHandle) and Indicator.FVisible and (Indicator.FControlActive or Indicator.ControlSuspended) then
+          if (AWindow=Indicator.FHandle) and Assigned(Indicator.FLocalInput) and
+            (AWParam=Indicator.FInputCookie) and Indicator.FVisible and
+            (Indicator.FControlActive or Indicator.ControlSuspended) then
             Indicator.RequestControlToggle;
           Exit(0);
         end;
@@ -327,6 +334,7 @@ end;
 
 destructor TWindowsSessionIndicator.Destroy;
 begin
+  FreeAndNil(FLocalInput);
   if FBorderHandle<>0 then DestroyWindow(FBorderHandle);
   if FPowerNotification <> 0 then
     NativeUnregisterPowerSettingNotification(FPowerNotification);
@@ -371,6 +379,8 @@ end;
 
 procedure TWindowsSessionIndicator.Hide;
 begin
+  FreeAndNil(FLocalInput);
+  FNextInputAttempt:=0;
   if (FBorderHandle<>0) and IsWindowVisible(FBorderHandle) then ShowWindow(FBorderHandle,SW_HIDE);
   if (FHandle <> 0) and IsWindowVisible(FHandle) then
   begin
@@ -389,7 +399,7 @@ begin
 end;
 
 procedure TWindowsSessionIndicator.ShowBorder;
-var Bounds:TRect;Color:COLORREF;Changed:Boolean;
+var Bounds:TRect;Color:COLORREF;Changed:Boolean;DC:HDC;
 begin
   if ControlSuspended then Color:=RGB(0,180,0) else Color:=RGB(255,0,0);
   GetWindowRect(FBorderHandle,Bounds);
@@ -406,8 +416,20 @@ begin
         first paint. Repaint the entire border after restoring its order. }
       Changed:=True;
     end;
-    if Changed then
+    if Changed then begin
       RedrawWindow(FBorderHandle,nil,0,RDW_INVALIDATE or RDW_UPDATENOW or RDW_NOERASE);
+      { Both overlays are now transparent to input. Windows can defer painting
+        WS_EX_TRANSPARENT siblings even with RDW_UPDATENOW. Finish the pending
+        client repaint explicitly, after restoring order above the taskbar. }
+      if GetUpdateRect(FBorderHandle,nil,False) then begin
+        DC:=GetDC(FBorderHandle);
+        if DC<>0 then begin
+          try SendMessage(FBorderHandle,WM_PRINTCLIENT,WPARAM(DC),4 { PRF_CLIENT });
+          finally ReleaseDC(FBorderHandle,DC);end;
+          ValidateRect(FBorderHandle,nil);
+        end;
+      end;
+    end;
   end;
 end;
 
@@ -432,9 +454,8 @@ begin
     FText:=Caption;
     SetWindowTextW(FHandle, PWideChar(FText));
     FControlActive := AControlActive;
-    if AControlActive or ControlSuspended then
-      SetWindowLongPtr(FHandle,GWL_EXSTYLE,GetWindowLongPtr(FHandle,GWL_EXSTYLE) and not WS_EX_TRANSPARENT)
-    else SetWindowLongPtr(FHandle,GWL_EXSTYLE,GetWindowLongPtr(FHandle,GWL_EXSTYLE) or WS_EX_TRANSPARENT);
+    { The banner is always click-through. Only the physical local gesture is
+      intercepted by the native hook; remote input reaches the real desktop. }
     FLayoutDirty := True;
   end;
   if FFontDirty or (FDpi <> Dpi) then
@@ -474,6 +495,21 @@ begin
     RedrawWindow(FHandle, nil, 0, RDW_INVALIDATE or RDW_UPDATENOW or RDW_NOERASE);
   end;
   FVisible := IsWindowVisible(FHandle);
+  if FVisible and (AControlActive or ControlSuspended) then begin
+    if not Assigned(FLocalInput) then begin
+      if GetTickCount64<FNextInputAttempt then
+        raise EWindowsSessionIndicator.Create('Local session banner input is unavailable');
+      Inc(FInputCookie);
+      try FLocalInput:=TWindowsLocalBannerInput.Create(FHandle,FInputCookie);
+      except on E:ELocalBannerInput do begin
+        FNextInputAttempt:=GetTickCount64+5000;
+        raise EWindowsSessionIndicator.Create(E.Message);
+      end;end;
+      FNextInputAttempt:=0;
+    end;
+    FLocalInput.Configure(Types.Rect(PositionX,PositionY,PositionX+FWidth,
+      PositionY+FHeight),True);
+  end else FreeAndNil(FLocalInput);
 end;
 
 end.

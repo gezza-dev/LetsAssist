@@ -3772,10 +3772,17 @@ begin
   { Asked of the session rather than of the cached state. This window is the
     assisted person's only sign that someone is watching, so it must never be
     able to outlive the session because a copy of the state got stuck. }
-  FSessionIndicator.Update(FSessionRole=urReceiver,
-    Assigned(FSession) and (FSession.State=ssReady),
-    Assigned(FSession) and FSession.CanReceiveRemoteInput,
-    Assigned(FSession) and FSession.IsRemoteControlSuspended);
+  try
+    FSessionIndicator.Update(FSessionRole=urReceiver,
+      Assigned(FSession) and (FSession.State=ssReady),
+      Assigned(FSession) and FSession.CanReceiveRemoteInput,
+      Assigned(FSession) and FSession.IsRemoteControlSuspended);
+  except on E:EWindowsSessionIndicator do begin
+    if Assigned(FSession) and FSession.CanReceiveRemoteInput then begin
+      FSession.ToggleRemoteControlSuspension;
+      Log(llError,'Remote control suspended: local session banner unavailable: '+E.Message);
+    end;
+  end;end;
 end;
 
 { Anything that escapes an event handler ends here. Written straight to the

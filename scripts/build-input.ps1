@@ -125,6 +125,16 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "Remote input protocol artifacts built in $binaryRoot"
 
+& $fpc '-B' '-Mobjfpc' '-Sh' `
+    "-Fu$(Join-Path $projectRoot 'src\capture')" `
+    "-Fu$(Join-Path $projectRoot 'src\input')" `
+    "-Fu$(Join-Path $projectRoot 'src\platform\windows')" `
+    "-Fu$(Join-Path $projectRoot 'src\common')" `
+    "-Fu$(Join-Path $projectRoot 'src\gui')" `
+    "-FU$unitRoot" "-FE$binaryRoot" `
+    (Join-Path $projectRoot 'tests\BannerClickThroughTests.lpr')
+if ($LASTEXITCODE -ne 0) { throw 'BannerClickThroughTests build failed.' }
+
 & $fpc `
     '-B' '-Mobjfpc' '-Sh' '-dLCL' '-dLCLwin32' `
     "-Fu$(Join-Path $projectRoot 'src\gui')" `

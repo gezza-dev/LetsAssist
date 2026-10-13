@@ -59,7 +59,7 @@ begin
  Probe.SetBounds(600,300,240,180);Probe.BorderStyle:=bsNone;Probe.Show;
  Native:=TMacCaptureAccess.Create(Runtime+'/libletsassist_capture.dylib');
  if not Native.ScreenPermission(False) then Halt(2);
- Indicator:=TMacSessionIndicator.Create(Native);Indicator.Show(True);
+ Indicator:=TMacSessionIndicator.Create(Native);Indicator.Show(False); { Capture-only fixture: no remote-control grant. }
  Capture:=TMacScreenCapture.Create(Native,Native.CaptureDisplays[0].NativeId,60,False,Indicator.WindowId);
  Enc:=TFFmpegH264Encoder.Create(Runtime+'/libletsassist_video.dylib',nil,False,Codec);
  LatestObject:=TLatestFrameVideoEncoder.Create(Enc);Latest:=LatestObject;

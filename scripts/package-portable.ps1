@@ -1,7 +1,10 @@
-param([string]$RuntimeDirectory='',[string]$OutputName='LetsAssist-0.6.1-portable')
+param([string]$RuntimeDirectory='',[string]$OutputName='')
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-if($RuntimeDirectory -eq ''){$RuntimeDirectory=Join-Path $root 'artifacts/LetsAssist-0.6.1'}
+$version=[regex]::Match([IO.File]::ReadAllText("$root/src/common/LetsAssistVersion.pas"),"LETSASSIST_VERSION\s*=\s*'([^']+)'").Groups[1].Value
+if(-not $version){throw 'Application version not found'}
+if(-not $OutputName){$OutputName="LetsAssist-$version"}
+if($RuntimeDirectory -eq ''){$RuntimeDirectory=Join-Path $root "artifacts/LetsAssist-$version"}
 $runtime=(Resolve-Path -LiteralPath $RuntimeDirectory).Path
 if($OutputName -notmatch '^[A-Za-z0-9.-]+$'){throw 'Invalid output name'}
 $work=Join-Path $root "artifacts/$OutputName-build"
@@ -43,7 +46,7 @@ foreach($name in $names){
 }
 $text=($entries|ConvertTo-Json -Compress);$algorithm=[Security.Cryptography.SHA256]::Create()
 try{$fingerprint=[BitConverter]::ToString($algorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))).Replace('-','')}finally{$algorithm.Dispose()}
-$buildName='0.6.1-'+$fingerprint.Substring(0,16)
+$buildName=$version+'-'+$fingerprint.Substring(0,16)
 $header+='};';$header+="static const wchar_t* BuildName=L`"$buildName`";"
 [IO.File]::WriteAllLines("$work/portable_manifest.h",$header)
 [IO.File]::WriteAllLines("$work/payload.rc",$rc)

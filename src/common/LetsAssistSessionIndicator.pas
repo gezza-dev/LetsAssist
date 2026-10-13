@@ -1,5 +1,5 @@
 unit LetsAssistSessionIndicator;
-{$mode objfpc}{$H+}
+{$mode objfpc}{$H+}{$modeswitch advancedrecords}
 interface
 uses Classes, SysUtils;
 const
@@ -8,6 +8,11 @@ const
   SESSION_INDICATOR_PADDING_Y = 5;
   SESSION_INDICATOR_ALPHA = 230;
 type
+  TLocalBannerGesture = record
+    Pressed: Boolean;
+    function Filter(Down, Inside, Enabled, Remote: Boolean;
+      out Toggle: Boolean): Boolean;
+  end;
   { The existing Windows visibility policy; native backends own their windows.
     Callers supply live session state, never a cached GUI state. }
   TSessionIndicator = class
@@ -24,6 +29,17 @@ type
   end;
 procedure SessionIndicatorPosition(ScreenWidth,IndicatorWidth,TopMargin:Integer;out X,Y:Integer);
 implementation
+function TLocalBannerGesture.Filter(Down, Inside, Enabled, Remote: Boolean;
+  out Toggle: Boolean): Boolean;
+begin
+  Result:=False;Toggle:=False;
+  if Remote then Exit; { Never consume or arm a gesture from remote input. }
+  if Down then begin
+    Pressed:=Enabled and Inside;Result:=Pressed;
+  end else if Pressed then begin
+    Pressed:=False;Result:=True;Toggle:=Enabled and Inside;
+  end;
+end;
 procedure TSessionIndicator.RequestControlToggle;
 begin if Assigned(FOnControlToggleRequested) then FOnControlToggleRequested(Self);end;
 procedure TSessionIndicator.Update(Receiver,Ready,ControlActive:Boolean;Suspended:Boolean);

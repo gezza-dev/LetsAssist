@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include "letsassist_display.h"
 #include "letsassist_indicator.h"
+#include "letsassist_banner_input.h"
 #include <stdio.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -368,7 +369,11 @@ static CGEventFlags input_flags(LAInput *s) {
       ((s->keys[226]||s->keys[230])?kCGEventFlagMaskAlternate:0) |
       ((s->keys[227]||s->keys[231])?kCGEventFlagMaskCommand:0);
 }
-static void input_post(LAInput *s,CGEventRef e) { if(e) { CGEventSetFlags(e,s->flags);CGEventPost(kCGHIDEventTap,e);CFRelease(e); } }
+static void input_post(LAInput *s,CGEventRef e) { if(e) {
+    CGEventSetFlags(e,s->flags);
+    CGEventSetIntegerValueField(e,kCGEventSourceUserData,LA_REMOTE_INPUT_MARKER);
+    CGEventPost(kCGHIDEventTap,e);CFRelease(e);
+} }
 static CGMouseButton input_button(uint32_t b) { return b==1?kCGMouseButtonLeft:b==2?kCGMouseButtonRight:(CGMouseButton)(b-1); }
 static CGEventType input_button_type(uint32_t b,int down) {
     return b==1?(down?kCGEventLeftMouseDown:kCGEventLeftMouseUp):b==2?(down?kCGEventRightMouseDown:kCGEventRightMouseUp):(down?kCGEventOtherMouseDown:kCGEventOtherMouseUp);

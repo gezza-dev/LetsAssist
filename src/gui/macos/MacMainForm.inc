@@ -1222,11 +1222,18 @@ end;
 procedure TLetsAssistMainForm.UpdateSessionIndicator;
 begin
   if Assigned(FSessionIndicator) then FSessionIndicator.SetTargetDisplay(FReceiverDisplay);
-  if Assigned(FSessionIndicator) then FSessionIndicator.Update(not FAssistant,
-    not FClosingRequested and Assigned(FSession) and (FSession.State=ssReady) and
-      not (Assigned(FLogArchive) and FLogArchive.Closing),
-    Assigned(FSession) and FSession.CanReceiveRemoteInput,
-    Assigned(FSession) and FSession.IsRemoteControlSuspended);
+  try
+    if Assigned(FSessionIndicator) then FSessionIndicator.Update(not FAssistant,
+      not FClosingRequested and Assigned(FSession) and (FSession.State=ssReady) and
+        not (Assigned(FLogArchive) and FLogArchive.Closing),
+      Assigned(FSession) and FSession.CanReceiveRemoteInput,
+      Assigned(FSession) and FSession.IsRemoteControlSuspended);
+  except on E:EMacSessionIndicatorInput do begin
+    if Assigned(FSession) and FSession.CanReceiveRemoteInput then begin
+      FSession.ToggleRemoteControlSuspension;
+      FLogger.Log(llError,'Remote control suspended: '+E.Message);
+    end;
+  end;end;
 end;
 procedure TLetsAssistMainForm.StartScreenSender;
 var Capture:IScreenCapture;Encoder:IVideoEncoder;Codec:TVideoCodec;
