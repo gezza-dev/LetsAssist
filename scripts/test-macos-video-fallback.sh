@@ -3,7 +3,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/macos-build-environment.sh"
 cd "$(dirname "$0")/.."
-source_dir="$LETSASSIST_MACOS_ARTIFACTS/ffmpeg-7.1.1"
+source_dir="$LETSASSIST_MACOS_ARTIFACTS/ffmpeg-9.0.2"
 out="$LETSASSIST_MACOS_ARTIFACTS/video-fallback-tests"
 mkdir -p "$out/runtime" "$out/units"
 cp "$LETSASSIST_MACOS_ARTIFACTS/video-runtime/"*.dylib "$out/runtime"

@@ -30,7 +30,7 @@ public static class PortableCompression {
 }
 '@
 }
-$names=@('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-62.dll','ffmpeg/avutil-60.dll','ffmpeg/libvpl.dll')
+$names=@('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-63.dll','ffmpeg/avutil-61.dll','ffmpeg/libvpl.dll')
 $manifest=Get-Content "$runtime/package-manifest.json" -Raw|ConvertFrom-Json
 $appIcon=Join-Path $root 'src/gui/LetsAssist.ico'
 if(-not(Test-Path -LiteralPath $appIcon -PathType Leaf)){throw 'Approved application icon is missing'}

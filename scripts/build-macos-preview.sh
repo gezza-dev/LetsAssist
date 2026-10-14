@@ -31,6 +31,11 @@ exe=macos/'LetsAssist'
 if exe.is_symlink(): exe.unlink()
 shutil.copy2(out/'LetsAssist',exe)
 frameworks=bundle/'Contents/Frameworks';frameworks.mkdir(exist_ok=True)
+# Dependency major upgrades must not leave obsolete libraries in a rebuilt app.
+for pattern in ('libavcodec.*.dylib','libavutil.*.dylib','libswscale.*.dylib'):
+    incoming={p.name for p in (Path(os.environ['LETSASSIST_MACOS_ARTIFACTS'])/'video-runtime').glob(pattern)}
+    for old in frameworks.glob(pattern):
+        if old.name not in incoming: old.unlink()
 for source,name in [(Path(os.environ['LETSASSIST_MACOS_ARTIFACTS'])/'bin/libLetsAssistNetBird.dylib','libLetsAssistNetBird.dylib'),
                         (Path(os.environ.get('LETSASSIST_MSQUIC_LIBRARY',str(Path(os.environ['LETSASSIST_MACOS_ARTIFACTS'])/'msquic-macos-build/bin/Release/libmsquic.dylib'))),'libmsquic.dylib'),
                     (Path(os.environ['LETSASSIST_MACOS_ARTIFACTS'])/'bin/libletsassist_crypto.dylib','libletsassist_crypto.dylib')]:

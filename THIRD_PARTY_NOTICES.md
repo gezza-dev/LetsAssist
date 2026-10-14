@@ -84,13 +84,13 @@ at runtime from the user's driver installation and are not redistributed.
 - Cloudflared is not included or used by the 0.5.2 runtime. Its older notice
   above describes the retained historical packages only.
 
-## macOS software encoder fallback
+## Current FFmpeg runtime (Windows and macOS)
 
-The macOS FFmpeg 7.1.1 runtime includes libx264 as a private static dependency,
+The current FFmpeg 9.0.2 build recipes for Windows and macOS include libx264 as a private static dependency,
 in addition to VideoToolbox and the H.264/HEVC CPU decoders. x265 is not built
 or linked; HEVC software decoding uses FFmpeg's native decoder.
 
-- FFmpeg: https://github.com/FFmpeg/FFmpeg/tree/n7.1.1, GPL version 2 or later
+- FFmpeg: https://github.com/FFmpeg/FFmpeg/tree/n9.0.2, GPL version 2 or later
   with --enable-gpl --enable-libx264 (formerly LGPL-only).
 - x264: https://code.videolan.org/videolan/x264/-/tree/0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee,
   GPL version 2 or later; upstream COPYING.
@@ -100,3 +100,10 @@ app, including the FFmpeg adaptations and reproduction scripts:
 scripts/build-macos-software-codecs.sh, scripts/build-macos-ffmpeg.sh and
 scripts/prepare-macos-vt-rate.py. Source and notice obligations continue to apply
 to future distributions.
+
+The official release archive is pinned by SHA256
+`8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e`.
+macOS: libavcodec 63.1.102, libavutil 61.1.102 and libswscale 10.1.102.
+Windows: avcodec-63.dll and avutil-61.dll, with the existing QSV/AMF/NVENC
+rate adaptations and private VPL dispatcher. Historical diagnostic notices
+above describe their original packages, not the current runtime.

@@ -8,7 +8,7 @@ software_prefix="$LETSASSIST_MACOS_ARTIFACTS/software-codecs"
 export PKG_CONFIG_PATH="$software_prefix/lib/pkgconfig"
 export PKG_CONFIG_LIBDIR="$software_prefix/lib/pkgconfig"
 ref="$PWD/artifacts/video-dependencies"
-source_dir="$LETSASSIST_MACOS_ARTIFACTS/ffmpeg-7.1.1"
+source_dir="$LETSASSIST_MACOS_ARTIFACTS/ffmpeg-9.0.2"
 yuv_build="$LETSASSIST_MACOS_ARTIFACTS/libyuv"
 python3 - "$ref" "$LETSASSIST_MACOS_ARCH" "$source_dir" <<'PY'
 from pathlib import Path
@@ -23,17 +23,18 @@ def unpack(data,path):
     archive.extractall(path)
 ff=Path(sys.argv[3])
 if not ff.exists():
-    data=urlopen('https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/refs/tags/n7.1.1').read()
-    if hashlib.sha512(data).hexdigest()!='6b9a5ee501be41d6abc7579a106263b31f787321cbc45dedee97abf992bf8236cdb2394571dd256a74154f4a20018d429ae7e7f0409611ddc4d6f529d924d175':
+    data=urlopen('https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz').read()
+    if hashlib.sha256(data).hexdigest()!='8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e':
         raise SystemExit('Unexpected FFmpeg source')
-    unpack(data,root);(root/'FFmpeg-n7.1.1').rename(ff)
+    (root/'ffmpeg-9.0.2.tar.xz').write_bytes(data)
+    unpack(data,root);(root/'ffmpeg-9.0.2').rename(ff)
 yuv=root/'libyuv'
 if not yuv.exists():
     data=urlopen('https://chromium.googlesource.com/libyuv/libyuv/+archive/0faf8dd0e004520a61a603a4d2996d5ecc80dc3f.tar.gz').read()
     yuv.mkdir();unpack(data,yuv)
-(ff/'VERSION').write_text('7.1.1\n') # Avoid deriving the enclosing app's Git tag.
+(ff/'VERSION').write_text('9.0.2\n') # Avoid deriving the enclosing app's Git tag.
 header=ff/'libavutil/ffversion.h'
-if header.exists() and '"7.1.1"' not in header.read_text():
+if header.exists() and '"9.0.2"' not in header.read_text():
     header.unlink()
     (ff/'.version').unlink(missing_ok=True)
 PY
@@ -42,7 +43,7 @@ cmake -S "$ref/libyuv" -B "$yuv_build" -DCMAKE_BUILD_TYPE=Release \
  -DCMAKE_OSX_DEPLOYMENT_TARGET=12.3
 cmake --build "$yuv_build" --target yuv -j6
 python3 scripts/prepare-macos-vt-rate.py "$source_dir"
-context="$(shasum -a 256 scripts/build-macos-ffmpeg.sh scripts/build-macos-software-codecs.sh native/macos/letsassist_vt_rate.inc native/macos/letsassist_vt_encoder.h)
+context="$(shasum -a 256 scripts/build-macos-ffmpeg.sh scripts/build-macos-software-codecs.sh scripts/prepare-macos-vt-rate.py native/macos/letsassist_vt_rate.inc native/macos/letsassist_vt_encoder.h)
 $(xcrun --show-sdk-path)"
 if [[ ! -f "$source_dir/.letsassist-build-context" || "$(cat "$source_dir/.letsassist-build-context")" != "$context" ]]; then
  (cd "$source_dir"

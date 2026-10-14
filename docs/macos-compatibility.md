@@ -1,8 +1,9 @@
 # LetsAssist macOS 12.3 and later
 
-Branch `macos-apple-universal` targets ARM64 and x86_64. The candidate version is 0.6.0.
-The previous `macos-apple-silicon` branch is unchanged. This candidate becomes the
-macOS reference only after the user validates the Windows and Mac–Windows tests.
+Branch `macos-apple-universal` targets ARM64 and x86_64. The current version is 0.6.3.
+The previous `macos-apple-silicon` branch is unchanged. The 0.6.2 Universal build
+was validated; the new FFmpeg 9.0.2 upgrade still needs Windows compilation and
+physical peer regression.
 
 ## Native build
 
@@ -27,7 +28,7 @@ LETSASSIST_MACOS_ARCH=x86_64 LETSASSIST_SWIFTC=/path/to/swiftc scripts/build-mac
 The native intermediate bundles are written to
 `~/Developer/Builds/LetsAssist/macos-<CPU>` by default;
 `LETSASSIST_MACOS_OUTPUT` can override that destination. Artifacts remain in CPU-specific local
-caches. FFmpeg 7.1.1 and libyuv are pinned; the VT adaptation verifies its source
+caches. FFmpeg 9.0.2 and libyuv are pinned; the VT adaptation verifies its source
 anchors and prior patch hashes. No test feature flags are needed. Every bundled
 Mach-O is audited for CPU, minimum macOS, dependency closure and test-only exports.
 Local development signing uses the existing private configuration outside Git.

@@ -59,6 +59,8 @@ def audit(bundle, unsigned=False):
     for name in names - expected:
         require(re.fullmatch(r'lib(?:avcodec|avutil|swscale)\.\d+\.dylib', name),
                 'Unexpected runtime: ' + name)
+    require({'libavcodec.63.dylib', 'libavutil.61.dylib', 'libswscale.10.dylib'} <= names,
+            'FFmpeg 9 runtime library majors do not match the compiled bridge')
     for stem in ('avcodec', 'avutil', 'swscale'):
         require(sum(n.startswith('lib' + stem + '.') for n in names) == 1,
                 'Missing or stale FFmpeg runtime: ' + stem)

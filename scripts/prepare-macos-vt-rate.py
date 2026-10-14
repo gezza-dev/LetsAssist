@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exact-anchor, idempotent adaptation of pinned FFmpeg 7.1.1 VideoToolbox.
+"""Exact-anchor, idempotent adaptation of pinned FFmpeg 9.0.2 VideoToolbox.
 Reject unknown cache edits; --restore recovers only the verified original.
 """
 import argparse, hashlib, json
@@ -21,8 +21,10 @@ if a.restore:
 if 'last_bit_rate' in old or 'la_stats' in old:raise SystemExit('Unknown pre-existing rate adaptation')
 # Version check uses the actual headers, not an enclosing repository tag.
 version=(source/'libavcodec/version_major.h').read_text()
-if 'LIBAVCODEC_VERSION_MAJOR  61' not in version:
+if 'LIBAVCODEC_VERSION_MAJOR  63' not in version:
     raise SystemExit('Review unpinned FFmpeg API before applying VT adaptation')
+if sha(old) != '60f43ca0c482473420d53dde58d386c29a2a3c4595bd62f3f4c7714c72a38e5a':
+    raise SystemExit('Unexpected FFmpeg 9.0.2 VideoToolbox source')
 new=old
 def replace(before,after,count=1):
     global new
@@ -163,13 +165,9 @@ replace('    node->la_submitted_us = la_submit_start;', """    node->la_submitte
 """)
 # Select Apple's low-latency HEVC encoder on ARM only. Intel retains its
 # validated encoder; completion of sparse output is an independent operation.
-replace('    if ((avctx->flags & AV_CODEC_FLAG_LOW_DELAY) && avctx->codec_id == AV_CODEC_ID_H264) {', '''    if ((avctx->flags & AV_CODEC_FLAG_LOW_DELAY) &&
-        (avctx->codec_id == AV_CODEC_ID_H264
-#if defined(__aarch64__)
-         || avctx->codec_id == AV_CODEC_ID_HEVC
-#endif
-        )) {
-        vtctx->la_live.low_latency_requested = 1;''')
+# FFmpeg 9 already selects low-latency HEVC only on Apple Silicon.
+# Preserve that upstream condition and record the same accepted selection.
+replace('    if ((avctx->flags & AV_CODEC_FLAG_LOW_DELAY) &&\n        ((avctx->codec_id == AV_CODEC_ID_H264) || (TARGET_CPU_ARM64 && avctx->codec_id == AV_CODEC_ID_HEVC))) {', '    if ((avctx->flags & AV_CODEC_FLAG_LOW_DELAY) &&\n        ((avctx->codec_id == AV_CODEC_ID_H264) || (TARGET_CPU_ARM64 && avctx->codec_id == AV_CODEC_ID_HEVC))) {\n        vtctx->la_live.low_latency_requested = 1;')
 replace('''                                  &vtctx->session);
 
 init_cleanup:''', '''                                  &vtctx->session);

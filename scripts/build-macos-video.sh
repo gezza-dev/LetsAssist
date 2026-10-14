@@ -3,7 +3,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/macos-build-environment.sh"
 cd "$(dirname "$0")/.."
 scripts/build-macos-ffmpeg.sh
-source_dir="$LETSASSIST_MACOS_ARTIFACTS/ffmpeg-7.1.1"
+source_dir="$LETSASSIST_MACOS_ARTIFACTS/ffmpeg-9.0.2"
 out="$LETSASSIST_MACOS_ARTIFACTS/video-runtime"
 mkdir -p "$out"
 clang -dynamiclib -arch "$LETSASSIST_MACOS_ARCH" -mmacosx-version-min=12.3 -O2 -Wall -Wextra -Werror \
@@ -23,7 +23,7 @@ import shutil,subprocess,sys
 source,out=map(Path,sys.argv[1:])
 for pattern in ('libavcodec.*.dylib','libavutil.*.dylib','libswscale.*.dylib'):
     for old in out.glob(pattern):old.unlink()
-for folder,major in [('avcodec',61),('avutil',59),('swscale',8)]:
+for folder,major in [('avcodec',63),('avutil',61),('swscale',10)]:
     name=f'lib{folder}.{major}.dylib'
     shutil.copy2(source/f'lib{folder}'/name,out/name)
 for path in out.glob('*.dylib'):

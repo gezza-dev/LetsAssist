@@ -51,7 +51,7 @@ to infer a software fallback.
 
 `scripts/build-macos-software-codecs.sh` builds private static x264 at pin
 0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee, matching the Windows source pin.
-FFmpeg 7.1.1 and its VT adaptations stay pinned, with `--enable-gpl
+FFmpeg 9.0.2 and its VT adaptations stay pinned, with `--enable-gpl
 --enable-libx264`, both native H.264/HEVC decoders, and the two VT hardware encoders.
 No Homebrew runtime is required. Obsolete private x265 build products are removed
 from the codec prefix; FFmpeg is reconfigured through its build-context hash.

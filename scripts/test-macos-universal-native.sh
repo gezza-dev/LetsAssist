@@ -19,13 +19,13 @@ for name in MacCaptureSurfaceNativeTests MacGpuVideoNativeTests;do
 done
 if [[ "$LETSASSIST_MACOS_ARCH" == arm64 ]];then
  for name in MacCaptureSurfaceEncoderTests MacVideoToolboxOutputTests MacVideoToolboxStaticQualityTests;do
-  clang "${common[@]}" -I"$LETSASSIST_MACOS_ARTIFACTS/ffmpeg-7.1.1" "tests/$name.c" \
-   "$LETSASSIST_MACOS_ARTIFACTS/libyuv/libyuv.a" -L"$runtime" -lavcodec.61 -lavutil.59 -lswscale.8 -lc++ \
+  clang "${common[@]}" -I"$LETSASSIST_MACOS_ARTIFACTS/ffmpeg-9.0.2" "tests/$name.c" \
+   "$LETSASSIST_MACOS_ARTIFACTS/libyuv/libyuv.a" -L"$runtime" -lavcodec.63 -lavutil.61 -lswscale.10 -lc++ \
    -framework CoreVideo -framework VideoToolbox -framework CoreFoundation -Wl,-rpath,"$runtime" -o "$out/tests/$name"
  done
  clang "${common[@]}" -DLETSASSIST_OUTPUT_VALIDATED_FIXTURE \
-  -I"$LETSASSIST_MACOS_ARTIFACTS/ffmpeg-7.1.1" tests/MacVideoToolboxOutputTests.c \
-  "$LETSASSIST_MACOS_ARTIFACTS/libyuv/libyuv.a" -L"$runtime" -lavcodec.61 -lavutil.59 -lswscale.8 -lc++ \
+  -I"$LETSASSIST_MACOS_ARTIFACTS/ffmpeg-9.0.2" tests/MacVideoToolboxOutputTests.c \
+  "$LETSASSIST_MACOS_ARTIFACTS/libyuv/libyuv.a" -L"$runtime" -lavcodec.63 -lavutil.61 -lswscale.10 -lc++ \
   -framework CoreVideo -framework VideoToolbox -framework CoreFoundation -Wl,-rpath,"$runtime" \
   -o "$out/tests/MacVideoToolboxOutputValidatedTests"
  for fps in 30 60;do

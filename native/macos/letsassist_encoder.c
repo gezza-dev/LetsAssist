@@ -118,7 +118,7 @@ static int open_encoder(uint32_t codec,uint32_t w,uint32_t h,uint32_t fn,uint32_
         v->rc_max_rate=0;
         v->gop_size=INT32_MAX;v->keyint_min=INT32_MAX;
         v->slices=1;v->thread_type=FF_THREAD_SLICE;v->thread_count=1;
-        v->profile=codec?FF_PROFILE_HEVC_MAIN:FF_PROFILE_H264_HIGH;v->flags|=AV_CODEC_FLAG2_LOCAL_HEADER;
+        v->profile=codec?AV_PROFILE_HEVC_MAIN:AV_PROFILE_H264_HIGH;v->flags|=AV_CODEC_FLAG2_LOCAL_HEADER;
         av_dict_set(&opts,"prio_speed","1",0);
     }
     if(software) {

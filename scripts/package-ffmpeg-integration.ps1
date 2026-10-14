@@ -40,19 +40,22 @@ Copy-Item "$DependencyRoot/ffmpeg-integration-227/ffmpeg/libvpl.dll" "$out/ffmpe
 Copy-Item "$DependencyRoot/ffmpeg-integration-227/libvpl-source.tar.gz","$DependencyRoot/ffmpeg-integration-227/Intel-VPL-LICENSE.txt" "$out/sources"
 & "$PSScriptRoot/collect-crypto-licenses.ps1" -OutputPath "$out/sources/CRYPTO-DEPENDENCIES.txt"
 Copy-Item "$root/tools/ffmpeg/Start-LetsAssist-Auto.cmd","$root/tools/ffmpeg/Start-LetsAssist-x264.cmd","$root/tools/ffmpeg/Start-LetsAssist-HEVC.cmd","$root/tools/ffmpeg/Start-LetsAssist-FFmpeg.cmd","$root/tools/ffmpeg/Start-LetsAssist-Standard.cmd","$root/tools/ffmpeg/README.txt","$root/LICENSE","$root/THIRD_PARTY_NOTICES.md" $out
-$validated=Join-Path $DependencyRoot 'ffmpeg-validation/v6 shipped archive'
-foreach($name in @('ffmpeg-source.tar.gz','x264-source.tar.gz','bitrate-limit-v6.patch','FFmpeg-LICENSE.txt','x264-LICENSE.txt','BUILD-NOTES.txt')){
- Copy-Item "$validated/experiment/$name" "$out/sources"
-}
-Copy-Item "$validated/GPLv3.txt" "$out/sources"
-Add-Content "$out/sources/BUILD-NOTES.txt" -Value @'
-
-0.3.225 rebuild: same source revision, x264 dependency and bitrate-limit-v6.patch;
-add --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2 to the previous configure options.
-Decoder acceleration is D3D11VA through libavcodec, not Media Foundation.
-Reproduction: project scripts/build-ffmpeg-decoder-libraries.ps1 and
-configure-ffmpeg-decoder.sh, included in letsassist-source.tar.gz.
-'@
+Copy-Item "$DependencyRoot/video-dependencies/ffmpeg-9.0.2.tar.xz" "$out/sources"
+& git -C "$DependencyRoot/vendor-x264-v6" archive --format=tar.gz "--output=$out/sources/x264-source.tar.gz" 0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee
+if($LASTEXITCODE -ne 0){throw 'x264 source archive failed'}
+Copy-Item "$DependencyRoot/vendor-x264-v6/COPYING" "$out/sources/x264-LICENSE.txt"
+Copy-Item "$root/tools/hevc/patches/bitrate-limit-v6.patch" "$out/sources"
+Copy-Item "$DependencyRoot/ffmpeg-source-windows-9.0.2/COPYING.GPLv2" "$out/sources/FFmpeg-LICENSE.txt"
+Copy-Item "$DependencyRoot/ffmpeg-source-windows-9.0.2/COPYING.GPLv3" "$out/sources/GPLv3.txt"
+@'
+FFmpeg 9.0.2 official release, SHA256:
+8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
+Reproduction: build-ffmpeg-decoder-libraries.ps1, bitrate-limit-v6.patch,
+patch-ffmpeg-multivendor.ps1 and configure-ffmpeg-decoder.sh, included in
+letsassist-source.tar.gz. Private VPL and pinned x264 are unchanged.
+Encoding fallback: H.265 hardware -> H.264 hardware -> H.264 x264 software.
+Native FFmpeg H.264 and HEVC software decoders; no x265 dependency.
+'@ | Set-Content "$out/sources/BUILD-NOTES.txt" -Encoding UTF8
 # Include current release source and native macOS changes, but never private
 # handoffs, ignored credentials/builds or the separate untracked static lab.
 $sourceFiles=@(& git -C $root -c core.quotepath=false ls-files --cached --others --exclude-standard -- src scripts tests tools languages native docs LICENSE THIRD_PARTY_NOTICES.md)
@@ -66,7 +69,7 @@ Copy-Item "$DependencyRoot/vendor-nv-codec-12.0/README" "$out/sources/NV-CODEC-R
 & tar -czf "$out/sources/encoder-headers.tar.gz" -C "$DependencyRoot/vendor-encoder-headers" include lib
 if($LASTEXITCODE -ne 0){throw 'Header source archive failed'}
 Add-Content "$out/sources/BUILD-NOTES.txt" -Value '0.3.229: also run scripts/patch-ffmpeg-multivendor.ps1 after the v6 patch; configure includes AMF/NVENC with the pinned headers supplied in encoder-headers.tar.gz. Full reproduction: scripts/build-ffmpeg-decoder-libraries.ps1, prepare-vendor-headers.ps1 and configure-ffmpeg-decoder.sh. AMF v1.4.36 (16f7d73e0b45c473e903e46981ed0b91efc4c091), nv-codec-headers n12.0.16.1 (451da99614412a7f9526ef301a5ee0c7a6f9ad76).'
-$files=@('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','Start-LetsAssist-Auto.cmd','Start-LetsAssist-x264.cmd','Start-LetsAssist-HEVC.cmd','Start-LetsAssist-FFmpeg.cmd','Start-LetsAssist-Standard.cmd','README.txt','LICENSE','THIRD_PARTY_NOTICES.md','ffmpeg/libvpl.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-62.dll','ffmpeg/avutil-60.dll','sources/libvpl-source.tar.gz','sources/ffmpeg-source.tar.gz','sources/x264-source.tar.gz','sources/bitrate-limit-v6.patch','sources/FFmpeg-LICENSE.txt','sources/x264-LICENSE.txt','sources/BUILD-NOTES.txt','sources/GPLv3.txt','sources/Intel-VPL-LICENSE.txt','sources/letsassist-source.tar.gz','sources/AMF-LICENSE.txt','sources/NV-CODEC-README.txt','sources/encoder-headers.tar.gz')
+$files=@('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','Start-LetsAssist-Auto.cmd','Start-LetsAssist-x264.cmd','Start-LetsAssist-HEVC.cmd','Start-LetsAssist-FFmpeg.cmd','Start-LetsAssist-Standard.cmd','README.txt','LICENSE','THIRD_PARTY_NOTICES.md','ffmpeg/libvpl.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-63.dll','ffmpeg/avutil-61.dll','sources/libvpl-source.tar.gz','sources/ffmpeg-9.0.2.tar.xz','sources/x264-source.tar.gz','sources/bitrate-limit-v6.patch','sources/FFmpeg-LICENSE.txt','sources/x264-LICENSE.txt','sources/BUILD-NOTES.txt','sources/GPLv3.txt','sources/Intel-VPL-LICENSE.txt','sources/letsassist-source.tar.gz','sources/AMF-LICENSE.txt','sources/NV-CODEC-README.txt','sources/encoder-headers.tar.gz')
 Copy-Item "$root/tools/proxy/Start-LetsAssist-Proxy.cmd","$root/tools/proxy/Start-LetsAssist-Without-Proxy.cmd","$root/tools/proxy/README-PROXY.txt" $out
 $files+=@('Start-LetsAssist-Proxy.cmd','Start-LetsAssist-Without-Proxy.cmd','README-PROXY.txt')
 Copy-Item "$root/tools/proxy/Proxy-Test-Firewall.ps1","$root/tools/proxy/TEST-PROXY-STRICT.txt" $out
@@ -100,7 +103,7 @@ $zip=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::C
 try{foreach($file in $files){$null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $out $file),$file)}}finally{$zip.Dispose();$stream.Dispose()}
 $bin=Join-Path $root 'artifacts/bin'
 New-Item -ItemType Directory -Force "$bin/ffmpeg"|Out-Null
-foreach($name in @('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','ffmpeg/libvpl.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-62.dll','ffmpeg/avutil-60.dll')){
+foreach($name in @('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','ffmpeg/libvpl.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-63.dll','ffmpeg/avutil-61.dll')){
  Copy-Item (Join-Path $out $name) (Join-Path $bin $name)
 }
 Write-Host "Release package: $zipPath; runtime: $bin"
