@@ -18,6 +18,11 @@ and optional retry are retained. Queue ownership, null/drop completion,
 rate readback, submission timestamps and notification remain instrumented.
 Windows QSV/x264 and AMF/NVENC rate patches are retained.
 
+Windows bridge ABI checks use the compiled FFmpeg header major versions,
+instead of the old hard-coded 62/60 values. The Windows AMF headers are
+updated to the pinned v1.5.2 release required by FFmpeg 9.0.2; NVIDIA headers
+remain at n12.0.16.1.
+
 ## Validation
 
 Run scripts/test-macos-video-fallback.sh for both architectures and
@@ -28,6 +33,8 @@ Rosetta is a CPU compatibility check, not a physical Intel GPU test.
 
 Windows: scripts/build-ffmpeg-integration.ps1 rebuilds the pinned dependencies,
 bridge and integration tests; scripts/package-ffmpeg-integration.ps1 packages
-matching sources and DLLs. Windows compilation and physical Mac/Windows peer
-regression must still be performed before declaring this upgrade validated.
+matching sources and DLLs. Windows compilation, protocol/session/viewer tests,
+QSV/x264 encoding, H.264/HEVC decoding and private dependency checks passed.
+Physical Mac/Windows peer regression and AMD/NVIDIA GPU tests must still be
+performed before declaring this upgrade validated.
 macOS remains Universal ARM64+x86_64, with deployment target 12.3.

@@ -64,11 +64,11 @@ $sourceFiles=@($sourceFiles|Where-Object {$_ -notlike 'tools/windows-static-lab/
 [IO.File]::WriteAllLines("$work/source-files.txt",$sourceFiles,[Text.UTF8Encoding]::new($false))
 & tar -czf "$out/sources/letsassist-source.tar.gz" -C $root -T "$work/source-files.txt"
 if($LASTEXITCODE -ne 0){throw 'Project source archive failed'}
-Copy-Item "$DependencyRoot/vendor-amf-1.4.36/LICENSE.txt" "$out/sources/AMF-LICENSE.txt"
+Copy-Item "$DependencyRoot/vendor-amf-1.5.2/LICENSE.txt" "$out/sources/AMF-LICENSE.txt"
 Copy-Item "$DependencyRoot/vendor-nv-codec-12.0/README" "$out/sources/NV-CODEC-README.txt"
 & tar -czf "$out/sources/encoder-headers.tar.gz" -C "$DependencyRoot/vendor-encoder-headers" include lib
 if($LASTEXITCODE -ne 0){throw 'Header source archive failed'}
-Add-Content "$out/sources/BUILD-NOTES.txt" -Value '0.3.229: also run scripts/patch-ffmpeg-multivendor.ps1 after the v6 patch; configure includes AMF/NVENC with the pinned headers supplied in encoder-headers.tar.gz. Full reproduction: scripts/build-ffmpeg-decoder-libraries.ps1, prepare-vendor-headers.ps1 and configure-ffmpeg-decoder.sh. AMF v1.4.36 (16f7d73e0b45c473e903e46981ed0b91efc4c091), nv-codec-headers n12.0.16.1 (451da99614412a7f9526ef301a5ee0c7a6f9ad76).'
+Add-Content "$out/sources/BUILD-NOTES.txt" -Value '0.6.3: also run scripts/patch-ffmpeg-multivendor.ps1 after the v6 patch; configure includes AMF/NVENC with the pinned headers supplied in encoder-headers.tar.gz. Full reproduction: scripts/build-ffmpeg-decoder-libraries.ps1, prepare-vendor-headers.ps1 and configure-ffmpeg-decoder.sh. AMF v1.5.2 (eadd00804d5f7e5cd8c85d540073198312870776), nv-codec-headers n12.0.16.1 (451da99614412a7f9526ef301a5ee0c7a6f9ad76).'
 $files=@('LetsAssist.exe','letsassist_crypto.dll','LetsAssistNetBird.dll','msquic.dll','msquic-openssl.dll','Start-LetsAssist-Auto.cmd','Start-LetsAssist-x264.cmd','Start-LetsAssist-HEVC.cmd','Start-LetsAssist-FFmpeg.cmd','Start-LetsAssist-Standard.cmd','README.txt','LICENSE','THIRD_PARTY_NOTICES.md','ffmpeg/libvpl.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-63.dll','ffmpeg/avutil-61.dll','sources/libvpl-source.tar.gz','sources/ffmpeg-9.0.2.tar.xz','sources/x264-source.tar.gz','sources/bitrate-limit-v6.patch','sources/FFmpeg-LICENSE.txt','sources/x264-LICENSE.txt','sources/BUILD-NOTES.txt','sources/GPLv3.txt','sources/Intel-VPL-LICENSE.txt','sources/letsassist-source.tar.gz','sources/AMF-LICENSE.txt','sources/NV-CODEC-README.txt','sources/encoder-headers.tar.gz')
 Copy-Item "$root/tools/proxy/Start-LetsAssist-Proxy.cmd","$root/tools/proxy/Start-LetsAssist-Without-Proxy.cmd","$root/tools/proxy/README-PROXY.txt" $out
 $files+=@('Start-LetsAssist-Proxy.cmd','Start-LetsAssist-Without-Proxy.cmd','README-PROXY.txt')

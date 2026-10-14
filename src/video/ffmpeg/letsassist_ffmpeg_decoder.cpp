@@ -86,7 +86,8 @@ LA_EXPORT int la_ffmpeg_decoder_open_codec(uint32_t codec,uint32_t w,uint32_t h,
     return guarded(err,cap,[&]{
         if(!out || !w || !h || w>8192 || h>8192 || gpu>1 || codec>1)throw std::runtime_error("Invalid decoder configuration");
         la_ffmpeg_initialize_logging();
-        if(avcodec_version()>>16!=62 || avutil_version()>>16!=60)throw std::runtime_error("Unsupported FFmpeg ABI");
+        if(avcodec_version()>>16!=LIBAVCODEC_VERSION_MAJOR ||
+           avutil_version()>>16!=LIBAVUTIL_VERSION_MAJOR)throw std::runtime_error("Unsupported FFmpeg ABI");
         auto d=std::make_unique<Decoder>();d->width=w;d->height=h;d->hardware=gpu!=0;
         const AVCodec *c=avcodec_find_decoder(codec?AV_CODEC_ID_HEVC:AV_CODEC_ID_H264);
         if(!c)throw std::runtime_error("Requested FFmpeg video decoder unavailable");

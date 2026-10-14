@@ -107,3 +107,8 @@ macOS: libavcodec 63.1.102, libavutil 61.1.102 and libswscale 10.1.102.
 Windows: avcodec-63.dll and avutil-61.dll, with the existing QSV/AMF/NVENC
 rate adaptations and private VPL dispatcher. Historical diagnostic notices
 above describe their original packages, not the current runtime.
+
+The Windows 0.6.3 build uses AMF v1.5.2 headers (MIT, LICENSE.txt), pinned to
+eadd00804d5f7e5cd8c85d540073198312870776, as required by FFmpeg 9.0.2.
+The NVIDIA header revision remains n12.0.16.1. Both header packages and their
+notices are included in the distribution's sources directory.

@@ -171,7 +171,8 @@ static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,ui
            (w&1) || (h&1) || !fn || !fd || fn>240000 || fd>10000 ||
            uint64_t(fn)>uint64_t(fd)*240 || !valid_rate(rate))
             throw std::runtime_error("Invalid encoder configuration");
-        if(avcodec_version()>>16 != 62 || avutil_version()>>16 != 60)
+        if(avcodec_version()>>16 != LIBAVCODEC_VERSION_MAJOR ||
+           avutil_version()>>16 != LIBAVUTIL_VERSION_MAJOR)
             throw std::runtime_error("Unsupported FFmpeg ABI");
         la_ffmpeg_initialize_logging();
         auto e=std::make_unique<Encoder>(); Scope scope(e.get());
