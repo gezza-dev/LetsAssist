@@ -33,7 +33,7 @@ interface
 resourcestring
   StrPermissionsTitle = 'Permissions';
   StrPermissionsRequired = 'Permissions required';
-  StrPermissionsMessage = 'LetsAssist needs Accessibility, Screen & System Audio Recording and Full Disk Access to receive remote assistance on this Mac.';
+  StrPermissionsMessage = 'LetsAssist needs %s, %s and %s to receive remote assistance on this Mac.';
   StrPermissionsIntro = 'Enable these permissions to receive remote assistance on this Mac.';
   StrPermissionsHelp = 'Enable LetsAssist in each System Settings page. If it is not listed under Full Disk Access, add this app with the + button. Quit and reopen LetsAssist if macOS asks.';
   StrConfigurePermissions = 'Configure permissions';
@@ -43,8 +43,10 @@ resourcestring
   StrPermissionUnknown = 'Unable to verify';
   StrPermissionOpenFailed = 'Could not open System Settings. Open Privacy & Security manually.';
   StrAccessibilityPermission = 'Accessibility';
+  StrDeviceControlPermission = 'Device Control and Data Access';
   StrAccessibilityDescription = 'Allow LetsAssist to control the mouse and keyboard.';
   StrScreenRecordingPermission = 'Screen & System Audio Recording';
+  StrLegacyScreenRecordingPermission = 'Screen Recording';
   StrScreenRecordingDescription = 'Allow LetsAssist to share the contents of your screen.';
   StrFullDiskPermission = 'Full Disk Access';
   StrFullDiskDescription = 'Allow file transfers to access protected folders.';

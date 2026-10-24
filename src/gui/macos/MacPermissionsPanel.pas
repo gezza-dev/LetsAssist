@@ -1,5 +1,5 @@
 unit MacPermissionsPanel;
-{$mode objfpc}{$H+}
+{$mode objfpc}{$H+}{$modeswitch objectivec1}
 interface
 uses Classes, ExtCtrls, StdCtrls, Controls, MacScreenCapture, GuiStatusLed;
 type
@@ -27,11 +27,12 @@ type
     procedure Refresh;
   end;
 implementation
-uses SysUtils, Graphics, LetsAssistStrings, MacGraphicControlHint;
+uses SysUtils, Graphics, CocoaAll, LetsAssistStrings, MacGraphicControlHint;
 const Prefix:array[TMacPermission] of string=('Accessibility','ScreenRecording','FullDisk');
 constructor TMacPermissionsPanel.CreateBound(AOwner:TComponent;Read:TReadMacPermissions;
   Open:TOpenMacPermissionSettings;ShowPage:TNotifyEvent);
-var P:TMacPermission;
+var P:TMacPermission;Version:NSOperatingSystemVersion;
+  Titles:array[TMacPermission] of string;
   function Control(const Name:string):TComponent;
   begin
     Result:=AOwner.FindComponent(Name);
@@ -43,6 +44,14 @@ var P:TMacPermission;
   end;
 begin
   inherited Create(AOwner);FRead:=Read;FOpen:=Open;FShow:=ShowPage;
+  Version:=NSProcessInfo.processInfo.operatingSystemVersion;
+  Titles[mpAccessibility]:=StrAccessibilityPermission;
+  if Version.majorVersion>=27 then
+    Titles[mpAccessibility]:=StrDeviceControlPermission;
+  Titles[mpScreenRecording]:=StrScreenRecordingPermission;
+  if Version.majorVersion<14 then
+    Titles[mpScreenRecording]:=StrLegacyScreenRecordingPermission;
+  Titles[mpFullDisk]:=StrFullDiskPermission;
   FWarning:=Control('ReceivePermissionsPanel') as TPanel;
   FConfigure:=Control('ShowPermissionsButton') as TButton;
   FConfigure.Caption:=StrConfigurePermissions;FConfigure.OnClick:=@ShowClicked;
@@ -52,15 +61,14 @@ begin
   FHomeControls[3]:=Control('LocalPasswordField') as TControl;
   FHomeControls[4]:=Control('CopyDetailsLabel') as TControl;
   Text('ReceivePermissionsTitle',StrPermissionsRequired);
-  Text('ReceivePermissionsMessage',StrPermissionsMessage);
+  Text('ReceivePermissionsMessage',Format(StrPermissionsMessage,
+    [Titles[mpAccessibility],Titles[mpScreenRecording],Titles[mpFullDisk]]));
   Text('PermissionsIntro',StrPermissionsIntro);Text('PermissionsHelp',StrPermissionsHelp);
-  Text('AccessibilityPermissionTitle',StrAccessibilityPermission);
   Text('AccessibilityPermissionDescription',StrAccessibilityDescription);
-  Text('ScreenRecordingPermissionTitle',StrScreenRecordingPermission);
   Text('ScreenRecordingPermissionDescription',StrScreenRecordingDescription);
-  Text('FullDiskPermissionTitle',StrFullDiskPermission);
   Text('FullDiskPermissionDescription',StrFullDiskDescription);
   for P:=Low(P) to High(P) do begin
+    Text(Prefix[P]+'PermissionTitle',Titles[P]);
     FStatuses[P]:=Control(Prefix[P]+'PermissionStatus') as TLabel;
     FButtons[P]:=Control(Prefix[P]+'PermissionButton') as TButton;
     FButtons[P].Caption:=StrOpenSystemSettings;FButtons[P].Tag:=Ord(P);

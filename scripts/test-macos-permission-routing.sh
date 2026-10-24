@@ -5,6 +5,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/macos-build-environment.sh"
 cd "$(dirname "$0")/.."
 out="$LETSASSIST_MACOS_ARTIFACTS/permission-routing-tests"
 mkdir -p "$out/units"
+clang -arch "$LETSASSIST_MACOS_ARCH" -mmacosx-version-min=12.3 \
+ -Wall -Wextra -Werror tests/MacFullDiskAccessTests.c -o "$out/MacFullDiskAccessTests"
+"$out/MacFullDiskAccessTests"
 clang -dynamiclib -arch "$LETSASSIST_MACOS_ARCH" -mmacosx-version-min=12.3 \
  -Wall -Wextra -Werror tests/MacPermissionAccessFixture.c \
  -o "$out/libpermissionfixture.dylib"

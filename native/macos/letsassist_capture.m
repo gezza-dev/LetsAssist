@@ -18,6 +18,8 @@
 #include "letsassist_capture_surface.h"
 #include <sys/time.h>
 #include <mach/mach_time.h>
+#include "letsassist_disk_access.h"
+#include <string.h>
 
 static uint64_t capture_ticks_us(uint64_t ticks) {
     static mach_timebase_info_data_t base;static dispatch_once_t once;
@@ -148,15 +150,28 @@ static NSString *capture_error(NSError *error) {
 uint32_t la_capture_permission(int request) {
     return CGPreflightScreenCaptureAccess() || (request && CGRequestScreenCaptureAccess());
 }
-/* FDA has no public preflight API. Probe only an owned protected file handle;
- * never read/query TCC data or change permissions. Absence/other OS errors are
- * unknown, not a grant. This empirical check must be reviewed for new macOS. */
+static _Thread_local char last_disk_diagnostic[160];
+/* FDA has no public preflight API. The per-user TCC path can disappear or
+ * remain inaccessible on macOS 27 even with FDA. Check the system-protected
+ * file first, retaining the user-file fallback for older systems/UNIX ACLs.
+ * Neither file's contents are read. This remains an empirical access check;
+ * actual file-transfer operations must still handle their own OS denials. */
 int la_full_disk_permission(void) {
     @autoreleasepool {
         NSString *path=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/com.apple.TCC/TCC.db"];
-        int fd=open(path.fileSystemRepresentation,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
-        if(fd>=0) { close(fd);return 1; }
-        return errno==EPERM?0:-1;
+        LADiskAccessResult result=la_disk_access_check(
+            "/Library/Application Support/com.apple.TCC/TCC.db",
+            path.fileSystemRepresentation,la_disk_access_probe,NULL);
+        char diagnostic[160];
+        snprintf(diagnostic,sizeof(diagnostic),
+            "Full Disk Access probe: state=%s system_errno=%d user_errno=%d (-1=not attempted)",
+            result.state==1?"enabled":result.state==0?"disabled":"unknown",
+            result.system_error,result.user_error);
+        if (strcmp(last_disk_diagnostic,diagnostic)) {
+            memcpy(last_disk_diagnostic,diagnostic,strlen(diagnostic)+1);
+            NSLog(@"%s",diagnostic);
+        }
+        return result.state;
     }
 }
 int la_open_permission_settings(int permission) {
@@ -168,7 +183,11 @@ int la_open_permission_settings(int permission) {
             case 2:pane=@"Privacy_AllFiles";break;
             default:return 0;
         }
-        NSURL *url=[NSURL URLWithString:[@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:pane]];
+        NSString *destination;
+        if (@available(macOS 13.0, *))
+            destination=@"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?";
+        else destination=@"x-apple.systempreferences:com.apple.preference.security?";
+        NSURL *url=[NSURL URLWithString:[destination stringByAppendingString:pane]];
         return [NSWorkspace.sharedWorkspace openURL:url];
     }
 }

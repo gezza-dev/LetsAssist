@@ -60,18 +60,41 @@ begin
     end;
   end;
 end;
+
+procedure TLetsAssistMainForm.SettingsMenuMouseMove(Sender: TObject;
+  Shift: TShiftState; X, Y: Integer);
+var Index: Integer;
+begin
+  Index := SettingsMenu.ItemAtPos(Types.Point(X, Y), True);
+  if (FSettingsMenuHovered = (Index >= 0)) and
+    (FSettingsMenuHoverIndex = Index) then Exit;
+  FSettingsMenuHoverIndex := Index;
+  FSettingsMenuHovered := Index >= 0;
+  SettingsMenu.Invalidate;
+end;
+
+procedure TLetsAssistMainForm.SettingsMenuMouseLeave(Sender: TObject);
+begin
+  if not FSettingsMenuHovered then Exit;
+  FSettingsMenuHovered := False;
+  SettingsMenu.Invalidate;
+end;
+
 procedure TLetsAssistMainForm.SettingsMenuDrawItem(Control: TWinControl;
   Index: Integer; ARect: TRect; State: TOwnerDrawState);
 var Padding, CaptionHeight, Stroke, Radius: Integer; Border: TRect;
 begin
   with SettingsMenu.Canvas do
   begin
+    Brush.Style := bsSolid;
     Brush.Color := SettingsMenu.Color;
     FillRect(ARect);
     Font.Assign(SettingsMenu.Font);
+    if (odSelected in State) or
+      (FSettingsMenuHovered and (Index = FSettingsMenuHoverIndex)) then
+      Font.Style := Font.Style + [fsBold];
     if odSelected in State then
     begin
-      Font.Style := Font.Style + [fsBold];
       Stroke := Max(1, Round(PixelsPerInch / 96));
       Radius := Max(1, Round(FIELD_CORNER_RADIUS * PixelsPerInch / 96));
       Border := ARect;
@@ -80,6 +103,7 @@ begin
       Brush.Style := bsClear;
       RoundRect(Border.Left, Border.Top, Border.Right, Border.Bottom, 2 * Radius, 2 * Radius);
     end;
+    Brush.Style := bsClear;
     CaptionHeight := TextHeight('Ag');
     Padding := CaptionHeight;
     TextOut(ARect.Left + Padding, ARect.Top + (ARect.Bottom - ARect.Top - CaptionHeight) div 2,

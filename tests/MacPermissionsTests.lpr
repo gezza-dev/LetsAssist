@@ -32,7 +32,9 @@ procedure TPermissionFixture.DrawMenu(Control:TWinControl;Index:Integer;ARect:TR
 begin
  Form.SettingsMenuDrawItem(Control,Index,ARect,State);
  Check(Form.SettingsMenu.Canvas.Font.Color=Form.SettingsMenu.Font.Color,'Settings text must retain its base colour');
- Check((fsBold in Form.SettingsMenu.Canvas.Font.Style)=(odSelected in State),'Only selected Settings text must be bold');
+ { Hovered rows are also bold; selection must always retain that emphasis. }
+ if odSelected in State then
+  Check(fsBold in Form.SettingsMenu.Canvas.Font.Style,'Selected Settings text must remain bold');
 end;
 procedure CheckHeaderIcon(Form:TTestForm;Shot:TBitmap;HomeIcon:Boolean;Hint:TMacGraphicControlHint);
 var Origin:TPoint;X,Y,D:Integer;Pixel:TColor;Expected:string;NativeText:NSString;

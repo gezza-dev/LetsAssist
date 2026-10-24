@@ -61,6 +61,29 @@ Screen Recording, Accessibility and Full Disk Access remain OS-managed permissio
 A stable local code signing identity preserves development TCC continuity; changing
 to a distribution identity can require a new grant.
 
+Full Disk Access has no general public preflight API. The native access check
+opens and closes the system-protected TCC file without reading its contents;
+the older per-user path is a fallback, not the only signal. On macOS 27 that
+per-user path may be absent or inaccessible even when the app is authorized.
+Missing files, UNIX access restrictions and I/O errors remain inconclusive;
+they never imply consent. The check is empirical, so each file-transfer
+operation must still handle its actual access errors. See Apple's
+[guidance on macOS 27 FDA detection](https://developer.apple.com/forums/thread/841091).
+
+Permission buttons navigate directly to the corresponding Settings pane, using
+the modern privacy extension URL on macOS 13+ and the older pane URL on 12.3.
+Accessibility checks remain passive; they do not invoke the AX authorization
+dialog. Screen Recording still needs Apple's native request to populate its
+list: this happens on the first explicit Screen Recording button click while
+unapproved, at most once per process. Later clicks navigate directly. Polling
+never requests consent, and a dispatched request never implies a grant. Apple
+controls its first-request dialog; the app does not dismiss or suppress it.
+
+Permission titles and the main-page warning follow the installed macOS version:
+Device Control and Data Access on macOS 27+, Accessibility on older systems;
+Screen & System Audio Recording on macOS 14+, Screen Recording on 12.3–13;
+Full Disk Access on all supported versions. Text stays in the shared string unit.
+
 ## Validation
 
 ```sh

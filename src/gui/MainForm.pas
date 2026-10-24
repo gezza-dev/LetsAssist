@@ -347,6 +347,8 @@ type
     procedure SettingsIconEnter(Sender: TObject);
     procedure SettingsIconLeave(Sender: TObject);
     procedure SettingsMenuDrawItem(Control: TWinControl; Index: Integer; ARect: TRect; State: TOwnerDrawState);
+    procedure SettingsMenuMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+    procedure SettingsMenuMouseLeave(Sender: TObject);
     procedure GuiResized(Sender: TObject);
     procedure DisconnectAssistantSession(Sender: TObject);
     procedure RemoteSessionDisconnectRequested(ASender: TObject);
@@ -446,6 +448,8 @@ type
     FRemoteIdEdit: TComboBox;
     FSettingsButton: TSpeedButton;
     FSettingsIconHovered: Boolean;
+    FSettingsMenuHovered: Boolean;
+    FSettingsMenuHoverIndex: Integer;
     FThemePoll: QWord;
     FThemeMode: Integer;
     FNetworkAvailability: TNetworkAvailabilityMonitor;

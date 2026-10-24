@@ -35,6 +35,7 @@ type
   TMacCaptureAccess=class
   private
     FLibrary:TLibHandle;
+    FScreenPermissionRequested:Boolean;
   public
     constructor Create(const Path:string);
     function Symbol(const Name:string):Pointer;
@@ -142,16 +143,16 @@ begin
 end;
 function TMacCaptureAccess.OpenPermissionSettings(Permission:TMacPermission):Boolean;
 begin
-  { Accessibility prompting is asynchronous. False means not yet trusted,
-    not a declined/dismissed dialog: opening a second URL here bypasses the
-    system prompt's Open System Settings / Deny choice. }
-  if Permission=mpAccessibility then begin
-    if not InputPermission(False) then begin
-      InputPermission(True);
-      Exit(True); { Request dispatched, not a permission grant. }
+  { Passive accessibility checks already register this signed app on macOS.
+    The explicit Settings action navigates directly, without the redundant
+    AX prompt. Screen Recording needs Apple's request to populate its list:
+    request only on the first explicit click in this process, never polling. }
+  if (Permission=mpScreenRecording) and not FScreenPermissionRequested then begin
+    if not ScreenPermission(False) then begin
+      FScreenPermissionRequested:=True;
+      ScreenPermission(True); { Not a grant; only macOS/the user can authorize. }
     end;
-  end else if Permission=mpScreenRecording then
-    ScreenPermission(True);
+  end;
   Result:=TPermission(Symbol('la_open_permission_settings'))(Ord(Permission))<>0;
 end;
 function TMacCaptureAccess.Displays:TMacCaptureDisplays;

@@ -199,6 +199,8 @@ object LetsAssistMainForm: TLetsAssistMainForm
       BorderStyle = bsNone
       BorderSpacing.Top = 16
       OnDrawItem = SettingsMenuDrawItem
+      OnMouseMove = SettingsMenuMouseMove
+      OnMouseLeave = SettingsMenuMouseLeave
       Options = []
       ItemIndex = 0
       TabOrder = 0
@@ -1959,7 +1961,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                   AnchorSideTop.Control = SectionAccessibilityPermission
                   BorderSpacing.Left = 8
                   BorderSpacing.Top = 16
-                  Caption = 'Accessibility'
+                  Caption = 'Device Control and Data Access'
                   Font.Style = [fsBold]
                   ParentFont = False
                 end
@@ -2349,7 +2351,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
         Height = 120
         WordWrap = True
         BorderSpacing.Top = 12
-        Caption = 'LetsAssist needs Accessibility, Screen & System Audio Recording and Full Disk Access to receive remote assistance on this Mac.'
+        Caption = 'LetsAssist needs Device Control and Data Access, Screen & System Audio Recording and Full Disk Access to receive remote assistance on this Mac.'
       end
       object ShowPermissionsButton: TButton
         Top = 174

@@ -181,6 +181,8 @@ type
     procedure SettingsIconPaint(Sender:TObject);
     procedure ShowPermissions(Sender:TObject);
     procedure SettingsMenuDrawItem(Control:TWinControl;Index:Integer;ARect:TRect;State:TOwnerDrawState);
+    procedure SettingsMenuMouseMove(Sender:TObject;Shift:TShiftState;X,Y:Integer);
+    procedure SettingsMenuMouseLeave(Sender:TObject);
     procedure OpenLogClicked(Sender:TObject);
     procedure VerifyTokenRequested(Sender:TObject);
     procedure RelaysSaving(Sender:TObject);
@@ -239,6 +241,8 @@ type
     FDiagnostics:TLetsAssistDiagnosticsForm;
     FTokenCheck:TMacTokenCheck;
     FSettingsIconHovered,FGuiUpdating:Boolean;
+    FSettingsMenuHovered:Boolean;
+    FSettingsMenuHoverIndex:Integer;
     FRendezvousLedPainter,FLanPeerLedPainter:TSmoothStatusLed;
     FRendezvousHint,FLanPeerHint,FSettingsHint:TMacGraphicControlHint;
     FSessionShellStatus:string;
