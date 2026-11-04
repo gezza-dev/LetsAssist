@@ -107,6 +107,11 @@ begin
       Inc(State.NormalizedX);Viewer.SetRemoteCursorState(State);
       Check(Viewer.Warps=Before+1,'Remote update stole pointer outside viewer');
       Viewer.PointerPosition:=Expected;
+      { Leaving the viewer can clear native replicated-pointer state. Re-enter
+        with a fresh remote report before testing suppression of its echo. }
+      Inc(P.X,20);RemoteMoveTo(P);
+      Check(Viewer.Warps=Before+2,'Remote cursor did not resume after re-entry');
+      Inc(Before);
       SendMessage(Viewer.PanelVideo.Handle,WM_MOUSEMOVE,0,MAKELPARAM(P.X,P.Y));
       Check(Probe.Moves=0,'Replicated movement echoed to assisted peer');
       P:=Types.Point(Viewer.ToolbarPanel.Left+Viewer.ToolbarPanel.Width div 2,Max(T,Viewer.ToolbarPanel.Top)+5);
