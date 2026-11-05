@@ -149,9 +149,15 @@ begin
   Directory := IncludeTrailingPathDelimiter(GetUserDir) + 'Library' +
     DirectorySeparator + 'Application Support';
   {$else}
+  {$ifdef linux}
+  Directory := GetEnvironmentVariable('XDG_DATA_HOME');
+  if (Directory = '') or (Directory[1] <> DirectorySeparator) then
+    Directory := IncludeTrailingPathDelimiter(GetUserDir) + '.local' + DirectorySeparator + 'share';
+  {$else}
   Directory := GetEnvironmentVariable('LOCALAPPDATA');
   if Directory = '' then
     Directory := GetAppConfigDir(False);
+  {$endif}
   {$endif}
   Result := IncludeTrailingPathDelimiter(
     IncludeTrailingPathDelimiter(Directory) + 'LetsAssist');

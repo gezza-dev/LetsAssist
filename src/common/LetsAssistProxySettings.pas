@@ -180,17 +180,17 @@ begin
   if C.Bypass<>nil then GlobalFree(HGLOBAL(C.Bypass));
  end;
  {$ELSE}
- {$IFDEF DARWIN}Result:='wpad+';{$ELSE}
+ {$IF defined(DARWIN) or defined(LINUX)}Result:='wpad+';{$ELSE}
  raise EConvertError.Create('System proxy discovery is not available on this platform yet');
  {$ENDIF}{$ENDIF}
 end;
-{$IFDEF DARWIN}
+{$IF defined(DARWIN) or defined(LINUX)}
 function setenv(Name,Value:PChar;Overwrite:LongInt):LongInt;cdecl;external 'c';
 {$ENDIF}
 function SetProxyEnvironment(const Name,Value:string):Boolean;
 begin
  {$IFDEF WINDOWS}Result:=SetEnvironmentVariableW(PWideChar(UTF8Decode(Name)),PWideChar(UTF8Decode(Value)));
- {$ELSE}{$IFDEF DARWIN}Result:=setenv(PChar(Name),PChar(Value),1)=0;
+ {$ELSE}{$IF defined(DARWIN) or defined(LINUX)}Result:=setenv(PChar(Name),PChar(Value),1)=0;
  {$ELSE}Result:=False;{$ENDIF}{$ENDIF}
 end;
 procedure InitializeProxySettings(const Path:string);

@@ -18,6 +18,20 @@
     </General>
     <BuildModes Active="Release">
       <Item Name="Release" Default="True"/>
+      <Item Name="LinuxQt5">
+        <MacroValues Count="1"><Macro1 Name="LCLWidgetType" Value="qt5"/></MacroValues>
+        <CompilerOptions>
+          <Version Value="11"/>
+          <Target><Filename Value="../../artifacts/linux-$(TargetCPU)/bin/LetsAssist"/></Target>
+          <SearchPaths>
+            <IncludeFiles Value="$(ProjOutDir)"/>
+            <OtherUnitFiles Value="../capture;../common;../input;../protocol;../security;../session;../video;../transport/msquic;../platform/windows;../platform/netbird;../platform/linux"/>
+            <UnitOutputDirectory Value="../../artifacts/linux-$(TargetCPU)/units/lazarus"/>
+          </SearchPaths>
+          <Other><ExecuteAfter><Command Value="/usr/bin/env bash &quot;$(ProjPath)../../scripts/prepare-linux-runtime.sh&quot;"/></ExecuteAfter></Other>
+          <LCLWidgetType Value="qt5"/>
+        </CompilerOptions>
+      </Item>
     </BuildModes>
     <i18n>
       <EnableI18N Value="True"/>

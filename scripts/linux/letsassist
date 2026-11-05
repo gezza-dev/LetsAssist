@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+bundle=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+if [[ ${1:-} == --check ]]; then
+  python3 "$bundle/check-runtime.py" "$bundle/bin"
+  exit
+fi
+python3 "$bundle/check-runtime.py" "$bundle/bin"
+export QT_QPA_PLATFORM=wayland
+exec "$bundle/bin/LetsAssist" "$@"

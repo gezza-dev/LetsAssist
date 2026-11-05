@@ -438,7 +438,7 @@ end;
 function CryptoLibraryName: string;
 begin
   Result := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
-    'letsassist_crypto.dll';
+    {$ifdef linux}'libletsassist_crypto.so'{$else}'letsassist_crypto.dll'{$endif};
 end;
 
 procedure ConnectPair(AServerSession, AClientSession: TSessionController;

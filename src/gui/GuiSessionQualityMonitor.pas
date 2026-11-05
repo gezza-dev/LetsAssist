@@ -38,6 +38,7 @@ type
       Item:TMenuItem;Overlay,CollapseTab:TControl;ReleaseInput:TReleaseQualityInput;
       const SettingsDirectory:string='');
     destructor Destroy;override;
+    property Dragging:Boolean read FQualityDragging;
     procedure BeginInitialPlacement;
     procedure CompleteInitialPlacement;
     procedure Layout(VideoWidth,VideoHeight:Integer;OverlayVisible,Closing:Boolean;NativeBounds:Types.PRect=nil;VideoTopInset:Integer=0);

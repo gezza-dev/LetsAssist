@@ -2,6 +2,7 @@ program SessionClipboardTests;
 {$mode objfpc}{$H+}{$codepage utf8}
 {$ifdef darwin}{$modeswitch objectivec1}{$endif}
 uses
+  {$ifdef linux}cthreads, cwstring,{$endif}
   {$ifdef darwin}cthreads, Interfaces, CocoaAll, MacClipboard,{$endif}
   SysUtils, LetsAssistClipboardIntf, LetsAssistSessionClipboard,
   LetsAssistProtocol, LetsAssistLog;

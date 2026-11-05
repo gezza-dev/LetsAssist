@@ -1,6 +1,6 @@
 program MacRemoteInputTests;
 {$mode objfpc}{$H+}{$codepage utf8}
-uses SysUtils, Types, MacRemoteInput, LetsAssistRemoteInputIntf, LetsAssistInputProtocol;
+uses {$IFDEF LINUX}cwstring,{$ENDIF} SysUtils, Types, MacRemoteInput, LetsAssistRemoteInputIntf, LetsAssistInputProtocol;
 type
   TProbe=class
     Events: array of TRemoteInputEvent;
@@ -26,7 +26,8 @@ begin
     Input.KeyDown($41,False,False,False,False); Input.Text('à😀');
     Check((Length(Probe.Events)=2) and (Probe.Events[0].CodePoint=$E0) and
       (Probe.Events[1].CodePoint=$1F600),'Unicode/accent/supplementary-plane text');
-    Input.KeyDown($45,False,False,True,False); Input.Text('é');
+    {$IFDEF LINUX}Input.KeyDown($45,False,False,False,False);{$ELSE}
+    Input.KeyDown($45,False,False,True,False);{$ENDIF} Input.Text('é');
     Check((Length(Probe.Events)=3) and (Probe.Events[2].CodePoint=$E9),'Option composition must not send Alt');
     Input.KeyDown($41,True,False,False,False); Input.Text('a');
     Check((Length(Probe.Events)=5) and (Probe.Events[3].HidUsageId=224) and
@@ -51,6 +52,20 @@ begin
     Check(NormalizeMacImagePoint(Rect(0,50,800,500),0,50,X,Y) and (X=0) and (Y=0),'Top left');
     Check(NormalizeMacImagePoint(Rect(0,50,800,500),799,499,X,Y) and (X=65535) and (Y=65535),'Bottom right');
     Check(not NormalizeMacImagePoint(Rect(0,0,1,1),0,0,X,Y),'Degenerate rectangle');
+    {$IFDEF LINUX}
+    Probe.Events:=nil;Input.Capture;
+    Input.KeyDown($46,False,False,True,False);Input.Text('f');
+    Check((Length(Probe.Events)=2) and (Probe.Events[0].HidUsageId=226) and
+      (Probe.Events[1].HidUsageId=9),'Linux Alt+F must be a physical shortcut');
+    Input.KeyUp($46,False,False,False);
+    Check((Length(Probe.Events)=4) and (Probe.Events[3].Action=riaRelease),'Linux Alt shortcut release');
+    Probe.Events:=nil;
+    Input.KeyDown($A5,False,False,False,False);Input.KeyDown($C0,False,False,False,False);Input.Text('@#');
+    Input.KeyUp($C0,False,False,False);Input.KeyUp($A5,False,False,False);
+    Check((Length(Probe.Events)=2) and (Probe.Events[0].Kind=riekText) and
+      (Probe.Events[0].CodePoint=64) and (Probe.Events[1].CodePoint=35),
+      'Qt/Wayland composed AltGr symbols must travel as text without shortcut modifiers');
+    {$ENDIF}
     WriteLn('PASS: permission/capture gates, Unicode, Option composition, shortcuts, release ordering, revocation, local escape and letterbox coordinates');
   finally Input.Free; Probe.Free; end;
 end.

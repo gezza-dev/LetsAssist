@@ -100,13 +100,19 @@ var M:TResolutionMessage;
 begin
   Result:=False;
   if not Allowed or FPending or not FHaveCatalog or (Index<0) or
-    (Index>=Length(FModes)) or not Assigned(FSend) then Exit;
+    (Index>=Length(FModes)) or not Assigned(FSend) then begin
+    if Assigned(FLog) then FLog(llWarning,Format('Screen resolution request not sent: allowed=%s pending=%s catalog=%s index=%d count=%d',
+      [BoolToStr(Allowed,True),BoolToStr(FPending,True),BoolToStr(FHaveCatalog,True),Index,Length(FModes)]));
+    Exit;
+  end;
   if FSequence=High(Cardinal) then FSequence:=0;
   Inc(FSequence);M:=Default(TResolutionMessage);M.Command:=rcSet;
   M.Sequence:=FSequence;M.Catalog:=FCatalog;M.Selected:=Index+1;
   FPendingLayout:=Default(TDesktopLayout);
   FPending:=True;FSetPending:=True;FPendingSequence:=FSequence;FPendingAt:=NowTick;
   Result:=FSend(EncodeResolutionMessage(M));if not Result then FPending:=False;
+  if Assigned(FLog) then FLog(llInfo,Format('Screen resolution request: %dx%d sequence=%d sent=%s',
+    [FModes[Index].Width,FModes[Index].Height,M.Sequence,BoolToStr(Result,True)]));
 end;
 function TSessionScreenResolution.Receive(Allowed,Receiver:Boolean;const Message:UTF8String):Boolean;
 var M,Error:TResolutionMessage;Fresh:TDisplayModes;Current:Cardinal;I:Integer;Found:Boolean;
@@ -156,6 +162,9 @@ begin
         (M.Selected<=Cardinal(Length(M.Modes))) then begin
         FDefaultMode:=M.Modes[M.Selected-1];FHaveDefaultMode:=True;
       end;
+      if FSetPending and Assigned(FLog) and (M.Selected>0) and (M.Selected<=Cardinal(Length(M.Modes))) then
+        FLog(llInfo,Format('Screen resolution confirmed by receiver: %dx%d sequence=%d',
+          [M.Modes[M.Selected-1].Width,M.Modes[M.Selected-1].Height,M.Sequence]));
       FHaveCatalog:=True;FPending:=False;
     end else if M.Command=rcError then begin
       Result:=FSetPending;FPending:=False;FHaveCatalog:=False;

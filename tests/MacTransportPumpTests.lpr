@@ -69,7 +69,7 @@ begin
   try
     Check(ParamCount=1,'Expected private runtime directory');Application.Initialize;
     begin
-      Transport:=TMacSessionTransport.Create(nil,ParamStr(1)+'/libmsquic.dylib',nil,True);
+      Transport:=TMacSessionTransport.Create(nil,ParamStr(1)+{$IFDEF LINUX}'/libmsquic.so'{$ELSE}'/libmsquic.dylib'{$ENDIF},nil,True);
       Observer:=TObserver.Create;Observer.Owner:=GetCurrentThreadID;Observer.Transport:=Transport;
       Transport.SetObserver(Observer);Wake:=TMacTransportPump.Create(Transport);
       try

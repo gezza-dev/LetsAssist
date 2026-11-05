@@ -1,6 +1,7 @@
 unit LetsAssistSettingsStore;
 
 {$mode objfpc}{$H+}
+{$if defined(DARWIN) or defined(LINUX)}{$define LETSASSIST_POSIX_SETTINGS}{$endif}
 
 interface
 
@@ -18,36 +19,43 @@ procedure WriteSettings(const LegacyPath: string; Lines: TStrings;
 implementation
 
 uses fpjson, jsonparser {$IFDEF WINDOWS}, Windows{$ENDIF}
-  {$IFDEF DARWIN}, BaseUnix, Unix{$ENDIF};
+  {$IFDEF LINUX}, Linux{$ENDIF}
+  {$IFDEF LETSASSIST_POSIX_SETTINGS}, BaseUnix, Unix{$ENDIF};
 
 const
-  Names: array[0..14] of string = ('identity-v2.txt', 'identity-v1.txt',
+  Names: array[0..15] of string = ('identity-v2.txt', 'identity-v1.txt',
     'netbird-v1.txt', 'display-v1.txt', 'listening-port.txt',
-    'recent-targets.txt', 'diagnostics-v1.txt', 'wallpaper-recovery.txt', 'theme-v1.txt', 'quality-monitor-v1.txt', 'proxy-v1.txt', 'nostr-relays-v1.txt', 'screen-sharing-v1.txt', 'font-smoothing-recovery.txt', 'administrator-v1.txt');
-  Sections: array[0..14] of string = ('identity', 'legacyIdentity', 'netbird',
-    'display', 'listeningPort', 'recentTargets', 'diagnosticLogs', 'wallpaperRecovery', 'theme', 'qualityMonitor', 'proxy', 'nostrRelays', 'screenSharing', 'fontSmoothingRecovery', 'administrator');
-  Fields: array[0..14] of string = (
+    'recent-targets.txt', 'diagnostics-v1.txt', 'wallpaper-recovery.txt', 'theme-v1.txt', 'quality-monitor-v1.txt', 'proxy-v1.txt', 'nostr-relays-v1.txt', 'screen-sharing-v1.txt', 'font-smoothing-recovery.txt', 'administrator-v1.txt', 'linux-wallpaper-recovery-v1.txt');
+  Sections: array[0..15] of string = ('identity', 'legacyIdentity', 'netbird',
+    'display', 'listeningPort', 'recentTargets', 'diagnosticLogs', 'wallpaperRecovery', 'theme', 'qualityMonitor', 'proxy', 'nostrRelays', 'screenSharing', 'fontSmoothingRecovery', 'administrator', 'linuxWallpaperRecovery');
+  Fields: array[0..15] of string = (
     'format|locator|keyIdentity|signingSecret', 'format|locator',
     'format|personalAccessTokenProtected|setupKeyProtected|managementUrl|preferred',
-    'selection', 'port', '', 'sharing', 'restoreEnabled', 'mode', 'enabled', 'mode|host|port|authenticate|username|passwordProtected|type|verifyCertificate|systemCredentialProxy|systemUsername|systemPasswordProtected|manualProfiles', '', 'grayscaleFontSmoothing', 'pending|originalEnabled|originalType|logonScope', 'alwaysElevate');
+    'selection', 'port', '', 'sharing', 'restoreEnabled', 'mode', 'enabled', 'mode|host|port|authenticate|username|passwordProtected|type|verifyCertificate|systemCredentialProxy|systemUsername|systemPasswordProtected|manualProfiles', '', 'grayscaleFontSmoothing', 'pending|originalEnabled|originalType|logonScope', 'alwaysElevate', 'state');
 var Root: string; Lock: TRTLCriticalSection;
 
 { The native macOS credential backend updates the same JSON document. Keep
   read/modify/rename under the same process-shared lock, preserving its section. }
-{$IFDEF DARWIN}
+{$IFDEF LETSASSIST_POSIX_SETTINGS}
+const
+  {$IFDEF DARWIN}StoreNoFollow = $100; StoreCloseOnExec = $1000000;{$ELSE}
+  StoreNoFollow = O_NOFOLLOW; StoreCloseOnExec = O_CLOEXEC;{$ENDIF}
 function StoreFChmod(FD: LongInt; Mode: Cardinal): LongInt; cdecl; external 'c' name 'fchmod';
 function StoreFlock(FD, Operation: LongInt): LongInt; cdecl; external 'c' name 'flock';
+{$IFDEF DARWIN}
 function StoreACL(FD, Kind: LongInt): Pointer; cdecl; external 'c' name 'acl_get_fd_np';
 function StoreACLEntry(ACL: Pointer; Which: LongInt; var Entry: Pointer): LongInt; cdecl; external 'c' name 'acl_get_entry';
 function StoreACLFree(ACL: Pointer): LongInt; cdecl; external 'c' name 'acl_free';
+{$ENDIF}
 procedure CheckStoreFD(FD: LongInt; Directory, PrivateMode: Boolean);
-var Info: Stat; ACL, Entry: Pointer;
+var Info: Stat; {$IFDEF DARWIN}ACL, Entry: Pointer;{$ENDIF}
 begin
   if (fpFStat(FD, Info) <> 0) or (Info.st_uid <> fpGetEUid) or
     (Directory and not FPS_ISDIR(Info.st_mode)) or
     ((not Directory) and ((not FPS_ISREG(Info.st_mode)) or (Info.st_nlink <> 1))) or
     (PrivateMode and ((Info.st_mode and &77) <> 0)) then
     raise EInOutError.Create('Unsafe settings file permissions or type');
+  {$IFDEF DARWIN}
   ACL := StoreACL(FD, $100);
   if ACL = nil then begin
     if fpGetErrNo = ESysENOENT then Exit;
@@ -58,21 +66,22 @@ begin
     if StoreACLEntry(ACL, 0, Entry) <> -1 then
       raise EInOutError.Create('Settings must not have an extended access list');
   finally StoreACLFree(ACL); end;
+  {$ENDIF}
 end;
 {$ENDIF}
 function AcquireStore(const Directory: string): LongInt;
-{$IFDEF DARWIN}var FD: LongInt;{$ENDIF}
+{$IFDEF LETSASSIST_POSIX_SETTINGS}var FD: LongInt;{$ENDIF}
 begin
   Result := -1;
-  {$IFDEF DARWIN}
+  {$IFDEF LETSASSIST_POSIX_SETTINGS}
   if not ForceDirectories(Directory) then raise EInOutError.Create('Cannot create settings directory');
-  FD := fpOpen(ExcludeTrailingPathDelimiter(Directory), O_RDONLY or $100 or $1000000);
+  FD := fpOpen(ExcludeTrailingPathDelimiter(Directory), O_RDONLY or StoreNoFollow or StoreCloseOnExec);
   if FD < 0 then RaiseLastOSError;
   try
     CheckStoreFD(FD, True, False);
     if StoreFChmod(FD, &700) <> 0 then RaiseLastOSError;
   finally fpClose(FD); end;
-  Result := fpOpen(Directory + '.settings.lock', O_RDWR or O_CREAT or O_NONBLOCK or $100 or $1000000, &600);
+  Result := fpOpen(Directory + '.settings.lock', O_RDWR or O_CREAT or O_NONBLOCK or StoreNoFollow or StoreCloseOnExec, &600);
   if Result < 0 then RaiseLastOSError;
   try
     CheckStoreFD(Result, False, True);
@@ -82,7 +91,7 @@ begin
 end;
 procedure ReleaseStore(FD: LongInt);
 begin
-  {$IFDEF DARWIN}
+  {$IFDEF LETSASSIST_POSIX_SETTINGS}
   if FD >= 0 then begin StoreFlock(FD, 8); fpClose(FD); end;
   {$ENDIF}
 end;
@@ -102,10 +111,10 @@ begin
 end;
 
 function LoadDocument(const Directory: string): TJSONObject;
-var S: THandleStream; D: TJSONData; {$IFDEF DARWIN}FD: LongInt;{$ENDIF}
+var S: THandleStream; D: TJSONData; {$IFDEF LETSASSIST_POSIX_SETTINGS}FD: LongInt;{$ENDIF}
 begin
-  {$IFDEF DARWIN}
-  FD := fpOpen(Directory + 'settings.json', O_RDONLY or O_NONBLOCK or $100 or $1000000);
+  {$IFDEF LETSASSIST_POSIX_SETTINGS}
+  FD := fpOpen(Directory + 'settings.json', O_RDONLY or O_NONBLOCK or StoreNoFollow or StoreCloseOnExec);
   if (FD < 0) and (fpGetErrNo <> ESysENOENT) then RaiseLastOSError;
   if FD < 0 then
   {$ELSE}
@@ -116,7 +125,7 @@ begin
     Result.Add('schemaVersion', 1);
     Exit;
   end;
-  {$IFDEF DARWIN}
+  {$IFDEF LETSASSIST_POSIX_SETTINGS}
   try CheckStoreFD(FD, False, False); except fpClose(FD); raise; end;
   S := THandleStream.Create(FD);
   {$ELSE}
@@ -125,7 +134,7 @@ begin
   try
     if S.Size > 1024 * 1024 then raise EInOutError.Create('Settings file exceeds the size limit');
     D := GetJSON(S);
-  finally S.Free; {$IFDEF DARWIN}fpClose(FD);{$ENDIF} end;
+  finally S.Free; {$IFDEF LETSASSIST_POSIX_SETTINGS}fpClose(FD);{$ENDIF} end;
   if not (D is TJSONObject) then
   begin D.Free; raise EInOutError.Create('Settings must be a JSON object'); end;
   Result := TJSONObject(D);
@@ -135,15 +144,15 @@ end;
 
 procedure Commit(const Directory: string; D: TJSONObject);
 var Temp: string; ID: TGUID; S: THandleStream; Data: UTF8String;
-  {$IFDEF DARWIN}FD: LongInt;{$ENDIF}
+  {$IFDEF LETSASSIST_POSIX_SETTINGS}FD: LongInt;{$ENDIF}
 begin
   if not ForceDirectories(Directory) then raise EInOutError.Create('Cannot create settings directory');
   CreateGUID(ID); Temp := Directory + 'settings.json.' + GUIDToString(ID) + '.tmp';
   try
     Data := D.FormatJSON;
     if Length(Data) > 1024 * 1024 then raise EInOutError.Create('Settings file exceeds the size limit');
-    {$IFDEF DARWIN}
-    FD := fpOpen(Temp, O_WRONLY or O_CREAT or O_EXCL or $100 or $1000000, &600);
+    {$IFDEF LETSASSIST_POSIX_SETTINGS}
+    FD := fpOpen(Temp, O_WRONLY or O_CREAT or O_EXCL or StoreNoFollow or StoreCloseOnExec, &600);
     if FD < 0 then RaiseLastOSError;
     try CheckStoreFD(FD, False, True); except fpClose(FD); raise; end;
     S := THandleStream.Create(FD);
@@ -153,16 +162,16 @@ begin
     try
       if Length(Data) > 0 then S.WriteBuffer(Data[1], Length(Data));
       {$IFDEF WINDOWS}if not FlushFileBuffers(S.Handle) then RaiseLastOSError;{$ENDIF}
-      {$IFDEF DARWIN}if fpFsync(S.Handle) <> 0 then RaiseLastOSError;{$ENDIF}
-    finally S.Free; {$IFDEF DARWIN}fpClose(FD);{$ENDIF} end;
+      {$IFDEF LETSASSIST_POSIX_SETTINGS}if fpFsync(S.Handle) <> 0 then RaiseLastOSError;{$ENDIF}
+    finally S.Free; {$IFDEF LETSASSIST_POSIX_SETTINGS}fpClose(FD);{$ENDIF} end;
     {$IFDEF WINDOWS}
     if not MoveFileExW(PWideChar(UTF8Decode(Temp)),
       PWideChar(UTF8Decode(Directory + 'settings.json')),
       MOVEFILE_REPLACE_EXISTING or $00000008) then RaiseLastOSError;
     {$ELSE}
     if not RenameFile(Temp, Directory + 'settings.json') then RaiseLastOSError;
-    {$IFDEF DARWIN}
-    FD := fpOpen(ExcludeTrailingPathDelimiter(Directory), O_RDONLY or $100 or $1000000);
+    {$IFDEF LETSASSIST_POSIX_SETTINGS}
+    FD := fpOpen(ExcludeTrailingPathDelimiter(Directory), O_RDONLY or StoreNoFollow or StoreCloseOnExec);
     if FD < 0 then RaiseLastOSError;
     try if fpFsync(FD) <> 0 then RaiseLastOSError; finally fpClose(FD); end;
     {$ENDIF}

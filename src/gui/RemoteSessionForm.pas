@@ -2,9 +2,9 @@ unit RemoteSessionForm;
 
 {$mode objfpc}{$H+}
 
-{$IFDEF DARWIN}
+{$IF defined(DARWIN) or defined(LINUX)}
 {$R RemoteSessionForm.lfm}
-{$I macos/MacVideoForm.inc}
+{$I posix/PosixVideoForm.inc}
 {$ELSE}
 interface
 
@@ -398,10 +398,15 @@ begin
   FQualityMonitor.QualityMonitorMouseDown(Sender,Button,Shift,X,Y);
 end;
 procedure TRemoteSessionForm.QualityMonitorMouseMove(Sender:TObject;Shift:TShiftState;X,Y:Integer);
+var P:TPoint;
 begin
   if ReplicatedPointerAtCurrentPosition then begin SetPreviewCursor(False);Exit;end;
   FReplicatedPointer:=False;FQualityMonitor.SetPointerPassthrough(False);
   FQualityMonitor.QualityMonitorMouseMove(Sender,Shift,X,Y);
+  if FControlActive and not FClosingSession and not FQualityMonitor.Dragging then begin
+    P:=PanelVideo.ScreenToClient(TControl(Sender).ClientToScreen(Types.Point(X,Y)));
+    ImageRemoteVideoMouseMove(PanelVideo,Shift,P.X,P.Y);
+  end;
   SetPreviewCursor(False);
 end;
 procedure TRemoteSessionForm.QualityMonitorMouseUp(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);

@@ -5,7 +5,7 @@ interface
 procedure RunFileTransferChecks;
 implementation
 uses Classes, SysUtils, Forms, Graphics, Buttons, IntfGraphics, FPImage, FileTransferIcons, FileTransferForm, FileTransferDisk, FileTransferPaths,
-  {$ifdef darwin}CocoaAll, CocoaWSForms, BaseUnix,{$endif} LetsAssistTheme, LazFileUtils, fpjson, jsonparser, sha1, ComCtrls, Controls;
+  {$ifdef darwin}CocoaAll, CocoaWSForms, BaseUnix,{$endif}{$ifdef linux}BaseUnix,{$endif} LetsAssistTheme, LazFileUtils, fpjson, jsonparser, sha1, ComCtrls, Controls;
 type
   TTestFileForm=class(TFileTransferForm)
   public
@@ -154,8 +154,8 @@ var A,B:TTestFileForm; Base,Source,Dest,UnicodeFile:string; S:TFileStream;
 begin
   CheckFileActionColors;
   CreateGUID(G);
-  {$ifdef windows}Base:=IncludeTrailingPathDelimiter(GetEnvironmentVariable('LOCALAPPDATA'));
-  {$else}Base:='/private/tmp/';{$endif}
+  {$if defined(windows)}Base:=IncludeTrailingPathDelimiter(GetEnvironmentVariable('LOCALAPPDATA'));
+  {$elseif defined(linux)}Base:=IncludeTrailingPathDelimiter(GetTempDir);{$else}Base:='/private/tmp/';{$endif}
   Base:=Base+'file-tests-'+GUIDToString(G);
   ForceDirectoriesUTF8(Base); Source:=Base+PathDelim+'source.bin'; Dest:=Base+PathDelim+'received.bin';
   Check(TransferChildPath('C:\Users\Test','file.txt')='C:\Users\Test\file.txt','Windows peer child path');
@@ -169,8 +169,8 @@ begin
   for I:=0 to High(Bytes) do Bytes[I]:=I mod 251;
   S:=TFileStream.Create(Source,fmCreate); try S.WriteBuffer(Bytes,SizeOf(Bytes)); finally S.Free; end;
   SourceHash:=SHA1Print(SHA1File(Source));
-  {$ifdef darwin}
-  Check(FilePathAllowed(Source),'Local Mac file denied');
+  {$if defined(darwin) or defined(linux)}
+  Check(FilePathAllowed(Source),'Local POSIX file denied');
   Check(not FilePathAllowed(Base+'/../escape'),'Mac parent traversal allowed');
   Check(fpSymlink(PChar(Source),PChar(Base+'/link'))=0,'Cannot create private symlink fixture');
   Check(not FilePathAllowed(Base+'/link'),'Mac symlink leaf allowed');
@@ -178,7 +178,8 @@ begin
   Check(not FilePathAllowed(Base+'/directory-link/source.bin'),'Mac symlink parent allowed');
   Check(fpMkFifo(PChar(Base+'/fifo'),&600)=0,'Cannot create private FIFO fixture');
   Check(not FilePathAllowed(Base+'/fifo'),'Mac special file allowed');
-  Check(not FilePathAllowed('/dev/null'),'Mac device file allowed');
+  Check(not FilePathAllowed('/dev/null'),'POSIX device file allowed');
+  {$ifdef linux}Check(not FilePathAllowed('/proc/self/status'),'Pseudo filesystem allowed');{$endif}
   {$endif}
   A:=TTestFileForm.Create(nil); B:=TTestFileForm.Create(nil);
   try

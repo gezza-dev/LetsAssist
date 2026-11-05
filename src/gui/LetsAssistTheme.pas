@@ -81,7 +81,7 @@ implementation
 uses
   {$IFDEF WINDOWS}Windows, Registry, WindowsButtonStyle, WindowsComboStyle,
   WindowsTextHintStyle, WindowsFieldStyle,{$ENDIF} Types, SysUtils, ComCtrls,
-  ExtCtrls,
+  ExtCtrls,{$IFDEF LINUX}LinuxControlStyle,{$ENDIF}
   Forms;
 
 procedure TThemeComboBox.UpdateItemMetrics;
@@ -253,6 +253,9 @@ begin
     {$IFDEF WINDOWS}
     if (AControl is TEdit) or (AControl is TMemo) or (AControl is TComboBox) then
       StyleWindowsField(TWinControl(AControl));
+    {$ENDIF}
+    {$IFDEF LINUX}
+    StyleLinuxTextFields(THEME_FIELD,THEME_TEXT,THEME_FIELD_BORDER);
     {$ENDIF}
     Container := TWinControl(AControl);
     for I := 0 to Container.ControlCount - 1 do ApplyTheme(Container.Controls[I]);

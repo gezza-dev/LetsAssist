@@ -29,8 +29,8 @@
   output-allocation option and reports native synchronization/reset results. V4 also logs native negotiation and reads back frame-size limits and low-delay BRC at open and reset.
   This build uses the system Intel VPL dispatcher and does not distribute it.
 
-LetsAssist has no final project license yet. The following notices apply only to third-party
-dependencies used by the application and isolated crypto prototype.
+The project license text is AGPL version 3 in LICENSE. The following notices
+describe third-party dependencies and retained historical packages.
 
 ## MsQuic 2.5.8
 
@@ -112,3 +112,23 @@ The Windows 0.6.3 build uses AMF v1.5.2 headers (MIT, LICENSE.txt), pinned to
 eadd00804d5f7e5cd8c85d540073198312870776, as required by FFmpeg 9.0.2.
 The NVIDIA header revision remains n12.0.16.1. Both header packages and their
 notices are included in the distribution's sources directory.
+
+
+## Linux 0.6.3 candidate
+
+The Linux runtime uses the same pinned FFmpeg 9.0.2/x264 versions, plus the
+pinned libyuv source in dependencies/linux-video.lock.json (BSD-3-Clause).
+FFmpeg is built with --enable-gpl --enable-libx264; VAAPI uses the system GPU
+driver. MsQuic 2.5.8 uses its pinned quictls submodule (Apache-2.0), statically
+linked into the private transport library. No GPU driver is redistributed.
+
+The candidate package includes complete dependency license/notice texts,
+the exact application source snapshot and build recipes, Rust vendored sources,
+Go vendored packages with the tracked NetBird overlay, and the pinned
+MsQuic/quictls, FFmpeg, x264 and libyuv sources. FPC/Lazarus runtime notices and
+linking exceptions accompany the application. Qt5Pas, Qt, PipeWire, libei,
+libsecret, OpenSSL, VAAPI and the C/C++ runtimes remain system dependencies.
+The development package is assembled by scripts/package-linux.py; no test
+identity, credentials, clipboard contents, desktop images or session logs are
+included. See its README-LINUX.txt for the validated desktop and remaining
+cross-platform peer checks.

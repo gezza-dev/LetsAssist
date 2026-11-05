@@ -123,7 +123,8 @@ type
   end;
 implementation
 uses LazFileUtils, FileTransferPaths, FileTransferIcons, LetsAssistTheme, Math, Graphics
-  {$ifdef darwin}, MacConnectButtonStyle{$endif};
+  {$ifdef darwin}, MacConnectButtonStyle{$endif}
+  {$ifdef linux}, LinuxControlStyle{$endif};
 {$R *.lfm}
 function ParseObject(const Data:string):TJSONObject;
 var Value:TJSONData;
@@ -245,6 +246,7 @@ begin
   SetFileActionGlyph(LocalNewFolder,'new');SetFileActionGlyph(RemoteNewFolder,'new');
   SetFileActionGlyph(LocalDelete,'delete');SetFileActionGlyph(RemoteDelete,'delete');
   {$ifdef darwin}StyleMacSettingsButtons(Self);RefreshActionHints;{$endif}
+  {$ifdef linux}StyleLinuxButtons(Self);{$endif}
 end;
 procedure TFileTransferForm.OpenBrowser;
 var R:TRect;

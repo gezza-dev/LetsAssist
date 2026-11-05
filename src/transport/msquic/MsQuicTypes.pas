@@ -138,8 +138,16 @@ type
       1: (AddressLength: cuint8; Family: TQuicAddressFamily;
           Data: array[0..25] of Byte);
     {$else}
+    {$ifdef linux}
+    { sockaddr_in contributes four-byte alignment to the native QUIC_ADDR
+      union, although sa_family_t itself is only two bytes on Linux. }
+    case Byte of
+      0: (Alignment: cuint32);
+      1: (Family: TQuicAddressFamily; Data: array[0..25] of Byte);
+    {$else}
     Family: TQuicAddressFamily;
     Data: array[0..25] of Byte;
+    {$endif}
     {$endif}
   end;
 

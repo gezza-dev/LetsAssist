@@ -1,0 +1,19 @@
+{
+  "ffmpeg": {
+    "version": "9.0.2",
+    "archive": "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz",
+    "archiveSha256": "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e",
+    "git": "https://github.com/FFmpeg/FFmpeg.git",
+    "tag": "n9.0.2",
+    "commit": "946fcce07b6dcd0331c8cc609192aeff5e1924f8",
+    "abi": {"avcodec": 63, "avutil": 61, "swscale": 10}
+  },
+  "x264": {
+    "git": "https://code.videolan.org/videolan/x264.git",
+    "commit": "0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee"
+  },
+  "libyuv": {
+    "git": "https://chromium.googlesource.com/libyuv/libyuv",
+    "commit": "0faf8dd0e004520a61a603a4d2996d5ecc80dc3f"
+  }
+}

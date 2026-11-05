@@ -3,6 +3,7 @@ program MacNetBirdSettingsTests;
 uses SysUtils,MacNetBirdSettings;
 procedure Check(V:Boolean;const Why:string);
 begin if not V then raise Exception.Create(Why);end;
+const InvalidURLs:array[0..4] of string = ('http://example.com','https://user:password@example.com','https://example.com/?token=x','https://example.com/#secret','https://example.com'+#10);
 var Store:TMacNetBirdSettings;A,B:TMacNetBirdConfig;Failed:Boolean;URL:string;
 begin
   try
@@ -18,10 +19,10 @@ begin
     A.Secret:='dummy-token-not-a-real-credential';A.OtherSecret:='bad'+#13;
     Failed:=False;try EncodeMacNetBirdConfig(A);except Failed:=True;end;
     Check(Failed,'Invalid alternate credential accepted');A.OtherSecret:='';
-    for URL in ['http://example.com','https://user:password@example.com','https://example.com/?token=x','https://example.com/#secret','https://example.com'+#10] do begin
+    for URL in InvalidURLs do begin
       Failed:=False;A.ManagementURL:=URL;
       try ValidateMacNetBirdConfig(A);except Failed:=True;end;
-      Check(Failed,'Invalid management URL accepted');
+      Check(Failed,'Invalid fixture management URL accepted: '+URL);
     end;
     A.ManagementURL:='';A.Secret:='dummy'+#13#10+'Header: injected';Failed:=False;
     try ValidateMacNetBirdConfig(A);except Failed:=True;end;

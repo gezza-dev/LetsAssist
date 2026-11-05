@@ -276,7 +276,7 @@ begin
 end;
 var Seed,PublicKey:TBytes;LibraryPath:string;
 begin
-  LibraryPath:=ParamStr(1);if LibraryPath='' then LibraryPath:=IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0)))+'letsassist_crypto.dll';
+  LibraryPath:=ParamStr(1);if LibraryPath='' then LibraryPath:=IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0)))+{$ifdef linux}'libletsassist_crypto.so'{$else}'letsassist_crypto.dll'{$endif};
   Crypto:=TOpaqueCryptoLibrary.Create(LibraryPath);
   try
     Crypto.GenerateSigningKey(Seed,PublicKey);ReceiverSigner:=TLetsAssistDeviceSigner.Create(Crypto,Seed);SecureClearBytes(Seed);

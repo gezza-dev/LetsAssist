@@ -1,7 +1,7 @@
 program MacRemoteInputSessionTests;
 {$mode objfpc}{$H+}{$codepage utf8}
 {$interfaces com}
-uses cthreads, Interfaces, Forms, MacTransportPump, SysUtils, LetsAssistAutomaticSessionFlow, MacRemoteInput, LetsAssistRemoteInputIntf,
+uses cthreads, {$IFDEF LINUX}cwstring,{$ENDIF} Interfaces, Forms, MacTransportPump, SysUtils, LetsAssistAutomaticSessionFlow, MacRemoteInput, LetsAssistRemoteInputIntf,
   LetsAssistCrypto, LetsAssistProtocol, LetsAssistSession, MacFileCredential,
   MacDeviceIdentity, MacSessionTransport;
 type
@@ -76,10 +76,10 @@ begin
   try
     Check(ParamCount=3,'Expected runtime directory, private test identity directory, port');
     Application.Initialize;
-    Crypto:=TOpaqueCryptoLibrary.Create(IncludeTrailingPathDelimiter(ParamStr(1))+'libletsassist_crypto.dylib');
+    Crypto:=TOpaqueCryptoLibrary.Create(IncludeTrailingPathDelimiter(ParamStr(1))+{$IFDEF LINUX}'libletsassist_crypto.so'{$ELSE}'libletsassist_crypto.dylib'{$ENDIF});
     Credential:=EnsureMacDeviceIdentity(ParamStr(2),Crypto);
-    ST:=TMacSessionTransport.Create(nil,IncludeTrailingPathDelimiter(ParamStr(1))+'libmsquic.dylib',Credential,True);
-    CT:=TMacSessionTransport.Create(nil,IncludeTrailingPathDelimiter(ParamStr(1))+'libmsquic.dylib',nil);
+    ST:=TMacSessionTransport.Create(nil,IncludeTrailingPathDelimiter(ParamStr(1))+{$IFDEF LINUX}'libmsquic.so'{$ELSE}'libmsquic.dylib'{$ENDIF},Credential,True);
+    CT:=TMacSessionTransport.Create(nil,IncludeTrailingPathDelimiter(ParamStr(1))+{$IFDEF LINUX}'libmsquic.so'{$ELSE}'libmsquic.dylib'{$ENDIF},nil);
 
     ReceiverWake:=TMacTransportPump.Create(ST);AssistantWake:=TMacTransportPump.Create(CT);
 

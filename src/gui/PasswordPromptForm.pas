@@ -67,7 +67,8 @@ implementation
 uses
   LCLType
   {$IFDEF WINDOWS},Windows{$ENDIF}
-  {$IFDEF DARWIN},MacConnectButtonStyle,MacControlMetrics{$ENDIF};
+  {$IFDEF DARWIN},MacConnectButtonStyle,MacControlMetrics{$ENDIF}
+  {$IFDEF LINUX},LinuxControlStyle{$ENDIF};
 
 constructor TPasswordPromptForm.Create(AOwner: TComponent);
 begin
@@ -86,6 +87,7 @@ end;
 procedure TPasswordPromptForm.GuiShown(Sender: TObject);
 begin
   GuiResized(nil);
+  {$IFDEF LINUX}StyleLinuxButtons(Self);{$ENDIF}
   {$IFDEF DARWIN}
   ApplyMacTextFocusStyle(Self);
   {$ENDIF}

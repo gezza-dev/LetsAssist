@@ -134,7 +134,7 @@ uses
   WindowsFaultReport,
   WindowsCertificate;
   {$else}
-  MacCertificate;
+  {$ifdef darwin}MacCertificate{$else}LetsAssistPemCertificate{$endif};
   {$endif}
 
 const

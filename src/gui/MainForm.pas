@@ -3,9 +3,9 @@ unit MainForm;
 {$mode objfpc}{$H+}
 {$interfaces corba}
 
-{$IFDEF DARWIN}
+{$IF defined(DARWIN) or defined(LINUX)}
 {$R MainForm.lfm}
-{$I macos/MacMainForm.inc}
+{$I posix/PosixMainForm.inc}
 {$ELSE}
 interface
 

@@ -23,10 +23,20 @@ function BCryptDestroyHash(H: Pointer): LongInt; stdcall; external 'bcrypt.dll';
 
 {$ELSE}
 uses BaseUnix, Unix;
+{$IFDEF DARWIN}
 type TSHA256Context=array[0..25] of Cardinal;
 function CC_SHA256_Init(var C:TSHA256Context):LongInt;cdecl;external '/usr/lib/libSystem.B.dylib';
 function CC_SHA256_Update(var C:TSHA256Context;Data:Pointer;Len:Cardinal):LongInt;cdecl;external '/usr/lib/libSystem.B.dylib';
 function CC_SHA256_Final(Digest:Pointer;var C:TSHA256Context):LongInt;cdecl;external '/usr/lib/libSystem.B.dylib';
+{$ELSE}
+{$IFDEF LINUX}
+{ OpenSSL's public SHA256_CTX: h[8], Nl/Nh, data[16], num/md_len. }
+type TSHA256Context=array[0..27] of Cardinal;
+function CC_SHA256_Init(var C:TSHA256Context):LongInt;cdecl;external 'crypto' name 'SHA256_Init';
+function CC_SHA256_Update(var C:TSHA256Context;Data:Pointer;Len:SizeUInt):LongInt;cdecl;external 'crypto' name 'SHA256_Update';
+function CC_SHA256_Final(Digest:Pointer;var C:TSHA256Context):LongInt;cdecl;external 'crypto' name 'SHA256_Final';
+{$ELSE}{$FATAL Unsupported archive hashing platform}{$ENDIF}
+{$ENDIF}
 {$ENDIF}
 procedure Require(Value:Boolean;const Message:string);
 begin if not Value then raise Exception.Create(Message);end;

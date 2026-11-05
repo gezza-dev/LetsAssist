@@ -203,7 +203,8 @@ begin
   Crypto := nil;
   try
     LibraryName := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) +
-      {$ifdef darwin}'libletsassist_crypto.dylib'{$else}'letsassist_crypto.dll'{$endif};
+      {$ifdef darwin}'libletsassist_crypto.dylib'{$else}
+      {$ifdef linux}'libletsassist_crypto.so'{$else}'letsassist_crypto.dll'{$endif}{$endif};
     Crypto := TOpaqueCryptoLibrary.Create(LibraryName);
     Check(SizeOf(TLaCryptoBuffer) = 16, 'Unexpected crypto buffer ABI size');
     FirstDeviceId := Crypto.GenerateDeviceId;

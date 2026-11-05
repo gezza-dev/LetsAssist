@@ -1,7 +1,10 @@
 program MacFileChannelTests;
 {$mode objfpc}{$H+}{$interfaces corba}
-uses cthreads, Interfaces, Forms, MacTransportPump, SysUtils, Classes, LetsAssistCrypto, LetsAssistProtocol,
-  LetsAssistSession, MacFileCredential, MacDeviceIdentity, MacSessionTransport;
+uses cthreads, Interfaces, Forms, {$ifdef linux}GuiTransportPump,{$else}MacTransportPump,{$endif} SysUtils, Classes, LetsAssistCrypto, LetsAssistProtocol,
+  LetsAssistSession, {$ifdef linux}LetsAssistPemCredential,LinuxDeviceIdentity,LetsAssistQueuedTransport;{$else}MacFileCredential, MacDeviceIdentity, MacSessionTransport;{$endif}
+{$ifdef linux}
+type TMacFileCredential=TPemFileCredential;TMacSessionTransport=TQueuedSessionTransport;TMacTransportPump=TGuiTransportPump;
+{$endif}
 type
   TReceiver = class
     Count: Integer;
@@ -39,10 +42,10 @@ begin
   try
     Check(ParamCount=3,'Expected libraries, private fixture directory, port');
     Application.Initialize;
-    Crypto:=TOpaqueCryptoLibrary.Create(ParamStr(1)+'/libletsassist_crypto.dylib');
-    Credential:=EnsureMacDeviceIdentity(ParamStr(2),Crypto);
-    RT:=TMacSessionTransport.Create(nil,ParamStr(1)+'/libmsquic.dylib',Credential,True);
-    TT:=TMacSessionTransport.Create(nil,ParamStr(1)+'/libmsquic.dylib',nil,True);
+    Crypto:=TOpaqueCryptoLibrary.Create(ParamStr(1)+{$ifdef linux}'/libletsassist_crypto.so'{$else}'/libletsassist_crypto.dylib'{$endif});
+    Credential:={$ifdef linux}EnsureLinuxDeviceIdentity{$else}EnsureMacDeviceIdentity{$endif}(ParamStr(2),Crypto);
+    RT:=TMacSessionTransport.Create(nil,ParamStr(1)+{$ifdef linux}'/libmsquic.so'{$else}'/libmsquic.dylib'{$endif},Credential,True);
+    TT:=TMacSessionTransport.Create(nil,ParamStr(1)+{$ifdef linux}'/libmsquic.so'{$else}'/libmsquic.dylib'{$endif},nil,True);
 
     ReceiverWake:=TMacTransportPump.Create(RT);AssistantWake:=TMacTransportPump.Create(TT);
 

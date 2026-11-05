@@ -6,27 +6,27 @@ uses
   {$ifdef unix}cthreads,{$endif}
   Interfaces,
   Forms,
-  {$ifdef darwin}
+  {$if defined(darwin) or defined(linux)}
   BaseUnix, MainForm;
   {$else}
   Windows, SysUtils, WindowsElevation, LetsAssistSettingsStore, LetsAssistLogPaths,
   MainForm;
   {$endif}
 
-{$ifndef darwin}
+{$ifdef windows}
 {$R *.res}
 {$endif}
 
-{$ifndef darwin}
+{$ifdef windows}
 var StartupStatus: Integer; Restart: TElevationRestart; Failure: string;
 {$endif}
 begin
-  {$ifdef darwin}
+  {$if defined(darwin) or defined(linux)}
   { A GUI launched by LaunchServices can inherit a closed pipe. A failed
     native write must return EPIPE, not terminate the whole session process. }
   fpSignal(SIGPIPE, SignalHandler(SIG_IGN));
   {$endif}
-  {$ifndef darwin}
+  {$ifdef windows}
   StartupStatus := PrepareElevatedStartup;
   if StartupStatus <> 0 then Halt(StartupStatus);
   try
@@ -63,7 +63,7 @@ begin
 
     It has to be said before the first form is created, which is why it is
     here and not in the window it is about. }
-  {$ifndef darwin}
+  {$ifdef windows}
   Application.MainFormOnTaskBar := True;
   {$endif}
   Application.Initialize;

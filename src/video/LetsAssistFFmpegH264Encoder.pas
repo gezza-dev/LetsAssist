@@ -172,8 +172,12 @@ begin
   FSoftware:=Software;FCodec:=Codec;
   FPath := LibraryPath;
   if FPath = '' then
+    {$IFDEF LINUX}
+    FPath := ExtractFilePath(ParamStr(0)) + 'libletsassist_video.so';
+    {$ELSE}
     FPath := ExtractFilePath(ParamStr(0)) + 'ffmpeg' + DirectorySeparator +
       'letsassist_ffmpeg.dll';
+    {$ENDIF}
   FPath := ExpandFileName(FPath);
 end;
 
@@ -687,6 +691,10 @@ begin
   FLoggedRequested := Requested; FLoggedAccepted := Accepted;
   if FLogger <> nil then
     try
+      {$IFDEF LINUX}
+      FLogger.Log(llInfo,Format('FFmpeg %s: requested_bps=%d configured_bps=%d max_bps=%d',
+        [string(FNativeName(FHandle)),Requested,Accepted,Limit]));
+      {$ELSE}
       if Assigned(FNativeName) and (Pos('_videotoolbox', string(FNativeName(FHandle))) > 0) then
         FLogger.Log(llInfo, Format('FFmpeg VideoToolbox: requested_bps=%d accepted_bps=%d limit_bps=%d (0 unconfirmed/unsupported)',
           [Requested, Accepted, Limit]))
@@ -708,6 +716,7 @@ begin
       end
       else FLogger.Log(llInfo, Format('FFmpeg H264 QSV: requested_bps=%d accepted_bps=%d BitrateLimit=%d; BRC=250KB',
         [Requested, Accepted, Limit]));
+      {$ENDIF}
     except
       { Diagnostics must not interrupt video encoding. }
     end;

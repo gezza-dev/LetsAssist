@@ -44,6 +44,7 @@ function FilePathAllowed(const Path: string): Boolean;
 function FileJobsPending: LongInt;
 implementation
 uses {$ifdef windows}Windows, ShellApi, ActiveX,{$else}BaseUnix, Unix,{$endif}
+  {$ifdef linux}Linux,LinuxFileTransferPaths,{$endif}
   {$ifdef darwin}MacFileTransferPaths, CocoaAll,{$endif} jsonparser, FileTransferPaths;
 var ActiveJobs: LongInt = 0;
 type
@@ -90,22 +91,29 @@ begin
 end;
 function OpenStream(const Path:string; Mode:Integer):THandleStream;
 var H:THandle;
-  {$ifdef darwin}Info:Stat;{$endif}
+  {$if defined(darwin) or defined(linux)}Info:Stat;{$endif}
 begin
-  {$ifdef darwin}
+  {$if defined(darwin)}
   H:=fpOpen(PChar(Path),O_RDONLY or $100 { Darwin O_NOFOLLOW } or O_NONBLOCK);
+  {$elseif defined(linux)}
+  H:=fpOpen(PChar(Path),O_RDONLY or O_NOFOLLOW or O_NONBLOCK or O_CLOEXEC);
   {$else}H:=FileOpenUTF8(Path,Mode);{$endif}
   if H=THandle(-1) then raise Exception.Create('Cannot open file. Check permissions and whether it is in use.');
-  {$ifdef darwin}
+  {$if defined(darwin) or defined(linux)}
   if (fpFStat(H,Info)<>0) or not fpS_ISREG(Info.st_mode) then begin
     FileClose(H); raise Exception.Create('Only local filesystem paths are supported.');
+  end;
+  {$endif}
+  {$ifdef linux}
+  if not LinuxTransferHandleAllowed(H) then begin
+    FileClose(H);raise Exception.Create('Only local filesystem paths are supported.');
   end;
   {$endif}
   Result:=TOwnedStream.Create(H);
 end;
 function FilePathAllowed(const Path: string): Boolean;
 var I, K: Integer; Part, BaseName, Prefix: string;
-  {$if not defined(windows) and not defined(darwin)}Info:Stat;{$endif}
+  {$if not defined(windows) and not defined(darwin) and not defined(linux)}Info:Stat;{$endif}
 begin
   Result := False;
   if (Path = '') or (Length(Path) > 1400) then Exit;
@@ -138,7 +146,8 @@ begin
   {$else}
   if Path[1] <> '/' then Exit;
   {$ifdef darwin}if not MacTransferPathAllowed(Path) then Exit;{$endif}
-  {$ifndef darwin}
+  {$ifdef linux}if not LinuxTransferPathAllowed(Path) then Exit;{$endif}
+  {$if not defined(darwin) and not defined(linux)}
   Prefix:='';Part:='';
   for I:=2 to Length(Path)+1 do begin
     if (I>Length(Path)) or (Path[I]='/') then begin

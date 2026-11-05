@@ -11,7 +11,10 @@ type
 function OpenNativeProxyAdapter(const TargetURL:string=''):INativeProxyAdapter;
 procedure ConfigureNativeProxy;
 procedure AuthorizeNativeProxy(const TargetURL:string);
-{$IFDEF DARWIN}
+{$IF defined(DARWIN) or defined(LINUX)}
+function ProtectNativeProxyPassword(const Value:string):string;
+function UnprotectNativeProxyPassword(const Value:string):string;
+function DetectNativeSystemProxy(const TargetURL:string):string;
 function ProtectMacProxyPassword(const Value:string):string;
 function UnprotectMacProxyPassword(const Value:string):string;
 function DetectMacSystemProxy(const TargetURL:string):string;
@@ -40,10 +43,12 @@ begin
  {$IFDEF DARWIN}
  Result:=GetEnvironmentVariable('LETSASSIST_NETBIRD_LIBRARY');
  if Result='' then Result:=ExpandFileName(ExtractFilePath(ParamStr(0))+'../Frameworks/libLetsAssistNetBird.dylib');
- {$ELSE}Result:=ExtractFilePath(ParamStr(0))+'LetsAssistNetBird.dll';{$ENDIF}
+ {$ELSE}
+ {$IFDEF LINUX}Result:=ExtractFilePath(ParamStr(0))+'libLetsAssistNetBird.so';
+ {$ELSE}Result:=ExtractFilePath(ParamStr(0))+'LetsAssistNetBird.dll';{$ENDIF}{$ENDIF}
 end;
-{$IFDEF DARWIN}
-function CallMacProxy(const Name,Value:string):string;
+{$IF defined(DARWIN) or defined(LINUX)}
+function CallNativeProxy(const Name,Value:string):string;
 var Lib:TLibHandle;Call:TAdapterForURL;FreeStr:TFreeString;P:PChar;Raw:string;J:TJSONData;
 begin
  Lib:=LoadLibrary(NativeProxyLibrary);
@@ -61,16 +66,22 @@ begin
   finally J.Free;end;
  finally UniqueString(Raw);if Raw<>'' then FillChar(Raw[1],Length(Raw),0);end;
 end;
+function ProtectNativeProxyPassword(const Value:string):string;
+begin Result:=CallNativeProxy('la_proxy_password_protect',Value);end;
+function UnprotectNativeProxyPassword(const Value:string):string;
+begin Result:=CallNativeProxy('la_proxy_password_unprotect',Value);end;
+function DetectNativeSystemProxy(const TargetURL:string):string;
+begin Result:=CallNativeProxy('la_proxy_resolve_system',TargetURL);end;
 function ProtectMacProxyPassword(const Value:string):string;
-begin Result:=CallMacProxy('la_proxy_password_protect',Value);end;
+begin Result:=CallNativeProxy('la_proxy_password_protect',Value);end;
 function UnprotectMacProxyPassword(const Value:string):string;
-begin Result:=CallMacProxy('la_proxy_password_unprotect',Value);end;
+begin Result:=CallNativeProxy('la_proxy_password_unprotect',Value);end;
 function DetectMacSystemProxy(const TargetURL:string):string;
-begin Result:=CallMacProxy('la_proxy_resolve_system',TargetURL);end;
+begin Result:=CallNativeProxy('la_proxy_resolve_system',TargetURL);end;
 {$ENDIF}
 procedure AuthorizeNativeProxy(const TargetURL:string);
 begin
- {$IFDEF DARWIN}CallMacProxy('la_proxy_authorize_url',TargetURL);{$ENDIF}
+ {$IF defined(DARWIN) or defined(LINUX)}CallNativeProxy('la_proxy_authorize_url',TargetURL);{$ENDIF}
 end;
 procedure ConfigureNativeProxy;
 var Lib:TLibHandle;Configure:TConfigureProxy;FreeStr:TFreeString;
@@ -110,7 +121,7 @@ begin
  FreeStr:=TFreeString(GetProcedureAddress(Lib,'la_netbird_string_free'));
  if not Assigned(Op) or not Assigned(FClose) or not Assigned(FreeStr) then
   raise Exception.Create('The NetBird library must be updated for HTTPS and SOCKS5 proxies');
- {$IFDEF DARWIN}
+ {$IF defined(DARWIN) or defined(LINUX)}
  ForURL:=TAdapterForURL(GetProcedureAddress(Lib,'la_proxy_adapter_open_url'));
  if not Assigned(ForURL) then raise Exception.Create('The NetBird library must be updated to apply proxy changes');
  P:=ForURL(PChar(TargetURL));

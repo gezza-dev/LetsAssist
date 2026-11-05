@@ -1,6 +1,8 @@
 program MacHttpTransportTests;
 {$mode objfpc}{$H+}{$codepage utf8}
-uses cthreads, Classes, SysUtils, MacHttpTransport, LetsAssistHttpIntf, LetsAssistRendezvousIntf;
+uses cthreads, {$ifdef linux}cwstring,{$endif} Classes, SysUtils,
+  {$ifdef linux}LetsAssistNativeHttpTransport,{$else}MacHttpTransport,{$endif} LetsAssistHttpIntf, LetsAssistRendezvousIntf;
+{$ifdef linux}type TMacHttpTransport=TNativeHttpTransport;{$endif}
 type TCancelThread=class(TThread)
   Target:IRendezvousTransport;
   procedure Execute;override;

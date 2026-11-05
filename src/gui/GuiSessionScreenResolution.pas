@@ -7,19 +7,28 @@ type
   private
     FMenu:TMenuItem;
     FController:TSessionScreenResolution;
-    FAllowed, FPopupOpen, FRefreshAfterClose: Boolean;
+    FAllowed, FPopupOpen, FRefreshAfterClose, FRefreshQueued: Boolean;
     FNextQuery:QWord;
     procedure Selected(Sender:TObject);
+    procedure RefreshAfterPopup(Data:PtrInt);
   public
     constructor Create(AOwner:TComponent;Menu:TMenuItem;Controller:TSessionScreenResolution);reintroduce;
+    destructor Destroy;override;
     procedure MenuOpening(Sender:TObject);
     procedure MenuClosed(Sender:TObject);
     procedure Update(Negotiated,CanControl:Boolean;NowTick:QWord);
   end;
 implementation
-uses SysUtils,LetsAssistDisplayModes,LetsAssistStrings;
+uses SysUtils,Forms,LetsAssistDisplayModes,LetsAssistStrings;
 constructor TSessionResolutionMenu.Create(AOwner:TComponent;Menu:TMenuItem;Controller:TSessionScreenResolution);
 begin inherited Create(AOwner);FMenu:=Menu;FController:=Controller;end;
+destructor TSessionResolutionMenu.Destroy;
+begin Application.RemoveAsyncCalls(Self);inherited Destroy;end;
+procedure TSessionResolutionMenu.RefreshAfterPopup(Data:PtrInt);
+begin
+  FRefreshQueued:=False;
+  if FAllowed and not FPopupOpen then FRefreshAfterClose:=True;
+end;
 procedure TSessionResolutionMenu.Selected(Sender:TObject);
 begin
   FController.RequestMode(FAllowed,TMenuItem(Sender).Tag,GetTickCount64);
@@ -29,12 +38,19 @@ procedure TSessionResolutionMenu.MenuOpening(Sender:TObject);
 begin
   { Native menu tracking may suspend owner-thread timers. Keep the already
     fetched catalog usable and refresh it after the popup has closed. }
+  {$IFDEF LINUX}Application.RemoveAsyncCalls(Self);FRefreshQueued:=False;FRefreshAfterClose:=False;{$ENDIF}
   FPopupOpen := True;
 end;
 procedure TSessionResolutionMenu.MenuClosed(Sender:TObject);
 begin
   FPopupOpen := False;
-  FRefreshAfterClose := True;
+  {$IFDEF LINUX}
+  { Qt posts item activation after popup close. Do not start a catalog
+    request in a timer before that activation has delivered the user's mode. }
+  if not FRefreshQueued then begin
+    FRefreshQueued:=True;Application.QueueAsyncCall(@RefreshAfterPopup,0);
+  end;
+  {$ELSE}FRefreshAfterClose:=True;{$ENDIF}
 end;
 procedure TSessionResolutionMenu.Update(Negotiated,CanControl:Boolean;NowTick:QWord);
 var Modes:TDisplayModes;Order:TDisplayModeIndices;I,Row,DefaultIndex,Count:Integer;

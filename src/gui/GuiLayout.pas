@@ -34,6 +34,7 @@ procedure FitFormToWorkArea(AForm: TForm; var AUpdating: Boolean);
 
 implementation
 
+{$IFDEF LINUX}uses qt5,qtwidgets;{$ENDIF}
 {$IFDEF WINDOWS}
 uses Windows;
 {$ENDIF}
@@ -95,6 +96,7 @@ end;
 { Shared Windows behavior: restore only if the session left the form minimized. }
 procedure RestoreMinimizedForm(AForm: TForm; FocusControl:TWinControl);
 {$IFDEF DARWIN}var Native: NSWindow;{$ENDIF}
+{$IFDEF LINUX}var NativeMinimized:Boolean;{$ENDIF}
 begin
   if Assigned(FocusControl) and FocusControl.CanFocus then
     AForm.ActiveControl:=FocusControl;
@@ -104,8 +106,18 @@ begin
   if Assigned(Native) and Native.isMiniaturized then Native.deminiaturize(nil)
   else
   {$ENDIF}
+  {$IFDEF LINUX}
+  NativeMinimized:=AForm.HandleAllocated and QWidget_isMinimized(TQtWidget(AForm.Handle).Widget);
+  if (AForm.WindowState<>wsMinimized) and not NativeMinimized then Exit;
+  {$ELSE}
   if AForm.WindowState <> wsMinimized then Exit;
+  {$ENDIF}
+  {$IFDEF LINUX}AForm.Hide;{$ENDIF}
   AForm.WindowState := wsNormal;
+  {$IFDEF LINUX}
+  if NativeMinimized then QWidget_showNormal(TQtWidget(AForm.Handle).Widget);
+  AForm.Show;
+  {$ENDIF}
   AForm.BringToFront;
   if Assigned(FocusControl) then begin
     if FocusControl.CanFocus then FocusControl.SetFocus;

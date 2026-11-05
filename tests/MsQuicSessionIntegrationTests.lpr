@@ -28,7 +28,7 @@ uses
   WindowsCertificate,
   WindowsDeviceCredential;
   {$else}
-  MacFileCredential;
+  {$ifdef darwin}MacFileCredential{$else}LetsAssistPemCredential{$endif};
   {$endif}
 
 const
@@ -575,10 +575,10 @@ begin
   try
     CryptoLibraryName := IncludeTrailingPathDelimiter(
       ExtractFilePath(AServerLibraryName)) +
-      {$ifdef darwin}'libletsassist_crypto.dylib'{$else}'letsassist_crypto.dll'{$endif};
+      {$ifdef darwin}'libletsassist_crypto.dylib'{$else}{$ifdef linux}'libletsassist_crypto.so'{$else}'letsassist_crypto.dll'{$endif}{$endif};
     Crypto := TOpaqueCryptoLibrary.Create(CryptoLibraryName);
     ServerTransport := TMsQuicTransport.Create(ServerLogger,
-      AServerLibraryName, ACredential{$ifdef darwin}, True{$endif});
+      AServerLibraryName, ACredential{$ifdef unix}, True{$endif});
     ClientTransport := TMsQuicTransport.Create(ClientLogger,
       AClientLibraryName);
     ServerSession := TSessionController.Create(ServerTransport,
@@ -933,6 +933,7 @@ end;
 var
   Credential: IMsQuicCredentialSource;
   {$ifdef darwin}CredentialObject: TMacFileCredential;{$endif}
+  {$ifdef linux}CredentialObject: TPemFileCredential;{$endif}
   ClientLibraryName: string;
   ExpectConsentRejection: Boolean;
   ExpectPreAuthenticationLoss: Boolean;
@@ -976,7 +977,7 @@ begin
     else
       Credential := CreateWindowsDeviceCredentialFromHash(ParamStr(2), False);
     {$else}
-    CredentialObject := TMacFileCredential.Create(ParamStr(2), ParamStr(2) + '.key');
+    CredentialObject := {$ifdef darwin}TMacFileCredential{$else}TPemFileCredential{$endif}.Create(ParamStr(2), ParamStr(2) + '.key');
     Credential := CredentialObject;
     {$endif}
     if ParamCount = 6 then
@@ -995,7 +996,7 @@ begin
       ExpectConsentRejection, ExpectChannelBindingRejection, ExpectPreAuthenticationLoss);
     finally
       MismatchedCredential.Free;
-      {$ifdef darwin}CredentialObject.Free;{$endif}
+      {$ifdef unix}CredentialObject.Free;{$endif}
     end;
     WriteLn('LetsAssist MsQuic session integration tests: OK');
   except

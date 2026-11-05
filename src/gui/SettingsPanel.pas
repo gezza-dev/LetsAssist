@@ -93,7 +93,7 @@ var SystemProxyDetectionTestEnabled:Boolean;SystemProxyDetectionTestURL:string;
     SettingsDirectoryTestOverride:string;
 {$ENDIF}
 implementation
-uses {$IFDEF DARWIN}LetsAssistNativeProxy,{$ENDIF} LetsAssistNostrRelays,LetsAssistProxyCredentials, LetsAssistCrypto, ComCtrls, LetsAssistSettingsStore, GuiPageScrollBar, GuiMemoAutoScroll,
+uses {$IFDEF LINUX}LinuxControlStyle,{$ENDIF}{$IF defined(DARWIN) or defined(LINUX)}LetsAssistNativeProxy,{$ENDIF} LetsAssistNostrRelays,LetsAssistProxyCredentials, LetsAssistCrypto, ComCtrls, LetsAssistSettingsStore, GuiPageScrollBar, GuiMemoAutoScroll,
   {$IFDEF WINDOWS}WindowsPACResolver,{$ENDIF} LetsAssistLogPaths, LetsAssistProxy, LetsAssistRendezvousIdentity;
 procedure TSystemProxyDetection.Execute;
 begin
@@ -101,7 +101,7 @@ begin
  if SystemProxyDetectionTestEnabled then begin ProxyURL:=SystemProxyDetectionTestURL;Exit;end;
  {$ENDIF}
  try
- {$IFDEF WINDOWS}ProxyURL:=DetectSystemProxy('https://nostr.mom');{$ELSE}{$IFDEF DARWIN}ProxyURL:=DetectMacSystemProxy('https://nostr.mom');{$ELSE}ProxyURL:='';{$ENDIF}{$ENDIF}
+ {$IFDEF WINDOWS}ProxyURL:=DetectSystemProxy('https://nostr.mom');{$ELSE}{$IF defined(DARWIN) or defined(LINUX)}ProxyURL:=DetectNativeSystemProxy('https://nostr.mom');{$ELSE}{$FATAL Unsupported system proxy platform}{$ENDIF}{$ENDIF}
  except on E:Exception do Failure:=E.Message;end;
 end;
 function NetBirdSettingsPath: string;
@@ -437,6 +437,7 @@ begin
   (Owner.FindComponent('ProxyFooter') as TPanel).Visible := FMenu.ItemIndex = 2;
   FitChoiceCombo(Owner.FindComponent('ComboMonitor') as TComboBox);
   FitChoiceCombo(FProxyType);
+  {$IFDEF LINUX}StyleLinuxButtons(Owner);{$ENDIF}
   FProxyPageActive := FMenu.ItemIndex = Ord(spProxy);
   if FMenu.ItemIndex<>Ord(spNetwork) then FNetworkAttempted:=False;
   case TSettingsPage(FMenu.ItemIndex) of

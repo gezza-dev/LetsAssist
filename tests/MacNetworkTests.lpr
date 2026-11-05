@@ -1,7 +1,11 @@
 program MacNetworkTests;
 {$mode objfpc}{$H+}
-uses cthreads,SysUtils,Sockets,MacNetworkSupport,MacLanDiscovery,LetsAssistCrypto,
+uses cthreads,SysUtils,Sockets,
+  {$ifdef linux}LetsAssistPosixNetwork,LetsAssistPosixLanDiscovery,{$else}MacNetworkSupport,MacLanDiscovery,{$endif}LetsAssistCrypto,
   LetsAssistDeviceSigner,LetsAssistRendezvousClient,LetsAssistIdentityDial;
+{$ifdef linux}
+type TMacNetworkSupport=TPosixNetworkSupport; TMacLanDiscovery=TPosixLanDiscovery;
+{$endif}
 procedure Check(Value:Boolean;const Detail:string);
 begin if not Value then raise Exception.Create(Detail); end;
 var N:TMacNetworkSupport; A,B,R:LongInt; IP:in_addr; Source:Cardinal; Port:Word;
@@ -11,7 +15,7 @@ var N:TMacNetworkSupport; A,B,R:LongInt; IP:in_addr; Source:Cardinal; Port:Word;
     Flow:TIdentityDial;Endpoint:TIdentityDialEndpoint;Outcome:TIdentityDialResult;
 begin
   try
-    N:=TMacNetworkSupport.Create(IncludeTrailingPathDelimiter(ParamStr(1))+'libletsassist_network.dylib');
+    N:=TMacNetworkSupport.Create(IncludeTrailingPathDelimiter(ParamStr(1))+{$ifdef linux}'libletsassist_network.so'{$else}'libletsassist_network.dylib'{$endif});
     try
       A:=N.OpenSocket(45995); Check(A>=0,'First socket bind failed');
       try
@@ -29,7 +33,7 @@ begin
           Check(N.Receive(B,@Source,@Port,@Buffer[0],SizeOf(Buffer))=0,'Receive blocked or retained data');
         finally N.CloseSocket(B); end;
       finally N.CloseSocket(A); end;
-      C:=TOpaqueCryptoLibrary.Create(IncludeTrailingPathDelimiter(ParamStr(1))+'libletsassist_crypto.dylib');
+      C:=TOpaqueCryptoLibrary.Create(IncludeTrailingPathDelimiter(ParamStr(1))+{$ifdef linux}'libletsassist_crypto.so'{$else}'libletsassist_crypto.dylib'{$endif});
       try
         Seed:=C.RandomBytes(32); S:=TLetsAssistDeviceSigner.Create(C,Seed); SecureClearBytes(Seed);
         D:=TMacLanDiscovery.Create(N,C,S,'');
@@ -59,6 +63,6 @@ begin
         S:=nil;
       finally C.Free; end;
     finally N.Free; end;
-    WriteLn('PASS: Darwin UDP ABI, port conflict, unknown ID timeout, shared dial fallback/cancellation and bounded worker shutdown');
+    WriteLn('PASS: POSIX UDP ABI, port conflict, unknown ID timeout, shared dial fallback/cancellation and bounded worker shutdown');
   except on E:Exception do begin WriteLn(StdErr,E.Message); Halt(1); end; end;
 end.

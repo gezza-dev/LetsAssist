@@ -2,10 +2,13 @@ program MacSessionControllerTests;
 {$mode objfpc}{$H+}
 {$interfaces corba}
 uses cthreads, SysUtils, BaseUnix, LetsAssistCrypto, LetsAssistProtocol,
-  LetsAssistSession, LetsAssistTransportIntf, MacFileCredential,
-  MacDeviceIdentity, MacSessionTransport;
-var Crypto: TOpaqueCryptoLibrary; Credential, Reloaded: TMacFileCredential;
-    ServerTransport, ClientTransport: TMacSessionTransport;
+  LetsAssistSession, LetsAssistTransportIntf,
+  {$ifdef linux}LetsAssistPemCredential, LinuxDeviceIdentity, LetsAssistQueuedTransport;
+  type TTestCredential = TPemFileCredential; TTestTransport = TQueuedSessionTransport;
+  {$else}MacFileCredential, MacDeviceIdentity, MacSessionTransport;
+  type TTestCredential = TMacFileCredential; TTestTransport = TMacSessionTransport;{$endif}
+var Crypto: TOpaqueCryptoLibrary; Credential, Reloaded: TTestCredential;
+    ServerTransport, ClientTransport: TTestTransport;
     Server, Client: TSessionController; Password, Fingerprint: string;
     Deadline: QWord; I: Integer; Info: Stat;
 procedure Check(Condition: Boolean; const Detail: string);
@@ -29,15 +32,15 @@ end;
 begin
   try
     Check(ParamCount >= 3, 'Expected library directory, private test data directory and port');
-    Crypto := TOpaqueCryptoLibrary.Create(IncludeTrailingPathDelimiter(ParamStr(1)) + 'libletsassist_crypto.dylib');
-    Credential := EnsureMacDeviceIdentity(ParamStr(2), Crypto);
+    Crypto := TOpaqueCryptoLibrary.Create(IncludeTrailingPathDelimiter(ParamStr(1)) + {$ifdef linux}'libletsassist_crypto.so'{$else}'libletsassist_crypto.dylib'{$endif});
+    Credential := {$ifdef linux}EnsureLinuxDeviceIdentity{$else}EnsureMacDeviceIdentity{$endif}(ParamStr(2), Crypto);
     Fingerprint := Credential.Sha256Fingerprint;
-    Reloaded := EnsureMacDeviceIdentity(ParamStr(2), Crypto);
+    Reloaded := {$ifdef linux}EnsureLinuxDeviceIdentity{$else}EnsureMacDeviceIdentity{$endif}(ParamStr(2), Crypto);
     try Check(Reloaded.Sha256Fingerprint = Fingerprint, 'Identity changed on reload');
     finally Reloaded.Free; end;
     Check(fpStat(IncludeTrailingPathDelimiter(ParamStr(2))+'tls-identity/key.pem', Info) = 0, 'Key missing');
     Check((Info.st_mode and &777) = &600, 'Key is not private');
-    ServerTransport := TMacSessionTransport.Create(nil, IncludeTrailingPathDelimiter(ParamStr(1))+'libmsquic.dylib', Credential, True);
+    ServerTransport := TTestTransport.Create(nil, IncludeTrailingPathDelimiter(ParamStr(1))+{$ifdef linux}'libmsquic.so'{$else}'libmsquic.dylib'{$endif}, Credential, True);
     Server := TSessionController.Create(ServerTransport, nil, 'Mac test receiver', Crypto,
       nil, nil, nil, False, False, nil, LETSASSIST_CAPABILITY_PROXY_STATUS);
     Password := Crypto.GenerateTemporaryPassword;
@@ -63,10 +66,10 @@ begin
         end;
       end;
     end else begin
-      ClientTransport := TMacSessionTransport.Create(nil, IncludeTrailingPathDelimiter(ParamStr(1))+'libmsquic.dylib', nil);
+      ClientTransport := TTestTransport.Create(nil, IncludeTrailingPathDelimiter(ParamStr(1))+{$ifdef linux}'libmsquic.so'{$else}'libmsquic.dylib'{$endif}, nil);
       Client := TSessionController.Create(ClientTransport, nil, 'Mac test assistant', Crypto,
         nil, nil, nil, False, False, nil, LETSASSIST_CAPABILITY_PROXY_STATUS);
-      for I := 1 to 3 do begin
+      for I := 1 to 5 do begin
         Server.Listen(StrToInt(ParamStr(3)), Password);
         Client.Connect('127.0.0.1', StrToInt(ParamStr(3)));
         WaitState(Client, ssAwaitingPassword);

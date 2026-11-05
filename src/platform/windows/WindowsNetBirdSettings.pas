@@ -82,7 +82,7 @@ uses
   LetsAssistSettingsStore,
   Base64,
   Classes,
-  {$IFDEF WINDOWS}WindowsProtectedSecret{$ELSE}MacNetBirdSettings{$ENDIF};
+  {$IFDEF WINDOWS}WindowsProtectedSecret{$ELSE}LetsAssistNativeNetBirdSettings{$ENDIF};
 
 const
   SETTINGS_FILE_HEADER = 'LETSASSIST-NETBIRD-1';
@@ -186,30 +186,38 @@ begin
   Result := ChosenCredential(ASettings) <> '';
 end;
 
-{$IFDEF DARWIN}
+{$IF defined(DARWIN) or defined(LINUX)}
+function NativeSettingsLibrary:string;
+begin
+  {$ifdef darwin}
+  Result:=ExpandFileName(ExtractFilePath(ParamStr(0))+'../Frameworks/libletsassist_settings.dylib');
+  {$else}
+  Result:=ExtractFilePath(ParamStr(0))+'libletsassist_settings.so';
+  {$endif}
+end;
 function TWindowsNetBirdSettings.Load(out ASettings:TNetBirdSettings):Boolean;
-var Store:TMacNetBirdSettings;C:TMacNetBirdConfig;
+var Store:TNativeNetBirdSettings;C:TNativeNetBirdConfig;
 begin
  {$IFDEF LETSASSIST_TEST_ACCESS}if Assigned(NetBirdLoadTestHook) then Exit(NetBirdLoadTestHook(ASettings));{$ENDIF}
- ASettings:=Default(TNetBirdSettings);C:=Default(TMacNetBirdConfig);
- Store:=TMacNetBirdSettings.Create(ExpandFileName(ExtractFilePath(ParamStr(0))+'../Frameworks/libletsassist_settings.dylib'));
+ ASettings:=Default(TNetBirdSettings);C:=Default(TNativeNetBirdConfig);
+ Store:=TNativeNetBirdSettings.Create(NativeSettingsLibrary);
  try
    Result:=Store.Load(C);ASettings.ManagementUrl:=C.ManagementURL;
-   if C.Kind=mcToken then begin ASettings.Preferred:=ncPersonalAccessToken;ASettings.PersonalAccessToken:=C.Secret;ASettings.SetupKey:=C.OtherSecret;end
+   if C.Kind=nckToken then begin ASettings.Preferred:=ncPersonalAccessToken;ASettings.PersonalAccessToken:=C.Secret;ASettings.SetupKey:=C.OtherSecret;end
    else begin ASettings.Preferred:=ncSetupKey;ASettings.SetupKey:=C.Secret;ASettings.PersonalAccessToken:=C.OtherSecret;end;
- finally ClearMacSecret(C.Secret);ClearMacSecret(C.OtherSecret);Store.Free;end;
+ finally ClearNativeSecret(C.Secret);ClearNativeSecret(C.OtherSecret);Store.Free;end;
 end;
 procedure TWindowsNetBirdSettings.Save(const ASettings:TNetBirdSettings);
-var Store:TMacNetBirdSettings;C,Previous:TMacNetBirdConfig;
+var Store:TNativeNetBirdSettings;C,Previous:TNativeNetBirdConfig;
 begin
- C:=Default(TMacNetBirdConfig);Previous:=Default(TMacNetBirdConfig);
- Store:=TMacNetBirdSettings.Create(ExpandFileName(ExtractFilePath(ParamStr(0))+'../Frameworks/libletsassist_settings.dylib'));
+ C:=Default(TNativeNetBirdConfig);Previous:=Default(TNativeNetBirdConfig);
+ Store:=TNativeNetBirdSettings.Create(NativeSettingsLibrary);
  try
    Store.Load(Previous);C.ManagementURL:=Trim(ASettings.ManagementUrl);
-   if ASettings.Preferred=ncPersonalAccessToken then begin C.Kind:=mcToken;C.Secret:=Trim(ASettings.PersonalAccessToken);C.OtherSecret:=Trim(ASettings.SetupKey);end
-   else begin C.Kind:=mcSetupKey;C.Secret:=Trim(ASettings.SetupKey);C.OtherSecret:=Trim(ASettings.PersonalAccessToken);end;
+   if ASettings.Preferred=ncPersonalAccessToken then begin C.Kind:=nckToken;C.Secret:=Trim(ASettings.PersonalAccessToken);C.OtherSecret:=Trim(ASettings.SetupKey);end
+   else begin C.Kind:=nckSetupKey;C.Secret:=Trim(ASettings.SetupKey);C.OtherSecret:=Trim(ASettings.PersonalAccessToken);end;
    Store.Save(C);
- finally ClearMacSecret(C.Secret);ClearMacSecret(C.OtherSecret);ClearMacSecret(Previous.Secret);ClearMacSecret(Previous.OtherSecret);Store.Free;end;
+ finally ClearNativeSecret(C.Secret);ClearNativeSecret(C.OtherSecret);ClearNativeSecret(Previous.Secret);ClearNativeSecret(Previous.OtherSecret);Store.Free;end;
 end;
 {$ELSE}
 function TWindowsNetBirdSettings.Load(
