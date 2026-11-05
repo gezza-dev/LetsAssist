@@ -400,3 +400,102 @@ Pointer portal notifications also now use bounded acknowledgements. Failed
 button releases retain held state for retry/revocation; the private D-Bus
 regression covers coalescing, acknowledgement and release failure recovery.
 That robustness change alone did not resolve the reported visual symptoms.
+
+### Main-window restoration on receiver listening return
+
+The shared lifecycle previously finalized sessions only on Idle or Failed.
+A receiver can return directly to Listening after a connection closes, so it
+could skip slaRestore entirely. Listening now finalizes a preceding active
+session exactly once, while initial/duplicate listening notifications do not.
+SessionLifecycleTests covers Disconnecting-to-Listening and direct
+Ready-to-Listening, including duplicate and already finalized transitions.
+The targeted regression passes and the Linux application has been rebuilt;
+real desktop acceptance of this follow-up is pending.
+
+The real receiver retest still failed. Diagnostic logs then confirmed that
+slaRestore and the UI restore call both executed, while WindowState reported
+normal (0). The prior lifecycle change alone did not fix this reported case.
+Linux session-end restoration now explicitly remaps/shows the main window even
+when the toolkit reports it as normal. Other generic restore callers retain
+the minimized-only policy. A forced-restore regression with absent minimized
+flags passes in the offscreen main-form fixture. Real KDE acceptance is pending.
+
+The user confirmed the forced session-end restore on the real KDE desktop:
+the Linux assisted main window now returns automatically after disconnection.
+
+### Consistent rounded Linux buttons
+
+Linux button styling now sets the LCL color to clBtnFace, leaving the complete
+background to the Qt stylesheet. With a custom LCL color Qt's enabled-button
+paint path could fill a rectangle beneath the rounded stylesheet, unlike the
+disabled paint path. The shared button styler applies to all TButton controls.
+The offscreen main-form fixture starts from a custom-colored button and checks
+that its corner exposes the parent background while its interior stays filled,
+in both enabled and disabled states. The fixture and application rebuild pass;
+real desktop visual acceptance remains pending.
+
+### Settings menu selection outline
+
+Linux Settings menu selection now uses filled nested rounded contours rather
+than a centered outline pen. This avoids broken corners and row-dependent
+stroke coverage from Qt owner drawing under desktop scaling. The application
+rebuild and offscreen main-form fixture pass; the synthetic Network page render
+was inspected with a continuous selection contour. Real KDE visual acceptance
+is pending. The package predates this selection-outline refinement.
+
+### Settings empty viewport follows live theme changes
+
+The owner-drawn Settings rows already used the new theme, but Qt's separate
+empty list viewport could retain its previous background. Theme application
+now explicitly updates the Settings viewport background using the same LCL
+menu color. The main-form fixture switches light then dark and checks the
+rendered pixel below all menu entries against the current menu background.
+Build and offscreen fixture pass. Real desktop acceptance is pending; the
+archive still predates this and the preceding selection-outline change.
+
+The user accepted the empty viewport fix but reported uneven selection borders
+again in the light theme. The two separately filled LCL contours were replaced
+by a single Qt odd-even rounded path, rendered with antialiasing and explicit
+absolute radii, without a stroke pen. Painter state is saved/restored. Application
+build and main-form fixture (including light/dark background switching) pass;
+the updated synthetic dark Network selection was visually inspected. Real
+light/dark KDE acceptance remains pending. No archive refresh for this follow-up.
+
+The user still perceived uneven edges in the light theme after antialiasing.
+The contour now reads the actual painter device transform and snaps both outer
+and inner edges to physical pixel boundaries, including per-row fractional
+translations. Thickness is an integer number of device pixels rather than a
+fractional logical stroke. The production-helper pixel regression verifies
+fully covered top/bottom/left/right edge pixels and the adjacent interior
+background at scales 1, 1.25 and 1.5, four fractional translations, and both
+light/dark backgrounds (24 combinations). Application rebuild and main-form
+fixture pass. Real KDE visual acceptance of pixel snapping remains pending.
+
+### Linux application icon integration
+
+The application now loads the approved multi-size ICO into LCL and Qt before
+constructing its main window. Runtime preparation and packaging include it;
+preflight checks its presence. The desktop installer registers the existing
+approved SVG plus fourteen lossless ICO-derived PNG sizes in user hicolor.
+Removal deletes only byte-identical installed icons. The main-form fixture
+asserts a nonempty application icon; rebuild and offscreen test pass. The user
+menu entry was installed for the development runtime, without receiver-rule
+changes or profile/identity changes. Window/taskbar visual acceptance is pending.
+
+Dolphin file representation is separate from Qt/LCL window icons. Runtime
+preparation now creates an executable bin/LetsAssist.desktop beside the ELF,
+with an explicit absolute SVG icon and a quoted command for that runtime.
+The menu installer creates/removes this owned launcher as well; --launcher-only
+prepares it without changing the user menu. Desktop-file validation passes.
+The raw ELF retains the file manager's executable MIME icon; users should open
+the adjacent desktop launcher. Regenerate the launcher after moving the bundle.
+
+### Follow-up acceptance summary
+
+The user confirmed main-window restoration after a real assisted session,
+consistent rounded buttons, and the corrected empty Settings background.
+After physical-pixel alignment, the user reported the menu outline looked
+better. The approved icons and Dolphin launcher were installed; the user
+confirmed that selecting Launch in Dolphin starts the app. A .desktop link
+opened from the coding app can instead display its source in the text editor.
+The latest candidate includes these changes and passed the package audit.

@@ -10,3 +10,16 @@ install -m755 scripts/configure-linux-banner-rule.py "$out/configure-linux-banne
 
 mkdir -p "$out/controls"
 for image in src/gui/assets/controls/*.png; do install -m644 "$image" "$out/controls/"; done
+
+install -m644 src/gui/LetsAssist.ico "$out/LetsAssist.ico"
+
+# The development runtime can also own a normal user desktop entry.
+runtime="$(dirname "$out")"
+for helper in letsassist check-runtime.py install-desktop.py; do
+  install -m755 "scripts/linux/$helper" "$runtime/$helper"
+done
+install -m644 src/gui/assets/app-icon/letsassist.svg "$runtime/letsassist.svg"
+mkdir -p "$runtime/icons"
+for image in src/gui/assets/app-icon/linux/*.png; do install -m644 "$image" "$runtime/icons/"; done
+
+python3 "$runtime/install-desktop.py" --launcher-only

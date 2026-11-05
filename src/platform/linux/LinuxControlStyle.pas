@@ -1,13 +1,15 @@
 unit LinuxControlStyle;
 {$mode objfpc}{$H+}
 interface
-uses Classes,StdCtrls,Controls,Graphics,ExtCtrls;
+uses Classes,StdCtrls,Controls,Graphics,ExtCtrls,Types;
+procedure PaintLinuxMenuOutline(Canvas:TCanvas;const Bounds:TRect;Stroke,Radius:Integer;Color:TColor);
 procedure StyleLinuxTextFields(Background,Text,Border:TColor);
 procedure CenterLinuxCombo(Combo:TComboBox);
+procedure StyleLinuxMenuBackground(Menu:TListBox);
 procedure StyleLinuxButton(Button:TButton);
 procedure StyleLinuxButtons(Owner:TComponent);
 implementation
-uses SysUtils,Math,Forms,LMessages,qt5,qtwidgets,GuiButtonPalette;
+uses SysUtils,Math,Forms,LMessages,qt5,qtwidgets,qtobjects,GuiButtonPalette;
 type
   TLinuxMemoOutline=class(TComponent)
   private
@@ -131,10 +133,54 @@ begin
     end;
   finally QVariant_Destroy(Value);end;
 end;
+procedure PaintLinuxMenuOutline(Canvas:TCanvas;const Bounds:TRect;Stroke,Radius:Integer;Color:TColor);
+var Painter:QPainterH;Path:QPainterPathH;Brush:QBrushH;NativeColor:TQColor;RGB:LongWord;
+    Transform:QTransformH;SX,SY,DX,DY,L,T,R,B,TX,TY:Double;
+begin
+  Painter:=TQtDeviceContext(Canvas.Handle).Widget;
+  Transform:=QPainter_deviceTransform(Painter);
+  SX:=QTransform_m11(Transform);SY:=QTransform_m22(Transform);
+  DX:=QTransform_dx(Transform);DY:=QTransform_dy(Transform);
+  if (SX<=0) or (SY<=0) then Exit;
+  { Align both contours to physical pixel edges, including each row's
+    fractional translation. A logical 1px stroke is otherwise 1.25px at 125%. }
+  L:=(Round(Bounds.Left*SX+DX)-DX)/SX;
+  T:=(Round(Bounds.Top*SY+DY)-DY)/SY;
+  R:=(Round(Bounds.Right*SX+DX)-DX)/SX;
+  B:=(Round(Bounds.Bottom*SY+DY)-DY)/SY;
+  TX:=Max(1,Round(Stroke*SX))/SX;TY:=Max(1,Round(Stroke*SY))/SY;
+  Path:=QPainterPath_create;RGB:=ColorToRGB(Color);
+  QColor_fromRgb(@NativeColor,RGB and 255,(RGB shr 8) and 255,(RGB shr 16) and 255);
+  Brush:=QBrush_create(@NativeColor);
+  QPainter_save(Painter);
+  try
+    QPainter_setRenderHint(Painter,QPainterAntialiasing,True);
+    QPainterPath_setFillRule(Path,QtOddEvenFill);
+    QPainterPath_addRoundedRect(Path,L,T,R-L,B-T,Radius,Radius);
+    QPainterPath_addRoundedRect(Path,L+TX,T+TY,
+      R-L-2*TX,B-T-2*TY,Max(0,Radius-TX),Max(0,Radius-TY));
+    QPainter_fillPath(Painter,Path,Brush);
+  finally QPainter_restore(Painter);QBrush_Destroy(Brush);QPainterPath_Destroy(Path);end;
+end;
+procedure StyleLinuxMenuBackground(Menu:TListBox);
+var Style:WideString;Widget,Viewport:QWidgetH;
+begin
+  Menu.HandleNeeded;
+  Widget:=TQtWidget(Menu.Handle).Widget;
+  Viewport:=QAbstractScrollArea_viewport(QAbstractScrollAreaH(Widget));
+  { Owner-drawn rows use the current LCL color. The otherwise empty Qt
+    viewport must receive that same color on every live theme change. }
+  Style:=UTF8Decode('background-color: '+CSSColor(Menu.Color)+';');
+  QWidget_setStyleSheet(Viewport,@Style);
+  QWidget_update(Viewport);
+end;
 procedure StyleLinuxButton(Button:TButton);
 var Style:WideString;Radius:Integer;
 begin
   if Button=nil then Exit;
+  { Qt LCL otherwise paints a rectangular custom-color background only when
+    enabled, underneath the rounded stylesheet background. }
+  Button.Color:=clBtnFace;
   Button.HandleNeeded;Radius:=Max(1,Round(Button.Height*BUTTON_CORNER_RADIUS_RATIO));
   Style:=UTF8Decode('QPushButton { color: '+CSSColor(BUTTON_TEXT)+'; background-color: '+CSSColor(BUTTON_NORMAL)+
     '; border: 1px solid transparent; border-radius: '+IntToStr(Radius)+'px; padding: 0px; } '+

@@ -1,17 +1,81 @@
 program LinuxMainFormTests;
 {$mode objfpc}{$H+}
-uses cthreads,Interfaces,Forms,Controls,Graphics,SysUtils,Types,StdCtrls,ExtCtrls,MainForm,qt5,qtwidgets,GuiLayout,LetsAssistTheme,LetsAssistLogPaths,
- LetsAssistSettingsStore,LetsAssistListeningPort;
+uses cthreads,Interfaces,Forms,Controls,Graphics,SysUtils,Types,StdCtrls,ExtCtrls,MainForm,qt5,qtwidgets,qtobjects,GuiLayout,LetsAssistTheme,LetsAssistLogPaths,
+ LetsAssistSettingsStore,LetsAssistListeningPort,LinuxControlStyle;
 procedure Check(Value:Boolean;const Why:string);
 begin if not Value then raise Exception.Create(Why);end;
+procedure CheckOutlinePixels;
+var Shot:TBitmap;Painter:QPainterH;Scale:Double;Mode,I,J,L,T,R,B,Thickness:Integer;Background:TColor;
+begin
+ Shot:=TBitmap.Create;
+ try
+  Shot.SetSize(400,200);
+  for Mode:=0 to 1 do for I:=0 to 2 do for J:=0 to 3 do begin
+   if Mode=0 then Background:=$DEDEDE else Background:=$2A2522;
+   Scale:=1+I*0.25;
+   Shot.Canvas.Brush.Color:=Background;Shot.Canvas.FillRect(0,0,400,200);
+   Painter:=TQtDeviceContext(Shot.Canvas.Handle).Widget;
+   QPainter_save(Painter);
+   QPainter_scale(Painter,Scale,Scale);QPainter_translate(Painter,0.25*J,0.25*J);
+   PaintLinuxMenuOutline(Shot.Canvas,Rect(20,20,220,80),1,3,$BD731F);
+   QPainter_restore(Painter);
+   L:=Round((20+0.25*J)*Scale);T:=L;
+   R:=Round((220+0.25*J)*Scale);B:=Round((80+0.25*J)*Scale);
+   Thickness:=Round(Scale);
+   Check(ColorToRGB(Shot.Canvas.Pixels[(L+R) div 2,T])=$BD731F,'Top outline is partially covered');
+   Check(ColorToRGB(Shot.Canvas.Pixels[(L+R) div 2,B-1])=$BD731F,'Bottom outline is partially covered');
+   Check(ColorToRGB(Shot.Canvas.Pixels[L,(T+B) div 2])=$BD731F,'Left outline is partially covered');
+   Check(ColorToRGB(Shot.Canvas.Pixels[R-1,(T+B) div 2])=$BD731F,'Right outline is partially covered');
+   Check(ColorToRGB(Shot.Canvas.Pixels[(L+R) div 2,T+Thickness])=ColorToRGB(Background),'Top outline thickness changed');
+   Check(ColorToRGB(Shot.Canvas.Pixels[(L+R) div 2,B-1-Thickness])=ColorToRGB(Background),'Bottom outline thickness changed');
+   Check(ColorToRGB(Shot.Canvas.Pixels[L+Thickness,(T+B) div 2])=ColorToRGB(Background),'Left outline thickness changed');
+   Check(ColorToRGB(Shot.Canvas.Pixels[R-1-Thickness,(T+B) div 2])=ColorToRGB(Background),'Right outline thickness changed');
+  end;
+ finally Shot.Free;end;
+end;
+procedure CheckRoundedButtons;
+var Host:TForm;Button:TButton;Shot:TBitmap;EnabledState:Boolean;
+begin
+ Host:=TForm.CreateNew(nil);
+ try
+  Host.Color:=$193A57;Host.ClientWidth:=220;Host.ClientHeight:=100;
+  Button:=TButton.Create(Host);Button.Parent:=Host;Button.SetBounds(20,20,180,50);
+  Button.Color:=clBlue;Button.Caption:='Test';StyleLinuxButton(Button);
+  Host.Show;Application.ProcessMessages;
+  for EnabledState:=False to True do begin
+   Button.Enabled:=EnabledState;Button.Repaint;Application.ProcessMessages;
+   Shot:=Host.GetFormImage;
+   try
+    Check(ColorToRGB(Shot.Canvas.Pixels[20,20])=ColorToRGB(Host.Color),
+      'Button corner is rectangular, enabled='+BoolToStr(EnabledState,True));
+    Check(ColorToRGB(Shot.Canvas.Pixels[30,45])<>ColorToRGB(Host.Color),
+      'Button fill disappeared');
+   finally Shot.Free;end;
+  end;
+ finally Host.Free;end;
+end;
+procedure CheckMenuTheme(Form:TLetsAssistMainForm);
+var Mode:Integer;Shot:TBitmap;P:TPoint;
+begin
+ for Mode:=0 to 1 do begin
+  SetApplicationTheme(Mode);ApplyTheme(Form);Application.ProcessMessages;
+  P:=Form.ScreenToClient(Form.SettingsMenu.ClientToScreen(Point(20,Form.SettingsMenu.ClientHeight-10)));
+  Shot:=Form.GetFormImage;
+  try
+   Check(ColorToRGB(Shot.Canvas.Pixels[P.X,P.Y])=ColorToRGB(Form.SettingsMenu.Color),
+     'Empty Settings menu viewport retained the previous theme');
+  finally Shot.Free;end;
+ end;
+end;
 var Form:TLetsAssistMainForm;Deadline:QWord;Bitmap:TBitmap;PNG:TPortableNetworkGraphic;I:Integer;Entry:TEdit;Host:TPanel;Editor:QLineEditH;Label_:TLabel;View:QAbstractItemViewH;Value:QVariantH;Font:QFontH;R:TRect;Pix:QPixmapH;FileName,N:WideString;Children:TPtrIntArray;Found:Integer;
 begin
  try
- Application.Initialize;DesktopPublicReceiverTestDisabled:=True;DesktopInputTestDisabled:=True;
+ Application.Initialize;CheckOutlinePixels;CheckRoundedButtons;DesktopPublicReceiverTestDisabled:=True;DesktopInputTestDisabled:=True;
  EnableUnifiedSettings(LetsAssistDataDirectory);
  SaveListeningPort(LetsAssistDataDirectory+'listening-port.txt',45995);
  Application.CreateForm(TLetsAssistMainForm,Form);
  try
+  Check(not Application.Icon.Empty,'Application icon was not loaded');
   Form.Show;Deadline:=GetTickCount64+5000;
   repeat Application.ProcessMessages;Sleep(10);
   until Form.LocalPasswordEdit.Enabled or (GetTickCount64>=Deadline);
@@ -48,6 +112,12 @@ begin
   repeat Application.ProcessMessages;Sleep(10);until GetTickCount64>=Deadline;
   Check(Form.WindowState<>wsMinimized,'Main window stayed minimized');
   Check((QWidget_windowState(TQtWidget(Form.Handle).Widget) and QtWindowMinimized)=0,'Native Qt window stayed minimized');
+  { KWin can retain minimization while LCL/Qt report normal. A session-end
+    restore must remap even when the reported minimized flags are absent. }
+  Form.WindowState:=wsNormal;Form.Hide;
+  RestoreMinimizedForm(Form,Form.RemoteCombo,True);Application.ProcessMessages;
+  Check(Form.Visible and QWidget_isVisible(TQtWidget(Form.Handle).Widget),
+    'Forced session-end restore skipped remapping a normal-state window');
   Check(not Form.ElevationBanner.Visible,'Windows elevation banner remained visible');
   Check(not Form.SectionAdministrator.Visible,'Windows administrator setting remained visible');
   Form.ProjectRelaysMemo.HandleNeeded;Form.CustomRelaysMemo.HandleNeeded;Form.GuiResized(nil);
@@ -57,6 +127,7 @@ begin
     (QFrame_frameWidth(QFrameH(TQtWidget(Form.CustomRelaysMemo.Handle).Widget))>0),'Custom relay memo has no native border');
   Form.SettingsButtonClick(Form.SettingsButton);Application.ProcessMessages;
   Check(Form.SettingsPanel.Visible,'Original settings page failed to open');
+  CheckMenuTheme(Form);
   if ParamStr(1)<>'' then begin
    { Do not activate credential-loading page handlers in a rendering fixture. }
    Form.SettingsMenu.OnClick:=nil;

@@ -27,7 +27,7 @@ type
   end;
 
 procedure MinimizeForm(AForm: TForm);
-procedure RestoreMinimizedForm(AForm: TForm; FocusControl:TWinControl=nil);
+procedure RestoreMinimizedForm(AForm: TForm; FocusControl:TWinControl=nil; ForceRestore:Boolean=False);
 procedure FitChoiceCombo(ACombo: TComboBox);
 procedure CenterEdit(AEdit: TEdit; AHost: TPanel);
 procedure FitFormToWorkArea(AForm: TForm; var AUpdating: Boolean);
@@ -94,7 +94,7 @@ begin
 end;
 
 { Shared Windows behavior: restore only if the session left the form minimized. }
-procedure RestoreMinimizedForm(AForm: TForm; FocusControl:TWinControl);
+procedure RestoreMinimizedForm(AForm: TForm; FocusControl:TWinControl; ForceRestore:Boolean);
 {$IFDEF DARWIN}var Native: NSWindow;{$ENDIF}
 {$IFDEF LINUX}var NativeMinimized:Boolean;{$ENDIF}
 begin
@@ -108,14 +108,14 @@ begin
   {$ENDIF}
   {$IFDEF LINUX}
   NativeMinimized:=AForm.HandleAllocated and QWidget_isMinimized(TQtWidget(AForm.Handle).Widget);
-  if (AForm.WindowState<>wsMinimized) and not NativeMinimized then Exit;
+  if not ForceRestore and (AForm.WindowState<>wsMinimized) and not NativeMinimized then Exit;
   {$ELSE}
   if AForm.WindowState <> wsMinimized then Exit;
   {$ENDIF}
   {$IFDEF LINUX}AForm.Hide;{$ENDIF}
   AForm.WindowState := wsNormal;
   {$IFDEF LINUX}
-  if NativeMinimized then QWidget_showNormal(TQtWidget(AForm.Handle).Widget);
+  QWidget_showNormal(TQtWidget(AForm.Handle).Widget);
   AForm.Show;
   {$ENDIF}
   AForm.BringToFront;

@@ -56,3 +56,8 @@ LICENSE contains the project AGPLv3 text. licenses/ contains dependency notices;
 sources/ contains this candidate's application, dependency sources and recipes.
 SHA256SUMS covers regular package files. No test identity, password, clipboard
 contents, session log, desktop capture or developer credential is packaged.
+
+Dolphin: after install-desktop.py, open bin/LetsAssist.desktop for the application
+icon and launcher. The raw bin/LetsAssist ELF file can retain Dolphin's generic
+executable icon. Running install-desktop.py --launcher-only creates just the
+adjacent launcher, without a menu entry. Regenerate it if you move the bundle.

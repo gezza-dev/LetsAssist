@@ -11,7 +11,7 @@ uses LetsAssistFallbackVideoEncoder, LetsAssistEventTiming, MacDisplayModes, Let
   LetsAssistRemoteInputIntf, LetsAssistAsyncVideoDecoder, LetsAssistVideoSessionPipeline,
   MacScreenCapture, MacSessionIndicator, LetsAssistScreenSender, LetsAssistCaptureIntf;
 {$ELSE}
-uses LetsAssistFallbackVideoEncoder,LetsAssistEventTiming,LetsAssistDisplayModes,LetsAssistSessionScreenResolution,GuiSessionScreenResolution,GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry,LetsAssistSessionLifecycle,LetsAssistVideoReceiverControl,LetsAssistProcessMetrics,LetsAssistVideoSenderAdaptation,LetsAssistVideoRecovery,GuiDiagnosticSharing,LetsAssistSessionDiagnostics,GuiCaptureMonitorSelection,LetsAssistDisplayPreference,Types,Classes,Menus,SysUtils,Forms,Buttons,LCLType,PasswordPromptForm,SettingsPanel,WindowsNetBirdSettings,DiagnosticsForm,LetsAssistStrings,GuiLayout,GuiStatusLed,Controls,StdCtrls,ExtCtrls,Graphics,GuiSessionCodecMenu,LetsAssistSessionCodecSelection,LetsAssistSessionVideoQuality,LetsAssistSessionWallpaper,LetsAssistSessionTelemetry,LetsAssistVideoEncodingPipeline,FileTransferDisk,FileTransferForm,LetsAssistSessionClipboard,LetsAssistPublicReceiver,LetsAssistAuthenticationThrottle,LetsAssistNostrRelays,LetsAssistNetworkSettingsGuard,LetsAssistProxyApplyState,LetsAssistLog,LetsAssistLogPaths,LetsAssistSettingsStore,LetsAssistVersion,LetsAssistSession,LetsAssistProtocol,LetsAssistCrypto,LetsAssistCursorProtocol,LetsAssistVideoProtocol,LetsAssistRendezvousClient,LetsAssistPublicRendezvousCodec,LetsAssistLanIdentity,LetsAssistAutomaticSessionFlow,LetsAssistIdentityDial,LetsAssistVideoDecoderIntf,LetsAssistVideoEncoderIntf,LetsAssistLatestVideoFrame,LetsAssistRemoteInputIntf,LetsAssistAsyncVideoDecoder,LetsAssistVideoSessionPipeline,LetsAssistScreenSender,LetsAssistCaptureIntf,LinuxDesktopWallpaper,LinuxControlStyle,LinuxDisplayModes,LinuxScreenCapture,LinuxSessionIndicator,LinuxClipboard,LinuxDeviceIdentity,LinuxProcessMetrics,RemoteSessionForm,LetsAssistNativeFFmpegDecoder,LetsAssistPemCredential,LetsAssistQueuedTransport,GuiTransportPump,LetsAssistPosixNetwork,LetsAssistPosixLanDiscovery,LetsAssistNativeTokenCheck,LetsAssistNativeNetBirdSettings,LetsAssistPosixInternetSession,LetsAssistPosixPublicReceiver,LetsAssistDialRetry;
+uses LetsAssistFallbackVideoEncoder,LetsAssistEventTiming,LetsAssistDisplayModes,LetsAssistSessionScreenResolution,GuiSessionScreenResolution,GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry,LetsAssistSessionLifecycle,LetsAssistVideoReceiverControl,LetsAssistProcessMetrics,LetsAssistVideoSenderAdaptation,LetsAssistVideoRecovery,GuiDiagnosticSharing,LetsAssistSessionDiagnostics,GuiCaptureMonitorSelection,LetsAssistDisplayPreference,Types,Classes,Menus,SysUtils,Forms,Buttons,LCLType,PasswordPromptForm,SettingsPanel,WindowsNetBirdSettings,DiagnosticsForm,LetsAssistStrings,GuiLayout,GuiStatusLed,Controls,StdCtrls,ExtCtrls,Graphics,GuiSessionCodecMenu,LetsAssistSessionCodecSelection,LetsAssistSessionVideoQuality,LetsAssistSessionWallpaper,LetsAssistSessionTelemetry,LetsAssistVideoEncodingPipeline,FileTransferDisk,FileTransferForm,LetsAssistSessionClipboard,LetsAssistPublicReceiver,LetsAssistAuthenticationThrottle,LetsAssistNostrRelays,LetsAssistNetworkSettingsGuard,LetsAssistProxyApplyState,LetsAssistLog,LetsAssistLogPaths,LetsAssistSettingsStore,LetsAssistVersion,LetsAssistSession,LetsAssistProtocol,LetsAssistCrypto,LetsAssistCursorProtocol,LetsAssistVideoProtocol,LetsAssistRendezvousClient,LetsAssistPublicRendezvousCodec,LetsAssistLanIdentity,LetsAssistAutomaticSessionFlow,LetsAssistIdentityDial,LetsAssistVideoDecoderIntf,LetsAssistVideoEncoderIntf,LetsAssistLatestVideoFrame,LetsAssistRemoteInputIntf,LetsAssistAsyncVideoDecoder,LetsAssistVideoSessionPipeline,LetsAssistScreenSender,LetsAssistCaptureIntf,LinuxDesktopWallpaper,LinuxApplicationIcon,LinuxControlStyle,LinuxDisplayModes,LinuxScreenCapture,LinuxSessionIndicator,LinuxClipboard,LinuxDeviceIdentity,LinuxProcessMetrics,RemoteSessionForm,LetsAssistNativeFFmpegDecoder,LetsAssistPemCredential,LetsAssistQueuedTransport,GuiTransportPump,LetsAssistPosixNetwork,LetsAssistPosixLanDiscovery,LetsAssistNativeTokenCheck,LetsAssistNativeNetBirdSettings,LetsAssistPosixInternetSession,LetsAssistPosixPublicReceiver,LetsAssistDialRetry;
 {$ENDIF}
 type
   TDesktopAccess = {$IFDEF DARWIN}TMacCaptureAccess{$ELSE}TLinuxDesktopAccess{$ENDIF};
@@ -603,6 +603,7 @@ end;
 procedure TLetsAssistMainForm.FormCreate(Sender: TObject);
 var Values: TStringList; LibraryDirectory,HevcProbeDetail: string; HevcEncoding,H264Encoding:Boolean;EncodeProfiles:TVideoCodecProfiles;SoftwareCodecs:Cardinal;
 begin
+  {$IFDEF LINUX}InitializeLinuxApplicationIcon;{$ENDIF}
   FInternetControl:=TInternetController.Create;
   FInternetControl.OnLog:=@RecordEvent;FInternetControl.OnStatus:=@InternetStatus;
   FInternetControl.OnPassword:=@ShowPasswordEntry;FInternetControl.OnConnect:=@InternetConnect;
@@ -1116,7 +1117,9 @@ begin
       if not FClosingRequested and (FSession.State in [ssIdle,ssListening,ssFailed]) then begin
         {$IFDEF LINUX}FRestoreAfterCleanup:=False;{$ENDIF}
         UpdateSessionControls;
-        RestoreMinimizedForm(Self,RemoteCombo);
+        RecordEvent(Format('Main-window restore begin: window=%d visible=%s',[Ord(WindowState),BoolToStr(Visible,True)]));
+        RestoreMinimizedForm(Self,RemoteCombo{$IFDEF LINUX},True{$ENDIF});
+        RecordEvent(Format('Main-window restore end: window=%d visible=%s',[Ord(WindowState),BoolToStr(Visible,True)]));
       end;
     end;
     {$IFDEF DARWIN}
@@ -1203,10 +1206,15 @@ begin
       finally {$IFDEF DARWIN}EndMacSessionActivity(FCaptureNative,FSessionActivity);{$ELSE}FCaptureNative.EndSession;FDesktopOpening:=False;FDesktopVideoPending:=False;{$ENDIF}end;
     end;
     slaFinishConnection:begin
+      RecordEvent('Main-window session cleanup reached finalization.');
 
       ClearNativeSecret(FTemporaryPassword);FNextListen:=GetTickCount64+250;
     end;
-    slaRestore:FRestoreAfterCleanup:=not FClosingRequested;
+    slaRestore:begin
+      FRestoreAfterCleanup:=not FClosingRequested;
+      RecordEvent(Format('Main-window restore requested: pending=%s state=%s window=%d visible=%s',
+        [BoolToStr(FRestoreAfterCleanup,True),SessionStateName(FSession.State),Ord(WindowState),BoolToStr(Visible,True)]));
+    end;
     slaPassword:begin
     FDialRetry.ReachedPeer;
     if (FLanPin<>'') and not LanCertificateMatches(FLanPin,FTransport.AuthenticationChannelBinding) then begin

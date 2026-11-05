@@ -72,3 +72,11 @@ the icon against the approved resource; Universal packaging checks that all
 non-executable resources agree between ARM64 and Intel. Changing resources
 requires signing the complete bundle again, preserving its bundle identifier
 and existing signing identity. App icon changes do not require a version bump.
+
+Linux uses the same approved multi-resolution ICO for the LCL application and
+Qt window icon. `linux/*.png` contains lossless RGBA exports of every existing
+ICO entry (Pillow `ico.getimage(size)`), without resizing or redesign. The user
+menu installer registers these in hicolor and installs the approved SVG in the
+scalable slot. No image conversion tool is needed to build or run the app.
+`prepare-linux-runtime.sh` prepares both the window icon and a development
+launcher/menu installer; distribution packaging includes the same resources.

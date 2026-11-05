@@ -99,9 +99,13 @@ begin
       Radius := Max(1, Round(FIELD_CORNER_RADIUS * PixelsPerInch / 96));
       Border := ARect;
       InflateRect(Border, -4 * Stroke, -3 * Stroke);
+      {$IFDEF LINUX}
+      PaintLinuxMenuOutline(SettingsMenu.Canvas,Border,Stroke,Radius,FIELD_FOCUS_COLOR);
+      {$ELSE}
       Pen.Style := psSolid; Pen.Color := FIELD_FOCUS_COLOR; Pen.Width := Stroke;
       Brush.Style := bsClear;
       RoundRect(Border.Left, Border.Top, Border.Right, Border.Bottom, 2 * Radius, 2 * Radius);
+      {$ENDIF}
     end;
     Brush.Style := bsClear;
     CaptionHeight := TextHeight('Ag');

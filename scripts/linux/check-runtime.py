@@ -24,6 +24,8 @@ def main():
         result = subprocess.run(['ldd',str(target)],capture_output=True,text=True,timeout=10)
         if result.returncode or 'not found' in result.stdout:
             raise RuntimeError(f'Unresolved runtime dependencies for {name}; see README-LINUX.txt')
+    if not (binary/'LetsAssist.ico').is_file():
+        raise RuntimeError('Missing application icon: LetsAssist.ico')
     for leaf in ('chevron-down-on-light.png','chevron-down-on-dark.png'):
         if not (binary/'controls'/leaf).is_file():
             raise RuntimeError('Missing control icon: '+leaf)

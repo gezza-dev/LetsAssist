@@ -202,7 +202,12 @@ begin
   else if AControl is TMemo then
   begin TMemo(AControl).Color := THEME_FIELD; TMemo(AControl).Font.Color := THEME_TEXT; end
   else if AControl is TListBox then
-  begin TListBox(AControl).Color := THEME_SURFACE; TListBox(AControl).Font.Color := THEME_TEXT; end
+  begin
+    TListBox(AControl).Color := THEME_SURFACE; TListBox(AControl).Font.Color := THEME_TEXT;
+    {$IFDEF LINUX}
+    if Name='SettingsMenu' then StyleLinuxMenuBackground(TListBox(AControl));
+    {$ENDIF}
+  end
   else if AControl is TComboBox then
   begin
     TComboBox(AControl).Color := THEME_FIELD; TComboBox(AControl).Font.Color := THEME_TEXT;

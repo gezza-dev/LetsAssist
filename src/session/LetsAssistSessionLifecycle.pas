@@ -72,7 +72,11 @@ begin
   if Generation<>FGeneration then Exit;
   if T.LeftReady or (State in [ssIdle,ssFailed,ssDisconnecting]) then Step(slaStopDesktop);
   if Generation<>FGeneration then Exit;
-  if (State in [ssIdle,ssFailed]) and not FFinalized then begin
+  { A receiver transport can resume listening directly after disconnect.
+    Initial/duplicate listening events must not finalize a session. }
+  if ((State in [ssIdle,ssFailed]) or
+      ((State=ssListening) and not (T.Previous in [ssIdle,ssListening]))) and
+      not FFinalized then begin
     FFinalized:=True; // callbacks can reenter; never finalize the same session twice
     for Action:=slaFinishConnection to slaRestore do begin
       Step(Action);if Generation<>FGeneration then Exit;

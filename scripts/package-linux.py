@@ -71,6 +71,8 @@ def main():
         for leaf in ('letsassist','check-runtime.py','install-desktop.py'):
             (bundle/leaf).chmod(0o755)
         shutil.copy2(ROOT/'src/gui/assets/app-icon/letsassist.svg',bundle/'letsassist.svg')
+        shutil.copy2(ROOT/'src/gui/LetsAssist.ico',binary/'LetsAssist.ico')
+        shutil.copytree(ROOT/'src/gui/assets/app-icon/linux',bundle/'icons')
         shutil.copy2(ROOT/'LICENSE',bundle/'LICENSE')
         shutil.copy2(ROOT/'THIRD_PARTY_NOTICES.md',bundle/'THIRD_PARTY_NOTICES.md')
         run('python3','scripts/audit-linux-runtime.py','--application','--bin-dir',str(binary),

@@ -57,6 +57,22 @@ begin
   F.Failures:=[slaPassword];F.Life.Apply(ssConnecting,ssConnecting,'connect');
   F.Life.Apply(ssAwaitingPassword,ssAwaitingPassword,'password');
   Check((F.StartFailures=2) and (F.Life.State=ssFailed),'Password failure did not close session');
+  F.Failures:=[];F.Reenter:=False;
+  Count:=F.Seen[slaRestore];
+  F.Life.Apply(ssListening,ssListening,'listener resumed after finalized failure');
+  F.Life.Apply(ssListening,ssListening,'duplicate listener');
+  Check(F.Seen[slaRestore]=Count,'Listener finalized an already completed session');
+  F.Life.Apply(ssNegotiating,ssNegotiating,'incoming peer');
+  F.Life.Apply(ssReady,ssReady,'incoming ready');
+  F.Life.Apply(ssDisconnecting,ssDisconnecting,'peer closing');
+  F.Life.Apply(ssListening,ssListening,'receiver listening again');
+  Check(F.Seen[slaRestore]=Count+1,'Receiver listening transition skipped window restoration');
+  F.Life.Apply(ssListening,ssListening,'duplicate listener');
+  Check(F.Seen[slaRestore]=Count+1,'Receiver restoration repeated');
+  F.Life.Apply(ssNegotiating,ssNegotiating,'next incoming peer');
+  F.Life.Apply(ssReady,ssReady,'next ready');
+  F.Life.Apply(ssListening,ssListening,'direct listener return');
+  Check(F.Seen[slaRestore]=Count+2,'Direct ready-to-listening skipped restoration');
   WriteLn('PASS shared lifecycle: state-before-cleanup, stale idle/ready, idempotent startup/finalization, reconnect, reentry, failure rollback and cleanup after exceptions');
  finally F.Life.Free;F.Free;end;
 end.
