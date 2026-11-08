@@ -43,6 +43,7 @@ type
     procedure QualityMonitorMouseMove(Sender:TObject;Shift:TShiftState;X,Y:Integer);
     procedure QualityMonitorMouseUp(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
     procedure PaintToolbarButton(Sender:TToolButton;State:Integer);
+    {$IFDEF DARWIN}procedure PaintToolbarSurface(Sender:TObject);{$ENDIF}
     procedure PaintCollapseButton(Sender:TObject);
     procedure FormResize(Sender:TObject);
     procedure ButtonFullScreenClick(Sender:TObject);
@@ -142,13 +143,14 @@ type
   end;
 implementation
 uses {$IFDEF DARWIN}MacVideoPresentation,MacVideoDecoder,{$ELSE}LinuxVideoPresentation,LetsAssistNativeFFmpegDecoder,qt5,qtwidgets,{$ENDIF}
- GraphType,IntfGraphics,Math,{$IFDEF LINUX}Dynlibs,{$ENDIF}{$IFDEF DARWIN}CocoaAll,CocoaPrivate,{$ENDIF}LCLIntf,GuiViewerGeometry,GuiLayout,GuiRemoteToolbar;
+ GraphType,IntfGraphics,Math,{$IFDEF LINUX}Dynlibs,{$ENDIF}{$IFDEF DARWIN}CocoaAll,CocoaPrivate,CocoaGDIObjects,{$ENDIF}LCLIntf,GuiViewerGeometry,GuiLayout,GuiRemoteToolbar;
 
 {$IFDEF LINUX}
 { Keep callback code loaded for the lifetime of Qt menu objects. }
 type TMonitorPresentation=procedure(Panel:Pointer;Gpu:LongInt);cdecl;
 var ViewerStyleLibrary:TLibHandle=NilHandle;
     SetMonitorPresentation:TMonitorPresentation=nil;
+    SetToolbarPresentation:TMonitorPresentation=nil;
     SetMonitorMoveCursor:TMonitorPresentation=nil;
 function TRemoteSessionForm.VideoDisplayRect:TRect;
 var P:TPoint;
@@ -208,6 +210,10 @@ begin
  {$IFDEF LINUX}
  if FOverlaysStyled and Assigned(SetMonitorPresentation) and (ImageRemoteVideo.Picture.Width>0) then
   SetMonitorPresentation(TQtWidget(QualityMonitorPanel.Handle).Widget,Ord(ImageRemoteVideo.Picture.Graphic is TLinuxVideoGeometryGraphic));
+ if FOverlaysStyled and Assigned(SetToolbarPresentation) then begin
+  SetToolbarPresentation(TQtWidget(ToolbarPanel.Handle).Widget,Ord(ImageRemoteVideo.Picture.Graphic is TLinuxVideoGeometryGraphic));
+  SetToolbarPresentation(TQtWidget(CollapseTabPanel.Handle).Widget,Ord(ImageRemoteVideo.Picture.Graphic is TLinuxVideoGeometryGraphic));
+ end;
  if Assigned(FGpuPresenter) then begin
   R:=VideoDisplayRect;Areas:=nil;Add(ToolbarPanel);Add(CollapseTabPanel);
   FGpuPresenter.SetOverlays(R,Areas);
@@ -245,6 +251,17 @@ begin
   HideWallpaperItem.Enabled:=False;
   ControlToolbar.OnPaintButton:=@PaintToolbarButton;
   CollapseButton.OnPaint:=@PaintCollapseButton;
+  {$IFDEF DARWIN}
+  ToolbarPanel.OnPaint:=@PaintToolbarSurface;
+  CollapseTabPanel.OnPaint:=@PaintToolbarSurface;
+  ControlToolbar.OnPaint:=@PaintToolbarSurface;
+  NSView(ToolbarPanel.Handle).setWantsLayer(True);
+  NSView(CollapseTabPanel.Handle).setWantsLayer(True);
+  NSView(ControlToolbar.Handle).setWantsLayer(True);
+  NSView(ToolbarPanel.Handle).layer.setOpaque(False);
+  NSView(CollapseTabPanel.Handle).layer.setOpaque(False);
+  NSView(ControlToolbar.Handle).layer.setOpaque(False);
+  {$ENDIF}
 end;
 destructor TRemoteSessionForm.Destroy;
 begin FormDestroy(Self);inherited Destroy;end;
@@ -335,17 +352,44 @@ end;
 type TAccessibleToolButton=class(TToolButton);
   TAccessibleSpeedButton=class(TSpeedButton);
 const ToolbarHoverColor=$F0E6DA;
+{$IFDEF DARWIN}
+procedure PaintMacToolbarBackground(Canvas:TCanvas;const R:TRect;Alpha:CGFloat);
+var Context:CGContextRef;
+begin
+  Context:=TCocoaContext(Canvas.Handle).CGContext;
+  if Context=nil then Exit;
+  CGContextSaveGState(Context);
+  CGContextSetBlendMode(Context,kCGBlendModeCopy);
+  CGContextSetRGBFillColor(Context,1,1,1,Alpha);
+  CGContextFillRect(Context,CGRectMake(R.Left,R.Top,R.Right-R.Left,R.Bottom-R.Top));
+  CGContextRestoreGState(Context);
+end;
+
+procedure TRemoteSessionForm.PaintToolbarSurface(Sender:TObject);
+begin
+  if Sender=ControlToolbar then
+    PaintMacToolbarBackground(ControlToolbar.Canvas,ControlToolbar.ClientRect,0.88)
+  else
+    PaintMacToolbarBackground(TPanel(Sender).Canvas,TPanel(Sender).ClientRect,0);
+end;
+{$ENDIF}
+
 procedure TRemoteSessionForm.PaintCollapseButton(Sender:TObject);
 var C:TCanvas;
 begin
   { Use the same light-toolbar hover as the other original controls,
     independently of Cocoa's dark speed-button theme. }
   C:=CollapseButton.Canvas;
+  C.Brush.Style:=bsSolid;
   C.Brush.Color:=ControlToolbar.Color;
   if CollapseButton.Enabled and
     TAccessibleSpeedButton(CollapseButton).MouseInControl then
     C.Brush.Color:=ToolbarHoverColor;
-  C.FillRect(CollapseButton.ClientRect);
+  {$IFDEF DARWIN}if C.Brush.Color=clWhite then
+    PaintMacToolbarBackground(C,CollapseButton.ClientRect,0.88)
+  else{$ENDIF}
+    C.FillRect(CollapseButton.ClientRect);
+  C.Brush.Style:=bsClear;
   C.Font.Assign(CollapseButton.Font);
   C.TextOut((CollapseButton.Width-C.TextWidth(CollapseButton.Caption)) div 2,
     (CollapseButton.Height-C.TextHeight(CollapseButton.Caption)) div 2,
@@ -357,9 +401,14 @@ begin
   { Cocoa dark mode otherwise paints disabled captions white on this shared
     Windows light toolbar. Keep the LCL controls, icons and logical metrics. }
   C:=TAccessibleToolButton(Sender).Canvas;
+  C.Brush.Style:=bsSolid;
   C.Brush.Color:=clWhite;
   if Sender.Enabled and (State in [2,3]) then C.Brush.Color:=ToolbarHoverColor;
-  C.FillRect(Sender.ClientRect);
+  {$IFDEF DARWIN}if C.Brush.Color=clWhite then
+    PaintMacToolbarBackground(C,Sender.ClientRect,0.88)
+  else{$ENDIF}
+    C.FillRect(Sender.ClientRect);
+  C.Brush.Style:=bsClear;
   C.Font.Assign(ControlToolbar.Font);
   if Sender.Enabled then C.Font.Color:=5718040 else C.Font.Color:=$808080;
   IconSize:=MulDiv(24,ControlToolbar.Font.PixelsPerInch,96);
@@ -571,6 +620,7 @@ begin
   if ViewerStyleLibrary<>NilHandle then begin
    Pointer(Style):=GetProcedureAddress(ViewerStyleLibrary,'la_linux_style_viewer_overlays');
    Pointer(SetMonitorPresentation):=GetProcedureAddress(ViewerStyleLibrary,'la_linux_set_monitor_presentation');
+   Pointer(SetToolbarPresentation):=GetProcedureAddress(ViewerStyleLibrary,'la_linux_set_toolbar_presentation');
    Pointer(SetMonitorMoveCursor):=GetProcedureAddress(ViewerStyleLibrary,'la_linux_monitor_move_cursor');
    if Assigned(Style) then begin
     QualityMonitorPanel.HandleNeeded;

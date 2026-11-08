@@ -29,9 +29,49 @@
 #include <cstdio>
 #include <cstring>
 #include <cfenv>
+#include <functional>
+#include <utility>
 
 static bool unifiedGlFormat=false;
 static bool nativeGlConfigured=false;
+
+// The toolbar artwork and captions contain no solid white foreground.
+// Only the solid white surface gets alpha; hover, text and icons keep
+// their original pixels. Never capture or read back the video itself.
+class ToolbarSurfaceEffect final : public QGraphicsEffect {
+    static constexpr int opacity=224;
+    bool native=false;
+protected:
+    void draw(QPainter *painter) override {
+        QPoint offset;
+        const auto source=sourcePixmap(Qt::LogicalCoordinates,&offset,NoPad);
+        if(source.isNull())return;
+        auto image=source.toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QImage next;
+        if(native)next=QImage(image.size(),QImage::Format_RGBA8888_Premultiplied);
+        for(int y=0;y<image.height();++y){
+            auto pixels=reinterpret_cast<QRgb *>(image.scanLine(y));
+            auto row=native?next.scanLine(y):nullptr;
+            for(int x=0;x<image.width();++x){
+                const bool background=pixels[x]==qRgb(255,255,255);
+                if(native){row[4*x]=row[4*x+1]=row[4*x+2]=0;row[4*x+3]=background?255-opacity:0;}
+                else if(background)pixels[x]=qRgba(opacity,opacity,opacity,opacity);
+            }
+        }
+        if(native){
+            painter->drawPixmap(offset,source);
+            if(mask!=next){mask=std::move(next);if(repaintVideo)repaintVideo();}
+        }else painter->drawImage(offset,image);
+    }
+public:
+    explicit ToolbarSurfaceEffect(QWidget *owner):QGraphicsEffect(owner){}
+    QImage mask;
+    std::function<void()> repaintVideo;
+    void setNative(bool enabled){
+        if(native==enabled)return;
+        native=enabled;mask=QImage();update();
+    }
+};
 
 template<class Host> class LinuxVideoSurface:public Host,protected QOpenGLFunctions {
 public:
@@ -41,6 +81,7 @@ public:
     using Host::setFormat;using Host::hide;using Host::makeCurrent;using Host::doneCurrent;using Host::isValid;
 private:
     QVector<QRect> overlays;
+    QVector<QPointer<QWidget>> toolbarPanels;
     QRect translucentOverlay;float overlayOpacity=195.f/255.f;
     void *frame=nullptr;
     QImage cursorImage;QRect cursorRect;
@@ -82,6 +123,27 @@ private:
             if(glGetError()!=GL_NO_ERROR)return false;
         }
         return true;
+    }
+    void compositeImage(const QImage &image,const QRect &rect,bool mask){
+        if(!image.isNull()){
+            float left=2.f*rect.x()/width()-1.f,right=2.f*(rect.x()+rect.width())/width()-1.f;
+            float top=1.f-2.f*rect.y()/height(),bottom=1.f-2.f*(rect.y()+rect.height())/height();
+            const float quad[]={left,bottom,0,1,right,bottom,1,1,left,top,0,0,right,top,1,0};
+            auto rgba=image.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+            glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,cursorTexture);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+            glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+            if(context()->format().majorVersion()>=3){glPixelStorei(0x0CF2,0);glPixelStorei(0x0CF3,0);glPixelStorei(0x0CF4,0);}
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,rgba.width(),rgba.height(),0,GL_RGBA,GL_UNSIGNED_BYTE,rgba.constBits());
+            cursorProgram.bind();cursorProgram.setUniformValue("glyph",0);
+
+            glBindBuffer(GL_ARRAY_BUFFER,cursorVertices);glBufferData(GL_ARRAY_BUFFER,sizeof(quad),quad,GL_STREAM_DRAW);
+            glEnableVertexAttribArray(0);glEnableVertexAttribArray(1);glVertexAttribPointer(0,2,GL_FLOAT,GL_FALSE,4*sizeof(float),nullptr);
+            glVertexAttribPointer(1,2,GL_FLOAT,GL_FALSE,4*sizeof(float),(void *)(2*sizeof(float)));
+            glEnable(GL_BLEND);glBlendEquation(GL_FUNC_ADD);if(mask)glBlendFunc(GL_ZERO,GL_SRC_ALPHA);else glBlendFuncSeparate(GL_ONE,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);glDrawArrays(GL_TRIANGLE_STRIP,0,4);glDisable(GL_BLEND);
+            glDisableVertexAttribArray(0);glDisableVertexAttribArray(1);cursorProgram.release();
+        }
     }
 protected:
     void initializeGL()override{
@@ -132,25 +194,7 @@ protected:
         glVertexAttribPointer(0,2,GL_FLOAT,GL_FALSE,4*sizeof(float),nullptr);glVertexAttribPointer(1,2,GL_FLOAT,GL_FALSE,4*sizeof(float),(void *)(2*sizeof(float)));
         glDrawArrays(GL_TRIANGLE_STRIP,0,4);glDisableVertexAttribArray(0);glDisableVertexAttribArray(1);program.release();
         if(glGetError()!=GL_NO_ERROR){failed=true;return;}
-        if(!cursorImage.isNull()){
-            float left=2.f*cursorRect.x()/width()-1.f,right=2.f*(cursorRect.x()+cursorRect.width())/width()-1.f;
-            float top=1.f-2.f*cursorRect.y()/height(),bottom=1.f-2.f*(cursorRect.y()+cursorRect.height())/height();
-            const float quad[]={left,bottom,0,1,right,bottom,1,1,left,top,0,0,right,top,1,0};
-            auto rgba=cursorImage.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
-            glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,cursorTexture);
-            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-            glPixelStorei(GL_UNPACK_ALIGNMENT,1);
-            if(context()->format().majorVersion()>=3){glPixelStorei(0x0CF2,0);glPixelStorei(0x0CF3,0);glPixelStorei(0x0CF4,0);}
-            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,rgba.width(),rgba.height(),0,GL_RGBA,GL_UNSIGNED_BYTE,rgba.constBits());
-            cursorProgram.bind();cursorProgram.setUniformValue("glyph",0);
-
-            glBindBuffer(GL_ARRAY_BUFFER,cursorVertices);glBufferData(GL_ARRAY_BUFFER,sizeof(quad),quad,GL_STREAM_DRAW);
-            glEnableVertexAttribArray(0);glEnableVertexAttribArray(1);glVertexAttribPointer(0,2,GL_FLOAT,GL_FALSE,4*sizeof(float),nullptr);
-            glVertexAttribPointer(1,2,GL_FLOAT,GL_FALSE,4*sizeof(float),(void *)(2*sizeof(float)));
-            glEnable(GL_BLEND);glBlendEquation(GL_FUNC_ADD);glBlendFuncSeparate(GL_ONE,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);glDrawArrays(GL_TRIANGLE_STRIP,0,4);glDisable(GL_BLEND);
-            glDisableVertexAttribArray(0);glDisableVertexAttribArray(1);cursorProgram.release();
-        }
+        compositeImage(cursorImage,cursorRect,false);
         if constexpr(!std::is_same<Host,QOpenGLWidget>::value){
             glEnable(GL_SCISSOR_TEST);glClearColor(0,0,0,0);
             if(qgetenv("LETSASSIST_NATIVE_GL_DEBUG")=="1"){
@@ -158,6 +202,15 @@ protected:
                 fprintf(stderr,"Native clear alpha bits=%d mask=%d%d%d%d size=%dx%d\n",int(alpha),int(mask[0]),int(mask[1]),int(mask[2]),int(mask[3]),width(),height());
             }
             for(auto area:overlays){area=area.intersected(QRect(0,0,width(),height()));
+                bool hasMask=false;
+                for(const auto &panel:toolbarPanels){
+                    if(!panel||!panel->isVisible())continue;
+                    auto rect=panel->geometry().translated(-geometry().topLeft());
+                    if(rect.intersected(QRect(0,0,width(),height()))!=area)continue;
+                    auto effect=dynamic_cast<ToolbarSurfaceEffect *>(panel->graphicsEffect());
+                    if(effect&&!effect->mask.isNull()){hasMask=true;break;}
+                }
+                if(hasMask)continue;
                 if(area.isEmpty())continue;double scaleX=double(pixelWidth)/width(),scaleY=double(pixelHeight)/height();
                 int left=qRound(area.x()*scaleX),right=qRound((area.x()+area.width())*scaleX);
                 int bottom=qRound((height()-area.y()-area.height())*scaleY),top=qRound((height()-area.y())*scaleY);
@@ -167,8 +220,9 @@ protected:
             // Native video is above the raster controls. Attenuating its
             // premultiplied color/alpha reveals the opaque panel below with
             // the same whole-panel opacity as Cocoa, without video readback.
-            auto area=translucentOverlay.intersected(QRect(0,0,width(),height()));
-            if(!area.isEmpty()){
+            auto monitor=QRegion(translucentOverlay.intersected(QRect(0,0,width(),height())));
+            for(const auto &bar:overlays)monitor-=QRegion(bar);
+            for(const auto &area:monitor){
                 double sx=double(pixelWidth)/width(),sy=double(pixelHeight)/height();
                 int left=qRound(area.x()*sx),right=qRound((area.x()+area.width())*sx);
                 int bottom=qRound((height()-area.bottom()-1)*sy),top=qRound((height()-area.y())*sy);
@@ -180,14 +234,13 @@ protected:
                 glEnable(GL_BLEND);glBlendColor(0,0,0,1-overlayOpacity);
                 glBlendFunc(GL_ZERO,GL_CONSTANT_ALPHA);glDrawArrays(GL_TRIANGLE_STRIP,0,4);
                 glDisable(GL_BLEND);glDisableVertexAttribArray(0);glDisableVertexAttribArray(1);program.release();
-                // Opaque toolbar/tab holes take precedence over the monitor.
-                for(auto hole:overlays){auto r=hole.intersected(area);if(r.isEmpty())continue;
-                    int l=qRound(r.x()*sx),right=qRound((r.x()+r.width())*sx);
-                    int b=qRound((height()-r.bottom()-1)*sy),t=qRound((height()-r.y())*sy);
-                    glScissor(l,b,right-l,t-b);glClear(GL_COLOR_BUFFER_BIT);
-                }
             }
             glDisable(GL_SCISSOR_TEST);
+            for(const auto &panel:toolbarPanels){
+                if(!panel||!panel->isVisible())continue;
+                auto effect=dynamic_cast<ToolbarSurfaceEffect *>(panel->graphicsEffect());
+                if(effect)compositeImage(effect->mask,panel->geometry().translated(-geometry().topLeft()),true);
+            }
         }
         glFinish();paintCount++;if(lastPresented!=submitted){presented++;lastPresented=submitted;lastQueueMs=uint64_t(queued.elapsed());}
     }
@@ -200,7 +253,19 @@ public:
             return Host::snapshot();
         }else return Host::grabFramebuffer();
     }
-    void setOverlays(const QVector<QRect> &areas){if(overlays!=areas){overlays=areas;update();}}
+    void setOverlays(const QVector<QRect> &areas){
+        if constexpr(!std::is_same<Host,QOpenGLWidget>::value){
+            toolbarPanels.clear();
+            for(auto object:this->parentWidget()->children()){
+                auto panel=qobject_cast<QWidget *>(object);
+                auto effect=panel?dynamic_cast<ToolbarSurfaceEffect *>(panel->graphicsEffect()):nullptr;
+                if(!effect)continue;
+                toolbarPanels.append(panel);
+                effect->repaintVideo=[video=QPointer<LinuxVideoSurface<Host>>(this)]{if(video)video->update();};
+            }
+        }
+        if(overlays!=areas){overlays=areas;update();}
+    }
     void setTranslucentOverlay(const QRect &area,float opacity){if(area!=translucentOverlay||opacity!=overlayOpacity){translucentOverlay=area;overlayOpacity=opacity;update();}}
     void cursor(const QImage &image,const QRect &rect){cursorImage=image;cursorRect=rect;update();}
     void layout(int x,int y,int w,int h,bool visible){
@@ -324,6 +389,12 @@ void la_linux_set_monitor_presentation(void *panel,int gpu){
     auto monitor=static_cast<QWidget *>(panel);bool native=gpu&&nativeGlConfigured;
     if(native){if(monitor->graphicsEffect())monitor->setGraphicsEffect(nullptr);}
     else if(!monitor->graphicsEffect()){auto effect=new QGraphicsOpacityEffect(monitor);effect->setOpacity(195./255.);monitor->setGraphicsEffect(effect);}
+}
+void la_linux_set_toolbar_presentation(void *panel,int gpu){
+    auto widget=static_cast<QWidget *>(panel);
+    auto effect=dynamic_cast<ToolbarSurfaceEffect *>(widget->graphicsEffect());
+    if(!effect){effect=new ToolbarSurfaceEffect(widget);widget->setGraphicsEffect(effect);}
+    effect->setNative(gpu&&(nativeGlConfigured||qgetenv("LETSASSIST_LINUX_NATIVE_GL_WINDOW")=="1"));
 }
 // Synthetic GUI tests close their own nested Qt popup loop without input.
 void la_linux_test_close_popup_after(int milliseconds){
