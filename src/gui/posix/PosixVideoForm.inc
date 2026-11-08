@@ -877,3 +877,43 @@ begin
   if not FInput.Captured then Exit;
   FInput.Text(UTF8String(UTF8Key)); UTF8Key:='';
 end;
+
+{$IFDEF DARWIN}
+type
+  TViewerMenuAppearance = objccategory external(NSMenu)
+    procedure setAppearance(Value: NSAppearance); message 'setAppearance:';
+  end;
+  TViewerPopupStyle = class
+    class procedure Apply(Sender: TObject);
+  end;
+var PreviousViewerPopupHandler: TNotifyEvent;
+
+procedure SetLightViewerMenu(Menu: NSMenu; Appearance: NSAppearance);
+var I: NSInteger;
+begin
+  if Menu = nil then Exit;
+  if Menu.respondsToSelector(ObjCSelector('setAppearance:')) then
+    Menu.setAppearance(Appearance);
+  for I := 0 to Menu.numberOfItems - 1 do
+    SetLightViewerMenu(Menu.itemAtIndex(I).submenu, Appearance);
+end;
+
+class procedure TViewerPopupStyle.Apply(Sender: TObject);
+var Viewer: TRemoteSessionForm;
+begin
+  if Assigned(PreviousViewerPopupHandler) then PreviousViewerPopupHandler(Sender);
+  if not (Sender is TPopupMenu) then Exit;
+  if not (TPopupMenu(Sender).Owner is TRemoteSessionForm) then Exit;
+  Viewer := TRemoteSessionForm(TPopupMenu(Sender).Owner);
+  if (Sender <> Viewer.ActionsMenu) and (Sender <> Viewer.DisplayMenu) then Exit;
+  SetLightViewerMenu(NSMenu(TPopupMenu(Sender).Handle),
+    NSAppearance.appearanceNamed(NSAppearanceNameAqua));
+end;
+
+initialization
+  { LCL recreates the native handle after OnPopup, including dynamic submenus. }
+  PreviousViewerPopupHandler := OnMenuPopupHandler;
+  OnMenuPopupHandler := @TViewerPopupStyle.Apply;
+finalization
+  OnMenuPopupHandler := PreviousViewerPopupHandler;
+{$ENDIF}

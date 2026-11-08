@@ -377,10 +377,8 @@ void la_linux_style_viewer_overlays(void *panel,void *actions,void *display){
             if(activeWindow&&activeWindow!=viewer&&!qobject_cast<QMenu *>(activeWindow)&&
                !(active&&active->property("letsassistViewerMenu").toBool()))return false;
             styling=true;m->setProperty("letsassistViewerMenu",true);
-            bool dark=qApp->palette().color(QPalette::Window).lightness()<128;
-            QString bg=dark?"32,32,32":"246,246,246",fg=dark?"#e6e6e6":"#202020";
             m->setAttribute(Qt::WA_TranslucentBackground);
-            m->setStyleSheet("QMenu {background-color: rgba("+bg+",195); color:"+fg+"; border:1px solid rgba(128,128,128,80); border-radius:6px; padding:4px;} QMenu::item {padding:5px 24px 5px 20px; border-radius:3px;} QMenu::item:selected {background:#367bd6; color:white;} QMenu::item:disabled {color:#888888;} QMenu::separator {height:1px; background:rgba(128,128,128,80); margin:4px 8px;}");
+            m->setStyleSheet("QMenu {background-color: rgba(246,246,246,195); color:#202020; border:1px solid rgba(128,128,128,80); border-radius:6px; padding:4px;} QMenu::item {padding:5px 24px 5px 20px; border-radius:3px;} QMenu::item:selected {background:#367bd6; color:white;} QMenu::item:disabled {color:#888888;} QMenu::separator {height:1px; background:rgba(128,128,128,80); margin:4px 8px;}");
             styling=false;return false;
         }
     public:explicit PopupStyle(QWidget *root):QObject(root),viewer(root){qApp->installEventFilter(this);}
