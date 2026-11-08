@@ -399,7 +399,7 @@ procedure TRemoteSessionForm.QualityMonitorMouseDown(Sender:TObject;Button:TMous
 var P:TPoint;
 begin
   if ReplicatedPointerAtCurrentPosition then Exit;
-  P:=TControl(Sender).ClientToParent(Point(X,Y),PanelVideo);
+  P:=TControl(Sender).ClientToParent(Types.Point(X,Y),PanelVideo);
   if Button<>mbLeft then begin ImageRemoteVideoMouseDown(PanelVideo,Button,Shift,P.X,P.Y);Exit;end;
   FMonitorPress:=True;FMonitorMoved:=False;FMonitorDownPoint:=P;FMonitorDownShift:=Shift;
   FReplicatedPointer:=False;FQualityMonitor.SetPointerPassthrough(False);
@@ -411,7 +411,7 @@ begin
   if ReplicatedPointerAtCurrentPosition then begin SetPreviewCursor(False);Exit;end;
   FReplicatedPointer:=False;FQualityMonitor.SetPointerPassthrough(False);
   if FMonitorPress then begin
-    P:=TControl(Sender).ClientToParent(Point(X,Y),PanelVideo);
+    P:=TControl(Sender).ClientToParent(Types.Point(X,Y),PanelVideo);
     if (Abs(P.X-FMonitorDownPoint.X)>Mouse.DragThreshold) or
        (Abs(P.Y-FMonitorDownPoint.Y)>Mouse.DragThreshold) then FMonitorMoved:=True;
     if FMonitorMoved then FQualityMonitor.QualityMonitorMouseMove(Sender,Shift,X,Y);
@@ -425,7 +425,7 @@ end;
 procedure TRemoteSessionForm.QualityMonitorMouseUp(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
 var ForwardClick:Boolean;P:TPoint;
 begin
-  P:=TControl(Sender).ClientToParent(Point(X,Y),PanelVideo);
+  P:=TControl(Sender).ClientToParent(Types.Point(X,Y),PanelVideo);
   if Button<>mbLeft then begin ImageRemoteVideoMouseUp(PanelVideo,Button,Shift,P.X,P.Y);Exit;end;
   ForwardClick:=FMonitorPress and not FMonitorMoved and
     (Abs(P.X-FMonitorDownPoint.X)<=Mouse.DragThreshold) and

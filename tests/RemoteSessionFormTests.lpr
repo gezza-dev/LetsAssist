@@ -184,7 +184,7 @@ begin
       Check((Probe.Moves=0) and (GetCaptureControl<>Viewer.QualityMonitorPanel) and
         EqualRect(MonitorBounds,Viewer.QualityMonitorPanel.BoundsRect),'Replicated monitor event dragged or echoed');
       Inc(P.X,20);RemoteMoveTo(P);Check(Viewer.Warps=Before+2,'Remote cursor could not cross Session monitor');
-      Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorValues,mbLeft,[ssLeft],5,5);
+      SendMessage(Viewer.QualityMonitorPanel.Handle,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(5,5));
       Check((GetCaptureControl=Viewer.QualityMonitorPanel) and (Viewer.QualityMonitorPanel.Cursor=crSizeAll),
         'Local monitor click failed to restore dragging');
       Inc(P.X,20);RemoteMoveTo(P);Check(Viewer.Warps=Before+2,'Remote cursor stole local monitor input');
@@ -229,7 +229,7 @@ begin
       'Actual replicated monitor motion stalled, echoed or activated hover');
     Check(Windows.GetCursor=HCURSOR(Screen.Cursors[Viewer.PanelVideo.Cursor]),
       'Actual replicated monitor cursor became a drag cursor');
-    Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorPanel,mbLeft,[ssLeft],5,5);
+    SendMessage(Viewer.QualityMonitorPanel.Handle,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(5,5));
     Check(GetCaptureControl=Viewer.QualityMonitorPanel,'Actual local monitor click did not take over');
     Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorPanel,mbLeft,[],5,5);
     Viewer.QualityMonitorItem.Checked:=False;Viewer.FormResize(nil);
@@ -343,11 +343,11 @@ begin
       OldLeft:=Viewer.QualityMonitorPanel.Left;
       Viewer.FormResize(nil);
       Check(Viewer.QualityMonitorPanel.Left=OldLeft,'Resize reset the chosen overlay position');
-      Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorPanel,mbLeft,[ssLeft],5,5);
+      SendMessage(Viewer.QualityMonitorPanel.Handle,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(5,5));
       Viewer.QualityMonitorMouseMove(Viewer.QualityMonitorPanel,[ssLeft],10000,-10000);
       Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorPanel,mbLeft,[],0,0);
       CheckImageBounds;
-      Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorValues,mbLeft,[ssLeft],5,5);
+      SendMessage(Viewer.QualityMonitorPanel.Handle,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(5,5));
       Viewer.FormDeactivate(Viewer);
       Check(GetCaptureControl<>Viewer.QualityMonitorPanel,'Deactivate retained drag capture');
       Key := VK_F11; Viewer.FormKeyDown(Viewer,Key,[]);
