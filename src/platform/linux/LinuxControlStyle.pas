@@ -2,6 +2,7 @@ unit LinuxControlStyle;
 {$mode objfpc}{$H+}
 interface
 uses Classes,StdCtrls,Controls,Graphics,ExtCtrls,Types;
+procedure StyleLinuxWindowPalette(Background,Surface,Text,Border:TColor);
 procedure PaintLinuxMenuOutline(Canvas:TCanvas;const Bounds:TRect;Stroke,Radius:Integer;Color:TColor);
 procedure StyleLinuxTextFields(Background,Text,Border:TColor);
 procedure CenterLinuxCombo(Combo:TComboBox);
@@ -9,7 +10,7 @@ procedure StyleLinuxMenuBackground(Menu:TListBox);
 procedure StyleLinuxButton(Button:TButton);
 procedure StyleLinuxButtons(Owner:TComponent);
 implementation
-uses SysUtils,Math,Forms,LMessages,qt5,qtwidgets,qtobjects,GuiButtonPalette;
+uses SysUtils,Math,Forms,Dynlibs,LMessages,qt5,qtwidgets,qtobjects,GuiButtonPalette;
 type
   TLinuxMemoOutline=class(TComponent)
   private
@@ -27,7 +28,8 @@ type
 function CSSColor(Color:TColor):string;
 var RGB:LongWord;
 begin RGB:=ColorToRGB(Color);Result:='#'+IntToHex(RGB and 255,2)+IntToHex((RGB shr 8) and 255,2)+IntToHex((RGB shr 16) and 255,2);end;
-var LastFieldStyle:WideString;LastFieldBorder:TColor=clGray;
+var WindowPaletteValid:Boolean=False;LastWindowBackground,LastWindowSurface,LastWindowText,LastWindowBorder:TColor;
+    LastFieldStyle:WideString;LastFieldBorder:TColor=clGray;
 constructor TLinuxMemoOutline.CreateFor(Memo:TMemo);
 begin
   inherited Create(Memo);Name:='LinuxMemoOutline';FMemo:=Memo;
@@ -90,6 +92,38 @@ begin
   FTimer.Enabled:=False;FMemo.WindowProc:=FPreviousProc;
   Frame:=NativeBorder;if Frame<>nil then QWidget_Destroy(Frame);
   inherited Destroy;
+end;
+procedure StyleLinuxWindowPalette(Background,Surface,Text,Border:TColor);
+type TRefresh=function:LongInt;cdecl;
+var Palette:QPaletteH;LibraryHandle:TLibHandle;Refresh:TRefresh;
+ procedure SetRole(Role:QPaletteColorRole;Value:TColor);
+ var RGB:LongWord;Native:TQColor;
+ begin
+  RGB:=ColorToRGB(Value);QColor_fromRgb(@Native,RGB and 255,(RGB shr 8) and 255,(RGB shr 16) and 255);
+  QPalette_setColor(Palette,Role,@Native);
+ end;
+begin
+ if WindowPaletteValid and (Background=LastWindowBackground) and (Surface=LastWindowSurface) and
+   (Text=LastWindowText) and (Border=LastWindowBorder) then Exit;
+ Palette:=QPalette_Create();
+ try
+  QApplication_palette(Palette,QWidgetH(nil));
+  SetRole(QPaletteWindow,Background);SetRole(QPaletteButton,Surface);
+  SetRole(QPaletteBase,Surface);SetRole(QPaletteAlternateBase,Background);
+  SetRole(QPaletteWindowText,Text);SetRole(QPaletteButtonText,Text);SetRole(QPaletteText,Text);
+  SetRole(QPaletteLight,Border);SetRole(QPaletteMidlight,Border);
+  SetRole(QPaletteMid,Border);SetRole(QPaletteDark,Border);SetRole(QPaletteShadow,Border);
+  QApplication_setPalette(Palette);
+  LibraryHandle:=LoadLibrary(ExtractFilePath(ParamStr(0))+'libletsassist_video.so');
+  if LibraryHandle<>NilHandle then begin
+   try
+    Pointer(Refresh):=GetProcedureAddress(LibraryHandle,'la_linux_refresh_window_decorations');
+    if Assigned(Refresh) then Refresh();
+   finally UnloadLibrary(LibraryHandle);end;
+  end;
+  WindowPaletteValid:=True;LastWindowBackground:=Background;LastWindowSurface:=Surface;
+  LastWindowText:=Text;LastWindowBorder:=Border;
+ finally QPalette_Destroy(Palette);end;
 end;
 procedure StyleLinuxTextFields(Background,Text,Border:TColor);
 var Style:WideString;Arrow:string;RGB:LongWord;

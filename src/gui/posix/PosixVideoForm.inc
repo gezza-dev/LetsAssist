@@ -1,6 +1,6 @@
 {$IFDEF DARWIN}{$modeswitch objectivec1}{$ENDIF}
 interface
-uses {$IFDEF DARWIN}MacGpuVideoPresenter,{$ENDIF} LetsAssistVideoReceiverControl, GuiSessionQualityMonitor, LetsAssistDisplayModes, Types,LetsAssistStrings,Classes, SysUtils, LCLType, Forms, Controls, ExtCtrls, StdCtrls, Graphics, ComCtrls, Buttons, Menus, ImgList,
+uses {$IFDEF DARWIN}MacGpuVideoPresenter,{$ELSE}LinuxGpuVideoPresenter,{$ENDIF} LetsAssistVideoReceiverControl, GuiSessionQualityMonitor, LetsAssistDisplayModes, Types,LetsAssistStrings,Classes, SysUtils, LCLType, Forms, Controls, ExtCtrls, StdCtrls, Graphics, ComCtrls, Buttons, Menus, ImgList,
   LetsAssistVideoDecoderIntf, LetsAssistLclRemoteInput, LetsAssistRemoteInputIntf,
   LetsAssistCursorProtocol, LetsAssistViewerCursorSync, GuiRemoteCursor
   {$IFDEF DARWIN},MacRemoteCursorPresentation,MacToolbarTracking,MacGraphicControlHint,CocoaCursor
@@ -67,6 +67,8 @@ type
     {$IFDEF DARWIN}
     FGpuPresenter:TMacGpuVideoPresenter;
     FGpuRef:IDecodedVideoFrameSink;
+    {$ELSE}
+    FGpuPresenter:TLinuxGpuVideoPresenter;
     {$ENDIF}
 
     FQualityMonitor:TSessionQualityMonitor;
@@ -83,15 +85,19 @@ type
     FLocalCursorTick:QWord;
     FReplicatedPointer:Boolean;
     FReplicatedPointerPosition:TPoint;
+    {$IFDEF LINUX}FLinuxReplica,FLinuxLocalKnown:Boolean;FLinuxReplicaAnchor,FLinuxLastLocal:TPoint;{$ENDIF}
     FRemoteCursorState:TRemoteCursorState;
     FCursorOverlay:{$IFDEF DARWIN}TMacRemoteCursorOverlay{$ELSE}TLinuxRemoteCursorOverlay{$ENDIF};
     {$IFDEF DARWIN}FToolbarTracking:TMacToolbarTracking;{$ENDIF}
     FLastPointerTick: QWord;
+    FMonitorPress,FMonitorMoved:Boolean;
+    FMonitorDownPoint:TPoint;
+    FMonitorDownShift:TShiftState;
     {$IFDEF LINUX}
-    FVideoViewport:TScrollBox;
-    FActualSize:Boolean;
-    FFitItem,FActualSizeItem:TMenuItem;
-    procedure ChangeVideoScale(Sender:TObject);
+    FOverlaysStyled,FMonitorHovered:Boolean;
+    procedure MonitorMouseEnter(Sender:TObject);
+    procedure MonitorMouseLeave(Sender:TObject);
+    procedure StyleViewerOverlays;
     procedure LayoutVideoScale;
     function VideoDisplayRect:TRect;
     procedure VideoEventPoint(Sender:TObject;var X,Y:Integer);
@@ -135,54 +141,44 @@ type
     property OnDisconnect: TNotifyEvent read FOnDisconnect write FOnDisconnect;
   end;
 implementation
-uses {$IFDEF DARWIN}MacVideoPresentation,MacVideoDecoder,{$ELSE}LinuxVideoPresentation,LetsAssistNativeFFmpegDecoder,{$ENDIF}
- GraphType,IntfGraphics,Math,{$IFDEF DARWIN}CocoaAll,CocoaPrivate,{$ENDIF}LCLIntf,GuiViewerGeometry,GuiLayout,GuiRemoteToolbar;
+uses {$IFDEF DARWIN}MacVideoPresentation,MacVideoDecoder,{$ELSE}LinuxVideoPresentation,LetsAssistNativeFFmpegDecoder,qt5,qtwidgets,{$ENDIF}
+ GraphType,IntfGraphics,Math,{$IFDEF LINUX}Dynlibs,{$ENDIF}{$IFDEF DARWIN}CocoaAll,CocoaPrivate,{$ENDIF}LCLIntf,GuiViewerGeometry,GuiLayout,GuiRemoteToolbar;
 
 {$IFDEF LINUX}
+{ Keep callback code loaded for the lifetime of Qt menu objects. }
+type TMonitorPresentation=procedure(Panel:Pointer;Gpu:LongInt);cdecl;
+var ViewerStyleLibrary:TLibHandle=NilHandle;
+    SetMonitorPresentation:TMonitorPresentation=nil;
+    SetMonitorMoveCursor:TMonitorPresentation=nil;
 function TRemoteSessionForm.VideoDisplayRect:TRect;
 var P:TPoint;
 begin
   Result:=ImageRemoteVideo.DestRect;
-  P:=PanelVideo.ScreenToClient(ImageRemoteVideo.ClientToScreen(Point(0,0)));
+  P:=ImageRemoteVideo.ClientToParent(Point(0,0),PanelVideo);
   OffsetRect(Result,P.X,P.Y);
 end;
 procedure TRemoteSessionForm.VideoEventPoint(Sender:TObject;var X,Y:Integer);
 var P:TPoint;
 begin
-  if Sender is TControl then begin
-    P:=PanelVideo.ScreenToClient(TControl(Sender).ClientToScreen(Point(X,Y)));X:=P.X;Y:=P.Y;
+  if (Sender is TControl) and (Sender<>PanelVideo) then begin
+    P:=TControl(Sender).ClientToParent(Point(X,Y),PanelVideo);X:=P.X;Y:=P.Y;
   end;
 end;
 procedure TRemoteSessionForm.LayoutVideoScale;
 begin
-  if FVideoViewport=nil then Exit;
-  FVideoViewport.AutoScroll:=FActualSize;
-  FVideoViewport.HorzScrollBar.Visible:=FActualSize;FVideoViewport.VertScrollBar.Visible:=FActualSize;
-  if FActualSize and (ImageRemoteVideo.Picture.Width>0) then begin
-    ImageRemoteVideo.Align:=alNone;
-    ImageRemoteVideo.SetBounds(ImageRemoteVideo.Left,ImageRemoteVideo.Top,
-      ImageRemoteVideo.Picture.Width,ImageRemoteVideo.Picture.Height);
-  end else begin
-    FVideoViewport.HorzScrollBar.Position:=0;FVideoViewport.VertScrollBar.Position:=0;
-    FVideoViewport.HorzScrollBar.Range:=0;FVideoViewport.VertScrollBar.Range:=0;
-    ImageRemoteVideo.Align:=alNone;
-    ImageRemoteVideo.SetBounds(0,0,FVideoViewport.ClientWidth,FVideoViewport.ClientHeight);
-    ImageRemoteVideo.Align:=alClient;
-  end;
-end;
-procedure TRemoteSessionForm.ChangeVideoScale(Sender:TObject);
-begin
-  ReleaseRemoteInput;
-  FActualSize:=Sender=FActualSizeItem;
-  FActualSizeItem.Checked:=FActualSize;FFitItem.Checked:=not FActualSize;
-  FVideoViewport.HorzScrollBar.Position:=0;FVideoViewport.VertScrollBar.Position:=0;
-  LayoutVideoScale;PositionQualityMonitor;
-  FAutoCapturePending:=FGranted;ActivateInitialInput;
+  ImageRemoteVideo.Align:=alClient;
 end;
 {$ENDIF}
 
 procedure TRemoteSessionForm.RefreshGpuVideo;
-begin LayoutGpuVideo;end;
+{$IFDEF LINUX}var Frame:TDecodedVideoFrame;{$ENDIF}
+begin
+ {$IFDEF LINUX}
+ if Assigned(FGpuPresenter) and FGpuPresenter.TakeFallback(Frame) then
+   try DisplayFrame(Frame);finally ClearDecodedVideoFrame(Frame);end;
+ {$ENDIF}
+ LayoutGpuVideo;
+end;
 procedure TRemoteSessionForm.InitializeGpuVideo(const LibraryPath:string;const Mailbox:IDecodedVideoFrameSink);
 begin
  {$IFDEF DARWIN}
@@ -198,20 +194,34 @@ begin
   FGpuRef:=FGpuPresenter;
  except on E:Exception do begin FGpuPresenter:=nil;WriteLn(StdErr,'GPU viewer fallback: '+E.Message);end;end;
  {$ELSE}
- raise EVideoDecoder.Create('The Linux viewer uses CPU bitmap presentation');
+ FreeAndNil(FGpuPresenter);PanelVideo.HandleNeeded;
+ try FGpuPresenter:=TLinuxGpuVideoPresenter.Create(LibraryPath,Pointer(TQtWidget(PanelVideo.Handle).Widget));
+ except on E:Exception do WriteLn(StdErr,'GPU viewer fallback: '+E.Message);end;
  {$ENDIF}
 end;
 procedure TRemoteSessionForm.LayoutGpuVideo;
+{$IFDEF LINUX}var Areas:array of TRect;R:TRect;
+ procedure Add(Control:TControl);
+ begin if Control.Visible then begin SetLength(Areas,Length(Areas)+1);Areas[High(Areas)]:=Control.BoundsRect;end;end;
+{$ENDIF}
 begin
- {$IFDEF DARWIN}
- if Assigned(FGpuPresenter) then FGpuPresenter.Layout({$IFDEF LINUX}VideoDisplayRect{$ELSE}ImageRemoteVideo.DestRect{$ENDIF},
-   Visible and (WindowState<>wsMinimized) and (ImageRemoteVideo.Picture.Width>0));
+ {$IFDEF LINUX}
+ if FOverlaysStyled and Assigned(SetMonitorPresentation) and (ImageRemoteVideo.Picture.Width>0) then
+  SetMonitorPresentation(TQtWidget(QualityMonitorPanel.Handle).Widget,Ord(ImageRemoteVideo.Picture.Graphic is TLinuxVideoGeometryGraphic));
+ if Assigned(FGpuPresenter) then begin
+  R:=VideoDisplayRect;Areas:=nil;Add(ToolbarPanel);Add(CollapseTabPanel);
+  FGpuPresenter.SetOverlays(R,Areas);
+  FGpuPresenter.SetTranslucentOverlay(R,QualityMonitorPanel.BoundsRect,QualityMonitorPanel.Visible);
+ end;
  {$ENDIF}
+ if Assigned(FGpuPresenter) then FGpuPresenter.Layout({$IFDEF LINUX}VideoDisplayRect{$ELSE}ImageRemoteVideo.DestRect{$ENDIF},
+   Visible and (WindowState<>wsMinimized) and (ImageRemoteVideo.Picture.Width>0)
+   {$IFDEF LINUX}and (ImageRemoteVideo.Picture.Graphic is TLinuxVideoGeometryGraphic){$ENDIF});
 end;
 function TRemoteSessionForm.GpuFeedback:TVideoPresentationFeedback;
 begin
  Result:=Default(TVideoPresentationFeedback);
- {$IFDEF DARWIN}if Assigned(FGpuPresenter) then Result:=FGpuPresenter.Feedback;{$ENDIF}
+ if Assigned(FGpuPresenter) then Result:=FGpuPresenter.Feedback;
 end;
 
 constructor TRemoteSessionForm.Create(AOwner:TComponent);
@@ -222,13 +232,7 @@ begin
     surface must receive real keyboard focus before the sender captures input. }
   PanelVideo.TabStop:=True;
   ImageRemoteVideo.AntialiasingMode:=amOn;
-  FVideoViewport:=TScrollBox.Create(Self);FVideoViewport.Parent:=PanelVideo;
-  FVideoViewport.Align:=alClient;FVideoViewport.BorderStyle:=bsNone;FVideoViewport.Color:=clBlack;
-  FVideoViewport.TabStop:=False;
-  ImageRemoteVideo.Parent:=FVideoViewport;
   ToolbarPanel.BringToFront;CollapseTabPanel.BringToFront;QualityMonitorPanel.BringToFront;
-  FFitItem:=TMenuItem.Create(Self);FFitItem.Caption:='Fit to window';FFitItem.RadioItem:=True;FFitItem.GroupIndex:=31;FFitItem.Checked:=True;FFitItem.OnClick:=@ChangeVideoScale;DisplayMenu.Items.Add(FFitItem);
-  FActualSizeItem:=TMenuItem.Create(Self);FActualSizeItem.Caption:='100% (actual size)';FActualSizeItem.RadioItem:=True;FActualSizeItem.GroupIndex:=31;FActualSizeItem.OnClick:=@ChangeVideoScale;DisplayMenu.Items.Add(FActualSizeItem);
   {$ENDIF}
   OnUTF8KeyPress:=@FormUTF8KeyPress;
   CollapseButton.OnClick:=@CollapseButtonClick;
@@ -252,7 +256,6 @@ procedure TRemoteSessionForm.PositionQualityMonitor;
 var R:TRect;
 begin
   R:={$IFDEF LINUX}VideoDisplayRect{$ELSE}ImageRemoteVideo.DestRect{$ENDIF};
-  {$IFDEF LINUX}if Assigned(FVideoViewport) then IntersectRect(R,R,FVideoViewport.BoundsRect);{$ENDIF}
   if Assigned(FQualityMonitor) then FQualityMonitor.Layout(ImageRemoteVideo.Picture.Width,
     ImageRemoteVideo.Picture.Height,ToolbarPanel.Visible,False,@R,
     ToolbarPanel.Height);
@@ -264,8 +267,22 @@ procedure TRemoteSessionForm.SetVideoQualitySelection(Index:Integer);
 begin QualityItem.Checked:=Index=0;BalancedItem.Checked:=Index=1;DataSaverItem.Checked:=Index=2;end;
 procedure TRemoteSessionForm.QualityMonitorClicked(Sender:TObject);
 begin FQualityMonitor.QualityMonitorClicked(Sender);PositionQualityMonitor;end;
-procedure TRemoteSessionForm.QualityMonitorMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
+{$IFDEF LINUX}
+procedure TRemoteSessionForm.MonitorMouseEnter(Sender:TObject);
+begin FMonitorHovered:=True;RefreshPointerCursor;end;
+procedure TRemoteSessionForm.MonitorMouseLeave(Sender:TObject);
 begin
+ FMonitorHovered:=False;RefreshPointerCursor;
+ if Assigned(SetMonitorMoveCursor) then SetMonitorMoveCursor(TQtWidget(QualityMonitorPanel.Handle).Widget,0);
+end;
+{$ENDIF}
+procedure TRemoteSessionForm.QualityMonitorMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
+var P:TPoint;
+begin
+  if not LocalToolbarInputAllowed then Exit;
+  P:=TControl(Sender).ClientToParent(Point(X,Y),PanelVideo);
+  if Button<>mbLeft then begin ImageRemoteVideoMouseDown(ImageRemoteVideo,Button,Shift,P.X-ImageRemoteVideo.Left,P.Y-ImageRemoteVideo.Top);Exit;end;
+  FMonitorPress:=True;FMonitorMoved:=False;FMonitorDownPoint:=P;FMonitorDownShift:=Shift;
   FReplicatedPointer:=False;FQualityMonitor.SetPointerPassthrough(False);
   FQualityMonitor.QualityMonitorMouseDown(Sender,Button,Shift,X,Y);
   RefreshPointerCursor;
@@ -275,15 +292,38 @@ var P:TPoint;
 begin
   if not LocalToolbarInputAllowed then begin RefreshPointerCursor;Exit;end;
   FReplicatedPointer:=False;FQualityMonitor.SetPointerPassthrough(False);
+  {$IFDEF LINUX}FMonitorHovered:=True;{$ENDIF}
+  if FMonitorPress then begin
+    P:=TControl(Sender).ClientToParent(Point(X,Y),PanelVideo);
+    if (Abs(P.X-FMonitorDownPoint.X)>Mouse.DragThreshold) or
+       (Abs(P.Y-FMonitorDownPoint.Y)>Mouse.DragThreshold) then FMonitorMoved:=True;
+    if FMonitorMoved then FQualityMonitor.QualityMonitorMouseMove(Sender,Shift,X,Y);
+  end else
   FQualityMonitor.QualityMonitorMouseMove(Sender,Shift,X,Y);
+  {$IFDEF LINUX}LayoutGpuVideo;{$ENDIF}
   if FGranted and FInput.Captured and not FQualityMonitor.Dragging then begin
-    P:=PanelVideo.ScreenToClient(TControl(Sender).ClientToScreen(Types.Point(X,Y)));
+    P:=TControl(Sender).ClientToParent(Types.Point(X,Y),PanelVideo);
     ImageRemoteVideoMouseMove(PanelVideo,Shift,P.X,P.Y);
   end;
   RefreshPointerCursor;
+  {$IFDEF LINUX}if Assigned(SetMonitorMoveCursor) then
+    SetMonitorMoveCursor(TQtWidget(QualityMonitorPanel.Handle).Widget,1);{$ENDIF}
 end;
 procedure TRemoteSessionForm.QualityMonitorMouseUp(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
-begin FQualityMonitor.QualityMonitorMouseUp(Sender,Button,Shift,X,Y);end;
+var ForwardClick:Boolean;P:TPoint;
+begin
+  P:=TControl(Sender).ClientToParent(Point(X,Y),PanelVideo);
+  if Button<>mbLeft then begin ImageRemoteVideoMouseUp(ImageRemoteVideo,Button,Shift,P.X-ImageRemoteVideo.Left,P.Y-ImageRemoteVideo.Top);Exit;end;
+  ForwardClick:=FMonitorPress and not FMonitorMoved and
+    (Abs(P.X-FMonitorDownPoint.X)<=Mouse.DragThreshold) and
+    (Abs(P.Y-FMonitorDownPoint.Y)<=Mouse.DragThreshold);
+  FMonitorPress:=False;
+  FQualityMonitor.QualityMonitorMouseUp(Sender,Button,Shift,X,Y);
+  if ForwardClick and FGranted and LocalToolbarInputAllowed then begin
+    ImageRemoteVideoMouseDown(ImageRemoteVideo,Button,FMonitorDownShift,FMonitorDownPoint.X-ImageRemoteVideo.Left,FMonitorDownPoint.Y-ImageRemoteVideo.Top);
+    ImageRemoteVideoMouseUp(ImageRemoteVideo,Button,Shift,FMonitorDownPoint.X-ImageRemoteVideo.Left,FMonitorDownPoint.Y-ImageRemoteVideo.Top);
+  end;
+end;
 function TRemoteSessionForm.QualityMonitorSampleDue(ANow:QWord):Boolean;
 begin Result:=Assigned(FQualityMonitor) and FQualityMonitor.QualityMonitorSampleDue(ANow);end;
 procedure TRemoteSessionForm.UpdateQualityMonitor(ANow,ABytes,AFrames:QWord;const ACodec,ANetBird,ARendezvous,AProxy:string;const ADecoder:string);
@@ -350,8 +390,12 @@ begin
   if FFullScreen then begin ExitFullScreen(True);Exit;end;
   ReleaseRemoteInput;
   FNormalBounds:=BoundsRect;FNormalState:=WindowState;
+  if FNormalState=wsFullScreen then FNormalState:=wsNormal;
   FFullScreen:=True;
-  WindowState:=wsNormal;BorderStyle:=bsNone;
+  WindowState:=wsNormal;
+  {$IFDEF DARWIN}BorderStyle:=bsNone;{$ENDIF}
+  { Qt fullscreen hides decorations itself. Changing LCL BorderStyle here
+    recreates native widgets and invalidates the child OpenGL renderer. }
   { Cocoa keeps the menu bar and Dock visible in this borderless mode. }
   {$IFDEF DARWIN}BoundsRect:=Monitor.WorkareaRect;{$ELSE}WindowState:=wsFullScreen;{$ENDIF}
   ButtonFullScreen.Caption:=StrViewerWindow;FormResize(Self);
@@ -363,7 +407,8 @@ procedure TRemoteSessionForm.ExitFullScreen(ResumeInput:Boolean);
 begin
   if not FFullScreen then Exit;
   if ResumeInput then ReleaseRemoteInput;
-  FFullScreen:=False;WindowState:=wsNormal;BorderStyle:=bsSizeable;
+  FFullScreen:=False;WindowState:=wsNormal;
+  {$IFDEF DARWIN}BorderStyle:=bsSizeable;{$ENDIF}
   BoundsRect:=FNormalBounds;WindowState:=FNormalState;
   ButtonFullScreen.Caption:=StrViewerFullScreen;FormResize(Self);
   { Closing/resetting a session uses the default False; only a user's mode
@@ -394,15 +439,15 @@ begin
   else begin
     WindowState:=wsNormal;
     BoundsRect:=R;
-    {$IFDEF LINUX}WindowState:=wsMaximized;{$ENDIF}
   end;
 end;
 procedure TRemoteSessionForm.DisplayFrame(const Frame: TDecodedVideoFrame);
 var Raw: TRawImage; Image: TLazIntfImage; GeometryChanged:Boolean;
    View:TDecodedVideoFrame;
-   Compat:TDecodedVideoFrame;{$IFDEF DARWIN}Geometry:TMacVideoGeometryGraphic;{$ENDIF}Gpu:Boolean;
+   Compat:TDecodedVideoFrame;{$IFDEF DARWIN}Geometry:TMacVideoGeometryGraphic;{$ELSE}Geometry:TLinuxVideoGeometryGraphic;{$ENDIF}Gpu:Boolean;
 begin
   ValidateDecodedVideoFrame(Frame);
+  {$IFDEF LINUX}if not FOverlaysStyled then StyleViewerOverlays;{$ENDIF}
 
   {$IFDEF DARWIN}
   Gpu:=Assigned(FGpuPresenter) and FGpuPresenter.Enabled and (MacDecodedPixelBuffer(Frame)<>nil);
@@ -417,8 +462,14 @@ begin
   if Assigned(Frame.Surface) then begin
     if not TryMacDecodedFrameView(Frame,View) then
     {$ELSE}
-    Gpu:=False;
-    begin
+    Gpu:=Assigned(FGpuPresenter) and (NativeDecodedPixelBuffer(Frame)<>nil) and FGpuPresenter.Submit(Frame);
+    if Assigned(Frame.Surface) and not Gpu and (NativeDecodedPixelBuffer(Frame)<>nil) then begin
+      Compat:=Frame;Compat.Surface:=nil;
+      try Frame.Surface.Materialize(Compat.Pixels,Compat.Stride);DisplayFrame(Compat);
+      finally ClearDecodedVideoFrame(Compat);end;
+      Exit;
+    end;
+    if not Gpu then begin
     if Assigned(Frame.Surface) then begin
     if not TryNativeDecodedFrameView(Frame,View) then
     {$ENDIF}
@@ -452,7 +503,17 @@ begin
 
   end;
   {$ELSE}
-  LoadLinuxDesktopBitmap(ImageRemoteVideo.Picture.Bitmap,Frame);
+  if Gpu then begin
+    if GeometryChanged or not (ImageRemoteVideo.Picture.Graphic is TLinuxVideoGeometryGraphic) then begin
+      Geometry:=TLinuxVideoGeometryGraphic.Create;
+      try Geometry.Width:=Frame.Width;Geometry.Height:=Frame.Height;ImageRemoteVideo.Picture.Graphic:=Geometry;
+      finally Geometry.Free;end;
+    end;
+  end else begin
+    if ImageRemoteVideo.Picture.Graphic is TLinuxVideoGeometryGraphic then ImageRemoteVideo.Picture.Clear;
+    if Assigned(FGpuPresenter) then FGpuPresenter.Reset;
+    LoadLinuxDesktopBitmap(ImageRemoteVideo.Picture.Bitmap,Frame);
+  end;
   {$ENDIF}
 
   {$IFDEF LINUX}LayoutVideoScale;{$ENDIF}
@@ -481,22 +542,51 @@ begin
 end;
 procedure TRemoteSessionForm.ClearVideo;
 begin
+  {$IFDEF LINUX}FLinuxReplica:=False;FLinuxLocalKnown:=False;{$ENDIF}
   FReplicatedPointer:=False;
   if Assigned(FQualityMonitor) then FQualityMonitor.BeginInitialPlacement;
   SetRemoteDesktopLayout(Default(TDesktopLayout));
 
-{$IFDEF DARWIN}  if Assigned(FGpuPresenter) then FGpuPresenter.Reset;{$ENDIF}
+  if Assigned(FGpuPresenter) then FGpuPresenter.Reset;
 
   if Assigned(FQualityMonitor) then begin FQualityMonitor.EndQualityDrag;FQualityMonitor.ResetQualityMonitor;end;
   QualityMonitorPanel.Visible:=False;
-  FRemoteCursorAvailable:=False;FLocalCursorPresentationActive:=False;FLocalCursorTick:=0;FCursorOverlay.Hide;ImageRemoteVideoMouseLeave(Self);ExitFullScreen; FInitialWindowSized:=False; FInput.SetPermission(False); FAutoCapturePending:=False; ImageRemoteVideo.Picture.Clear; PositionQualityMonitor; FGranted:=False; UpdateStatus; end;
+  FRemoteCursorAvailable:=False;FLocalCursorPresentationActive:=False;FLocalCursorTick:=0;FCursorOverlay.Hide;ImageRemoteVideoMouseLeave(Self);ExitFullScreen;
+  {$IFDEF LINUX}
+  WindowState:=wsNormal;
+  if HandleAllocated then QWidget_setWindowState(TQtWidget(Handle).Widget,QtWindowNoState);
+  {$ENDIF}
+  FInitialWindowSized:=False; FInput.SetPermission(False); FAutoCapturePending:=False; ImageRemoteVideo.Picture.Clear; PositionQualityMonitor; FGranted:=False; UpdateStatus; end;
 procedure TRemoteSessionForm.ButtonCloseClick(Sender: TObject);
 begin FormDeactivate(Self); if Assigned(FOnDisconnect) then FOnDisconnect(Self); end;
 procedure TRemoteSessionForm.FormClose(Sender: TObject; var CloseAction: TCloseAction);
 begin FormDeactivate(Self); ExitFullScreen; CloseAction := caHide; if Assigned(FOnDisconnect) then FOnDisconnect(Self); end;
 
+{$IFDEF LINUX}
+procedure TRemoteSessionForm.StyleViewerOverlays;
+type TStyle=procedure(Panel,Actions,Display:Pointer);cdecl;
+var Style:TStyle;
+begin
+  if ViewerStyleLibrary=NilHandle then ViewerStyleLibrary:=LoadLibrary(ExtractFilePath(ParamStr(0))+'libletsassist_video.so');
+  if ViewerStyleLibrary<>NilHandle then begin
+   Pointer(Style):=GetProcedureAddress(ViewerStyleLibrary,'la_linux_style_viewer_overlays');
+   Pointer(SetMonitorPresentation):=GetProcedureAddress(ViewerStyleLibrary,'la_linux_set_monitor_presentation');
+   Pointer(SetMonitorMoveCursor):=GetProcedureAddress(ViewerStyleLibrary,'la_linux_monitor_move_cursor');
+   if Assigned(Style) then begin
+    QualityMonitorPanel.HandleNeeded;
+    Style(TQtWidget(QualityMonitorPanel.Handle).Widget,nil,nil);
+   end;
+  end;
+  FOverlaysStyled:=True;
+end;
+{$ENDIF}
 procedure TRemoteSessionForm.FormCreate(Sender: TObject);
 begin
+  {$IFDEF LINUX}
+  QualityMonitorPanel.OnMouseEnter:=@MonitorMouseEnter;QualityMonitorPanel.OnMouseLeave:=@MonitorMouseLeave;
+  QualityMonitorNames.OnMouseEnter:=@MonitorMouseEnter;QualityMonitorNames.OnMouseLeave:=@MonitorMouseLeave;
+  QualityMonitorValues.OnMouseEnter:=@MonitorMouseEnter;QualityMonitorValues.OnMouseLeave:=@MonitorMouseLeave;
+  {$ENDIF}
   FInput:=TLclRemoteInput.Create;
   FCursorOverlay:={$IFDEF DARWIN}TMacRemoteCursorOverlay{$ELSE}TLinuxRemoteCursorOverlay{$ENDIF}.Create;
 {$IFDEF DARWIN}  FToolbarTracking:=TMacToolbarTracking.Create(@LocalToolbarInputAllowed);{$ENDIF}
@@ -505,7 +595,9 @@ begin
 end;
 procedure TRemoteSessionForm.FormDestroy(Sender: TObject);
 begin
-  {$IFDEF DARWIN}FGpuPresenter:=nil;FGpuRef:=nil;FreeAndNil(FQualityMonitorHint);{$ENDIF}
+  {$IFDEF LINUX}if Assigned(SetMonitorMoveCursor) and QualityMonitorPanel.HandleAllocated then
+    SetMonitorMoveCursor(TQtWidget(QualityMonitorPanel.Handle).Widget,0);{$ENDIF}
+  {$IFDEF DARWIN}FGpuPresenter:=nil;FGpuRef:=nil;FreeAndNil(FQualityMonitorHint);{$ELSE}FreeAndNil(FGpuPresenter);{$ENDIF}
   FreeAndNil(FQualityMonitor);{$IFDEF DARWIN}FreeAndNil(FToolbarTracking);{$ENDIF}FreeAndNil(FCursorOverlay);FreeAndNil(FInput);end;
 procedure TRemoteSessionForm.UpdateStatus;
 begin
@@ -539,7 +631,8 @@ end;
 procedure TRemoteSessionForm.SetControlState(Granted: Boolean);
 begin
   if Granted and not FGranted then FAutoCapturePending:=True;
-  if not Granted then begin FAutoCapturePending:=False;FLocalCursorPresentationActive:=False;end;
+  if not Granted then begin FAutoCapturePending:=False;FLocalCursorPresentationActive:=False;{$IFDEF LINUX}FLinuxReplica:=False;{$ENDIF}end;
+  if not Granted then FMonitorPress:=False;
   FGranted:=Granted;
   FInput.SetPermission(Granted);
   ActivateInitialInput;
@@ -548,6 +641,7 @@ begin
 end;
 procedure TRemoteSessionForm.ReleaseRemoteInput;
 begin
+  {$IFDEF LINUX}FLinuxReplica:=False;FLinuxLocalKnown:=False;{$ENDIF}
   FReplicatedPointer:=False;
   if Assigned(FQualityMonitor) then FQualityMonitor.SetPointerPassthrough(False);
   FAutoCapturePending:=False;
@@ -558,16 +652,28 @@ begin
 end;
 procedure TRemoteSessionForm.FormDeactivate(Sender: TObject);
 begin
+  FMonitorPress:=False;{$IFDEF LINUX}FMonitorHovered:=False;{$ENDIF}
   if Assigned(FQualityMonitor) then FQualityMonitor.EndQualityDrag;
   FLocalCursorPresentationActive:=False;
   ReleaseRemoteInput;
+  {$IFDEF LINUX}if Assigned(SetMonitorMoveCursor) and QualityMonitorPanel.HandleAllocated then
+    SetMonitorMoveCursor(TQtWidget(QualityMonitorPanel.Handle).Widget,0);{$ENDIF}
 end;
 procedure TRemoteSessionForm.SetRemoteCursorState(const State:TRemoteCursorState);
 var P:TPoint;R:TRect;
 begin
   { A real move on the assisted computer must remain visible after the local
     pointer stops. Ignore shape-only updates and recent echoes of our input. }
+  {$IFDEF LINUX}
+  if Visible and (WindowState<>wsMinimized) and (ImageRemoteVideo.Picture.Width>0) and
+     ((not FRemoteCursorAvailable and State.Visible) or
+      ShouldFollowRemoteCursor(State,FRemoteCursorState,FRemoteCursorAvailable,
+        FLocalCursorTick,GetTickCount64,FLocalPointerX,FLocalPointerY)) then begin
+    FLinuxReplica:=True;FLinuxReplicaAnchor:=LocalPointerPosition;
+  end;
+  {$ELSE}
   if FGranted and FLocalCursorPresentationActive and
+     {$IFDEF LINUX}(not FLinuxLocalKnown or (LocalPointerPosition=FLinuxLastLocal)) and {$ENDIF}
      PointerOverVideo(PanelVideo.ScreenToClient(LocalPointerPosition),not LocalToolbarInputAllowed) and
      ShouldFollowRemoteCursor(State,FRemoteCursorState,FRemoteCursorAvailable,
        FLocalCursorTick,GetTickCount64,FLocalPointerX,FLocalPointerY) then begin
@@ -578,9 +684,16 @@ begin
       is generated, so the position is not echoed back to the assisted peer. }
     if PointerOverVideo(P,True) then begin
       FReplicatedPointerPosition:=PanelVideo.ClientToScreen(P);FReplicatedPointer:=True;
-      if not SetLocalPointerPosition(FReplicatedPointerPosition) then FReplicatedPointer:=False;
+      if not SetLocalPointerPosition(FReplicatedPointerPosition) then begin
+        FReplicatedPointer:=False;
+        {$IFDEF LINUX}
+        FLinuxReplica:=True;FLinuxReplicaAnchor:=LocalPointerPosition;
+        {$ENDIF}
+      end;
     end;
   end;
+  {$ENDIF}
+  {$IFDEF LINUX}if not State.Visible then FLinuxReplica:=False;{$ENDIF}
   FRemoteCursorState:=State;FRemoteCursorAvailable:=True;RefreshPointerCursor;
 end;
 function TRemoteSessionForm.RemoteCursorOverlayVisible:Boolean;
@@ -603,7 +716,7 @@ begin Result:=not (FReplicatedPointer and (LocalPointerPosition=FReplicatedPoint
 procedure TRemoteSessionForm.LocalToolbarMouseMove(Sender:TObject;Shift:TShiftState;X,Y:Integer);
 begin if LocalToolbarInputAllowed then FReplicatedPointer:=False;end;
 procedure TRemoteSessionForm.LocalToolbarMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
-begin FReplicatedPointer:=False;end;
+begin FReplicatedPointer:=False;{$IFDEF LINUX}FLinuxReplica:=False;{$ENDIF}end;
 function TRemoteSessionForm.PointerOverVideo(const P:TPoint;IncludeLocalOverlays:Boolean):Boolean;
 begin
   Result:=Visible and Active and ViewerPointInVideo(P,{$IFDEF LINUX}VideoDisplayRect{$ELSE}ImageRemoteVideo.DestRect{$ENDIF},
@@ -616,18 +729,34 @@ var P:TPoint;OverVideo,OverToolbar,OverMonitor:Boolean;LocalCursor:TCursor;
 begin
   if not Assigned(FCursorOverlay) then Exit;
   P:=Point(X,Y);
+  {$IFDEF LINUX}
+  if FLinuxReplica and (LocalPointerPosition<>FLinuxReplicaAnchor) then FLinuxReplica:=False;
+  {$ENDIF}
   Replicated:=not LocalToolbarInputAllowed;
-  OverMonitor:=not Replicated and QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P);
+  OverMonitor:=not Replicated and QualityMonitorPanel.Visible and
+    ({$IFDEF LINUX}FMonitorHovered or {$ENDIF}PtInRect(QualityMonitorPanel.BoundsRect,P));
   OverToolbar:=not Replicated and ((ToolbarPanel.Visible and PtInRect(ToolbarPanel.BoundsRect,P)) or
     (CollapseTabPanel.Visible and PtInRect(CollapseTabPanel.BoundsRect,P)) or
-    (QualityMonitorPanel.Visible and PtInRect(QualityMonitorPanel.BoundsRect,P)));
+    OverMonitor);
+  {$IFDEF LINUX}
+  OverVideo:=Visible and ViewerPointInVideo(P,VideoDisplayRect,ToolbarPanel.BoundsRect,
+    CollapseTabPanel.BoundsRect,QualityMonitorPanel.BoundsRect,ToolbarPanel.Visible,
+    CollapseTabPanel.Visible,QualityMonitorPanel.Visible,Replicated);
+  {$ELSE}
   OverVideo:=PointerOverVideo(P,Replicated);
+  {$ENDIF}
   LocalCursor:=crDefault;
   { Match the Windows viewer: cursor presentation starts on hover, independently
     of input capture. Toolbar actions release keys without reactivating the
     remote cursor at its last position; only real deactivation resets this. }
   if FGranted and (OverVideo or FInput.Captured) then
     FLocalCursorPresentationActive:=True;
+  {$IFDEF LINUX}
+  if FLinuxReplica and Visible and FRemoteCursorAvailable and not OverToolbar then begin
+    FCursorOverlay.Show(PanelVideo,VideoDisplayRect,ImageRemoteVideo.Picture.Width,FRemoteCursorState);
+    if OverVideo then LocalCursor:=crNone;
+  end else
+  {$ENDIF}
   if (FGranted and FLocalCursorPresentationActive) or OverToolbar then begin
     FCursorOverlay.Hide;
     if OverVideo and FGranted and FLocalCursorPresentationActive and FRemoteCursorAvailable then
@@ -637,12 +766,17 @@ begin
         ({$IFDEF LINUX}VideoDisplayRect{$ELSE}ImageRemoteVideo.DestRect{$ENDIF}.Right-{$IFDEF LINUX}VideoDisplayRect{$ELSE}ImageRemoteVideo.DestRect{$ENDIF}.Left)/ImageRemoteVideo.Picture.Width;
       LocalCursor:=RemoteCursorStateToLCL(FRemoteCursorState,Scale);
     end;
-  end else if Visible and Active and FRemoteCursorAvailable then
+  end else if Visible {$IFDEF DARWIN}and Active{$ENDIF} and FRemoteCursorAvailable then
     FCursorOverlay.Show(PanelVideo,{$IFDEF LINUX}VideoDisplayRect{$ELSE}ImageRemoteVideo.DestRect{$ENDIF},
       ImageRemoteVideo.Picture.Width,FRemoteCursorState)
   else FCursorOverlay.Hide;
+  {$IFDEF LINUX}if OverMonitor then LocalCursor:=crSizeAll;{$ENDIF}
   ImageRemoteVideo.Cursor:=LocalCursor;PanelVideo.Cursor:=LocalCursor;
   FQualityMonitor.SetPointerPassthrough(Replicated,LocalCursor);
+  {$IFDEF LINUX}
+  if Assigned(SetMonitorMoveCursor) then
+    SetMonitorMoveCursor(TQtWidget(QualityMonitorPanel.Handle).Widget,Ord(OverMonitor));
+  {$ENDIF}
 {$IFDEF DARWIN}  FQualityMonitorHint.Refresh;{$ENDIF}
   {$IFDEF DARWIN}
   if OverMonitor then begin
@@ -662,6 +796,13 @@ begin
     Cocoa logical coordinates and letterboxing. }
   Result:=NormalizeLclImagePoint({$IFDEF LINUX}VideoDisplayRect{$ELSE}ImageRemoteVideo.DestRect{$ENDIF},X,Y,NX,NY);
   if Result then begin
+    {$IFDEF LINUX}
+    if FLinuxReplica and (LocalPointerPosition=FLinuxReplicaAnchor) and FRemoteCursorState.Visible then begin
+      { A click/wheel without physical movement targets the visible replica. }
+      NX:=FRemoteCursorState.NormalizedX;NY:=FRemoteCursorState.NormalizedY;
+    end else FLinuxReplica:=False;
+    FLinuxLastLocal:=LocalPointerPosition;FLinuxLocalKnown:=True;
+    {$ENDIF}
     FInput.PointerMove(NX,NY);FLocalPointerX:=NX;FLocalPointerY:=NY;
     FLocalCursorTick:=GetTickCount64;
   end;

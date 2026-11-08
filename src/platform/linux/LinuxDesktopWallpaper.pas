@@ -24,7 +24,7 @@ type
   end;
 implementation
 uses Classes,BaseUnix,Unix,Linux,Graphics,Types,URIParser,jsonparser,
- LetsAssistSettingsStore,LinuxDesktopCommand;
+ LetsAssistSettingsStore,LinuxDesktopCommand,LinuxDesktopEnvironment;
 function WallpaperFlock(FD,Operation:LongInt):LongInt;cdecl;external 'c' name 'flock';
 const
   ScriptPrelude=
@@ -63,6 +63,11 @@ function TLinuxDesktopWallpaper.Evaluate(const Kind,Script:string;Payload:TJSONO
 var Data:TJSONData;Code:string;
 begin
   Code:='// LetsAssist wallpaper '+Kind+LineEnding+ScriptPrelude+'var p='+Payload.AsJSON+';'+Script;
+  if LinuxIsGnome then begin
+    Data:=GetJSON(RunDesktopCommand('/usr/bin/python3',[LinuxGnomeHelper,'wallpaper',Kind,Payload.AsJSON]));
+    if not (Data is TJSONObject) then begin Data.Free;raise Exception.Create('Invalid GNOME wallpaper response');end;
+    Exit(TJSONObject(Data));
+  end;
   try Data:=GetJSON(Trim(RunDesktopCommand('/usr/bin/qdbus6',[
     'org.kde.plasmashell','/PlasmaShell','org.kde.PlasmaShell.evaluateScript',Code])));
   except on E:Exception do raise Exception.Create('Plasma wallpaper '+Kind+': '+E.Message);end;
@@ -95,7 +100,7 @@ constructor TLinuxDesktopWallpaper.Create(const Directory:string;Region:TWallpap
 var Runtime,LockPath,Raw:string;Info:Stat;Lines:TStringList;Data:TJSONData;Reply:TJSONObject;Payload:TJSONObject;
 begin
   inherited Create;FLock:=-1;FRegion:=Region;FDirectory:=IncludeTrailingPathDelimiter(ExpandFileName(Directory));
-  if Pos('KDE',GetEnvironmentVariable('XDG_CURRENT_DESKTOP'))=0 then raise Exception.Create('Wallpaper control requires KDE');
+  if not LinuxIsKDE and not LinuxIsGnome then raise Exception.Create('Wallpaper control requires KDE or GNOME');
   Payload:=TJSONObject.Create;
   try Reply:=Evaluate('probe','print(JSON.stringify({available:typeof ConfigFile==="function"&&typeof desktopsForActivity==="function"}));',Payload);
     try if not Reply.Get('available',False) then raise Exception.Create('Plasma wallpaper control is unavailable');finally Reply.Free;end;
@@ -108,7 +113,8 @@ begin
   if (FLock<0) or (fpFStat(FLock,Info)<>0) or not FPS_ISREG(Info.st_mode) or (Info.st_uid<>fpGetEUid) or
     (Info.st_nlink<>1) or ((Info.st_mode and &77)<>0) then raise Exception.Create('Unsafe wallpaper guard lock');
   if WallpaperFlock(FLock,2 or 4)<>0 then raise Exception.Create('Wallpaper control is already in use');
-  FJournal:=FDirectory+'linux-wallpaper-recovery-v1.txt';Lines:=TStringList.Create;
+  if LinuxIsGnome then FJournal:=FDirectory+'gnome-wallpaper-recovery-v1.txt'
+  else FJournal:=FDirectory+'linux-wallpaper-recovery-v1.txt';Lines:=TStringList.Create;
   try
     if SettingsExist(FJournal) then ReadSettings(FJournal,Lines);
     if Lines.Count>1 then raise Exception.Create('Invalid wallpaper recovery journal');

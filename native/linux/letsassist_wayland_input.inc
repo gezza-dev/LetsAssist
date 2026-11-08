@@ -8,7 +8,16 @@ static int portal_input(WaylandSession *s,const char *method,GVariant *parameter
     GError *error=NULL;
     GVariant *reply=g_dbus_connection_call_sync(s->bus,PORTAL,DESKTOP,REMOTE,method,
         parameters,G_VARIANT_TYPE_UNIT,G_DBUS_CALL_FLAGS_NONE,250,s->cancel,&error);
-    if(!reply){if(error)g_error_free(error);return -EIO;}
+    if(!reply){
+        char *remote=error?g_dbus_error_get_remote_error(error):NULL;
+        g_snprintf(s->error,sizeof(s->error),"%s failed (domain=%s code=%d remote=%s)",method,
+            error?g_quark_to_string(error->domain):"unknown",error?error->code:0,remote?remote:"none");
+        if(!strcmp(method,"NotifyPointerMotionAbsolute"))
+            g_snprintf(s->error,sizeof(s->error),"Pointer absolute refused: %.110s; portal=%ux%u frame=%ux%u expected=%ux%u",
+                error?error->message:"unknown",s->logical_width,s->logical_height,
+                s->format.size.width,s->format.size.height,s->expected_width,s->expected_height);
+        g_free(remote);if(error)g_error_free(error);return -EIO;
+    }
     g_variant_unref(reply);return 0;
 }
 static struct ei_region *input_region(WaylandSession *s,struct ei_device *device){
@@ -62,7 +71,7 @@ static int input_button(WaylandSession *s,unsigned button,int pressed,int device
     }else return portal_input(s,"NotifyPointerButton",g_variant_new("(o@a{sv}iu)",s->session,empty_options(),(int32_t)input_buttons[button],(uint32_t)pressed));
 }
 static void release_input(WaylandSession *s){
-    LinuxInputState *in=&s->input;
+    LinuxInputState *in=&s->input;in->pointer_prediction=0;
     if(in->text_keysym && in->mode==2){
         if(!portal_input(s,"NotifyKeyboardKeysym",g_variant_new("(o@a{sv}iu)",s->session,empty_options(),(int32_t)in->text_keysym,0u)))in->text_keysym=0;
     }
@@ -128,7 +137,31 @@ static int inject_event(WaylandSession *s,const LinuxInputEvent *e){
             double y=ei_region_get_y(r)+(double)e->y*(ei_region_get_height(r)-1)/65535.0;
             ei_device_pointer_motion_absolute(d,x,y);ei_device_frame(d,ei_now(in->ei));
         }else{
-            double x=(double)e->x*(s->logical_width-1)/65535.0,y=(double)e->y*(s->logical_height-1)/65535.0;
+            double x=(double)e->x*(s->logical_width-1)/65535.0;
+            double y=(double)e->y*(s->logical_height-1)/65535.0;
+            if(in->notify_relative){
+                /* GNOME's absolute path has conflicting portal-logical bounds
+                   and Mutter pixel transforms. Relative motion is stage-local
+                   and preserves ordering with subsequent button notifications. */
+                gint64 now=g_get_monotonic_time();
+                if(!in->pointer_prediction || now-in->pointer_sent_at>=300000){
+                    uint32_t w=s->expected_width?s->expected_width:s->format.size.width;
+                    uint32_t h=s->expected_height?s->expected_height:s->format.size.height;
+                    if(s->cursor_seen && s->cursor_values[0] && w>1 && h>1){
+                        in->predicted_x=(double)s->cursor_values[1]/65535.0*(w-1)*s->logical_width/w;
+                        in->predicted_y=(double)s->cursor_values[2]/65535.0*(h-1)*s->logical_height/h;
+                    }else{
+                        int status=portal_input(s,"NotifyPointerMotionAbsolute",g_variant_new("(o@a{sv}udd)",s->session,empty_options(),s->node,0.0,0.0));
+                        if(status)return status;
+                        in->predicted_x=in->predicted_y=0;
+                    }
+                    in->pointer_prediction=1;
+                }
+                int status=portal_input(s,"NotifyPointerMotion",g_variant_new("(o@a{sv}dd)",s->session,empty_options(),x-in->predicted_x,y-in->predicted_y));
+                if(status)return status;
+                in->predicted_x=x;in->predicted_y=y;in->pointer_sent_at=now;
+                return 0;
+            }
             return portal_input(s,"NotifyPointerMotionAbsolute",g_variant_new("(o@a{sv}udd)",s->session,empty_options(),s->node,x,y));
         }
     }else if(e->kind==2){
@@ -189,7 +222,7 @@ static void process_input(WaylandSession *s){
     if(in->enabled){
         for(unsigned i=0;i<in->count;i++)if(inject_event(s,&in->events[i])<0){
             in->wanted=0;release_input(s);
-            s->state=-1;g_strlcpy(s->error,"Remote desktop input was refused; session closed to release held input",sizeof(s->error));break;
+            s->state=-1;if(!s->error[0])g_strlcpy(s->error,"Remote desktop input was refused; session closed to release held input",sizeof(s->error));break;
         }
         in->count=0;
     }
@@ -213,9 +246,22 @@ uint32_t la_wayland_input_capabilities(void *handle){
     WaylandSession *s=handle;pthread_mutex_lock(&s->lock);uint32_t caps=s->input.capabilities;pthread_mutex_unlock(&s->lock);return caps;
 }
 int la_wayland_input_backend(void *handle){WaylandSession *s=handle;pthread_mutex_lock(&s->lock);int mode=s->input.mode;pthread_mutex_unlock(&s->lock);return mode;}
+int la_wayland_main_window_control(void *handle){
+    WaylandSession *s=handle;pthread_mutex_lock(&s->lock);
+    if(s->state!=1 || s->geometry_stale || (s->input.enabled && !s->input.main_window_control)){
+        pthread_mutex_unlock(&s->lock);return -EACCES;
+    }
+    /* Explicit frontend policy for a visible main-window safety control.
+       The default remains fail-closed until a banner rectangle is supplied. */
+    s->input.main_window_control=1;
+    pthread_mutex_unlock(&s->lock);return 0;
+}
 int la_wayland_control(void *handle,int enabled){
     WaylandSession *s=handle;pthread_mutex_lock(&s->lock);LinuxInputState *in=&s->input;
-    if(enabled && (s->state!=1 || (in->capabilities&15)!=15 || !in->banner_valid)){pthread_mutex_unlock(&s->lock);return -EACCES;}
+    if(enabled && (s->state!=1 || s->geometry_stale || (in->capabilities&15)!=15 || (!in->banner_valid && !in->main_window_control))){pthread_mutex_unlock(&s->lock);return -EACCES;}
+    /* Repeated UI updates are observations, not new control transitions.
+       A slow clipboard owner must not revoke already acknowledged input. */
+    if(enabled && in->wanted && in->enabled){pthread_mutex_unlock(&s->lock);return 0;}
     in->wanted=enabled!=0;if(!enabled)in->enabled=0;
     uint64_t generation=++in->generation;
     if(!enabled && !in->mode){

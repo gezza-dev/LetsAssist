@@ -83,8 +83,8 @@ VAAPI H.264/HEVC and x264 H.264 encode paths are available. There is no software
 x265 encoder. VAAPI live bitrate rejection returns the shared recreation status (-2), so
 the existing pipeline reopens the hardware backend and orders configuration/IDR
 before further pictures. A real peer test exposed an initial wrong error status
-that caused software fallback; the regression now passes for H.264 and HEVC. Hardware decoding currently reads back to CPU BGRA bitmap presentation;
-there is no Linux GPU presenter. Separate PipeWire cursor metadata is parsed,
+that caused software fallback; the regression now passes for H.264 and HEVC. The initial decoder read back to CPU BGRA bitmap presentation;
+the November 6 follow-up adds an optional native VAAPI/EGL presenter. Separate PipeWire cursor metadata is parsed,
 unpremultiplied and bounded to the existing wire limit. Qt presents the cursor
 with a mouse-transparent overlay; global pointer warping is unavailable on
 Wayland. Fullscreen uses the native Qt window state.
@@ -499,3 +499,304 @@ better. The approved icons and Dolphin launcher were installed; the user
 confirmed that selecting Launch in Dolphin starts the app. A .desktop link
 opened from the coding app can instead display its source in the text editor.
 The latest candidate includes these changes and passed the package audit.
+
+
+## November 6: GPU, custom PAC and Ubuntu GNOME alignment
+
+HEVC software is intentionally excluded on all three platforms. The prior
+conversation described it as a Linux omission incorrectly; the shared order
+remains HEVC hardware -> H.264 hardware -> H.264/x264 software. No x265 dependency
+or wire-profile policy change was introduced.
+
+Linux now retains decoded VAAPI frame leases. The Qt OpenGL presenter imports
+NV12 planes through EGL DMA-BUF, preserves visible dimensions independently
+of padded surfaces, converts color on the GPU and leaves input/overlays to the
+existing widgets. Frames remain leased through GPU completion. It reports
+unique presentation/replacement counts and queue latency; the GUI mailbox
+statistics remain included in receiver feedback. Unsupported formats/platforms
+or a failed GL renderer materialize the leased frame through the existing
+bitmap compatibility path. Native open/readback and GL entry points scope the
+floating-point environment. Qt development headers are required to build, not
+to run; no extra private ELF is added.
+
+Custom HTTP/HTTPS PAC uses a separate bounded Python/Duktape evaluator, with no
+JavaScript filesystem/process bindings and no inherited application credentials.
+Downloads verify TLS, reject redirects and are capped at 1 MiB. Evaluation has
+a shared 5-second parent deadline, 2-second CPU and 256 MiB address-space limits.
+Mozilla/libproxy PAC helpers plus DNS/local-address functions are available.
+Only a single DIRECT, HTTP(S) or SOCKS5 route is accepted; malformed scripts,
+proxy lists, network failures and timeouts fail closed. WPAD/system resolution
+continues to use the desktop portal. The tracked overlay is restaged before
+building; module-cache sources are never edited.
+
+GNOME Wayland resolution uses Mutter DisplayConfig GetCurrentState plus verify
+and temporary ApplyMonitorsConfig calls, with a serial-bound complete monitor
+configuration. Non-target monitor modes, scale, transform, primary status,
+underscanning and color mode are preserved. Logical and physical layouts are preserved; normalized geometry follows
+the current compositor coordinate space. Mirrored-target mode changes fail
+explicitly rather than disrupting a clone group. The existing
+portal-selected unique-monitor matching and geometry/input transition guards
+remain in place.
+
+GNOME wallpaper uses Gio.Settings for both picture-uri and picture-uri-dark,
+with a durable private journal and explicit-vs-default value restoration. It
+affects the GNOME desktop's shared wallpaper settings rather than one Plasma
+containment. Changes made by the local user supersede the temporary override.
+The user selected main-window suspension/reactivation instead of a captured
+GNOME overlay banner. That panel stays visible during an assisted session.
+A native policy call selects this mode only after portal authorization and with
+input disabled; absent explicit policy, the banner requirement remains the
+default. No GNOME Shell extension, Shell.Eval call or compositor rule is used.
+
+Real GNOME desktop and Windows/macOS-peer acceptance are still required for
+these new paths. Local validation uses private D-Bus and memory-backed settings,
+not a substitute for testing a GNOME session. No new commit or push is implied.
+
+Verification completed for this follow-up: 32 core suites; platform tests
+including sanitized native input, real codecs/restart, HTTP/WebSocket and
+proxy race tests; existing desktop adapter/file/wallpaper suites; nine GNOME
+fixtures including the actual helper on a private DisplayConfig D-Bus service
+and memory-backed GSettings; main-form fixtures for KDE and GNOME environments.
+GPU tests run on the host VAAPI/EGL hardware for H.264, HEVC, unaligned visible
+dimensions and fractional scaling. They compare center and edge colors with
+explicit CPU materialization, verify decoder-independent leases, unique-frame
+accounting, transparent input/no focus, resize and teardown. A padded-chroma
+edge sampling defect found by these tests was corrected by clamping Y and UV
+coordinates separately to visible texel centers. The real LCL viewer test
+exercises the GPU path and the explicit offscreen bitmap fallback. A stalled
+visible renderer falls back after one second without presentation progress.
+
+The native NetBird library is now replaced atomically during builds. Updated
+vendor/source snapshots include the PAC overlay. GUI helpers and approved icon
+resources remain packaged alongside the application; profile/identity/version
+and protocol remain unchanged. No source commit/push has been performed for
+this follow-up.
+
+### GNOME pointer coordinate and Wayland replica follow-up
+
+Real GNOME testing exposed a Notify coordinate-space mismatch: Mutter maps
+stream pixels to stage coordinates (dividing by monitor scale), while the
+selected stream's portal size is logical. The Linux frontend now explicitly
+selects pixel-space Notify coordinates for GNOME using open feature bit 4;
+KDE keeps its existing logical-coordinate mapping. Physical bounds come from
+the negotiated PipeWire format, or the acknowledged physical mode dimensions
+during a resolution transaction. No global monitor origin is added to these
+stream-relative coordinates. Private Notify fixtures cover logical mapping,
+150%/200% physical mapping, nonzero monitor origin, interior coordinates and
+an acknowledged mode change. Sanitized Notify/metadata fixtures pass.
+
+The Linux viewer formerly discarded its attempted cursor replication when
+Wayland rejected global pointer warping, then hid the graphical overlay during
+local control. It now displays a virtual replica in the video and hides the
+stationary native cursor until actual local movement resumes. A click/wheel
+without physical movement targets that visible replica. No received cursor
+motion is echoed as input. Permission loss, reset, deactivation and local
+movement clear replication. An offscreen GUI regression with a synthetic
+pointer position covers visible replication, no echo, replica click coordinates
+and real local takeover. The OS pointer itself is not warped on Wayland.
+Native peer acceptance of these two fixes remains pending.
+
+Primary implementation reference for Mutter's pixel-to-stage transform:
+https://github.com/GNOME/mutter/blob/main/src/backends/meta-stream-monitor.c
+
+The first real coordinate retest disconnected after several seconds with
+"Linux remote input control is unavailable". Session logs show that input
+activation was being reaffirmed during periodic GUI updates. Native control
+now returns success immediately for an already wanted/enabled, still valid
+input grant instead of creating a new worker acknowledgement generation.
+A stalled clipboard owner can otherwise delay that generation past the one-
+second control timeout. The private Notify fixture reproduces an unchanged
+active grant with no worker progress and verifies immediate success without
+changing the generation; stale geometry still rejects activation. Genuine
+control transitions and held-input release acknowledgements are unchanged.
+Portal errors now retain method/error-domain/code/remote-error-name, without
+input text, and Pascal reports native status/detail on control failure.
+The fixture and rebuilt application pass; real stability retest is pending.
+
+The next diagnostic identified the actual pointer failure: "Invalid position",
+with portal size 1280x800 and PipeWire frame 1920x1200. The portal validates
+absolute positions against its logical stream size, while Mutter's absolute
+backend maps physical stream coordinates. Sending raw frame coordinates therefore
+cannot solve this mismatch through that absolute path. Feature bit 4 now selects
+GNOME relative-stage motion instead. The first prediction is seeded from cursor
+metadata (or a valid zero-origin absolute placement if metadata is unavailable);
+subsequent ordered deltas target logical coordinates. After a 300 ms idle period,
+the prediction rebases from current cursor metadata so local assisted-side motion
+can take precedence. Geometry/control resets discard prediction state. The
+private fixture now rejects out-of-range absolute coordinates like the real
+portal, and verifies full logical endpoints at 150%/200%, reverse motion and
+initial placement without cursor metadata. The sanitized regression passes.
+This supersedes the earlier raw-pixel absolute approach. Real acceptance pending.
+
+Real peer acceptance: the user reports that the GNOME assisted session now
+stays connected and the pointer-coordinate issue appears resolved with the
+relative-stage motion path. Linux-as-assistant virtual-replica acceptance is
+still pending. The archive predates these pointer follow-ups.
+
+Linux-as-assistant real testing exposed a black rectangle around the virtual
+cursor. Its straight-alpha BGRA pixels previously passed through LCL bitmap
+StretchDraw. The cursor control now owns its pixel storage plus a Qt ARGB32
+image and paints it using SourceOver with smooth scaling, preserving alpha
+through composition. Painter state is restored and native background autofill
+is disabled. A synthetic colored-parent regression checks transparent corners
+and opaque cursor pixels, alongside existing replica/click/local-takeover tests.
+Rebuild and offscreen regression pass; real GPU/desktop appearance is pending.
+
+
+### 2026-11-07 — Linux assistant cursor follow-up
+
+Real-peer testing rejected the alpha-widget/mask-only attempt: following still required an initial click and the rectangle became a dark glyph outline. Linux cursor following no longer rejects incoming positions based on a stale global Wayland mouse position; visibility is independent of input capture and permission. Input authorization is unchanged.
+
+For active VAAPI/EGL presentation the cursor now renders inside the video GL framebuffer, using a premultiplied RGBA texture and alpha-preserving source-over blending. The LCL overlay remains the CPU fallback. The native synthetic-frame tests cover transparent, opaque and half-alpha glyph pixels with H.264/HEVC, coded padding and fractional scaling; all four runs pass. The viewer test also covers a global pointer-position refresh without a local motion event. Real-peer acceptance of this revision remains pending.
+
+Real-peer acceptance: the user confirmed that both remaining Linux-assistant cursor defects are resolved: following starts without an initial viewer click and the abnormal black outline is absent.
+
+
+### 2026-11-07 — GNOME theme and viewer parity
+
+Follow system reads org.gnome.desktop.interface color-scheme on GNOME rather than inferring the preference from the Qt palette. The main window checks for changes every two seconds in system mode; explicit light/dark choices remain independent. The gsettings read is bounded and falls back to Qt when unavailable. Fixture tests cover dark/light/default, refresh and failure.
+
+Removed Linux-only Fit to window and 100% (actual size) menu commands and the associated scrolling mode. The viewer retains proportional fitting within the window, uses shared InitialViewerBounds and no longer forces maximization after initial sizing. Full-screen and remote resolution commands remain. The viewer regression verifies normal initial state, menu absence, layout, cursor and input. Build and targeted tests pass; visual user acceptance pending.
+
+User acceptance: GNOME system theme detection, absence of the two Linux-only scaling commands and correct windowed session opening are confirmed. This reply did not separately confirm full-screen or resolution commands.
+
+GNOME window decoration follow-up: the Qt application palette now follows the application theme for window/button backgrounds, text and border shades, allowing Qt Wayland decorations to use dark colors. Updates are cached until colors change. Production build and GNOME theme/native-palette plus viewer tests pass; actual title-bar/border appearance awaits user verification.
+
+
+GNOME decoration live-refresh follow-up: user confirmed correct initial dark decorations but rejected live light switching. Qt 5 Bradient stores foreground/background colors in its constructor (Qt qtwayland 5.15 src/plugins/decorations/bradient/main.cpp). After an actual palette change, the app now refreshes visible decorated Wayland QWindows by synchronously toggling their native FramelessWindowHint and restoring the original flags. QWidget visibility and the Wayland surface are retained; originally frameless/bypass windows are skipped. This recreates the decoration using the current palette, without rebuilding the form or video widget. Native GPU regressions pass in four codec/geometry/scale configurations and assert visibility, identical window handle/native ID and size, plus an operational GPU presenter after refresh. Production build passes; live user verification remains pending.
+
+User acceptance: live GNOME decoration updates now work correctly when switching dark to light and back.
+
+
+### 2026-11-07 — Linux initial codec priority
+
+Removed the unconditional POSIX prefer-H264 capability and restricted the architecture-based conservative preference to Darwin x86-64. Linux now uses shared HEVC hardware -> H.264 hardware -> x264 software initial selection/fallback, subject to actual encoder probes, negotiated capabilities and the peer's compatibility preference. macOS Intel keeps its conservative preference. Production build, ProtocolTests, SessionTests, SessionLifecycleTests, SessionCodecSelectionTests and CodecFallbackChainTests pass; the broader core run and actual HEVC default peer acceptance are pending at this point.
+
+Broader core validation completed: 32 tests, 0 failures. Real-peer initial HEVC verification remains pending.
+
+Real-peer acceptance: user successfully tested Linux as both assisted receiver and assistant; H.265 is selected correctly when both peers are compatible.
+
+
+### 2026-11-07 — GNOME session minimization
+
+Removed GNOME's receiver minimization exemption: the queued ready-state action now minimizes the main window on GNOME too, with guards for stale state, closing and diagnostic drain. Assistant minimization remains at the first displayed frame; subsequent frames do not minimize a manually restored main window. Added an explicit diagnostic-drain guard to deferred restoration, which still requires final idle/listening/failed state and Internet cleanup. The existing bidirectional diagnostic close protocol determines the drain duration/deadline when either peer shares logs; no fixed extra delay was introduced. GNOME users can restore the minimized main window from the taskbar to use its local suspend/resume control. Production build, private offscreen GNOME main-form fixture and shared lifecycle tests pass. Actual desktop minimization and post-diagnostic restoration await user verification.
+
+User acceptance: all requested GNOME minimization/restoration tests passed in both roles, including waiting for diagnostic-log delivery before restoring the main window.
+
+
+### 2026-11-07 — Compact Linux remote toolbar
+
+The user identified the complete slide-down toolbar (not its popup menus) as too large and explicitly chose to compact text/icons together with the toolbar while retaining application scaling elsewhere. Baseline metrics already matched the shared Windows/macOS resource: 150x42 buttons and 754x44 overlay. The GNOME monitor uses 150% desktop scaling.
+
+Linux now compensates toolbar metrics by the matched monitor desktop scale, using the existing normalized display configuration. Buttons, font, painted icon destination/gaps and collapse tab all scale together. The viewport and other application controls retain their normal scale. The monitor lookup validates logical bounds/current mode and falls back to standard metrics if unmatched/unavailable; metrics are cached until monitor bounds change. Windows/macOS are unchanged. A real Wayland synthetic viewer probe measured 100x28 buttons and 504x30 overlay at 150%, versus baseline 150x42 and 754x44. Production build passes; visual acceptance pending.
+
+
+### 2026-11-07 — Restore toolbar metrics and remove obsolete video viewport
+
+User withdrew toolbar compaction after noticing GNOME's 150% scale, switched GNOME to 125%, and reported video extending beyond the viewer. Reverted the complete toolbar compensation (font/icons/tab/buttons and monitor-scale helper/tests); original shared resource metrics are restored.
+
+Removed the leftover Linux-only TScrollBox from the former actual-size mode. Both image layout and native GPU child now use PanelVideo directly, sharing its logical client geometry for proportional fitting, cursor and input coordinates. No scroll mode remains. Regression checks assert original toolbar metrics and direct video parent; actual GPU-form tests resize the viewer and assert the destination rectangle remains within the visible client area. Production build, remote viewer tests, native Wayland GPU-form tests (normal and additional fractional scaling), and CPU fallback tests pass. User desktop acceptance at GNOME125 remains pending.
+
+
+User confirmed restored in-window fitting at GNOME125, but reported a black fullscreen viewer. Linux fullscreen no longer changes LCL BorderStyle: Qt WindowState=wsFullScreen handles decoration removal directly, avoiding native widget recreation that invalidates the child OpenGL view. macOS borderless behavior is unchanged. The GPU-form test now performs two fullscreen/windowed cycles and verifies identical native PanelVideo widget plus active GPU feedback throughout, followed by the resize/bounds checks. Production build and normal/fractional Wayland GPU plus CPU fallback tests pass. Real-peer fullscreen acceptance pending.
+
+
+Fullscreen follow-up: user rejected the no-BorderStyle-only revision (still black). Extended the synthetic GPU-form test to inspect actual rendered synthetic center colors in each mode. QWidget grab itself forces painting, so the test also now checks a native paint counter increases before the grab, with the real RefreshGpuVideo polling pattern. The presenter schedules composition refresh after top-level show/resize/state events and when layout detects changed geometry, top-level state/size or DPR; it invalidates the retained GL frame and its Qt parent/top-level without generating new decoded frames. Normal/fractional two-cycle GPU tests show RGB201,80,22 in all phases (source200,80,20), CPU fallback passes, and the four native GPU/cursor-alpha configurations pass. Production build passes. This revision still needs real-peer fullscreen acceptance; earlier native-parent/feedback-only tests did not reproduce the reported black screen.
+
+Fullscreen remains unresolved after composition refresh; user confirms video returns upon exiting fullscreen. Replaced remaining Linux video/input conversions via global screen coordinates with ClientToParent local transforms. Native state-change logs now record only window/panel/video dimensions, DPR and paint counts. Local synthetic color/fullscreen tests pass; actual-peer verification is still required.
+
+
+Actual-peer fullscreen diagnostic: local-transform revision still black. Native state logs recorded valid video geometry and paint count increasing 33 -> 396 before windowed restore; decoding/drawing continues, so composition/surface handling remains the working hypothesis. The presenter now replaces only its QOpenGLWidget after a fullscreen state change and 150 ms of stable layout, retaining the frame lease, cursor and presentation counters. Decoder/session/transport are untouched. Tests perform two cycles and confirm four actual surface rebuilds, retained synthetic colors in all five phases and unchanged parent handle; normal and additional fractional scale plus CPU fallback pass. Production build passes. Real-peer acceptance remains pending; none of the earlier fullscreen attempts was accepted.
+
+
+Fullscreen surface rebuild also rejected by user. Removed that unsuccessful rebuild/state-delay code. Linux fullscreen now uses bitmap presentation from hardware-decoded frames instead of QOpenGLWidget composition; entering fullscreen destroys the native GPU presenter and materializes the retained latest frame immediately, so static peers need not send a new frame. Incoming surfaces continue hardware decoding and are materialized for TImage. Returning to windowed mode rebuilds the presenter and submits the retained latest frame. The last display frame is cleared on session reset/destruction. Codec/transport are unchanged; fullscreen adds CPU readback/copy cost. This is a rendering compatibility path, not a claim that native GPU fullscreen is fixed. Two-cycle tests explicitly assert bitmap fullscreen and active GPU windowed return, verify synthetic visible colors (200/80/21 bitmap, 201/80/22 GPU), and pass at normal/fractional scaling plus offscreen fallback. Production build passes; real-peer fullscreen verification pending.
+
+
+Bitmap fullscreen attempt also rejected. User clarified the entire fullscreen window is black, including toolbar/tab; the prior video-specific diagnosis was unsupported. Removed the bitmap fullscreen override and retained-frame workaround, restoring GPU presentation in all modes. Linux now hides the viewer before changing fullscreen state and shows it afterward, remapping the whole Wayland toplevel; windowed return preserves prior visibility so session cleanup cannot reopen a hidden viewer. The synthetic test now creates an application main-form owner and validates render colors across two cycles. It still does not reproduce the reported black window. An extra assertion of actual owner minimization failed on GNOME's test fixture and was removed; the fixture must not be described as verifying the minimized-owner condition. Build and normal/fractional/CPU synthetic rendering tests pass; actual fullscreen defect remains unresolved pending this remap trial.
+
+
+Whole-window remapping regressed actual session reuse: user reported immediate black on new session, requiring Alt+F4. Removed remapping. ClearVideo now explicitly clears both LCL and native Qt fullscreen state even if the internal fullscreen flag is already false, and prevents saving fullscreen as a normal restoration state. Added a regression forcing a hidden native fullscreen state before starting another session; the new windowed session has normal native state and correct synthetic colors.
+
+Added opt-in diagnostic environment variable LETSASSIST_LINUX_CPU_PRESENTATION=1, checked before constructing any QOpenGLWidget. This differs from the rejected fullscreen-only bitmap test, whose toplevel had already used OpenGL. Normal production behavior remains GPU when the variable is absent. Hardware decoding remains active. Local native Wayland tests in this clean raster mode pass two fullscreen/windowed cycles and the stale-state/new-session check. The application is launched temporarily in clean raster diagnostic mode for actual-peer isolation. Fullscreen remains unresolved; no local test is claimed to reproduce the actual black window.
+
+
+### 2026-11-07 — Authoritative GNOME fullscreen resolution
+
+User confirmed fullscreen displays all content when the app starts without ever constructing QOpenGLWidget. This isolates the failure to the Qt5/OpenGL presentation path in the actual GNOME environment; it does not establish a vendor-level root cause. GNOME now defaults to bitmap presentation from the start in both windowed and fullscreen modes, retaining VAAPI hardware decoding and H.264/HEVC negotiation. KDE retains direct VAAPI/EGL presentation. The cost is CPU frame readback/copy on GNOME. The normal startup no longer needs the temporary CPU diagnostic environment variable. LETSASSIST_LINUX_GPU_PRESENTATION=1 is an explicit diagnostic override for GNOME; it is not recommended as a workaround.
+
+Removed ineffective remapping, fullscreen-only bitmap and GPU-surface replacement attempts. Retained explicit native fullscreen reset on session clear to prevent stale fullscreen state in subsequent sessions. Native Wayland GUI tests pass for the default GNOME compatibility path and the KDE GPU policy, including two mode cycles, rendered synthetic colors, stale-state/new-session recovery and cleanup. Four native GPU/cursor-alpha tests pass. README updated to describe the current window/menu behavior and GNOME presentation limitation. Actual user fullscreen success is confirmed for the equivalent CPU-from-start path; underlying OpenGL fullscreen remains unresolved and is bypassed on GNOME.
+
+
+### 2026-11-07 — Research-backed unified GL experiment
+
+Web research found a close 86Box Qt5/Wayland/Intel fullscreen report (https://github.com/86Box/86Box/issues/3512), including correct grabs despite a black display, and Qt5 source documentation recommending compatible/global surface formats and describing the QOpenGLWindow alternative (https://github.com/qt/qtbase/blob/5.15/src/widgets/kernel/qopenglwidget.cpp). Neither proves the exact cause in LetsAssist.
+
+A new LinuxQtGlStartup unit precedes Interfaces because Lazarus constructs QApplication during unit initialization. Opt-in LETSASSIST_LINUX_UNIFIED_GL=1 invokes the native initializer before QApplication, enabling AA_ShareOpenGLContexts and a global GLES2 format with an 8-bit alpha buffer. The native presenter uses that same default format. Normal startup is unchanged and GNOME still defaults to the accepted compatibility path. Tests with explicit GNOME GPU override pass normal/fractional rendered-color cycles and stale-state/session reuse, and the unmodified GNOME compatibility policy also passes. Actual GPU fullscreen acceptance is pending. A runtime snapshot of the accepted compatibility build is retained at artifacts/linux-x86_64/review/stable-gnome-bin-20261107. The app is temporarily launched with both unified-GL and GPU diagnostic overrides for a real-peer test.
+
+
+### 2026-11-07 — Native GL presentation prototype
+
+Actual-peer testing rejected unified GLES/shared contexts (fullscreen still showed only the pointer). Default GNOME compatibility mode remains accepted and unchanged. Implemented the documented alternative as an opt-in native QOpenGLWindow inside a widget container, sharing the existing VAAPI/EGL shader/lease/cursor renderer through a templated host. The native host is implemented in letsassist_native_gl_host.h. It is created on first show, requests GLES2/alpha8 before embedding, and configures an outside-surface input region so input goes to the ordinary Qt controls. Native video clears transparent rectangles for toolbar, collapse tab and session monitor; the GUI passes their local bounds to the presenter.
+
+LETSASSIST_LINUX_NATIVE_GL_WINDOW=1 configures AA_ForceRasterWidgets before QApplication through LinuxQtGlStartup. Combined with the explicit GNOME GPU override, this keeps the main widget window raster based while the video has its own native GL surface. Normal launch still uses the accepted GNOME bitmap path. Native rendering uses current EGL buffer dimensions for viewport/scissor scaling. The native watchdog does not mistake a non-exposed/occluded surface for renderer failure. Test-only readback renders and reads the same current back buffer without a second platform makeCurrent; EGL buffer size may temporarily differ from logical window size during Wayland resize.
+
+Local tests verify raster parent and transparent input region, correct source colors, alpha holes over controls and underlying raster toolbar pixels, normal/fractional two-cycle fullscreen/windowed transitions, stale-state/new-session reset, and cleanup. The four native codec/cursor-alpha/geometry configurations pass; legacy renderer and default GNOME compatibility GUI regressions also pass. No local test is claimed to reproduce the actual compositor black window. Actual-peer verification of native video, overlays and input is pending. The stable runtime snapshot remains available; the native renderer is not the default.
+
+
+### 2026-11-08 — Direct native video child
+
+User rejected the window-container prototype: raster controls were visible in both modes but native video was black. Session counters showed only one presented frame followed by replacements. Removed QWindowContainer from the experimental host and parented the QOpenGLWindow directly to the actual raster toplevel QWindow. Geometry maps the video host into root-local coordinates and is refreshed even when the video rectangle itself is unchanged. QPointer guards surface lifetime if Qt destroys the parent first; a lost surface triggers fallback.
+
+Added a continuous-frame regression which submits 60 synthetic hardware frames and requires at least 50 natural presentations without snapshot/readback forcing paint, in windowed mode and each fullscreen cycle. Direct-root normal and fractional tests present all 60 frames in each phase; codec/cursor native tests and default GNOME compatibility regression pass. One fractional run overlapped another fullscreen test and failed presentation count while occluded; isolated rerun passes. This does not prove compositor-visible real-peer video. Native mode remains opt-in; default GNOME compatibility and the preserved stable runtime remain unchanged. Real-peer acceptance is pending.
+
+
+### 2026-11-08 — Native GNOME GPU accepted
+
+User confirmed real-peer video and controls visible in windowed and fullscreen modes with the direct-root native surface. Session logs confirm VAAPI/EGL presentation progressing to 269 frames (7 replaced), rather than the stalled one-frame container prototype. Promoted native GL startup to the GNOME default, with pre-QApplication raster widgets and native renderer selection recorded by the native initializer. KDE keeps its existing renderer. Explicit CPU presentation remains available and retains hardware decoding; LETSASSIST_LINUX_NATIVE_GL_WINDOW=0 disables automatic native startup for diagnostics. Uniform GL startup remains an explicit diagnostic alternative. The normal no-override GNOME GUI test passes continuous frames, fullscreen cycles and subsequent windowed session. User acceptance covers visible video/controls in both modes; broader input/reconnection acceptance for this renderer is not newly claimed. README updated.
+
+
+### 2026-11-08 — Internet/NetBird real-peer acceptance
+
+User confirmed Internet/NetBird connections succeed with Linux as both assisted and assistant. The initial outgoing failure was caused by missing NetBird configuration on the Linux assistant: no PAT/setup key was stored, so the existing LAN fallback selected the remote private LAN address. After configuring the assistant, the user confirmed a successful Internet/NetBird connection. No transport fix was required. This confirms real connection establishment in both roles; it does not separately validate every proxy/PAC configuration or the complete desktop/file/clipboard feature matrix over Internet.
+
+
+### 2026-11-08 — Linux viewer overlay appearance
+
+Requested macOS-like session monitor and popup menu appearance. Monitor retains the shared #202020 background and matches Cocoa whole-panel opacity 195/255. Native GNOME GL attenuates premultiplied video color/alpha inside the monitor rectangle to reveal the raster panel underneath at that opacity, without desktop readback. Toolbar/tab alpha holes take precedence. Legacy Qt GL and CPU presentation use a graphics opacity effect. Menus use theme-aware light/dark colors, alpha 235/255 and rounded selection/borders; macOS native blur/material is not reproduced. Nested menus inherit the same styling and refresh theme on opening.
+
+The Linux viewer explicitly chooses the move cursor over the local monitor; replicated remote cursor semantics remain unchanged. Drag motion updates the native overlay rectangle immediately. Fixed a same-control ClientToParent conversion when monitor forwarding already uses PanelVideo coordinates. Styling is deferred until first frame to avoid premature Qt handle creation interfering with focus. Callback library stays resident for the lifetime of Qt menu objects.
+
+Synthetic native GPU tests confirm monitor video alpha 60/255 with premultiplied red 47 for a red-201 source, opaque toolbar cutouts and fullscreen continuity. The viewer input regression verifies the move cursor, monitor forwarding, local dragging and authenticated input. CPU compatibility and native codec/cursor regressions pass. Real visual acceptance of monitor/menu appearance is pending.
+
+
+### 2026-11-08 — Overlay interaction and recreated popup correction
+
+User accepted monitor transparency but rejected move-cursor feedback and popup appearance, and requested remote single/double clicks through the local monitor. Lazarus TPopupMenu.PopUp destroys/recreates its native handle after OnPopup, so styling the original QMenu was ineffective. A viewer-scoped Qt popup event filter now styles actual newly polished/shown menus and submenus; background alpha is 195/255. Existing monitor transparency is unchanged.
+
+Monitor hover is tracked with actual enter/leave/move events and selects SizeAll on the native Wayland QWindow, avoiding only updating cached LCL cursor properties. Linux left gestures remain pending until release: stationary gestures emit remote down/up at the original position with modifiers, including the second double-click pair; motion beyond Mouse.DragThreshold moves only the local monitor. Focus loss/control revocation cancels pending clicks. Other mouse buttons use the regular remote input path.
+
+Tests assert native window cursor shape, remote single/double-click pairs, cancellation, and absence of remote input during local dragging. A real Qt popup test opens/recreates menus twice, checks translucent style on the new handles, and closes its own nested popup loop through a Qt timer without injecting desktop input. GPU frame/monitor-alpha/fullscreen/reconnect tests pass. The synthetic main-form fixture now keeps the viewer independent: minimizing its artificial owner could occlude the viewer and suppress native frame callbacks; the test does not claim to verify actual application-owner minimization. Real application minimization had been separately accepted by the user. Visual and real click-through acceptance of this follow-up remains pending.
+
+
+### 2026-11-08 — Peer monitor click parity and Qt cursor override
+
+User confirmed Linux-assistant monitor/menu/click behavior except the visible move cursor. macOS-assistant click-through was absent. Extended the accepted stationary-click versus local-drag classification to the shared macOS POSIX viewer and Windows viewer. Click coordinates use the image's local origin on POSIX and the video panel on Windows, preserving each platform's existing normalization/authenticated input path. Focus loss, closing and control revocation cancel pending gestures. Added platform-specific click/double-click/drag regression cases for execution on macOS and Windows; these cannot be compiled or run on this Linux host.
+
+Linux now owns one Qt application cursor override while the physical pointer hovers the monitor, in addition to setting the native window cursor. Leaving, deactivating or destroying the viewer releases that override. The Linux regression checks both actual native cursor shape and presence/removal of the Qt override, plus existing click and drag behavior. Linux build and input regression pass; visible cursor acceptance remains pending. Monitor opacity and accepted menu styling are unchanged.
+
+A focused peer patch is available at artifacts/linux-x86_64/review/session-monitor-click-through-macos-windows.patch. It contains only the peer monitor gestures and their tests, rather than the unrelated Linux renderer changes, and applies cleanly to current main. Rebuilding macOS/Windows assistants is required; updating only Linux assisted cannot change their local monitor event handling.
+
+
+### 2026-11-08 — Explicit Linux monitor move glyph
+
+User rejected the theme SizeAll cursor even with a Qt override: the visible pointer stayed an arrow. Replaced the theme-dependent cursor with an explicit antialiased four-arrow pixmap, white fill/dark outline, transparent background, central hotspot and device-pixel-ratio-aware rendering. Both native QWindow and Qt override use this pixmap. Theme lookup is no longer needed for this cursor. This is another presentation attempt, not an established diagnosis of the rejected theme cursor. Linux input tests assert Qt BitmapCursor for both native and override paths and confirm override cleanup, clicks and dragging. Real visible-glyph acceptance remains pending. Peer click-through patch is unchanged.
+
+
+User acceptance (2026-11-08): the explicit Linux monitor move glyph is now visibly displayed correctly as a cross. Linux-assistant monitor transparency, recreated popup/submenu appearance and stationary click/double-click forwarding were confirmed earlier. The latest reply confirms the cross shape; it does not separately confirm pointer restoration on leave. macOS/Windows click-through changes remain prepared for peer rebuild and real verification.
+
+
+### 2026-11-08 — Version 0.7.0
+
+Updated the shared semantic version (numeric and string constants) and Linux runtime README to 0.7.0, rebuilt the production Linux application and reopened it with the normal profile. The ALPN includes the exact application version; communicating peers must also be rebuilt/updated to 0.7.0. Historical test records retain their original version numbers.
+
+Validation: all 32 Linux core suites pass; 9 GNOME helper tests, Notify keyboard/pointer fixtures, desktop/file/wallpaper adapters and native GPU viewer tests with popup recreation, monitor alpha, fullscreen and subsequent-session cleanup pass. The KScreen/Plasma fixture runner explicitly selects KDE rather than inheriting GNOME from the host. Existing Linux cursor/input tests passed earlier for the unchanged final input code. macOS/Windows gesture tests are prepared but require their platform toolchains. Vendored libproxy PAC source retains upstream whitespace and licensing unchanged.

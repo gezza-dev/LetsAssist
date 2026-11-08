@@ -23,3 +23,8 @@ mkdir -p "$runtime/icons"
 for image in src/gui/assets/app-icon/linux/*.png; do install -m644 "$image" "$runtime/icons/"; done
 
 python3 "$runtime/install-desktop.py" --launcher-only
+
+install -m644 scripts/linux/letsassist-pac.py "$out/letsassist-pac.py"
+install -m644 native/linux/pac/pacutils.js "$out/pacutils.js"
+
+install -m644 scripts/linux/letsassist-gnome.py "$out/letsassist-gnome.py"

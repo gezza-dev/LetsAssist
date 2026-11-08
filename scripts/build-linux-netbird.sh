@@ -15,5 +15,13 @@ PY
 out="$PWD/artifacts/linux-$(uname -m)/bin"
 mkdir -p "$out"
 cd native/netbird
-CGO_ENABLED=1 go build -mod=readonly -buildmode=c-shared -o "$out/libLetsAssistNetBird.so" .
+library=$(mktemp "$out/.libLetsAssistNetBird.XXXXXX.so")
+CGO_ENABLED=1 go build -mod=readonly -buildmode=c-shared -o "$library" .
+chmod 755 "$library"
+mv -f "$library" "$out/libLetsAssistNetBird.so"
+python3 - "$library" <<'PY_CLEAN'
+from pathlib import Path
+import sys
+Path(sys.argv[1]).with_suffix('.h').unlink(missing_ok=True)
+PY_CLEAN
 readelf -d "$out/libLetsAssistNetBird.so"

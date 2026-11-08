@@ -11,7 +11,8 @@ import subprocess
 import sys
 import tempfile
 out=Path(sys.argv[1])
-environment=dict(os.environ,QT_QPA_PLATFORM='offscreen')
+# These desktop-command fixtures model KScreen/Plasma, independent of the host.
+environment=dict(os.environ,QT_QPA_PLATFORM='offscreen',XDG_CURRENT_DESKTOP='KDE')
 for name in ('LinuxDisplayModesTests','LinuxLocalClipboardTests','LinuxProcessMetricsTests','LinuxFileTransferTests'):
     subprocess.run([str(out/'bin'/name)],env=environment,check=True,timeout=90)
 with tempfile.TemporaryDirectory(prefix='wallpaper-fixture-',dir=out) as state, tempfile.TemporaryDirectory(prefix='wallpaper-runtime-',dir=out) as runtime:

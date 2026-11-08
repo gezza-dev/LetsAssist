@@ -66,12 +66,15 @@ def main():
         shutil.copy2(ROOT/'scripts/configure-linux-banner-rule.py',binary)
         shutil.copytree(ROOT/'src/gui/assets/controls',binary/'controls',ignore=shutil.ignore_patterns('*.svg','README.md'))
         for source in (ROOT/'scripts/linux').iterdir():
-            if source.is_file():
+            if source.is_file() and source.name not in ('letsassist-pac.py','letsassist-gnome.py'):
                 shutil.copy2(source,bundle/source.name)
         for leaf in ('letsassist','check-runtime.py','install-desktop.py'):
             (bundle/leaf).chmod(0o755)
         shutil.copy2(ROOT/'src/gui/assets/app-icon/letsassist.svg',bundle/'letsassist.svg')
         shutil.copy2(ROOT/'src/gui/LetsAssist.ico',binary/'LetsAssist.ico')
+        shutil.copy2(ROOT/'scripts/linux/letsassist-pac.py',binary/'letsassist-pac.py')
+        shutil.copy2(ROOT/'scripts/linux/letsassist-gnome.py',binary/'letsassist-gnome.py')
+        shutil.copy2(ROOT/'native/linux/pac/pacutils.js',binary/'pacutils.js')
         shutil.copytree(ROOT/'src/gui/assets/app-icon/linux',bundle/'icons')
         shutil.copy2(ROOT/'LICENSE',bundle/'LICENSE')
         shutil.copy2(ROOT/'THIRD_PARTY_NOTICES.md',bundle/'THIRD_PARTY_NOTICES.md')
@@ -79,7 +82,7 @@ def main():
             '--report',str(bundle/'runtime-audit.json'))
         # These are copied license texts, not redistributed system libraries.
         for package in ('fp-units-rtl-3.2.2','fp-units-fcl-3.2.2','lcl-units-4.8','libqt5pas1',
-                        'golang-1.27-go','rustc','libstdc++6'):
+                        'golang-1.27-go','rustc','libstdc++6','libduktape207','libqt5gui5t64','libqt5widgets5t64'):
             source=Path('/usr/share/doc')/package/'copyright'
             if not source.is_file():
                 raise RuntimeError('Missing system/runtime notice: '+package)

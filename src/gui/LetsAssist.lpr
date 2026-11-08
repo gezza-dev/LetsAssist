@@ -4,6 +4,7 @@ program LetsAssist;
 
 uses
   {$ifdef unix}cthreads,{$endif}
+  {$ifdef linux}LinuxQtGlStartup,{$endif}
   Interfaces,
   Forms,
   {$if defined(darwin) or defined(linux)}

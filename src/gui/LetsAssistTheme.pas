@@ -81,7 +81,7 @@ implementation
 uses
   {$IFDEF WINDOWS}Windows, Registry, WindowsButtonStyle, WindowsComboStyle,
   WindowsTextHintStyle, WindowsFieldStyle,{$ENDIF} Types, SysUtils, ComCtrls,
-  ExtCtrls,{$IFDEF LINUX}LinuxControlStyle,{$ENDIF}
+  ExtCtrls,{$IFDEF LINUX}LinuxControlStyle,LinuxDesktopEnvironment,LinuxDesktopCommand,{$ENDIF}
   Forms;
 
 procedure TThemeComboBox.UpdateItemMetrics;
@@ -148,7 +148,7 @@ var LightTheme: Boolean = False;
 function ApplicationThemeIsLight: Boolean;
 begin Result := LightTheme; end;
 function SetApplicationTheme(Mode: Integer): Boolean;
-var Light: Boolean; {$IFDEF WINDOWS}R:TRegistry;{$ENDIF}
+var Light: Boolean; {$IFDEF LINUX}Scheme:string;{$ENDIF} {$IFDEF WINDOWS}R:TRegistry;{$ENDIF}
 begin
   Light := Mode = 0;
   if Mode = 2 then
@@ -164,6 +164,16 @@ begin
     finally R.Free; end;
     {$ELSE}
     Light:=ColorToRGB(clWindow)=$FFFFFF;
+    {$IFDEF LINUX}
+    if LinuxIsGnome then begin
+      try
+        Scheme:=Trim(RunDesktopCommand('/usr/bin/gsettings',
+          ['get','org.gnome.desktop.interface','color-scheme'],500));
+        if Scheme='''prefer-dark''' then Light:=False
+        else if (Scheme='''prefer-light''') or (Scheme='''default''') then Light:=True;
+      except { Preserve the Qt fallback if GNOME settings are unavailable. } end;
+    end;
+    {$ENDIF}
     {$ENDIF}
   end;
   Result := Light <> LightTheme; LightTheme := Light;
@@ -179,6 +189,9 @@ begin
     THEME_TEXT := $DCD8D4; THEME_MUTED := $A09A94; THEME_LINK := $E0A868;
     THEME_FIELD := $332D29; THEME_FIELD_BORDER := $514C4A; THEME_PROMINENT := $F0ECE8;
   end;
+  {$IFDEF LINUX}
+  if LinuxIsGnome then StyleLinuxWindowPalette(THEME_WINDOW,THEME_SURFACE,THEME_TEXT,THEME_FIELD_BORDER);
+  {$ENDIF}
 end;
 procedure ApplyTheme(AControl: TObject);
 var Container: TWinControl; I: Integer; Name: string; Chrome: Boolean;

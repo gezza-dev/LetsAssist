@@ -2,7 +2,17 @@ program MacSessionQualityMonitorTests;
 {$mode objfpc}{$H+}{$modeswitch objectivec1}
 uses cthreads, Classes, Interfaces, CocoaAll, Forms, Controls, ExtCtrls, StdCtrls, Menus,
   SysUtils, Types, Graphics, MacVideoForm, GuiSessionQualityMonitor,
-  LetsAssistVideoDecoderIntf, LetsAssistSettingsStore, LetsAssistDisplayModes, Math;
+  LetsAssistVideoDecoderIntf, LetsAssistRemoteInputIntf, LetsAssistSettingsStore, LetsAssistDisplayModes, Math;
+type TMonitorInputProbe=class
+ Down,Up:Integer;
+ procedure Input(const Event:TRemoteInputEvent);
+end;
+procedure TMonitorInputProbe.Input(const Event:TRemoteInputEvent);
+begin
+ if Event.Kind<>riekPointerButton then Exit;
+ if Event.Action=riaPress then Inc(Down);
+ if Event.Action=riaRelease then Inc(Up);
+end;
 const WindowWidths:array[0..2] of Integer=(720,1100,1600);
 var ExpectedLayout:TDesktopLayout;
 procedure Check(Value:Boolean;const Message:string);
@@ -70,7 +80,7 @@ begin
   WriteLn('PASS shared monitor preference persistence in isolated settings.json');
 end;
 procedure TestViewer;
-var Viewer:TMacRemoteVideoForm;Frame:TDecodedVideoFrame;I,Scale,OldScale:Integer;
+var Probe:TMonitorInputProbe;Viewer:TMacRemoteVideoForm;Frame:TDecodedVideoFrame;I,Scale,OldScale:Integer;
   Normal,R:TRect;V:string;Shot:TBitmap;PNG:TPortableNetworkGraphic;Mode,Width,ExpectedY:Integer;
   procedure CheckDefaultGap;
   begin
@@ -83,7 +93,8 @@ var Viewer:TMacRemoteVideoForm;Frame:TDecodedVideoFrame;I,Scale,OldScale:Integer
     CheckBounds(Viewer);
   end;
 begin
-  Viewer:=TMacRemoteVideoForm.Create(nil);
+  Probe:=TMonitorInputProbe.Create;Viewer:=TMacRemoteVideoForm.Create(nil);
+  Viewer.Input.OnInput:=@Probe.Input;
   Frame:=Default(TDecodedVideoFrame);
   try
     Viewer.QualityMonitorItem.Checked:=True;
@@ -134,10 +145,18 @@ begin
     end;
     WriteLn('PASS constant menu-relative gap at three window sizes/fullscreen and two remote logical/Retina layouts');
     Viewer.SetControlState(True);
+    Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorNames,mbLeft,[],5,5);
+    Check(Probe.Down=0,'Monitor sent press before click/drag classification');
+    Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorNames,mbLeft,[],5,5);
+    Check((Probe.Down=1) and (Probe.Up=1),'Single click under monitor was lost');
+    Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorNames,mbLeft,[ssDouble],5,5);
+    Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorNames,mbLeft,[],5,5);
+    Check((Probe.Down=2) and (Probe.Up=2),'Double-click second pair under monitor was lost');
     Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorNames,mbLeft,[ssLeft],5,5);
     Check(not Viewer.Input.Captured,'Dragging monitor must release remote input');
     Viewer.QualityMonitorMouseMove(Viewer.QualityMonitorPanel,[ssLeft],-2000,8000);
     CheckBounds(Viewer);
+    Check(Probe.Down=2,'Dragging monitor leaked a remote click');
     Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorPanel,mbLeft,[],0,0);
     Check(GetCaptureControl<>Viewer.QualityMonitorPanel,'Drag capture released');
     Normal:=Viewer.BoundsRect;
@@ -186,7 +205,7 @@ begin
     Check(not Viewer.QualityMonitorPanel.Visible,'Closing before deferred reveal must keep monitor hidden');
     WriteLn('PASS deferred initial reveal, resize before reveal, reused session, disabled preference and close before reveal');
     WriteLn('PASS original viewer monitor values, reset, drag/input release, portrait, 96/192/288 DPI, fullscreen and menu');
-  finally ClearDecodedVideoFrame(Frame);Viewer.Free;end;
+  finally ClearDecodedVideoFrame(Frame);Viewer.Free;Probe.Free;end;
 end;
 begin
   Application.Initialize;NSApp.setActivationPolicy(NSApplicationActivationPolicyRegular);

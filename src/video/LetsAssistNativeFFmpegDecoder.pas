@@ -107,7 +107,7 @@ end;
 destructor TNativePixelBufferSurface.Destroy;
 begin FRelease(FSurface);FLease:=nil;inherited Destroy;end;
 function TNativePixelBufferSurface.BackendName:string;
-begin Result:='macOS VideoToolbox CVPixelBuffer';end;
+begin {$IFDEF LINUX}Result:='Linux VAAPI surface';{$ELSE}Result:='macOS VideoToolbox CVPixelBuffer';{$ENDIF}end;
 function TNativePixelBufferSurface.PixelBuffer:Pointer;
 begin Result:=FBuffer(FSurface);end;
 procedure TNativePixelBufferSurface.Materialize(out Pixels:TBytes;out Stride:Cardinal);

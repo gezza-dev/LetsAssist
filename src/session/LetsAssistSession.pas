@@ -856,6 +856,7 @@ end;
 procedure TSessionController.Disconnect(const AReason: UTF8String);
 begin
   if FState in [ssIdle, ssListening, ssDisconnecting] then Exit;
+  if Assigned(FLogger) then FLogger.Log(llInfo,'Local session disconnect reason: '+string(AReason));
   if FState in [ssNegotiating, ssAuthenticating, ssAwaitingConsent,
     ssReady] then
   begin

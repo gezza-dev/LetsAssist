@@ -389,15 +389,15 @@ int la_wayland_update_geometry(void *handle,int32_t left,int32_t top,uint32_t wi
     s->logical_left=left;s->logical_top=top;s->logical_width=width;s->logical_height=height;
     s->geometry_stale=0;
     s->expected_width=pixels_w;s->expected_height=pixels_h;s->unread=0;
-    s->input.banner_valid=0;s->input.pointer_known=0;
+    s->input.banner_valid=0;s->input.pointer_known=0;s->input.pointer_prediction=0;
     pthread_mutex_unlock(&s->lock);return 0;
 }
 static void *open_desktop(const char *parent,uint32_t fps,uint32_t flags,int targeted,int32_t left,int32_t top,uint32_t width,uint32_t height){
-    if(flags&~3u)return NULL;
+    if(flags&~7u)return NULL;
     if(targeted && (!width || !height || width>32768 || height>32768))return NULL;
     if(!fps || fps>60)return NULL;
     WaylandSession *s=calloc(1,sizeof(*s));if(!s)return NULL;
-    s->clipboard_requested=(flags&1)!=0;s->cursor_requested=(flags&2)!=0;
+    s->clipboard_requested=(flags&1)!=0;s->cursor_requested=(flags&2)!=0;s->input.notify_relative=(flags&4)!=0;
     s->targeted=targeted;s->target_left=left;s->target_top=top;s->target_width=width;s->target_height=height;
     pthread_mutex_init(&s->lock,NULL);s->parent=g_strdup(parent?parent:"");s->fps=fps;s->cancel=g_cancellable_new();
     pthread_cond_init(&s->input.condition,NULL);

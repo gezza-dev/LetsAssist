@@ -1,11 +1,12 @@
 unit LinuxRemoteCursorPresentation;
 {$mode objfpc}{$H+}{$packrecords c}
 interface
-uses Classes,Controls,Graphics,Types,LetsAssistCursorProtocol;
+uses Classes,SysUtils,Controls,Graphics,Types,Dynlibs,LetsAssistCursorProtocol;
 type
   TLinuxCursorControl=class(TCustomControl)
-  private FBitmap:TBitmap;
-  protected procedure Paint;override;
+  private FImage:Pointer;FPixels:TBytes;FImageWidth,FImageHeight:Integer;
+    procedure UpdateMask;
+  protected procedure Paint;override;procedure Resize;override;
   public
     constructor Create(AOwner:TComponent);override;
     destructor Destroy;override;
@@ -13,7 +14,9 @@ type
   end;
   TLinuxRemoteCursorOverlay=class
   private
-    FView:TLinuxCursorControl;FImageValid:Boolean;
+    FView:TLinuxCursorControl;FImageValid,FGpuVisible:Boolean;
+    FLibrary:TLibHandle;
+    FGpuCursor:function(Host:Pointer;Pixels:PByte;W,H,X,Y,DW,DH:LongInt):LongInt;cdecl;
     FImageID:QWord;FShape:TRemoteCursorShape;FWidth,FHeight:Word;
   public
     destructor Destroy;override;
@@ -22,7 +25,7 @@ type
     function Visible:Boolean;
   end;
 implementation
-uses Math,SysUtils,Dynlibs,GraphType,IntfGraphics,qt5,qtwidgets;
+uses Math,qt5,qtwidgets,qtobjects;
 type
   PXcursorImage=^TXcursorImage;
   TXcursorImage=record
@@ -33,29 +36,72 @@ type
   TDestroyCursor=procedure(Image:PXcursorImage);cdecl;
 constructor TLinuxCursorControl.Create(AOwner:TComponent);
 begin
-  inherited Create(AOwner);FBitmap:=TBitmap.Create;
+  inherited Create(AOwner);
   ControlStyle:=ControlStyle-[csOpaque];TabStop:=False;
 end;
 destructor TLinuxCursorControl.Destroy;
-begin FBitmap.Free;inherited Destroy;end;
+begin if FImage<>nil then QImage_Destroy(QImageH(FImage));FPixels:=nil;inherited Destroy;end;
+procedure TLinuxCursorControl.Resize;
+begin inherited Resize;UpdateMask;end;
+procedure TLinuxCursorControl.UpdateMask;
+var Region:QRegionH;Y,X,Start:Integer;R:TRect;
+begin
+ if not HandleAllocated or (FImageWidth<1) or (FImageHeight<1) or (ClientWidth<1) or (ClientHeight<1) then Exit;
+ Region:=QRegion_Create();
+ try
+  for Y:=0 to FImageHeight-1 do begin
+   X:=0;
+   while X<FImageWidth do begin
+    while (X<FImageWidth) and (FPixels[(Y*FImageWidth+X)*4+3]=0) do Inc(X);
+    Start:=X;
+    while (X<FImageWidth) and (FPixels[(Y*FImageWidth+X)*4+3]<>0) do Inc(X);
+    if X>Start then begin
+     R:=Rect(Floor(Start*ClientWidth/FImageWidth),Floor(Y*ClientHeight/FImageHeight),
+       Ceil(X*ClientWidth/FImageWidth),Ceil((Y+1)*ClientHeight/FImageHeight));
+     QRegion_united(Region,Region,PRect(@R));
+    end;
+   end;
+  end;
+  QWidget_setMask(TQtWidget(Handle).Widget,Region);
+ finally QRegion_Destroy(Region);end;
+end;
 procedure TLinuxCursorControl.Paint;
-begin Canvas.StretchDraw(ClientRect,FBitmap);end;
+var Painter:QPainterH;R:TRect;
+begin
+ if FImage=nil then Exit;
+ Painter:=TQtDeviceContext(Canvas.Handle).Widget;R:=ClientRect;
+ QPainter_save(Painter);
+ try
+  QPainter_setCompositionMode(Painter,QPainterCompositionMode_SourceOver);
+  QPainter_setRenderHint(Painter,QPainterSmoothPixmapTransform,True);
+  QPainter_drawImage(Painter,PRect(@R),QImageH(FImage));
+ finally QPainter_restore(Painter);end;
+end;
 procedure TLinuxCursorControl.SetPixels(Pixels:PByte;W,H:Integer);
-var Raw:TRawImage;Image:TLazIntfImage;
 begin
   if (Pixels=nil) or (W<1) or (H<1) or (W>512) or (H>512) then
     raise Exception.Create('Invalid Linux cursor bitmap');
-  Raw.Init;Raw.Description.Init_BPP32_B8G8R8A8_BIO_TTB(W,H);Raw.Data:=Pixels;Raw.DataSize:=W*H*4;
-  Image:=TLazIntfImage.Create(Raw,False);
-  try FBitmap.LoadFromIntfImage(Image);finally Image.Free;end;
+  if FImage<>nil then begin QImage_Destroy(QImageH(FImage));FImage:=nil;end;
+  SetLength(FPixels,W*H*4);Move(Pixels^,FPixels[0],Length(FPixels));
+  { Wire pixels are straight-alpha BGRA. Keep the alpha plane all the way
+    through Qt instead of the opaque LCL bitmap StretchDraw path. }
+  FImage:=QImage_Create(@FPixels[0],W,H,W*4,QImageFormat_ARGB32);
+  FImageWidth:=W;FImageHeight:=H;HandleNeeded;UpdateMask;
   Invalidate;
 end;
 destructor TLinuxRemoteCursorOverlay.Destroy;
-begin FView.Free;inherited Destroy;end;
+begin Hide;FView.Free;if FLibrary<>NilHandle then UnloadLibrary(FLibrary);inherited Destroy;end;
 procedure TLinuxRemoteCursorOverlay.Hide;
-begin if FView<>nil then FView.Hide;end;
+begin
+ FGpuVisible:=False;
+ if FView<>nil then begin
+  if Assigned(FGpuCursor) and Assigned(FView.Parent) then
+   FGpuCursor(TQtWidget(FView.Parent.Handle).Widget,nil,0,0,0,0,0,0);
+  FView.Hide;
+ end;
+end;
 function TLinuxRemoteCursorOverlay.Visible:Boolean;
-begin Result:=(FView<>nil) and FView.Visible;end;
+begin Result:=FGpuVisible or ((FView<>nil) and FView.Visible);end;
 procedure TLinuxRemoteCursorOverlay.Show(Host:TWinControl;const Dest:TRect;VideoWidth:Integer;const State:TRemoteCursorState);
 const Names:array[TRemoteCursorShape]of PChar=('left_ptr','xterm','watch','crosshair','center_ptr',
   'top_left_corner','top_right_corner','sb_h_double_arrow','sb_v_double_arrow','fleur','not-allowed','hand2','left_ptr_watch');
@@ -67,6 +113,8 @@ begin
     FView:=TLinuxCursorControl.Create(nil);FView.Visible:=False;
   end;
   FView.Parent:=Host;FView.HandleNeeded;
+  QWidget_setAutoFillBackground(TQtWidget(FView.Handle).Widget,False);
+  QWidget_setAttribute(TQtWidget(FView.Handle).Widget,QtWA_OpaquePaintEvent,False);
   QWidget_setAttribute(TQtWidget(FView.Handle).Widget,QtWA_TransparentForMouseEvents,True);
   QWidget_setAttribute(TQtWidget(FView.Handle).Widget,QtWA_TranslucentBackground,True);
   if not FImageValid or (FImageID<>State.ImageID) or (FShape<>State.Shape) or
@@ -103,6 +151,13 @@ begin
   Scale:=Dest.Width/VideoWidth;W:=Max(1,Round(State.Width*Scale));H:=Max(1,Round(State.Height*Scale));
   X:=Dest.Left+Round(State.NormalizedX*(Dest.Width-1)/65535)-Round(State.HotspotX*Scale);
   Y:=Dest.Top+Round(State.NormalizedY*(Dest.Height-1)/65535)-Round(State.HotspotY*Scale);
-  FView.SetBounds(X,Y,W,H);FView.BringToFront;FView.Show;
+  if FLibrary=NilHandle then begin
+    FLibrary:=LoadLibrary(ExtractFilePath(ParamStr(0))+'libletsassist_video.so');
+    if FLibrary<>NilHandle then Pointer(FGpuCursor):=GetProcedureAddress(FLibrary,'la_linux_present_cursor');
+  end;
+  if Assigned(FGpuCursor) and
+     (FGpuCursor(TQtWidget(Host.Handle).Widget,@FView.FPixels[0],FView.FImageWidth,FView.FImageHeight,X,Y,W,H)=1) then
+    begin FGpuVisible:=True;FView.Hide;end
+  else begin FGpuVisible:=False; FView.SetBounds(X,Y,W,H);FView.BringToFront;FView.Show;end;
 end;
 end.

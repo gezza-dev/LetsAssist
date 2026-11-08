@@ -19,6 +19,7 @@ type
     FInputCapabilities:function(Handle:Pointer):Cardinal;cdecl;
     FControl:function(Handle:Pointer;Enabled:LongInt):LongInt;cdecl;
     FControlEnabled:function(Handle:Pointer):LongInt;cdecl;
+    FMainWindowControl:function(Handle:Pointer):LongInt;cdecl;
     FBannerRect:function(Handle:Pointer;Left,Top:LongInt;Width,Height:Cardinal):LongInt;cdecl;
     FGeometry:function(Handle:Pointer;out Left,Top:LongInt;out Width,Height:Cardinal):LongInt;cdecl;
     FUpdateGeometry:function(Handle:Pointer;Left,Top:LongInt;Width,Height,PixelWidth,PixelHeight:Cardinal):LongInt;cdecl;
@@ -41,6 +42,7 @@ type
     function InputCapabilities:Cardinal;
     { Configure the actual banner bounds in stream logical coordinates while
       remote input is disabled. Input fails closed until bounds are supplied. }
+    procedure UseMainWindowControl;
     procedure SetBannerProtection(Left,Top:LongInt;Width,Height:Cardinal);
     procedure GetLogicalGeometry(out Left,Top:LongInt;out Width,Height:Cardinal);
     procedure UpdateDisplayGeometry(const Logical,Physical:TCaptureRegion);
@@ -77,7 +79,7 @@ type
     function SetFrameNotification(Callback:TCaptureFrameReady;Context:Pointer):Boolean;
   end;
 implementation
-uses LetsAssistCaptureActivity,LetsAssistProtocol;
+uses LetsAssistCaptureActivity,LetsAssistProtocol,LinuxDesktopEnvironment;
 function TLinuxDesktopAccess.Symbol(const Name:string):Pointer;
 begin
   Result:=GetProcedureAddress(FLibrary,Name);
@@ -97,6 +99,7 @@ begin
   Pointer(FInputCapabilities):=Symbol('la_wayland_input_capabilities');
   Pointer(FControl):=Symbol('la_wayland_control');Pointer(FControlEnabled):=Symbol('la_wayland_control_enabled');
   Pointer(FBannerRect):=Symbol('la_wayland_banner_rect');
+  Pointer(FMainWindowControl):=Symbol('la_wayland_main_window_control');
   Pointer(FGeometry):=Symbol('la_wayland_geometry');
   Pointer(FUpdateGeometry):=Symbol('la_wayland_update_geometry');
   Pointer(FClipboardSequence):=Symbol('la_wayland_clipboard_sequence');
@@ -108,11 +111,13 @@ end;
 destructor TLinuxDesktopAccess.Destroy;
 begin EndSession;if FLibrary<>NilHandle then UnloadLibrary(FLibrary);inherited Destroy;end;
 procedure TLinuxDesktopAccess.BeginSession(const ParentWindow:string;FPS:Cardinal;RequestClipboard,SeparateCursor:Boolean);
+var Features:Cardinal;
 begin
+  Features:=Ord(RequestClipboard) or (Ord(SeparateCursor) shl 1) or (Ord(LinuxIsGnome) shl 2);
   if FHandle<>nil then raise Exception.Create('A Linux desktop session is already open');
   if FTargetConfigured then FHandle:=FOpenMonitor(PChar(ParentWindow),FPS,
-    Ord(RequestClipboard) or (Ord(SeparateCursor) shl 1),FTarget.Left,FTarget.Top,FTarget.Width,FTarget.Height)
-  else FHandle:=FOpen(PChar(ParentWindow),FPS,Ord(RequestClipboard) or (Ord(SeparateCursor) shl 1));
+    Features,FTarget.Left,FTarget.Top,FTarget.Width,FTarget.Height)
+  else FHandle:=FOpen(PChar(ParentWindow),FPS,Features);
   if FHandle=nil then raise Exception.Create('Cannot request Linux desktop authorization');
 end;
 procedure TLinuxDesktopAccess.SetTargetMonitor(const Region:TCaptureRegion);
@@ -175,6 +180,11 @@ function TLinuxDesktopAccess.InputCapabilities:Cardinal;
 begin Result:=0;if FHandle<>nil then Result:=FInputCapabilities(FHandle);end;
 function TLinuxDesktopAccess.InputEnabled:Boolean;
 begin Result:=(FHandle<>nil) and (FControlEnabled(FHandle)<>0);end;
+procedure TLinuxDesktopAccess.UseMainWindowControl;
+begin
+  if (FHandle=nil) or (FMainWindowControl(FHandle)<>0) then
+    raise Exception.Create('Cannot enable main-window session control');
+end;
 procedure TLinuxDesktopAccess.SetBannerProtection(Left,Top:LongInt;Width,Height:Cardinal);
 begin
   if FHandle=nil then raise Exception.Create('Linux remote desktop is not authorized');
@@ -199,11 +209,16 @@ begin
   end;
 end;
 procedure TLinuxDesktopAccess.SetInputEnabled(Value:Boolean);
+var Status:LongInt;Detail:string;
 begin
   if (FHandle=nil) and not Value then Exit;
   if FHandle=nil then raise Exception.Create('Linux remote desktop is not authorized');
   if Value and (InputCapabilities<>31) then raise Exception.Create('Linux desktop does not offer all required input capabilities');
-  if FControl(FHandle,Ord(Value))<>0 then raise Exception.Create('Linux remote input control is unavailable');
+  Status:=FControl(FHandle,Ord(Value));
+  if Status<>0 then begin
+    State(Detail);
+    raise Exception.CreateFmt('Linux remote input control is unavailable (%d): %s',[Status,Detail]);
+  end;
 end;
 function TLinuxDesktopAccess.InjectInput(const Event:TRemoteInputEvent):Boolean;
 var Status:LongInt;

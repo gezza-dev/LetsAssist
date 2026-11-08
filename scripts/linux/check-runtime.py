@@ -29,13 +29,20 @@ def main():
     for leaf in ('chevron-down-on-light.png','chevron-down-on-dark.png'):
         if not (binary/'controls'/leaf).is_file():
             raise RuntimeError('Missing control icon: '+leaf)
+    for leaf in ('letsassist-pac.py','pacutils.js','letsassist-gnome.py'):
+        if not (binary/leaf).is_file():
+            raise RuntimeError('Missing desktop helper: '+leaf)
+    ctypes.CDLL('libduktape.so.207')
     ctypes.CDLL('libQt5Pas.so.1')
     ctypes.CDLL('libXcursor.so.1')  # Loaded dynamically by the cursor-theme fallback.
     if not Path('/usr/lib/x86_64-linux-gnu/qt5/plugins/platforms/libqwayland-generic.so').exists():
         raise RuntimeError('Install the Qt5 Wayland platform plugin (qtwayland5)')
     print('LetsAssist Linux runtime: ELF dependencies and Wayland session available')
-    if 'KDE' not in os.environ.get('XDG_CURRENT_DESKTOP',''):
-        print('The receiver banner and desktop controls are validated only on KDE Plasma 6.7.5')
+    desktop = os.environ.get('XDG_CURRENT_DESKTOP','').upper().split(':')
+    if 'GNOME' in desktop:
+        print('GNOME adapters are implemented; real GNOME desktop validation is pending')
+    elif 'KDE' not in desktop:
+        print('Receiver desktop integration requires KDE or GNOME')
 
 if __name__ == '__main__':
     try:

@@ -11,4 +11,5 @@ fpc "${flags[@]}" src/gui/LetsAssist.lpr >"$out/logs/linux-app-build.log" 2>&1
 fpc "${flags[@]}" -dLETSASSIST_TEST_ACCESS tests/LinuxMainFormTests.lpr >"$out/logs/linux-main-form-test-build.log" 2>&1
 fpc "${flags[@]}" -dLETSASSIST_TEST_ACCESS tests/LinuxGuiSessionProbe.lpr >"$out/logs/linux-gui-session-build.log" 2>&1
 fpc "${flags[@]}" -dLETSASSIST_TEST_ACCESS tests/LinuxPointerFeedbackProbe.lpr >"$out/logs/linux-pointer-feedback-build.log" 2>&1
+fpc "${flags[@]}" tests/LinuxGpuVideoFormTests.lpr >"$out/logs/linux-gpu-form-test-build.log" 2>&1
 bash scripts/prepare-linux-runtime.sh

@@ -43,7 +43,7 @@ func ResolveSystemProxy(target string) (string, error) {
 }
 func resolvePAC(ctx context.Context, source, target string) (string, error) {
 	if source != "wpad" {
-		return "", fmt.Errorf("custom PAC files are not supported by the Linux desktop proxy portal")
+		return resolveCustomLinuxPAC(ctx, source, target)
 	}
 	return resolveLinuxSystem(ctx, target)
 }

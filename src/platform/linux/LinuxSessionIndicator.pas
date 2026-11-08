@@ -1,7 +1,7 @@
 unit LinuxSessionIndicator;
 {$mode objfpc}{$H+}
 interface
-uses Classes,SysUtils,Forms,StdCtrls,LetsAssistSessionIndicator,LinuxScreenCapture;
+uses Classes,SysUtils,Forms,StdCtrls,ExtCtrls,Controls,LetsAssistSessionIndicator,LinuxScreenCapture;
 type
   { Ordinary Qt/Wayland toplevel: KWin's narrowly scoped rule excludes this
     exact title/app ID. Layer-shell surfaces cannot use that rule. }
@@ -12,18 +12,19 @@ type
     FLabel:TLabel;
     FRuleScript:string;
     FClickable:Boolean;
+    FMainPanel:TPanel;FMainButton:TButton;FMainWindowMode:Boolean;
     procedure Clicked(Sender:TObject);
     procedure Closing(Sender:TObject;var CanClose:Boolean);
   public
-    constructor Create(Access:TLinuxDesktopAccess;const RuleScript:string);
+    constructor Create(Access:TLinuxDesktopAccess;const RuleScript:string;Host:TWinControl=nil);
     destructor Destroy;override;
     procedure Show(ControlActive:Boolean);override;
     procedure Hide;override;
     property Window:TForm read FForm;
   end;
 implementation
-uses Process,Graphics,Controls,Types,qt5,LetsAssistStrings;
-constructor TLinuxSessionIndicator.Create(Access:TLinuxDesktopAccess;const RuleScript:string);
+uses Process,Graphics,Types,qt5,LetsAssistStrings,LinuxDesktopEnvironment,LinuxControlStyle;
+constructor TLinuxSessionIndicator.Create(Access:TLinuxDesktopAccess;const RuleScript:string;Host:TWinControl);
 var AppName:WideString;Value:QVariantH;
 begin
   inherited Create;
@@ -36,6 +37,15 @@ begin
     if not QObject_setProperty(QCoreApplication_instance(),'desktopFileName',Value) then
       raise Exception.Create('Cannot set the Wayland application ID for the banner rule');
   finally QVariant_Destroy(Value);end;
+  FMainWindowMode:=LinuxIsGnome;
+  if FMainWindowMode then begin
+    if Host=nil then raise Exception.Create('GNOME main-window control requires a host');
+    FMainPanel:=TPanel.Create(Host);FMainPanel.Name:='LinuxReceiverControl';
+    FMainPanel.Parent:=Host;FMainPanel.Align:=alBottom;FMainPanel.Height:=44;FMainPanel.BevelOuter:=bvNone;FMainPanel.Visible:=False;
+    FMainButton:=TButton.Create(FMainPanel);FMainButton.Parent:=FMainPanel;FMainButton.Align:=alClient;
+    FMainButton.Caption:='Suspend remote control';FMainButton.OnClick:=@Clicked;
+    StyleLinuxButton(FMainButton);Exit;
+  end;
   FForm:=TForm.CreateNew(nil);
   FForm.Caption:='LetsAssist Session Indicator';
   FForm.BorderStyle:=bsNone;FForm.FormStyle:=fsStayOnTop;
@@ -48,7 +58,7 @@ begin
 end;
 destructor TLinuxSessionIndicator.Destroy;
 begin
-  try Hide;finally FForm.Free;inherited Destroy;end;
+  try Hide;finally FMainPanel.Free;FForm.Free;inherited Destroy;end;
 end;
 procedure TLinuxSessionIndicator.Closing(Sender:TObject;var CanClose:Boolean);
 begin
@@ -61,6 +71,15 @@ begin if FClickable then RequestControlToggle;end;
 procedure TLinuxSessionIndicator.Show(ControlActive:Boolean);
 var L,T,X,Y,W,H:LongInt;SW,SH:Cardinal;P:TProcess;S:string;
 begin
+  if FMainWindowMode then begin
+    FAccess.UseMainWindowControl;
+    FMainPanel.Visible:=True;FClickable:=ControlActive or ControlSuspended;
+    FMainButton.Enabled:=FClickable;
+    if ControlSuspended then FMainButton.Caption:='Resume remote control'
+    else if ControlActive then FMainButton.Caption:='Suspend remote control'
+    else FMainButton.Caption:='View-only session';
+    FAccess.SetInputEnabled(ControlActive);Exit;
+  end;
   { Text-state changes keep the same bounds, so a local suspension/reactivation
     never moves the protected area while input is enabled. }
   if not FForm.Visible then begin
@@ -94,6 +113,7 @@ end;
 procedure TLinuxSessionIndicator.Hide;
 begin
   if FAccess<>nil then FAccess.SetInputEnabled(False);
-  FClickable:=False;if FForm<>nil then FForm.Hide;
+  FClickable:=False;if FMainPanel<>nil then FMainPanel.Visible:=False;
+  if FForm<>nil then FForm.Hide;
 end;
 end.

@@ -10,8 +10,8 @@ packages=(git ca-certificates curl tar xz-utils unzip zip python3 python3-venv
   build-essential clang cmake ninja-build pkg-config autoconf automake libtool perl nasm
   gdb binutils patchelf desktop-file-utils fp-compiler fpc-source fp-units-base
   fp-units-fcl fp-units-net fp-units-misc lazarus-ide-qt5 lazarus-src lcl-qt5
-  lcl-units lcl-utils libqt5pas-dev qtwayland5 cargo rustc golang-go libssl-dev
-  libglib2.0-dev libpipewire-0.3-dev libei-dev libsecret-1-dev libdrm-dev libva-dev)
+  lcl-units lcl-utils libqt5pas-dev qtbase5-dev qtwayland5 cargo rustc golang-go libssl-dev
+  libglib2.0-dev libpipewire-0.3-dev libei-dev libsecret-1-dev libdrm-dev libva-dev libegl-dev libgles-dev python3-gi libduktape207 gsettings-desktop-schemas)
 missing=()
 for package in "${packages[@]}"; do
   status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)

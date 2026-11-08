@@ -104,6 +104,9 @@ type
     FReplicatedPointerPosition:TPoint;
     FLocalPointerX,FLocalPointerY:Word;
     FLocalCursorTick:QWord;
+    FMonitorPress,FMonitorMoved:Boolean;
+    FMonitorDownPoint:TPoint;
+    FMonitorDownShift:TShiftState;
     FClosingSession: Boolean;
     FRemoteCursorAvailable: Boolean;
     FRemoteCursorOverlay: TObject;
@@ -389,11 +392,16 @@ begin if Assigned(FQualityMonitor) then FQualityMonitor.SetRemoteDesktopLayout(V
 procedure TRemoteSessionForm.PositionQualityMonitor;
 begin if Assigned(FQualityMonitor) then FQualityMonitor.Layout(FVideoWidth,FVideoHeight,FOverlayVisible,FClosingSession);end;
 procedure TRemoteSessionForm.EndQualityDrag;
-begin if Assigned(FQualityMonitor) then FQualityMonitor.EndQualityDrag;end;
+begin FMonitorPress:=False;if Assigned(FQualityMonitor) then FQualityMonitor.EndQualityDrag;end;
 procedure TRemoteSessionForm.QualityMonitorClicked(Sender:TObject);
 begin FQualityMonitor.QualityMonitorClicked(Sender);end;
 procedure TRemoteSessionForm.QualityMonitorMouseDown(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
+var P:TPoint;
 begin
+  if ReplicatedPointerAtCurrentPosition then Exit;
+  P:=TControl(Sender).ClientToParent(Point(X,Y),PanelVideo);
+  if Button<>mbLeft then begin ImageRemoteVideoMouseDown(PanelVideo,Button,Shift,P.X,P.Y);Exit;end;
+  FMonitorPress:=True;FMonitorMoved:=False;FMonitorDownPoint:=P;FMonitorDownShift:=Shift;
   FReplicatedPointer:=False;FQualityMonitor.SetPointerPassthrough(False);
   FQualityMonitor.QualityMonitorMouseDown(Sender,Button,Shift,X,Y);
 end;
@@ -402,7 +410,12 @@ var P:TPoint;
 begin
   if ReplicatedPointerAtCurrentPosition then begin SetPreviewCursor(False);Exit;end;
   FReplicatedPointer:=False;FQualityMonitor.SetPointerPassthrough(False);
-  FQualityMonitor.QualityMonitorMouseMove(Sender,Shift,X,Y);
+  if FMonitorPress then begin
+    P:=TControl(Sender).ClientToParent(Point(X,Y),PanelVideo);
+    if (Abs(P.X-FMonitorDownPoint.X)>Mouse.DragThreshold) or
+       (Abs(P.Y-FMonitorDownPoint.Y)>Mouse.DragThreshold) then FMonitorMoved:=True;
+    if FMonitorMoved then FQualityMonitor.QualityMonitorMouseMove(Sender,Shift,X,Y);
+  end else FQualityMonitor.QualityMonitorMouseMove(Sender,Shift,X,Y);
   if FControlActive and not FClosingSession and not FQualityMonitor.Dragging then begin
     P:=PanelVideo.ScreenToClient(TControl(Sender).ClientToScreen(Types.Point(X,Y)));
     ImageRemoteVideoMouseMove(PanelVideo,Shift,P.X,P.Y);
@@ -410,7 +423,20 @@ begin
   SetPreviewCursor(False);
 end;
 procedure TRemoteSessionForm.QualityMonitorMouseUp(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
-begin FQualityMonitor.QualityMonitorMouseUp(Sender,Button,Shift,X,Y);end;
+var ForwardClick:Boolean;P:TPoint;
+begin
+  P:=TControl(Sender).ClientToParent(Point(X,Y),PanelVideo);
+  if Button<>mbLeft then begin ImageRemoteVideoMouseUp(PanelVideo,Button,Shift,P.X,P.Y);Exit;end;
+  ForwardClick:=FMonitorPress and not FMonitorMoved and
+    (Abs(P.X-FMonitorDownPoint.X)<=Mouse.DragThreshold) and
+    (Abs(P.Y-FMonitorDownPoint.Y)<=Mouse.DragThreshold);
+  FMonitorPress:=False;
+  FQualityMonitor.QualityMonitorMouseUp(Sender,Button,Shift,X,Y);
+  if ForwardClick and FControlActive and not FClosingSession and not ReplicatedPointerAtCurrentPosition then begin
+    ImageRemoteVideoMouseDown(PanelVideo,Button,FMonitorDownShift,FMonitorDownPoint.X,FMonitorDownPoint.Y);
+    ImageRemoteVideoMouseUp(PanelVideo,Button,Shift,FMonitorDownPoint.X,FMonitorDownPoint.Y);
+  end;
+end;
 function TRemoteSessionForm.QualityMonitorSampleDue(ANow:QWord):Boolean;
 begin Result:=Assigned(FQualityMonitor) and FQualityMonitor.QualityMonitorSampleDue(ANow);end;
 procedure TRemoteSessionForm.UpdateQualityMonitor(ANow,ABytes,AFrames:QWord;const ACodec,ANetBird,ARendezvous,AProxy:string;const ADecoder:string);
@@ -1192,6 +1218,7 @@ begin
   FControlActive := AActive;
   if not AActive then
   begin
+    FMonitorPress:=False;
     FLocalCursorPresentationActive := False;
     SetPreviewCursor(False);
   end;

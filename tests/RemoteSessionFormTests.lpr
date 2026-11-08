@@ -36,7 +36,9 @@ type
       function SetLocalPointerPosition(const P:TPoint):Boolean;override;
   end;
   TPointerProbe=class
-    Moves,Hovers:Integer;
+    Moves,Hovers,Downs,Ups:Integer;
+    procedure Down(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
+    procedure Up(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
     procedure Move(Sender:TObject;Shift:TShiftState;X,Y:Integer);
     procedure Enter(Sender:TObject);
   end;
@@ -47,6 +49,10 @@ begin
   if NativePointer then Result:=inherited SetLocalPointerPosition(P) else begin PointerPosition:=P;Result:=True;end;
   if Result then Inc(Warps);
 end;
+procedure TPointerProbe.Down(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
+begin Inc(Downs);end;
+procedure TPointerProbe.Up(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
+begin Inc(Ups);end;
 procedure TPointerProbe.Move(Sender:TObject;Shift:TShiftState;X,Y:Integer);
 begin Inc(Moves);end;
 procedure TPointerProbe.Enter(Sender:TObject);
@@ -61,6 +67,33 @@ begin
     raise Exception.Create(AMessage);
 end;
 
+procedure CheckMonitorClickForwarding;
+var Viewer:TCursorViewer;Picture:Graphics.TBitmap;Probe:TPointerProbe;
+begin
+ Viewer:=TCursorViewer.Create(nil);Picture:=Graphics.TBitmap.Create;Probe:=TPointerProbe.Create;
+ try
+  Picture.SetSize(1280,720);Viewer.SetVideoPicture(Picture,'Monitor click fixture',True);
+  Viewer.ShowRemoteWindow;Application.ProcessMessages;
+  Viewer.SetControlState(True,False,True);
+  Viewer.QualityMonitorPanel.Visible:=True;Viewer.QualityMonitorPanel.SetBounds(40,50,220,150);
+  Viewer.OnRemoteMouseDown:=@Probe.Down;Viewer.OnRemoteMouseUp:=@Probe.Up;
+  Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorPanel,mbLeft,[],10,10);
+  Check(Probe.Downs=0,'Monitor sent click before release');
+  Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorPanel,mbLeft,[],10,10);
+  Check((Probe.Downs=1) and (Probe.Ups=1),'Single monitor click was lost');
+  Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorNames,mbLeft,[ssDouble],5,5);
+  Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorNames,mbLeft,[],5,5);
+  Check((Probe.Downs=2) and (Probe.Ups=2),'Double monitor click second pair was lost');
+  Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorPanel,mbLeft,[],10,10);
+  Viewer.QualityMonitorMouseMove(Viewer.QualityMonitorPanel,[ssLeft],30,30);
+  Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorPanel,mbLeft,[],30,30);
+  Check(Probe.Downs=2,'Local monitor drag leaked a remote click');
+  Viewer.QualityMonitorMouseDown(Viewer.QualityMonitorPanel,mbLeft,[],10,10);
+  Viewer.FormDeactivate(nil);Viewer.QualityMonitorMouseUp(Viewer.QualityMonitorPanel,mbLeft,[],10,10);
+  Check(Probe.Downs=2,'Canceled monitor click was sent');
+ finally Viewer.Free;Picture.Free;Probe.Free;end;
+ WriteLn('PASS monitor click/double click forwarding, drag and cancellation');
+end;
 procedure CheckCursorSynchronization;
 var Viewer:TCursorViewer;Picture:Graphics.TBitmap;Probe:TPointerProbe;
   State,Previous:TRemoteCursorState;P,Expected,SavedPointer:TPoint;L,T,W,H,Before,Mode:Integer;
@@ -805,6 +838,7 @@ begin
   CheckViewerSurvivesMinimisedMain;
   CheckWindowAspect;
   CheckQualityMonitor;
+  CheckMonitorClickForwarding;
   CheckReceivedCursorImages;
   CheckCursorSynchronization;
   WriteLn('LetsAssist dedicated remote session window tests: OK');

@@ -132,3 +132,13 @@ The development package is assembled by scripts/package-linux.py; no test
 identity, credentials, clipboard contents, desktop images or session logs are
 included. See its README-LINUX.txt for the validated desktop and remaining
 cross-platform peer checks.
+
+### Linux PAC helper routines
+
+`native/linux/pac/pacutils.js` is the JavaScript helper source decoded from
+libproxy 0.5.12's `src/backend/pacutils.h`, originally Mozilla/Netscape code,
+used under LGPL-2.1-or-later. The original copyright/license header is retained
+in the file and the pinned source URL and hash are in `SOURCE.json`. The
+package includes the LGPL-2.1 text. Duktape is supplied by Ubuntu's system
+`libduktape207` package (MIT license); it is not redistributed as a private
+library. Qt/OpenGL/EGL and VAAPI remain system dependencies.

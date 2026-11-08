@@ -14,3 +14,5 @@ fpc "${flags[@]}" -dLETSASSIST_TEST_ACCESS tests/LinuxDisplayModesTests.lpr >"$o
 fpc "${flags[@]}" -dLETSASSIST_TEST_ACCESS tests/LinuxWallpaperTests.lpr >"$out/logs/LinuxWallpaperTests-build.log" 2>&1
 
 fpc "${flags[@]}" -dLETSASSIST_TEST_ACCESS tests/LinuxFileTransferTests.lpr >"$out/logs/LinuxFileTransferTests-build.log" 2>&1
+
+fpc "${flags[@]}" -dLETSASSIST_TEST_ACCESS tests/LinuxThemeTests.lpr >"$out/logs/LinuxThemeTests-build.log" 2>&1

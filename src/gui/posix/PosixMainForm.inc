@@ -11,7 +11,7 @@ uses LetsAssistFallbackVideoEncoder, LetsAssistEventTiming, MacDisplayModes, Let
   LetsAssistRemoteInputIntf, LetsAssistAsyncVideoDecoder, LetsAssistVideoSessionPipeline,
   MacScreenCapture, MacSessionIndicator, LetsAssistScreenSender, LetsAssistCaptureIntf;
 {$ELSE}
-uses LetsAssistFallbackVideoEncoder,LetsAssistEventTiming,LetsAssistDisplayModes,LetsAssistSessionScreenResolution,GuiSessionScreenResolution,GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry,LetsAssistSessionLifecycle,LetsAssistVideoReceiverControl,LetsAssistProcessMetrics,LetsAssistVideoSenderAdaptation,LetsAssistVideoRecovery,GuiDiagnosticSharing,LetsAssistSessionDiagnostics,GuiCaptureMonitorSelection,LetsAssistDisplayPreference,Types,Classes,Menus,SysUtils,Forms,Buttons,LCLType,PasswordPromptForm,SettingsPanel,WindowsNetBirdSettings,DiagnosticsForm,LetsAssistStrings,GuiLayout,GuiStatusLed,Controls,StdCtrls,ExtCtrls,Graphics,GuiSessionCodecMenu,LetsAssistSessionCodecSelection,LetsAssistSessionVideoQuality,LetsAssistSessionWallpaper,LetsAssistSessionTelemetry,LetsAssistVideoEncodingPipeline,FileTransferDisk,FileTransferForm,LetsAssistSessionClipboard,LetsAssistPublicReceiver,LetsAssistAuthenticationThrottle,LetsAssistNostrRelays,LetsAssistNetworkSettingsGuard,LetsAssistProxyApplyState,LetsAssistLog,LetsAssistLogPaths,LetsAssistSettingsStore,LetsAssistVersion,LetsAssistSession,LetsAssistProtocol,LetsAssistCrypto,LetsAssistCursorProtocol,LetsAssistVideoProtocol,LetsAssistRendezvousClient,LetsAssistPublicRendezvousCodec,LetsAssistLanIdentity,LetsAssistAutomaticSessionFlow,LetsAssistIdentityDial,LetsAssistVideoDecoderIntf,LetsAssistVideoEncoderIntf,LetsAssistLatestVideoFrame,LetsAssistRemoteInputIntf,LetsAssistAsyncVideoDecoder,LetsAssistVideoSessionPipeline,LetsAssistScreenSender,LetsAssistCaptureIntf,LinuxDesktopWallpaper,LinuxApplicationIcon,LinuxControlStyle,LinuxDisplayModes,LinuxScreenCapture,LinuxSessionIndicator,LinuxClipboard,LinuxDeviceIdentity,LinuxProcessMetrics,RemoteSessionForm,LetsAssistNativeFFmpegDecoder,LetsAssistPemCredential,LetsAssistQueuedTransport,GuiTransportPump,LetsAssistPosixNetwork,LetsAssistPosixLanDiscovery,LetsAssistNativeTokenCheck,LetsAssistNativeNetBirdSettings,LetsAssistPosixInternetSession,LetsAssistPosixPublicReceiver,LetsAssistDialRetry;
+uses LetsAssistFallbackVideoEncoder,LetsAssistEventTiming,LetsAssistDisplayModes,LetsAssistSessionScreenResolution,GuiSessionScreenResolution,GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry,LetsAssistSessionLifecycle,LetsAssistVideoReceiverControl,LetsAssistProcessMetrics,LetsAssistVideoSenderAdaptation,LetsAssistVideoRecovery,GuiDiagnosticSharing,LetsAssistSessionDiagnostics,GuiCaptureMonitorSelection,LetsAssistDisplayPreference,Types,Classes,Menus,SysUtils,Forms,Buttons,LCLType,PasswordPromptForm,SettingsPanel,WindowsNetBirdSettings,DiagnosticsForm,LetsAssistStrings,GuiLayout,GuiStatusLed,Controls,StdCtrls,ExtCtrls,Graphics,GuiSessionCodecMenu,LetsAssistSessionCodecSelection,LetsAssistSessionVideoQuality,LetsAssistSessionWallpaper,LetsAssistSessionTelemetry,LetsAssistVideoEncodingPipeline,FileTransferDisk,FileTransferForm,LetsAssistSessionClipboard,LetsAssistPublicReceiver,LetsAssistAuthenticationThrottle,LetsAssistNostrRelays,LetsAssistNetworkSettingsGuard,LetsAssistProxyApplyState,LetsAssistLog,LetsAssistLogPaths,LetsAssistSettingsStore,LetsAssistVersion,LetsAssistSession,LetsAssistProtocol,LetsAssistCrypto,LetsAssistCursorProtocol,LetsAssistVideoProtocol,LetsAssistRendezvousClient,LetsAssistPublicRendezvousCodec,LetsAssistLanIdentity,LetsAssistAutomaticSessionFlow,LetsAssistIdentityDial,LetsAssistVideoDecoderIntf,LetsAssistVideoEncoderIntf,LetsAssistLatestVideoFrame,LetsAssistRemoteInputIntf,LetsAssistAsyncVideoDecoder,LetsAssistVideoSessionPipeline,LetsAssistScreenSender,LetsAssistCaptureIntf,LinuxDesktopWallpaper,LinuxDesktopEnvironment,LinuxApplicationIcon,LinuxControlStyle,LinuxDisplayModes,LinuxScreenCapture,LinuxSessionIndicator,LinuxClipboard,LinuxDeviceIdentity,LinuxProcessMetrics,RemoteSessionForm,LetsAssistNativeFFmpegDecoder,LetsAssistPemCredential,LetsAssistQueuedTransport,GuiTransportPump,LetsAssistPosixNetwork,LetsAssistPosixLanDiscovery,LetsAssistNativeTokenCheck,LetsAssistNativeNetBirdSettings,LetsAssistPosixInternetSession,LetsAssistPosixPublicReceiver,LetsAssistDialRetry;
 {$ENDIF}
 type
   TDesktopAccess = {$IFDEF DARWIN}TMacCaptureAccess{$ELSE}TLinuxDesktopAccess{$ENDIF};
@@ -278,6 +278,7 @@ type
     FSessionShellStatus:string;
     FShellStatusHoldTick:QWord;
     FThemeMode:Integer;
+    {$IFDEF LINUX}FNextThemeCheck:QWord;{$ENDIF}
     FThemeReady,FThemeLoading:Boolean;
     FReceiverThrottle:TAuthenticationThrottle;
     FInternetControl:TInternetController;
@@ -691,7 +692,7 @@ begin
     ComboMonitor.OnChange:=@FMonitorSelection.SelectionChanged;
     FMacInputInjector:=TDesktopInputInjector.Create(FCaptureNative,FReceiverDisplay);
     {$ELSE}
-    FSessionIndicator:=TDesktopSessionIndicator.Create(FCaptureNative,LibraryDirectory+'configure-linux-banner-rule.py');
+    FSessionIndicator:=TDesktopSessionIndicator.Create(FCaptureNative,LibraryDirectory+'configure-linux-banner-rule.py',Self);
     FSessionIndicator.OnControlToggleRequested:=@ToggleControlFromBanner;
     FMacInputInjector:=TDesktopInputInjector.Create(FCaptureNative);
     FMonitorSelection:=TCaptureMonitorSelection.Create(ComboMonitor,@EnumerateCaptureDisplays,
@@ -727,13 +728,13 @@ begin
       LETSASSIST_CAPABILITY_DESKTOP_WALLPAPER or
       LETSASSIST_CAPABILITY_LOG_ARCHIVE or LETSASSIST_CAPABILITY_LOG_COMPRESSION or
       LETSASSIST_CAPABILITY_VIDEO_SENDER_ACTIVITY or LETSASSIST_CAPABILITY_VIDEO_CODEC_SELECTION or
-      LETSASSIST_CAPABILITY_VIDEO_PREFER_H264 or CodecProfileCapabilities([vcpH264Hardware,vcpH264Software,vcpHevcHardware,vcpHevcSoftware]));
+      CodecProfileCapabilities([vcpH264Hardware,vcpH264Software,vcpHevcHardware,vcpHevcSoftware]));
     EncodeProfiles:=[];
     if H264Encoding then Include(EncodeProfiles,vcpH264Hardware);
     if HevcEncoding then Include(EncodeProfiles,vcpHevcHardware);
     if (SoftwareCodecs and 1)<>0 then Include(EncodeProfiles,vcpH264Software);
     FSession.ConfigureCodecSelection(EncodeProfiles,
-      [vcpH264Hardware,vcpH264Software,vcpHevcHardware,vcpHevcSoftware],{$IFDEF CPUX86_64}True{$ELSE}False{$ENDIF});
+      [vcpH264Hardware,vcpH264Software,vcpHevcHardware,vcpHevcSoftware],{$IF DEFINED(DARWIN) AND DEFINED(CPUX86_64)}True{$ELSE}False{$ENDIF});
     FCodecSelection:=TSessionCodecSelection.Create(@FSession.SendVideoCodecMessage,
       @ApplyCodecSelection,@QueryCodecSelection,@CodecSelectionChanged,@FLogger.Log);
     FSession.OnVideoCodecMessage:=@CodecMessageReceived;
@@ -1027,6 +1028,7 @@ begin
 end;
 procedure TLetsAssistMainForm.StopButtonClick(Sender: TObject);
 begin
+  if Sender<>nil then RecordEvent('Local stop requested by '+Sender.ClassName);
   if Assigned(FLogArchive) and FLogArchive.BeginClose then Exit;
   if Assigned(FIdentityDial) then FIdentityDial.Cancel;
   FLanPin:='';
@@ -1111,7 +1113,8 @@ begin
       if not Assigned(FInternetControl.Assistant) and not Assigned(FInternetControl.Receiver) and (FileJobsPending=0) then Close;
       Exit;
     end;
-    if FRestoreAfterCleanup and not Assigned(FInternetControl.Assistant) and
+    if FRestoreAfterCleanup and not (Assigned(FLogArchive) and FLogArchive.Closing) and
+      not Assigned(FInternetControl.Assistant) and
       not (Assigned(FInternetControl.Receiver) and FInternetControl.Receiver.Busy) then begin
       {$IFDEF DARWIN}FRestoreAfterCleanup:=False;{$ENDIF}
       if not FClosingRequested and (FSession.State in [ssIdle,ssListening,ssFailed]) then begin
@@ -1136,6 +1139,12 @@ begin
     if Assigned(FVideoWindow) then FVideoWindow.RefreshPointerCursor;
     if not FAssistant and (FSession.State=ssReady) and not FLogArchive.Closing then SendLocalCursorState;
     Tick := GetTickCount64;
+    {$IFDEF LINUX}
+    if (FThemeMode=2) and (Tick>=FNextThemeCheck) then begin
+      FNextThemeCheck:=Tick+2000;
+      if SetApplicationTheme(2) then ApplyAppearance;
+    end;
+    {$ENDIF}
 
     if Tick >= FNextInputStatistics then
     begin
@@ -1162,7 +1171,7 @@ begin
   { Finish pending focus/control updates before asking AppKit to miniaturize.
     A disconnect or application close may have overtaken the queued request. }
   if not FClosingRequested and Assigned(FSession) and not FAssistant and
-    (FSession.State=ssReady) then MinimizeForm(Self);
+    (FSession.State=ssReady) and not (Assigned(FLogArchive) and FLogArchive.Closing) then MinimizeForm(Self);
 end;
 procedure TLetsAssistMainForm.SessionStateChanged(AState:TSessionState;const ADetail:string);
 begin
@@ -1402,7 +1411,7 @@ begin
     FDesktopOpening:=True;
   end;
   State_:=FCaptureNative.State(Detail);
-  if State_<0 then begin FSession.Disconnect('Desktop authorization ended: '+Detail);Exit;end;
+  if State_<0 then begin FLogger.Log(llError,'Desktop authorization ended: '+Detail);FSession.Disconnect('Desktop authorization ended: '+Detail);Exit;end;
   if State_<>1 then Exit;
   FCaptureNative.GetLogicalGeometry(L,T,W,H);
   if GetTickCount64>=FDisplayTransitionUntil then begin
@@ -1520,6 +1529,8 @@ begin
   {$IFDEF DARWIN}
   FVideoWindow.InitializeGpuVideo(FLibraryDirectory+'libletsassist_gpu_video'+{$IFDEF DARWIN}'.dylib'{$ELSE}'.so'{$ENDIF},FFrameSink);
   if Assigned(FVideoWindow.GpuPresenter) then FFrameSink:=FVideoWindow.GpuPresenter;
+  {$ELSE}
+  FVideoWindow.InitializeGpuVideo(FLibraryDirectory+'libletsassist_video.so',FFrameSink);
   {$ENDIF}
 
   FVideoPipeline := TSessionVideoReceivePipeline.Create(FDecoderRef,FFrameSink,Codec,
@@ -1641,6 +1652,11 @@ begin
     end;
 
     {$ENDIF}
+    {$IFDEF LINUX}
+    if Presenter.Active then FLogger.Log(llInfo,Format('Video renderer: VAAPI/EGL DMA-BUF; presented=%d replaced=%d queue_ms=%d',
+      [Presenter.FramesPresented,Presenter.FramesReplaced,Presenter.LastQueueAgeMilliseconds]))
+    else FLogger.Log(llInfo,'Video renderer: CPU bitmap compatibility path');
+    {$ENDIF}
     FNextPresentationLog:=Tick+VIDEO_FEEDBACK_INTERVAL_MS;FPresentationCalls:=0;FPresentationTime:=0;FPresentationMax:=0;
   end;
 
@@ -1660,6 +1676,12 @@ begin
   end;
   Frames:=FLatestFrame.Statistics;
   Presenter:=FVideoWindow.GpuFeedback;
+  {$IFDEF LINUX}
+  if Presenter.Active then begin
+    Inc(Presenter.FramesReplaced,Frames.FramesReplaced);
+    Inc(Presenter.LastQueueAgeMilliseconds,Frames.LastDisplayQueueLatencyMilliseconds);
+  end;
+  {$ENDIF}
   if Assigned(FVideoReceiverControl) and (FSession.State=ssReady) then
     FVideoReceiverControl.Poll(Tick,Frames,FAsyncDecoder,Presenter,
       Min(QWord(High(Word)),FProcessResources.CpuPercentTenths),FSession.CanSendVideoReceiverFeedback);

@@ -1,6 +1,7 @@
-LetsAssist 0.6.3 — Linux x86_64 development candidate
+LetsAssist 0.7.0 — Linux x86_64 development candidate
 
 Validated desktop: Ubuntu 26.10, KDE Plasma/KWin 6.7.5, Wayland, Qt5.
+GNOME Wayland adapters are implemented; field validation is in progress.
 This candidate is for the remaining Windows/macOS peer verification. It is not
 an assertion of compatibility with older Ubuntu releases or other compositors.
 
@@ -12,7 +13,8 @@ System runtime packages on the validated Ubuntu release (the application links
 OpenSSL 4 / libcrypto.so.4 and this host uses glibc 2.44):
   python3 libqt5pas1 qtwayland5 libssl4 libsecret-1-0 libpipewire-0.3-0t64
   libei1 libva2 libva-drm2 libdrm2 libstdc++6 libxcursor1 kscreen qdbus-qt6
-  libkf6config-bin desktop-file-utils
+  libkf6config-bin desktop-file-utils python3-gi gsettings-desktop-schemas
+  libduktape207 libegl1 libgles2
 Install the free VAAPI driver appropriate to your GPU through Ubuntu. No GPU
 driver, system library, daemon, device permission or firewall rule is bundled.
 The app can use software H.264 when hardware encoding is unavailable.
@@ -24,12 +26,18 @@ Receiver setup on KDE additionally requires an explicitly enabled rule:
 This persistent rule applies only to the LetsAssist Session Indicator window,
 so the local suspension button is excluded from screen capture. Private backups
 are kept in XDG_STATE_HOME/LetsAssist/private-backups/kde-banner-rule.
+GNOME uses suspension/reactivation from the main window, without an overlay
+banner or persistent compositor rule. The main window minimizes during a session
+and restores after cleanup, including diagnostic-log delivery. GNOME resolution changes preserve logical/physical layout mode; mirrored
+monitor groups are not changed. GNOME wallpaper settings apply to the desktop
+as a whole; temporary image overrides are restored without overwriting newer
+user choices.
 Removing the menu entry does not delete identities/settings or the banner rule:
   python3 install-desktop.py --remove
 To remove only the owned KDE rule:
   python3 bin/configure-linux-banner-rule.py --remove
 
-Each receiver session requires approval in KDE's screen-sharing dialog after
+Each receiver session requires approval in the desktop screen-sharing dialog after
 authentication. Choose the same monitor selected in LetsAssist's settings.
 Remote clicks and wheel events over the local banner are ignored. A local click
 suspends/reactivates control. A Wayland drag may retain the pointer until release.
@@ -43,13 +51,20 @@ Display-mode and wallpaper controls use KDE's public interfaces. Unsupported
 controls are unavailable. A selected monitor's wallpaper is restored only while
 the temporary override still belongs to this session. An interrupted override
 has a private recovery journal and is recovered at the next app startup.
-The Linux viewer starts maximized and uses smooth scaling in fit mode. Under
-Display, choose "100% (actual size)" to read a larger desktop without shrinking
-its text; use the scrollbars to reach the rest. "Fit to window" restores the
-complete-desktop view. Text fields have a light-blue outline when focused.
-The Linux decoder currently reads hardware frames back to CPU bitmap display;
-there is no GPU presentation path. Custom PAC scripts are not supported by the
-system proxy portal and fail explicitly. Internet/NetBird requires the usual
+The Linux viewer opens in a window and fits the complete remote desktop
+proportionally; fullscreen and remote resolution commands remain available.
+Text fields have a light-blue outline when focused.
+On GNOME with Qt5, video uses a separate native OpenGL surface while window
+controls remain raster based, avoiding the fullscreen composition failure.
+On GNOME and KDE, supported VAAPI NV12 frames can be displayed directly through
+EGL DMA-BUF without CPU readback. Unsupported formats/devices or renderer failures
+use bitmap presentation. LETSASSIST_LINUX_CPU_PRESENTATION=1 forces the compatible
+bitmap path from startup while retaining hardware decoding.
+H.264 and HEVC hardware plus H.264 software follow
+the same encoder policy as Windows/macOS; HEVC software is intentionally absent.
+Custom HTTP/HTTPS PAC scripts are supported with verified TLS, bounded download
+size, isolated Duktape evaluation, DNS helpers, time/memory limits and exactly
+one selected route. Script/route errors never fall back to a direct connection. Internet/NetBird requires the usual
 application credentials entered in its UI; never place credentials in this file.
 
 LICENSE contains the project AGPLv3 text. licenses/ contains dependency notices;

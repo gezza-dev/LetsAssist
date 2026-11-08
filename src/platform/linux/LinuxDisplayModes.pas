@@ -6,7 +6,7 @@ function CreateLinuxDisplayModeControl(const LogicalRegion:TCaptureRegion):IDisp
 function LinuxDisplayLogicalRegion(const Control:IDisplayModeControl):TCaptureRegion;
 function LinuxDisplayModesAvailable:Boolean;
 implementation
-uses Classes,SysUtils,Math,fpjson,jsonparser,Forms,LinuxDesktopCommand;
+uses Classes,SysUtils,Math,fpjson,jsonparser,Forms,LinuxDesktopCommand,LinuxDesktopEnvironment;
 type
   ILinuxDisplayGeometry=interface
     ['{D7D04622-794A-47C8-88A4-F88FA3D90767}']
@@ -32,7 +32,8 @@ type
 function ReadConfig:TJSONObject;
 var Data:TJSONData;
 begin
-  Data:=GetJSON(RunDesktopCommand('/usr/bin/kscreen-doctor',['-j']));
+  if LinuxIsGnome then Data:=GetJSON(RunDesktopCommand('/usr/bin/python3',[LinuxGnomeHelper,'display-read']))
+  else Data:=GetJSON(RunDesktopCommand('/usr/bin/kscreen-doctor',['-j']));
   if not (Data is TJSONObject) then begin Data.Free;raise Exception.Create('Invalid KScreen configuration');end;
   Result:=TJSONObject(Data);
 end;
@@ -72,8 +73,8 @@ constructor TLinuxDisplayModeControl.Create(const Region:TCaptureRegion);
 var Config:TJSONObject;Outputs:TJSONArray;Output:TJSONObject;I,Matches:Integer;Current:string;
 begin
   inherited Create;FKeys:=TStringList.Create;
-  if Pos('KDE',GetEnvironmentVariable('XDG_CURRENT_DESKTOP'))=0 then
-    raise Exception.Create('Native resolution control requires the validated KDE desktop');
+  if not LinuxIsKDE and not LinuxIsGnome then
+    raise Exception.Create('Native resolution control requires KDE or GNOME');
   Config:=ReadConfig;Matches:=0;
   try
     Outputs:=Config.Arrays['outputs'];
@@ -139,7 +140,8 @@ var Output:TJSONObject;Deadline:QWord;
 begin
   if not SafeKey(ID) then raise Exception.Create('Invalid KScreen mode identifier');
   Output:=ReadOutput;try ModeSize(Output,ID,True);finally Output.Free;end;
-  RunDesktopCommand('/usr/bin/kscreen-doctor',['output.'+FName+'.mode.'+ID]);
+  if LinuxIsGnome then RunDesktopCommand('/usr/bin/python3',[LinuxGnomeHelper,'display-set',FName,ID])
+  else RunDesktopCommand('/usr/bin/kscreen-doctor',['output.'+FName+'.mode.'+ID]);
   Deadline:=GetTickCount64+2000;
   repeat
     Output:=ReadOutput;
@@ -185,7 +187,7 @@ end;
 function LinuxDisplayModesAvailable:Boolean;
 var Config:TJSONObject;Outputs:TJSONArray;I:Integer;
 begin
-  Result:=False;if Pos('KDE',GetEnvironmentVariable('XDG_CURRENT_DESKTOP'))=0 then Exit;
+  Result:=False;if not LinuxIsKDE and not LinuxIsGnome then Exit;
   try
     Config:=ReadConfig;
     try

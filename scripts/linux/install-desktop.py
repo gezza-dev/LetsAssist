@@ -10,7 +10,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--remove',action='store_true')
 parser.add_argument('--launcher-only',action='store_true',help='Create only the adjacent Dolphin launcher')
 parser.add_argument('--enable-receiver',action='store_true',
-    help='Explicitly install the narrow persistent KDE banner rule')
+    help='Set up receiver integration: KDE banner rule or GNOME main-window controls')
 args = parser.parse_args()
 bundle = Path(__file__).resolve().parent
 # Dolphin does not obtain file icons from ELF application window resources.
@@ -72,5 +72,8 @@ else:
         'StartupWMClass=org.letsassist.LetsAssist\nX-LetsAssist-Bundle='+str(bundle)+'\n')
     subprocess.run(['desktop-file-validate',str(entry)],check=True)
     if args.enable_receiver:
-        subprocess.run(['python3',str(bundle/'bin/configure-linux-banner-rule.py'),'--apply'],check=True)
+        if 'GNOME' in os.environ.get('XDG_CURRENT_DESKTOP','').upper().split(':'):
+            print('GNOME receiver uses suspension in the main window; no compositor rule is installed')
+        else:
+            subprocess.run(['python3',str(bundle/'bin/configure-linux-banner-rule.py'),'--apply'],check=True)
 print('Removed the owned user menu entry' if args.remove else 'Installed the LetsAssist user menu entry')

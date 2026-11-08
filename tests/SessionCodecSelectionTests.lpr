@@ -76,6 +76,9 @@ begin
   Check(NegotiateVideoCodec(Caps or LETSASSIST_CAPABILITY_VIDEO_PREFER_H264,Peer)=nvcH264,'Local Intel/Windows10 preference');
   Check(NegotiateVideoCodec(Caps,Peer or LETSASSIST_CAPABILITY_VIDEO_PREFER_H264)=nvcH264,'Remote Intel/Windows10 preference');
   Check(SessionCodecProfiles(Caps,Peer)=Profiles,'Catalog intersection');
+  Check(DefaultCodecProfile(Caps,Peer)=vcpHevcHardware,'HEVC hardware is the normal initial profile');
+  Check(DefaultCodecProfile(Caps,Peer and not LETSASSIST_CAPABILITY_HEVC_HARDWARE)=vcpH264Hardware,
+    'Without shared HEVC hardware use H264 hardware');
   Check(DefaultCodecProfile(Caps,LETSASSIST_CAPABILITY_VIDEO_CODEC_H264)=vcpNone,'Legacy peer has no selection menu');
   Check(not (vcpHevcSoftware in SessionCodecProfiles(Caps or LETSASSIST_CAPABILITY_HEVC_SOFTWARE,
     Peer or LETSASSIST_CAPABILITY_HEVC_SOFTWARE)),'HEVC software encoder exposed by decode capability');
