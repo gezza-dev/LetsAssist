@@ -278,7 +278,7 @@ type
     FSessionShellStatus:string;
     FShellStatusHoldTick:QWord;
     FThemeMode:Integer;
-    {$IFDEF LINUX}FNextThemeCheck:QWord;{$ENDIF}
+    FNextThemeCheck:QWord;
     FThemeReady,FThemeLoading:Boolean;
     FReceiverThrottle:TAuthenticationThrottle;
     FInternetControl:TInternetController;
@@ -390,6 +390,7 @@ type
     procedure SessionError(const Detail: string);
     procedure RememberRemoteTarget(const Target:string);
     procedure ApplyAppearance;
+    procedure RefreshAppearance;
     procedure RecordEvent(const MessageText: string);
     function SessionResources:TSessionResources;
     procedure LifecycleAction(AAction:TSessionLifecycleAction;const T:TSessionTransition);
@@ -594,10 +595,22 @@ procedure TLetsAssistMainForm.CancelPassword;
 begin StopButtonClick(Self);end;
 procedure TLetsAssistMainForm.ApplyAppearance;
 begin
-  {$IFDEF DARWIN}SetMacApplicationAppearance(FThemeMode);{$ENDIF}SetApplicationTheme(FThemeMode);
+  {$IFDEF DARWIN}SetMacApplicationAppearance(FThemeMode);{$ENDIF}
+  SetApplicationTheme(FThemeMode);
+  RefreshAppearance;
+end;
+procedure TLetsAssistMainForm.RefreshAppearance;
+begin
   ApplyTheme(Self);
   if Assigned(FDiagnostics) then ApplyTheme(FDiagnostics);
   if Assigned(FFiles) then begin ApplyTheme(FFiles);{$IFDEF DARWIN}StyleMacSettingsButtons(FFiles);{$ELSE}StyleLinuxButtons(FFiles);{$ENDIF}end;
+  {$IFDEF DARWIN}
+  if Assigned(PasswordPrompt) then begin
+    ApplyTheme(PasswordPrompt);
+    if PasswordPrompt.HandleAllocated then ApplyMacTextFocusStyle(PasswordPrompt);
+  end;
+  if Assigned(FVideoWindow) then ApplyTheme(FVideoWindow);
+  {$ENDIF}
   GuiResized(nil);
 {$IFDEF DARWIN}  if HandleAllocated then ApplyMacTextFocusStyle(Self);{$ENDIF}
 end;
@@ -1139,12 +1152,11 @@ begin
     if Assigned(FVideoWindow) then FVideoWindow.RefreshPointerCursor;
     if not FAssistant and (FSession.State=ssReady) and not FLogArchive.Closing then SendLocalCursorState;
     Tick := GetTickCount64;
-    {$IFDEF LINUX}
-    if (FThemeMode=2) and (Tick>=FNextThemeCheck) then begin
+    if FThemeReady and not FClosingRequested and (FThemeMode=2) and
+      (Tick>=FNextThemeCheck) then begin
       FNextThemeCheck:=Tick+2000;
-      if SetApplicationTheme(2) then ApplyAppearance;
+      if SetApplicationTheme(2) then RefreshAppearance;
     end;
-    {$ENDIF}
 
     if Tick >= FNextInputStatistics then
     begin

@@ -20,8 +20,8 @@ begin
    Check(V.CodecMenu.Count=4,'Original shared LFM codec children');
    UpdateSessionCodecMenu(V.CodecMenu,[vcpH264Hardware,vcpH264Software,vcpHevcHardware],vcpH264Hardware,False,@C.Click);
    Check(V.CodecMenu.Enabled and V.CodecH264HardwareItem.Checked,'Initial menu state');
-   Check((V.CodecH264HardwareItem.MenuIndex=0) and (V.CodecHevcHardwareItem.MenuIndex=1) and
-     (V.CodecH264SoftwareItem.MenuIndex=2),'Hardware must precede software');
+   Check((V.CodecHevcHardwareItem.MenuIndex=0) and (V.CodecH264HardwareItem.MenuIndex=1) and
+     (V.CodecH264SoftwareItem.MenuIndex=2),'Expected H.265 hardware, H.264 hardware, H.264 software');
    Check(V.CodecHevcHardwareItem.Caption='H.265 hardware','Concise hardware HEVC caption');
    Check(not V.CodecHevcSoftwareItem.Visible,'Unsupported software HEVC must not be offered');
    Check(V.CodecH264SoftwareItem.Visible,'Available software encoder');

@@ -43,7 +43,7 @@ type
     procedure QualityMonitorMouseMove(Sender:TObject;Shift:TShiftState;X,Y:Integer);
     procedure QualityMonitorMouseUp(Sender:TObject;Button:TMouseButton;Shift:TShiftState;X,Y:Integer);
     procedure PaintToolbarButton(Sender:TToolButton;State:Integer);
-    {$IFDEF DARWIN}procedure PaintToolbarSurface(Sender:TObject);{$ENDIF}
+    {$IFDEF DARWIN}procedure PaintCollapseTabSurface(Sender:TObject);{$ENDIF}
     procedure PaintCollapseButton(Sender:TObject);
     procedure FormResize(Sender:TObject);
     procedure ButtonFullScreenClick(Sender:TObject);
@@ -143,7 +143,7 @@ type
   end;
 implementation
 uses {$IFDEF DARWIN}MacVideoPresentation,MacVideoDecoder,{$ELSE}LinuxVideoPresentation,LetsAssistNativeFFmpegDecoder,qt5,qtwidgets,{$ENDIF}
- GraphType,IntfGraphics,Math,{$IFDEF LINUX}Dynlibs,{$ENDIF}{$IFDEF DARWIN}CocoaAll,CocoaPrivate,CocoaGDIObjects,{$ENDIF}LCLIntf,GuiViewerGeometry,GuiLayout,GuiRemoteToolbar;
+ GraphType,IntfGraphics,Math,{$IFDEF LINUX}Dynlibs,{$ENDIF}{$IFDEF DARWIN}CocoaAll,CGBase,CGGeometry,CGContext,CocoaPrivate,CocoaGDIObjects,{$ENDIF}LCLIntf,GuiViewerGeometry,GuiLayout,GuiRemoteToolbar;
 
 {$IFDEF LINUX}
 { Keep callback code loaded for the lifetime of Qt menu objects. }
@@ -252,15 +252,12 @@ begin
   ControlToolbar.OnPaintButton:=@PaintToolbarButton;
   CollapseButton.OnPaint:=@PaintCollapseButton;
   {$IFDEF DARWIN}
-  ToolbarPanel.OnPaint:=@PaintToolbarSurface;
-  CollapseTabPanel.OnPaint:=@PaintToolbarSurface;
-  ControlToolbar.OnPaint:=@PaintToolbarSurface;
+  CollapseTabPanel.OnPaint:=@PaintCollapseTabSurface;
   NSView(ToolbarPanel.Handle).setWantsLayer(True);
   NSView(CollapseTabPanel.Handle).setWantsLayer(True);
-  NSView(ControlToolbar.Handle).setWantsLayer(True);
   NSView(ToolbarPanel.Handle).layer.setOpaque(False);
   NSView(CollapseTabPanel.Handle).layer.setOpaque(False);
-  NSView(ControlToolbar.Handle).layer.setOpaque(False);
+  NSView(ToolbarPanel.Handle).setAlphaValue(0.88);
   {$ENDIF}
 end;
 destructor TRemoteSessionForm.Destroy;
@@ -356,7 +353,7 @@ const ToolbarHoverColor=$F0E6DA;
 procedure PaintMacToolbarBackground(Canvas:TCanvas;const R:TRect;Alpha:CGFloat);
 var Context:CGContextRef;
 begin
-  Context:=TCocoaContext(Canvas.Handle).CGContext;
+  Context:=CGContextRef(TCocoaContext(Canvas.Handle).CGContext);
   if Context=nil then Exit;
   CGContextSaveGState(Context);
   CGContextSetBlendMode(Context,kCGBlendModeCopy);
@@ -365,12 +362,9 @@ begin
   CGContextRestoreGState(Context);
 end;
 
-procedure TRemoteSessionForm.PaintToolbarSurface(Sender:TObject);
+procedure TRemoteSessionForm.PaintCollapseTabSurface(Sender:TObject);
 begin
-  if Sender=ControlToolbar then
-    PaintMacToolbarBackground(ControlToolbar.Canvas,ControlToolbar.ClientRect,0.88)
-  else
-    PaintMacToolbarBackground(TPanel(Sender).Canvas,TPanel(Sender).ClientRect,0);
+  PaintMacToolbarBackground(CollapseTabPanel.Canvas,CollapseTabPanel.ClientRect,0);
 end;
 {$ENDIF}
 
@@ -404,10 +398,7 @@ begin
   C.Brush.Style:=bsSolid;
   C.Brush.Color:=clWhite;
   if Sender.Enabled and (State in [2,3]) then C.Brush.Color:=ToolbarHoverColor;
-  {$IFDEF DARWIN}if C.Brush.Color=clWhite then
-    PaintMacToolbarBackground(C,Sender.ClientRect,0.88)
-  else{$ENDIF}
-    C.FillRect(Sender.ClientRect);
+  C.FillRect(Sender.ClientRect);
   C.Brush.Style:=bsClear;
   C.Font.Assign(ControlToolbar.Font);
   if Sender.Enabled then C.Font.Color:=5718040 else C.Font.Color:=$808080;
@@ -424,7 +415,13 @@ begin
   LayoutRemoteToolbar(PanelVideo,ToolbarPanel,CollapseTabPanel,ControlToolbar,
     ButtonFullScreen,ButtonFiles,ButtonActions,ButtonDisplay,ButtonClose,
     ToolbarPanel.Visible);
-{$IFDEF DARWIN}  if Assigned(FToolbarTracking) then FToolbarTracking.Update(ControlToolbar,CollapseButton);{$ENDIF}
+  {$IFDEF DARWIN}
+  { Composite the expanded toolbar once over the video. Its child controls
+    can repaint their backgrounds independently without stacking alpha. }
+  if ToolbarPanel.Visible and ToolbarPanel.HandleAllocated then
+    NSView(ToolbarPanel.Handle).setAlphaValue(0.88);
+  if Assigned(FToolbarTracking) then FToolbarTracking.Update(ControlToolbar,CollapseButton);
+  {$ENDIF}
   PositionQualityMonitor;
   LayoutGpuVideo;
 end;

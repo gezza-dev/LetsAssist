@@ -79,6 +79,7 @@ function ApplicationThemeIsLight: Boolean;
 implementation
 
 uses
+  {$IFDEF DARWIN}CocoaUtils,{$ENDIF}
   {$IFDEF WINDOWS}Windows, Registry, WindowsButtonStyle, WindowsComboStyle,
   WindowsTextHintStyle, WindowsFieldStyle,{$ENDIF} Types, SysUtils, ComCtrls,
   ExtCtrls,{$IFDEF LINUX}LinuxControlStyle,LinuxDesktopEnvironment,LinuxDesktopCommand,{$ENDIF}
@@ -153,7 +154,7 @@ begin
   Light := Mode = 0;
   if Mode = 2 then
   begin
-    {$IFDEF WINDOWS}
+    {$IF defined(WINDOWS)}
     R := TRegistry.Create(KEY_READ);
     try
       R.RootKey := HKEY_CURRENT_USER;
@@ -162,6 +163,8 @@ begin
         R.ValueExists('AppsUseLightTheme') then Light := R.ReadInteger('AppsUseLightTheme') <> 0;
       except Light := False; end;
     finally R.Free; end;
+    {$ELSEIF defined(DARWIN)}
+    Light:=not TCocoaThemeUtil.isDark;
     {$ELSE}
     Light:=ColorToRGB(clWindow)=$FFFFFF;
     {$IFDEF LINUX}
