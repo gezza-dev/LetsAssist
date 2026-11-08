@@ -7,6 +7,7 @@ procedure PaintLinuxMenuOutline(Canvas:TCanvas;const Bounds:TRect;Stroke,Radius:
 procedure StyleLinuxTextFields(Background,Text,Border:TColor);
 procedure CenterLinuxCombo(Combo:TComboBox);
 procedure StyleLinuxMenuBackground(Menu:TListBox);
+procedure StyleLinuxPasswordMask(Edit:TEdit);
 procedure StyleLinuxButton(Button:TButton);
 procedure StyleLinuxButtons(Owner:TComponent);
 implementation
@@ -207,6 +208,15 @@ begin
   Style:=UTF8Decode('background-color: '+CSSColor(Menu.Color)+';');
   QWidget_setStyleSheet(Viewport,@Style);
   QWidget_update(Viewport);
+end;
+procedure StyleLinuxPasswordMask(Edit:TEdit);
+var Style:WideString;
+begin
+ if not Assigned(Edit) then Exit;
+ Edit.HandleNeeded;
+ { A fixed Unicode glyph removes the desktop style's password-character choice. }
+ Style:='QLineEdit { lineedit-password-character: 9679; lineedit-password-mask-delay: 0; }';
+ QWidget_setStyleSheet(TQtWidget(Edit.Handle).Widget,@Style);
 end;
 procedure StyleLinuxButton(Button:TButton);
 var Style:WideString;Radius:Integer;

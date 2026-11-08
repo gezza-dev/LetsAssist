@@ -80,6 +80,11 @@ begin
   FPasswordField.Color:=clWindow;FPasswordEdit.Color:=clWindow;
   FPasswordEdit.Font.Color:=clWindowText;
   FPasswordEdit.PasswordChar:='*';
+  {$IFDEF LINUX}
+  { About 10 logical pixels for the black-circle glyph, independent of theme. }
+  FPasswordEdit.Font.Name:='DejaVu Sans';
+  FPasswordEdit.Font.Height:=-14;
+  {$ENDIF}
   {$ENDIF}
   PasswordChanged(nil);
 end;
@@ -87,7 +92,7 @@ end;
 procedure TPasswordPromptForm.GuiShown(Sender: TObject);
 begin
   GuiResized(nil);
-  {$IFDEF LINUX}StyleLinuxButtons(Self);{$ENDIF}
+  {$IFDEF LINUX}StyleLinuxButtons(Self);StyleLinuxPasswordMask(FPasswordEdit);{$ENDIF}
   {$IFDEF DARWIN}
   ApplyMacTextFocusStyle(Self);
   {$ENDIF}
@@ -103,6 +108,7 @@ procedure TPasswordPromptForm.GuiResized(Sender: TObject);
 begin
   if not Assigned(FPasswordEdit) then Exit;
   FPasswordField.Left := (ClientWidth - FPasswordField.Width) div 2;
+  {$IFDEF LINUX}if FPasswordEdit.HandleAllocated then StyleLinuxPasswordMask(FPasswordEdit);{$ENDIF}
   CenterEdit(FPasswordEdit, FPasswordField);
   {$IFDEF WINDOWS}
   if FPasswordEdit.HandleAllocated then
