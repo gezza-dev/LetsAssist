@@ -359,6 +359,7 @@ end;
 procedure TRemoteSessionForm.CreateWnd;
 begin
   inherited CreateWnd;
+  ApplyWindowsTitleBar(Self);
   if not SetWindowSubclass(Handle, @ViewerSubclass, 1, DWORD_PTR(Self)) then
     RaiseLastOSError;
 end;

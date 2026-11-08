@@ -73,6 +73,7 @@ var
 { Paints a control and everything under it. Applied after a page is built, so
   that a control added later is not left behind. }
 procedure ApplyTheme(AControl: TObject);
+{$IFDEF WINDOWS}procedure ApplyWindowsTitleBar(Form: TWinControl);{$ENDIF}
 function SetApplicationTheme(Mode: Integer): Boolean;
 function ApplicationThemeIsLight: Boolean;
 
@@ -80,7 +81,7 @@ implementation
 
 uses
   {$IFDEF DARWIN}CocoaUtils,{$ENDIF}
-  {$IFDEF WINDOWS}Windows, Registry, WindowsButtonStyle, WindowsComboStyle,
+  {$IFDEF WINDOWS}Windows, DwmApi, Registry, WindowsButtonStyle, WindowsComboStyle,
   WindowsTextHintStyle, WindowsFieldStyle,{$ENDIF} Types, SysUtils, ComCtrls,
   ExtCtrls,{$IFDEF LINUX}LinuxControlStyle,LinuxDesktopEnvironment,LinuxDesktopCommand,{$ENDIF}
   Forms;
@@ -196,6 +197,36 @@ begin
   if LinuxIsGnome then StyleLinuxWindowPalette(THEME_WINDOW,THEME_SURFACE,THEME_TEXT,THEME_FIELD_BORDER);
   {$ENDIF}
 end;
+{$IFDEF WINDOWS}
+procedure ApplyWindowsTitleBar(Form: TWinControl);
+const
+  ImmersiveDarkMode = 20;
+  LegacyImmersiveDarkMode = 19;
+  CaptionColor = 35;
+  TextColor = 36;
+  DefaultColor = DWORD($FFFFFFFF);
+var Dark: BOOL; CaptionRGB, TextRGB: DWORD; Wnd: HWND;
+begin
+  if (csDesigning in Form.ComponentState) or not Assigned(DwmSetWindowAttribute) then Exit;
+  Wnd := Form.Handle;
+  Dark := not LightTheme;
+  if DwmSetWindowAttribute(Wnd, ImmersiveDarkMode, @Dark, SizeOf(Dark)) < 0 then
+    DwmSetWindowAttribute(Wnd, LegacyImmersiveDarkMode, @Dark, SizeOf(Dark));
+  if Dark then
+  begin
+    CaptionRGB := ColorToRGB(THEME_CHROME);
+    TextRGB := ColorToRGB(THEME_TEXT);
+  end else begin
+    CaptionRGB := DefaultColor;
+    TextRGB := DefaultColor;
+  end;
+  { Windows 11 accepts explicit caption colors even if the system theme differs.
+    Windows 10 ignores these attributes and uses the immersive mode above. }
+  DwmSetWindowAttribute(Wnd, CaptionColor, @CaptionRGB, SizeOf(CaptionRGB));
+  DwmSetWindowAttribute(Wnd, TextColor, @TextRGB, SizeOf(TextRGB));
+end;
+{$ENDIF}
+
 procedure ApplyTheme(AControl: TObject);
 var Container: TWinControl; I: Integer; Name: string; Chrome: Boolean;
 begin
@@ -268,7 +299,11 @@ begin
     TPanel(AControl).ParentColor := False;
   end
   else if AControl is TCustomForm then
-  begin TCustomForm(AControl).Color := THEME_WINDOW; TCustomForm(AControl).Font.Color := THEME_TEXT; end;
+  begin
+    TCustomForm(AControl).Color := THEME_WINDOW;
+    TCustomForm(AControl).Font.Color := THEME_TEXT;
+    {$IFDEF WINDOWS}ApplyWindowsTitleBar(TCustomForm(AControl));{$ENDIF}
+  end;
   if AControl is TWinControl then
   begin
     {$IFDEF WINDOWS}
@@ -284,5 +319,6 @@ begin
   TControl(AControl).Invalidate;
 end;
 initialization
+  {$IFDEF WINDOWS}InitDwmLibrary;{$ENDIF}
   Classes.RegisterClass(TThemeComboBox);
 end.
