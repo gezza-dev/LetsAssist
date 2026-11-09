@@ -6,7 +6,7 @@ source /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 26.10 && ( $(uname -m) == x86_64 || $(uname -m) == aarch64 ) ]] || {
   echo 'This bootstrap is validated only for Ubuntu 26.10 x86_64/ARM64' >&2; exit 1;
 }
-packages=(git ca-certificates curl tar xz-utils unzip zip python3 python3-venv
+packages=(git ca-certificates curl tar xz-utils unzip zip python3 python3-venv dbus-daemon
   build-essential dpkg-dev clang cmake ninja-build pkg-config autoconf automake libtool perl nasm
   gdb binutils patchelf desktop-file-utils fp-compiler fpc-source fp-units-base
   fp-units-fcl fp-units-net fp-units-misc lazarus-ide-qt5 lazarus-src lcl-qt5

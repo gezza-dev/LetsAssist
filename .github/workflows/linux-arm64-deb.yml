@@ -43,13 +43,15 @@ jobs:
           df -h .
       - name: Install Ubuntu 26.10 build dependencies
         run: bash scripts/bootstrap-linux.sh --install
+      - name: Architecture and isolated GNOME fixtures
+        run: |
+          python3 tests/test_linux_gnome.py
+          python3 tests/test_linux_arch.py
       - name: Build all native components and Debian package
         run: bash scripts/build-linux-all.sh
       - name: Portable tests
         run: |
           bash scripts/test-linux-core.sh
-          python3 tests/test_linux_gnome.py
-          python3 tests/test_linux_arch.py
       - name: Verify package and extraction
         run: python3 scripts/verify-linux-deb.py
       - name: Upload Debian package

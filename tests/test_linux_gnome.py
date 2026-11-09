@@ -7,6 +7,7 @@ import subprocess
 import threading
 import queue
 import shutil
+import platform
 from pathlib import Path
 os.environ['GSETTINGS_BACKEND']='memory'
 ROOT=Path(__file__).resolve().parents[1]
@@ -41,7 +42,8 @@ class DisplayTests(unittest.TestCase):
 class DisplayDBusTests(unittest.TestCase):
  def test_real_helper_preserves_monitor_configuration(self):
   from gi.repository import Gio,GLib
-  executable=shutil.which('dbus-daemon') or str(ROOT/'artifacts/linux-x86_64/dbus-fixture/root/usr/bin/dbus-daemon')
+  executable=shutil.which('dbus-daemon') or str(ROOT/'artifacts'/('linux-'+platform.machine())/'dbus-fixture/root/usr/bin/dbus-daemon')
+  if not Path(executable).is_file():raise RuntimeError('Install dbus-daemon for the isolated GNOME fixture')
   daemon=subprocess.Popen([executable,'--session','--nofork','--print-address=1'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
   address=daemon.stdout.readline().strip();ready=queue.Queue();calls=[]
   xml='<node><interface name="org.gnome.Mutter.DisplayConfig"><method name="GetCurrentState"><arg direction="out" type="u"/><arg direction="out" type="a((ssss)a(siiddada{sv})a{sv})"/><arg direction="out" type="a(iiduba(ssss)a{sv})"/><arg direction="out" type="a{sv}"/></method><method name="ApplyMonitorsConfig"><arg direction="in" type="u"/><arg direction="in" type="u"/><arg direction="in" type="a(iiduba(ssa{sv}))"/><arg direction="in" type="a{sv}"/></method></interface></node>'
