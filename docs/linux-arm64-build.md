@@ -49,16 +49,29 @@ sudo apt install ./letsassist_<version>_arm64.deb
 letsassist --check
 ```
 
-If the VM uses KDE/Plasma instead of GNOME, enable the existing banner
-capture-exclusion rule once for the VM's user before receiving a session:
+On KDE/Plasma, package installation automatically enables the existing banner
+capture-exclusion rule for users with an active desktop session. The root
+`postinst` drops privileges and requests a transient service from each user's
+systemd manager, preserving their environment and custom XDG directories.
+The existing rule helper makes a private backup and preserves other KWin rules.
+Repeated configuration is idempotent. No rule is written in root's profile.
+
+If no desktop is open during installation, setup is retried at the next KDE
+login and before launching the installed app. GNOME requires no KWin rule and
+is left unchanged. The package includes the KDE command-line dependencies.
+For manual recovery only:
 
 ```sh
 python3 /usr/lib/letsassist/bin/configure-linux-banner-rule.py --apply
 ```
 
-The package deliberately leaves user compositor rules unchanged. Without this
-setup, a KDE receiver rejects the session rather than displaying a captured or
-unprotected banner. GNOME uses main-window controls and needs no KWin rule.
+Setup does not grant portal consent or start a remote session. Existing user
+rules and credentials survive removal of the package. Offline/headless package
+installation does not fail merely because a desktop session is unavailable.
+The package/session fixtures use a private D-Bus KWin stub and temporary config
+directories; they never reconfigure the real compositor or capture the desktop.
+The hooks follow the [Debian maintainer-script lifecycle](https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html)
+and use [systemd-run user services](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html).
 
 Verify the application menu entry, credentials/settings, a session with Linux
 as assistant and as assisted, desktop portal consent, mouse/keyboard Unicode

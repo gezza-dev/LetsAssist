@@ -21,7 +21,8 @@ The app can use software H.264 when hardware encoding is unavailable.
 
 Optional user menu entry (keep the extracted bundle at its chosen location):
   python3 install-desktop.py
-Receiver setup on KDE additionally requires an explicitly enabled rule:
+Receiver setup for an extracted bundle on KDE requires an explicitly enabled rule
+(the Debian package enables this automatically):
   python3 install-desktop.py --enable-receiver
 This persistent rule applies only to the LetsAssist Session Indicator window,
 so the local suspension button is excluded from screen capture. Private backups
@@ -92,8 +93,13 @@ The package includes the audited runtime, desktop entry, icons, licenses and
 corresponding source archives. Install with apt install ./letsassist_<version>_<deb-arch>.deb.
 System dependencies/version bounds are derived from the actual binaries; this
 build is not a general-purpose package for older Ubuntu releases.
-No installer hook changes user profiles, credentials or compositor rules.
-On KDE, enable the existing local banner rule explicitly with:
+On KDE, the Debian postinst enables only the owned local banner rule for active
+users, with their privileges and session environment. Other profiles are handled
+at KDE login or installed-app launch. The existing helper preserves other KWin
+rules and private backups; repeat installs do not duplicate the rule. GNOME
+settings and application credentials are unchanged. Headless/offline installation
+defers this session step without failing. Package removal retains user rules.
+To repair the KDE rule manually if needed:
   python3 /usr/lib/letsassist/bin/configure-linux-banner-rule.py --apply
 For source-snapshot reconstruction only, LETSASSIST_SKIP_DEB=1 disables recursive
 packaging; normal developer builds generate the .deb by default.

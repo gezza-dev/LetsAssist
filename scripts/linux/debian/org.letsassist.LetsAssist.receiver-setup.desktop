@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=LetsAssist receiver setup
+Exec=/usr/bin/python3 -I /usr/lib/letsassist/bin/setup-linux-receiver.py --session
+OnlyShowIn=KDE;
+NoDisplay=true
+Terminal=false
+X-KDE-autostart-phase=2

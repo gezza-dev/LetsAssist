@@ -47,6 +47,7 @@ jobs:
         run: |
           python3 tests/test_linux_gnome.py
           python3 tests/test_linux_arch.py
+          python3 tests/test_linux_deb_setup.py
       - name: Build all native components and Debian package
         run: bash scripts/build-linux-all.sh
       - name: Portable tests

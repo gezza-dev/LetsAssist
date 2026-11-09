@@ -7,6 +7,7 @@ for library in libletsassist_crypto.so libmsquic.so libLetsAssistNetBird.so libl
   [[ -f "$out/$library" ]] || { echo "Missing Linux runtime: $library; run its build script" >&2; exit 1; }
 done
 install -m755 scripts/configure-linux-banner-rule.py "$out/configure-linux-banner-rule.py"
+install -m755 scripts/linux/setup-linux-receiver.py "$out/setup-linux-receiver.py"
 
 mkdir -p "$out/controls"
 for image in src/gui/assets/controls/*.png; do install -m644 "$image" "$out/controls/"; done

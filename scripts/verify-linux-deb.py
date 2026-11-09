@@ -31,7 +31,15 @@ with tempfile.TemporaryDirectory(prefix='letsassist-deb-verify-') as temporary:
     for relative in ('usr/bin/letsassist', 'usr/share/applications/org.letsassist.LetsAssist.desktop',
                      'usr/share/icons/hicolor/scalable/apps/org.letsassist.LetsAssist.svg'):
         assert (root/relative).is_file(), relative
-    assert not any((root/'control'/n).exists() for n in ('preinst','postinst','prerm','postrm'))
+    assert not any((root/'control'/n).exists() for n in ('preinst','prerm','postrm'))
+    assert (root/'control/postinst').stat().st_mode & 0o111
+    assert (root/'control/conffiles').read_text().strip() == '/etc/xdg/autostart/org.letsassist.LetsAssist.receiver-setup.desktop'
+    for relative in ('usr/lib/letsassist/bin/setup-linux-receiver.py',
+                     'etc/xdg/autostart/org.letsassist.LetsAssist.receiver-setup.desktop'):
+        assert (root/relative).is_file(), relative
+    for script in (root/'control/postinst',root/'usr/bin/letsassist'):
+        subprocess.run(['/bin/sh','-n',str(script)],check=True)
+    subprocess.run(['desktop-file-validate',str(root/'etc/xdg/autostart/org.letsassist.LetsAssist.receiver-setup.desktop')],check=True)
     with tarfile.open(next((private/'sources').glob('*-sources.tar.gz'))) as source:
         names = set(source.getnames())
         assert 'app/scripts/package-linux-deb.py' in names

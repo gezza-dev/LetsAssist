@@ -31,8 +31,11 @@ def build_deb(bundle, version, packages):
         shutil.copytree(bundle, private, symlinks=True)
         (stage/'usr/bin').mkdir(parents=True)
         launcher = stage/'usr/bin/letsassist'
-        launcher.write_text('#!/bin/sh\nexec /usr/lib/letsassist/letsassist "$@"\n')
+        shutil.copy2(ROOT/'scripts/linux/debian/letsassist', launcher)
         launcher.chmod(0o755)
+        autostart = stage/'etc/xdg/autostart'
+        autostart.mkdir(parents=True)
+        shutil.copy2(ROOT/'scripts/linux/debian/org.letsassist.LetsAssist.receiver-setup.desktop', autostart)
         applications = stage/'usr/share/applications'
         applications.mkdir(parents=True)
         (applications/'org.letsassist.LetsAssist.desktop').write_text(
@@ -64,6 +67,9 @@ def build_deb(bundle, version, packages):
         (metadata/'control').write_text(header)
         control = stage/'DEBIAN'
         control.mkdir()
+        shutil.copy2(ROOT/'scripts/linux/debian/postinst', control/'postinst')
+        (control/'postinst').chmod(0o755)
+        (control/'conffiles').write_text('/etc/xdg/autostart/org.letsassist.LetsAssist.receiver-setup.desktop\n')
         (control/'control').write_text(f'Package: letsassist\nVersion: {version}\nArchitecture: {arch}\nMaintainer: LetsAssist Project <info@letsassist.net>\nDescription: Remote assistance\n')
         binary = private/'bin'
         elfs = sorted({p.resolve() for p in binary.glob('*.so*') if p.is_file()})
@@ -77,7 +83,8 @@ def build_deb(bundle, version, packages):
         dependencies = next(line.split('=', 1)[1] for line in result.stdout.splitlines()
                             if line.startswith('shlibs:Depends='))
         dynamic = ['python3', 'python3-gi', 'libqt5pas1', 'qtwayland5',
-                   'libxcursor1', 'libduktape207', 'xdg-desktop-portal']
+                   'libxcursor1', 'libduktape207', 'xdg-desktop-portal',
+                   'qdbus-qt6', 'libkf6config-bin', 'systemd', 'util-linux']
         known = {re.match(r'[a-zA-Z0-9+.-]+', part.strip())[0]
                  for part in dependencies.split(',') if part.strip()}
         depends = ', '.join(filter(None, [dependencies, *[p for p in dynamic if p not in known]]))
@@ -93,7 +100,7 @@ def build_deb(bundle, version, packages):
             'Homepage: https://github.com/LetsAssistProject/LetsAssist\n'
             f'Installed-Size: {installed_kib}\nDepends: {depends}\n'
             'Recommends: xdg-desktop-portal-kde | xdg-desktop-portal-gnome\n'
-            'Suggests: kscreen, qdbus-qt6, libkf6config-bin\n'
+            'Suggests: kscreen\n'
             'Description: Remote desktop assistance for Wayland\n'
             ' Screen sharing, remote control, clipboard and file transfer.\n'
             ' Includes private runtime libraries and corresponding source archives.\n')

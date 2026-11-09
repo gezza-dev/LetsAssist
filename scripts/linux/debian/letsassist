@@ -1,0 +1,7 @@
+#!/bin/sh
+if [ "${1:-}" != --check ]; then
+    if ! /usr/bin/python3 -I /usr/lib/letsassist/bin/setup-linux-receiver.py --session; then
+        echo 'LetsAssist: automatic KDE receiver setup failed; see the diagnostic above.' >&2
+    fi
+fi
+exec /usr/lib/letsassist/letsassist "$@"

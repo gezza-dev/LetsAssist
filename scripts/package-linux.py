@@ -66,6 +66,7 @@ def main(deb=False):
             elif source.is_file():
                 shutil.copy2(source,binary/source.name)
         shutil.copy2(ROOT/'scripts/configure-linux-banner-rule.py',binary)
+        shutil.copy2(ROOT/'scripts/linux/setup-linux-receiver.py',binary)
         shutil.copytree(ROOT/'src/gui/assets/controls',binary/'controls',ignore=shutil.ignore_patterns('*.svg','README.md'))
         for source in (ROOT/'scripts/linux').iterdir():
             if source.is_file() and source.name not in ('letsassist-pac.py','letsassist-gnome.py'):
