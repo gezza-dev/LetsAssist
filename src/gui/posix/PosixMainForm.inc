@@ -189,8 +189,8 @@ type
     RemoteCombo: TComboBox;
     ConnectButton: TButton;
     NetBirdDashboardLabel: TLabel;
-    procedure NetBirdDashboardClicked(Sender: TObject);
     TimerUi: TTimer;
+    procedure NetBirdDashboardClicked(Sender: TObject);
     procedure FormKeyDown(Sender:TObject;var Key:Word;Shift:TShiftState);
     procedure GuiResized(Sender:TObject);
     procedure SettingsButtonClick(Sender: TObject);
