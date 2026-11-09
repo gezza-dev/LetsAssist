@@ -359,11 +359,11 @@ msgid "Could not open the NetBird Dashboard. Open %s in your browser."
 msgstr ""
 
 #: letsassiststrings:stropennetbirdfortoken
-msgid "Open NetBird to create a token"
+msgid "Open NetBird to create an Access Token"
 msgstr ""
 
 #: letsassiststrings:stropennetbirdsetupkeys
-msgid "Open NetBird Setup Keys"
+msgid "Open NetBird to create a Setup Key"
 msgstr ""
 
 #: letsassiststrings:strnetbirdtokenpath

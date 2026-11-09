@@ -1027,7 +1027,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 Cursor = crHandPoint
                 BorderSpacing.Left = 18
                 BorderSpacing.Top = 8
-                Caption = 'Open NetBird to create a token'
+                Caption = 'Open NetBird to create an Access Token'
                 Font.Color = 14723176
                 Font.Style = [fsUnderline]
                 ParentFont = False
