@@ -21,14 +21,16 @@ type
  end;
  TLinuxGpuVideoPresenter=class
  private
-  FLibrary:TLibHandle;FHandle:Pointer;FLastFrame:TDecodedVideoFrame;FDisabled,FVisible:Boolean;
+  FLibrary:TLibHandle;FHandle,FHost:Pointer;FLastFrame:TDecodedVideoFrame;FDisabled,FVisible:Boolean;
+  FOpen:function(Host:Pointer;out Handle:Pointer):LongInt;cdecl;
   FSubmit:function(Handle,Surface:Pointer):LongInt;cdecl;
   FOverlays:procedure(Handle:Pointer;Rectangles:PLongInt;Count:LongInt);cdecl;
   FTranslucent:procedure(Handle:Pointer;X,Y,W,H,Opacity:LongInt);cdecl;
   FLayout:procedure(Handle:Pointer;X,Y,W,H,Visible:LongInt);cdecl;
   FFailed:function(Handle:Pointer):LongInt;cdecl;
-  FReset,FDestroy:procedure(Handle:Pointer);cdecl;
+  FDestroy:procedure(Handle:Pointer);cdecl;
   FStats:procedure(Handle:Pointer;out Submitted,Presented,Replaced,Queue:QWord);cdecl;
+  procedure ReleaseNativeSurface;
  public
   constructor Create(const LibraryPath:string;Host:Pointer);
   destructor Destroy;override;
@@ -59,37 +61,47 @@ end;
 procedure TLinuxVideoGeometryGraphic.LoadFromStream(Stream:TStream);begin raise EVideoDecoder.Create('Runtime GPU geometry cannot be loaded');end;
 procedure TLinuxVideoGeometryGraphic.SaveToStream(Stream:TStream);begin raise EVideoDecoder.Create('Runtime GPU geometry cannot be saved');end;
 constructor TLinuxGpuVideoPresenter.Create(const LibraryPath:string;Host:Pointer);
-type TOpen=function(Host:Pointer;out Handle:Pointer):LongInt;cdecl;
-var Open:TOpen;
  function Symbol(const Name:string):Pointer;
  begin Result:=GetProcedureAddress(FLibrary,'la_linux_present_'+Name);if Result=nil then raise EVideoDecoder.Create('Missing Linux GPU presenter symbol: '+Name);end;
 begin
  inherited Create;
  if GetEnvironmentVariable('LETSASSIST_LINUX_CPU_PRESENTATION')='1' then
    raise EVideoDecoder.Create('CPU presentation requested for diagnosis; hardware decoding unchanged');
+ if Host=nil then raise EVideoDecoder.Create('Linux video host is required');
+ FHost:=Host;
  FLibrary:=LoadLibrary(LibraryPath);
  if FLibrary=NilHandle then raise EVideoDecoder.Create('Linux GPU presenter unavailable');
- Pointer(Open):=Symbol('open');Pointer(FSubmit):=Symbol('submit');Pointer(FLayout):=Symbol('layout');Pointer(FOverlays):=Symbol('overlays');Pointer(FTranslucent):=Symbol('translucent_overlay');
- Pointer(FFailed):=Symbol('failed');Pointer(FReset):=Symbol('reset');Pointer(FDestroy):=Symbol('destroy');Pointer(FStats):=Symbol('stats');
- if Open(Host,FHandle)<>0 then raise EVideoDecoder.Create('Cannot construct Linux GPU presenter');
+ Pointer(FOpen):=Symbol('open');Pointer(FSubmit):=Symbol('submit');Pointer(FLayout):=Symbol('layout');Pointer(FOverlays):=Symbol('overlays');Pointer(FTranslucent):=Symbol('translucent_overlay');
+ Pointer(FFailed):=Symbol('failed');Pointer(FDestroy):=Symbol('destroy');Pointer(FStats):=Symbol('stats');
+ { A QOpenGLWidget changes composition of the entire window even when its
+   video is unused. Keep software-decoded video raster-only; create a native
+   presenter only when the first actual GPU surface arrives. }
+end;
+procedure TLinuxGpuVideoPresenter.ReleaseNativeSurface;
+begin
+ if FHandle<>nil then begin FDestroy(FHandle);FHandle:=nil;end;
+ FVisible:=False;
 end;
 destructor TLinuxGpuVideoPresenter.Destroy;
 begin
- if FHandle<>nil then FDestroy(FHandle);ClearDecodedVideoFrame(FLastFrame);
+ ReleaseNativeSurface;ClearDecodedVideoFrame(FLastFrame);
  if FLibrary<>NilHandle then UnloadLibrary(FLibrary);inherited Destroy;
 end;
 function TLinuxGpuVideoPresenter.Submit(const Frame:TDecodedVideoFrame):Boolean;
+var Surface:Pointer;
 begin
- Result:=False;if FDisabled or (FHandle=nil) then Exit;
- if FFailed(FHandle)<>0 then begin FDisabled:=True;FReset(FHandle);Exit;end;
- Result:=FSubmit(FHandle,NativeDecodedPixelBuffer(Frame))=1;
+ Result:=False;if FDisabled then Exit;
+ Surface:=NativeDecodedPixelBuffer(Frame);if Surface=nil then Exit;
+ if (FHandle=nil) and (FOpen(FHost,FHandle)<>0) then begin FDisabled:=True;ReleaseNativeSurface;Exit;end;
+ if FFailed(FHandle)<>0 then begin FDisabled:=True;ReleaseNativeSurface;Exit;end;
+ Result:=FSubmit(FHandle,Surface)=1;
  if Result then begin ClearDecodedVideoFrame(FLastFrame);FLastFrame:=Frame;end;
 end;
 function TLinuxGpuVideoPresenter.TakeFallback(out Frame:TDecodedVideoFrame):Boolean;
 begin
  Frame:=Default(TDecodedVideoFrame);Result:=False;
  if FDisabled or (FHandle=nil) or (FFailed(FHandle)=0) then Exit;
- FDisabled:=True;FReset(FHandle);
+ FDisabled:=True;ReleaseNativeSurface;
  if Assigned(FLastFrame.Surface) then begin Frame:=FLastFrame;FLastFrame:=Default(TDecodedVideoFrame);Result:=True;end;
 end;
 procedure TLinuxGpuVideoPresenter.SetTranslucentOverlay(const Video,Panel:TRect;Visible:Boolean);
@@ -111,7 +123,7 @@ end;
 procedure TLinuxGpuVideoPresenter.Layout(const Rect:TRect;Visible:Boolean);
 begin FVisible:=Visible and not FDisabled;if FHandle<>nil then FLayout(FHandle,Rect.Left,Rect.Top,Rect.Width,Rect.Height,Ord(FVisible));end;
 procedure TLinuxGpuVideoPresenter.Reset;
-begin FVisible:=False;if FHandle<>nil then FReset(FHandle);ClearDecodedVideoFrame(FLastFrame);end;
+begin ReleaseNativeSurface;ClearDecodedVideoFrame(FLastFrame);end;
 function TLinuxGpuVideoPresenter.Feedback:TVideoPresentationFeedback;
 var Submitted,Presented,Replaced,Queue:QWord;
 begin

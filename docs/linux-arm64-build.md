@@ -87,6 +87,15 @@ success are not implied by a successful ARM64 build; the VM's exposed graphics
 capabilities determine whether those paths are available. Software H.264 and
 bitmap presentation must remain usable when VAAPI is unavailable.
 
+The CPU video regression constructs the actual Qt viewer with dense synthetic
+text, transfers the decoder's CPU frame lease, clears its source storage and
+checks repeated bitmap updates and fullscreen/reset. It also checks that no
+OpenGL widget/window is created before an actual GPU frame exists. Qt 5 notes
+that adding a QOpenGLWidget enables composition for the whole parent window;
+see the [Qt 5 implementation/documentation](https://github.com/qt/qtbase/blob/5.15/src/widgets/kernel/qopenglwidget.cpp#L420).
+The presenter therefore defers native creation until its first GPU surface,
+and releases the native child on reset. This does not change codec selection.
+
 ## ARM64 file-opening flags
 
 Free Pascal 3.2.2 exposes the generic Linux `O_NOFOLLOW` value on aarch64, but
