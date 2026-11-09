@@ -1,10 +1,8 @@
 # LetsAssist
 
-LetsAssist is an open-source remote assistance app for Windows, macOS, and Linux. It lets you see another person’s screen, control their computer when needed, and exchange files during a support session. Both people use the same app, even when their computers run different operating systems.
+LetsAssist is an open-source remote assistance app for Windows, macOS and Linux. It lets you see another person’s screen, control their computer when needed, and exchange files during a support session. Both people use the same app, even when their computers run different operating systems.
 
 ## Why LetsAssist exists
-
-Sometimes the quickest way to help someone is to see what they see. But getting two computers on different networks to talk to each other is a problem of its own. A home router may put one computer behind NAT, while a mobile carrier may put the other behind CGNAT. Both computers can reach the internet and still be unable to reach each other directly.
 
 LetsAssist was built around a deliberate choice: **focus on remote assistance and let NetBird handle the underlying network**. NetBird works out how to reach the other computer, tries a direct peer-to-peer connection, and automatically relays encrypted traffic when a direct route is unavailable. It creates a private network path without asking either person to open ports on their router. The computers join that network as temporary peers for the session and are removed when it ends.
 
