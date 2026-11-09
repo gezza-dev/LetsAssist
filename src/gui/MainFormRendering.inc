@@ -1,3 +1,10 @@
+procedure TLetsAssistMainForm.NetBirdDashboardClicked(Sender: TObject);
+const DashboardURL = 'https://app.netbird.io/';
+begin
+  if not LCLIntf.OpenURL(DashboardURL) then
+    MessageDlg(Format(StrCannotOpenNetBirdDashboard, [DashboardURL]), mtError, [mbOK], 0);
+end;
+
 procedure TLetsAssistMainForm.SettingsIconEnter(Sender: TObject);
 begin
   FSettingsIconHovered := True;

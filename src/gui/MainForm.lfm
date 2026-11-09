@@ -2422,6 +2422,18 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Font.Height = -19
       TabOrder = 3
     end
+    object NetBirdDashboardLabel: TLabel
+      Cursor = crHandPoint
+      Left = 452
+      Height = 20
+      Top = 360
+      Width = 170
+      Caption = 'Open NetBird Dashboard'
+      Font.Color = 14723176
+      Font.Style = [fsUnderline]
+      ParentFont = False
+      OnClick = NetBirdDashboardClicked
+    end
   end
   object TimerUi: TTimer
     Enabled = False

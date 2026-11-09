@@ -12,7 +12,7 @@ interface
 uses
   WindowsDisplayModes,LetsAssistDisplayModes,LetsAssistSessionScreenResolution,GuiSessionScreenResolution,
   GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry,WindowsInternetSession,
-  Classes,
+  Classes, LCLIntf,
   Windows,
   WindowsElevation,
   Clipbrd,
@@ -309,6 +309,8 @@ type
     RemoteField: TPanel;
     RemoteCombo: TComboBox;
     ConnectButton: TButton;
+    NetBirdDashboardLabel: TLabel;
+    procedure NetBirdDashboardClicked(Sender: TObject);
 
     procedure GuiShown(Sender: TObject);
     procedure SyncCodecSelection;

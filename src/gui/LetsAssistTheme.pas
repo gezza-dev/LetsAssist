@@ -279,7 +279,8 @@ begin
   else if AControl is TLabel then
   begin
     TLabel(AControl).Font.Color := THEME_TEXT;
-    if Name = 'CopyDetailsLabel' then TLabel(AControl).Font.Color := THEME_LINK;
+    if (Name = 'CopyDetailsLabel') or (Name = 'NetBirdDashboardLabel') then
+      TLabel(AControl).Font.Color := THEME_LINK;
     if (Name = 'StatusLabel') or (Name = 'ViewerStatusLabel') then TLabel(AControl).Font.Color := $DCD8D4;
   end
   else if AControl is TScrollBox then

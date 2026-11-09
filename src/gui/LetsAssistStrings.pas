@@ -82,6 +82,7 @@ resourcestring
   StrStarting = 'Starting...';
   StrReceiveTitle = 'Get help';
   StrCopyIdAndPassword = 'Copy ID and password';
+  StrCannotOpenNetBirdDashboard = 'Could not open the NetBird Dashboard. Open %s in your browser.';
   StrLocalIdLabel = 'ID';
   StrLocalPasswordLabel = 'One-time password';
   StrConnectToTitle = 'Provide support';

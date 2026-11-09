@@ -188,6 +188,8 @@ type
     RemoteField: TPanel;
     RemoteCombo: TComboBox;
     ConnectButton: TButton;
+    NetBirdDashboardLabel: TLabel;
+    procedure NetBirdDashboardClicked(Sender: TObject);
     TimerUi: TTimer;
     procedure FormKeyDown(Sender:TObject;var Key:Word;Shift:TShiftState);
     procedure GuiResized(Sender:TObject);
@@ -403,7 +405,7 @@ var DesktopPublicReceiverTestDisabled,DesktopInputTestDisabled:Boolean;
 DesktopDisplayTransitionTestPollCount:Integer;{$ENDIF}
 {$ENDIF}
 implementation
-uses Dialogs, Math, LetsAssistProxy, LetsAssistProxySettings, LetsAssistNativeProxy, LetsAssistEndpoint, LetsAssistRecentTargets, LetsAssistTheme, {$IFDEF DARWIN}MacConnectButtonStyle,MacControlMetrics,MacAppearance,MacDeviceIdentity,{$ENDIF} LetsAssistHeartbeat, LetsAssistListeningPort, LetsAssistFFmpegH264Encoder{$IFDEF DARWIN},LetsAssistNativeNetBirdSettings{$ENDIF};
+uses LCLIntf, Dialogs, Math, LetsAssistProxy, LetsAssistProxySettings, LetsAssistNativeProxy, LetsAssistEndpoint, LetsAssistRecentTargets, LetsAssistTheme, {$IFDEF DARWIN}MacConnectButtonStyle,MacControlMetrics,MacAppearance,MacDeviceIdentity,{$ENDIF} LetsAssistHeartbeat, LetsAssistListeningPort, LetsAssistFFmpegH264Encoder{$IFDEF DARWIN},LetsAssistNativeNetBirdSettings{$ENDIF};
 
 constructor TLetsAssistMainForm.Create(AOwner:TComponent);
 begin

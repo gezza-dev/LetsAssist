@@ -354,3 +354,6 @@ msgstr ""
 msgid "LetsAssist - Log"
 msgstr ""
 
+#: letsassiststrings:strcannotopennetbirddashboard
+msgid "Could not open the NetBird Dashboard. Open %s in your browser."
+msgstr ""
