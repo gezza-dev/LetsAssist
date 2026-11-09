@@ -45,7 +45,7 @@ LetsAssist uses MsQuic for transport. QUIC encrypts the connection and carries t
 On the computer you use to provide help:
 
 1. Create a free [NetBird account](https://docs.netbird.io/get-started).
-2. In the NetBird dashboard, create either a **Personal Access Token** or a **Setup Key**. You only need one.
+2. In the NetBird dashboard, create either a [**Personal Access Token**](https://docs.netbird.io/manage/public-api#creating-an-access-token) or a [**Setup Key**](https://docs.netbird.io/manage/peers/register-machines-using-setup-keys#create-setup-key). You only need one.
 3. In LetsAssist, open **Settings → Network**, choose the matching authentication method, and save the credential. LetsAssist remembers it for future sessions, so you don’t have to enter it each time.
 
 The person receiving help simply opens LetsAssist and shares their **LetsAssist ID** and **one-time password** privately. The NetBird credential stays on the helper’s computer.
