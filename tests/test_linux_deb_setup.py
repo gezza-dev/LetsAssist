@@ -69,6 +69,7 @@ class InstallerTests(unittest.TestCase):
             self.assertNotIn('LD_PRELOAD', env)
             self.assertNotIn('SUDO_USER', env)
             self.assertNotIn('XDG_CONFIG_HOME', env)  # Inherited from the user manager instead.
+            self.assertEqual(call.kwargs['cwd'], '/')
 
     def test_offline_install_does_not_touch_profiles(self):
         with patch.object(setup.os, 'geteuid', return_value=0), patch.object(setup, 'active_accounts', return_value=[]), patch.object(setup.subprocess, 'run') as run:

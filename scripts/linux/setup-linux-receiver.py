@@ -67,7 +67,7 @@ def setup_installed_users():
             '--quiet', '--service-type=exec', '--property=RuntimeMaxSec=40s',
             '/usr/bin/python3', '-I', INSTALLED_HELPER, '--session']
         try:
-            subprocess.run(command, env=environment, stdin=subprocess.DEVNULL,
+            subprocess.run(command, env=environment, cwd='/', stdin=subprocess.DEVNULL,
                 check=True, timeout=50)
         except (OSError, subprocess.SubprocessError) as error:
             print('LetsAssist: receiver setup deferred for '+account.pw_name+
