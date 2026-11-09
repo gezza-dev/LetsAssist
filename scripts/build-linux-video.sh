@@ -5,9 +5,10 @@ cd "$(dirname "$0")/.."
 out="$PWD/artifacts/linux-$(uname -m)"
 library=$(mktemp "$out/bin/.libletsassist_video.XXXXXX.so")
 trap 'rm -f "$library"' EXIT
-qt_headers="${LETSASSIST_QT_HEADERS:-/usr/include/x86_64-linux-gnu/qt5}"
+multiarch="$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
+qt_headers="${LETSASSIST_QT_HEADERS:-/usr/include/$multiarch/qt5}"
 if [[ ! -f "$qt_headers/QtWidgets/QOpenGLWidget" ]]; then
-  qt_headers="$out/qt-development/sysroot/usr/include/x86_64-linux-gnu/qt5"
+  qt_headers="$out/qt-development/sysroot/usr/include/$multiarch/qt5"
 fi
 [[ -f "$qt_headers/QtWidgets/QOpenGLWidget" ]] || { echo 'Install qtbase5-dev or set LETSASSIST_QT_HEADERS' >&2; exit 1; }
 objects=$(mktemp -d "$out/.video-objects.XXXXXX")

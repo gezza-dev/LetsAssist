@@ -6,10 +6,10 @@ from pathlib import Path
 import platform
 import subprocess
 import sys
+from linux_arch import architecture
 
 def main():
-    if platform.machine() != 'x86_64':
-        raise RuntimeError('This package requires Linux x86_64')
+    arch = architecture()
     if os.environ.get('XDG_SESSION_TYPE') != 'wayland':
         raise RuntimeError('Start LetsAssist from a Wayland desktop session')
     if not os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
@@ -35,7 +35,7 @@ def main():
     ctypes.CDLL('libduktape.so.207')
     ctypes.CDLL('libQt5Pas.so.1')
     ctypes.CDLL('libXcursor.so.1')  # Loaded dynamically by the cursor-theme fallback.
-    if not Path('/usr/lib/x86_64-linux-gnu/qt5/plugins/platforms/libqwayland-generic.so').exists():
+    if not (Path('/usr/lib')/arch['multiarch']/'qt5/plugins/platforms/libqwayland-generic.so').exists():
         raise RuntimeError('Install the Qt5 Wayland platform plugin (qtwayland5)')
     print('LetsAssist Linux runtime: ELF dependencies and Wayland session available')
     desktop = os.environ.get('XDG_CURRENT_DESKTOP','').upper().split(':')

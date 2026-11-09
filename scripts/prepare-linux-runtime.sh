@@ -15,7 +15,7 @@ install -m644 src/gui/LetsAssist.ico "$out/LetsAssist.ico"
 
 # The development runtime can also own a normal user desktop entry.
 runtime="$(dirname "$out")"
-for helper in letsassist check-runtime.py install-desktop.py; do
+for helper in letsassist check-runtime.py install-desktop.py linux_arch.py; do
   install -m755 "scripts/linux/$helper" "$runtime/$helper"
 done
 install -m644 src/gui/assets/app-icon/letsassist.svg "$runtime/letsassist.svg"

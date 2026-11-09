@@ -15,6 +15,9 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent/'linux'))
+from linux_arch import architecture
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT/'artifacts'/('linux-'+platform.machine())
@@ -41,11 +44,10 @@ def tracked_source(archive,directory,prefix,recursive=False):
 
 def main(deb=False):
     os.chdir(ROOT)
-    if platform.machine()!='x86_64':
-        raise RuntimeError('Only the validated x86_64 runtime is packaged')
+    arch=architecture()
     run('python3','scripts/audit-linux-runtime.py','--application')
     version=re.search(r"LETSASSIST_VERSION = '([^']+)'",(ROOT/'src/common/LetsAssistVersion.pas').read_text())[1]
-    name='LetsAssist-'+version+'-linux-x86_64'
+    name='LetsAssist-'+version+'-linux-'+arch['machine']
     packages=OUT/'packages';packages.mkdir(exist_ok=True)
     for vendor in ('netbird-vendor','crypto-vendor'):
         if not (OUT/vendor).is_dir():
@@ -90,7 +92,7 @@ def main(deb=False):
         for leaf in ('GPL-2','GPL-3','LGPL-2.1','LGPL-3','Apache-2.0','CC0-1.0'):
             shutil.copyfile(Path('/usr/share/common-licenses')/leaf,licenses/(leaf+'.txt'))
         crypto=json.loads(run('cargo','metadata','--manifest-path','native/crypto/Cargo.toml',
-            '--locked','--offline','--format-version','1','--filter-platform','x86_64-unknown-linux-gnu'))
+            '--locked','--offline','--format-version','1','--filter-platform',arch['rust']))
         texts=[]
         for package in sorted(crypto['packages'],key=lambda p:(p['name'],p['version'])):
             if not package['source']:
@@ -140,7 +142,7 @@ With those development packages installed, run:
   bash app/scripts/build-linux-source-snapshot.sh
 This recipe uses the included source trees and vendors, disables Go dependency
 downloads and uses Cargo offline/locked. It builds the private native libraries,
-codecs and original Qt5 application in app/artifacts/linux-x86_64/bin, then audits
+codecs and original Qt5 application in app/artifacts/linux-<native-machine>/bin, then audits
 their ELF dependencies. Source snapshots have no Git metadata; the ordinary Git
 fetch/build scripts remain alongside this offline snapshot recipe.
 The tracked NetBird proxy overlay is included in both the app and exact vendors.

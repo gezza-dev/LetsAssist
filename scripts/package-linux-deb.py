@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an amd64 Debian package from the same audited, source-inclusive bundle."""
+"""Build a native amd64/arm64 Debian package from the same audited, source-inclusive bundle."""
 import hashlib
 import importlib.util
 import os
@@ -11,6 +11,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/'scripts/linux'))
+from linux_arch import architecture
 
 
 def build_deb(bundle, version, packages):
@@ -18,8 +20,9 @@ def build_deb(bundle, version, packages):
     for program in ('dpkg-deb', 'dpkg-shlibdeps'):
         if shutil.which(program) is None:
             raise RuntimeError(f'Install dpkg-dev before packaging: missing {program}')
-    if subprocess.check_output(['dpkg', '--print-architecture'], text=True).strip() != 'amd64':
-        raise RuntimeError('The Debian package is supported only on amd64')
+    arch = architecture()['deb']
+    if subprocess.check_output(['dpkg', '--print-architecture'], text=True).strip() != arch:
+        raise RuntimeError('Native compiler and Debian host architecture differ')
     with tempfile.TemporaryDirectory(prefix='deb-', dir=packages) as temporary:
         work = Path(temporary)
         stage = work/'root'
@@ -57,11 +60,11 @@ def build_deb(bundle, version, packages):
         metadata.mkdir(parents=True)
         header = ('Source: letsassist\nSection: net\nPriority: optional\n'
                   'Maintainer: LetsAssist Project <info@letsassist.net>\n\n'
-                  'Package: letsassist\nArchitecture: amd64\nDescription: Remote assistance\n')
+                  f'Package: letsassist\nArchitecture: {arch}\nDescription: Remote assistance\n')
         (metadata/'control').write_text(header)
         control = stage/'DEBIAN'
         control.mkdir()
-        (control/'control').write_text(f'Package: letsassist\nVersion: {version}\nArchitecture: amd64\nMaintainer: LetsAssist Project <info@letsassist.net>\nDescription: Remote assistance\n')
+        (control/'control').write_text(f'Package: letsassist\nVersion: {version}\nArchitecture: {arch}\nMaintainer: LetsAssist Project <info@letsassist.net>\nDescription: Remote assistance\n')
         binary = private/'bin'
         elfs = sorted({p.resolve() for p in binary.glob('*.so*') if p.is_file()})
         elfs.append(binary/'LetsAssist')
@@ -84,7 +87,7 @@ def build_deb(bundle, version, packages):
         installed_kib = sum(p.stat().st_size for p in stage.rglob('*')
                             if p.is_file() and not p.is_symlink()) // 1024 + 1
         (control/'control').write_text(
-            f'Package: letsassist\nVersion: {version}\nArchitecture: amd64\n'
+            f'Package: letsassist\nVersion: {version}\nArchitecture: {arch}\n'
             'Section: net\nPriority: optional\n'
             'Maintainer: LetsAssist Project <info@letsassist.net>\n'
             'Homepage: https://github.com/LetsAssistProject/LetsAssist\n'
@@ -98,7 +101,7 @@ def build_deb(bundle, version, packages):
             hashlib.md5(p.read_bytes()).hexdigest()+'  '+str(p.relative_to(stage))+'\n'
             for p in sorted(stage.rglob('*'))
             if p.is_file() and not p.is_symlink() and control not in p.parents))
-        candidate = work/f'letsassist_{version}_amd64.deb'
+        candidate = work/f'letsassist_{version}_{arch}.deb'
         subprocess.run(['dpkg-deb', '--root-owner-group', '-Zxz', '-z3',
                         '--build', str(stage), str(candidate)], check=True)
         destination = packages/candidate.name

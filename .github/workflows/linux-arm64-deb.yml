@@ -1,0 +1,70 @@
+name: Linux ARM64 Debian package
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, codex/linux-arm64-deb]
+    paths:
+      - '.github/workflows/linux-arm64-deb.yml'
+      - 'src/**'
+      - 'native/**'
+      - 'dependencies/**'
+      - 'scripts/**'
+      - 'tests/**'
+permissions:
+  contents: read
+concurrency:
+  group: linux-arm64-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    container: ubuntu:26.10
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      JOBS: '2'
+      CARGO_BUILD_JOBS: '2'
+      GOMAXPROCS: '2'
+    steps:
+      - name: Prepare checkout tools
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify native target
+        run: |
+          test "$(uname -m)" = aarch64
+          test "$(dpkg --print-architecture)" = arm64
+          cat /etc/os-release
+          df -h .
+      - name: Install Ubuntu 26.10 build dependencies
+        run: bash scripts/bootstrap-linux.sh --install
+      - name: Build all native components and Debian package
+        run: bash scripts/build-linux-all.sh
+      - name: Portable tests
+        run: |
+          bash scripts/test-linux-core.sh
+          python3 tests/test_linux_gnome.py
+      - name: Verify package and extraction
+        run: python3 scripts/verify-linux-deb.py
+      - name: Upload Debian package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: letsassist-ubuntu-26.10-arm64
+          path: |
+            artifacts/linux-aarch64/packages/*.deb
+            artifacts/linux-aarch64/packages/*.deb.sha256
+            artifacts/linux-aarch64/runtime-audit.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-arm64-build-logs
+          path: artifacts/linux-aarch64/logs/
+          if-no-files-found: ignore
+          retention-days: 7

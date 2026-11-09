@@ -10,6 +10,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent/'linux'))
+from linux_arch import architecture
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'artifacts' / ('linux-' + platform.machine())
 BIN = OUT / 'bin'
@@ -38,7 +41,7 @@ def main():
         if library.parent != BIN:
             raise RuntimeError('Runtime symlink escapes the private library directory')
         header = run('readelf', '-h', str(library))
-        if 'ELF64' not in header or 'Advanced Micro Devices X86-64' not in header:
+        if 'ELF64' not in header or architecture()['elf'] not in header:
             raise RuntimeError(f'Unexpected runtime architecture: {library.name}')
         dynamic = run('readelf', '-d', str(library))
         needed = re.findall(r'\(NEEDED\).*?\[(.*?)\]', dynamic)

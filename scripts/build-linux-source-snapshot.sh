@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 app="$PWD"
 snapshot=$(cd .. && pwd)
 out="$app/artifacts/linux-$(uname -m)"
-[[ $(uname -m) == x86_64 && -d "$snapshot/third-party/crypto-vendor" && -d "$snapshot/third-party/netbird-vendor" ]] || {
+[[ ( $(uname -m) == x86_64 || $(uname -m) == aarch64 ) && -d "$snapshot/third-party/crypto-vendor" && -d "$snapshot/third-party/netbird-vendor" ]] || {
   echo 'Extract the corresponding-source archive and run app/scripts/build-linux-source-snapshot.sh' >&2
   exit 1
 }
@@ -21,9 +21,10 @@ import json,pathlib,sys
 pathlib.Path(sys.argv[2]).write_text('[source.crates-io]\nreplace-with="vendored-sources"\n'
     '[source.vendored-sources]\ndirectory='+json.dumps(str(pathlib.Path(sys.argv[1]).resolve()))+'\n')
 PY
+rust_target="$(rustc -vV | sed -n 's/^host: //p')"
 cargo --config "$out/offline-cargo-config.toml" build --offline --locked \
-  --manifest-path native/crypto/Cargo.toml --release --target x86_64-unknown-linux-gnu
-install -m755 native/crypto/target/x86_64-unknown-linux-gnu/release/libletsassist_crypto.so "$out/bin/"
+  --manifest-path native/crypto/Cargo.toml --release --target "$rust_target"
+install -m755 "native/crypto/target/$rust_target/release/libletsassist_crypto.so" "$out/bin/"
 cmake -S "$out/msquic-source" -B "$out/msquic-build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DQUIC_BUILD_TEST=OFF -DQUIC_BUILD_PERF=OFF \
   -DQUIC_BUILD_TOOLS=OFF -DQUIC_ENABLE_LOGGING=OFF -DQUIC_TLS_LIB=quictls

@@ -2,8 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out="$PWD/artifacts/linux-$(uname -m)"
-qt_headers="${LETSASSIST_QT_HEADERS:-/usr/include/x86_64-linux-gnu/qt5}"
-[[ -f "$qt_headers/QtWidgets/QOpenGLWidget" ]] || qt_headers="$out/qt-development/sysroot/usr/include/x86_64-linux-gnu/qt5"
+multiarch="$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
+qt_headers="${LETSASSIST_QT_HEADERS:-/usr/include/$multiarch/qt5}"
+[[ -f "$qt_headers/QtWidgets/QOpenGLWidget" ]] || qt_headers="$out/qt-development/sysroot/usr/include/$multiarch/qt5"
 c++ -std=c++17 -fPIC -O1 -g -Wall -Wextra -Werror \
   -I"$qt_headers" -I"$qt_headers/QtCore" -I"$qt_headers/QtGui" -I"$qt_headers/QtWidgets" \
   tests/LinuxGpuVideoNativeTests.cpp -L"$out/bin" -lletsassist_video \
