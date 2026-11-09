@@ -87,6 +87,15 @@ success are not implied by a successful ARM64 build; the VM's exposed graphics
 capabilities determine whether those paths are available. Software H.264 and
 bitmap presentation must remain usable when VAAPI is unavailable.
 
+CPU video scaling is covered by synthetic dense-text fixtures at 100%, 125%,
+150% and 200% painter scales. The source and final physical rectangle are the
+same size, so all text strokes must survive independently of logical size.
+The test also checks translated/clipped painting, repeated updates and clearing
+the original frame storage. The Linux bitmap graphic draws directly through
+Qt's image painter with smooth transformation, avoiding LCL Qt5's intermediate
+fast bitmap resize to logical dimensions. Viewer geometry and input mapping
+continue to use the original frame dimensions.
+
 ## ARM64 file-opening flags
 
 Free Pascal 3.2.2 exposes the generic Linux `O_NOFOLLOW` value on aarch64, but

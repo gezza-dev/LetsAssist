@@ -558,7 +558,7 @@ begin
   end else begin
     if ImageRemoteVideo.Picture.Graphic is TLinuxVideoGeometryGraphic then ImageRemoteVideo.Picture.Clear;
     if Assigned(FGpuPresenter) then FGpuPresenter.Reset;
-    LoadLinuxDesktopBitmap(ImageRemoteVideo.Picture.Bitmap,Frame);
+    LoadLinuxDesktopPicture(ImageRemoteVideo.Picture,Frame);
   end;
   {$ENDIF}
 

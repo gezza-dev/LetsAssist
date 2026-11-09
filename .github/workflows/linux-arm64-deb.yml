@@ -54,6 +54,7 @@ jobs:
         run: |
           bash scripts/test-linux-core.sh
           bash scripts/test-linux-session-indicator.sh
+          bash scripts/test-linux-video-scaling.sh
       - name: Verify package and extraction
         run: python3 scripts/verify-linux-deb.py
       - name: Upload Debian package
