@@ -1,4 +1,4 @@
-LetsAssist 0.7.0 — Linux x86_64 development candidate
+LetsAssist 0.7.0 — Linux x86_64 / ARM64 development candidate
 
 Validated desktop: Ubuntu 26.10, KDE Plasma/KWin 6.7.5, Wayland, Qt5.
 GNOME Wayland adapters are implemented; field validation is in progress.
@@ -85,11 +85,11 @@ for the four edges of the authorized monitor before displaying them.
 GNOME does not show a border, because it would also appear in the shared video.
 
 Debian package: bash scripts/build-linux-app.sh automatically builds
-artifacts/linux-x86_64/packages/letsassist_<version>_amd64.deb after a successful
+artifacts/linux-<native-machine>/packages/letsassist_<version>_<deb-arch>.deb after a successful
 compile. Requires dpkg-dev on the build machine. To package an existing build:
   python3 scripts/package-linux-deb.py
 The package includes the audited runtime, desktop entry, icons, licenses and
-corresponding source archives. Install with apt install ./letsassist_<version>_amd64.deb.
+corresponding source archives. Install with apt install ./letsassist_<version>_<deb-arch>.deb.
 System dependencies/version bounds are derived from the actual binaries; this
 build is not a general-purpose package for older Ubuntu releases.
 No installer hook changes user profiles, credentials or compositor rules.
@@ -97,3 +97,6 @@ On KDE, enable the existing local banner rule explicitly with:
   python3 /usr/lib/letsassist/bin/configure-linux-banner-rule.py --apply
 For source-snapshot reconstruction only, LETSASSIST_SKIP_DEB=1 disables recursive
 packaging; normal developer builds generate the .deb by default.
+
+ARM64 CI/build and Ubuntu 26.10 GNOME VM test instructions: docs/linux-arm64-build.md.
+ARM64 build support is separate from real desktop/hardware acceptance.

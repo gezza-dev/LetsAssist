@@ -38,6 +38,7 @@ jobs:
         run: |
           test "$(uname -m)" = aarch64
           test "$(dpkg --print-architecture)" = arm64
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           cat /etc/os-release
           df -h .
       - name: Install Ubuntu 26.10 build dependencies
@@ -48,6 +49,7 @@ jobs:
         run: |
           bash scripts/test-linux-core.sh
           python3 tests/test_linux_gnome.py
+          python3 tests/test_linux_arch.py
       - name: Verify package and extraction
         run: python3 scripts/verify-linux-deb.py
       - name: Upload Debian package

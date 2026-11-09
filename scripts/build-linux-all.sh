@@ -7,7 +7,10 @@ out="$PWD/artifacts/linux-$(uname -m)"
 mkdir -p "$out/bin" "$out/logs"
 for component in crypto msquic netbird network settings video-dependencies video capture; do
   echo "Building Linux $component ($(uname -m))"
-  bash "scripts/build-linux-$component.sh" > "$out/logs/build-$component.log" 2>&1
+  if ! bash "scripts/build-linux-$component.sh" > "$out/logs/build-$component.log" 2>&1; then
+    tail -80 "$out/logs/build-$component.log"
+    exit 1
+  fi
 done
 bash scripts/prepare-linux-source-vendors.sh > "$out/logs/source-vendors.log" 2>&1
 bash scripts/build-linux-app.sh
