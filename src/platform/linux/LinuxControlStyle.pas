@@ -7,7 +7,7 @@ procedure PaintLinuxMenuOutline(Canvas:TCanvas;const Bounds:TRect;Stroke,Radius:
 procedure StyleLinuxTextFields(Background,Text,Border:TColor);
 procedure CenterLinuxCombo(Combo:TComboBox);
 procedure StyleLinuxMenuBackground(Menu:TListBox);
-procedure StyleLinuxPasswordMask(Edit:TEdit);
+procedure StyleLinuxPasswordMask(Edit:TEdit;FontPixels:Integer=14);
 procedure StyleLinuxButton(Button:TButton);
 procedure StyleLinuxButtons(Owner:TComponent);
 implementation
@@ -209,13 +209,14 @@ begin
   QWidget_setStyleSheet(Viewport,@Style);
   QWidget_update(Viewport);
 end;
-procedure StyleLinuxPasswordMask(Edit:TEdit);
+procedure StyleLinuxPasswordMask(Edit:TEdit;FontPixels:Integer);
 var Style:WideString;
 begin
  if not Assigned(Edit) then Exit;
  Edit.HandleNeeded;
  { A fixed Unicode glyph removes the desktop style's password-character choice. }
- Style:='QLineEdit { lineedit-password-character: 9679; lineedit-password-mask-delay: 0; }';
+ Style:='QLineEdit { font-family: "DejaVu Sans"; font-size: '+IntToStr(FontPixels)+'px; '+
+   'lineedit-password-character: 9679; lineedit-password-mask-delay: 0; }';
  QWidget_setStyleSheet(TQtWidget(Edit.Handle).Widget,@Style);
 end;
 procedure StyleLinuxButton(Button:TButton);
@@ -254,6 +255,11 @@ begin
       Entry.SetBounds(0,0,Host.ClientWidth,Host.ClientHeight);
     end;
   end;
+  if Owner is TEdit then
+    if (TEdit(Owner).PasswordChar<>#0) or (TEdit(Owner).EchoMode=emPassword) then
+      if (Owner.Name='CredentialEdit') or (Owner.Name='ProxyPassword') then
+        StyleLinuxPasswordMask(TEdit(Owner),10)
+      else StyleLinuxPasswordMask(TEdit(Owner));
   if Owner is TComboBox then begin
     Combo:=TComboBox(Owner);
     if (Combo.Name='ProxyType') or (Combo.Name='ComboMonitor') then begin

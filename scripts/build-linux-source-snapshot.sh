@@ -72,5 +72,6 @@ for library in "$out/bin/libavcodec.so.63" "$out/bin/libavutil.so.61" "$out/bin/
 done
 bash scripts/build-linux-video.sh
 bash scripts/build-linux-capture.sh
-bash scripts/build-linux-app.sh
+# The source snapshot has no Git/vendor checkout metadata for repackaging.
+LETSASSIST_SKIP_DEB=1 bash scripts/build-linux-app.sh
 python3 scripts/audit-linux-runtime.py --application

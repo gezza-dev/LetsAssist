@@ -13,3 +13,8 @@ fpc "${flags[@]}" -dLETSASSIST_TEST_ACCESS tests/LinuxGuiSessionProbe.lpr >"$out
 fpc "${flags[@]}" -dLETSASSIST_TEST_ACCESS tests/LinuxPointerFeedbackProbe.lpr >"$out/logs/linux-pointer-feedback-build.log" 2>&1
 fpc "${flags[@]}" tests/LinuxGpuVideoFormTests.lpr >"$out/logs/linux-gpu-form-test-build.log" 2>&1
 bash scripts/prepare-linux-runtime.sh
+
+# Package only after every compiler/runtime preparation step succeeds.
+if [[ ${LETSASSIST_SKIP_DEB:-0} != 1 ]]; then
+  python3 scripts/package-linux-deb.py
+fi

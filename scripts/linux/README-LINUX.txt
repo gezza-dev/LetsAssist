@@ -83,3 +83,17 @@ KDE uses four separate thin edge windows, never a fullscreen overlay.
 The application prepares exact-title KWin placement/capture-exclusion rules
 for the four edges of the authorized monitor before displaying them.
 GNOME does not show a border, because it would also appear in the shared video.
+
+Debian package: bash scripts/build-linux-app.sh automatically builds
+artifacts/linux-x86_64/packages/letsassist_<version>_amd64.deb after a successful
+compile. Requires dpkg-dev on the build machine. To package an existing build:
+  python3 scripts/package-linux-deb.py
+The package includes the audited runtime, desktop entry, icons, licenses and
+corresponding source archives. Install with apt install ./letsassist_<version>_amd64.deb.
+System dependencies/version bounds are derived from the actual binaries; this
+build is not a general-purpose package for older Ubuntu releases.
+No installer hook changes user profiles, credentials or compositor rules.
+On KDE, enable the existing local banner rule explicitly with:
+  python3 /usr/lib/letsassist/bin/configure-linux-banner-rule.py --apply
+For source-snapshot reconstruction only, LETSASSIST_SKIP_DEB=1 disables recursive
+packaging; normal developer builds generate the .deb by default.

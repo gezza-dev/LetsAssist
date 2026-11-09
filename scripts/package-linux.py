@@ -39,7 +39,7 @@ def tracked_source(archive,directory,prefix,recursive=False):
         if source.is_file():
             archive.add(source,arcname=str(Path(prefix)/relative),recursive=False)
 
-def main():
+def main(deb=False):
     os.chdir(ROOT)
     if platform.machine()!='x86_64':
         raise RuntimeError('Only the validated x86_64 runtime is packaged')
@@ -153,6 +153,13 @@ No system toolchain, Qt/Wayland library or GPU driver is redistributed.
             if path.is_file() and not path.is_symlink():
                 manifest.append(hashlib.file_digest(path.open('rb'),'sha256').hexdigest()+'  '+str(path.relative_to(bundle)))
         (bundle/'SHA256SUMS').write_text('\n'.join(manifest)+'\n')
+        if deb:
+            import importlib.util
+            spec=importlib.util.spec_from_file_location('letsassist_deb',ROOT/'scripts/package-linux-deb.py')
+            packager=importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(packager)
+            packager.build_deb(bundle,version,packages)
+            return
         candidate=Path(temporary)/(name+'.tar.gz')
         with tarfile.open(candidate,'w:gz') as archive:
             archive.add(bundle,arcname=name)
