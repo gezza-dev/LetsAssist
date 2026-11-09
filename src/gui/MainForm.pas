@@ -12,7 +12,7 @@ interface
 uses
   WindowsDisplayModes,LetsAssistDisplayModes,LetsAssistSessionScreenResolution,GuiSessionScreenResolution,
   GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry,WindowsInternetSession,
-  Classes, LCLIntf,
+  Classes, LCLIntf, GuiReleaseUpdate,
   Windows,
   WindowsElevation,
   Clipbrd,
@@ -310,6 +310,12 @@ type
     RemoteCombo: TComboBox;
     ConnectButton: TButton;
     NetBirdDashboardLabel: TLabel;
+    NetBirdCredentialLink: TLabel;
+    UpdateBanner: TPanel;
+    UpdateBannerLabel: TLabel;
+    UpdateCheckTimer: TTimer;
+    procedure UpdateBannerClicked(Sender: TObject);
+    procedure UpdateCheckTimerTimer(Sender: TObject);
     procedure NetBirdDashboardClicked(Sender: TObject);
 
     procedure GuiShown(Sender: TObject);
@@ -378,6 +384,7 @@ type
   {$ELSE}
   private
   {$ENDIF}
+    FReleaseCheck: TReleaseCheck;
     FCodecSelection:TSessionCodecSelection;
     FPendingCodecMessages:LongInt;
     FVideoQuality:TSessionVideoQuality;
@@ -597,6 +604,7 @@ type
       AAction: TRemoteInputAction);
     procedure SendPing;
     procedure BuildMainShell;
+    procedure ShowReleaseNotice(const Version: string);
     function CanRestartElevated: Boolean;
     procedure UpdateElevationBanner;
     procedure ElevationClicked(Sender: TObject);
@@ -977,6 +985,7 @@ begin
     Log(llWarning,
       'Session indicator could not be excluded from capture');
   TimerUi.Enabled := True;
+  UpdateCheckTimer.Enabled := True;
   CryptoLibraryName := IncludeTrailingPathDelimiter(
     ExtractFilePath(ParamStr(0))) + 'letsassist_crypto.dll';
   try
@@ -1225,6 +1234,8 @@ begin
   FreeAndNil(FGuiComboLayout);
   Application.RemoveAsyncCalls(Self);
   TimerUi.Enabled := False;
+  UpdateCheckTimer.Enabled := False;
+  FreeAndNil(FReleaseCheck);
   FreeAndNil(FInternetControl);FreeAndNil(FPasswordEntry);
   if Assigned(FRendezvousIdentityTask) then
   begin

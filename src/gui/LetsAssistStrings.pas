@@ -83,6 +83,11 @@ resourcestring
   StrReceiveTitle = 'Get help';
   StrCopyIdAndPassword = 'Copy ID and password';
   StrCannotOpenNetBirdDashboard = 'Could not open the NetBird Dashboard. Open %s in your browser.';
+  StrUpdateAvailable = 'LetsAssist %s is available. Click here to open the latest release on GitHub.';
+  StrCannotOpenUpdatePage = 'Could not open the latest release. Open %s in your browser.';
+  StrOpenNetBirdForToken = 'Open NetBird to create a token';
+  StrOpenNetBirdSetupKeys = 'Open NetBird Setup Keys';
+  StrNetBirdTokenPath = 'In NetBird Cloud, select or create a service user, then open Access Tokens.';
   StrLocalIdLabel = 'ID';
   StrLocalPasswordLabel = 'One-time password';
   StrConnectToTitle = 'Provide support';

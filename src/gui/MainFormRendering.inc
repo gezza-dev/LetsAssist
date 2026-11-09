@@ -1,3 +1,33 @@
+procedure TLetsAssistMainForm.UpdateBannerClicked(Sender: TObject);
+begin
+  if not LCLIntf.OpenURL(LatestReleasePage) then
+    MessageDlg(Format(StrCannotOpenUpdatePage, [LatestReleasePage]), mtError, [mbOK], 0);
+end;
+
+procedure TLetsAssistMainForm.UpdateCheckTimerTimer(Sender: TObject);
+const PollInterval = 250;
+      CheckInterval = 6 * 60 * 60 * 1000;
+begin
+  if not Assigned(FReleaseCheck) then begin
+    FReleaseCheck := TReleaseCheck.Create;
+    FReleaseCheck.Start;
+    UpdateCheckTimer.Interval := PollInterval;
+    Exit;
+  end;
+  if not FReleaseCheck.Finished then Exit;
+  FReleaseCheck.WaitFor;
+  ShowReleaseNotice(FReleaseCheck.Version);
+  FreeAndNil(FReleaseCheck);
+  UpdateCheckTimer.Interval := CheckInterval;
+end;
+
+procedure TLetsAssistMainForm.ShowReleaseNotice(const Version: string);
+begin
+  if Version = '' then Exit;
+  UpdateBannerLabel.Caption := Format(StrUpdateAvailable, [Version]);
+  UpdateBanner.Visible := True;
+end;
+
 procedure TLetsAssistMainForm.NetBirdDashboardClicked(Sender: TObject);
 const DashboardURL = 'https://app.netbird.io/';
 begin

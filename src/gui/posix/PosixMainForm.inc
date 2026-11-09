@@ -1,6 +1,6 @@
 interface
 {$IFDEF DARWIN}
-uses LetsAssistFallbackVideoEncoder, LetsAssistEventTiming, MacDisplayModes, LetsAssistDisplayModes, LetsAssistSessionScreenResolution, GuiSessionScreenResolution, MacGpuVideoPresenter, MacPermissionsPanel, GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry, LetsAssistSessionLifecycle, MacGraphicControlHint, LetsAssistVideoReceiverControl, MacProcessMetrics, LetsAssistProcessMetrics, LetsAssistVideoSenderAdaptation, LetsAssistVideoRecovery, GuiDiagnosticSharing, LetsAssistSessionDiagnostics, GuiCaptureMonitorSelection, LetsAssistDisplayPreference, Types, Classes, Menus, SysUtils, Forms, Buttons, LCLType, PasswordPromptForm, MacTokenCheck, SettingsPanel, WindowsNetBirdSettings, DiagnosticsForm, LetsAssistStrings, GuiLayout, GuiStatusLed, Controls, StdCtrls, ExtCtrls, Graphics,
+uses GuiReleaseUpdate, LetsAssistFallbackVideoEncoder, LetsAssistEventTiming, MacDisplayModes, LetsAssistDisplayModes, LetsAssistSessionScreenResolution, GuiSessionScreenResolution, MacGpuVideoPresenter, MacPermissionsPanel, GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry, LetsAssistSessionLifecycle, MacGraphicControlHint, LetsAssistVideoReceiverControl, MacProcessMetrics, LetsAssistProcessMetrics, LetsAssistVideoSenderAdaptation, LetsAssistVideoRecovery, GuiDiagnosticSharing, LetsAssistSessionDiagnostics, GuiCaptureMonitorSelection, LetsAssistDisplayPreference, Types, Classes, Menus, SysUtils, Forms, Buttons, LCLType, PasswordPromptForm, MacTokenCheck, SettingsPanel, WindowsNetBirdSettings, DiagnosticsForm, LetsAssistStrings, GuiLayout, GuiStatusLed, Controls, StdCtrls, ExtCtrls, Graphics,
   MacTransportPump, GuiSessionCodecMenu, LetsAssistSessionCodecSelection,
   LetsAssistSessionVideoQuality, LetsAssistSessionWallpaper, MacDesktopWallpaper, LetsAssistSessionTelemetry, LetsAssistVideoEncodingPipeline, FileTransferDisk, FileTransferForm, MacClipboard, LetsAssistSessionClipboard, MacPublicReceiver, LetsAssistPublicReceiver, LetsAssistAuthenticationThrottle,
   LetsAssistNostrRelays, LetsAssistNetworkSettingsGuard, LetsAssistProxyApplyState, MacInternetSession, MacNetBirdSettings, LetsAssistLog, LetsAssistLogPaths, LetsAssistSettingsStore, LetsAssistVersion,
@@ -11,7 +11,7 @@ uses LetsAssistFallbackVideoEncoder, LetsAssistEventTiming, MacDisplayModes, Let
   LetsAssistRemoteInputIntf, LetsAssistAsyncVideoDecoder, LetsAssistVideoSessionPipeline,
   MacScreenCapture, MacSessionIndicator, LetsAssistScreenSender, LetsAssistCaptureIntf;
 {$ELSE}
-uses LetsAssistFallbackVideoEncoder,LetsAssistEventTiming,LetsAssistDisplayModes,LetsAssistSessionScreenResolution,GuiSessionScreenResolution,GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry,LetsAssistSessionLifecycle,LetsAssistVideoReceiverControl,LetsAssistProcessMetrics,LetsAssistVideoSenderAdaptation,LetsAssistVideoRecovery,GuiDiagnosticSharing,LetsAssistSessionDiagnostics,GuiCaptureMonitorSelection,LetsAssistDisplayPreference,Types,Classes,Menus,SysUtils,Forms,Buttons,LCLType,PasswordPromptForm,SettingsPanel,WindowsNetBirdSettings,DiagnosticsForm,LetsAssistStrings,GuiLayout,GuiStatusLed,Controls,StdCtrls,ExtCtrls,Graphics,GuiSessionCodecMenu,LetsAssistSessionCodecSelection,LetsAssistSessionVideoQuality,LetsAssistSessionWallpaper,LetsAssistSessionTelemetry,LetsAssistVideoEncodingPipeline,FileTransferDisk,FileTransferForm,LetsAssistSessionClipboard,LetsAssistPublicReceiver,LetsAssistAuthenticationThrottle,LetsAssistNostrRelays,LetsAssistNetworkSettingsGuard,LetsAssistProxyApplyState,LetsAssistLog,LetsAssistLogPaths,LetsAssistSettingsStore,LetsAssistVersion,LetsAssistSession,LetsAssistProtocol,LetsAssistCrypto,LetsAssistCursorProtocol,LetsAssistVideoProtocol,LetsAssistRendezvousClient,LetsAssistPublicRendezvousCodec,LetsAssistLanIdentity,LetsAssistAutomaticSessionFlow,LetsAssistIdentityDial,LetsAssistVideoDecoderIntf,LetsAssistVideoEncoderIntf,LetsAssistLatestVideoFrame,LetsAssistRemoteInputIntf,LetsAssistAsyncVideoDecoder,LetsAssistVideoSessionPipeline,LetsAssistScreenSender,LetsAssistCaptureIntf,LinuxDesktopWallpaper,LinuxDesktopEnvironment,LinuxApplicationIcon,LinuxControlStyle,LinuxDisplayModes,LinuxScreenCapture,LinuxSessionIndicator,LinuxClipboard,LinuxDeviceIdentity,LinuxProcessMetrics,RemoteSessionForm,LetsAssistNativeFFmpegDecoder,LetsAssistPemCredential,LetsAssistQueuedTransport,GuiTransportPump,LetsAssistPosixNetwork,LetsAssistPosixLanDiscovery,LetsAssistNativeTokenCheck,LetsAssistNativeNetBirdSettings,LetsAssistPosixInternetSession,LetsAssistPosixPublicReceiver,LetsAssistDialRetry;
+uses GuiReleaseUpdate, LetsAssistFallbackVideoEncoder,LetsAssistEventTiming,LetsAssistDisplayModes,LetsAssistSessionScreenResolution,GuiSessionScreenResolution,GuiSessionResources,GuiConnectionStart,GuiInternetController,GuiPasswordEntry,LetsAssistSessionLifecycle,LetsAssistVideoReceiverControl,LetsAssistProcessMetrics,LetsAssistVideoSenderAdaptation,LetsAssistVideoRecovery,GuiDiagnosticSharing,LetsAssistSessionDiagnostics,GuiCaptureMonitorSelection,LetsAssistDisplayPreference,Types,Classes,Menus,SysUtils,Forms,Buttons,LCLType,PasswordPromptForm,SettingsPanel,WindowsNetBirdSettings,DiagnosticsForm,LetsAssistStrings,GuiLayout,GuiStatusLed,Controls,StdCtrls,ExtCtrls,Graphics,GuiSessionCodecMenu,LetsAssistSessionCodecSelection,LetsAssistSessionVideoQuality,LetsAssistSessionWallpaper,LetsAssistSessionTelemetry,LetsAssistVideoEncodingPipeline,FileTransferDisk,FileTransferForm,LetsAssistSessionClipboard,LetsAssistPublicReceiver,LetsAssistAuthenticationThrottle,LetsAssistNostrRelays,LetsAssistNetworkSettingsGuard,LetsAssistProxyApplyState,LetsAssistLog,LetsAssistLogPaths,LetsAssistSettingsStore,LetsAssistVersion,LetsAssistSession,LetsAssistProtocol,LetsAssistCrypto,LetsAssistCursorProtocol,LetsAssistVideoProtocol,LetsAssistRendezvousClient,LetsAssistPublicRendezvousCodec,LetsAssistLanIdentity,LetsAssistAutomaticSessionFlow,LetsAssistIdentityDial,LetsAssistVideoDecoderIntf,LetsAssistVideoEncoderIntf,LetsAssistLatestVideoFrame,LetsAssistRemoteInputIntf,LetsAssistAsyncVideoDecoder,LetsAssistVideoSessionPipeline,LetsAssistScreenSender,LetsAssistCaptureIntf,LinuxDesktopWallpaper,LinuxDesktopEnvironment,LinuxApplicationIcon,LinuxControlStyle,LinuxDisplayModes,LinuxScreenCapture,LinuxSessionIndicator,LinuxClipboard,LinuxDeviceIdentity,LinuxProcessMetrics,RemoteSessionForm,LetsAssistNativeFFmpegDecoder,LetsAssistPemCredential,LetsAssistQueuedTransport,GuiTransportPump,LetsAssistPosixNetwork,LetsAssistPosixLanDiscovery,LetsAssistNativeTokenCheck,LetsAssistNativeNetBirdSettings,LetsAssistPosixInternetSession,LetsAssistPosixPublicReceiver,LetsAssistDialRetry;
 {$ENDIF}
 type
   TDesktopAccess = {$IFDEF DARWIN}TMacCaptureAccess{$ELSE}TLinuxDesktopAccess{$ENDIF};
@@ -189,7 +189,13 @@ type
     RemoteCombo: TComboBox;
     ConnectButton: TButton;
     NetBirdDashboardLabel: TLabel;
+    NetBirdCredentialLink: TLabel;
+    UpdateBanner: TPanel;
+    UpdateBannerLabel: TLabel;
+    UpdateCheckTimer: TTimer;
     TimerUi: TTimer;
+    procedure UpdateBannerClicked(Sender: TObject);
+    procedure UpdateCheckTimerTimer(Sender: TObject);
     procedure NetBirdDashboardClicked(Sender: TObject);
     procedure FormKeyDown(Sender:TObject;var Key:Word;Shift:TShiftState);
     procedure GuiResized(Sender:TObject);
@@ -235,6 +241,7 @@ type
     function GetPasswordPrompt:TPasswordPromptForm;
     property PasswordPrompt:TPasswordPromptForm read GetPasswordPrompt;
   private
+    FReleaseCheck: TReleaseCheck;
     FCodecSelection:TSessionCodecSelection;
     FResolution:TSessionScreenResolution;
     FResolutionMenu:TSessionResolutionMenu;
@@ -324,6 +331,7 @@ type
     FProcessSnapshotValid:Boolean;
     FProcessResources:TProcessResourceStatistics;
     procedure WallpaperClicked(Sender:TObject);
+    procedure ShowReleaseNotice(const Version: string);
     procedure WallpaperMessageReceived(const Message:UTF8String);
     procedure SyncCodecSelection;
     procedure CodecClicked(Sender:TObject);
@@ -791,6 +799,7 @@ begin
       SendDiagnosticLogsLabel,FSession,LetsAssistDataDirectory+'diagnostics-v1.txt');
     FSession.SetObserver(Self);
     TimerUi.Enabled := True;
+    UpdateCheckTimer.Enabled := True;
     RecordEvent('Application opened. LAN screen viewing and receiving are available.');
     {$IFDEF DARWIN}
     FPermissions:=TMacPermissionsPanel.CreateBound(Self,@FCaptureNative.PermissionsSnapshot,
@@ -851,6 +860,8 @@ end;
 procedure TLetsAssistMainForm.FormDestroy(Sender: TObject);
 begin
   TimerUi.Enabled := False;
+  UpdateCheckTimer.Enabled := False;
+  FreeAndNil(FReleaseCheck);
   FreeAndNil(FTransportPump);
 {$IFDEF DARWIN}  FreeAndNil(FPermissions);{$ENDIF}
 {$IFDEF DARWIN}  FreeAndNil(FRendezvousHint);FreeAndNil(FLanPeerHint);FreeAndNil(FSettingsHint);{$ENDIF}

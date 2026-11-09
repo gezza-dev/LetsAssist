@@ -1018,9 +1018,23 @@ object LetsAssistMainForm: TLetsAssistMainForm
                 Caption = 'Creates a single-use setup key for each session. Requires a personal access token with the Admin role. Keep this token private: it grants administrative access to your NetBird account.'
                 WordWrap = True
               end
-              object CredentialField: TPanel
+              object NetBirdCredentialLink: TLabel
                 AnchorSideLeft.Control = SectionAuthentication
                 AnchorSideTop.Control = MethodDescription
+                AnchorSideTop.Side = asrBottom
+                Left = 18
+                Top = 280
+                Cursor = crHandPoint
+                BorderSpacing.Left = 18
+                BorderSpacing.Top = 8
+                Caption = 'Open NetBird to create a token'
+                Font.Color = 14723176
+                Font.Style = [fsUnderline]
+                ParentFont = False
+              end
+              object CredentialField: TPanel
+                AnchorSideLeft.Control = SectionAuthentication
+                AnchorSideTop.Control = NetBirdCredentialLink
                 AnchorSideTop.Side = asrBottom
                 AnchorSideRight.Control = SectionAuthentication
                 AnchorSideRight.Side = asrBottom
@@ -2434,6 +2448,36 @@ object LetsAssistMainForm: TLetsAssistMainForm
       ParentFont = False
       OnClick = NetBirdDashboardClicked
     end
+    object UpdateBanner: TPanel
+      Align = alBottom
+      Height = 48
+      BevelOuter = bvNone
+      Color = 13498367
+      ParentBackground = False
+      ParentColor = False
+      Visible = False
+      Cursor = crHandPoint
+      TabOrder = 4
+      OnClick = UpdateBannerClicked
+      object UpdateBannerLabel: TLabel
+        Align = alClient
+        Alignment = taCenter
+        Layout = tlCenter
+        AutoSize = False
+        WordWrap = True
+        Font.Color = 1973790
+        ParentFont = False
+        Cursor = crHandPoint
+        OnClick = UpdateBannerClicked
+      end
+    end
+  end
+  object UpdateCheckTimer: TTimer
+    Enabled = False
+    Interval = 1000
+    OnTimer = UpdateCheckTimerTimer
+    Left = 60
+    Top = 20
   end
   object TimerUi: TTimer
     Enabled = False

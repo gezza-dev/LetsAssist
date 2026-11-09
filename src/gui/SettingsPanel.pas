@@ -18,7 +18,7 @@ type
     FDiagnosticsButton, FSavePortButton, FSaveButton, FVerifyButton: TButton;
     FDiagnosticsPage, FGeneralPage, FNetworkPage: TScrollBox;
     FListeningPortEdit, FManagementEdit, FCredentialEdit: TEdit;
-    FPortStatus, FStatusLabel, FMethodDescription: TLabel;
+    FPortStatus, FStatusLabel, FMethodDescription, FNetBirdCredentialLink: TLabel;
     FFooter: TPanel;
     FMenu: TListBox;
     FMethodToken, FMethodSetupKey: TRadioButton;
@@ -67,6 +67,7 @@ type
     procedure CheckCaptionClicked(ASender: TObject);
     procedure StashShownCredential;
     procedure ShowCredential(AValue: TNetBirdCredential);
+    procedure OpenNetBirdCredential(Sender: TObject);
     procedure SaveClicked(ASender: TObject);
     procedure VerifyClicked(ASender: TObject);
     function GetVisible: Boolean;
@@ -93,7 +94,7 @@ var SystemProxyDetectionTestEnabled:Boolean;SystemProxyDetectionTestURL:string;
     SettingsDirectoryTestOverride:string;
 {$ENDIF}
 implementation
-uses {$IFDEF LINUX}LinuxControlStyle,{$ENDIF}{$IF defined(DARWIN) or defined(LINUX)}LetsAssistNativeProxy,{$ENDIF} LetsAssistNostrRelays,LetsAssistProxyCredentials, LetsAssistCrypto, ComCtrls, LetsAssistSettingsStore, GuiPageScrollBar, GuiMemoAutoScroll,
+uses LCLIntf, Dialogs, {$IFDEF LINUX}LinuxControlStyle,{$ENDIF}{$IF defined(DARWIN) or defined(LINUX)}LetsAssistNativeProxy,{$ENDIF} LetsAssistNostrRelays,LetsAssistProxyCredentials, LetsAssistCrypto, ComCtrls, LetsAssistSettingsStore, GuiPageScrollBar, GuiMemoAutoScroll,
   {$IFDEF WINDOWS}WindowsPACResolver,{$ENDIF} LetsAssistLogPaths, LetsAssistProxy, LetsAssistRendezvousIdentity;
 procedure TSystemProxyDetection.Execute;
 begin
@@ -213,6 +214,8 @@ begin
   FListeningPortEdit := Component('ListeningPortEdit') as TEdit;
   FManagementEdit := Component('ManagementEdit') as TEdit;
   FCredentialEdit := Component('CredentialEdit') as TEdit;
+  FNetBirdCredentialLink := Component('NetBirdCredentialLink') as TLabel;
+  FNetBirdCredentialLink.OnClick := @OpenNetBirdCredential;
   FPortStatus := Component('PortStatus') as TLabel;
   FStatusLabel := Component('NetworkStatus') as TLabel;
   FMethodDescription := Component('MethodDescription') as TLabel;
@@ -261,6 +264,7 @@ begin
     (Owner.FindComponent('SaveRelaysButton') as TButton).OnClick:=nil;
     if Assigned(FMethodToken) then FMethodToken.OnChange := nil;
     if Assigned(FMethodSetupKey) then FMethodSetupKey.OnChange := nil;
+    if Assigned(FNetBirdCredentialLink) then FNetBirdCredentialLink.OnClick := nil;
     (Owner.FindComponent('MethodTokenLabel') as TLabel).OnClick := nil;
     (Owner.FindComponent('MethodSetupKeyLabel') as TLabel).OnClick := nil;
     if Assigned(FMenu) then FMenu.OnSelectionChange := nil;
@@ -495,14 +499,27 @@ begin
     ncPersonalAccessToken:
       begin
         FMethodDescription.Caption :=
-          StrTokenDescription;
+          StrTokenDescription + ' ' + StrNetBirdTokenPath;
+        FNetBirdCredentialLink.Caption := StrOpenNetBirdForToken;
         FCredentialEdit.Text := FTokenValue;
       end;
   else
     FMethodDescription.Caption :=
       StrSetupKeyDescription;
+    FNetBirdCredentialLink.Caption := StrOpenNetBirdSetupKeys;
     FCredentialEdit.Text := FSetupKeyValue;
   end;
+end;
+
+procedure TLetsAssistSettingsPanel.OpenNetBirdCredential(Sender: TObject);
+var URL: string;
+begin
+  if FShownCredential = ncSetupKey then
+    URL := 'https://app.netbird.io/settings?tab=setup-keys'
+  else
+    URL := 'https://app.netbird.io/team/service-users';
+  if not LCLIntf.OpenURL(URL) then
+    MessageDlg(Format(StrCannotOpenNetBirdDashboard, [URL]), mtError, [mbOK], 0);
 end;
 
 { Switching keeps what was typed for the other one. It is put back into its

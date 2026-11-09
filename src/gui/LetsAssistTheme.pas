@@ -234,7 +234,8 @@ begin
   Name := TControl(AControl).Name;
   { Video, white viewer toolbar, LED and privilege banner have semantic colors. }
   if (Name = 'ToolbarPanel') or (Name = 'CollapseTabPanel') or
-    (Name = 'ElevationBanner') or (Name = 'QualityMonitorPanel') then Exit;
+    (Name = 'ElevationBanner') or (Name = 'UpdateBanner') or
+    (Name = 'QualityMonitorPanel') then Exit;
   Chrome := (Name = 'HeaderArea') or (Name = 'HeaderPanel') or
     (Name = 'StatusPanel') or (Name = 'SettingsIconArea') or (Name = 'ViewerStatusPanel');
   {$IFDEF WINDOWS}
@@ -279,7 +280,8 @@ begin
   else if AControl is TLabel then
   begin
     TLabel(AControl).Font.Color := THEME_TEXT;
-    if (Name = 'CopyDetailsLabel') or (Name = 'NetBirdDashboardLabel') then
+    if (Name = 'CopyDetailsLabel') or (Name = 'NetBirdDashboardLabel') or
+      (Name = 'NetBirdCredentialLink') then
       TLabel(AControl).Font.Color := THEME_LINK;
     if (Name = 'StatusLabel') or (Name = 'ViewerStatusLabel') then TLabel(AControl).Font.Color := $DCD8D4;
   end
