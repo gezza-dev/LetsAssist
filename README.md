@@ -22,9 +22,11 @@ LetsAssist avoids running its own central connection servers and media relays by
 
 Finding the other computer, establishing a network path, and carrying the session are separate jobs:
 
-- **Nostr, with ntfy as a fallback, helps the apps find each other.** The apps use this channel to request and negotiate a support session. Screen updates and files do not travel over this channel.
+- **[Nostr](https://github.com/nostr-protocol/nostr), with [ntfy](https://ntfy.sh/) as a fallback, helps the apps find each other.** The apps use this channel to request and negotiate a support session. Screen updates and files do not travel over this channel.
 - **NetBird establishes the private network path.** It tries a direct connection first and relays encrypted traffic when needed.
-- **QUIC carries the session over that path.** Screen updates, keyboard and mouse input, clipboard data, and file transfers travel over an encrypted connection.
+- **QUIC carries the session with TLS 1.3 encryption.** Screen updates, keyboard and mouse input, clipboard data, and file transfers are encrypted between the two computers whether the connection runs directly over a LAN or through NetBird, including when NetBird uses a relay.
+
+LetsAssist connects to the default Nostr relays over secure WebSockets (WSS) and to ntfy over HTTPS. On both services, LetsAssist signs its signaling messages and uses **XChaCha20-Poly1305** to encrypt sensitive payloads end to end after authenticating the peers. The relays can still see routing metadata. Custom Nostr relays configured with plain `ws://` do not provide transport encryption; LetsAssist's payload encryption still applies.
 
 LetsAssist uses MsQuic for transport. QUIC encrypts the connection and carries the session data, but it does not by itself make computers behind symmetric NAT, double NAT, or CGNAT reachable. NetBird handles that part so LetsAssist can focus on the support session.
 
