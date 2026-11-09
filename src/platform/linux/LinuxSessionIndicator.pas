@@ -33,17 +33,19 @@ begin
   inherited Create;
   if Access=nil then raise Exception.Create('Linux desktop access is required');
   FAccess:=Access;FRuleScript:=ExpandFileName(RuleScript);
-  if not FileExists(FRuleScript) then raise Exception.Create('KDE banner rule helper is missing');
+  if LinuxIsKDE and not FileExists(FRuleScript) then raise Exception.Create('KDE banner rule helper is missing');
   AppName:='org.letsassist.LetsAssist';
   Value:=QVariant_Create(PWideString(@AppName));
   try
     if not QObject_setProperty(QCoreApplication_instance(),'desktopFileName',Value) then
       raise Exception.Create('Cannot set the Wayland application ID for the banner rule');
   finally QVariant_Destroy(Value);end;
-  FMainWindowMode:=LinuxIsGnome;
+  { Only KWin supports the capture-excluded overlay. Other desktops keep
+    the local safety control in the main window, including an unknown session. }
+  FMainWindowMode:=not LinuxIsKDE;
   if LinuxIsKDE then FBorder:=TLinuxSessionBorder.Create;
   if FMainWindowMode then begin
-    if Host=nil then raise Exception.Create('GNOME main-window control requires a host');
+    if Host=nil then raise Exception.Create('Main-window session control requires a host');
     FMainPanel:=TPanel.Create(Host);FMainPanel.Name:='LinuxReceiverControl';
     FMainPanel.Parent:=Host;FMainPanel.Align:=alBottom;FMainPanel.Height:=44;FMainPanel.BevelOuter:=bvNone;FMainPanel.Visible:=False;
     FMainButton:=TButton.Create(FMainPanel);FMainButton.Parent:=FMainPanel;FMainButton.Align:=alClient;

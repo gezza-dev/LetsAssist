@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 out="$PWD/artifacts/linux-$(uname -m)"
 mkdir -p "$out/bin" "$out/logs" "$out/units"
 flags=(-B -gl -FE"$out/bin")
-for dir in common capture video session security protocol input transport transport/msquic gui platform/netbird; do
+for dir in common capture video session security protocol input transport transport/msquic gui platform/netbird platform/linux; do
   flags+=(-Fu"src/$dir")
 done
 tests=(ProtocolTests CryptoPascalTests SessionTests SessionLifecycleTests InternetSessionPolicyTests
@@ -18,7 +18,7 @@ tests=(ProtocolTests CryptoPascalTests SessionTests SessionLifecycleTests Intern
   VideoEncoderDropStatisticsTests VideoEncoderOutputNotificationTests
   VideoSenderAdaptationTests VideoSenderPressureTests VideoTransportPressureTests
   AsyncVideoDecoderTests VideoProtocolTests VideoReceiverControlTests
-  SessionIndicatorPolicyTests LinuxSettingsStoreTests LogPathsTests)
+  SessionIndicatorPolicyTests LinuxDesktopEnvironmentTests LinuxSettingsStoreTests LogPathsTests)
 if (( $# )); then tests=("$@"); fi
 failed=0
 for name in "${tests[@]}"; do
