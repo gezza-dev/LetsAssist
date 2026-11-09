@@ -49,6 +49,17 @@ sudo apt install ./letsassist_<version>_arm64.deb
 letsassist --check
 ```
 
+If the VM uses KDE/Plasma instead of GNOME, enable the existing banner
+capture-exclusion rule once for the VM's user before receiving a session:
+
+```sh
+python3 /usr/lib/letsassist/bin/configure-linux-banner-rule.py --apply
+```
+
+The package deliberately leaves user compositor rules unchanged. Without this
+setup, a KDE receiver rejects the session rather than displaying a captured or
+unprotected banner. GNOME uses main-window controls and needs no KWin rule.
+
 Verify the application menu entry, credentials/settings, a session with Linux
 as assistant and as assisted, desktop portal consent, mouse/keyboard Unicode
 and AltGr, cursor, clipboard/files in both directions, fullscreen and resolution

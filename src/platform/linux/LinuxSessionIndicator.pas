@@ -27,6 +27,13 @@ type
   end;
 implementation
 uses Process,Graphics,Types,qt5,LetsAssistStrings,LinuxDesktopEnvironment,LinuxControlStyle;
+procedure RunIndicatorRule(const Arguments:array of string;const Failure:string);
+var Detail:string;
+begin
+  { Preserve the helper's actionable setup/schema error in the session dialog. }
+  if not RunCommand('/usr/bin/python3',Arguments,Detail,[poStderrToOutPut]) then
+    raise Exception.Create(Failure+': '+Trim(Copy(Detail,1,2048)));
+end;
 constructor TLinuxSessionIndicator.Create(Access:TLinuxDesktopAccess;const RuleScript:string;Host:TWinControl);
 var AppName:WideString;Value:QVariantH;
 begin
@@ -77,7 +84,7 @@ end;
 procedure TLinuxSessionIndicator.Clicked(Sender:TObject);
 begin if FClickable then RequestControlToggle;end;
 procedure TLinuxSessionIndicator.Show(ControlActive:Boolean);
-var L,T,X,Y,W,H,I:LongInt;SW,SH:Cardinal;P:TProcess;S:string;
+var L,T,X,Y,W,H,I:LongInt;SW,SH:Cardinal;S:string;
 const Edges:array[0..3]of string=('top','bottom','left','right');
 begin
   if FBorder<>nil then begin
@@ -91,15 +98,9 @@ begin
            2:begin Y:=T+3;W:=3;H:=LongInt(SH)-6;end;
            3:begin X:=L+LongInt(SW)-3;Y:=T+3;W:=3;H:=LongInt(SH)-6;end;
           end;
-          P:=TProcess.Create(nil);
-          try
-            P.Executable:='/usr/bin/python3';P.Parameters.Add(FRuleScript);
-            P.Parameters.Add('--apply');P.Parameters.Add('--border-edge');P.Parameters.Add(Edges[I]);
-            P.Parameters.Add('--position');P.Parameters.Add(IntToStr(X));P.Parameters.Add(IntToStr(Y));
-            P.Parameters.Add('--size');P.Parameters.Add(IntToStr(W));P.Parameters.Add(IntToStr(H));
-            P.Options:=[poWaitOnExit];P.Execute;
-            if P.ExitStatus<>0 then raise Exception.Create('Cannot place/exclude the KDE screen edge');
-          finally P.Free;end;
+          RunIndicatorRule([FRuleScript,'--apply','--border-edge',Edges[I],
+            '--position',IntToStr(X),IntToStr(Y),'--size',IntToStr(W),IntToStr(H)],
+            'Cannot place/exclude the KDE screen edge');
         end;
         FBorderRuleApplied:=True;FBorderL:=L;FBorderT:=T;FBorderW:=SW;FBorderH:=SH;
       end;
@@ -128,15 +129,9 @@ begin
     H:=FForm.Canvas.TextHeight('Ag')+2*SESSION_INDICATOR_PADDING_Y;
     SessionIndicatorPosition(SW,W,SESSION_INDICATOR_TOP_MARGIN,X,Y);
     if Y+H>SH then raise Exception.Create('Session banner does not fit the selected monitor');
-    P:=TProcess.Create(nil);
-    try
-      P.Executable:='/usr/bin/python3';P.Parameters.Add(FRuleScript);
-      P.Parameters.Add('--update-placement');P.Parameters.Add('--position');
-      P.Parameters.Add(IntToStr(L+X));P.Parameters.Add(IntToStr(T+Y));
-      P.Parameters.Add('--size');P.Parameters.Add(IntToStr(W));P.Parameters.Add(IntToStr(H));
-      P.Options:=[poWaitOnExit];P.Execute;
-      if P.ExitStatus<>0 then raise Exception.Create('Cannot enforce the KDE session banner rule');
-    finally P.Free;end;
+    RunIndicatorRule([FRuleScript,'--update-placement','--position',
+      IntToStr(L+X),IntToStr(T+Y),'--size',IntToStr(W),IntToStr(H)],
+      'Cannot enforce the KDE session banner rule');
     FForm.SetBounds(L+X,T+Y,W,H);
     FAccess.SetBannerProtection(X,Y,W,H);
   end;
