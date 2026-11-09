@@ -61,9 +61,6 @@ On GNOME and KDE, supported VAAPI NV12 frames can be displayed directly through
 EGL DMA-BUF without CPU readback. Unsupported formats/devices or renderer failures
 use bitmap presentation. LETSASSIST_LINUX_CPU_PRESENTATION=1 forces the compatible
 bitmap path from startup while retaining hardware decoding.
-The Linux presenter creates its native OpenGL child only when an actual decoded
-GPU surface arrives. Software-decoded frames use the Qt bitmap path; resetting
-the session releases the native child before the next session's frames.
 H.264 and HEVC hardware plus H.264 software follow
 the same encoder policy as Windows/macOS; HEVC software is intentionally absent.
 Custom HTTP/HTTPS PAC scripts are supported with verified TLS, bounded download
