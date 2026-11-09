@@ -76,3 +76,10 @@ Dolphin: after install-desktop.py, open bin/LetsAssist.desktop for the applicati
 icon and launcher. The raw bin/LetsAssist ELF file can retain Dolphin's generic
 executable icon. Running install-desktop.py --launcher-only creates just the
 adjacent launcher, without a menu entry. Regenerate it if you move the bundle.
+
+Assisted-screen status border: red #FF0000 while remote control is active,
+green #00B400 while suspended, 3 logical pixels thick and input-transparent.
+KDE uses four separate thin edge windows, never a fullscreen overlay.
+The application prepares exact-title KWin placement/capture-exclusion rules
+for the four edges of the authorized monitor before displaying them.
+GNOME does not show a border, because it would also appear in the shared video.

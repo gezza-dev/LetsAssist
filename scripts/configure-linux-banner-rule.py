@@ -56,7 +56,20 @@ def main():
     parser.add_argument('--position', nargs=2, type=int, metavar=('X', 'Y'),
         help='Force only the owned banner position in compositor logical coordinates')
     parser.add_argument('--size', nargs=2, type=int, metavar=('WIDTH', 'HEIGHT'))
+    parser.add_argument('--border', action='store_true',help='Manage only the screen-sharing border rule')
+    parser.add_argument('--border-edge',choices=('top','bottom','left','right'))
     args = parser.parse_args()
+    args.border = args.border or bool(args.border_edge)
+    global GROUP
+    if args.border:
+        GROUP = 'letsassist-screen-border'
+        RULE.update(Description='LetsAssist screen sharing border capture exclusion',
+            title='LetsAssist screen sharing border',above='true',aboverule='2',
+            skiptaskbar='true',skiptaskbarrule='2',skippager='true',skippagerrule='2')
+        if args.border_edge:
+            GROUP += '-'+args.border_edge
+            RULE['title'] += ' '+args.border_edge
+            RULE['Description'] += ' '+args.border_edge
     updating = args.update_placement
     base_rule = dict(RULE)
     args.apply = args.apply or updating

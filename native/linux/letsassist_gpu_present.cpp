@@ -482,3 +482,5 @@ void la_linux_present_reset(void *handle){fenv_t saved;feholdexcept(&saved);visi
 void la_linux_present_destroy(void *handle){fenv_t saved;feholdexcept(&saved);if(nativeVideoHandles.remove(handle))delete static_cast<LinuxNativeVideoWidget *>(handle);else delete static_cast<LinuxVideoWidget *>(handle);fesetenv(&saved);}
 void la_linux_present_stats(void *handle,uint64_t *submitted,uint64_t *presented,uint64_t *replaced,uint64_t *queue){visitVideo(handle,[&](auto widget){*submitted=widget->submitted;*presented=widget->presented;*replaced=widget->replaced;*queue=widget->lastQueueMs;});}
 }
+
+#include "letsassist_screen_border.h"

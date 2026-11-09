@@ -800,3 +800,37 @@ User acceptance (2026-11-08): the explicit Linux monitor move glyph is now visib
 Updated the shared semantic version (numeric and string constants) and Linux runtime README to 0.7.0, rebuilt the production Linux application and reopened it with the normal profile. The ALPN includes the exact application version; communicating peers must also be rebuilt/updated to 0.7.0. Historical test records retain their original version numbers.
 
 Validation: all 32 Linux core suites pass; 9 GNOME helper tests, Notify keyboard/pointer fixtures, desktop/file/wallpaper adapters and native GPU viewer tests with popup recreation, monitor alpha, fullscreen and subsequent-session cleanup pass. The KScreen/Plasma fixture runner explicitly selects KDE rather than inheriting GNOME from the host. Existing Linux cursor/input tests passed earlier for the unchanged final input code. macOS/Windows gesture tests are prepared but require their platform toolchains. Vendored libproxy PAC source retains upstream whitespace and licensing unchanged.
+
+
+### 2026-11-09 — Assisted-screen status border
+
+Implemented a 3-logical-pixel red (#FF0000) active / green (#00B400) suspended border, matching existing Windows/macOS colors and thickness. It is hidden for view-only/non-ready/assistant roles and removed on cleanup. LinuxSessionIndicator owns the border lifecycle and uses the authorized portal monitor's logical geometry. KDE uses a transparent fullscreen native Qt window with input/focus disabled; receiver setup adds a separate exact-title KWin exclusion rule. GNOME Shell 51 uses a dedicated local extension and persistent session-bus connection. Top chrome is input-transparent and does not track/hide with fullscreen windows. The extension matches monitor geometry, restricts concurrent ownership, and clears on owner loss, disable or monitor changes. The client refreshes every two seconds; unavailable-extension retries are bounded. GNOME capture exclusion is not established; the border may appear in the shared video.
+
+Production app/native builds pass. Synthetic Qt tests assert red/green edges, transparent center, passive input flags and cleanup; mocked GJS tests assert state changes, monitor matching, ownership and sender-loss cleanup. These do not prove real compositor visibility. The extension was installed per-user following explicit user authorization, but GNOME's enable command reports it undiscovered in the current session. Logout/login is required before activation and real session testing. No logout was performed. KDE real desktop validation remains pending.
+
+
+GNOME activation follow-up (2026-11-09): after the user logged out/in, gnome-extensions enable succeeded. The extension reports Enabled: Yes / State: ACTIVE; the exported SessionBorder1 Show/Hide D-Bus interface is available and the installed extension matches the prepared source. The production app was launched with the normal profile. Real active/suspended/disconnect border verification remains pending.
+
+
+GNOME portal recovery (2026-11-09): real receiver attempts aborted before CreateSession because the desktop portal advertised AvailableDeviceTypes=0 and AvailableSourceTypes=0. Journal showed the frontend started before graphical-session.target and the GNOME backend initially failed its dependency. The backend later advertised both capabilities as 7 while the frontend retained zeros. Restarting only xdg-desktop-portal.service restored both frontend values to 7. No portal permission was bypassed and no portal session/input/capture was started by this recovery. The application was reopened; user consent-dialog and border-state verification remain pending.
+
+
+User follow-up (2026-11-09): portal consent and connectivity are restored. The GNOME border was visible in the remote video and the user explicitly rejected that behavior, requesting KDE-only support. Disabled and removed the owned GNOME extension and removed its client/service, installer, tests and packaging integration. GNOME no longer constructs a border; the native API also rejects its former GNOME option. KDE border remains with the exact-title KWin capture-exclusion rule applied before first display. Synthetic border tests pass, including absence of the GNOME path; real KDE validation remains pending.
+
+
+KDE portal recovery (2026-11-09): after switching desktop, frontend ScreenCast/RemoteDesktop capabilities were both zero and plasma-xdg-desktop-portal-kde.service was inactive. The user systemd environment already correctly identified KDE/Plasma. Starting the KDE backend and restarting only xdg-desktop-portal restored both frontend properties to 7. No permanent systemd/configuration change or consent bypass was made. Application reopened; actual consent-dialog and KDE border validation remain pending.
+
+
+KDE border input follow-up (2026-11-09): user confirmed the red border but reported no remote control or local banner response. The Qt transparent-input window flag alone is not treated as sufficient. The native Wayland QWindow now receives an explicitly outside-surface input mask before and after showing fullscreen, following the same input-region technique used by native video. Synthetic tests assert a nonempty native mask with no intersection with the surface, as well as the existing rendering and passive flags. Offscreen tests cannot validate compositor event delivery; real control/banner verification remains pending.
+
+
+KDE fullscreen border withdrawn (2026-11-09): user reported local desktop input blocked too. No LetsAssist process remained when inspected. Removed the fullscreen-window approach entirely and removed its obsolete owned KWin rule. Border now consists of four separate 3-logical-pixel edge windows, each positioned/excluded by an exact-title KWin rule. No application surface covers the desktop center. Revised synthetic tests verify exactly four thin, non-fullscreen windows, no central coverage, expected total edge area, red/green rendering and cleanup. Build passes; actual local/remote input and banner behavior remain unverified for the revised design.
+
+
+User acceptance (2026-11-09): with the four-edge KDE implementation, local mouse and remote control both work. A physical click on the banner updates its text and correctly alternates the border between red and green. This confirms input/banner/state behavior; the reply does not separately confirm absence of the border in the assistant video or fullscreen stacking. GNOME border remains removed as requested.
+
+
+KDE banner palette alignment (2026-11-09): Windows SESSION_INDICATOR_BACKGROUND and macOS indicator_background both specify RGB(255,244,194) with black text. Linux now uses the same #FFF4C2 background and black label text; the label background stays transparent. Banner geometry, input behavior and red/green screen edges are unchanged. Visual acceptance pending.
+
+
+User acceptance (2026-11-09): KDE banner background/text colors are confirmed satisfactory. Production rebuild completed successfully before that visual check. The user requested commit and push of the pending KDE border and banner changes.

@@ -1,13 +1,16 @@
 unit LinuxSessionIndicator;
 {$mode objfpc}{$H+}
 interface
-uses Classes,SysUtils,Forms,StdCtrls,ExtCtrls,Controls,LetsAssistSessionIndicator,LinuxScreenCapture;
+uses Classes,SysUtils,Forms,StdCtrls,ExtCtrls,Controls,LetsAssistSessionIndicator,LinuxScreenCapture,LinuxSessionBorder;
 type
   { Ordinary Qt/Wayland toplevel: KWin's narrowly scoped rule excludes this
     exact title/app ID. Layer-shell surfaces cannot use that rule. }
   TLinuxSessionIndicator=class(TSessionIndicator)
   private
     FAccess:TLinuxDesktopAccess;
+    FBorder:TLinuxSessionBorder;
+    FBorderRuleApplied:Boolean;
+    FBorderL,FBorderT,FBorderW,FBorderH:LongInt;
     FForm:TForm;
     FLabel:TLabel;
     FRuleScript:string;
@@ -38,6 +41,7 @@ begin
       raise Exception.Create('Cannot set the Wayland application ID for the banner rule');
   finally QVariant_Destroy(Value);end;
   FMainWindowMode:=LinuxIsGnome;
+  if LinuxIsKDE then FBorder:=TLinuxSessionBorder.Create;
   if FMainWindowMode then begin
     if Host=nil then raise Exception.Create('GNOME main-window control requires a host');
     FMainPanel:=TPanel.Create(Host);FMainPanel.Name:='LinuxReceiverControl';
@@ -51,14 +55,16 @@ begin
   FForm.BorderStyle:=bsNone;FForm.FormStyle:=fsStayOnTop;
   FForm.OnCloseQuery:=@Closing;
   FForm.ShowInTaskBar:=stNever;FForm.Position:=poDesigned;
-  FForm.Color:=$00252525;FForm.Font.Color:=clWhite;
+  { Match the Windows/macOS local session indicator palette. }
+  FForm.Color:=$00C2F4FF;FForm.Font.Color:=clBlack;
   FLabel:=TLabel.Create(FForm);FLabel.Parent:=FForm;
+  FLabel.Font.Color:=clBlack;FLabel.Transparent:=True;
   FLabel.AutoSize:=False;FLabel.Align:=alClient;FLabel.Alignment:=taCenter;
   FLabel.Layout:=tlCenter;FLabel.OnClick:=@Clicked;
 end;
 destructor TLinuxSessionIndicator.Destroy;
 begin
-  try Hide;finally FMainPanel.Free;FForm.Free;inherited Destroy;end;
+  try Hide;finally FBorder.Free;FMainPanel.Free;FForm.Free;inherited Destroy;end;
 end;
 procedure TLinuxSessionIndicator.Closing(Sender:TObject;var CanClose:Boolean);
 begin
@@ -69,8 +75,35 @@ end;
 procedure TLinuxSessionIndicator.Clicked(Sender:TObject);
 begin if FClickable then RequestControlToggle;end;
 procedure TLinuxSessionIndicator.Show(ControlActive:Boolean);
-var L,T,X,Y,W,H:LongInt;SW,SH:Cardinal;P:TProcess;S:string;
+var L,T,X,Y,W,H,I:LongInt;SW,SH:Cardinal;P:TProcess;S:string;
+const Edges:array[0..3]of string=('top','bottom','left','right');
 begin
+  if FBorder<>nil then begin
+    if ControlActive or ControlSuspended then begin
+      FAccess.GetLogicalGeometry(L,T,SW,SH);
+      if not FBorderRuleApplied or (FBorderL<>L) or (FBorderT<>T) or (FBorderW<>SW) or (FBorderH<>SH) then begin
+        for I:=0 to 3 do begin
+          X:=L;Y:=T;W:=SW;H:=3;
+          case I of
+           1:Y:=T+LongInt(SH)-3;
+           2:begin Y:=T+3;W:=3;H:=LongInt(SH)-6;end;
+           3:begin X:=L+LongInt(SW)-3;Y:=T+3;W:=3;H:=LongInt(SH)-6;end;
+          end;
+          P:=TProcess.Create(nil);
+          try
+            P.Executable:='/usr/bin/python3';P.Parameters.Add(FRuleScript);
+            P.Parameters.Add('--apply');P.Parameters.Add('--border-edge');P.Parameters.Add(Edges[I]);
+            P.Parameters.Add('--position');P.Parameters.Add(IntToStr(X));P.Parameters.Add(IntToStr(Y));
+            P.Parameters.Add('--size');P.Parameters.Add(IntToStr(W));P.Parameters.Add(IntToStr(H));
+            P.Options:=[poWaitOnExit];P.Execute;
+            if P.ExitStatus<>0 then raise Exception.Create('Cannot place/exclude the KDE screen edge');
+          finally P.Free;end;
+        end;
+        FBorderRuleApplied:=True;FBorderL:=L;FBorderT:=T;FBorderW:=SW;FBorderH:=SH;
+      end;
+      FBorder.Show(L,T,SW,SH,ControlSuspended);
+    end else FBorder.Hide;
+  end;
   if FMainWindowMode then begin
     FAccess.UseMainWindowControl;
     FMainPanel.Visible:=True;FClickable:=ControlActive or ControlSuspended;
@@ -113,6 +146,7 @@ end;
 procedure TLinuxSessionIndicator.Hide;
 begin
   if FAccess<>nil then FAccess.SetInputEnabled(False);
+  if FBorder<>nil then FBorder.Hide;
   FClickable:=False;if FMainPanel<>nil then FMainPanel.Visible:=False;
   if FForm<>nil then FForm.Hide;
 end;
