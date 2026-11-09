@@ -43,7 +43,8 @@ type
 function FilePathAllowed(const Path: string): Boolean;
 function FileJobsPending: LongInt;
 implementation
-uses {$ifdef windows}Windows, ShellApi, ActiveX,{$else}BaseUnix, Unix,{$endif}
+uses {$IFDEF LINUX}LetsAssistLinuxFileFlags,{$ENDIF}
+  {$ifdef windows}Windows, ShellApi, ActiveX,{$else}BaseUnix, Unix,{$endif}
   {$ifdef linux}Linux,LinuxFileTransferPaths,{$endif}
   {$ifdef darwin}MacFileTransferPaths, CocoaAll,{$endif} jsonparser, FileTransferPaths;
 var ActiveJobs: LongInt = 0;
@@ -96,7 +97,7 @@ begin
   {$if defined(darwin)}
   H:=fpOpen(PChar(Path),O_RDONLY or $100 { Darwin O_NOFOLLOW } or O_NONBLOCK);
   {$elseif defined(linux)}
-  H:=fpOpen(PChar(Path),O_RDONLY or O_NOFOLLOW or O_NONBLOCK or O_CLOEXEC);
+  H:=fpOpen(PChar(Path),O_RDONLY or LINUX_OPEN_NOFOLLOW or O_NONBLOCK or O_CLOEXEC);
   {$else}H:=FileOpenUTF8(Path,Mode);{$endif}
   if H=THandle(-1) then raise Exception.Create('Cannot open file. Check permissions and whether it is in use.');
   {$if defined(darwin) or defined(linux)}

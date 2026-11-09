@@ -23,7 +23,7 @@ type
     procedure Restore;override;
   end;
 implementation
-uses Classes,BaseUnix,Unix,Linux,Graphics,Types,URIParser,jsonparser,
+uses Classes,BaseUnix,Unix,Linux,LetsAssistLinuxFileFlags,Graphics,Types,URIParser,jsonparser,
  LetsAssistSettingsStore,LinuxDesktopCommand,LinuxDesktopEnvironment;
 function WallpaperFlock(FD,Operation:LongInt):LongInt;cdecl;external 'c' name 'flock';
 const
@@ -109,7 +109,7 @@ begin
   if (Runtime='') or (Runtime[1]<>'/') or (fpLStat(PChar(Runtime),Info)<>0) or not FPS_ISDIR(Info.st_mode) or
     (Info.st_uid<>fpGetEUid) or ((Info.st_mode and &77)<>0) then raise Exception.Create('Private desktop runtime directory is unavailable');
   LockPath:=IncludeTrailingPathDelimiter(Runtime)+'letsassist-wallpaper.lock';
-  FLock:=fpOpen(PChar(LockPath),O_RDWR or O_CREAT or O_NOFOLLOW or O_CLOEXEC,&600);
+  FLock:=fpOpen(PChar(LockPath),O_RDWR or O_CREAT or LINUX_OPEN_NOFOLLOW or O_CLOEXEC,&600);
   if (FLock<0) or (fpFStat(FLock,Info)<>0) or not FPS_ISREG(Info.st_mode) or (Info.st_uid<>fpGetEUid) or
     (Info.st_nlink<>1) or ((Info.st_mode and &77)<>0) then raise Exception.Create('Unsafe wallpaper guard lock');
   if WallpaperFlock(FLock,2 or 4)<>0 then raise Exception.Create('Wallpaper control is already in use');
@@ -145,7 +145,7 @@ begin
   CreateGUID(G);Leaf:=GUIDToString(G);Leaf:=StringReplace(StringReplace(StringReplace(Leaf,'{','',[rfReplaceAll]),'}','',[rfReplaceAll]),'-','',[rfReplaceAll]);
   FSnapshot.Add('assetLeaf','wallpaper-session-'+Leaf+'.png');ValidateSnapshot;
   try
-    FD:=fpOpen(PChar(FAsset),O_WRONLY or O_CREAT or O_EXCL or O_NOFOLLOW or O_CLOEXEC,&600);
+    FD:=fpOpen(PChar(FAsset),O_WRONLY or O_CREAT or O_EXCL or LINUX_OPEN_NOFOLLOW or O_CLOEXEC,&600);
     if FD<0 then raise Exception.Create('Cannot create the session wallpaper image');
     Stream:=THandleStream.Create(FD);Bitmap:=TBitmap.Create;PNG:=TPortableNetworkGraphic.Create;
     try

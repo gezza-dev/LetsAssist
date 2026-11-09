@@ -19,7 +19,7 @@ procedure WriteSettings(const LegacyPath: string; Lines: TStrings;
 implementation
 
 uses fpjson, jsonparser {$IFDEF WINDOWS}, Windows{$ENDIF}
-  {$IFDEF LINUX}, Linux{$ENDIF}
+  {$IFDEF LINUX}, Linux,LetsAssistLinuxFileFlags{$ENDIF}
   {$IFDEF LETSASSIST_POSIX_SETTINGS}, BaseUnix, Unix{$ENDIF};
 
 const
@@ -39,7 +39,7 @@ var Root: string; Lock: TRTLCriticalSection;
 {$IFDEF LETSASSIST_POSIX_SETTINGS}
 const
   {$IFDEF DARWIN}StoreNoFollow = $100; StoreCloseOnExec = $1000000;{$ELSE}
-  StoreNoFollow = O_NOFOLLOW; StoreCloseOnExec = O_CLOEXEC;{$ENDIF}
+  StoreNoFollow = LINUX_OPEN_NOFOLLOW; StoreCloseOnExec = O_CLOEXEC;{$ENDIF}
 function StoreFChmod(FD: LongInt; Mode: Cardinal): LongInt; cdecl; external 'c' name 'fchmod';
 function StoreFlock(FD, Operation: LongInt): LongInt; cdecl; external 'c' name 'flock';
 {$IFDEF DARWIN}

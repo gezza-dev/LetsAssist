@@ -62,3 +62,11 @@ Wayland desktop or VAAPI device. Hardware encoder/decoder and GPU presentation
 success are not implied by a successful ARM64 build; the VM's exposed graphics
 capabilities determine whether those paths are available. Software H.264 and
 bitmap presentation must remain usable when VAAPI is unavailable.
+
+## ARM64 file-opening flags
+
+Free Pascal 3.2.2 exposes the generic Linux `O_NOFOLLOW` value on aarch64, but
+Linux arm64 overrides it to `0x8000` in `arch/arm64/include/uapi/asm/fcntl.h`.
+`LetsAssistLinuxFileFlags` supplies the architecture-correct flag for settings,
+file reads and wallpaper files/locks. The existing unsafe-path settings test
+must pass on ARM64 as well as amd64; this protection is not skipped in CI.
