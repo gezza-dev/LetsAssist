@@ -2452,7 +2452,7 @@ object LetsAssistMainForm: TLetsAssistMainForm
       Align = alBottom
       Height = 48
       BevelOuter = bvNone
-      Color = 13498367
+      Color = 14221567
       ParentBackground = False
       ParentColor = False
       Visible = False
@@ -2465,7 +2465,8 @@ object LetsAssistMainForm: TLetsAssistMainForm
         Layout = tlCenter
         AutoSize = False
         WordWrap = True
-        Font.Color = 1973790
+        Font.Color = clWhite
+        Font.Style = [fsBold]
         ParentFont = False
         Cursor = crHandPoint
         OnClick = UpdateBannerClicked
