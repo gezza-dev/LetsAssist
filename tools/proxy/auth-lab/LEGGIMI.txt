@@ -1,0 +1,53 @@
+LABORATORIO SQUID CON AUTENTICAZIONE - NAS 192.168.178.3
+
+Progetto separato letsassist-proxy-auth-test, porta 3129. Non modifica il
+proxy gia validato sulla porta 3128, ne PAC/WPAD. Nessuna intercettazione TLS.
+L'immagine e il percorso helper sono quelli Ubuntu/Squid; verificarne la
+configurazione con squid -k parse nel terminale del container.
+
+1. Estrarre lo ZIP sul PC Windows. Da PowerShell in questa cartella:
+   .\Create-Lab-Credentials.exe
+   Copiare la password visualizzata (non viene salvata in chiaro).
+   Il file users contiene solo username e hash bcrypt. Non viene sovrascritto:
+   per creare nuove credenziali rinominare volontariamente il vecchio users.
+
+2. Sul NAS creare una cartella separata e copiarvi compose.yaml, squid.conf,
+   users. I tre file devono essere leggibili dal container (come squid.conf
+   del laboratorio precedente). Non copiare file di settings di LetsAssist.
+   In Container Manager creare un nuovo progetto con questo compose.yaml.
+   Il progetto precedente puo rimanere avviato. Verificare che la porta 3129
+   non sia gia occupata. Non modificare router o gli altri dispositivi.
+
+3. Controllo da PowerShell sul PC assistente (password richiesta da curl):
+   curl.exe --noproxy localhost --proxy http://192.168.178.3:3129 --proxy-basic --proxy-user letsassist-lab --connect-timeout 10 --max-time 30 --output NUL --write-out "%{http_code}" https://example.com/
+   Atteso: 200. Senza --proxy-user e --proxy-basic deve fallire con HTTP407.
+   Non usare --verbose con le credenziali per non riportare header nel terminale.
+
+4. Usare LetsAssist proxy-auth-preview su entrambi i peer. Sull'assistente:
+   Settings > Proxy > Manual HTTP proxy, server 192.168.178.3, porta 3129.
+   Authentication: attivare la checkbox, username letsassist-lab, password
+   generata. Save, chiudere e riaprire LetsAssist direttamente.
+   MacBook su rete mobile: Direct connection, senza credenziali proxy.
+   Non attivare le vecchie regole firewall strict: non consentono la porta3129.
+
+5. Collegamento, trascinamento, disconnessione e riconnessione. Riprovare con
+   password sbagliata dopo Save/riavvio: deve apparire errore proxy407 e non
+   deve instaurarsi un collegamento diretto. Ripristinare password corretta,
+   Save/riavvio e verificare il recupero. Conservare i log dei due peer.
+
+RIPRISTINO
+Selezionare in LetsAssist la precedente modalita proxy e Save/riavvio.
+Arrestare solo il nuovo progetto letsassist-proxy-auth-test. Il laboratorio
+WPAD e il proxy3128 non vengono toccati da questi file.
+
+LIMITI
+Autenticazione Basic esplicita, solo manuale; NTLM/Negotiate non implementati.
+Usare esclusivamente la password temporanea generata: Basic verso un proxy
+HTTP non cifra le credenziali sul tratto PC-NAS. Il contenuto HTTPS mantiene
+la verifica TLS. La password salvata da LetsAssist e protetta con DPAPI per
+l'account Windows corrente, non in chiaro e non nelle righe dei log.
+
+BUILD TOOL
+Da native/netbird: go build -trimpath -o Create-Lab-Credentials.exe
+  ../../tools/proxy/auth-lab/credentials.go
+Usa la dipendenza golang.org/x/crypto bloccata nel go.mod del progetto.

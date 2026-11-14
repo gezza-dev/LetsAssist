@@ -1,0 +1,415 @@
+#: letsassiststrings:strsettingsbutton
+msgid "Settings"
+msgstr ""
+
+#: letsassiststrings:strbackbutton
+msgid "Back"
+msgstr ""
+
+#: letsassiststrings:strsettingshint
+msgid "Connection settings, screen sharing, and diagnostics"
+msgstr ""
+
+#: letsassiststrings:strstarting
+msgid "Starting..."
+msgstr ""
+
+#: letsassiststrings:strreceivetitle
+msgid "Get help"
+msgstr ""
+
+#: letsassiststrings:strcopyidandpassword
+msgid "Copy ID and password"
+msgstr ""
+
+#: letsassiststrings:strlocalidlabel
+msgid "ID"
+msgstr ""
+
+#: letsassiststrings:strlocalpasswordlabel
+msgid "One-time password"
+msgstr ""
+
+#: letsassiststrings:strconnecttotitle
+msgid "Provide support"
+msgstr ""
+
+#: letsassiststrings:strremoteidhint
+msgid "Remote ID or address"
+msgstr ""
+
+#: letsassiststrings:strconnectbutton
+msgid "Connect"
+msgstr ""
+
+#: letsassiststrings:strenterremoteid
+msgid "Enter the remote computer's ID or address."
+msgstr ""
+
+#: letsassiststrings:strsessionalreadyrunning
+msgid "Disconnect from the current session before connecting to another computer."
+msgstr ""
+
+#: letsassiststrings:strownnumberdialled
+msgid "This is your own ID. Enter the ID of the computer you want to connect to."
+msgstr ""
+
+#: letsassiststrings:strlookingforcomputer
+msgid "Finding computer %s..."
+msgstr ""
+
+#: letsassiststrings:strrendezvousunreachable
+msgid "Unable to reach the connection service. Please try again."
+msgstr ""
+
+#: letsassiststrings:strnoanswerfromcomputer
+msgid "Computer %s is not responding. Make sure it is on and LetsAssist is running."
+msgstr ""
+
+#: letsassiststrings:strtechnicianaskingpassword
+msgid "A support technician is trying to connect."
+msgstr ""
+
+#: letsassiststrings:strcheckingpassword
+msgid "Verifying password..."
+msgstr ""
+
+#: letsassiststrings:strpasswordverified
+msgid "Password verified. Establishing the connection..."
+msgstr ""
+
+#: letsassiststrings:strpasswordrefused
+msgid "Password not accepted."
+msgstr ""
+
+#: letsassiststrings:strpasswordrefusedwithreason
+msgid "Password not accepted: %s"
+msgstr ""
+
+#: letsassiststrings:strconnectionattemptrefused
+msgid "Connection request denied."
+msgstr ""
+
+#: letsassiststrings:strtoomanyattempts
+msgid "Too many attempts. Try again in %d seconds."
+msgstr ""
+
+#: letsassiststrings:strconnectioncancelled
+msgid "Connection canceled."
+msgstr ""
+
+#: letsassiststrings:strcheckfailed
+msgid "Verification failed: %s"
+msgstr ""
+
+#: letsassiststrings:strpasswordformatwrong
+msgid "Enter a valid temporary password."
+msgstr ""
+
+#: letsassiststrings:strpreparingprivatenetwork
+msgid "Setting up the private connection..."
+msgstr ""
+
+#: letsassiststrings:strnetworkcredentialreceived
+msgid "Private network credentials received from the support technician."
+msgstr ""
+
+#: letsassiststrings:strwaitingfortechnician
+msgid "Waiting for the technician to connect..."
+msgstr ""
+
+#: letsassiststrings:strnosessionkeycreated
+msgid "Unable to create a session key: %s"
+msgstr ""
+
+#: letsassiststrings:strconnectingoverprivatenetwork
+msgid "Connecting through the private network..."
+msgstr ""
+
+#: letsassiststrings:strnosessionremotesilent
+msgid "Unable to connect. The remote computer is not responding."
+msgstr ""
+
+#: letsassiststrings:strnotechnicianconnected
+msgid "No support technician is connected."
+msgstr ""
+
+#: letsassiststrings:strconnectingto
+msgid "Connecting to %s..."
+msgstr ""
+
+#: letsassiststrings:strconnectionfailed
+msgid "Connection failed: %s"
+msgstr ""
+
+#: letsassiststrings:straddressunusable
+msgid "Invalid address: %s"
+msgstr ""
+
+#: letsassiststrings:strmenugeneral
+msgid "General"
+msgstr ""
+
+#: letsassiststrings:strmenunetwork
+msgid "Network"
+msgstr ""
+
+#: letsassiststrings:strmenudiagnostics
+msgid "Diagnostics"
+msgstr ""
+
+#: letsassiststrings:strsavebutton
+msgid "Save"
+msgstr ""
+
+#: letsassiststrings:strcheckbutton
+msgid "Verify"
+msgstr ""
+
+#: letsassiststrings:stropendiagnosticsbutton
+msgid "Open log window"
+msgstr ""
+
+#: letsassiststrings:strnetworkpageintro
+msgid "LetsAssist uses your NetBird account to connect both computers over a private network. Your credentials are protected on this computer and are never sent to the connection service."
+msgstr ""
+
+#: letsassiststrings:strsigninmethod
+msgid "Authentication method"
+msgstr ""
+
+#: letsassiststrings:strtokendescription
+msgid "Creates a single-use setup key for each session. Requires a personal access token with the Admin role. Keep this token private: it grants administrative access to your NetBird account."
+msgstr ""
+
+#: letsassiststrings:strsetupkeydescription
+msgid "Create a reusable, ephemeral setup key in the NetBird dashboard. Use a short expiration period and assign a group with limited access to restrict what connected devices can reach."
+msgstr ""
+
+#: letsassiststrings:strmanagementserver
+msgid "Management server (leave blank to use NetBird Cloud)"
+msgstr ""
+
+#: letsassiststrings:strgeneralpageintro
+msgid "Choose what to share and how this computer handles connections."
+msgstr ""
+
+#: letsassiststrings:strlisteningport
+msgid "Listening port (UDP)"
+msgstr ""
+
+#: letsassiststrings:strsaveport
+msgid "Save port"
+msgstr ""
+
+#: letsassiststrings:strportrestarthint
+msgid "Changes take effect the next time you start LetsAssist."
+msgstr ""
+
+#: letsassiststrings:strportsaved
+msgid "Port saved. Restart LetsAssist to use it."
+msgstr ""
+
+#: letsassiststrings:strportinvalid
+msgid "Enter a port from 1 to 65535."
+msgstr ""
+
+#: letsassiststrings:strportreaderror
+msgid "Could not read the saved port: %s"
+msgstr ""
+
+#: letsassiststrings:strportsaveerror
+msgid "Could not save the port: %s"
+msgstr ""
+
+#: letsassiststrings:strmonitorcaption
+msgid "Screen to share"
+msgstr ""
+
+#: letsassiststrings:strvideoprofilecaption
+msgid "Video quality"
+msgstr ""
+
+#: letsassiststrings:strtestmodecaption
+msgid "Automatically accept connections and request remote control. For development use only."
+msgstr ""
+
+#: letsassiststrings:strdiagnosticspageintro
+msgid "View session logs and troubleshooting tools."
+msgstr ""
+
+#: letsassiststrings:strsavednocredential
+msgid "Settings saved. No credentials are configured for the selected method. Connections are limited to the local network."
+msgstr ""
+
+#: letsassiststrings:strsavedwillusetoken
+msgid "Settings saved. A single-use setup key will be created for each session."
+msgstr ""
+
+#: letsassiststrings:strsavedwillusesetupkey
+msgid "Settings saved. Connections will use your setup key."
+msgstr ""
+
+#: letsassiststrings:strnotsaved
+msgid "Unable to save settings: %s"
+msgstr ""
+
+#: letsassiststrings:strcredentialsunreadable
+msgid "Unable to read the saved credentials on this computer. Reenter them and save your settings."
+msgstr ""
+
+#: letsassiststrings:strchecknotavailable
+msgid "Credential verification is not available yet."
+msgstr ""
+
+#: letsassiststrings:strcheckalreadyrunning
+msgid "Verification is already in progress."
+msgstr ""
+
+#: letsassiststrings:strentertokenfirst
+msgid "Enter a personal access token before verifying it."
+msgstr ""
+
+#: letsassiststrings:strcheckdidnotstart
+msgid "Unable to start verification: %s"
+msgstr ""
+
+#: letsassiststrings:strcheckinprogress
+msgid "Verifying..."
+msgstr ""
+
+#: letsassiststrings:strcheckreportfailed
+msgid "Verification failed: %s"
+msgstr ""
+
+#: letsassiststrings:strtokenvalidforaccount
+msgid "Token verified for account %s."
+msgstr ""
+
+#: letsassiststrings:strtokenvalid
+msgid "Token verified."
+msgstr ""
+
+#: letsassiststrings:strtokencanmint
+msgid "This token can create setup keys for your sessions."
+msgstr ""
+
+#: letsassiststrings:strtokencannotmint
+msgid "This token cannot access account information and may be unable to create setup keys. Use a token with the Admin role."
+msgstr ""
+
+#: letsassiststrings:stropenaccesswarning
+msgid "The \"%s\" rule allows unrestricted connections between all devices."
+msgstr ""
+
+#: letsassiststrings:strpasswordpromptcaption
+msgid "Temporary password"
+msgstr ""
+
+#: letsassiststrings:strpasswordpromptconnect
+msgid "Connect"
+msgstr ""
+
+#: letsassiststrings:strpasswordpromptcancel
+msgid "Cancel"
+msgstr ""
+
+#: letsassiststrings:strpasswordpromptforremote
+msgid "Enter the One-time password shown on the remote machine"
+msgstr ""
+
+#: letsassiststrings:strpasswordalphabethint
+msgid "Use lowercase letters and numbers only. The letter \"l\" is not allowed."
+msgstr ""
+
+#: letsassiststrings:strpasswordlengthhint
+msgid "Enter all 8 characters."
+msgstr ""
+
+#: letsassiststrings:strviewerfullscreen
+msgid "Full screen"
+msgstr ""
+
+#: letsassiststrings:strviewerwindow
+msgid "Exit full screen"
+msgstr ""
+
+#: letsassiststrings:strviewerdisconnect
+msgid "Disconnect"
+msgstr ""
+
+#: letsassiststrings:strviewerhidebar
+msgid "Hide toolbar"
+msgstr ""
+
+#: letsassiststrings:strviewershowbar
+msgid "Show toolbar"
+msgstr ""
+
+#: letsassiststrings:strviewernovideo
+msgid "Waiting for the remote screen..."
+msgstr ""
+
+#: letsassiststrings:strdiagnosticscaption
+msgid "LetsAssist - Log"
+msgstr ""
+
+#: letsassiststrings:strcannotopennetbirddashboard
+msgid "Could not open the NetBird Dashboard. Open %s in your browser."
+msgstr ""
+
+#: letsassiststrings:stropennetbirdfortoken
+msgid "Open NetBird to create an Access Token"
+msgstr ""
+
+#: letsassiststrings:stropennetbirdsetupkeys
+msgid "Open NetBird to create a Setup Key"
+msgstr ""
+
+#: letsassiststrings:strnetbirdtokenpath
+msgid "In NetBird Cloud, select or create a service user, then open Access Tokens."
+msgstr ""
+
+#: letsassiststrings:strupdateavailable
+msgid "LetsAssist %s is available. Click here to open the latest release on GitHub."
+msgstr ""
+
+#: letsassiststrings:strcannotopenupdatepage
+msgid "Could not open the latest release. Open %s in your browser."
+msgstr ""
+
+#: letsassiststrings.strqualitymonitornames
+msgid ""
+"FPS\n"
+"Bitrate\n"
+"Encoder\n"
+"Decoder\n"
+"Internet Transport\n"
+"Rendezvous\n"
+"Proxy Assisted\n"
+"Proxy Technician"
+msgstr ""
+
+#: ui.internettransport
+msgid "Internet transport"
+msgstr ""
+
+#: letsassiststrings.strtailcatnetworkintro
+msgid "Tailcat is an open source library from Tailscale for connecting two or more machines across different networks. It gives you point-to-point WireGuard®-encrypted tunnels between two machines with DERP as the NAT-hole-punching communication side channel and the ultimate relay-of-last-resort if NAT traversal fails. You don't need a Tailscale account, root/admin access on the machine or IP address."
+msgstr ""
+
+#: letsassiststrings.strtailcatunavailable
+msgid "Tailcat is unavailable in this installation. Internet connections use NetBird."
+msgstr ""
+
+#: letsassiststrings.strtailcatproxynote
+msgid "Tailcat uses a DERP relay through the configured proxy. A refused proxy connection ends the attempt."
+msgstr ""
+
+#: ui.tailcatderpviaproxy
+msgid "Tailcat (DERP via proxy)"
+msgstr ""
+
+#: ui.tailcatproxyerror
+msgid "Tailcat could not reach DERP through the configured proxy."
+msgstr ""

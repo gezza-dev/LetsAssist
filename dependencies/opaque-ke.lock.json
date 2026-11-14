@@ -1,0 +1,10 @@
+{
+  "crate": "opaque-ke",
+  "version": "4.0.1",
+  "crateSha256": "ded22991b43cd15561b62b2e1cf9ace1344a8534eebec96202d5c96a77a6616a",
+  "sourceRepository": "https://github.com/facebook/opaque-ke.git",
+  "sourceTag": "v4.0.1",
+  "sourceCommit": "75fe4cdddb7946440054da0c8e7cdd73828af3f9",
+  "standard": "RFC 9807",
+  "license": "Apache-2.0 OR MIT"
+}

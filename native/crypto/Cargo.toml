@@ -1,0 +1,27 @@
+[package]
+name = "letsassist-crypto"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+# The rendezvous requires a peer to prove it holds the key an identity was
+# claimed with, so the device needs a signature scheme. Ed25519 because that
+# is what WebCrypto verifies on the Worker side, and because a 32-byte public
+# key and a 64-byte signature are small enough to travel in a query string.
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"] }
+# What the admission's shared key is for: sealing the network credential
+# that travels to the assisted machine over a relay nobody trusts. XChaCha20
+# because a 24-byte nonce drawn at random never has to be tracked, and
+# Poly1305 because a credential that has been tampered with must fail to
+# open rather than open to something else.
+chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"] }
+opaque-ke = { version = "=4.0.1", default-features = false, features = ["argon2", "ristretto255", "std"] }
+rand = { version = "=0.8.7", features = ["getrandom"] }
+sha2 = "=0.10.9"
+zeroize = "=1.9.0"
+secp256k1 = { version = "=0.31.1", features = ["std"] }
+serde_json = "=1.0.149"

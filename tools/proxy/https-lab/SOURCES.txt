@@ -1,0 +1,10 @@
+HAProxy official image: haproxy:3.2-alpine, Linuxamd64 digest pinned in compose.
+Registry inspected2026-09-16.
+https://docs.haproxy.org/3.2/configuration.html
+TLS termination operates in TCP mode; HTTP CONNECT and authentication handled
+by dedicated Squid. No TLS interception of destination servers.
+Squid image ubuntu/squid:6.6-24.04_beta matches the previously tested lab.
+Both images downloaded by Container Manager, not included in this ZIP.
+Generator source prepare.go and tests in LetsAssist tools/proxy/https-lab.
+Uses Go standard crypto/x509 and golang.org/x/crypto/bcrypt (BSD license).
+No OS certificate installation. New random key/password on first local run.

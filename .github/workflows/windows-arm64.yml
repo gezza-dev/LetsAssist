@@ -1,0 +1,104 @@
+name: Windows ARM64 build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, LetsAssist-Go-Fyne]
+    paths:
+      - '.gitattributes'
+      - '.github/workflows/windows-arm64.yml'
+      - 'go.mod'
+      - 'go.sum'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'pkg/**'
+      - 'assets/**'
+      - 'languages/**'
+      - 'native/**'
+      - 'scripts/build-windows-arm64.ps1'
+      - 'scripts/build-windows-arm64-ffmpeg.sh'
+      - 'scripts/package-portable.ps1'
+      - 'tools/portable/Launcher.cpp'
+      - 'dependencies/linux-video.lock.json'
+      - 'tools/hevc/patches/bitrate-limit-v6.patch'
+permissions:
+  contents: read
+jobs:
+  ffmpeg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cross-compile FFmpeg, x264, capture and video bridges for Windows ARM64
+        run: bash scripts/build-windows-arm64-ffmpeg.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-arm64-ffmpeg
+          path: artifacts/windows-arm64-video/ffmpeg/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-arm64-ffmpeg-sources
+          path: artifacts/windows-arm64-video/sources/
+          if-no-files-found: error
+          retention-days: 14
+  build:
+    needs: ffmpeg
+    runs-on: windows-11-vs2026-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: |
+            go.sum
+            pkg/proxy/go.sum
+      - name: Download ARM64 FFmpeg and capture libraries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-arm64-ffmpeg
+          path: artifacts/windows-arm64/ffmpeg/
+      - name: Compile and verify ARM64 Go+Fyne application
+        run: ./scripts/build-windows-arm64.ps1
+      - name: Run Go unit tests on Windows ARM64
+        id: tests
+        run: |
+          $env:Path = "$(Resolve-Path artifacts/windows-arm64/tools/llvm-mingw-20261104-ucrt-x86_64/bin);$env:Path"
+          $env:CC = 'aarch64-w64-mingw32-clang'
+          $env:CGO_ENABLED = '1'
+          go test ./...
+          go test -C pkg/proxy ./...
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.tests.outcome == 'success'
+        with:
+          name: letsassist-windows-arm64-preview
+          path: artifacts/windows-arm64/runtime/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Build ARM64 portable and verify extracted files
+        run: |
+          $env:Path = "$(Resolve-Path artifacts/windows-arm64/tools/llvm-mingw-20261104-ucrt-x86_64/bin);$env:Path"
+          $version = [regex]::Match((Get-Content internal/version/version.go -Raw), 'Version\s*=\s*"([^"]+)"').Groups[1].Value
+          $name = "LetsAssist-$version-windows-arm64"
+          ./scripts/package-portable.ps1 -Architecture arm64 -RuntimeDirectory ./artifacts/windows-arm64/runtime -OutputName $name
+          $test = Start-Process "./artifacts/$name.exe" -ArgumentList '--portable-extract-only' -Wait -PassThru
+          if ($test.ExitCode -ne 0) { throw ('ARM64 portable extraction exited with 0x{0:X8}' -f $test.ExitCode) }
+          $manifest = Get-Content "./artifacts/$name-build/manifest.json" -Raw | ConvertFrom-Json
+          $cache = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "LetsAssist/Portable/$($manifest.cacheDirectory)"
+          foreach ($file in $manifest.files) {
+            if ((Get-FileHash -LiteralPath (Join-Path $cache $file.name)).Hash -ne $file.sha256) {
+              throw "Extracted file mismatch: $($file.name)"
+            }
+          }
+          Write-Host "ARM64 portable extraction verified: $($manifest.files.Count) files"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: letsassist-windows-arm64-portable
+          path: artifacts/LetsAssist-*-windows-arm64.exe
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,280 @@
+package viewer
+
+import (
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/test"
+
+	"github.com/LetsAssistProject/letsassist/internal/media"
+	"github.com/LetsAssistProject/letsassist/internal/protocol"
+)
+
+func TestFyneSIMDVideoPresenterNV12RingBufferZeroLeak(t *testing.T) {
+	pres := NewFyneSIMDVideoPresenter(nil)
+	pres.SetUIDispatcher(func(fn func()) { fn() })
+	defer pres.Close()
+
+	w, h := 64, 36
+	yPlane := make([]byte, w*h)
+	uvPlane := make([]byte, w*(h/2))
+	for i := range yPlane {
+		yPlane[i] = 180
+	}
+	for i := range uvPlane {
+		uvPlane[i] = 128
+	}
+
+	var released atomic.Int32
+	for i := 0; i < 8; i++ {
+		pres.Present(&media.DecodedFrame{
+			Width:     w,
+			Height:    h,
+			Format:    media.FormatNV12,
+			YPlane:    yPlane,
+			UVPlane:   uvPlane,
+			YStride:   w,
+			UVStride:  w,
+			ReleaseFn: func() { released.Add(1) },
+		})
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && released.Load() < 8 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if released.Load() != 8 {
+		t.Fatalf("expected all 8 frames released, got %d", released.Load())
+	}
+	st := pres.Stats()
+	if st.PresentedFrames == 0 {
+		t.Fatalf("expected >= 1 presented frame, stats=%+v", st)
+	}
+}
+
+func TestRemoteVideoWidgetKeymapAndFocusLostRelease(t *testing.T) {
+	var events []protocol.RemoteInputEvent
+	w := NewRemoteVideoWidget(func(ev protocol.RemoteInputEvent) {
+		events = append(events, ev)
+	})
+	w.SetControlActive(true)
+	if !w.AcceptsTab() {
+		t.Fatal("expected AcceptsTab() == true while remote control is active")
+	}
+
+	w.KeyDown(&fyne.KeyEvent{Name: fyne.KeyTab})
+	w.KeyDown(&fyne.KeyEvent{Name: fyne.KeyA})
+	if len(events) != 2 || events[0].HIDUsageID != 0x2B || events[1].HIDUsageID != 0x04 {
+		t.Fatalf("unexpected HID key press events: %+v", events)
+	}
+
+	// FocusLost must automatically synthesize release events for all held keys!
+	w.FocusLost()
+	if len(events) != 4 {
+		t.Fatalf("expected 2 synthesized key release events on FocusLost, got total=%d (%+v)", len(events), events)
+	}
+	for _, ev := range events[2:] {
+		if ev.Action != protocol.InputActionRelease {
+			t.Fatalf("expected release action on FocusLost, got %+v", ev)
+		}
+	}
+}
+
+
+type mockGPUInterop struct {
+	allowDirect      bool
+	allowMaterialize bool
+	directCalls      atomic.Int32
+	materializeCalls atomic.Int32
+	closed           atomic.Bool
+}
+
+func (m *mockGPUInterop) PresentGPUSurface(gpuHandle uintptr, width, height int) bool {
+	m.directCalls.Add(1)
+	return m.allowDirect && gpuHandle != 0
+}
+
+func (m *mockGPUInterop) MaterializeGPUSurfaceRGBA(gpuHandle uintptr, width, height int, dstRGBA []byte, _ int) bool {
+	m.materializeCalls.Add(1)
+	if !m.allowMaterialize || gpuHandle == 0 {
+		return false
+	}
+	for i := 0; i+3 < len(dstRGBA); i += 4 {
+		dstRGBA[i] = 10
+		dstRGBA[i+1] = 20
+		dstRGBA[i+2] = 30
+		dstRGBA[i+3] = 255
+	}
+	return true
+}
+
+func (m *mockGPUInterop) Close() {
+	m.closed.Store(true)
+}
+
+func TestGLInteropVideoPresenterZeroCopyAndFallback(t *testing.T) {
+	stage1 := NewFyneSIMDVideoPresenter(nil)
+	stage1.SetUIDispatcher(func(fn func()) { fn() })
+
+	interop := &mockGPUInterop{allowDirect: true}
+	stage2 := NewGLInteropVideoPresenter(interop, stage1)
+
+	// 1. Hardware GPU surface frame -> presented via Stage 2 zero-copy
+	releasedGPU := make(chan struct{}, 1)
+	stage2.Present(&media.DecodedFrame{
+		Width:     64,
+		Height:    64,
+		Hardware:  true,
+		GPUHandle: 0xDEADBEEF,
+		ReleaseFn: func() { releasedGPU <- struct{}{} },
+	})
+	select {
+	case <-releasedGPU:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Stage 2 GPU frame release")
+	}
+
+	// 2. Software NV12 frame -> automatically routed to Stage 1 SIMD presenter
+	releasedSW := make(chan struct{}, 1)
+	y := make([]byte, 16*16)
+	uv := make([]byte, 16*8)
+	stage2.Present(&media.DecodedFrame{
+		Width:     16,
+		Height:    16,
+		Format:    media.FormatNV12,
+		YPlane:    y,
+		UVPlane:   uv,
+		YStride:   16,
+		UVStride:  16,
+		ReleaseFn: func() { releasedSW <- struct{}{} },
+	})
+	select {
+	case <-releasedSW:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Stage 1 fallback frame release")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if stage2.Stats().PresentedFrames >= 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := stage2.Stats().PresentedFrames; got < 2 {
+		t.Fatalf("expected >= 2 presented frames across Stage 2 + Stage 1, got %d", got)
+	}
+	stage2.Close()
+	if !interop.closed.Load() {
+		t.Fatal("expected GPUSurfaceInterop.Close() to be called")
+	}
+}
+
+func TestRemoteVideoWidgetEmitsMoveBeforeZeroCoordClickAndScroll(t *testing.T) {
+	var events []protocol.RemoteInputEvent
+	w := NewRemoteVideoWidget(func(ev protocol.RemoteInputEvent) {
+		events = append(events, ev)
+	})
+	w.Resize(fyne.NewSize(800, 450))
+	w.SetControlActive(true)
+
+	pos := fyne.NewPos(400, 225)
+	w.MouseDown(&desktop.MouseEvent{
+		PointEvent: fyne.PointEvent{Position: pos},
+		Button:     desktop.MouseButtonPrimary,
+	})
+	w.MouseUp(&desktop.MouseEvent{
+		PointEvent: fyne.PointEvent{Position: pos},
+		Button:     desktop.MouseButtonPrimary,
+	})
+	w.Scrolled(&fyne.ScrollEvent{
+		PointEvent: fyne.PointEvent{Position: pos},
+		Scrolled:   fyne.Delta{DY: 5},
+	})
+
+	if len(events) != 4 {
+		t.Fatalf("expected 4 events (move, down, up, scroll), got %d: %+v", len(events), events)
+	}
+	if events[0].Kind != protocol.InputKindMouseMove || events[0].NormX == 0 || events[0].NormY == 0 {
+		t.Fatalf("expected initial MouseMove with non-zero coords, got %+v", events[0])
+	}
+	if events[1].Kind != protocol.InputKindMouseButton || events[1].Action != protocol.InputActionPress ||
+		events[1].NormX != 0 || events[1].NormY != 0 {
+		t.Fatalf("expected MouseButton Press with zero NormX/NormY, got %+v", events[1])
+	}
+	if events[2].Kind != protocol.InputKindMouseButton || events[2].Action != protocol.InputActionRelease ||
+		events[2].NormX != 0 || events[2].NormY != 0 {
+		t.Fatalf("expected MouseButton Release with zero NormX/NormY, got %+v", events[2])
+	}
+	if events[3].Kind != protocol.InputKindMouseWheel || events[3].NormX != 0 || events[3].NormY != 0 {
+		t.Fatalf("expected MouseWheel with zero NormX/NormY, got %+v", events[3])
+	}
+
+	var seqVal protocol.InputSequenceValidator
+	for i, ev := range events {
+		ev.Sequence = uint64(i)
+		if err := protocol.ValidateRemoteInputEvent(ev); err != nil {
+			t.Fatalf("event %d invalid: %v (%+v)", i, err, ev)
+		}
+		if err := seqVal.Accept(ev.Sequence); err != nil {
+			t.Fatalf("event %d sequence failed: %v", i, err)
+		}
+	}
+}
+
+func TestRemoteSessionWindowWrapPresenterPreservesFallbackStage1(t *testing.T) {
+	fApp := test.NewApp()
+	defer fApp.Quit()
+
+	rWin := NewRemoteSessionWindow(fApp, "Peer-Test", false, RemoteSessionActions{})
+	defer rWin.Close()
+
+	// Configure Stage 1 synchronous UI dispatch for deterministic headless verification.
+	if fPres, ok := rWin.Presenter().(*FyneSIMDVideoPresenter); ok {
+		fPres.SetUIDispatcher(func(fn func()) { fn() })
+	}
+
+	// Simulate macOS TryWrapZeroCopyPresenter where PresentGPUSurface returns false
+	// and falls back to the Stage 1 FyneSIMDVideoPresenter!
+	interop := &mockGPUInterop{allowDirect: false, allowMaterialize: false}
+	rWin.WrapPresenter(func(fb media.VideoPresenter) media.VideoPresenter {
+		return NewGLInteropVideoPresenter(interop, fb)
+	})
+
+	released := make(chan struct{}, 1)
+	y := make([]byte, 32*32)
+	uv := make([]byte, 32*16)
+	for i := range y {
+		y[i] = 200
+	}
+	for i := range uv {
+		uv[i] = 128
+	}
+
+	rWin.Presenter().Present(&media.DecodedFrame{
+		Width:     32,
+		Height:    32,
+		Format:    media.FormatNV12,
+		YPlane:    y,
+		UVPlane:   uv,
+		YStride:   32,
+		UVStride:  32,
+		ReleaseFn: func() { released <- struct{}{} },
+	})
+
+	select {
+	case <-released:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for wrapped Stage 1 presenter to release frame")
+	}
+
+	if got := rWin.Presenter().Stats().PresentedFrames; got < 1 {
+		t.Fatalf("expected >= 1 presented frame after WrapPresenter, got %d (black screen regression!)", got)
+	}
+	if rWin.VideoWidget().VideoCanvas().Image == nil {
+		t.Fatal("expected VideoCanvas().Image to be non-nil after presenting NV12 frame")
+	}
+}

@@ -1,0 +1,7 @@
+{
+  "url": "https://raw.githubusercontent.com/libproxy/libproxy/0.5.12/src/backend/pacutils.h",
+  "version": "0.5.12",
+  "source_sha256": "aea13ca4be131cfc9b7e6b5c6d34a6ba524e84bbdc405e09a42b795a4335c6dd",
+  "license": "LGPL-2.1-or-later",
+  "transformation": "C string literals decoded without code changes"
+}

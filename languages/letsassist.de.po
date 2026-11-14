@@ -1,0 +1,1675 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: LetsAssist\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ui.text0
+msgid "%d / %d bytes | %.1f KB/s"
+msgstr "%d / %d Byte | %.1f KB/s"
+
+#: ui.text1
+msgid "%d file(s) queued."
+msgstr "Dateien in der Warteschlange: %d."
+
+#: lclstrconsts.rsmbclose
+msgid "&Close"
+msgstr "&Schließen"
+
+#: lclstrconsts.rsmbno
+msgid "&No"
+msgstr "&Nein"
+
+#: lclstrconsts.rsmbok
+msgid "&OK"
+msgstr "&Ok"
+
+#: lclstrconsts.rsmbretry
+msgid "&Retry"
+msgstr "&Wiederholen"
+
+#: lclstrconsts.rsmbyes
+msgid "&Yes"
+msgstr "&Ja"
+
+#: ui.text7
+msgid "< Send"
+msgstr "< Senden"
+
+#: ui.text8
+msgid "A disk operation is already in progress."
+msgstr "Ein Datenträgervorgang läuft bereits."
+
+#: ui.text9
+msgid ""
+"A launcher is configuring the proxy for this run. Save your preference here to replace it "
+"immediately."
+msgstr ""
+"Das Startprogramm hat den Proxy für diesen Start eingerichtet. Speichern Sie Ihre Einstellungen "
+"hier, um sie sofort anzuwenden."
+
+#: ui.text10
+msgid ""
+"A session or background operation has started. Finish it before restarting as administrator."
+msgstr ""
+"Eine Sitzung oder ein Hintergrundvorgang läuft. Warten Sie, bis der Vorgang beendet ist, bevor "
+"Sie LetsAssist als Administrator neu starten."
+
+#: letsassiststrings.strtechnicianaskingpassword
+msgid "A support technician is trying to connect."
+msgstr "Ein Support-Techniker versucht, eine Verbindung herzustellen."
+
+#: lclstrconsts.rsmacosmenuabout
+msgid "About %s"
+msgstr "Über %s"
+
+#: letsassiststrings.straccessibilitypermission
+msgid "Accessibility"
+msgstr "Zugänglichkeit"
+
+#: ui.text14
+msgid "Administrator privileges"
+msgstr "Administratorrechte"
+
+#: ui.text15
+msgid "Administrator restart"
+msgstr "Neustart als Administrator"
+
+#: letsassiststrings.straccessibilitydescription
+msgid "Allow LetsAssist to control the mouse and keyboard."
+msgstr "Erlauben Sie LetsAssist, Maus und Tastatur zu steuern."
+
+#: letsassiststrings.strscreenrecordingdescription
+msgid "Allow LetsAssist to share the contents of your screen."
+msgstr "Erlauben Sie LetsAssist, den Bildschirminhalt zu teilen."
+
+#: letsassiststrings.strfulldiskdescription
+msgid "Allow file transfers to access protected folders."
+msgstr "Erlauben Sie bei der Dateiübertragung den Zugriff auf geschützte Ordner."
+
+#: ui.text19
+msgid "Always open LetsAssist with administrator privileges"
+msgstr "LetsAssist immer mit Administratorrechten starten"
+
+#: ui.text20
+msgid ""
+"Applies only when someone connects to this computer. Choose before starting a session. Saved "
+"automatically. Local logs are always kept."
+msgstr ""
+"Diese Einstellung gilt nur für eingehende Verbindungen. Treffen Sie Ihre Auswahl vor dem Start "
+"einer Sitzung. Die Einstellung wird automatisch gespeichert. Lokale Protokolle bleiben stets "
+"erhalten."
+
+#: ui.text21
+msgid ""
+"Applies the next time you open LetsAssist. Windows will ask for permission, and the yellow "
+"banner will disappear after restarting as administrator."
+msgstr ""
+"Die Einstellung gilt ab dem nächsten Start von LetsAssist. Windows fragt nach Ihrer Zustimmung. "
+"Nach dem Neustart als Administrator verschwindet der gelbe Hinweis."
+
+#: letsassiststrings.strapplyproxybeforeconnect
+msgid "Apply valid proxy settings before connecting."
+msgstr "Wenden Sie vor dem Verbindungsaufbau gültige Proxy-Einstellungen an."
+
+#: letsassiststrings.strapplyproxyfirst
+msgid "Apply valid proxy settings first."
+msgstr "Wenden Sie zuerst gültige Proxy-Einstellungen an."
+
+#: ui.text24
+msgid "Assisted computer"
+msgstr "Unterstützter Computer"
+
+#: ui.text25
+msgid "Assisted computer: %s"
+msgstr "Unterstützter Computer: %s"
+
+#: ui.text26
+msgid "Authenticating"
+msgstr "Authentifizierung läuft"
+
+#: ui.text27
+msgid "Authenticating the temporary password"
+msgstr "Einmalpasswort wird überprüft"
+
+#: lclstrconsts.rsmtauthentication
+msgid "Authentication"
+msgstr "Authentifikation"
+
+#: letsassiststrings.strsigninmethod
+msgid "Authentication method"
+msgstr "Authentifizierungsverfahren"
+
+#: letsassiststrings.strtestmodecaption
+msgid "Automatically accept connections and request remote control. For development use only."
+msgstr "Verbindungen automatisch annehmen und Fernsteuerung anfordern. Nur für die Entwicklung."
+
+#: ui.text31
+msgid "Awaiting consent"
+msgstr "Warten auf Zustimmung"
+
+#: ui.text32
+msgid "Awaiting password"
+msgstr "Warten auf das Passwort"
+
+#: letsassiststrings.strbackbutton
+msgid "Back"
+msgstr "Zurück"
+
+#: ui.text34
+msgid "Balanced"
+msgstr "Ausgewogen"
+
+#: lclstrconsts.rsmbcancel letsassiststrings.strpasswordpromptcancel
+msgid "Cancel"
+msgstr "Abbrechen"
+
+#: ui.text36
+msgid "Cancel transfer"
+msgstr "Übertragung abbrechen"
+
+#: ui.text37
+msgid "Cannot create folder. It may already exist, or access is denied."
+msgstr ""
+"Der Ordner konnte nicht erstellt werden. Er ist möglicherweise bereits vorhanden oder Sie haben "
+"keine Zugriffsrechte."
+
+#: ui.text38
+msgid "Cannot create temporary file."
+msgstr "Die temporäre Datei konnte nicht erstellt werden."
+
+#: ui.text39
+msgid "Cannot finalize received file."
+msgstr "Die empfangene Datei konnte nicht fertig gespeichert werden."
+
+#: ui.text40
+msgid "Cannot flush received file."
+msgstr "Die empfangene Datei konnte nicht vollständig auf den Datenträger geschrieben werden."
+
+#: ui.text41
+msgid "Cannot open file. Check permissions and whether it is in use."
+msgstr ""
+"Die Datei konnte nicht geöffnet werden. Prüfen Sie die Berechtigungen und ob die Datei bereits "
+"verwendet wird."
+
+#: letsassiststrings.strportrestarthint
+msgid "Changes take effect the next time you start LetsAssist."
+msgstr "Die Änderungen werden beim nächsten Start von LetsAssist wirksam."
+
+#: ui.text43
+msgid "Checking token with the selected NetBird server..."
+msgstr "Token wird auf dem ausgewählten NetBird-Server überprüft …"
+
+#: ui.text44
+msgid "Choose the service and enter the credential directly here."
+msgstr "Wählen Sie den Dienst aus und geben Sie die Zugangsdaten hier ein."
+
+#: ui.text45
+msgid "Choose the service and enter the credential here."
+msgstr "Wählen Sie den Dienst aus und geben Sie die Zugangsdaten hier ein."
+
+#: letsassiststrings.strgeneralpageintro
+msgid "Choose what to share and how this computer handles connections."
+msgstr "Legen Sie fest, was freigegeben wird und wie dieser Computer Verbindungen verwaltet."
+
+#: ui.text47
+msgid "Closing connections..."
+msgstr "Verbindungen werden geschlossen …"
+
+#: ui.text48
+msgid "Codec"
+msgstr "Codec"
+
+#: letsassiststrings.strnoanswerfromcomputer
+msgid "Computer %s is not responding. Make sure it is on and LetsAssist is running."
+msgstr ""
+"Der Computer %s antwortet nicht. Stellen Sie sicher, dass er eingeschaltet ist und LetsAssist "
+"läuft."
+
+#: ui.text50
+msgid "Configuration loaded from Keychain."
+msgstr "Die Konfiguration wurde aus dem Schlüsselbund geladen."
+
+#: ui.text51
+msgid "Configuration saved in Keychain."
+msgstr "Die Konfiguration wurde im Schlüsselbund gespeichert."
+
+#: letsassiststrings.strconfigurepermissions
+msgid "Configure permissions"
+msgstr "Berechtigungen konfigurieren"
+
+#: lclstrconsts.rsmtconfirmation
+msgid "Confirmation"
+msgstr "Bestätigung"
+
+#: letsassiststrings.strconnectbutton letsassiststrings.strpasswordpromptconnect
+msgid "Connect"
+msgstr "Verbinden"
+
+#: ui.text55
+msgid "Connecting"
+msgstr "Verbindung wird hergestellt"
+
+#: letsassiststrings.strconnectingoverprivatenetwork
+msgid "Connecting through the private network..."
+msgstr "Verbindung über das private Netzwerk wird hergestellt …"
+
+#: letsassiststrings.strconnectingto
+msgid "Connecting to %s..."
+msgstr "Verbindung mit %s wird hergestellt …"
+
+#: ui.text58
+msgid "Connection"
+msgstr "Verbindung"
+
+#: letsassiststrings.strconnectioncancelled
+msgid "Connection canceled."
+msgstr "Verbindung abgebrochen."
+
+#: letsassiststrings.strconnectionfailed
+msgid "Connection failed: %s"
+msgstr "Verbindung fehlgeschlagen: %s"
+
+#: ui.text61
+msgid "Connection mode"
+msgstr "Verbindungsmodus"
+
+#: letsassiststrings.strconnectionattemptrefused
+msgid "Connection request denied."
+msgstr "Verbindungsanfrage abgelehnt."
+
+#: letsassiststrings.strsettingshint
+msgid "Connection settings, screen sharing, and diagnostics"
+msgstr "Verbindungseinstellungen, Bildschirmfreigabe und Diagnose"
+
+#: ui.text64
+msgid "Control actions ▾"
+msgstr "Steuerung ▾"
+
+#: lclstrconsts.rsmacoseditmenucopy
+msgid "Copy"
+msgstr "Kopieren"
+
+#: letsassiststrings.strcopyidandpassword
+msgid "Copy ID and password"
+msgstr "ID und Passwort kopieren"
+
+#: ui.text67
+msgid "Could not load proxy settings: "
+msgstr "Die Proxy-Einstellungen konnten nicht geladen werden: "
+
+#: ui.text68
+msgid "Could not load relays: "
+msgstr "Die Relays konnten nicht geladen werden: "
+
+#: letsassiststrings.strpermissionopenfailed
+msgid "Could not open System Settings. Open Privacy & Security manually."
+msgstr ""
+"Die Systemeinstellungen konnten nicht geöffnet werden. Öffnen Sie „Datenschutz & Sicherheit“ "
+"manuell."
+
+#: letsassiststrings.strcannotopennetbirddashboard
+msgid "Could not open the NetBird Dashboard. Open %s in your browser."
+msgstr "Das NetBird-Dashboard konnte nicht geöffnet werden. Öffnen Sie %s im Browser."
+
+#: letsassiststrings.strcannotopenupdatepage
+msgid "Could not open the latest release. Open %s in your browser."
+msgstr "Die neueste Version konnte nicht geöffnet werden. Öffnen Sie %s im Browser."
+
+#: letsassiststrings.strportreaderror
+msgid "Could not read the saved port: %s"
+msgstr "Der gespeicherte Port konnte nicht gelesen werden: %s"
+
+#: ui.text73
+msgid "Could not save relays: "
+msgstr "Die Relays konnten nicht gespeichert werden: "
+
+#: ui.text74
+msgid "Could not save the language preference: %s"
+msgstr "Die ausgewählte Sprache konnte nicht gespeichert werden: %s"
+
+#: letsassiststrings.strportsaveerror
+msgid "Could not save the port: %s"
+msgstr "Der Port konnte nicht gespeichert werden: %s"
+
+#: ui.text76
+msgid "Could not save this setting: "
+msgstr "Diese Einstellung konnte nicht gespeichert werden: "
+
+#: ui.text77
+msgid "Create a new folder"
+msgstr "Neuen Ordner erstellen"
+
+#: letsassiststrings.strsetupkeydescription
+msgid ""
+"Create a reusable, ephemeral setup key in the NetBird dashboard. Use a short expiration period "
+"and assign a group with limited access to restrict what connected devices can reach."
+msgstr ""
+"Erstellen Sie im NetBird-Dashboard einen wiederverwendbaren, temporären Einrichtungsschlüssel. "
+"Wählen Sie eine kurze Gültigkeitsdauer und weisen Sie eine Gruppe mit eingeschränkten Rechten "
+"zu, um den Zugriff verbundener Geräte zu begrenzen."
+
+#: letsassiststrings.strtokendescription
+msgid ""
+"Creates a single-use setup key for each session. Requires a personal access token with the Admin"
+" role. Keep this token private: it grants administrative access to your NetBird account."
+msgstr ""
+"Erstellt für jede Sitzung einen einmalig verwendbaren Einrichtungsschlüssel. Erfordert ein "
+"persönliches Zugriffstoken mit der Rolle Admin. Halten Sie das Token geheim, da es "
+"Administratorzugriff auf Ihr NetBird-Konto gewährt."
+
+#: ui.text80
+msgid "Credential type"
+msgstr "Art der Zugangsdaten"
+
+#: letsassiststrings.strchecknotavailable
+msgid "Credential verification is not available yet."
+msgstr "Die Überprüfung der Zugangsdaten ist noch nicht verfügbar."
+
+#: ui.text82
+msgid "Custom relays"
+msgstr "Benutzerdefinierte Relays"
+
+#: lclstrconsts.rsmacoseditmenucut
+msgid "Cut"
+msgstr "Ausschneiden"
+
+#: ui.text84
+msgid "Dark"
+msgstr "Dunkel"
+
+#: ui.text85
+msgid "Data saver"
+msgstr "Datensparmodus"
+
+#: ui.text86
+msgid "Delete selected files and folders"
+msgstr "Ausgewählte Dateien und Ordner löschen"
+
+#: ui.text87
+msgid "Delete selected items"
+msgstr "Ausgewählte Elemente löschen"
+
+#: ui.text88
+msgid "Destination filename is not supported."
+msgstr "Der Name der Zieldatei wird nicht unterstützt."
+
+#: ui.text89
+msgid "Detecting system proxy for the rendezvous..."
+msgstr "Systemproxy für den Vermittlungsdienst wird ermittelt …"
+
+#: letsassiststrings.strdevicecontrolpermission
+msgid "Device Control and Data Access"
+msgstr "Gerätesteuerung und Datenzugriff"
+
+#: ui.text91
+msgid "Diagnostic sharing"
+msgstr "Diagnosedaten teilen"
+
+#: letsassiststrings.strmenudiagnostics
+msgid "Diagnostics"
+msgstr "Diagnose"
+
+#: ui.text93
+msgid "Direct"
+msgstr "Direkt"
+
+#: ui.text94
+msgid "Direct connection"
+msgstr "Direktverbindung"
+
+#: ui.text95
+msgid ""
+"Direct mode shows empty fields and default options; saved Manual settings reappear when Manual "
+"is selected. Click Save to apply changes without restarting LetsAssist. Disconnect any active "
+"session first. System mode detects the proxy for the rendezvous and displays its address in "
+"read-only fields. Reopen this page to refresh detection. Optional credentials are stored "
+"separately and used only for that proxy address and port. PAC/WPAD may select different routes "
+"for other destinations. Manual mode supports HTTP, HTTPS, and SOCKS5 proxies. Leave both "
+"credential fields blank if authentication is not required. Clear \"Verify proxy TLS "
+"certificate\" to allow an untrusted or self-signed HTTPS proxy certificate. The password is "
+"protected for your Windows account. Proxy failover lists, static bypass rules, and "
+"NTLM/Negotiate are not supported yet."
+msgstr ""
+"Im Direktmodus werden leere Felder und Standardoptionen angezeigt. Gespeicherte manuelle "
+"Einstellungen erscheinen wieder, wenn Sie den manuellen Proxy auswählen. Beenden Sie eine aktive"
+" Sitzung und klicken Sie auf Speichern, um Änderungen ohne Neustart von LetsAssist zu "
+"übernehmen. Der Systemmodus ermittelt den Proxy für das Rendezvous und zeigt dessen Adresse "
+"schreibgeschützt an. Öffnen Sie diese Seite erneut, um die Erkennung zu aktualisieren. Optionale"
+" Zugangsdaten werden separat gespeichert und gelten nur für diese Adresse und diesen Port. "
+"PAC/WPAD kann für andere Ziele andere Routen wählen. Der manuelle Modus unterstützt HTTP-, "
+"HTTPS- und SOCKS5-Proxys. Lassen Sie beide Zugangsdatenfelder leer, wenn keine Anmeldung "
+"erforderlich ist. Deaktivieren Sie „TLS-Zertifikat des Proxys prüfen“, um nicht "
+"vertrauenswürdige oder selbstsignierte HTTPS-Zertifikate zuzulassen. Das Passwort ist für Ihr "
+"Windows-Konto geschützt. Proxy-Ausweichlisten, statische Ausnahmeregeln und NTLM/Negotiate "
+"werden noch nicht unterstützt."
+
+#: ui.text96
+msgid "Discard"
+msgstr "Verwerfen"
+
+#: letsassiststrings.strviewerdisconnect
+msgid "Disconnect"
+msgstr "Trennen"
+
+#: letsassiststrings.strsessionalreadyrunning
+msgid "Disconnect from the current session before connecting to another computer."
+msgstr ""
+"Beenden Sie die laufende Sitzung, bevor Sie eine Verbindung zu einem anderen Computer "
+"herstellen."
+
+#: ui.text99
+msgid "Disconnected"
+msgstr "Getrennt"
+
+#: ui.text100
+msgid "Disconnecting"
+msgstr "Verbindung wird getrennt"
+
+#: ui.text101
+msgid "Display settings ▾"
+msgstr "Anzeige ▾"
+
+#: ui.text102
+msgid ""
+"Double-click a folder to open it or the up arrow to go up one folder. Ctrl+click or Shift+click "
+"to select multiple items."
+msgstr ""
+"Doppelklicken Sie auf einen Ordner, um ihn zu öffnen, oder klicken Sie auf den Aufwärtspfeil, um"
+" eine Ebene nach oben zu wechseln. Halten Sie beim Klicken Strg oder Umschalt gedrückt, um "
+"mehrere Elemente auszuwählen."
+
+#: ui.text103
+msgid "Drag to move within the remote desktop"
+msgstr "Ziehen Sie das Fenster, um es innerhalb des Remote-Desktops zu verschieben"
+
+#: ui.text104
+msgid "Drive roots cannot be deleted."
+msgstr "Die Stammverzeichnisse von Laufwerken können nicht gelöscht werden."
+
+#: lclstrconsts.rsmacoseditmenu
+msgid "Edit"
+msgstr "Bearbeiten"
+
+#: letsassiststrings.strpermissionshelp
+msgid ""
+"Enable LetsAssist in each System Settings page. If it is not listed under Full Disk Access, add "
+"this app with the + button. Quit and reopen LetsAssist if macOS asks."
+msgstr ""
+"Aktivieren Sie LetsAssist auf jeder Seite der Systemeinstellungen. Fehlt die App unter "
+"Festplattenvollzugriff, fügen Sie sie mit der Taste + hinzu. Beenden und öffnen Sie LetsAssist "
+"erneut, wenn macOS Sie dazu auffordert."
+
+#: letsassiststrings.strpermissionsintro
+msgid "Enable these permissions to receive remote assistance on this Mac."
+msgstr "Erteilen Sie diese Berechtigungen, um auf diesem Mac Fernunterstützung zu erhalten."
+
+#: letsassiststrings.strpermissionenabled
+msgid "Enabled"
+msgstr "Aktiviert"
+
+#: letsassiststrings.strentertokenfirst
+msgid "Enter a personal access token before verifying it."
+msgstr "Geben Sie ein persönliches Zugriffstoken ein, bevor Sie es überprüfen."
+
+#: letsassiststrings.strportinvalid
+msgid "Enter a port from 1 to 65535."
+msgstr "Geben Sie eine Portnummer zwischen 1 und 65535 ein."
+
+#: letsassiststrings.strpasswordformatwrong
+msgid "Enter a valid temporary password."
+msgstr "Geben Sie ein gültiges Einmalpasswort ein."
+
+#: letsassiststrings.strpasswordlengthhint
+msgid "Enter all 8 characters."
+msgstr "Geben Sie alle acht Zeichen ein."
+
+#: letsassiststrings.strpasswordpromptforremote
+msgid "Enter the One-time password shown on the remote machine"
+msgstr "Geben Sie das Einmalpasswort ein, das auf dem entfernten Computer angezeigt wird."
+
+#: letsassiststrings.strlegacyremoteid
+msgid "Enter the new 12-digit ID shown on the remote computer."
+msgstr "Geben Sie die neue zwölfstellige ID ein, die auf dem entfernten Computer angezeigt wird."
+
+#: letsassiststrings.strenterremoteid
+msgid "Enter the remote computer's ID or address."
+msgstr "Geben Sie die ID oder Adresse des entfernten Computers ein."
+
+#: ui.text116
+msgid ""
+"Enter up to five relay URLs, one per line. Leave blank to use project relays. Both computers "
+"need at least one relay in common. Custom relays replace the project list; public ntfy service "
+"remains the backup. Use wss:// for encrypted connections. Save when no session is active."
+msgstr ""
+"Geben Sie bis zu fünf Relay-URLs ein, eine pro Zeile. Lassen Sie das Feld leer, um die Projekt-"
+"Relays zu verwenden. Beide Computer benötigen mindestens ein gemeinsames Relay. "
+"Benutzerdefinierte Relays ersetzen die Projektliste. Der öffentliche ntfy-Dienst bleibt als "
+"Ausweichlösung verfügbar. Verwenden Sie wss:// für verschlüsselte Verbindungen. Speichern Sie "
+"die Einstellungen, wenn keine Sitzung aktiv ist."
+
+#: lclstrconsts.rsmterror
+msgid "Error"
+msgstr "Fehler"
+
+#: ui.text118
+msgid "Exchanging protocol identity, capabilities, and authentication nonce"
+msgstr "Identitäten, Funktionen und Authentifizierungsdaten werden ausgetauscht"
+
+#: letsassiststrings.strviewerwindow
+msgid "Exit full screen"
+msgstr "Vollbild beenden"
+
+#: letsassiststrings.strqualitymonitornames
+msgid ""
+"FPS\n"
+"Bitrate\n"
+"Encoder\n"
+"Decoder\n"
+"Internet Transport\n"
+"Rendezvous\n"
+"Proxy Assisted\n"
+"Proxy Technician"
+msgstr ""
+"FPS\n"
+"Bitrate\n"
+"Encoder\n"
+"Decoder\n"
+"Internettransport\n"
+"Vermittlungsdienst\n"
+"Proxy (unterstützter PC)\n"
+"Proxy (Techniker)"
+
+#: ui.text121
+msgid "Failed"
+msgstr "Fehlgeschlagen"
+
+#: ui.text122
+msgid "File exceeds the 1 TB limit."
+msgstr "Die Datei überschreitet die Grenze von 1 TB."
+
+#: ui.text123
+msgid "File integrity check failed."
+msgstr "Die Integritätsprüfung der Datei ist fehlgeschlagen."
+
+#: ui.text124
+msgid "File message queue is full."
+msgstr "Die Warteschlange für Übertragungsnachrichten ist voll."
+
+#: ui.text125
+msgid "File operation canceled."
+msgstr "Dateivorgang abgebrochen."
+
+#: ui.text126
+msgid "File operation failed: "
+msgstr "Dateivorgang fehlgeschlagen: "
+
+#: ui.text127
+msgid "File receive window exceeded."
+msgstr "Die Kapazität des Empfangspuffers wurde überschritten."
+
+#: ui.text128
+msgid "File received and verified: "
+msgstr "Datei empfangen und überprüft: "
+
+#: ui.text129
+msgid "File sent successfully: "
+msgstr "Datei gesendet: "
+
+#: ui.text130
+msgid "File transfer"
+msgstr "Dateiübertragung"
+
+#: ui.text131
+msgid "File transfer canceled by the other computer."
+msgstr "Die Dateiübertragung wurde vom anderen Computer abgebrochen."
+
+#: ui.text132
+msgid "File transfer canceled."
+msgstr "Dateiübertragung abgebrochen."
+
+#: ui.text133
+msgid "File transfer timed out."
+msgstr "Zeitüberschreitung bei der Dateiübertragung."
+
+#: letsassiststrings.strlookingforcomputer
+msgid "Finding computer %s..."
+msgstr "Computer %s wird gesucht …"
+
+#: ui.text135
+msgid "Folder is unavailable."
+msgstr "Der Ordner ist nicht verfügbar."
+
+#: ui.text136
+msgid "Folder listing timed out. Refresh to retry."
+msgstr ""
+"Zeitüberschreitung beim Lesen des Ordners. Aktualisieren Sie die Ansicht, um es erneut zu "
+"versuchen."
+
+#: ui.text137
+msgid "Folder name or location is not supported."
+msgstr "Der Ordnername oder Speicherort wird nicht unterstützt."
+
+#: ui.text138
+msgid "Folder name:"
+msgstr "Ordnername:"
+
+#: ui.text139
+msgid "Folder updated successfully."
+msgstr "Ordner aktualisiert."
+
+#: letsassiststrings.strfulldiskpermission
+msgid "Full Disk Access"
+msgstr "Festplattenvollzugriff"
+
+#: letsassiststrings.strviewerfullscreen
+msgid "Full screen"
+msgstr "Vollbild"
+
+#: letsassiststrings.strmenugeneral
+msgid "General"
+msgstr "Allgemein"
+
+#: letsassiststrings.strreceivetitle
+msgid "Get help"
+msgstr "Hilfe erhalten"
+
+#: ui.text144
+msgid "Go to Home"
+msgstr "Zum Benutzerordner wechseln"
+
+#: ui.text145
+msgid "Go to Home, a Home folder, or a drive."
+msgstr "Zum Benutzerordner, einem Unterordner oder einem Laufwerk wechseln."
+
+#: ui.text146
+msgid "Go up one folder"
+msgstr "Zum übergeordneten Ordner wechseln"
+
+#: ui.text147
+msgid "H.264 hardware"
+msgstr "H.264 (Hardware)"
+
+#: ui.text148
+msgid "H.264 software"
+msgstr "H.264 (Software)"
+
+#: ui.text149
+msgid "H.265 hardware"
+msgstr "H.265 (Hardware)"
+
+#: ui.text150
+msgid "H.265 software"
+msgstr "H.265 (Software)"
+
+#: ui.text151
+msgid "H.265/HEVC hardware"
+msgstr "H.265/HEVC (Hardware)"
+
+#: ui.text152
+msgid "H.265/HEVC software"
+msgstr "H.265/HEVC (Software)"
+
+#: ui.text153
+msgid "Heartbeat timeout: peer did not respond"
+msgstr "Der entfernte Computer hat nicht rechtzeitig geantwortet."
+
+#: lclstrconsts.rsmacosmenuhide
+msgid "Hide %s"
+msgstr "%s ausblenden"
+
+#: lclstrconsts.rsmacosmenuhideothers
+msgid "Hide Others"
+msgstr "Andere ausblenden"
+
+#: ui.text156
+msgid "Hide desktop wallpaper"
+msgstr "Desktophintergrund ausblenden"
+
+#: letsassiststrings.strviewerhidebar
+msgid "Hide toolbar"
+msgstr "Symbolleiste ausblenden"
+
+#: letsassiststrings.strlocalidlabel
+msgid "ID"
+msgstr "ID"
+
+#: ui.text159
+msgid "Idle"
+msgstr "Inaktiv"
+
+#: letsassiststrings.strnetbirdtokenpath
+msgid "In NetBird Cloud, select or create a service user, then open Access Tokens."
+msgstr ""
+"Wählen oder erstellen Sie in NetBird Cloud einen Dienstbenutzer und öffnen Sie anschließend "
+"„Access Tokens“."
+
+#: ui.text161
+msgid "Incomplete file."
+msgstr "Unvollständige Datei."
+
+#: lclstrconsts.rsmtinformation
+msgid "Information"
+msgstr "Information"
+
+#: ui.text163
+msgid "Interface language"
+msgstr "Oberflächensprache"
+
+#: ui.text164
+msgid "Invalid acknowledgment."
+msgstr "Ungültige Empfangsbestätigung."
+
+#: letsassiststrings.straddressunusable
+msgid "Invalid address: %s"
+msgstr "Ungültige Adresse: %s"
+
+#: ui.text166
+msgid "Invalid file block."
+msgstr "Ungültiger Dateiblock."
+
+#: ui.text167
+msgid "Invalid file message."
+msgstr "Ungültige Dateimeldung."
+
+#: ui.text168
+msgid "Invalid folder name or parent folder."
+msgstr "Der Ordnername oder der übergeordnete Ordner ist ungültig."
+
+#: ui.text169
+msgid "Invalid item name."
+msgstr "Ungültiger Elementname."
+
+#: ui.text170
+msgid "Item is unavailable or is a symbolic link/reparse point."
+msgstr "Das Element ist nicht verfügbar oder ist ein symbolischer Link oder Analysepunkt."
+
+#: letsassiststrings.strlanpeerready
+msgid "LAN: another LetsAssist peer is available"
+msgstr "LAN: Ein weiterer Computer mit LetsAssist ist verfügbar"
+
+#: letsassiststrings.strlanpeerunavailable
+msgid "LAN: no other LetsAssist peer available"
+msgstr "LAN: Kein weiterer Computer mit LetsAssist verfügbar"
+
+#: letsassiststrings.strupdateavailable
+msgid "LetsAssist %s is available. Click here to open the latest release on GitHub."
+msgstr ""
+"LetsAssist %s ist verfügbar. Klicken Sie hier, um die Seite der neuesten Version auf GitHub zu "
+"öffnen."
+
+#: ui.text174
+msgid "LetsAssist - File transfer"
+msgstr "LetsAssist - Dateiübertragung"
+
+#: letsassiststrings.strdiagnosticscaption
+msgid "LetsAssist - Log"
+msgstr "LetsAssist - Protokoll"
+
+#: ui.text176
+msgid "LetsAssist - Remote assistance"
+msgstr "LetsAssist - Fernunterstützung"
+
+#: ui.text177
+msgid "LetsAssist 0.4.4"
+msgstr "LetsAssist 0.4.4"
+
+#: ui.text178
+msgid "LetsAssist could not start: %s"
+msgstr "LetsAssist konnte nicht gestartet werden: %s"
+
+#: ui.text179
+msgid ""
+"LetsAssist is running without administrator privileges. Click here to restart as administrator."
+msgstr ""
+"LetsAssist läuft ohne Administratorrechte. Klicken Sie hier, um LetsAssist als Administrator neu"
+" zu starten."
+
+#: letsassiststrings.strpermissionsmessage
+msgid "LetsAssist needs %s, %s and %s to receive remote assistance on this Mac."
+msgstr ""
+"Für Fernunterstützung auf diesem Mac benötigt LetsAssist die folgenden Berechtigungen: %s, %s "
+"und %s."
+
+#: ui.text181
+msgid ""
+"LetsAssist needs Device Control and Data Access, Screen & System Audio Recording and Full Disk "
+"Access to receive remote assistance on this Mac."
+msgstr ""
+"Für Fernunterstützung auf diesem Mac benötigt LetsAssist Gerätesteuerung und Datenzugriff, "
+"Bildschirm- und Systemaudioaufnahme sowie Festplattenvollzugriff."
+
+#: letsassiststrings.strsessionactive
+msgid "LetsAssist session active"
+msgstr "LetsAssist-Sitzung aktiv"
+
+#: letsassiststrings.strnetworkpageintro
+msgid ""
+"LetsAssist uses your NetBird account to connect both computers over a private network. Your "
+"credentials are protected on this computer and are never sent to the connection service."
+msgstr ""
+"LetsAssist verwendet Ihr NetBird-Konto, um beide Computer über ein privates Netzwerk zu "
+"verbinden. Ihre Zugangsdaten bleiben geschützt auf diesem Computer und werden nie an den "
+"Vermittlungsdienst gesendet."
+
+#: ui.text184
+msgid "Light"
+msgstr "Hell"
+
+#: ui.text185
+msgid "Listening"
+msgstr "Empfangsbereit"
+
+#: letsassiststrings.strlisteningport
+msgid "Listening port (UDP)"
+msgstr "Empfangsport (UDP)"
+
+#: ui.text187
+msgid ""
+"Local ID connections use LAN discovery first. Otherwise, rendezvous uses Nostr with ntfy as a "
+"backup. Proxy connections use public rendezvous."
+msgstr ""
+"Bei Verbindungen per ID sucht LetsAssist zuerst im lokalen Netzwerk. Wird der Computer dort "
+"nicht gefunden, nutzt der Vermittlungsdienst Nostr und bei Bedarf ntfy. Proxy-Verbindungen "
+"verwenden den öffentlichen Vermittlungsdienst."
+
+#: ui.text188
+msgid "Local consent required"
+msgstr "Die Zustimmung des lokalen Benutzers ist erforderlich"
+
+#: letsassiststrings.strlanlookupinprogress
+msgid "Local network lookup is still in progress."
+msgstr "Die Suche im lokalen Netzwerk läuft noch."
+
+#: ui.text190
+msgid "Local user rejected the session"
+msgstr "Der lokale Benutzer hat die Sitzung abgelehnt."
+
+#: ui.text191
+msgid "Log console"
+msgstr "Protokollkonsole"
+
+#: letsassiststrings.strlookingforlancomputer
+msgid "Looking for computer %s on the local network..."
+msgstr "Computer %s wird im lokalen Netzwerk gesucht …"
+
+#: letsassiststrings.strmainpagebutton
+msgid "Main page"
+msgstr "Startseite"
+
+#: letsassiststrings.strmanagementserver
+msgid "Management server (leave blank to use NetBird Cloud)"
+msgstr "Verwaltungsserver (für NetBird Cloud leer lassen)"
+
+#: ui.text195
+msgid "Manual proxy"
+msgstr "Manueller Proxy"
+
+#: ui.text196
+msgid "Missing checksum."
+msgstr "Prüfsumme fehlt."
+
+#: ui.text197
+msgid "Monitor %d - %dx%d%s"
+msgstr "Monitor %d - %dx%d%s"
+
+#: ui.text198
+msgid "MsQuic transport is not available"
+msgstr "Der MsQuic-Transport ist nicht verfügbar"
+
+#: ui.text199
+msgid "NO"
+msgstr "NEIN"
+
+#: ui.text200
+msgid "Name"
+msgstr "Name"
+
+#: ui.text201
+msgid "Negotiating"
+msgstr "Aushandlung läuft"
+
+#: ui.text202
+msgid ""
+"NetBird connects computers over the Internet using a personal access token. Save changes before "
+"leaving this page."
+msgstr ""
+"NetBird verbindet Computer über das Internet mithilfe eines persönlichen Zugriffstokens. "
+"Speichern Sie die Änderungen, bevor Sie diese Seite verlassen."
+
+#: ui.text203
+msgid "NetBird self-hosted server (leave blank to use NetBird Cloud)"
+msgstr "Selbst gehosteter NetBird-Server (für NetBird Cloud leer lassen)"
+
+#: ui.text204
+msgid "NetBird server"
+msgstr "NetBird-Server"
+
+#: ui.text205
+msgid "NetBird settings"
+msgstr "NetBird-Einstellungen"
+
+#: ui.text206
+msgid "NetBird settings are locked during an Internet connection. Disconnect to edit."
+msgstr ""
+"Die NetBird-Einstellungen sind während einer Internetverbindung gesperrt. Trennen Sie die "
+"Verbindung, um sie zu ändern."
+
+#: letsassiststrings.strmenunetwork
+msgid "Network"
+msgstr "Netzwerk"
+
+#: ui.text208
+msgid "New folder"
+msgstr "Neuer Ordner"
+
+#: ui.text209
+msgid "No available destination filename."
+msgstr "Für die Zieldatei ist kein Name verfügbar."
+
+#: ui.text210
+msgid "No file transfer in progress."
+msgstr "Keine Dateiübertragung läuft."
+
+#: letsassiststrings.strnotechnicianconnected
+msgid "No support technician is connected."
+msgstr "Es ist kein Support-Techniker verbunden."
+
+#: ui.text212
+msgid "Nostr Relays"
+msgstr "Nostr-Relays"
+
+#: letsassiststrings.strpermissiondisabled
+msgid "Not enabled"
+msgstr "Nicht aktiviert"
+
+#: letsassiststrings.strlocalpasswordlabel
+msgid "One-time password"
+msgstr "Einmalpasswort"
+
+#: ui.text215
+msgid "Only local filesystem paths are supported."
+msgstr "Nur lokale Dateisystempfade werden unterstützt."
+
+#: ui.text216
+msgid "Only regular local files and folders can be deleted."
+msgstr "Es können nur reguläre lokale Dateien und Ordner gelöscht werden."
+
+#: ui.text217
+msgid "Open NetBird Dashboard"
+msgstr "NetBird-Dashboard öffnen"
+
+#: letsassiststrings.stropennetbirdfortoken
+msgid "Open NetBird to create a Personal Access Token"
+msgstr "NetBird öffnen und ein Personal Access Token erstellen"
+
+#: letsassiststrings.stropennetbirdsetupkeys
+msgid "Open NetBird to create a Setup Key"
+msgstr "NetBird öffnen und einen Setup Key erstellen"
+
+#: letsassiststrings.stropensystemsettings
+msgid "Open System Settings"
+msgstr "Systemeinstellungen öffnen"
+
+#: letsassiststrings.stropendiagnosticsbutton
+msgid "Open log window"
+msgstr "Protokollfenster öffnen"
+
+#: ui.text222
+msgid "Opening file..."
+msgstr "Datei wird geöffnet …"
+
+#: ui.text223
+msgid "Opening the selected destination folder..."
+msgstr "Ausgewählter Zielordner wird geöffnet …"
+
+#: ui.text224
+msgid "Password"
+msgstr "Passwort"
+
+#: letsassiststrings.strpasswordrefused
+msgid "Password not accepted."
+msgstr "Passwort abgelehnt."
+
+#: letsassiststrings.strpasswordrefusedwithreason
+msgid "Password not accepted: %s"
+msgstr "Passwort abgelehnt: %s"
+
+#: letsassiststrings.strpasswordverified
+msgid "Password verified. Establishing the connection..."
+msgstr "Passwort überprüft. Verbindung wird hergestellt …"
+
+#: lclstrconsts.rsmacoseditmenupaste
+msgid "Paste"
+msgstr "Einfügen"
+
+#: ui.text229
+msgid "Path or message is too long."
+msgstr "Der Pfad oder die Nachricht ist zu lang."
+
+#: ui.text230
+msgid "Peer requested disconnect"
+msgstr "Der entfernte Computer hat die Trennung angefordert"
+
+#: ui.text231
+msgid ""
+"Permanently delete %d selected item(s) from %s? Folders and their contents will be deleted. This"
+" cannot be undone."
+msgstr ""
+"%d ausgewählte Elemente aus %s endgültig löschen? Ordner werden mitsamt ihrem Inhalt gelöscht. "
+"Diese Aktion kann nicht rückgängig gemacht werden."
+
+#: letsassiststrings.strpermissionstitle
+msgid "Permissions"
+msgstr "Berechtigungen"
+
+#: letsassiststrings.strpermissionsrequired
+msgid "Permissions required"
+msgstr "Berechtigungen erforderlich"
+
+#: ui.text234
+msgid "Personal NetBird server"
+msgstr "Eigener NetBird-Server"
+
+#: ui.text235
+msgid "Personal access token"
+msgstr "Persönliches Zugriffstoken"
+
+#: ui.text236
+msgid "Port"
+msgstr "Port"
+
+#: letsassiststrings.strportsaved
+msgid "Port saved. Restart LetsAssist to use it."
+msgstr "Port gespeichert. Starten Sie LetsAssist neu, um die Änderung zu übernehmen."
+
+#: lclstrconsts.rsmacosmenupreferences
+msgid "Preferences..."
+msgstr "Einstellungen …"
+
+#: letsassiststrings.strpreparingproxyconnection
+msgid "Preparing connection through proxy..."
+msgstr "Verbindung über den Proxy wird vorbereitet …"
+
+#: letsassiststrings.strnetworkcredentialreceived
+msgid "Private network credentials received from the support technician."
+msgstr "Zugangsdaten für das private Netzwerk vom Support-Techniker empfangen."
+
+#: ui.text241
+msgid "Project relays"
+msgstr "Projekt-Relays"
+
+#: ui.text242
+msgid "Protocol negotiation, authentication, and local consent complete"
+msgstr "Aushandlung, Authentifizierung und lokale Zustimmung abgeschlossen"
+
+#: letsassiststrings.strconnecttotitle
+msgid "Provide support"
+msgstr "Hilfe leisten"
+
+#: ui.text244
+msgid "Proxy"
+msgstr "Proxy"
+
+#: ui.text245
+msgid "Proxy server"
+msgstr "Proxyserver"
+
+#: ui.text246
+msgid "Proxy settings applied, but the rendezvous connection could not be started."
+msgstr ""
+"Proxy-Einstellungen übernommen. Die Verbindung zum Vermittlungsdienst konnte nicht hergestellt "
+"werden."
+
+#: letsassiststrings.strproxyapplied
+msgid "Proxy settings applied."
+msgstr "Proxy-Einstellungen übernommen."
+
+#: ui.text248
+msgid "Proxy settings applied. Reconnecting..."
+msgstr "Proxy-Einstellungen übernommen. Verbindung wird erneut hergestellt …"
+
+#: ui.text249
+msgid "Proxy settings applied. Rendezvous connected."
+msgstr "Proxy-Einstellungen übernommen. Verbindung zum Vermittlungsdienst hergestellt."
+
+#: letsassiststrings.strproxyapplyfailed
+msgid "Proxy settings saved, but could not be applied: %s"
+msgstr "Proxy-Einstellungen gespeichert. Sie konnten nicht übernommen werden: %s"
+
+#: ui.text251
+msgid "Proxy settings saved. Applying changes..."
+msgstr "Proxy-Einstellungen gespeichert. Änderungen werden übernommen …"
+
+#: ui.text252
+msgid "Proxy settings were not saved: "
+msgstr "Die Proxy-Einstellungen konnten nicht gespeichert werden: "
+
+#: ui.text253
+msgid "Proxy shown for the rendezvous. Credentials apply only to this proxy address and port."
+msgstr ""
+"Dieser Proxy wird für den Vermittlungsdienst verwendet. Die Zugangsdaten gelten nur für die "
+"angegebene Adresse und den angegebenen Port."
+
+#: ui.text254
+msgid "Proxy type"
+msgstr "Proxytyp"
+
+#: ui.text255
+msgid "Quality"
+msgstr "Qualität"
+
+#: lclstrconsts.rsmacosmenuquit
+msgid "Quit %s"
+msgstr "%s beenden"
+
+#: ui.text257
+msgid "Ready"
+msgstr "Bereit"
+
+#: ui.text258
+msgid "Receive >"
+msgstr "Empfangen >"
+
+#: ui.text259
+msgid "Receiver denied local consent"
+msgstr "Der unterstützte Benutzer hat die Sitzung abgelehnt"
+
+#: lclstrconsts.rsmacoseditmenuredo
+msgid "Redo"
+msgstr "Wiederholen"
+
+#: ui.text261
+msgid "Refresh"
+msgstr "Aktualisieren"
+
+#: ui.text262
+msgid "Relay settings saved."
+msgstr "Relay-Einstellungen gespeichert."
+
+#: ui.text263
+msgid "Relayed"
+msgstr "Über Relay"
+
+#: letsassiststrings.strremoteidhint
+msgid "Remote ID or address"
+msgstr "Remote-ID oder Adresse"
+
+#: ui.text265
+msgid "Remote file operation failed: "
+msgstr "Dateivorgang auf dem entfernten Computer fehlgeschlagen: "
+
+#: ui.text266
+msgid "Remote file operation timed out. Refresh to check the result."
+msgstr ""
+"Zeitüberschreitung beim Dateivorgang auf dem entfernten Computer. Aktualisieren Sie die Ansicht,"
+" um das Ergebnis zu prüfen."
+
+#: ui.text267
+msgid "Remote file request canceled."
+msgstr "Anforderung der entfernten Datei abgebrochen."
+
+#: ui.text268
+msgid "Remote folder is unavailable."
+msgstr "Remote-Ordner ist nicht verfügbar."
+
+#: ui.text269
+msgid "Remote screen unavailable"
+msgstr "Remote-Bildschirm nicht verfügbar"
+
+#: letsassiststrings.strvieweractive
+msgid "Remote session active - F11 full screen; Ctrl+Alt+Shift+F12 emergency stop"
+msgstr "Fernsitzung aktiv · F11: Vollbild · Strg+Alt+Umschalt+F12: Not-Aus"
+
+#: letsassiststrings.strremotecontrolactive
+msgid "Remote support in progress. Click here to suspend it immediately"
+msgstr "Fernunterstützung läuft. Klicken Sie hier, um sie sofort zu pausieren"
+
+#: letsassiststrings.strremotecontrolsuspended
+msgid "Remote support suspended. Click here to reactivate it"
+msgstr "Fernunterstützung pausiert. Klicken Sie hier, um sie fortzusetzen"
+
+#: ui.text273
+msgid "Remove saved"
+msgstr "Gespeicherte Konfiguration entfernen"
+
+#: ui.text274
+msgid "Rendezvous: Direct connection. PAC may select a proxy for other destinations."
+msgstr ""
+"Vermittlungsdienst: Direktverbindung. Die PAC-Datei kann für andere Ziele einen Proxy auswählen."
+
+#: letsassiststrings.strrendezvousunavailable
+msgid "Rendezvous: not reachable"
+msgstr "Rendezvous: nicht erreichbar"
+
+#: letsassiststrings.strrendezvousready
+msgid "Rendezvous: reachable"
+msgstr "Rendezvous: erreichbar"
+
+#: ui.text277
+msgid "Restart postponed"
+msgstr "Neustart verschoben"
+
+#: letsassiststrings.strretinadisplaymode
+msgid "Retina"
+msgstr "Retina"
+
+#: letsassiststrings.strsavebutton
+msgid "Save"
+msgstr "Speichern"
+
+#: letsassiststrings.strsaveport
+msgid "Save port"
+msgstr "Port speichern"
+
+#: ui.text281
+msgid "Saved NetBird configuration removed."
+msgstr "Die gespeicherte NetBird-Konfiguration wurde entfernt."
+
+#: letsassiststrings.strscreenrecordingpermission
+msgid "Screen & System Audio Recording"
+msgstr "Bildschirm- und Systemaudioaufnahme"
+
+#: letsassiststrings.strlegacyscreenrecordingpermission
+msgid "Screen Recording"
+msgstr "Bildschirmaufnahme"
+
+#: ui.text284
+msgid "Screen resolution"
+msgstr "Bildschirmauflösung"
+
+#: ui.text285
+msgid "Screen sharing"
+msgstr "Bildschirmfreigabe"
+
+#: letsassiststrings.strmonitorcaption
+msgid "Screen to share"
+msgstr "Freizugebender Bildschirm"
+
+#: lclstrconsts.rsmacoseditmenuselectall
+msgid "Select All"
+msgstr "Alles auswählen"
+
+#: ui.text288
+msgid "Select a destination folder in the other pane."
+msgstr "Wählen Sie im anderen Bereich einen Zielordner aus."
+
+#: ui.text289
+msgid "Select between 1 and 256 items to delete."
+msgstr "Wählen Sie 1 bis 256 Elemente zum Löschen aus."
+
+#: ui.text290
+msgid "Select one or more files. Folder transfers are not supported yet."
+msgstr ""
+"Wählen Sie eine oder mehrere Dateien aus. Die Übertragung von Ordnern wird noch nicht "
+"unterstützt."
+
+#: ui.text291
+msgid "Send diagnostic logs to the technician"
+msgstr "Diagnoseprotokolle an den Techniker senden"
+
+#: ui.text292
+msgid "Server URL"
+msgstr "Server-URL"
+
+#: ui.text293
+msgid "Server address"
+msgstr "Serveradresse"
+
+#: ui.text294
+msgid "Service"
+msgstr "Dienst"
+
+#: lclstrconsts.rsmacosmenuservices
+msgid "Services"
+msgstr "Dienste"
+
+#: ui.text296
+msgid "Session ended. Incomplete files were discarded."
+msgstr "Sitzung beendet. Unvollständige Dateien wurden verworfen."
+
+#: ui.text297
+msgid "Session monitor"
+msgstr "Sitzungsmonitor"
+
+#: letsassiststrings.strpreparingprivatenetwork
+msgid "Setting up the private connection..."
+msgstr "Private Verbindung wird eingerichtet …"
+
+#: letsassiststrings.strsettingsbutton
+msgid "Settings"
+msgstr "Einstellungen"
+
+#: letsassiststrings.strsavedwillusetoken
+msgid "Settings saved. A single-use setup key will be created for each session."
+msgstr ""
+"Einstellungen gespeichert. Für jede Sitzung wird ein einmalig verwendbarer Einrichtungsschlüssel"
+" erstellt."
+
+#: letsassiststrings.strsavedwillusesetupkey
+msgid "Settings saved. Connections will use your setup key."
+msgstr "Einstellungen gespeichert. Für Verbindungen wird Ihr Einrichtungsschlüssel verwendet."
+
+#: letsassiststrings.strsavednocredential
+msgid ""
+"Settings saved. No credentials are configured for the selected method. Connections are limited "
+"to the local network."
+msgstr ""
+"Einstellungen gespeichert. Für die gewählte Methode sind keine Zugangsdaten hinterlegt. "
+"Verbindungen sind auf das lokale Netzwerk beschränkt."
+
+#: ui.text303
+msgid "Setup key"
+msgstr "Einrichtungsschlüssel"
+
+#: ui.text304
+msgid "Setup key (legacy)"
+msgstr "Einrichtungsschlüssel (ältere Methode)"
+
+#: lclstrconsts.rsmacosmenushowall
+msgid "Show All"
+msgstr "Alle einblenden"
+
+#: ui.text306
+msgid "Show hidden files"
+msgstr "Versteckte Dateien anzeigen"
+
+#: letsassiststrings.strviewershowbar
+msgid "Show toolbar"
+msgstr "Symbolleiste anzeigen"
+
+#: ui.text308
+msgid "Size"
+msgstr "Größe"
+
+#: ui.text309
+msgid "Source file changed during transfer."
+msgstr "Die Quelldatei wurde während der Übertragung geändert."
+
+#: letsassiststrings.strstarting
+msgid "Starting..."
+msgstr "Wird gestartet …"
+
+#: ui.text311
+msgid "System"
+msgstr "System"
+
+#: ui.text312
+msgid "System proxy detection failed: "
+msgstr "Der Systemproxy konnte nicht ermittelt werden: "
+
+#: ui.text313
+msgid "Technician computer"
+msgstr "Computer des Technikers"
+
+#: ui.text314
+msgid "Technician computer: %s"
+msgstr "Computer des Technikers: %s"
+
+#: ui.text315
+msgid ""
+"Temporarily reduces colored text edges when sharing this Windows desktop. Restores your original"
+" setting when sharing ends. Some apps may need to be reopened. Choose before starting a session."
+" Saved automatically."
+msgstr ""
+"Reduziert vorübergehend Farbsäume um Text, wenn dieser Windows-Desktop freigegeben wird. Nach "
+"Ende der Freigabe wird die ursprüngliche Einstellung wiederhergestellt. Manche Apps müssen "
+"möglicherweise erneut geöffnet werden. Treffen Sie Ihre Auswahl vor dem Start einer Sitzung. Die"
+" Einstellung wird automatisch gespeichert."
+
+#: letsassiststrings.strpasswordpromptcaption
+msgid "Temporary password"
+msgstr "Temporäres Passwort"
+
+#: letsassiststrings.stropenaccesswarning
+msgid "The \"%s\" rule allows unrestricted connections between all devices."
+msgstr "Die Regel „%s“ erlaubt uneingeschränkte Verbindungen zwischen allen Geräten."
+
+#: letsassiststrings.strpasswordentryexpired
+msgid "The connection ended before password entry was completed. Please connect again."
+msgstr ""
+"Die Verbindung wurde vor Abschluss der Passworteingabe getrennt. Stellen Sie die Verbindung "
+"erneut her."
+
+#: letsassiststrings.strwallpaperfailed
+msgid "The remote computer could not change the desktop wallpaper."
+msgstr "Der entfernte Computer konnte den Desktophintergrund nicht ändern."
+
+#: letsassiststrings.strscreenresolutionfailed
+msgid "The remote computer could not change the screen resolution."
+msgstr "Der entfernte Computer konnte die Bildschirmauflösung nicht ändern."
+
+#: letsassiststrings.strvideoqualityfailed
+msgid "The remote computer could not change the video quality."
+msgstr "Der entfernte Computer konnte die Videoqualität nicht ändern."
+
+#: ui.text322
+msgid "Theme"
+msgstr "Thema"
+
+#: letsassiststrings.strownnumberdialled
+msgid "This is your own ID. Enter the ID of the computer you want to connect to."
+msgstr ""
+"Das ist Ihre eigene ID. Geben Sie die ID des Computers ein, mit dem Sie sich verbinden möchten."
+
+#: ui.text324
+msgid "This location cannot be deleted."
+msgstr "Dieser Speicherort kann nicht gelöscht werden."
+
+#: letsassiststrings.strtokencanmint
+msgid "This token can create setup keys for your sessions."
+msgstr "Mit diesem Token können Einrichtungsschlüssel für Ihre Sitzungen erstellt werden."
+
+#: letsassiststrings.strtokencannotmint
+msgid ""
+"This token cannot access account information and may be unable to create setup keys. Use a token"
+" with the Admin role."
+msgstr ""
+"Dieses Token hat keinen Zugriff auf Kontoinformationen und kann möglicherweise keine "
+"Einrichtungsschlüssel erstellen. Verwenden Sie ein Token mit der Rolle Admin."
+
+#: ui.text327
+msgid "Token accepted. Session creation permissions will be checked when connecting."
+msgstr ""
+"Token akzeptiert. Die Berechtigungen zum Erstellen einer Sitzung werden beim Verbindungsaufbau "
+"geprüft."
+
+#: ui.text328
+msgid "Token verification failed. Check the credential, server and network."
+msgstr ""
+"Die Tokenprüfung ist fehlgeschlagen. Überprüfen Sie die Zugangsdaten, den Server und das "
+"Netzwerk."
+
+#: letsassiststrings.strtokenvalidforaccount
+msgid "Token verified for account %s."
+msgstr "Token für das Konto %s überprüft."
+
+#: letsassiststrings.strtokenvalid
+msgid "Token verified."
+msgstr "Token verifiziert."
+
+#: letsassiststrings.strtoomanyattempts
+msgid "Too many attempts. Try again in %d seconds."
+msgstr "Zu viele Versuche. Versuchen Sie es in %d Sekunden erneut."
+
+#: ui.text332
+msgid "UDP port %s"
+msgstr "UDP-Port %s"
+
+#: letsassiststrings.strnosessionremotesilent
+msgid "Unable to connect. The remote computer is not responding."
+msgstr "Die Verbindung konnte nicht hergestellt werden. Der entfernte Computer antwortet nicht."
+
+#: letsassiststrings.strnosessionkeycreated
+msgid "Unable to create a session key: %s"
+msgstr "Der Sitzungsschlüssel konnte nicht erstellt werden: %s"
+
+#: letsassiststrings.strrendezvousunreachable
+msgid "Unable to reach the connection service. Please try again."
+msgstr "Der Vermittlungsdienst ist nicht erreichbar. Versuchen Sie es erneut."
+
+#: letsassiststrings.strcredentialsunreadable
+msgid ""
+"Unable to read the saved credentials on this computer. Reenter them and save your settings."
+msgstr ""
+"Die auf diesem Computer gespeicherten Zugangsdaten konnten nicht gelesen werden. Geben Sie sie "
+"erneut ein und speichern Sie die Einstellungen."
+
+#: letsassiststrings.strdiagnosticpreferencesfailed
+msgid "Unable to save diagnostic preferences: "
+msgstr "Die Diagnoseeinstellungen konnten nicht gespeichert werden: "
+
+#: letsassiststrings.strnotsaved
+msgid "Unable to save settings: %s"
+msgstr "Die Einstellungen konnten nicht gespeichert werden: %s"
+
+#: letsassiststrings.strqualitymonitorsavefailed
+msgid "Unable to save the session monitor setting: %s"
+msgstr "Die Einstellung für den Sitzungsmonitor konnte nicht gespeichert werden: %s"
+
+#: letsassiststrings.strcheckdidnotstart
+msgid "Unable to start verification: %s"
+msgstr "Die Überprüfung konnte nicht gestartet werden: %s"
+
+#: letsassiststrings.strpermissionunknown
+msgid "Unable to verify"
+msgstr "Überprüfung nicht möglich"
+
+#: lclstrconsts.rsmacoseditmenuundo
+msgid "Undo"
+msgstr "Rückgängig"
+
+#: ui.text343
+msgid "Unexpected file offset."
+msgstr "Unerwartete Position in den Dateidaten."
+
+#: ui.text344
+msgid "Up one folder"
+msgstr "Übergeordneter Ordner"
+
+#: ui.text345
+msgid "Updating the selected folder..."
+msgstr "Ausgewählter Ordner wird aktualisiert …"
+
+#: ui.text346
+msgid "Use grayscale font smoothing during screen sharing"
+msgstr "Schrift bei der Bildschirmfreigabe mit Graustufen glätten"
+
+#: letsassiststrings.strpasswordalphabethint
+msgid "Use lowercase letters and numbers only. The letter \"l\" is not allowed."
+msgstr "Verwenden Sie nur Kleinbuchstaben und Ziffern. Der Buchstabe „l“ ist nicht erlaubt."
+
+#: ui.text348
+msgid "Use system proxy"
+msgstr "Systemproxy verwenden"
+
+#: ui.text349
+msgid "Username"
+msgstr "Benutzername"
+
+#: letsassiststrings.strcheckfailed letsassiststrings.strcheckreportfailed
+msgid "Verification failed: %s"
+msgstr "Verifizierung fehlgeschlagen: %s"
+
+#: letsassiststrings.strcheckalreadyrunning
+msgid "Verification is already in progress."
+msgstr "Die Überprüfung ist bereits im Gange."
+
+#: letsassiststrings.strcheckbutton
+msgid "Verify"
+msgstr "Prüfen"
+
+#: ui.text353
+msgid "Verify proxy TLS certificate"
+msgstr "TLS-Zertifikat des Proxys prüfen"
+
+#: ui.text354
+msgid "Verify token"
+msgstr "Token prüfen"
+
+#: letsassiststrings.strcheckingpassword
+msgid "Verifying password..."
+msgstr "Passwort wird überprüft …"
+
+#: letsassiststrings.strcheckinprogress
+msgid "Verifying..."
+msgstr "Überprüfung läuft …"
+
+#: letsassiststrings.strvideoprofilecaption
+msgid "Video quality"
+msgstr "Videoqualität"
+
+#: letsassiststrings.strdiagnosticspageintro
+msgid "View session logs and troubleshooting tools."
+msgstr "Sehen Sie Sitzungsprotokolle und Werkzeuge zur Fehlerbehebung ein."
+
+#: ui.text359
+msgid "Wait for the current file operation to finish."
+msgstr "Warten Sie, bis der laufende Dateivorgang abgeschlossen ist."
+
+#: ui.text360
+msgid "Waiting for an authenticated consent request"
+msgstr "Warten auf eine authentifizierte Zustimmungsanfrage"
+
+#: ui.text361
+msgid "Waiting for receiver consent"
+msgstr "Warten auf die Zustimmung des unterstützten Benutzers"
+
+#: letsassiststrings.strviewernovideo
+msgid "Waiting for the remote screen..."
+msgstr "Warten auf den Remote-Bildschirm …"
+
+#: letsassiststrings.strwaitingfortechnician
+msgid "Waiting for the technician to connect..."
+msgstr "Warten auf die Verbindung des Technikers …"
+
+#: ui.text364
+msgid "Waiting for the temporary password of %s"
+msgstr "Warten auf das Einmalpasswort von %s"
+
+#: lclstrconsts.rsmtwarning
+msgid "Warning"
+msgstr "Warnung"
+
+#: ui.text366
+msgid "YES"
+msgstr "JA"
+
+#: letsassiststrings.strdefaultdisplaymode
+msgid "default"
+msgstr "Standard"
+
+#: ui.text368
+msgid "https://netbird.example.com"
+msgstr "https://netbird.example.com"
+
+#: ui.text369
+msgid "proxy.example.com or 192.168.178.3"
+msgstr "proxy.example.com oder 192.168.178.3"
+
+#: ui.internettransport
+msgid "Internet transport"
+msgstr "Internettransport"
+
+#: letsassiststrings.strtailcatnetworkintro
+msgid "Tailcat is an open source library from Tailscale for connecting two or more machines across different networks. It gives you point-to-point WireGuard®-encrypted tunnels between two machines with DERP as the NAT-hole-punching communication side channel and the ultimate relay-of-last-resort if NAT traversal fails. You don't need a Tailscale account, root/admin access on the machine or IP address."
+msgstr "Tailcat ist eine Open-Source-Bibliothek von Tailscale, mit der sich zwei oder mehr Geräte über verschiedene Netzwerke hinweg verbinden lassen. Sie stellt zwischen zwei Geräten Punkt-zu-Punkt-Tunnel mit WireGuard®-Verschlüsselung bereit. DERP dient als separater Kommunikationskanal für NAT-Hole-Punching und als Relay, falls die NAT-Traversierung scheitert. Du brauchst weder ein Tailscale-Konto noch Root- oder Administratorrechte auf dem Gerät noch dessen IP-Adresse."
+
+#: letsassiststrings.strtailcatunavailable
+msgid "Tailcat is unavailable in this installation. Internet connections use NetBird."
+msgstr "Tailcat ist in dieser Installation nicht verfügbar. Internetverbindungen verwenden NetBird."
+
+#: letsassiststrings.strtailcatproxynote
+msgid "Tailcat uses a DERP relay through the configured proxy. A refused proxy connection ends the attempt."
+msgstr "Tailcat verwendet ein DERP-Relay über den konfigurierten Proxy. Lehnt der Proxy die Verbindung ab, endet der Verbindungsversuch."
+
+#: ui.tailcatderpviaproxy
+msgid "Tailcat (DERP via proxy)"
+msgstr "Tailcat (DERP über Proxy)"
+
+#: ui.tailcatproxyerror
+msgid "Tailcat could not reach DERP through the configured proxy."
+msgstr "Tailcat konnte DERP über den konfigurierten Proxy nicht erreichen."

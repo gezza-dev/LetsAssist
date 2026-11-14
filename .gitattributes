@@ -1,0 +1,7 @@
+tools/hevc/patches/*.patch text eol=lf whitespace=-blank-at-eol
+scripts/patches/*.patch text eol=lf whitespace=-blank-at-eol
+scripts/build-windows-arm64-ffmpeg.sh text eol=lf
+scripts/configure-ffmpeg-qsv-experiment.sh text eol=lf
+scripts/configure-ffmpeg-comparison.sh text eol=lf
+scripts/build-x264-diagnostic.sh text eol=lf
+scripts/build-x264-diagnostic-v6.sh text eol=lf

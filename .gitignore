@@ -1,0 +1,71 @@
+# Lazarus and Free Pascal build products
+*.a
+*.compiled
+*.dbg
+*.exe
+*.dll
+*.dylib
+*.so
+*.app/
+*.log
+*.o
+*.obj
+*.or
+*.pdb
+*.ppu
+*.res
+*.rst
+*.s
+*.bak
+*.lps
+*.lpi.bak
+*.pas.bak
+lib/
+
+# Local build and dependency artifacts
+artifacts/
+build/
+target/
+
+# Local certificates and credentials
+*.cer
+*.crt
+*.key
+*.p12
+*.pfx
+*.pem
+*.secret
+*.vault
+ed25519.seed
+.env
+.env.*
+settings.json
+Settings.json
+identity-v1.txt
+identity-v2.txt
+netbird-v1.txt
+netbird-config.json
+netbird-state.json
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Go module build products for the NetBird bridge. go.mod and go.sum are
+# tracked; the compiled library and its generated header are not.
+LetsAssistNetBird.dll
+LetsAssistNetBird.h
+
+# Cloudflare Worker build products
+cloud/rendezvous/node_modules/
+cloud/rendezvous/.wrangler/
+
+# Private local handoff and test history
+*HANDOFF*
+*handoff*
+REGISTRO_TEST_LOCALE.txt
+
+# Generated Python bytecode from local test runners
+__pycache__/

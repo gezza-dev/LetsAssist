@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+if [ "${1:-}" = configure ]; then
+    # No graphical session is required to install a package. Deferred users are
+    # handled by the KDE autostart entry and the installed application launcher.
+    if ! /usr/bin/python3 -I /usr/lib/letsassist/bin/setup-linux-receiver.py --installed-users; then
+        echo 'LetsAssist: KDE receiver setup will be retried at desktop login or application launch.' >&2
+    fi
+fi
+exit 0

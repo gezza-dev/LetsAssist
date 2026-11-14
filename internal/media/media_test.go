@@ -1,0 +1,276 @@
+package media
+
+import (
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/LetsAssistProject/letsassist/internal/protocol"
+)
+
+func TestProgressiveStartupStepUpAndRollback(t *testing.T) {
+	t0 := time.Now()
+	ps := NewProgressiveStartup(3_000_000, 8_000_000, t0)
+
+	goodSample := func(at time.Time) StartupWindowSample {
+		return StartupWindowSample{
+			Now:          at,
+			Window:       1 * time.Second,
+			MotionFrames: 24,
+			SentBytes:    256 * 1024,
+			DoneBytes:    250 * 1024,
+			PendingBytes: 8 * 1024,
+		}
+	}
+
+	// 1st good window -> hold
+	if dec, _ := ps.Observe(goodSample(t0.Add(1 * time.Second))); dec != StartupHold {
+		t.Fatalf("expected StartupHold on 1st good window, got %v", dec)
+	}
+	// 2nd consecutive good window -> +50% step-up to 4.5 Mbps!
+	dec, bps := ps.Observe(goodSample(t0.Add(2 * time.Second)))
+	if dec != StartupStepUp || bps != 4_500_000 {
+		t.Fatalf("expected StartupStepUp to 4500000, got dec=%v bps=%d", dec, bps)
+	}
+
+	// Simulate 2 consecutive bad congested windows -> permanent rollback to 3.0 Mbps!
+	bad := StartupWindowSample{
+		Now:          t0.Add(3 * time.Second),
+		Window:       1 * time.Second,
+		MotionFrames: 20,
+		SentBytes:    512 * 1024,
+		DoneBytes:    200 * 1024,
+		PendingBytes: 400 * 1024, // > 350ms drain at 4.5 Mbps
+	}
+	if dec, _ := ps.Observe(bad); dec != StartupHold {
+		t.Fatalf("expected hold on 1st bad window, got %v", dec)
+	}
+	bad.Now = t0.Add(4 * time.Second)
+	dec, bps = ps.Observe(bad)
+	if dec != StartupRollback || bps != 3_000_000 || !ps.Finished() {
+		t.Fatalf("expected permanent rollback to 3000000, got dec=%v bps=%d finished=%v", dec, bps, ps.Finished())
+	}
+}
+
+func TestSenderPressureAndStaticDesktopRecovery(t *testing.T) {
+	var sp SenderPressure
+	base := 16 * time.Millisecond
+	sp.RecordEncodeDuration(40 * time.Millisecond)
+	if got := sp.PacingInterval(base); got < 46*time.Millisecond {
+		t.Fatalf("expected pacing >= ceil(40*1.15)=46ms, got %v", got)
+	}
+	sp.SetCPUPercentTenths(960) // 96% CPU -> 2x scale + CongestionSevere
+	if sp.Congestion(0) != CongestionSevere {
+		t.Fatal("expected CongestionSevere at 96% CPU")
+	}
+
+	// StaticDesktopRecovery: InitialVideoRefinement + StaticVideoRecovery after >= 8 motion frames
+	var rec StaticDesktopRecovery
+	t0 := time.Now()
+	rec.RecordMotionFrame(t0)
+	if rec.ObserveIdle(t0.Add(1500*time.Millisecond), true) {
+		t.Fatal("expected 1st healthy idle sample not to trigger yet")
+	}
+	if !rec.ObserveIdle(t0.Add(2000*time.Millisecond), true) {
+		t.Fatal("expected 2nd healthy idle sample within 10s to trigger InitialVideoRefinement")
+	}
+
+	// Feed 8 motion frames to arm StaticVideoRecovery
+	for i := 0; i < 8; i++ {
+		rec.RecordMotionFrame(t0.Add(time.Duration(3+i) * 100 * time.Millisecond))
+	}
+	lastMotion := t0.Add(1000 * time.Millisecond)
+	if rec.ObserveIdle(lastMotion.Add(1200*time.Millisecond), true) {
+		t.Fatal("expected 1st post-motion idle sample to wait for 2nd confirmation")
+	}
+	if !rec.ObserveIdle(lastMotion.Add(1500*time.Millisecond), true) {
+		t.Fatal("expected 2nd post-motion idle sample to trigger StaticVideoRecovery")
+	}
+	if rec.ObserveIdle(lastMotion.Add(2000*time.Millisecond), true) {
+		t.Fatal("expected StaticVideoRecovery to fire only once until re-armed by 8 motion frames")
+	}
+}
+
+type mockEncoder struct {
+	profile   protocol.VideoCodecProfile
+	hw        bool
+	failEnc   bool
+	delay     time.Duration
+	encodedID atomic.Uint64
+}
+
+func (m *mockEncoder) Configure(_ EncoderConfig) error  { return nil }
+func (m *mockEncoder) UpdateBitrate(_ uint32) error     { return nil }
+func (m *mockEncoder) Profile() protocol.VideoCodecProfile { return m.profile }
+func (m *mockEncoder) IsHardware() bool                 { return m.hw }
+func (m *mockEncoder) Close() error                     { return nil }
+func (m *mockEncoder) Encode(f *RawFrame, forceIDR bool) (*EncodedPacket, error) {
+	if m.delay > 0 {
+		time.Sleep(m.delay)
+	}
+	if m.failEnc {
+		return nil, errors.New("simulated hardware encoder failure")
+	}
+	m.encodedID.Add(1)
+	return &EncodedPacket{
+		Codec:       protocol.VideoCodecH264,
+		KeyFrame:    forceIDR,
+		Payload:     []byte{0x00, 0x00, 0x00, 0x01, 0x65},
+		Width:       f.Width,
+		Height:      f.Height,
+		TimestampMs: f.TimestampMs,
+		Hardware:    m.hw,
+	}, nil
+}
+
+func TestFallbackAndLatestFrameEncoder(t *testing.T) {
+	hw := &mockEncoder{profile: protocol.CodecProfileH264Hardware, hw: true, failEnc: true}
+	sw := &mockEncoder{profile: protocol.CodecProfileH264Software, hw: false}
+	fb := NewFallbackEncoder(hw, func() (VideoEncoder, error) { return sw, nil })
+	if err := fb.Configure(EncoderConfig{Codec: protocol.VideoCodecH264, Width: 1920, Height: 1080, FPS: 30, BitrateBps: 3_000_000}); err != nil {
+		t.Fatal(err)
+	}
+	pkt, err := fb.Encode(&RawFrame{Width: 1920, Height: 1080, TimestampMs: 10}, false)
+	if err != nil || pkt == nil || !pkt.KeyFrame || !fb.FellBack() || fb.IsHardware() {
+		t.Fatalf("expected seamless HW->SW fallback with forced keyframe, err=%v pkt=%+v", err, pkt)
+	}
+
+	// LatestFrameEncoder stale frame replacement & zero leaks
+	slowEnc := &mockEncoder{profile: protocol.CodecProfileH264Software, delay: 35 * time.Millisecond}
+	var gotPkts int32
+	lfe := NewLatestFrameEncoder(slowEnc, func(p *EncodedPacket, err error) {
+		if err == nil && p != nil {
+			atomic.AddInt32(&gotPkts, 1)
+		}
+	})
+	var released atomic.Int32
+	for i := 0; i < 10; i++ {
+		lfe.Submit(&RawFrame{
+			Width:       1280,
+			Height:      720,
+			TimestampMs: uint64(i * 16),
+			ReleaseFn:   func() { released.Add(1) },
+		})
+	}
+	time.Sleep(120 * time.Millisecond)
+	_ = lfe.Close()
+
+	if released.Load() != 10 {
+		t.Fatalf("expected all 10 RawFrames to be released cleanly, got %d", released.Load())
+	}
+	if lfe.DroppedStaleFrames() == 0 {
+		t.Fatal("expected stale frames to be replaced while slow encoder was busy")
+	}
+}
+
+type slowMockDecoder struct {
+	delay time.Duration
+}
+
+func (d *slowMockDecoder) Configure(_ protocol.VideoEncoderConfiguration) error { return nil }
+func (d *slowMockDecoder) Profile() protocol.VideoCodecProfile                  { return protocol.CodecProfileH264Software }
+func (d *slowMockDecoder) IsHardware() bool                                     { return false }
+func (d *slowMockDecoder) Close() error                                         { return nil }
+func (d *slowMockDecoder) Decode(msg protocol.VideoWireMessage) (*DecodedFrame, error) {
+	if d.delay > 0 {
+		time.Sleep(d.delay)
+	}
+	return &DecodedFrame{
+		Width:       1280,
+		Height:      720,
+		Format:      FormatRGBA,
+		TimestampMs: msg.TimestampMs,
+		Codec:       msg.Codec,
+	}, nil
+}
+
+type countingPresenter struct {
+	mu    sync.Mutex
+	count uint64
+}
+
+func (p *countingPresenter) Present(f *DecodedFrame) {
+	p.mu.Lock()
+	p.count++
+	p.mu.Unlock()
+	f.Release()
+}
+func (p *countingPresenter) Stats() PresenterStats {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return PresenterStats{PresentedFrames: p.count, DisplayedFPSTenths: 300}
+}
+func (p *countingPresenter) Close() {}
+
+func TestAsyncVideoDecoderOverflowAndKeyFrameRecovery(t *testing.T) {
+	var idrRequests atomic.Int32
+	pres := &countingPresenter{}
+	dec := NewAsyncVideoDecoder(
+		&slowMockDecoder{delay: 25 * time.Millisecond},
+		pres,
+		func() { idrRequests.Add(1) },
+	)
+	defer dec.Close()
+
+	var writer VideoStreamWriter
+	// Send initial keyframe + 35 P-frames rapidly (> MaxDecodeQueueItems=24) -> triggers overflow drop + IDR request!
+	for i := 0; i < 36; i++ {
+		chunks, err := writer.PackFrame(&EncodedPacket{
+			Codec:       protocol.VideoCodecH264,
+			KeyFrame:    i == 0,
+			Payload:     []byte{0x00, 0x00, 0x00, 0x01, byte(i + 1)},
+			Width:       1280,
+			Height:      720,
+			TimestampMs: uint64(i * 16),
+		}, 60, 4_000_000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range chunks {
+			if err := dec.FeedStreamBytes(c); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && idrRequests.Load() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if idrRequests.Load() == 0 || dec.OverflowDrops() == 0 || !dec.AwaitingKeyFrame() {
+		t.Fatalf("expected overflow recovery to request IDR, idrReq=%d drops=%d awaiting=%v",
+			idrRequests.Load(), dec.OverflowDrops(), dec.AwaitingKeyFrame())
+	}
+
+	// Now feed a fresh IDR KeyFrame -> clears AwaitingKeyFrame and resumes presentation!
+	idrChunks, err := writer.PackFrame(&EncodedPacket{
+		Codec:       protocol.VideoCodecH264,
+		KeyFrame:    true,
+		Payload:     []byte{0x00, 0x00, 0x00, 0x01, 0x65},
+		Width:       1280,
+		Height:      720,
+		TimestampMs: 1000,
+	}, 60, 4_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range idrChunks {
+		if err := dec.FeedStreamBytes(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dec.AwaitingKeyFrame() {
+		t.Fatal("expected IDR keyframe to clear AwaitingKeyFrame immediately")
+	}
+
+	recoverDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(recoverDeadline) && dec.DecodedFrames() < 2 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	fb := dec.SnapshotFeedback(250)
+	if fb.CpuPercentTenths != 250 || dec.DecodedFrames() < 2 {
+		t.Fatalf("expected decoded frames after IDR recovery, decoded=%d fb=%+v", dec.DecodedFrames(), fb)
+	}
+}

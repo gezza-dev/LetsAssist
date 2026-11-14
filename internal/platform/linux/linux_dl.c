@@ -1,0 +1,222 @@
+//go:build linux
+
+#define _GNU_SOURCE
+#include "linux_dl.h"
+#include <dlfcn.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static pthread_once_t g_init_once = PTHREAD_ONCE_INIT;
+static void *g_cap_dl = NULL;
+static void *g_vid_dl = NULL;
+
+/* Capture symbols */
+static void *(*fn_wl_open_features)(const char *, uint32_t, uint32_t);
+static int (*fn_wl_state)(void *, char *, uint32_t);
+static int (*fn_wl_geometry)(void *, int32_t *, int32_t *, uint32_t *, uint32_t *);
+static int64_t (*fn_wl_frame)(void *, void *, uint64_t, uint32_t *, uint32_t *, uint64_t *);
+static int (*fn_wl_cursor)(void *, uint32_t *, void *, uint32_t);
+static int (*fn_wl_main_ctrl)(void *);
+static int (*fn_wl_control)(void *, int);
+static int (*fn_wl_inject)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int32_t, uint32_t, uint32_t, uint32_t);
+static void (*fn_wl_close)(void *);
+
+static int (*fn_x11_available)(void);
+static void *(*fn_x11_open)(void);
+static void (*fn_x11_close)(void *);
+static int (*fn_x11_monitors)(void *, LAX11Monitor *, int);
+static int (*fn_x11_select_monitor)(void *, int);
+static int (*fn_x11_frame)(void *, uint8_t *, uint64_t, uint32_t *, uint32_t *, uint32_t *, uint64_t *);
+static int (*fn_x11_cursor)(void *, uint32_t *, uint8_t *, uint32_t);
+static int (*fn_x11_control_enable)(void *, int);
+static int (*fn_x11_inject)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int32_t, uint32_t, uint32_t, uint32_t);
+static int (*fn_x11_local_mouse)(void *);
+static void *(*fn_x11_ind_open)(void);
+static int (*fn_x11_ind_show)(void *, int, int, const char *);
+static void (*fn_x11_ind_hide)(void *);
+static int (*fn_x11_ind_poll)(void *);
+static void (*fn_x11_ind_close)(void *);
+static int (*fn_x11_list_modes)(void *, LAX11DisplayMode *, int);
+static int (*fn_x11_apply_mode)(void *, uint32_t, uint32_t);
+
+/* Video symbols */
+static uint32_t (*fn_probe_h264)(char *, uint32_t);
+static uint32_t (*fn_probe_hevc)(char *, uint32_t);
+static uint32_t (*fn_sw_codecs)(void);
+static int (*fn_enc_open_codec)(uint32_t, void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void **, char *, uint32_t);
+static int (*fn_enc_open_x264)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void **, char *, uint32_t);
+static int (*fn_enc_send)(void *, const uint8_t *, uint64_t, uint32_t, int64_t, uint32_t);
+static int (*fn_enc_send_nv12)(void *, const uint8_t *, uint64_t, uint32_t, int64_t, uint32_t);
+static int (*fn_enc_receive)(void *, const uint8_t **, uint32_t *, int64_t *, uint32_t *);
+static int (*fn_enc_bitrate)(void *, uint32_t);
+static void (*fn_enc_close)(void *);
+
+static int (*fn_dec_open)(uint32_t, uint32_t, uint32_t, uint32_t, void **, char *, uint32_t);
+static int (*fn_dec_send)(void *, const uint8_t *, uint32_t, int64_t);
+static int (*fn_dec_recv_surf)(void *, void **, uint8_t **, uint32_t *, uint32_t *, uint32_t *, int64_t *, uint32_t *);
+static int (*fn_surf_rgba)(void *, uint32_t, uint32_t, uint8_t *, uint32_t, uint32_t);
+static void (*fn_surf_release)(void *);
+static void (*fn_dec_close)(void *);
+
+static void *open_bundled_so(const char *soname) {
+    char exe[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        char *slash = strrchr(exe, '/');
+        if (slash) {
+            *slash = '\0';
+            char candidate[PATH_MAX + 128];
+            const char *rel[] = { "%s/%s", "%s/../lib/letsassist/%s", "%s/../lib/%s" };
+            for (size_t i = 0; i < 3; i++) {
+                snprintf(candidate, sizeof(candidate), rel[i], exe, soname);
+                void *dl = dlopen(candidate, RTLD_NOW | RTLD_LOCAL);
+                if (dl) return dl;
+            }
+        }
+    }
+    char usrLib[256];
+    snprintf(usrLib, sizeof(usrLib), "/usr/lib/letsassist/%s", soname);
+    void *dl = dlopen(usrLib, RTLD_NOW | RTLD_LOCAL);
+    if (dl) return dl;
+    return dlopen(soname, RTLD_NOW | RTLD_LOCAL);
+}
+
+static void init_libs(void) {
+    g_cap_dl = open_bundled_so("libletsassist_capture.so");
+    if (g_cap_dl) {
+        fn_wl_open_features = dlsym(g_cap_dl, "la_wayland_open_features");
+        fn_wl_state = dlsym(g_cap_dl, "la_wayland_state");
+        fn_wl_geometry = dlsym(g_cap_dl, "la_wayland_geometry");
+        fn_wl_frame = dlsym(g_cap_dl, "la_wayland_frame");
+        fn_wl_cursor = dlsym(g_cap_dl, "la_wayland_cursor");
+        fn_wl_main_ctrl = dlsym(g_cap_dl, "la_wayland_main_window_control");
+        fn_wl_control = dlsym(g_cap_dl, "la_wayland_control");
+        fn_wl_inject = dlsym(g_cap_dl, "la_wayland_inject");
+        fn_wl_close = dlsym(g_cap_dl, "la_wayland_close");
+
+        fn_x11_available = dlsym(g_cap_dl, "la_x11_available");
+        fn_x11_open = dlsym(g_cap_dl, "la_x11_open");
+        fn_x11_close = dlsym(g_cap_dl, "la_x11_close");
+        fn_x11_monitors = dlsym(g_cap_dl, "la_x11_monitors");
+        fn_x11_select_monitor = dlsym(g_cap_dl, "la_x11_select_monitor");
+        fn_x11_frame = dlsym(g_cap_dl, "la_x11_frame");
+        fn_x11_cursor = dlsym(g_cap_dl, "la_x11_cursor");
+        fn_x11_control_enable = dlsym(g_cap_dl, "la_x11_control_enable");
+        fn_x11_inject = dlsym(g_cap_dl, "la_x11_inject");
+        fn_x11_local_mouse = dlsym(g_cap_dl, "la_x11_local_mouse_override_active");
+        fn_x11_ind_open = dlsym(g_cap_dl, "la_x11_indicator_open");
+        fn_x11_ind_show = dlsym(g_cap_dl, "la_x11_indicator_show");
+        fn_x11_ind_hide = dlsym(g_cap_dl, "la_x11_indicator_hide");
+        fn_x11_ind_poll = dlsym(g_cap_dl, "la_x11_indicator_poll_click");
+        fn_x11_ind_close = dlsym(g_cap_dl, "la_x11_indicator_close");
+        fn_x11_list_modes = dlsym(g_cap_dl, "la_x11_list_modes");
+        fn_x11_apply_mode = dlsym(g_cap_dl, "la_x11_apply_mode");
+    }
+
+    g_vid_dl = open_bundled_so("libletsassist_video.so");
+    if (g_vid_dl) {
+        fn_probe_h264 = dlsym(g_vid_dl, "la_ffmpeg_probe_h264");
+        fn_probe_hevc = dlsym(g_vid_dl, "la_ffmpeg_probe_hevc");
+        fn_sw_codecs = dlsym(g_vid_dl, "la_ffmpeg_software_codecs");
+        fn_enc_open_codec = dlsym(g_vid_dl, "la_ffmpeg_open_codec");
+        fn_enc_open_x264 = dlsym(g_vid_dl, "la_ffmpeg_open_x264");
+        fn_enc_send = dlsym(g_vid_dl, "la_ffmpeg_send");
+        fn_enc_send_nv12 = dlsym(g_vid_dl, "la_ffmpeg_send_nv12");
+        fn_enc_receive = dlsym(g_vid_dl, "la_ffmpeg_receive");
+        fn_enc_bitrate = dlsym(g_vid_dl, "la_ffmpeg_bitrate");
+        fn_enc_close = dlsym(g_vid_dl, "la_ffmpeg_close");
+
+        fn_dec_open = dlsym(g_vid_dl, "la_linux_video_open");
+        fn_dec_send = dlsym(g_vid_dl, "la_linux_video_send");
+        fn_dec_recv_surf = dlsym(g_vid_dl, "la_linux_video_receive_surface");
+        fn_surf_rgba = dlsym(g_vid_dl, "la_linux_video_surface_rgba");
+        fn_surf_release = dlsym(g_vid_dl, "la_linux_video_surface_release");
+        fn_dec_close = dlsym(g_vid_dl, "la_linux_video_close");
+    }
+}
+
+int la_lnx_init(void) { pthread_once(&g_init_once, init_libs); return (g_cap_dl != NULL || g_vid_dl != NULL) ? 1 : 0; }
+int la_lnx_has_capture_lib(void) { pthread_once(&g_init_once, init_libs); return g_cap_dl != NULL ? 1 : 0; }
+int la_lnx_has_video_lib(void) { pthread_once(&g_init_once, init_libs); return g_vid_dl != NULL ? 1 : 0; }
+
+void *la_lnx_wayland_open(uint32_t fps) { pthread_once(&g_init_once, init_libs); return fn_wl_open_features ? fn_wl_open_features("", fps, 3) : NULL; }
+int la_lnx_wayland_state(void *h, char *err, uint32_t cap) { return fn_wl_state ? fn_wl_state(h, err, cap) : -1; }
+int la_lnx_wayland_geometry(void *h, int32_t *l, int32_t *t, uint32_t *w, uint32_t *hOut) { return fn_wl_geometry ? fn_wl_geometry(h, l, t, w, hOut) : -1; }
+int64_t la_lnx_wayland_frame(void *h, void *px, uint64_t cap, uint32_t *w, uint32_t *hOut, uint64_t *ts) { return fn_wl_frame ? fn_wl_frame(h, px, cap, w, hOut, ts) : -1; }
+int la_lnx_wayland_cursor(void *h, uint32_t v[11], void *px, uint32_t cap) { return fn_wl_cursor ? fn_wl_cursor(h, v, px, cap) : 0; }
+int la_lnx_wayland_main_window_control(void *h) { return fn_wl_main_ctrl ? fn_wl_main_ctrl(h) : -1; }
+int la_lnx_wayland_control(void *h, int en) { return fn_wl_control ? fn_wl_control(h, en) : -1; }
+int la_lnx_wayland_inject(void *h, uint32_t k, uint32_t a, uint32_t b, uint32_t x, uint32_t y, int32_t w, uint32_t p, uint32_t u, uint32_t cp) {
+    return fn_wl_inject ? fn_wl_inject(h, k, a, b, x, y, w, p, u, cp) : -1;
+}
+void la_lnx_wayland_close(void *h) { if (fn_wl_close && h) fn_wl_close(h); }
+
+int la_lnx_x11_available(void) { pthread_once(&g_init_once, init_libs); return fn_x11_available ? fn_x11_available() : 0; }
+void *la_lnx_x11_open(void) { pthread_once(&g_init_once, init_libs); return fn_x11_open ? fn_x11_open() : NULL; }
+void la_lnx_x11_close(void *h) { if (fn_x11_close && h) fn_x11_close(h); }
+int la_lnx_x11_monitors(void *h, LAX11Monitor *out, int maxM) { return fn_x11_monitors ? fn_x11_monitors(h, out, maxM) : 0; }
+int la_lnx_x11_select_monitor(void *h, int idx) { return fn_x11_select_monitor ? fn_x11_select_monitor(h, idx) : -1; }
+int la_lnx_x11_frame(void *h, uint8_t *bgra, uint64_t cap, uint32_t *w, uint32_t *hOut, uint32_t *st, uint64_t *pts) {
+    return fn_x11_frame ? fn_x11_frame(h, bgra, cap, w, hOut, st, pts) : -1;
+}
+int la_lnx_x11_cursor(void *h, uint32_t v[11], uint8_t *px, uint32_t cap) { return fn_x11_cursor ? fn_x11_cursor(h, v, px, cap) : 0; }
+int la_lnx_x11_control_enable(void *h, int en) { return fn_x11_control_enable ? fn_x11_control_enable(h, en) : -1; }
+int la_lnx_x11_inject(void *h, uint32_t k, uint32_t a, uint32_t b, uint32_t x, uint32_t y, int32_t w, uint32_t p, uint32_t u, uint32_t cp) {
+    return fn_x11_inject ? fn_x11_inject(h, k, a, b, x, y, w, p, u, cp) : -1;
+}
+int la_lnx_x11_local_mouse_override(void *h) { return fn_x11_local_mouse ? fn_x11_local_mouse(h) : 0; }
+
+void *la_lnx_x11_indicator_open(void) { pthread_once(&g_init_once, init_libs); return fn_x11_ind_open ? fn_x11_ind_open() : NULL; }
+int la_lnx_x11_indicator_show(void *ind, int mon, int paused, const char *cap) { return fn_x11_ind_show ? fn_x11_ind_show(ind, mon, paused, cap) : -1; }
+void la_lnx_x11_indicator_hide(void *ind) { if (fn_x11_ind_hide && ind) fn_x11_ind_hide(ind); }
+int la_lnx_x11_indicator_poll_click(void *ind) { return fn_x11_ind_poll ? fn_x11_ind_poll(ind) : 0; }
+void la_lnx_x11_indicator_close(void *ind) { if (fn_x11_ind_close && ind) fn_x11_ind_close(ind); }
+
+int la_lnx_x11_list_modes(void *h, LAX11DisplayMode *out, int maxM) { return fn_x11_list_modes ? fn_x11_list_modes(h, out, maxM) : 0; }
+int la_lnx_x11_apply_mode(void *h, uint32_t w, uint32_t hOut) { return fn_x11_apply_mode ? fn_x11_apply_mode(h, w, hOut) : -1; }
+
+uint32_t la_lnx_probe_h264(char *err, uint32_t cap) { pthread_once(&g_init_once, init_libs); return fn_probe_h264 ? fn_probe_h264(err, cap) : 0; }
+uint32_t la_lnx_probe_hevc(char *err, uint32_t cap) { pthread_once(&g_init_once, init_libs); return fn_probe_hevc ? fn_probe_hevc(err, cap) : 0; }
+uint32_t la_lnx_software_codecs(void) { pthread_once(&g_init_once, init_libs); return fn_sw_codecs ? fn_sw_codecs() : 0; }
+
+int la_lnx_enc_open(uint32_t codec, int forceSW, uint32_t w, uint32_t h,
+                    uint32_t fps, uint32_t bitrate, void **out, char *err, uint32_t cap) {
+    pthread_once(&g_init_once, init_libs);
+    if (forceSW && codec == 0 && fn_enc_open_x264) {
+        return fn_enc_open_x264(w, h, fps ? fps : 30, 1, bitrate, out, err, cap);
+    }
+    if (!fn_enc_open_codec) return -1;
+    return fn_enc_open_codec(codec, NULL, w, h, fps ? fps : 30, 1, bitrate, out, err, cap);
+}
+
+int la_lnx_enc_send_bgra(void *enc, const uint8_t *bgra, uint64_t bytes, uint32_t stride, int64_t pts, uint32_t key) {
+    return fn_enc_send ? fn_enc_send(enc, bgra, bytes, stride, pts, key) : -1;
+}
+int la_lnx_enc_send_nv12(void *enc, const uint8_t *nv12, uint64_t bytes, uint32_t stride, int64_t pts, uint32_t key) {
+    return fn_enc_send_nv12 ? fn_enc_send_nv12(enc, nv12, bytes, stride, pts, key) : -1;
+}
+int la_lnx_enc_receive(void *enc, const uint8_t **data, uint32_t *bytes, int64_t *pts, uint32_t *key) {
+    return fn_enc_receive ? fn_enc_receive(enc, data, bytes, pts, key) : -1;
+}
+int la_lnx_enc_bitrate(void *enc, uint32_t rate) { return fn_enc_bitrate ? fn_enc_bitrate(enc, rate) : -1; }
+void la_lnx_enc_close(void *enc) { if (fn_enc_close && enc) fn_enc_close(enc); }
+
+int la_lnx_dec_open(uint32_t codec, uint32_t w, uint32_t h, uint32_t preferHW, void **out, char *err, uint32_t cap) {
+    pthread_once(&g_init_once, init_libs);
+    return fn_dec_open ? fn_dec_open(codec, w, h, preferHW, out, err, cap) : -1;
+}
+int la_lnx_dec_send(void *dec, const uint8_t *data, uint32_t bytes, int64_t pts) {
+    return fn_dec_send ? fn_dec_send(dec, data, bytes, pts) : -1;
+}
+int la_lnx_dec_receive_surface(void *dec, void **surf, uint8_t **px, uint32_t *w, uint32_t *h, uint32_t *st, int64_t *pts, uint32_t *hw) {
+    return fn_dec_recv_surf ? fn_dec_recv_surf(dec, surf, px, w, h, st, pts, hw) : -1;
+}
+int la_lnx_surface_rgba(void *surf, uint32_t w, uint32_t h, uint8_t *dst, uint32_t cap, uint32_t dstSt) {
+    return fn_surf_rgba ? fn_surf_rgba(surf, w, h, dst, cap, dstSt) : -1;
+}
+void la_lnx_surface_release(void *surf) { if (fn_surf_release && surf) fn_surf_release(surf); }
+void la_lnx_dec_close(void *dec) { if (fn_dec_close && dec) fn_dec_close(dec); }

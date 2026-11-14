@@ -1,0 +1,237 @@
+package tailcat
+
+import (
+	"bytes"
+	"context"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/LetsAssistProject/letsassist/internal/crypto"
+	"github.com/LetsAssistProject/letsassist/internal/protocol"
+	"github.com/LetsAssistProject/letsassist/internal/transport/quic"
+	"tailscale.com/tailcfg"
+)
+
+func TestFilterProxyRegionPort443AndSTUNDisable(t *testing.T) {
+	reg := &tailcfg.DERPRegion{
+		RegionID:   1,
+		RegionCode: "nyc",
+		Nodes: []*tailcfg.DERPNode{
+			{Name: "1a", HostName: "derp1a.tailscale.com", DERPPort: 443, STUNPort: 3478, InsecureForTests: true},
+			{Name: "1b-stunonly", HostName: "stun.tailscale.com", STUNOnly: true, DERPPort: 443},
+			{Name: "1c-customport", HostName: "derp8443.tailscale.com", DERPPort: 8443},
+			{Name: "1d-badhost", HostName: "bad_host!.tailscale.com", DERPPort: 443},
+		},
+	}
+	filtered := FilterProxyRegion(reg)
+	if filtered == nil || len(filtered.Nodes) != 1 {
+		t.Fatalf("FilterProxyRegion got %+v; want 1 node", filtered)
+	}
+	got := filtered.Nodes[0]
+	if got.HostName != "derp1a.tailscale.com" || got.STUNPort != -1 || got.InsecureForTests {
+		t.Fatalf("unexpected filtered node: %+v", got)
+	}
+}
+
+// dgramPipe simulates a datagram-framed Tailcat net.Conn flow in memory (with full deadline support)
+// so we can test the 1200-byte Tailcat probe AND full QUIC 1.3 over flowPacketConn inside sandbox!
+type dgramEnd struct {
+	rx           chan []byte
+	peer         *dgramEnd
+	closed       chan struct{}
+	deadlineWake chan struct{}
+	mu           sync.Mutex
+	readDeadline time.Time
+}
+
+func newDgramPipe() (*dgramEnd, *dgramEnd) {
+	a := &dgramEnd{rx: make(chan []byte, 256), closed: make(chan struct{}), deadlineWake: make(chan struct{}, 1)}
+	b := &dgramEnd{rx: make(chan []byte, 256), closed: make(chan struct{}), deadlineWake: make(chan struct{}, 1)}
+	a.peer = b
+	b.peer = a
+	return a, b
+}
+
+func (d *dgramEnd) Read(b []byte) (int, error) {
+	for {
+		d.mu.Lock()
+		dl := d.readDeadline
+		d.mu.Unlock()
+
+		var timer *time.Timer
+		var timeoutCh <-chan time.Time
+		if !dl.IsZero() {
+			wait := time.Until(dl)
+			if wait <= 0 {
+				return 0, context.DeadlineExceeded
+			}
+			timer = time.NewTimer(wait)
+			timeoutCh = timer.C
+		}
+
+		select {
+		case <-d.closed:
+			if timer != nil {
+				timer.Stop()
+			}
+			return 0, net.ErrClosed
+		case <-d.deadlineWake:
+			if timer != nil {
+				timer.Stop()
+			}
+			continue
+		case <-timeoutCh:
+			return 0, context.DeadlineExceeded
+		case pkt := <-d.rx:
+			if timer != nil {
+				timer.Stop()
+			}
+			return copy(b, pkt), nil
+		}
+	}
+}
+
+func (d *dgramEnd) Write(b []byte) (int, error) {
+	select {
+	case <-d.closed:
+		return 0, net.ErrClosed
+	default:
+	}
+	cp := append([]byte(nil), b...)
+	select {
+	case d.peer.rx <- cp:
+	default:
+	}
+	return len(b), nil
+}
+
+func (d *dgramEnd) Close() error {
+	select {
+	case <-d.closed:
+	default:
+		close(d.closed)
+	}
+	return nil
+}
+
+func (d *dgramEnd) LocalAddr() net.Addr                { return syntheticLocalAddr }
+func (d *dgramEnd) RemoteAddr() net.Addr               { return syntheticRemoteAddr }
+func (d *dgramEnd) SetDeadline(t time.Time) error      { return d.SetReadDeadline(t) }
+func (d *dgramEnd) SetWriteDeadline(_ time.Time) error { return nil }
+func (d *dgramEnd) SetReadDeadline(t time.Time) error {
+	d.mu.Lock()
+	d.readDeadline = t
+	d.mu.Unlock()
+	select {
+	case d.deadlineWake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func TestTailcatProbeHandshakeAndQUICOverFlowPacketConn(t *testing.T) {
+	srvFlow, cliFlow := newDgramPipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	srvConnCh := make(chan net.PacketConn, 1)
+	srvErrCh := make(chan error, 1)
+	go func() {
+		firstPkt, err := AcceptProbedFlow(ctx, srvFlow, func() error { return nil })
+		if err != nil {
+			srvErrCh <- err
+			return
+		}
+		srvConnCh <- newFlowPacketConn(srvFlow, firstPkt, nil)
+	}()
+
+	if err := SendProbe(ctx, cliFlow); err != nil {
+		t.Fatalf("SendProbe: %v", err)
+	}
+	cliConn := newFlowPacketConn(cliFlow, nil, nil)
+
+	cert, expectedPin, err := crypto.EphemeralTLSCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Start client QUIC Dial so its QUIC Initial datagram unblocks AcceptProbedFlow on srvFlow!
+	cliSessCh := make(chan *quic.Session, 1)
+	cliErrCh := make(chan error, 1)
+	go func() {
+		sess, derr := quic.Dial(ctx, cliConn.RemoteAddr(), quic.DialOptions{
+			PacketConn:      cliConn,
+			TunnelMTU:       true,
+			ExpectedCertPin: &expectedPin,
+		})
+		if derr != nil {
+			cliErrCh <- derr
+			return
+		}
+		cliSessCh <- sess
+	}()
+
+	var srvConn net.PacketConn
+	select {
+	case srvConn = <-srvConnCh:
+	case err := <-srvErrCh:
+		t.Fatalf("AcceptProbedFlow: %v", err)
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for first QUIC Initial packet after probe")
+	}
+
+	ln, err := quic.Listen(quic.ListenOptions{
+		PacketConn:  srvConn,
+		Certificate: cert,
+		TunnelMTU:   true,
+	})
+	if err != nil {
+		t.Fatalf("quic.Listen: %v", err)
+	}
+	defer ln.Close()
+
+	rxCtrl := make(chan []byte, 2)
+	srvSessCh := make(chan *quic.Session, 1)
+	go func() {
+		s, aerr := ln.Accept(ctx, quic.SessionCallbacks{
+			OnControlData: func(data []byte) { rxCtrl <- data },
+		})
+		if aerr == nil {
+			srvSessCh <- s
+		}
+	}()
+
+	var cliSess *quic.Session
+	select {
+	case cliSess = <-cliSessCh:
+	case err := <-cliErrCh:
+		t.Fatalf("quic.Dial over flowPacketConn: %v", err)
+	case <-ctx.Done():
+		t.Fatal("quic.Dial timed out")
+	}
+	defer cliSess.Close()
+
+	hello, _ := protocol.EncodeTextMessage(protocol.MsgHello, "Over-Tailcat-Flow")
+	if err := cliSess.SendControl(hello); err != nil {
+		t.Fatal(err)
+	}
+
+	var srvSess *quic.Session
+	select {
+	case srvSess = <-srvSessCh:
+	case <-ctx.Done():
+		t.Fatal("ln.Accept timed out")
+	}
+	defer srvSess.Close()
+
+	select {
+	case got := <-rxCtrl:
+		if !bytes.Equal(got, hello) {
+			t.Fatalf("got %x; want %x", got, hello)
+		}
+	case <-ctx.Done():
+		t.Fatal("server did not receive control message over Tailcat flowPacketConn")
+	}
+}
