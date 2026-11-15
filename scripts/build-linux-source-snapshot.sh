@@ -64,7 +64,7 @@ bash scripts/build-linux-video.sh
 bash scripts/build-linux-capture.sh
 
 if [[ ! -d vendor ]]; then cp -a "$snapshot/third-party/go-vendor" vendor; fi
-GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=1 CGO_LDFLAGS="-Wl,-rpath,\$ORIGIN" \
+GOWORK=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=1 CGO_LDFLAGS="-Wl,-rpath,\$ORIGIN" \
   go build -mod=vendor -trimpath -ldflags="-s -w" -o "$out/bin/LetsAssist" ./cmd/letsassist
 bash scripts/prepare-linux-runtime.sh
 python3 scripts/audit-linux-runtime.py --application

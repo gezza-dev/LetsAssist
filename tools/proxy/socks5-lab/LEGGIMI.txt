@@ -43,22 +43,22 @@ Arrestare letsassist-socks5-test e riprovare: deve fallire la connessione.
 Riavviare il container e verificare nuovamente il successo.
 
 4. PROVA LETSASSIST
-Usare il portable proxy-types-preview aggiornato su entrambi i peer.
+Usare LetsAssist-Go su entrambi i peer.
 Sul PC assistente: Settings > Proxy > Manual proxy:
   Proxy type: Socks5
   Server address: 192.168.178.3
   Port: 1080 (digitarlo; il suggerimento non e' un valore salvato)
   Username: letsassist-lab
   Password: quella generata
-La checkbox TLS non si applica a SOCKS5. Save, chiudere e riavviare.
-MacBook su hotspot: Direct connection, salvare/riavviare se necessario.
+La checkbox TLS si applica ai proxy HTTPS. Salvare prima di collegarsi.
+MacBook su hotspot: Direct connection, quindi Save.
 Provare collegamento, trascinamento, pausa e almeno due riconnessioni.
 Per l'analisi completa abilitare l'invio diagnostico sull'assistito.
 Annotare gli orari di arresto/riavvio del proxy per distinguere nei log
 gli errori provocati intenzionalmente da eventuali anomalie.
 
 5. RIPRISTINO
-In LetsAssist ripristinare la modalita' precedente, Save e riavviare.
+In LetsAssist ripristinare la modalita' precedente, quindi Save.
 Arrestare il progetto letsassist-socks5-test. E' indipendente da Squid.
 Se non serve piu', eliminarlo e cancellare le copie del suo proxy.env.
 Nessun certificato, servizio Windows o impostazione proxy di sistema

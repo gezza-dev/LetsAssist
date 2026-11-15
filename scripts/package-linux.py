@@ -46,7 +46,7 @@ def main(deb=False):
     version=re.search(r'Version\s*=\s*"([^"]+)"',(ROOT/'internal/version/version.go').read_text())[1]
     name='LetsAssist-'+version+'-linux-'+arch['machine']
     packages=OUT/'packages';packages.mkdir(exist_ok=True)
-    for vendor in ('crypto-vendor','go-vendor','proxy-vendor'):
+    for vendor in ('crypto-vendor','_go-vendor','_proxy-vendor'):
         if not (OUT/vendor).is_dir():
             raise RuntimeError('Prepare the pinned '+vendor+' source before packaging')
     with tempfile.TemporaryDirectory(prefix='package-',dir=packages) as temporary:
@@ -111,7 +111,7 @@ def main(deb=False):
                 if source.is_file() and re.match(r'^(LICENSE|COPYING|COPYRIGHT|NOTICE|PATENTS)',source.name,re.I):
                     shutil.copyfile(source,licenses/(key+'-'+source.name+'.txt'))
         go_notices=[]
-        for directory in (ROOT/'licenses/tailcat', OUT/'go-vendor', OUT/'proxy-vendor'):
+        for directory in (ROOT/'licenses/tailcat', OUT/'_go-vendor', OUT/'_proxy-vendor'):
             for source in sorted(directory.rglob('*')):
                 if source.is_file() and (directory.name == 'tailcat' or
                         re.match(r'^(LICENSE|COPYING|COPYRIGHT|NOTICE|PATENTS)', source.name, re.I)):
@@ -128,8 +128,8 @@ def main(deb=False):
             for key,directory in third_party.items():
                 tracked_source(archive,directory,'third-party/'+key)
             archive.add(OUT/'crypto-vendor',arcname='third-party/crypto-vendor')
-            archive.add(OUT/'go-vendor',arcname='third-party/go-vendor')
-            archive.add(OUT/'proxy-vendor',arcname='third-party/proxy-vendor')
+            archive.add(OUT/'_go-vendor',arcname='third-party/go-vendor')
+            archive.add(OUT/'_proxy-vendor',arcname='third-party/proxy-vendor')
             add_bytes(archive,'BUILD-OFFLINE.txt',b'''This source snapshot matches the accompanying Linux candidate.
 The app directory contains the Go + Fyne application, lockfiles and build recipes.
 No developer .git directory, identity, credential or log is included.

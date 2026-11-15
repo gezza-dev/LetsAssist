@@ -15,7 +15,7 @@ extern "C" {
    Error buffers are caller-owned UTF-8. No C++ exceptions cross the ABI. */
 LA_EXPORT uint32_t la_ffmpeg_abi(void);
 /* Optional ABI v3 extension: 0 auto, 1 QSV, 2 AMF, 3 NVENC, 4 hardware MF.
-   MF uses memory input. Auto honors LETSASSIST_VIDEO_ENCODER=ffmpeg-qsv/amf/nvenc/mf. */
+   MF also accepts D3D11 NV12. Auto honors LETSASSIST_VIDEO_ENCODER=ffmpeg-qsv/amf/nvenc/mf. */
 LA_EXPORT int la_ffmpeg_open_hardware(uint32_t backend,uint32_t codec,void *device,uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,void **handle,char *error,uint32_t capacity);
 LA_EXPORT const char *la_ffmpeg_encoder_name(void *handle);
 LA_EXPORT uint32_t la_ffmpeg_backend_available(uint32_t backend,uint32_t codec);
@@ -65,6 +65,8 @@ LA_EXPORT int la_ffmpeg_decoder_drain(void *handle);
 LA_EXPORT int la_ffmpeg_decoder_metrics(void *handle,uint64_t *gpu,uint64_t *cpu,uint64_t *readbacks);
 LA_EXPORT void la_ffmpeg_picture_free(void *picture);
 LA_EXPORT int la_ffmpeg_picture_gpu(void *picture,void **device,void **context,void **texture,uint32_t *slice);
+/* GPU color flags: bit 0 = BT.709, bit 1 = full range; -1 for unsupported color matrices. */
+LA_EXPORT int la_ffmpeg_picture_gpu_colors(void *picture);
 LA_EXPORT int la_ffmpeg_picture_bgra(void *picture,uint8_t *dst,uint64_t bytes,uint32_t stride,char *error,uint32_t capacity);
 #ifdef __cplusplus
 }

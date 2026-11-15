@@ -409,3 +409,44 @@ func TestDesktopFeedbackResizesNativeCapture(t *testing.T) {
 	}
 	checkOutput(1280, 720)
 }
+
+type restartProbeCapture struct {
+	ScreenCapturer
+	stopped  bool
+	restarts int
+}
+
+func (c *restartProbeCapture) Close() error {
+	c.stopped = true
+	return nil
+}
+
+func (c *restartProbeCapture) RestartCapture() error {
+	if !c.stopped {
+		return errors.New("capture restarted while still open")
+	}
+	c.stopped = false
+	c.restarts++
+	return nil
+}
+
+func TestDisplayChangeRestartsPollingCaptureOnRejectedMode(t *testing.T) {
+	capture := &restartProbeCapture{}
+	sender := NewSenderPipeline(capture, &mockEncoder{}, protocol.VideoCodecH264, QualityHigh, 1920, 1080, SenderPipelineHooks{})
+	rejected := errors.New("display mode rejected")
+	ready, err := sender.ChangeDisplayMode(func() error {
+		if !capture.stopped {
+			t.Fatal("display changed before capture stopped")
+		}
+		return rejected
+	})
+	if !ready || !errors.Is(err, rejected) || capture.restarts != 1 || capture.stopped || !sender.needKeyFrame || sender.configured {
+		t.Fatalf("unexpected display recovery ready=%v err=%v restarts=%d stopped=%v", ready, err, capture.restarts, capture.stopped)
+	}
+	if err := sender.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if ready, _ := sender.ChangeDisplayMode(func() error { t.Fatal("changed display after shutdown"); return nil }); ready {
+		t.Fatal("closed capture reported ready")
+	}
+}

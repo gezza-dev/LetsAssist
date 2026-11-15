@@ -69,6 +69,7 @@ var (
 	procSetTextColor               = gdi32.NewProc("SetTextColor")
 	procShellExecuteW              = shell32.NewProc("ShellExecuteW")
 	procGetCurrentThreadId         = kernel32.NewProc("GetCurrentThreadId")
+	procGetModuleHandleW           = kernel32.NewProc("GetModuleHandleW")
 )
 
 // Provider implements platform.Provider on Windows 10/11 (x64 & ARM64).
@@ -91,37 +92,26 @@ func NewProvider() *Provider {
 		displayModes: &winDisplayModes{catalogID: 1},
 		privileges:   &winPrivileges{},
 	}
+	p.indicator.display = p.displayModes
 	return p
 }
 
 func (p *Provider) Name() string { return "windows-dxgi-d3d11va-ffmpeg" }
 
 func (p *Provider) SupportedEncodeProfiles() []protocol.VideoCodecProfile {
-	out := []protocol.VideoCodecProfile{
-		protocol.CodecProfileH264Hardware,
-		protocol.CodecProfileH264Software,
+	if p.ffDLL == nil {
+		return nil
 	}
-	if p.ffDLL != nil && p.ffDLL.probeHEVC()&1 != 0 {
-		out = append(out, protocol.CodecProfileHEVCHardware)
-	}
-	return out
+	p.ffDLL.probeProfiles()
+	return append([]protocol.VideoCodecProfile(nil), p.ffDLL.encodeProfiles...)
 }
 
 func (p *Provider) SupportedDecodeProfiles() []protocol.VideoCodecProfile {
-	out := []protocol.VideoCodecProfile{
-		protocol.CodecProfileH264Hardware,
-		protocol.CodecProfileH264Software,
+	if p.ffDLL == nil {
+		return nil
 	}
-	if p.ffDLL != nil {
-		hevc := p.ffDLL.probeHEVC()
-		if hevc&2 != 0 {
-			out = append(out, protocol.CodecProfileHEVCHardware)
-		}
-		if hevc&4 != 0 {
-			out = append(out, protocol.CodecProfileHEVCSoftware)
-		}
-	}
-	return out
+	p.ffDLL.probeProfiles()
+	return append([]protocol.VideoCodecProfile(nil), p.ffDLL.decodeProfiles...)
 }
 
 func (p *Provider) NewCapturer() (media.ScreenCapturer, error) {
@@ -133,14 +123,14 @@ func (p *Provider) NewCapturer() (media.ScreenCapturer, error) {
 	if int32(r1) != 0 || handle == 0 {
 		return nil, errors.New("windows: la_win_capture_open failed")
 	}
-	return &winCapturer{dll: p.capDLL, handle: handle}, nil
+	return &winCapturer{dll: p.capDLL, handle: handle, display: p.displayModes}, nil
 }
 
 func (p *Provider) NewEncoder(profile protocol.VideoCodecProfile) (media.VideoEncoder, error) {
 	if p.ffDLL == nil || p.ffDLL.err != nil {
 		return nil, fmt.Errorf("windows: letsassist_ffmpeg.dll unavailable: %v", ffmpegErrOrNil(p.ffDLL))
 	}
-	return &winEncoder{dll: p.ffDLL, profile: profile}, nil
+	return &winEncoder{dll: p.ffDLL, capture: p.capDLL, profile: profile}, nil
 }
 
 func (p *Provider) NewDecoder(profile protocol.VideoCodecProfile) (media.VideoDecoder, error) {
@@ -151,7 +141,7 @@ func (p *Provider) NewDecoder(profile protocol.VideoCodecProfile) (media.VideoDe
 }
 
 func (p *Provider) NewInputInjector() session.InputInjector {
-	return &winInputInjector{indicator: p.indicator}
+	return &winInputInjector{indicator: p.indicator, display: p.displayModes, sendMouse: sendMouse, sendKey: sendKey}
 }
 
 func (p *Provider) NewClipboard(app fyne.App) session.TextClipboard {
@@ -168,7 +158,11 @@ func (p *Provider) TryWrapZeroCopyPresenter(fallback media.VideoPresenter) media
 	if p.ffDLL == nil || p.ffDLL.err != nil {
 		return fallback
 	}
-	return viewer.NewGLInteropVideoPresenter(&winGPUInterop{dll: p.ffDLL}, fallback)
+	software := viewer.NewGLInteropVideoPresenter(&winGPUInterop{dll: p.ffDLL}, fallback)
+	if api := loadD3DPresenter(p.capDLL, p.ffDLL); api != nil {
+		return &winVideoPresenter{api: api, fallback: software, done: make(chan struct{})}
+	}
+	return software
 }
 
 func (p *Provider) Close() error {
@@ -194,14 +188,16 @@ func resolveRuntimeDLL(relCandidates ...string) string {
 }
 
 type winCaptureDLL struct {
-	dll       *windows.LazyDLL
-	open      *windows.LazyProc
-	close     *windows.LazyProc
-	monitors  *windows.LazyProc
-	selectMon *windows.LazyProc
-	frame     *windows.LazyProc
-	cursor    *windows.LazyProc
-	err       error
+	dll                                            *windows.LazyDLL
+	open                                           *windows.LazyProc
+	close                                          *windows.LazyProc
+	monitors                                       *windows.LazyProc
+	selectMon                                      *windows.LazyProc
+	frame                                          *windows.LazyProc
+	cursor                                         *windows.LazyProc
+	surface, surfaceFree, surfaceBGRA, surfaceNV12 *windows.LazyProc
+	hasSurfaces                                    bool
+	err                                            error
 }
 
 func errOrNil(d *winCaptureDLL) error {
@@ -215,36 +211,46 @@ func loadCaptureDLL() *winCaptureDLL {
 	path := resolveRuntimeDLL("letsassist_capture.dll")
 	dll := windows.NewLazyDLL(path)
 	d := &winCaptureDLL{
-		dll:       dll,
-		open:      dll.NewProc("la_win_capture_open"),
-		close:     dll.NewProc("la_win_capture_close"),
-		monitors:  dll.NewProc("la_win_capture_monitors"),
-		selectMon: dll.NewProc("la_win_capture_select_monitor"),
-		frame:     dll.NewProc("la_win_capture_frame"),
-		cursor:    dll.NewProc("la_win_capture_cursor"),
+		dll:         dll,
+		open:        dll.NewProc("la_win_capture_open"),
+		close:       dll.NewProc("la_win_capture_close"),
+		monitors:    dll.NewProc("la_win_capture_monitors"),
+		selectMon:   dll.NewProc("la_win_capture_select_monitor"),
+		frame:       dll.NewProc("la_win_capture_frame"),
+		cursor:      dll.NewProc("la_win_capture_cursor"),
+		surface:     dll.NewProc("la_win_capture_surface"),
+		surfaceFree: dll.NewProc("la_win_capture_surface_free"),
+		surfaceBGRA: dll.NewProc("la_win_capture_surface_bgra"),
+		surfaceNV12: dll.NewProc("la_win_capture_surface_nv12"),
 	}
 	d.err = dll.Load()
+	d.hasSurfaces = d.err == nil && d.surface.Find() == nil && d.surfaceFree.Find() == nil &&
+		d.surfaceBGRA.Find() == nil && d.surfaceNV12.Find() == nil
 	return d
 }
 
 type winFFmpegDLL struct {
-	dll       *windows.LazyDLL
-	openCodec *windows.LazyProc
-	openX264  *windows.LazyProc
-	closeEnc  *windows.LazyProc
-	sendBGRA  *windows.LazyProc
-	sendNV12  *windows.LazyProc
-	receive   *windows.LazyProc
-	bitrate   *windows.LazyProc
-	probeHevc *windows.LazyProc
+	dll          *windows.LazyDLL
+	openCodec    *windows.LazyProc
+	openHardware *windows.LazyProc
+	openX264     *windows.LazyProc
+	closeEnc     *windows.LazyProc
+	sendBGRA     *windows.LazyProc
+	sendNV12     *windows.LazyProc
+	sendD3D11    *windows.LazyProc
+	receive      *windows.LazyProc
+	bitrate      *windows.LazyProc
+	probeHevc    *windows.LazyProc
 
-	decOpenCodec *windows.LazyProc
-	decClose     *windows.LazyProc
-	decSend      *windows.LazyProc
-	decReceive   *windows.LazyProc
-	picFree      *windows.LazyProc
-	picBGRA      *windows.LazyProc
-	err          error
+	decOpenCodec                   *windows.LazyProc
+	decClose                       *windows.LazyProc
+	decSend                        *windows.LazyProc
+	decReceive                     *windows.LazyProc
+	picFree                        *windows.LazyProc
+	picBGRA                        *windows.LazyProc
+	err                            error
+	probeOnce                      sync.Once
+	encodeProfiles, decodeProfiles []protocol.VideoCodecProfile
 }
 
 func ffmpegErrOrNil(d *winFFmpegDLL) error {
@@ -263,10 +269,12 @@ func loadFFmpegDLL() *winFFmpegDLL {
 	d := &winFFmpegDLL{
 		dll:          dll,
 		openCodec:    dll.NewProc("la_ffmpeg_open_codec"),
+		openHardware: dll.NewProc("la_ffmpeg_open_hardware"),
 		openX264:     dll.NewProc("la_ffmpeg_open_x264"),
 		closeEnc:     dll.NewProc("la_ffmpeg_close"),
 		sendBGRA:     dll.NewProc("la_ffmpeg_send"),
 		sendNV12:     dll.NewProc("la_ffmpeg_send_nv12"),
+		sendD3D11:    dll.NewProc("la_ffmpeg_send_d3d11"),
 		receive:      dll.NewProc("la_ffmpeg_receive"),
 		bitrate:      dll.NewProc("la_ffmpeg_bitrate"),
 		probeHevc:    dll.NewProc("la_ffmpeg_probe_hevc"),
@@ -290,6 +298,38 @@ func (d *winFFmpegDLL) probeHEVC() uint32 {
 	return uint32(r1)
 }
 
+func (d *winFFmpegDLL) probeProfiles() {
+	d.probeOnce.Do(func() {
+		if d.err != nil {
+			return
+		}
+		for _, p := range []protocol.VideoCodecProfile{protocol.CodecProfileH264Hardware, protocol.CodecProfileH264Software} {
+			enc := winEncoder{dll: d, profile: p, cfg: media.EncoderConfig{Codec: protocol.VideoCodecH264, Width: 640, Height: 360, FPS: 30, BitrateBps: 2000000}}
+			if enc.openEncoder(0) == nil {
+				d.encodeProfiles = append(d.encodeProfiles, p)
+				enc.closeEncoder()
+			}
+		}
+		for _, p := range []protocol.VideoCodecProfile{protocol.CodecProfileH264Hardware, protocol.CodecProfileH264Software} {
+			decoder := winDecoder{dll: d, profile: p}
+			if decoder.configure(protocol.VideoEncoderConfiguration{Codec: protocol.VideoCodecH264, Width: 640, Height: 360}, false) == nil {
+				d.decodeProfiles = append(d.decodeProfiles, p)
+				_ = decoder.Close()
+			}
+		}
+		hevc := d.probeHEVC()
+		if hevc&1 != 0 {
+			d.encodeProfiles = append(d.encodeProfiles, protocol.CodecProfileHEVCHardware)
+		}
+		if hevc&2 != 0 {
+			d.decodeProfiles = append(d.decodeProfiles, protocol.CodecProfileHEVCHardware)
+		}
+		if hevc&4 != 0 {
+			d.decodeProfiles = append(d.decodeProfiles, protocol.CodecProfileHEVCSoftware)
+		}
+	})
+}
+
 // --- ScreenCapturer (DXGI Desktop Duplication + GDI Fallback) ---
 
 type cWinMonitor struct {
@@ -304,10 +344,12 @@ type cWinMonitor struct {
 }
 
 type winCapturer struct {
-	mu     sync.Mutex
-	dll    *winCaptureDLL
-	handle uintptr
-	buf    []byte
+	mu      sync.Mutex
+	dll     *winCaptureDLL
+	handle  uintptr
+	buf     []byte
+	display *winDisplayModes
+	device  string
 }
 
 func cBytesToString(b []byte) string {
@@ -325,6 +367,10 @@ func (c *winCapturer) Monitors() ([]media.MonitorInfo, error) {
 	if c.handle == 0 {
 		return nil, errors.New("windows: capturer closed")
 	}
+	return c.monitorsLocked()
+}
+
+func (c *winCapturer) monitorsLocked() ([]media.MonitorInfo, error) {
 	var raw [16]cWinMonitor
 	r1, _, _ := c.dll.monitors.Call(c.handle, uintptr(unsafe.Pointer(&raw[0])), 16)
 	n := int(int32(r1))
@@ -356,11 +402,55 @@ func (c *winCapturer) SelectMonitor(index int) error {
 	if c.handle == 0 {
 		return errors.New("windows: capturer closed")
 	}
-	r1, _, _ := c.dll.selectMon.Call(c.handle, uintptr(index))
-	if int32(r1) != 0 {
-		return fmt.Errorf("windows: failed to select monitor %d", index)
+	monitors, err := c.monitorsLocked()
+	if err != nil {
+		return err
 	}
+	for _, monitor := range monitors {
+		if monitor.Index == index {
+			if err := c.selectLocked(monitor); err != nil {
+				return err
+			}
+			return c.display.selectDevice(monitor.ID)
+		}
+	}
+	return fmt.Errorf("windows: monitor %d is unavailable", index)
+}
+
+func (c *winCapturer) selectLocked(monitor media.MonitorInfo) error {
+	r, _, _ := c.dll.selectMon.Call(c.handle, uintptr(monitor.Index))
+	if int32(r) != 0 {
+		return fmt.Errorf("windows: failed to select monitor %s", monitor.ID)
+	}
+	c.device = monitor.ID
 	return nil
+}
+
+func (c *winCapturer) RestartCapture() (err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var handle uintptr
+	r, _, _ := c.dll.open.Call(uintptr(unsafe.Pointer(&handle)))
+	if int32(r) != 0 || handle == 0 {
+		return errors.New("windows: reopening capture failed")
+	}
+	c.handle = handle
+	defer func() {
+		if err != nil {
+			c.dll.close.Call(c.handle)
+			c.handle = 0
+		}
+	}()
+	monitors, err := c.monitorsLocked()
+	if err != nil {
+		return err
+	}
+	for _, monitor := range monitors {
+		if monitor.ID == c.device {
+			return c.selectLocked(monitor)
+		}
+	}
+	return fmt.Errorf("windows: capture monitor %s is unavailable", c.device)
 }
 
 func (c *winCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, protocol.RemoteCursorState, bool, error) {
@@ -371,11 +461,6 @@ func (c *winCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, protoc
 	defer c.mu.Unlock()
 	if c.handle == 0 {
 		return nil, protocol.RemoteCursorState{}, false, errors.New("windows: capturer closed")
-	}
-
-	const maxBytes = 4096 * 2304 * 4
-	if len(c.buf) < maxBytes {
-		c.buf = make([]byte, maxBytes)
 	}
 
 	var curVals [11]uint32
@@ -413,6 +498,30 @@ func (c *winCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, protoc
 		}
 	}
 
+	if c.dll.hasSurfaces {
+		var handle uintptr
+		var width, height uint32
+		var pts uint64
+		r, _, _ := c.dll.surface.Call(c.handle, uintptr(unsafe.Pointer(&handle)), uintptr(unsafe.Pointer(&width)), uintptr(unsafe.Pointer(&height)), uintptr(unsafe.Pointer(&pts)))
+		switch int32(r) {
+		case 0:
+			return nil, cur, false, nil
+		case 1:
+			return &media.RawFrame{Width: int(width), Height: int(height), Format: media.FormatBGRA, TimestampMs: pts,
+				GPUHandle: handle, ReleaseFn: func() { c.dll.surfaceFree.Call(handle) }}, cur, true, nil
+		}
+	}
+	target := c.display.target.Load()
+	if target == nil {
+		return nil, cur, false, errors.New("windows: no capture monitor selected")
+	}
+	maxBytes := int(target.region.w) * int(target.region.h) * 4
+	if maxBytes <= 0 || maxBytes > 512*1024*1024 {
+		return nil, cur, false, errors.New("windows: invalid capture size")
+	}
+	if len(c.buf) < maxBytes {
+		c.buf = make([]byte, maxBytes)
+	}
 	var w, h, stride uint32
 	var pts uint64
 	var d3dDev uintptr
@@ -459,6 +568,11 @@ func (c *winCapturer) Close() error {
 // --- VideoEncoder & VideoDecoder (letsassist_ffmpeg.dll: QSV/AMF/NVENC/MF/x264 + D3D11VA) ---
 
 type winEncoder struct {
+	capture     *winCaptureDLL
+	gpuDevice   uintptr
+	gpuDisabled bool
+	cpuBGRA     []byte
+
 	mu       sync.Mutex
 	dll      *winFFmpegDLL
 	profile  protocol.VideoCodecProfile
@@ -478,43 +592,62 @@ func (e *winEncoder) IsHardware() bool {
 func (e *winEncoder) Configure(cfg media.EncoderConfig) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.closeEncoder()
+	cfg.Width &= ^1
+	cfg.Height &= ^1
+	if cfg.Width < 2 || cfg.Height < 2 {
+		return errors.New("windows: invalid encoder dimensions")
+	}
+	if cfg.FPS == 0 {
+		cfg.FPS = 30
+	}
+	if cfg.BitrateBps < 100000 {
+		cfg.BitrateBps = 2000000
+	}
+	e.cfg, e.gpuDisabled = cfg, false
+	e.hw = e.isHardwareProfile()
+	if !e.hw {
+		return e.openEncoder(0)
+	}
+	return nil
+}
+
+func (e *winEncoder) isHardwareProfile() bool {
+	return e.profile != protocol.CodecProfileH264Software && e.profile != protocol.CodecProfileHEVCSoftware
+}
+
+func (e *winEncoder) closeEncoder() {
 	if e.handle != 0 {
 		e.dll.closeEnc.Call(e.handle)
-		e.handle = 0
 	}
-	w, h := uint32(cfg.Width&^1), uint32(cfg.Height&^1)
-	fps := cfg.FPS
-	if fps == 0 {
-		fps = 30
-	}
-	bitrate := cfg.BitrateBps
-	if bitrate < 100_000 {
-		bitrate = 2_000_000
-	}
-	codec := uint32(0)
-	if cfg.Codec == protocol.VideoCodecHEVC || e.profile == protocol.CodecProfileHEVCHardware || e.profile == protocol.CodecProfileHEVCSoftware {
-		codec = 1
-	}
-	forceSW := e.profile == protocol.CodecProfileH264Software || e.profile == protocol.CodecProfileHEVCSoftware
+	e.handle, e.gpuDevice = 0, 0
+}
 
+func (e *winEncoder) openEncoder(device uintptr) error {
 	var handle uintptr
 	var errBuf [512]byte
-	var r1 uintptr
-	if forceSW && codec == 0 {
-		r1, _, _ = e.dll.openX264.Call(uintptr(w), uintptr(h), uintptr(fps), 1, uintptr(bitrate),
-			uintptr(unsafe.Pointer(&handle)), uintptr(unsafe.Pointer(&errBuf[0])), 512)
+	cfg := e.cfg
+	var r uintptr
+	if !e.isHardwareProfile() && cfg.Codec == protocol.VideoCodecH264 {
+		r, _, _ = e.dll.openX264.Call(uintptr(cfg.Width), uintptr(cfg.Height), uintptr(cfg.FPS), 1, uintptr(cfg.BitrateBps),
+			uintptr(unsafe.Pointer(&handle)), uintptr(unsafe.Pointer(&errBuf[0])), uintptr(len(errBuf)))
 	} else {
-		r1, _, _ = e.dll.openCodec.Call(uintptr(codec), 0, uintptr(w), uintptr(h), uintptr(fps), 1, uintptr(bitrate),
-			uintptr(unsafe.Pointer(&handle)), uintptr(unsafe.Pointer(&errBuf[0])), 512)
+		codec := uintptr(0)
+		if cfg.Codec == protocol.VideoCodecHEVC {
+			codec = 1
+		}
+		if e.dll.openHardware.Find() == nil {
+			r, _, _ = e.dll.openHardware.Call(0, codec, device, uintptr(cfg.Width), uintptr(cfg.Height), uintptr(cfg.FPS), 1, uintptr(cfg.BitrateBps),
+				uintptr(unsafe.Pointer(&handle)), uintptr(unsafe.Pointer(&errBuf[0])), uintptr(len(errBuf)))
+		} else {
+			r, _, _ = e.dll.openCodec.Call(codec, device, uintptr(cfg.Width), uintptr(cfg.Height), uintptr(cfg.FPS), 1, uintptr(cfg.BitrateBps),
+				uintptr(unsafe.Pointer(&handle)), uintptr(unsafe.Pointer(&errBuf[0])), uintptr(len(errBuf)))
+		}
 	}
-	if int32(r1) != 0 || handle == 0 {
+	if int32(r) != 0 || handle == 0 {
 		return fmt.Errorf("windows: encoder open failed: %s", cBytesToString(errBuf[:]))
 	}
-	e.handle = handle
-	e.cfg = cfg
-	e.cfg.Width = int(w)
-	e.cfg.Height = int(h)
-	e.hw = !forceSW
+	e.handle, e.gpuDevice = handle, device
 	return nil
 }
 
@@ -522,23 +655,37 @@ func (e *winEncoder) UpdateBitrate(bitrateBps uint32) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.handle == 0 {
-		return errors.New("windows: encoder closed")
+		e.cfg.BitrateBps = bitrateBps
+		return nil
 	}
-	r1, _, _ := e.dll.bitrate.Call(e.handle, uintptr(bitrateBps))
-	rc := int32(r1)
-	if rc == -2 {
-		cfg := e.cfg
-		cfg.BitrateBps = bitrateBps
-		e.mu.Unlock()
-		err := e.Configure(cfg)
-		e.mu.Lock()
-		return err
-	}
-	if rc < 0 {
+	r, _, _ := e.dll.bitrate.Call(e.handle, uintptr(bitrateBps))
+	if int32(r) == -2 {
+		e.closeEncoder()
+	} else if int32(r) < 0 {
 		return errors.New("windows: encoder bitrate update failed")
 	}
 	e.cfg.BitrateBps = bitrateBps
 	return nil
+}
+
+func (e *winEncoder) sendSurface(frame *media.RawFrame, key uintptr) bool {
+	if e.gpuDisabled || !e.isHardwareProfile() || e.dll.sendD3D11.Find() != nil {
+		return false
+	}
+	var device, texture uintptr
+	r, _, _ := e.capture.surfaceNV12.Call(frame.GPUHandle, uintptr(e.cfg.Width), uintptr(e.cfg.Height), uintptr(unsafe.Pointer(&device)), uintptr(unsafe.Pointer(&texture)))
+	if int32(r) != 0 || device == 0 || texture == 0 {
+		return false
+	}
+	if e.handle == 0 || device != e.gpuDevice {
+		e.closeEncoder()
+		if err := e.openEncoder(device); err != nil {
+			return false
+		}
+		key = 1
+	}
+	r, _, _ = e.dll.sendD3D11.Call(e.handle, texture, uintptr(frame.TimestampMs), key)
+	return int32(r) >= 0
 }
 
 func (e *winEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media.EncodedPacket, error) {
@@ -547,8 +694,8 @@ func (e *winEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media.E
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.handle == 0 {
-		return nil, errors.New("windows: encoder closed")
+	if e.cfg.Width < 2 || e.cfg.Height < 2 {
+		return nil, errors.New("windows: encoder is unconfigured")
 	}
 	start := time.Now()
 	fk := uintptr(0)
@@ -556,44 +703,76 @@ func (e *winEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media.E
 		fk = 1
 	}
 
-	var rSend uintptr
-	switch frame.Format {
-	case media.FormatBGRA:
-		rSend, _, _ = e.dll.sendBGRA.Call(
-			e.handle,
-			uintptr(unsafe.Pointer(&frame.BGRA[0])),
-			uintptr(len(frame.BGRA)),
-			uintptr(frame.BGRAStride),
-			uintptr(frame.TimestampMs),
-			fk,
-		)
-	case media.FormatNV12:
-		w, h := e.cfg.Width, e.cfg.Height
-		uvH := (h + 1) / 2
-		packed := w * (h + uvH)
-		if cap(e.nv12Pack) < packed {
-			e.nv12Pack = make([]byte, packed)
+	if frame.GPUHandle == 0 || !e.sendSurface(frame, fk) {
+		if frame.GPUHandle != 0 && e.isHardwareProfile() {
+			e.gpuDisabled = true
 		}
-		buf := e.nv12Pack[:packed]
-		for r := 0; r < h; r++ {
-			copy(buf[r*w:(r+1)*w], frame.YPlane[r*frame.YStride:r*frame.YStride+w])
+		if e.handle == 0 || e.gpuDevice != 0 {
+			e.closeEncoder()
+			if err := e.openEncoder(0); err != nil {
+				return nil, err
+			}
+			fk = 1
 		}
-		for r := 0; r < uvH; r++ {
-			copy(buf[(h+r)*w:(h+r+1)*w], frame.UVPlane[r*frame.UVStride:r*frame.UVStride+w])
+		var rSend uintptr
+		switch frame.Format {
+		case media.FormatBGRA:
+			pixels, stride := frame.BGRA, frame.BGRAStride
+			if frame.GPUHandle != 0 {
+				stride = frame.Width * 4
+				length := stride * frame.Height
+				if length <= 0 || length > 512*1024*1024 {
+					return nil, errors.New("windows: invalid capture surface dimensions")
+				}
+				if cap(e.cpuBGRA) < length {
+					e.cpuBGRA = make([]byte, length)
+				}
+				pixels = e.cpuBGRA[:length]
+				r, _, _ := e.capture.surfaceBGRA.Call(frame.GPUHandle, uintptr(unsafe.Pointer(&pixels[0])), uintptr(stride))
+				if int32(r) != 0 {
+					return nil, errors.New("windows: D3D11 capture readback failed")
+				}
+			}
+			if len(pixels) == 0 {
+				return nil, errors.New("windows: missing BGRA pixels")
+			}
+			rSend, _, _ = e.dll.sendBGRA.Call(
+				e.handle,
+				uintptr(unsafe.Pointer(&pixels[0])),
+				uintptr(len(pixels)),
+				uintptr(stride),
+				uintptr(frame.TimestampMs),
+				fk,
+			)
+		case media.FormatNV12:
+			w, h := e.cfg.Width, e.cfg.Height
+			uvH := (h + 1) / 2
+			packed := w * (h + uvH)
+			if cap(e.nv12Pack) < packed {
+				e.nv12Pack = make([]byte, packed)
+			}
+			buf := e.nv12Pack[:packed]
+			for r := 0; r < h; r++ {
+				copy(buf[r*w:(r+1)*w], frame.YPlane[r*frame.YStride:r*frame.YStride+w])
+			}
+			for r := 0; r < uvH; r++ {
+				copy(buf[(h+r)*w:(h+r+1)*w], frame.UVPlane[r*frame.UVStride:r*frame.UVStride+w])
+			}
+			rSend, _, _ = e.dll.sendNV12.Call(
+				e.handle,
+				uintptr(unsafe.Pointer(&buf[0])),
+				uintptr(len(buf)),
+				uintptr(w),
+				uintptr(frame.TimestampMs),
+				fk,
+			)
+		default:
+			return nil, fmt.Errorf("windows: unsupported raw format %v", frame.Format)
 		}
-		rSend, _, _ = e.dll.sendNV12.Call(
-			e.handle,
-			uintptr(unsafe.Pointer(&buf[0])),
-			uintptr(len(buf)),
-			uintptr(w),
-			uintptr(frame.TimestampMs),
-			fk,
-		)
-	default:
-		return nil, fmt.Errorf("windows: unsupported raw format %v", frame.Format)
-	}
-	if int32(rSend) < 0 {
-		return nil, errors.New("windows: encoder send failed")
+		if int32(rSend) < 0 {
+			return nil, errors.New("windows: encoder send failed")
+		}
+
 	}
 
 	var dataPtr uintptr
@@ -635,10 +814,9 @@ func (e *winEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media.E
 func (e *winEncoder) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.handle != 0 {
-		e.dll.closeEnc.Call(e.handle)
-		e.handle = 0
-	}
+	e.closeEncoder()
+	e.cfg = media.EncoderConfig{}
+	e.cpuBGRA = nil
 	return nil
 }
 
@@ -661,26 +839,40 @@ func (d *winDecoder) IsHardware() bool {
 func (d *winDecoder) Configure(cfg protocol.VideoEncoderConfiguration) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.configure(cfg, true)
+}
+
+func (d *winDecoder) configure(cfg protocol.VideoEncoderConfiguration, allowSoftware bool) error {
 	if d.handle != 0 {
 		d.dll.decClose.Call(d.handle)
 		d.handle = 0
 	}
-	gpu := uintptr(1)
-	if d.profile == protocol.CodecProfileH264Software || d.profile == protocol.CodecProfileHEVCSoftware {
-		gpu = 0
+	d.codec = cfg.Codec
+	gpu := d.profile != protocol.CodecProfileH264Software && d.profile != protocol.CodecProfileHEVCSoftware
+	if err := d.openDecoder(cfg, gpu); err != nil {
+		if !gpu || !allowSoftware {
+			return err
+		}
+		if swErr := d.openDecoder(cfg, false); swErr != nil {
+			return errors.Join(err, swErr)
+		}
 	}
+	return nil
+}
+
+func (d *winDecoder) openDecoder(cfg protocol.VideoEncoderConfiguration, gpu bool) error {
 	var handle uintptr
 	var errBuf [512]byte
-	r1, _, _ := d.dll.decOpenCodec.Call(
-		uintptr(cfg.Codec), uintptr(cfg.Width), uintptr(cfg.Height), gpu,
-		uintptr(unsafe.Pointer(&handle)), uintptr(unsafe.Pointer(&errBuf[0])), 512,
-	)
-	if int32(r1) != 0 || handle == 0 {
+	mode := uintptr(0)
+	if gpu {
+		mode = 1
+	}
+	r, _, _ := d.dll.decOpenCodec.Call(uintptr(cfg.Codec), uintptr(cfg.Width), uintptr(cfg.Height), mode,
+		uintptr(unsafe.Pointer(&handle)), uintptr(unsafe.Pointer(&errBuf[0])), uintptr(len(errBuf)))
+	if int32(r) != 0 || handle == 0 {
 		return fmt.Errorf("windows: decoder open failed: %s", cBytesToString(errBuf[:]))
 	}
-	d.handle = handle
-	d.codec = cfg.Codec
-	d.hw = gpu != 0
+	d.handle, d.hw = handle, gpu
 	return nil
 }
 
@@ -855,7 +1047,7 @@ var hidToWinScanCode = [256]uint16{
 	0x4F: 0xE04D, 0x50: 0xE04B, 0x51: 0xE050, 0x52: 0xE048,
 	0x53: 0x45, 0x54: 0xE035, 0x55: 0x37, 0x56: 0x4A, 0x57: 0x4E, 0x58: 0xE01C,
 	0x59: 0x4F, 0x5A: 0x50, 0x5B: 0x51, 0x5C: 0x4B, 0x5D: 0x4C, 0x5E: 0x4D,
-	0x5F: 0x47, 0x60: 0x48, 0x61: 0x49, 0x62: 0x52, 0x63: 0x53, 0x64: 0x56,
+	0x5F: 0x47, 0x60: 0x48, 0x61: 0x49, 0x62: 0x52, 0x63: 0x53, 0x64: 0x56, 0x65: 0xE05D,
 	0xE0: 0x1D, 0xE1: 0x2A, 0xE2: 0x38, 0xE3: 0xE05B,
 	0xE4: 0xE01D, 0xE5: 0x36, 0xE6: 0xE038, 0xE7: 0xE05C,
 }
@@ -864,139 +1056,163 @@ type winInputInjector struct {
 	mu        sync.Mutex
 	enabled   bool
 	indicator *winIndicator
+	display   *winDisplayModes
+	keys      [256]bool
+	buttons   [8]bool
+	sendMouse func(mouseInput) error
+	sendKey   func(uint16, bool) error
 }
 
 func (in *winInputInjector) SetEnabled(enabled bool) {
 	in.mu.Lock()
+	defer in.mu.Unlock()
 	in.enabled = enabled
-	in.mu.Unlock()
+	if enabled {
+		return
+	}
+	for id, held := range in.keys {
+		if held {
+			if in.sendKey(hidToWinScanCode[id], true) == nil {
+				in.keys[id] = false
+			}
+		}
+	}
+	for id, held := range in.buttons {
+		if held {
+			if in.sendButton(protocol.MouseButton(id), false) == nil {
+				in.buttons[id] = false
+			}
+		}
+	}
 }
 
 func (in *winInputInjector) Inject(ev protocol.RemoteInputEvent) error {
 	in.mu.Lock()
-	en := in.enabled
-	in.mu.Unlock()
-	if !en {
+	defer in.mu.Unlock()
+	if !in.enabled {
+		return nil
+	}
+	target := in.display.target.Load()
+	if target == nil {
 		return nil
 	}
 
-	if ev.Kind == protocol.InputKindMouseMove || ev.Kind == protocol.InputKindMouseButton || ev.Kind == protocol.InputKindMouseWheel {
+	switch ev.Kind {
+	case protocol.InputKindMouseMove, protocol.InputKindMouseButton, protocol.InputKindMouseWheel:
 		if in.indicator != nil && in.indicator.isLocalMouseOverrideActive() {
 			in.indicator.fireLocalMouseOverride()
 			return nil
 		}
 	}
-
+	down := ev.Action == protocol.InputActionPress
 	switch ev.Kind {
 	case protocol.InputKindMouseMove:
-		pkt := mouseInputPacket{
-			inputType: inputMouse,
-			mi: mouseInput{
-				dx:      int32(ev.NormX),
-				dy:      int32(ev.NormY),
-				dwFlags: mouseEventMove | mouseEventAbsolute | mouseEventVirtualDesk,
-			},
-		}
-		procSendInput.Call(1, uintptr(unsafe.Pointer(&pkt)), unsafe.Sizeof(pkt))
-
+		desktop := displayRegion{systemMetric(76), systemMetric(77), systemMetric(78), systemMetric(79)}
+		x, y := mapPointer(target.region, desktop, ev.NormX, ev.NormY)
+		return in.sendMouse(mouseInput{dx: x, dy: y, dwFlags: mouseEventMove | mouseEventAbsolute | mouseEventVirtualDesk})
 	case protocol.InputKindMouseButton:
-		var flags, data uint32
-		down := ev.Action == protocol.InputActionPress
-		switch ev.Button {
-		case protocol.MouseButtonLeft:
-			if down {
-				flags = mouseEventLeftDown
-			} else {
-				flags = mouseEventLeftUp
-			}
-		case protocol.MouseButtonRight:
-			if down {
-				flags = mouseEventRightDown
-			} else {
-				flags = mouseEventRightUp
-			}
-		case protocol.MouseButtonMiddle:
-			if down {
-				flags = mouseEventMiddleDown
-			} else {
-				flags = mouseEventMiddleUp
-			}
-		case protocol.MouseButtonBack:
-			data = 1
-			if down {
-				flags = mouseEventXDown
-			} else {
-				flags = mouseEventXUp
-			}
-		case protocol.MouseButtonForward:
-			data = 2
-			if down {
-				flags = mouseEventXDown
-			} else {
-				flags = mouseEventXUp
-			}
+		if int(ev.Button) >= len(in.buttons) {
+			return nil
 		}
-		if flags != 0 {
-			pkt := mouseInputPacket{
-				inputType: inputMouse,
-				mi:        mouseInput{mouseData: data, dwFlags: flags},
-			}
-			procSendInput.Call(1, uintptr(unsafe.Pointer(&pkt)), unsafe.Sizeof(pkt))
+		if err := in.sendButton(ev.Button, down); err != nil {
+			return err
 		}
-
+		in.buttons[ev.Button] = down
 	case protocol.InputKindMouseWheel:
-		pkt := mouseInputPacket{
-			inputType: inputMouse,
-			mi: mouseInput{
-				mouseData: uint32(ev.WheelDelta),
-				dwFlags:   mouseEventWheel,
-			},
-		}
-		procSendInput.Call(1, uintptr(unsafe.Pointer(&pkt)), unsafe.Sizeof(pkt))
-
+		return in.sendMouse(mouseInput{mouseData: uint32(ev.WheelDelta), dwFlags: mouseEventWheel})
 	case protocol.InputKindKey:
-		if ev.HIDUsagePage != 0x07 || ev.HIDUsageID >= 256 {
+		if ev.HIDUsagePage != 0x07 || ev.HIDUsageID >= 256 || hidToWinScanCode[ev.HIDUsageID] == 0 {
 			return nil
 		}
-		sc := hidToWinScanCode[ev.HIDUsageID]
-		if sc == 0 {
-			return nil
+		if err := in.sendKey(hidToWinScanCode[ev.HIDUsageID], !down); err != nil {
+			return err
 		}
-		flags := uint32(keyEventScanCode)
-		if sc&0xE000 == 0xE000 {
-			flags |= keyEventExtendedKey
-			sc &= 0xFF
-		}
-		if ev.Action == protocol.InputActionRelease {
-			flags |= keyEventKeyUp
-		}
-		pkt := keyInputPacket{
-			inputType: inputKeyboard,
-			ki:        keybdInput{wScan: sc, dwFlags: flags},
-		}
-		procSendInput.Call(1, uintptr(unsafe.Pointer(&pkt)), unsafe.Sizeof(pkt))
-
+		in.keys[ev.HIDUsageID] = down
 	case protocol.InputKindText:
-		r := rune(ev.CodePoint)
-		u16, err := syscall.UTF16FromString(string(r))
+		units, err := syscall.UTF16FromString(string(rune(ev.CodePoint)))
 		if err != nil {
 			return err
 		}
-		for _, ch := range u16 {
-			if ch == 0 {
-				continue
-			}
-			down := keyInputPacket{
-				inputType: inputKeyboard,
-				ki:        keybdInput{wScan: ch, dwFlags: keyEventUnicode},
-			}
-			up := keyInputPacket{
-				inputType: inputKeyboard,
-				ki:        keybdInput{wScan: ch, dwFlags: keyEventUnicode | keyEventKeyUp},
-			}
-			procSendInput.Call(1, uintptr(unsafe.Pointer(&down)), unsafe.Sizeof(down))
-			procSendInput.Call(1, uintptr(unsafe.Pointer(&up)), unsafe.Sizeof(up))
+		var packets [4]keyInputPacket
+		count := 0
+		for _, unit := range units[:len(units)-1] {
+			packets[count] = keyInputPacket{inputType: inputKeyboard, ki: keybdInput{wScan: unit, dwFlags: keyEventUnicode}}
+			packets[count+1] = keyInputPacket{inputType: inputKeyboard, ki: keybdInput{wScan: unit, dwFlags: keyEventUnicode | keyEventKeyUp}}
+			count += 2
 		}
+		n, _, err := procSendInput.Call(uintptr(count), uintptr(unsafe.Pointer(&packets[0])), unsafe.Sizeof(packets[0]))
+		if int(n) != count {
+			if int(n)%2 != 0 && int(n) < count {
+				procSendInput.Call(1, uintptr(unsafe.Pointer(&packets[n])), unsafe.Sizeof(packets[0]))
+			}
+			return fmt.Errorf("windows: SendInput text: %w", err)
+		}
+	}
+	return nil
+}
+
+func mapPointer(target, desktop displayRegion, x, y uint16) (int32, int32) {
+	return normalizeAxis(target.x, target.w, desktop.x, desktop.w, x), normalizeAxis(target.y, target.h, desktop.y, desktop.h, y)
+}
+
+func normalizeAxis(origin, size, desktopOrigin, desktopSize int32, position uint16) int32 {
+	if size < 2 || desktopSize < 2 {
+		return 0
+	}
+	pixel := int64(origin) + int64(position)*int64(size-1)/65535
+	return int32(max(0, min(65535, (pixel-int64(desktopOrigin))*65535/int64(desktopSize-1))))
+}
+
+func systemMetric(index uintptr) int32 {
+	v, _, _ := procGetSystemMetrics.Call(index)
+	return int32(v)
+}
+
+func sendMouse(mouse mouseInput) error {
+	packet := mouseInputPacket{inputType: inputMouse, mi: mouse}
+	n, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(&packet)), unsafe.Sizeof(packet))
+	if n != 1 {
+		return fmt.Errorf("windows: SendInput mouse: %w", err)
+	}
+	return nil
+}
+
+func (in *winInputInjector) sendButton(button protocol.MouseButton, down bool) error {
+	var press, release, data uint32
+	switch button {
+	case protocol.MouseButtonLeft:
+		press, release = mouseEventLeftDown, mouseEventLeftUp
+	case protocol.MouseButtonRight:
+		press, release = mouseEventRightDown, mouseEventRightUp
+	case protocol.MouseButtonMiddle:
+		press, release = mouseEventMiddleDown, mouseEventMiddleUp
+	case protocol.MouseButtonBack:
+		press, release, data = mouseEventXDown, mouseEventXUp, 1
+	case protocol.MouseButtonForward:
+		press, release, data = mouseEventXDown, mouseEventXUp, 2
+	default:
+		return nil
+	}
+	flags := release
+	if down {
+		flags = press
+	}
+	return in.sendMouse(mouseInput{mouseData: data, dwFlags: flags})
+}
+
+func sendKey(scan uint16, release bool) error {
+	flags := uint32(keyEventScanCode)
+	if scan&0xE000 == 0xE000 {
+		flags |= keyEventExtendedKey
+		scan &= 0xFF
+	}
+	if release {
+		flags |= keyEventKeyUp
+	}
+	packet := keyInputPacket{inputType: inputKeyboard, ki: keybdInput{wScan: scan, dwFlags: flags}}
+	n, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(&packet)), unsafe.Sizeof(packet))
+	if n != 1 {
+		return fmt.Errorf("windows: SendInput keyboard: %w", err)
 	}
 	return nil
 }
@@ -1107,7 +1323,7 @@ var indicatorWndProc = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam
 				procDeleteObject.Call(bBrush)
 			} else if hwnd == ind.bannerHwnd.Load() {
 				bgBrush, _, _ := procCreateSolidBrush.Call(0x00C2F4FF) // BGR #FFF4C2
-				rc := winRect{0, 0, 420, 30}
+				rc := winRect{0, 0, ind.bannerW.Load(), 30}
 				procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), bgBrush)
 				procDeleteObject.Call(bgBrush)
 				procSetBkMode.Call(hdc, 1) // TRANSPARENT
@@ -1137,7 +1353,10 @@ type winIndicator struct {
 	bannerHwnd        atomic.Uintptr
 	screenW           atomic.Int32
 	screenH           atomic.Int32
+	display           *winDisplayModes
+	bannerW           atomic.Int32
 	threadID          atomic.Uint32
+	stopped           chan struct{}
 	running           atomic.Bool
 }
 
@@ -1151,11 +1370,12 @@ func (ind *winIndicator) Show(onPauseToggle func()) error {
 	ind.paused.Store(false)
 	ind.onPause = onPauseToggle
 	ind.caption = platform.SessionIndicatorCaption(false)
-	ind.mu.Unlock()
-
 	globalWinIndicator.Store(ind)
-	if ind.running.CompareAndSwap(false, true) {
-		go ind.uiThreadLoop()
+	if ind.stopped == nil {
+		ind.lastPhysMouseNano.Store(0)
+		ind.running.Store(true)
+		ind.stopped = make(chan struct{})
+		go ind.uiThreadLoop(ind.stopped)
 	} else {
 		if b := ind.borderHwnd.Load(); b != 0 {
 			procInvalidateRect.Call(b, 0, 1)
@@ -1164,6 +1384,7 @@ func (ind *winIndicator) Show(onPauseToggle func()) error {
 			procInvalidateRect.Call(bn, 0, 1)
 		}
 	}
+	ind.mu.Unlock()
 	return nil
 }
 
@@ -1175,26 +1396,36 @@ func applyExcludeFromCapture(hwnd uintptr) {
 	}
 }
 
-func (ind *winIndicator) uiThreadLoop() {
+func (ind *winIndicator) region() displayRegion {
+	if target := ind.display.target.Load(); target != nil {
+		return target.region
+	}
+	return displayRegion{w: systemMetric(0), h: systemMetric(1)}
+}
+
+func (ind *winIndicator) uiThreadLoop(stopped chan struct{}) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	defer ind.running.Store(false)
+	defer close(stopped)
+	defer ind.threadID.Store(0)
 
 	tid, _, _ := procGetCurrentThreadId.Call()
 	ind.threadID.Store(uint32(tid))
 
 	clsName, _ := syscall.UTF16PtrFromString("LetsAssistIndicatorOverlay")
+	instance, _, _ := procGetModuleHandleW.Call(0)
 	wcx := wndClassExW{
 		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 		lpfnWndProc:   indicatorWndProc,
+		hInstance:     instance,
 		lpszClassName: clsName,
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wcx)))
 
-	sw, _, _ := procGetSystemMetrics.Call(0)
-	sh, _, _ := procGetSystemMetrics.Call(1)
-	ind.screenW.Store(int32(sw))
-	ind.screenH.Store(int32(sh))
+	region := ind.region()
+	ind.screenW.Store(region.w)
+	ind.screenH.Store(region.h)
+	ind.bannerW.Store(min(420, region.w))
 
 	const (
 		wsPopup         = 0x80000000
@@ -1210,7 +1441,7 @@ func (ind *winIndicator) uiThreadLoop() {
 		uintptr(unsafe.Pointer(clsName)),
 		uintptr(unsafe.Pointer(borderTitle)),
 		wsPopup,
-		0, 0, sw, sh, 0, 0, 0, 0,
+		uintptr(region.x), uintptr(region.y), uintptr(region.w), uintptr(region.h), 0, 0, instance, 0,
 	)
 	if border != 0 {
 		procSetLayeredWindowAttributes.Call(border, 0x00FF00FF, 255, 0x01) // LWA_COLORKEY
@@ -1219,14 +1450,15 @@ func (ind *winIndicator) uiThreadLoop() {
 		procShowWindow.Call(border, 4) // SW_SHOWNOACTIVATE
 	}
 
-	bx := (int(sw) - 420) / 2
+	bw := min(420, region.w)
+	bx := region.x + (region.w-bw)/2
 	bannerTitle, _ := syscall.UTF16PtrFromString("LetsAssist indicator")
 	banner, _, _ := procCreateWindowExW.Call(
 		wsExTopmost|wsExToolWindow|wsExNoActivate,
 		uintptr(unsafe.Pointer(clsName)),
 		uintptr(unsafe.Pointer(bannerTitle)),
 		wsPopup,
-		uintptr(bx), 8, 420, 30, 0, 0, 0, 0,
+		uintptr(bx), uintptr(region.y+8), uintptr(bw), 30, 0, 0, instance, 0,
 	)
 	if banner != 0 {
 		applyExcludeFromCapture(banner)
@@ -1234,10 +1466,23 @@ func (ind *winIndicator) uiThreadLoop() {
 		procShowWindow.Call(banner, 4)
 	}
 
-	hook, _, _ := procSetWindowsHookExW.Call(14 /* WH_MOUSE_LL */, llMouseHookCallback, 0, 0)
+	hook, _, _ := procSetWindowsHookExW.Call(14 /* WH_MOUSE_LL */, llMouseHookCallback, instance, 0)
 
 	var msg winMsg
 	for ind.running.Load() {
+		if next := ind.region(); next != region {
+			region = next
+			bw := min(420, region.w)
+			ind.screenW.Store(region.w)
+			ind.screenH.Store(region.h)
+			ind.bannerW.Store(bw)
+			if border != 0 {
+				procMoveWindow.Call(border, uintptr(region.x), uintptr(region.y), uintptr(region.w), uintptr(region.h), 1)
+			}
+			if banner != 0 {
+				procMoveWindow.Call(banner, uintptr(region.x+(region.w-bw)/2), uintptr(region.y+8), uintptr(bw), 30, 1)
+			}
+		}
 		for {
 			r, _, _ := procPeekMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 1)
 			if r == 0 {
@@ -1295,11 +1540,24 @@ func (ind *winIndicator) fireLocalMouseOverride() {
 }
 
 func (ind *winIndicator) Hide() {
-	if ind.running.Swap(false) {
-		if tid := ind.threadID.Load(); tid != 0 {
-			procPostThreadMessageW.Call(uintptr(tid), 0x0012 /* WM_QUIT */, 0, 0)
-		}
+	ind.mu.Lock()
+	stopped := ind.stopped
+	if stopped == nil {
+		ind.mu.Unlock()
+		return
 	}
+	ind.running.Store(false)
+	if tid := ind.threadID.Load(); tid != 0 {
+		procPostThreadMessageW.Call(uintptr(tid), 0x0012, 0, 0)
+	}
+	ind.mu.Unlock()
+	<-stopped
+	ind.mu.Lock()
+	if ind.stopped == stopped {
+		ind.stopped = nil
+	}
+	ind.mu.Unlock()
+	globalWinIndicator.CompareAndSwap(ind, nil)
 }
 
 // --- WallpaperController (SystemParametersInfoW) ---
@@ -1344,158 +1602,6 @@ func (w *winWallpaper) Restore() error {
 }
 
 // --- DisplayModeController (EnumDisplaySettingsExW / ChangeDisplaySettingsExW) ---
-
-type devModeW struct {
-	dmDeviceName    [32]uint16
-	dmSpecVersion   uint16
-	dmDriverVersion uint16
-	dmSize          uint16
-	dmDriverExtra   uint16
-	dmFields        uint32
-	_               [16]byte
-	dmColor         int16
-	dmDuplex        int16
-	dmYResolution   int16
-	dmTTOption      int16
-	dmCollate       int16
-	dmFormName      [32]uint16
-	dmLogPixels     uint16
-	dmBitsPerPel    uint32
-	dmPelsWidth     uint32
-	dmPelsHeight    uint32
-	dmDisplayFlags  uint32
-	dmDisplayFreq   uint32
-	_               [40]byte
-}
-
-type winDisplayModes struct {
-	mu        sync.Mutex
-	catalogID uint32
-	seq       uint32
-	modes     []protocol.ResolutionMode
-	origMode  *protocol.ResolutionMode
-}
-
-func (dm *winDisplayModes) Supported() bool { return true }
-
-func (dm *winDisplayModes) CatalogWire() (string, error) {
-	dm.mu.Lock()
-	defer dm.mu.Unlock()
-	dm.seq++
-	return dm.catalogWireLocked(dm.seq)
-}
-
-func (dm *winDisplayModes) catalogWireLocked(seq uint32) (string, error) {
-	if seq == 0 {
-		dm.seq++
-		seq = dm.seq
-	} else {
-		dm.seq = seq
-	}
-
-	var cur devModeW
-	cur.dmSize = uint16(unsafe.Sizeof(cur))
-	procEnumDisplaySettingsExW.Call(0, ^uintptr(0) /* ENUM_CURRENT_SETTINGS = -1 */, uintptr(unsafe.Pointer(&cur)), 0)
-
-	var modes []protocol.ResolutionMode
-	var selected uint32
-	for idx := uintptr(0); idx < 512 && len(modes) < 64; idx++ {
-		var m devModeW
-		m.dmSize = uint16(unsafe.Sizeof(m))
-		r, _, _ := procEnumDisplaySettingsExW.Call(0, idx, uintptr(unsafe.Pointer(&m)), 0)
-		if r == 0 {
-			break
-		}
-		if m.dmPelsWidth < 640 || m.dmPelsHeight < 480 || m.dmBitsPerPel < 24 {
-			continue
-		}
-		dup := false
-		for _, ex := range modes {
-			if ex.Width == m.dmPelsWidth && ex.Height == m.dmPelsHeight {
-				dup = true
-				break
-			}
-		}
-		if dup {
-			continue
-		}
-		rm := protocol.ResolutionMode{
-			Width:          m.dmPelsWidth,
-			Height:         m.dmPelsHeight,
-			PhysicalWidth:  m.dmPelsWidth,
-			PhysicalHeight: m.dmPelsHeight,
-		}
-		if m.dmPelsWidth == cur.dmPelsWidth && m.dmPelsHeight == cur.dmPelsHeight {
-			selected = uint32(len(modes) + 1)
-			if dm.origMode == nil {
-				orig := rm
-				dm.origMode = &orig
-			}
-		}
-		modes = append(modes, rm)
-	}
-	if len(modes) == 0 {
-		return "", errors.New("windows: no display modes enumerated")
-	}
-	dm.catalogID++
-	dm.modes = modes
-	return protocol.EncodeResolutionMessage(protocol.ResolutionMessage{
-		Kind:      protocol.ResMsgCatalog,
-		Sequence:  seq,
-		CatalogID: dm.catalogID,
-		Selected:  selected,
-		Modes:     modes,
-	})
-}
-
-func (dm *winDisplayModes) ApplyWire(setPayload string) (string, error) {
-	msg, err := protocol.DecodeResolutionMessage(setPayload)
-	if err != nil {
-		return "", err
-	}
-	if msg.Kind == protocol.ResMsgList {
-		dm.mu.Lock()
-		defer dm.mu.Unlock()
-		return dm.catalogWireLocked(msg.Sequence)
-	}
-	if msg.Kind != protocol.ResMsgSet {
-		return "", errors.New("windows: expected resolution set command")
-	}
-	dm.mu.Lock()
-	if msg.CatalogID != dm.catalogID || msg.Selected == 0 || int(msg.Selected) > len(dm.modes) {
-		dm.mu.Unlock()
-		return protocol.EncodeResolutionMessage(protocol.ResolutionMessage{Kind: protocol.ResMsgError, Sequence: msg.Sequence})
-	}
-	target := dm.modes[msg.Selected-1]
-	dm.mu.Unlock()
-
-	if !applyWinDisplaySize(target.Width, target.Height) {
-		return protocol.EncodeResolutionMessage(protocol.ResolutionMessage{Kind: protocol.ResMsgError, Sequence: msg.Sequence})
-	}
-	dm.mu.Lock()
-	defer dm.mu.Unlock()
-	return dm.catalogWireLocked(msg.Sequence)
-}
-
-func applyWinDisplaySize(w, h uint32) bool {
-	var m devModeW
-	m.dmSize = uint16(unsafe.Sizeof(m))
-	m.dmFields = 0x00080000 | 0x00100000 // DM_PELSWIDTH | DM_PELSHEIGHT
-	m.dmPelsWidth = w
-	m.dmPelsHeight = h
-	r, _, _ := procChangeDisplaySettingsExW.Call(0, uintptr(unsafe.Pointer(&m)), 0, 0x00000004 /* CDS_FULLSCREEN */, 0)
-	return int32(r) == 0 // DISP_CHANGE_SUCCESSFUL
-}
-
-func (dm *winDisplayModes) Restore() {
-	dm.mu.Lock()
-	orig := dm.origMode
-	dm.origMode = nil
-	dm.mu.Unlock()
-	if orig != nil {
-		procChangeDisplaySettingsExW.Call(0, 0, 0, 0, 0)
-	}
-}
 
 // --- PrivilegeManager (UAC Elevation Detection & ShellExecuteW "runas") ---
 

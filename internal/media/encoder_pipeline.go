@@ -525,9 +525,10 @@ type SenderPipeline struct {
 	writer   VideoStreamWriter
 	hooks    SenderPipelineHooks
 
-	captureMu  sync.Mutex
-	applied    CaptureOutput
-	configured bool
+	captureMu     sync.Mutex
+	captureClosed bool
+	applied       CaptureOutput
+	configured    bool
 
 	mu          sync.Mutex
 	bc          *BitrateController
@@ -691,11 +692,15 @@ func (p *SenderPipeline) OnReceiverFeedback(fb protocol.VideoReceiverFeedback) {
 // ChangeDisplayMode discards old surface references before applying the new
 // mode, then reopens capture even if the platform rejected that mode.
 func (p *SenderPipeline) ChangeDisplayMode(apply func() error) (captureReady bool, err error) {
-	if p.output == nil {
+	capture, ok := p.capturer.(RestartableCapture)
+	if !ok {
 		return true, apply()
 	}
 	p.captureMu.Lock()
 	defer p.captureMu.Unlock()
+	if p.captureClosed {
+		return false, errors.New("capture is closed")
+	}
 
 	p.latest.ResetCapture()
 	p.writer.invalidateConfiguration()
@@ -704,7 +709,7 @@ func (p *SenderPipeline) ChangeDisplayMode(apply func() error) (captureReady boo
 		return false, err
 	}
 	applyErr := apply()
-	startErr := p.output.RestartCapture()
+	startErr := capture.RestartCapture()
 	p.mu.Lock()
 	p.recovery = StaticDesktopRecovery{}
 	p.refineRemaining = 0
@@ -725,6 +730,12 @@ func (p *SenderPipeline) Close() error {
 		cancel()
 		<-p.doneCh
 	}
+	p.captureMu.Lock()
+	defer p.captureMu.Unlock()
+	if p.captureClosed {
+		return nil
+	}
+	p.captureClosed = true
 	err1 := p.latest.Close()
 	if eos, err := p.writer.PackEndOfStream(); err == nil && len(eos) > 0 && p.hooks.SendVideo != nil {
 		_ = p.hooks.SendVideo(eos)

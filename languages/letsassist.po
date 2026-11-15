@@ -170,24 +170,8 @@ msgstr ""
 msgid "Open log window"
 msgstr ""
 
-#: letsassiststrings:strnetworkpageintro
-msgid "LetsAssist uses your NetBird account to connect both computers over a private network. Your credentials are protected on this computer and are never sent to the connection service."
-msgstr ""
-
 #: letsassiststrings:strsigninmethod
 msgid "Authentication method"
-msgstr ""
-
-#: letsassiststrings:strtokendescription
-msgid "Creates a single-use setup key for each session. Requires a personal access token with the Admin role. Keep this token private: it grants administrative access to your NetBird account."
-msgstr ""
-
-#: letsassiststrings:strsetupkeydescription
-msgid "Create a reusable, ephemeral setup key in the NetBird dashboard. Use a short expiration period and assign a group with limited access to restrict what connected devices can reach."
-msgstr ""
-
-#: letsassiststrings:strmanagementserver
-msgid "Management server (leave blank to use NetBird Cloud)"
 msgstr ""
 
 #: letsassiststrings:strgeneralpageintro
@@ -354,22 +338,6 @@ msgstr ""
 msgid "LetsAssist - Log"
 msgstr ""
 
-#: letsassiststrings:strcannotopennetbirddashboard
-msgid "Could not open the NetBird Dashboard. Open %s in your browser."
-msgstr ""
-
-#: letsassiststrings:stropennetbirdfortoken
-msgid "Open NetBird to create an Access Token"
-msgstr ""
-
-#: letsassiststrings:stropennetbirdsetupkeys
-msgid "Open NetBird to create a Setup Key"
-msgstr ""
-
-#: letsassiststrings:strnetbirdtokenpath
-msgid "In NetBird Cloud, select or create a service user, then open Access Tokens."
-msgstr ""
-
 #: letsassiststrings:strupdateavailable
 msgid "LetsAssist %s is available. Click here to open the latest release on GitHub."
 msgstr ""
@@ -396,10 +364,6 @@ msgstr ""
 
 #: letsassiststrings.strtailcatnetworkintro
 msgid "Tailcat is an open source library from Tailscale for connecting two or more machines across different networks. It gives you point-to-point WireGuard®-encrypted tunnels between two machines with DERP as the NAT-hole-punching communication side channel and the ultimate relay-of-last-resort if NAT traversal fails. You don't need a Tailscale account, root/admin access on the machine or IP address."
-msgstr ""
-
-#: letsassiststrings.strtailcatunavailable
-msgid "Tailcat is unavailable in this installation. Internet connections use NetBird."
 msgstr ""
 
 #: letsassiststrings.strtailcatproxynote

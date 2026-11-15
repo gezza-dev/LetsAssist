@@ -6,7 +6,8 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const sharp = require('sharp');
 const root = path.resolve(__dirname, '..');
-const source = path.join(root, 'src/gui/assets/app-icon/letsassist.svg');
+const projectAssets = path.join(root, 'assets/app-icon');
+const source = path.join(projectAssets, 'letsassist.svg');
 const out = path.resolve(process.argv.slice(2).find(arg => !arg.startsWith('--')) || path.join(root, 'artifacts/app-icon'));
 const windowsSizes = [16, 20, 24, 32, 40, 48, 64, 72, 80, 96, 128, 160, 192, 256];
 const macSlots = [16, 32, 128, 256, 512];
@@ -148,15 +149,14 @@ async function preview(pngs) {
   if (process.argv.includes('--update-project-assets')) {
     const icns = path.join(out, 'macOS/LetsAssist.icns');
     if (!fs.existsSync(icns)) throw new Error('Update project assets on macOS to generate both native formats.');
-    // Lazarus loads its application ICO beside the Windows project file.
     // Copy bytes, not the Finder-specific browsing metadata of exported PNGs.
-    fs.writeFileSync(path.join(root, 'src/gui/LetsAssist.ico'), fs.readFileSync(path.join(out, 'Windows/LetsAssist.ico')));
-    fs.writeFileSync(path.join(root, 'src/gui/assets/app-icon/LetsAssist.icns'), fs.readFileSync(icns));
-    fs.writeFileSync(path.join(root, 'src/gui/assets/app-icon/native-icons.json'), JSON.stringify({
+    fs.writeFileSync(path.join(projectAssets, 'LetsAssist.ico'), fs.readFileSync(path.join(out, 'Windows/LetsAssist.ico')));
+    fs.writeFileSync(path.join(projectAssets, 'LetsAssist.icns'), fs.readFileSync(icns));
+    fs.writeFileSync(path.join(projectAssets, 'native-icons.json'), JSON.stringify({
       source_sha256: manifest.source_sha256,
       files_sha256: {
-        'src/gui/LetsAssist.ico': manifest.files_sha256['Windows/LetsAssist.ico'],
-        'src/gui/assets/app-icon/LetsAssist.icns': manifest.files_sha256['macOS/LetsAssist.icns']
+        'assets/app-icon/LetsAssist.ico': manifest.files_sha256['Windows/LetsAssist.ico'],
+        'assets/app-icon/LetsAssist.icns': manifest.files_sha256['macOS/LetsAssist.icns']
       }
     }, null, 2) + '\n');
   }

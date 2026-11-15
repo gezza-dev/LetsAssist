@@ -45,13 +45,8 @@ pointer outline and transparency in Finder/Dock, Explorer/taskbar and small
 list views. If a small version needs optical adjustment, modify or extend the
 vector master and regenerate; do not edit the bitmap independently.
 
-Approved native resources are checked in: `LetsAssist.icns` in this folder,
-and `src/gui/LetsAssist.ico` beside the Windows Lazarus project. Lazarus's
-`General/Icon Value="False"` means that the project icon is not empty: the
-IDE reads the adjacent ICO and generates `MAINICON` in the application RES.
-LCL loads this resource during `Application.Initialize`; no parallel form
-icons or external image loads are required. The generated RES stays ignored.
-The Windows portable launcher embeds the same ICO in its own resources.
+Approved native resources live in this directory. Fyne embeds
+`LetsAssist.ico` and the Windows portable launcher uses the same ICO.
 
 After an approved SVG change, regenerate and update the project resources:
 
@@ -64,18 +59,17 @@ hashes. Ordinary export generation does not overwrite project resources.
 Review and commit the SVG, both native resources and the hash manifest
 together. Windows builds use the checked-in ICO without Node/Sharp/Swift.
 
-Both macOS build paths (Lazarus development and signed application bundle)
-call `scripts/install-macos-app-icon.py` before signing/auditing. It copies
-only the ICNS bytes into `Contents/Resources` and declares `CFBundleIconFile`.
+The macOS bundle build calls `scripts/install-macos-app-icon.py` before signing.
+The installer copies the ICNS into `Contents/Resources` and declares
+`CFBundleIconFile`.
 Finder-specific PNG file icons are not part of the bundle. The audit checks
 the icon against the approved resource; Universal packaging checks that all
 non-executable resources agree between ARM64 and Intel. Changing resources
 requires signing the complete bundle again, preserving its bundle identifier
 and existing signing identity. App icon changes do not require a version bump.
 
-Linux uses the same approved multi-resolution ICO for the LCL application and
-Qt window icon. `linux/*.png` contains lossless RGBA exports of every existing
-ICO entry (Pillow `ico.getimage(size)`), without resizing or redesign. The user
+Linux uses the same approved multi-resolution ICO through Fyne.
+`linux/*.png` contains lossless RGBA exports of every existing ICO entry (Pillow `ico.getimage(size)`), without resizing or redesign. The user
 menu installer registers these in hicolor and installs the approved SVG in the
 scalable slot. No image conversion tool is needed to build or run the app.
 `prepare-linux-runtime.sh` prepares both the window icon and a development

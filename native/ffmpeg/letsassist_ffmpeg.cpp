@@ -203,6 +203,27 @@ static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,ui
         c->rc_buffer_size=2000000;c->rc_initial_buffer_occupancy=1000000;
         c->strict_std_compliance=FF_COMPLIANCE_UNOFFICIAL;c->thread_count=1;
         c->color_range=AVCOL_RANGE_MPEG;c->colorspace=AVCOL_SPC_SMPTE170M;
+        // Media Foundation, AMF and NVENC accept a D3D11 NV12 frame.
+        if(native_device && !software && backend!=1) {
+            e->d3d_device=av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
+            if(!e->d3d_device)throw std::bad_alloc();
+            auto *dc=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)e->d3d_device->data)->hwctx;
+            dc->device=(ID3D11Device*)native_device;dc->device->AddRef();
+            check(av_hwdevice_ctx_init(e->d3d_device),"Capture D3D11 device");
+            c->hw_device_ctx=av_buffer_ref(e->d3d_device);
+            e->d3d_frames=av_hwframe_ctx_alloc(e->d3d_device);
+            if(!c->hw_device_ctx || !e->d3d_frames)throw std::bad_alloc();
+            auto *fc=(AVHWFramesContext*)e->d3d_frames->data;
+            fc->format=AV_PIX_FMT_D3D11;fc->sw_format=AV_PIX_FMT_NV12;
+            fc->width=backend==MediaFoundationBackend?w:(w+31)&~31;
+            fc->height=backend==MediaFoundationBackend?h:(h+31)&~31;
+            ((AVD3D11VAFramesContext*)fc->hwctx)->BindFlags=D3D11_BIND_RENDER_TARGET;
+            check(av_hwframe_ctx_init(e->d3d_frames),"D3D11 NV12 pool");
+            c->hw_frames_ctx=av_buffer_ref(e->d3d_frames);
+            e->d3d_frame=av_frame_alloc();
+            if(!c->hw_frames_ctx || !e->d3d_frame)throw std::bad_alloc();
+            c->pix_fmt=AV_PIX_FMT_D3D11;
+        }
         if(software) {
             c->rc_max_rate=rate;c->thread_count=4;c->flags|=AV_CODEC_FLAG_LOW_DELAY;
             option(c,"preset","veryfast");option(c,"tune","zerolatency");
@@ -215,25 +236,6 @@ static int open_encoder(void *native_device,uint32_t w,uint32_t h,uint32_t fn,ui
             option(c,"rate_control","cbr");
         } else if(backend!=1) {
             c->rc_max_rate=rate;c->flags|=AV_CODEC_FLAG_LOW_DELAY;
-            if(native_device){
-                e->d3d_device=av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
-                if(!e->d3d_device)throw std::bad_alloc();
-                auto *dc=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)e->d3d_device->data)->hwctx;
-                dc->device=(ID3D11Device*)native_device;dc->device->AddRef();
-                check(av_hwdevice_ctx_init(e->d3d_device),"Capture D3D11 device");
-                c->hw_device_ctx=av_buffer_ref(e->d3d_device);
-                e->d3d_frames=av_hwframe_ctx_alloc(e->d3d_device);
-                if(!c->hw_device_ctx || !e->d3d_frames)throw std::bad_alloc();
-                auto *fc=(AVHWFramesContext*)e->d3d_frames->data;
-                fc->format=AV_PIX_FMT_D3D11;fc->sw_format=AV_PIX_FMT_NV12;
-                fc->width=(w+31)&~31;fc->height=(h+31)&~31;fc->initial_pool_size=0;
-                ((AVD3D11VAFramesContext*)fc->hwctx)->BindFlags=D3D11_BIND_RENDER_TARGET;
-                check(av_hwframe_ctx_init(e->d3d_frames),"D3D11 NV12 pool");
-                c->hw_frames_ctx=av_buffer_ref(e->d3d_frames);
-                e->d3d_frame=av_frame_alloc();
-                if(!c->hw_frames_ctx || !e->d3d_frame)throw std::bad_alloc();
-                c->pix_fmt=AV_PIX_FMT_D3D11;
-            }
             option(c,"profile",hevc?"main":"high");
             option(c,"rc","cbr");
             if(backend==2){
@@ -349,12 +351,15 @@ int la_ffmpeg_open_hardware(uint32_t backend,uint32_t codec,void *device,uint32_
         else if(_stricmp(setting,"ffmpeg-nvenc")==0)backend=3;
         else if(_stricmp(setting,"ffmpeg-mf")==0)backend=MediaFoundationBackend;
     }
-    unsigned vendor=capture_backend(device);
     if(device){
-        if(!vendor || (backend && backend!=vendor)){
+        unsigned vendor=capture_backend(device);
+        if(backend && backend!=MediaFoundationBackend && backend!=vendor){
             snprintf(error,capacity,"Capture GPU does not match the requested encoder; memory input required");return -1;
         }
-        backend=vendor;
+        if(backend)return open_encoder(device,w,h,fn,fd,rate,handle,error,capacity,codec==1,false,backend);
+        if(vendor && la_ffmpeg_backend_available(vendor,codec) &&
+            open_encoder(device,w,h,fn,fd,rate,handle,error,capacity,codec==1,false,vendor)==0)return 0;
+        return open_encoder(device,w,h,fn,fd,rate,handle,error,capacity,codec==1,false,MediaFoundationBackend);
     }
     if(backend)return open_encoder(device,w,h,fn,fd,rate,handle,error,capacity,codec==1,false,backend);
     // Memory-input fallback can use another installed GPU. Probe actual opens,

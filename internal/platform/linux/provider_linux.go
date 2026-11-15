@@ -885,7 +885,7 @@ func (dm *linuxDisplayModes) CatalogWire() (string, error) {
 	return dm.catalogWireLocked(s, dm.seq)
 }
 
-func (dm *linuxDisplayModes) catalogWireLocked(s *x11OrWaylandSession, seq uint32) (string, error) {
+func (dm *linuxDisplayModes) catalogWireLocked(s *linuxDesktopSession, seq uint32) (string, error) {
 	if seq == 0 {
 		dm.seq++
 		seq = dm.seq

@@ -48,7 +48,7 @@ Non aggiungere -k/--insecure: disabiliterebbe anche la verifica della
 destinazione e non e' necessario per questa prova.
 
 4. LETSASSIST - CHECKBOX
-Usare il nuovo portable proxy-types-preview, che corregge anche il log.
+Usare LetsAssist-Go.
 Assistente > Settings > Proxy > Manual proxy:
   Proxy type: Https
   Server address: 192.168.178.3
@@ -58,10 +58,10 @@ Assistente > Settings > Proxy > Manual proxy:
 MacBook su hotspot: Direct connection.
 
 A. Verify proxy TLS certificate SELEZIONATA:
-   Save, chiudere e riavviare LetsAssist.
+   Salvare prima di avviare una nuova sessione.
    Atteso: rendezvous/collegamento rifiutato a causa del certificato.
 B. Stessa checkbox NON SELEZIONATA:
-   Save, chiudere e riavviare LetsAssist.
+   Salvare prima di avviare una nuova sessione.
    Atteso: rendezvous raggiungibile e collegamento riuscito.
    Fare trascinamento, pausa e almeno due disconnessioni/riconnessioni.
 C. Riselezionare la checkbox, Save e riavviare:

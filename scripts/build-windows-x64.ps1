@@ -47,7 +47,7 @@ $env:GOARCH = 'amd64'
 $env:CGO_ENABLED = '1'
 Push-Location $root
 try {
-    go build -trimpath -ldflags '-H=windowsgui -s -w' -o (Join-Path $runtime 'LetsAssist.exe') ./cmd/letsassist
+    go build -trimpath -ldflags '-H=windowsgui -s -w -extldflags=-static' -o (Join-Path $runtime 'LetsAssist.exe') ./cmd/letsassist
 } finally {
     Pop-Location
 }

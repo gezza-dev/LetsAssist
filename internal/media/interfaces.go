@@ -232,11 +232,16 @@ type CaptureOutput struct {
 	EmbeddedCursor bool
 }
 
+// RestartableCapture can reopen the same display after its mode changes.
+type RestartableCapture interface {
+	ScreenCapturer
+	RestartCapture() error
+}
+
 // OutputControlledCapture can resize the native stream without CPU readback.
 type OutputControlledCapture interface {
-	ScreenCapturer
+	RestartableCapture
 	SetCaptureOutput(CaptureOutput) (bool, error)
-	RestartCapture() error
 	FrameReady() <-chan struct{}
 }
 

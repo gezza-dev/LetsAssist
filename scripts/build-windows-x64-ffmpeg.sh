@@ -64,7 +64,7 @@ patch="$root/tools/hevc/patches/bitrate-limit-v6.patch"
 codec="$(jq -er .ffmpeg.abi.avcodec "$lock")"
 util="$(jq -er .ffmpeg.abi.avutil "$lock")"
 cp "$ffmpeg/libavcodec/avcodec-$codec.dll" "$ffmpeg/libavutil/avutil-$util.dll" "$out/ffmpeg/"
-"$target-clang++" -std=c++17 -O2 -shared -static -I"$ffmpeg" \
+"$target-clang++" -std=c++17 -O2 -shared -static -idirafter "$ffmpeg" \
     "$root/native/ffmpeg/letsassist_ffmpeg.cpp" \
     "$root/native/ffmpeg/letsassist_ffmpeg_decoder.cpp" \
     "$ffmpeg/libavcodec/libavcodec.dll.a" "$ffmpeg/libavutil/libavutil.dll.a" \

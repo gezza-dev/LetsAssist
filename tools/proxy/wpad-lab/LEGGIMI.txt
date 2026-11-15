@@ -57,8 +57,8 @@ Se una policy aziendale impedisce la regola locale, la verifica fallisce:
 non vengono modificate policy preesistenti per aggirare il problema.
 
 SESSIONE LETSASSIST
-Usare0.4.10-proxy-wpad-preview su entrambi i peer.
-Assistente: Settings > Proxy > Use system proxy, Save, chiudere/riaprire.
+Usare LetsAssist-Go su entrambi i peer.
+Assistente: Settings > Proxy > Use system proxy, quindi Save.
 Assistito mobile: Direct connection.
 Provare collegamento, trascinamento e2-3riconnessioni.
 Poi disconnettere, arrestare Squid e ritentare: deve fallire senza

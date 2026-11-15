@@ -186,6 +186,14 @@ LA_EXPORT int la_ffmpeg_picture_gpu(void *p,void **device,void **context,void **
     auto dc=(AVD3D11VADeviceContext*)fc->device_ctx->hwctx;
     *device=dc->device;*context=dc->device_context;*texture=f->data[0];*slice=uintptr_t(f->data[1]);return 0;
 }
+LA_EXPORT int la_ffmpeg_picture_gpu_colors(void *p) {
+    auto f=p?static_cast<Picture*>(p)->frame:nullptr;
+    if(!f || f->format!=AV_PIX_FMT_D3D11)return -1;
+    bool hd=f->colorspace==AVCOL_SPC_BT709;
+    if(f->colorspace!=AVCOL_SPC_UNSPECIFIED && f->colorspace!=AVCOL_SPC_BT470BG &&
+       f->colorspace!=AVCOL_SPC_SMPTE170M && !hd)return -1;
+    return (hd?1:0) | (f->color_range==AVCOL_RANGE_JPEG?2:0);
+}
 LA_EXPORT int la_ffmpeg_picture_bgra(void *p,uint8_t *dst,uint64_t bytes,uint32_t stride,char *err,uint32_t cap){
     return guarded(err,cap,[&]{
         auto pic=static_cast<Picture*>(p);if(!pic || !dst)throw std::runtime_error("Missing decoded picture");

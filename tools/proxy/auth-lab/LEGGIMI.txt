@@ -48,6 +48,6 @@ la verifica TLS. La password salvata da LetsAssist e protetta con DPAPI per
 l'account Windows corrente, non in chiaro e non nelle righe dei log.
 
 BUILD TOOL
-Da native/netbird: go build -trimpath -o Create-Lab-Credentials.exe
-  ../../tools/proxy/auth-lab/credentials.go
+Dalla radice del repository:
+  go build -trimpath -o Create-Lab-Credentials.exe ./tools/proxy/auth-lab
 Usa la dipendenza golang.org/x/crypto bloccata nel go.mod del progetto.

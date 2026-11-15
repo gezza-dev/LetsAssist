@@ -938,7 +938,7 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					response, err = a.plat.DisplayModes().ApplyWire(msg)
 					return err
 				}
-				if rm.Kind == protocol.ResMsgSet && runtime.GOOS == "darwin" {
+				if rm.Kind == protocol.ResMsgSet && (runtime.GOOS == "darwin" || runtime.GOOS == "windows") {
 					pipeMu.Lock()
 					activePipe := pipe
 					pipeMu.Unlock()

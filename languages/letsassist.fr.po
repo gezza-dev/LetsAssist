@@ -201,10 +201,6 @@ msgstr ""
 msgid "Changes take effect the next time you start LetsAssist."
 msgstr "Les modifications prendront effet au prochain démarrage de LetsAssist."
 
-#: ui.text43
-msgid "Checking token with the selected NetBird server..."
-msgstr "Vérification du jeton auprès du serveur NetBird sélectionné…"
-
 #: ui.text44
 msgid "Choose the service and enter the credential directly here."
 msgstr "Sélectionnez le service et saisissez votre identifiant d’accès ici."
@@ -310,10 +306,6 @@ msgid "Could not open System Settings. Open Privacy & Security manually."
 msgstr ""
 "Impossible d’ouvrir Réglages Système. Ouvrez manuellement « Confidentialité et sécurité »."
 
-#: letsassiststrings.strcannotopennetbirddashboard
-msgid "Could not open the NetBird Dashboard. Open %s in your browser."
-msgstr "Impossible d’ouvrir le tableau de bord NetBird. Ouvrez %s dans votre navigateur."
-
 #: letsassiststrings.strcannotopenupdatepage
 msgid "Could not open the latest release. Open %s in your browser."
 msgstr "Impossible d’ouvrir la dernière version. Ouvrez %s dans votre navigateur."
@@ -341,24 +333,6 @@ msgstr "Impossible d’enregistrer ce réglage : "
 #: ui.text77
 msgid "Create a new folder"
 msgstr "Créer un dossier"
-
-#: letsassiststrings.strsetupkeydescription
-msgid ""
-"Create a reusable, ephemeral setup key in the NetBird dashboard. Use a short expiration period "
-"and assign a group with limited access to restrict what connected devices can reach."
-msgstr ""
-"Créez une clé de configuration réutilisable et éphémère dans le tableau de bord NetBird. "
-"Définissez une durée de validité courte et attribuez un groupe aux droits d’accès limités pour "
-"restreindre les ressources accessibles aux appareils connectés."
-
-#: letsassiststrings.strtokendescription
-msgid ""
-"Creates a single-use setup key for each session. Requires a personal access token with the Admin"
-" role. Keep this token private: it grants administrative access to your NetBird account."
-msgstr ""
-"Crée une clé de configuration à usage unique pour chaque session. Requiert un jeton d’accès "
-"personnel doté du rôle Admin. Gardez ce jeton confidentiel, car il donne un accès administrateur"
-" à votre compte NetBird."
 
 #: ui.text80
 msgid "Credential type"
@@ -755,12 +729,6 @@ msgstr "ID"
 msgid "Idle"
 msgstr "Inactif"
 
-#: letsassiststrings.strnetbirdtokenpath
-msgid "In NetBird Cloud, select or create a service user, then open Access Tokens."
-msgstr ""
-"Dans NetBird Cloud, sélectionnez ou créez un utilisateur de service, puis ouvrez « Access Tokens"
-" »."
-
 #: ui.text161
 msgid "Incomplete file."
 msgstr "Fichier incomplet."
@@ -860,15 +828,6 @@ msgstr ""
 msgid "LetsAssist session active"
 msgstr "Session LetsAssist en cours"
 
-#: letsassiststrings.strnetworkpageintro
-msgid ""
-"LetsAssist uses your NetBird account to connect both computers over a private network. Your "
-"credentials are protected on this computer and are never sent to the connection service."
-msgstr ""
-"LetsAssist utilise votre compte NetBird pour relier les deux ordinateurs via un réseau privé. "
-"Vos identifiants sont protégés sur cet ordinateur et ne sont jamais envoyés au service de mise "
-"en relation."
-
 #: ui.text184
 msgid "Light"
 msgstr "Clair"
@@ -914,10 +873,6 @@ msgstr "Recherche de l’ordinateur %s sur le réseau local…"
 msgid "Main page"
 msgstr "Accueil"
 
-#: letsassiststrings.strmanagementserver
-msgid "Management server (leave blank to use NetBird Cloud)"
-msgstr "Serveur de gestion (laissez vide pour utiliser NetBird Cloud)"
-
 #: ui.text195
 msgid "Manual proxy"
 msgstr "Proxy manuel"
@@ -930,10 +885,6 @@ msgstr "Somme de contrôle manquante."
 msgid "Monitor %d - %dx%d%s"
 msgstr "Moniteur %d - %dx%d%s"
 
-#: ui.text198
-msgid "MsQuic transport is not available"
-msgstr "Le transport MsQuic est indisponible"
-
 #: ui.text199
 msgid "NO"
 msgstr "NON"
@@ -945,32 +896,6 @@ msgstr "Nom"
 #: ui.text201
 msgid "Negotiating"
 msgstr "Négociation en cours"
-
-#: ui.text202
-msgid ""
-"NetBird connects computers over the Internet using a personal access token. Save changes before "
-"leaving this page."
-msgstr ""
-"NetBird relie les ordinateurs via Internet à l’aide d’un jeton d’accès personnel. Enregistrez "
-"les modifications avant de quitter cette page."
-
-#: ui.text203
-msgid "NetBird self-hosted server (leave blank to use NetBird Cloud)"
-msgstr "Serveur NetBird auto-hébergé (laissez vide pour utiliser NetBird Cloud)"
-
-#: ui.text204
-msgid "NetBird server"
-msgstr "Serveur NetBird"
-
-#: ui.text205
-msgid "NetBird settings"
-msgstr "Paramètres NetBird"
-
-#: ui.text206
-msgid "NetBird settings are locked during an Internet connection. Disconnect to edit."
-msgstr ""
-"Les paramètres NetBird sont verrouillés pendant une connexion via Internet. Déconnectez-vous "
-"pour les modifier."
 
 #: letsassiststrings.strmenunetwork
 msgid "Network"
@@ -1011,18 +936,6 @@ msgstr "Seuls les chemins d’accès locaux sont pris en charge."
 #: ui.text216
 msgid "Only regular local files and folders can be deleted."
 msgstr "Seuls les fichiers et dossiers locaux ordinaires peuvent être supprimés."
-
-#: ui.text217
-msgid "Open NetBird Dashboard"
-msgstr "Ouvrir le tableau de bord NetBird"
-
-#: letsassiststrings.stropennetbirdfortoken
-msgid "Open NetBird to create a Personal Access Token"
-msgstr "Ouvrir NetBird pour créer un Personal Access Token"
-
-#: letsassiststrings.stropennetbirdsetupkeys
-msgid "Open NetBird to create a Setup Key"
-msgstr "Ouvrir NetBird pour créer une Setup Key"
 
 #: letsassiststrings.stropensystemsettings
 msgid "Open System Settings"
@@ -1083,10 +996,6 @@ msgstr "Autorisations"
 #: letsassiststrings.strpermissionsrequired
 msgid "Permissions required"
 msgstr "Autorisations requises"
-
-#: ui.text234
-msgid "Personal NetBird server"
-msgstr "Serveur NetBird personnel"
 
 #: ui.text235
 msgid "Personal access token"
@@ -1275,10 +1184,6 @@ msgstr "Enregistrer"
 #: letsassiststrings.strsaveport
 msgid "Save port"
 msgstr "Enregistrer le port"
-
-#: ui.text281
-msgid "Saved NetBird configuration removed."
-msgstr "La configuration NetBird enregistrée a été supprimée."
 
 #: letsassiststrings.strscreenrecordingpermission
 msgid "Screen & System Audio Recording"
@@ -1649,10 +1554,6 @@ msgstr "OUI"
 msgid "default"
 msgstr "par défaut"
 
-#: ui.text368
-msgid "https://netbird.example.com"
-msgstr "https://netbird.example.com"
-
 #: ui.text369
 msgid "proxy.example.com or 192.168.178.3"
 msgstr "proxy.example.com ou 192.168.178.3"
@@ -1668,10 +1569,6 @@ msgstr "Transport Internet"
 #: letsassiststrings.strtailcatnetworkintro
 msgid "Tailcat is an open source library from Tailscale for connecting two or more machines across different networks. It gives you point-to-point WireGuard®-encrypted tunnels between two machines with DERP as the NAT-hole-punching communication side channel and the ultimate relay-of-last-resort if NAT traversal fails. You don't need a Tailscale account, root/admin access on the machine or IP address."
 msgstr "Tailcat est une bibliothèque open source de Tailscale qui permet de relier deux machines ou plus sur des réseaux différents. Elle établit des tunnels point à point entre deux machines, chiffrés avec WireGuard®. DERP sert de canal auxiliaire pour la perforation NAT et de relais de dernier recours si la traversée du NAT échoue. Vous n’avez besoin ni d’un compte Tailscale, ni de droits root ou administrateur sur la machine, ni de connaître son adresse IP."
-
-#: letsassiststrings.strtailcatunavailable
-msgid "Tailcat is unavailable in this installation. Internet connections use NetBird."
-msgstr "Tailcat est indisponible dans cette installation. Les connexions Internet utilisent NetBird."
 
 #: letsassiststrings.strtailcatproxynote
 msgid "Tailcat uses a DERP relay through the configured proxy. A refused proxy connection ends the attempt."

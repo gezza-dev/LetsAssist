@@ -34,6 +34,22 @@ LA_WIN_EXPORT int la_win_capture_frame(void *handle, uint8_t *bgraOut, uint64_t 
                                        uint32_t *outW, uint32_t *outH, uint32_t *outStride,
                                        uint64_t *outPtsMs, void **outD3DDevice);
 
+/* Optional D3D11 path. -10 asks the caller to use the compatibility capture API. */
+LA_WIN_EXPORT int la_win_capture_surface(void *capture, void **surface, uint32_t *width,
+                                         uint32_t *height, uint64_t *timestamp);
+LA_WIN_EXPORT void la_win_capture_surface_free(void *surface);
+LA_WIN_EXPORT int la_win_capture_surface_bgra(void *surface, uint8_t *out, uint32_t stride);
+LA_WIN_EXPORT int la_win_capture_surface_nv12(void *surface, uint32_t width, uint32_t height,
+                                              void **device, void **texture);
+
+LA_WIN_EXPORT void *la_win_video_open(void *parent);
+LA_WIN_EXPORT void la_win_video_close(void *presenter);
+LA_WIN_EXPORT int la_win_video_layout(void *presenter, const int32_t viewport[4],
+                                      const int32_t cutouts[12], int visible);
+LA_WIN_EXPORT int la_win_video_present(void *presenter, void *device, void *texture,
+                                       uint32_t slice, uint32_t width, uint32_t height,
+                                       uint32_t colors);
+
 /* values[0]=visible, [1]=normX, [2]=normY, [3]=w, [4]=h, [5]=hx, [6]=hy, [7]=iw, [8]=ih, [9]=ihx, [10]=ihy */
 LA_WIN_EXPORT int la_win_capture_cursor(void *handle, uint32_t values[11],
                                         uint8_t *bgraPixels, uint32_t capacity);

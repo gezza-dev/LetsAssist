@@ -1,4 +1,4 @@
-# Lazarus and Free Pascal build products
+# Build products (including leftovers from older local checkouts)
 *.a
 *.compiled
 *.dbg
@@ -52,15 +52,6 @@ netbird-state.json
 .vscode/
 .DS_Store
 Thumbs.db
-
-# Go module build products for the NetBird bridge. go.mod and go.sum are
-# tracked; the compiled library and its generated header are not.
-LetsAssistNetBird.dll
-LetsAssistNetBird.h
-
-# Cloudflare Worker build products
-cloud/rendezvous/node_modules/
-cloud/rendezvous/.wrangler/
 
 # Private local handoff and test history
 *HANDOFF*
