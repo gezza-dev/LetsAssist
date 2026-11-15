@@ -39,10 +39,10 @@ type AsyncVideoDecoder struct {
 	presenter        VideoPresenter
 	onKeyFrameNeeded func()
 
-	streamMu         sync.Mutex
-	parser           protocol.VideoStreamParser
-	haveSeq          bool
-	expectedSeq      uint64
+	streamMu    sync.Mutex
+	parser      protocol.VideoStreamParser
+	haveSeq     bool
+	expectedSeq uint64
 
 	mu               sync.Mutex
 	cond             *sync.Cond
@@ -53,15 +53,18 @@ type AsyncVideoDecoder struct {
 
 	lostPackets      atomic.Uint64
 	overflowDrops    atomic.Uint64
+	recoveryDrops    atomic.Uint64
 	decodedFrames    atomic.Uint64
+	receivedBytes    atomic.Uint64
+	decoderMonitor   atomic.Pointer[string]
 	queueHighWaterMs atomic.Uint32
 
-	fpsMu            sync.Mutex
-	windowStart      time.Time
-	windowDecoded    uint32
-	lastFPSTenths    uint16
+	feedbackMu                                 sync.Mutex
+	lastFeedbackAt                             time.Time
+	lastFeedbackDecoded, lastFeedbackPresented uint64
+	lastFeedbackStale, lastFeedbackLost        uint64
 
-	doneCh           chan struct{}
+	doneCh chan struct{}
 }
 
 func NewAsyncVideoDecoder(
@@ -73,7 +76,7 @@ func NewAsyncVideoDecoder(
 		decoder:          decoder,
 		presenter:        presenter,
 		onKeyFrameNeeded: onKeyFrameNeeded,
-		windowStart:      time.Now(),
+		lastFeedbackAt:   time.Now(),
 		doneCh:           make(chan struct{}),
 	}
 	d.cond = sync.NewCond(&d.mu)
@@ -89,6 +92,7 @@ func (d *AsyncVideoDecoder) FeedStreamBytes(data []byte) error {
 	d.streamMu.Lock()
 	defer d.streamMu.Unlock()
 
+	d.receivedBytes.Add(uint64(len(data)))
 	d.parser.Append(data)
 	for {
 		msg, ok, err := d.parser.TryRead()
@@ -172,6 +176,7 @@ func (d *AsyncVideoDecoder) pushCommand(cmd decodeCommand) {
 	if !cmd.isConfig {
 		if d.awaitingKeyFrame {
 			if !cmd.msg.KeyFrame {
+				d.recoveryDrops.Add(1)
 				d.mu.Unlock()
 				return
 			}
@@ -257,28 +262,6 @@ func (d *AsyncVideoDecoder) recordQueueAge(age time.Duration) {
 	}
 }
 
-func (d *AsyncVideoDecoder) recordDecodedFrame(now time.Time) {
-	d.decodedFrames.Add(1)
-	d.fpsMu.Lock()
-	d.windowDecoded++
-	elapsed := now.Sub(d.windowStart)
-	if elapsed >= 500*time.Millisecond {
-		fpsTenths := float64(d.windowDecoded) * 10.0 / elapsed.Seconds()
-		if fpsTenths > 65535 {
-			fpsTenths = 65535
-		}
-		d.lastFPSTenths = uint16(fpsTenths + 0.5)
-		d.windowDecoded = 0
-		d.windowStart = now
-	}
-	d.fpsMu.Unlock()
-}
-
-// ConsumeLostPacketCount atomically reads and resets the detected LAV1 sequence gap count.
-func (d *AsyncVideoDecoder) ConsumeLostPacketCount() uint64 {
-	return d.lostPackets.Swap(0)
-}
-
 // ConsumeQueueAgeHighWaterMs atomically reads and resets the maximum decode queue wait in ms.
 func (d *AsyncVideoDecoder) ConsumeQueueAgeHighWaterMs() uint16 {
 	v := d.queueHighWaterMs.Swap(0)
@@ -291,6 +274,17 @@ func (d *AsyncVideoDecoder) ConsumeQueueAgeHighWaterMs() uint16 {
 func (d *AsyncVideoDecoder) OverflowDrops() uint64 { return d.overflowDrops.Load() }
 func (d *AsyncVideoDecoder) DecodedFrames() uint64 { return d.decodedFrames.Load() }
 
+// MonitorStats reports the counters and decoder backend used by the session monitor.
+func (d *AsyncVideoDecoder) MonitorStats() (videoBytes, presentedFrames uint64, backend string) {
+	if d.presenter != nil {
+		presentedFrames = d.presenter.Stats().PresentedFrames
+	}
+	if label := d.decoderMonitor.Load(); label != nil {
+		backend = *label
+	}
+	return d.receivedBytes.Load(), presentedFrames, backend
+}
+
 func (d *AsyncVideoDecoder) AwaitingKeyFrame() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -302,33 +296,45 @@ func (d *AsyncVideoDecoder) SnapshotFeedback(cpuPercentTenths uint16) protocol.V
 	if cpuPercentTenths > 1000 {
 		cpuPercentTenths = 1000
 	}
-	qMs := d.ConsumeQueueAgeHighWaterMs()
-	d.fpsMu.Lock()
-	if time.Since(d.windowStart) > 1500*time.Millisecond && d.windowDecoded == 0 {
-		d.lastFPSTenths = 0
-	}
-	decFPS := d.lastFPSTenths
-	d.fpsMu.Unlock()
+	d.feedbackMu.Lock()
+	defer d.feedbackMu.Unlock()
 
-	var pStats PresenterStats
+	now := time.Now()
+	elapsed := now.Sub(d.lastFeedbackAt).Seconds()
+	var stats PresenterStats
 	if d.presenter != nil {
-		pStats = d.presenter.Stats()
+		stats = d.presenter.Stats()
 	}
-	dispQueue := qMs
-	if pStats.DisplayQueueMs > dispQueue {
-		dispQueue = pStats.DisplayQueueMs
+	decoded := d.DecodedFrames()
+	lost := d.lostPackets.Load() + d.OverflowDrops() + d.recoveryDrops.Load()
+	delta := func(current, previous uint64) uint64 {
+		if current < previous {
+			return 0
+		}
+		return current - previous
 	}
-	stale := pStats.StaleFramesReplaced
-	if stale > 65535 {
-		stale = 65535
+	rate := func(current, previous uint64) uint16 {
+		if elapsed <= 0 {
+			return 0
+		}
+		return uint16(min(65535, float64(delta(current, previous))*10/elapsed+0.5))
 	}
-	return protocol.VideoReceiverFeedback{
-		DisplayQueueMs:      dispQueue,
-		DecodedFPSTenths:    decFPS,
-		DisplayedFPSTenths:  pStats.DisplayedFPSTenths,
-		StaleFramesReplaced: uint16(stale),
+	queueMs := uint64(d.ConsumeQueueAgeHighWaterMs()) + uint64(stats.DisplayQueueMs)
+	stale := min(65535, delta(stats.StaleFramesReplaced, d.lastFeedbackStale))
+	stale += min(65535, delta(lost, d.lastFeedbackLost))
+	feedback := protocol.VideoReceiverFeedback{
+		DisplayQueueMs:      uint16(min(65535, queueMs)),
+		DecodedFPSTenths:    rate(decoded, d.lastFeedbackDecoded),
+		DisplayedFPSTenths:  rate(stats.PresentedFrames, d.lastFeedbackPresented),
+		StaleFramesReplaced: uint16(min(65535, stale)),
 		CpuPercentTenths:    cpuPercentTenths,
 	}
+	d.lastFeedbackAt = now
+	d.lastFeedbackDecoded = decoded
+	d.lastFeedbackPresented = stats.PresentedFrames
+	d.lastFeedbackStale = stats.StaleFramesReplaced
+	d.lastFeedbackLost = lost
+	return feedback
 }
 
 func (d *AsyncVideoDecoder) Close() error {
@@ -376,7 +382,19 @@ func (d *AsyncVideoDecoder) worker() {
 
 		if cmd.isConfig {
 			if err := d.decoder.Configure(cmd.cfg); err != nil {
+				d.decoderMonitor.Store(nil)
 				d.triggerRecovery()
+			} else {
+				label := "H.264"
+				if cmd.cfg.Codec == protocol.VideoCodecHEVC {
+					label = "H.265"
+				}
+				if d.decoder.IsHardware() {
+					label += " hw"
+				} else {
+					label += " sw"
+				}
+				d.decoderMonitor.Store(&label)
 			}
 			continue
 		}
@@ -384,11 +402,12 @@ func (d *AsyncVideoDecoder) worker() {
 		frame, err := d.decoder.Decode(cmd.msg)
 		cmd.msg.Clear()
 		if err != nil {
+			d.recoveryDrops.Add(1)
 			d.triggerRecovery()
 			continue
 		}
 		if frame != nil {
-			d.recordDecodedFrame(time.Now())
+			d.decodedFrames.Add(1)
 			if d.presenter != nil {
 				d.presenter.Present(frame)
 			} else {

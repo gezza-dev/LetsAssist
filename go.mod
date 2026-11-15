@@ -6,6 +6,7 @@ require (
 	fyne.io/fyne/v2 v2.8.2
 	github.com/LetsAssistProject/letsassist/pkg/proxy v0.0.0
 	github.com/coder/websocket v1.8.14
+	github.com/go-gl/glfw/v3.4/glfw v0.1.0-pre.2
 	github.com/quic-go/quic-go v0.59.1
 	github.com/tailscale/tailcat v0.7.0
 	golang.org/x/crypto v0.57.0
@@ -35,7 +36,6 @@ require (
 	github.com/fyne-io/oksvg v0.2.1-0.20260918172519-a9af55fa95d9 // indirect
 	github.com/gaissmai/bart v0.26.1 // indirect
 	github.com/go-gl/gl v0.0.0-20260331235117-4566fea9a276 // indirect
-	github.com/go-gl/glfw/v3.4/glfw v0.1.0-pre.2 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260623181947-01eb4420fa68 // indirect
 	github.com/go-text/render v0.2.1 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect

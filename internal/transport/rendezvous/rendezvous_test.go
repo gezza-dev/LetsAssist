@@ -6,12 +6,15 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/LetsAssistProject/letsassist/internal/crypto"
+	"github.com/LetsAssistProject/letsassist/pkg/httpws"
 )
 
 func TestPublicPacketCanonicalTamperAndExpiry(t *testing.T) {
@@ -69,6 +72,77 @@ func TestPublicPacketCanonicalTamperAndExpiry(t *testing.T) {
 	extra := strings.TrimSuffix(raw, "}") + `,"extra":1}`
 	if _, ok := DecodePublicPacket(extra, topic, now); ok {
 		t.Fatal("expected packet with extra JSON field to be rejected")
+	}
+}
+
+func TestPublicPacketPascalSignature(t *testing.T) {
+	// Produced by LetsAssist-Tailcat 547d480 with the Ed25519 seed 00..1f.
+	const topic = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const now = 1700000000
+	const signature = "gAZAI01nffI7muZg2EeAJesOuZfMY5KUP+f9wKhaQ+Gp60nVjX3DTVz5/mQsVHdmUGvfAlsoCvD3ysgnHF4FDA=="
+	const payload = "select <>&/ , \"\\\b\t\n\v\f\r\x1fé😀\u2028\u2029"
+	const raw = `{ "v" : 1, "topic" : "` + topic + `", "attempt" : "AAECAwQFBgcICQoLDA0ODw==", "sender" : "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=", "to" : "", "mid" : "EBESExQVFhcYGRobHB0eHw==", "kind" : "data", "expires" : 1700000090, "seq" : 17, "payload" : "select <>&/ , \"\\\b\t\n\u000B\f\r\u001Fé😀\u2028\u2029", "sig" : "` + signature + `" }`
+
+	got, ok := DecodePublicPacket(raw, topic, now)
+	if !ok || got.Payload != payload {
+		t.Fatalf("Pascal packet rejected or payload changed: ok=%v, payload=%q", ok, got.Payload)
+	}
+	var seed [ed25519.SeedSize]byte
+	for i := range seed {
+		seed[i] = byte(i)
+	}
+	encoded, err := EncodePublicPacket(got, ed25519.NewKeyFromSeed(seed[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire wirePublicPacket
+	if err := json.Unmarshal([]byte(encoded), &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.Sig != signature {
+		t.Fatalf("Go signature %q differs from Pascal signature %q", wire.Sig, signature)
+	}
+}
+
+func TestPublicBindingPascalBytes(t *testing.T) {
+	const topic = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const attempt = "AAECAwQFBgcICQoLDA0ODw=="
+	for _, backend := range []string{"Nostr|https://relay.example/path?x=1&y=2", "ntfy"} {
+		want := `["LetsAssist/public-rendezvous/admission/v1", "` + backend + `", "` + topic + `", "` + attempt + `", "receiver", "assistant"]`
+		if got := PublicBinding(backend, topic, attempt, "receiver", "assistant"); got != want {
+			t.Errorf("PublicBinding(%q) = %q; want Pascal bytes %q", backend, got, want)
+		}
+	}
+}
+
+func TestPublicTopicMatchesPascal(t *testing.T) {
+	const want = "091bfaa88c73a1ee6fac3aeaa3fc168ee63613c5520cb40675cef310e7580739"
+	for _, id := range []string{"123 456 789 012", "987654321012"} {
+		got, err := PublicTopic(id)
+		if err != nil || got != want {
+			t.Fatalf("PublicTopic(%q) = %q, %v; want %q", id, got, err, want)
+		}
+	}
+	if _, err := PublicTopic("123"); err == nil {
+		t.Fatal("invalid device ID accepted")
+	}
+}
+
+func TestNtfyPostRateLimitMetadata(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "17")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	client := NewHTTPWSChannelClient(nil)
+	code, err := client.PostText(t.Context(), server.URL, nil, "fixture")
+	limited, ok := err.(*ntfyRateLimit)
+	if code != 429 || !ok || ntfyRetryDelay(limited.retryAfter, time.Now()) != 17*time.Second {
+		t.Fatalf("rate limit metadata lost: %d, %v", code, err)
+	}
+	_, err = client.DialWS(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"))
+	if handshake, ok := err.(*httpws.WSHandshakeError); !ok || handshake.StatusCode != 429 || handshake.RetryAfter != "17" {
+		t.Fatalf("WebSocket rate limit metadata lost: %v", err)
 	}
 }
 
@@ -173,6 +247,10 @@ type mockHub struct {
 	ntfySubs        map[*mockWSSession]string // ws -> topic
 	blockNostr      bool
 	dropNostrEvents bool
+	rejectNtfyData  bool
+	rejectedAt      time.Time
+	retriedAt       time.Time
+	rejectedBody    string
 }
 
 func newMockHub(blockNostr bool) *mockHub {
@@ -308,6 +386,20 @@ func (h *mockHub) PostText(_ context.Context, postURL string, _ map[string]strin
 		"message": body,
 	})
 	h.mu.Lock()
+	if h.rejectNtfyData {
+		var packet wirePublicPacket
+		if json.Unmarshal([]byte(body), &packet) == nil && packet.Kind == "data" {
+			if h.rejectedAt.IsZero() {
+				h.rejectedAt = time.Now()
+				h.rejectedBody = body
+				h.mu.Unlock()
+				return 429, &ntfyRateLimit{retryAfter: "1"}
+			}
+			if body == h.rejectedBody && h.retriedAt.IsZero() {
+				h.retriedAt = time.Now()
+			}
+		}
+	}
 	for ws, subTopic := range h.ntfySubs {
 		if subTopic == topic {
 			select {
@@ -324,10 +416,12 @@ func TestEndToEndCoordinatorOverNostrAndNtfyFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		blockNostr bool
+		rateLimit  bool
 		wantRoute  string
 	}{
 		{name: "NostrPrimaryRelayPinning", blockNostr: false, wantRoute: "Nostr selected"},
 		{name: "NtfyStandbyFallback", blockNostr: true, wantRoute: "ntfy selected"},
+		{name: "NtfyRateLimitDuringAdmission", blockNostr: true, rateLimit: true, wantRoute: "ntfy selected"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rxPub, rxPriv, _ := ed25519.GenerateKey(rand.Reader)
@@ -338,6 +432,11 @@ func TestEndToEndCoordinatorOverNostrAndNtfyFallback(t *testing.T) {
 				t.Fatal(err)
 			}
 			hub := newMockHub(tc.blockNostr)
+			hub.rejectNtfyData = tc.rateLimit
+			ntfyURL := ""
+			if tc.rateLimit {
+				ntfyURL = "https://rate-limit-test.invalid"
+			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
@@ -350,6 +449,7 @@ func TestEndToEndCoordinatorOverNostrAndNtfyFallback(t *testing.T) {
 				Proxied:      false,
 				Password:     func() string { return pw },
 				PrivKey:      rxPriv,
+				NtfyURL:      ntfyURL,
 				Relays:       []string{"wss://nos.lol", "wss://relay.primal.net"},
 				ProbeTimeout: 250 * time.Millisecond,
 				Client:       hub,
@@ -375,6 +475,7 @@ func TestEndToEndCoordinatorOverNostrAndNtfyFallback(t *testing.T) {
 				TargetID:      rxID,
 				LocalName:     "Technician-Mac",
 				PrivKey:       txPriv,
+				NtfyURL:       ntfyURL,
 				Relays:        []string{"wss://nos.lol", "wss://relay.primal.net"},
 				ProbeTimeout:  250 * time.Millisecond,
 				AnswerTimeout: 5 * time.Second,
@@ -448,6 +549,14 @@ func TestEndToEndCoordinatorOverNostrAndNtfyFallback(t *testing.T) {
 				}
 			case <-ctx.Done():
 				t.Fatal("timed out waiting for Tailcat offer")
+			}
+			if tc.rateLimit {
+				hub.mu.Lock()
+				retried := hub.retriedAt.Sub(hub.rejectedAt)
+				hub.mu.Unlock()
+				if retried < time.Second {
+					t.Fatalf("rejected packet was not retried after Retry-After: %v", retried)
+				}
 			}
 		})
 	}

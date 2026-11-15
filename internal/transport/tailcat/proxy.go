@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/LetsAssistProject/letsassist/pkg/proxy"
 	tc "github.com/tailscale/tailcat"
@@ -23,12 +24,34 @@ import (
 )
 
 var (
-	proxyHookMu     sync.Mutex
-	origHTTPClient  = http.DefaultClient
+	proxyHookMu sync.RWMutex
+	activeProxy atomic.Pointer[url.URL]
 )
+
+// Tailscale hooks are single-assignment. The installed functions read the
+// current scope, and direct sessions keep the process's existing environment.
+func init() {
+	if buildfeatures.HasUseProxy && !feature.HookProxyFromEnvironment.IsSet() && !feature.HookProxyGetAuthHeader.IsSet() {
+		feature.HookProxyFromEnvironment.Set(func(*http.Request) (*url.URL, error) {
+			return activeProxy.Load(), nil
+		})
+		feature.HookProxyGetAuthHeader.Set(func(target *url.URL) (string, error) {
+			current := activeProxy.Load()
+			if current == nil || target == nil || current.Host != target.Host {
+				return "", nil
+			}
+			password, _ := current.User.Password()
+			return "Basic " + base64.StdEncoding.EncodeToString([]byte(current.User.Username()+":"+password)), nil
+		})
+		proxyHooksInstalled = true
+	}
+}
+
+var proxyHooksInstalled bool
 
 type activeProxyScope struct {
 	adapter *proxy.LocalAdapter
+	restore func()
 	once    sync.Once
 }
 
@@ -37,56 +60,60 @@ func (s *activeProxyScope) Close() {
 		return
 	}
 	s.once.Do(func() {
-		resetTailscaleProxyGlobals()
-		if s.adapter != nil {
-			s.adapter.Close()
+		if s.adapter == nil {
+			proxyHookMu.RUnlock()
+			return
 		}
+		s.restore()
+		s.adapter.Close()
 		proxyHookMu.Unlock()
 	})
 }
 
-func resetTailscaleProxyGlobals() {
-	envknob.Setenv("TS_DEBUG_ALWAYS_USE_DERP", "")
-	envknob.Setenv("TS_DEBUG_OMIT_LOCAL_ADDRS", "")
-	envknob.Setenv("TS_DEBUG_USE_DERP_HTTP", "")
-	envknob.Setenv("TS_DEBUG_USE_DERP_ADDR", "")
-	envknob.Setenv("TS_DEBUG_NEVER_DIRECT_UDP", "")
-	feature.HookProxyFromEnvironment.Set(nil)
-	feature.HookProxyGetAuthHeader.Set(nil)
-	http.DefaultClient = origHTTPClient
-}
-
-// acquireProxyScope opens an authenticated 127.0.0.1 HTTP CONNECT LocalAdapter over pkg/proxy
-// and locks Tailscale's global envknobs & proxy hooks for the lifetime of the Tailcat session.
+// Proxied endpoints own Tailscale's process-wide settings for their lifetime.
+// Direct endpoints can coexist with each other.
 func acquireProxyScope(cfg proxy.Config) (*activeProxyScope, error) {
-	if !buildfeatures.HasUseProxy {
+	if !cfg.Configured() {
+		if !proxyHookMu.TryRLock() {
+			return nil, errors.New("Tailcat proxy settings are in use")
+		}
+		return &activeProxyScope{}, nil
+	}
+	if !proxyHooksInstalled {
 		return nil, errors.New("Tailcat proxy build feature unavailable")
+	}
+	if !proxyHookMu.TryLock() {
+		return nil, errors.New("Tailcat network settings are in use")
 	}
 	adapter, err := proxy.NewTailcatAdapterWithConfig(cfg)
 	if err != nil {
+		proxyHookMu.Unlock()
 		return nil, err
 	}
 	token := adapter.Token()
 	proxyURL := adapter.ProxyURL()
 	if token == "" || proxyURL == nil {
 		adapter.Close()
+		proxyHookMu.Unlock()
 		return nil, errors.New("invalid Tailcat local proxy adapter credentials")
 	}
 
-	proxyHookMu.Lock()
-	envknob.Setenv("TS_DEBUG_ALWAYS_USE_DERP", "true")
-	envknob.Setenv("TS_DEBUG_OMIT_LOCAL_ADDRS", "true")
-	envknob.Setenv("TS_DEBUG_USE_DERP_HTTP", "false")
-	envknob.Setenv("TS_DEBUG_USE_DERP_ADDR", "")
-	envknob.Setenv("TS_DEBUG_NEVER_DIRECT_UDP", "true")
-
-	proxyForRequest := http.ProxyURL(proxyURL)
-	feature.HookProxyFromEnvironment.Set(proxyForRequest)
-	feature.HookProxyGetAuthHeader.Set(func(*url.URL) (string, error) {
-		return "Basic " + base64.StdEncoding.EncodeToString([]byte("letsassist:"+token)), nil
-	})
+	knobs := map[string]string{
+		"TS_DEBUG_ALWAYS_USE_DERP":  "true",
+		"TS_DEBUG_OMIT_LOCAL_ADDRS": "true",
+		"TS_DEBUG_USE_DERP_HTTP":    "false",
+		"TS_DEBUG_USE_DERP_ADDR":    "",
+		"TS_DEBUG_NEVER_DIRECT_UDP": "true",
+	}
+	previous := make(map[string]string, len(knobs))
+	for name, value := range knobs {
+		previous[name] = envknob.String(name)
+		envknob.Setenv(name, value)
+	}
+	activeProxy.Store(proxyURL)
+	originalHTTPClient := http.DefaultClient
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = proxyForRequest
+	tr.Proxy = http.ProxyURL(proxyURL)
 	http.DefaultClient = &http.Client{
 		Transport: tr,
 		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
@@ -97,15 +124,14 @@ func acquireProxyScope(cfg proxy.Config) (*activeProxyScope, error) {
 		},
 	}
 
-	return &activeProxyScope{adapter: adapter}, nil
-}
-
-// ensureUnproxiedGlobals clears any leftover Tailscale proxy hooks when running an unproxied session.
-func ensureUnproxiedGlobals() {
-	if proxyHookMu.TryLock() {
-		resetTailscaleProxyGlobals()
-		proxyHookMu.Unlock()
-	}
+	return &activeProxyScope{adapter: adapter, restore: func() {
+		activeProxy.Store(nil)
+		http.DefaultClient = originalHTTPClient
+		tr.CloseIdleConnections()
+		for name, value := range previous {
+			envknob.Setenv(name, value)
+		}
+	}}, nil
 }
 
 // FilterProxyRegion filters a DERPRegion to HTTPS port-443 nodes with STUN/ICMP disabled,

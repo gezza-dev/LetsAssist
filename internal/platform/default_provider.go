@@ -67,7 +67,7 @@ func (b *BaseProvider) DisplayModes() DisplayModeController { return NoopDisplay
 func (b *BaseProvider) Privileges() PrivilegeManager      { return NoopPrivileges{} }
 func (b *BaseProvider) Permissions() PermissionsChecker   { return NoopPermissions{} }
 
-func (b *BaseProvider) TryWrapZeroCopyPresenter(_ fyne.Window, fallback media.VideoPresenter) media.VideoPresenter {
+func (b *BaseProvider) TryWrapZeroCopyPresenter(fallback media.VideoPresenter) media.VideoPresenter {
 	return fallback
 }
 

@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -72,5 +73,62 @@ func TestStorePreservesUnknownSectionsAndAppSettingsRoundtrip(t *testing.T) {
 	}
 	if id1.DeviceID != id2.DeviceID || id1.PublicKey != id2.PublicKey || id1.KeyIdentity != id2.KeyIdentity {
 		t.Fatalf("device identity changed across reloads: %+v vs %+v", id1, id2)
+	}
+}
+
+func TestSharedProxySettingsCompatibility(t *testing.T) {
+	for _, raw := range []string{
+		`{"mode":"none","manualProfiles":""}`,
+		`{"mode":"direct","manualProfiles":{"https":{"passwordProtected":"opaque","verifyCertificate":true}}}`,
+		`{"mode":"direct","manualProfiles":"{\"https\":{\"passwordProtected\":\"opaque\",\"verifyCertificate\":true}}"}`,
+	} {
+		store, err := NewStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.WriteSection("proxy", json.RawMessage(raw), false); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadAppSettings(store)
+		if err != nil || cfg.Proxy.Mode != ProxyModeNone {
+			t.Fatalf("failed to load direct mode: %v", err)
+		}
+		if err := SaveRecentTargets(store, []string{"123456789012"}); err != nil {
+			t.Fatal(err)
+		}
+		var before, expected map[string]any
+		_, err = store.ReadSection("proxy", &before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(raw), &expected); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(before, expected) {
+			t.Fatal("saving connection history rewrote the proxy")
+		}
+		if err := SaveAppSettings(store, cfg); err != nil {
+			t.Fatal(err)
+		}
+		var onDisk struct {
+			Mode     string                     `json:"mode"`
+			Profiles map[string]json.RawMessage `json:"manualProfiles"`
+		}
+		if _, err := store.ReadSection("proxy", &onDisk); err != nil {
+			t.Fatal(err)
+		}
+		if onDisk.Mode != "direct" || onDisk.Profiles == nil || len(onDisk.Profiles) != len(cfg.Proxy.ManualProfiles) {
+			t.Fatal("proxy settings are not compatible with Pascal")
+		}
+		if len(onDisk.Profiles) > 0 {
+			var profile struct {
+				PasswordProtected string `json:"passwordProtected"`
+				VerifyCertificate bool   `json:"verifyCertificate"`
+			}
+			if err := json.Unmarshal(onDisk.Profiles["https"], &profile); err != nil ||
+				profile.PasswordProtected != "opaque" || !profile.VerifyCertificate {
+				t.Fatal("existing manual profile changed")
+			}
+		}
 	}
 }

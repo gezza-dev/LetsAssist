@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -11,8 +12,48 @@ import (
 	"github.com/LetsAssistProject/letsassist/internal/crypto"
 	"github.com/LetsAssistProject/letsassist/internal/protocol"
 	"github.com/LetsAssistProject/letsassist/internal/transport/quic"
+	"github.com/LetsAssistProject/letsassist/pkg/proxy"
+	"tailscale.com/feature"
 	"tailscale.com/tailcfg"
 )
+
+func TestTailcatProxyScopeCanReopen(t *testing.T) {
+	if !proxyHooksInstalled {
+		t.Skip("Tailscale proxy hooks unavailable")
+	}
+	direct, err := acquireProxyScope(proxy.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer direct.Close()
+	cfg := proxy.Config{URL: "http://127.0.0.1:1"}
+	if scope, err := acquireProxyScope(cfg); err == nil {
+		scope.Close()
+		t.Fatal("proxy changed settings during a direct session")
+	}
+	direct.Close()
+
+	for range 2 {
+		scope, err := acquireProxyScope(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer scope.Close()
+		findProxy := feature.HookProxyFromEnvironment.Get()
+		u, err := findProxy(&http.Request{})
+		if err != nil || u == nil {
+			t.Fatalf("missing active proxy: %v", err)
+		}
+		auth, err := feature.HookProxyGetAuthHeader.Get()(u)
+		if err != nil || auth == "" {
+			t.Fatalf("missing proxy authentication: %v", err)
+		}
+		scope.Close()
+		if u, err = findProxy(&http.Request{}); err != nil || u != nil {
+			t.Fatal("closed scope is still used for proxy routing")
+		}
+	}
+}
 
 func TestFilterProxyRegionPort443AndSTUNDisable(t *testing.T) {
 	reg := &tailcfg.DERPRegion{

@@ -123,6 +123,24 @@ func FilePathAllowed(p string) bool {
 	return platformFilePathAllowed(strings.TrimSpace(p))
 }
 
+// CreateLocalDirectory creates a folder using the same path rules as peer requests.
+func CreateLocalDirectory(parent, name string) error {
+	return platformSafeMkdir(parent, name)
+}
+
+// DeleteLocalEntries removes entries using the same path rules as peer requests.
+func DeleteLocalEntries(parent string, names []string) error {
+	if len(names) == 0 || len(names) > maxDeleteBatch {
+		return errors.New("invalid delete entry list")
+	}
+	for _, name := range names {
+		if err := platformSafeDeleteEntry(parent, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ListLocalDirectory lists local roots (when path == "") or directory contents starting at offset.
 func ListLocalDirectory(path string, offset int, showHidden bool) (items []FileListItem, next int, err error) {
 	trimmed := strings.TrimSpace(path)
@@ -216,6 +234,7 @@ type outboundUpload struct {
 }
 
 type inboundReceive struct {
+	mu          sync.Mutex
 	id          string
 	name        string
 	destDir     string
@@ -240,8 +259,8 @@ type expectedDownload struct {
 // FileTransferManager implements the bidirectional asynchronous JSON file transfer protocol
 // carried inside LAS1 MsgFileTransfer frames on the dedicated QUIC unidirectional stream.
 type FileTransferManager struct {
-	sender   FileSender
-	observer FileTransferObserver
+	sender          FileSender
+	observer        FileTransferObserver
 	AuthorizeUpload func(destDir, name string, size int64) bool
 
 	mu        sync.Mutex
@@ -322,6 +341,8 @@ func (u *outboundUpload) abort(err error) {
 }
 
 func (rx *inboundReceive) cleanupWithError(err error) {
+	rx.mu.Lock()
+	defer rx.mu.Unlock()
 	if rx.file != nil {
 		_ = rx.file.Close()
 		rx.file = nil
@@ -915,7 +936,7 @@ func (m *FileTransferManager) HandlePacket(rawJSON string) {
 			}
 		}
 		if rx != nil {
-			rx.cleanupWithError(errors.New(errText))
+			m.failReceive(rx, errors.New(errText))
 		}
 		return
 
@@ -931,7 +952,7 @@ func (m *FileTransferManager) HandlePacket(rawJSON string) {
 			up.abort(errors.New("cancelled by peer"))
 		}
 		if rx != nil {
-			rx.cleanupWithError(errors.New("cancelled by peer"))
+			m.failReceive(rx, errors.New("File transfer canceled by the other computer."))
 		}
 		return
 	}
@@ -971,7 +992,7 @@ func (m *FileTransferManager) handleDiskPacket(pkt fileWirePacket) {
 		})
 
 	case "mkdir":
-		if err := platformSafeMkdir(pkt.Path, pkt.Data); err != nil {
+		if err := CreateLocalDirectory(pkt.Path, pkt.Data); err != nil {
 			m.sendError(pkt.ID, err.Error())
 			return
 		}
@@ -982,15 +1003,13 @@ func (m *FileTransferManager) handleDiskPacket(pkt fileWirePacket) {
 
 	case "delete":
 		var names []string
-		if err := json.Unmarshal([]byte(pkt.Data), &names); err != nil || len(names) == 0 || len(names) > maxDeleteBatch {
+		if err := json.Unmarshal([]byte(pkt.Data), &names); err != nil {
 			m.sendError(pkt.ID, "invalid delete entry list")
 			return
 		}
-		for _, name := range names {
-			if err := platformSafeDeleteEntry(pkt.Path, name); err != nil {
-				m.sendError(pkt.ID, err.Error())
-				return
-			}
+		if err := DeleteLocalEntries(pkt.Path, names); err != nil {
+			m.sendError(pkt.ID, err.Error())
+			return
 		}
 		_ = m.sendPacket(context.Background(), fileWirePacket{
 			Op: "changed",
@@ -1096,6 +1115,11 @@ func (m *FileTransferManager) handleInboundOffer(pkt fileWirePacket) {
 	})
 }
 
+func (m *FileTransferManager) failReceive(rx *inboundReceive, err error) {
+	rx.cleanupWithError(err)
+	m.emitProgress(TransferProgress{ID: rx.id, Name: rx.name, Err: err})
+}
+
 func (m *FileTransferManager) handleInboundChunk(pkt fileWirePacket) {
 	m.mu.Lock()
 	rx := m.receives[pkt.ID]
@@ -1104,51 +1128,59 @@ func (m *FileTransferManager) handleInboundChunk(pkt fileWirePacket) {
 		return
 	}
 
-	abort := func(reason string) {
+	written, acknowledged, err := rx.writeChunk(pkt)
+	if err != nil {
 		m.mu.Lock()
+		if m.receives[pkt.ID] != rx {
+			m.mu.Unlock()
+			return
+		}
 		delete(m.receives, pkt.ID)
 		m.mu.Unlock()
-		rx.cleanupWithError(errors.New(reason))
-		m.sendError(pkt.ID, reason)
-	}
-
-	if pkt.Offset != rx.written {
-		abort("unexpected chunk offset")
+		m.failReceive(rx, err)
+		m.sendError(pkt.ID, err.Error())
 		return
+	}
+	if acknowledged {
+		_ = m.sendPacket(context.Background(), fileWirePacket{Op: "ack", ID: pkt.ID, Offset: written})
+	}
+	m.emitProgress(TransferProgress{
+		ID:          pkt.ID,
+		Name:        rx.name,
+		Transferred: written,
+		Total:       rx.expectedSz,
+	})
+}
+
+func (rx *inboundReceive) writeChunk(pkt fileWirePacket) (int64, bool, error) {
+	rx.mu.Lock()
+	defer rx.mu.Unlock()
+	if rx.file == nil {
+		return 0, false, errors.New("transfer cancelled")
+	}
+	if pkt.Offset != rx.written {
+		return 0, false, errors.New("unexpected chunk offset")
 	}
 	raw, err := base64.StdEncoding.DecodeString(pkt.Data)
 	if err != nil || len(raw) == 0 || len(raw) > FileBlockSize {
-		abort("invalid chunk payload")
-		return
+		return 0, false, errors.New("invalid chunk payload")
 	}
 	if rx.written+int64(len(raw)) > rx.expectedSz {
-		abort("chunk exceeds declared file size")
-		return
+		return 0, false, errors.New("chunk exceeds declared file size")
 	}
 	if _, err := rx.file.Write(raw); err != nil {
-		abort(err.Error())
-		return
+		return 0, false, err
 	}
 	_, _ = rx.sha1Hash.Write(raw)
 	_, _ = rx.sha256Hash.Write(raw)
 	rx.written += int64(len(raw))
 
-	// Send cumulative ACK every chunk/batch so sender's 8 MiB window glides smoothly.
-	if rx.written == rx.expectedSz || (rx.written-rx.lastAckSent) >= int64(FileBlockSize*4) {
+	// Send cumulative ACKs to advance the sender's sliding window.
+	acknowledged := rx.written == rx.expectedSz || rx.written-rx.lastAckSent >= int64(FileBlockSize*4)
+	if acknowledged {
 		rx.lastAckSent = rx.written
-		_ = m.sendPacket(context.Background(), fileWirePacket{
-			Op:     "ack",
-			ID:     pkt.ID,
-			Offset: rx.written,
-		})
 	}
-	m.emitProgress(TransferProgress{
-		ID:          pkt.ID,
-		Name:        rx.name,
-		Upload:      false,
-		Transferred: rx.written,
-		Total:       rx.expectedSz,
-	})
+	return rx.written, acknowledged, nil
 }
 
 func (m *FileTransferManager) handleInboundEnd(pkt fileWirePacket) {
@@ -1161,7 +1193,7 @@ func (m *FileTransferManager) handleInboundEnd(pkt fileWirePacket) {
 	}
 
 	if rx.written != rx.expectedSz {
-		rx.cleanupWithError(errors.New("incomplete file transfer"))
+		m.failReceive(rx, errors.New("incomplete file transfer"))
 		m.sendError(pkt.ID, "incomplete file transfer")
 		return
 	}
@@ -1169,7 +1201,7 @@ func (m *FileTransferManager) handleInboundEnd(pkt fileWirePacket) {
 	expectedSHA1 := strings.ToLower(strings.TrimSpace(pkt.Hash))
 	actualSHA1 := hex.EncodeToString(rx.sha1Hash.Sum(nil))
 	if len(expectedSHA1) != 40 || expectedSHA1 != actualSHA1 {
-		rx.cleanupWithError(errors.New("file SHA-1 integrity verification failed"))
+		m.failReceive(rx, errors.New("file SHA-1 integrity verification failed"))
 		m.sendError(pkt.ID, "file integrity verification failed")
 		return
 	}
@@ -1178,20 +1210,20 @@ func (m *FileTransferManager) handleInboundEnd(pkt fileWirePacket) {
 	if expectedSHA256 != "" {
 		actualSHA256 := hex.EncodeToString(rx.sha256Hash.Sum(nil))
 		if len(expectedSHA256) != 64 || expectedSHA256 != actualSHA256 {
-			rx.cleanupWithError(errors.New("file SHA-256 integrity verification failed"))
+			m.failReceive(rx, errors.New("file SHA-256 integrity verification failed"))
 			m.sendError(pkt.ID, "file integrity verification failed")
 			return
 		}
 	}
 
 	if err := rx.file.Sync(); err != nil {
-		rx.cleanupWithError(err)
+		m.failReceive(rx, err)
 		m.sendError(pkt.ID, err.Error())
 		return
 	}
 	if err := rx.file.Close(); err != nil {
 		rx.file = nil
-		rx.cleanupWithError(err)
+		m.failReceive(rx, err)
 		m.sendError(pkt.ID, err.Error())
 		return
 	}
@@ -1199,7 +1231,7 @@ func (m *FileTransferManager) handleInboundEnd(pkt fileWirePacket) {
 
 	finalName, err := platformAtomicClaimFinalPath(rx.tempPath, rx.destDir, rx.name)
 	if err != nil {
-		rx.cleanupWithError(err)
+		m.failReceive(rx, err)
 		m.sendError(pkt.ID, err.Error())
 		return
 	}

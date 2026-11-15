@@ -9,14 +9,14 @@ import (
 
 const (
 	// ProgressiveStartup constants (LetsAssistVideoProgressiveStartup.pas)
-	StartupHorizon         = 30 * time.Second
-	StartupMinWindow       = 750 * time.Millisecond
-	StartupMaxWindowGap    = 1500 * time.Millisecond
-	StartupStepCooldown    = 3 * time.Second
-	StartupMinMotionFPS    = 8.0
-	StartupMinSentBytes    = 16 * 1024
-	StartupGoodPendingMs   = 150
-	StartupBadPendingMs    = 350
+	StartupHorizon       = 30 * time.Second
+	StartupMinWindow     = 750 * time.Millisecond
+	StartupMaxWindowGap  = 1500 * time.Millisecond
+	StartupStepCooldown  = 3 * time.Second
+	StartupMinMotionFPS  = 8.0
+	StartupMinSentBytes  = 16 * 1024
+	StartupGoodPendingMs = 150
+	StartupBadPendingMs  = 350
 
 	// SenderPressure constants (LetsAssistVideoSenderPressure.pas)
 	PressureElevatedCPUTenths = 850 // 85.0%
@@ -27,9 +27,9 @@ const (
 	PressureMaxInterval       = 1000 * time.Millisecond
 
 	// StaticDesktopRecovery constants (LetsAssistStaticVideoRecovery.pas)
-	InitialRefineHorizon      = 10 * time.Second
-	StaticIdleThreshold       = 1 * time.Second
-	StaticArmMotionFrames     = 8
+	InitialRefineHorizon  = 10 * time.Second
+	StaticIdleThreshold   = 1 * time.Second
+	StaticArmMotionFrames = 8
 )
 
 // StartupWindowSample feeds one transport/motion telemetry window into ProgressiveStartup.
@@ -165,11 +165,11 @@ const (
 // SenderPressure implements LetsAssistVideoSenderPressure.pas:
 // adaptive frame-capture pacing floor and encoder/CPU overload classification.
 type SenderPressure struct {
-	ewmaEncodeMs       float64
-	initialized        bool
-	elevatedEncStreak  int
-	severeEncStreak    int
-	cpuPercentTenths   uint16
+	ewmaEncodeMs      float64
+	initialized       bool
+	elevatedEncStreak int
+	severeEncStreak   int
+	cpuPercentTenths  uint16
 }
 
 func (sp *SenderPressure) SetCPUPercentTenths(cpuTenths uint16) {
@@ -248,9 +248,9 @@ type StaticDesktopRecovery struct {
 	initialDone       bool
 	initialClearCount int
 
-	motionRun         int
-	armed             bool
-	idleClearCount    int
+	motionRun      int
+	armed          bool
+	idleClearCount int
 }
 
 func (r *StaticDesktopRecovery) RecordMotionFrame(now time.Time) {
@@ -309,6 +309,8 @@ func (r *StaticDesktopRecovery) ObserveIdle(now time.Time, healthy bool) bool {
 // receiver feedback, and dynamic resolution scaling (100% / 75% / 50%).
 type BitrateController struct {
 	preset       QualityPreset
+	desktop      bool
+	constrained  bool
 	profile      QualityProfile
 	startup      *ProgressiveStartup
 	pressure     SenderPressure
@@ -329,15 +331,18 @@ func NewBitrateController(preset QualityPreset, width, height int, now time.Time
 	}
 }
 
-func (bc *BitrateController) BitrateBps() uint32   { return bc.bitrateBps }
-func (bc *BitrateController) ScalePercent() int    { return bc.scalePercent }
-func (bc *BitrateController) TargetFPS() uint32    { return bc.profile.TargetFPS }
-func (bc *BitrateController) Preset() QualityPreset { return bc.preset }
+func (bc *BitrateController) BitrateBps() uint32        { return bc.bitrateBps }
+func (bc *BitrateController) ScalePercent() int         { return bc.scalePercent }
+func (bc *BitrateController) TargetFPS() uint32         { return bc.profile.TargetFPS }
+func (bc *BitrateController) Preset() QualityPreset     { return bc.preset }
 func (bc *BitrateController) Pressure() *SenderPressure { return &bc.pressure }
 
 func (bc *BitrateController) SetPreset(preset QualityPreset, width, height int, now time.Time) uint32 {
 	bc.preset = preset
 	bc.profile = ProfileForPreset(preset, width, height)
+	if bc.desktop {
+		bc.profile = desktopProfile(preset, bc.constrained)
+	}
 	bc.startup = NewProgressiveStartup(bc.profile.InitialBitrateBps, bc.profile.MaxBitrateBps, now)
 	bc.bitrateBps = bc.profile.InitialBitrateBps
 	bc.scalePercent = 100
@@ -355,6 +360,52 @@ func (bc *BitrateController) ObserveStartup(s StartupWindowSample) (changed bool
 	return false, bc.bitrateBps
 }
 
+// An idle decoder is healthy when no pictures were lost in the current interval.
+func receiverPressure(fb protocol.VideoReceiverFeedback) CongestionLevel {
+	decoded, displayed := uint32(fb.DecodedFPSTenths), uint32(fb.DisplayedFPSTenths)
+	stale, queue, cpu := fb.StaleFramesReplaced, fb.DisplayQueueMs, fb.CpuPercentTenths
+	switch {
+	case decoded < 50 && stale >= 10, queue >= 500, cpu >= 950,
+		stale >= 15 && decoded >= 50 && displayed*3 < decoded*2,
+		decoded >= 50 && queue >= 250 && displayed*2 < decoded:
+		return CongestionSevere
+	case queue >= 250, cpu >= 850,
+		stale >= 5 && decoded >= 50 && displayed*4 < decoded*3,
+		decoded >= 50 && queue >= 150 && displayed*4 < decoded*3,
+		stale >= 5 && queue >= 100, decoded < 50 && stale >= 5:
+		return CongestionElevated
+	default:
+		return CongestionClear
+	}
+}
+
+func desktopProfile(preset QualityPreset, constrained bool) QualityProfile {
+	var profile QualityProfile
+	switch preset {
+	case QualityHigh:
+		profile = QualityProfile{MaxWidth: 2560, MaxHeight: 1440, TargetFPS: 60, IdleFPS: 10, MaxBitrateBps: 8_000_000}
+	case QualityDataSaver:
+		profile = QualityProfile{MaxWidth: 1280, MaxHeight: 720, TargetFPS: 12, IdleFPS: 5, MaxBitrateBps: 2_000_000}
+	default:
+		profile = QualityProfile{MaxWidth: 1920, MaxHeight: 1200, TargetFPS: 30, IdleFPS: 8, MaxBitrateBps: 5_000_000}
+	}
+	if constrained {
+		switch preset {
+		case QualityHigh:
+			profile.TargetFPS, profile.MaxBitrateBps = 18, 2_000_000
+		case QualityBalanced:
+			profile.TargetFPS, profile.MaxBitrateBps = 15, 1_500_000
+		case QualityDataSaver:
+			profile.MaxBitrateBps = 1_000_000
+		}
+		profile.IdleFPS, profile.InitialBitrateBps, profile.MinBitrateBps = 5, 800_000, 300_000
+	} else {
+		profile.InitialBitrateBps = min(6_000_000, profile.MaxBitrateBps)
+		profile.MinBitrateBps = max(300_000, profile.MaxBitrateBps/4)
+	}
+	return profile
+}
+
 // ObserveFeedback adjusts bitrate and scale factor based on receiver feedback and sender congestion.
 func (bc *BitrateController) ObserveFeedback(
 	fb protocol.VideoReceiverFeedback,
@@ -365,11 +416,15 @@ func (bc *BitrateController) ObserveFeedback(
 	prevScale := bc.scalePercent
 
 	cong := bc.pressure.Congestion(runningEncode)
-	if fb.CpuPercentTenths >= PressureSevereCPUTenths || fb.DisplayQueueMs >= 300 {
-		cong = CongestionSevere
-	} else if cong == CongestionClear &&
-		(fb.CpuPercentTenths >= PressureElevatedCPUTenths || fb.DisplayQueueMs >= 160 || fb.StaleFramesReplaced > 4) {
-		cong = CongestionElevated
+	if bc.desktop {
+		cong = max(cong, receiverPressure(fb))
+	} else {
+		if fb.CpuPercentTenths >= PressureSevereCPUTenths || fb.DisplayQueueMs >= 300 {
+			cong = CongestionSevere
+		} else if cong == CongestionClear &&
+			(fb.CpuPercentTenths >= PressureElevatedCPUTenths || fb.DisplayQueueMs >= 160 || fb.StaleFramesReplaced > 4) {
+			cong = CongestionElevated
+		}
 	}
 	if bc.bitrateBps > 0 && pendingBytes*8000/uint64(bc.bitrateBps) > StartupBadPendingMs {
 		cong = CongestionSevere

@@ -18,19 +18,20 @@ import (
 //   - Coalesces redraws onto the Fyne UI thread via a 1-slot LatestFrame mailbox so slow UI
 //     frames replace stale slots cleanly without building queue latency.
 type FyneSIMDVideoPresenter struct {
-	canvasImg *canvas.Image
+	canvasImg  *canvas.Image
 	uiDispatch func(fn func())
+	onFrame    func(width, height int)
 
-	inMu        sync.Mutex
-	inCond      *sync.Cond
-	pending     *media.DecodedFrame
-	closed      bool
+	inMu    sync.Mutex
+	inCond  *sync.Cond
+	pending *media.DecodedFrame
+	closed  bool
 
-	ringMu      sync.Mutex
-	slots       [3]*image.RGBA
-	writeIdx    int
-	displayIdx  int
-	inUseUI     int
+	ringMu     sync.Mutex
+	slots      [3]*image.RGBA
+	writeIdx   int
+	displayIdx int
+	inUseUI    int
 
 	uiScheduled atomic.Bool
 	presented   atomic.Uint64
@@ -206,6 +207,9 @@ func (p *FyneSIMDVideoPresenter) flushOnUIThread() {
 	if p.canvasImg != nil {
 		p.canvasImg.Image = img
 		p.canvasImg.Refresh()
+	}
+	if p.onFrame != nil {
+		p.onFrame(img.Bounds().Dx(), img.Bounds().Dy())
 	}
 	p.presented.Add(1)
 

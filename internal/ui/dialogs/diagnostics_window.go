@@ -27,6 +27,7 @@ type DiagnosticsWindow struct {
 	win        fyne.Window
 	logEntry   *widget.Entry
 	autoScroll *widgets.LabeledCheck
+	unsubLang  func()
 }
 
 func NewDiagnosticsWindow(app fyne.App) *DiagnosticsWindow {
@@ -76,6 +77,20 @@ func (d *DiagnosticsWindow) ensureWindowLocked() fyne.Window {
 	)
 	win.SetContent(widgets.NewThemedBox("surface", fyne.NewSize(400, 300), content))
 	win.SetCloseIntercept(func() { win.Hide() })
+	d.unsubLang = i18n.OnLanguageChange(func(string) {
+		fyne.Do(func() {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.closed {
+				return
+			}
+			win.SetTitle(i18n.T("LetsAssist - Log"))
+			autoChk.Text = i18n.T("Auto-scroll")
+			autoChk.Refresh()
+			copyBtn.SetText(i18n.T("Copy"))
+			clearBtn.SetText(i18n.T("Clear"))
+		})
+	})
 	return win
 }
 
@@ -103,6 +118,9 @@ func (d *DiagnosticsWindow) Close() {
 		return
 	}
 	d.closed = true
+	if d.unsubLang != nil {
+		d.unsubLang()
+	}
 	win := d.win
 	d.win = nil
 	d.logEntry = nil

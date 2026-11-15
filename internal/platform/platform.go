@@ -8,16 +8,24 @@ import (
 	"github.com/LetsAssistProject/letsassist/internal/media"
 	"github.com/LetsAssistProject/letsassist/internal/protocol"
 	"github.com/LetsAssistProject/letsassist/internal/session"
+	"github.com/LetsAssistProject/letsassist/internal/ui/i18n"
 	"github.com/LetsAssistProject/letsassist/internal/ui/settings"
 )
 
 // SessionIndicator renders the capture-excluded active-session screen border,
-// floating Disconnect/Pause banner, and 500ms local physical mouse override detector.
+// floating control suspension banner, and 500ms local physical mouse override detector.
 type SessionIndicator interface {
-	Show(peerName string, onPauseToggle func() bool, onDisconnect func()) error
+	Show(onPauseToggle func()) error
 	SetPaused(paused bool)
 	SetOnLocalMouseOverride(fn func())
 	Hide()
+}
+
+func SessionIndicatorCaption(paused bool) string {
+	if paused {
+		return i18n.T("Remote support suspended. Click here to reactivate it")
+	}
+	return i18n.T("Remote support in progress. Click here to suspend it immediately")
 }
 
 // WallpaperController hides and restores the Receiver's desktop wallpaper during a session.
@@ -63,7 +71,7 @@ type Provider interface {
 	DisplayModes() DisplayModeController
 	Privileges() PrivilegeManager
 	Permissions() PermissionsChecker
-	TryWrapZeroCopyPresenter(win fyne.Window, fallback media.VideoPresenter) media.VideoPresenter
+	TryWrapZeroCopyPresenter(fallback media.VideoPresenter) media.VideoPresenter
 	Close() error
 }
 
@@ -150,10 +158,10 @@ func (c *fyneTextClipboard) ClearIfUnchanged(expected string, expectedSeq uint64
 
 type NoopIndicator struct{}
 
-func (NoopIndicator) Show(string, func() bool, func()) error { return nil }
-func (NoopIndicator) SetPaused(bool)                         {}
-func (NoopIndicator) SetOnLocalMouseOverride(func())         {}
-func (NoopIndicator) Hide()                                  {}
+func (NoopIndicator) Show(func()) error              { return nil }
+func (NoopIndicator) SetPaused(bool)                 {}
+func (NoopIndicator) SetOnLocalMouseOverride(func()) {}
+func (NoopIndicator) Hide()                          {}
 
 type NoopWallpaper struct{}
 
@@ -163,10 +171,10 @@ func (NoopWallpaper) Restore() error  { return nil }
 
 type NoopDisplayModes struct{}
 
-func (NoopDisplayModes) Supported() bool                   { return false }
-func (NoopDisplayModes) CatalogWire() (string, error)      { return "", nil }
-func (NoopDisplayModes) ApplyWire(string) (string, error)  { return "", nil }
-func (NoopDisplayModes) Restore()                          {}
+func (NoopDisplayModes) Supported() bool                  { return false }
+func (NoopDisplayModes) CatalogWire() (string, error)     { return "", nil }
+func (NoopDisplayModes) ApplyWire(string) (string, error) { return "", nil }
+func (NoopDisplayModes) Restore()                         {}
 
 type NoopPrivileges struct{}
 

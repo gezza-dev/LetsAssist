@@ -83,7 +83,6 @@ func TestRemoteVideoWidgetKeymapAndFocusLostRelease(t *testing.T) {
 	}
 }
 
-
 type mockGPUInterop struct {
 	allowDirect      bool
 	allowMaterialize bool
@@ -276,5 +275,74 @@ func TestRemoteSessionWindowWrapPresenterPreservesFallbackStage1(t *testing.T) {
 	}
 	if rWin.VideoWidget().VideoCanvas().Image == nil {
 		t.Fatal("expected VideoCanvas().Image to be non-nil after presenting NV12 frame")
+	}
+}
+
+func TestRemoteVideoUsesSingleCursorDuringControl(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+	w := NewRemoteVideoWidget(nil)
+	remote := protocol.RemoteCursorState{
+		Visible: true, ImageID: 12, ImageWidth: 1, ImageHeight: 1,
+		ImageBGRA: []byte{0, 0, 255, 255},
+	}
+	w.ApplyRemoteCursor(remote)
+	if w.cursorCanvas.Hidden {
+		t.Fatal("view-only mode should display the peer cursor")
+	}
+	w.SetControlActive(true)
+	if !w.cursorCanvas.Hidden {
+		t.Fatal("the remote cursor overlay must be hidden during control")
+	}
+	cursor, _, _ := w.Cursor().Image()
+	if cursor == nil {
+		t.Fatal("the native cursor should use the peer bitmap")
+	}
+	remote.ImageBGRA = nil
+	remote.NormX = 20
+	w.ApplyRemoteCursor(remote)
+	if got, _, _ := w.Cursor().Image(); got != cursor || !w.cursorCanvas.Hidden {
+		t.Fatal("position updates must reuse the native cursor without restoring the overlay")
+	}
+	w.SetControlActive(false)
+	if w.cursorCanvas.Hidden || w.Cursor() != desktop.DefaultCursor {
+		t.Fatal("ending control must restore view-only pointer behavior")
+	}
+	w.SetControlActive(true)
+	w.ApplyRemoteCursor(protocol.RemoteCursorState{})
+	if w.Cursor() != desktop.HiddenCursor {
+		t.Fatal("hidden remote cursor should be honored")
+	}
+}
+
+func TestPointerMotionPacesDragAndPreservesReleasePosition(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+	var events []protocol.RemoteInputEvent
+	w := NewRemoteVideoWidget(func(event protocol.RemoteInputEvent) {
+		events = append(events, event)
+	})
+	w.Resize(fyne.NewSize(160, 90))
+	w.SetControlActive(true)
+	mouse := func(x float32) *desktop.MouseEvent {
+		return &desktop.MouseEvent{
+			PointEvent: fyne.PointEvent{Position: fyne.NewPos(x, 45)},
+			Button:     desktop.MouseButtonPrimary,
+		}
+	}
+	w.MouseDown(mouse(16))
+	now := time.Now()
+	w.sendPointerMotion(10000, 30000, now)
+	w.sendPointerMotion(16000, 30000, now.Add(15*time.Millisecond))
+	w.sendPointerMotion(22000, 30000, now.Add(16*time.Millisecond))
+	w.MouseUp(mouse(80))
+
+	if len(events) != 6 {
+		t.Fatalf("got %d events, want down position, press, two paced moves, up position, release: %+v", len(events), events)
+	}
+	if events[2].NormX != 10000 || events[3].NormX != 22000 ||
+		events[4].Kind != protocol.InputKindMouseMove || events[4].NormX != 32768 ||
+		events[5].Kind != protocol.InputKindMouseButton || events[5].Action != protocol.InputActionRelease {
+		t.Fatalf("unexpected drag or release events: %+v", events)
 	}
 }

@@ -19,7 +19,7 @@ type LanguageOption struct {
 }
 
 var SupportedLanguages = []LanguageOption{
-	{Code: "system", Label: "System default"},
+	{Code: "system", Label: "System"},
 	{Code: "en", Label: "English"},
 	{Code: "de", Label: "Deutsch"},
 	{Code: "es", Label: "Español"},
@@ -30,12 +30,12 @@ var SupportedLanguages = []LanguageOption{
 
 // Localizer manages embedded Gettext .po catalogs and live UI language switching.
 type Localizer struct {
-	mu          sync.RWMutex
-	catalogs    map[string]map[string]string
-	requested   string
-	effective   string
-	nextObsID   int
-	observers   map[int]func(lang string)
+	mu        sync.RWMutex
+	catalogs  map[string]map[string]string
+	requested string
+	effective string
+	nextObsID int
+	observers map[int]func(lang string)
 }
 
 var defaultLocalizer = mustNewEmbeddedLocalizer()
@@ -307,7 +307,10 @@ func stripMnemonic(s string) string {
 	return b.String()
 }
 
-func T(msgid string) string                 { return defaultLocalizer.T(msgid) }
-func Tf(msgid string, args ...any) string   { return defaultLocalizer.Tf(msgid, args...) }
-func SetLanguage(code string)               { defaultLocalizer.SetLanguage(code) }
+// OneTimePassword labels the local password and titles the remote password prompt.
+const OneTimePassword = "One-time password"
+
+func T(msgid string) string                   { return defaultLocalizer.T(msgid) }
+func Tf(msgid string, args ...any) string     { return defaultLocalizer.Tf(msgid, args...) }
+func SetLanguage(code string)                 { defaultLocalizer.SetLanguage(code) }
 func OnLanguageChange(fn func(string)) func() { return defaultLocalizer.OnChange(fn) }

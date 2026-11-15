@@ -197,21 +197,16 @@ func Listen(ctx context.Context, proxyCfg *proxy.Config) (*ServerEndpoint, error
 	}
 	proxied := cfg.Configured()
 
-	var scope *activeProxyScope
-	var err error
-	if proxied {
-		scope, err = acquireProxyScope(cfg)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		ensureUnproxiedGlobals()
+	scope, err := acquireProxyScope(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	server := &tc.Server{Logf: logger.Discard}
 	if proxied {
 		region, rerr := proxyServerRegion(ctx)
 		if rerr != nil {
+			_ = server.Close()
 			scope.Close()
 			return nil, rerr
 		}
@@ -342,15 +337,9 @@ func Dial(ctx context.Context, rawAddr string, proxyCfg *proxy.Config) (*ClientE
 	}
 	proxied := cfg.Configured()
 
-	var scope *activeProxyScope
-	var err error
-	if proxied {
-		scope, err = acquireProxyScope(cfg)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		ensureUnproxiedGlobals()
+	scope, err := acquireProxyScope(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	target := tc.Addr(rawAddr)

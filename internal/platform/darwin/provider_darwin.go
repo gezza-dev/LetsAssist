@@ -8,6 +8,8 @@ package darwin
 
 #include <stdlib.h>
 #include "darwin_bridge.h"
+
+int la_go_capture_resize(void *handle, uint32_t width, uint32_t height, char *error, uint32_t capacity);
 */
 import "C"
 
@@ -15,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/cgo"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,7 +30,6 @@ import (
 	"github.com/LetsAssistProject/letsassist/internal/protocol"
 	"github.com/LetsAssistProject/letsassist/internal/session"
 	"github.com/LetsAssistProject/letsassist/internal/ui/settings"
-	"github.com/LetsAssistProject/letsassist/internal/ui/viewer"
 )
 
 func init() {
@@ -84,7 +86,8 @@ func (p *Provider) SupportedDecodeProfiles() []protocol.VideoCodecProfile {
 
 func (p *Provider) NewCapturer() (media.ScreenCapturer, error) {
 	return &darwinCapturer{
-		indicator: p.indicator,
+		indicator:  p.indicator,
+		frameReady: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -100,8 +103,8 @@ func (p *Provider) NewInputInjector() session.InputInjector {
 	return newDarwinInputInjector(p.indicator)
 }
 
-func (p *Provider) NewClipboard(app fyne.App) session.TextClipboard {
-	return platform.NewFyneTextClipboard(app)
+func (p *Provider) NewClipboard(fyne.App) session.TextClipboard {
+	return &macTextClipboard{}
 }
 
 func (p *Provider) Indicator() platform.SessionIndicator         { return p.indicator }
@@ -110,8 +113,8 @@ func (p *Provider) DisplayModes() platform.DisplayModeController { return p.disp
 func (p *Provider) Privileges() platform.PrivilegeManager        { return platform.NoopPrivileges{} }
 func (p *Provider) Permissions() platform.PermissionsChecker     { return p.permissions }
 
-func (p *Provider) TryWrapZeroCopyPresenter(_ fyne.Window, fallback media.VideoPresenter) media.VideoPresenter {
-	return viewer.NewGLInteropVideoPresenter(&darwinGPUInterop{}, fallback)
+func (p *Provider) TryWrapZeroCopyPresenter(fallback media.VideoPresenter) media.VideoPresenter {
+	return newMetalVideoPresenter(fallback)
 }
 
 func (p *Provider) Close() error {
@@ -124,12 +127,15 @@ func (p *Provider) Close() error {
 // --- ScreenCapturer (ScreenCaptureKit + NSCursor) ---
 
 type darwinCapturer struct {
-	mu          sync.Mutex
-	indicator   *darwinIndicator
-	handle      unsafe.Pointer
-	monitorIdx  int
-	displayID   uint32
-	lastCursorH uint64
+	mu           sync.Mutex
+	indicator    *darwinIndicator
+	handle       unsafe.Pointer
+	monitorIdx   int
+	displayID    uint32
+	lastCursorH  uint64
+	output       media.CaptureOutput
+	frameReady   chan struct{}
+	notifyHandle cgo.Handle
 }
 
 func (c *darwinCapturer) Monitors() ([]media.MonitorInfo, error) {
@@ -176,12 +182,35 @@ func (c *darwinCapturer) SelectMonitor(index int) error {
 		return nil
 	}
 	if c.handle != nil {
-		C.la_capture_close(c.handle)
-		c.handle = nil
+		c.closeStreamLocked()
 	}
 	c.monitorIdx = index
 	c.displayID = dispID
 	return c.openStreamLocked()
+}
+
+var errCaptureNotification = errors.New("darwin: could not register capture notifications")
+
+func (c *darwinCapturer) FrameReady() <-chan struct{} { return c.frameReady }
+
+func (c *darwinCapturer) RestartCapture() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closeStreamLocked()
+	return c.openStreamLocked()
+}
+
+func (c *darwinCapturer) closeStreamLocked() {
+	if c.handle == nil {
+		return
+	}
+	if c.notifyHandle != 0 {
+		C.la_capture_surface_notify(c.handle, nil, nil)
+		c.notifyHandle.Delete()
+		c.notifyHandle = 0
+	}
+	C.la_capture_close(c.handle)
+	c.handle = nil
 }
 
 func (c *darwinCapturer) openStreamLocked() error {
@@ -199,11 +228,24 @@ func (c *darwinCapturer) openStreamLocked() error {
 	}
 	var errBuf [512]C.char
 	var h unsafe.Pointer
-	rc := C.la_capture_open_surface(C.uint32_t(c.displayID), 60, 0, excluded, 2560, 1600, &h, &errBuf[0], 512)
+	output := c.output
+	if output.Width == 0 {
+		output = media.CaptureOutput{Width: 2560, Height: 1440, FPS: 60}
+	}
+	var cursor C.int
+	if output.EmbeddedCursor {
+		cursor = 1
+	}
+	rc := C.la_capture_open_surface(C.uint32_t(c.displayID), C.uint32_t(output.FPS), cursor,
+		excluded, C.uint32_t(output.Width), C.uint32_t(output.Height), &h, &errBuf[0], 512)
 	if rc != 0 || h == nil {
 		return fmt.Errorf("darwin: ScreenCaptureKit open failed: %s", C.GoString(&errBuf[0]))
 	}
 	c.handle = h
+	if err := c.startCaptureNotification(h); err != nil {
+		c.closeStreamLocked()
+		return err
+	}
 	return nil
 }
 
@@ -264,74 +306,48 @@ func (c *darwinCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, pro
 	var ts C.uint64_t
 	var errBuf [256]C.char
 	rc := C.la_capture_surface_acquire(c.handle, &surface, &w, &h, &ts, &idle, &errBuf[0], 256)
-	if rc == 1 || surface == nil {
-		// No new desktop pixels since last acquire (static desktop).
-		return nil, cur, false, nil
-	}
 	if rc < 0 {
 		return nil, cur, false, fmt.Errorf("darwin: surface acquire failed: %s", C.GoString(&errBuf[0]))
 	}
-
-	width := int(w) &^ 1
-	height := int(h) &^ 1
-	if width < 2 || height < 2 {
-		C.la_capture_surface_release(surface)
+	if rc == 1 || surface == nil {
 		return nil, cur, false, nil
 	}
+	return &media.RawFrame{
+		Width: int(w), Height: int(h), TimestampMs: uint64(ts),
+		GPUHandle: uintptr(surface),
+		ReleaseFn: func() { C.la_capture_surface_release(surface) },
+	}, cur, true, nil
+}
 
-	// Prefer direct NV12 plane extraction from ScreenCaptureKit's CVPixelBuffer; fall back to BGRA if needed.
-	yBuf := make([]byte, width*height)
-	uvBuf := make([]byte, width*((height+1)/2))
-	var yStride, uvStride C.int
-	var outW, outH C.uint32_t
-	if C.la_mac_cvbuf_copy_nv12(surface,
-		(*C.uint8_t)(unsafe.Pointer(&yBuf[0])), C.int(len(yBuf)), &yStride,
-		(*C.uint8_t)(unsafe.Pointer(&uvBuf[0])), C.int(len(uvBuf)), &uvStride,
-		&outW, &outH) == 0 {
-		rf := &media.RawFrame{
-			Width:       width,
-			Height:      height,
-			Format:      media.FormatNV12,
-			YPlane:      yBuf,
-			UVPlane:     uvBuf,
-			YStride:     int(yStride),
-			UVStride:    int(uvStride),
-			TimestampMs: uint64(ts),
-			GPUHandle:   uintptr(surface),
-			ReleaseFn: func() {
-				C.la_capture_surface_release(surface)
-			},
+func (c *darwinCapturer) SetCaptureOutput(output media.CaptureOutput) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.output == output {
+		return false, nil
+	}
+	changed := true
+	if c.handle != nil {
+		if c.output.FPS != output.FPS || c.output.EmbeddedCursor != output.EmbeddedCursor {
+			c.closeStreamLocked()
+		} else {
+			var errBuf [256]C.char
+			rc := C.la_go_capture_resize(c.handle, C.uint32_t(output.Width), C.uint32_t(output.Height), &errBuf[0], 256)
+			if rc < 0 {
+				c.closeStreamLocked()
+				return false, fmt.Errorf("darwin: resize capture: %s", C.GoString(&errBuf[0]))
+			}
+			changed = rc != 0
 		}
-		return rf, cur, true, nil
 	}
-
-	stride := width * 4
-	bgra := make([]byte, stride*height)
-	if C.la_capture_surface_bgra(surface, unsafe.Pointer(&bgra[0]), C.uint64_t(len(bgra)), C.uint32_t(stride), &errBuf[0], 256) != 0 {
-		C.la_capture_surface_release(surface)
-		return nil, cur, false, fmt.Errorf("darwin: surface readback failed: %s", C.GoString(&errBuf[0]))
-	}
-	rf := &media.RawFrame{
-		Width:       width,
-		Height:      height,
-		Format:      media.FormatBGRA,
-		BGRA:        bgra,
-		BGRAStride:  stride,
-		TimestampMs: uint64(ts),
-		GPUHandle:   uintptr(surface),
-		ReleaseFn: func() {
-			C.la_capture_surface_release(surface)
-		},
-	}
-	return rf, cur, true, nil
+	c.output = output
+	return changed, nil
 }
 
 func (c *darwinCapturer) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.handle != nil {
-		C.la_capture_close(c.handle)
-		c.handle = nil
+		c.closeStreamLocked()
 	}
 	return nil
 }
@@ -344,6 +360,8 @@ type darwinEncoder struct {
 	cfg     media.EncoderConfig
 	handle  unsafe.Pointer
 	hw      bool
+	lastPTS uint64
+	havePTS bool
 }
 
 func (e *darwinEncoder) Profile() protocol.VideoCodecProfile { return e.profile }
@@ -393,6 +411,7 @@ func (e *darwinEncoder) Configure(cfg media.EncoderConfig) error {
 	e.cfg.Width = w
 	e.cfg.Height = h
 	e.hw = isHW != 0
+	e.havePTS = false
 	return nil
 }
 
@@ -429,38 +448,54 @@ func (e *darwinEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*medi
 		fk = 1
 	}
 
+	if frame.Width != e.cfg.Width || frame.Height != e.cfg.Height {
+		return nil, fmt.Errorf("darwin: capture frame dimensions %dx%d differ from encoder dimensions %dx%d",
+			frame.Width, frame.Height, e.cfg.Width, e.cfg.Height)
+	}
+	pts := frame.TimestampMs
+	if e.havePTS && pts <= e.lastPTS {
+		pts = e.lastPTS + 1
+	}
+
 	var rc C.int
-	switch frame.Format {
-	case media.FormatNV12:
-		if len(frame.YPlane) == 0 || len(frame.UVPlane) == 0 {
-			return nil, errors.New("darwin: empty NV12 planes")
+	if frame.GPUHandle != 0 {
+		surface := unsafe.Pointer(frame.GPUHandle)
+		rc = C.la_vt_enc_encode_surface(e.handle, surface, C.int64_t(pts), fk, &outPtr, &outLen, &outKey, &errBuf[0], 256)
+		if rc == 2 { // Bundled software encoder needs a packed frame.
+			stride := frame.Width * 4
+			pixels := make([]byte, stride*frame.Height)
+			if C.la_capture_surface_bgra(surface, unsafe.Pointer(&pixels[0]), C.uint64_t(len(pixels)), C.uint32_t(stride), &errBuf[0], 256) != 0 {
+				return nil, fmt.Errorf("darwin: materialize software encoder input: %s", C.GoString(&errBuf[0]))
+			}
+			rc = C.la_vt_enc_encode_bgra(e.handle, (*C.uint8_t)(&pixels[0]), C.int(stride),
+				C.uint32_t(frame.Width), C.uint32_t(frame.Height), C.int64_t(pts), fk,
+				&outPtr, &outLen, &outKey, &errBuf[0], 256)
 		}
-		rc = C.la_vt_enc_encode_nv12(
-			e.handle,
-			(*C.uint8_t)(unsafe.Pointer(&frame.YPlane[0])), C.int(frame.YStride),
-			(*C.uint8_t)(unsafe.Pointer(&frame.UVPlane[0])), C.int(frame.UVStride),
-			C.uint32_t(e.cfg.Width), C.uint32_t(e.cfg.Height),
-			C.int64_t(frame.TimestampMs), fk,
-			&outPtr, &outLen, &outKey, &errBuf[0], 256,
-		)
-	case media.FormatBGRA:
-		if len(frame.BGRA) == 0 {
-			return nil, errors.New("darwin: empty BGRA plane")
+	} else {
+		switch frame.Format {
+		case media.FormatNV12:
+			if len(frame.YPlane) == 0 || len(frame.UVPlane) == 0 {
+				return nil, errors.New("darwin: empty NV12 planes")
+			}
+			rc = C.la_vt_enc_encode_nv12(e.handle, (*C.uint8_t)(&frame.YPlane[0]), C.int(frame.YStride),
+				(*C.uint8_t)(&frame.UVPlane[0]), C.int(frame.UVStride), C.uint32_t(e.cfg.Width), C.uint32_t(e.cfg.Height),
+				C.int64_t(pts), fk, &outPtr, &outLen, &outKey, &errBuf[0], 256)
+		case media.FormatBGRA:
+			if len(frame.BGRA) == 0 {
+				return nil, errors.New("darwin: empty BGRA plane")
+			}
+			rc = C.la_vt_enc_encode_bgra(e.handle, (*C.uint8_t)(&frame.BGRA[0]), C.int(frame.BGRAStride),
+				C.uint32_t(e.cfg.Width), C.uint32_t(e.cfg.Height), C.int64_t(pts), fk,
+				&outPtr, &outLen, &outKey, &errBuf[0], 256)
+		default:
+			return nil, fmt.Errorf("darwin: unsupported raw format %v", frame.Format)
 		}
-		rc = C.la_vt_enc_encode_bgra(
-			e.handle,
-			(*C.uint8_t)(unsafe.Pointer(&frame.BGRA[0])), C.int(frame.BGRAStride),
-			C.uint32_t(e.cfg.Width), C.uint32_t(e.cfg.Height),
-			C.int64_t(frame.TimestampMs), fk,
-			&outPtr, &outLen, &outKey, &errBuf[0], 256,
-		)
-	default:
-		return nil, fmt.Errorf("darwin: unsupported raw format %v", frame.Format)
 	}
 
 	if rc < 0 {
 		return nil, fmt.Errorf("darwin: encode failed: %s", C.GoString(&errBuf[0]))
 	}
+	e.lastPTS, e.havePTS = pts, true
 	if rc > 0 || outLen == 0 || outPtr == nil {
 		return nil, nil
 	}
@@ -581,26 +616,10 @@ func (d *darwinDecoder) Decode(msg protocol.VideoWireMessage) (*media.DecodedFra
 	d.hw = outHW != 0
 	w, h := int(outW), int(outH)
 
-	// Extract NV12 planes so Stage 1 fallback is always ready while keeping CVPixelBuffer alive as GPUHandle for Stage 2.
-	yPlane := make([]byte, w*h)
-	uvPlane := make([]byte, w*((h+1)/2))
-	var yStride, uvStride C.int
-	var cw, ch C.uint32_t
-	_ = C.la_mac_cvbuf_copy_nv12(
-		pb,
-		(*C.uint8_t)(unsafe.Pointer(&yPlane[0])), C.int(len(yPlane)), &yStride,
-		(*C.uint8_t)(unsafe.Pointer(&uvPlane[0])), C.int(len(uvPlane)), &uvStride,
-		&cw, &ch,
-	)
-
 	return &media.DecodedFrame{
 		Width:       w,
 		Height:      h,
 		Format:      media.FormatNV12,
-		YPlane:      yPlane,
-		UVPlane:     uvPlane,
-		YStride:     int(yStride),
-		UVStride:    int(uvStride),
 		TimestampMs: msg.TimestampMs,
 		Codec:       d.codec,
 		Hardware:    d.hw,
@@ -623,15 +642,7 @@ func (d *darwinDecoder) Close() error {
 
 // --- Stage 2 GPUSurfaceInterop (CoreImage Metal-backed CVPixelBuffer / IOSurface) ---
 
-type darwinGPUInterop struct{}
-
-func (g *darwinGPUInterop) PresentGPUSurface(_ uintptr, _, _ int) bool {
-	// Fyne owns the NSWindow OpenGL/Metal view; return false to trigger GPU-accelerated CoreImage
-	// RGBA materialization into the ring buffer or Stage 1 SIMD presentation cleanly.
-	return false
-}
-
-func (g *darwinGPUInterop) MaterializeGPUSurfaceRGBA(gpuHandle uintptr, width, height int, dstRGBA []byte, dstStride int) bool {
+func materializeGPUSurfaceRGBA(gpuHandle uintptr, width, height int, dstRGBA []byte, dstStride int) bool {
 	if gpuHandle == 0 || width <= 0 || height <= 0 || len(dstRGBA) == 0 {
 		return false
 	}
@@ -643,8 +654,6 @@ func (g *darwinGPUInterop) MaterializeGPUSurfaceRGBA(gpuHandle uintptr, width, h
 	)
 	return rc == 0
 }
-
-func (g *darwinGPUInterop) Close() {}
 
 // --- InputInjector (CGEvent + 500ms Physical Local Mouse Override) ---
 
@@ -713,7 +722,8 @@ func (in *darwinInputInjector) Inject(ev protocol.RemoteInputEvent) error {
 	}
 	// 500ms local physical mouse movement priority guard:
 	if ev.Kind == protocol.InputKindMouseMove || ev.Kind == protocol.InputKindMouseButton || ev.Kind == protocol.InputKindMouseWheel {
-		if float64(C.la_mac_seconds_since_local_mouse()) < 0.500 {
+		recent := C.la_indicator_local_pointer_recent()
+		if recent == 1 || (recent < 0 && float64(C.la_mac_seconds_since_local_mouse()) < 0.500) {
 			if in.indicator != nil {
 				in.indicator.fireLocalMouseOverride()
 			}
@@ -746,32 +756,28 @@ func (in *darwinInputInjector) Inject(ev protocol.RemoteInputEvent) error {
 // --- SessionIndicator (Capture-Excluded NSPanel Border + Floating Banner) ---
 
 type darwinIndicator struct {
-	mu           sync.Mutex
-	handle       unsafe.Pointer
-	windowID     atomic.Uint32
-	peerName     string
-	paused       bool
-	onPause      func() bool
-	onDisconnect func()
-	onMouseOver  func()
-	stopPoll     chan struct{}
+	mu          sync.Mutex
+	handle      unsafe.Pointer
+	windowID    atomic.Uint32
+	paused      bool
+	onPause     func()
+	onMouseOver func()
+	stopPoll    chan struct{}
 }
 
 func (ind *darwinIndicator) WindowID() uint32 {
 	return ind.windowID.Load()
 }
 
-func (ind *darwinIndicator) Show(peerName string, onPauseToggle func() bool, onDisconnect func()) error {
+func (ind *darwinIndicator) Show(onPauseToggle func()) error {
 	ind.mu.Lock()
 	if ind.handle == nil {
 		var wid C.uint32_t
 		ind.handle = C.la_mac_indicator_open_mt(&wid)
 		ind.windowID.Store(uint32(wid))
 	}
-	ind.peerName = peerName
 	ind.paused = false
 	ind.onPause = onPauseToggle
-	ind.onDisconnect = onDisconnect
 	ind.refreshBannerLocked()
 
 	if ind.stopPoll == nil {
@@ -787,13 +793,11 @@ func (ind *darwinIndicator) refreshBannerLocked() {
 	if ind.handle == nil {
 		return
 	}
-	status := "Active"
 	susp := C.int(0)
 	if ind.paused {
-		status = "Paused"
 		susp = 1
 	}
-	caption := fmt.Sprintf("LetsAssist — %s (%s) • Click to stop", ind.peerName, status)
+	caption := platform.SessionIndicatorCaption(ind.paused)
 	cs := C.CString(caption)
 	wid := uint32(C.la_mac_indicator_update_mt(ind.handle, 0, susp, cs, 1))
 	C.free(unsafe.Pointer(cs))
@@ -812,10 +816,10 @@ func (ind *darwinIndicator) pollLoop(stopCh <-chan struct{}) {
 		case <-ticker.C:
 			if C.la_mac_indicator_poll_clicked() != 0 {
 				ind.mu.Lock()
-				disc := ind.onDisconnect
+				toggle := ind.onPause
 				ind.mu.Unlock()
-				if disc != nil {
-					disc()
+				if toggle != nil {
+					toggle()
 				}
 			}
 		}
@@ -824,8 +828,10 @@ func (ind *darwinIndicator) pollLoop(stopCh <-chan struct{}) {
 
 func (ind *darwinIndicator) SetPaused(paused bool) {
 	ind.mu.Lock()
-	ind.paused = paused
-	ind.refreshBannerLocked()
+	if ind.stopPoll != nil {
+		ind.paused = paused
+		ind.refreshBannerLocked()
+	}
 	ind.mu.Unlock()
 }
 
@@ -909,11 +915,27 @@ func (w *darwinWallpaper) Close() {
 // --- DisplayModeController (CoreGraphics Display Configuration) ---
 
 type darwinDisplayModes struct {
+	displayID uint32
+	changed   bool
 	mu        sync.Mutex
 	catalogID uint32
 	seq       uint32
 	modes     []protocol.ResolutionMode
 	origMode  *protocol.ResolutionMode
+}
+
+func (dm *darwinDisplayModes) SelectMonitor(index int) error {
+	var left, top, primary C.int32_t
+	var width, height C.uint32_t
+	display := uint32(C.la_capture_display_info(C.uint32_t(max(0, index)), &left, &top, &width, &height, &primary))
+	if display == 0 {
+		return fmt.Errorf("darwin: display index %d unavailable", index)
+	}
+	dm.mu.Lock()
+	defer dm.mu.Unlock()
+	dm.displayID = display
+	dm.modes, dm.origMode, dm.changed = nil, nil, false
+	return nil
 }
 
 func (dm *darwinDisplayModes) Supported() bool { return true }
@@ -934,7 +956,7 @@ func (dm *darwinDisplayModes) catalogWireLocked(seq uint32) (string, error) {
 	}
 
 	var raw [64]C.LAMacDisplayMode
-	n := int(C.la_mac_list_display_modes(0, &raw[0], 64))
+	n := int(C.la_mac_list_display_modes(C.uint32_t(dm.displayID), &raw[0], 64))
 	if n <= 0 {
 		return "", errors.New("darwin: no display modes available")
 	}
@@ -982,37 +1004,34 @@ func (dm *darwinDisplayModes) ApplyWire(setPayload string) (string, error) {
 	}
 
 	dm.mu.Lock()
+	defer dm.mu.Unlock()
 	if msg.CatalogID != dm.catalogID || msg.Selected == 0 || int(msg.Selected) > len(dm.modes) {
-		dm.mu.Unlock()
 		return protocol.EncodeResolutionMessage(protocol.ResolutionMessage{
 			Kind:     protocol.ResMsgError,
 			Sequence: msg.Sequence,
 		})
 	}
 	target := dm.modes[msg.Selected-1]
-	dm.mu.Unlock()
-
-	if C.la_mac_apply_display_mode(0, C.uint32_t(target.Width), C.uint32_t(target.Height),
+	if C.la_mac_apply_display_mode(C.uint32_t(dm.displayID), C.uint32_t(target.Width), C.uint32_t(target.Height),
 		C.uint32_t(target.PhysicalWidth), C.uint32_t(target.PhysicalHeight)) != 0 {
 		return protocol.EncodeResolutionMessage(protocol.ResolutionMessage{
 			Kind:     protocol.ResMsgError,
 			Sequence: msg.Sequence,
 		})
 	}
-	dm.mu.Lock()
-	defer dm.mu.Unlock()
+	dm.changed = true
 	return dm.catalogWireLocked(msg.Sequence)
 }
 
 func (dm *darwinDisplayModes) Restore() {
 	dm.mu.Lock()
+	defer dm.mu.Unlock()
 	orig := dm.origMode
-	dm.origMode = nil
-	dm.mu.Unlock()
-	if orig != nil {
-		C.la_mac_apply_display_mode(0, C.uint32_t(orig.Width), C.uint32_t(orig.Height),
+	if orig != nil && dm.changed {
+		C.la_mac_apply_display_mode(C.uint32_t(dm.displayID), C.uint32_t(orig.Width), C.uint32_t(orig.Height),
 			C.uint32_t(orig.PhysicalWidth), C.uint32_t(orig.PhysicalHeight))
 	}
+	dm.origMode, dm.changed = nil, false
 }
 
 // --- PermissionsChecker (macOS TCC Preflight + System Settings Deep Links) ---

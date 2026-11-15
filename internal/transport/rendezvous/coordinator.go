@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -199,8 +200,8 @@ func (d *DialSession) loop() {
 	defer ex.Close()
 
 	var (
-		pinnedBinding string
-		sessionKey    []byte
+		pinnedBinding  string
+		sessionKey     []byte
 		answerDeadline = time.Now().Add(d.cfg.AnswerTimeout)
 		authDeadline   time.Time
 	)
@@ -302,12 +303,18 @@ func (d *DialSession) loop() {
 			}
 
 		case <-ticker.C:
-			if !answerDeadline.IsZero() && time.Now().After(answerDeadline) {
-				d.setState(DialFailed, "No computer answered for this ID")
-				return
+			now := time.Now()
+			var timeoutDetail string
+			if !answerDeadline.IsZero() && now.After(answerDeadline) {
+				timeoutDetail = "No computer answered for this ID"
+			} else if !authDeadline.IsZero() && now.After(authDeadline) {
+				timeoutDetail = "Password authentication timed out"
 			}
-			if !authDeadline.IsZero() && time.Now().After(authDeadline) {
-				d.setState(DialFailed, "Password authentication timed out")
+			if timeoutDetail != "" {
+				if wait := d.router.ntfyRetryRemaining(); wait > 0 {
+					timeoutDetail = fmt.Sprintf("ntfy is rate limited. Retry in %s", wait.Round(time.Second))
+				}
+				d.setState(DialFailed, timeoutDetail)
 				return
 			}
 		}

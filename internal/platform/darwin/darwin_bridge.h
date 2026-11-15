@@ -71,6 +71,7 @@ int la_mac_wallpaper_restore_mt(void *handle);
 void la_mac_wallpaper_close_mt(void *handle);
 
 double la_mac_seconds_since_local_mouse(void);
+int la_indicator_local_pointer_recent(void);
 int la_mac_os_major_version(void);
 
 /* Display Mode Enumeration & Switching */
@@ -101,6 +102,9 @@ int la_vt_probe_codec(uint32_t codec, int *outHWDecode, int *outSWFallback);
 void *la_vt_enc_open(uint32_t codec, int forceSoftware, uint32_t width, uint32_t height,
                      uint32_t fps, uint32_t bitrateBps, int *outIsHW, char *errBuf, uint32_t errCap);
 int la_vt_enc_set_bitrate(void *enc, uint32_t bitrateBps);
+int la_vt_enc_encode_surface(void *enc, void *surface, int64_t ptsMs, int forceKey,
+                            uint8_t **outData, uint32_t *outLen, int *outKeyFrame,
+                            char *errBuf, uint32_t errCap);
 int la_vt_enc_encode_nv12(void *enc, const uint8_t *yPlane, int yStride,
                           const uint8_t *uvPlane, int uvStride,
                           uint32_t width, uint32_t height, int64_t ptsMs, int forceKey,

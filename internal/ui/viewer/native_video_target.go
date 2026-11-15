@@ -1,0 +1,57 @@
+package viewer
+
+import "fyne.io/fyne/v2"
+
+// NativeVideoTarget exposes the video rectangle and existing Fyne UI to a
+// platform presenter. Both callbacks run on the GUI thread.
+type NativeVideoTarget struct {
+	FrameReady func(width, height int)
+	UseNative  func(bool)
+	Area       func() (fyne.Window, NativeVideoArea)
+}
+
+type NativeVideoRect struct {
+	Position fyne.Position
+	Size     fyne.Size
+}
+
+type NativeVideoArea struct {
+	Viewport    NativeVideoRect
+	Cutouts     [3]NativeVideoRect // toolbar, toolbar tab, session monitor
+	UseSoftware bool
+}
+
+func (r *RemoteSessionWindow) nativeVideoArea() (fyne.Window, NativeVideoArea) {
+	var area NativeVideoArea
+	if r.win == nil || r.closed {
+		return nil, area
+	}
+	canvas := r.win.Canvas()
+	scale := canvas.Scale()
+	position := r.app.Driver().AbsolutePositionForObject(r.video)
+	offset, size := r.video.viewportBounds(r.video.Size())
+	area.Viewport = NativeVideoRect{scaledPosition(position.Add(offset), scale), scaledSize(size, scale)}
+	for i, object := range []fyne.CanvasObject{
+		r.toolbar.Objects[0], r.toolbar.Objects[len(r.toolbar.Objects)-1], r.monitor,
+	} {
+		if object.Visible() {
+			p := object.Position()
+			if i < 2 {
+				p = p.Add(r.toolbar.Position())
+			}
+			// These controls and the video share the same stack origin.
+			area.Cutouts[i] = NativeVideoRect{scaledPosition(p.Subtract(offset), scale), scaledSize(object.Size(), scale)}
+		}
+	}
+	// Modal overlays and the replicated cursor require Fyne's normal compositing.
+	area.UseSoftware = canvas.Overlays().Top() != nil || r.video.cursorCanvas.Visible()
+	return r.win, area
+}
+
+func scaledPosition(pos fyne.Position, scale float32) fyne.Position {
+	return fyne.NewPos(pos.X*scale, pos.Y*scale)
+}
+
+func scaledSize(size fyne.Size, scale float32) fyne.Size {
+	return fyne.NewSize(size.Width*scale, size.Height*scale)
+}

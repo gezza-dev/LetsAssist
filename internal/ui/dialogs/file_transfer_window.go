@@ -2,15 +2,13 @@ package dialogs
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"path/filepath"
-	"sync"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/LetsAssistProject/letsassist/assets"
@@ -19,571 +17,401 @@ import (
 	"github.com/LetsAssistProject/letsassist/internal/ui/widgets"
 )
 
-// FileTransferWindow implements the dual-pane Local <-> Remote file browser matching FileTransferForm.lfm.
+const maxQueuedFiles = 100
+
+type queuedFile struct {
+	name, source, destination string
+	upload                    bool
+}
+
+// FileTransferWindow is the assisted-side browser. Its state is owned by the
+// Fyne thread, and discards outstanding UI updates when the session closes.
 type FileTransferWindow struct {
 	win     fyne.Window
 	manager *session.FileTransferManager
+	ctx     context.Context
+	stop    context.CancelFunc
 
-	mu            sync.Mutex
-	localPath     string
-	remotePath    string
-	localItems    []session.FileListItem
-	remoteItems   []session.FileListItem
-	localSel      int
-	remoteSel     int
-	showHidden    bool
-	activeTransID string
-
-	localPathLbl  *widget.Label
-	remotePathLbl *widget.Label
-	localList     *widget.List
-	remoteList    *widget.List
+	local, remote *fileBrowserPane
 	progressBar   *widget.ProgressBar
 	statusLbl     *widget.Label
+	pendingList   *widget.List
 	cancelBtn     *widgets.ActionButton
+	sendBtn       *widgets.ActionButton
+	receiveBtn    *widgets.ActionButton
+
+	pending           []queuedFile
+	current           *queuedFile
+	cancelTransfer    context.CancelFunc
+	activeID          string
+	progressID        string
+	canceledID        string
+	progressStart     time.Time
+	mutating          bool
+	shown             bool
+	foreground        bool
+	priorityUpdates   chan bool
+	stopWatchingFocus func()
+	closed            bool
+	statusKey         string
+	statusDetail      string
+	statusArgs        []any
+	unsubLanguage     func()
 }
 
-func NewFileTransferWindow(app fyne.App, mgr *session.FileTransferManager) *FileTransferWindow {
+func NewFileTransferWindow(parent context.Context, app fyne.App, mgr *session.FileTransferManager, localName, peerName string) *FileTransferWindow {
 	win := app.NewWindow(i18n.T("LetsAssist - File transfer"))
+	win.SetPadded(false)
 	win.SetIcon(assets.AppIconResource)
-	win.Resize(fyne.NewSize(980, 620))
+	ctx, stop := context.WithCancel(parent)
+	ft := &FileTransferWindow{win: win, manager: mgr, ctx: ctx, stop: stop, priorityUpdates: make(chan bool, 1)}
+	ft.local = newFileBrowserPane(ft, localName, false)
+	ft.remote = newFileBrowserPane(ft, peerName, true)
 
-	ft := &FileTransferWindow{
-		win:       win,
-		manager:   mgr,
-		localSel:  -1,
-		remoteSel: -1,
+	ft.progressBar = widget.NewProgressBar()
+	ft.progressBar.TextFormatter = func() string { return "" }
+	ft.statusLbl = widget.NewLabel("")
+	ft.statusLbl.Truncation = fyne.TextTruncateEllipsis
+	ft.pendingList = widget.NewList(
+		func() int { return len(ft.pending) },
+		func() fyne.CanvasObject { return widget.NewLabel("") },
+		func(id widget.ListItemID, item fyne.CanvasObject) {
+			item.(*widget.Label).SetText(ft.pending[id].name)
+		},
+	)
+	ft.cancelBtn = widgets.NewActionButton("", 184, 28, ft.cancel)
+	ft.sendBtn = widgets.NewActionButton("", 110, 34, func() { ft.enqueue(ft.remote, ft.local) })
+	ft.receiveBtn = widgets.NewActionButton("", 110, 34, func() { ft.enqueue(ft.local, ft.remote) })
+	refreshBtn := widgets.NewActionButton("", 110, 34, ft.refresh)
+	actions := container.New(fileFormLayout{
+		min:    fyne.NewSize(120, 290),
+		bounds: []fileControlBounds{{5, 140, 110, 34}, {5, 190, 110, 34}, {5, 250, 110, 34}},
+	}, ft.sendBtn, ft.receiveBtn, refreshBtn)
+	footer := container.New(fileFormLayout{
+		min:    fyne.NewSize(260, 200),
+		bounds: []fileControlBounds{{10, 4, -20, 32}, {10, 44, -20, 20}, {10, 76, 184, 28}, {10, 112, -20, 78}},
+	}, ft.statusLbl, ft.progressBar, ft.cancelBtn,
+		widgets.NewThemedBox("section", fyne.NewSize(200, 78), ft.pendingList))
+
+	panes := container.New(dualFilePaneLayout{}, ft.local.root, actions, ft.remote.root)
+	root := container.NewBorder(nil, footer, nil, nil, panes)
+	win.SetContent(widgets.NewThemedBox("surface", fyne.NewSize(760, 500), root))
+	win.Resize(fyne.NewSize(980, 620))
+	win.CenterOnScreen()
+	win.SetCloseIntercept(ft.hide)
+	win.SetOnClosed(ft.dispose)
+
+	relabel := func() {
+		win.SetTitle(i18n.T("LetsAssist - File transfer"))
+		ft.sendBtn.SetText(i18n.T("< Send"))
+		ft.receiveBtn.SetText(i18n.T("Receive >"))
+		refreshBtn.SetText(i18n.T("Refresh"))
+		ft.cancelBtn.SetText(i18n.T("Cancel transfer"))
+		ft.local.relabel()
+		ft.remote.relabel()
+		ft.renderStatus()
 	}
-	ft.buildUI()
-	win.SetCloseIntercept(func() { win.Hide() })
+	ft.setStatus("No file transfer in progress.")
+	relabel()
+	ft.updateCancel()
+	ft.unsubLanguage = i18n.OnLanguageChange(func(string) {
+		fyne.Do(func() {
+			if ft.ctx.Err() == nil {
+				relabel()
+			}
+		})
+	})
 	return ft
 }
 
 func (ft *FileTransferWindow) Show() {
-	ft.win.SetTitle(i18n.T("LetsAssist - File transfer"))
+	if ft.ctx.Err() != nil {
+		return
+	}
 	ft.win.Show()
 	ft.win.RequestFocus()
-	go ft.refreshLocal()
-	go ft.refreshRemote()
+	if !ft.shown {
+		ft.shown = true
+		ft.refresh()
+		if ft.manager != nil {
+			go ft.runPriorityUpdates()
+		}
+	}
+	if ft.manager != nil && ft.stopWatchingFocus == nil {
+		ft.stopWatchingFocus = trackFileWindowFocus(ft)
+	}
+}
+
+func (ft *FileTransferWindow) hide() {
+	ft.win.Hide()
+	ft.setForeground(false)
+	if ft.stopWatchingFocus != nil {
+		ft.stopWatchingFocus()
+		ft.stopWatchingFocus = nil
+	}
+}
+
+func (ft *FileTransferWindow) Close() {
+	if ft.closed {
+		return
+	}
+	ft.dispose()
+	ft.win.Close()
+}
+
+// The native window can also close through App.Quit, bypassing its close intercept.
+func (ft *FileTransferWindow) dispose() {
+	if ft.closed {
+		return
+	}
+	ft.closed = true
+	ft.stop()
+	if ft.stopWatchingFocus != nil {
+		ft.stopWatchingFocus()
+		ft.stopWatchingFocus = nil
+	}
+	ft.unsubLanguage()
+}
+
+func (ft *FileTransferWindow) refresh() {
+	ft.local.browse(ft.local.path)
+	ft.remote.browse(ft.remote.path)
+}
+
+func (ft *FileTransferWindow) setStatus(key string, args ...any) {
+	ft.statusKey, ft.statusArgs, ft.statusDetail = key, args, ""
+	ft.renderStatus()
+}
+
+func (ft *FileTransferWindow) renderStatus() {
+	if ft.statusDetail != "" {
+		ft.statusLbl.SetText(i18n.T(ft.statusKey) + ft.statusDetail)
+		return
+	}
+	ft.statusLbl.SetText(i18n.Tf(ft.statusKey, ft.statusArgs...))
+}
+
+func (ft *FileTransferWindow) setStatusDetail(key, detail string) {
+	ft.statusKey, ft.statusArgs, ft.statusDetail = key, nil, detail
+	ft.renderStatus()
+}
+
+func (ft *FileTransferWindow) updateCancel() {
+	if ft.current != nil || len(ft.pending) > 0 || ft.activeID != "" {
+		ft.cancelBtn.Enable()
+	} else {
+		ft.cancelBtn.Disable()
+	}
+}
+
+func (ft *FileTransferWindow) cancel() {
+	ft.pending = nil
+	ft.pendingList.Refresh()
+	if ft.cancelTransfer != nil {
+		ft.cancelTransfer()
+	} else if ft.activeID != "" && ft.manager != nil {
+		id := ft.activeID
+		go ft.manager.CancelTransfer(ft.ctx, id)
+	}
+	ft.canceledID = ft.activeID
+	ft.activeID, ft.progressID = "", ""
+	ft.progressBar.SetValue(0)
+	ft.setStatus("File transfer canceled.")
+	ft.updateCancel()
 }
 
 func (ft *FileTransferWindow) OnProgress(p session.TransferProgress) {
-	ft.mu.Lock()
-	if !p.Done && p.Err == nil {
-		ft.activeTransID = p.ID
-	} else if ft.activeTransID == p.ID {
-		ft.activeTransID = ""
+	if ft.ctx.Err() != nil {
+		return
 	}
-	ft.mu.Unlock()
-
-	var ratio float64
+	if p.ID == ft.canceledID {
+		return
+	}
+	if ft.progressID != p.ID {
+		ft.progressStart = time.Now()
+		ft.progressID = p.ID
+	}
 	if p.Total > 0 {
-		ratio = float64(p.Transferred) / float64(p.Total)
+		ft.progressBar.SetValue(float64(p.Transferred) / float64(p.Total))
 	}
-	var status string
 	switch {
 	case p.Err != nil:
-		status = fmt.Sprintf("%s: %v", p.Name, p.Err)
-	case p.Done:
-		status = fmt.Sprintf("%s → %s (OK)", p.Name, p.FinalName)
-		go ft.refreshLocal()
-		go ft.refreshRemote()
-	default:
-		status = fmt.Sprintf("%s — %s / %s", p.Name, formatBytes(p.Transferred), formatBytes(p.Total))
-	}
-
-	fyne.Do(func() {
-		ft.progressBar.SetValue(ratio)
-		ft.statusLbl.SetText(status)
-		ft.cancelBtn.Disable()
-		if !p.Done && p.Err == nil {
-			ft.cancelBtn.Enable()
+		ft.activeID = ""
+		ft.setStatusDetail("File operation failed: ", i18n.T(p.Err.Error()))
+		if ft.current == nil {
+			ft.startNextTransfer()
 		}
-	})
+	case p.Done:
+		ft.activeID = ""
+		if ft.current == nil {
+			ft.complete(p.Upload, p.FinalName)
+			ft.refresh()
+			ft.startNextTransfer()
+		}
+	default:
+		ft.activeID = p.ID
+		seconds := max(1.0, time.Since(ft.progressStart).Seconds())
+		ft.setStatus("%d / %d bytes | %.1f KB/s", p.Transferred, p.Total, float64(p.Transferred)/1024/seconds)
+	}
+	ft.updateCancel()
 }
 
-func (ft *FileTransferWindow) buildUI() {
-	ft.localPathLbl = widget.NewLabel("/")
-	ft.localPathLbl.Truncation = fyne.TextTruncateEllipsis
-	ft.remotePathLbl = widget.NewLabel("/")
-	ft.remotePathLbl.Truncation = fyne.TextTruncateEllipsis
-
-	ft.localList = widget.NewList(
-		func() int {
-			ft.mu.Lock()
-			defer ft.mu.Unlock()
-			return len(ft.localItems)
-		},
-		func() fyne.CanvasObject {
-			return widget.NewLabel("item")
-		},
-		func(id widget.ListItemID, obj fyne.CanvasObject) {
-			ft.mu.Lock()
-			var txt string
-			if id >= 0 && id < len(ft.localItems) {
-				txt = formatFileListItem(ft.localItems[id])
-			}
-			ft.mu.Unlock()
-			obj.(*widget.Label).SetText(txt)
-		},
-	)
-	ft.localList.OnSelected = func(id widget.ListItemID) {
-		ft.mu.Lock()
-		ft.localSel = id
-		var enterDir string
-		if id >= 0 && id < len(ft.localItems) && ft.localItems[id].Dir && (ft.localItems[id].Home || ft.localItems[id].Drive) {
-			enterDir = ft.localItems[id].Name
-		}
-		ft.mu.Unlock()
-		if enterDir != "" {
-			ft.setLocalPath(enterDir)
-		}
+func (ft *FileTransferWindow) enqueue(source, dest *fileBrowserPane) {
+	if ft.manager == nil || ft.ctx.Err() != nil {
+		return
 	}
-
-	ft.remoteList = widget.NewList(
-		func() int {
-			ft.mu.Lock()
-			defer ft.mu.Unlock()
-			return len(ft.remoteItems)
-		},
-		func() fyne.CanvasObject {
-			return widget.NewLabel("item")
-		},
-		func(id widget.ListItemID, obj fyne.CanvasObject) {
-			ft.mu.Lock()
-			var txt string
-			if id >= 0 && id < len(ft.remoteItems) {
-				txt = formatFileListItem(ft.remoteItems[id])
-			}
-			ft.mu.Unlock()
-			obj.(*widget.Label).SetText(txt)
-		},
-	)
-	ft.remoteList.OnSelected = func(id widget.ListItemID) {
-		ft.mu.Lock()
-		ft.remoteSel = id
-		var enterDir string
-		if id >= 0 && id < len(ft.remoteItems) && ft.remoteItems[id].Dir && (ft.remoteItems[id].Home || ft.remoteItems[id].Drive) {
-			enterDir = ft.remoteItems[id].Name
-		}
-		ft.mu.Unlock()
-		if enterDir != "" {
-			ft.setRemotePath(enterDir)
-		}
+	if ft.mutating {
+		ft.setStatus("Wait for the current file operation to finish.")
+		return
 	}
-
-	localHomeBtn := widget.NewButton("⌂", func() { ft.setLocalPath("") })
-	localUpBtn := widget.NewButton("↑", func() {
-		ft.mu.Lock()
-		lp := ft.localPath
-		ft.mu.Unlock()
-		if lp == "" {
-			return
+	if dest.path == "" || dest.loading {
+		ft.setStatus("Select a destination folder in the other pane.")
+		return
+	}
+	count := 0
+	for _, row := range source.selectedRows() {
+		if row.item.Dir || len(ft.pending) >= maxQueuedFiles {
+			continue
 		}
-		parent := filepath.Dir(lp)
-		if parent == lp {
-			ft.setLocalPath("")
+		ft.pending = append(ft.pending, queuedFile{row.label(), row.path, dest.path, !source.remote})
+		count++
+	}
+	if count == 0 {
+		ft.setStatus("Select one or more files. Folder transfers are not supported yet.")
+		return
+	}
+	ft.setStatus("%d file(s) queued.", count)
+	ft.startNextTransfer()
+}
+
+func (ft *FileTransferWindow) startNextTransfer() {
+	ft.pendingList.Refresh()
+	ft.updateCancel()
+	if ft.ctx.Err() != nil || ft.current != nil || ft.activeID != "" || len(ft.pending) == 0 {
+		return
+	}
+	job := ft.pending[0]
+	ft.pending = ft.pending[1:]
+	ft.pendingList.Refresh()
+	ft.current = &job
+	ctx, cancel := context.WithCancel(ft.ctx)
+	ft.cancelTransfer = cancel
+	ft.updateCancel()
+	ft.progressBar.SetValue(0)
+	ft.setStatus("Opening file...")
+	go func() {
+		defer cancel()
+		// Keep the outcome before releasing the operation context.
+		var finalName string
+		var err error
+		if job.upload {
+			finalName, err = ft.manager.UploadFile(ctx, job.source, job.destination)
 		} else {
-			ft.setLocalPath(parent)
+			finalName, err = ft.manager.DownloadFile(ctx, job.source, job.destination)
 		}
-	})
-	localOpenBtn := widget.NewButton(i18n.T("Open"), func() {
-		ft.mu.Lock()
-		lp := ft.localPath
-		sel := ft.localSel
-		var it session.FileListItem
-		ok := sel >= 0 && sel < len(ft.localItems)
-		if ok {
-			it = ft.localItems[sel]
-		}
-		ft.mu.Unlock()
-		if ok && it.Dir {
-			if lp == "" {
-				ft.setLocalPath(it.Name)
-			} else {
-				ft.setLocalPath(filepath.Join(lp, it.Name))
+		fyne.Do(func() {
+			if ft.ctx.Err() != nil {
+				return
 			}
-		}
-	})
+			ft.current, ft.cancelTransfer = nil, nil
+			ft.activeID, ft.progressID = "", ""
+			if errors.Is(err, context.Canceled) {
+				ft.setStatus("File transfer canceled.")
+			} else if err != nil {
+				ft.setStatusDetail("File operation failed: ", i18n.T(err.Error()))
+			} else {
+				ft.complete(job.upload, finalName)
+				ft.refresh()
+			}
+			ft.startNextTransfer()
+		})
+	}()
+}
 
-	remoteHomeBtn := widget.NewButton("⌂", func() { ft.setRemotePath("") })
-	remoteUpBtn := widget.NewButton("↑", func() {
-		ft.mu.Lock()
-		rp := ft.remotePath
-		ft.mu.Unlock()
-		if rp == "" {
+func (ft *FileTransferWindow) complete(upload bool, name string) {
+	ft.progressBar.SetValue(1)
+	if upload {
+		ft.setStatusDetail("File sent successfully: ", name)
+	} else {
+		ft.setStatusDetail("File received and verified: ", name)
+	}
+}
+
+func (ft *FileTransferWindow) setForeground(active bool) {
+	if ft.ctx.Err() != nil || ft.foreground == active || ft.manager == nil {
+		return
+	}
+	ft.foreground = active
+	select {
+	case <-ft.priorityUpdates:
+	default:
+	}
+	ft.priorityUpdates <- active
+}
+
+func (ft *FileTransferWindow) runPriorityUpdates() {
+	for {
+		select {
+		case <-ft.ctx.Done():
 			return
+		case active := <-ft.priorityUpdates:
+			ctx, cancel := context.WithTimeout(ft.ctx, 2*time.Second)
+			_ = ft.manager.SetPriorityForeground(ctx, active)
+			cancel()
 		}
-		ft.setRemotePath(parentRemotePath(rp))
-	})
-	remoteOpenBtn := widget.NewButton(i18n.T("Open"), func() {
-		ft.mu.Lock()
-		rp := ft.remotePath
-		sel := ft.remoteSel
-		var it session.FileListItem
-		ok := sel >= 0 && sel < len(ft.remoteItems)
-		if ok {
-			it = ft.remoteItems[sel]
+	}
+}
+
+type fileControlBounds struct{ x, y, width, height float32 }
+
+type fileFormLayout struct {
+	min    fyne.Size
+	bounds []fileControlBounds
+}
+
+func (l fileFormLayout) MinSize([]fyne.CanvasObject) fyne.Size { return l.min }
+func (l fileFormLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	for i, object := range objects {
+		b := l.bounds[i]
+		if b.width <= 0 {
+			b.width += size.Width
 		}
-		ft.mu.Unlock()
-		if ok && it.Dir {
-			if rp == "" {
-				ft.setRemotePath(it.Name)
-			} else {
-				ft.setRemotePath(joinRemotePath(rp, it.Name))
-			}
-		}
-	})
-
-	mkdirBtn := widget.NewButton(i18n.T("New folder"), func() {
-		ft.promptRemoteMkdir()
-	})
-	delBtn := widget.NewButton(i18n.T("Delete"), func() {
-		go ft.deleteRemoteSelected()
-	})
-
-	// Center action column matching FileTransferForm.lfm (Send / Receive / Refresh)
-	sendBtn := widgets.NewActionButton(i18n.T("Send >"), 112, 34, func() {
-		go ft.uploadSelected()
-	})
-	recvBtn := widgets.NewActionButton(i18n.T("< Receive"), 112, 34, func() {
-		go ft.downloadSelected()
-	})
-	refreshBtn := widgets.NewActionButton(i18n.T("Refresh"), 112, 34, func() {
-		go ft.refreshLocal()
-		go ft.refreshRemote()
-	})
-
-	hiddenChk := widgets.NewLabeledCheck(i18n.T("Show hidden files"), false, func(v bool) {
-		ft.mu.Lock()
-		ft.showHidden = v
-		ft.mu.Unlock()
-		go ft.refreshLocal()
-		go ft.refreshRemote()
-	})
-
-	fgChk := widgets.NewLabeledCheck(i18n.T("Foreground priority"), false, func(v bool) {
-		if ft.manager != nil {
-			go func() { _ = ft.manager.SetPriorityForeground(context.Background(), v) }()
-		}
-	})
-
-	ft.progressBar = widget.NewProgressBar()
-	ft.statusLbl = widget.NewLabel(i18n.T("No file transfer in progress."))
-	ft.cancelBtn = widgets.NewActionButton(i18n.T("Cancel transfer"), 165, 30, func() {
-		ft.mu.Lock()
-		id := ft.activeTransID
-		ft.mu.Unlock()
-		if id != "" && ft.manager != nil {
-			ft.manager.CancelTransfer(context.Background(), id)
-		}
-	})
-	ft.cancelBtn.Disable()
-
-	localHeader := container.NewVBox(
-		widget.NewLabelWithStyle(i18n.T("Technician computer"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-		container.NewBorder(nil, nil, container.NewHBox(localHomeBtn, localUpBtn, localOpenBtn), nil, ft.localPathLbl),
-	)
-	remoteHeader := container.NewVBox(
-		widget.NewLabelWithStyle(i18n.T("Assisted computer"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-		container.NewBorder(nil, nil, container.NewHBox(remoteHomeBtn, remoteUpBtn, remoteOpenBtn), container.NewHBox(mkdirBtn, delBtn), ft.remotePathLbl),
-	)
-
-	leftListBox := widgets.NewThemedBox("section", fyne.NewSize(200, 200), ft.localList)
-	rightListBox := widgets.NewThemedBox("section", fyne.NewSize(200, 200), ft.remoteList)
-
-	leftPane := container.NewBorder(localHeader, nil, nil, nil, leftListBox)
-	rightPane := container.NewBorder(remoteHeader, nil, nil, nil, rightListBox)
-
-	centerActions := container.NewVBox(
-		layout.NewSpacer(),
-		sendBtn,
-		container.NewGridWrap(fyne.NewSize(1, 8), layout.NewSpacer()),
-		recvBtn,
-		container.NewGridWrap(fyne.NewSize(1, 14), layout.NewSpacer()),
-		refreshBtn,
-		layout.NewSpacer(),
-	)
-
-	panes := container.New(
-		&dualFilePaneLayout{},
-		leftPane,
-		container.NewPadded(centerActions),
-		rightPane,
-	)
-
-	footerRule := widgets.NewThemedBox("divider", fyne.NewSize(10, 1), nil)
-	bottomBar := container.NewVBox(
-		footerRule,
-		container.NewPadded(container.NewVBox(
-			container.NewBorder(nil, nil, container.NewHBox(hiddenChk, fgChk), ft.cancelBtn, ft.statusLbl),
-			ft.progressBar,
-		)),
-	)
-
-	root := container.NewBorder(nil, bottomBar, nil, nil, container.NewPadded(panes))
-	ft.win.SetContent(widgets.NewThemedBox("surface", fyne.NewSize(600, 400), root))
+		object.Move(fyne.NewPos(b.x, b.y))
+		object.Resize(fyne.NewSize(b.width, b.height))
+	}
 }
 
 type dualFilePaneLayout struct{}
 
-func (dualFilePaneLayout) Layout(objs []fyne.CanvasObject, sz fyne.Size) {
-	if len(objs) < 3 {
-		return
-	}
-	midW := objs[1].MinSize().Width
-	if midW < 126 {
-		midW = 126
-	}
-	sideW := (sz.Width - midW) / 2
-	if sideW < 100 {
-		sideW = 100
-	}
-	objs[0].Move(fyne.NewPos(0, 0))
-	objs[0].Resize(fyne.NewSize(sideW, sz.Height))
-
-	objs[1].Move(fyne.NewPos(sideW, 0))
-	objs[1].Resize(fyne.NewSize(midW, sz.Height))
-
-	objs[2].Move(fyne.NewPos(sideW+midW, 0))
-	objs[2].Resize(fyne.NewSize(sz.Width-(sideW+midW), sz.Height))
+func (dualFilePaneLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	const actionsWidth = 120
+	side := (size.Width - actionsWidth) / 2
+	objects[0].Move(fyne.NewPos(0, 0))
+	objects[0].Resize(fyne.NewSize(side, size.Height))
+	objects[1].Move(fyne.NewPos(side, 0))
+	objects[1].Resize(fyne.NewSize(actionsWidth, size.Height))
+	objects[2].Move(fyne.NewPos(side+actionsWidth, 0))
+	objects[2].Resize(fyne.NewSize(size.Width-side-actionsWidth, size.Height))
 }
 
-func (dualFilePaneLayout) MinSize(_ []fyne.CanvasObject) fyne.Size {
-	return fyne.NewSize(640, 320)
+func (dualFilePaneLayout) MinSize(objs []fyne.CanvasObject) fyne.Size {
+	side := max(objs[0].MinSize().Width, objs[2].MinSize().Width)
+	return fyne.NewSize(side*2+objs[1].MinSize().Width, objs[1].MinSize().Height)
 }
 
-func (ft *FileTransferWindow) setLocalPath(p string) {
-	ft.mu.Lock()
-	ft.localPath = p
-	ft.localSel = -1
-	ft.mu.Unlock()
-	go ft.refreshLocal()
-}
-
-func (ft *FileTransferWindow) setRemotePath(p string) {
-	ft.mu.Lock()
-	ft.remotePath = p
-	ft.remoteSel = -1
-	ft.mu.Unlock()
-	go ft.refreshRemote()
-}
-
-func (ft *FileTransferWindow) refreshLocal() {
-	ft.mu.Lock()
-	lp := ft.localPath
-	hidden := ft.showHidden
-	ft.mu.Unlock()
-
-	var all []session.FileListItem
-	off := 0
-	for {
-		page, next, err := session.ListLocalDirectory(lp, off, hidden)
-		if err != nil {
-			break
-		}
-		all = append(all, page...)
-		if next < 0 || next <= off {
-			break
-		}
-		off = next
-	}
-	ft.mu.Lock()
-	ft.localItems = all
-	ft.mu.Unlock()
-
-	disp := lp
-	if disp == "" {
-		disp = i18n.T("Locations")
-	}
-	fyne.Do(func() {
-		ft.localPathLbl.SetText(disp)
-		ft.localList.UnselectAll()
-		ft.localList.Refresh()
-	})
-}
-
-func (ft *FileTransferWindow) refreshRemote() {
-	if ft.manager == nil {
-		return
-	}
-	ft.mu.Lock()
-	rp := ft.remotePath
-	hidden := ft.showHidden
-	ft.mu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	items, err := ft.manager.ListDirectory(ctx, rp, hidden)
-	if err != nil {
-		fyne.Do(func() { ft.statusLbl.SetText(err.Error()) })
-		return
-	}
-	ft.mu.Lock()
-	ft.remoteItems = items
-	ft.mu.Unlock()
-
-	disp := rp
-	if disp == "" {
-		disp = i18n.T("Locations")
-	}
-	fyne.Do(func() {
-		ft.remotePathLbl.SetText(disp)
-		ft.remoteList.UnselectAll()
-		ft.remoteList.Refresh()
-	})
-}
-
-func (ft *FileTransferWindow) uploadSelected() {
-	if ft.manager == nil {
-		return
-	}
-	ft.mu.Lock()
-	lp, rp := ft.localPath, ft.remotePath
-	sel := ft.localSel
-	if lp == "" || rp == "" || sel < 0 || sel >= len(ft.localItems) || ft.localItems[sel].Dir {
-		ft.mu.Unlock()
-		return
-	}
-	src := filepath.Join(lp, ft.localItems[sel].Name)
-	ft.mu.Unlock()
-
-	if _, err := ft.manager.UploadFile(context.Background(), src, rp); err != nil {
-		fyne.Do(func() { ft.statusLbl.SetText(err.Error()) })
+func formatFileSize(bytes int64) string {
+	switch {
+	case bytes < 1024:
+		return fmt.Sprintf("%d B", bytes)
+	case bytes < 1024*1024:
+		return trimFileSize(float64(bytes)/1024) + " KB"
+	case bytes < 1024*1024*1024:
+		return trimFileSize(float64(bytes)/(1024*1024)) + " MB"
+	default:
+		return trimFileSize(float64(bytes)/(1024*1024*1024)) + " GB"
 	}
 }
 
-func (ft *FileTransferWindow) downloadSelected() {
-	if ft.manager == nil {
-		return
-	}
-	ft.mu.Lock()
-	lp, rp := ft.localPath, ft.remotePath
-	sel := ft.remoteSel
-	if lp == "" || rp == "" || sel < 0 || sel >= len(ft.remoteItems) || ft.remoteItems[sel].Dir {
-		ft.mu.Unlock()
-		return
-	}
-	src := joinRemotePath(rp, ft.remoteItems[sel].Name)
-	ft.mu.Unlock()
-
-	if _, err := ft.manager.DownloadFile(context.Background(), src, lp); err != nil {
-		fyne.Do(func() { ft.statusLbl.SetText(err.Error()) })
-	}
-}
-
-func (ft *FileTransferWindow) promptRemoteMkdir() {
-	ft.mu.Lock()
-	rp := ft.remotePath
-	ft.mu.Unlock()
-	if rp == "" || ft.manager == nil {
-		return
-	}
-	entry := widget.NewEntry()
-	dialog.ShowCustomConfirm(
-		i18n.T("New folder"),
-		i18n.T("Create"),
-		i18n.T("Cancel"),
-		entry,
-		func(ok bool) {
-			if !ok || entry.Text == "" {
-				return
-			}
-			go func(name string) {
-				if err := ft.manager.CreateDirectory(context.Background(), rp, name); err != nil {
-					fyne.Do(func() { ft.statusLbl.SetText(err.Error()) })
-					return
-				}
-				ft.refreshRemote()
-			}(entry.Text)
-		},
-		ft.win,
-	)
-}
-
-func (ft *FileTransferWindow) deleteRemoteSelected() {
-	if ft.manager == nil {
-		return
-	}
-	ft.mu.Lock()
-	rp := ft.remotePath
-	sel := ft.remoteSel
-	if rp == "" || sel < 0 || sel >= len(ft.remoteItems) {
-		ft.mu.Unlock()
-		return
-	}
-	targetName := ft.remoteItems[sel].Name
-	ft.mu.Unlock()
-
-	if err := ft.manager.DeleteEntries(context.Background(), rp, []string{targetName}); err != nil {
-		fyne.Do(func() { ft.statusLbl.SetText(err.Error()) })
-		return
-	}
-	ft.refreshRemote()
-}
-
-func joinRemotePath(parent, child string) string {
-	if len(parent) >= 2 && parent[1] == ':' {
-		if parent[len(parent)-1] == '\\' || parent[len(parent)-1] == '/' {
-			return parent + child
-		}
-		return parent + `\` + child
-	}
-	if parent == "/" {
-		return "/" + child
-	}
-	return parent + "/" + child
-}
-
-func parentRemotePath(p string) string {
-	if len(p) >= 2 && p[1] == ':' {
-		if len(p) <= 3 {
-			return ""
-		}
-		for i := len(p) - 1; i >= 2; i-- {
-			if p[i] == '\\' || p[i] == '/' {
-				if i == 2 {
-					return p[:3]
-				}
-				return p[:i]
-			}
-		}
-		return ""
-	}
-	if p == "/" {
-		return ""
-	}
-	for i := len(p) - 1; i >= 0; i-- {
-		if p[i] == '/' {
-			if i == 0 {
-				return "/"
-			}
-			return p[:i]
-		}
-	}
-	return ""
-}
-
-func formatFileListItem(it session.FileListItem) string {
-	label := it.Display
-	if label == "" {
-		label = it.Name
-	}
-	if it.Dir {
-		return "📁 " + label
-	}
-	return fmt.Sprintf("📄 %s  (%s)", label, formatBytes(it.Size))
-}
-
-func formatBytes(b int64) string {
-	const unit = 1024
-	if b < unit {
-		return fmt.Sprintf("%d B", b)
-	}
-	div, exp := int64(unit), 0
-	for n := b / unit; n >= unit; n /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %ciB", float64(b)/float64(div), "KMGTPE"[exp])
+func trimFileSize(value float64) string {
+	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", value), "0"), ".")
 }

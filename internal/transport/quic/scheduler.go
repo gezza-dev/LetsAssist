@@ -6,6 +6,7 @@
 package quic
 
 import (
+	"context"
 	"errors"
 	"io"
 	"sync"
@@ -14,17 +15,17 @@ import (
 )
 
 const (
-	MaxPendingVideoBytes     = 16 * 1024 * 1024
-	MaxPendingVideoSends     = 64
-	MaxPendingFileBytes      = 8 * 1024 * 1024
-	DiagnosticPendingVidCap  = 512 * 1024
+	MaxPendingVideoBytes    = 16 * 1024 * 1024
+	MaxPendingVideoSends    = 64
+	MaxPendingFileBytes     = 8 * 1024 * 1024
+	DiagnosticPendingVidCap = 512 * 1024
 )
 
 var (
-	ErrTransportClosed      = errors.New("quic transport closed")
-	ErrVideoBackpressure    = errors.New("quic video backpressure limit reached")
-	ErrFileBackpressure     = errors.New("quic file backpressure limit reached")
-	ErrDiagnosticDeferred   = errors.New("quic diagnostic send deferred under load")
+	ErrTransportClosed    = errors.New("quic transport closed")
+	ErrVideoBackpressure  = errors.New("quic video backpressure limit reached")
+	ErrFileBackpressure   = errors.New("quic file backpressure limit reached")
+	ErrDiagnosticDeferred = errors.New("quic diagnostic send deferred under load")
 )
 
 type writeLane uint8
@@ -101,7 +102,7 @@ func (s *priorityScheduler) setFileForeground(fg bool) {
 	s.fileForeground.Store(fg)
 }
 
-func (s *priorityScheduler) enqueueControl(w io.Writer, data []byte, syncWait bool) error {
+func (s *priorityScheduler) enqueueControl(ctx context.Context, w io.Writer, data []byte, syncWait bool) error {
 	payload := append([]byte(nil), data...)
 	var errCh chan error
 	if syncWait {
@@ -122,7 +123,12 @@ func (s *priorityScheduler) enqueueControl(w io.Writer, data []byte, syncWait bo
 	s.cond.Signal()
 	s.mu.Unlock()
 	if errCh != nil {
-		return <-errCh
+		select {
+		case err := <-errCh:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	return nil
 }

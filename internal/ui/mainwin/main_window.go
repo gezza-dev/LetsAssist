@@ -36,6 +36,7 @@ const (
 
 // Actions wires MainWindow user interactions to the application controller.
 type Actions struct {
+	OnClosed               func()
 	OnConnectTarget        func(targetID string)
 	OnRotatePassword       func() string
 	OnCopyID               func(id string)
@@ -47,7 +48,6 @@ type Actions struct {
 	OnOpenDiagnostics      func()
 	OnElevateWindows       func()
 	OnRelaunchApp          func()
-	OnTogglePauseIncoming  func() bool
 	OnDisconnectIncoming   func()
 	GetOverlayStatus       func() string
 	GetPermissions         func() settings.PermissionsState
@@ -72,7 +72,6 @@ type MainWindow struct {
 	permMissing     bool
 	elevNeeded      bool
 	statusMsg       string
-	hoverHint       string
 
 	headerBtn     *widgets.HeaderCircleButton
 	centerHolder  *fyne.Container
@@ -90,14 +89,14 @@ type MainWindow struct {
 	connectBtn  *widgets.ActionButton
 
 	elevBanner     *fyne.Container
-	incomingBanner *fyne.Container
-	incomingLbl    *widget.Label
-	pauseBtn       *widget.Button
+	incomingActive bool
+	closed         bool
 
 	rvzLED     *widgets.StatusLED
 	lanLED     *widgets.StatusLED
 	statusText *canvas.Text
 	shellRoot  fyne.CanvasObject
+	tooltip    *fyne.Container
 
 	unsubLang func()
 }
@@ -112,6 +111,7 @@ func NewMainWindow(
 ) *MainWindow {
 	win := app.NewWindow(fmt.Sprintf("LetsAssist %s", version.Version))
 	win.SetMaster()
+	win.SetPadded(false)
 	win.SetIcon(assets.AppIconResource)
 	win.Resize(fyne.NewSize(692, 545))
 
@@ -130,6 +130,10 @@ func NewMainWindow(
 		fyne.Do(mw.rebuildOnLanguageChange)
 	})
 	win.SetOnClosed(func() {
+		mw.closed = true
+		if mw.actions.OnClosed != nil {
+			mw.actions.OnClosed()
+		}
 		if mw.settingsPanel != nil {
 			mw.settingsPanel.Close()
 			mw.settingsPanel = nil
@@ -142,7 +146,11 @@ func NewMainWindow(
 }
 
 func (mw *MainWindow) Window() fyne.Window { return mw.win }
-func (mw *MainWindow) ShowAndRun()         { mw.win.ShowAndRun() }
+func (mw *MainWindow) ShowAndRun() {
+	mw.win.Show()
+	centerMainWindow(mw.win)
+	mw.app.Run()
+}
 
 func (mw *MainWindow) SetCredentials(deviceID, password string) {
 	mw.mu.Lock()
@@ -215,18 +223,31 @@ func (mw *MainWindow) syncHomePermissionsState() {
 	}
 }
 
-func (mw *MainWindow) SetIncomingSessionActive(active bool, peerName string) {
+func (mw *MainWindow) SetIncomingSessionActive(active bool) {
 	fyne.Do(func() {
-		if mw.incomingBanner == nil {
+		if mw.closed || mw.incomingActive == active {
 			return
 		}
-		mw.incomingBanner.Hidden = !active
+		mw.incomingActive = active
 		if active {
-			mw.incomingLbl.SetText(fmt.Sprintf("%s — %s", i18n.T("LetsAssist session active"), peerName))
-			mw.pauseBtn.SetText(i18n.T("Suspend"))
+			mw.closeSettings()
 		}
-		mw.incomingBanner.Refresh()
+		mw.updateConnectButton()
+		if active {
+			minimizeIncomingWindow(mw.win)
+		} else {
+			restoreIncomingWindow(mw.win)
+		}
 	})
+}
+
+func (mw *MainWindow) updateConnectButton() {
+	label := "Connect"
+	if mw.incomingActive {
+		label = "Disconnect"
+	}
+	mw.connectBtn.SetText(i18n.T(label))
+	mw.connectBtn.SetDanger(mw.incomingActive)
 }
 
 func (mw *MainWindow) SetNetworkStatus(rvz LEDState, rvzHint string, lan LEDState, lanHint string, message string) {
@@ -236,9 +257,6 @@ func (mw *MainWindow) SetNetworkStatus(rvz LEDState, rvzHint string, lan LEDStat
 		mw.statusMsg = message
 	}
 	shownText := mw.statusMsg
-	if mw.hoverHint != "" {
-		shownText = mw.hoverHint
-	}
 	mw.mu.Unlock()
 
 	fyne.Do(func() {
@@ -264,9 +282,6 @@ func (mw *MainWindow) SetStatusMessage(message string) {
 	mw.mu.Lock()
 	mw.statusMsg = message
 	shown := mw.statusMsg
-	if mw.hoverHint != "" {
-		shown = mw.hoverHint
-	}
 	mw.mu.Unlock()
 	fyne.Do(func() {
 		if mw.statusText != nil {
@@ -316,71 +331,43 @@ func (mw *MainWindow) buildUI() {
 	)
 	mw.elevBanner.Hidden = !mw.elevNeeded
 
-	// Active incoming session bar
-	mw.incomingLbl = widget.NewLabel("")
-	mw.pauseBtn = widget.NewButton(i18n.T("Suspend"), func() {
-		if mw.actions.OnTogglePauseIncoming != nil {
-			paused := mw.actions.OnTogglePauseIncoming()
-			if paused {
-				mw.pauseBtn.SetText(i18n.T("Resume"))
-			} else {
-				mw.pauseBtn.SetText(i18n.T("Suspend"))
-			}
-		}
-	})
-	discBtn := widget.NewButton(i18n.T("Disconnect"), func() {
-		if mw.actions.OnDisconnectIncoming != nil {
-			mw.actions.OnDisconnectIncoming()
-		}
-	})
-	discBtn.Importance = widget.DangerImportance
-	incBg := canvas.NewRectangle(color.NRGBA{R: 0x1A, G: 0x3A, B: 0x28, A: 0xFF})
-	mw.incomingBanner = container.NewStack(
-		incBg,
-		container.NewPadded(container.NewBorder(nil, nil, nil, container.NewHBox(mw.pauseBtn, discBtn), mw.incomingLbl)),
-	)
-	mw.incomingBanner.Hidden = true
-
 	// Persistent Top Header Bar (56dp high, #121417 Chrome)
 	mw.headerBtn = widgets.NewHeaderCircleButton(widgets.IconGear, func() {
+		mw.hideTooltip()
 		if mw.inSettings {
 			mw.closeSettings()
 		} else {
 			mw.openSettings(false, 0)
 		}
 	})
+	mw.headerBtn.OnHover = func(hovered bool) {
+		if !hovered {
+			mw.hideTooltip()
+			return
+		}
+		hint := "Settings"
+		if mw.inSettings {
+			hint = "Main page"
+		}
+		mw.showTooltip(mw.headerBtn, i18n.T(hint), false)
+	}
 	headerInner := container.NewBorder(
 		nil, nil, nil,
 		container.NewHBox(container.NewCenter(mw.headerBtn), container.NewGridWrap(fyne.NewSize(14, 1), layout.NewSpacer())),
 		layout.NewSpacer(),
 	)
 	headerBar := widgets.NewThemedBox("chrome", fyne.NewSize(100, 56), headerInner)
-	topArea := container.NewVBox(mw.elevBanner, mw.incomingBanner, headerBar)
+	topArea := container.NewVBox(mw.elevBanner, headerBar)
 
 	// Persistent Bottom Status Strip (32dp high, #121417 Chrome)
-	onLEDHover := func(hovered bool, hint string) {
-		mw.mu.Lock()
-		if hovered && hint != "" {
-			mw.hoverHint = hint
-		} else {
-			mw.hoverHint = ""
-		}
-		txt := mw.statusMsg
-		if mw.hoverHint != "" {
-			txt = mw.hoverHint
-		}
-		mw.mu.Unlock()
-		if mw.statusText != nil {
-			mw.statusText.Text = txt
-			mw.statusText.Color = mw.theme.ActivePalette().ChromeText
-			mw.statusText.Refresh()
-		}
-	}
-
-	mw.rvzLED = widgets.NewStatusLED(pal.LEDRed, 10, onLEDHover)
+	mw.rvzLED = widgets.NewStatusLED(pal.LEDRed, 10, func(hovered bool, hint string) {
+		mw.updateLEDTooltip(mw.rvzLED, hovered, hint)
+	})
 	mw.rvzLED.SetState(pal.LEDRed, i18n.T("Rendezvous: not reachable"))
 
-	mw.lanLED = widgets.NewStatusLED(pal.LEDRed, 10, onLEDHover)
+	mw.lanLED = widgets.NewStatusLED(pal.LEDRed, 10, func(hovered bool, hint string) {
+		mw.updateLEDTooltip(mw.lanLED, hovered, hint)
+	})
 	mw.lanLED.SetState(pal.LEDRed, i18n.T("LAN: no other LetsAssist peer available"))
 
 	mw.statusText = canvas.NewText(mw.statusMsg, pal.ChromeText)
@@ -393,8 +380,55 @@ func (mw *MainWindow) buildUI() {
 	mw.syncHomePermissionsState()
 
 	mw.centerHolder = container.NewStack(mw.homeView)
-	mw.shellRoot = container.NewBorder(topArea, statusBar, nil, nil, mw.centerHolder)
+	mw.tooltip = container.NewWithoutLayout()
+	mw.shellRoot = container.NewStack(
+		container.NewBorder(topArea, statusBar, nil, nil, mw.centerHolder),
+		mw.tooltip,
+	)
 	mw.win.SetContent(mw.shellRoot)
+}
+
+func (mw *MainWindow) updateLEDTooltip(led *widgets.StatusLED, hovered bool, hint string) {
+	if hovered && hint != "" {
+		mw.showTooltip(led, hint, true)
+	} else {
+		mw.hideTooltip()
+	}
+}
+
+func (mw *MainWindow) showTooltip(anchor fyne.CanvasObject, text string, above bool) {
+	if mw.closed {
+		return
+	}
+	label := canvas.NewText(text, color.Black)
+	label.TextSize = 13
+	bg := canvas.NewRectangle(color.NRGBA{R: 0xFF, G: 0xFF, B: 0xE1, A: 0xFF})
+	bg.StrokeColor = color.NRGBA{R: 0xB0, G: 0xA8, B: 0x7A, A: 0xFF}
+	bg.StrokeWidth = 1
+	bg.CornerRadius = 4
+	tip := container.NewStack(bg, container.NewPadded(label))
+	size := tip.MinSize()
+	pos := mw.app.Driver().AbsolutePositionForObject(anchor)
+	const gap = 5
+	if above {
+		pos.Y -= size.Height + gap
+	} else {
+		pos.Y += anchor.Size().Height + gap
+	}
+	available := mw.win.Canvas().Size()
+	pos.X = max(0, min(pos.X, available.Width-size.Width))
+	pos.Y = max(0, min(pos.Y, available.Height-size.Height))
+	tip.Resize(size)
+	tip.Move(pos)
+	mw.tooltip.Objects = []fyne.CanvasObject{tip}
+	mw.tooltip.Refresh()
+}
+
+func (mw *MainWindow) hideTooltip() {
+	if mw.tooltip != nil && len(mw.tooltip.Objects) > 0 {
+		mw.tooltip.Objects = nil
+		mw.tooltip.Refresh()
+	}
 }
 
 func (mw *MainWindow) buildHomeView() fyne.CanvasObject {
@@ -412,7 +446,7 @@ func (mw *MainWindow) buildHomeView() fyne.CanvasObject {
 		}
 	})
 
-	mw.pwLbl = canvas.NewText(i18n.T("One-time password"), pal.Text)
+	mw.pwLbl = canvas.NewText(i18n.T(i18n.OneTimePassword), pal.Text)
 	mw.pwLbl.TextSize = 13.5
 
 	mw.pwField = widgets.NewProminentField(mw.password, nil)
@@ -453,6 +487,12 @@ func (mw *MainWindow) buildHomeView() fyne.CanvasObject {
 		prevTarget = mw.targetField.Text()
 	}
 	connectFn := func() {
+		if mw.incomingActive {
+			if mw.actions.OnDisconnectIncoming != nil {
+				mw.actions.OnDisconnectIncoming()
+			}
+			return
+		}
 		raw := strings.TrimSpace(mw.targetField.Text())
 		if raw != "" && mw.actions.OnConnectTarget != nil {
 			mw.actions.OnConnectTarget(raw)
@@ -462,29 +502,34 @@ func (mw *MainWindow) buildHomeView() fyne.CanvasObject {
 		mw.win,
 		i18n.T("Remote ID or address"),
 		mw.cfg.RecentTargets,
-		func(_ string) { connectFn() },
+		func(_ string) {
+			if !mw.incomingActive {
+				connectFn()
+			}
+		},
 	)
 	if prevTarget != "" {
 		mw.targetField.SetText(prevTarget)
 	}
 
-	mw.connectBtn = widgets.NewActionButton(i18n.T("Connect"), 200, 42, connectFn)
+	mw.connectBtn = widgets.NewActionButton("", 200, 42, connectFn)
+	mw.updateConnectButton()
 
 	vDivider := widgets.NewThemedBox("divider", fyne.NewSize(1, 200), nil)
 
 	cols := container.New(
 		&homeColumnsLayout{mw: mw},
-		receiveTitle,  // 0
-		mw.idLbl,      // 1
-		mw.idField,    // 2
-		mw.pwLbl,      // 3
-		mw.pwField,    // 4
-		mw.copyLink,   // 5
-		mw.permBox,    // 6
-		vDivider,      // 7
-		supportTitle,  // 8
+		receiveTitle,   // 0
+		mw.idLbl,       // 1
+		mw.idField,     // 2
+		mw.pwLbl,       // 3
+		mw.pwField,     // 4
+		mw.copyLink,    // 5
+		mw.permBox,     // 6
+		vDivider,       // 7
+		supportTitle,   // 8
 		mw.targetField, // 9
-		mw.connectBtn, // 10
+		mw.connectBtn,  // 10
 	)
 
 	return widgets.NewThemedBox("surface", fyne.NewSize(640, 400), cols)
@@ -725,7 +770,7 @@ func (t *themedTitle) CreateRenderer() fyne.WidgetRenderer {
 }
 
 func (r *themedTitleRenderer) Layout(sz fyne.Size) { r.txt.Resize(sz) }
-func (r *themedTitleRenderer) MinSize() fyne.Size   { return r.txt.MinSize() }
+func (r *themedTitleRenderer) MinSize() fyne.Size  { return r.txt.MinSize() }
 func (r *themedTitleRenderer) Refresh() {
 	r.txt.Text = r.w.text
 	r.txt.Color = uitheme.CurrentPalette().Text

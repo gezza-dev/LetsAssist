@@ -147,6 +147,8 @@ type LatestFrameEncoder struct {
 	pendingBps    uint32
 	hasPendingBps bool
 	forceIDR      bool
+	refresh       bool
+	resetCapture  chan struct{}
 	closed        bool
 	encodeStartNs atomic.Int64
 	droppedStale  atomic.Uint64
@@ -166,6 +168,10 @@ func NewLatestFrameEncoder(enc VideoEncoder, onEncoded func(pkt *EncodedPacket, 
 
 // Submit places frame in the 1-slot mailbox, releasing and replacing any unencoded frame.
 func (l *LatestFrameEncoder) Submit(frame *RawFrame) {
+	l.submit(frame, false)
+}
+
+func (l *LatestFrameEncoder) submit(frame *RawFrame, forceKeyFrame bool) {
 	if frame == nil {
 		return
 	}
@@ -181,6 +187,7 @@ func (l *LatestFrameEncoder) Submit(frame *RawFrame) {
 		l.droppedStale.Add(1)
 	}
 	l.latest = frame
+	l.forceIDR = l.forceIDR || forceKeyFrame
 	l.cond.Signal()
 	l.mu.Unlock()
 
@@ -192,8 +199,33 @@ func (l *LatestFrameEncoder) Submit(frame *RawFrame) {
 func (l *LatestFrameEncoder) RequestKeyFrame() {
 	l.mu.Lock()
 	l.forceIDR = true
+	l.refresh = true
 	l.cond.Signal()
 	l.mu.Unlock()
+}
+
+// ResetCapture drains the current encode and discards frames from the old display geometry.
+func (l *LatestFrameEncoder) ResetCapture() {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return
+	}
+	for l.resetCapture != nil && !l.closed {
+		l.cond.Wait()
+	}
+	if l.closed {
+		l.mu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	l.resetCapture = done
+	l.cond.Signal()
+	l.mu.Unlock()
+	select {
+	case <-done:
+	case <-l.doneCh:
+	}
 }
 
 func (l *LatestFrameEncoder) Reconfigure(cfg EncoderConfig) {
@@ -280,14 +312,35 @@ func (l *LatestFrameEncoder) Close() error {
 
 func (l *LatestFrameEncoder) worker() {
 	defer close(l.doneCh)
+	var retained *RawFrame
+	defer func() { retained.Release() }()
+	var lastTimestamp uint64
+	var haveTimestamp bool
 	for {
 		l.mu.Lock()
-		for !l.closed && l.latest == nil && l.pendingEnc == nil && l.pendingCfg == nil && !l.hasPendingBps {
+		for !l.closed && l.latest == nil && l.pendingEnc == nil && l.pendingCfg == nil && !l.hasPendingBps &&
+			l.resetCapture == nil && !(l.refresh && retained != nil) {
 			l.cond.Wait()
 		}
 		if l.closed {
 			l.mu.Unlock()
 			return
+		}
+		if done := l.resetCapture; done != nil {
+			stale := l.latest
+			l.latest = nil
+			l.refresh = false
+			l.forceIDR = true
+			l.mu.Unlock()
+			stale.Release()
+			retained.Release()
+			retained = nil
+			l.mu.Lock()
+			l.resetCapture = nil
+			close(done)
+			l.cond.Broadcast()
+			l.mu.Unlock()
+			continue
 		}
 		newEnc := l.pendingEnc
 		l.pendingEnc = nil
@@ -298,9 +351,13 @@ func (l *LatestFrameEncoder) worker() {
 		l.hasPendingBps = false
 		frame := l.latest
 		l.latest = nil
+		isNewFrame := frame != nil
+		if frame == nil && l.refresh {
+			frame = retained
+		}
 		forceIDR := l.forceIDR
 		if frame != nil {
-			l.forceIDR = false
+			l.forceIDR, l.refresh = false, false
 		}
 		l.mu.Unlock()
 
@@ -324,10 +381,18 @@ func (l *LatestFrameEncoder) worker() {
 			pkt, err := l.encoder.Encode(frame, forceIDR)
 			encDur := time.Since(t0)
 			l.encodeStartNs.Store(0)
-			frame.Release()
-
-			if pkt != nil && pkt.EncodeDuration == 0 {
-				pkt.EncodeDuration = encDur
+			if isNewFrame {
+				retained.Release()
+				retained = frame
+			}
+			if pkt != nil {
+				if haveTimestamp && pkt.TimestampMs <= lastTimestamp {
+					pkt.TimestampMs = lastTimestamp + 1
+				}
+				lastTimestamp, haveTimestamp = pkt.TimestampMs, true
+				if pkt.EncodeDuration == 0 {
+					pkt.EncodeDuration = encDur
+				}
 			}
 			if l.onEncoded != nil {
 				l.onEncoded(pkt, err)
@@ -342,6 +407,12 @@ type VideoStreamWriter struct {
 	seq        uint64
 	configured bool
 	lastCfg    protocol.VideoEncoderConfiguration
+}
+
+func (w *VideoStreamWriter) invalidateConfiguration() {
+	w.mu.Lock()
+	w.configured = false
+	w.mu.Unlock()
 }
 
 func evenDim(v int) uint32 {
@@ -429,21 +500,34 @@ func (w *VideoStreamWriter) PackEndOfStream() ([]byte, error) {
 	return eos, err
 }
 
-// SenderPipelineHooks connects SenderPipeline to session/QUIC transport sinks.
+// SenderTransportSample contains cumulative QUIC write counters.
+type SenderTransportSample struct {
+	SubmittedBytes, CompletedBytes, CanceledSends, PendingBytes uint64
+}
+
+// SenderPipelineHooks connects video production to the session transport.
 type SenderPipelineHooks struct {
 	SendVideo         func(wire []byte) error
 	PendingVideoBytes func() uint64
 	SendCursor        func(cur protocol.RemoteCursorState) error
 	SendActivity      func(act protocol.VideoSenderActivity) error
+	TransportSample   func() SenderTransportSample
+	CPUPercentTenths  func() uint16
+	OnError           func(error)
+	ConstrainedRelay  bool
+	EmbeddedCursor    bool
 }
 
-// SenderPipeline runs the screen-capture loop, adaptive pacing/bitrate controller,
-// static-desktop refinement, cursor updates, and LatestFrameEncoder.
 type SenderPipeline struct {
 	capturer ScreenCapturer
+	output   OutputControlledCapture
 	latest   *LatestFrameEncoder
 	writer   VideoStreamWriter
 	hooks    SenderPipelineHooks
+
+	captureMu  sync.Mutex
+	applied    CaptureOutput
+	configured bool
 
 	mu          sync.Mutex
 	bc          *BitrateController
@@ -456,36 +540,53 @@ type SenderPipeline struct {
 	wasIdle     bool
 	cancel      context.CancelFunc
 	doneCh      chan struct{}
+	wake        chan struct{}
+	fail        sync.Once
+
+	lastSample        SenderTransportSample
+	lastSampleAt      time.Time
+	motionSinceSample int
+	lastRefresh       time.Time
+	sendBlocked       bool
+	needKeyFrame      bool
+	refineRemaining   int
+	refineExpires     time.Time
 }
 
-func NewSenderPipeline(
-	capturer ScreenCapturer,
-	encoder VideoEncoder,
-	codec protocol.VideoCodec,
-	preset QualityPreset,
-	initW, initH int,
-	hooks SenderPipelineHooks,
-) *SenderPipeline {
+func NewSenderPipeline(capturer ScreenCapturer, encoder VideoEncoder, codec protocol.VideoCodec,
+	preset QualityPreset, initW, initH int, hooks SenderPipelineHooks) *SenderPipeline {
 	now := time.Now()
 	p := &SenderPipeline{
-		capturer: capturer,
-		hooks:    hooks,
-		bc:       NewBitrateController(preset, initW, initH, now),
-		codec:    codec,
-		preset:   preset,
-		width:    initW,
-		height:   initH,
-		doneCh:   make(chan struct{}),
+		capturer:     capturer,
+		hooks:        hooks,
+		bc:           NewBitrateController(preset, initW, initH, now),
+		codec:        codec,
+		preset:       preset,
+		width:        initW,
+		height:       initH,
+		doneCh:       make(chan struct{}),
+		wake:         make(chan struct{}, 1),
+		lastSampleAt: now,
+	}
+	p.output, _ = capturer.(OutputControlledCapture)
+	if p.output != nil {
+		p.bc.desktop, p.bc.constrained = true, hooks.ConstrainedRelay
+		p.bc.SetPreset(preset, initW, initH, now)
+	}
+	if hooks.TransportSample != nil {
+		p.lastSample = hooks.TransportSample()
 	}
 	p.latest = NewLatestFrameEncoder(encoder, p.onEncodedPacket)
-	p.latest.Reconfigure(EncoderConfig{
-		Codec:      codec,
-		Width:      int(evenDim(initW)),
-		Height:     int(evenDim(initH)),
-		FPS:        p.bc.TargetFPS(),
-		BitrateBps: p.bc.BitrateBps(),
-	})
+	if p.output == nil {
+		p.latest.Reconfigure(p.encoderConfigLocked())
+		p.configured = true
+	}
 	return p
+}
+
+func (p *SenderPipeline) encoderConfigLocked() EncoderConfig {
+	return EncoderConfig{Codec: p.codec, Width: int(evenDim(p.width)), Height: int(evenDim(p.height)),
+		FPS: p.bc.TargetFPS(), BitrateBps: p.bc.BitrateBps()}
 }
 
 func (p *SenderPipeline) Start(parent context.Context) {
@@ -496,67 +597,124 @@ func (p *SenderPipeline) Start(parent context.Context) {
 	go p.captureLoop(ctx)
 }
 
+func (p *SenderPipeline) wakeCapture() {
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (p *SenderPipeline) RequestKeyFrame() {
-	p.latest.RequestKeyFrame()
+	p.mu.Lock()
+	p.needKeyFrame = true
+	p.mu.Unlock()
+	p.wakeCapture()
 }
 
 func (p *SenderPipeline) SetQualityPreset(preset QualityPreset, width, height int) {
+	p.captureMu.Lock()
+	defer p.captureMu.Unlock()
 	p.mu.Lock()
-	if width <= 0 || height <= 0 {
-		width, height = p.width, p.height
-	} else {
+	if p.output == nil && width > 0 && height > 0 {
 		p.width, p.height = width, height
 	}
 	p.preset = preset
-	bps := p.bc.SetPreset(preset, width, height, time.Now())
-	fps := p.bc.TargetFPS()
-	codec := p.codec
+	p.bc.SetPreset(preset, p.width, p.height, time.Now())
+	cfg := p.encoderConfigLocked()
 	p.mu.Unlock()
-	p.latest.Reconfigure(EncoderConfig{
-		Codec:      codec,
-		Width:      int(evenDim(width)),
-		Height:     int(evenDim(height)),
-		FPS:        fps,
-		BitrateBps: bps,
-	})
+
+	if p.output == nil {
+		p.latest.Reconfigure(cfg)
+		p.RequestKeyFrame()
+	} else {
+		p.applied = CaptureOutput{}
+		p.wakeCapture()
+	}
 }
 
 func (p *SenderPipeline) SwitchEncoder(enc VideoEncoder, codec protocol.VideoCodec) {
+	p.captureMu.Lock()
+	defer p.captureMu.Unlock()
 	p.mu.Lock()
 	p.codec = codec
-	w, h := p.width, p.height
-	fps := p.bc.TargetFPS()
-	bps := p.bc.BitrateBps()
+	cfg := p.encoderConfigLocked()
 	p.mu.Unlock()
-	p.latest.SwitchEncoder(enc, EncoderConfig{
-		Codec:      codec,
-		Width:      int(evenDim(w)),
-		Height:     int(evenDim(h)),
-		FPS:        fps,
-		BitrateBps: bps,
-	})
+	p.latest.SwitchEncoder(enc, cfg)
+	p.RequestKeyFrame()
 }
 
 func (p *SenderPipeline) OnReceiverFeedback(fb protocol.VideoReceiverFeedback) {
-	var pending uint64
-	if p.hooks.PendingVideoBytes != nil {
-		pending = p.hooks.PendingVideoBytes()
+	now := time.Now()
+	var stats SenderTransportSample
+	if p.hooks.TransportSample != nil {
+		stats = p.hooks.TransportSample()
+	} else if p.hooks.PendingVideoBytes != nil {
+		stats.PendingBytes = p.hooks.PendingVideoBytes()
 	}
-	runDur := p.latest.RunningEncodeDuration()
+	var cpu uint16
+	if p.hooks.CPUPercentTenths != nil {
+		cpu = p.hooks.CPUPercentTenths()
+	}
 
 	p.mu.Lock()
-	bpsChanged, _ := p.bc.ObserveFeedback(fb, pending, runDur)
-	newBps := p.bc.BitrateBps()
-	healthy := fb.CpuPercentTenths < PressureElevatedCPUTenths && fb.DisplayQueueMs < 150
-	refine := p.recovery.ObserveIdle(time.Now(), healthy)
-	p.mu.Unlock()
+	p.bc.Pressure().SetCPUPercentTenths(cpu)
+	initial := p.bc.BitrateBps()
+	if p.hooks.TransportSample != nil {
+		p.bc.ObserveStartup(StartupWindowSample{
+			Now: now, Window: now.Sub(p.lastSampleAt), MotionFrames: p.motionSinceSample,
+			SentBytes: stats.SubmittedBytes - p.lastSample.SubmittedBytes,
+			DoneBytes: stats.CompletedBytes - p.lastSample.CompletedBytes, PendingBytes: stats.PendingBytes,
+			Blocked: p.sendBlocked || stats.CanceledSends != p.lastSample.CanceledSends || receiverPressure(fb) != CongestionClear,
+		})
+	}
+	p.lastSampleAt, p.lastSample = now, stats
+	p.motionSinceSample, p.sendBlocked = 0, false
 
-	if bpsChanged {
+	_, resized := p.bc.ObserveFeedback(fb, stats.PendingBytes, p.latest.RunningEncodeDuration())
+	newBps := p.bc.BitrateBps()
+	healthy := receiverPressure(fb) == CongestionClear && stats.PendingBytes == 0 &&
+		p.bc.Pressure().Congestion(p.latest.RunningEncodeDuration()) == CongestionClear
+	refresh := p.recovery.ObserveIdle(now, healthy)
+	if refresh && p.refineRemaining == 0 {
+		p.refineRemaining, p.refineExpires = 3, now.Add(5*time.Second)
+	}
+	if newBps != initial && !resized {
 		p.latest.UpdateBitrate(newBps)
 	}
-	if refine {
-		p.latest.RequestKeyFrame()
+	p.mu.Unlock()
+
+	if refresh || resized {
+		p.wakeCapture()
 	}
+}
+
+// ChangeDisplayMode discards old surface references before applying the new
+// mode, then reopens capture even if the platform rejected that mode.
+func (p *SenderPipeline) ChangeDisplayMode(apply func() error) (captureReady bool, err error) {
+	if p.output == nil {
+		return true, apply()
+	}
+	p.captureMu.Lock()
+	defer p.captureMu.Unlock()
+
+	p.latest.ResetCapture()
+	p.writer.invalidateConfiguration()
+	p.configured = false
+	if err := p.capturer.Close(); err != nil {
+		return false, err
+	}
+	applyErr := apply()
+	startErr := p.output.RestartCapture()
+	p.mu.Lock()
+	p.recovery = StaticDesktopRecovery{}
+	p.refineRemaining = 0
+	p.motionSinceSample = 0
+	p.wasIdle = false
+	p.lastFrameMs = 0
+	p.needKeyFrame = true
+	p.mu.Unlock()
+	p.wakeCapture()
+	return startErr == nil, errors.Join(applyErr, startErr)
 }
 
 func (p *SenderPipeline) Close() error {
@@ -575,8 +733,18 @@ func (p *SenderPipeline) Close() error {
 	return errors.Join(err1, err2)
 }
 
+func (p *SenderPipeline) reportError(err error) {
+	if p.hooks.OnError != nil {
+		p.fail.Do(func() { go p.hooks.OnError(err) })
+	}
+}
+
 func (p *SenderPipeline) onEncodedPacket(pkt *EncodedPacket, err error) {
-	if err != nil || pkt == nil {
+	if err != nil {
+		p.reportError(err)
+		return
+	}
+	if pkt == nil {
 		return
 	}
 	p.mu.Lock()
@@ -586,12 +754,21 @@ func (p *SenderPipeline) onEncodedPacket(pkt *EncodedPacket, err error) {
 	p.lastFrameMs = pkt.TimestampMs
 	p.mu.Unlock()
 
-	chunks, perr := p.writer.PackFrame(pkt, fps, bps)
-	if perr != nil || p.hooks.SendVideo == nil {
+	chunks, err := p.writer.PackFrame(pkt, fps, bps)
+	if err != nil {
+		p.reportError(err)
+		return
+	}
+	if p.hooks.SendVideo == nil {
 		return
 	}
 	for _, chunk := range chunks {
-		if serr := p.hooks.SendVideo(chunk); serr != nil {
+		if err := p.hooks.SendVideo(chunk); err != nil {
+			p.mu.Lock()
+			p.sendBlocked, p.needKeyFrame = true, true
+			p.mu.Unlock()
+			// The receiver will need a configuration and keyframe after a drop.
+			p.writer.invalidateConfiguration()
 			return
 		}
 	}
@@ -601,101 +778,143 @@ func (p *SenderPipeline) captureLoop(ctx context.Context) {
 	defer close(p.doneCh)
 	var lastCursor protocol.RemoteCursorState
 	var haveCursor bool
+	var ready <-chan struct{}
+	if p.output != nil {
+		ready = p.output.FrameReady()
+	}
 
-	for {
+	for ctx.Err() == nil {
+		started := time.Now()
+		p.captureMu.Lock()
 		select {
-		case <-ctx.Done():
-			return
+		case <-ready:
 		default:
 		}
-
-		p.mu.Lock()
-		profInterval := time.Second / time.Duration(max(1, p.bc.TargetFPS()))
-		pacing := p.bc.Pressure().PacingInterval(profInterval)
-		p.mu.Unlock()
-
-		t0 := time.Now()
-		frame, cur, changed, err := p.capturer.CaptureFrame(ctx)
+		changed, pacing, err := p.capture(ctx, &lastCursor, &haveCursor)
+		p.captureMu.Unlock()
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			time.Sleep(25 * time.Millisecond)
-			continue
-		}
-
-		if p.hooks.SendCursor != nil && (!haveCursor ||
-			cur.Visible != lastCursor.Visible ||
-			cur.NormX != lastCursor.NormX ||
-			cur.NormY != lastCursor.NormY ||
-			cur.Shape != lastCursor.Shape ||
-			cur.ImageID != lastCursor.ImageID) {
-			_ = p.hooks.SendCursor(cur)
-			lastCursor = cur
-			haveCursor = true
-		}
-
-		now := time.Now()
-		if changed && frame != nil {
-			var reconf *EncoderConfig
-			p.mu.Lock()
-			if frame.Width > 0 && frame.Height > 0 &&
-				(evenDim(frame.Width) != evenDim(p.width) || evenDim(frame.Height) != evenDim(p.height)) {
-				p.width = frame.Width
-				p.height = frame.Height
-				bps := p.bc.SetPreset(p.preset, p.width, p.height, now)
-				reconf = &EncoderConfig{
-					Codec:      p.codec,
-					Width:      int(evenDim(p.width)),
-					Height:     int(evenDim(p.height)),
-					FPS:        p.bc.TargetFPS(),
-					BitrateBps: bps,
-				}
-			}
-			p.recovery.RecordMotionFrame(now)
-			wasIdle := p.wasIdle
-			p.wasIdle = false
-			lastMs := p.lastFrameMs
-			p.mu.Unlock()
-
-			if reconf != nil {
-				p.latest.Reconfigure(*reconf)
-			}
-			if wasIdle && p.hooks.SendActivity != nil {
-				_ = p.hooks.SendActivity(protocol.VideoSenderActivity{
-					Idle:                 false,
-					LastFrameTimestampMs: lastMs,
-				})
-			}
-			p.latest.Submit(frame)
-		} else {
-			if frame != nil {
-				frame.Release()
-			}
-			p.mu.Lock()
-			if !p.wasIdle && p.lastFrameMs > 0 && now.Sub(p.recovery.lastMotionAt) >= StaticIdleThreshold {
-				p.wasIdle = true
-				lastMs := p.lastFrameMs
-				p.mu.Unlock()
-				if p.hooks.SendActivity != nil {
-					_ = p.hooks.SendActivity(protocol.VideoSenderActivity{
-						Idle:                 true,
-						LastFrameTimestampMs: lastMs,
-					})
-				}
-			} else {
-				p.mu.Unlock()
-			}
-		}
-
-		if elapsed := time.Since(t0); elapsed < pacing {
-			timer := time.NewTimer(pacing - elapsed)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
+			if p.output != nil {
+				p.reportError(err)
 				return
-			case <-timer.C:
+			}
+			pacing = 25 * time.Millisecond
+		}
+		wait := max(0, pacing-time.Since(started))
+		timer := time.NewTimer(wait)
+		idleReady := ready
+		if changed {
+			idleReady = nil // Native callbacks cannot exceed the active pacing limit.
+		}
+		select {
+		case <-ctx.Done():
+		case <-p.wake:
+		case <-idleReady:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+}
+
+func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.RemoteCursorState, haveCursor *bool) (bool, time.Duration, error) {
+	p.mu.Lock()
+	profile := p.bc.profile
+	scale := p.bc.ScalePercent()
+	fps := profile.TargetFPS
+	if p.wasIdle && profile.IdleFPS != 0 {
+		fps = profile.IdleFPS
+	}
+	pacing := p.bc.Pressure().PacingInterval(time.Second / time.Duration(max(1, fps)))
+	p.mu.Unlock()
+
+	if p.output != nil {
+		w, h := profile.MaxWidth, profile.MaxHeight
+		if scale < 100 {
+			w, h = w*scale/100, h*scale/100
+		}
+		output := CaptureOutput{Width: w, Height: h, FPS: profile.TargetFPS, EmbeddedCursor: p.hooks.EmbeddedCursor}
+		if output != p.applied {
+			geometryChanged, err := p.output.SetCaptureOutput(output)
+			if err != nil {
+				return false, pacing, err
+			}
+			p.applied = output
+			if geometryChanged {
+				p.latest.ResetCapture()
+				p.configured = false
+				p.writer.invalidateConfiguration()
+			} else if p.configured {
+				p.mu.Lock()
+				bitrate := p.bc.BitrateBps()
+				p.needKeyFrame = true
+				p.mu.Unlock()
+				p.latest.UpdateBitrate(bitrate)
 			}
 		}
 	}
+	frame, cursor, changed, err := p.capturer.CaptureFrame(ctx)
+	if err != nil {
+		frame.Release()
+		return false, pacing, err
+	}
+	if hook := p.hooks.SendCursor; hook != nil && !p.hooks.EmbeddedCursor &&
+		(!*haveCursor || cursor.Visible != lastCursor.Visible || cursor.NormX != lastCursor.NormX ||
+			cursor.NormY != lastCursor.NormY || cursor.Shape != lastCursor.Shape || cursor.ImageID != lastCursor.ImageID) {
+		_ = hook(cursor)
+		*lastCursor, *haveCursor = cursor, true
+	}
+
+	now := time.Now()
+	changed = changed && frame != nil
+	p.mu.Lock()
+	wasIdle := p.wasIdle
+	var cfg *EncoderConfig
+	if changed {
+		if !p.configured || frame.Width != p.width || frame.Height != p.height {
+			p.width, p.height = frame.Width, frame.Height
+			if p.output == nil {
+				p.bc.SetPreset(p.preset, p.width, p.height, now)
+			}
+			next := p.encoderConfigLocked()
+			cfg = &next
+			p.configured = true
+		}
+		p.motionSinceSample++
+		p.recovery.RecordMotionFrame(now)
+		p.wasIdle = false
+	} else if p.lastFrameMs > 0 && now.Sub(p.recovery.lastMotionAt) >= StaticIdleThreshold {
+		p.wasIdle = true
+	}
+
+	if changed || now.After(p.refineExpires) {
+		p.refineRemaining = 0
+	}
+	refresh := p.configured && (p.needKeyFrame || p.refineRemaining > 0) &&
+		now.Sub(p.lastRefresh) >= 100*time.Millisecond &&
+		(p.hooks.PendingVideoBytes == nil || p.hooks.PendingVideoBytes() < 128*1024)
+	if refresh {
+		p.needKeyFrame, p.lastRefresh = false, now
+		if p.refineRemaining > 0 {
+			p.refineRemaining--
+		}
+	}
+	activity := protocol.VideoSenderActivity{Idle: p.wasIdle, LastFrameTimestampMs: p.lastFrameMs}
+	p.mu.Unlock()
+	if cfg != nil {
+		p.latest.Reconfigure(*cfg)
+	}
+	if wasIdle != activity.Idle && p.hooks.SendActivity != nil {
+		_ = p.hooks.SendActivity(activity)
+	}
+	if changed {
+		p.latest.submit(frame, refresh)
+	} else {
+		frame.Release()
+		if refresh {
+			p.latest.RequestKeyFrame()
+		}
+	}
+	return changed, pacing, nil
 }

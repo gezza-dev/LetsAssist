@@ -95,10 +95,12 @@ func NewQUICTransportAdapter(ctx context.Context, sess *quic.Session) *QUICTrans
 	return &QUICTransportAdapter{ctx: ctx, sess: sess}
 }
 
-func (a *QUICTransportAdapter) ChannelBinding() [32]byte           { return a.sess.ChannelBinding() }
-func (a *QUICTransportAdapter) SendControl(data []byte) error      { return a.sess.SendControl(data) }
-func (a *QUICTransportAdapter) SendFinal(data []byte) error        { return a.sess.SendFinal(data) }
-func (a *QUICTransportAdapter) TrySendDiagnostic(data []byte) bool { return a.sess.TrySendDiagnostic(data) }
+func (a *QUICTransportAdapter) ChannelBinding() [32]byte      { return a.sess.ChannelBinding() }
+func (a *QUICTransportAdapter) SendControl(data []byte) error { return a.sess.SendControl(data) }
+func (a *QUICTransportAdapter) SendFinal(data []byte) error   { return a.sess.SendFinal(data) }
+func (a *QUICTransportAdapter) TrySendDiagnostic(data []byte) bool {
+	return a.sess.TrySendDiagnostic(data)
+}
 func (a *QUICTransportAdapter) OpenVideoSend(ctx context.Context) error {
 	return a.sess.OpenVideoSend(ctx)
 }
@@ -237,6 +239,7 @@ type Controller struct {
 	controlReqSent         bool
 	controlRevokedOrDenied bool
 	remoteControlSuspended bool
+	inputGeometryChanging  bool
 	localVideoReady        bool
 	peerVideoReady         bool
 	nextInputSeq           uint64
@@ -1022,7 +1025,7 @@ func (c *Controller) handleFrameLocked(f protocol.ControlFrame) error {
 		if err := c.inputSeq.Accept(ev.Sequence); err != nil {
 			return err
 		}
-		if !canRecv || suspended {
+		if !canRecv || suspended || c.inputGeometryChanging {
 			return nil
 		}
 		if err := c.cfg.InputInjector.Inject(ev); err != nil {
@@ -1251,7 +1254,9 @@ func (c *Controller) GrantControl() error {
 }
 
 func (c *Controller) grantControlLocked() {
-	c.cfg.InputInjector.SetEnabled(true)
+	if !c.inputGeometryChanging {
+		c.cfg.InputInjector.SetEnabled(true)
+	}
 	c.controlReqRecv = false
 	c.controlGranted = true
 	c.controlRevokedOrDenied = false
@@ -1281,24 +1286,55 @@ func (c *Controller) DenyControl(reason string) error {
 	return err
 }
 
-// ToggleRemoteControlSuspension pauses/resumes remote input locally on the Receiver without revoking the wire grant.
-func (c *Controller) ToggleRemoteControlSuspension() bool {
+// ToggleRemoteControlSuspension pauses or resumes local injection, returning
+// the new suspended state and whether there was an active control grant.
+func (c *Controller) ToggleRemoteControlSuspension() (paused, changed bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.isRemoteControlSuspendedLocked() {
-		if c.cfg.InputInjector == nil {
-			return false
+		if !c.inputGeometryChanging {
+			c.cfg.InputInjector.SetEnabled(true)
 		}
-		c.cfg.InputInjector.SetEnabled(true)
 		c.remoteControlSuspended = false
-		return true
+		return false, true
 	}
-	if c.canReceiveRemoteInputLocked() {
-		c.remoteControlSuspended = true
-		c.disableInjectorLocked()
-		return true
+	return c.suspendRemoteControlLocked()
+}
+
+// SuspendRemoteControl suspends injection without resuming an already paused session.
+func (c *Controller) SuspendRemoteControl() (paused, changed bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.suspendRemoteControlLocked()
+}
+
+func (c *Controller) suspendRemoteControlLocked() (paused, changed bool) {
+	if !c.canReceiveRemoteInputLocked() {
+		return c.isRemoteControlSuspendedLocked(), false
 	}
-	return false
+	c.remoteControlSuspended = true
+	c.disableInjectorLocked()
+	return true, true
+}
+
+// WithInputPausedForDisplay releases held inputs before a geometry change.
+// Input messages received during the change are validated and consumed as usual.
+func (c *Controller) WithInputPausedForDisplay(change func() bool) {
+	c.mu.Lock()
+	c.inputGeometryChanging = true
+	c.disableInjectorLocked()
+	c.mu.Unlock()
+
+	captureReady := change()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if captureReady {
+		c.inputGeometryChanging = false
+		if c.cfg.InputInjector != nil && c.canReceiveRemoteInputLocked() {
+			c.cfg.InputInjector.SetEnabled(true)
+		}
+	}
 }
 
 // RevokeControl disables active remote control and notifies the peer.
@@ -1556,7 +1592,6 @@ func (c *Controller) Disconnect(reason string) error {
 		return nil
 	}
 	c.setStateLocked(StateDisconnecting, reason)
-	c.cleanupSecretsLocked()
 	c.mu.Unlock()
 
 	if st == StateNegotiating || st == StateAuthenticating || st == StateAwaitingConsent || st == StateReady {
@@ -1564,6 +1599,9 @@ func (c *Controller) Disconnect(reason string) error {
 			_ = c.transport.SendFinal(wire)
 		}
 	}
+	c.mu.Lock()
+	c.cleanupSecretsLocked()
+	c.mu.Unlock()
 	return c.transport.Close()
 }
 

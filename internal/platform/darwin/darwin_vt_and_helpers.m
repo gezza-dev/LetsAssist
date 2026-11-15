@@ -652,6 +652,19 @@ static int encode_cvpixelbuffer_internal(LAVTEncoder *e, CVPixelBufferRef pb, in
     return e->out_len > 0 ? 0 : 1;
 }
 
+int la_vt_enc_encode_surface(void *enc, void *surface, int64_t ptsMs, int forceKey,
+                            uint8_t **outData, uint32_t *outLen, int *outKeyFrame,
+                            char *errBuf, uint32_t errCap) {
+    LAVTEncoder *e = enc;
+    CVPixelBufferRef pb = surface;
+    if (!e || !pb || CVPixelBufferGetWidth(pb) != e->width || CVPixelBufferGetHeight(pb) != e->height) {
+        if (errBuf && errCap) snprintf(errBuf, errCap, "capture surface dimensions do not match the encoder");
+        return -1;
+    }
+    if (e->use_dylib_sw) return 2;
+    return encode_cvpixelbuffer_internal(e, pb, ptsMs, forceKey, outData, outLen, outKeyFrame, errBuf, errCap);
+}
+
 int la_vt_enc_encode_nv12(void *enc, const uint8_t *yPlane, int yStride,
                           const uint8_t *uvPlane, int uvStride,
                           uint32_t width, uint32_t height, int64_t ptsMs, int forceKey,

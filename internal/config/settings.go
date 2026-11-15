@@ -45,25 +45,25 @@ const (
 
 // ProxySettings maps cleanly to settings.json's "proxy" section from Pascal 1.0.0.
 type ProxySettings struct {
-	Mode                    ProxyMode `json:"mode"`
-	Type                    string    `json:"type"` // "http", "https", "socks5"
-	Host                    string    `json:"host"`
-	Port                    string    `json:"port"`
-	Authenticate            string    `json:"authenticate"` // "0" or "1"
-	Username                string    `json:"username"`
-	PasswordProtected       string    `json:"passwordProtected"`
-	VerifyCertificate       string    `json:"verifyCertificate"` // "0" or "1"
-	PACURL                  string    `json:"pacUrl,omitempty"`
-	SystemCredentialProxy   string    `json:"systemCredentialProxy"`
-	SystemUsername          string    `json:"systemUsername"`
-	SystemPasswordProtected string    `json:"systemPasswordProtected"`
-	ManualProfiles          string    `json:"manualProfiles"`
+	Mode                    ProxyMode           `json:"mode"`
+	Type                    string              `json:"type"` // "http", "https", "socks5"
+	Host                    string              `json:"host"`
+	Port                    string              `json:"port"`
+	Authenticate            string              `json:"authenticate"` // "0" or "1"
+	Username                string              `json:"username"`
+	PasswordProtected       string              `json:"passwordProtected"`
+	VerifyCertificate       string              `json:"verifyCertificate"` // "0" or "1"
+	PACURL                  string              `json:"pacUrl,omitempty"`
+	SystemCredentialProxy   string              `json:"systemCredentialProxy"`
+	SystemUsername          string              `json:"systemUsername"`
+	SystemPasswordProtected string              `json:"systemPasswordProtected"`
+	ManualProfiles          manualProxyProfiles `json:"manualProfiles"`
 }
 
 // ToProxyConfig converts persisted ProxySettings into a live pkg/proxy.Config.
 func (p ProxySettings) ToProxyConfig() (proxy.Config, error) {
 	switch p.Mode {
-	case "", ProxyModeNone:
+	case "", "direct", ProxyModeNone:
 		return proxy.Config{}, nil
 	case ProxyModeSystem:
 		return proxy.Config{
@@ -239,21 +239,37 @@ func LoadAppSettings(store *Store) (AppSettings, error) {
 	}
 
 	var proxySec ProxySettings
-	if ok, err := store.ReadSection("proxy", &proxySec); err == nil && ok {
+	if ok, err := store.ReadSection("proxy", &proxySec); err != nil {
+		return cfg, err
+	} else if ok {
+		switch {
+		case proxySec.Mode == "direct":
+			proxySec.Mode = ProxyModeNone
+		case proxySec.Mode == ProxyModeSystem && proxySec.PACURL != "":
+			proxySec.Mode = ProxyModePAC
+		}
 		cfg.Proxy = proxySec
 	}
 
 	return cfg, nil
 }
 
-// SaveAppSettings writes all user-configurable sections atomically under one store lock
-// while preserving any unrelated sections (such as "identity" or macOS vault keys).
+// SaveQualityMonitorEnabled updates only the session monitor preference.
+func SaveQualityMonitorEnabled(store *Store, enabled bool) error {
+	return store.WriteSection("qualityMonitor", map[string]string{"enabled": formatBoolString(enabled)}, false)
+}
+
+// SaveRecentTargets updates the connection history without rewriting other settings.
+func SaveRecentTargets(store *Store, targets []string) error {
+	return store.WriteSection("recentTargets", sanitizeRecentTargets(targets), false)
+}
+
+// SaveAppSettings writes the user-configurable sections while preserving unrelated sections.
 func SaveAppSettings(store *Store, cfg AppSettings) error {
 	relays, err := ValidateCustomNostrRelays(cfg.CustomNostrRelays)
 	if err != nil {
 		return err
 	}
-	recents := sanitizeRecentTargets(cfg.RecentTargets)
 
 	if err := store.WriteSection("language", map[string]string{"code": cfg.Language}, false); err != nil {
 		return err
@@ -267,7 +283,7 @@ func SaveAppSettings(store *Store, cfg AppSettings) error {
 	if err := store.WriteSection("display", map[string]string{"selection": cfg.DisplaySelection}, false); err != nil {
 		return err
 	}
-	if err := store.WriteSection("qualityMonitor", map[string]string{"enabled": formatBoolString(cfg.QualityMonitorEnabled)}, false); err != nil {
+	if err := SaveQualityMonitorEnabled(store, cfg.QualityMonitorEnabled); err != nil {
 		return err
 	}
 	if err := store.WriteSection("diagnosticLogs", map[string]string{"sharing": formatBoolString(cfg.DiagnosticLogSharing)}, false); err != nil {
@@ -285,13 +301,13 @@ func SaveAppSettings(store *Store, cfg AppSettings) error {
 	if err := store.WriteSection("internetTransport", map[string]string{"provider": "tailcat"}, false); err != nil {
 		return err
 	}
-	if err := store.WriteSection("recentTargets", recents, false); err != nil {
+	if err := SaveRecentTargets(store, cfg.RecentTargets); err != nil {
 		return err
 	}
 	if err := store.WriteSection("nostrRelays", relays, false); err != nil {
 		return err
 	}
-	return store.WriteSection("proxy", cfg.Proxy, false)
+	return saveProxySettings(store, cfg.Proxy)
 }
 
 // RecordRecentTarget prepends target to the MRU list (capped at 12 unique entries).

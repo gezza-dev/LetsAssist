@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -100,7 +101,68 @@ func (h *HTTPWSChannelClient) PostText(ctx context.Context, postURL string, head
 		return 0, err
 	}
 	defer resp.Clear()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return resp.StatusCode, &ntfyRateLimit{retryAfter: resp.Header.Get("Retry-After")}
+	}
 	return resp.StatusCode, nil
+}
+
+type ntfyRateLimit struct{ retryAfter string }
+
+func (e *ntfyRateLimit) Error() string {
+	if e.retryAfter != "" {
+		if delay := ntfyRetryDelay(e.retryAfter, time.Now()); delay > 0 {
+			return fmt.Sprintf("ntfy HTTP 429 (Too Many Requests), retry in %s", delay.Round(time.Second))
+		}
+	}
+	return "ntfy HTTP 429 (Too Many Requests)"
+}
+
+// Receiver and assistant workers in the same process share the relay's quota.
+var ntfyCooldowns = struct {
+	sync.Mutex
+	until map[string]time.Time
+}{until: make(map[string]time.Time)}
+
+func ntfyCooldownRemaining(relay string) time.Duration {
+	ntfyCooldowns.Lock()
+	until := ntfyCooldowns.until[relay]
+	ntfyCooldowns.Unlock()
+	return max(0, time.Until(until))
+}
+
+func ntfyRetryDelay(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 {
+		return time.Duration(min(seconds, int64((1<<63-1)/time.Second))) * time.Second
+	}
+	if date, err := http.ParseTime(value); err == nil {
+		return max(0, date.Sub(now))
+	}
+	return 10 * time.Second
+}
+
+func (w *channelWorker) pauseNtfy(retryAfter string) {
+	now := time.Now()
+	until := now.Add(max(time.Second, ntfyRetryDelay(retryAfter, now)))
+	ntfyCooldowns.Lock()
+	for url, expiry := range ntfyCooldowns.until {
+		if !expiry.After(now) {
+			delete(ntfyCooldowns.until, url)
+		}
+	}
+	if until.After(ntfyCooldowns.until[w.canonicalURL]) {
+		ntfyCooldowns.until[w.canonicalURL] = until
+	}
+	ntfyCooldowns.Unlock()
+	w.owner.notifyWake()
+}
+
+func (w *channelWorker) ntfyPauseRemaining() time.Duration {
+	if w.owner.backend != BackendNtfy {
+		return 0
+	}
+	return ntfyCooldownRemaining(w.canonicalURL)
 }
 
 type pendingPacket struct {
@@ -120,10 +182,10 @@ type channelWorker struct {
 	owner        *PublicSocket
 	canonicalURL string // e.g. "https://nos.lol" or "https://ntfy.sh"
 	wsURL        string // e.g. "wss://nos.lol" or "wss://ntfy.sh/la-v1-.../ws"
-	incoming  string
-	outgoing  string
-	secret    [32]byte
-	subID     string
+	incoming     string
+	outgoing     string
+	secret       [32]byte
+	subID        string
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -203,7 +265,7 @@ func (w *channelWorker) run() {
 		if w.ctx.Err() != nil {
 			return
 		}
-		timer := time.NewTimer(backoff)
+		timer := time.NewTimer(max(backoff, w.ntfyPauseRemaining()))
 		select {
 		case <-w.ctx.Done():
 			timer.Stop()
@@ -225,8 +287,16 @@ func (w *channelWorker) drainOutbox() {
 
 func (w *channelWorker) runOnce(backoff *time.Duration) error {
 	w.drainOutbox()
+	if pause := w.ntfyPauseRemaining(); pause > 0 {
+		*backoff = pause
+		return &ntfyRateLimit{}
+	}
 	ws, err := w.owner.client.DialWS(w.ctx, w.wsURL)
 	if err != nil {
+		var handshake *httpws.WSHandshakeError
+		if w.owner.backend == BackendNtfy && errors.As(err, &handshake) && handshake.StatusCode == http.StatusTooManyRequests {
+			w.pauseNtfy(handshake.RetryAfter)
+		}
 		return err
 	}
 	defer ws.Close()
@@ -269,10 +339,22 @@ func (w *channelWorker) runOnce(backoff *time.Duration) error {
 
 	confirmTimer := time.NewTimer(time.Until(confirmDeadline))
 	defer confirmTimer.Stop()
+	retryTimer := time.NewTimer(time.Hour)
+	retryTimer.Stop()
+	defer retryTimer.Stop()
+	var blockedPacket string
 
 	for {
 		var outCh <-chan string
-		if w.isReady() {
+		var retryCh <-chan time.Time
+		if pause := w.ntfyPauseRemaining(); pause > 0 {
+			retryTimer.Reset(pause)
+			retryCh = retryTimer.C
+		} else if blockedPacket != "" {
+			// Retry the rejected POST before newer packets on the same route.
+			retryTimer.Reset(0)
+			retryCh = retryTimer.C
+		} else if w.isReady() {
 			outCh = w.outbox
 		}
 
@@ -285,44 +367,45 @@ func (w *channelWorker) runOnce(backoff *time.Duration) error {
 				return errors.New("subscription confirmation timed out")
 			}
 
+		case <-retryCh:
+			if blockedPacket == "" || w.ntfyPauseRemaining() > 0 {
+				continue
+			}
+			packet := blockedPacket
+			blockedPacket = ""
+			if err := w.publishNtfy(packet, &blockedPacket); err != nil {
+				return err
+			}
+
 		case raw := <-outCh:
+			if w.owner.backend == BackendNtfy {
+				if err := w.publishNtfy(raw, &blockedPacket); err != nil {
+					if code, ok := err.(ntfyPOSTError); ok && (code == 401 || code == 403) {
+						*backoff = 60 * time.Second
+					}
+					return err
+				}
+				continue
+			}
 			var expCheck struct {
 				Expires int64 `json:"expires"`
 			}
 			if err := json.Unmarshal([]byte(raw), &expCheck); err != nil || expCheck.Expires <= nowUnixSeconds() {
 				continue
 			}
-			if w.owner.backend == BackendNostr {
-				signedEvent, err := crypto.SignNostrRendezvousEvent(
-					w.secret,
-					w.owner.topic,
-					raw,
-					uint64(nowUnixSeconds()),
-					uint64(expCheck.Expires),
-				)
-				if err != nil {
-					continue
-				}
-				frame := `["EVENT",` + string(signedEvent) + `]`
-				if err := ws.SendText(w.ctx, frame); err != nil {
-					return err
-				}
-			} else {
-				postURL := strings.TrimRight(w.canonicalURL, "/") + "/" + w.outgoing
-				code, err := w.owner.client.PostText(w.ctx, postURL, map[string]string{
-					"Content-Type": "text/plain; charset=utf-8",
-					"Cache":        "no",
-					"Firebase":     "no",
-				}, raw)
-				if err != nil {
-					return err
-				}
-				if code != 200 {
-					if code == 401 || code == 403 || code == 429 {
-						*backoff = 60 * time.Second
-					}
-					return fmt.Errorf("ntfy POST HTTP %d", code)
-				}
+			signedEvent, err := crypto.SignNostrRendezvousEvent(
+				w.secret,
+				w.owner.topic,
+				raw,
+				uint64(nowUnixSeconds()),
+				uint64(expCheck.Expires),
+			)
+			if err != nil {
+				continue
+			}
+			frame := `["EVENT",` + string(signedEvent) + `]`
+			if err := ws.SendText(w.ctx, frame); err != nil {
+				return err
 			}
 
 		case item := <-wsRx:
@@ -396,6 +479,45 @@ func (w *channelWorker) runOnce(backoff *time.Duration) error {
 			}
 		}
 	}
+}
+
+type ntfyPOSTError int
+
+func (e ntfyPOSTError) Error() string { return fmt.Sprintf("ntfy POST HTTP %d", e) }
+
+func (w *channelWorker) publishNtfy(raw string, blockedPacket *string) error {
+	var packet struct {
+		Expires int64 `json:"expires"`
+	}
+	if err := json.Unmarshal([]byte(raw), &packet); err != nil || packet.Expires <= nowUnixSeconds() {
+		return nil
+	}
+	if w.ntfyPauseRemaining() > 0 {
+		*blockedPacket = raw
+		return nil
+	}
+	postURL := strings.TrimRight(w.canonicalURL, "/") + "/" + w.outgoing
+	code, err := w.owner.client.PostText(w.ctx, postURL, map[string]string{
+		"Content-Type": "text/plain; charset=utf-8",
+		"Cache":        "no",
+		"Firebase":     "no",
+	}, raw)
+	if code == http.StatusTooManyRequests {
+		var limited *ntfyRateLimit
+		if !errors.As(err, &limited) {
+			limited = &ntfyRateLimit{}
+		}
+		w.pauseNtfy(limited.retryAfter)
+		*blockedPacket = raw
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if code != http.StatusOK {
+		return ntfyPOSTError(code)
+	}
+	return nil
 }
 
 // PublicSocket implements the signed packet, relay-pinning, ACK/retransmit, and sequence-ordering
@@ -792,6 +914,11 @@ func (s *PublicSocket) loop() {
 		if prevAt, dup := seen[pkt.MessageID]; dup {
 			if (pkt.Kind == "data" || pkt.Kind == "ready" || pkt.Kind == "select" || pkt.Kind == "selected") &&
 				now.Sub(prevAt) >= time.Second {
+				for _, w := range s.workers {
+					if w.ntfyPauseRemaining() > 0 {
+						return
+					}
+				}
 				sendPacket("ack", pkt.MessageID, false)
 				seen[pkt.MessageID] = now
 			}
@@ -835,8 +962,10 @@ func (s *PublicSocket) loop() {
 		nowSec := nowUnixSeconds()
 
 		available := false
+		rateLimited := false
 		for _, w := range s.workers {
 			if selectedRelay == "" || w.canonicalURL == selectedRelay {
+				rateLimited = w.ntfyPauseRemaining() > 0
 				if w.isReady() {
 					available = true
 					break
@@ -856,6 +985,8 @@ func (s *PublicSocket) loop() {
 				s.mu.Unlock()
 				s.emit(EventRegistered, "", "")
 			}
+		} else if rateLimited {
+			unavailableSince = time.Time{}
 		} else if wasReg {
 			if unavailableSince.IsZero() {
 				unavailableSince = now
@@ -872,7 +1003,7 @@ func (s *PublicSocket) loop() {
 			}
 		}
 
-		if available && s.Registered() && s.role == RoleAssistant && peer == "" && !now.Before(nextDiscover) {
+		if available && !rateLimited && s.Registered() && s.role == RoleAssistant && peer == "" && !now.Before(nextDiscover) {
 			sendPacket("discover", "", false)
 			nextDiscover = now.Add(4 * time.Second)
 		}
@@ -883,7 +1014,7 @@ func (s *PublicSocket) loop() {
 		}
 
 		for i := len(pending) - 1; i >= 0; i-- {
-			if available && !now.Before(pending[i].next) {
+			if available && !rateLimited && !now.Before(pending[i].next) {
 				if pending[i].expires <= nowSec || pending[i].tries >= 5 {
 					s.emit(EventPeerGone, "Public rendezvous delivery timed out", binding)
 					resetSession()
@@ -1072,6 +1203,20 @@ func (r *Router) AdmissionBinding() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.admissionBinding
+}
+
+func (r *Router) ntfyRetryRemaining() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.selected != 2 || r.backup == nil {
+		return 0
+	}
+	for _, worker := range r.backup.workers {
+		if wait := worker.ntfyPauseRemaining(); wait > 0 {
+			return wait
+		}
+	}
+	return 0
 }
 
 func (r *Router) Close(sendBye bool) {

@@ -288,7 +288,8 @@ func TestSessionControllerOPAQUEControlCursorAndFileTransferE2E(t *testing.T) {
 		axCtrlMu sync.Mutex
 		axFiles  *FileTransferManager
 
-		cursorCh = make(chan protocol.RemoteCursorState, 4)
+		cursorCh          = make(chan protocol.RemoteCursorState, 4)
+		fileBrowserOpened = make(chan struct{}, 1)
 	)
 
 	injector := &mockInjector{}
@@ -322,7 +323,9 @@ func TestSessionControllerOPAQUEControlCursorAndFileTransferE2E(t *testing.T) {
 			srvReadyErr <- cerr
 			return
 		}
-		fm := NewFileTransferManager(ctrl, FileTransferObserver{})
+		fm := NewFileTransferManager(ctrl, FileTransferObserver{
+			OnOpenBrowserRequested: func() { fileBrowserOpened <- struct{}{} },
+		})
 		rxCtrlMu.Lock()
 		rxCtrl = ctrl
 		rxFiles = fm
@@ -434,7 +437,7 @@ func TestSessionControllerOPAQUEControlCursorAndFileTransferE2E(t *testing.T) {
 	}
 
 	// Receiver suspends remote control locally (e.g. local mouse override) -> Assistant events accepted on wire sequence but NOT injected!
-	if !rxController.ToggleRemoteControlSuspension() {
+	if paused, changed := rxController.ToggleRemoteControlSuspension(); !paused || !changed {
 		t.Fatal("expected ToggleRemoteControlSuspension to pause local injection")
 	}
 	if err := axController.SendRemoteInput(protocol.RemoteInputEvent{
@@ -449,8 +452,14 @@ func TestSessionControllerOPAQUEControlCursorAndFileTransferE2E(t *testing.T) {
 	if len(evs) != 1 {
 		t.Fatalf("expected suspended receiver not to inject event, got %d events", len(evs))
 	}
+	if paused, changed := rxController.SuspendRemoteControl(); !paused || changed {
+		t.Fatal("local mouse activity must leave an already suspended session paused")
+	}
+	if rxController.State() != StateReady || axController.State() != StateReady {
+		t.Fatal("suspending control must preserve the session")
+	}
 	// Resume local control -> next sequence number injects cleanly!
-	if !rxController.ToggleRemoteControlSuspension() {
+	if paused, changed := rxController.ToggleRemoteControlSuspension(); paused || !changed {
 		t.Fatal("expected ToggleRemoteControlSuspension to resume local injection")
 	}
 	if err := axController.SendRemoteInput(protocol.RemoteInputEvent{
@@ -498,6 +507,14 @@ func TestSessionControllerOPAQUEControlCursorAndFileTransferE2E(t *testing.T) {
 	}
 
 	// 4. Full E2E FileTransferManager over dedicated QUIC unidirectional file stream!
+	if err := axFM.RequestOpenBrowser(ctx); err != nil {
+		t.Fatalf("RequestOpenBrowser: %v", err)
+	}
+	select {
+	case <-fileBrowserOpened:
+	case <-time.After(time.Second):
+		t.Fatal("assisted peer did not receive the browser open request")
+	}
 	rxDir := t.TempDir()
 	axDir := t.TempDir()
 	// Resolve macOS /var -> /private/var symlink on temp roots so paths are real non-symlink paths!
@@ -808,17 +825,58 @@ type recordingSessionTransport struct {
 	controls [][]byte
 }
 
-func (r *recordingSessionTransport) ChannelBinding() [32]byte           { return [32]byte{} }
-func (r *recordingSessionTransport) SendFinal([]byte) error             { return nil }
-func (r *recordingSessionTransport) TrySendDiagnostic([]byte) bool      { return true }
+type finalControlTransport struct {
+	recordingSessionTransport
+	onFinal func()
+}
+
+func (r *finalControlTransport) SendFinal([]byte) error {
+	r.onFinal()
+	return nil
+}
+
+func TestDisconnectIgnoresHeartbeatInFlight(t *testing.T) {
+	tr := &finalControlTransport{}
+	ctrl, err := NewController(tr, Config{
+		Role:      protocol.AuthRoleAssistant,
+		LocalName: "Assistant",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl.state = StateReady
+	ctrl.sessionKey = make([]byte, crypto.OpaqueSessionKeyLen)
+	tr.onFinal = func() {
+		for _, kind := range []protocol.MessageType{protocol.MsgPing, protocol.MsgPong} {
+			wire, err := protocol.EncodeNonceMessage(kind, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctrl.OnControlData(wire)
+			if got := ctrl.State(); got != StateDisconnecting {
+				t.Fatalf("state during final send after %v = %v", kind, got)
+			}
+		}
+	}
+	if err := ctrl.Disconnect("test disconnect"); err != nil {
+		t.Fatal(err)
+	}
+	if len(ctrl.sessionKey) != 0 {
+		t.Fatal("disconnect retained the authentication key")
+	}
+}
+
+func (r *recordingSessionTransport) ChannelBinding() [32]byte            { return [32]byte{} }
+func (r *recordingSessionTransport) SendFinal([]byte) error              { return nil }
+func (r *recordingSessionTransport) TrySendDiagnostic([]byte) bool       { return true }
 func (r *recordingSessionTransport) OpenVideoSend(context.Context) error { return nil }
-func (r *recordingSessionTransport) SendVideo([]byte) error             { return nil }
-func (r *recordingSessionTransport) FinishVideoSend() error             { return nil }
-func (r *recordingSessionTransport) ResetVideo()                        {}
+func (r *recordingSessionTransport) SendVideo([]byte) error              { return nil }
+func (r *recordingSessionTransport) FinishVideoSend() error              { return nil }
+func (r *recordingSessionTransport) ResetVideo()                         {}
 func (r *recordingSessionTransport) TrySendFile(context.Context, []byte) bool {
 	return true
 }
-func (r *recordingSessionTransport) SetFileForeground(bool)  {}
+func (r *recordingSessionTransport) SetFileForeground(bool)    {}
 func (r *recordingSessionTransport) PendingVideoBytes() uint64 { return 0 }
 func (r *recordingSessionTransport) Close() error              { return nil }
 func (r *recordingSessionTransport) SendControl(data []byte) error {
@@ -1116,7 +1174,6 @@ func TestSessionCodecSelectionFallbackAndFIFOObserverOrdering(t *testing.T) {
 	}
 }
 
-
 func TestSessionDenyControlAndInjectorRevocation(t *testing.T) {
 	srvConn, cliConn := newMemPacketConnPair()
 	cert, expectedPin, err := crypto.EphemeralTLSCertificate()
@@ -1367,5 +1424,38 @@ func TestSessionDenyControlAndInjectorRevocation(t *testing.T) {
 	waitForState(t, rxCtrl, StateIdle, 5*time.Second)
 	if got := rxCtrl.PeerDisconnectReason(); got != "Connection closed by remote peer" {
 		t.Fatalf("PeerDisconnectReason after abrupt close = %q; want %q", got, "Connection closed by remote peer")
+	}
+}
+
+func TestDisplayChangeResumesOnlyActiveInput(t *testing.T) {
+	input := &mockInjector{enabled: true}
+	ctrl := &Controller{
+		cfg:            Config{Role: protocol.AuthRoleReceiver, InputInjector: input},
+		state:          StateReady,
+		localCaps:      protocol.CapRemoteInputReceive,
+		peerCaps:       protocol.CapRemoteInputSend,
+		controlGranted: true,
+	}
+	ctrl.WithInputPausedForDisplay(func() bool {
+		if input.enabled {
+			t.Fatal("the injector must release input before the display changes")
+		}
+		return true
+	})
+	if !input.enabled {
+		t.Fatal("an active grant should resume when capture restarts")
+	}
+
+	ctrl.WithInputPausedForDisplay(func() bool {
+		ctrl.SuspendRemoteControl()
+		return true
+	})
+	if input.enabled {
+		t.Fatal("a suspension during the display change was lost")
+	}
+	ctrl.ToggleRemoteControlSuspension()
+	ctrl.WithInputPausedForDisplay(func() bool { return false })
+	if input.enabled {
+		t.Fatal("a failed capture restart must not re-enable input")
 	}
 }

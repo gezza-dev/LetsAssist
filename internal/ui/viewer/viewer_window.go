@@ -1,13 +1,12 @@
 package viewer
 
 import (
-	"fmt"
-	"image/color"
 	"time"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/LetsAssistProject/letsassist/assets"
@@ -16,52 +15,49 @@ import (
 	"github.com/LetsAssistProject/letsassist/internal/ui/i18n"
 )
 
-// HUDMetrics supplies live telemetry to the Session Monitor HUD overlay.
-type HUDMetrics struct {
-	CodecLabel     string
-	Width          int
-	Height         int
-	DecodedFPS     float64
-	DisplayedFPS   float64
-	BitrateMbps    float64
-	RTT            time.Duration
-	PacketLossPct  float64
-	PathSummary    string
-}
-
 // RemoteSessionActions connects RemoteSessionWindow controls to the active session.
 type RemoteSessionActions struct {
 	OnSendInput          func(ev protocol.RemoteInputEvent)
-	OnToggleControl      func(enable bool)
 	OnSelectQuality      func(preset media.QualityPreset)
 	OnSelectCodecProfile func(profile protocol.VideoCodecProfile)
-	OnSelectMonitor      func(index int)
+	OnScreenResolution   func(string) bool
 	OnToggleWallpaper    func(hide bool)
 	OnOpenFiles          func()
-	OnOpenDiagnostics    func()
+	OnToggleMonitor      func(bool) error
 	OnDisconnect         func()
 }
 
 // RemoteSessionWindow hosts the RemoteVideoWidget, collapsible top floating toolbar,
 // and optional Session Monitor HUD overlay.
 type RemoteSessionWindow struct {
-	win        fyne.Window
-	video      *RemoteVideoWidget
-	presenter  media.VideoPresenter
-	actions    RemoteSessionActions
+	app       fyne.App
+	peerTitle string
+	win       fyne.Window
+	content   fyne.CanvasObject
+	workArea  fyne.Size
+	closed    bool
+	videoWait *time.Timer
+	waiting   *widget.Label
+	video     *RemoteVideoWidget
+	presenter media.VideoPresenter
+	actions   RemoteSessionActions
 
-	toolbarBox  *fyne.Container
-	collapseBtn *widget.Button
-	collapsed   bool
+	toolbar                *fyne.Container
+	toolbarLayout          *remoteToolbarLayout
+	toolbarButtons         []*remoteToolbarButton
+	capabilities           protocol.Capabilities
+	codecProfiles          []protocol.VideoCodecProfile
+	codecProfile           protocol.VideoCodecProfile
+	quality                media.QualityPreset
+	wallpaperHidden        bool
+	resolution             protocol.ResolutionMessage
+	defaultResolution      protocol.ResolutionMode
+	resolutionSequence     uint32
+	resolutionPendingUntil time.Time
 
-	controlBtn  *widget.Button
-	qualitySel  *widget.Select
-	codecSel    *widget.Select
-	hudCard     *fyne.Container
-	hudLabel    *widget.Label
-	hudVisible  bool
-	fullscreen  bool
-	unsubLang   func()
+	monitor    *sessionMonitor
+	fullscreen bool
+	unsubLang  func()
 }
 
 func NewRemoteSessionWindow(
@@ -73,39 +69,41 @@ func NewRemoteSessionWindow(
 	if peerTitle == "" {
 		peerTitle = "LetsAssist"
 	}
-	win := app.NewWindow(peerTitle)
-	win.SetIcon(assets.AppIconResource)
-	win.Resize(fyne.NewSize(1280, 760))
 
 	vw := NewRemoteVideoWidget(actions.OnSendInput)
 	pres := NewFyneSIMDVideoPresenter(vw.VideoCanvas())
 
 	r := &RemoteSessionWindow{
-		win:        win,
-		video:      vw,
-		presenter:  pres,
-		actions:    actions,
-		hudVisible: showHUDByDefault,
+		app:       app,
+		peerTitle: peerTitle,
+		video:     vw,
+		presenter: pres,
+		actions:   actions,
+		quality:   media.QualityHigh,
 	}
-	r.buildUI()
-	r.unsubLang = i18n.OnLanguageChange(func(_ string) {
-		fyne.Do(r.refreshLabels)
-	})
-	win.SetOnClosed(func() {
-		if r.unsubLang != nil {
-			r.unsubLang()
-		}
-		if r.presenter != nil {
-			r.presenter.Close()
-		}
-		if actions.OnDisconnect != nil {
-			actions.OnDisconnect()
-		}
-	})
+	r.buildUI(showHUDByDefault)
+	r.video.toggleFullscreen = r.toggleFullscreen
+	pres.onFrame = r.onVideoFrame
 	return r
 }
 
-func (r *RemoteSessionWindow) Window() fyne.Window            { return r.win }
+func (r *RemoteSessionWindow) createWindow() {
+	win := r.app.NewWindow(r.peerTitle)
+	r.win = win
+	win.SetIcon(assets.AppIconResource)
+	win.SetContent(r.content)
+	win.SetPadded(false)
+	win.Canvas().SetOnTypedKey(func(e *fyne.KeyEvent) {
+		if e.Name == fyne.KeyF11 {
+			r.toggleFullscreen()
+		}
+	})
+	r.unsubLang = i18n.OnLanguageChange(func(_ string) {
+		fyne.Do(r.refreshLabels)
+	})
+	win.SetOnClosed(r.closeResources)
+}
+
 func (r *RemoteSessionWindow) VideoWidget() *RemoteVideoWidget { return r.video }
 func (r *RemoteSessionWindow) Presenter() media.VideoPresenter { return r.presenter }
 
@@ -117,6 +115,19 @@ func (r *RemoteSessionWindow) WrapPresenter(wrap func(fallback media.VideoPresen
 	}
 	if next := wrap(r.presenter); next != nil {
 		r.presenter = next
+		if native, ok := next.(interface{ BindVideoTarget(NativeVideoTarget) }); ok {
+			native.BindVideoTarget(NativeVideoTarget{
+				FrameReady: r.onVideoFrame,
+				UseNative: func(active bool) {
+					if active {
+						r.video.videoCanvas.Hide()
+					} else {
+						r.video.videoCanvas.Show()
+					}
+				},
+				Area: r.nativeVideoArea,
+			})
+		}
 	}
 }
 
@@ -136,163 +147,97 @@ func (r *RemoteSessionWindow) SetPresenter(p media.VideoPresenter) {
 	}
 }
 
-func (r *RemoteSessionWindow) Show() {
+// WaitForVideo keeps the viewer hidden until the first frame can set its
+// geometry. After a stalled startup the viewer is still available to disconnect.
+func (r *RemoteSessionWindow) WaitForVideo(workArea fyne.Size) {
+	r.workArea = workArea
+	r.videoWait = time.AfterFunc(15*time.Second, func() {
+		fyne.Do(func() { r.show(1920, 1080) })
+	})
+}
+
+func (r *RemoteSessionWindow) ShowWithoutVideo(workArea fyne.Size) {
+	r.workArea = workArea
+	r.waiting.SetText(i18n.T("Remote screen unavailable"))
+	r.show(1920, 1080)
+}
+
+func (r *RemoteSessionWindow) onVideoFrame(width, height int) {
+	if r.closed {
+		return
+	}
+	if r.video.SetRemoteDimensions(width, height) {
+		r.monitor.reposition()
+	}
+	r.waiting.Hide()
+	r.show(width, height)
+}
+
+func (r *RemoteSessionWindow) show(width, height int) {
+	if r.closed || r.win != nil {
+		return
+	}
+	if r.videoWait != nil {
+		r.videoWait.Stop()
+	}
+	r.createWindow()
+	r.win.Resize(initialViewerSize(r.workArea, width, height))
+	r.win.CenterOnScreen()
 	r.win.Show()
 	r.win.Canvas().Focus(r.video)
 }
 
+func initialViewerSize(workArea fyne.Size, width, height int) fyne.Size {
+	limit := fyne.NewSize(1280, 720)
+	if workArea.Width > 0 && workArea.Height > 0 {
+		limit = fyne.NewSize(workArea.Width*0.90, workArea.Height*0.80)
+	}
+	scale := min(limit.Width/float32(width), limit.Height/float32(height))
+	return fyne.NewSize(float32(width)*scale, float32(height)*scale)
+}
+
+func (r *RemoteSessionWindow) ShowFileTransferError(err error) {
+	if !r.closed && r.win != nil {
+		dialog.ShowError(err, r.win)
+	}
+}
+
 func (r *RemoteSessionWindow) Close() {
-	r.win.Close()
+	if r.win != nil {
+		r.win.Close()
+	} else {
+		r.closeResources()
+	}
+}
+
+func (r *RemoteSessionWindow) closeResources() {
+	if r.closed {
+		return
+	}
+	r.closed = true
+	if r.videoWait != nil {
+		r.videoWait.Stop()
+	}
+	if r.unsubLang != nil {
+		r.unsubLang()
+	}
+	r.presenter.Close()
+	if r.actions.OnDisconnect != nil {
+		r.actions.OnDisconnect()
+	}
 }
 
 func (r *RemoteSessionWindow) SetControlGranted(granted bool) {
 	r.video.SetControlActive(granted)
-	fyne.Do(func() {
-		if granted {
-			r.controlBtn.SetText(i18n.T("Remote control: ON"))
-			r.controlBtn.Importance = widget.HighImportance
-		} else {
-			r.controlBtn.SetText(i18n.T("Request control"))
-			r.controlBtn.Importance = widget.MediumImportance
-		}
-		r.controlBtn.Refresh()
-	})
-}
-
-func (r *RemoteSessionWindow) UpdateHUD(m HUDMetrics) {
-	if !r.hudVisible {
-		return
+	if granted {
+		fyne.Do(func() { r.requestResolution(0) })
 	}
-	text := fmt.Sprintf(
-		"%s  |  %dx%d\nFPS: %.1f dec / %.1f disp  |  %.2f Mbps\nRTT: %v  |  Loss: %.2f%%  |  %s",
-		m.CodecLabel, m.Width, m.Height,
-		m.DecodedFPS, m.DisplayedFPS, m.BitrateMbps,
-		m.RTT.Round(time.Millisecond), m.PacketLossPct, m.PathSummary,
-	)
-	fyne.Do(func() {
-		r.hudLabel.SetText(text)
-	})
 }
 
-func (r *RemoteSessionWindow) buildUI() {
-	r.controlBtn = widget.NewButtonWithIcon(i18n.T("Request control"), assets.ToolbarControlResource, func() {
-		next := !r.video.ControlActive()
-		if r.actions.OnToggleControl != nil {
-			r.actions.OnToggleControl(next)
-		}
-	})
-
-	qualityItems := []string{"Balanced", "High quality", "Data saver"}
-	r.qualitySel = widget.NewSelect(qualityItems, func(sel string) {
-		if r.actions.OnSelectQuality == nil {
-			return
-		}
-		switch sel {
-		case "High quality":
-			r.actions.OnSelectQuality(media.QualityHigh)
-		case "Data saver":
-			r.actions.OnSelectQuality(media.QualityDataSaver)
-		default:
-			r.actions.OnSelectQuality(media.QualityBalanced)
-		}
-	})
-	r.qualitySel.Selected = "Balanced"
-
-	codecItems := []string{"Auto", "H.264 (HW)", "H.264 (SW)", "HEVC (HW)"}
-	r.codecSel = widget.NewSelect(codecItems, func(sel string) {
-		if r.actions.OnSelectCodecProfile == nil {
-			return
-		}
-		switch sel {
-		case "H.264 (HW)":
-			r.actions.OnSelectCodecProfile(protocol.CodecProfileH264Hardware)
-		case "H.264 (SW)":
-			r.actions.OnSelectCodecProfile(protocol.CodecProfileH264Software)
-		case "HEVC (HW)":
-			r.actions.OnSelectCodecProfile(protocol.CodecProfileHEVCHardware)
-		}
-	})
-	r.codecSel.Selected = "Auto"
-
-	filesBtn := widget.NewButtonWithIcon(i18n.T("Files"), assets.ToolbarFilesResource, func() {
-		if r.actions.OnOpenFiles != nil {
-			r.actions.OnOpenFiles()
-		}
-	})
-
-	hudToggleBtn := widget.NewButtonWithIcon("HUD", assets.ToolbarDisplayResource, func() {
-		r.hudVisible = !r.hudVisible
-		r.hudCard.Hidden = !r.hudVisible
-		r.hudCard.Refresh()
-	})
-
-	diagBtn := widget.NewButton(i18n.T("Diagnostics"), func() {
-		if r.actions.OnOpenDiagnostics != nil {
-			r.actions.OnOpenDiagnostics()
-		}
-	})
-
-	fsBtn := widget.NewButtonWithIcon("", assets.ToolbarFullscreenResource, func() {
-		r.fullscreen = !r.fullscreen
-		r.win.SetFullScreen(r.fullscreen)
-	})
-
-	discBtn := widget.NewButtonWithIcon(i18n.T("Disconnect"), assets.ToolbarDisconnectResource, func() {
-		r.Close()
-	})
-	discBtn.Importance = widget.DangerImportance
-
-	r.collapseBtn = widget.NewButton("▲", func() {
-		r.collapsed = !r.collapsed
-		r.toolbarBox.Hidden = r.collapsed
-		if r.collapsed {
-			r.collapseBtn.SetText("▼")
-		} else {
-			r.collapseBtn.SetText("▲")
-		}
-		r.toolbarBox.Refresh()
-	})
-
-	barBg := canvas.NewRectangle(color.NRGBA{R: 0x22, G: 0x25, B: 0x2A, A: 0xEB})
-	barBg.CornerRadius = 6
-	barRow := container.NewHBox(
-		r.controlBtn,
-		r.qualitySel,
-		r.codecSel,
-		filesBtn,
-		hudToggleBtn,
-		diagBtn,
-		fsBtn,
-		discBtn,
-	)
-	r.toolbarBox = container.NewStack(barBg, container.NewPadded(barRow))
-
-	topOverlay := container.NewVBox(
-		container.NewCenter(container.NewHBox(r.toolbarBox, r.collapseBtn)),
-	)
-
-	// Session Monitor HUD in top-right corner
-	hudBg := canvas.NewRectangle(color.NRGBA{R: 0x12, G: 0x14, B: 0x17, A: 0xDC})
-	hudBg.CornerRadius = 6
-	r.hudLabel = widget.NewLabel("Codec: H.264  |  --x--\nFPS: --  |  -- Mbps\nRTT: --")
-	r.hudLabel.TextStyle = fyne.TextStyle{Monospace: true}
-	r.hudCard = container.NewStack(hudBg, container.NewPadded(r.hudLabel))
-	r.hudCard.Hidden = !r.hudVisible
-
-	hudAligned := container.NewBorder(
-		container.NewBorder(nil, nil, nil, container.NewPadded(r.hudCard)),
-		nil, nil, nil,
-	)
-
-	overlay := container.NewBorder(topOverlay, nil, nil, nil, hudAligned)
-	root := container.NewStack(r.video, overlay)
-	r.win.SetContent(root)
-}
-
-func (r *RemoteSessionWindow) refreshLabels() {
-	if r.video.ControlActive() {
-		r.controlBtn.SetText(i18n.T("Remote control: ON"))
-	} else {
-		r.controlBtn.SetText(i18n.T("Request control"))
-	}
+func (r *RemoteSessionWindow) buildUI(showMonitor bool) {
+	toolbar := r.buildToolbar()
+	r.monitor = newSessionMonitor(r, showMonitor)
+	overlay := container.New(sessionMonitorLayout{r.monitor}, r.monitor)
+	r.waiting = widget.NewLabel(i18n.T("Waiting for the remote screen..."))
+	r.content = container.NewStack(r.video, container.New(layout.NewCenterLayout(), r.waiting), overlay, toolbar)
 }

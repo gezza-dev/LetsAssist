@@ -445,6 +445,28 @@ msgstr ""
 "ou autosigné. Le mot de passe est protégé pour votre compte Windows. Les listes de proxys de "
 "secours, les exclusions statiques et NTLM/Negotiate ne sont pas encore pris en charge."
 
+#: internal/ui/settings/settings_panel.go
+msgid ""
+"Direct mode shows empty fields and default options; saved Manual settings reappear when "
+"Manual is selected. Click Save to apply changes without restarting LetsAssist. Disconnect "
+"any active session first. System mode detects the proxy for the rendezvous and displays its "
+"address in read-only fields. Reopen this page to refresh detection. Optional credentials are "
+"stored separately and used only for that proxy address and port. PAC/WPAD may select "
+"different routes for other destinations. Manual mode supports HTTP, HTTPS, and SOCKS5 "
+"proxies. Leave both credential fields blank if authentication is not required. Clear \"Verify "
+"proxy TLS certificate\" to allow an untrusted or self-signed HTTPS proxy certificate."
+msgstr ""
+"Le mode direct affiche des champs vides et les options par défaut. Les réglages manuels "
+"enregistrés réapparaissent lorsque vous sélectionnez le proxy manuel. Terminez la session "
+"active, puis cliquez sur Enregistrer pour appliquer les modifications sans relancer "
+"LetsAssist. Le mode système détecte le proxy du rendez-vous et affiche son adresse en "
+"lecture seule. Rouvrez cette page pour actualiser la détection. Les identifiants facultatifs "
+"sont enregistrés séparément et servent uniquement pour cette adresse et ce port. PAC/WPAD "
+"peut choisir d’autres itinéraires pour d’autres destinations. Le mode manuel prend en charge "
+"les proxys HTTP, HTTPS et SOCKS5. Laissez les deux champs d’identification vides si "
+"l’authentification est facultative. Décochez « Vérifier le certificat TLS du proxy » pour "
+"accepter un certificat HTTPS non approuvé ou autosigné."
+
 #: ui.text96
 msgid "Discard"
 msgstr "Ignorer"
@@ -1635,6 +1657,10 @@ msgstr "https://netbird.example.com"
 msgid "proxy.example.com or 192.168.178.3"
 msgstr "proxy.example.com ou 192.168.178.3"
 
+#: internal/ui/settings/settings_panel.go
+msgid "proxy.example.com or 192.168.1.10"
+msgstr "proxy.example.com ou 192.168.1.10"
+
 #: ui.internettransport
 msgid "Internet transport"
 msgstr "Transport Internet"
@@ -1658,3 +1684,48 @@ msgstr "Tailcat (DERP via le proxy)"
 #: ui.tailcatproxyerror
 msgid "Tailcat could not reach DERP through the configured proxy."
 msgstr "Tailcat n’a pas pu joindre DERP via le proxy configuré."
+
+msgid "Auto-scroll"
+msgstr "Défilement automatique"
+
+msgid "Clear"
+msgstr "Effacer"
+
+msgid "System default"
+msgstr "Valeur du système"
+
+msgid "Status"
+msgstr "État"
+
+msgid " (primary)"
+msgstr " (principal)"
+
+msgid "Monitor %d%s"
+msgstr "Écran %d%s"
+
+msgid "Invalid relay URL: %s"
+msgstr "URL de relais non valide : %s"
+
+msgid "Home (%s)"
+msgstr "Dossier personnel (%s)"
+
+msgid "Tailcat Direct P2P / Peer-Relay / DERP (UDP 45820 + HTTPS 443)"
+msgstr "Tailcat P2P direct / Peer-Relay / DERP (UDP 45820 + HTTPS 443)"
+
+msgid "Peer closed rendezvous transport negotiation"
+msgstr "L’autre ordinateur a arrêté la négociation du transport."
+
+msgid "Timed out waiting for peer transport"
+msgstr "Le délai d’attente du transport de l’autre ordinateur a expiré."
+
+msgid "Click to disconnect"
+msgstr "Cliquez pour déconnecter"
+
+msgid "Remote control paused"
+msgstr "Contrôle à distance suspendu"
+
+msgid "Disconnected by local user"
+msgstr "Déconnecté par l’utilisateur local"
+
+msgid "Not used"
+msgstr "Non utilisé"

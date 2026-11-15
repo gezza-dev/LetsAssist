@@ -164,7 +164,7 @@ func (p *Provider) DisplayModes() platform.DisplayModeController { return p.disp
 func (p *Provider) Privileges() platform.PrivilegeManager        { return p.privileges }
 func (p *Provider) Permissions() platform.PermissionsChecker     { return platform.NoopPermissions{} }
 
-func (p *Provider) TryWrapZeroCopyPresenter(_ fyne.Window, fallback media.VideoPresenter) media.VideoPresenter {
+func (p *Provider) TryWrapZeroCopyPresenter(fallback media.VideoPresenter) media.VideoPresenter {
 	if p.ffDLL == nil || p.ffDLL.err != nil {
 		return fallback
 	}
@@ -1071,10 +1071,10 @@ var indicatorWndProc = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam
 	case 0x0201: // WM_LBUTTONDOWN on banner
 		if ind != nil && hwnd == ind.bannerHwnd.Load() {
 			ind.mu.Lock()
-			disc := ind.onDisconnect
+			toggle := ind.onPause
 			ind.mu.Unlock()
-			if disc != nil {
-				go disc()
+			if toggle != nil {
+				go toggle()
 			}
 			return 0
 		}
@@ -1129,9 +1129,8 @@ var indicatorWndProc = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam
 type winIndicator struct {
 	mu                sync.Mutex
 	caption           string
-	peerName          string
 	paused            atomic.Bool
-	onDisconnect      func()
+	onPause           func()
 	onMouseOver       func()
 	lastPhysMouseNano atomic.Int64
 	borderHwnd        atomic.Uintptr
@@ -1147,12 +1146,11 @@ func (ind *winIndicator) isLocalMouseOverrideActive() bool {
 	return last != 0 && time.Since(time.Unix(0, last)) < 500*time.Millisecond
 }
 
-func (ind *winIndicator) Show(peerName string, _ func() bool, onDisconnect func()) error {
+func (ind *winIndicator) Show(onPauseToggle func()) error {
 	ind.mu.Lock()
-	ind.peerName = peerName
 	ind.paused.Store(false)
-	ind.onDisconnect = onDisconnect
-	ind.caption = fmt.Sprintf("LetsAssist — %s (Active) • Click to stop", peerName)
+	ind.onPause = onPauseToggle
+	ind.caption = platform.SessionIndicatorCaption(false)
 	ind.mu.Unlock()
 
 	globalWinIndicator.Store(ind)
@@ -1271,11 +1269,7 @@ func (ind *winIndicator) uiThreadLoop() {
 func (ind *winIndicator) SetPaused(paused bool) {
 	ind.paused.Store(paused)
 	ind.mu.Lock()
-	state := "Active"
-	if paused {
-		state = "Paused"
-	}
-	ind.caption = fmt.Sprintf("LetsAssist — %s (%s) • Click to stop", ind.peerName, state)
+	ind.caption = platform.SessionIndicatorCaption(paused)
 	ind.mu.Unlock()
 	if b := ind.borderHwnd.Load(); b != 0 {
 		procInvalidateRect.Call(b, 0, 1)

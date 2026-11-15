@@ -4,8 +4,12 @@
 #import <ApplicationServices/ApplicationServices.h>
 #include <stdint.h>
 #include <math.h>
+#include <stdatomic.h>
+#include <time.h>
 #include "letsassist_indicator.h"
 #include "letsassist_banner_input.h"
+
+int la_indicator_show(void *handle,const char *text);
 
 @interface LAIndicatorPanel : NSPanel
 @end
@@ -88,9 +92,28 @@ static NSColor *indicator_background(void) {
 @property(strong) LAIndicatorMouseTap *input;
 @property uint64_t clickGeneration;
 @property NSTimeInterval nextInputAttempt;
+@property(strong) id screenObserver;
+@property BOOL wantsVisible;
 @end
 @implementation LAIndicator
 @end
+/* Quartz's time-since-last-event includes pointer repositioning during a
+ * display mode switch. Track actual local pointer deltas at the session tap. */
+static atomic_uint_fast64_t lastLocalMotion;
+static atomic_bool monitorLocalMotion;
+
+static BOOL is_local_pointer_motion(int64_t marker,int64_t pid,int64_t dx,int64_t dy) {
+    return marker!=LA_REMOTE_INPUT_MARKER && pid==0 && (dx!=0 || dy!=0);
+}
+
+/* -1 means the banner input tap is unavailable, so the caller can use its
+ * existing fallback. 1 means real local motion within the priority interval. */
+int la_indicator_local_pointer_recent(void) {
+    if(!atomic_load(&monitorLocalMotion))return -1;
+    uint64_t last=atomic_load(&lastLocalMotion);
+    return last!=0 && clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-last<500000000;
+}
+
 static CGEventRef indicator_mouse_tap(CGEventTapProxy proxy,CGEventType type,
                                      CGEventRef event,void *context) {
     (void)proxy;
@@ -98,6 +121,16 @@ static CGEventRef indicator_mouse_tap(CGEventTapProxy proxy,CGEventType type,
     if(type==kCGEventTapDisabledByTimeout || type==kCGEventTapDisabledByUserInput) {
         [input.condition lock];input.pressed=0;[input.condition unlock];
         CGEventTapEnable(input.port,true);return event;
+    }
+    if(type==kCGEventMouseMoved || type==kCGEventLeftMouseDragged ||
+       type==kCGEventRightMouseDragged || type==kCGEventOtherMouseDragged) {
+        if(event && is_local_pointer_motion(
+            CGEventGetIntegerValueField(event,kCGEventSourceUserData),
+            CGEventGetIntegerValueField(event,kCGEventSourceUnixProcessID),
+            CGEventGetIntegerValueField(event,kCGMouseEventDeltaX),
+            CGEventGetIntegerValueField(event,kCGMouseEventDeltaY)))
+            atomic_store(&lastLocalMotion,clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+        return event;
     }
     if(type!=kCGEventLeftMouseDown && type!=kCGEventLeftMouseUp)return event;
     return [input filter:event down:type==kCGEventLeftMouseDown] ? NULL : event;
@@ -115,16 +148,25 @@ static CGEventRef indicator_mouse_tap(CGEventTapProxy proxy,CGEventType type,
 }
 - (void)run {
     @autoreleasepool {
+        CGEventMask mask=CGEventMaskBit(kCGEventLeftMouseDown)|CGEventMaskBit(kCGEventLeftMouseUp)|
+          CGEventMaskBit(kCGEventMouseMoved)|CGEventMaskBit(kCGEventLeftMouseDragged)|
+          CGEventMaskBit(kCGEventRightMouseDragged)|CGEventMaskBit(kCGEventOtherMouseDragged);
         CFMachPortRef port=CGEventTapCreate(kCGSessionEventTap,kCGHeadInsertEventTap,
-          kCGEventTapOptionDefault,CGEventMaskBit(kCGEventLeftMouseDown)|
-          CGEventMaskBit(kCGEventLeftMouseUp),indicator_mouse_tap,(__bridge void *)self);
+          kCGEventTapOptionDefault,mask,indicator_mouse_tap,(__bridge void *)self);
         CFRunLoopSourceRef source=port ? CFMachPortCreateRunLoopSource(NULL,port,0) : NULL;
         [self.condition lock];
         self.port=source ? port : NULL;self.loop=source ? CFRunLoopGetCurrent() : NULL;
-        if(source)CFRunLoopAddSource(self.loop,source,kCFRunLoopCommonModes);
+        if(source) {
+            CFRunLoopAddSource(self.loop,source,kCFRunLoopCommonModes);
+            atomic_store(&lastLocalMotion,0);
+            atomic_store(&monitorLocalMotion,true);
+        }
         self.ready=YES;[self.condition broadcast];[self.condition unlock];
         if(source) { CGEventTapEnable(port,true);CFRunLoopRun(); }
-        if(source) { CFRunLoopRemoveSource(CFRunLoopGetCurrent(),source,kCFRunLoopCommonModes);CFRelease(source); }
+        if(source) {
+            atomic_store(&monitorLocalMotion,false);
+            CFRunLoopRemoveSource(CFRunLoopGetCurrent(),source,kCFRunLoopCommonModes);CFRelease(source);
+        }
         [self.condition lock];
         self.loop=NULL;self.port=NULL;
         if(port) { CFMachPortInvalidate(port);CFRelease(port); }
@@ -209,6 +251,14 @@ void *la_indicator_open(uint32_t paddingX,uint32_t paddingY,uint32_t margin,uint
         s.border.title=LA_SCREEN_BORDER_TITLE;
         s.borderView=[[LABorderView alloc] initWithFrame:NSMakeRect(0,0,1,1)];
         s.border.contentView=s.borderView;
+        __weak LAIndicator *weakIndicator=s;
+        s.screenObserver=[NSNotificationCenter.defaultCenter
+            addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil
+            queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+                LAIndicator *indicator=weakIndicator;
+                if(indicator.wantsVisible && indicator.view.text)
+                    la_indicator_show((__bridge void *)indicator,indicator.view.text.UTF8String);
+            }];
         return (__bridge_retained void *)s;
     }
 }
@@ -238,6 +288,7 @@ int la_indicator_show(void *handle,const char *text) {
     if(!handle || !NSThread.isMainThread)return -1;
     @autoreleasepool {
         LAIndicator *s=(__bridge LAIndicator *)handle;NSScreen *screen=nil;
+        s.wantsVisible=YES;
         for(NSScreen *candidate in NSScreen.screens)
             if([candidate.deviceDescription[@"NSScreenNumber"] unsignedIntValue]==s.display)screen=candidate;
         if(!screen) { indicator_stop_input(s);[s.panel orderOut:nil];[s.border orderOut:nil];return 0; }
@@ -282,6 +333,7 @@ int la_indicator_show(void *handle,const char *text) {
 void la_indicator_hide(void *handle) {
     if(handle && NSThread.isMainThread) {
         LAIndicator *s=(__bridge LAIndicator *)handle;
+        s.wantsVisible=NO;
         indicator_stop_input(s);
         if(s.panel.visible)[s.panel orderOut:nil];
         if(s.border.visible)[s.border orderOut:nil];
@@ -291,6 +343,11 @@ void la_indicator_close(void *handle) {
     if(!handle)return;
     @autoreleasepool {
         LAIndicator *s=(__bridge_transfer LAIndicator *)handle;
+        s.wantsVisible=NO;
+        if(s.screenObserver) {
+            [NSNotificationCenter.defaultCenter removeObserver:s.screenObserver];
+            s.screenObserver=nil;
+        }
         indicator_stop_input(s);
         s.view.click=NULL;s.view.clickContext=NULL;s.view.clickEnabled=NO;
         [s.panel orderOut:nil];[s.panel close];
@@ -375,6 +432,21 @@ int main(void) {
             la_indicator_hide(handle);assert(!la_indicator_visible(handle));
             assert(!s.border.visible);
         }
+        assert(is_local_pointer_motion(0,0,2,-1));
+        assert(!is_local_pointer_motion(LA_REMOTE_INPUT_MARKER,0,2,-1));
+        assert(!is_local_pointer_motion(0,0,0,0));
+        assert(!is_local_pointer_motion(0,42,2,-1));
+        NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
+        [center postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
+        assert(!s.panel.visible && !s.border.visible);
+        la_indicator_show(handle,texts[0]);
+        NSRect displayFrame=NSScreen.mainScreen.frame;
+        [s.border setFrame:NSInsetRect(displayFrame,40,40) display:NO];
+        [s.panel setFrameOrigin:NSMakePoint(NSMinX(displayFrame),NSMinY(displayFrame))];
+        [center postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
+        assert(NSEqualRects(s.border.frame,displayFrame));
+        assert(fabs(NSMidX(s.panel.frame)-NSMidX(NSScreen.mainScreen.visibleFrame))<=0.5);
+
         la_indicator_show(handle,"LetsAssist remote control active. Click here to immediately stop remote support");
         la_indicator_set_click(handle,test_click,&clicks,1);
         assert(s.panel.ignoresMouseEvents && [s.view acceptsFirstMouse:nil]);

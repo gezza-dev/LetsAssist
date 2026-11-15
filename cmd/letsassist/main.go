@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -47,24 +48,27 @@ type letsAssistApp struct {
 	auditLog *audit.SecurityAuditLog
 	throttle *audit.AuthenticationThrottle
 
-	tlsCert     tls.Certificate
-	tlsBinding  [32]byte
-	identity    config.StoredDeviceIdentity
-	privKey     ed25519.PrivateKey
-	localName   string
+	tlsCert    tls.Certificate
+	tlsBinding [32]byte
+	identity   config.StoredDeviceIdentity
+	privKey    ed25519.PrivateKey
+	localName  string
 
-	mu               sync.Mutex
-	cfg              config.AppSettings
-	tempPassword     string
-	selectedMonitor  int
-	activeListenPort uint16
-	dialing          bool
+	mu                  sync.Mutex
+	cfg                 config.AppSettings
+	tempPassword        string
+	selectedMonitor     int
+	activeListenPort    uint16
+	dialing             bool
 	statusHoldUntil     time.Time
+	incomingBusy        bool
 	incomingCtrl        *session.Controller
 	activeAssistantCtrl *session.Controller
+	rendezvousRestartMu sync.Mutex
 
 	clip      *session.SessionClipboard
 	mainWin   *mainwin.MainWindow
+	fileWin   *dialogs.FileTransferWindow // owned by the Fyne thread
 	diagWin   *dialogs.DiagnosticsWindow
 	lanSvc    *lan.Service
 	rvzRecv   *rendezvous.ReceiverSession
@@ -91,7 +95,7 @@ func run() error {
 	}
 	cfg, err := config.LoadAppSettings(store)
 	if err != nil {
-		cfg = config.DefaultAppSettings()
+		return err
 	}
 
 	// Auto-elevate on Windows if configured and not already relaunched via --elevation-restart.
@@ -174,6 +178,10 @@ func run() error {
 		devID.DeviceID,
 		tempPW,
 		mainwin.Actions{
+			OnClosed: func() {
+				cancel()
+				a.closeFileBrowser()
+			},
 			OnConnectTarget: func(target string) {
 				go a.connectToTarget(target)
 			},
@@ -197,28 +205,19 @@ func run() error {
 			OnOpenDiagnostics: func() { a.diagWin.Show() },
 			OnElevateWindows:  func() { _ = plat.Privileges().RestartElevated([]string{"--elevation-restart"}) },
 			OnRelaunchApp:     relaunchFn,
-			OnTogglePauseIncoming: func() bool {
-				a.mu.Lock()
-				ic := a.incomingCtrl
-				a.mu.Unlock()
-				if ic != nil {
-					return ic.ToggleRemoteControlSuspension()
-				}
-				return false
-			},
 			OnDisconnectIncoming: func() {
 				a.mu.Lock()
 				ic := a.incomingCtrl
 				a.mu.Unlock()
 				if ic != nil {
-					_ = ic.Disconnect("Disconnected by local user")
+					go func() { _ = ic.Disconnect("Disconnected by local user") }()
 				}
 			},
 			GetOverlayStatus: func() string {
 				if proxy.CurrentConfig().Configured() {
-					return "Tailcat DERP over Authenticated Proxy (HTTPS 443)"
+					return i18n.T("Tailcat (DERP via proxy)")
 				}
-				return "Tailcat Direct P2P / Peer-Relay / DERP (UDP 45820 + HTTPS 443)"
+				return i18n.T("Tailcat Direct P2P / Peer-Relay / DERP (UDP 45820 + HTTPS 443)")
 			},
 			GetPermissions:     plat.Permissions().State,
 			OpenPermissionPane: plat.Permissions().OpenSystemPane,
@@ -244,6 +243,7 @@ func run() error {
 
 	a.mu.Lock()
 	ic := a.incomingCtrl
+	ac := a.activeAssistantCtrl
 	rvz := a.rvzRecv
 	lanSvc := a.lanSvc
 	qLocal := a.quicLocal
@@ -255,9 +255,13 @@ func run() error {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		if ic != nil {
-			_ = ic.Disconnect("Application closing")
+		var closing sync.WaitGroup
+		for _, ctrl := range []*session.Controller{ic, ac} {
+			if ctrl != nil {
+				closing.Go(func() { _ = ctrl.Disconnect("Application closing") })
+			}
 		}
+		closing.Wait()
 		if qLocal != nil {
 			_ = qLocal.Close()
 		}
@@ -270,12 +274,19 @@ func run() error {
 	}()
 	select {
 	case <-stopped:
-	case <-time.After(1500 * time.Millisecond):
+	case <-time.After(3 * time.Second):
 	}
 	if a.auditLog != nil {
 		_ = a.auditLog.Record("app_stopped")
 	}
 	return nil
+}
+
+func (a *letsAssistApp) closeFileBrowser() {
+	if a.fileWin != nil {
+		a.fileWin.Close()
+		a.fileWin = nil
+	}
 }
 
 func (a *letsAssistApp) relaunchMacApp() {
@@ -345,10 +356,7 @@ func (a *letsAssistApp) saveSettingsAndReconnectRendezvous(updated config.AppSet
 	return nil
 }
 
-func (a *letsAssistApp) listeningStatusText() string {
-	a.mu.Lock()
-	port := a.activeListenPort
-	a.mu.Unlock()
+func listeningStatusText(port uint16) string {
 	if port == 0 {
 		return i18n.T("Starting...")
 	}
@@ -357,12 +365,12 @@ func (a *letsAssistApp) listeningStatusText() string {
 
 func (a *letsAssistApp) setTransientStatus(msg string, hold time.Duration) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	if hold > 0 {
 		a.statusHoldUntil = time.Now().Add(hold)
 	} else {
 		a.statusHoldUntil = time.Time{}
 	}
-	a.mu.Unlock()
 	a.mainWin.SetStatusMessage(msg)
 }
 
@@ -370,8 +378,6 @@ func (a *letsAssistApp) refreshShellNetworkStatus(now time.Time) {
 	a.mu.Lock()
 	rvz := a.rvzRecv
 	lanSvc := a.lanSvc
-	dialing := a.dialing
-	holdUntil := a.statusHoldUntil
 	a.mu.Unlock()
 
 	rvzReady := rvz != nil && rvz.Ready()
@@ -391,9 +397,11 @@ func (a *letsAssistApp) refreshShellNetworkStatus(now time.Time) {
 		lanHint = i18n.T("LAN: another LetsAssist peer is available")
 	}
 
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	msg := ""
-	if !dialing && (holdUntil.IsZero() || now.After(holdUntil)) {
-		msg = a.listeningStatusText()
+	if !a.dialing && !now.Before(a.statusHoldUntil) {
+		msg = listeningStatusText(a.activeListenPort)
 	}
 	a.mainWin.SetNetworkStatus(rvzLED, rvzHint, lanLED, lanHint, msg)
 }
@@ -461,27 +469,26 @@ func (a *letsAssistApp) startBackgroundServices() {
 	a.mu.Unlock()
 
 	// 1. Direct UDP QUIC listener for LAN sessions
-	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{Port: int(port)})
+	ln, err := quic.Listen(quic.ListenOptions{
+		ListenAddr:  net.JoinHostPort("", strconv.Itoa(int(port))),
+		Certificate: a.tlsCert,
+	})
 	if err == nil {
-		actualPort := uint16(udpConn.LocalAddr().(*net.UDPAddr).Port)
-		if ln, lerr := quic.Listen(quic.ListenOptions{
-			PacketConn:  udpConn,
-			Certificate: a.tlsCert,
-		}); lerr == nil {
-			if a.ctx.Err() != nil {
-				_ = ln.Close()
-				return
-			}
-			a.mu.Lock()
-			a.quicLocal = ln
-			a.activeListenPort = actualPort
+		port = uint16(ln.Addr().(*net.UDPAddr).Port)
+		a.mu.Lock()
+		if a.ctx.Err() != nil {
 			a.mu.Unlock()
-			port = actualPort
-			a.refreshShellNetworkStatus(time.Now())
-			go a.acceptQUICLoop(ln)
-		} else {
-			_ = udpConn.Close()
+			_ = ln.Close()
+			return
 		}
+		a.quicLocal = ln
+		a.activeListenPort = port
+		a.mu.Unlock()
+		a.refreshShellNetworkStatus(time.Now())
+		go a.acceptQUICLoop(ln)
+	} else {
+		port = 0
+		a.diagWin.AppendLines("quic", err.Error())
 	}
 
 	// 2. LAN discovery + LA-ID1 responder on UDP 45829
@@ -505,6 +512,8 @@ func (a *letsAssistApp) startBackgroundServices() {
 }
 
 func (a *letsAssistApp) restartRendezvousReceiver() {
+	a.rendezvousRestartMu.Lock()
+	defer a.rendezvousRestartMu.Unlock()
 	if a.ctx.Err() != nil {
 		return
 	}
@@ -512,9 +521,6 @@ func (a *letsAssistApp) restartRendezvousReceiver() {
 	oldRvz := a.rvzRecv
 	a.rvzRecv = nil
 	port := a.activeListenPort
-	if port == 0 {
-		port = a.cfg.ListeningPort
-	}
 	relays := append([]string(nil), a.cfg.CustomNostrRelays...)
 	a.mu.Unlock()
 
@@ -526,25 +532,24 @@ func (a *letsAssistApp) restartRendezvousReceiver() {
 	}
 
 	rvz, err := rendezvous.StartReceiver(a.ctx, rendezvous.ReceiverConfig{
-		ID:           a.identity.RawDigits,
-		LocalName:    a.localName,
-		LocalAddress: firstLocalIPv4(),
-		ListenPort:   port,
-		Proxied:      proxy.CurrentConfig().Configured(),
-		Password:     a.currentPassword,
-		PrivKey:      a.privKey,
-		Throttle:     a.throttle,
-		Relays:       relays,
-		OnStartTailcat: func(tctx context.Context) (string, error) {
-			return a.startEphemeralTailcatReceiver(tctx)
-		},
+		ID:             a.identity.RawDigits,
+		LocalName:      a.localName,
+		LocalAddress:   firstLocalIPv4(),
+		ListenPort:     port,
+		Proxied:        proxy.CurrentConfig().Configured(),
+		Password:       a.currentPassword,
+		PrivKey:        a.privKey,
+		Throttle:       a.throttle,
+		Relays:         relays,
+		OnStartTailcat: a.startEphemeralTailcatReceiver,
 	})
 	if err == nil {
+		a.mu.Lock()
 		if a.ctx.Err() != nil {
+			a.mu.Unlock()
 			rvz.Close()
 			return
 		}
-		a.mu.Lock()
 		a.rvzRecv = rvz
 		a.mu.Unlock()
 		a.refreshShellNetworkStatus(time.Now())
@@ -553,13 +558,14 @@ func (a *letsAssistApp) restartRendezvousReceiver() {
 	}
 }
 
-func (a *letsAssistApp) startEphemeralTailcatReceiver(_ context.Context) (string, error) {
-	ep, err := tailcat.Listen(a.ctx, nil)
+func (a *letsAssistApp) startEphemeralTailcatReceiver(ctx context.Context) (string, error) {
+	acceptCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	ep, err := tailcat.Listen(acceptCtx, nil)
 	if err != nil {
+		cancel()
 		return "", err
 	}
 	go func() {
-		acceptCtx, cancel := context.WithTimeout(a.ctx, 45*time.Second)
 		defer cancel()
 		pconn, err := ep.AcceptPacketConn(acceptCtx)
 		if err != nil {
@@ -573,18 +579,18 @@ func (a *letsAssistApp) startEphemeralTailcatReceiver(_ context.Context) (string
 		})
 		if err != nil {
 			_ = pconn.Close()
-			_ = ep.Close()
 			return
 		}
 		sess, err := ln.Accept(acceptCtx, quic.SessionCallbacks{})
 		if err != nil {
 			_ = ln.Close()
-			_ = ep.Close()
+			_ = pconn.Close()
 			return
 		}
-		a.handleIncomingQUICSession(sess, func() {
+		cancel()
+		a.handleIncomingQUICSession(sess, ep.Route(), func() {
 			_ = ln.Close()
-			_ = ep.Close()
+			_ = pconn.Close()
 		})
 	}()
 	return ep.TailcatAddr(), nil
@@ -596,13 +602,13 @@ func (a *letsAssistApp) acceptQUICLoop(ln *quic.Listener) {
 		if err != nil {
 			return
 		}
-		go a.handleIncomingQUICSession(sess, nil)
+		go a.handleIncomingQUICSession(sess, "LAN", nil)
 	}
 }
 
-func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, onDone func()) {
+func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route string, onDone func()) {
 	a.mu.Lock()
-	if a.incomingCtrl != nil {
+	if a.incomingBusy || a.ctx.Err() != nil {
 		a.mu.Unlock()
 		_ = sess.Close()
 		if onDone != nil {
@@ -610,6 +616,7 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, onDone fun
 		}
 		return
 	}
+	a.incomingBusy = true
 	cfgSnap := a.cfg
 	monIdx := a.selectedMonitor
 	pw := a.tempPassword
@@ -629,9 +636,18 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, onDone fun
 		ctrl       *session.Controller
 	)
 
+	sessionCtx, stopSession := context.WithCancel(a.ctx)
 	cleanupOnce := sync.Once{}
 	cleanup := func() {
 		cleanupOnce.Do(func() {
+			stopSession()
+			if a.ctx.Err() == nil {
+				fyne.Do(func() {
+					if a.ctx.Err() == nil {
+						a.closeFileBrowser()
+					}
+				})
+			}
 			pipeMu.Lock()
 			activePipe := pipe
 			pipe = nil
@@ -645,26 +661,25 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, onDone fun
 			if cl, ok := injector.(io.Closer); ok {
 				_ = cl.Close()
 			}
+			a.plat.Indicator().SetOnLocalMouseOverride(nil)
 			a.plat.Indicator().Hide()
 			if cfgSnap.WallpaperRestore {
 				_ = a.plat.Wallpaper().Restore()
 			}
 			a.plat.DisplayModes().Restore()
-			a.mainWin.SetIncomingSessionActive(false, "")
-			a.mu.Lock()
-			rvz := a.rvzRecv
-			if a.incomingCtrl == ctrl {
-				a.incomingCtrl = nil
-			}
-			a.mu.Unlock()
-			if rvz != nil {
-				rvz.MarkSessionUnderway(false)
-			}
-			a.rotateTemporaryPassword()
-			a.mainWin.SetCredentials(a.identity.DeviceID, a.currentPassword())
+			a.mainWin.SetIncomingSessionActive(false)
+			password := a.rotateTemporaryPassword()
 			if onDone != nil {
 				onDone()
 			}
+			// Drop the selected rendezvous attempt after the session, even
+			// if the assistant detached its signaling connection at startup.
+			a.restartRendezvousReceiver()
+			a.mu.Lock()
+			a.incomingCtrl = nil
+			a.incomingBusy = false
+			a.mu.Unlock()
+			a.mainWin.SetCredentials(a.identity.DeviceID, password)
 		})
 	}
 
@@ -742,18 +757,24 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, onDone fun
 					if rvz != nil {
 						rvz.MarkSessionUnderway(true)
 					}
-					peer := ctrl.PeerName()
-					a.mainWin.SetIncomingSessionActive(true, peer)
-					_ = a.plat.Indicator().Show(
-						peer,
-						func() bool { return ctrl.ToggleRemoteControlSuspension() },
-						func() { _ = ctrl.Disconnect("Disconnected by local user") },
-					)
-					a.plat.Indicator().SetOnLocalMouseOverride(func() {
-						paused := ctrl.ToggleRemoteControlSuspension()
-						a.plat.Indicator().SetPaused(paused)
+					a.mainWin.SetIncomingSessionActive(true)
+					indicator := a.plat.Indicator()
+					var controlStatusMu sync.Mutex
+					updateControl := func(change func() (bool, bool)) {
+						controlStatusMu.Lock()
+						defer controlStatusMu.Unlock()
+						if sessionCtx.Err() == nil {
+							if paused, changed := change(); changed {
+								indicator.SetPaused(paused)
+							}
+						}
+					}
+					_ = indicator.Show(func() { updateControl(ctrl.ToggleRemoteControlSuspension) })
+					indicator.SetOnLocalMouseOverride(func() {
+						// Inject is called under the controller lock.
+						go updateControl(ctrl.SuspendRemoteControl)
 					})
-				} else if st == session.StateIdle || st == session.StateFailed {
+				} else if st == session.StateIdle {
 					cleanup()
 				}
 			},
@@ -789,7 +810,16 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, onDone fun
 					_ = ctrl.Disconnect("Screen video startup failed")
 					return
 				}
-				_ = capDev.SelectMonitor(monIdx)
+				selectErr := capDev.SelectMonitor(monIdx)
+				if modes, ok := a.plat.DisplayModes().(interface{ SelectMonitor(int) error }); ok && selectErr == nil {
+					selectErr = modes.SelectMonitor(monIdx)
+				}
+				if selectErr != nil {
+					_ = capDev.Close()
+					a.diagWin.AppendLines("capture", selectErr.Error())
+					_ = ctrl.Disconnect("Screen video startup failed")
+					return
+				}
 				initW, initH := 1920, 1080
 				if mons, merr := capDev.Monitors(); merr == nil {
 					for _, m := range mons {
@@ -816,11 +846,30 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, onDone fun
 					_ = ctrl.Disconnect("Screen video startup failed")
 					return
 				}
-				newPipe := media.NewSenderPipeline(capDev, fbEnc, wireCodec, media.QualityBalanced, initW, initH, media.SenderPipelineHooks{
+				preset := media.QualityBalanced
+				_, nativeCapture := capDev.(media.OutputControlledCapture)
+				if nativeCapture {
+					preset = media.QualityHigh
+				}
+				newPipe := media.NewSenderPipeline(capDev, fbEnc, wireCodec, preset, initW, initH, media.SenderPipelineHooks{
 					SendVideo:         sess.SendVideo,
 					PendingVideoBytes: sess.PendingVideoBytes,
 					SendCursor:        ctrl.SendRemoteCursorState,
 					SendActivity:      ctrl.SendVideoSenderActivity,
+					EmbeddedCursor:    ctrl.PeerCapabilities()&protocol.CapRemoteCursorReceive == 0,
+					ConstrainedRelay:  strings.HasPrefix(route, "derp"),
+					CPUPercentTenths:  newProcessCPUSampler(),
+					TransportSample: func() media.SenderTransportSample {
+						stats := sess.VideoStats()
+						return media.SenderTransportSample{
+							SubmittedBytes: stats.SubmittedBytes, CompletedBytes: stats.CompletedBytes,
+							CanceledSends: stats.CanceledSends, PendingBytes: stats.PendingBytes,
+						}
+					},
+					OnError: func(err error) {
+						a.diagWin.AppendLines("capture", err.Error())
+						_ = ctrl.Disconnect("Screen video failed")
+					},
 				})
 				pipeMu.Lock()
 				pipe = newPipe
@@ -879,17 +928,46 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, onDone fun
 				ctrl.SendVideoQualityMessage(reply)
 			},
 			OnScreenResolutionMessage: func(msg string) {
-				if resp, rerr := a.plat.DisplayModes().ApplyWire(msg); rerr == nil && resp != "" {
-					ctrl.SendScreenResolutionMessage(resp)
+				rm, err := protocol.DecodeResolutionMessage(msg)
+				if err != nil {
 					return
 				}
-				if rm, derr := protocol.DecodeResolutionMessage(msg); derr == nil {
-					if errTxt, eerr := protocol.EncodeResolutionMessage(protocol.ResolutionMessage{
-						Kind:     protocol.ResMsgError,
-						Sequence: rm.Sequence,
-					}); eerr == nil {
-						ctrl.SendScreenResolutionMessage(errTxt)
+				var response string
+				apply := func() error {
+					var err error
+					response, err = a.plat.DisplayModes().ApplyWire(msg)
+					return err
+				}
+				if rm.Kind == protocol.ResMsgSet && runtime.GOOS == "darwin" {
+					pipeMu.Lock()
+					activePipe := pipe
+					pipeMu.Unlock()
+					if activePipe == nil {
+						err = errors.New("screen video is unavailable")
+					} else {
+						captureReady := false
+						ctrl.WithInputPausedForDisplay(func() bool {
+							captureReady, err = activePipe.ChangeDisplayMode(apply)
+							return captureReady
+						})
+						if !captureReady {
+							if err != nil {
+								a.diagWin.AppendLines("capture", err.Error())
+							}
+							_ = ctrl.Disconnect("Screen video restart failed")
+							return
+						}
 					}
+				} else {
+					err = apply()
+				}
+				if err != nil || response == "" {
+					response, _ = protocol.EncodeResolutionMessage(protocol.ResolutionMessage{
+						Kind: protocol.ResMsgError, Sequence: rm.Sequence,
+					})
+				}
+				if response != "" {
+					ctrl.SendScreenResolutionMessage(response)
 				}
 			},
 			OnWallpaperMessage: func(msg string) {
@@ -916,18 +994,37 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, onDone fun
 		},
 	})
 	if err != nil {
+		stopSession()
 		_ = sess.Close()
+		if cl, ok := injector.(io.Closer); ok {
+			_ = cl.Close()
+		}
 		if onDone != nil {
 			onDone()
 		}
+		a.mu.Lock()
+		a.incomingBusy = false
+		a.mu.Unlock()
 		return
 	}
 
 	fm = session.NewFileTransferManager(ctrl, session.FileTransferObserver{
 		OnOpenBrowserRequested: func() {
 			fyne.Do(func() {
-				ftw := dialogs.NewFileTransferWindow(a.fyneApp, fm)
-				ftw.Show()
+				if sessionCtx.Err() != nil || ctrl.State() != session.StateReady {
+					return
+				}
+				if a.fileWin == nil {
+					a.fileWin = dialogs.NewFileTransferWindow(sessionCtx, a.fyneApp, fm, a.localName, ctrl.PeerName())
+				}
+				a.fileWin.Show()
+			})
+		},
+		OnProgress: func(p session.TransferProgress) {
+			fyne.Do(func() {
+				if sessionCtx.Err() == nil && a.fileWin != nil && ctrl.State() == session.StateReady {
+					a.fileWin.OnProgress(p)
+				}
 			})
 		},
 	})
@@ -936,15 +1033,19 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, onDone fun
 	a.incomingCtrl = ctrl
 	a.mu.Unlock()
 
+	if err := ctrl.Start(); err != nil {
+		a.diagWin.AppendLines("quic", err.Error())
+		_ = sess.Close()
+		ctrl.OnTransportClosed(err)
+		return
+	}
 	sess.BindCallbacks(quic.SessionCallbacks{
 		OnControlData: ctrl.OnControlData,
 		OnFilePacket:  ctrl.OnFilePacket,
 		OnClosed: func(cerr error) {
 			ctrl.OnTransportClosed(cerr)
-			cleanup()
 		},
 	})
-	_ = ctrl.Start()
 }
 
 func (a *letsAssistApp) connectToTarget(rawTarget string) {
@@ -972,7 +1073,9 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 		a.refreshShellNetworkStatus(time.Now())
 	}()
 
-	_ = config.SaveAppSettings(a.store, a.cfg)
+	if err := config.SaveRecentTargets(a.store, recents); err != nil {
+		a.diagWin.AppendLines("settings", err.Error())
+	}
 	a.mainWin.UpdateRecentTargets(recents)
 
 	if len(relays) == 0 {
@@ -992,7 +1095,7 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 		udpAddr, err := net.ResolveUDPAddr("udp", addrStr)
 		if err != nil {
 			cancel()
-			a.setTransientStatus(err.Error(), 6*time.Second)
+			a.setTransientStatus(i18n.Tf("Connection failed: %s", i18n.T(err.Error())), 6*time.Second)
 			return
 		}
 		dialCtx, dialCancel := context.WithTimeout(ctx, 10*time.Second)
@@ -1000,11 +1103,15 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 		dialCancel()
 		if err != nil {
 			cancel()
-			a.setTransientStatus(err.Error(), 6*time.Second)
+			a.setTransientStatus(i18n.Tf("Connection failed: %s", i18n.T(err.Error())), 6*time.Second)
 			return
 		}
 		cancel()
-		a.launchAssistantSession(qSess, target, "", "LAN Direct", showHUD, nil)
+		route := ""
+		if udpAddr.IP.IsPrivate() || udpAddr.IP.IsLoopback() || udpAddr.IP.IsLinkLocalUnicast() {
+			route = "LAN"
+		}
+		a.launchAssistantSession(qSess, target, "", "Not used", route, showHUD, nil)
 		return
 	}
 
@@ -1026,14 +1133,14 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 			dialCancel()
 			if qerr == nil {
 				cancel()
-				a.launchAssistantSession(qSess, target, "", "LAN Verified", showHUD, nil)
+				a.launchAssistantSession(qSess, target, "", "Not used", "LAN", showHUD, nil)
 				return
 			}
 		}
 	}
 
 	// Case 3: Public Rendezvous (Nostr WSS + ntfy fallback) -> OPAQUE Admission -> LAN offer or Tailcat!
-	a.mainWin.SetStatusMessage(i18n.Tf("Looking for %s...", target))
+	a.mainWin.SetStatusMessage(i18n.Tf("Connecting to %s...", target))
 	dial, err := rendezvous.StartDial(ctx, rendezvous.DialConfig{
 		TargetID:  digits,
 		LocalName: a.localName,
@@ -1042,7 +1149,7 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 	})
 	if err != nil {
 		cancel()
-		a.setTransientStatus(err.Error(), 6*time.Second)
+		a.setTransientStatus(i18n.Tf("Connection failed: %s", i18n.T(err.Error())), 6*time.Second)
 		return
 	}
 
@@ -1053,7 +1160,7 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 		if snap.State == rendezvous.DialFailed || snap.State == rendezvous.DialCancelled {
 			dial.Close()
 			cancel()
-			a.setTransientStatus(snap.Detail, 6*time.Second)
+			a.setTransientStatus(i18n.Tf("Connection failed: %s", i18n.T(snap.Detail)), 6*time.Second)
 			return
 		}
 		if snap.State == rendezvous.DialAwaitingPassword && !prompted {
@@ -1075,7 +1182,7 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 				return
 			}
 			suppliedPW = pw
-			a.mainWin.SetStatusMessage(i18n.T("Checking password..."))
+			a.mainWin.SetStatusMessage(i18n.T("Verifying password..."))
 			dial.SupplyPassword(pw)
 		}
 		if snap.State == rendezvous.DialGranted {
@@ -1089,7 +1196,7 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 	if proxy.CurrentConfig().Configured() {
 		a.mainWin.SetStatusMessage(i18n.T("Preparing connection through proxy..."))
 	} else {
-		a.mainWin.SetStatusMessage(i18n.T("Preparing private network..."))
+		a.mainWin.SetStatusMessage(i18n.T("Connecting through the private network..."))
 	}
 	dial.RequestTailcat()
 
@@ -1105,7 +1212,7 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 		}
 		dial.Close()
 		cancel()
-		a.launchAssistantSession(qSess, target, suppliedPW, "LAN Direct", showHUD, nil)
+		a.launchAssistantSession(qSess, target, suppliedPW, "Not used", dial.Snapshot().Route, showHUD, nil)
 		return true
 	}
 
@@ -1121,7 +1228,7 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 				}
 				dial.Close()
 				cancel()
-				a.setTransientStatus("Peer closed rendezvous transport negotiation", 6*time.Second)
+				a.setTransientStatus(i18n.Tf("Connection failed: %s", i18n.T("Peer closed rendezvous transport negotiation")), 6*time.Second)
 				return
 			}
 			if strings.HasPrefix(offer, "address ") && !proxy.CurrentConfig().Configured() {
@@ -1141,7 +1248,7 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 					}
 					dial.Close()
 					cancel()
-					a.setTransientStatus(terr.Error(), 6*time.Second)
+					a.setTransientStatus(i18n.Tf("Connection failed: %s", i18n.T(terr.Error())), 6*time.Second)
 					return
 				}
 				tcDialCtx, tcDialCancel := context.WithTimeout(ctx, 20*time.Second)
@@ -1157,12 +1264,16 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 					}
 					dial.Close()
 					cancel()
-					a.setTransientStatus(qerr.Error(), 6*time.Second)
+					a.setTransientStatus(i18n.Tf("Connection failed: %s", i18n.T(qerr.Error())), 6*time.Second)
 					return
 				}
 				dial.Close()
 				cancel()
-				a.launchAssistantSession(qSess, target, suppliedPW, "Tailcat P2P/DERP", showHUD, func() {
+				pathLabel := "Tailcat"
+				if proxy.CurrentConfig().Configured() {
+					pathLabel = "Tailcat (DERP via proxy)"
+				}
+				a.launchAssistantSession(qSess, target, suppliedPW, pathLabel, dial.Snapshot().Route, showHUD, func() {
 					_ = tcEp.Close()
 				})
 				return
@@ -1173,7 +1284,7 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 			}
 			dial.Close()
 			cancel()
-			a.setTransientStatus("Timed out waiting for peer transport", 6*time.Second)
+			a.setTransientStatus(i18n.Tf("Connection failed: %s", i18n.T("Timed out waiting for peer transport")), 6*time.Second)
 			return
 		case <-ctx.Done():
 			dial.Close()
@@ -1187,23 +1298,26 @@ func (a *letsAssistApp) launchAssistantSession(
 	qSess *quic.Session,
 	peerLabel string,
 	upfrontPassword string,
-	pathSummary string,
+	pathSummary, rendezvousRoute string,
 	showHUD bool,
 	onCloseExtra func(),
 ) {
 	var (
-		ctrl           *session.Controller
-		fm             *session.FileTransferManager
-		ftWin          *dialogs.FileTransferWindow
-		stateMu        sync.Mutex
-		rWin           *viewer.RemoteSessionWindow
-		asyncD         *media.AsyncVideoDecoder
-		controlGranted bool
-		cleaned        bool
-		readyOnce      sync.Once
-		codecReqRev    atomic.Uint32
+		ctrl            *session.Controller
+		fm              *session.FileTransferManager
+		stateMu         sync.Mutex
+		rWin            *viewer.RemoteSessionWindow
+		asyncD          *media.AsyncVideoDecoder
+		controlGranted  bool
+		cleaned         bool
+		readyOnce       sync.Once
+		codecReqRev     atomic.Uint32
+		dismissPassword func() // owned by the Fyne thread
 	)
 
+	// Keep the connection attempt active through the QUIC password exchange.
+	startupDone := make(chan struct{})
+	finishStartup := sync.OnceFunc(func() { close(startupDone) })
 	qSess.AllowVideoReceive(false)
 	decProfiles := a.plat.SupportedDecodeProfiles()
 	decBackend, _ := a.plat.NewDecoder(protocol.CodecProfileH264Hardware)
@@ -1218,6 +1332,7 @@ func (a *letsAssistApp) launchAssistantSession(
 			return
 		}
 		cleaned = true
+		defer finishStartup()
 		d := asyncD
 		asyncD = nil
 		w := rWin
@@ -1236,13 +1351,27 @@ func (a *letsAssistApp) launchAssistantSession(
 		if f != nil {
 			f.Close()
 		}
-		if closeWin && w != nil {
-			fyne.Do(w.Close)
+		if a.ctx.Err() == nil {
+			fyne.Do(func() {
+				if dismissPassword != nil {
+					dismissPassword()
+					dismissPassword = nil
+				}
+				if closeWin && w != nil {
+					w.Close()
+				}
+			})
 		}
 		_ = qSess.Close()
 		if onCloseExtra != nil {
 			onCloseExtra()
 		}
+	}
+
+	currentViewer := func() *viewer.RemoteSessionWindow {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		return rWin
 	}
 
 	var err error
@@ -1265,11 +1394,15 @@ func (a *letsAssistApp) launchAssistantSession(
 					}
 					a.mainWin.SetStatusMessage(i18n.T("Enter the One-time password shown on the remote machine"))
 					fyne.Do(func() {
-						dialogs.ShowPasswordPrompt(
+						if ctrl.State() != session.StateAwaitingPassword {
+							return
+						}
+						dismissPassword = dialogs.ShowPasswordPrompt(
 							a.mainWin.Window(),
 							peerName,
 							func(pw string) {
-								a.mainWin.SetStatusMessage(i18n.T("Checking password..."))
+								dismissPassword = nil
+								a.mainWin.SetStatusMessage(i18n.T("Verifying password..."))
 								go func() {
 									if serr := ctrl.SupplyTemporaryPassword(pw); serr != nil {
 										a.setTransientStatus(serr.Error(), 6*time.Second)
@@ -1279,6 +1412,7 @@ func (a *letsAssistApp) launchAssistantSession(
 								}()
 							},
 							func() {
+								dismissPassword = nil
 								go func() {
 									_ = ctrl.Disconnect("Cancelled")
 									cleanupSession(false)
@@ -1294,7 +1428,6 @@ func (a *letsAssistApp) launchAssistantSession(
 						if isCleaned {
 							return
 						}
-						a.mainWin.SetStatusMessage("")
 						if initProf := ctrl.InitialCodecProfile(); initProf != protocol.CodecProfileNone {
 							ctrl.ConfirmCodecProfile(initProf)
 						}
@@ -1307,19 +1440,6 @@ func (a *letsAssistApp) launchAssistantSession(
 								OnSendInput: func(ev protocol.RemoteInputEvent) {
 									if ctrl != nil {
 										_ = ctrl.SendRemoteInput(ev)
-									}
-								},
-								OnToggleControl: func(enable bool) {
-									if ctrl == nil {
-										return
-									}
-									if enable {
-										_ = ctrl.RequestControl()
-									} else {
-										_ = ctrl.RevokeControl("Disabled by assistant")
-										if newWin != nil {
-											newWin.SetControlGranted(false)
-										}
 									}
 								},
 								OnSelectQuality: func(preset media.QualityPreset) {
@@ -1336,6 +1456,7 @@ func (a *letsAssistApp) launchAssistantSession(
 										ctrl.SendVideoCodecMessage(cmdTxt)
 									}
 								},
+								OnScreenResolution: ctrl.SendScreenResolutionMessage,
 								OnToggleWallpaper: func(hide bool) {
 									if ctrl == nil {
 										return
@@ -1346,28 +1467,41 @@ func (a *letsAssistApp) launchAssistantSession(
 										ctrl.SendWallpaperMessage("show")
 									}
 								},
-								OnOpenFiles: func() {
-									if fm == nil {
-										return
+								OnToggleMonitor: func(enabled bool) error {
+									if err := config.SaveQualityMonitorEnabled(a.store, enabled); err != nil {
+										return err
 									}
-									if ftWin == nil {
-										ftWin = dialogs.NewFileTransferWindow(a.fyneApp, fm)
-									}
-									ftWin.Show()
+									a.mu.Lock()
+									a.cfg.QualityMonitorEnabled = enabled
+									a.mu.Unlock()
+									return nil
 								},
-								OnOpenDiagnostics: func() {
-									a.diagWin.Show()
+								OnOpenFiles: func() {
+									go func() {
+										ctx, cancel := context.WithTimeout(qSess.Context(), 5*time.Second)
+										defer cancel()
+										if err := fm.RequestOpenBrowser(ctx); err != nil && ctrl.State() == session.StateReady {
+											a.diagWin.AppendLines("file", err.Error())
+											fyne.Do(func() {
+												if ctrl.State() == session.StateReady {
+													newWin.ShowFileTransferError(err)
+												}
+											})
+										}
+									}()
 								},
 								OnDisconnect: func() {
-									if ctrl != nil {
+									go func() {
 										_ = ctrl.Disconnect("Viewer closed")
-									}
-									cleanupSession(false)
+										cleanupSession(false)
+									}()
 								},
 							})
+							newWin.SetToolbarCapabilities(ctrl.LocalCapabilities()&ctrl.PeerCapabilities(),
+								ctrl.AvailableCodecProfiles(), ctrl.ActiveCodecProfile())
 							// Stage 2 zero-copy GPU presenter hook with automatic Stage 1 fallback:
 							newWin.WrapPresenter(func(fb media.VideoPresenter) media.VideoPresenter {
-								return a.plat.TryWrapZeroCopyPresenter(newWin.Window(), fb)
+								return a.plat.TryWrapZeroCopyPresenter(fb)
 							})
 
 							stateMu.Lock()
@@ -1392,7 +1526,12 @@ func (a *letsAssistApp) launchAssistantSession(
 							if granted {
 								newWin.SetControlGranted(true)
 							}
-							newWin.Show()
+							workArea := viewer.WorkArea(a.mainWin.Window())
+							if decBackend != nil && ctrl.PeerCapabilities()&protocol.CapScreenCapture != 0 {
+								newWin.WaitForVideo(workArea)
+							} else {
+								newWin.ShowWithoutVideo(workArea)
+							}
 							close(readyCh)
 						})
 
@@ -1410,22 +1549,19 @@ func (a *letsAssistApp) launchAssistantSession(
 							return
 						}
 
-						a.mu.Lock()
-						a.activeAssistantCtrl = ctrl
-						a.mu.Unlock()
-
 						if decBackend != nil {
 							qSess.AllowVideoReceive(true)
 							_ = ctrl.AnnounceVideoReceiveReady()
 						}
 						_ = ctrl.RequestControl()
-						go a.viewerTelemetryLoop(qSess, ctrl, activeAsyncD, activeWin, pathSummary)
+						go a.viewerTelemetryLoop(ctrl, activeAsyncD, activeWin, pathSummary, rendezvousRoute)
+						finishStartup()
 					})
 				case session.StateFailed, session.StateIdle:
 					if st == session.StateFailed && detail != "" {
 						a.setTransientStatus(detail, 6*time.Second)
 					} else if reason := ctrl.PeerDisconnectReason(); reason != "" {
-						a.setTransientStatus(reason, 6*time.Second)
+						a.setTransientStatus(i18n.T(reason), 6*time.Second)
 					}
 					cleanupSession(true)
 				}
@@ -1471,6 +1607,9 @@ func (a *letsAssistApp) launchAssistantSession(
 				switch cmd {
 				case protocol.CodecCmdApplied, protocol.CodecCmdBackend:
 					ctrl.ConfirmCodecProfile(prof)
+					if w := currentViewer(); w != nil {
+						w.SetCodecProfile(prof)
+					}
 					a.diagWin.AppendLines("codec", fmt.Sprintf("active codec profile: %s", protocol.CodecProfileName(prof)))
 				case protocol.CodecCmdError:
 					a.diagWin.AppendLines("codec", fmt.Sprintf("peer rejected codec profile: %s", protocol.CodecProfileName(prof)))
@@ -1478,12 +1617,27 @@ func (a *letsAssistApp) launchAssistantSession(
 			},
 			OnVideoQualityMessage: func(msg string) {
 				a.diagWin.AppendLines("quality", msg)
+				if preset, ok := media.ParseQualityPreset(strings.TrimPrefix(msg, "ok:")); ok {
+					if w := currentViewer(); w != nil {
+						w.SetVideoQuality(preset)
+					}
+				}
 			},
 			OnScreenResolutionMessage: func(msg string) {
 				a.diagWin.AppendLines("display", msg)
+				if resolution, err := protocol.DecodeResolutionMessage(msg); err == nil {
+					if w := currentViewer(); w != nil {
+						w.HandleScreenResolution(resolution)
+					}
+				}
 			},
 			OnWallpaperMessage: func(msg string) {
 				a.diagWin.AppendLines("wallpaper", msg)
+				if msg == "hidden" || msg == "visible" {
+					if w := currentViewer(); w != nil {
+						w.SetWallpaperHidden(msg == "hidden")
+					}
+				}
 			},
 			OnClipboardText: func(txt string) {
 				_ = a.clip.ApplyRemote(true, txt)
@@ -1499,19 +1653,22 @@ func (a *letsAssistApp) launchAssistantSession(
 		},
 	})
 	if err != nil {
-		a.setTransientStatus(err.Error(), 6*time.Second)
+		a.setTransientStatus(i18n.Tf("Connection failed: %s", i18n.T(err.Error())), 6*time.Second)
 		cleanupSession(false)
 		return
 	}
 
-	fm = session.NewFileTransferManager(ctrl, session.FileTransferObserver{
-		OnProgress: func(p session.TransferProgress) {
-			if ftWin != nil {
-				ftWin.OnProgress(p)
-			}
-		},
-	})
+	fm = session.NewFileTransferManager(ctrl, session.FileTransferObserver{})
+	a.mu.Lock()
+	a.activeAssistantCtrl = ctrl
+	a.mu.Unlock()
 
+	if err := ctrl.Start(); err != nil {
+		a.setTransientStatus(i18n.Tf("Connection failed: %s", i18n.T(err.Error())), 6*time.Second)
+		ctrl.OnTransportClosed(err)
+		cleanupSession(false)
+		return
+	}
 	qSess.BindCallbacks(quic.SessionCallbacks{
 		OnControlData: ctrl.OnControlData,
 		OnVideoData: func(data []byte) {
@@ -1527,67 +1684,77 @@ func (a *letsAssistApp) launchAssistantSession(
 			ctrl.OnTransportClosed(cerr)
 		},
 	})
-	_ = ctrl.Start()
+	select {
+	case <-startupDone:
+	case <-a.ctx.Done():
+	}
 }
 
 func (a *letsAssistApp) viewerTelemetryLoop(
-	qSess *quic.Session,
 	ctrl *session.Controller,
 	asyncD *media.AsyncVideoDecoder,
 	rWin *viewer.RemoteSessionWindow,
-	pathSummary string,
+	pathSummary, rendezvousRoute string,
 ) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	var prevBytes uint64
-	var prevAt = time.Now()
 	var ticks int
+	sampleCPU := newProcessCPUSampler()
 
-	for range ticker.C {
+	routeLabel := "--"
+	switch {
+	case rendezvousRoute == "LAN":
+		routeLabel = "LAN"
+	case strings.Contains(rendezvousRoute, "Nostr"):
+		routeLabel = "Nostr"
+	case strings.Contains(rendezvousRoute, "ntfy"):
+		routeLabel = "Ntfy"
+	}
+	proxyLabel := func(caps protocol.Capabilities) string {
+		if caps&protocol.CapProxyStatus == 0 {
+			return "--"
+		}
+		if caps&protocol.CapProxyEnabled != 0 {
+			return "YES"
+		}
+		return "NO"
+	}
+	assistedProxy := proxyLabel(ctrl.PeerCapabilities())
+	technicianProxy := proxyLabel(ctrl.LocalCapabilities())
+
+	for now := range ticker.C {
 		if ctrl.State() != session.StateReady {
 			return
 		}
 		ticks++
 		if ticks%5 == 0 {
-			ctrl.Tick(time.Now())
+			ctrl.Tick(now)
 		}
-		var fb protocol.VideoReceiverFeedback
-		if asyncD != nil {
-			fb = asyncD.SnapshotFeedback(150)
-			_ = ctrl.SendVideoReceiverFeedback(fb)
+		if asyncD == nil {
+			continue
 		}
-		tel := qSess.Telemetry()
-		now := time.Now()
-		dt := now.Sub(prevAt).Seconds()
-		var mbps float64
-		if dt > 0 && tel.BytesReceived >= prevBytes {
-			mbps = float64(tel.BytesReceived-prevBytes) * 8.0 / (dt * 1_000_000.0)
-		}
-		prevBytes = tel.BytesReceived
-		prevAt = now
-
-		var lossPct float64
-		if tel.PacketsSent > 0 {
-			lossPct = float64(tel.PacketsLost) * 100.0 / float64(tel.PacketsSent)
-		}
-		w, h := 1920, 1080
-		if img := rWin.VideoWidget().VideoCanvas().Image; img != nil {
-			b := img.Bounds()
-			if b.Dx() > 16 {
-				w, h = b.Dx(), b.Dy()
-			}
-		}
-		rWin.UpdateHUD(viewer.HUDMetrics{
-			CodecLabel:    protocol.CodecMonitorName(ctrl.NegotiatedVideoCodec(), ctrl.ActiveCodecProfile()),
-			Width:         w,
-			Height:        h,
-			DecodedFPS:    float64(fb.DecodedFPSTenths) / 10.0,
-			DisplayedFPS:  float64(fb.DisplayedFPSTenths) / 10.0,
-			BitrateMbps:   mbps,
-			RTT:           tel.SmoothedRTT,
-			PacketLossPct: lossPct,
-			PathSummary:   pathSummary,
+		_ = ctrl.SendVideoReceiverFeedback(asyncD.SnapshotFeedback(sampleCPU()))
+		bytes, frames, decoder := asyncD.MonitorStats()
+		rWin.UpdateSessionMonitor(viewer.SessionMonitorSample{
+			At: now, VideoBytes: bytes, FramesPresented: frames,
+			Encoder: protocol.CodecMonitorName(ctrl.NegotiatedVideoCodec(), ctrl.ActiveCodecProfile()),
+			Decoder: decoder, Transport: pathSummary, Rendezvous: routeLabel,
+			ProxyAssisted: assistedProxy, ProxyTechnician: technicianProxy,
 		})
+	}
+}
+
+func newProcessCPUSampler() func() uint16 {
+	lastCPU, lastSample := processCPUTime(), time.Now()
+	return func() uint16 {
+		cpu, sampledAt := processCPUTime(), time.Now()
+		var cpuTenths uint16
+		if elapsed := sampledAt.Sub(lastSample); elapsed > 0 && cpu >= lastCPU && lastCPU > 0 {
+			load := 1000 * float64(cpu-lastCPU) / (float64(elapsed) * float64(runtime.NumCPU()))
+			cpuTenths = uint16(min(1000, load))
+		}
+		lastCPU, lastSample = cpu, sampledAt
+		return cpuTenths
 	}
 }
 

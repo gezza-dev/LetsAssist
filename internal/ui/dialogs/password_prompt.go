@@ -28,18 +28,20 @@ func isValidPasswordAlphabet(s string) bool {
 }
 
 // ShowPasswordPrompt displays a modal prompt matching PasswordPromptForm.lfm asking
-// the Assistant for the Receiver's 8-character one-time password.
+// the Assistant for the Receiver's 8-character one-time password. It returns
+// a function to dismiss the prompt if the connection closes while it is open.
 func ShowPasswordPrompt(
 	parent fyne.Window,
 	_ string,
 	onSubmit func(password string),
 	onCancel func(),
-) {
+) func() {
 	prompt := widget.NewLabel(i18n.T("Enter the One-time password shown on the remote machine"))
 	prompt.Alignment = fyne.TextAlignCenter
 	prompt.Wrapping = fyne.TextWrapWord
 
-	entry := widget.NewPasswordEntry()
+	passwordField := widgets.NewCenteredPassword()
+	entry := passwordField.Entry()
 	hintLbl := widget.NewLabel("")
 	hintLbl.Alignment = fyne.TextAlignCenter
 	hintLbl.Wrapping = fyne.TextWrapWord
@@ -82,6 +84,7 @@ func ShowPasswordPrompt(
 	cancelBtn := widgets.NewActionButton(i18n.T("Cancel"), 115, 34, cancelFn)
 
 	entry.OnChanged = func(s string) {
+		passwordField.Refresh()
 		trimmed := strings.TrimSpace(s)
 		switch {
 		case trimmed == "":
@@ -102,11 +105,7 @@ func ShowPasswordPrompt(
 		confirmFn()
 	}
 
-	fieldRow := container.NewHBox(
-		layout.NewSpacer(),
-		container.NewGridWrap(fyne.NewSize(280, 40), entry),
-		layout.NewSpacer(),
-	)
+	fieldRow := container.NewCenter(passwordField)
 	btnRow := container.NewHBox(
 		layout.NewSpacer(),
 		cancelBtn,
@@ -125,13 +124,19 @@ func ShowPasswordPrompt(
 	)
 
 	dlg = dialog.NewCustomWithoutButtons(
-		i18n.T("One-time password"),
+		i18n.T(i18n.OneTimePassword),
 		container.NewPadded(body),
 		parent,
 	)
 	dlg.Resize(fyne.NewSize(430, 235))
 	dlg.Show()
 	if parent != nil && parent.Canvas() != nil {
-		parent.Canvas().Focus(entry)
+		passwordField.Focus(parent.Canvas())
+	}
+	return func() {
+		if !submitted {
+			submitted = true
+			dlg.Hide()
+		}
 	}
 }

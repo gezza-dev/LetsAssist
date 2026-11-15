@@ -134,7 +134,7 @@ func (p *Provider) DisplayModes() platform.DisplayModeController { return p.disp
 func (p *Provider) Privileges() platform.PrivilegeManager        { return platform.NoopPrivileges{} }
 func (p *Provider) Permissions() platform.PermissionsChecker     { return platform.NoopPermissions{} }
 
-func (p *Provider) TryWrapZeroCopyPresenter(_ fyne.Window, fallback media.VideoPresenter) media.VideoPresenter {
+func (p *Provider) TryWrapZeroCopyPresenter(fallback media.VideoPresenter) media.VideoPresenter {
 	if C.la_lnx_has_video_lib() == 0 {
 		return fallback
 	}
@@ -755,23 +755,21 @@ func (in *linuxInputInjector) Inject(ev protocol.RemoteInputEvent) error {
 // --- SessionIndicator (Xlib + XShape Click-Through Border & Banner) ---
 
 type linuxIndicator struct {
-	mu           sync.Mutex
-	handle       unsafe.Pointer
-	peerName     string
-	paused       bool
-	onDisconnect func()
-	onMouseOver  func()
-	stopPoll     chan struct{}
+	mu          sync.Mutex
+	handle      unsafe.Pointer
+	paused      bool
+	onPause     func()
+	onMouseOver func()
+	stopPoll    chan struct{}
 }
 
-func (ind *linuxIndicator) Show(peerName string, _ func() bool, onDisconnect func()) error {
+func (ind *linuxIndicator) Show(onPauseToggle func()) error {
 	ind.mu.Lock()
 	if ind.handle == nil {
 		ind.handle = C.la_lnx_x11_indicator_open()
 	}
-	ind.peerName = peerName
 	ind.paused = false
-	ind.onDisconnect = onDisconnect
+	ind.onPause = onPauseToggle
 	ind.refreshLocked()
 	if ind.handle != nil && ind.stopPoll == nil {
 		ch := make(chan struct{})
@@ -786,13 +784,11 @@ func (ind *linuxIndicator) refreshLocked() {
 	if ind.handle == nil {
 		return
 	}
-	state := "Active"
 	p := C.int(0)
 	if ind.paused {
-		state = "Paused"
 		p = 1
 	}
-	capStr := fmt.Sprintf("LetsAssist - %s (%s) [Click to stop]", ind.peerName, state)
+	capStr := platform.SessionIndicatorCaption(ind.paused)
 	cs := C.CString(capStr)
 	C.la_lnx_x11_indicator_show(ind.handle, 0, p, cs)
 	C.free(unsafe.Pointer(cs))
@@ -808,10 +804,10 @@ func (ind *linuxIndicator) pollLoop(stopCh <-chan struct{}) {
 		case <-t.C:
 			ind.mu.Lock()
 			h := ind.handle
-			disc := ind.onDisconnect
+			toggle := ind.onPause
 			ind.mu.Unlock()
-			if h != nil && C.la_lnx_x11_indicator_poll_click(h) != 0 && disc != nil {
-				disc()
+			if h != nil && C.la_lnx_x11_indicator_poll_click(h) != 0 && toggle != nil {
+				toggle()
 			}
 		}
 	}
@@ -819,8 +815,10 @@ func (ind *linuxIndicator) pollLoop(stopCh <-chan struct{}) {
 
 func (ind *linuxIndicator) SetPaused(paused bool) {
 	ind.mu.Lock()
-	ind.paused = paused
-	ind.refreshLocked()
+	if ind.stopPoll != nil {
+		ind.paused = paused
+		ind.refreshLocked()
+	}
 	ind.mu.Unlock()
 }
 

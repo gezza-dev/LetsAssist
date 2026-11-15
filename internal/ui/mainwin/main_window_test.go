@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/test"
 
 	"github.com/LetsAssistProject/letsassist/internal/config"
@@ -105,4 +106,90 @@ func TestMainWindowShellAndSettingsNavigation(t *testing.T) {
 	if mw.inSettings {
 		t.Fatalf("expected inSettings=false after tapping Home button")
 	}
+}
+
+func TestIncomingSessionReusesConnectButton(t *testing.T) {
+	i18n.SetLanguage("en")
+	defer i18n.SetLanguage("en")
+	app := test.NewApp()
+	defer app.Quit()
+	thm := uitheme.New(uitheme.ModeDark)
+	app.Settings().SetTheme(thm)
+
+	var connected, disconnected int
+	mw := NewMainWindow(app, thm, config.DefaultAppSettings(), "", "", Actions{
+		OnConnectTarget:      func(string) { connected++ },
+		OnDisconnectIncoming: func() { disconnected++ },
+	})
+	defer mw.Window().Close()
+	mw.targetField.SetText("peer")
+	mw.openSettings(false, 0)
+	mw.SetIncomingSessionActive(true)
+	if mw.inSettings || mw.connectBtn.Text != "Disconnect" {
+		t.Fatalf("incoming session: settings open=%t, button=%q", mw.inSettings, mw.connectBtn.Text)
+	}
+	mw.targetField.OnSubmitted("peer")
+	i18n.SetLanguage("it")
+	if mw.connectBtn.Text != i18n.T("Disconnect") || mw.connectBtn.Text == "Disconnect" {
+		t.Fatalf("active button lost state after language change: %q", mw.connectBtn.Text)
+	}
+	test.Tap(mw.connectBtn)
+	if connected != 0 || disconnected != 1 {
+		t.Fatalf("active button and Return: connected=%d, disconnected=%d", connected, disconnected)
+	}
+
+	mw.SetIncomingSessionActive(false)
+	if mw.connectBtn.Text != i18n.T("Connect") {
+		t.Fatalf("idle button: %q", mw.connectBtn.Text)
+	}
+	test.Tap(mw.connectBtn)
+	if connected != 1 || disconnected != 1 {
+		t.Fatalf("idle button: connected=%d, disconnected=%d", connected, disconnected)
+	}
+}
+
+func TestMainWindowTooltipsPreserveStatus(t *testing.T) {
+	i18n.SetLanguage("en")
+	app := test.NewApp()
+	defer app.Quit()
+	thm := uitheme.New(uitheme.ModeDark)
+	app.Settings().SetTheme(thm)
+	mw := NewMainWindow(app, thm, config.DefaultAppSettings(), "", "", Actions{})
+	defer mw.Window().Close()
+	mw.SetNetworkStatus(LEDOnline, "Rendezvous: reachable", LEDError, "LAN: unavailable", "Listening")
+
+	assertTip := func(want string) {
+		t.Helper()
+		if len(mw.tooltip.Objects) != 1 {
+			t.Fatalf("expected one tooltip, got %d", len(mw.tooltip.Objects))
+		}
+		tip := mw.tooltip.Objects[0].(*fyne.Container)
+		label := tip.Objects[1].(*fyne.Container).Objects[0].(*canvas.Text)
+		r, g, b, _ := tip.Objects[0].(*canvas.Rectangle).FillColor.RGBA()
+		if r != 0xffff || g != 0xffff || b >= g {
+			t.Fatalf("tooltip background is not pale yellow")
+		}
+		r, g, b, _ = label.Color.RGBA()
+		if r != 0 || g != 0 || b != 0 {
+			t.Fatalf("tooltip text is not black")
+		}
+		if label.Text != want || mw.statusText.Text != "Listening" {
+			t.Fatalf("tooltip=%q, status=%q", label.Text, mw.statusText.Text)
+		}
+	}
+	mw.rvzLED.MouseIn(nil)
+	assertTip("Rendezvous: reachable")
+	mw.rvzLED.MouseOut()
+	mw.lanLED.MouseIn(nil)
+	assertTip("LAN: unavailable")
+	mw.lanLED.MouseOut()
+	mw.headerBtn.MouseIn(nil)
+	assertTip("Settings")
+	test.Tap(mw.headerBtn)
+	if len(mw.tooltip.Objects) != 0 {
+		t.Fatal("tooltip stayed visible on click")
+	}
+	mw.headerBtn.MouseOut()
+	mw.headerBtn.MouseIn(nil)
+	assertTip("Main page")
 }

@@ -3,6 +3,7 @@ package quic
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"net"
 	"os"
 	"sync"
@@ -11,7 +12,92 @@ import (
 
 	"github.com/LetsAssistProject/letsassist/internal/crypto"
 	"github.com/LetsAssistProject/letsassist/internal/protocol"
+	quicgo "github.com/quic-go/quic-go"
 )
+
+func TestListenerAcceptsReconnectAfterMissingControlStream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cert, _, err := crypto.EphemeralTLSCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := Listen(ListenOptions{ListenAddr: "127.0.0.1:0", Certificate: cert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	accepted := make(chan *Session, 1)
+	acceptErr := make(chan error, 1)
+	go func() {
+		for range 2 {
+			server, err := ln.Accept(ctx, SessionCallbacks{})
+			if err != nil {
+				acceptErr <- err
+				return
+			}
+			accepted <- server
+			<-server.Context().Done()
+		}
+	}()
+
+	first, err := quicgo.DialAddr(ctx, ln.Addr().String(), &tls.Config{
+		InsecureSkipVerify: true, // Ephemeral test certificate.
+		NextProtos:         []string{protocol.ALPN},
+	}, buildQUICConfig(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = first.CloseWithError(0, "no control stream sent")
+
+	for range 2 {
+		client, err := Dial(ctx, ln.Addr(), DialOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		wire, err := protocol.EncodeTextMessage(protocol.MsgDisconnect, "final reason")
+		if err != nil {
+			t.Fatal(err)
+		}
+		finalErr := make(chan error, 1)
+		go func() { finalErr <- client.SendFinal(wire) }()
+
+		var server *Session
+		select {
+		case server = <-accepted:
+		case err := <-acceptErr:
+			t.Fatal(err)
+		case <-ctx.Done():
+			t.Fatal("listener stopped accepting")
+		}
+		defer server.Close()
+		var received []byte
+		closed := make(chan []byte, 1)
+		server.BindCallbacks(SessionCallbacks{
+			OnControlData: func(data []byte) { received = append(received, data...) },
+			OnClosed:      func(error) { closed <- received },
+		})
+		select {
+		case got := <-closed:
+			if !bytes.Equal(got, wire) {
+				t.Fatalf("close callback saw %q, want %q", got, wire)
+			}
+		case <-ctx.Done():
+			t.Fatal("peer did not close the control stream")
+		}
+		// The peer may close the connection while SendFinal waits for FIN.
+		select {
+		case err := <-finalErr:
+			if err != nil && client.Context().Err() == nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("final send did not finish")
+		}
+	}
+}
 
 // memPacketConn implements an in-memory net.PacketConn pair so full QUIC 1.3
 // handshakes, streams, and telemetry run 100% deterministically in sandbox!

@@ -1,6 +1,7 @@
 package media
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -101,11 +102,11 @@ type mockEncoder struct {
 	encodedID atomic.Uint64
 }
 
-func (m *mockEncoder) Configure(_ EncoderConfig) error  { return nil }
-func (m *mockEncoder) UpdateBitrate(_ uint32) error     { return nil }
+func (m *mockEncoder) Configure(_ EncoderConfig) error     { return nil }
+func (m *mockEncoder) UpdateBitrate(_ uint32) error        { return nil }
 func (m *mockEncoder) Profile() protocol.VideoCodecProfile { return m.profile }
-func (m *mockEncoder) IsHardware() bool                 { return m.hw }
-func (m *mockEncoder) Close() error                     { return nil }
+func (m *mockEncoder) IsHardware() bool                    { return m.hw }
+func (m *mockEncoder) Close() error                        { return nil }
 func (m *mockEncoder) Encode(f *RawFrame, forceIDR bool) (*EncodedPacket, error) {
 	if m.delay > 0 {
 		time.Sleep(m.delay)
@@ -170,9 +171,11 @@ type slowMockDecoder struct {
 }
 
 func (d *slowMockDecoder) Configure(_ protocol.VideoEncoderConfiguration) error { return nil }
-func (d *slowMockDecoder) Profile() protocol.VideoCodecProfile                  { return protocol.CodecProfileH264Software }
-func (d *slowMockDecoder) IsHardware() bool                                     { return false }
-func (d *slowMockDecoder) Close() error                                         { return nil }
+func (d *slowMockDecoder) Profile() protocol.VideoCodecProfile {
+	return protocol.CodecProfileH264Software
+}
+func (d *slowMockDecoder) IsHardware() bool { return false }
+func (d *slowMockDecoder) Close() error     { return nil }
 func (d *slowMockDecoder) Decode(msg protocol.VideoWireMessage) (*DecodedFrame, error) {
 	if d.delay > 0 {
 		time.Sleep(d.delay)
@@ -273,4 +276,136 @@ func TestAsyncVideoDecoderOverflowAndKeyFrameRecovery(t *testing.T) {
 	if fb.CpuPercentTenths != 250 || dec.DecodedFrames() < 2 {
 		t.Fatalf("expected decoded frames after IDR recovery, decoded=%d fb=%+v", dec.DecodedFrames(), fb)
 	}
+}
+
+type feedbackPresenter struct{ stats PresenterStats }
+
+func (*feedbackPresenter) Present(frame *DecodedFrame) { frame.Release() }
+func (p *feedbackPresenter) Stats() PresenterStats     { return p.stats }
+func (*feedbackPresenter) Close()                      {}
+
+func TestVideoFeedbackReportsOnlyNewLossAndReplacements(t *testing.T) {
+	presenter := &feedbackPresenter{stats: PresenterStats{StaleFramesReplaced: 17, DisplayQueueMs: 40}}
+	decoder := NewAsyncVideoDecoder(&slowMockDecoder{}, presenter, nil)
+	defer decoder.Close()
+	decoder.queueHighWaterMs.Store(20)
+	decoder.lostPackets.Store(1)
+	decoder.overflowDrops.Store(2)
+	decoder.recoveryDrops.Store(1)
+	first := decoder.SnapshotFeedback(123)
+	if first.StaleFramesReplaced != 21 || first.DisplayQueueMs != 60 || first.CpuPercentTenths != 123 {
+		t.Fatalf("first report = %+v", first)
+	}
+
+	idle := decoder.SnapshotFeedback(100)
+	if idle.StaleFramesReplaced != 0 || idle.DisplayQueueMs != 40 || idle.DisplayedFPSTenths != 0 {
+		t.Fatalf("idle report = %+v", idle)
+	}
+
+	presenter.stats.StaleFramesReplaced += 2
+	decoder.recoveryDrops.Add(1)
+	if got := decoder.SnapshotFeedback(100).StaleFramesReplaced; got != 3 {
+		t.Fatalf("next report counted %d losses and replacements, want 3", got)
+	}
+}
+
+func TestRefreshReusesStaticFrameUntilCaptureReset(t *testing.T) {
+	encoded := make(chan *EncodedPacket, 4)
+	encoder := NewLatestFrameEncoder(&mockEncoder{}, func(pkt *EncodedPacket, err error) {
+		if err == nil && pkt != nil {
+			encoded <- pkt
+		}
+	})
+	defer encoder.Close()
+	receive := func(width int, key bool) *EncodedPacket {
+		t.Helper()
+		select {
+		case pkt := <-encoded:
+			if pkt.Width != width || pkt.KeyFrame != key {
+				t.Fatalf("got width=%d key=%t, want width=%d key=%t", pkt.Width, pkt.KeyFrame, width, key)
+			}
+			return pkt
+		case <-time.After(time.Second):
+			t.Fatal("encoder did not produce a packet")
+			return nil
+		}
+	}
+
+	var released atomic.Int32
+	encoder.Submit(&RawFrame{Width: 2560, Height: 1440, TimestampMs: 50, ReleaseFn: func() { released.Add(1) }})
+	first := receive(2560, false)
+	encoder.RequestKeyFrame()
+	refresh := receive(2560, true)
+	if refresh.TimestampMs <= first.TimestampMs || released.Load() != 0 {
+		t.Fatalf("refresh lost the retained surface or reused its wire timestamp")
+	}
+
+	encoder.ResetCapture()
+	if got := released.Load(); got != 1 {
+		t.Fatalf("capture reset released the previous frame %d times", got)
+	}
+	encoder.RequestKeyFrame()
+	encoder.Submit(&RawFrame{Width: 1920, Height: 1080, TimestampMs: 70})
+	receive(1920, true)
+}
+
+func TestDesktopReceiverPressureTreatsIdleAndStallDifferently(t *testing.T) {
+	for _, sample := range []struct {
+		feedback protocol.VideoReceiverFeedback
+		want     CongestionLevel
+	}{
+		{protocol.VideoReceiverFeedback{}, CongestionClear},
+		{protocol.VideoReceiverFeedback{DecodedFPSTenths: 600, DisplayedFPSTenths: 600, StaleFramesReplaced: 5}, CongestionClear},
+		{protocol.VideoReceiverFeedback{DecodedFPSTenths: 600, DisplayedFPSTenths: 350, StaleFramesReplaced: 6}, CongestionElevated},
+		{protocol.VideoReceiverFeedback{StaleFramesReplaced: 10}, CongestionSevere},
+	} {
+		if got := receiverPressure(sample.feedback); got != sample.want {
+			t.Errorf("feedback %+v: pressure=%d, want %d", sample.feedback, got, sample.want)
+		}
+	}
+}
+
+type outputProbeCapture struct {
+	ScreenCapturer
+	output CaptureOutput
+}
+
+func (c *outputProbeCapture) SetCaptureOutput(output CaptureOutput) (bool, error) {
+	changed := output != c.output
+	c.output = output
+	return changed, nil
+}
+func (*outputProbeCapture) RestartCapture() error       { return nil }
+func (*outputProbeCapture) FrameReady() <-chan struct{} { return nil }
+func (*outputProbeCapture) Close() error                { return nil }
+func (*outputProbeCapture) CaptureFrame(context.Context) (*RawFrame, protocol.RemoteCursorState, bool, error) {
+	return nil, protocol.RemoteCursorState{}, false, nil
+}
+
+func TestDesktopFeedbackResizesNativeCapture(t *testing.T) {
+	capture := &outputProbeCapture{}
+	sender := NewSenderPipeline(capture, &mockEncoder{}, protocol.VideoCodecH264, QualityHigh, 5120, 2880, SenderPipelineHooks{})
+	defer sender.Close()
+
+	var lastCursor protocol.RemoteCursorState
+	var haveCursor bool
+	checkOutput := func(width, height int) {
+		t.Helper()
+		if _, _, err := sender.capture(context.Background(), &lastCursor, &haveCursor); err != nil {
+			t.Fatal(err)
+		}
+		want := CaptureOutput{Width: width, Height: height, FPS: 60}
+		if capture.output != want {
+			t.Fatalf("capture output = %+v, want %+v", capture.output, want)
+		}
+	}
+	checkOutput(2560, 1440)
+	for range 4 {
+		sender.OnReceiverFeedback(protocol.VideoReceiverFeedback{DisplayQueueMs: 550})
+	}
+	checkOutput(1920, 1080)
+	for range 3 {
+		sender.OnReceiverFeedback(protocol.VideoReceiverFeedback{DisplayQueueMs: 550})
+	}
+	checkOutput(1280, 720)
 }

@@ -11,6 +11,7 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/layout"
 	fynetheme "fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -32,6 +33,7 @@ type HeaderCircleButton struct {
 	kind    HeaderIconKind
 	hovered bool
 	onTap   func()
+	OnHover func(bool)
 }
 
 func NewHeaderCircleButton(kind HeaderIconKind, onTap func()) *HeaderCircleButton {
@@ -53,6 +55,9 @@ func (b *HeaderCircleButton) Cursor() desktop.Cursor { return desktop.PointerCur
 func (b *HeaderCircleButton) MouseIn(*desktop.MouseEvent) {
 	b.hovered = true
 	b.Refresh()
+	if b.OnHover != nil {
+		b.OnHover(true)
+	}
 }
 
 func (b *HeaderCircleButton) MouseMoved(*desktop.MouseEvent) {}
@@ -60,6 +65,9 @@ func (b *HeaderCircleButton) MouseMoved(*desktop.MouseEvent) {}
 func (b *HeaderCircleButton) MouseOut() {
 	b.hovered = false
 	b.Refresh()
+	if b.OnHover != nil {
+		b.OnHover(false)
+	}
 }
 
 func (b *HeaderCircleButton) Tapped(*fyne.PointEvent) {
@@ -211,6 +219,7 @@ type ActionButton struct {
 	OnTapped func()
 
 	disabled bool
+	danger   bool
 	hovered  bool
 	pressed  bool
 }
@@ -233,6 +242,16 @@ func NewActionButton(text string, minW, height float32, onTapped func()) *Action
 
 func (b *ActionButton) SetText(s string) {
 	b.Text = s
+	b.Refresh()
+}
+
+func (b *ActionButton) AccessibilityLabel() string { return b.Text }
+func (b *ActionButton) AccessibilityRole() fyne.AccessibleRole {
+	return fyne.AccessibleRoleButton
+}
+
+func (b *ActionButton) SetDanger(danger bool) {
+	b.danger = danger
 	b.Refresh()
 }
 
@@ -320,9 +339,12 @@ func (b *ActionButton) CreateRenderer() fyne.WidgetRenderer {
 
 func (r *actionButtonRenderer) Layout(sz fyne.Size) {
 	r.bg.Resize(sz)
-	th := r.txt.MinSize().Height
-	r.txt.Move(fyne.NewPos(0, (sz.Height-th)/2))
-	r.txt.Resize(fyne.NewSize(sz.Width, th))
+	centerFieldText(r.txt, sz, 0, r.txt.TextSize*0.68)
+	if r.btn.danger {
+		// Optically center the Disconnect caption, including its descenders
+		// in translations, within the red button.
+		r.txt.Move(r.txt.Position().AddXY(0, -0.75))
+	}
 }
 
 func (r *actionButtonRenderer) MinSize() fyne.Size {
@@ -340,30 +362,43 @@ func (r *actionButtonRenderer) MinSize() fyne.Size {
 
 func (r *actionButtonRenderer) Refresh() {
 	pal := uitheme.CurrentPalette()
+	normal, hover, pressed := pal.ButtonNormal, pal.ButtonHover, pal.ButtonPressed
+	if r.btn.danger {
+		normal = color.NRGBA{R: 0xB8, G: 0x28, B: 0x28, A: 0xFF}
+		hover = color.NRGBA{R: 0xCC, G: 0x36, B: 0x36, A: 0xFF}
+		pressed = color.NRGBA{R: 0x94, G: 0x1D, B: 0x1D, A: 0xFF}
+	}
 	switch {
 	case r.btn.disabled:
 		r.bg.FillColor = pal.ButtonDisabled
 		r.txt.Color = color.NRGBA{R: 0xDF, G: 0xE6, B: 0xED, A: 0xCC}
 	case r.btn.pressed:
-		r.bg.FillColor = pal.ButtonPressed
+		r.bg.FillColor = pressed
 		r.txt.Color = color.White
 	case r.btn.hovered:
-		r.bg.FillColor = pal.ButtonHover
+		r.bg.FillColor = hover
 		r.txt.Color = color.White
 	default:
-		r.bg.FillColor = pal.ButtonNormal
+		r.bg.FillColor = normal
 		r.txt.Color = color.White
 	}
 	r.txt.Text = r.btn.Text
 	if r.btn.TextSize > 0 {
 		r.txt.TextSize = r.btn.TextSize
 	}
+	r.Layout(r.btn.Size())
 	r.bg.Refresh()
 	r.txt.Refresh()
 }
 
 func (r *actionButtonRenderer) Objects() []fyne.CanvasObject { return []fyne.CanvasObject{r.bg, r.txt} }
 func (r *actionButtonRenderer) Destroy()                     {}
+
+func centerFieldText(txt *canvas.Text, size fyne.Size, inset, visibleHeight float32) {
+	line, baseline := fyne.CurrentApp().Driver().RenderedTextSize(txt.Text, txt.TextSize, txt.TextStyle, txt.FontSource)
+	txt.Move(fyne.NewPos(inset, (size.Height+visibleHeight)/2-baseline))
+	txt.Resize(fyne.NewSize(max(0, size.Width-2*inset), line.Height))
+}
 
 // ProminentField renders the read-only centered 42dp ID and One-time password boxes on Home.
 type ProminentField struct {
@@ -410,9 +445,7 @@ func (f *ProminentField) CreateRenderer() fyne.WidgetRenderer {
 
 func (r *prominentFieldRenderer) Layout(sz fyne.Size) {
 	r.bg.Resize(sz)
-	th := r.txt.MinSize().Height
-	r.txt.Move(fyne.NewPos(8, (sz.Height-th)/2))
-	r.txt.Resize(fyne.NewSize(sz.Width-16, th))
+	centerFieldText(r.txt, sz, 8, r.txt.TextSize*0.68)
 }
 
 func (r *prominentFieldRenderer) MinSize() fyne.Size {
@@ -425,6 +458,7 @@ func (r *prominentFieldRenderer) Refresh() {
 	r.bg.StrokeColor = pal.FieldBorder
 	r.txt.Color = pal.Prominent
 	r.txt.Text = r.fld.Value
+	r.Layout(r.fld.Size())
 	r.bg.Refresh()
 	r.txt.Refresh()
 }
@@ -435,15 +469,16 @@ func (r *prominentFieldRenderer) Objects() []fyne.CanvasObject {
 
 func (r *prominentFieldRenderer) Destroy() {}
 
-// borderlessInputTheme removes the inner Entry border/fill and raises text size to 18pt
-// so RemoteTargetField can draw the exact 42dp outer frame, centered placeholder, and chevron.
+// borderlessInputTheme leaves the outer frame to the enclosing widget.
+// Fyne also uses the input border width for the native blinking caret.
 type borderlessInputTheme struct {
-	base fyne.Theme
+	base     fyne.Theme
+	password *widget.Entry
 }
 
 func (t borderlessInputTheme) Color(n fyne.ThemeColorName, v fyne.ThemeVariant) color.Color {
 	switch n {
-	case fynetheme.ColorNameInputBackground, fynetheme.ColorNameInputBorder, fynetheme.ColorNameFocus:
+	case fynetheme.ColorNameInputBackground, fynetheme.ColorNameInputBorder:
 		return color.Transparent
 	default:
 		return t.base.Color(n, v)
@@ -457,9 +492,10 @@ func (t borderlessInputTheme) Icon(n fyne.ThemeIconName) fyne.Resource {
 func (t borderlessInputTheme) Size(n fyne.ThemeSizeName) float32 {
 	switch n {
 	case fynetheme.SizeNameText:
+		if t.password != nil && t.password.Password {
+			return 20
+		}
 		return 18
-	case fynetheme.SizeNameInputBorder:
-		return 0
 	default:
 		return t.base.Size(n)
 	}
@@ -474,6 +510,19 @@ func newFocusNotifyEntry(onFocusChange func(bool)) *focusNotifyEntry {
 	e := &focusNotifyEntry{onFocusChange: onFocusChange}
 	e.ExtendBaseWidget(e)
 	return e
+}
+
+func (e *focusNotifyEntry) CreateRenderer() fyne.WidgetRenderer {
+	renderer := e.Entry.CreateRenderer()
+	// Fyne 2.8 draws the entry background and border as its first two
+	// objects. Hide the inner border while retaining its width for the caret.
+	objects := renderer.Objects()
+	if len(objects) >= 2 {
+		if border, ok := objects[1].(*canvas.Rectangle); ok {
+			border.Hide()
+		}
+	}
+	return renderer
 }
 
 func (e *focusNotifyEntry) FocusGained() {
@@ -623,19 +672,29 @@ func (f *RemoteTargetField) openDropdown() {
 		}
 		return
 	}
-	items := make([]*fyne.MenuItem, 0, len(f.options))
-	for _, opt := range f.options {
-		val := opt
-		items = append(items, fyne.NewMenuItem(val, func() {
-			f.SetText(val)
-			f.win.Canvas().Focus(f.entry)
+	cv := f.win.Canvas()
+	var popup *widget.PopUp
+	rows := make([]fyne.CanvasObject, 0, len(f.options))
+	for _, value := range f.options {
+		rows = append(rows, widget.NewButton(value, func() {
+			popup.Hide()
+			f.SetText(value)
+			cv.Focus(f.entry)
 		}))
 	}
-	menu := fyne.NewMenu("", items...)
+	const maxVisibleTargets = 5
+	rowLayout := layout.NewVBoxLayout()
+	visibleHeight := rowLayout.MinSize(rows[:min(maxVisibleTargets, len(rows))]).Height
+	scroll := container.NewVScroll(container.New(rowLayout, rows...))
+	popup = widget.NewPopUp(scroll, cv)
 	pos := fyne.CurrentApp().Driver().AbsolutePositionForObject(f)
-	pop := widget.NewPopUpMenu(menu, f.win.Canvas())
-	pop.Resize(fyne.NewSize(f.Size().Width, pop.MinSize().Height))
-	pop.ShowAtPosition(fyne.NewPos(pos.X, pos.Y+f.Size().Height+2))
+	below := pos.Y + f.Size().Height + 2
+	height := min(visibleHeight, max(cv.Size().Height-below, pos.Y-2))
+	if below+height > cv.Size().Height {
+		below = pos.Y - height - 2
+	}
+	popup.Resize(fyne.NewSize(f.Size().Width, height))
+	popup.ShowAtPosition(fyne.NewPos(pos.X, below))
 }
 
 type remoteTargetRenderer struct {
@@ -665,13 +724,10 @@ func (r *remoteTargetRenderer) Layout(sz fyne.Size) {
 	r.fld.chevron.Resize(fyne.NewSize(chevW, sz.Height-2))
 
 	phH := r.ph.MinSize().Height
-	r.ph.Move(fyne.NewPos(12, (sz.Height-phH)/2))
-	r.ph.Resize(fyne.NewSize(sz.Width-chevW-16, phH))
+	r.ph.Move(fyne.NewPos(0, (sz.Height-phH)/2))
+	r.ph.Resize(fyne.NewSize(sz.Width, phH))
 
-	eh := r.fld.entryWrap.MinSize().Height
-	ey := (sz.Height - eh) / 2
-	r.fld.entryWrap.Move(fyne.NewPos(8, ey))
-	r.fld.entryWrap.Resize(fyne.NewSize(sz.Width-chevW-10, eh))
+	layoutCenteredEntry(r.fld.entryWrap, &r.fld.entry.Entry, sz, chevW+2)
 }
 
 func (r *remoteTargetRenderer) MinSize() fyne.Size {
@@ -679,19 +735,11 @@ func (r *remoteTargetRenderer) MinSize() fyne.Size {
 }
 
 func (r *remoteTargetRenderer) Refresh() {
-	pal := uitheme.CurrentPalette()
-	r.bg.FillColor = pal.Field
-	if r.fld.focused {
-		r.bg.StrokeColor = pal.Accent
-		r.bg.StrokeWidth = 1.5
-	} else {
-		r.bg.StrokeColor = pal.FieldBorder
-		r.bg.StrokeWidth = 1
-	}
+	refreshInputFrame(r.bg, r.fld.focused)
 	r.ph.Text = r.fld.placeholder
-	r.ph.Color = pal.Muted
+	r.ph.Color = uitheme.CurrentPalette().Muted
 	r.ph.Hidden = r.fld.entry.Text != "" || r.fld.focused
-	r.bg.Refresh()
+	r.Layout(r.fld.Size())
 	r.ph.Refresh()
 	r.fld.entryWrap.Refresh()
 	r.fld.chevron.Refresh()
@@ -722,10 +770,10 @@ func (l *UnderlineLink) SetText(s string) {
 	l.Refresh()
 }
 
-func (l *UnderlineLink) Cursor() desktop.Cursor      { return desktop.PointerCursor }
-func (l *UnderlineLink) MouseIn(*desktop.MouseEvent) { l.hovered = true; l.Refresh() }
+func (l *UnderlineLink) Cursor() desktop.Cursor         { return desktop.PointerCursor }
+func (l *UnderlineLink) MouseIn(*desktop.MouseEvent)    { l.hovered = true; l.Refresh() }
 func (l *UnderlineLink) MouseMoved(*desktop.MouseEvent) {}
-func (l *UnderlineLink) MouseOut()                   { l.hovered = false; l.Refresh() }
+func (l *UnderlineLink) MouseOut()                      { l.hovered = false; l.Refresh() }
 func (l *UnderlineLink) Tapped(*fyne.PointEvent) {
 	if l.OnTapped != nil {
 		l.OnTapped()
@@ -1095,7 +1143,7 @@ func (r *themedBoxRenderer) Objects() []fyne.CanvasObject {
 
 func (r *themedBoxRenderer) Destroy() {}
 
-// StatusLED renders a 4x supersampled anti-aliased status circle (10x10 or 11x11dp)
+// StatusLED renders a status circle (10x10 or 11x11dp)
 // with optional hover notification for status bar hints.
 type StatusLED struct {
 	widget.BaseWidget
@@ -1149,50 +1197,27 @@ func (l *StatusLED) MinSize() fyne.Size {
 }
 
 func (l *StatusLED) CreateRenderer() fyne.WidgetRenderer {
-	r := canvas.NewRaster(func(w, h int) image.Image {
-		l.mu.Lock()
-		fg := l.col
-		l.mu.Unlock()
-		return renderSmoothCircle(w, h, fg)
-	})
-	return widget.NewSimpleRenderer(r)
+	return &statusLEDRenderer{led: l, dot: canvas.NewCircle(l.col)}
 }
 
-func renderSmoothCircle(w, h int, fg color.NRGBA) image.Image {
-	if w <= 0 || h <= 0 {
-		return image.NewNRGBA(image.Rect(0, 0, 1, 1))
-	}
-	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	cx, cy := float64(w)*0.5, float64(h)*0.5
-	rad := math.Min(float64(w), float64(h))*0.5 - 0.4
-	if rad <= 0 {
-		return img
-	}
-	const samples = 4
-	const total = float64(samples * samples)
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			cov := 0
-			for sy := 0; sy < samples; sy++ {
-				py := float64(y) + (float64(sy)+0.5)/float64(samples) - cy
-				for sx := 0; sx < samples; sx++ {
-					px := float64(x) + (float64(sx)+0.5)/float64(samples) - cx
-					if px*px+py*py <= rad*rad {
-						cov++
-					}
-				}
-			}
-			if cov > 0 {
-				img.SetNRGBA(x, y, color.NRGBA{
-					R: fg.R,
-					G: fg.G,
-					B: fg.B,
-					A: uint8(math.Round(float64(cov) / total * float64(fg.A))),
-				})
-			}
-		}
-	}
-	return img
+type statusLEDRenderer struct {
+	led *StatusLED
+	dot *canvas.Circle
+}
+
+func (r *statusLEDRenderer) MinSize() fyne.Size           { return r.led.MinSize() }
+func (r *statusLEDRenderer) Objects() []fyne.CanvasObject { return []fyne.CanvasObject{r.dot} }
+func (r *statusLEDRenderer) Destroy()                     {}
+func (r *statusLEDRenderer) Layout(size fyne.Size) {
+	d := min(r.led.size, size.Width, size.Height)
+	r.dot.Move(fyne.NewPos((size.Width-d)/2, (size.Height-d)/2))
+	r.dot.Resize(fyne.NewSquareSize(d))
+}
+func (r *statusLEDRenderer) Refresh() {
+	r.led.mu.Lock()
+	r.dot.FillColor = r.led.col
+	r.led.mu.Unlock()
+	r.dot.Refresh()
 }
 
 // RadioStack renders a clean vertical radio button group matching macOS dark/light appearance

@@ -1,0 +1,171 @@
+package viewer
+
+import (
+	"image/color"
+	"slices"
+	"testing"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
+
+	"github.com/LetsAssistProject/letsassist/internal/media"
+	"github.com/LetsAssistProject/letsassist/internal/protocol"
+	"github.com/LetsAssistProject/letsassist/internal/ui/i18n"
+)
+
+func TestRemoteToolbarLayoutAndMenus(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+	var resolutionRequests []protocol.ResolutionMessage
+	var qualityChoice media.QualityPreset
+	var codecChoice protocol.VideoCodecProfile
+	r := NewRemoteSessionWindow(app, "Remote", false, RemoteSessionActions{
+		OnSelectQuality:      func(quality media.QualityPreset) { qualityChoice = quality },
+		OnSelectCodecProfile: func(codec protocol.VideoCodecProfile) { codecChoice = codec },
+		OnOpenFiles:          func() {},
+		OnScreenResolution: func(wire string) bool {
+			msg, err := protocol.DecodeResolutionMessage(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolutionRequests = append(resolutionRequests, msg)
+			return true
+		},
+	})
+	defer r.Close()
+
+	tab := r.toolbar.Objects[len(r.toolbar.Objects)-1].(*remoteToolbarButton)
+	r.toolbar.Resize(fyne.NewSize(1000, 600))
+	if r.toolbarLayout.expanded || tab.Position() != fyne.NewPos(474, 0) ||
+		tab.Size() != fyne.NewSize(52, 18) || tab.AccessibilityLabel() != i18n.T("Show toolbar") {
+		t.Fatal("toolbar must start collapsed with a centered tab")
+	}
+	tab.OnTapped()
+	if tab.Position() != fyne.NewPos(474, 44) || tab.AccessibilityLabel() != i18n.T("Hide toolbar") {
+		t.Fatal("expanded tab must sit below the centered toolbar")
+	}
+	if !r.toolbarButtons[1].Disabled() {
+		t.Fatal("file transfer enabled without peer support")
+	}
+	r.toolbar.Resize(fyne.NewSize(430, 600))
+	if tab.Position() != fyne.NewPos(189, 128) || r.toolbarButtons[2].Position().Y != 43 {
+		t.Fatal("narrow toolbar must wrap into equal cells")
+	}
+	tab.OnTapped()
+	if tab.Position().Y != 0 {
+		t.Fatal("collapsed tab should return to the top edge")
+	}
+
+	r.SetToolbarCapabilities(protocol.CapFileTransferShared|protocol.CapScreenResolution|protocol.CapVideoQuality,
+		[]protocol.VideoCodecProfile{protocol.CodecProfileH264Hardware, protocol.CodecProfileHEVCHardware}, protocol.CodecProfileH264Hardware)
+	if r.toolbarButtons[1].Disabled() {
+		t.Fatal("negotiated file transfer should be enabled")
+	}
+	actions := r.actionsMenu()
+	labels := func(menu *fyne.Menu) []string {
+		var labels []string
+		for _, item := range menu.Items {
+			labels = append(labels, item.Label)
+		}
+		return labels
+	}
+	if got := labels(actions); !slices.Equal(got, []string{i18n.T("Hide desktop wallpaper"), i18n.T("Session monitor"), i18n.T("Codec")}) {
+		t.Fatalf("control actions menu = %v", got)
+	}
+	codecs := actions.Items[2].ChildMenu
+	if got := labels(codecs); !slices.Equal(got, []string{i18n.T("H.265 hardware"), i18n.T("H.264 hardware")}) {
+		t.Fatalf("codec submenu = %v", got)
+	}
+	if !codecs.Items[1].Checked {
+		t.Fatal("codec submenu must mark the active profile")
+	}
+	codecs.Items[1].Action()
+	if codecChoice != protocol.CodecProfileH264Hardware {
+		t.Fatal("codec action was not routed to the session")
+	}
+	display := r.displayMenu()
+	if got := labels(display); !slices.Equal(got, []string{i18n.T("Screen resolution"), i18n.T("Video quality")}) {
+		t.Fatalf("display menu = %v", got)
+	}
+	quality := display.Items[1].ChildMenu
+	if got := labels(quality); !slices.Equal(got, []string{i18n.T("Quality"), i18n.T("Balanced"), i18n.T("Data saver")}) {
+		t.Fatalf("quality submenu = %v", got)
+	}
+	quality.Items[2].Action()
+	if qualityChoice != media.QualityDataSaver {
+		t.Fatal("quality action was not routed to the session")
+	}
+
+	r.video.SetControlActive(true)
+	r.requestResolution(0)
+	r.HandleScreenResolution(protocol.ResolutionMessage{
+		Kind: protocol.ResMsgCatalog, Sequence: resolutionRequests[0].Sequence, CatalogID: 9, Selected: 2,
+		Modes: []protocol.ResolutionMode{{Width: 1280, Height: 720}, {Width: 1920, Height: 1080}},
+	})
+	modes := r.displayMenu().Items[0].ChildMenu
+	if modes == nil || len(modes.Items) != 3 || !modes.Items[0].Checked || !modes.Items[1].IsSeparator {
+		t.Fatal("resolution submenu must show the original default first")
+	}
+	modes.Items[2].Action()
+	if got := resolutionRequests[1]; got.Kind != protocol.ResMsgSet || got.CatalogID != 9 || got.Selected != 1 {
+		t.Fatalf("resolution request = %+v", got)
+	}
+}
+
+func TestToolbarMenuAppearance(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+	win := app.NewWindow("Toolbar")
+	defer win.Close()
+	branch := fyne.NewMenuItem("Video quality", nil)
+	choice := fyne.NewMenuItem("Quality", func() {})
+	choice.Checked = true
+	branch.ChildMenu = fyne.NewMenu("", choice)
+	popup := widget.NewPopUpMenu(toolbarMenuWithCheckIcons(fyne.NewMenu("", branch)), win.Canvas())
+	styleToolbarPopup(popup)
+	popup.Show()
+	defer popup.Hide()
+	popup.ActivateNext()
+	popup.ActivateLastSubmenu()
+	child := popup.Items[0].(interface{ Child() *widget.Menu }).Child()
+	for _, menu := range []*widget.Menu{popup.Menu, child} {
+		if padding := menu.Theme().Size(theme.SizeNameInnerPadding); padding != toolbarMenuPadding {
+			t.Errorf("menu padding = %v, want %d", padding, toolbarMenuPadding)
+		}
+		row := menu.Items[0].(fyne.Widget)
+		var label *canvas.Text
+		var icon *canvas.Image
+		for _, part := range test.WidgetRenderer(row).Objects() {
+			switch part := part.(type) {
+			case *canvas.Text:
+				label = part
+			case *canvas.Image:
+				if part.Visible() {
+					icon = part
+				}
+			}
+		}
+		if label == nil || icon == nil {
+			t.Fatal("menu row lacks its label or indicator")
+		}
+		if menu == child {
+			if icon.Resource != toolbarMenuCheck || icon.Position().X != toolbarMenuPadding {
+				t.Errorf("submenu check: resource=%s, x=%v", icon.Resource.Name(), icon.Position().X)
+			}
+			if right := row.Size().Width - label.Position().X - label.Size().Width; right != toolbarMenuPadding {
+				t.Errorf("submenu right padding = %v", right)
+			}
+		} else {
+			if icon.Resource != toolbarMenuArrow || label.Position().X != toolbarMenuPadding {
+				t.Errorf("menu arrow: resource=%s, label x=%v", icon.Resource.Name(), label.Position().X)
+			}
+		}
+		fill := test.WidgetRenderer(menu).Objects()[0].(*canvas.Rectangle).FillColor
+		if fill != color.White {
+			t.Errorf("menu surface = %v, want opaque white", fill)
+		}
+	}
+}

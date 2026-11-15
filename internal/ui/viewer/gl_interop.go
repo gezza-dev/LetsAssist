@@ -50,7 +50,8 @@ type GLInteropVideoPresenter struct {
 	fpsWinCount   uint32
 	lastFPSTenths uint16
 
-	doneCh chan struct{}
+	doneCh    chan struct{}
+	closeOnce sync.Once
 }
 
 // NewGLInteropVideoPresenter wraps a Stage 1 fallback presenter with an OS GPUSurfaceInterop driver.
@@ -217,10 +218,10 @@ func (p *GLInteropVideoPresenter) Close() {
 	}
 	p.inMu.Unlock()
 	<-p.doneCh
-	if p.interop != nil {
+	p.closeOnce.Do(func() {
 		p.interop.Close()
-	}
-	if p.fallback != nil {
-		p.fallback.Close()
-	}
+		if p.fallback != nil {
+			p.fallback.Close()
+		}
+	})
 }

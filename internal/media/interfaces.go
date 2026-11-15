@@ -66,10 +66,12 @@ func ParseQualityPreset(wire string) (QualityPreset, bool) {
 
 // QualityProfile defines initial/min/max bitrate and target FPS for a QualityPreset.
 type QualityProfile struct {
-	InitialBitrateBps uint32
-	MinBitrateBps     uint32
-	MaxBitrateBps     uint32
-	TargetFPS         uint32
+	InitialBitrateBps   uint32
+	MinBitrateBps       uint32
+	MaxBitrateBps       uint32
+	TargetFPS           uint32
+	IdleFPS             uint32
+	MaxWidth, MaxHeight int
 }
 
 // ProfileForPreset returns the encoder rate-control envelope for a preset and pixel area.
@@ -221,6 +223,21 @@ type ScreenCapturer interface {
 	SelectMonitor(index int) error
 	CaptureFrame(ctx context.Context) (frame *RawFrame, cursor protocol.RemoteCursorState, changed bool, err error)
 	Close() error
+}
+
+// CaptureOutput is the native capture budget, in pixels and frames per second.
+type CaptureOutput struct {
+	Width, Height  int
+	FPS            uint32
+	EmbeddedCursor bool
+}
+
+// OutputControlledCapture can resize the native stream without CPU readback.
+type OutputControlledCapture interface {
+	ScreenCapturer
+	SetCaptureOutput(CaptureOutput) (bool, error)
+	RestartCapture() error
+	FrameReady() <-chan struct{}
 }
 
 // VideoEncoder abstracts platform hardware/software H.264/HEVC encoding.

@@ -125,8 +125,7 @@ func TestDarwinVideoToolboxH264AndHEVCRoundTrip(t *testing.T) {
 
 			// Verify Stage 2 CoreImage Metal RGBA surface materialization
 			rgba := make([]byte, w*h*4)
-			interop := &darwinGPUInterop{}
-			if !interop.MaterializeGPUSurfaceRGBA(decoded.GPUHandle, w, h, rgba, w*4) {
+			if !materializeGPUSurfaceRGBA(decoded.GPUHandle, w, h, rgba, w*4) {
 				t.Fatal("MaterializeGPUSurfaceRGBA returned false")
 			}
 		})

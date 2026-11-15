@@ -16,17 +16,16 @@ import (
 	"github.com/LetsAssistProject/letsassist/internal/protocol"
 )
 
-const localPointerEchoSuppressWindow = 300 * time.Millisecond
-
 // RemoteVideoWidget renders the aspect-preserved remote desktop video stream,
 // overlays the 96x96 BGRA remote cursor when active, and translates local mouse,
 // scroll, physical HID keyboard, and Unicode text events into 32-byte LAI1 frames.
 type RemoteVideoWidget struct {
 	widget.BaseWidget
 
-	videoCanvas  *canvas.Image
-	cursorCanvas *canvas.Image
-	sendInput    func(ev protocol.RemoteInputEvent)
+	videoCanvas      *canvas.Image
+	cursorCanvas     *canvas.Image
+	sendInput        func(ev protocol.RemoteInputEvent)
+	toggleFullscreen func()
 
 	controlActive atomic.Bool
 	focused       atomic.Bool
@@ -39,18 +38,21 @@ type RemoteVideoWidget struct {
 	lastNormX       uint16
 	lastNormY       uint16
 	haveSentMove    bool
-	lastLocalMoveAt time.Time
+	lastPointerTick time.Time
 	cursorState     protocol.RemoteCursorState
-	cursorImg       *image.RGBA
+	cursorImage     *remotePointerImage
+	cursorImageID   uint64
+	haveCursor      bool
 }
 
 var (
-	_ fyne.Focusable    = (*RemoteVideoWidget)(nil)
-	_ fyne.Tabbable     = (*RemoteVideoWidget)(nil)
-	_ fyne.Scrollable   = (*RemoteVideoWidget)(nil)
-	_ desktop.Keyable   = (*RemoteVideoWidget)(nil)
-	_ desktop.Mouseable = (*RemoteVideoWidget)(nil)
-	_ desktop.Hoverable = (*RemoteVideoWidget)(nil)
+	_ fyne.Focusable     = (*RemoteVideoWidget)(nil)
+	_ fyne.Tabbable      = (*RemoteVideoWidget)(nil)
+	_ fyne.Scrollable    = (*RemoteVideoWidget)(nil)
+	_ desktop.Keyable    = (*RemoteVideoWidget)(nil)
+	_ desktop.Mouseable  = (*RemoteVideoWidget)(nil)
+	_ desktop.Hoverable  = (*RemoteVideoWidget)(nil)
+	_ desktop.Cursorable = (*RemoteVideoWidget)(nil)
 )
 
 func NewRemoteVideoWidget(sendInput func(ev protocol.RemoteInputEvent)) *RemoteVideoWidget {
@@ -78,9 +80,9 @@ func NewRemoteVideoWidget(sendInput func(ev protocol.RemoteInputEvent)) *RemoteV
 
 func (w *RemoteVideoWidget) VideoCanvas() *canvas.Image { return w.videoCanvas }
 
-func (w *RemoteVideoWidget) SetRemoteDimensions(width, height int) {
+func (w *RemoteVideoWidget) SetRemoteDimensions(width, height int) bool {
 	if width <= 0 || height <= 0 {
-		return
+		return false
 	}
 	w.mu.Lock()
 	changed := w.remoteW != width || w.remoteH != height
@@ -88,15 +90,20 @@ func (w *RemoteVideoWidget) SetRemoteDimensions(width, height int) {
 	w.remoteH = height
 	w.mu.Unlock()
 	if changed {
-		fyne.Do(w.Refresh)
+		w.Refresh()
 	}
+	return changed
 }
 
 func (w *RemoteVideoWidget) SetControlActive(active bool) {
 	prev := w.controlActive.Swap(active)
-	if prev && !active {
+	if prev == active {
+		return
+	}
+	if !active {
 		w.releaseAllHeldInputs()
 	}
+	fyne.Do(w.refreshCursorOverlay)
 }
 
 func (w *RemoteVideoWidget) ControlActive() bool { return w.controlActive.Load() }
@@ -126,6 +133,8 @@ func (w *RemoteVideoWidget) releaseAllHeldInputs() {
 		btns = append(btns, b)
 	}
 	clear(w.heldButtons)
+	w.lastPointerTick = time.Time{}
+	w.haveSentMove = false
 	w.mu.Unlock()
 
 	for _, b := range btns {
@@ -155,12 +164,6 @@ func (w *RemoteVideoWidget) emit(ev protocol.RemoteInputEvent) {
 func (w *RemoteVideoWidget) viewportBounds(widgetSize fyne.Size) (pos fyne.Position, sz fyne.Size) {
 	w.mu.Lock()
 	rw, rh := w.remoteW, w.remoteH
-	if w.videoCanvas.Image != nil {
-		b := w.videoCanvas.Image.Bounds()
-		if b.Dx() > 16 && b.Dy() > 9 {
-			rw, rh = b.Dx(), b.Dy()
-		}
-	}
 	w.mu.Unlock()
 
 	if widgetSize.Width <= 1 || widgetSize.Height <= 1 || rw <= 0 || rh <= 0 {
@@ -208,7 +211,6 @@ func (w *RemoteVideoWidget) emitMoveIfNeeded(nx, ny uint16) {
 		w.lastNormX = nx
 		w.lastNormY = ny
 		w.haveSentMove = true
-		w.lastLocalMoveAt = time.Now()
 	}
 	w.mu.Unlock()
 	if need {
@@ -228,18 +230,20 @@ func (w *RemoteVideoWidget) MouseMoved(ev *desktop.MouseEvent) {
 	if !ok {
 		return
 	}
-	w.mu.Lock()
-	w.lastNormX = nx
-	w.lastNormY = ny
-	w.haveSentMove = true
-	w.lastLocalMoveAt = time.Now()
-	w.mu.Unlock()
+	w.sendPointerMotion(nx, ny, time.Now())
+}
 
-	w.emit(protocol.RemoteInputEvent{
-		Kind:  protocol.InputKindMouseMove,
-		NormX: nx,
-		NormY: ny,
-	})
+// As in Lazarus, throttle continuous motion. Button and wheel events still
+// send their exact coordinates before the corresponding action.
+func (w *RemoteVideoWidget) sendPointerMotion(nx, ny uint16, now time.Time) {
+	w.mu.Lock()
+	if now.Sub(w.lastPointerTick) < 16*time.Millisecond {
+		w.mu.Unlock()
+		return
+	}
+	w.lastPointerTick = now
+	w.mu.Unlock()
+	w.emitMoveIfNeeded(nx, ny)
 }
 
 func mapFyneMouseButton(btn desktop.MouseButton) (protocol.MouseButton, bool) {
@@ -257,11 +261,8 @@ func mapFyneMouseButton(btn desktop.MouseButton) (protocol.MouseButton, bool) {
 
 func (w *RemoteVideoWidget) MouseDown(ev *desktop.MouseEvent) {
 	if c := fyne.CurrentApp(); c != nil {
-		for _, win := range c.Driver().AllWindows() {
-			if win.Canvas() != nil {
-				win.Canvas().Focus(w)
-				break
-			}
+		if viewerCanvas := c.Driver().CanvasForObject(w); viewerCanvas != nil {
+			viewerCanvas.Focus(w)
 		}
 	}
 	if !w.controlActive.Load() || ev == nil {
@@ -332,6 +333,10 @@ func (w *RemoteVideoWidget) Scrolled(ev *fyne.ScrollEvent) {
 }
 
 func (w *RemoteVideoWidget) KeyDown(ev *fyne.KeyEvent) {
+	if ev != nil && ev.Name == fyne.KeyF11 && w.toggleFullscreen != nil {
+		w.toggleFullscreen()
+		return
+	}
 	if !w.controlActive.Load() || ev == nil {
 		return
 	}
@@ -352,6 +357,9 @@ func (w *RemoteVideoWidget) KeyDown(ev *fyne.KeyEvent) {
 }
 
 func (w *RemoteVideoWidget) KeyUp(ev *fyne.KeyEvent) {
+	if ev != nil && ev.Name == fyne.KeyF11 && w.toggleFullscreen != nil {
+		return
+	}
 	if !w.controlActive.Load() || ev == nil {
 		return
 	}
@@ -402,42 +410,82 @@ func (w *RemoteVideoWidget) TypedRune(r rune) {
 	})
 }
 
-// ApplyRemoteCursor updates the 96x96 BGRA remote cursor overlay (suppressing position echo within 300ms of local mouse motion).
+type remotePointerImage struct {
+	rgba *image.NRGBA
+	x, y int
+}
+
+func (p *remotePointerImage) Image() (image.Image, int, int) { return p.rgba, p.x, p.y }
+
+// Cursor presents the peer's pointer shape at the local mouse position while
+// controlling. The position reported by the peer is only drawn in view mode.
+func (w *RemoteVideoWidget) Cursor() desktop.Cursor {
+	if !w.controlActive.Load() {
+		return desktop.DefaultCursor
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.haveCursor {
+		return desktop.DefaultCursor
+	}
+	if !w.cursorState.Visible {
+		return desktop.HiddenCursor
+	}
+	switch w.cursorState.Shape {
+	case protocol.CursorShapeIBeam:
+		return desktop.TextCursor
+	case protocol.CursorShapeCross:
+		return desktop.CrosshairCursor
+	case protocol.CursorShapeHand:
+		return desktop.PointerCursor
+	case protocol.CursorShapeSizeNWSE:
+		return desktop.NWSEResizeCursor
+	case protocol.CursorShapeSizeNESW:
+		return desktop.NESWResizeCursor
+	case protocol.CursorShapeSizeWE:
+		return desktop.HResizeCursor
+	case protocol.CursorShapeSizeNS:
+		return desktop.VResizeCursor
+	}
+	if w.cursorImage != nil {
+		return w.cursorImage
+	}
+	return desktop.DefaultCursor
+}
+
 func (w *RemoteVideoWidget) ApplyRemoteCursor(cur protocol.RemoteCursorState) {
 	w.mu.Lock()
-	suppressPos := w.controlActive.Load() && time.Since(w.lastLocalMoveAt) < localPointerEchoSuppressWindow
-	if suppressPos {
-		cur.NormX = w.lastNormX
-		cur.NormY = w.lastNormY
+	if cur.ImageID == 0 || cur.ImageID != w.cursorImageID {
+		w.cursorImage = nil
+		w.cursorImageID = cur.ImageID
 	}
+	if w.cursorImage == nil && cur.ImageWidth > 0 && cur.ImageHeight > 0 &&
+		len(cur.ImageBGRA) == int(cur.ImageWidth)*int(cur.ImageHeight)*4 {
+		rgba := image.NewNRGBA(image.Rect(0, 0, int(cur.ImageWidth), int(cur.ImageHeight)))
+		for i := 0; i < len(rgba.Pix); i += 4 {
+			src := cur.ImageBGRA
+			rgba.Pix[i], rgba.Pix[i+1], rgba.Pix[i+2], rgba.Pix[i+3] = src[i+2], src[i+1], src[i], src[i+3]
+		}
+		w.cursorImage = &remotePointerImage{rgba: rgba, x: int(cur.ImageHotX), y: int(cur.ImageHotY)}
+	}
+	cur.ImageBGRA = nil
 	w.cursorState = cur
-	if cur.Visible && cur.ImageWidth > 0 && cur.ImageHeight > 0 && len(cur.ImageBGRA) == int(cur.ImageWidth)*int(cur.ImageHeight)*4 {
-		cw, ch := int(cur.ImageWidth), int(cur.ImageHeight)
-		if w.cursorImg == nil || w.cursorImg.Bounds().Dx() != cw || w.cursorImg.Bounds().Dy() != ch {
-			w.cursorImg = image.NewRGBA(image.Rect(0, 0, cw, ch))
-		}
-		dst := w.cursorImg.Pix
-		src := cur.ImageBGRA
-		for i := 0; i+3 < len(src) && i+3 < len(dst); i += 4 {
-			dst[i+0] = src[i+2] // R
-			dst[i+1] = src[i+1] // G
-			dst[i+2] = src[i+0] // B
-			dst[i+3] = src[i+3] // A
-		}
-	}
-	cImg := w.cursorImg
-	vis := cur.Visible && cImg != nil
+	w.haveCursor = true
 	w.mu.Unlock()
+	fyne.Do(w.refreshCursorOverlay)
+}
 
-	fyne.Do(func() {
-		if vis {
-			w.cursorCanvas.Image = cImg
-			w.cursorCanvas.Hidden = false
-		} else {
-			w.cursorCanvas.Hidden = true
-		}
-		w.Refresh()
-	})
+func (w *RemoteVideoWidget) refreshCursorOverlay() {
+	w.mu.Lock()
+	cur, pointer := w.cursorState, w.cursorImage
+	w.mu.Unlock()
+	if !w.controlActive.Load() && cur.Visible && pointer != nil {
+		w.cursorCanvas.Image = pointer.rgba
+		w.cursorCanvas.Hidden = false
+	} else {
+		w.cursorCanvas.Hidden = true
+	}
+	w.Refresh()
 }
 
 func (w *RemoteVideoWidget) CreateRenderer() fyne.WidgetRenderer {
@@ -480,7 +528,7 @@ func (r *remoteVideoRenderer) Layout(size fyne.Size) {
 }
 
 func (r *remoteVideoRenderer) MinSize() fyne.Size {
-	return fyne.NewSize(640, 360)
+	return fyne.NewSize(120, 90)
 }
 
 func (r *remoteVideoRenderer) Refresh() {

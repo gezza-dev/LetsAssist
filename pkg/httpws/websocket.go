@@ -13,11 +13,21 @@ import (
 
 // WSOptions configures a WebSocket dial and session.
 type WSOptions struct {
-	Headers     map[string]string
-	RawHeaders  string
-	Timeout     time.Duration
-	MaxMessage  int
+	Headers    map[string]string
+	RawHeaders string
+	Timeout    time.Duration
+	MaxMessage int
 }
+
+// WSHandshakeError retains the HTTP response metadata for retry decisions.
+type WSHandshakeError struct {
+	StatusCode int
+	RetryAfter string
+	Err        error
+}
+
+func (e *WSHandshakeError) Error() string { return "WebSocket handshake failed: " + e.Err.Error() }
+func (e *WSHandshakeError) Unwrap() error { return e.Err }
 
 // WSConn wraps a coder/websocket connection with LetsAssist's UTF-8 validation,
 // bounded message sizes, single-message backpressure reader, and clean shutdown.
@@ -69,6 +79,9 @@ func (c *Client) DialWebSocket(parent context.Context, rawURL string, opts WSOpt
 	if err != nil {
 		cancel()
 		transport.CloseIdleConnections()
+		if resp != nil {
+			return nil, &WSHandshakeError{StatusCode: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After"), Err: err}
+		}
 		return nil, fmt.Errorf("WebSocket handshake failed: %w", err)
 	}
 	conn.SetReadLimit(int64(limit))

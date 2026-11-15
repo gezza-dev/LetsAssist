@@ -23,6 +23,7 @@ const (
 	KeepAlivePeriod      = 5 * time.Second
 	TailcatUDPMTU        = 1232
 	MaxFileFramePayload  = 60000
+	gracefulCloseTimeout = 2 * time.Second
 )
 
 // PathTelemetry reports live QUIC path RTT, packet loss, and video send queue depth.
@@ -64,10 +65,10 @@ type DialOptions struct {
 type ListenOptions struct {
 	// PacketConn optionally supplies an existing UDP/Tailcat PacketConn.
 	// When nil, Listen binds a UDP socket on ListenAddr (e.g. ":45820").
-	PacketConn net.PacketConn
-	ListenAddr string
+	PacketConn  net.PacketConn
+	ListenAddr  string
 	Certificate tls.Certificate
-	TunnelMTU  bool
+	TunnelMTU   bool
 }
 
 func buildQUICConfig(tunnelMTU bool) *quicgo.Config {
@@ -90,9 +91,9 @@ func buildQUICConfig(tunnelMTU bool) *quicgo.Config {
 
 // Listener accepts incoming LetsAssist QUIC connections.
 type Listener struct {
-	ql         *quicgo.Listener
-	qt         *quicgo.Transport
-	ownedConn  net.PacketConn
+	ql          *quicgo.Listener
+	qt          *quicgo.Transport
+	ownedConn   net.PacketConn
 	certBinding [32]byte
 }
 
@@ -150,18 +151,22 @@ func (l *Listener) ChannelBinding() [32]byte { return l.certBinding }
 // Accept waits for the next QUIC client connection AND its initial bidirectional
 // Control stream (matching MsQuicTransport.pas FWaitingForPeerStream behavior).
 func (l *Listener) Accept(ctx context.Context, cb SessionCallbacks) (*Session, error) {
-	conn, err := l.ql.Accept(ctx)
-	if err != nil {
-		return nil, err
-	}
-	acceptCtx, cancel := context.WithTimeout(ctx, HandshakeIdleTimeout)
-	defer cancel()
-	ctrlStream, err := conn.AcceptStream(acceptCtx)
-	if err != nil {
+	for {
+		conn, err := l.ql.Accept(ctx)
+		if err != nil {
+			return nil, err
+		}
+		acceptCtx, cancel := context.WithTimeout(ctx, HandshakeIdleTimeout)
+		ctrlStream, err := conn.AcceptStream(acceptCtx)
+		cancel()
+		if err == nil {
+			return newSession(conn, nil, nil, ctrlStream, l.certBinding, false, cb), nil
+		}
 		_ = conn.CloseWithError(1, "missing control stream")
-		return nil, fmt.Errorf("accept control stream: %w", err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 	}
-	return newSession(conn, nil, nil, ctrlStream, l.certBinding, false, cb), nil
 }
 
 func (l *Listener) Close() error {
@@ -261,17 +266,22 @@ type Session struct {
 	binding   [32]byte
 	sched     *priorityScheduler
 
-	cbReady   chan struct{}
-	cbOnce    sync.Once
+	cbReady     chan struct{}
+	cbOnce      sync.Once
+	controlDone chan struct{}
 
-	mu         sync.Mutex
-	cb         SessionCallbacks
-	ctrlStream *quicgo.Stream
-	videoSend  *quicgo.Stream
-	fileSend   *quicgo.SendStream
-	videoAllow bool
-	closed     bool
-	closeOnce  sync.Once
+	mu            sync.Mutex
+	cb            SessionCallbacks
+	ctrlStream    *quicgo.Stream
+	videoSend     *quicgo.Stream
+	fileSend      *quicgo.SendStream
+	videoAllow    bool
+	closed        bool
+	finalizing    bool
+	closedErr     error
+	closeObserved bool
+	closeNotified bool
+	closeOnce     sync.Once
 }
 
 func hasAnyCallback(cb SessionCallbacks) bool {
@@ -289,16 +299,17 @@ func newSession(
 	cb SessionCallbacks,
 ) *Session {
 	s := &Session{
-		conn:       conn,
-		qt:         qt,
-		ownedConn:  owned,
-		isClient:   isClient,
-		binding:    binding,
-		cbReady:    make(chan struct{}),
-		cb:         cb,
-		sched:      newPriorityScheduler(),
-		ctrlStream: ctrl,
-		videoAllow: isClient,
+		conn:        conn,
+		qt:          qt,
+		ownedConn:   owned,
+		isClient:    isClient,
+		binding:     binding,
+		cbReady:     make(chan struct{}),
+		controlDone: make(chan struct{}),
+		cb:          cb,
+		sched:       newPriorityScheduler(),
+		ctrlStream:  ctrl,
+		videoAllow:  isClient,
 	}
 	if hasAnyCallback(cb) {
 		s.cbOnce.Do(func() { close(s.cbReady) })
@@ -316,6 +327,7 @@ func (s *Session) BindCallbacks(cb SessionCallbacks) {
 	s.cb = cb
 	s.mu.Unlock()
 	s.cbOnce.Do(func() { close(s.cbReady) })
+	s.notifyClosed()
 }
 
 func (s *Session) callbacks() SessionCallbacks {
@@ -351,30 +363,44 @@ func (s *Session) SendControl(data []byte) error {
 		return nil
 	}
 	s.mu.Lock()
-	ctrl := s.ctrlStream
-	closed := s.closed
-	s.mu.Unlock()
-	if closed || ctrl == nil {
+	defer s.mu.Unlock()
+	if s.closed || s.finalizing || s.ctrlStream == nil {
 		return ErrTransportClosed
 	}
-	return s.sched.enqueueControl(ctrl, data, false)
+	return s.sched.enqueueControl(context.Background(), s.ctrlStream, data, false)
 }
 
-// SendFinal flushes a final LAS1 control frame (e.g. DISCONNECT) synchronously and closes the control send side.
+// SendFinal queues the final LAS1 frame, sends FIN, and gives the peer time
+// to read it and close the connection. The caller owns the final Close.
 func (s *Session) SendFinal(data []byte) error {
 	s.mu.Lock()
 	ctrl := s.ctrlStream
-	closed := s.closed
-	s.mu.Unlock()
-	if closed || ctrl == nil {
+	if s.closed || s.finalizing || ctrl == nil {
+		s.mu.Unlock()
 		return ErrTransportClosed
 	}
-	if len(data) > 0 {
-		if err := s.sched.enqueueControl(ctrl, data, true); err != nil {
-			return err
-		}
+	s.finalizing = true
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(s.conn.Context(), gracefulCloseTimeout)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	_ = ctrl.SetWriteDeadline(deadline)
+	if err := s.sched.enqueueControl(ctx, ctrl, data, true); err != nil {
+		return err
 	}
-	return ctrl.Close()
+	if err := ctrl.Close(); err != nil {
+		return err
+	}
+	select {
+	case <-s.conn.Context().Done():
+		return nil
+	case <-ctx.Done():
+		if s.conn.Context().Err() != nil {
+			return nil
+		}
+		return ctx.Err()
+	}
 }
 
 // TrySendDiagnostic queues low-priority diagnostic log frames when video/control queues are idle.
@@ -383,13 +409,11 @@ func (s *Session) TrySendDiagnostic(data []byte) bool {
 		return true
 	}
 	s.mu.Lock()
-	ctrl := s.ctrlStream
-	closed := s.closed
-	s.mu.Unlock()
-	if closed || ctrl == nil {
+	defer s.mu.Unlock()
+	if s.closed || s.finalizing || s.ctrlStream == nil {
 		return false
 	}
-	return s.sched.enqueueDiagnostic(ctrl, data) == nil
+	return s.sched.enqueueDiagnostic(s.ctrlStream, data) == nil
 }
 
 // OpenVideoSend opens the dedicated server-to-client bidirectional video stream.
@@ -500,8 +524,8 @@ func (s *Session) TrySendFile(ctx context.Context, frameData []byte) bool {
 	return s.sched.enqueueFile(fs, frameData) == nil
 }
 
-func (s *Session) PendingVideoBytes() uint64     { return s.sched.pendingVideoBytes() }
-func (s *Session) VideoStats() VideoSendStats    { return s.sched.snapshotVideo() }
+func (s *Session) PendingVideoBytes() uint64      { return s.sched.pendingVideoBytes() }
+func (s *Session) VideoStats() VideoSendStats     { return s.sched.snapshotVideo() }
 func (s *Session) ControlStats() ControlSendStats { return s.sched.snapshotControl() }
 
 // Telemetry returns a snapshot of QUIC RTT, packet loss, and pending video bytes.
@@ -527,8 +551,8 @@ func (s *Session) Close() error {
 		s.mu.Lock()
 		s.closed = true
 		s.mu.Unlock()
-		s.sched.close()
 		_ = s.conn.CloseWithError(0, "session closed")
+		s.sched.close()
 		if s.qt != nil {
 			_ = s.qt.Close()
 		}
@@ -543,12 +567,29 @@ func (s *Session) watchConnectionClose() {
 	<-s.conn.Context().Done()
 	err := context.Cause(s.conn.Context())
 	_ = s.Close()
-	if cb := s.callbacks(); cb.OnClosed != nil {
-		cb.OnClosed(err)
+	<-s.controlDone
+	s.mu.Lock()
+	s.closedErr = err
+	s.closeObserved = true
+	s.mu.Unlock()
+	s.notifyClosed()
+}
+
+func (s *Session) notifyClosed() {
+	s.mu.Lock()
+	cb := s.cb.OnClosed
+	if !s.closeObserved || s.closeNotified || cb == nil {
+		s.mu.Unlock()
+		return
 	}
+	s.closeNotified = true
+	err := s.closedErr
+	s.mu.Unlock()
+	cb(err)
 }
 
 func (s *Session) readControlLoop(st *quicgo.Stream) {
+	defer close(s.controlDone)
 	if !s.waitCallbacksReady() {
 		return
 	}
@@ -563,6 +604,9 @@ func (s *Session) readControlLoop(st *quicgo.Stream) {
 			}
 		}
 		if err != nil {
+			// The peer has finished (or reset) the session's control stream.
+			// Dispatch all data first so the final LAS1 reason is available.
+			_ = s.conn.CloseWithError(0, "control stream closed")
 			return
 		}
 	}

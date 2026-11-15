@@ -1,7 +1,6 @@
 package settings
 
 import (
-	"fmt"
 	"image/color"
 	"runtime"
 	"strconv"
@@ -178,7 +177,7 @@ func fixedSpacer(w, h float32) fyne.CanvasObject {
 	return container.NewGridWrap(fyne.NewSize(w, h), layout.NewSpacer())
 }
 
-func wrapPageScroll(introText string, cards ...fyne.CanvasObject) fyne.CanvasObject {
+func wrapPageScroll(introText string, cards ...fyne.CanvasObject) *container.Scroll {
 	var rows []fyne.CanvasObject
 	rows = append(rows, fixedSpacer(1, 10))
 	if introText != "" {
@@ -214,10 +213,11 @@ func formatMonitorOption(idx int, m media.MonitorInfo) string {
 	if m.Name != "" {
 		return m.Name + suffix
 	}
-	return fmt.Sprintf("Monitor %d%s", idx+1, suffix)
+	return i18n.Tf("Monitor %d%s", idx+1, suffix)
 }
 
 func (p *Panel) buildGeneralPage() fyne.CanvasObject {
+	var pageScroll inputPageScroll
 	// 1. Screen sharing card
 	var mons []media.MonitorInfo
 	if p.cb.GetMonitors != nil {
@@ -322,7 +322,7 @@ func (p *Panel) buildGeneralPage() fyne.CanvasObject {
 	for i, opt := range i18n.SupportedLanguages {
 		lbl := opt.Label
 		if opt.Code == "system" {
-			lbl = i18n.T("System default")
+			lbl = themeLabels[0]
 		}
 		langLabels[i] = lbl
 		codeByLabel[lbl] = opt.Code
@@ -386,7 +386,7 @@ func (p *Panel) buildGeneralPage() fyne.CanvasObject {
 		connDesc,
 		fixedSpacer(1, 4),
 		fieldCaption(i18n.T("Listening port (UDP)")),
-		container.NewHBox(container.NewGridWrap(fyne.NewSize(140, 32), portEntry)),
+		container.NewHBox(container.NewGridWrap(fyne.NewSize(140, 32), pageScroll.wrap(portEntry))),
 		fixedSpacer(1, 2),
 		container.NewHBox(savePortBtn),
 		portStatus,
@@ -414,7 +414,7 @@ func (p *Panel) buildGeneralPage() fyne.CanvasObject {
 		)))
 	}
 
-	return wrapPageScroll(i18n.T("Choose what to share and how this computer handles connections."), cards...)
+	return pageScroll.wrapPage(i18n.T("Choose what to share and how this computer handles connections."), cards...)
 }
 
 func (p *Panel) buildNetworkPage() fyne.CanvasObject {
@@ -431,7 +431,7 @@ func (p *Panel) buildNetworkPage() fyne.CanvasObject {
 	}
 	introLbl := bodyText(introText)
 
-	routeText := "Tailcat P2P / Peer-Relay / DERP (HTTPS 443)"
+	routeText := i18n.T("Tailcat Direct P2P / Peer-Relay / DERP (UDP 45820 + HTTPS 443)")
 	if p.cb.GetOverlayStatus != nil {
 		if s := p.cb.GetOverlayStatus(); s != "" {
 			routeText = s
@@ -455,6 +455,7 @@ func (p *Panel) buildNetworkPage() fyne.CanvasObject {
 }
 
 func (p *Panel) buildProxyPage() fyne.CanvasObject {
+	var pageScroll inputPageScroll
 	// Connection mode radios matching screenshot #3: Direct connection / Use system proxy / Manual proxy
 	modeLabels := []string{
 		i18n.T("Direct connection"),
@@ -480,7 +481,7 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 	typeSel := widgets.NewPopupSelect([]string{"Http", "Https", "Socks5"}, manualType, 96, nil)
 
 	hostEntry := widget.NewEntry()
-	hostEntry.SetPlaceHolder("proxy.example.com or 192.168.178.3")
+	hostEntry.SetPlaceHolder(i18n.T("proxy.example.com or 192.168.1.10"))
 
 	portEntry := widget.NewEntry()
 	portEntry.SetPlaceHolder(defaultPortPlaceholder(manualType))
@@ -623,16 +624,16 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 		container.NewHBox(typeSel),
 		fixedSpacer(1, 2),
 		fieldCaption(i18n.T("Server address")),
-		container.NewStack(fixedSpacer(1, 32), hostEntry),
+		container.NewStack(fixedSpacer(1, 32), pageScroll.wrap(hostEntry)),
 		fixedSpacer(1, 2),
 		fieldCaption(i18n.T("Port")),
-		container.NewHBox(container.NewGridWrap(fyne.NewSize(130, 32), portEntry)),
+		container.NewHBox(container.NewGridWrap(fyne.NewSize(130, 32), pageScroll.wrap(portEntry))),
 		fixedSpacer(1, 2),
 		fieldCaption(i18n.T("Username")),
-		container.NewStack(fixedSpacer(1, 32), userEntry),
+		container.NewStack(fixedSpacer(1, 32), pageScroll.wrap(userEntry)),
 		fixedSpacer(1, 2),
 		fieldCaption(i18n.T("Password")),
-		container.NewStack(fixedSpacer(1, 32), passEntry),
+		container.NewStack(fixedSpacer(1, 32), pageScroll.wrap(passEntry)),
 		fixedSpacer(1, 4),
 		verifyChk,
 	))
@@ -642,7 +643,7 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 	))
 	helpWrap := container.NewBorder(nil, nil, fixedSpacer(4, 1), fixedSpacer(4, 1), helpLbl)
 
-	scrollArea := wrapPageScroll("", modeCard, serverCard, helpWrap)
+	scrollArea := pageScroll.wrapPage("", modeCard, serverCard, helpWrap)
 
 	// Sticky bottom ProxyFooter with top 1dp rule, status text on left, blue Save button on right
 	proxyStatus := bodyText("")
@@ -714,6 +715,7 @@ func defaultPortPlaceholder(typeLabel string) string {
 }
 
 func (p *Panel) buildNostrPage() fyne.CanvasObject {
+	var pageScroll inputPageScroll
 	projEntry := widget.NewMultiLineEntry()
 	projEntry.SetText(strings.Join(config.DefaultNostrRelays, "\n"))
 	projEntry.Wrapping = fyne.TextWrapOff
@@ -722,7 +724,7 @@ func (p *Panel) buildNostrPage() fyne.CanvasObject {
 	projCard := widgets.NewSectionCard(container.NewVBox(
 		sectionTitle(i18n.T("Project relays")),
 		fixedSpacer(1, 2),
-		container.NewStack(fixedSpacer(1, 118), projEntry),
+		container.NewStack(fixedSpacer(1, 118), pageScroll.wrap(projEntry)),
 	))
 
 	customEntry := widget.NewMultiLineEntry()
@@ -747,7 +749,7 @@ func (p *Panel) buildNostrPage() fyne.CanvasObject {
 				continue
 			}
 			if !strings.HasPrefix(strings.ToLower(u), "wss://") && !strings.HasPrefix(strings.ToLower(u), "ws://") {
-				relayStatus.SetText(fmt.Sprintf("Invalid relay URL: %s", u))
+				relayStatus.SetText(i18n.Tf("Invalid relay URL: %s", u))
 				return
 			}
 			list = append(list, u)
@@ -766,20 +768,20 @@ func (p *Panel) buildNostrPage() fyne.CanvasObject {
 			relayStatus.SetText(i18n.Tf("Unable to save settings: %s", err.Error()))
 			return
 		}
-		relayStatus.SetText(i18n.T("Settings saved."))
+		relayStatus.SetText(i18n.T("Relay settings saved."))
 	})
 
 	customCard := widgets.NewSectionCard(container.NewVBox(
 		sectionTitle(i18n.T("Custom relays")),
 		fixedSpacer(1, 2),
-		container.NewStack(fixedSpacer(1, 118), customEntry),
+		container.NewStack(fixedSpacer(1, 118), pageScroll.wrap(customEntry)),
 		fixedSpacer(1, 2),
 		hintLbl,
 		fixedSpacer(1, 4),
 		container.NewBorder(nil, nil, nil, saveRelaysBtn, relayStatus),
 	))
 
-	return wrapPageScroll("", projCard, customCard)
+	return pageScroll.wrapPage("", projCard, customCard)
 }
 
 func (p *Panel) buildDiagnosticsPage() fyne.CanvasObject {

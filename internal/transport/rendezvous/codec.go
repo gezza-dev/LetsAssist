@@ -15,13 +15,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/LetsAssistProject/letsassist/internal/config"
 	"github.com/LetsAssistProject/letsassist/internal/crypto"
 )
 
 const (
-	PublicTopicDomain     = "LetsAssist/public-rendezvous/lookup/v1\x00"
+	PublicTopicDomain     = "LetsAssist/public-rendezvous/lookup/v1"
 	PublicPacketDomain    = "LetsAssist/public-rendezvous/packet/v1"
 	PublicAdmissionDomain = "LetsAssist/public-rendezvous/admission/v1"
 	PublicPayloadInfo     = "public-rendezvous/payload/v1"
@@ -57,16 +58,15 @@ func PublicIdentity(pubKey ed25519.PublicKey) (string, error) {
 	return crypto.DeriveDeviceIDDigits(arr), nil
 }
 
-// PublicTopic derives the 64-character lowercase hex public lookup topic for a 12-digit ID.
+// PublicTopic matches the deployed Pascal v1 topic. Its fpjson constructor
+// truncates the hash input at the NUL before the ID, so v1 shares one topic.
+// The assistant still checks the signed receiver identity against the target ID.
 func PublicTopic(id string) (string, error) {
-	digits := DigitsOnly(id)
-	if len(digits) != 12 {
+	if len(DigitsOnly(id)) != 12 {
 		return "", errors.New("invalid 12-digit rendezvous ID")
 	}
-	h := sha256.New()
-	h.Write([]byte(PublicTopicDomain))
-	h.Write([]byte(digits))
-	return hex.EncodeToString(h.Sum(nil)), nil
+	sum := sha256.Sum256([]byte(PublicTopicDomain))
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // FreshNonceB64 generates 16 cryptographically random bytes encoded as standard Base64.
@@ -81,16 +81,10 @@ func FreshNonceB64() (string, error) {
 // PublicBinding builds the canonical JSON array string binding OPAQUE admission to the
 // exact rendezvous backend, topic, attempt nonce, and Ed25519 peer identities.
 func PublicBinding(backend, topic, attemptB64, receiverPubB64, assistantPubB64 string) string {
-	arr := []string{
-		PublicAdmissionDomain,
-		backend,
-		topic,
-		attemptB64,
-		receiverPubB64,
-		assistantPubB64,
-	}
-	raw, _ := json.Marshal(arr)
-	return string(raw)
+	var out strings.Builder
+	writePascalJSONArrayStrings(&out, PublicAdmissionDomain, backend, topic, attemptB64, receiverPubB64, assistantPubB64)
+	out.WriteByte(']')
+	return out.String()
 }
 
 // PublicPacket represents a signed public rendezvous envelope (v1).
@@ -121,8 +115,53 @@ type wirePublicPacket struct {
 	Sig     string `json:"sig"`
 }
 
+// The signed packet and OPAQUE binding use the bytes of fpjson TJSONArray.AsJSON.
+// fpjson uses comma-space separators, uppercase control escapes, and literal
+// UTF-8 (including U+2028 and U+2029).
+func writePascalJSONArrayStrings(out *strings.Builder, values ...string) {
+	out.WriteByte('[')
+	for i, value := range values {
+		if i > 0 {
+			out.WriteString(", ")
+		}
+		writePascalJSONString(out, value)
+	}
+}
+
+func writePascalJSONString(out *strings.Builder, value string) {
+	const hexDigits = "0123456789ABCDEF"
+	out.WriteByte('"')
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch c {
+		case '"', '\\':
+			out.WriteByte('\\')
+			out.WriteByte(c)
+		case '\b':
+			out.WriteString(`\b`)
+		case '\t':
+			out.WriteString(`\t`)
+		case '\n':
+			out.WriteString(`\n`)
+		case '\f':
+			out.WriteString(`\f`)
+		case '\r':
+			out.WriteString(`\r`)
+		default:
+			if c < ' ' {
+				out.WriteString(`\u00`)
+				out.WriteByte(hexDigits[c>>4])
+				out.WriteByte(hexDigits[c&0xf])
+			} else {
+				out.WriteByte(c)
+			}
+		}
+	}
+	out.WriteByte('"')
+}
+
 func publicCanonicalBytes(p PublicPacket) ([]byte, error) {
-	arr := []any{
+	fields := []string{
 		PublicPacketDomain,
 		p.Topic,
 		p.Attempt,
@@ -130,18 +169,24 @@ func publicCanonicalBytes(p PublicPacket) ([]byte, error) {
 		p.Recipient,
 		p.MessageID,
 		p.Kind,
-		p.Expires,
-		p.Sequence,
-		p.Payload,
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(arr); err != nil {
-		return nil, err
+	for _, field := range append(fields, p.Payload) {
+		// The Pascal array constructor truncates strings at NUL. Reject these
+		// values so distinct packet fields cannot share the same signature.
+		if !utf8.ValidString(field) || strings.IndexByte(field, 0) >= 0 {
+			return nil, errors.New("invalid public rendezvous packet text")
+		}
 	}
-	out := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
-	return out, nil
+	var out strings.Builder
+	writePascalJSONArrayStrings(&out, fields...)
+	out.WriteString(", ")
+	out.WriteString(strconv.FormatInt(p.Expires, 10))
+	out.WriteString(", ")
+	out.WriteString(strconv.FormatInt(p.Sequence, 10))
+	out.WriteString(", ")
+	writePascalJSONString(&out, p.Payload)
+	out.WriteByte(']')
+	return []byte(out.String()), nil
 }
 
 // EncodePublicPacket signs and serializes a PublicPacket using the sender's Ed25519 private key.
@@ -207,7 +252,7 @@ func validPacketKind(kind string) bool {
 // DecodePublicPacket strictly validates and verifies a signed PublicPacket JSON string
 // matching LetsAssistPublicRendezvousCodec.pas byte-for-byte.
 func DecodePublicPacket(raw, expectedTopic string, nowUnix int64) (PublicPacket, bool) {
-	if raw == "" || len(raw) > MaxPublicPacketBytes {
+	if raw == "" || len(raw) > MaxPublicPacketBytes || !utf8.ValidString(raw) {
 		return PublicPacket{}, false
 	}
 	var rawMap map[string]json.RawMessage
