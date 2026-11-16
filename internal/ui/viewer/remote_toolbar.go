@@ -26,6 +26,7 @@ const (
 	toolbarCellHeight = 42
 	toolbarTabWidth   = 52
 	toolbarTabHeight  = 18
+	toolbarIconSize   = 24
 )
 
 type remoteToolbarLayout struct {
@@ -90,7 +91,7 @@ func (t remoteToolbarTheme) Size(name fyne.ThemeSizeName) float32 {
 	case theme.SizeNameText:
 		return 13
 	case theme.SizeNameInlineIcon:
-		return 24
+		return toolbarIconSize
 	case theme.SizeNameButtonRadius, theme.SizeNameInnerPadding:
 		return 0
 	}
@@ -353,26 +354,30 @@ func (r *RemoteSessionWindow) toggleFullscreen() {
 func (r *RemoteSessionWindow) showToolbarMenu(anchor *remoteToolbarButton, menu *fyne.Menu) {
 	driver := fyne.CurrentApp().Driver()
 	pos := driver.AbsolutePositionForObject(anchor).AddXY(0, anchor.Size().Height)
-	popup := widget.NewPopUpMenu(toolbarMenuWithCheckIcons(menu), r.win.Canvas())
+	popup := widget.NewPopUpMenu(toolbarMenuWithCheckIcons(menu, false), r.win.Canvas())
 	popup.OnDismiss = func() {
 		popup.Hide()
 		r.win.Canvas().Focus(r.video)
 	}
 	// Menus are canvas overlays, outside the toolbar's theme scope.
-	styleToolbarPopup(popup)
+	styleToolbarPopup(popup, menu)
 	popup.Resize(popup.MinSize())
 	popup.ShowAtPosition(pos)
 }
 
+func toolbarMenuHasChecks(menu *fyne.Menu) bool {
+	return slices.ContainsFunc(menu.Items, func(item *fyne.MenuItem) bool { return item.Checked })
+}
+
 // Supply the check as a row icon at construction. Fyne's menu refresh swaps
 // the themed check resource without reloading the already rendered image.
-func toolbarMenuWithCheckIcons(menu *fyne.Menu) *fyne.Menu {
-	checked := slices.ContainsFunc(menu.Items, func(item *fyne.MenuItem) bool { return item.Checked })
+func toolbarMenuWithCheckIcons(menu *fyne.Menu, submenu bool) *fyne.Menu {
+	checked := toolbarMenuHasChecks(menu)
 	items := make([]*fyne.MenuItem, len(menu.Items))
 	for i, item := range menu.Items {
 		row := *item
 		if row.ChildMenu != nil {
-			row.ChildMenu = toolbarMenuWithCheckIcons(row.ChildMenu)
+			row.ChildMenu = toolbarMenuWithCheckIcons(row.ChildMenu, true)
 		}
 		if checked && !row.IsSeparator {
 			row.Icon = toolbarMenuUnchecked
@@ -383,23 +388,36 @@ func toolbarMenuWithCheckIcons(menu *fyne.Menu) *fyne.Menu {
 		}
 		items[i] = &row
 	}
+	if submenu && checked {
+		// Reserve a slot for the width spacer before Fyne creates the menu renderer.
+		items = append(items, fyne.NewMenuItemSeparator())
+	}
 	return fyne.NewMenu(menu.Label, items...)
 }
 
-func styleToolbarPopup(popup *widget.PopUpMenu) {
+func styleToolbarPopup(popup *widget.PopUpMenu, source *fyne.Menu) {
 	toolbarTheme := remoteToolbarTheme{fyne.CurrentApp().Settings().Theme()}
 	container.NewThemeOverride(popup, remoteToolbarMenuTheme{toolbarTheme})
-	refreshToolbarSubmenus(popup.Menu)
+	refreshToolbarSubmenus(popup.Menu, source)
 }
 
-func refreshToolbarSubmenus(menu *widget.Menu) {
-	for _, item := range menu.Items {
-		if branch, ok := item.(interface{ Child() *widget.Menu }); ok {
-			if child := branch.Child(); child != nil {
-				child.Refresh()
-				refreshToolbarSubmenus(child)
-			}
+func refreshToolbarSubmenus(menu *widget.Menu, source *fyne.Menu) {
+	for i, item := range source.Items {
+		branch, ok := menu.Items[i].(interface{ Child() *widget.Menu })
+		if !ok || item.ChildMenu == nil {
+			continue
 		}
+		child := branch.Child()
+		child.Refresh()
+		if toolbarMenuHasChecks(item.ChildMenu) {
+			// Fyne sizes the submenu to its widest row. Add the icon width
+			// and its gap to match the text inset on the left.
+			spacer := canvas.NewRectangle(color.Transparent)
+			spacer.SetMinSize(fyne.NewSize(child.MinSize().Width+toolbarIconSize+toolbarMenuPadding, 0))
+			child.Items[len(item.ChildMenu.Items)] = spacer
+			child.Refresh()
+		}
+		refreshToolbarSubmenus(child, item.ChildMenu)
 	}
 }
 

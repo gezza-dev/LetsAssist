@@ -123,9 +123,13 @@ func TestToolbarMenuAppearance(t *testing.T) {
 	branch := fyne.NewMenuItem("Video quality", nil)
 	choice := fyne.NewMenuItem("Quality", func() {})
 	choice.Checked = true
-	branch.ChildMenu = fyne.NewMenu("", choice)
-	popup := widget.NewPopUpMenu(toolbarMenuWithCheckIcons(fyne.NewMenu("", branch)), win.Canvas())
-	styleToolbarPopup(popup)
+	selected := false
+	longChoice := fyne.NewMenuItem("Balanced bandwidth", func() { selected = true })
+	branch.ChildMenu = fyne.NewMenu("", choice, longChoice)
+	source := fyne.NewMenu("", branch)
+	popup := widget.NewPopUpMenu(toolbarMenuWithCheckIcons(source, false), win.Canvas())
+	styleToolbarPopup(popup, source)
+	popup.Resize(popup.MinSize())
 	popup.Show()
 	defer popup.Hide()
 	popup.ActivateNext()
@@ -155,9 +159,6 @@ func TestToolbarMenuAppearance(t *testing.T) {
 			if icon.Resource != toolbarMenuCheck || icon.Position().X != toolbarMenuPadding {
 				t.Errorf("submenu check: resource=%s, x=%v", icon.Resource.Name(), icon.Position().X)
 			}
-			if right := row.Size().Width - label.Position().X - label.Size().Width; right != toolbarMenuPadding {
-				t.Errorf("submenu right padding = %v", right)
-			}
 		} else {
 			if icon.Resource != toolbarMenuArrow || label.Position().X != toolbarMenuPadding {
 				t.Errorf("menu arrow: resource=%s, label x=%v", icon.Resource.Name(), label.Position().X)
@@ -167,5 +168,21 @@ func TestToolbarMenuAppearance(t *testing.T) {
 		if fill != color.White {
 			t.Errorf("menu surface = %v, want opaque white", fill)
 		}
+	}
+	longRow := child.Items[1].(fyne.Widget)
+	for _, part := range test.WidgetRenderer(longRow).Objects() {
+		if label, ok := part.(*canvas.Text); ok {
+			left := label.Position().X
+			right := longRow.Size().Width - left - label.MinSize().Width
+			if left != 2*toolbarMenuPadding+toolbarIconSize || right != left {
+				t.Errorf("submenu label margins = %v left, %v right", left, right)
+			}
+		}
+	}
+	popup.ActivateNext()
+	popup.ActivateNext()
+	popup.TriggerLast()
+	if !selected {
+		t.Error("keyboard navigation skipped the last submenu choice")
 	}
 }
