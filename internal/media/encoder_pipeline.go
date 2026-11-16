@@ -100,6 +100,15 @@ func (f *FallbackEncoder) Encode(frame *RawFrame, forceKeyFrame bool) (*EncodedP
 	return f.current.Encode(frame, true)
 }
 
+func (f *FallbackEncoder) TakeEncodedPackets() []*EncodedPacket {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if encoder, ok := f.current.(interface{ TakeEncodedPackets() []*EncodedPacket }); ok {
+		return encoder.TakeEncodedPackets()
+	}
+	return nil
+}
+
 func (f *FallbackEncoder) Profile() protocol.VideoCodecProfile {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -166,7 +175,7 @@ func NewLatestFrameEncoder(enc VideoEncoder, onEncoded func(pkt *EncodedPacket, 
 	return l
 }
 
-// Submit places frame in the 1-slot mailbox, releasing and replacing any unencoded frame.
+// Submit takes ownership of frame, releasing and replacing any unencoded frame.
 func (l *LatestFrameEncoder) Submit(frame *RawFrame) {
 	l.submit(frame, false)
 }
@@ -314,6 +323,8 @@ func (l *LatestFrameEncoder) worker() {
 	defer close(l.doneCh)
 	var retained *RawFrame
 	defer func() { retained.Release() }()
+	var lastInputTimestamp uint64
+	var haveInputTimestamp bool
 	var lastTimestamp uint64
 	var haveTimestamp bool
 	for {
@@ -376,6 +387,12 @@ func (l *LatestFrameEncoder) worker() {
 			_ = l.encoder.UpdateBitrate(bps)
 		}
 		if frame != nil {
+			// A keyframe refresh can reuse a retained surface. Native encoders
+			// require increasing input timestamps even before they emit a packet.
+			if haveInputTimestamp && frame.TimestampMs <= lastInputTimestamp {
+				frame.TimestampMs = lastInputTimestamp + 1
+			}
+			lastInputTimestamp, haveInputTimestamp = frame.TimestampMs, true
 			l.encodeStartNs.Store(time.Now().UnixNano())
 			t0 := time.Now()
 			pkt, err := l.encoder.Encode(frame, forceIDR)
@@ -385,7 +402,16 @@ func (l *LatestFrameEncoder) worker() {
 				retained.Release()
 				retained = frame
 			}
+			var packets []*EncodedPacket
 			if pkt != nil {
+				packets = append(packets, pkt)
+			}
+			if err == nil {
+				if encoder, ok := l.encoder.(interface{ TakeEncodedPackets() []*EncodedPacket }); ok {
+					packets = append(packets, encoder.TakeEncodedPackets()...)
+				}
+			}
+			for _, pkt := range packets {
 				if haveTimestamp && pkt.TimestampMs <= lastTimestamp {
 					pkt.TimestampMs = lastTimestamp + 1
 				}
@@ -393,9 +419,12 @@ func (l *LatestFrameEncoder) worker() {
 				if pkt.EncodeDuration == 0 {
 					pkt.EncodeDuration = encDur
 				}
+				if l.onEncoded != nil {
+					l.onEncoded(pkt, nil)
+				}
 			}
-			if l.onEncoded != nil {
-				l.onEncoded(pkt, err)
+			if l.onEncoded != nil && (len(packets) == 0 || err != nil) {
+				l.onEncoded(nil, err)
 			}
 		}
 	}
@@ -427,6 +456,11 @@ func evenDim(v int) uint32 {
 
 // PackFrame emits an optional LAV1 Configuration header (if stream config changed) followed by the LAV1 Frame wire bytes.
 func (w *VideoStreamWriter) PackFrame(pkt *EncodedPacket, fps uint32, bitrateBps uint32) ([][]byte, error) {
+	return w.packFrame(pkt, fps, bitrateBps, nil)
+}
+
+// packFrame commits framing state only after the entire submission is admitted.
+func (w *VideoStreamWriter) packFrame(pkt *EncodedPacket, fps, bitrateBps uint32, submit func([][]byte) error) ([][]byte, error) {
 	if pkt == nil || len(pkt.Payload) == 0 {
 		return nil, nil
 	}
@@ -449,19 +483,18 @@ func (w *VideoStreamWriter) PackFrame(pkt *EncodedPacket, fps uint32, bitrateBps
 	defer w.mu.Unlock()
 
 	var out [][]byte
+	seq := w.seq
 	needConfig := !w.configured ||
 		w.lastCfg.Codec != cfg.Codec ||
 		w.lastCfg.Width != cfg.Width ||
 		w.lastCfg.Height != cfg.Height ||
 		w.lastCfg.FPSNum != cfg.FPSNum
 	if needConfig {
-		cfgBytes, err := protocol.EncodeVideoConfiguration(cfg, w.seq)
+		cfgBytes, err := protocol.EncodeVideoConfiguration(cfg, seq)
 		if err != nil {
 			return nil, err
 		}
-		w.seq++
-		w.configured = true
-		w.lastCfg = cfg
+		seq++
 		out = append(out, cfgBytes)
 	}
 
@@ -469,7 +502,7 @@ func (w *VideoStreamWriter) PackFrame(pkt *EncodedPacket, fps uint32, bitrateBps
 		MessageType: protocol.VideoMsgFrame,
 		Codec:       pkt.Codec,
 		KeyFrame:    pkt.KeyFrame,
-		Sequence:    w.seq,
+		Sequence:    seq,
 		TimestampMs: pkt.TimestampMs,
 		DurationMs:  pkt.DurationMs,
 		Payload:     pkt.Payload,
@@ -477,8 +510,17 @@ func (w *VideoStreamWriter) PackFrame(pkt *EncodedPacket, fps uint32, bitrateBps
 	if err != nil {
 		return nil, err
 	}
-	w.seq++
 	out = append(out, frameBytes)
+	if submit != nil {
+		if err := submit(out); err != nil {
+			return nil, err
+		}
+	}
+	w.seq = seq + 1
+	if needConfig {
+		w.configured = true
+		w.lastCfg = cfg
+	}
 	return out, nil
 }
 
@@ -519,11 +561,13 @@ type SenderPipelineHooks struct {
 }
 
 type SenderPipeline struct {
-	capturer ScreenCapturer
-	output   OutputControlledCapture
-	latest   *LatestFrameEncoder
-	writer   VideoStreamWriter
-	hooks    SenderPipelineHooks
+	capturer         ScreenCapturer
+	output           OutputControlledCapture
+	latest           *LatestFrameEncoder
+	writer           VideoStreamWriter
+	hooks            SenderPipelineHooks
+	awaitingKeyFrame bool             // owned by the encoder worker
+	admission        captureAdmission // owned by the capture worker
 
 	captureMu     sync.Mutex
 	captureClosed bool
@@ -758,6 +802,9 @@ func (p *SenderPipeline) onEncodedPacket(pkt *EncodedPacket, err error) {
 	if pkt == nil {
 		return
 	}
+	if p.awaitingKeyFrame && !pkt.KeyFrame {
+		return
+	}
 	p.mu.Lock()
 	p.bc.Pressure().RecordEncodeDuration(pkt.EncodeDuration)
 	fps := p.bc.TargetFPS()
@@ -765,24 +812,30 @@ func (p *SenderPipeline) onEncodedPacket(pkt *EncodedPacket, err error) {
 	p.lastFrameMs = pkt.TimestampMs
 	p.mu.Unlock()
 
-	chunks, err := p.writer.PackFrame(pkt, fps, bps)
+	var sendErr error
+	_, err = p.writer.packFrame(pkt, fps, bps, func(chunks [][]byte) error {
+		if p.hooks.SendVideo == nil {
+			return nil
+		}
+		wire := chunks[0]
+		if len(chunks) == 2 {
+			wire = append(wire, chunks[1]...)
+		}
+		sendErr = p.hooks.SendVideo(wire)
+		return sendErr
+	})
 	if err != nil {
-		p.reportError(err)
-		return
-	}
-	if p.hooks.SendVideo == nil {
-		return
-	}
-	for _, chunk := range chunks {
-		if err := p.hooks.SendVideo(chunk); err != nil {
-			p.mu.Lock()
-			p.sendBlocked, p.needKeyFrame = true, true
-			p.mu.Unlock()
-			// The receiver will need a configuration and keyframe after a drop.
-			p.writer.invalidateConfiguration()
+		if sendErr == nil {
+			p.reportError(err)
 			return
 		}
+		p.mu.Lock()
+		p.sendBlocked, p.needKeyFrame = true, true
+		p.mu.Unlock()
+		p.awaitingKeyFrame = true
+		return
 	}
+	p.awaitingKeyFrame = false
 }
 
 func (p *SenderPipeline) captureLoop(ctx context.Context) {
@@ -879,8 +932,20 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 
 	now := time.Now()
 	changed = changed && frame != nil
+	var pending, completed uint64
+	if p.hooks.TransportSample != nil {
+		sample := p.hooks.TransportSample()
+		pending, completed = sample.PendingBytes, sample.CompletedBytes
+	} else if p.hooks.PendingVideoBytes != nil {
+		pending = p.hooks.PendingVideoBytes()
+	}
 	p.mu.Lock()
 	wasIdle := p.wasIdle
+	budget := videoQueueBudget(p.bc.BitrateBps(), p.hooks.ConstrainedRelay)
+	if p.hooks.TransportSample != nil {
+		budget = p.admission.budget(now, pending, completed, budget)
+	}
+	admit := pending <= budget
 	var cfg *EncoderConfig
 	if changed {
 		if !p.configured || frame.Width != p.width || frame.Height != p.height {
@@ -903,8 +968,7 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 		p.refineRemaining = 0
 	}
 	refresh := p.configured && (p.needKeyFrame || p.refineRemaining > 0) &&
-		now.Sub(p.lastRefresh) >= 100*time.Millisecond &&
-		(p.hooks.PendingVideoBytes == nil || p.hooks.PendingVideoBytes() < 128*1024)
+		now.Sub(p.lastRefresh) >= 100*time.Millisecond && admit && pending < 128*1024
 	if refresh {
 		p.needKeyFrame, p.lastRefresh = false, now
 		if p.refineRemaining > 0 {
@@ -919,7 +983,7 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 	if wasIdle != activity.Idle && p.hooks.SendActivity != nil {
 		_ = p.hooks.SendActivity(activity)
 	}
-	if changed {
+	if changed && admit {
 		p.latest.submit(frame, refresh)
 	} else {
 		frame.Release()
@@ -927,5 +991,5 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 			p.latest.RequestKeyFrame()
 		}
 	}
-	return changed, pacing, nil
+	return changed && admit, pacing, nil
 }

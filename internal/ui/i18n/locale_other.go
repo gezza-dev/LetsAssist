@@ -1,7 +1,7 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package i18n
 
-func detectOSPreferredLanguage() string {
-	return ""
+func detectOSPreferredLanguages() []string {
+	return nil
 }

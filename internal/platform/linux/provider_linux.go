@@ -383,6 +383,7 @@ type linuxEncoder struct {
 	handle   unsafe.Pointer
 	hw       bool
 	nv12Pack []byte
+	packets  []*media.EncodedPacket
 }
 
 func (e *linuxEncoder) Profile() protocol.VideoCodecProfile { return e.profile }
@@ -398,6 +399,7 @@ func (e *linuxEncoder) Configure(cfg media.EncoderConfig) error {
 	if e.handle != nil {
 		C.la_lnx_enc_close(e.handle)
 		e.handle = nil
+		e.packets = nil
 	}
 	w, h := cfg.Width&^1, cfg.Height&^1
 	codec := C.uint32_t(0)
@@ -434,6 +436,7 @@ func (e *linuxEncoder) UpdateBitrate(bitrateBps uint32) error {
 		cfg.BitrateBps = bitrateBps
 		C.la_lnx_enc_close(e.handle)
 		e.handle = nil
+		e.packets = nil
 		var errBuf [512]C.char
 		codec := C.uint32_t(cfg.Codec)
 		forceSW := C.int(0)
@@ -469,17 +472,19 @@ func (e *linuxEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media
 		fk = 1
 	}
 
-	var sendRC C.int
+	var send func() int32
 	switch frame.Format {
 	case media.FormatBGRA:
-		sendRC = C.la_lnx_enc_send_bgra(
-			e.handle,
-			(*C.uint8_t)(unsafe.Pointer(&frame.BGRA[0])),
-			C.uint64_t(len(frame.BGRA)),
-			C.uint32_t(frame.BGRAStride),
-			C.int64_t(frame.TimestampMs),
-			fk,
-		)
+		send = func() int32 {
+			return int32(C.la_lnx_enc_send_bgra(
+				e.handle,
+				(*C.uint8_t)(unsafe.Pointer(&frame.BGRA[0])),
+				C.uint64_t(len(frame.BGRA)),
+				C.uint32_t(frame.BGRAStride),
+				C.int64_t(frame.TimestampMs),
+				fk,
+			))
+		}
 	case media.FormatNV12:
 		w, h := e.cfg.Width, e.cfg.Height
 		uvH := (h + 1) / 2
@@ -494,48 +499,69 @@ func (e *linuxEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media
 		for r := 0; r < uvH; r++ {
 			copy(buf[(h+r)*w:(h+r+1)*w], frame.UVPlane[r*frame.UVStride:r*frame.UVStride+w])
 		}
-		sendRC = C.la_lnx_enc_send_nv12(
-			e.handle,
-			(*C.uint8_t)(unsafe.Pointer(&buf[0])),
-			C.uint64_t(len(buf)),
-			C.uint32_t(w),
-			C.int64_t(frame.TimestampMs),
-			fk,
-		)
+		send = func() int32 {
+			return int32(C.la_lnx_enc_send_nv12(
+				e.handle,
+				(*C.uint8_t)(unsafe.Pointer(&buf[0])),
+				C.uint64_t(len(buf)),
+				C.uint32_t(w),
+				C.int64_t(frame.TimestampMs),
+				fk,
+			))
+		}
 	default:
 		return nil, fmt.Errorf("linux: unsupported raw format %v", frame.Format)
 	}
-	if sendRC < 0 {
-		return nil, errors.New("linux: encoder send failed")
+	if err := media.SubmitFFmpegFrame(send, func() error { return e.drainPackets(start) }); err != nil {
+		return nil, fmt.Errorf("linux: %w", err)
 	}
-
-	var dataPtr *C.uint8_t
-	var nBytes, isKey C.uint32_t
-	var pts C.int64_t
-	recvRC := int(C.la_lnx_enc_receive(e.handle, &dataPtr, &nBytes, &pts, &isKey))
-	if recvRC < 0 {
-		return nil, errors.New("linux: encoder receive failed")
-	}
-	if recvRC > 0 || nBytes == 0 || dataPtr == nil {
+	if len(e.packets) == 0 {
 		return nil, nil
 	}
+	packet := e.packets[0]
+	e.packets[0] = nil
+	e.packets = e.packets[1:]
+	return packet, nil
+}
 
-	payload := C.GoBytes(unsafe.Pointer(dataPtr), C.int(nBytes))
-	durMs := uint32(33)
-	if e.cfg.FPS > 0 {
-		durMs = 1000 / e.cfg.FPS
+func (e *linuxEncoder) TakeEncodedPackets() []*media.EncodedPacket {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	packets := e.packets
+	e.packets = nil
+	return packets
+}
+
+func (e *linuxEncoder) drainPackets(start time.Time) error {
+	for {
+		var dataPtr *C.uint8_t
+		var nBytes, isKey C.uint32_t
+		var pts C.int64_t
+		recvRC := int(C.la_lnx_enc_receive(e.handle, &dataPtr, &nBytes, &pts, &isKey))
+		if recvRC < 0 {
+			return errors.New("linux: encoder receive failed")
+		}
+		if recvRC > 0 || nBytes == 0 || dataPtr == nil {
+			return nil
+		}
+
+		payload := C.GoBytes(unsafe.Pointer(dataPtr), C.int(nBytes))
+		durMs := uint32(33)
+		if e.cfg.FPS > 0 {
+			durMs = 1000 / e.cfg.FPS
+		}
+		e.packets = append(e.packets, &media.EncodedPacket{
+			Codec:          e.cfg.Codec,
+			KeyFrame:       isKey != 0,
+			Payload:        payload,
+			Width:          e.cfg.Width,
+			Height:         e.cfg.Height,
+			TimestampMs:    uint64(pts),
+			DurationMs:     durMs,
+			EncodeDuration: time.Since(start),
+			Hardware:       e.hw,
+		})
 	}
-	return &media.EncodedPacket{
-		Codec:          e.cfg.Codec,
-		KeyFrame:       isKey != 0,
-		Payload:        payload,
-		Width:          e.cfg.Width,
-		Height:         e.cfg.Height,
-		TimestampMs:    uint64(pts),
-		DurationMs:     durMs,
-		EncodeDuration: time.Since(start),
-		Hardware:       e.hw,
-	}, nil
 }
 
 func (e *linuxEncoder) Close() error {
@@ -544,6 +570,7 @@ func (e *linuxEncoder) Close() error {
 	if e.handle != nil {
 		C.la_lnx_enc_close(e.handle)
 		e.handle = nil
+		e.packets = nil
 	}
 	return nil
 }

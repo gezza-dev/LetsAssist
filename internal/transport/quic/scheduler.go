@@ -1,7 +1,7 @@
 // Package quic implements LetsAssist's QUIC/TLS 1.3 transport over quic-go,
 // maintaining 100% wire compatibility with LetsAssist 1.0.0 MsQuic peers:
-// ALPN "letsassist-1.0.0", SHA-256 server-leaf channel binding, priority
-// stream scheduling (Control > File FG > Video > File BG > Diagnostics),
+// ALPN "letsassist-1.0.0", SHA-256 server-leaf channel binding, independent
+// stream writers with application-level admission for background traffic,
 // Tailcat 1232-byte UDP payload MTU clamping, and connection path telemetry.
 package quic
 
@@ -10,7 +10,6 @@ import (
 	"errors"
 	"io"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -32,9 +31,8 @@ type writeLane uint8
 
 const (
 	laneControl writeLane = iota
-	laneFileFG
 	laneVideo
-	laneFileBG
+	laneFile
 	laneDiagnostic
 )
 
@@ -68,19 +66,17 @@ type ControlSendStats struct {
 	DiagnosticDeferrals uint64
 }
 
-// priorityScheduler serializes outgoing stream writes in strict priority order
-// so high-frequency input/control frames never sit behind large video keyframes
-// or background file chunks when pacing into the underlying QUIC send window.
+// Each stream has an ordered writer so flow control on video or files cannot
+// block control. quic-go has no MsQuic-style packet-level stream priority.
 type priorityScheduler struct {
 	mu             sync.Mutex
 	cond           *sync.Cond
 	closed         bool
-	fileForeground atomic.Bool
+	fileForeground bool
 
 	qControl []writeJob
-	qFileFG  []writeJob
 	qVideo   []writeJob
-	qFileBG  []writeJob
+	qFile    []writeJob
 	qDiag    []writeJob
 
 	videoStats   VideoSendStats
@@ -93,13 +89,18 @@ type priorityScheduler struct {
 func newPriorityScheduler() *priorityScheduler {
 	s := &priorityScheduler{}
 	s.cond = sync.NewCond(&s.mu)
-	s.wg.Add(1)
-	go s.run()
+	for _, lane := range []writeLane{laneControl, laneVideo, laneFile} {
+		s.wg.Add(1)
+		go s.run(lane)
+	}
 	return s
 }
 
 func (s *priorityScheduler) setFileForeground(fg bool) {
-	s.fileForeground.Store(fg)
+	s.mu.Lock()
+	s.fileForeground = fg
+	s.cond.Broadcast()
+	s.mu.Unlock()
 }
 
 func (s *priorityScheduler) enqueueControl(ctx context.Context, w io.Writer, data []byte, syncWait bool) error {
@@ -120,7 +121,7 @@ func (s *priorityScheduler) enqueueControl(ctx context.Context, w io.Writer, dat
 		s.controlStats.MaximumPendingBytes = s.controlStats.PendingBytes
 	}
 	s.qControl = append(s.qControl, writeJob{writer: w, data: payload, lane: laneControl, errCh: errCh})
-	s.cond.Signal()
+	s.cond.Broadcast()
 	s.mu.Unlock()
 	if errCh != nil {
 		select {
@@ -149,7 +150,7 @@ func (s *priorityScheduler) enqueueDiagnostic(w io.Writer, data []byte) error {
 	s.controlStats.PendingBytes += n
 	s.controlStats.SubmittedBytes += n
 	s.qDiag = append(s.qDiag, writeJob{writer: w, data: payload, lane: laneDiagnostic})
-	s.cond.Signal()
+	s.cond.Broadcast()
 	s.mu.Unlock()
 	return nil
 }
@@ -177,7 +178,7 @@ func (s *priorityScheduler) enqueueVideo(w io.Writer, data []byte) error {
 		s.videoStats.MaximumPendingSends = s.videoStats.PendingSends
 	}
 	s.qVideo = append(s.qVideo, writeJob{writer: w, data: payload, lane: laneVideo})
-	s.cond.Signal()
+	s.cond.Broadcast()
 	s.mu.Unlock()
 	return nil
 }
@@ -195,52 +196,51 @@ func (s *priorityScheduler) enqueueFile(w io.Writer, data []byte) error {
 	}
 	payload := append([]byte(nil), data...)
 	s.pendingFile += n
-	if s.fileForeground.Load() {
-		s.qFileFG = append(s.qFileFG, writeJob{writer: w, data: payload, lane: laneFileFG})
-	} else {
-		s.qFileBG = append(s.qFileBG, writeJob{writer: w, data: payload, lane: laneFileBG})
-	}
-	s.cond.Signal()
+	s.qFile = append(s.qFile, writeJob{writer: w, data: payload, lane: laneFile})
+	s.cond.Broadcast()
 	s.mu.Unlock()
 	return nil
 }
 
-func (s *priorityScheduler) popLocked() (writeJob, bool) {
-	pop := func(q *[]writeJob) (writeJob, bool) {
-		if len(*q) == 0 {
-			return writeJob{}, false
+func popJob(queue *[]writeJob) (writeJob, bool) {
+	if len(*queue) == 0 {
+		return writeJob{}, false
+	}
+	job := (*queue)[0]
+	(*queue)[0] = writeJob{}
+	*queue = (*queue)[1:]
+	return job, true
+}
+
+func (s *priorityScheduler) popLocked(lane writeLane) (writeJob, bool) {
+	switch lane {
+	case laneControl:
+		if job, ok := popJob(&s.qControl); ok {
+			return job, true
 		}
-		j := (*q)[0]
-		(*q)[0] = writeJob{}
-		*q = (*q)[1:]
-		return j, true
-	}
-	if j, ok := pop(&s.qControl); ok {
-		return j, true
-	}
-	if j, ok := pop(&s.qFileFG); ok {
-		return j, true
-	}
-	if j, ok := pop(&s.qVideo); ok {
-		return j, true
-	}
-	if j, ok := pop(&s.qFileBG); ok {
-		return j, true
-	}
-	if j, ok := pop(&s.qDiag); ok {
-		return j, true
+		return popJob(&s.qDiag)
+	case laneVideo:
+		return popJob(&s.qVideo)
+	case laneFile:
+		if s.fileForeground || len(s.qVideo) == 0 {
+			return popJob(&s.qFile)
+		}
 	}
 	return writeJob{}, false
 }
 
-func (s *priorityScheduler) run() {
+func (s *priorityScheduler) run(lane writeLane) {
 	defer s.wg.Done()
 	for {
 		s.mu.Lock()
 		for !s.closed {
-			if job, ok := s.popLocked(); ok {
+			if job, ok := s.popLocked(lane); ok {
+				s.cond.Broadcast()
 				s.mu.Unlock()
-				_, err := job.writer.Write(job.data)
+				written, err := job.writer.Write(job.data)
+				if err == nil && written != len(job.data) {
+					err = io.ErrShortWrite
+				}
 				n := uint64(len(job.data))
 				clear(job.data)
 
@@ -272,7 +272,7 @@ func (s *priorityScheduler) run() {
 						s.videoStats.CompletedSends++
 						s.videoStats.CompletedBytes += n
 					}
-				case laneFileFG, laneFileBG:
+				case laneFile:
 					if s.pendingFile >= n {
 						s.pendingFile -= n
 					} else {
@@ -288,21 +288,6 @@ func (s *priorityScheduler) run() {
 			}
 			s.cond.Wait()
 		}
-		// Drain remaining queued jobs on close.
-		for {
-			job, ok := s.popLocked()
-			if !ok {
-				break
-			}
-			clear(job.data)
-			if job.errCh != nil {
-				job.errCh <- ErrTransportClosed
-			}
-		}
-		s.videoStats.PendingBytes = 0
-		s.videoStats.PendingSends = 0
-		s.controlStats.PendingBytes = 0
-		s.pendingFile = 0
 		s.mu.Unlock()
 		return
 	}
@@ -340,6 +325,7 @@ func (s *priorityScheduler) resetVideoQueue() {
 		clear(job.data)
 	}
 	s.qVideo = nil
+	s.cond.Broadcast()
 	s.mu.Unlock()
 }
 
@@ -347,6 +333,20 @@ func (s *priorityScheduler) close() {
 	s.mu.Lock()
 	if !s.closed {
 		s.closed = true
+		for _, q := range [][]writeJob{s.qControl, s.qDiag, s.qVideo, s.qFile} {
+			for _, job := range q {
+				clear(job.data)
+				if job.errCh != nil {
+					job.errCh <- ErrTransportClosed
+				}
+			}
+		}
+		s.videoStats.CanceledSends += uint64(len(s.qVideo))
+		s.qControl, s.qDiag, s.qVideo, s.qFile = nil, nil, nil, nil
+		s.videoStats.PendingBytes = 0
+		s.videoStats.PendingSends = 0
+		s.pendingFile = 0
+		s.controlStats.PendingBytes = 0
 		s.cond.Broadcast()
 	}
 	s.mu.Unlock()

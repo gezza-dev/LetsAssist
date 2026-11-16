@@ -91,3 +91,5 @@ require (
 )
 
 replace github.com/LetsAssistProject/letsassist/pkg/proxy => ./pkg/proxy
+
+replace github.com/tailscale/tailcat => ./third_party/tailcat

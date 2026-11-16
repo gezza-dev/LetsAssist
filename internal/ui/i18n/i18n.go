@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -171,16 +172,21 @@ func unquotePO(s string) string {
 	return b.String()
 }
 
-// DetectSystemLanguage inspects standard OS locale env vars (and Apple's CFLocale preferred
-// languages when launched from Finder on macOS) and maps to supported 2-letter codes.
+// DetectSystemLanguage matches the system's language preferences to a supported catalog.
 func DetectSystemLanguage() string {
 	candidates := []string{
 		os.Getenv("LC_ALL"),
 		os.Getenv("LC_MESSAGES"),
 		os.Getenv("LANG"),
 		os.Getenv("LANGUAGE"),
-		detectOSPreferredLanguage(),
 	}
+	preferred := detectOSPreferredLanguages()
+	if runtime.GOOS == "windows" {
+		candidates = append(preferred, candidates...)
+	} else {
+		candidates = append(candidates, preferred...)
+	}
+
 	for _, raw := range candidates {
 		v := strings.ToLower(strings.TrimSpace(raw))
 		if len(v) >= 2 {

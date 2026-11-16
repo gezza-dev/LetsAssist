@@ -43,10 +43,13 @@ type DisplayModeController interface {
 	Restore()
 }
 
-// PrivilegeManager manages Windows UAC elevation detection and `--elevation-restart`.
+const ElevationRestartFlag = "--elevation-restart"
+
+// PrivilegeManager manages Windows UAC elevation and restart.
 type PrivilegeManager interface {
 	NeedsElevationBanner() bool
 	RestartElevated(args []string) error
+	WaitForElevationRestart(args []string)
 }
 
 // PermissionsChecker inspects and opens macOS TCC privacy panes.
@@ -178,8 +181,9 @@ func (NoopDisplayModes) Restore()                         {}
 
 type NoopPrivileges struct{}
 
-func (NoopPrivileges) NeedsElevationBanner() bool     { return false }
-func (NoopPrivileges) RestartElevated([]string) error { return nil }
+func (NoopPrivileges) NeedsElevationBanner() bool       { return false }
+func (NoopPrivileges) RestartElevated([]string) error   { return nil }
+func (NoopPrivileges) WaitForElevationRestart([]string) {}
 
 type NoopPermissions struct{}
 

@@ -202,7 +202,7 @@ func Listen(ctx context.Context, proxyCfg *proxy.Config) (*ServerEndpoint, error
 		return nil, err
 	}
 
-	server := &tc.Server{Logf: logger.Discard}
+	server := &tc.Server{Logf: logger.Discard, OnlyTCP443: proxied}
 	if proxied {
 		region, rerr := proxyServerRegion(ctx)
 		if rerr != nil {
@@ -352,8 +352,9 @@ func Dial(ctx context.Context, rawAddr string, proxyCfg *proxy.Config) (*ClientE
 	}
 
 	client := &tc.Client{
-		Server: target,
-		Logf:   logger.Discard,
+		Server:     target,
+		Logf:       logger.Discard,
+		OnlyTCP443: proxied,
 	}
 	flow, err := client.DialUDPPort(ctx, TunnelPort)
 	if err != nil {

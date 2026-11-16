@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -35,7 +35,6 @@ func init() {
 var (
 	user32   = windows.NewLazySystemDLL("user32.dll")
 	gdi32    = windows.NewLazySystemDLL("gdi32.dll")
-	shell32  = windows.NewLazySystemDLL("shell32.dll")
 	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
 	procSendInput                  = user32.NewProc("SendInput")
@@ -67,7 +66,6 @@ var (
 	procDeleteObject               = gdi32.NewProc("DeleteObject")
 	procSetBkMode                  = gdi32.NewProc("SetBkMode")
 	procSetTextColor               = gdi32.NewProc("SetTextColor")
-	procShellExecuteW              = shell32.NewProc("ShellExecuteW")
 	procGetCurrentThreadId         = kernel32.NewProc("GetCurrentThreadId")
 	procGetModuleHandleW           = kernel32.NewProc("GetModuleHandleW")
 )
@@ -612,6 +610,7 @@ type winEncoder struct {
 	handle   uintptr
 	hw       bool
 	nv12Pack []byte
+	packets  []*media.EncodedPacket
 }
 
 func (e *winEncoder) Profile() protocol.VideoCodecProfile { return e.profile }
@@ -653,6 +652,7 @@ func (e *winEncoder) closeEncoder() {
 		e.dll.closeEnc.Call(e.handle)
 	}
 	e.handle, e.gpuDevice = 0, 0
+	e.packets = nil
 }
 
 func (e *winEncoder) openEncoder(device uintptr) error {
@@ -700,24 +700,26 @@ func (e *winEncoder) UpdateBitrate(bitrateBps uint32) error {
 	return nil
 }
 
-func (e *winEncoder) sendSurface(frame *media.RawFrame, key uintptr) bool {
+func (e *winEncoder) surfaceSender(frame *media.RawFrame, key uintptr) func() int32 {
 	if e.gpuDisabled || !e.isHardwareProfile() || e.dll.sendD3D11.Find() != nil {
-		return false
+		return nil
 	}
 	var device, texture uintptr
 	r, _, _ := e.capture.surfaceNV12.Call(frame.GPUHandle, uintptr(e.cfg.Width), uintptr(e.cfg.Height), uintptr(unsafe.Pointer(&device)), uintptr(unsafe.Pointer(&texture)))
 	if int32(r) != 0 || device == 0 || texture == 0 {
-		return false
+		return nil
 	}
 	if e.handle == 0 || device != e.gpuDevice {
 		e.closeEncoder()
 		if err := e.openEncoder(device); err != nil {
-			return false
+			return nil
 		}
 		key = 1
 	}
-	r, _, _ = e.dll.sendD3D11.Call(e.handle, texture, uintptr(frame.TimestampMs), key)
-	return int32(r) >= 0
+	return func() int32 {
+		status, _, _ := e.dll.sendD3D11.Call(e.handle, texture, uintptr(frame.TimestampMs), key)
+		return int32(status)
+	}
 }
 
 func (e *winEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media.EncodedPacket, error) {
@@ -735,40 +737,48 @@ func (e *winEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media.E
 		fk = 1
 	}
 
-	if frame.GPUHandle == 0 || !e.sendSurface(frame, fk) {
-		if frame.GPUHandle != 0 && e.isHardwareProfile() {
-			e.gpuDisabled = true
+	drain := func() error { return e.drainPackets(start) }
+	if frame.GPUHandle != 0 {
+		if send := e.surfaceSender(frame, fk); send != nil {
+			if err := media.SubmitFFmpegFrame(send, drain); err == nil {
+				return e.popPacket(), nil
+			}
 		}
-		if e.handle == 0 || e.gpuDevice != 0 {
-			e.closeEncoder()
-			if err := e.openEncoder(0); err != nil {
-				return nil, err
-			}
-			fk = 1
+	}
+	if frame.GPUHandle != 0 && e.isHardwareProfile() {
+		e.gpuDisabled = true
+	}
+	if e.handle == 0 || e.gpuDevice != 0 {
+		e.closeEncoder()
+		if err := e.openEncoder(0); err != nil {
+			return nil, err
 		}
-		var rSend uintptr
-		switch frame.Format {
-		case media.FormatBGRA:
-			pixels, stride := frame.BGRA, frame.BGRAStride
-			if frame.GPUHandle != 0 {
-				stride = frame.Width * 4
-				length := stride * frame.Height
-				if length <= 0 || length > 512*1024*1024 {
-					return nil, errors.New("windows: invalid capture surface dimensions")
-				}
-				if cap(e.cpuBGRA) < length {
-					e.cpuBGRA = make([]byte, length)
-				}
-				pixels = e.cpuBGRA[:length]
-				r, _, _ := e.capture.surfaceBGRA.Call(frame.GPUHandle, uintptr(unsafe.Pointer(&pixels[0])), uintptr(stride))
-				if int32(r) != 0 {
-					return nil, errors.New("windows: D3D11 capture readback failed")
-				}
+		fk = 1
+	}
+	var send func() int32
+	switch frame.Format {
+	case media.FormatBGRA:
+		pixels, stride := frame.BGRA, frame.BGRAStride
+		if frame.GPUHandle != 0 {
+			stride = frame.Width * 4
+			length := stride * frame.Height
+			if length <= 0 || length > 512*1024*1024 {
+				return nil, errors.New("windows: invalid capture surface dimensions")
 			}
-			if len(pixels) == 0 {
-				return nil, errors.New("windows: missing BGRA pixels")
+			if cap(e.cpuBGRA) < length {
+				e.cpuBGRA = make([]byte, length)
 			}
-			rSend, _, _ = e.dll.sendBGRA.Call(
+			pixels = e.cpuBGRA[:length]
+			r, _, _ := e.capture.surfaceBGRA.Call(frame.GPUHandle, uintptr(unsafe.Pointer(&pixels[0])), uintptr(stride))
+			if int32(r) != 0 {
+				return nil, errors.New("windows: D3D11 capture readback failed")
+			}
+		}
+		if len(pixels) == 0 {
+			return nil, errors.New("windows: missing BGRA pixels")
+		}
+		send = func() int32 {
+			status, _, _ := e.dll.sendBGRA.Call(
 				e.handle,
 				uintptr(unsafe.Pointer(&pixels[0])),
 				uintptr(len(pixels)),
@@ -776,21 +786,24 @@ func (e *winEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media.E
 				uintptr(frame.TimestampMs),
 				fk,
 			)
-		case media.FormatNV12:
-			w, h := e.cfg.Width, e.cfg.Height
-			uvH := (h + 1) / 2
-			packed := w * (h + uvH)
-			if cap(e.nv12Pack) < packed {
-				e.nv12Pack = make([]byte, packed)
-			}
-			buf := e.nv12Pack[:packed]
-			for r := 0; r < h; r++ {
-				copy(buf[r*w:(r+1)*w], frame.YPlane[r*frame.YStride:r*frame.YStride+w])
-			}
-			for r := 0; r < uvH; r++ {
-				copy(buf[(h+r)*w:(h+r+1)*w], frame.UVPlane[r*frame.UVStride:r*frame.UVStride+w])
-			}
-			rSend, _, _ = e.dll.sendNV12.Call(
+			return int32(status)
+		}
+	case media.FormatNV12:
+		w, h := e.cfg.Width, e.cfg.Height
+		uvH := (h + 1) / 2
+		packed := w * (h + uvH)
+		if cap(e.nv12Pack) < packed {
+			e.nv12Pack = make([]byte, packed)
+		}
+		buf := e.nv12Pack[:packed]
+		for r := 0; r < h; r++ {
+			copy(buf[r*w:(r+1)*w], frame.YPlane[r*frame.YStride:r*frame.YStride+w])
+		}
+		for r := 0; r < uvH; r++ {
+			copy(buf[(h+r)*w:(h+r+1)*w], frame.UVPlane[r*frame.UVStride:r*frame.UVStride+w])
+		}
+		send = func() int32 {
+			status, _, _ := e.dll.sendNV12.Call(
 				e.handle,
 				uintptr(unsafe.Pointer(&buf[0])),
 				uintptr(len(buf)),
@@ -798,49 +811,72 @@ func (e *winEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media.E
 				uintptr(frame.TimestampMs),
 				fk,
 			)
-		default:
-			return nil, fmt.Errorf("windows: unsupported raw format %v", frame.Format)
+			return int32(status)
 		}
-		if int32(rSend) < 0 {
-			return nil, errors.New("windows: encoder send failed")
+	default:
+		return nil, fmt.Errorf("windows: unsupported raw format %v", frame.Format)
+	}
+	if err := media.SubmitFFmpegFrame(send, drain); err != nil {
+		return nil, fmt.Errorf("windows: %w", err)
+	}
+	return e.popPacket(), nil
+}
+
+func (e *winEncoder) popPacket() *media.EncodedPacket {
+	if len(e.packets) == 0 {
+		return nil
+	}
+	packet := e.packets[0]
+	e.packets[0] = nil
+	e.packets = e.packets[1:]
+	return packet
+}
+
+func (e *winEncoder) TakeEncodedPackets() []*media.EncodedPacket {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	packets := e.packets
+	e.packets = nil
+	return packets
+}
+
+func (e *winEncoder) drainPackets(start time.Time) error {
+	for {
+		var dataPtr uintptr
+		var nBytes, isKey uint32
+		var pts int64
+		rRecv, _, _ := e.dll.receive.Call(
+			e.handle,
+			uintptr(unsafe.Pointer(&dataPtr)),
+			uintptr(unsafe.Pointer(&nBytes)),
+			uintptr(unsafe.Pointer(&pts)),
+			uintptr(unsafe.Pointer(&isKey)),
+		)
+		if int32(rRecv) < 0 {
+			return errors.New("windows: encoder receive failed")
 		}
-
+		if int32(rRecv) > 0 || nBytes == 0 || dataPtr == 0 {
+			return nil
+		}
+		src := unsafe.Slice((*byte)(unsafe.Pointer(dataPtr)), int(nBytes))
+		payload := make([]byte, len(src))
+		copy(payload, src)
+		durMs := uint32(33)
+		if e.cfg.FPS > 0 {
+			durMs = 1000 / e.cfg.FPS
+		}
+		e.packets = append(e.packets, &media.EncodedPacket{
+			Codec:          e.cfg.Codec,
+			KeyFrame:       isKey != 0,
+			Payload:        payload,
+			Width:          e.cfg.Width,
+			Height:         e.cfg.Height,
+			TimestampMs:    uint64(pts),
+			DurationMs:     durMs,
+			EncodeDuration: time.Since(start),
+			Hardware:       e.hw,
+		})
 	}
-
-	var dataPtr uintptr
-	var nBytes, isKey uint32
-	var pts int64
-	rRecv, _, _ := e.dll.receive.Call(
-		e.handle,
-		uintptr(unsafe.Pointer(&dataPtr)),
-		uintptr(unsafe.Pointer(&nBytes)),
-		uintptr(unsafe.Pointer(&pts)),
-		uintptr(unsafe.Pointer(&isKey)),
-	)
-	if int32(rRecv) < 0 {
-		return nil, errors.New("windows: encoder receive failed")
-	}
-	if int32(rRecv) > 0 || nBytes == 0 || dataPtr == 0 {
-		return nil, nil
-	}
-	src := unsafe.Slice((*byte)(unsafe.Pointer(dataPtr)), int(nBytes))
-	payload := make([]byte, len(src))
-	copy(payload, src)
-	durMs := uint32(33)
-	if e.cfg.FPS > 0 {
-		durMs = 1000 / e.cfg.FPS
-	}
-	return &media.EncodedPacket{
-		Codec:          e.cfg.Codec,
-		KeyFrame:       isKey != 0,
-		Payload:        payload,
-		Width:          e.cfg.Width,
-		Height:         e.cfg.Height,
-		TimestampMs:    uint64(pts),
-		DurationMs:     durMs,
-		EncodeDuration: time.Since(start),
-		Hardware:       e.hw,
-	}, nil
 }
 
 func (e *winEncoder) Close() error {
@@ -1649,16 +1685,31 @@ func (p *winPrivileges) RestartElevated(args []string) error {
 	if err != nil {
 		return err
 	}
-	allArgs := append([]string{"--elevation-restart"}, args...)
+	allArgs := append([]string{platform.ElevationRestartFlag, strconv.Itoa(os.Getpid())}, args...)
 	verb, _ := syscall.UTF16PtrFromString("runas")
 	file, _ := syscall.UTF16PtrFromString(exe)
-	paramStr := strings.Join(allArgs, " ")
-	params, _ := syscall.UTF16PtrFromString(paramStr)
-	dir, _ := syscall.UTF16PtrFromString(filepath.Dir(exe))
-	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)),
-		uintptr(unsafe.Pointer(params)), uintptr(unsafe.Pointer(dir)), 1 /* SW_SHOWNORMAL */)
-	if r <= 32 {
-		return fmt.Errorf("windows: UAC elevation declined or failed (code=%d)", r)
+	params, err := syscall.UTF16PtrFromString(windows.ComposeCommandLine(allArgs))
+	if err != nil {
+		return err
 	}
-	return nil
+	dir, _ := syscall.UTF16PtrFromString(filepath.Dir(exe))
+	return windows.ShellExecute(0, verb, file, params, dir, windows.SW_SHOWNORMAL)
+}
+
+func (p *winPrivileges) WaitForElevationRestart(args []string) {
+	if len(args) < 2 || args[0] != platform.ElevationRestartFlag {
+		return
+	}
+	pid, err := strconv.ParseUint(args[1], 10, 32)
+	if err != nil || pid == 0 || pid == uint64(os.Getpid()) {
+		return
+	}
+	parent, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return // The previous instance has usually already exited.
+	}
+	defer windows.CloseHandle(parent)
+	// Let the previous instance release its listeners during normal shutdown.
+	// Bound the wait so a stuck process cannot prevent startup.
+	_, _ = windows.WaitForSingleObject(parent, 5000)
 }

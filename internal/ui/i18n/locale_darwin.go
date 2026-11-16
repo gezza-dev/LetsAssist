@@ -26,10 +26,10 @@ static int la_macos_preferred_lang(char *buf, int cap) {
 import "C"
 import "unsafe"
 
-func detectOSPreferredLanguage() string {
+func detectOSPreferredLanguages() []string {
 	var buf [64]C.char
 	if C.la_macos_preferred_lang(&buf[0], 64) != 0 {
-		return C.GoString((*C.char)(unsafe.Pointer(&buf[0])))
+		return []string{C.GoString((*C.char)(unsafe.Pointer(&buf[0])))}
 	}
-	return ""
+	return nil
 }

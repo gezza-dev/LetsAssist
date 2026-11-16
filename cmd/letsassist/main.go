@@ -88,6 +88,8 @@ func main() {
 func run() error {
 	plat := platform.New()
 	defer plat.Close()
+	privileges := plat.Privileges()
+	privileges.WaitForElevationRestart(os.Args[1:])
 
 	store, err := config.NewStore("")
 	if err != nil {
@@ -100,8 +102,8 @@ func run() error {
 
 	// Auto-elevate on Windows if configured and not already relaunched via --elevation-restart.
 	if runtime.GOOS == "windows" && cfg.AlwaysElevateWindows &&
-		!hasArg("--elevation-restart") && plat.Privileges().NeedsElevationBanner() {
-		if err := plat.Privileges().RestartElevated([]string{"--elevation-restart"}); err == nil {
+		!hasArg(platform.ElevationRestartFlag) && privileges.NeedsElevationBanner() {
+		if err := privileges.RestartElevated(nil); err == nil {
 			return nil
 		}
 	}
@@ -203,7 +205,7 @@ func run() error {
 			OnSaveProxy:       a.saveSettingsAndReconnectRendezvous,
 			OnSaveRelays:      a.saveSettingsAndReconnectRendezvous,
 			OnOpenDiagnostics: func() { a.diagWin.Show() },
-			OnElevateWindows:  func() { _ = plat.Privileges().RestartElevated([]string{"--elevation-restart"}) },
+			OnElevateWindows:  a.restartElevated,
 			OnRelaunchApp:     relaunchFn,
 			OnDisconnectIncoming: func() {
 				a.mu.Lock()
@@ -224,7 +226,7 @@ func run() error {
 		},
 	)
 
-	a.mainWin.SetElevationBannerVisible(plat.Privileges().NeedsElevationBanner())
+	a.mainWin.SetElevationBannerVisible(privileges.NeedsElevationBanner())
 	a.mainWin.SetPermissionsBannerVisible(plat.Permissions().NeedsBanner())
 	if capProbe, err := plat.NewCapturer(); err == nil && capProbe != nil {
 		if mons, merr := capProbe.Monitors(); merr == nil {
@@ -286,6 +288,12 @@ func (a *letsAssistApp) closeFileBrowser() {
 	if a.fileWin != nil {
 		a.fileWin.Close()
 		a.fileWin = nil
+	}
+}
+
+func (a *letsAssistApp) restartElevated() {
+	if err := a.plat.Privileges().RestartElevated(nil); err == nil {
+		a.fyneApp.Quit()
 	}
 }
 

@@ -450,13 +450,11 @@ func (s *Session) SendVideo(data []byte) error {
 		return nil
 	}
 	s.mu.Lock()
-	vs := s.videoSend
-	closed := s.closed
-	s.mu.Unlock()
-	if closed || vs == nil {
+	defer s.mu.Unlock()
+	if s.closed || s.videoSend == nil {
 		return ErrTransportClosed
 	}
-	return s.sched.enqueueVideo(vs, data)
+	return s.sched.enqueueVideo(s.videoSend, data)
 }
 
 // FinishVideoSend closes the send direction of the video stream cleanly.
@@ -473,10 +471,10 @@ func (s *Session) FinishVideoSend() error {
 
 // ResetVideo aborts any pending video sends and resets the video send stream.
 func (s *Session) ResetVideo() {
-	s.sched.resetVideoQueue()
 	s.mu.Lock()
 	vs := s.videoSend
 	s.videoSend = nil
+	s.sched.resetVideoQueue()
 	s.mu.Unlock()
 	if vs != nil {
 		vs.CancelWrite(0)

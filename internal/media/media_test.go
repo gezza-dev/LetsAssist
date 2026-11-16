@@ -311,15 +311,21 @@ func TestVideoFeedbackReportsOnlyNewLossAndReplacements(t *testing.T) {
 
 func TestRefreshReusesStaticFrameUntilCaptureReset(t *testing.T) {
 	encoded := make(chan *EncodedPacket, 4)
-	encoder := NewLatestFrameEncoder(&mockEncoder{}, func(pkt *EncodedPacket, err error) {
+	encodeErrors := make(chan error, 1)
+	encoder := NewLatestFrameEncoder(&strictTimestampEncoder{}, func(pkt *EncodedPacket, err error) {
 		if err == nil && pkt != nil {
 			encoded <- pkt
+		} else if err != nil {
+			encodeErrors <- err
 		}
 	})
 	defer encoder.Close()
 	receive := func(width int, key bool) *EncodedPacket {
 		t.Helper()
 		select {
+		case err := <-encodeErrors:
+			t.Fatalf("encoder rejected frame: %v", err)
+			return nil
 		case pkt := <-encoded:
 			if pkt.Width != width || pkt.KeyFrame != key {
 				t.Fatalf("got width=%d key=%t, want width=%d key=%t", pkt.Width, pkt.KeyFrame, width, key)
@@ -336,8 +342,10 @@ func TestRefreshReusesStaticFrameUntilCaptureReset(t *testing.T) {
 	first := receive(2560, false)
 	encoder.RequestKeyFrame()
 	refresh := receive(2560, true)
-	if refresh.TimestampMs <= first.TimestampMs || released.Load() != 0 {
-		t.Fatalf("refresh lost the retained surface or reused its wire timestamp")
+	encoder.RequestKeyFrame()
+	secondRefresh := receive(2560, true)
+	if refresh.TimestampMs <= first.TimestampMs || secondRefresh.TimestampMs <= refresh.TimestampMs || released.Load() != 0 {
+		t.Fatalf("refresh lost the retained surface or reused its timestamp")
 	}
 
 	encoder.ResetCapture()
@@ -345,8 +353,21 @@ func TestRefreshReusesStaticFrameUntilCaptureReset(t *testing.T) {
 		t.Fatalf("capture reset released the previous frame %d times", got)
 	}
 	encoder.RequestKeyFrame()
-	encoder.Submit(&RawFrame{Width: 1920, Height: 1080, TimestampMs: 70})
+	encoder.Submit(&RawFrame{Width: 1920, Height: 1080, TimestampMs: 51})
 	receive(1920, true)
+}
+
+type strictTimestampEncoder struct {
+	mockEncoder
+	lastTimestamp uint64
+}
+
+func (e *strictTimestampEncoder) Encode(frame *RawFrame, forceIDR bool) (*EncodedPacket, error) {
+	if e.encodedID.Load() != 0 && frame.TimestampMs <= e.lastTimestamp {
+		return nil, errors.New("non-increasing input timestamp")
+	}
+	e.lastTimestamp = frame.TimestampMs
+	return e.mockEncoder.Encode(frame, forceIDR)
 }
 
 func TestDesktopReceiverPressureTreatsIdleAndStallDifferently(t *testing.T) {
