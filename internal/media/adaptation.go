@@ -392,7 +392,7 @@ func desktopProfile(preset QualityPreset, constrained bool) QualityProfile {
 	if constrained {
 		switch preset {
 		case QualityHigh:
-			profile.TargetFPS, profile.MaxBitrateBps = 18, 2_000_000
+			profile.TargetFPS, profile.MaxBitrateBps = 30, 2_000_000
 		case QualityBalanced:
 			profile.TargetFPS, profile.MaxBitrateBps = 15, 1_500_000
 		case QualityDataSaver:
