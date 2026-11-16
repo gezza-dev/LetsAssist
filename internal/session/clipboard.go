@@ -39,6 +39,7 @@ type SessionClipboard struct {
 	secret         []byte
 	secretSeq      uint64
 	secretDeadline time.Time
+	secretRetry    time.Time
 }
 
 func NewSessionClipboard(native TextClipboard, sendFn func(text string) error) *SessionClipboard {
@@ -53,6 +54,7 @@ func (c *SessionClipboard) forgetSecretLocked() {
 	c.secret = nil
 	c.secretSeq = 0
 	c.secretDeadline = time.Time{}
+	c.secretRetry = time.Time{}
 }
 
 func (c *SessionClipboard) setActiveLocked(active bool) {
@@ -101,6 +103,9 @@ func (c *SessionClipboard) CopyConnectionDetails(id, password string, now time.T
 
 func (c *SessionClipboard) recordLeasedWriteLocked(text string, now time.Time) {
 	rev := c.native.WriteText(text)
+	if rev == 0 {
+		return
+	}
 	c.seenSeq = rev
 	c.forgetSecretLocked()
 	c.secret = []byte(text)
@@ -119,11 +124,16 @@ func (c *SessionClipboard) clearCopiedPasswordLocked(onlyIfExpired bool, now tim
 	if c.secretDeadline.IsZero() || c.native == nil {
 		return
 	}
-	if onlyIfExpired && now.Before(c.secretDeadline) {
+	if onlyIfExpired && (now.Before(c.secretDeadline) || now.Before(c.secretRetry)) {
 		return
 	}
 	if c.native.ClearIfUnchanged(string(c.secret), c.secretSeq) {
 		c.seenSeq = c.native.Sequence()
+	} else if rev := c.native.Sequence(); rev == 0 || rev == c.secretSeq {
+		// A locked clipboard can still contain our copy. Try again during housekeeping.
+		c.secretDeadline = now
+		c.secretRetry = now.Add(PasswordClipboardRetry)
+		return
 	}
 	c.forgetSecretLocked()
 }
@@ -139,12 +149,14 @@ func (c *SessionClipboard) Poll(ready bool, now time.Time) {
 	}
 	c.nextPoll = now.Add(ClipboardPollInterval)
 	rev := c.native.Sequence()
-	if rev == c.seenSeq {
+	if rev == 0 || rev == c.seenSeq {
 		c.mu.Unlock()
 		return
 	}
 	text, readRev, ok := c.native.ReadText()
-	c.seenSeq = readRev
+	if readRev != 0 {
+		c.seenSeq = readRev
+	}
 	if !ok || text == "" {
 		c.mu.Unlock()
 		return
@@ -176,11 +188,16 @@ func (c *SessionClipboard) ApplyRemote(ready bool, text string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.setActiveLocked(true)
-	c.seenSeq = c.native.WriteText(text)
+	if revision := c.native.WriteText(text); revision != 0 {
+		c.seenSeq = revision
+	}
 	return nil
 }
 
 // Close scrubs any leased secret immediately (clearing the OS clipboard if still holding it).
 func (c *SessionClipboard) Close() {
-	c.ClearCopiedPassword(false, time.Now())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.clearCopiedPasswordLocked(false, time.Now())
+	c.forgetSecretLocked()
 }

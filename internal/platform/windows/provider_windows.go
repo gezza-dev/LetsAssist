@@ -76,6 +76,7 @@ var (
 type Provider struct {
 	capDLL *winCaptureDLL
 	ffDLL  *winFFmpegDLL
+	mfDLL  *mfDLL
 
 	indicator    *winIndicator
 	wallpaper    *winWallpaper
@@ -87,6 +88,7 @@ func NewProvider() *Provider {
 	p := &Provider{
 		capDLL:       loadCaptureDLL(),
 		ffDLL:        loadFFmpegDLL(),
+		mfDLL:        loadMediaFoundation(),
 		indicator:    &winIndicator{},
 		wallpaper:    &winWallpaper{},
 		displayModes: &winDisplayModes{catalogID: 1},
@@ -99,19 +101,29 @@ func NewProvider() *Provider {
 func (p *Provider) Name() string { return "windows-dxgi-d3d11va-ffmpeg" }
 
 func (p *Provider) SupportedEncodeProfiles() []protocol.VideoCodecProfile {
-	if p.ffDLL == nil {
-		return nil
+	var profiles []protocol.VideoCodecProfile
+	if p.ffDLL != nil {
+		p.ffDLL.probeProfiles()
+		profiles = append(profiles, p.ffDLL.encodeProfiles...)
 	}
-	p.ffDLL.probeProfiles()
-	return append([]protocol.VideoCodecProfile(nil), p.ffDLL.encodeProfiles...)
+	if p.mfDLL != nil {
+		p.mfDLL.probe()
+		profiles = addMFSoftwareProfile(profiles, p.mfDLL.canEncode)
+	}
+	return profiles
 }
 
 func (p *Provider) SupportedDecodeProfiles() []protocol.VideoCodecProfile {
-	if p.ffDLL == nil {
-		return nil
+	var profiles []protocol.VideoCodecProfile
+	if p.ffDLL != nil {
+		p.ffDLL.probeProfiles()
+		profiles = append(profiles, p.ffDLL.decodeProfiles...)
 	}
-	p.ffDLL.probeProfiles()
-	return append([]protocol.VideoCodecProfile(nil), p.ffDLL.decodeProfiles...)
+	if p.mfDLL != nil {
+		p.mfDLL.probe()
+		profiles = addMFSoftwareProfile(profiles, p.mfDLL.canDecode)
+	}
+	return profiles
 }
 
 func (p *Provider) NewCapturer() (media.ScreenCapturer, error) {
@@ -127,25 +139,45 @@ func (p *Provider) NewCapturer() (media.ScreenCapturer, error) {
 }
 
 func (p *Provider) NewEncoder(profile protocol.VideoCodecProfile) (media.VideoEncoder, error) {
-	if p.ffDLL == nil || p.ffDLL.err != nil {
+	var primary media.VideoEncoder
+	if p.ffDLL != nil && p.ffDLL.err == nil {
+		primary = &winEncoder{dll: p.ffDLL, capture: p.capDLL, profile: profile}
+	}
+	if profile == protocol.CodecProfileH264Software && p.mfDLL != nil {
+		native := func() (media.VideoEncoder, error) {
+			return &mfEncoder{dll: p.mfDLL, capture: p.capDLL}, nil
+		}
+		if primary == nil {
+			return native()
+		}
+		return media.NewFallbackEncoder(primary, native), nil
+	}
+	if primary == nil {
 		return nil, fmt.Errorf("windows: letsassist_ffmpeg.dll unavailable: %v", ffmpegErrOrNil(p.ffDLL))
 	}
-	return &winEncoder{dll: p.ffDLL, capture: p.capDLL, profile: profile}, nil
+	return primary, nil
 }
 
 func (p *Provider) NewDecoder(profile protocol.VideoCodecProfile) (media.VideoDecoder, error) {
-	if p.ffDLL == nil || p.ffDLL.err != nil {
+	var primary media.VideoDecoder
+	if p.ffDLL != nil && p.ffDLL.err == nil {
+		primary = &winDecoder{dll: p.ffDLL, profile: profile}
+	}
+	if p.mfDLL != nil {
+		return &windowsVideoDecoder{primary: primary, mf: p.mfDLL}, nil
+	}
+	if primary == nil {
 		return nil, fmt.Errorf("windows: letsassist_ffmpeg.dll unavailable: %v", ffmpegErrOrNil(p.ffDLL))
 	}
-	return &winDecoder{dll: p.ffDLL, profile: profile}, nil
+	return primary, nil
 }
 
 func (p *Provider) NewInputInjector() session.InputInjector {
 	return &winInputInjector{indicator: p.indicator, display: p.displayModes, sendMouse: sendMouse, sendKey: sendKey}
 }
 
-func (p *Provider) NewClipboard(app fyne.App) session.TextClipboard {
-	return platform.NewFyneTextClipboard(app)
+func (p *Provider) NewClipboard(fyne.App) session.TextClipboard {
+	return winTextClipboard{}
 }
 
 func (p *Provider) Indicator() platform.SessionIndicator         { return p.indicator }

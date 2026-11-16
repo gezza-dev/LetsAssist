@@ -1459,3 +1459,63 @@ func TestDisplayChangeResumesOnlyActiveInput(t *testing.T) {
 		t.Fatal("a failed capture restart must not re-enable input")
 	}
 }
+
+type busyClipboard struct {
+	mockClipboard
+	locked bool
+}
+
+func (b *busyClipboard) ReadText() (string, uint64, bool) {
+	if b.locked {
+		return "", 0, false
+	}
+	return b.mockClipboard.ReadText()
+}
+
+func (b *busyClipboard) ClearIfUnchanged(text string, rev uint64) bool {
+	return !b.locked && b.mockClipboard.ClearIfUnchanged(text, rev)
+}
+
+func TestSessionClipboardBusyLeaseAndRecopy(t *testing.T) {
+	native := &busyClipboard{}
+	var sent []string
+	clip := NewSessionClipboard(native, func(text string) error {
+		sent = append(sent, text)
+		return nil
+	})
+	start := time.Now()
+	native.WriteText("baseline")
+	clip.SetActive(true)
+	clip.CopyPassword("otp", start)
+	native.locked = true
+	expired := start.Add(PasswordClipboardLifetime)
+	clip.Poll(true, expired)
+	native.locked = false
+	clip.Poll(true, expired.Add(time.Second))
+	if text, _, _ := native.ReadText(); text != "otp" || len(sent) != 0 {
+		t.Fatal("lease should stay private until the retry")
+	}
+	clip.Poll(true, expired.Add(PasswordClipboardRetry))
+	if text, _, _ := native.ReadText(); text != "" || len(sent) != 0 {
+		t.Fatal("lease retry should clear the unchanged password")
+	}
+
+	later := expired.Add(time.Minute)
+	clip.CopyPassword("new otp", later)
+	native.WriteText("new otp")
+	clip.SetActive(false)
+	clip.Poll(false, later.Add(PasswordClipboardLifetime))
+	if text, _, _ := native.ReadText(); text != "new otp" {
+		t.Fatal("a different clipboard revision must not be cleared")
+	}
+
+	clip.SetActive(true)
+	native.WriteText("latest user copy")
+	native.locked = true
+	clip.Poll(true, later.Add(time.Minute))
+	native.locked = false
+	clip.Poll(true, later.Add(time.Minute+ClipboardPollInterval))
+	if len(sent) != 1 || sent[0] != "latest user copy" {
+		t.Fatalf("busy read should not consume the pending revision, sent %v", sent)
+	}
+}

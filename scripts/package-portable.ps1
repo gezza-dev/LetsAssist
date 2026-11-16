@@ -34,7 +34,7 @@ public static class PortableCompression {
 }
 '@
 }
-$names=@('LetsAssist.exe','letsassist_capture.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-63.dll','ffmpeg/avutil-61.dll')
+$names=@('LetsAssist.exe','letsassist_capture.dll','letsassist_mf.dll','ffmpeg/letsassist_ffmpeg.dll','ffmpeg/avcodec-63.dll','ffmpeg/avutil-61.dll')
 $resourceCompiler='x86_64-w64-mingw32-windres';$cppCompiler='x86_64-w64-mingw32-clang++';$machine=0x8664
 if(-not(Get-Command $resourceCompiler -ErrorAction SilentlyContinue)){$resourceCompiler='windres'}
 if(-not(Get-Command $cppCompiler -ErrorAction SilentlyContinue)){$cppCompiler='g++'}

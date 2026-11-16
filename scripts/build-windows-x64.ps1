@@ -56,6 +56,7 @@ $ffmpeg = Join-Path $output 'ffmpeg'
 $runtimeVideo = Join-Path $runtime 'ffmpeg'
 New-Item -ItemType Directory -Force $runtimeVideo | Out-Null
 Copy-Item -LiteralPath (Join-Path $ffmpeg 'letsassist_capture.dll') -Destination (Join-Path $runtime 'letsassist_capture.dll') -Force
+Copy-Item -LiteralPath (Join-Path $ffmpeg 'letsassist_mf.dll') -Destination (Join-Path $runtime 'letsassist_mf.dll') -Force
 foreach ($name in @('letsassist_ffmpeg.dll', 'avcodec-63.dll', 'avutil-61.dll')) {
     Copy-Item -LiteralPath (Join-Path $ffmpeg $name) -Destination $runtimeVideo -Force
 }

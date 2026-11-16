@@ -73,4 +73,8 @@ cp "$ffmpeg/libavcodec/avcodec-$codec.dll" "$ffmpeg/libavutil/avutil-$util.dll" 
     "$root/native/windows/letsassist_win_capture.cpp" \
     -ld3d11 -ldxgi -lgdi32 -luser32 \
     -o "$out/ffmpeg/letsassist_capture.dll"
+"$target-clang++" -std=c++17 -O2 -shared -static \
+    "$root/native/windows/letsassist_win_mf.cpp" \
+    -lmfplat -lmfuuid -lole32 -lwmcodecdspuuid -lstrmiids \
+    -o "$out/ffmpeg/letsassist_mf.dll"
 cp "$patch" "$lock" "$0" "$out/sources/"
