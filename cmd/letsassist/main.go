@@ -645,10 +645,16 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 	)
 
 	sessionCtx, stopSession := context.WithCancel(a.ctx)
+	indicator := a.plat.Indicator()
+	hideIndicator := func() {
+		indicator.SetOnLocalMouseOverride(nil)
+		indicator.Hide()
+	}
 	cleanupOnce := sync.Once{}
 	cleanup := func() {
 		cleanupOnce.Do(func() {
 			stopSession()
+			hideIndicator()
 			if a.ctx.Err() == nil {
 				fyne.Do(func() {
 					if a.ctx.Err() == nil {
@@ -669,8 +675,6 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 			if cl, ok := injector.(io.Closer); ok {
 				_ = cl.Close()
 			}
-			a.plat.Indicator().SetOnLocalMouseOverride(nil)
-			a.plat.Indicator().Hide()
 			if cfgSnap.WallpaperRestore {
 				_ = a.plat.Wallpaper().Restore()
 			}
@@ -758,7 +762,8 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 		Observer: session.Observer{
 			OnStateChanged: func(st session.State, detail string) {
 				a.diagWin.AppendLines("receiver", fmt.Sprintf("%s: %s", st, detail))
-				if st == session.StateReady {
+				switch st {
+				case session.StateReady:
 					a.mu.Lock()
 					rvz := a.rvzRecv
 					a.mu.Unlock()
@@ -766,7 +771,6 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 						rvz.MarkSessionUnderway(true)
 					}
 					a.mainWin.SetIncomingSessionActive(true)
-					indicator := a.plat.Indicator()
 					var controlStatusMu sync.Mutex
 					updateControl := func(change func() (bool, bool)) {
 						controlStatusMu.Lock()
@@ -782,7 +786,9 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 						// Inject is called under the controller lock.
 						go updateControl(ctrl.SuspendRemoteControl)
 					})
-				} else if st == session.StateIdle {
+				case session.StateDisconnecting, session.StateFailed:
+					hideIndicator()
+				case session.StateIdle:
 					cleanup()
 				}
 			},
