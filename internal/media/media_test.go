@@ -166,6 +166,71 @@ func TestFallbackAndLatestFrameEncoder(t *testing.T) {
 	}
 }
 
+type bufferedHardwareEncoder struct {
+	strictTimestampEncoder
+	pending []*EncodedPacket
+}
+
+func (*bufferedHardwareEncoder) NeedsIdleFrameDrain() bool { return true }
+
+func (e *bufferedHardwareEncoder) Encode(frame *RawFrame, keyFrame bool) (*EncodedPacket, error) {
+	packet, err := e.strictTimestampEncoder.Encode(frame, keyFrame)
+	if err != nil {
+		return nil, err
+	}
+	e.pending = append(e.pending, packet)
+	if len(e.pending) <= 2 {
+		return nil, nil
+	}
+	packet = e.pending[0]
+	e.pending = e.pending[1:]
+	return packet, nil
+}
+
+type singleFrameCapture struct {
+	ScreenCapturer
+	frame *RawFrame
+}
+
+func (c *singleFrameCapture) CaptureFrame(context.Context) (*RawFrame, protocol.RemoteCursorState, bool, error) {
+	frame := c.frame
+	c.frame = nil
+	return frame, protocol.RemoteCursorState{}, frame != nil, nil
+}
+
+func (*singleFrameCapture) Close() error { return nil }
+
+func TestSenderEmitsBufferedHardwareFrameOnStaticDesktop(t *testing.T) {
+	hardware := &bufferedHardwareEncoder{}
+	videoSent := make(chan struct{}, 2)
+	sender := NewSenderPipeline(
+		&singleFrameCapture{frame: &RawFrame{Width: 1280, Height: 720, TimestampMs: 100}},
+		NewFallbackEncoder(hardware, nil), protocol.VideoCodecH264, QualityBalanced, 1280, 720,
+		SenderPipelineHooks{SendVideo: func([]byte) error {
+			select {
+			case videoSent <- struct{}{}:
+			default:
+			}
+			return nil
+		}},
+	)
+	sender.Start(t.Context())
+	defer sender.Close()
+	select {
+	case <-videoSent:
+	case <-time.After(time.Second):
+		t.Fatal("the isolated capture remained buffered in the hardware encoder")
+	}
+	if got := hardware.encodedID.Load(); got != 3 {
+		t.Fatalf("encoder received %d inputs, want the original and two copies", got)
+	}
+	select {
+	case <-videoSent:
+		t.Fatal("static capture continued to send video after emitting its update")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
 type slowMockDecoder struct {
 	delay time.Duration
 }

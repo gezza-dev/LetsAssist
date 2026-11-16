@@ -10,6 +10,13 @@ import (
 	"github.com/LetsAssistProject/letsassist/internal/protocol"
 )
 
+// idleFrameDrainer identifies encoders that need more inputs to emit buffered output.
+type idleFrameDrainer interface {
+	NeedsIdleFrameDrain() bool
+}
+
+const maxIdleFrameCopies = 4
+
 // FallbackEncoder wraps a primary (typically hardware) VideoEncoder and falls back
 // automatically to a software VideoEncoder if Configure or Encode fails.
 type FallbackEncoder struct {
@@ -109,6 +116,13 @@ func (f *FallbackEncoder) TakeEncodedPackets() []*EncodedPacket {
 	return nil
 }
 
+func (f *FallbackEncoder) NeedsIdleFrameDrain() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	encoder, ok := f.current.(idleFrameDrainer)
+	return ok && encoder.NeedsIdleFrameDrain()
+}
+
 func (f *FallbackEncoder) Profile() protocol.VideoCodecProfile {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -157,10 +171,12 @@ type LatestFrameEncoder struct {
 	hasPendingBps bool
 	forceIDR      bool
 	refresh       bool
+	drainIdle     bool
 	resetCapture  chan struct{}
 	closed        bool
 	encodeStartNs atomic.Int64
 	droppedStale  atomic.Uint64
+	idlePending   atomic.Bool
 	doneCh        chan struct{}
 }
 
@@ -209,6 +225,16 @@ func (l *LatestFrameEncoder) RequestKeyFrame() {
 	l.mu.Lock()
 	l.forceIDR = true
 	l.refresh = true
+	l.cond.Signal()
+	l.mu.Unlock()
+}
+
+func (l *LatestFrameEncoder) drainIdleFrame() {
+	if !l.idlePending.Load() {
+		return
+	}
+	l.mu.Lock()
+	l.drainIdle = true
 	l.cond.Signal()
 	l.mu.Unlock()
 }
@@ -327,10 +353,12 @@ func (l *LatestFrameEncoder) worker() {
 	var haveInputTimestamp bool
 	var lastTimestamp uint64
 	var haveTimestamp bool
+	var idleTarget uint64
+	var idleAttempts int
 	for {
 		l.mu.Lock()
 		for !l.closed && l.latest == nil && l.pendingEnc == nil && l.pendingCfg == nil && !l.hasPendingBps &&
-			l.resetCapture == nil && !(l.refresh && retained != nil) {
+			l.resetCapture == nil && !l.drainIdle && !(l.refresh && retained != nil) {
 			l.cond.Wait()
 		}
 		if l.closed {
@@ -341,6 +369,9 @@ func (l *LatestFrameEncoder) worker() {
 			stale := l.latest
 			l.latest = nil
 			l.refresh = false
+			l.drainIdle = false
+			idleAttempts = 0
+			l.idlePending.Store(false)
 			l.forceIDR = true
 			l.mu.Unlock()
 			stale.Release()
@@ -363,7 +394,13 @@ func (l *LatestFrameEncoder) worker() {
 		frame := l.latest
 		l.latest = nil
 		isNewFrame := frame != nil
-		if frame == nil && l.refresh {
+		if newEnc != nil || cfg != nil {
+			idleAttempts = 0
+			l.idlePending.Store(false)
+		}
+		isIdleCopy := frame == nil && !l.refresh && l.drainIdle && idleAttempts > 0
+		l.drainIdle = false
+		if frame == nil && (l.refresh || isIdleCopy) {
 			frame = retained
 		}
 		forceIDR := l.forceIDR
@@ -393,6 +430,16 @@ func (l *LatestFrameEncoder) worker() {
 				frame.TimestampMs = lastInputTimestamp + 1
 			}
 			lastInputTimestamp, haveInputTimestamp = frame.TimestampMs, true
+			if isIdleCopy {
+				idleAttempts--
+			} else {
+				idleAttempts = 0
+				if encoder, ok := l.encoder.(idleFrameDrainer); ok && encoder.NeedsIdleFrameDrain() {
+					// A DXGI update can be the final input before the desktop becomes
+					// static. Submit bounded copies until that input is emitted.
+					idleTarget, idleAttempts = frame.TimestampMs, maxIdleFrameCopies
+				}
+			}
 			l.encodeStartNs.Store(time.Now().UnixNano())
 			t0 := time.Now()
 			pkt, err := l.encoder.Encode(frame, forceIDR)
@@ -412,6 +459,9 @@ func (l *LatestFrameEncoder) worker() {
 				}
 			}
 			for _, pkt := range packets {
+				if pkt.TimestampMs >= idleTarget {
+					idleAttempts = 0
+				}
 				if haveTimestamp && pkt.TimestampMs <= lastTimestamp {
 					pkt.TimestampMs = lastTimestamp + 1
 				}
@@ -423,6 +473,7 @@ func (l *LatestFrameEncoder) worker() {
 					l.onEncoded(pkt, nil)
 				}
 			}
+			l.idlePending.Store(err == nil && idleAttempts > 0)
 			if l.onEncoded != nil && (len(packets) == 0 || err != nil) {
 				l.onEncoded(nil, err)
 			}
@@ -989,6 +1040,8 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 		frame.Release()
 		if refresh {
 			p.latest.RequestKeyFrame()
+		} else if !changed && admit {
+			p.latest.drainIdleFrame()
 		}
 	}
 	return changed && admit, pacing, nil

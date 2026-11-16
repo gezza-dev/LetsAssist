@@ -647,6 +647,8 @@ func (e *winEncoder) isHardwareProfile() bool {
 	return e.profile != protocol.CodecProfileH264Software && e.profile != protocol.CodecProfileHEVCSoftware
 }
 
+func (e *winEncoder) NeedsIdleFrameDrain() bool { return e.isHardwareProfile() }
+
 func (e *winEncoder) closeEncoder() {
 	if e.handle != 0 {
 		e.dll.closeEnc.Call(e.handle)
