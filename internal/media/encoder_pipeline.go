@@ -600,15 +600,16 @@ type SenderTransportSample struct {
 
 // SenderPipelineHooks connects video production to the session transport.
 type SenderPipelineHooks struct {
-	SendVideo         func(wire []byte) error
-	PendingVideoBytes func() uint64
-	SendCursor        func(cur protocol.RemoteCursorState) error
-	SendActivity      func(act protocol.VideoSenderActivity) error
-	TransportSample   func() SenderTransportSample
-	CPUPercentTenths  func() uint16
-	OnError           func(error)
-	ConstrainedRelay  bool
-	EmbeddedCursor    bool
+	SendVideo          func(wire []byte) error
+	PendingVideoBytes  func() uint64
+	VideoQueueProgress <-chan struct{}
+	SendCursor         func(cur protocol.RemoteCursorState) error
+	SendActivity       func(act protocol.VideoSenderActivity) error
+	TransportSample    func() SenderTransportSample
+	CPUPercentTenths   func() uint16
+	OnError            func(error)
+	ConstrainedRelay   bool
+	EmbeddedCursor     bool
 }
 
 type SenderPipeline struct {
@@ -624,6 +625,7 @@ type SenderPipeline struct {
 	captureClosed bool
 	applied       CaptureOutput
 	configured    bool
+	pendingFrame  *RawFrame // newest desktop update waiting for transport admission
 
 	mu          sync.Mutex
 	bc          *BitrateController
@@ -797,9 +799,7 @@ func (p *SenderPipeline) ChangeDisplayMode(apply func() error) (captureReady boo
 		return false, errors.New("capture is closed")
 	}
 
-	p.latest.ResetCapture()
-	p.writer.invalidateConfiguration()
-	p.configured = false
+	p.resetCapturedFrames()
 	if err := p.capturer.Close(); err != nil {
 		return false, err
 	}
@@ -817,6 +817,14 @@ func (p *SenderPipeline) ChangeDisplayMode(apply func() error) (captureReady boo
 	return startErr == nil, errors.Join(applyErr, startErr)
 }
 
+func (p *SenderPipeline) resetCapturedFrames() {
+	p.pendingFrame.Release()
+	p.pendingFrame = nil
+	p.latest.ResetCapture()
+	p.writer.invalidateConfiguration()
+	p.configured = false
+}
+
 func (p *SenderPipeline) Close() error {
 	p.mu.Lock()
 	cancel := p.cancel
@@ -831,6 +839,8 @@ func (p *SenderPipeline) Close() error {
 		return nil
 	}
 	p.captureClosed = true
+	p.pendingFrame.Release()
+	p.pendingFrame = nil
 	err1 := p.latest.Close()
 	if eos, err := p.writer.PackEndOfStream(); err == nil && len(eos) > 0 && p.hooks.SendVideo != nil {
 		_ = p.hooks.SendVideo(eos)
@@ -905,7 +915,17 @@ func (p *SenderPipeline) captureLoop(ctx context.Context) {
 		case <-ready:
 		default:
 		}
-		changed, pacing, err := p.capture(ctx, &lastCursor, &haveCursor)
+		// Admission samples account for progress before this capture. Wait
+		// for later completions only while a desktop update is queued.
+		select {
+		case <-p.hooks.VideoQueueProgress:
+		default:
+		}
+		submitted, pacing, err := p.capture(ctx, &lastCursor, &haveCursor)
+		var progress <-chan struct{}
+		if p.pendingFrame != nil {
+			progress = p.hooks.VideoQueueProgress
+		}
 		p.captureMu.Unlock()
 		if err != nil {
 			if ctx.Err() != nil {
@@ -920,13 +940,14 @@ func (p *SenderPipeline) captureLoop(ctx context.Context) {
 		wait := max(0, pacing-time.Since(started))
 		timer := time.NewTimer(wait)
 		idleReady := ready
-		if changed {
+		if submitted {
 			idleReady = nil // Native callbacks cannot exceed the active pacing limit.
 		}
 		select {
 		case <-ctx.Done():
 		case <-p.wake:
 		case <-idleReady:
+		case <-progress:
 		case <-timer.C:
 		}
 		timer.Stop()
@@ -957,9 +978,7 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 			}
 			p.applied = output
 			if geometryChanged {
-				p.latest.ResetCapture()
-				p.configured = false
-				p.writer.invalidateConfiguration()
+				p.resetCapturedFrames()
 			} else if p.configured {
 				p.mu.Lock()
 				bitrate := p.bc.BitrateBps()
@@ -983,6 +1002,12 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 
 	now := time.Now()
 	changed = changed && frame != nil
+	if changed {
+		p.pendingFrame.Release()
+		p.pendingFrame = frame
+	} else {
+		frame.Release()
+	}
 	var pending, completed uint64
 	if p.hooks.TransportSample != nil {
 		sample := p.hooks.TransportSample()
@@ -998,9 +1023,11 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 	}
 	admit := pending <= budget
 	var cfg *EncoderConfig
-	if changed {
-		if !p.configured || frame.Width != p.width || frame.Height != p.height {
-			p.width, p.height = frame.Width, frame.Height
+	var submit *RawFrame
+	if admit {
+		submit, p.pendingFrame = p.pendingFrame, nil
+		if submit != nil && (!p.configured || submit.Width != p.width || submit.Height != p.height) {
+			p.width, p.height = submit.Width, submit.Height
 			if p.output == nil {
 				p.bc.SetPreset(p.preset, p.width, p.height, now)
 			}
@@ -1008,6 +1035,8 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 			cfg = &next
 			p.configured = true
 		}
+	}
+	if changed {
 		p.motionSinceSample++
 		p.recovery.RecordMotionFrame(now)
 		p.wasIdle = false
@@ -1034,15 +1063,12 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 	if wasIdle != activity.Idle && p.hooks.SendActivity != nil {
 		_ = p.hooks.SendActivity(activity)
 	}
-	if changed && admit {
-		p.latest.submit(frame, refresh)
-	} else {
-		frame.Release()
-		if refresh {
-			p.latest.RequestKeyFrame()
-		} else if !changed && admit {
-			p.latest.drainIdleFrame()
-		}
+	if submit != nil {
+		p.latest.submit(submit, refresh)
+	} else if refresh {
+		p.latest.RequestKeyFrame()
+	} else if admit {
+		p.latest.drainIdleFrame()
 	}
-	return changed && admit, pacing, nil
+	return submit != nil, pacing, nil
 }

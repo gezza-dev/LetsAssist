@@ -79,15 +79,16 @@ type priorityScheduler struct {
 	qFile    []writeJob
 	qDiag    []writeJob
 
-	videoStats   VideoSendStats
-	controlStats ControlSendStats
-	pendingFile  uint64
+	videoStats    VideoSendStats
+	videoProgress chan struct{}
+	controlStats  ControlSendStats
+	pendingFile   uint64
 
 	wg sync.WaitGroup
 }
 
 func newPriorityScheduler() *priorityScheduler {
-	s := &priorityScheduler{}
+	s := &priorityScheduler{videoProgress: make(chan struct{}, 1)}
 	s.cond = sync.NewCond(&s.mu)
 	for _, lane := range []writeLane{laneControl, laneVideo, laneFile} {
 		s.wg.Add(1)
@@ -272,6 +273,7 @@ func (s *priorityScheduler) run(lane writeLane) {
 						s.videoStats.CompletedSends++
 						s.videoStats.CompletedBytes += n
 					}
+					s.notifyVideoProgress()
 				case laneFile:
 					if s.pendingFile >= n {
 						s.pendingFile -= n
@@ -311,6 +313,13 @@ func (s *priorityScheduler) pendingVideoBytes() uint64 {
 	return s.videoStats.PendingBytes
 }
 
+func (s *priorityScheduler) notifyVideoProgress() {
+	select {
+	case s.videoProgress <- struct{}{}:
+	default:
+	}
+}
+
 func (s *priorityScheduler) resetVideoQueue() {
 	s.mu.Lock()
 	for _, job := range s.qVideo {
@@ -323,6 +332,9 @@ func (s *priorityScheduler) resetVideoQueue() {
 		}
 		s.videoStats.CanceledSends++
 		clear(job.data)
+	}
+	if len(s.qVideo) > 0 {
+		s.notifyVideoProgress()
 	}
 	s.qVideo = nil
 	s.cond.Broadcast()

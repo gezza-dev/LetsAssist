@@ -457,6 +457,12 @@ func (s *Session) SendVideo(data []byte) error {
 	return s.sched.enqueueVideo(s.videoSend, data)
 }
 
+// VideoQueueProgress signals that video writes left the transport queue.
+// Notifications may be coalesced, so read VideoStats for the current depth.
+func (s *Session) VideoQueueProgress() <-chan struct{} {
+	return s.sched.videoProgress
+}
+
 // FinishVideoSend closes the send direction of the video stream cleanly.
 func (s *Session) FinishVideoSend() error {
 	s.mu.Lock()

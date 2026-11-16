@@ -231,6 +231,82 @@ func TestSenderEmitsBufferedHardwareFrameOnStaticDesktop(t *testing.T) {
 	}
 }
 
+func TestSenderSendsLatestFrameWhenVideoQueueDrains(t *testing.T) {
+	var pending atomic.Uint64
+	var staleReleased, latestReleased bool
+	capture := &singleFrameCapture{}
+	progress := make(chan struct{}, 1)
+	sampled := make(chan struct{}, 1)
+	sent := make(chan []byte, 2)
+	sender := NewSenderPipeline(capture, &mockEncoder{}, protocol.VideoCodecH264, QualityBalanced, 1280, 720,
+		SenderPipelineHooks{
+			PendingVideoBytes: func() uint64 {
+				bytes := pending.Load()
+				select {
+				case sampled <- struct{}{}:
+				default:
+				}
+				return bytes
+			},
+			VideoQueueProgress: progress,
+			SendVideo: func(wire []byte) error {
+				select {
+				case sent <- wire:
+				default:
+				}
+				return nil
+			},
+		})
+	defer sender.Close()
+
+	pending.Store(1 << 20)
+	var cursor protocol.RemoteCursorState
+	var haveCursor bool
+	for _, frame := range []*RawFrame{
+		{Width: 1280, Height: 720, TimestampMs: 100, ReleaseFn: func() { staleReleased = true }},
+		{Width: 1280, Height: 720, TimestampMs: 200, ReleaseFn: func() { latestReleased = true }},
+	} {
+		capture.frame = frame
+		if submitted, _, err := sender.capture(t.Context(), &cursor, &haveCursor); err != nil || submitted {
+			t.Fatalf("capture with a full queue: submitted=%t err=%v", submitted, err)
+		}
+	}
+	if !staleReleased || latestReleased {
+		t.Fatalf("retention with a full queue: stale released=%t latest released=%t", staleReleased, latestReleased)
+	}
+
+	<-sampled
+	sender.bc.Pressure().RecordEncodeDuration(PressureMaxInterval)
+	sender.Start(t.Context())
+	select {
+	case <-sampled:
+	case <-time.After(time.Second):
+		t.Fatal("sender did not sample the full queue")
+	}
+	pending.Store(0)
+	progress <- struct{}{}
+	select {
+	case wire := <-sent:
+		var parser protocol.VideoStreamParser
+		parser.Append(wire)
+		if _, ok, err := parser.TryRead(); err != nil || !ok {
+			t.Fatalf("video configuration missing: %v", err)
+		}
+		frame, ok, err := parser.TryRead()
+		if err != nil || !ok || frame.MessageType != protocol.VideoMsgFrame || frame.TimestampMs != 200 {
+			t.Fatalf("expected the newest frame after queue progress, got %+v: %v", frame, err)
+		}
+	case <-time.After(PressureMaxInterval / 2):
+		t.Fatal("queue progress did not wake the sender on a static desktop")
+	}
+	if err := sender.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !latestReleased {
+		t.Fatal("the submitted frame was not released on shutdown")
+	}
+}
+
 type slowMockDecoder struct {
 	delay time.Duration
 }
@@ -497,7 +573,7 @@ func TestDesktopFeedbackResizesNativeCapture(t *testing.T) {
 }
 
 type restartProbeCapture struct {
-	ScreenCapturer
+	singleFrameCapture
 	stopped  bool
 	restarts int
 }
@@ -518,11 +594,24 @@ func (c *restartProbeCapture) RestartCapture() error {
 
 func TestDisplayChangeRestartsPollingCaptureOnRejectedMode(t *testing.T) {
 	capture := &restartProbeCapture{}
-	sender := NewSenderPipeline(capture, &mockEncoder{}, protocol.VideoCodecH264, QualityHigh, 1920, 1080, SenderPipelineHooks{})
+	sender := NewSenderPipeline(capture, &mockEncoder{}, protocol.VideoCodecH264, QualityHigh, 1920, 1080, SenderPipelineHooks{
+		PendingVideoBytes: func() uint64 { return 1 << 20 },
+	})
+	defer sender.Close()
+	pendingReleased := false
+	capture.frame = &RawFrame{Width: 1920, Height: 1080, ReleaseFn: func() { pendingReleased = true }}
+	var cursor protocol.RemoteCursorState
+	var haveCursor bool
+	if submitted, _, err := sender.capture(t.Context(), &cursor, &haveCursor); err != nil || submitted || pendingReleased {
+		t.Fatalf("expected a retained frame before display change: submitted=%t released=%t err=%v", submitted, pendingReleased, err)
+	}
 	rejected := errors.New("display mode rejected")
 	ready, err := sender.ChangeDisplayMode(func() error {
 		if !capture.stopped {
 			t.Fatal("display changed before capture stopped")
+		}
+		if !pendingReleased {
+			t.Fatal("old display surface was still retained after capture stopped")
 		}
 		return rejected
 	})
