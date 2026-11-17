@@ -11,6 +11,9 @@ func TestEmbeddedPOCatalogsAndLiveSwitch(t *testing.T) {
 	if got := loc.T("&Close"); got != "Chiudi" {
 		t.Fatalf("expected stripped mnemonic 'Chiudi', got %q", got)
 	}
+	if got := loc.T("YES"); got != "SI" {
+		t.Fatalf("expected Italian proxy status 'SI', got %q", got)
+	}
 
 	var notified string
 	unsub := loc.OnChange(func(lang string) { notified = lang })

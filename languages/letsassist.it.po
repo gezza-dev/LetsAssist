@@ -1540,7 +1540,7 @@ msgstr "Attenzione"
 
 #: ui.text366
 msgid "YES"
-msgstr "SÌ"
+msgstr "SI"
 
 #: letsassiststrings.strdefaultdisplaymode
 msgid "default"

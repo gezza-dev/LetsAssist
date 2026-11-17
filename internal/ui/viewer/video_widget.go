@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/widget"
+	"golang.org/x/image/draw"
 
 	"github.com/LetsAssistProject/letsassist/internal/protocol"
 )
@@ -31,19 +33,20 @@ type RemoteVideoWidget struct {
 	controlActive atomic.Bool
 	focused       atomic.Bool
 
-	mu              sync.Mutex
-	remoteW         int
-	remoteH         int
-	heldKeys        map[uint16]struct{}
-	heldButtons     map[protocol.MouseButton]struct{}
-	lastNormX       uint16
-	lastNormY       uint16
-	haveSentMove    bool
-	lastPointerTick time.Time
-	cursorState     protocol.RemoteCursorState
-	cursorImage     *remotePointerImage
-	cursorImageID   uint64
-	haveCursor      bool
+	mu               sync.Mutex
+	remoteW          int
+	remoteH          int
+	heldKeys         map[uint16]struct{}
+	heldButtons      map[protocol.MouseButton]struct{}
+	lastNormX        uint16
+	lastNormY        uint16
+	haveSentMove     bool
+	lastPointerTick  time.Time
+	cursorState      protocol.RemoteCursorState
+	cursorImage      *remotePointerImage
+	localCursorImage *remotePointerImage
+	cursorImageID    uint64
+	haveCursor       bool
 }
 
 var (
@@ -166,7 +169,10 @@ func (w *RemoteVideoWidget) viewportBounds(widgetSize fyne.Size) (pos fyne.Posit
 	w.mu.Lock()
 	rw, rh := w.remoteW, w.remoteH
 	w.mu.Unlock()
+	return fitRemoteViewport(widgetSize, rw, rh)
+}
 
+func fitRemoteViewport(widgetSize fyne.Size, rw, rh int) (pos fyne.Position, sz fyne.Size) {
 	if widgetSize.Width <= 1 || widgetSize.Height <= 1 || rw <= 0 || rh <= 0 {
 		return fyne.NewPos(0, 0), widgetSize
 	}
@@ -463,15 +469,51 @@ func (w *RemoteVideoWidget) Cursor() desktop.Cursor {
 		return desktop.VResizeCursor
 	}
 	if w.cursorImage != nil {
+		if runtime.GOOS == "darwin" {
+			return w.cursorForViewportLocked(w.Size())
+		}
 		return w.cursorImage
 	}
 	return desktop.DefaultCursor
+}
+
+// Cocoa gives the cursor image a size in points. Map the remote pixel geometry
+// to the same logical viewport used for video and the view-only cursor.
+func (w *RemoteVideoWidget) cursorForViewportLocked(widgetSize fyne.Size) *remotePointerImage {
+	pointer := w.cursorImage
+	if widgetSize.Width <= 1 || widgetSize.Height <= 1 || w.remoteW <= 0 || w.remoteH <= 0 {
+		return pointer
+	}
+	_, viewport := fitRemoteViewport(widgetSize, w.remoteW, w.remoteH)
+	scale := float64(viewport.Width) / float64(w.remoteW)
+	cur := w.cursorState
+	width, height, hotX, hotY := int(cur.Width), int(cur.Height), int(cur.HotspotX), int(cur.HotspotY)
+	if width == 0 || height == 0 {
+		width, height, hotX, hotY = pointer.rgba.Rect.Dx(), pointer.rgba.Rect.Dy(), pointer.x, pointer.y
+	}
+	scale = min(scale, float64(protocol.MaxCursorBaseDim)/float64(max(width, height)))
+	width = max(1, int(math.Round(float64(width)*scale)))
+	height = max(1, int(math.Round(float64(height)*scale)))
+	hotX = min(width-1, int(math.Round(float64(hotX)*scale)))
+	hotY = min(height-1, int(math.Round(float64(hotY)*scale)))
+	bounds := image.Rect(0, 0, width, height)
+	if pointer.rgba.Rect == bounds && pointer.x == hotX && pointer.y == hotY {
+		return pointer
+	}
+	if cached := w.localCursorImage; cached != nil && cached.rgba.Rect == bounds && cached.x == hotX && cached.y == hotY {
+		return cached
+	}
+	rgba := image.NewNRGBA(bounds)
+	draw.BiLinear.Scale(rgba, bounds, pointer.rgba, pointer.rgba.Rect, draw.Src, nil)
+	w.localCursorImage = &remotePointerImage{rgba: rgba, x: hotX, y: hotY}
+	return w.localCursorImage
 }
 
 func (w *RemoteVideoWidget) ApplyRemoteCursor(cur protocol.RemoteCursorState) {
 	w.mu.Lock()
 	if cur.ImageID == 0 || cur.ImageID != w.cursorImageID {
 		w.cursorImage = nil
+		w.localCursorImage = nil
 		w.cursorImageID = cur.ImageID
 	}
 	if w.cursorImage == nil && cur.ImageWidth > 0 && cur.ImageHeight > 0 &&

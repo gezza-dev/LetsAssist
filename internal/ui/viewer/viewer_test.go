@@ -315,6 +315,30 @@ func TestRemoteVideoUsesSingleCursorDuringControl(t *testing.T) {
 	}
 }
 
+func TestMacCursorBitmapFollowsRemoteViewport(t *testing.T) {
+	test.NewTempApp(t)
+	w := NewRemoteVideoWidget(nil)
+	w.SetRemoteDimensions(1920, 1200)
+	w.ApplyRemoteCursor(protocol.RemoteCursorState{
+		Visible: true, ImageID: 1, Width: 48, Height: 48, HotspotX: 6, HotspotY: 8,
+		ImageWidth: 48, ImageHeight: 48, ImageHotX: 6, ImageHotY: 8,
+		ImageBGRA: make([]byte, 48*48*4),
+	})
+	w.mu.Lock()
+	// Height limits the video to 960x600 inside the 1280x600 widget.
+	cursor := w.cursorForViewportLocked(fyne.NewSize(1280, 600))
+	reused := w.cursorForViewportLocked(fyne.NewSize(1280, 600))
+	native := w.cursorForViewportLocked(fyne.NewSize(1920, 1200))
+	original := w.cursorImage
+	w.mu.Unlock()
+	if cursor.rgba.Bounds().Dx() != 24 || cursor.rgba.Bounds().Dy() != 24 || cursor.x != 3 || cursor.y != 4 {
+		t.Fatalf("unexpected scaled cursor %v with hotspot (%d, %d)", cursor.rgba.Bounds(), cursor.x, cursor.y)
+	}
+	if reused != cursor || native != original {
+		t.Fatal("cursor should be reused at unchanged size and use the original at 1:1")
+	}
+}
+
 func TestPointerMotionPacesDragAndPreservesReleasePosition(t *testing.T) {
 	app := test.NewApp()
 	defer app.Quit()
