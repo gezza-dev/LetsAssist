@@ -43,7 +43,7 @@ if($Architecture -eq 'arm64'){
  $cppCompiler='aarch64-w64-mingw32-clang++'
  $machine=0xaa64
 }elseif(Test-Path -LiteralPath (Join-Path $runtime 'ffmpeg/libvpl.dll')){
- $names+='ffmpeg/libvpl.dll'
+ $names+=@('ffmpeg/libvpl.dll','ffmpeg/Intel-oneVPL-LICENSE.txt')
 }
 function Assert-PeMachine([string]$Path) {
  $reader=[IO.BinaryReader]::new([IO.File]::OpenRead($Path))
@@ -63,7 +63,7 @@ $entries=@();$index=100;$rc=@("1 ICON `"$($appIcon.Replace('\','/'))`"");$header
 foreach($name in $names){
  $path=Join-Path $runtime $name;$hash=(Get-FileHash $path).Hash
  if($hash -ne ($manifest|Where-Object name -eq $name).sha256){throw "Runtime manifest mismatch: $name"}
- Assert-PeMachine $path
+ if([IO.Path]::GetExtension($path) -in '.exe','.dll'){Assert-PeMachine $path}
  $bytes=[IO.File]::ReadAllBytes($path);$compressed=[PortableCompression]::Pack($bytes)
  $blob=Join-Path $work "$index.bin";[IO.File]::WriteAllBytes($blob,$compressed)
  $rc+= "$index RCDATA `"$($blob.Replace('\','/'))`""

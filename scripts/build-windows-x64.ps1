@@ -60,22 +60,22 @@ Copy-Item -LiteralPath (Join-Path $ffmpeg 'letsassist_mf.dll') -Destination (Joi
 foreach ($name in @('letsassist_ffmpeg.dll', 'avcodec-63.dll', 'avutil-61.dll')) {
     Copy-Item -LiteralPath (Join-Path $ffmpeg $name) -Destination $runtimeVideo -Force
 }
-if (Test-Path -LiteralPath (Join-Path $ffmpeg 'libvpl.dll')) {
-    Copy-Item -LiteralPath (Join-Path $ffmpeg 'libvpl.dll') -Destination $runtimeVideo -Force
-}
+Copy-Item -LiteralPath (Join-Path $ffmpeg 'libvpl.dll'), (Join-Path $ffmpeg 'Intel-oneVPL-LICENSE.txt') -Destination $runtimeVideo -Force
 Copy-Item "$root/licenses/tailcat/*.txt" $runtime -Force
 
-$manifest = foreach ($file in Get-ChildItem $runtime -Recurse -File | Where-Object Extension -in '.exe', '.dll') {
-    $reader = [IO.BinaryReader]::new($file.OpenRead())
-    try {
-        if ($reader.ReadUInt16() -ne 0x5a4d) { throw "Invalid executable: $($file.Name)." }
-        $reader.BaseStream.Position = 0x3c
-        $reader.BaseStream.Position = $reader.ReadUInt32()
-        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
-            throw "Expected a native x64 PE: $($file.Name)."
+$manifest = foreach ($file in Get-ChildItem $runtime -Recurse -File | Where-Object { $_.Extension -in '.exe', '.dll' -or $_.Name -eq 'Intel-oneVPL-LICENSE.txt' }) {
+    if ($file.Extension -in '.exe', '.dll') {
+        $reader = [IO.BinaryReader]::new($file.OpenRead())
+        try {
+            if ($reader.ReadUInt16() -ne 0x5a4d) { throw "Invalid executable: $($file.Name)." }
+            $reader.BaseStream.Position = 0x3c
+            $reader.BaseStream.Position = $reader.ReadUInt32()
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+                throw "Expected a native x64 PE: $($file.Name)."
+            }
+        } finally {
+            $reader.Dispose()
         }
-    } finally {
-        $reader.Dispose()
     }
     $relativePath = [IO.Path]::GetRelativePath($runtime, $file.FullName).Replace('\', '/')
     [ordered]@{name = $relativePath; sha256 = (Get-FileHash $file.FullName).Hash}

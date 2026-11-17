@@ -12,6 +12,10 @@
     "git": "https://code.videolan.org/videolan/x264.git",
     "commit": "0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee"
   },
+  "onevpl": {
+    "git": "https://github.com/intel/libvpl.git",
+    "commit": "674d015bcb294bc39fa276e99a652ea045423e82"
+  },
   "libyuv": {
     "git": "https://chromium.googlesource.com/libyuv/libyuv",
     "commit": "0faf8dd0e004520a61a603a4d2996d5ecc80dc3f"
