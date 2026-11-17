@@ -346,3 +346,31 @@ func TestPointerMotionPacesDragAndPreservesReleasePosition(t *testing.T) {
 		t.Fatalf("unexpected drag or release events: %+v", events)
 	}
 }
+
+func TestNativePointerMotionBypassesFyneMotionAndKeepsClickPosition(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+	var events []protocol.RemoteInputEvent
+	w := NewRemoteVideoWidget(func(event protocol.RemoteInputEvent) {
+		events = append(events, event)
+	})
+	w.Resize(fyne.NewSize(160, 90))
+	w.SetControlActive(true)
+	mouse := func(x float32) *desktop.MouseEvent {
+		return &desktop.MouseEvent{
+			PointEvent: fyne.PointEvent{Position: fyne.NewPos(x, 45)},
+			Button:     desktop.MouseButtonPrimary,
+		}
+	}
+	w.MouseMoved(mouse(20))
+	w.setNativePointerMotion(true)
+	w.MouseMoved(mouse(30))
+	w.pointerMoved(fyne.NewPos(40, 45), time.Unix(10, 0))
+	w.MouseDown(mouse(80))
+
+	if len(events) != 4 || events[1].Kind != protocol.InputKindMouseMove || events[1].NormX != 16384 ||
+		events[2].Kind != protocol.InputKindMouseMove || events[2].NormX != 32768 ||
+		events[3].Kind != protocol.InputKindMouseButton || events[3].Action != protocol.InputActionPress {
+		t.Fatalf("unexpected motion or click events: %+v", events)
+	}
+}

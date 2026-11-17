@@ -31,9 +31,7 @@ func (r *RemoteSessionWindow) nativeVideoArea() (fyne.Window, NativeVideoArea) {
 	position := r.app.Driver().AbsolutePositionForObject(r.video)
 	offset, size := r.video.viewportBounds(r.video.Size())
 	area.Viewport = NativeVideoRect{scaledPosition(position.Add(offset), scale), scaledSize(size, scale)}
-	for i, object := range []fyne.CanvasObject{
-		r.toolbar.Objects[0], r.toolbar.Objects[len(r.toolbar.Objects)-1], r.monitor,
-	} {
+	for i, object := range r.nativeVideoCutoutObjects() {
 		if object.Visible() {
 			p := object.Position()
 			if i < 2 {
@@ -46,6 +44,10 @@ func (r *RemoteSessionWindow) nativeVideoArea() (fyne.Window, NativeVideoArea) {
 	// Modal overlays and the replicated cursor require Fyne's normal compositing.
 	area.UseSoftware = canvas.Overlays().Top() != nil || r.video.cursorCanvas.Visible()
 	return r.win, area
+}
+
+func (r *RemoteSessionWindow) nativeVideoCutoutObjects() [3]fyne.CanvasObject {
+	return [3]fyne.CanvasObject{r.toolbar.Objects[0], r.toolbar.Objects[len(r.toolbar.Objects)-1], r.monitor}
 }
 
 func scaledPosition(pos fyne.Position, scale float32) fyne.Position {

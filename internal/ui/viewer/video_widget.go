@@ -22,10 +22,11 @@ import (
 type RemoteVideoWidget struct {
 	widget.BaseWidget
 
-	videoCanvas      *canvas.Image
-	cursorCanvas     *canvas.Image
-	sendInput        func(ev protocol.RemoteInputEvent)
-	toggleFullscreen func()
+	videoCanvas         *canvas.Image
+	cursorCanvas        *canvas.Image
+	sendInput           func(ev protocol.RemoteInputEvent)
+	toggleFullscreen    func()
+	nativePointerMotion bool // Set and read on the GUI thread.
 
 	controlActive atomic.Bool
 	focused       atomic.Bool
@@ -204,6 +205,13 @@ func (w *RemoteVideoWidget) mapToNormalized(p fyne.Position) (uint16, uint16, bo
 func (w *RemoteVideoWidget) MouseIn(_ *desktop.MouseEvent) {}
 func (w *RemoteVideoWidget) MouseOut()                     {}
 
+func (w *RemoteVideoWidget) setNativePointerMotion(active bool) {
+	w.nativePointerMotion = active
+	w.mu.Lock()
+	w.lastPointerTick = time.Time{}
+	w.mu.Unlock()
+}
+
 func (w *RemoteVideoWidget) emitMoveIfNeeded(nx, ny uint16) {
 	w.mu.Lock()
 	need := !w.haveSentMove || nx != w.lastNormX || ny != w.lastNormY
@@ -223,14 +231,21 @@ func (w *RemoteVideoWidget) emitMoveIfNeeded(nx, ny uint16) {
 }
 
 func (w *RemoteVideoWidget) MouseMoved(ev *desktop.MouseEvent) {
-	if !w.controlActive.Load() || ev == nil {
+	if w.nativePointerMotion || ev == nil {
 		return
 	}
-	nx, ny, ok := w.mapToNormalized(ev.Position)
+	w.pointerMoved(ev.Position, time.Now())
+}
+
+func (w *RemoteVideoWidget) pointerMoved(position fyne.Position, now time.Time) {
+	if !w.controlActive.Load() {
+		return
+	}
+	nx, ny, ok := w.mapToNormalized(position)
 	if !ok {
 		return
 	}
-	w.sendPointerMotion(nx, ny, time.Now())
+	w.sendPointerMotion(nx, ny, now)
 }
 
 // As in Lazarus, throttle continuous motion. Button and wheel events still

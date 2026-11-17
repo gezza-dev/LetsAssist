@@ -55,9 +55,10 @@ type RemoteSessionWindow struct {
 	resolutionSequence     uint32
 	resolutionPendingUntil time.Time
 
-	monitor    *sessionMonitor
-	fullscreen bool
-	unsubLang  func()
+	monitor           *sessionMonitor
+	fullscreen        bool
+	unsubLang         func()
+	stopPointerMotion func()
 }
 
 func NewRemoteSessionWindow(
@@ -184,6 +185,7 @@ func (r *RemoteSessionWindow) show(width, height int) {
 	r.win.Resize(initialViewerSize(r.workArea, width, height))
 	r.win.CenterOnScreen()
 	r.win.Show()
+	r.stopPointerMotion = trackNativePointerMotion(r)
 	r.win.Canvas().Focus(r.video)
 }
 
@@ -215,6 +217,9 @@ func (r *RemoteSessionWindow) closeResources() {
 		return
 	}
 	r.closed = true
+	if r.stopPointerMotion != nil {
+		r.stopPointerMotion()
+	}
 	if r.videoWait != nil {
 		r.videoWait.Stop()
 	}
