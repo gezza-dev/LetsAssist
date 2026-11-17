@@ -862,7 +862,7 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 				}
 				preset := media.QualityBalanced
 				_, nativeCapture := capDev.(media.OutputControlledCapture)
-				if nativeCapture {
+				if nativeCapture || (runtime.GOOS == "windows" && route == "LAN") {
 					preset = media.QualityHigh
 				}
 				newPipe := media.NewSenderPipeline(capDev, fbEnc, wireCodec, preset, initW, initH, media.SenderPipelineHooks{

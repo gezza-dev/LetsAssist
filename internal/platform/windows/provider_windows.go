@@ -37,37 +37,44 @@ var (
 	gdi32    = windows.NewLazySystemDLL("gdi32.dll")
 	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
-	procSendInput                  = user32.NewProc("SendInput")
-	procGetSystemMetrics           = user32.NewProc("GetSystemMetrics")
-	procSystemParametersInfoW      = user32.NewProc("SystemParametersInfoW")
-	procEnumDisplaySettingsExW     = user32.NewProc("EnumDisplaySettingsExW")
-	procChangeDisplaySettingsExW   = user32.NewProc("ChangeDisplaySettingsExW")
-	procRegisterClassExW           = user32.NewProc("RegisterClassExW")
-	procCreateWindowExW            = user32.NewProc("CreateWindowExW")
-	procDefWindowProcW             = user32.NewProc("DefWindowProcW")
-	procShowWindow                 = user32.NewProc("ShowWindow")
-	procDestroyWindow              = user32.NewProc("DestroyWindow")
-	procMoveWindow                 = user32.NewProc("MoveWindow")
-	procInvalidateRect             = user32.NewProc("InvalidateRect")
-	procBeginPaint                 = user32.NewProc("BeginPaint")
-	procEndPaint                   = user32.NewProc("EndPaint")
-	procFillRect                   = user32.NewProc("FillRect")
-	procDrawTextW                  = user32.NewProc("DrawTextW")
-	procSetLayeredWindowAttributes = user32.NewProc("SetLayeredWindowAttributes")
-	procSetWindowDisplayAffinity   = user32.NewProc("SetWindowDisplayAffinity")
-	procSetWindowsHookExW          = user32.NewProc("SetWindowsHookExW")
-	procUnhookWindowsHookEx        = user32.NewProc("UnhookWindowsHookEx")
-	procCallNextHookEx             = user32.NewProc("CallNextHookEx")
-	procPeekMessageW               = user32.NewProc("PeekMessageW")
-	procTranslateMessage           = user32.NewProc("TranslateMessage")
-	procDispatchMessageW           = user32.NewProc("DispatchMessageW")
-	procPostThreadMessageW         = user32.NewProc("PostThreadMessageW")
-	procCreateSolidBrush           = gdi32.NewProc("CreateSolidBrush")
-	procDeleteObject               = gdi32.NewProc("DeleteObject")
-	procSetBkMode                  = gdi32.NewProc("SetBkMode")
-	procSetTextColor               = gdi32.NewProc("SetTextColor")
-	procGetCurrentThreadId         = kernel32.NewProc("GetCurrentThreadId")
-	procGetModuleHandleW           = kernel32.NewProc("GetModuleHandleW")
+	procSendInput                   = user32.NewProc("SendInput")
+	procGetSystemMetrics            = user32.NewProc("GetSystemMetrics")
+	procSystemParametersInfoW       = user32.NewProc("SystemParametersInfoW")
+	procEnumDisplaySettingsExW      = user32.NewProc("EnumDisplaySettingsExW")
+	procChangeDisplaySettingsExW    = user32.NewProc("ChangeDisplaySettingsExW")
+	procRegisterClassExW            = user32.NewProc("RegisterClassExW")
+	procCreateWindowExW             = user32.NewProc("CreateWindowExW")
+	procDefWindowProcW              = user32.NewProc("DefWindowProcW")
+	procShowWindow                  = user32.NewProc("ShowWindow")
+	procDestroyWindow               = user32.NewProc("DestroyWindow")
+	procMoveWindow                  = user32.NewProc("MoveWindow")
+	procInvalidateRect              = user32.NewProc("InvalidateRect")
+	procGetClientRect               = user32.NewProc("GetClientRect")
+	procGetDC                       = user32.NewProc("GetDC")
+	procReleaseDC                   = user32.NewProc("ReleaseDC")
+	procGetDpiForWindow             = user32.NewProc("GetDpiForWindow")
+	procLoadCursorW                 = user32.NewProc("LoadCursorW")
+	procSetCursor                   = user32.NewProc("SetCursor")
+	procBeginPaint                  = user32.NewProc("BeginPaint")
+	procEndPaint                    = user32.NewProc("EndPaint")
+	procFillRect                    = user32.NewProc("FillRect")
+	procDrawTextW                   = user32.NewProc("DrawTextW")
+	procSetLayeredWindowAttributes  = user32.NewProc("SetLayeredWindowAttributes")
+	procSetWindowDisplayAffinity    = user32.NewProc("SetWindowDisplayAffinity")
+	procSetWindowsHookExW           = user32.NewProc("SetWindowsHookExW")
+	procUnhookWindowsHookEx         = user32.NewProc("UnhookWindowsHookEx")
+	procCallNextHookEx              = user32.NewProc("CallNextHookEx")
+	procPeekMessageW                = user32.NewProc("PeekMessageW")
+	procMsgWaitForMultipleObjectsEx = user32.NewProc("MsgWaitForMultipleObjectsEx")
+	procTranslateMessage            = user32.NewProc("TranslateMessage")
+	procDispatchMessageW            = user32.NewProc("DispatchMessageW")
+	procPostThreadMessageW          = user32.NewProc("PostThreadMessageW")
+	procCreateSolidBrush            = gdi32.NewProc("CreateSolidBrush")
+	procDeleteObject                = gdi32.NewProc("DeleteObject")
+	procSetBkMode                   = gdi32.NewProc("SetBkMode")
+	procSetTextColor                = gdi32.NewProc("SetTextColor")
+	procGetCurrentThreadId          = kernel32.NewProc("GetCurrentThreadId")
+	procGetModuleHandleW            = kernel32.NewProc("GetModuleHandleW")
 )
 
 // Provider implements platform.Provider on Windows 10/11 (x64 & ARM64).
@@ -955,16 +962,18 @@ func (d *winDecoder) Decode(msg protocol.VideoWireMessage) (*media.DecodedFrame,
 	if d.handle == 0 {
 		return nil, errors.New("windows: decoder closed")
 	}
-	rSend, _, _ := d.dll.decSend.Call(
-		d.handle,
-		uintptr(unsafe.Pointer(&msg.Payload[0])),
-		uintptr(len(msg.Payload)),
-		uintptr(msg.TimestampMs),
-	)
-	if int32(rSend) < 0 {
-		return nil, errors.New("windows: decoder send failed")
-	}
+	return decodeFFmpegPacket(func() int32 {
+		status, _, _ := d.dll.decSend.Call(
+			d.handle,
+			uintptr(unsafe.Pointer(&msg.Payload[0])),
+			uintptr(len(msg.Payload)),
+			uintptr(msg.TimestampMs),
+		)
+		return int32(status)
+	}, d.receiveFrame)
+}
 
+func (d *winDecoder) receiveFrame() (*media.DecodedFrame, error) {
 	var pic uintptr
 	var w, h, isGPU uint32
 	var pts int64
@@ -995,6 +1004,40 @@ func (d *winDecoder) Decode(msg protocol.VideoWireMessage) (*media.DecodedFrame,
 			dllRef.picFree.Call(pic)
 		},
 	}, nil
+}
+
+func decodeFFmpegPacket(send func() int32, receive func() (*media.DecodedFrame, error)) (*media.DecodedFrame, error) {
+	var latest *media.DecodedFrame
+	drain := func() error {
+		for {
+			frame, err := receive()
+			if err != nil || frame == nil {
+				return err
+			}
+			latest.Release()
+			latest = frame
+		}
+	}
+
+	status := send()
+	if status == 1 {
+		if err := drain(); err != nil {
+			latest.Release()
+			return nil, err
+		}
+		status = send()
+	}
+	if status != 0 {
+		latest.Release()
+		return nil, fmt.Errorf("windows: decoder send failed (status %d)", status)
+	}
+	if err := drain(); err != nil {
+		latest.Release()
+		return nil, err
+	}
+	// Presenters keep the latest frame. Release earlier pictures as we drain
+	// so a burst of decoded frames cannot exhaust the hardware surface pool.
+	return latest, nil
 }
 
 func (d *winDecoder) Close() error {
@@ -1349,11 +1392,46 @@ type winMsg struct {
 	time    uint32
 	ptX     int32
 	ptY     int32
+	private uint32
+}
+
+const (
+	bannerTextFlags   = 0x0001 | 0x0010 | 0x0800 // DT_CENTER | DT_WORDBREAK | DT_NOPREFIX
+	drawCalculateRect = 0x0400
+	arrowCursorID     = 32512
+)
+
+func indicatorDPI(hwnd uintptr) int32 {
+	dpi, _, _ := procGetDpiForWindow.Call(hwnd)
+	if dpi == 0 {
+		return 96
+	}
+	return int32(dpi)
+}
+
+func scaleIndicatorPixels(pixels, dpi int32) int32 { return (pixels*dpi + 48) / 96 }
+
+func measureIndicatorBanner(hwnd uintptr, caption string, maxWidth, dpi int32) (int32, int32) {
+	padX, padY := scaleIndicatorPixels(12, dpi), scaleIndicatorPixels(6, dpi)
+	available := max(1, maxWidth-2*padX)
+	bounds := winRect{Right: available, Bottom: scaleIndicatorPixels(18, dpi)}
+	if dc, _, _ := procGetDC.Call(hwnd); dc != 0 {
+		text, _ := syscall.UTF16PtrFromString(caption)
+		procDrawTextW.Call(dc, uintptr(unsafe.Pointer(text)), ^uintptr(0), uintptr(unsafe.Pointer(&bounds)), bannerTextFlags|drawCalculateRect)
+		procReleaseDC.Call(hwnd, dc)
+	}
+	return min(maxWidth, bounds.Right+2*padX), max(1, bounds.Bottom+2*padY)
 }
 
 var indicatorWndProc = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	ind := globalWinIndicator.Load()
 	switch msg {
+	case 0x0020: // WM_SETCURSOR
+		if ind != nil && hwnd == ind.bannerHwnd.Load() {
+			arrow, _, _ := procLoadCursorW.Call(0, arrowCursorID)
+			procSetCursor.Call(arrow)
+			return 1
+		}
 	case 0x0201: // WM_LBUTTONDOWN on banner
 		if ind != nil && hwnd == ind.bannerHwnd.Load() {
 			ind.mu.Lock()
@@ -1393,16 +1471,21 @@ var indicatorWndProc = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam
 				procDeleteObject.Call(bBrush)
 			} else if hwnd == ind.bannerHwnd.Load() {
 				bgBrush, _, _ := procCreateSolidBrush.Call(0x00C2F4FF) // BGR #FFF4C2
-				rc := winRect{0, 0, ind.bannerW.Load(), 30}
+				var rc winRect
+				procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
 				procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), bgBrush)
 				procDeleteObject.Call(bgBrush)
+				dpi := indicatorDPI(hwnd)
+				padX, padY := scaleIndicatorPixels(12, dpi), scaleIndicatorPixels(6, dpi)
+				rc.Left, rc.Top = padX, padY
+				rc.Right, rc.Bottom = rc.Right-padX, rc.Bottom-padY
 				procSetBkMode.Call(hdc, 1) // TRANSPARENT
 				procSetTextColor.Call(hdc, 0x00141414)
 				ind.mu.Lock()
 				caption := ind.caption
 				ind.mu.Unlock()
 				u16, _ := syscall.UTF16PtrFromString(caption)
-				procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(u16)), ^uintptr(0), uintptr(unsafe.Pointer(&rc)), 0x25) // DT_CENTER|DT_VCENTER|DT_SINGLELINE
+				procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(u16)), ^uintptr(0), uintptr(unsafe.Pointer(&rc)), bannerTextFlags)
 			}
 			procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 			return 0
@@ -1424,7 +1507,6 @@ type winIndicator struct {
 	screenW           atomic.Int32
 	screenH           atomic.Int32
 	display           *winDisplayModes
-	bannerW           atomic.Int32
 	threadID          atomic.Uint32
 	stopped           chan struct{}
 	running           atomic.Bool
@@ -1479,15 +1561,20 @@ func (ind *winIndicator) uiThreadLoop(stopped chan struct{}) {
 	defer close(stopped)
 	defer ind.threadID.Store(0)
 
+	var msg winMsg
+	// Create the message queue before publishing the thread ID to Hide.
+	procPeekMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 0)
 	tid, _, _ := procGetCurrentThreadId.Call()
 	ind.threadID.Store(uint32(tid))
 
 	clsName, _ := syscall.UTF16PtrFromString("LetsAssistIndicatorOverlay")
 	instance, _, _ := procGetModuleHandleW.Call(0)
+	arrow, _, _ := procLoadCursorW.Call(0, arrowCursorID)
 	wcx := wndClassExW{
 		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 		lpfnWndProc:   indicatorWndProc,
 		hInstance:     instance,
+		hCursor:       arrow,
 		lpszClassName: clsName,
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wcx)))
@@ -1495,7 +1582,6 @@ func (ind *winIndicator) uiThreadLoop(stopped chan struct{}) {
 	region := ind.region()
 	ind.screenW.Store(region.w)
 	ind.screenH.Store(region.h)
-	ind.bannerW.Store(min(420, region.w))
 
 	const (
 		wsPopup         = 0x80000000
@@ -1520,37 +1606,46 @@ func (ind *winIndicator) uiThreadLoop(stopped chan struct{}) {
 		procShowWindow.Call(border, 4) // SW_SHOWNOACTIVATE
 	}
 
-	bw := min(420, region.w)
-	bx := region.x + (region.w-bw)/2
 	bannerTitle, _ := syscall.UTF16PtrFromString("LetsAssist indicator")
 	banner, _, _ := procCreateWindowExW.Call(
 		wsExTopmost|wsExToolWindow|wsExNoActivate,
 		uintptr(unsafe.Pointer(clsName)),
 		uintptr(unsafe.Pointer(bannerTitle)),
 		wsPopup,
-		uintptr(bx), uintptr(region.y+8), uintptr(bw), 30, 0, 0, instance, 0,
+		uintptr(region.x+region.w/2), uintptr(region.y+8), 1, 1, 0, 0, instance, 0,
 	)
 	if banner != 0 {
 		applyExcludeFromCapture(banner)
 		ind.bannerHwnd.Store(banner)
-		procShowWindow.Call(banner, 4)
 	}
 
 	hook, _, _ := procSetWindowsHookExW.Call(14 /* WH_MOUSE_LL */, llMouseHookCallback, instance, 0)
 
-	var msg winMsg
+	var bannerCaption string
+	var bannerDPI int32
 	for ind.running.Load() {
-		if next := ind.region(); next != region {
+		next := ind.region()
+		regionChanged := next != region
+		if regionChanged {
 			region = next
-			bw := min(420, region.w)
 			ind.screenW.Store(region.w)
 			ind.screenH.Store(region.h)
-			ind.bannerW.Store(bw)
 			if border != 0 {
 				procMoveWindow.Call(border, uintptr(region.x), uintptr(region.y), uintptr(region.w), uintptr(region.h), 1)
 			}
-			if banner != 0 {
-				procMoveWindow.Call(banner, uintptr(region.x+(region.w-bw)/2), uintptr(region.y+8), uintptr(bw), 30, 1)
+		}
+		if banner != 0 {
+			ind.mu.Lock()
+			caption := ind.caption
+			ind.mu.Unlock()
+			dpi := indicatorDPI(banner)
+			if regionChanged || caption != bannerCaption || dpi != bannerDPI {
+				width, height := measureIndicatorBanner(banner, caption, region.w, dpi)
+				procMoveWindow.Call(banner, uintptr(region.x+(region.w-width)/2), uintptr(region.y+scaleIndicatorPixels(8, dpi)), uintptr(width), uintptr(height), 1)
+				if bannerDPI == 0 {
+					procShowWindow.Call(banner, 4) // SW_SHOWNOACTIVATE
+				}
+				bannerCaption, bannerDPI = caption, dpi
 			}
 		}
 		for {
@@ -1565,7 +1660,11 @@ func (ind *winIndicator) uiThreadLoop(stopped chan struct{}) {
 			procTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
 			procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
 		}
-		time.Sleep(15 * time.Millisecond)
+		if ind.running.Load() {
+			// The low-level mouse hook runs on this thread. Wake for incoming
+			// messages immediately, with a timeout for monitor geometry changes.
+			procMsgWaitForMultipleObjectsEx.Call(0, 0, 100, 0x04FF /* QS_ALLINPUT */, 0x0004 /* MWMO_INPUTAVAILABLE */)
+		}
 	}
 
 	if hook != 0 {
@@ -1618,7 +1717,7 @@ func (ind *winIndicator) Hide() {
 	}
 	ind.running.Store(false)
 	if tid := ind.threadID.Load(); tid != 0 {
-		procPostThreadMessageW.Call(uintptr(tid), 0x0012, 0, 0)
+		procPostThreadMessageW.Call(uintptr(tid), 0, 0, 0) // WM_NULL wakes the message wait.
 	}
 	ind.mu.Unlock()
 	<-stopped
