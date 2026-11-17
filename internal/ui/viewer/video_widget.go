@@ -26,6 +26,7 @@ type RemoteVideoWidget struct {
 
 	videoCanvas         *canvas.Image
 	cursorCanvas        *canvas.Image
+	windowCanvas        fyne.Canvas // Set and read on the GUI thread.
 	sendInput           func(ev protocol.RemoteInputEvent)
 	toggleFullscreen    func()
 	nativePointerMotion bool // Set and read on the GUI thread.
@@ -469,23 +470,30 @@ func (w *RemoteVideoWidget) Cursor() desktop.Cursor {
 		return desktop.VResizeCursor
 	}
 	if w.cursorImage != nil {
-		if runtime.GOOS == "darwin" {
-			return w.cursorForViewportLocked(w.Size())
+		switch runtime.GOOS {
+		case "darwin":
+			return w.cursorForViewportLocked(w.Size(), 1)
+		case "windows":
+			scale := float32(1)
+			if w.windowCanvas != nil && w.windowCanvas.Scale() > 0 {
+				scale = w.windowCanvas.Scale()
+			}
+			return w.cursorForViewportLocked(w.Size(), scale)
 		}
 		return w.cursorImage
 	}
 	return desktop.DefaultCursor
 }
 
-// Cocoa gives the cursor image a size in points. Map the remote pixel geometry
-// to the same logical viewport used for video and the view-only cursor.
-func (w *RemoteVideoWidget) cursorForViewportLocked(widgetSize fyne.Size) *remotePointerImage {
+// Match the video viewport in the units expected by the native cursor: points
+// on macOS and device pixels on Windows.
+func (w *RemoteVideoWidget) cursorForViewportLocked(widgetSize fyne.Size, deviceScale float32) *remotePointerImage {
 	pointer := w.cursorImage
 	if widgetSize.Width <= 1 || widgetSize.Height <= 1 || w.remoteW <= 0 || w.remoteH <= 0 {
 		return pointer
 	}
 	_, viewport := fitRemoteViewport(widgetSize, w.remoteW, w.remoteH)
-	scale := float64(viewport.Width) / float64(w.remoteW)
+	scale := float64(viewport.Width) * float64(deviceScale) / float64(w.remoteW)
 	cur := w.cursorState
 	width, height, hotX, hotY := int(cur.Width), int(cur.Height), int(cur.HotspotX), int(cur.HotspotY)
 	if width == 0 || height == 0 {

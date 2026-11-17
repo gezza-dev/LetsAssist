@@ -91,6 +91,7 @@ func NewRemoteSessionWindow(
 func (r *RemoteSessionWindow) createWindow() {
 	win := r.app.NewWindow(r.peerTitle)
 	r.win = win
+	r.video.windowCanvas = win.Canvas()
 	win.SetIcon(assets.AppIconResource)
 	win.SetContent(r.content)
 	win.SetPadded(false)

@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -315,9 +316,12 @@ func TestRemoteVideoUsesSingleCursorDuringControl(t *testing.T) {
 	}
 }
 
-func TestMacCursorBitmapFollowsRemoteViewport(t *testing.T) {
-	test.NewTempApp(t)
-	w := NewRemoteVideoWidget(nil)
+func TestNativeCursorBitmapFollowsRemoteViewport(t *testing.T) {
+	app := test.NewTempApp(t)
+	r := NewRemoteSessionWindow(app, "Remote", false, RemoteSessionActions{})
+	defer r.Close()
+	r.createWindow()
+	w := r.VideoWidget()
 	w.SetRemoteDimensions(1920, 1200)
 	w.ApplyRemoteCursor(protocol.RemoteCursorState{
 		Visible: true, ImageID: 1, Width: 48, Height: 48, HotspotX: 6, HotspotY: 8,
@@ -326,9 +330,9 @@ func TestMacCursorBitmapFollowsRemoteViewport(t *testing.T) {
 	})
 	w.mu.Lock()
 	// Height limits the video to 960x600 inside the 1280x600 widget.
-	cursor := w.cursorForViewportLocked(fyne.NewSize(1280, 600))
-	reused := w.cursorForViewportLocked(fyne.NewSize(1280, 600))
-	native := w.cursorForViewportLocked(fyne.NewSize(1920, 1200))
+	cursor := w.cursorForViewportLocked(fyne.NewSize(1280, 600), 1)
+	reused := w.cursorForViewportLocked(fyne.NewSize(1280, 600), 1)
+	native := w.cursorForViewportLocked(fyne.NewSize(1920, 1200), 1)
 	original := w.cursorImage
 	w.mu.Unlock()
 	if cursor.rgba.Bounds().Dx() != 24 || cursor.rgba.Bounds().Dy() != 24 || cursor.x != 3 || cursor.y != 4 {
@@ -336,6 +340,15 @@ func TestMacCursorBitmapFollowsRemoteViewport(t *testing.T) {
 	}
 	if reused != cursor || native != original {
 		t.Fatal("cursor should be reused at unchanged size and use the original at 1:1")
+	}
+	if runtime.GOOS == "windows" {
+		w.SetControlActive(true)
+		w.Resize(fyne.NewSize(1280, 600))
+		r.win.Canvas().(interface{ SetScale(float32) }).SetScale(1.5)
+		bitmap, x, y := w.Cursor().Image()
+		if bitmap.Bounds().Dx() != 36 || bitmap.Bounds().Dy() != 36 || x != 5 || y != 6 {
+			t.Fatalf("Windows cursor did not follow the viewport at 150%% DPI: %v, (%d, %d)", bitmap.Bounds(), x, y)
+		}
 	}
 }
 
