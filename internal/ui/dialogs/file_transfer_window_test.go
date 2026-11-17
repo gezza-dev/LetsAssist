@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
 
 	"github.com/LetsAssistProject/letsassist/internal/session"
@@ -49,6 +50,34 @@ func TestAssistedFileBrowserLayoutAndLanguage(t *testing.T) {
 	}
 	if parentRemotePath("/") != "" || parentRemotePath(`C:\`) != "" || parentRemotePath("/Users") != "/" {
 		t.Fatal("incorrect parent of local or remote absolute path")
+	}
+}
+
+func TestFileBrowserSelectsOnPrimaryMouseDown(t *testing.T) {
+	app := test.NewTempApp(t)
+	ft := NewFileTransferWindow(t.Context(), app, nil, "Local", "Remote")
+	defer ft.Close()
+
+	for _, pane := range []*fileBrowserPane{ft.local, ft.remote} {
+		pane.fill("/", []session.FileListItem{{Name: "folder", Dir: true}, {Name: "file.txt"}})
+		folder := newFileRowWidget(pane)
+		folder.update(0, pane.rows[0], false)
+		file := newFileRowWidget(pane)
+		file.update(1, pane.rows[1], false)
+
+		folder.MouseDown(&desktop.MouseEvent{Button: desktop.MouseButtonPrimary})
+		if selected := pane.selectedRows(); len(selected) != 1 || !selected[0].item.Dir {
+			t.Fatalf("remote=%t: folder should be selected before mouse release", pane.remote)
+		}
+		file.MouseDown(&desktop.MouseEvent{Button: desktop.MouseButtonSecondary})
+		if pane.selection[1] {
+			t.Fatalf("remote=%t: secondary press changed the selection", pane.remote)
+		}
+		file.MouseDown(&desktop.MouseEvent{Button: desktop.MouseButtonPrimary, Modifier: fyne.KeyModifierControl})
+		file.DoubleTapped(&fyne.PointEvent{})
+		if selected := pane.selectedRows(); len(selected) != 2 {
+			t.Fatalf("remote=%t: modifier selection should take effect once on press", pane.remote)
+		}
 	}
 }
 

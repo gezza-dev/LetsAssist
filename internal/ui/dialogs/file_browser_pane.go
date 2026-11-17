@@ -422,13 +422,12 @@ func (p *fileBrowserPane) mutate(path string, operation func(context.Context) er
 // reuses the row widgets as the user scrolls.
 type fileRowWidget struct {
 	widget.BaseWidget
-	pane      *fileBrowserPane
-	id        int
-	modifiers fyne.KeyModifier
-	icon      *widget.Icon
-	name      *widget.Label
-	size      *widget.Label
-	bg        *canvas.Rectangle
+	pane *fileBrowserPane
+	id   int
+	icon *widget.Icon
+	name *widget.Label
+	size *widget.Label
+	bg   *canvas.Rectangle
 }
 
 func newFileRowWidget(pane *fileBrowserPane) *fileRowWidget {
@@ -466,16 +465,20 @@ func (r *fileRowWidget) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(container.NewStack(r.bg, container.NewBorder(nil, nil, left, right, r.name)))
 }
 
-func (r *fileRowWidget) MouseDown(ev *desktop.MouseEvent) { r.modifiers = ev.Modifier }
-func (r *fileRowWidget) MouseUp(*desktop.MouseEvent)      {}
-func (r *fileRowWidget) Tapped(*fyne.PointEvent)          { r.pane.selectRow(r.id, r.modifiers) }
+func (r *fileRowWidget) MouseDown(ev *desktop.MouseEvent) {
+	if ev.Button == desktop.MouseButtonPrimary {
+		// Fyne delays single taps on double-tappable rows. Select on press instead.
+		r.pane.selectRow(r.id, ev.Modifier)
+	}
+}
+
+func (r *fileRowWidget) MouseUp(*desktop.MouseEvent) {}
+
 func (r *fileRowWidget) DoubleTapped(*fyne.PointEvent) {
 	p := r.pane
 	if !p.loading && r.id >= 0 && r.id < len(p.rows) {
 		if row := p.rows[r.id]; row.item.Dir {
 			p.browse(row.path)
-		} else {
-			p.selectRow(r.id, r.modifiers)
 		}
 	}
 }
