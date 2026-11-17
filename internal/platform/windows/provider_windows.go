@@ -701,6 +701,11 @@ func (e *winEncoder) UpdateBitrate(bitrateBps uint32) error {
 	}
 	r, _, _ := e.dll.bitrate.Call(e.handle, uintptr(bitrateBps))
 	if int32(r) == -2 {
+		if e.cfg.KeepEncoderOnBitrateChange {
+			// Media Foundation accepts this rate only when opening the
+			// transform. Keep the current rate and input/output continuity.
+			return nil
+		}
 		e.closeEncoder()
 	} else if int32(r) < 0 {
 		return errors.New("windows: encoder bitrate update failed")
@@ -882,6 +887,7 @@ func (e *winEncoder) drainPackets(start time.Time) error {
 			Height:         e.cfg.Height,
 			TimestampMs:    uint64(pts),
 			DurationMs:     durMs,
+			BitrateBps:     e.cfg.BitrateBps,
 			EncodeDuration: time.Since(start),
 			Hardware:       e.hw,
 		})

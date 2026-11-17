@@ -866,15 +866,16 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					preset = media.QualityHigh
 				}
 				newPipe := media.NewSenderPipeline(capDev, fbEnc, wireCodec, preset, initW, initH, media.SenderPipelineHooks{
-					SendVideo:          sess.SendVideo,
-					PendingVideoBytes:  sess.PendingVideoBytes,
-					VideoQueueProgress: sess.VideoQueueProgress(),
-					SendCursor:         ctrl.SendRemoteCursorState,
-					SendActivity:       ctrl.SendVideoSenderActivity,
-					EmbeddedCursor:     ctrl.PeerCapabilities()&protocol.CapRemoteCursorReceive == 0,
-					ConstrainedRelay:   strings.HasPrefix(route, "derp"),
-					LiveEncoderOutput:  runtime.GOOS == "darwin" && route == "LAN",
-					CPUPercentTenths:   newProcessCPUSampler(),
+					SendVideo:                  sess.SendVideo,
+					PendingVideoBytes:          sess.PendingVideoBytes,
+					VideoQueueProgress:         sess.VideoQueueProgress(),
+					SendCursor:                 ctrl.SendRemoteCursorState,
+					SendActivity:               ctrl.SendVideoSenderActivity,
+					EmbeddedCursor:             ctrl.PeerCapabilities()&protocol.CapRemoteCursorReceive == 0,
+					ConstrainedRelay:           strings.HasPrefix(route, "derp"),
+					LiveEncoderOutput:          runtime.GOOS == "darwin" && route == "LAN",
+					KeepEncoderOnBitrateChange: runtime.GOOS == "windows" && route == "LAN",
+					CPUPercentTenths:           newProcessCPUSampler(),
 					TransportSample: func() media.SenderTransportSample {
 						stats := sess.VideoStats()
 						return media.SenderTransportSample{

@@ -172,6 +172,7 @@ type EncodedPacket struct {
 	Height         int
 	TimestampMs    uint64
 	DurationMs     uint32
+	BitrateBps     uint32 // Configured encoder target, if reported by the backend.
 	EncodeDuration time.Duration
 	Hardware       bool
 }
@@ -210,11 +211,12 @@ func (f *DecodedFrame) Release() {
 
 // EncoderConfig specifies codec, even dimensions, frame rate, and target bitrate.
 type EncoderConfig struct {
-	Codec      protocol.VideoCodec
-	Width      int
-	Height     int
-	FPS        uint32
-	BitrateBps uint32
+	Codec                      protocol.VideoCodec
+	Width                      int
+	Height                     int
+	FPS                        uint32
+	BitrateBps                 uint32
+	KeepEncoderOnBitrateChange bool
 }
 
 // ScreenCapturer abstracts platform screen + cursor capture (ScreenCaptureKit, Wayland PipeWire, X11 XShm, DXGI/GDI).

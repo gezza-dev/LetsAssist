@@ -698,17 +698,18 @@ type SenderTransportSample struct {
 
 // SenderPipelineHooks connects video production to the session transport.
 type SenderPipelineHooks struct {
-	SendVideo          func(wire []byte) error
-	PendingVideoBytes  func() uint64
-	VideoQueueProgress <-chan struct{}
-	SendCursor         func(cur protocol.RemoteCursorState) error
-	SendActivity       func(act protocol.VideoSenderActivity) error
-	TransportSample    func() SenderTransportSample
-	CPUPercentTenths   func() uint16
-	OnError            func(error)
-	ConstrainedRelay   bool
-	LiveEncoderOutput  bool
-	EmbeddedCursor     bool
+	SendVideo                  func(wire []byte) error
+	PendingVideoBytes          func() uint64
+	VideoQueueProgress         <-chan struct{}
+	SendCursor                 func(cur protocol.RemoteCursorState) error
+	SendActivity               func(act protocol.VideoSenderActivity) error
+	TransportSample            func() SenderTransportSample
+	CPUPercentTenths           func() uint16
+	OnError                    func(error)
+	ConstrainedRelay           bool
+	LiveEncoderOutput          bool
+	KeepEncoderOnBitrateChange bool
+	EmbeddedCursor             bool
 }
 
 type SenderPipeline struct {
@@ -726,20 +727,21 @@ type SenderPipeline struct {
 	configured    bool
 	pendingFrame  *RawFrame // newest desktop update waiting for transport admission
 
-	mu           sync.Mutex
-	bc           *BitrateController
-	recovery     StaticDesktopRecovery
-	codec        protocol.VideoCodec
-	preset       QualityPreset
-	width        int
-	height       int
-	lastFrameMs  uint64
-	wasIdle      bool
-	liveEncoding bool
-	cancel       context.CancelFunc
-	doneCh       chan struct{}
-	wake         chan struct{}
-	fail         sync.Once
+	mu                sync.Mutex
+	bc                *BitrateController
+	recovery          StaticDesktopRecovery
+	codec             protocol.VideoCodec
+	preset            QualityPreset
+	width             int
+	height            int
+	lastFrameMs       uint64
+	wasIdle           bool
+	liveEncoding      bool
+	encoderBitrateBps uint32
+	cancel            context.CancelFunc
+	doneCh            chan struct{}
+	wake              chan struct{}
+	fail              sync.Once
 
 	lastSample        SenderTransportSample
 	lastSampleAt      time.Time
@@ -784,7 +786,7 @@ func NewSenderPipeline(capturer ScreenCapturer, encoder VideoEncoder, codec prot
 
 func (p *SenderPipeline) encoderConfigLocked() EncoderConfig {
 	return EncoderConfig{Codec: p.codec, Width: int(evenDim(p.width)), Height: int(evenDim(p.height)),
-		FPS: p.bc.TargetFPS(), BitrateBps: p.bc.BitrateBps()}
+		FPS: p.bc.TargetFPS(), BitrateBps: p.bc.BitrateBps(), KeepEncoderOnBitrateChange: p.hooks.KeepEncoderOnBitrateChange}
 }
 
 func (p *SenderPipeline) Start(parent context.Context) {
@@ -980,6 +982,12 @@ func (p *SenderPipeline) onEncodedPacket(pkt *EncodedPacket, err error) {
 	}
 	fps := p.bc.TargetFPS()
 	bps := p.bc.BitrateBps()
+	if p.hooks.KeepEncoderOnBitrateChange {
+		p.encoderBitrateBps = pkt.BitrateBps
+		if pkt.BitrateBps != 0 {
+			bps = pkt.BitrateBps
+		}
+	}
 	p.lastFrameMs = pkt.TimestampMs
 	p.mu.Unlock()
 
@@ -1127,7 +1135,11 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 	}
 	p.mu.Lock()
 	wasIdle := p.wasIdle
-	budget := videoQueueBudget(p.bc.BitrateBps(), p.hooks.ConstrainedRelay)
+	queueBitrate := p.bc.BitrateBps()
+	if p.encoderBitrateBps != 0 {
+		queueBitrate = min(queueBitrate, p.encoderBitrateBps)
+	}
+	budget := videoQueueBudget(queueBitrate, p.hooks.ConstrainedRelay)
 	if p.hooks.TransportSample != nil {
 		budget = p.admission.budget(now, pending, completed, budget)
 	}
