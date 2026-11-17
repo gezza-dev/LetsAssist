@@ -5,6 +5,7 @@ package darwin
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LetsAssistProject/letsassist/internal/media"
 	"github.com/LetsAssistProject/letsassist/internal/protocol"
@@ -19,6 +20,7 @@ func TestDarwinVideoToolboxH264AndHEVCRoundTrip(t *testing.T) {
 		encProf   protocol.VideoCodecProfile
 		decProf   protocol.VideoCodecProfile
 		wireCodec protocol.VideoCodec
+		async     bool
 	}{
 		{
 			name:      "H264_Hardware",
@@ -31,6 +33,13 @@ func TestDarwinVideoToolboxH264AndHEVCRoundTrip(t *testing.T) {
 			encProf:   protocol.CodecProfileHEVCHardware,
 			decProf:   protocol.CodecProfileHEVCHardware,
 			wireCodec: protocol.VideoCodecHEVC,
+		},
+		{
+			name:      "HEVC_Async_Hardware",
+			encProf:   protocol.CodecProfileHEVCHardware,
+			decProf:   protocol.CodecProfileHEVCHardware,
+			wireCodec: protocol.VideoCodecHEVC,
+			async:     true,
 		},
 	}
 
@@ -51,6 +60,16 @@ func TestDarwinVideoToolboxH264AndHEVCRoundTrip(t *testing.T) {
 				t.Fatalf("NewEncoder: %v", err)
 			}
 			defer enc.Close()
+			live := enc.(*darwinEncoder)
+			ready := make(chan struct{}, 1)
+			if tc.async {
+				live.SetOutputReady(func() {
+					select {
+					case ready <- struct{}{}:
+					default:
+					}
+				})
+			}
 
 			if err := enc.Configure(media.EncoderConfig{
 				Codec:      tc.wireCodec,
@@ -60,6 +79,9 @@ func TestDarwinVideoToolboxH264AndHEVCRoundTrip(t *testing.T) {
 				BitrateBps: 1_500_000,
 			}); err != nil {
 				t.Fatalf("Encoder.Configure: %v", err)
+			}
+			if tc.async && !enc.IsHardware() {
+				t.Skip("VideoToolbox hardware encoder unavailable")
 			}
 
 			pkt, err := enc.Encode(&media.RawFrame{
@@ -77,6 +99,30 @@ func TestDarwinVideoToolboxH264AndHEVCRoundTrip(t *testing.T) {
 					t.Skipf("skipping hardware VideoToolbox test inside IOKit-restricted sandbox: %v", err)
 				}
 				t.Fatalf("Encoder.Encode: %v", err)
+			}
+			if tc.async {
+				if pkt != nil {
+					t.Fatal("async submission returned a synchronous packet")
+				}
+				deadline := time.NewTimer(2 * time.Second)
+				defer deadline.Stop()
+				for pkt == nil {
+					select {
+					case <-ready:
+						packets, err := live.PollOutput()
+						if err != nil {
+							t.Fatal(err)
+						}
+						if len(packets) > 0 {
+							if len(packets) != 1 || packets[0].TimestampMs != 100 {
+								t.Fatalf("unexpected async output: %+v", packets)
+							}
+							pkt = packets[0]
+						}
+					case <-deadline.C:
+						t.Fatal("async encoder did not emit the isolated frame")
+					}
+				}
 			}
 			if pkt == nil || len(pkt.Payload) == 0 || !pkt.KeyFrame {
 				t.Fatalf("expected non-empty keyframe packet, got %+v", pkt)

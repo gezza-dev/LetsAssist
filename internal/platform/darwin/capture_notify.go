@@ -32,3 +32,8 @@ func letsAssistCaptureFrameReady(handle C.uintptr_t) {
 	default:
 	}
 }
+
+//export letsAssistEncoderOutputReady
+func letsAssistEncoderOutputReady(handle C.uintptr_t) {
+	cgo.Handle(handle).Value().(func())()
+}

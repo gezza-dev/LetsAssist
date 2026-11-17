@@ -15,6 +15,16 @@ type idleFrameDrainer interface {
 	NeedsIdleFrameDrain() bool
 }
 
+// liveOutputEncoder publishes packets independently of new capture input.
+// Its notifier can run on a native callback thread and should only wake the worker.
+type liveOutputEncoder interface {
+	SetOutputReady(func())
+	PollOutput() ([]*EncodedPacket, error)
+	DiscardOutput()
+}
+
+var errLiveEncoderFallback = errors.New("live encoder switched backend")
+
 const maxIdleFrameCopies = 4
 
 // FallbackEncoder wraps a primary (typically hardware) VideoEncoder and falls back
@@ -26,6 +36,7 @@ type FallbackEncoder struct {
 	lastCfg       EncoderConfig
 	hasConfigured bool
 	fellBack      bool
+	outputReady   func()
 	OnFallback    func(newProfile protocol.VideoCodecProfile, reason error)
 }
 
@@ -60,6 +71,9 @@ func (f *FallbackEncoder) switchLocked(cause error) error {
 		_ = f.current.Close()
 	}
 	f.current = sw
+	if live, ok := sw.(liveOutputEncoder); ok && f.outputReady != nil {
+		live.SetOutputReady(f.outputReady)
+	}
 	f.fellBack = true
 	if f.OnFallback != nil {
 		go f.OnFallback(sw.Profile(), cause)
@@ -116,6 +130,39 @@ func (f *FallbackEncoder) TakeEncodedPackets() []*EncodedPacket {
 	return nil
 }
 
+func (f *FallbackEncoder) SetOutputReady(wake func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.outputReady = wake
+	if live, ok := f.current.(liveOutputEncoder); ok {
+		live.SetOutputReady(wake)
+	}
+}
+
+func (f *FallbackEncoder) PollOutput() ([]*EncodedPacket, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	live, ok := f.current.(liveOutputEncoder)
+	if !ok {
+		return nil, nil
+	}
+	packets, err := live.PollOutput()
+	if err != nil && !errors.Is(err, errLiveEncoderFallback) {
+		if err = f.switchLocked(err); err == nil {
+			return nil, errLiveEncoderFallback
+		}
+	}
+	return packets, err
+}
+
+func (f *FallbackEncoder) DiscardOutput() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if live, ok := f.current.(liveOutputEncoder); ok {
+		live.DiscardOutput()
+	}
+}
+
 func (f *FallbackEncoder) NeedsIdleFrameDrain() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -161,6 +208,7 @@ func (f *FallbackEncoder) Close() error {
 type LatestFrameEncoder struct {
 	encoder   VideoEncoder
 	onEncoded func(pkt *EncodedPacket, err error)
+	live      bool
 
 	mu            sync.Mutex
 	cond          *sync.Cond
@@ -172,6 +220,7 @@ type LatestFrameEncoder struct {
 	forceIDR      bool
 	refresh       bool
 	drainIdle     bool
+	outputReady   bool
 	resetCapture  chan struct{}
 	closed        bool
 	encodeStartNs atomic.Int64
@@ -181,14 +230,26 @@ type LatestFrameEncoder struct {
 }
 
 func NewLatestFrameEncoder(enc VideoEncoder, onEncoded func(pkt *EncodedPacket, err error)) *LatestFrameEncoder {
+	return newLatestFrameEncoder(enc, onEncoded, false)
+}
+
+func newLatestFrameEncoder(enc VideoEncoder, onEncoded func(pkt *EncodedPacket, err error), live bool) *LatestFrameEncoder {
 	l := &LatestFrameEncoder{
 		encoder:   enc,
 		onEncoded: onEncoded,
+		live:      live,
 		doneCh:    make(chan struct{}),
 	}
 	l.cond = sync.NewCond(&l.mu)
 	go l.worker()
 	return l
+}
+
+func (l *LatestFrameEncoder) wakeOutput() {
+	l.mu.Lock()
+	l.outputReady = true
+	l.cond.Signal()
+	l.mu.Unlock()
 }
 
 // Submit takes ownership of frame, releasing and replacing any unencoded frame.
@@ -347,6 +408,16 @@ func (l *LatestFrameEncoder) Close() error {
 
 func (l *LatestFrameEncoder) worker() {
 	defer close(l.doneCh)
+	var live liveOutputEncoder
+	bindOutput := func() {
+		if l.live {
+			live, _ = l.encoder.(liveOutputEncoder)
+			if live != nil {
+				live.SetOutputReady(l.wakeOutput)
+			}
+		}
+	}
+	bindOutput()
 	var retained *RawFrame
 	defer func() { retained.Release() }()
 	var lastInputTimestamp uint64
@@ -358,7 +429,7 @@ func (l *LatestFrameEncoder) worker() {
 	for {
 		l.mu.Lock()
 		for !l.closed && l.latest == nil && l.pendingEnc == nil && l.pendingCfg == nil && !l.hasPendingBps &&
-			l.resetCapture == nil && !l.drainIdle && !(l.refresh && retained != nil) {
+			l.resetCapture == nil && !l.drainIdle && !l.outputReady && !(l.refresh && retained != nil) {
 			l.cond.Wait()
 		}
 		if l.closed {
@@ -370,10 +441,14 @@ func (l *LatestFrameEncoder) worker() {
 			l.latest = nil
 			l.refresh = false
 			l.drainIdle = false
+			l.outputReady = false
 			idleAttempts = 0
 			l.idlePending.Store(false)
 			l.forceIDR = true
 			l.mu.Unlock()
+			if live != nil {
+				live.DiscardOutput()
+			}
 			stale.Release()
 			retained.Release()
 			retained = nil
@@ -400,6 +475,7 @@ func (l *LatestFrameEncoder) worker() {
 		}
 		isIdleCopy := frame == nil && !l.refresh && l.drainIdle && idleAttempts > 0
 		l.drainIdle = false
+		l.outputReady = false
 		if frame == nil && (l.refresh || isIdleCopy) {
 			frame = retained
 		}
@@ -414,15 +490,24 @@ func (l *LatestFrameEncoder) worker() {
 				_ = l.encoder.Close()
 			}
 			l.encoder = newEnc
+			bindOutput()
 		}
 		if cfg != nil {
-			if err := l.encoder.Configure(*cfg); err != nil && l.onEncoded != nil {
-				l.onEncoded(nil, err)
+			if err := l.encoder.Configure(*cfg); err != nil {
+				if isNewFrame {
+					frame.Release()
+				}
+				if l.onEncoded != nil {
+					l.onEncoded(nil, err)
+				}
+				continue
 			}
 		}
 		if hasBps {
 			_ = l.encoder.UpdateBitrate(bps)
 		}
+		var packets []*EncodedPacket
+		var err error
 		if frame != nil {
 			// A keyframe refresh can reuse a retained surface. Native encoders
 			// require increasing input timestamps even before they emit a packet.
@@ -442,14 +527,14 @@ func (l *LatestFrameEncoder) worker() {
 			}
 			l.encodeStartNs.Store(time.Now().UnixNano())
 			t0 := time.Now()
-			pkt, err := l.encoder.Encode(frame, forceIDR)
+			var pkt *EncodedPacket
+			pkt, err = l.encoder.Encode(frame, forceIDR)
 			encDur := time.Since(t0)
 			l.encodeStartNs.Store(0)
 			if isNewFrame {
 				retained.Release()
 				retained = frame
 			}
-			var packets []*EncodedPacket
 			if pkt != nil {
 				packets = append(packets, pkt)
 			}
@@ -459,24 +544,37 @@ func (l *LatestFrameEncoder) worker() {
 				}
 			}
 			for _, pkt := range packets {
-				if pkt.TimestampMs >= idleTarget {
-					idleAttempts = 0
-				}
-				if haveTimestamp && pkt.TimestampMs <= lastTimestamp {
-					pkt.TimestampMs = lastTimestamp + 1
-				}
-				lastTimestamp, haveTimestamp = pkt.TimestampMs, true
 				if pkt.EncodeDuration == 0 {
 					pkt.EncodeDuration = encDur
 				}
-				if l.onEncoded != nil {
-					l.onEncoded(pkt, nil)
-				}
 			}
+		}
+		if live != nil && err == nil {
+			var ready []*EncodedPacket
+			ready, err = live.PollOutput()
+			if errors.Is(err, errLiveEncoderFallback) {
+				err = nil
+				l.RequestKeyFrame()
+			}
+			packets = append(packets, ready...)
+		}
+		for _, pkt := range packets {
+			if pkt.TimestampMs >= idleTarget {
+				idleAttempts = 0
+			}
+			if haveTimestamp && pkt.TimestampMs <= lastTimestamp {
+				pkt.TimestampMs = lastTimestamp + 1
+			}
+			lastTimestamp, haveTimestamp = pkt.TimestampMs, true
+			if l.onEncoded != nil {
+				l.onEncoded(pkt, nil)
+			}
+		}
+		if frame != nil {
 			l.idlePending.Store(err == nil && idleAttempts > 0)
-			if l.onEncoded != nil && (len(packets) == 0 || err != nil) {
-				l.onEncoded(nil, err)
-			}
+		}
+		if l.onEncoded != nil && (err != nil || (frame != nil && len(packets) == 0)) {
+			l.onEncoded(nil, err)
 		}
 	}
 }
@@ -609,6 +707,7 @@ type SenderPipelineHooks struct {
 	CPUPercentTenths   func() uint16
 	OnError            func(error)
 	ConstrainedRelay   bool
+	LiveEncoderOutput  bool
 	EmbeddedCursor     bool
 }
 
@@ -627,19 +726,20 @@ type SenderPipeline struct {
 	configured    bool
 	pendingFrame  *RawFrame // newest desktop update waiting for transport admission
 
-	mu          sync.Mutex
-	bc          *BitrateController
-	recovery    StaticDesktopRecovery
-	codec       protocol.VideoCodec
-	preset      QualityPreset
-	width       int
-	height      int
-	lastFrameMs uint64
-	wasIdle     bool
-	cancel      context.CancelFunc
-	doneCh      chan struct{}
-	wake        chan struct{}
-	fail        sync.Once
+	mu           sync.Mutex
+	bc           *BitrateController
+	recovery     StaticDesktopRecovery
+	codec        protocol.VideoCodec
+	preset       QualityPreset
+	width        int
+	height       int
+	lastFrameMs  uint64
+	wasIdle      bool
+	liveEncoding bool
+	cancel       context.CancelFunc
+	doneCh       chan struct{}
+	wake         chan struct{}
+	fail         sync.Once
 
 	lastSample        SenderTransportSample
 	lastSampleAt      time.Time
@@ -674,7 +774,7 @@ func NewSenderPipeline(capturer ScreenCapturer, encoder VideoEncoder, codec prot
 	if hooks.TransportSample != nil {
 		p.lastSample = hooks.TransportSample()
 	}
-	p.latest = NewLatestFrameEncoder(encoder, p.onEncodedPacket)
+	p.latest = newLatestFrameEncoder(encoder, p.onEncodedPacket, hooks.LiveEncoderOutput)
 	if p.output == nil {
 		p.latest.Reconfigure(p.encoderConfigLocked())
 		p.configured = true
@@ -867,7 +967,17 @@ func (p *SenderPipeline) onEncodedPacket(pkt *EncodedPacket, err error) {
 		return
 	}
 	p.mu.Lock()
-	p.bc.Pressure().RecordEncodeDuration(pkt.EncodeDuration)
+	// The worker measures synchronous calls. Callback packets arrive separately;
+	// their completion latency is not a limit on the submission rate.
+	liveEncoding := p.hooks.LiveEncoderOutput && pkt.EncodeDuration == 0
+	if liveEncoding && !p.liveEncoding {
+		pressure := p.bc.Pressure()
+		*pressure = SenderPressure{cpuPercentTenths: pressure.cpuPercentTenths}
+	}
+	p.liveEncoding = liveEncoding
+	if !p.liveEncoding {
+		p.bc.Pressure().RecordEncodeDuration(pkt.EncodeDuration)
+	}
 	fps := p.bc.TargetFPS()
 	bps := p.bc.BitrateBps()
 	p.lastFrameMs = pkt.TimestampMs
@@ -962,7 +1072,7 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 	if p.wasIdle && profile.IdleFPS != 0 {
 		fps = profile.IdleFPS
 	}
-	pacing := p.bc.Pressure().PacingInterval(time.Second / time.Duration(max(1, fps)))
+	pacing := p.bc.Pressure().pacingInterval(time.Second/time.Duration(max(1, fps)), !p.liveEncoding)
 	p.mu.Unlock()
 
 	if p.output != nil {

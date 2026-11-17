@@ -10,6 +10,7 @@
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -387,6 +388,13 @@ static void init_video_dylib(void) {
 /* --- Native Apple VideoToolbox Annex-B Encoder & Decoder --- */
 
 typedef struct {
+    int64_t pts_ms;
+    CMSampleBufferRef sample;
+    OSStatus status;
+    bool done;
+} LAVTSubmission;
+
+typedef struct {
     int use_dylib_sw;
     void *dylib_handle;
 
@@ -401,6 +409,11 @@ typedef struct {
     uint32_t out_len;
     int out_key;
     OSStatus cb_status;
+
+    pthread_mutex_t output_lock;
+    uintptr_t ready_handle;
+    LAVTSubmission pending[LA_VT_MAX_PENDING];
+    unsigned head, count;
 
     uint8_t *nv12_pack;
     size_t nv12_pack_cap;
@@ -420,19 +433,7 @@ static int append_bytes(LAVTEncoder *e, const uint8_t *src, size_t len) {
     return 0;
 }
 
-static void vt_compression_callback(void *outputCallbackRefCon,
-                                    void *sourceFrameRefCon,
-                                    OSStatus status,
-                                    VTEncodeInfoFlags infoFlags,
-                                    CMSampleBufferRef sampleBuffer) {
-    (void)sourceFrameRefCon;
-    (void)infoFlags;
-    LAVTEncoder *e = (LAVTEncoder *)outputCallbackRefCon;
-    e->cb_status = status;
-    if (status != noErr || !sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) {
-        return;
-    }
-
+static void pack_vt_sample(LAVTEncoder *e, CMSampleBufferRef sampleBuffer) {
     static const uint8_t start_code[4] = {0x00, 0x00, 0x00, 0x01};
     BOOL isKey = YES;
     CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
@@ -500,6 +501,39 @@ static void vt_compression_callback(void *outputCallbackRefCon,
     }
 }
 
+extern void letsAssistEncoderOutputReady(uintptr_t handle);
+
+static void vt_compression_callback(void *outputCallbackRefCon,
+                                    void *sourceFrameRefCon,
+                                    OSStatus status,
+                                    VTEncodeInfoFlags infoFlags,
+                                    CMSampleBufferRef sampleBuffer) {
+    LAVTEncoder *e = (LAVTEncoder *)outputCallbackRefCon;
+    bool ready = sampleBuffer && CMSampleBufferDataIsReady(sampleBuffer);
+    if (!sourceFrameRefCon) {
+        e->cb_status = status;
+        if (status == noErr && ready) pack_vt_sample(e, sampleBuffer);
+        return;
+    }
+
+    int64_t pts = (int64_t)((uintptr_t)sourceFrameRefCon - 1);
+    pthread_mutex_lock(&e->output_lock);
+    for (unsigned i = 0; i < e->count; ++i) {
+        LAVTSubmission *slot = &e->pending[(e->head + i) % LA_VT_MAX_PENDING];
+        if (slot->pts_ms != pts || slot->done) continue;
+        slot->status = status;
+        if (status == noErr && ready) {
+            slot->sample = (CMSampleBufferRef)CFRetain(sampleBuffer);
+        } else if (status == noErr && !(infoFlags & kVTEncodeInfo_FrameDropped)) {
+            slot->status = -1;
+        }
+        slot->done = true;
+        if (e->ready_handle) letsAssistEncoderOutputReady(e->ready_handle);
+        break;
+    }
+    pthread_mutex_unlock(&e->output_lock);
+}
+
 int la_vt_probe_codec(uint32_t codec, int *outHWDecode, int *outSWFallback) {
     pthread_once(&g_video_dylib_once, init_video_dylib);
     CMVideoCodecType ct = (codec == 1) ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264;
@@ -540,6 +574,10 @@ void *la_vt_enc_open(uint32_t codec, int forceSoftware, uint32_t width, uint32_t
     pthread_once(&g_video_dylib_once, init_video_dylib);
     LAVTEncoder *e = (LAVTEncoder *)calloc(1, sizeof(LAVTEncoder));
     if (!e) return NULL;
+    if (pthread_mutex_init(&e->output_lock, NULL) != 0) {
+        free(e);
+        return NULL;
+    }
     e->codec = codec;
     e->width = width;
     e->height = height;
@@ -580,6 +618,7 @@ void *la_vt_enc_open(uint32_t codec, int forceSoftware, uint32_t width, uint32_t
     CFRelease(spec);
     if (st != noErr || !session) {
         if (errBuf && errCap) snprintf(errBuf, errCap, "VTCompressionSessionCreate failed (%d)", (int)st);
+        pthread_mutex_destroy(&e->output_lock);
         free(e);
         return NULL;
     }
@@ -623,9 +662,77 @@ int la_vt_enc_set_bitrate(void *enc, uint32_t bitrateBps) {
     return 0;
 }
 
+void la_vt_enc_output_notify(void *enc, uintptr_t ready_handle) {
+    LAVTEncoder *e = enc;
+    pthread_mutex_lock(&e->output_lock);
+    e->ready_handle = ready_handle;
+    pthread_mutex_unlock(&e->output_lock);
+}
+
+unsigned la_vt_enc_pending(void *enc) {
+    LAVTEncoder *e = enc;
+    return e->count;
+}
+
+int la_vt_enc_complete_pending(void *enc, int oldest_only) {
+    LAVTEncoder *e = enc;
+    if (!e->count) return noErr;
+    CMTime until = oldest_only ? CMTimeMake(e->pending[e->head].pts_ms, 1000) : kCMTimeInvalid;
+    return VTCompressionSessionCompleteFrames(e->session, until);
+}
+
+int la_vt_enc_receive(void *enc, uint8_t **data, uint32_t *len, int *key, int64_t *pts,
+                      char *error, uint32_t capacity) {
+    LAVTEncoder *e = enc;
+    for (;;) {
+        pthread_mutex_lock(&e->output_lock);
+        if (!e->count || !e->pending[e->head].done) {
+            pthread_mutex_unlock(&e->output_lock);
+            return 1;
+        }
+        LAVTSubmission output = e->pending[e->head];
+        e->pending[e->head] = (LAVTSubmission){0};
+        e->head = (e->head + 1) % LA_VT_MAX_PENDING;
+        e->count--;
+        pthread_mutex_unlock(&e->output_lock);
+        if (output.status != noErr) {
+            snprintf(error, capacity, "VideoToolbox output failed (%d)", (int)output.status);
+            return -1;
+        }
+        if (!output.sample) continue; /* VideoToolbox dropped this frame. */
+
+        e->out_len = 0;
+        e->out_key = 0;
+        pack_vt_sample(e, output.sample);
+        CFRelease(output.sample);
+        if (!e->out_len) {
+            snprintf(error, capacity, "VideoToolbox produced an empty frame");
+            return -1;
+        }
+        *data = e->out_buf;
+        *len = e->out_len;
+        *key = e->out_key;
+        *pts = output.pts_ms;
+        return 0;
+    }
+}
+
 static int encode_cvpixelbuffer_internal(LAVTEncoder *e, CVPixelBufferRef pb, int64_t ptsMs, int forceKey,
                                          uint8_t **outData, uint32_t *outLen, int *outKeyFrame,
                                          char *errBuf, uint32_t errCap) {
+    bool async = e->ready_handle != 0;
+    LAVTSubmission *slot = NULL;
+    if (async) {
+        pthread_mutex_lock(&e->output_lock);
+        if (e->count == LA_VT_MAX_PENDING) {
+            pthread_mutex_unlock(&e->output_lock);
+            snprintf(errBuf, errCap, "VideoToolbox input queue is full");
+            return -1;
+        }
+        slot = &e->pending[(e->head + e->count++) % LA_VT_MAX_PENDING];
+        *slot = (LAVTSubmission){.pts_ms = ptsMs};
+        pthread_mutex_unlock(&e->output_lock);
+    }
     e->out_len = 0;
     e->out_key = 0;
     e->cb_status = noErr;
@@ -637,8 +744,27 @@ static int encode_cvpixelbuffer_internal(LAVTEncoder *e, CVPixelBufferRef pb, in
     }
     CMTime pts = CMTimeMake(ptsMs, 1000);
     VTEncodeInfoFlags flags = 0;
-    OSStatus st = VTCompressionSessionEncodeFrame(e->session, pb, pts, kCMTimeInvalid, frameProps, NULL, &flags);
+    // Timestamp tokens survive late callbacks without referring to a reused
+    // slot. NULL identifies the existing synchronous path.
+    void *frame_ref = async ? (void *)((uintptr_t)ptsMs + 1) : NULL;
+    OSStatus st = VTCompressionSessionEncodeFrame(e->session, pb, pts, kCMTimeInvalid, frameProps, frame_ref, &flags);
     if (frameProps) CFRelease(frameProps);
+    if (async) {
+        if (st != noErr || (flags & kVTEncodeInfo_FrameDropped)) {
+            pthread_mutex_lock(&e->output_lock);
+            if (st != noErr) {
+                if (slot->sample) CFRelease(slot->sample);
+                *slot = (LAVTSubmission){0};
+                e->count--;
+            } else {
+                slot->done = true;
+            }
+            pthread_mutex_unlock(&e->output_lock);
+        }
+        if (st == noErr) return 1;
+        snprintf(errBuf, errCap, "VideoToolbox submission failed (%d)", (int)st);
+        return -1;
+    }
     if (st == noErr) {
         st = VTCompressionSessionCompleteFrames(e->session, pts);
     }
@@ -784,9 +910,15 @@ void la_vt_enc_close(void *enc) {
         g_video_dylib.close_enc(e->dylib_handle);
     }
     if (e->session) {
+        la_vt_enc_output_notify(e, 0);
+        la_vt_enc_complete_pending(e, 0);
         VTCompressionSessionInvalidate(e->session);
         CFRelease(e->session);
     }
+    for (unsigned i = 0; i < LA_VT_MAX_PENDING; ++i) {
+        if (e->pending[i].sample) CFRelease(e->pending[i].sample);
+    }
+    pthread_mutex_destroy(&e->output_lock);
     free(e->out_buf);
     free(e->nv12_pack);
     free(e);

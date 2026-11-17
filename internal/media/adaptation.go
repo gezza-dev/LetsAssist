@@ -201,11 +201,15 @@ func (sp *SenderPressure) RecordEncodeDuration(d time.Duration) {
 
 // PacingInterval returns the minimum capture interval clamped to [profileInterval, 1000ms].
 func (sp *SenderPressure) PacingInterval(profileInterval time.Duration) time.Duration {
+	return sp.pacingInterval(profileInterval, true)
+}
+
+func (sp *SenderPressure) pacingInterval(profileInterval time.Duration, includeEncodeCost bool) time.Duration {
 	if profileInterval <= 0 {
 		profileInterval = 16 * time.Millisecond
 	}
 	interval := profileInterval
-	if sp.initialized && sp.ewmaEncodeMs > 0 {
+	if includeEncodeCost && sp.initialized && sp.ewmaEncodeMs > 0 {
 		floorMs := math.Ceil(sp.ewmaEncodeMs * 1.15)
 		floorDur := time.Duration(floorMs) * time.Millisecond
 		if floorDur > interval {

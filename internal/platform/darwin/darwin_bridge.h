@@ -102,6 +102,12 @@ int la_vt_probe_codec(uint32_t codec, int *outHWDecode, int *outSWFallback);
 void *la_vt_enc_open(uint32_t codec, int forceSoftware, uint32_t width, uint32_t height,
                      uint32_t fps, uint32_t bitrateBps, int *outIsHW, char *errBuf, uint32_t errCap);
 int la_vt_enc_set_bitrate(void *enc, uint32_t bitrateBps);
+enum { LA_VT_MAX_PENDING = 3 };
+void la_vt_enc_output_notify(void *enc, uintptr_t ready_handle);
+unsigned la_vt_enc_pending(void *enc);
+int la_vt_enc_complete_pending(void *enc, int oldest_only);
+int la_vt_enc_receive(void *enc, uint8_t **data, uint32_t *len, int *key, int64_t *pts,
+                      char *error, uint32_t capacity);
 int la_vt_enc_encode_surface(void *enc, void *surface, int64_t ptsMs, int forceKey,
                             uint8_t **outData, uint32_t *outLen, int *outKeyFrame,
                             char *errBuf, uint32_t errCap);

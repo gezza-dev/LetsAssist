@@ -62,7 +62,13 @@ func TestSenderPressureAndStaticDesktopRecovery(t *testing.T) {
 	if got := sp.PacingInterval(base); got < 46*time.Millisecond {
 		t.Fatalf("expected pacing >= ceil(40*1.15)=46ms, got %v", got)
 	}
+	if got := sp.pacingInterval(base, false); got != base {
+		t.Fatalf("encode latency should not pace async capture: got %v, want %v", got, base)
+	}
 	sp.SetCPUPercentTenths(960) // 96% CPU -> 2x scale + CongestionSevere
+	if got := sp.pacingInterval(base, false); got != 2*base {
+		t.Fatalf("CPU pressure should still pace async capture: got %v, want %v", got, 2*base)
+	}
 	if sp.Congestion(0) != CongestionSevere {
 		t.Fatal("expected CongestionSevere at 96% CPU")
 	}
@@ -163,6 +169,61 @@ func TestFallbackAndLatestFrameEncoder(t *testing.T) {
 	}
 	if lfe.DroppedStaleFrames() == 0 {
 		t.Fatal("expected stale frames to be replaced while slow encoder was busy")
+	}
+}
+
+type callbackEncoder struct {
+	mockEncoder
+	complete chan func()
+	ready    func()
+	output   atomic.Pointer[EncodedPacket]
+}
+
+func (e *callbackEncoder) SetOutputReady(wake func()) { e.ready = wake }
+func (e *callbackEncoder) DiscardOutput()             { e.output.Store(nil) }
+func (e *callbackEncoder) PollOutput() ([]*EncodedPacket, error) {
+	if packet := e.output.Swap(nil); packet != nil {
+		return []*EncodedPacket{packet}, nil
+	}
+	return nil, nil
+}
+
+func (e *callbackEncoder) Encode(frame *RawFrame, keyFrame bool) (*EncodedPacket, error) {
+	packet, err := e.mockEncoder.Encode(frame, keyFrame)
+	if err == nil {
+		e.complete <- func() {
+			e.output.Store(packet)
+			e.ready()
+		}
+	}
+	return nil, err
+}
+
+func TestLatestFrameEncoderPublishesCallbackOutputWithoutAnotherInput(t *testing.T) {
+	encoder := &callbackEncoder{complete: make(chan func(), 1)}
+	output := make(chan *EncodedPacket, 1)
+	worker := newLatestFrameEncoder(NewFallbackEncoder(encoder, nil), func(packet *EncodedPacket, err error) {
+		if err == nil && packet != nil {
+			output <- packet
+		}
+	}, true)
+	defer worker.Close()
+	worker.submit(&RawFrame{Width: 320, Height: 180, TimestampMs: 100}, true)
+	timeout := time.NewTimer(time.Second)
+	defer timeout.Stop()
+	select {
+	case complete := <-encoder.complete:
+		complete()
+	case <-timeout.C:
+		t.Fatal("encoder did not accept the isolated input")
+	}
+	select {
+	case packet := <-output:
+		if packet.TimestampMs != 100 || !packet.KeyFrame {
+			t.Fatalf("wrong callback packet: %+v", packet)
+		}
+	case <-timeout.C:
+		t.Fatal("callback did not publish the isolated packet")
 	}
 }
 

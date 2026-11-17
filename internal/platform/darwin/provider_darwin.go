@@ -362,7 +362,17 @@ type darwinEncoder struct {
 	hw      bool
 	lastPTS uint64
 	havePTS bool
+
+	outputReady  func()
+	outputHandle cgo.Handle
+	idleTimer    *time.Timer
+	idleDeadline time.Time
+	readyPackets []*media.EncodedPacket
 }
+
+// Give VideoToolbox time to return natural callbacks before completing any
+// pictures still pending at the end of a burst, as in the Pascal sender.
+const videoToolboxIdleDelay = 68 * time.Millisecond
 
 func (e *darwinEncoder) Profile() protocol.VideoCodecProfile { return e.profile }
 func (e *darwinEncoder) IsHardware() bool {
@@ -374,10 +384,7 @@ func (e *darwinEncoder) IsHardware() bool {
 func (e *darwinEncoder) Configure(cfg media.EncoderConfig) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.handle != nil {
-		C.la_vt_enc_close(e.handle)
-		e.handle = nil
-	}
+	e.closeLocked()
 	w := cfg.Width &^ 1
 	h := cfg.Height &^ 1
 	if w < 2 || h < 2 {
@@ -412,7 +419,86 @@ func (e *darwinEncoder) Configure(cfg media.EncoderConfig) error {
 	e.cfg.Height = h
 	e.hw = isHW != 0
 	e.havePTS = false
+	e.bindOutputLocked()
 	return nil
+}
+
+func (e *darwinEncoder) SetOutputReady(wake func()) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.outputReady = wake
+	e.bindOutputLocked()
+}
+
+func (e *darwinEncoder) bindOutputLocked() {
+	if e.handle != nil && e.hw && e.outputReady != nil && e.outputHandle == 0 {
+		e.outputHandle = cgo.NewHandle(e.outputReady)
+		C.la_vt_enc_output_notify(e.handle, C.uintptr_t(e.outputHandle))
+	}
+}
+
+func (e *darwinEncoder) completeOutputLocked(oldestOnly C.int) error {
+	if status := C.la_vt_enc_complete_pending(e.handle, oldestOnly); status != 0 {
+		return fmt.Errorf("darwin: VideoToolbox completion failed (%d)", status)
+	}
+	return nil
+}
+
+func (e *darwinEncoder) receiveOutputLocked() error {
+	for {
+		var data *C.uint8_t
+		var length C.uint32_t
+		var key C.int
+		var pts C.int64_t
+		var errBuf [256]C.char
+		status := C.la_vt_enc_receive(e.handle, &data, &length, &key, &pts, &errBuf[0], 256)
+		if status == 1 {
+			return nil
+		}
+		if status != 0 {
+			return fmt.Errorf("darwin: %s", C.GoString(&errBuf[0]))
+		}
+		e.readyPackets = append(e.readyPackets, e.packet(data, length, key, uint64(pts)))
+	}
+}
+
+func (e *darwinEncoder) PollOutput() ([]*media.EncodedPacket, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.outputHandle == 0 {
+		return nil, nil
+	}
+	if err := e.receiveOutputLocked(); err != nil {
+		return nil, err
+	}
+	if C.la_vt_enc_pending(e.handle) == 0 {
+		if e.idleTimer != nil {
+			e.idleTimer.Stop()
+		}
+	} else if remaining := time.Until(e.idleDeadline); remaining > 0 {
+		e.idleTimer.Reset(remaining)
+	} else {
+		if err := e.completeOutputLocked(0); err != nil {
+			return nil, err
+		}
+		if err := e.receiveOutputLocked(); err != nil {
+			return nil, err
+		}
+		if C.la_vt_enc_pending(e.handle) != 0 {
+			return nil, errors.New("darwin: VideoToolbox did not complete pending output")
+		}
+	}
+	packets := e.readyPackets
+	e.readyPackets = nil
+	return packets, nil
+}
+
+func (e *darwinEncoder) DiscardOutput() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.outputHandle != 0 {
+		e.closeLocked()
+	}
 }
 
 func (e *darwinEncoder) UpdateBitrate(bitrateBps uint32) error {
@@ -436,6 +522,21 @@ func (e *darwinEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*medi
 	defer e.mu.Unlock()
 	if e.handle == nil {
 		return nil, errors.New("darwin: encoder closed")
+	}
+	if e.outputHandle != 0 && C.la_vt_enc_pending(e.handle) == C.LA_VT_MAX_PENDING {
+		if err := e.receiveOutputLocked(); err != nil {
+			return nil, err
+		}
+		if C.la_vt_enc_pending(e.handle) == C.LA_VT_MAX_PENDING {
+			// Bound latency if the hardware falls behind. Only wait for the
+			// oldest picture so subsequent frames can still overlap.
+			if err := e.completeOutputLocked(1); err != nil {
+				return nil, err
+			}
+			if err := e.receiveOutputLocked(); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	start := time.Now()
@@ -496,11 +597,25 @@ func (e *darwinEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*medi
 		return nil, fmt.Errorf("darwin: encode failed: %s", C.GoString(&errBuf[0]))
 	}
 	e.lastPTS, e.havePTS = pts, true
+	if e.outputHandle != 0 {
+		e.idleDeadline = time.Now().Add(videoToolboxIdleDelay)
+		if e.idleTimer == nil {
+			e.idleTimer = time.AfterFunc(videoToolboxIdleDelay, e.outputReady)
+		} else {
+			e.idleTimer.Reset(videoToolboxIdleDelay)
+		}
+		return nil, nil
+	}
 	if rc > 0 || outLen == 0 || outPtr == nil {
 		return nil, nil
 	}
 
-	payload := C.GoBytes(unsafe.Pointer(outPtr), C.int(outLen))
+	packet := e.packet(outPtr, outLen, outKey, frame.TimestampMs)
+	packet.EncodeDuration = time.Since(start)
+	return packet, nil
+}
+
+func (e *darwinEncoder) packet(data *C.uint8_t, length C.uint32_t, key C.int, pts uint64) *media.EncodedPacket {
 	codec := protocol.VideoCodecH264
 	if e.cfg.Codec == protocol.VideoCodecHEVC || e.profile == protocol.CodecProfileHEVCHardware || e.profile == protocol.CodecProfileHEVCSoftware {
 		codec = protocol.VideoCodecHEVC
@@ -510,26 +625,38 @@ func (e *darwinEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*medi
 		durMs = 1000 / e.cfg.FPS
 	}
 	return &media.EncodedPacket{
-		Codec:          codec,
-		KeyFrame:       outKey != 0,
-		Payload:        payload,
-		Width:          e.cfg.Width,
-		Height:         e.cfg.Height,
-		TimestampMs:    frame.TimestampMs,
-		DurationMs:     durMs,
-		EncodeDuration: time.Since(start),
-		Hardware:       e.hw,
-	}, nil
+		Codec:       codec,
+		KeyFrame:    key != 0,
+		Payload:     C.GoBytes(unsafe.Pointer(data), C.int(length)),
+		Width:       e.cfg.Width,
+		Height:      e.cfg.Height,
+		TimestampMs: pts,
+		DurationMs:  durMs,
+		Hardware:    e.hw,
+	}
 }
 
 func (e *darwinEncoder) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.closeLocked()
+	return nil
+}
+
+func (e *darwinEncoder) closeLocked() {
+	if e.idleTimer != nil {
+		e.idleTimer.Stop()
+		e.idleTimer = nil
+	}
+	e.readyPackets = nil
 	if e.handle != nil {
 		C.la_vt_enc_close(e.handle)
 		e.handle = nil
 	}
-	return nil
+	if e.outputHandle != 0 {
+		e.outputHandle.Delete()
+		e.outputHandle = 0
+	}
 }
 
 // --- VideoDecoder (Apple VideoToolbox Hardware/Software Annex-B Decoder) ---

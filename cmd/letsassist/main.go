@@ -873,6 +873,7 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					SendActivity:       ctrl.SendVideoSenderActivity,
 					EmbeddedCursor:     ctrl.PeerCapabilities()&protocol.CapRemoteCursorReceive == 0,
 					ConstrainedRelay:   strings.HasPrefix(route, "derp"),
+					LiveEncoderOutput:  runtime.GOOS == "darwin" && route == "LAN",
 					CPUPercentTenths:   newProcessCPUSampler(),
 					TransportSample: func() media.SenderTransportSample {
 						stats := sess.VideoStats()
