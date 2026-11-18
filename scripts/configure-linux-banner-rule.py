@@ -20,6 +20,7 @@ RULE = {'Description': 'LetsAssist local session indicator capture exclusion',
 PLACEMENT_KEYS = ('position', 'positionrule', 'size', 'sizerule', 'noborder',
     'noborderrule', 'above', 'aboverule', 'skiptaskbar', 'skiptaskbarrule',
     'skippager', 'skippagerrule')
+EDGES = ('top', 'bottom', 'left', 'right')
 
 
 def run(*args):
@@ -46,11 +47,89 @@ def rule_ids():
     return [str(i) for i in range(1, count + 1)]
 
 
+def reload_kwin():
+    subprocess.run(['qdbus6', 'org.kde.KWin', '/KWin', 'org.kde.KWin.reconfigure'], check=True)
+    # KWin defers the reload. Mapping before then would expose the indicators.
+    time.sleep(0.35)
+    subprocess.run(['qdbus6', 'org.kde.KWin', '/KWin',
+        'org.freedesktop.DBus.Peer.Ping'], check=True)
+
+
+def indicator_rules():
+    yield GROUP, RULE
+    for edge in EDGES:
+        yield 'letsassist-screen-border-' + edge, dict(RULE,
+            Description='LetsAssist screen sharing border capture exclusion ' + edge,
+            title='LetsAssist screen sharing border ' + edge,
+            above='true', aboverule='2', skiptaskbar='true', skiptaskbarrule='2',
+            skippager='true', skippagerrule='2')
+
+
+def backup_rules():
+    state_home = Path(os.environ.get('XDG_STATE_HOME', ''))
+    if not state_home.is_absolute():
+        state_home = Path.home() / '.local/state'
+    backup = state_home / 'LetsAssist/private-backups/kde-banner-rule'
+    backup.mkdir(parents=True, exist_ok=True, mode=0o700)
+    backup.chmod(0o700)
+    config_home = Path(os.environ.get('XDG_CONFIG_HOME', ''))
+    if not config_home.is_absolute():
+        config_home = Path.home() / '.config'
+    source = config_home / 'kwinrulesrc'
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    if source.exists():
+        destination = backup / ('kwinrulesrc-' + stamp)
+        shutil.copyfile(source, destination)
+        destination.chmod(0o600)
+    else:
+        (backup / ('original-absent-' + stamp)).touch(mode=0o600)
+
+
+def set_indicators(placement):
+    rules = list(indicator_rules())
+    ids = rule_ids()
+    for group, rule in rules:
+        present = read(group, 'Description')
+        if present and present != rule['Description']:
+            raise SystemExit('An unrelated rule already uses ' + group)
+        if placement and (group not in ids or any(read(group, key) != value for key, value in rule.items())):
+            raise SystemExit('The LetsAssist KDE capture-exclusion rule is missing for ' + group)
+    if placement:
+        x, y, w, h, bx, by, bw, bh = placement
+        rects = [(bx, by, bw, bh), (x, y, w, 3), (x, y+h-3, w, 3),
+                 (x, y+3, 3, h-6), (x+w-3, y+3, 3, h-6)]
+        for index, (rx, ry, rw, rh) in enumerate(rects):
+            if abs(rx) > 65535 or abs(ry) > 65535 or not (1 <= rw <= 32768 and 1 <= rh <= 32768):
+                raise SystemExit('Invalid indicator geometry')
+            group, rule = rules[index]
+            rules[index] = group, dict(rule, position=f'{rx},{ry}', positionrule='2', size=f'{rw},{rh}', sizerule='2',
+                noborder='true', noborderrule='2', above='true', aboverule='2',
+                skiptaskbar='true', skiptaskbarrule='2', skippager='true', skippagerrule='2',
+                acceptfocus='false', acceptfocusrule='2')
+
+    changes = [(group, key, value) for group, rule in rules for key, value in rule.items()
+               if read(group, key) != value]
+    missing = [group for group, _ in rules if group not in ids]
+    if changes or missing:
+        backup_rules()
+    for group, key, value in changes:
+        write(group, key, value)
+    if missing:
+        ids = rule_ids()
+        ids.extend(group for group in missing if group not in ids)
+        write('General', 'rules', ','.join(ids))
+        write('General', 'count', str(len(ids)))
+    if placement or changes or missing:
+        reload_kwin()
+
+
 def main():
     parser = argparse.ArgumentParser()
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--apply', action='store_true')
     modes.add_argument('--remove', action='store_true')
+    modes.add_argument('--apply-indicators', action='store_true')
+    modes.add_argument('--place-indicators', type=int, nargs=8)
     modes.add_argument('--update-placement', action='store_true',
         help='Update an already enabled banner rule; never install one implicitly')
     parser.add_argument('--position', nargs=2, type=int, metavar=('X', 'Y'),
@@ -88,6 +167,9 @@ def main():
     version = run('dpkg-query', '-W', '-f=${Version}', 'kwin-wayland').split(':')[-1]
     if not version.startswith('6.7.5'):
         raise SystemExit('Review the KWin rule schema before using a different compositor version')
+    if args.apply_indicators or args.place_indicators:
+        set_indicators(args.place_indicators)
+        return
     present = read(GROUP, 'Description')
     if present and present != RULE['Description']:
         raise SystemExit('An unrelated rule already uses this group; nothing changed')
@@ -104,23 +186,7 @@ def main():
     if args.remove and GROUP not in ids and not present:
         print('Banner rule is absent; no changes')
         return
-    state_home = Path(os.environ.get('XDG_STATE_HOME', ''))
-    if not state_home.is_absolute():
-        state_home = Path.home() / '.local/state'
-    backup = state_home / 'LetsAssist/private-backups/kde-banner-rule'
-    backup.mkdir(parents=True, exist_ok=True, mode=0o700)
-    backup.chmod(0o700)
-    config_home = Path(os.environ.get('XDG_CONFIG_HOME', ''))
-    if not config_home.is_absolute():
-        config_home = Path.home() / '.config'
-    source = config_home / 'kwinrulesrc'
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-    if source.exists():
-        destination = backup / ('kwinrulesrc-' + stamp)
-        shutil.copyfile(source, destination)
-        destination.chmod(0o600)
-    else:
-        (backup / ('original-absent-' + stamp)).touch(mode=0o600)
+    backup_rules()
     original_ids = list(ids)
     if args.apply:
         for key, value in RULE.items():
@@ -139,12 +205,7 @@ def main():
     if args.remove:
         for key in set(RULE).union(PLACEMENT_KEYS):
             write(GROUP, key, '', delete=True)
-    subprocess.run(['qdbus6', 'org.kde.KWin', '/KWin', 'org.kde.KWin.reconfigure'], check=True)
-    # KWin schedules this call on its 200 ms reconfigure timer. Do not map a
-    # new banner immediately after the D-Bus method returns with stale rules.
-    time.sleep(0.35)
-    subprocess.run(['qdbus6', 'org.kde.KWin', '/KWin',
-        'org.freedesktop.DBus.Peer.Ping'], check=True)
+    reload_kwin()
     if args.apply and not all(read(GROUP, key) == value for key, value in RULE.items()):
         raise SystemExit('Rule verification failed; private backup retained')
     print('Installed only the LetsAssist banner capture-exclusion rule' if args.apply else 'Removed only the LetsAssist banner rule')

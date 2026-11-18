@@ -11,7 +11,7 @@ packages=(git ca-certificates curl tar xz-utils unzip zip python3 python3-venv d
   gdb binutils patchelf desktop-file-utils cargo rustc golang-go libssl-dev
   libgl1-mesa-dev libegl-dev libgles-dev libwayland-dev libxkbcommon-dev
   libx11-dev libxext-dev libxfixes-dev libxtst-dev libxrandr-dev libxcursor-dev libxinerama-dev libxi-dev libxxf86vm-dev
-  libglib2.0-dev libpipewire-0.3-dev libei-dev libsecret-1-dev libdrm-dev libva-dev
+  libglib2.0-dev libpango1.0-dev libpipewire-0.3-dev libei-dev libsecret-1-dev libdrm-dev libva-dev
   python3-gi libduktape207 gsettings-desktop-schemas qdbus-qt6 libkf6config-bin)
 missing=()
 for package in "${packages[@]}"; do
@@ -30,4 +30,4 @@ fi
 rustc -vV
 cargo --version
 go version
-pkg-config --modversion libsecret-1 libpipewire-0.3 libei-1.0 libva x11 xfixes xtst xrandr
+pkg-config --modversion libsecret-1 libpipewire-0.3 libei-1.0 libva x11 xfixes xtst xrandr pangocairo cairo-xlib

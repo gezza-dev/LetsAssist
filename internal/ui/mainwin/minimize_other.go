@@ -1,9 +1,7 @@
-//go:build (!darwin && !windows) || (darwin && !cgo)
+//go:build (!darwin && !windows && !linux) || (darwin && !cgo) || (linux && (!cgo || ci || test_web_driver))
 
 package mainwin
 
-import "fyne.io/fyne/v2"
+func (*MainWindow) minimizeIncomingWindow() {}
 
-func minimizeIncomingWindow(fyne.Window) {}
-
-func restoreIncomingWindow(fyne.Window) {}
+func (*MainWindow) restoreIncomingWindow() {}

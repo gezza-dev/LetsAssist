@@ -44,9 +44,10 @@ int la_x11_inject(void *handle, uint32_t kind, uint32_t action, uint32_t button,
                   uint32_t page, uint32_t usage, uint32_t codepoint);
 int la_x11_local_mouse_override_active(void *handle);
 
-/* Pure Xlib + XShape click-through perimeter border & Disconnect/Pause banner (zero Qt5) */
-void *la_x11_indicator_open(void);
-int la_x11_indicator_show(void *ind, int monitorIndex, int paused, const char *caption);
+/* XShape click-through perimeter border and Pango-rendered suspension banner. */
+void *la_x11_indicator_open_excluded(void);
+int la_x11_indicator_measure(void *ind, int max_width, const char *active, const char *paused, int *width, int *height);
+int la_x11_indicator_show_state(void *ind, int paused);
 void la_x11_indicator_hide(void *ind);
 int la_x11_indicator_poll_click(void *ind);
 void la_x11_indicator_close(void *ind);

@@ -1,7 +1,6 @@
 package mainwin
 
 import (
-	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver"
 	"golang.org/x/sys/windows"
 )
@@ -12,8 +11,8 @@ var (
 	isIconic   = user32.NewProc("IsIconic")
 )
 
-func minimizeIncomingWindow(window fyne.Window) {
-	if native, ok := window.(driver.NativeWindow); ok {
+func (mw *MainWindow) minimizeIncomingWindow() {
+	if native, ok := mw.win.(driver.NativeWindow); ok {
 		native.RunNative(func(ctx any) {
 			if wc, ok := ctx.(driver.WindowsWindowContext); ok && wc.HWND != 0 {
 				showWindow.Call(wc.HWND, 6)
@@ -22,8 +21,8 @@ func minimizeIncomingWindow(window fyne.Window) {
 	}
 }
 
-func restoreIncomingWindow(window fyne.Window) {
-	if native, ok := window.(driver.NativeWindow); ok {
+func (mw *MainWindow) restoreIncomingWindow() {
+	if native, ok := mw.win.(driver.NativeWindow); ok {
 		native.RunNative(func(ctx any) {
 			if wc, ok := ctx.(driver.WindowsWindowContext); ok && wc.HWND != 0 {
 				if icon, _, _ := isIconic.Call(wc.HWND); icon != 0 {

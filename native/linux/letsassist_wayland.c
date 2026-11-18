@@ -9,6 +9,7 @@
 #include <spa/param/buffers.h>
 #include <spa/buffer/meta.h>
 #include <spa/pod/builder.h>
+#include <libdrm/drm_fourcc.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -19,13 +20,23 @@
 #include <poll.h>
 #include <signal.h>
 #include "letsassist_wayland_input.h"
+#include "letsassist_dmabuf.h"
 
 #define PORTAL "org.freedesktop.portal.Desktop"
 #define DESKTOP "/org/freedesktop/portal/desktop"
 #define REMOTE "org.freedesktop.portal.RemoteDesktop"
 #define SCREEN "org.freedesktop.portal.ScreenCast"
 typedef void (*FrameReady)(void *context);
-typedef struct {
+typedef struct WaylandSession WaylandSession;
+typedef struct DmaFrame {
+    LADmaBuf image; /* The exported pointer aliases the first member. */
+    WaylandSession *owner;
+    struct DmaFrame *next;
+    struct pw_buffer *buffer;
+    uint64_t timestamp;
+    int released;
+} DmaFrame;
+struct WaylandSession {
     pthread_t worker;
     pthread_mutex_t lock;
     GCancellable *cancel;
@@ -51,6 +62,9 @@ typedef struct {
     uint32_t width,height;
     uint32_t expected_width,expected_height;
     int unread;
+    int dma_enabled, dma_fallback;
+    struct spa_source *dma_event;
+    DmaFrame *dma_frames, *dma_latest;
     FrameReady notify;
     void *notify_context;
     int clipboard_requested,clipboard_granted,clipboard_owner,clipboard_cached,clipboard_read_pending;
@@ -62,12 +76,15 @@ typedef struct {
     uint32_t cursor_values[11],cursor_bytes;
     uint8_t cursor_pixels[96*96*4];
     LinuxInputState input;
-} WaylandSession;
+};
 #include "letsassist_wayland_input.inc"
 #include "letsassist_wayland_clipboard.inc"
 #include "letsassist_wayland_cursor.inc"
 typedef struct {int done;uint32_t code;GVariant *result;} PortalResponse;
 static pthread_once_t pipewire_once=PTHREAD_ONCE_INIT;
+/* A lease can outlive the stream and be released from the encoder thread.
+   This lock also protects the connection from a late recycle/fallback signal. */
+static pthread_mutex_t dma_lock=PTHREAD_MUTEX_INITIALIZER;
 static void initialize_pipewire(void){pw_init(NULL,NULL);}
 static void fail(WaylandSession *s,const char *message){
     pthread_mutex_lock(&s->lock);
@@ -216,6 +233,58 @@ static int authorize(WaylandSession *s){
     if(!selected)return 0;
     return 1;
 }
+static void free_dma_frame(DmaFrame *frame) {
+    close(frame->image.fd);
+    free(frame);
+}
+
+static void recycle_dma_frames(WaylandSession *s, struct pw_buffer *removed) {
+    pthread_mutex_lock(&dma_lock);
+    DmaFrame **link=&s->dma_frames;
+    while(*link) {
+        DmaFrame *frame=*link;
+        if(removed && frame->buffer!=removed) {
+            link=&frame->next;
+            continue;
+        }
+        if(removed) {
+            frame->buffer=NULL;
+            if(s->dma_latest==frame) {
+                s->dma_latest=NULL;
+                frame->released=1;
+            }
+        }
+        if(frame->released) {
+            *link=frame->next;
+            if(frame->buffer)pw_stream_queue_buffer(s->stream,frame->buffer);
+            free_dma_frame(frame);
+        } else {
+            link=&frame->next;
+        }
+    }
+    pthread_mutex_unlock(&dma_lock);
+}
+
+static void remove_buffer(void *data, struct pw_buffer *buffer) {
+    recycle_dma_frames(data,buffer);
+}
+
+static void request_bgra(WaylandSession *s) {
+    if(!s->dma_event || s->dma_fallback)return;
+    s->dma_fallback=1;
+    pw_loop_signal_event(pw_thread_loop_get_loop(s->loop),s->dma_event);
+}
+
+static void discard_pending_dmabuf(WaylandSession *s) {
+    pthread_mutex_lock(&dma_lock);
+    if(s->dma_latest) {
+        s->dma_latest->released=1;
+        s->dma_latest=NULL;
+        if(s->dma_event)pw_loop_signal_event(pw_thread_loop_get_loop(s->loop),s->dma_event);
+    }
+    pthread_mutex_unlock(&dma_lock);
+}
+
 static void format_changed(void *data,uint32_t id,const struct spa_pod *param){
     WaylandSession *s=data;if(id!=SPA_PARAM_Format || !param)return;
     struct spa_video_info_raw format={0};
@@ -227,12 +296,26 @@ static void format_changed(void *data,uint32_t id,const struct spa_pod *param){
        (!s->expected_width || s->expected_width!=format.size.width || s->expected_height!=format.size.height)){
         s->geometry_stale=1;s->input.banner_valid=0;s->input.enabled=0;s->input.wanted=0;s->input.count=0;
     }
-    s->format=format;pthread_mutex_unlock(&s->lock);
+    s->format=format;
+    s->unread=0;
+    discard_pending_dmabuf(s);
+    pthread_mutex_unlock(&s->lock);
+    const struct spa_pod_prop *modifier=spa_pod_find_prop(param,NULL,SPA_FORMAT_VIDEO_modifier);
+    if(modifier && (modifier->flags&SPA_POD_PROP_FLAG_DONT_FIXATE))return;
+    int dmabuf=modifier!=NULL;
+    if(dmabuf && (!s->dma_enabled || format.modifier!=DRM_FORMAT_MOD_LINEAR)) {
+        pthread_mutex_lock(&dma_lock);
+        request_bgra(s);
+        pthread_mutex_unlock(&dma_lock);
+        return;
+    }
     uint8_t buffer[512];struct spa_pod_builder builder=SPA_POD_BUILDER_INIT(buffer,sizeof(buffer));
     const struct spa_pod *params[2];uint32_t count=1;
     params[0]=spa_pod_builder_add_object(&builder,SPA_TYPE_OBJECT_ParamBuffers,SPA_PARAM_Buffers,
-        SPA_PARAM_BUFFERS_buffers,SPA_POD_CHOICE_RANGE_Int(4,2,8),
-        SPA_PARAM_BUFFERS_dataType,SPA_POD_CHOICE_FLAGS_Int((1<<SPA_DATA_MemPtr)|(1<<SPA_DATA_MemFd)));
+        SPA_PARAM_BUFFERS_buffers,SPA_POD_CHOICE_RANGE_Int(dmabuf?8:4,dmabuf?4:2,dmabuf?16:8),
+        SPA_PARAM_BUFFERS_blocks,SPA_POD_Int(1),
+        SPA_PARAM_BUFFERS_dataType,SPA_POD_CHOICE_FLAGS_Int(dmabuf?(1<<SPA_DATA_DmaBuf):
+            ((1<<SPA_DATA_MemPtr)|(1<<SPA_DATA_MemFd))));
     if(s->cursor_metadata){
         params[count++]=spa_pod_builder_add_object(&builder,SPA_TYPE_OBJECT_ParamMeta,SPA_PARAM_Meta,
             SPA_PARAM_META_type,SPA_POD_Id(SPA_META_Cursor),
@@ -241,14 +324,80 @@ static void format_changed(void *data,uint32_t id,const struct spa_pod *param){
                 sizeof(struct spa_meta_cursor)+sizeof(struct spa_meta_bitmap),
                 sizeof(struct spa_meta_cursor)+sizeof(struct spa_meta_bitmap)+512*512*4));
     }
-    if(s->stream)pw_stream_update_params(s->stream,params,count);
+    if(s->stream && pw_stream_update_params(s->stream,params,count)<0 && dmabuf) {
+        pthread_mutex_lock(&dma_lock);
+        request_bgra(s);
+        pthread_mutex_unlock(&dma_lock);
+    }
 }
 static void stream_state(void *data,enum pw_stream_state old,enum pw_stream_state state,const char *error){
     (void)old;WaylandSession *s=data;
     if(state==PW_STREAM_STATE_ERROR){
+        if(s->dma_enabled) {
+            pthread_mutex_lock(&dma_lock);
+            request_bgra(s);
+            pthread_mutex_unlock(&dma_lock);
+            return;
+        }
         char detail[256];g_snprintf(detail,sizeof(detail),"PipeWire capture stream failed: %s",error?error:"unknown error");fail(s,detail);
     }
 }
+
+static uint32_t drm_format(enum spa_video_format format) {
+    switch(format) {
+    case SPA_VIDEO_FORMAT_BGRA:return DRM_FORMAT_ARGB8888;
+    case SPA_VIDEO_FORMAT_BGRx:return DRM_FORMAT_XRGB8888;
+    case SPA_VIDEO_FORMAT_RGBA:return DRM_FORMAT_ABGR8888;
+    case SPA_VIDEO_FORMAT_RGBx:return DRM_FORMAT_XBGR8888;
+    default:return 0;
+    }
+}
+
+/* The compositor cannot reuse a dequeued buffer until the encoder releases it.
+   Keep a duplicated FD in case PipeWire removes the buffer during a resize. */
+static int consume_dmabuf(WaylandSession *s, struct pw_buffer *buffer) {
+    const struct spa_buffer *spa=buffer->buffer;
+    uint32_t width=s->format.size.width,height=s->format.size.height;
+    if(s->state<0 || g_atomic_int_get(&s->stop) || width<2 || height<2 ||
+       (s->expected_width && (width!=s->expected_width || height!=s->expected_height)))return 0;
+    update_cursor(s,spa_buffer_find_meta(spa,SPA_META_Cursor),width,height);
+    const struct spa_data *plane=&spa->datas[0];
+    if(!plane->chunk || (plane->chunk->flags&(SPA_CHUNK_FLAG_CORRUPTED|SPA_CHUNK_FLAG_EMPTY)))return 0;
+
+    uint32_t fourcc=drm_format(s->format.format);
+    off_t size=plane->fd>=0?lseek(plane->fd,0,SEEK_END):-1;
+    uint64_t offset=(uint64_t)plane->mapoffset+plane->chunk->offset;
+    int32_t stride=plane->chunk->stride;
+    if(spa->n_datas!=1 || !s->dma_enabled || s->format.modifier!=DRM_FORMAT_MOD_LINEAR ||
+       !fourcc || stride<(int32_t)(width*4) || size<=0 || size>UINT32_MAX ||
+       offset+(uint64_t)stride*(height-1)+width*4>(uint64_t)size) {
+        pthread_mutex_lock(&dma_lock);
+        request_bgra(s);
+        pthread_mutex_unlock(&dma_lock);
+        return 0;
+    }
+    DmaFrame *frame=calloc(1,sizeof(*frame));
+    if(!frame)return 0;
+    int fd=fcntl(plane->fd,F_DUPFD_CLOEXEC,0);
+    if(fd<0){free(frame);return 0;}
+    frame->image=(LADmaBuf){fd,fourcc,width,height,(uint32_t)stride,(uint32_t)offset,(uint32_t)size,DRM_FORMAT_MOD_LINEAR};
+    frame->owner=s;frame->buffer=buffer;frame->timestamp=g_get_monotonic_time()/1000;
+    pthread_mutex_lock(&dma_lock);
+    if(s->dma_fallback) {
+        pthread_mutex_unlock(&dma_lock);
+        free_dma_frame(frame);
+        return 0;
+    }
+    if(s->dma_latest)s->dma_latest->released=1;
+    frame->next=s->dma_frames;
+    s->dma_frames=s->dma_latest=frame;
+    s->width=width;s->height=height;s->timestamp=frame->timestamp;
+    pthread_mutex_unlock(&dma_lock);
+    s->unread=0;s->state=1;s->error[0]=0;
+    if(s->notify)s->notify(s->notify_context);
+    return 1;
+}
+
 /* Called with the session lock held; also exercised with synthetic SPA buffers. */
 static void consume_frame(WaylandSession *s,struct spa_buffer *buffer){
     if(s->state<0 || g_atomic_int_get(&s->stop))return;
@@ -291,18 +440,68 @@ static void process_frame(void *data){
     if(!latest)return;
     struct spa_buffer *buffer=latest->buffer;
     pthread_mutex_lock(&s->lock);
-    consume_frame(s,buffer);
-    pthread_mutex_unlock(&s->lock);pw_stream_queue_buffer(s->stream,latest);
+    int dma=buffer->n_datas && buffer->datas[0].type==SPA_DATA_DmaBuf;
+    int retained=dma?consume_dmabuf(s,latest):0;
+    if(!dma)consume_frame(s,buffer);
+    pthread_mutex_unlock(&s->lock);
+    recycle_dma_frames(s,NULL);
+    if(!retained)pw_stream_queue_buffer(s->stream,latest);
 }
 static const struct pw_stream_events events={PW_VERSION_STREAM_EVENTS,
-    .state_changed=stream_state,.param_changed=format_changed,.process=process_frame};
-static const struct spa_pod *capture_format(WaylandSession *s,struct spa_pod_builder *builder){
-    return spa_pod_builder_add_object(builder,SPA_TYPE_OBJECT_Format,SPA_PARAM_EnumFormat,
+    .state_changed=stream_state,.param_changed=format_changed,.remove_buffer=remove_buffer,.process=process_frame};
+static const struct spa_pod *capture_format(WaylandSession *s,struct spa_pod_builder *builder,
+                                            enum spa_video_format dma_format){
+    struct spa_pod_frame object,choice;
+    spa_pod_builder_push_object(builder,&object,SPA_TYPE_OBJECT_Format,SPA_PARAM_EnumFormat);
+    spa_pod_builder_add(builder,
         SPA_FORMAT_mediaType,SPA_POD_Id(SPA_MEDIA_TYPE_video),SPA_FORMAT_mediaSubtype,SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
-        SPA_FORMAT_VIDEO_format,SPA_POD_CHOICE_ENUM_Id(4,SPA_VIDEO_FORMAT_BGRA,SPA_VIDEO_FORMAT_BGRx,SPA_VIDEO_FORMAT_RGBA,SPA_VIDEO_FORMAT_RGBx),
         SPA_FORMAT_VIDEO_size,SPA_POD_CHOICE_RANGE_Rectangle(&SPA_RECTANGLE(1920,1080),&SPA_RECTANGLE(1,1),&SPA_RECTANGLE(8192,8192)),
         SPA_FORMAT_VIDEO_framerate,SPA_POD_CHOICE_RANGE_Fraction(&SPA_FRACTION(0,1),&SPA_FRACTION(0,1),&SPA_FRACTION(s->fps,1)),
-        SPA_FORMAT_VIDEO_maxFramerate,SPA_POD_CHOICE_RANGE_Fraction(&SPA_FRACTION(s->fps,1),&SPA_FRACTION(0,1),&SPA_FRACTION(s->fps,1)));
+        SPA_FORMAT_VIDEO_maxFramerate,SPA_POD_CHOICE_RANGE_Fraction(&SPA_FRACTION(s->fps,1),&SPA_FRACTION(0,1),&SPA_FRACTION(s->fps,1)),0);
+    if(dma_format) {
+        spa_pod_builder_add(builder,SPA_FORMAT_VIDEO_format,SPA_POD_Id(dma_format),0);
+        spa_pod_builder_prop(builder,SPA_FORMAT_VIDEO_modifier,SPA_POD_PROP_FLAG_MANDATORY|SPA_POD_PROP_FLAG_DONT_FIXATE);
+        spa_pod_builder_push_choice(builder,&choice,SPA_CHOICE_Enum,0);
+        spa_pod_builder_long(builder,DRM_FORMAT_MOD_LINEAR);
+        spa_pod_builder_long(builder,DRM_FORMAT_MOD_LINEAR);
+        spa_pod_builder_pop(builder,&choice);
+    } else {
+        spa_pod_builder_add(builder,SPA_FORMAT_VIDEO_format,SPA_POD_CHOICE_ENUM_Id(4,
+            SPA_VIDEO_FORMAT_BGRA,SPA_VIDEO_FORMAT_BGRx,SPA_VIDEO_FORMAT_RGBA,SPA_VIDEO_FORMAT_RGBx),0);
+    }
+    return spa_pod_builder_pop(builder,&object);
+}
+
+static int connect_stream(WaylandSession *s) {
+    s->stream=pw_stream_new(s->core,"LetsAssist screen",pw_properties_new(
+        PW_KEY_MEDIA_TYPE,"Video",PW_KEY_MEDIA_CATEGORY,"Capture",PW_KEY_MEDIA_ROLE,"Screen",NULL));
+    if(!s->stream)return 0;
+    pw_stream_add_listener(s->stream,&s->stream_listener,&events,s);
+    uint8_t buffer[2048];struct spa_pod_builder builder=SPA_POD_BUILDER_INIT(buffer,sizeof(buffer));
+    const struct spa_pod *params[5];uint32_t count=0;
+    if(s->dma_enabled) {
+        params[count++]=capture_format(s,&builder,SPA_VIDEO_FORMAT_BGRx);
+        params[count++]=capture_format(s,&builder,SPA_VIDEO_FORMAT_BGRA);
+        params[count++]=capture_format(s,&builder,SPA_VIDEO_FORMAT_RGBx);
+        params[count++]=capture_format(s,&builder,SPA_VIDEO_FORMAT_RGBA);
+    }
+    params[count++]=capture_format(s,&builder,SPA_VIDEO_FORMAT_UNKNOWN);
+    return pw_stream_connect(s->stream,PW_DIRECTION_INPUT,s->node,
+        PW_STREAM_FLAG_AUTOCONNECT|PW_STREAM_FLAG_MAP_BUFFERS,params,count)>=0;
+}
+
+static void dma_event(void *data, uint64_t count) {
+    (void)count;
+    WaylandSession *s=data;
+    recycle_dma_frames(s,NULL);
+    pthread_mutex_lock(&dma_lock);
+    int fallback=s->dma_enabled && s->dma_fallback;
+    pthread_mutex_unlock(&dma_lock);
+    if(fallback && !g_atomic_int_get(&s->stop)) {
+        s->dma_enabled=0;
+        pw_stream_destroy(s->stream);
+        if(!connect_stream(s))fail(s,"Cannot reconnect the PipeWire stream in BGRA");
+    }
 }
 static int start_pipewire(WaylandSession *s){
     GUnixFDList *fds=NULL;GError *error=NULL;int index;
@@ -321,15 +520,38 @@ static int start_pipewire(WaylandSession *s){
     if(!s->pwcontext){close(fd);return 0;}
     s->core=pw_context_connect_fd(s->pwcontext,fd,NULL,0);
     if(!s->core)return 0;
-    s->stream=pw_stream_new(s->core,"LetsAssist screen",pw_properties_new(
-        PW_KEY_MEDIA_TYPE,"Video",PW_KEY_MEDIA_CATEGORY,"Capture",PW_KEY_MEDIA_ROLE,"Screen",NULL));
-    if(!s->stream)return 0;
-    pw_stream_add_listener(s->stream,&s->stream_listener,&events,s);
-    uint8_t buffer[1024];struct spa_pod_builder builder=SPA_POD_BUILDER_INIT(buffer,sizeof(buffer));
-    const struct spa_pod *params[1];
-    params[0]=capture_format(s,&builder);
-    if(pw_stream_connect(s->stream,PW_DIRECTION_INPUT,s->node,PW_STREAM_FLAG_AUTOCONNECT|PW_STREAM_FLAG_MAP_BUFFERS,params,1)<0)return 0;
+    if(s->dma_enabled) {
+        s->dma_event=pw_loop_add_event(pw_thread_loop_get_loop(s->loop),dma_event,s);
+        if(!s->dma_event)s->dma_enabled=0;
+    }
+    if(!connect_stream(s)) {
+        if(!s->dma_enabled)return 0;
+        s->dma_enabled=0;
+        if(s->stream)pw_stream_destroy(s->stream);
+        if(!connect_stream(s))return 0;
+    }
     return pw_thread_loop_start(s->loop)>=0;
+}
+
+static void stop_pipewire(WaylandSession *s) {
+    if(s->loop)pw_thread_loop_stop(s->loop);
+    pthread_mutex_lock(&dma_lock);
+    struct spa_source *event=s->dma_event;
+    s->dma_event=NULL;
+    while(s->dma_frames) {
+        DmaFrame *frame=s->dma_frames;
+        s->dma_frames=frame->next;
+        if(frame->released || frame==s->dma_latest)free_dma_frame(frame);
+        else frame->owner=NULL;
+    }
+    s->dma_latest=NULL;
+    pthread_mutex_unlock(&dma_lock);
+    s->dma_enabled=0;
+    if(event)pw_loop_destroy_source(pw_thread_loop_get_loop(s->loop),event);
+    if(s->stream)pw_stream_destroy(s->stream);
+    if(s->core)pw_core_disconnect(s->core);
+    if(s->pwcontext)pw_context_destroy(s->pwcontext);
+    if(s->loop)pw_thread_loop_destroy(s->loop);
 }
 static void *worker(void *data){
     WaylandSession *s=data;s->main=g_main_context_new();g_main_context_push_thread_default(s->main);
@@ -351,11 +573,7 @@ done:
     pthread_mutex_lock(&s->lock);s->clipboard_granted=0;s->clipboard_owner=0;
     explicit_bzero(s->clipboard_text,sizeof(s->clipboard_text));s->clipboard_length=0;
     pthread_mutex_unlock(&s->lock);
-    if(s->loop)pw_thread_loop_stop(s->loop);
-    if(s->stream)pw_stream_destroy(s->stream);
-    if(s->core)pw_core_disconnect(s->core);
-    if(s->pwcontext)pw_context_destroy(s->pwcontext);
-    if(s->loop)pw_thread_loop_destroy(s->loop);
+    stop_pipewire(s);
     if(s->bus){
         if(subscription)g_dbus_connection_signal_unsubscribe(s->bus,subscription);
         if(s->clipboard_subscription)g_dbus_connection_signal_unsubscribe(s->bus,s->clipboard_subscription);
@@ -387,16 +605,26 @@ int la_wayland_update_geometry(void *handle,int32_t left,int32_t top,uint32_t wi
     }
     if(status){pthread_mutex_unlock(&s->lock);return status;}
     s->logical_left=left;s->logical_top=top;s->logical_width=width;s->logical_height=height;
-    s->geometry_stale=0;
-    s->expected_width=pixels_w;s->expected_height=pixels_h;s->unread=0;
+    /* Keep input disabled until the compositor delivers the announced mode. */
+    s->geometry_stale=1;
+    s->expected_width=pixels_w;s->expected_height=pixels_h;s->unread=0;s->timestamp=0;
+    discard_pending_dmabuf(s);
     s->input.banner_valid=0;s->input.pointer_known=0;s->input.pointer_prediction=0;
     pthread_mutex_unlock(&s->lock);return 0;
 }
-static void *open_desktop(const char *parent,uint32_t fps,uint32_t flags,int targeted,int32_t left,int32_t top,uint32_t width,uint32_t height){
+int la_wayland_geometry_ready(void *handle){
+    WaylandSession *s=handle;pthread_mutex_lock(&s->lock);
+    int ready=s->state<0?-1:s->state==1 && s->timestamp &&
+        s->width==s->expected_width && s->height==s->expected_height;
+    if(ready>0){s->expected_width=0;s->expected_height=0;s->geometry_stale=0;}
+    pthread_mutex_unlock(&s->lock);return ready;
+}
+static void *open_desktop(const char *parent,uint32_t fps,uint32_t flags,int targeted,int32_t left,int32_t top,uint32_t width,uint32_t height,int dma){
     if(flags&~7u)return NULL;
     if(targeted && (!width || !height || width>32768 || height>32768))return NULL;
     if(!fps || fps>60)return NULL;
     WaylandSession *s=calloc(1,sizeof(*s));if(!s)return NULL;
+    s->dma_enabled=dma;
     s->clipboard_requested=(flags&1)!=0;s->cursor_requested=(flags&2)!=0;s->input.notify_relative=(flags&4)!=0;
     s->targeted=targeted;s->target_left=left;s->target_top=top;s->target_width=width;s->target_height=height;
     pthread_mutex_init(&s->lock,NULL);s->parent=g_strdup(parent?parent:"");s->fps=fps;s->cancel=g_cancellable_new();
@@ -404,8 +632,9 @@ static void *open_desktop(const char *parent,uint32_t fps,uint32_t flags,int tar
     if(pthread_create(&s->worker,NULL,worker,s)){g_object_unref(s->cancel);g_free(s->parent);pthread_cond_destroy(&s->input.condition);pthread_mutex_destroy(&s->lock);free(s);return NULL;}
     return s;
 }
-void *la_wayland_open_features(const char *parent,uint32_t fps,uint32_t flags){return open_desktop(parent,fps,flags,0,0,0,0,0);}
-void *la_wayland_open_monitor(const char *parent,uint32_t fps,uint32_t flags,int32_t left,int32_t top,uint32_t width,uint32_t height){return open_desktop(parent,fps,flags,1,left,top,width,height);}
+void *la_wayland_open_features(const char *parent,uint32_t fps,uint32_t flags){return open_desktop(parent,fps,flags,0,0,0,0,0,0);}
+void *la_wayland_open_dmabuf(const char *parent,uint32_t fps,uint32_t flags){return open_desktop(parent,fps,flags,0,0,0,0,0,1);}
+void *la_wayland_open_monitor(const char *parent,uint32_t fps,uint32_t flags,int32_t left,int32_t top,uint32_t width,uint32_t height){return open_desktop(parent,fps,flags,1,left,top,width,height,0);}
 void *la_wayland_open(const char *parent,uint32_t fps){return la_wayland_open_features(parent,fps,0);}
 int la_wayland_state(void *handle,char *error,uint32_t capacity){
     WaylandSession *s=handle;pthread_mutex_lock(&s->lock);int state=s->state;
@@ -419,6 +648,40 @@ int64_t la_wayland_frame(void *handle,void *pixels,uint64_t capacity,uint32_t *w
         if(pixels && capacity>=s->bytes){memcpy(pixels,s->pixels,s->bytes);s->unread=0;}
     }
     pthread_mutex_unlock(&s->lock);return result;
+}
+
+const LADmaBuf *la_wayland_take_dmabuf(void *handle, uint32_t *width, uint32_t *height, uint64_t *timestamp) {
+    WaylandSession *s=handle;
+    pthread_mutex_lock(&dma_lock);
+    DmaFrame *frame=s->dma_fallback || g_atomic_int_get(&s->stop)?NULL:s->dma_latest;
+    if(frame) {
+        s->dma_latest=NULL;
+        *width=frame->image.width;
+        *height=frame->image.height;
+        *timestamp=frame->timestamp;
+    }
+    pthread_mutex_unlock(&dma_lock);
+    return frame?&frame->image:NULL;
+}
+
+void la_wayland_dmabuf_fallback(const LADmaBuf *image) {
+    const DmaFrame *frame=(const DmaFrame *)image;
+    pthread_mutex_lock(&dma_lock);
+    if(frame->owner)request_bgra(frame->owner);
+    pthread_mutex_unlock(&dma_lock);
+}
+
+void la_wayland_release_dmabuf(const LADmaBuf *image) {
+    DmaFrame *frame=(DmaFrame *)image;
+    pthread_mutex_lock(&dma_lock);
+    WaylandSession *s=frame->owner;
+    if(s) {
+        frame->released=1;
+        if(s->dma_event)pw_loop_signal_event(pw_thread_loop_get_loop(s->loop),s->dma_event);
+    } else {
+        free_dma_frame(frame);
+    }
+    pthread_mutex_unlock(&dma_lock);
 }
 int la_wayland_notify(void *handle,FrameReady notify,void *context){
     WaylandSession *s=handle;pthread_mutex_lock(&s->lock);s->notify=notify;s->notify_context=context;pthread_mutex_unlock(&s->lock);return 0;

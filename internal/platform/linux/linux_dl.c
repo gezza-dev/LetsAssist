@@ -15,8 +15,15 @@ static void *g_vid_dl = NULL;
 
 /* Capture symbols */
 static void *(*fn_wl_open_features)(const char *, uint32_t, uint32_t);
+static void *(*fn_wl_open_dmabuf)(const char *, uint32_t, uint32_t);
+static const LADmaBuf *(*fn_wl_take_dmabuf)(void *, uint32_t *, uint32_t *, uint64_t *);
+static void (*fn_wl_dmabuf_fallback)(const LADmaBuf *);
+static void (*fn_wl_release_dmabuf)(const LADmaBuf *);
 static int (*fn_wl_state)(void *, char *, uint32_t);
 static int (*fn_wl_geometry)(void *, int32_t *, int32_t *, uint32_t *, uint32_t *);
+static int (*fn_wl_update_geometry)(void *, int32_t, int32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+static int (*fn_wl_geometry_ready)(void *);
+static int (*fn_wl_banner_rect)(void *, int32_t, int32_t, uint32_t, uint32_t);
 static int64_t (*fn_wl_frame)(void *, void *, uint64_t, uint32_t *, uint32_t *, uint64_t *);
 static int (*fn_wl_cursor)(void *, uint32_t *, void *, uint32_t);
 static int (*fn_wl_main_ctrl)(void *);
@@ -35,7 +42,8 @@ static int (*fn_x11_control_enable)(void *, int);
 static int (*fn_x11_inject)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int32_t, uint32_t, uint32_t, uint32_t);
 static int (*fn_x11_local_mouse)(void *);
 static void *(*fn_x11_ind_open)(void);
-static int (*fn_x11_ind_show)(void *, int, int, const char *);
+static int (*fn_x11_ind_measure)(void *, int, const char *, const char *, int *, int *);
+static int (*fn_x11_ind_show_state)(void *, int);
 static void (*fn_x11_ind_hide)(void *);
 static int (*fn_x11_ind_poll)(void *);
 static void (*fn_x11_ind_close)(void *);
@@ -50,6 +58,8 @@ static int (*fn_enc_open_codec)(uint32_t, void *, uint32_t, uint32_t, uint32_t, 
 static int (*fn_enc_open_x264)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void **, char *, uint32_t);
 static int (*fn_enc_send)(void *, const uint8_t *, uint64_t, uint32_t, int64_t, uint32_t);
 static int (*fn_enc_send_nv12)(void *, const uint8_t *, uint64_t, uint32_t, int64_t, uint32_t);
+static int (*fn_enc_send_dmabuf)(void *, const LADmaBuf *, int64_t, uint32_t);
+static int (*fn_enc_dmabuf_available)(void);
 static int (*fn_enc_receive)(void *, const uint8_t **, uint32_t *, int64_t *, uint32_t *);
 static int (*fn_enc_bitrate)(void *, uint32_t);
 static void (*fn_enc_close)(void *);
@@ -60,6 +70,11 @@ static int (*fn_dec_recv_surf)(void *, void **, uint8_t **, uint32_t *, uint32_t
 static int (*fn_surf_rgba)(void *, uint32_t, uint32_t, uint8_t *, uint32_t, uint32_t);
 static void (*fn_surf_release)(void *);
 static void (*fn_dec_close)(void *);
+static void *(*fn_present_open)(uintptr_t, void *, int, int, int);
+static int (*fn_present_frame)(void *, void *, int, int, int, int, int, const int32_t *);
+static void (*fn_present_hide)(void *);
+static void (*fn_present_close)(void *);
+static int (*fn_present_toolbar)(void *, int, int, int, int, const uint8_t *, int, int);
 
 static void *open_bundled_so(const char *soname) {
     char exe[PATH_MAX];
@@ -89,8 +104,15 @@ static void init_libs(void) {
     g_cap_dl = open_bundled_so("libletsassist_capture.so");
     if (g_cap_dl) {
         fn_wl_open_features = dlsym(g_cap_dl, "la_wayland_open_features");
+        fn_wl_open_dmabuf = dlsym(g_cap_dl, "la_wayland_open_dmabuf");
+        fn_wl_take_dmabuf = dlsym(g_cap_dl, "la_wayland_take_dmabuf");
+        fn_wl_dmabuf_fallback = dlsym(g_cap_dl, "la_wayland_dmabuf_fallback");
+        fn_wl_release_dmabuf = dlsym(g_cap_dl, "la_wayland_release_dmabuf");
         fn_wl_state = dlsym(g_cap_dl, "la_wayland_state");
         fn_wl_geometry = dlsym(g_cap_dl, "la_wayland_geometry");
+        fn_wl_update_geometry = dlsym(g_cap_dl, "la_wayland_update_geometry");
+        fn_wl_geometry_ready = dlsym(g_cap_dl, "la_wayland_geometry_ready");
+        fn_wl_banner_rect = dlsym(g_cap_dl, "la_wayland_banner_rect");
         fn_wl_frame = dlsym(g_cap_dl, "la_wayland_frame");
         fn_wl_cursor = dlsym(g_cap_dl, "la_wayland_cursor");
         fn_wl_main_ctrl = dlsym(g_cap_dl, "la_wayland_main_window_control");
@@ -108,8 +130,9 @@ static void init_libs(void) {
         fn_x11_control_enable = dlsym(g_cap_dl, "la_x11_control_enable");
         fn_x11_inject = dlsym(g_cap_dl, "la_x11_inject");
         fn_x11_local_mouse = dlsym(g_cap_dl, "la_x11_local_mouse_override_active");
-        fn_x11_ind_open = dlsym(g_cap_dl, "la_x11_indicator_open");
-        fn_x11_ind_show = dlsym(g_cap_dl, "la_x11_indicator_show");
+        fn_x11_ind_open = dlsym(g_cap_dl, "la_x11_indicator_open_excluded");
+        fn_x11_ind_measure = dlsym(g_cap_dl, "la_x11_indicator_measure");
+        fn_x11_ind_show_state = dlsym(g_cap_dl, "la_x11_indicator_show_state");
         fn_x11_ind_hide = dlsym(g_cap_dl, "la_x11_indicator_hide");
         fn_x11_ind_poll = dlsym(g_cap_dl, "la_x11_indicator_poll_click");
         fn_x11_ind_close = dlsym(g_cap_dl, "la_x11_indicator_close");
@@ -126,6 +149,8 @@ static void init_libs(void) {
         fn_enc_open_x264 = dlsym(g_vid_dl, "la_ffmpeg_open_x264");
         fn_enc_send = dlsym(g_vid_dl, "la_ffmpeg_send");
         fn_enc_send_nv12 = dlsym(g_vid_dl, "la_ffmpeg_send_nv12");
+        fn_enc_send_dmabuf = dlsym(g_vid_dl, "la_linux_encoder_dmabuf");
+        fn_enc_dmabuf_available = dlsym(g_vid_dl, "la_linux_encoder_dmabuf_available");
         fn_enc_receive = dlsym(g_vid_dl, "la_ffmpeg_receive");
         fn_enc_bitrate = dlsym(g_vid_dl, "la_ffmpeg_bitrate");
         fn_enc_close = dlsym(g_vid_dl, "la_ffmpeg_close");
@@ -136,6 +161,11 @@ static void init_libs(void) {
         fn_surf_rgba = dlsym(g_vid_dl, "la_linux_video_surface_rgba");
         fn_surf_release = dlsym(g_vid_dl, "la_linux_video_surface_release");
         fn_dec_close = dlsym(g_vid_dl, "la_linux_video_close");
+        fn_present_open = dlsym(g_vid_dl, "la_linux_present_open");
+        fn_present_frame = dlsym(g_vid_dl, "la_linux_present_frame");
+        fn_present_hide = dlsym(g_vid_dl, "la_linux_present_hide");
+        fn_present_close = dlsym(g_vid_dl, "la_linux_present_close");
+        fn_present_toolbar = dlsym(g_vid_dl, "la_linux_present_toolbar");
     }
 }
 
@@ -143,10 +173,30 @@ int la_lnx_init(void) { pthread_once(&g_init_once, init_libs); return (g_cap_dl 
 int la_lnx_has_capture_lib(void) { pthread_once(&g_init_once, init_libs); return g_cap_dl != NULL ? 1 : 0; }
 int la_lnx_has_video_lib(void) { pthread_once(&g_init_once, init_libs); return g_vid_dl != NULL ? 1 : 0; }
 
-void *la_lnx_wayland_open(uint32_t fps) { pthread_once(&g_init_once, init_libs); return fn_wl_open_features ? fn_wl_open_features("", fps, 3) : NULL; }
+void *la_lnx_wayland_open(uint32_t fps) {
+    pthread_once(&g_init_once, init_libs);
+    if (fn_wl_open_dmabuf && fn_wl_take_dmabuf && fn_wl_dmabuf_fallback && fn_wl_release_dmabuf &&
+        fn_enc_send_dmabuf && fn_enc_dmabuf_available && fn_enc_dmabuf_available()) {
+        void *capture = fn_wl_open_dmabuf("", fps, 3);
+        if (capture) return capture;
+    }
+    return fn_wl_open_features ? fn_wl_open_features("", fps, 3) : NULL;
+}
 int la_lnx_wayland_state(void *h, char *err, uint32_t cap) { return fn_wl_state ? fn_wl_state(h, err, cap) : -1; }
 int la_lnx_wayland_geometry(void *h, int32_t *l, int32_t *t, uint32_t *w, uint32_t *hOut) { return fn_wl_geometry ? fn_wl_geometry(h, l, t, w, hOut) : -1; }
+int la_lnx_wayland_update_geometry(void *h, int32_t l, int32_t t, uint32_t w, uint32_t ht, uint32_t pw, uint32_t ph) {
+    return fn_wl_update_geometry ? fn_wl_update_geometry(h, l, t, w, ht, pw, ph) : -1;
+}
+int la_lnx_wayland_geometry_ready(void *h) { return fn_wl_geometry_ready ? fn_wl_geometry_ready(h) : -1; }
+int la_lnx_wayland_banner_rect(void *h, int32_t l, int32_t t, uint32_t w, uint32_t ht) {
+    return fn_wl_banner_rect ? fn_wl_banner_rect(h, l, t, w, ht) : -1;
+}
 int64_t la_lnx_wayland_frame(void *h, void *px, uint64_t cap, uint32_t *w, uint32_t *hOut, uint64_t *ts) { return fn_wl_frame ? fn_wl_frame(h, px, cap, w, hOut, ts) : -1; }
+uintptr_t la_lnx_wayland_take_dmabuf(void *h, uint32_t *w, uint32_t *hOut, uint64_t *ts) {
+    return fn_wl_take_dmabuf ? (uintptr_t)fn_wl_take_dmabuf(h, w, hOut, ts) : 0;
+}
+void la_lnx_wayland_dmabuf_fallback(uintptr_t image) { fn_wl_dmabuf_fallback((const LADmaBuf *)image); }
+void la_lnx_wayland_release_dmabuf(uintptr_t image) { fn_wl_release_dmabuf((const LADmaBuf *)image); }
 int la_lnx_wayland_cursor(void *h, uint32_t v[11], void *px, uint32_t cap) { return fn_wl_cursor ? fn_wl_cursor(h, v, px, cap) : 0; }
 int la_lnx_wayland_main_window_control(void *h) { return fn_wl_main_ctrl ? fn_wl_main_ctrl(h) : -1; }
 int la_lnx_wayland_control(void *h, int en) { return fn_wl_control ? fn_wl_control(h, en) : -1; }
@@ -171,7 +221,12 @@ int la_lnx_x11_inject(void *h, uint32_t k, uint32_t a, uint32_t b, uint32_t x, u
 int la_lnx_x11_local_mouse_override(void *h) { return fn_x11_local_mouse ? fn_x11_local_mouse(h) : 0; }
 
 void *la_lnx_x11_indicator_open(void) { pthread_once(&g_init_once, init_libs); return fn_x11_ind_open ? fn_x11_ind_open() : NULL; }
-int la_lnx_x11_indicator_show(void *ind, int mon, int paused, const char *cap) { return fn_x11_ind_show ? fn_x11_ind_show(ind, mon, paused, cap) : -1; }
+int la_lnx_x11_indicator_measure(void *ind, int max_width, const char *active, const char *paused, int *width, int *height) {
+    return fn_x11_ind_measure ? fn_x11_ind_measure(ind, max_width, active, paused, width, height) : -1;
+}
+int la_lnx_x11_indicator_show_state(void *ind, int paused) {
+    return fn_x11_ind_show_state ? fn_x11_ind_show_state(ind, paused) : -1;
+}
 void la_lnx_x11_indicator_hide(void *ind) { if (fn_x11_ind_hide && ind) fn_x11_ind_hide(ind); }
 int la_lnx_x11_indicator_poll_click(void *ind) { return fn_x11_ind_poll ? fn_x11_ind_poll(ind) : 0; }
 void la_lnx_x11_indicator_close(void *ind) { if (fn_x11_ind_close && ind) fn_x11_ind_close(ind); }
@@ -199,6 +254,9 @@ int la_lnx_enc_send_bgra(void *enc, const uint8_t *bgra, uint64_t bytes, uint32_
 int la_lnx_enc_send_nv12(void *enc, const uint8_t *nv12, uint64_t bytes, uint32_t stride, int64_t pts, uint32_t key) {
     return fn_enc_send_nv12 ? fn_enc_send_nv12(enc, nv12, bytes, stride, pts, key) : -1;
 }
+int la_lnx_enc_send_dmabuf(void *enc, uintptr_t image, int64_t pts, uint32_t key) {
+    return fn_enc_send_dmabuf ? fn_enc_send_dmabuf(enc, (const LADmaBuf *)image, pts, key) : LA_DMABUF_UNSUPPORTED;
+}
 int la_lnx_enc_receive(void *enc, const uint8_t **data, uint32_t *bytes, int64_t *pts, uint32_t *key) {
     return fn_enc_receive ? fn_enc_receive(enc, data, bytes, pts, key) : -1;
 }
@@ -215,8 +273,24 @@ int la_lnx_dec_send(void *dec, const uint8_t *data, uint32_t bytes, int64_t pts)
 int la_lnx_dec_receive_surface(void *dec, void **surf, uint8_t **px, uint32_t *w, uint32_t *h, uint32_t *st, int64_t *pts, uint32_t *hw) {
     return fn_dec_recv_surf ? fn_dec_recv_surf(dec, surf, px, w, h, st, pts, hw) : -1;
 }
-int la_lnx_surface_rgba(void *surf, uint32_t w, uint32_t h, uint8_t *dst, uint32_t cap, uint32_t dstSt) {
-    return fn_surf_rgba ? fn_surf_rgba(surf, w, h, dst, cap, dstSt) : -1;
+int la_lnx_surface_rgba(uintptr_t surf, uint32_t w, uint32_t h, uint8_t *dst, uint32_t cap, uint32_t dstSt) {
+    return fn_surf_rgba ? fn_surf_rgba((void *)surf, w, h, dst, cap, dstSt) : -1;
 }
 void la_lnx_surface_release(void *surf) { if (fn_surf_release && surf) fn_surf_release(surf); }
 void la_lnx_dec_close(void *dec) { if (fn_dec_close && dec) fn_dec_close(dec); }
+
+int la_lnx_has_gpu_presenter(void) {
+    pthread_once(&g_init_once, init_libs);
+    return fn_present_open && fn_present_frame && fn_present_hide && fn_present_close && fn_present_toolbar;
+}
+void *la_lnx_present_open(uintptr_t parent, void *wayland, int w, int h, int scale) {
+    return fn_present_open(parent, wayland, w, h, scale);
+}
+int la_lnx_present_frame(void *p, uintptr_t f, int x, int y, int w, int h, int scale, const int32_t *cutouts) {
+    return fn_present_frame(p, (void *)f, x, y, w, h, scale, cutouts);
+}
+void la_lnx_present_hide(void *p) { fn_present_hide(p); }
+void la_lnx_present_close(void *p) { fn_present_close(p); }
+int la_lnx_present_toolbar(void *p, int x, int y, int w, int h, const uint8_t *rgba, int sw, int sh) {
+    return fn_present_toolbar(p, x, y, w, h, rgba, sw, sh);
+}

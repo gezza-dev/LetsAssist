@@ -28,7 +28,7 @@ def setup_session():
     # A package manager's root environment must never create a user's rule.
     if os.geteuid() == 0 or not kwin_running():
         return
-    subprocess.run(['/usr/bin/python3', '-I', str(RULE_HELPER), '--apply'],
+    subprocess.run(['/usr/bin/python3', '-I', str(RULE_HELPER), '--apply-indicators'],
         env=dict(os.environ, XDG_CURRENT_DESKTOP='KDE'), check=True, timeout=30)
 
 

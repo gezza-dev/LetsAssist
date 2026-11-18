@@ -13,6 +13,8 @@
 #include <X11/extensions/Xfixes.h>
 #include <X11/extensions/Xrandr.h>
 #include <X11/extensions/shape.h>
+#include <cairo-xlib.h>
+#include <pango/pangocairo.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -233,9 +235,12 @@ int la_x11_available(void) {
     return 1;
 }
 
+static pthread_once_t xinit_once = PTHREAD_ONCE_INIT;
+
+static void init_xlib_threads(void) { XInitThreads(); }
+
 void *la_x11_open(void) {
-    static pthread_once_t xinit_once = PTHREAD_ONCE_INIT;
-    pthread_once(&xinit_once, (void (*)(void))XInitThreads);
+    pthread_once(&xinit_once, init_xlib_threads);
     XSetErrorHandler(x11_ignore_error);
 
     Display *dpy = XOpenDisplay(NULL);
@@ -634,20 +639,35 @@ int la_x11_inject(void *handle, uint32_t kind, uint32_t action, uint32_t button,
 
 /* --- X11 Active Session Border & Floating Banner --- */
 
+enum {
+    BANNER_FONT_PIXELS = 13,
+    BANNER_PADDING_X = 12,
+    BANNER_PADDING_Y = 6
+};
+
+typedef struct {
+    PangoLayout *layout;
+    PangoRectangle text;
+    int width;
+    int height;
+} LABannerCaption;
+
 typedef struct {
     pthread_mutex_t lock;
     Display *dpy;
     int screen;
     Window root;
-    Window border_win;
+    Window edges[4];
     Window banner_win;
-    GC gc;
-    XFontStruct *font;
+    cairo_surface_t *surface;
+    LABannerCaption captions[2];
     int visible;
     int paused;
-    char caption[256];
-    uint32_t banner_w;
-    uint32_t banner_h;
+    int layout_w;
+    int layout_h;
+    int banner_w;
+    int banner_h;
+    XRectangle banner_rect;
 } LAX11Indicator;
 
 static unsigned long alloc_rgb(Display *dpy, int screen, uint8_t r, uint8_t g, uint8_t b) {
@@ -660,10 +680,29 @@ static unsigned long alloc_rgb(Display *dpy, int screen, uint8_t r, uint8_t g, u
     return BlackPixel(dpy, screen);
 }
 
-void *la_x11_indicator_open(void) {
+static Window indicator_window(LAX11Indicator *ind, const char *title, unsigned long events) {
+    Display *dpy = ind->dpy;
+    Window win = XCreateSimpleWindow(dpy, ind->root, 0, 0, 10, 10, 0, 0, 0);
+    /* Managed toplevels are required for KWin's title/app-specific exclusion rules. */
+    XClassHint class = {"LetsAssist", "org.letsassist.LetsAssist"};
+    XWMHints hints = {.flags = InputHint, .input = False};
+    XSetClassHint(dpy, win, &class);
+    XSetWMHints(dpy, win, &hints);
+    XStoreName(dpy, win, title);
+    XSelectInput(dpy, win, events);
+    return win;
+}
+
+void *la_x11_indicator_open_excluded(void) {
+    pthread_once(&xinit_once, init_xlib_threads);
     Display *dpy = XOpenDisplay(NULL);
     if (!dpy) return NULL;
-    LAX11Indicator *ind = (LAX11Indicator *)calloc(1, sizeof(LAX11Indicator));
+    int event, error;
+    if (!XShapeQueryExtension(dpy, &event, &error)) {
+        XCloseDisplay(dpy);
+        return NULL;
+    }
+    LAX11Indicator *ind = calloc(1, sizeof(*ind));
     if (!ind) {
         XCloseDisplay(dpy);
         return NULL;
@@ -672,77 +711,121 @@ void *la_x11_indicator_open(void) {
     ind->dpy = dpy;
     ind->screen = DefaultScreen(dpy);
     ind->root = RootWindow(dpy, ind->screen);
-
-    XSetWindowAttributes attrs;
-    memset(&attrs, 0, sizeof(attrs));
-    attrs.override_redirect = True;
-    attrs.save_under = True;
-
-    ind->border_win = XCreateWindow(dpy, ind->root, 0, 0, 100, 100, 0,
-                                    CopyFromParent, InputOutput, CopyFromParent,
-                                    CWOverrideRedirect | CWSaveUnder, &attrs);
-    attrs.event_mask = ExposureMask | ButtonPressMask;
-    ind->banner_win = XCreateWindow(dpy, ind->root, 0, 0, 320, 28, 0,
-                                    CopyFromParent, InputOutput, CopyFromParent,
-                                    CWOverrideRedirect | CWSaveUnder | CWEventMask, &attrs);
-    ind->gc = XCreateGC(dpy, ind->banner_win, 0, NULL);
-    ind->font = XLoadQueryFont(dpy, "fixed");
-    if (ind->font) XSetFont(dpy, ind->gc, ind->font->fid);
+    static const char *titles[] = {"LetsAssist screen sharing border top", "LetsAssist screen sharing border bottom",
+        "LetsAssist screen sharing border left", "LetsAssist screen sharing border right"};
+    for (unsigned i=0;i<4;i++) {
+        ind->edges[i] = indicator_window(ind, titles[i], 0);
+        XShapeCombineRectangles(dpy, ind->edges[i], ShapeInput, 0, 0, NULL, 0, ShapeSet, Unsorted);
+    }
+    ind->banner_win = indicator_window(ind, "LetsAssist Session Indicator", ExposureMask | StructureNotifyMask | ButtonPressMask);
+    ind->surface = cairo_xlib_surface_create(dpy, ind->banner_win, DefaultVisual(dpy, ind->screen), 10, 10);
+    if (cairo_surface_status(ind->surface) != CAIRO_STATUS_SUCCESS) {
+        la_x11_indicator_close(ind);
+        return NULL;
+    }
+    PangoFontMap *font_map = pango_cairo_font_map_new();
+    PangoContext *context = pango_font_map_create_context(font_map);
+    PangoFontDescription *font = pango_font_description_from_string("Sans");
+    pango_font_description_set_absolute_size(font, BANNER_FONT_PIXELS * PANGO_SCALE);
+    for (unsigned i = 0; i < 2; i++) {
+        PangoLayout *layout = pango_layout_new(context);
+        pango_layout_set_font_description(layout, font);
+        pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+        pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+        ind->captions[i].layout = layout;
+    }
+    pango_font_description_free(font);
+    g_object_unref(context);
+    g_object_unref(font_map);
     return ind;
 }
 
-static void paint_banner_locked(LAX11Indicator *ind) {
-    unsigned long bg = alloc_rgb(ind->dpy, ind->screen, 255, 244, 194);
-    unsigned long fg = alloc_rgb(ind->dpy, ind->screen, 20, 20, 20);
-    XSetForeground(ind->dpy, ind->gc, bg);
-    XFillRectangle(ind->dpy, ind->banner_win, ind->gc, 0, 0, ind->banner_w, ind->banner_h);
-    XSetForeground(ind->dpy, ind->gc, fg);
-    XDrawRectangle(ind->dpy, ind->banner_win, ind->gc, 0, 0, ind->banner_w - 1, ind->banner_h - 1);
-    int len = (int)strlen(ind->caption);
-    XDrawString(ind->dpy, ind->banner_win, ind->gc, 12, 18, ind->caption, len);
+static void measure_banner_caption(LABannerCaption *caption, const char *text, int max_width) {
+    PangoLayout *layout = caption->layout;
+    pango_layout_set_text(layout, text, -1);
+    pango_layout_set_width(layout, -1);
+    int width;
+    pango_layout_get_pixel_size(layout, &width, NULL);
+    if (width > max_width - 2 * BANNER_PADDING_X)
+        pango_layout_set_width(layout, (max_width - 2 * BANNER_PADDING_X) * PANGO_SCALE);
+    PangoRectangle ink, logical;
+    pango_layout_get_pixel_extents(layout, &ink, &logical);
+    caption->text.x = MIN(ink.x, logical.x);
+    caption->text.y = MIN(ink.y, logical.y);
+    caption->text.width = MAX(ink.x + ink.width, logical.x + logical.width) - caption->text.x;
+    caption->text.height = MAX(ink.y + ink.height, logical.y + logical.height) - caption->text.y;
+    caption->width = MIN(max_width, caption->text.width + 2 * BANNER_PADDING_X);
+    caption->height = caption->text.height + 2 * BANNER_PADDING_Y;
 }
 
-int la_x11_indicator_show(void *handle, int monitorIndex, int paused, const char *caption) {
-    if (!handle) return -1;
-    LAX11Indicator *ind = (LAX11Indicator *)handle;
+int la_x11_indicator_measure(void *handle, int max_width, const char *active, const char *paused,
+                             int *width, int *height) {
+    if (!handle || max_width <= 2 * BANNER_PADDING_X || max_width > 32768) return -1;
+    LAX11Indicator *ind = handle;
     pthread_mutex_lock(&ind->lock);
+    measure_banner_caption(&ind->captions[0], active, max_width);
+    measure_banner_caption(&ind->captions[1], paused, max_width);
+    *width = ind->layout_w = MAX(ind->captions[0].width, ind->captions[1].width);
+    *height = ind->layout_h = MAX(ind->captions[0].height, ind->captions[1].height);
+    pthread_mutex_unlock(&ind->lock);
+    return 0;
+}
 
-    int mx = 0, my = 0;
-    uint32_t mw = (uint32_t)DisplayWidth(ind->dpy, ind->screen);
-    uint32_t mh = (uint32_t)DisplayHeight(ind->dpy, ind->screen);
-    (void)monitorIndex;
+static void shape_banner_locked(LAX11Indicator *ind) {
+    if (ind->banner_w <= 0 || ind->banner_h <= 0) return;
+    const LABannerCaption *caption = &ind->captions[ind->paused];
+    int width = MAX(1, (caption->width * ind->banner_w + ind->layout_w / 2) / ind->layout_w);
+    int height = MAX(1, (caption->height * ind->banner_h + ind->layout_h / 2) / ind->layout_h);
+    // KWin keeps the enclosing window fixed. Shape only the visible and
+    // clickable part so switching text never moves the protected input area.
+    ind->banner_rect = (XRectangle){(ind->banner_w - width) / 2, 0, width, height};
+    XShapeCombineRectangles(ind->dpy, ind->banner_win, ShapeBounding, 0, 0,
+        &ind->banner_rect, 1, ShapeSet, Unsorted);
+}
 
-    ind->paused = paused;
-    snprintf(ind->caption, sizeof(ind->caption), "%s", caption ? caption : "LetsAssist session active");
+static void paint_banner_locked(LAX11Indicator *ind) {
+    if (ind->banner_w <= 0 || ind->banner_h <= 0) return;
+    const XRectangle *rect = &ind->banner_rect;
+    const LABannerCaption *caption = &ind->captions[ind->paused];
+    cairo_t *cr = cairo_create(ind->surface);
+    cairo_set_source_rgb(cr, 1, 244 / 255.0, 194 / 255.0);
+    cairo_rectangle(cr, rect->x, rect->y, rect->width, rect->height);
+    cairo_fill(cr);
+    cairo_set_source_rgb(cr, 20 / 255.0, 20 / 255.0, 20 / 255.0);
+    cairo_rectangle(cr, rect->x + 0.5, rect->y + 0.5, rect->width - 1, rect->height - 1);
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
+    cairo_translate(cr, rect->x, rect->y);
+    cairo_scale(cr, (double)rect->width / caption->width, (double)rect->height / caption->height);
+    cairo_move_to(cr, (caption->width - caption->text.width) / 2.0 - caption->text.x,
+        (caption->height - caption->text.height) / 2.0 - caption->text.y);
+    pango_cairo_show_layout(cr, caption->layout);
+    cairo_destroy(cr);
+    cairo_surface_flush(ind->surface);
+}
 
-    /* 3px hollow click-through perimeter border via XShape */
-    XMoveResizeWindow(ind->dpy, ind->border_win, mx, my, mw, mh);
-    XRectangle rects[4] = {
-        { 0, 0, (unsigned short)mw, 3 },
-        { 0, (short)(mh - 3), (unsigned short)mw, 3 },
-        { 0, 0, 3, (unsigned short)mh },
-        { (short)(mw - 3), 0, 3, (unsigned short)mh }
-    };
-    XShapeCombineRectangles(ind->dpy, ind->border_win, ShapeBounding, 0, 0, rects, 4, ShapeSet, Unsorted);
-    XShapeCombineRectangles(ind->dpy, ind->border_win, ShapeInput, 0, 0, NULL, 0, ShapeSet, Unsorted);
-    unsigned long borderCol = paused
+int la_x11_indicator_show_state(void *handle, int paused) {
+    if (!handle) return -1;
+    LAX11Indicator *ind = handle;
+    pthread_mutex_lock(&ind->lock);
+    if (!ind->layout_w || !ind->layout_h) {
+        pthread_mutex_unlock(&ind->lock);
+        return -1;
+    }
+    ind->paused = paused != 0;
+    unsigned long color = paused
         ? alloc_rgb(ind->dpy, ind->screen, 46, 125, 50)
         : alloc_rgb(ind->dpy, ind->screen, 229, 57, 53);
-    XSetWindowBackground(ind->dpy, ind->border_win, borderCol);
-    XClearWindow(ind->dpy, ind->border_win);
-
-    int textW = ind->font ? XTextWidth(ind->font, ind->caption, (int)strlen(ind->caption)) : (int)strlen(ind->caption) * 7;
-    ind->banner_w = (uint32_t)(textW + 24);
-    ind->banner_h = 28;
-    int bx = mx + ((int)mw - (int)ind->banner_w) / 2;
-    int by = my + 8;
-    XMoveResizeWindow(ind->dpy, ind->banner_win, bx, by, ind->banner_w, ind->banner_h);
-
+    for (unsigned i=0;i<4;i++) {
+        XSetWindowBackground(ind->dpy, ind->edges[i], color);
+        if (ind->visible) XClearWindow(ind->dpy, ind->edges[i]);
+        else XMapWindow(ind->dpy, ind->edges[i]);
+    }
     if (!ind->visible) {
-        XMapRaised(ind->dpy, ind->border_win);
-        XMapRaised(ind->dpy, ind->banner_win);
+        XMapWindow(ind->dpy, ind->banner_win);
         ind->visible = 1;
     }
+    shape_banner_locked(ind);
     paint_banner_locked(ind);
     XFlush(ind->dpy);
     pthread_mutex_unlock(&ind->lock);
@@ -751,12 +834,12 @@ int la_x11_indicator_show(void *handle, int monitorIndex, int paused, const char
 
 void la_x11_indicator_hide(void *handle) {
     if (!handle) return;
-    LAX11Indicator *ind = (LAX11Indicator *)handle;
+    LAX11Indicator *ind = handle;
     pthread_mutex_lock(&ind->lock);
     if (ind->visible) {
         XUnmapWindow(ind->dpy, ind->banner_win);
-        XUnmapWindow(ind->dpy, ind->border_win);
-        XFlush(ind->dpy);
+        for (unsigned i=0;i<4;i++) XUnmapWindow(ind->dpy, ind->edges[i]);
+        XSync(ind->dpy, False);
         ind->visible = 0;
     }
     pthread_mutex_unlock(&ind->lock);
@@ -764,15 +847,22 @@ void la_x11_indicator_hide(void *handle) {
 
 int la_x11_indicator_poll_click(void *handle) {
     if (!handle) return 0;
-    LAX11Indicator *ind = (LAX11Indicator *)handle;
+    LAX11Indicator *ind = handle;
     pthread_mutex_lock(&ind->lock);
     int clicked = 0;
     XEvent ev;
     while (XPending(ind->dpy) > 0) {
         XNextEvent(ind->dpy, &ev);
-        if (ev.type == Expose && ind->visible) {
+        if (!ind->visible) continue;
+        if (ev.type == ConfigureNotify) {
+            ind->banner_w = ev.xconfigure.width;
+            ind->banner_h = ev.xconfigure.height;
+            cairo_xlib_surface_set_size(ind->surface, ind->banner_w, ind->banner_h);
+            shape_banner_locked(ind);
             paint_banner_locked(ind);
-        } else if (ev.type == ButtonPress && ev.xbutton.window == ind->banner_win) {
+        } else if (ev.type == Expose) {
+            paint_banner_locked(ind);
+        } else if (ev.type == ButtonPress && ev.xbutton.button == Button1) {
             clicked = 1;
         }
     }
@@ -783,14 +873,12 @@ int la_x11_indicator_poll_click(void *handle) {
 
 void la_x11_indicator_close(void *handle) {
     if (!handle) return;
-    LAX11Indicator *ind = (LAX11Indicator *)handle;
+    LAX11Indicator *ind = handle;
     la_x11_indicator_hide(ind);
     pthread_mutex_lock(&ind->lock);
-    if (ind->font) XFreeFont(ind->dpy, ind->font);
-    if (ind->gc) XFreeGC(ind->dpy, ind->gc);
-    if (ind->banner_win) XDestroyWindow(ind->dpy, ind->banner_win);
-    if (ind->border_win) XDestroyWindow(ind->dpy, ind->border_win);
-    if (ind->dpy) XCloseDisplay(ind->dpy);
+    for (unsigned i = 0; i < 2; i++) g_clear_object(&ind->captions[i].layout);
+    cairo_surface_destroy(ind->surface);
+    XCloseDisplay(ind->dpy);
     pthread_mutex_unlock(&ind->lock);
     pthread_mutex_destroy(&ind->lock);
     free(ind);

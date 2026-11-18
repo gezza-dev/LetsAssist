@@ -135,7 +135,11 @@ func run() error {
 		i18n.SetLanguage("system")
 	}
 
-	fyneApp := app.NewWithID("org.letsassist.LetsAssist.go")
+	appID := "org.letsassist.LetsAssist.go"
+	if runtime.GOOS == "linux" {
+		appID = "org.letsassist.LetsAssist"
+	}
+	fyneApp := app.NewWithID(appID)
 	fyneApp.SetIcon(assets.AppIconResource)
 	thm := uitheme.New(uitheme.ParseMode(string(cfg.Theme)))
 	fyneApp.Settings().SetTheme(thm)
@@ -679,6 +683,9 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 				_ = a.plat.Wallpaper().Restore()
 			}
 			a.plat.DisplayModes().Restore()
+			if desktop, ok := a.plat.(interface{ EndDesktopSession() }); ok {
+				desktop.EndDesktopSession()
+			}
 			a.mainWin.SetIncomingSessionActive(false)
 			password := a.rotateTemporaryPassword()
 			if onDone != nil {
@@ -781,7 +788,9 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 							}
 						}
 					}
-					_ = indicator.Show(func() { updateControl(ctrl.ToggleRemoteControlSuspension) })
+					if err := indicator.Show(func() { updateControl(ctrl.ToggleRemoteControlSuspension) }); err != nil && runtime.GOOS == "linux" {
+						a.diagWin.AppendLines("indicator", err.Error())
+					}
 					indicator.SetOnLocalMouseOverride(func() {
 						// Inject is called under the controller lock.
 						go updateControl(ctrl.SuspendRemoteControl)
@@ -955,7 +964,7 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					response, err = a.plat.DisplayModes().ApplyWire(msg)
 					return err
 				}
-				if rm.Kind == protocol.ResMsgSet && (runtime.GOOS == "darwin" || runtime.GOOS == "windows") {
+				if rm.Kind == protocol.ResMsgSet && (runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "linux") {
 					pipeMu.Lock()
 					activePipe := pipe
 					pipeMu.Unlock()
@@ -979,6 +988,9 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					err = apply()
 				}
 				if err != nil || response == "" {
+					if err != nil && runtime.GOOS == "linux" {
+						a.diagWin.AppendLines("display", err.Error())
+					}
 					response, _ = protocol.EncodeResolutionMessage(protocol.ResolutionMessage{
 						Kind: protocol.ResMsgError, Sequence: rm.Sequence,
 					})
@@ -993,12 +1005,14 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					if err := a.plat.Wallpaper().Hide(); err == nil {
 						ctrl.SendWallpaperMessage("hidden")
 					} else {
+						a.diagWin.AppendLines("wallpaper", err.Error())
 						ctrl.SendWallpaperMessage("error")
 					}
 				case "show":
 					if err := a.plat.Wallpaper().Restore(); err == nil {
 						ctrl.SendWallpaperMessage("visible")
 					} else {
+						a.diagWin.AppendLines("wallpaper", err.Error())
 						ctrl.SendWallpaperMessage("error")
 					}
 				}

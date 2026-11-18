@@ -45,8 +45,8 @@ import (
 )
 
 // Called on the Fyne UI thread after the incoming session reaches Ready.
-func minimizeIncomingWindow(win fyne.Window) {
-	if native, ok := win.(driver.NativeWindow); ok {
+func (mw *MainWindow) minimizeIncomingWindow() {
+	if native, ok := mw.win.(driver.NativeWindow); ok {
 		native.RunNative(func(ctx any) {
 			if mac, ok := ctx.(driver.MacWindowContext); ok && mac.NSWindow != 0 {
 				C.minimizeWindow(C.uintptr_t(mac.NSWindow))
@@ -65,8 +65,8 @@ func centerMainWindow(win fyne.Window) {
 	}
 }
 
-func restoreIncomingWindow(win fyne.Window) {
-	if native, ok := win.(driver.NativeWindow); ok {
+func (mw *MainWindow) restoreIncomingWindow() {
+	if native, ok := mw.win.(driver.NativeWindow); ok {
 		native.RunNative(func(ctx any) {
 			if mac, ok := ctx.(driver.MacWindowContext); ok && mac.NSWindow != 0 {
 				C.restoreWindow(C.uintptr_t(mac.NSWindow))

@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out="$PWD/artifacts/linux-$(uname -m)/bin"
 mkdir -p "$out"
-read -ra cflags <<< "$(pkg-config --cflags gio-unix-2.0 libpipewire-0.3 libei-1.0 x11 xext xfixes xtst xrandr)"
-read -ra libs <<< "$(pkg-config --libs gio-unix-2.0 libpipewire-0.3 libei-1.0 x11 xext xfixes xtst xrandr)"
+read -ra cflags <<< "$(pkg-config --cflags gio-unix-2.0 libpipewire-0.3 libei-1.0 x11 xext xfixes xtst xrandr pangocairo cairo-xlib)"
+read -ra libs <<< "$(pkg-config --libs gio-unix-2.0 libpipewire-0.3 libei-1.0 x11 xext xfixes xtst xrandr pangocairo cairo-xlib)"
 library=$(mktemp "$out/.libletsassist_capture.XXXXXX.so")
 trap 'rm -f "$library"' EXIT
 cc -shared -fPIC -O2 -Wall -Wextra -Werror -Wno-misleading-indentation -fstack-protector-strong \

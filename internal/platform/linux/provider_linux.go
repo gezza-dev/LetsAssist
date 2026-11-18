@@ -41,13 +41,15 @@ type Provider struct {
 	mu           sync.Mutex
 	sharedCap    *linuxDesktopSession
 	indicator    *linuxIndicator
+	wallpaper    *linuxWallpaper
 	displayModes *linuxDisplayModes
 }
 
 func NewProvider() *Provider {
 	C.la_lnx_init()
 	p := &Provider{}
-	p.indicator = &linuxIndicator{}
+	p.indicator = &linuxIndicator{provider: p}
+	p.wallpaper = &linuxWallpaper{provider: p}
 	p.displayModes = &linuxDisplayModes{provider: p, catalogID: 1}
 	return p
 }
@@ -72,7 +74,7 @@ func (p *Provider) ensureSession() (*linuxDesktopSession, error) {
 	if p.sharedCap != nil {
 		return p.sharedCap, nil
 	}
-	s, err := openLinuxDesktopSession(p.indicator)
+	s, err := openLinuxDesktopSession()
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +131,7 @@ func (p *Provider) NewClipboard(app fyne.App) session.TextClipboard {
 }
 
 func (p *Provider) Indicator() platform.SessionIndicator         { return p.indicator }
-func (p *Provider) Wallpaper() platform.WallpaperController      { return platform.NoopWallpaper{} }
+func (p *Provider) Wallpaper() platform.WallpaperController      { return p.wallpaper }
 func (p *Provider) DisplayModes() platform.DisplayModeController { return p.displayModes }
 func (p *Provider) Privileges() platform.PrivilegeManager        { return platform.NoopPrivileges{} }
 func (p *Provider) Permissions() platform.PermissionsChecker     { return platform.NoopPermissions{} }
@@ -138,19 +140,26 @@ func (p *Provider) TryWrapZeroCopyPresenter(fallback media.VideoPresenter) media
 	if C.la_lnx_has_video_lib() == 0 {
 		return fallback
 	}
+	if C.la_lnx_has_gpu_presenter() != 0 {
+		return newLinuxVideoPresenter(fallback)
+	}
 	return viewer.NewGLInteropVideoPresenter(&linuxGPUInterop{}, fallback)
 }
 
 func (p *Provider) Close() error {
 	p.indicator.Close()
 	p.displayModes.Restore()
+	p.EndDesktopSession()
+	return p.wallpaper.Restore()
+}
+
+func (p *Provider) EndDesktopSession() {
 	p.mu.Lock()
 	if p.sharedCap != nil {
 		p.sharedCap.close()
 		p.sharedCap = nil
 	}
 	p.mu.Unlock()
-	return nil
 }
 
 // --- Shared Wayland / X11 Desktop Session (Capture + Cursor + Input) ---
@@ -160,12 +169,11 @@ type linuxDesktopSession struct {
 	isWayland bool
 	wlHandle  unsafe.Pointer
 	x11Handle unsafe.Pointer
-	indicator *linuxIndicator
 	buf       []byte
-	lastSeq   int64
+	monitor   int
 }
 
-func openLinuxDesktopSession(ind *linuxIndicator) (*linuxDesktopSession, error) {
+func openLinuxDesktopSession() (*linuxDesktopSession, error) {
 	if isWaylandPreferred() {
 		wl := C.la_lnx_wayland_open(60)
 		if wl != nil {
@@ -179,7 +187,6 @@ func openLinuxDesktopSession(ind *linuxIndicator) (*linuxDesktopSession, error) 
 					return &linuxDesktopSession{
 						isWayland: true,
 						wlHandle:  wl,
-						indicator: ind,
 					}, nil
 				}
 				if st < 0 {
@@ -198,11 +205,32 @@ func openLinuxDesktopSession(ind *linuxIndicator) (*linuxDesktopSession, error) 
 			return &linuxDesktopSession{
 				isWayland: false,
 				x11Handle: x11,
-				indicator: ind,
 			}, nil
 		}
 	}
 	return nil, errors.New("linux: neither Wayland Desktop Portal nor X11 display is available")
+}
+
+func (s *linuxDesktopSession) captureRegion() (screenRegion, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.isWayland && s.wlHandle != nil {
+		var x, y C.int32_t
+		var w, h C.uint32_t
+		if C.la_lnx_wayland_geometry(s.wlHandle, &x, &y, &w, &h) == 0 {
+			return screenRegion{int(x), int(y), int(w), int(h)}, nil
+		}
+	} else if s.x11Handle != nil {
+		var monitors [16]C.LAX11Monitor
+		n := int(C.la_lnx_x11_monitors(s.x11Handle, &monitors[0], C.int(len(monitors))))
+		for i := 0; i < n; i++ {
+			m := monitors[i]
+			if int(m.index) == s.monitor {
+				return screenRegion{int(m.x), int(m.y), int(m.width), int(m.height)}, nil
+			}
+		}
+	}
+	return screenRegion{}, errors.New("linux: shared monitor geometry is unavailable")
 }
 
 func (s *linuxDesktopSession) close() {
@@ -271,6 +299,7 @@ func (c *linuxCapturer) SelectMonitor(index int) error {
 	if C.la_lnx_x11_select_monitor(s.x11Handle, C.int(index)) != 0 {
 		return fmt.Errorf("linux: failed to select X11 monitor %d", index)
 	}
+	s.monitor = index
 	return nil
 }
 
@@ -309,44 +338,40 @@ func (c *linuxCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, prot
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	const maxBytes = 4096 * 2304 * 4
-	if len(s.buf) < maxBytes {
-		s.buf = make([]byte, maxBytes)
-	}
-
 	var curVals [11]C.uint32_t
 	var curPx [96 * 96 * 4]byte
 	var cur protocol.RemoteCursorState
 
 	if s.isWayland {
+		if s.wlHandle == nil {
+			return nil, cur, false, errors.New("linux: Wayland capture is closed")
+		}
 		if C.la_lnx_wayland_cursor(s.wlHandle, &curVals[0], unsafe.Pointer(&curPx[0]), C.uint32_t(len(curPx))) > 0 {
 			cur = decodeLinuxCursor(curVals, curPx[:])
 		}
 		var w, h C.uint32_t
 		var ts C.uint64_t
-		seq := int64(C.la_lnx_wayland_frame(s.wlHandle, unsafe.Pointer(&s.buf[0]), C.uint64_t(len(s.buf)), &w, &h, &ts))
-		if seq < 0 {
-			return nil, cur, false, errors.New("linux: Wayland capture stream error")
+		if image := C.la_lnx_wayland_take_dmabuf(s.wlHandle, &w, &h, &ts); image != 0 {
+			return &media.RawFrame{
+				Width:       int(w) &^ 1,
+				Height:      int(h) &^ 1,
+				Format:      media.FormatBGRA,
+				TimestampMs: uint64(ts),
+				GPUHandle:   uintptr(image),
+				ReleaseFn:   func() { C.la_lnx_wayland_release_dmabuf(image) },
+			}, cur, true, nil
 		}
-		if seq == 0 || seq == s.lastSeq || w < 2 || h < 2 {
-			return nil, cur, false, nil
-		}
-		s.lastSeq = seq
-		ew, eh := int(w)&^1, int(h)&^1
-		stride := int(w) * 4
-		needed := stride * eh
-		bgra := make([]byte, needed)
-		copy(bgra, s.buf[:needed])
-		return &media.RawFrame{
-			Width:       ew,
-			Height:      eh,
-			Format:      media.FormatBGRA,
-			BGRA:        bgra,
-			BGRAStride:  stride,
-			TimestampMs: uint64(ts),
-		}, cur, true, nil
+		frame, err := readWaylandFrame(func(dst []byte) (int64, uint32, uint32, uint64) {
+			n := C.la_lnx_wayland_frame(s.wlHandle, unsafe.Pointer(unsafe.SliceData(dst)), C.uint64_t(len(dst)), &w, &h, &ts)
+			return int64(n), uint32(w), uint32(h), uint64(ts)
+		})
+		return frame, cur, frame != nil, err
 	}
 
+	const maxBytes = 4096 * 2304 * 4
+	if len(s.buf) < maxBytes {
+		s.buf = make([]byte, maxBytes)
+	}
 	if C.la_lnx_x11_cursor(s.x11Handle, &curVals[0], (*C.uint8_t)(unsafe.Pointer(&curPx[0])), C.uint32_t(len(curPx))) > 0 {
 		cur = decodeLinuxCursor(curVals, curPx[:])
 	}
@@ -372,18 +397,55 @@ func (c *linuxCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, prot
 	}, cur, true, nil
 }
 
+func readWaylandFrame(read func([]byte) (int64, uint32, uint32, uint64)) (*media.RawFrame, error) {
+	var pixels []byte
+	// A size query leaves the frame pending. A larger frame can arrive before
+	// the copy, in which case the ABI reports its size without consuming it.
+	for attempt := 0; attempt < 3; attempt++ {
+		n, width, height, timestamp := read(pixels)
+		if n < 0 {
+			return nil, errors.New("linux: Wayland capture stream error")
+		}
+		if n == 0 {
+			return nil, nil
+		}
+		if width < 2 || height < 2 || width > 8192 || height > 8192 ||
+			n > 128*1024*1024 || int64(width)*int64(height)*4 != n {
+			return nil, errors.New("linux: invalid Wayland frame size")
+		}
+		if n > int64(len(pixels)) {
+			pixels = make([]byte, int(n))
+			continue
+		}
+		return &media.RawFrame{
+			Width:       int(width) &^ 1,
+			Height:      int(height) &^ 1,
+			Format:      media.FormatBGRA,
+			BGRA:        pixels[:n],
+			BGRAStride:  int(width) * 4,
+			TimestampMs: timestamp,
+		}, nil
+	}
+	return nil, nil
+}
+
 func (c *linuxCapturer) Close() error { return nil }
+
+// The portal stream renegotiates its format in place. Mark the capture as
+// restartable so the sender drops old surface references at a mode change.
+func (c *linuxCapturer) RestartCapture() error { return nil }
 
 // --- VideoEncoder & VideoDecoder (VAAPI + libx264 via libletsassist_video.so) ---
 
 type linuxEncoder struct {
-	mu       sync.Mutex
-	profile  protocol.VideoCodecProfile
-	cfg      media.EncoderConfig
-	handle   unsafe.Pointer
-	hw       bool
-	nv12Pack []byte
-	packets  []*media.EncodedPacket
+	mu           sync.Mutex
+	forceBGRAKey bool
+	profile      protocol.VideoCodecProfile
+	cfg          media.EncoderConfig
+	handle       unsafe.Pointer
+	hw           bool
+	nv12Pack     []byte
+	packets      []*media.EncodedPacket
 }
 
 func (e *linuxEncoder) Profile() protocol.VideoCodecProfile { return e.profile }
@@ -468,13 +530,29 @@ func (e *linuxEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media
 
 	start := time.Now()
 	fk := C.uint32_t(0)
-	if forceKeyFrame {
+	if forceKeyFrame || e.forceBGRAKey {
 		fk = 1
 	}
 
 	var send func() int32
-	switch frame.Format {
-	case media.FormatBGRA:
+	switch {
+	case frame.GPUHandle != 0:
+		if e.forceBGRAKey {
+			return nil, nil
+		}
+		send = func() int32 {
+			image := C.uintptr_t(frame.GPUHandle)
+			status := C.la_lnx_enc_send_dmabuf(e.handle, image, C.int64_t(frame.TimestampMs), fk)
+			if status == C.LA_DMABUF_UNSUPPORTED {
+				C.la_lnx_wayland_dmabuf_fallback(image)
+				e.forceBGRAKey = true
+				// The capture stream will reconnect in shared-memory mode.
+				// Let the worker drain any packets from a previous submit.
+				return 0
+			}
+			return int32(status)
+		}
+	case frame.Format == media.FormatBGRA:
 		send = func() int32 {
 			return int32(C.la_lnx_enc_send_bgra(
 				e.handle,
@@ -485,7 +563,7 @@ func (e *linuxEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media
 				fk,
 			))
 		}
-	case media.FormatNV12:
+	case frame.Format == media.FormatNV12:
 		w, h := e.cfg.Width, e.cfg.Height
 		uvH := (h + 1) / 2
 		packed := w * (h + uvH)
@@ -514,6 +592,9 @@ func (e *linuxEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media
 	}
 	if err := media.SubmitFFmpegFrame(send, func() error { return e.drainPackets(start) }); err != nil {
 		return nil, fmt.Errorf("linux: %w", err)
+	}
+	if frame.GPUHandle == 0 {
+		e.forceBGRAKey = false
 	}
 	if len(e.packets) == 0 {
 		return nil, nil
@@ -700,7 +781,7 @@ func (g *linuxGPUInterop) MaterializeGPUSurfaceRGBA(gpuHandle uintptr, width, he
 		return false
 	}
 	return C.la_lnx_surface_rgba(
-		unsafe.Pointer(gpuHandle),
+		C.uintptr_t(gpuHandle),
 		C.uint32_t(width), C.uint32_t(height),
 		(*C.uint8_t)(unsafe.Pointer(&dstRGBA[0])),
 		C.uint32_t(len(dstRGBA)), C.uint32_t(dstStride),
@@ -765,9 +846,6 @@ func (in *linuxInputInjector) Inject(ev protocol.RemoteInputEvent) error {
 
 	if ev.Kind == protocol.InputKindMouseMove || ev.Kind == protocol.InputKindMouseButton || ev.Kind == protocol.InputKindMouseWheel {
 		if C.la_lnx_x11_local_mouse_override(s.x11Handle) != 0 {
-			if s.indicator != nil {
-				s.indicator.fireLocalMouseOverride()
-			}
 			return nil
 		}
 	}
@@ -779,114 +857,7 @@ func (in *linuxInputInjector) Inject(ev protocol.RemoteInputEvent) error {
 	return nil
 }
 
-// --- SessionIndicator (Xlib + XShape Click-Through Border & Banner) ---
-
-type linuxIndicator struct {
-	mu          sync.Mutex
-	handle      unsafe.Pointer
-	paused      bool
-	onPause     func()
-	onMouseOver func()
-	stopPoll    chan struct{}
-}
-
-func (ind *linuxIndicator) Show(onPauseToggle func()) error {
-	ind.mu.Lock()
-	if ind.handle == nil {
-		ind.handle = C.la_lnx_x11_indicator_open()
-	}
-	ind.paused = false
-	ind.onPause = onPauseToggle
-	ind.refreshLocked()
-	if ind.handle != nil && ind.stopPoll == nil {
-		ch := make(chan struct{})
-		ind.stopPoll = ch
-		go ind.pollLoop(ch)
-	}
-	ind.mu.Unlock()
-	return nil
-}
-
-func (ind *linuxIndicator) refreshLocked() {
-	if ind.handle == nil {
-		return
-	}
-	p := C.int(0)
-	if ind.paused {
-		p = 1
-	}
-	capStr := platform.SessionIndicatorCaption(ind.paused)
-	cs := C.CString(capStr)
-	C.la_lnx_x11_indicator_show(ind.handle, 0, p, cs)
-	C.free(unsafe.Pointer(cs))
-}
-
-func (ind *linuxIndicator) pollLoop(stopCh <-chan struct{}) {
-	t := time.NewTicker(80 * time.Millisecond)
-	defer t.Stop()
-	for {
-		select {
-		case <-stopCh:
-			return
-		case <-t.C:
-			ind.mu.Lock()
-			h := ind.handle
-			toggle := ind.onPause
-			ind.mu.Unlock()
-			if h != nil && C.la_lnx_x11_indicator_poll_click(h) != 0 && toggle != nil {
-				toggle()
-			}
-		}
-	}
-}
-
-func (ind *linuxIndicator) SetPaused(paused bool) {
-	ind.mu.Lock()
-	if ind.stopPoll != nil {
-		ind.paused = paused
-		ind.refreshLocked()
-	}
-	ind.mu.Unlock()
-}
-
-func (ind *linuxIndicator) SetOnLocalMouseOverride(fn func()) {
-	ind.mu.Lock()
-	ind.onMouseOver = fn
-	ind.mu.Unlock()
-}
-
-func (ind *linuxIndicator) fireLocalMouseOverride() {
-	ind.mu.Lock()
-	fn := ind.onMouseOver
-	ind.mu.Unlock()
-	if fn != nil {
-		fn()
-	}
-}
-
-func (ind *linuxIndicator) Hide() {
-	ind.mu.Lock()
-	if ind.stopPoll != nil {
-		close(ind.stopPoll)
-		ind.stopPoll = nil
-	}
-	if ind.handle != nil {
-		C.la_lnx_x11_indicator_hide(ind.handle)
-	}
-	ind.mu.Unlock()
-}
-
-func (ind *linuxIndicator) Close() {
-	ind.Hide()
-	ind.mu.Lock()
-	if ind.handle != nil {
-		C.la_lnx_x11_indicator_close(ind.handle)
-		ind.handle = nil
-	}
-	ind.mu.Unlock()
-}
-
-// --- DisplayModeController (XRandR on X11) ---
+// --- DisplayModeController (KDE/GNOME on Wayland and XRandR on X11) ---
 
 type linuxDisplayModes struct {
 	provider  *Provider
@@ -895,21 +866,35 @@ type linuxDisplayModes struct {
 	seq       uint32
 	modes     []protocol.ResolutionMode
 	origMode  *protocol.ResolutionMode
+	output    desktopOutput
+	modeIDs   []string
+	original  string
+	applied   string
 }
 
 func (dm *linuxDisplayModes) Supported() bool {
-	return !isWaylandPreferred() && C.la_lnx_x11_available() != 0
+	if !isWaylandPreferred() {
+		return C.la_lnx_x11_available() != 0
+	}
+	outputs, err := queryDesktopOutputs()
+	if err == nil {
+		for _, output := range outputs {
+			if modes, _ := output.catalog(); output.Connected && output.Enabled && len(modes) > 1 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (dm *linuxDisplayModes) CatalogWire() (string, error) {
 	s, err := dm.provider.ensureSession()
-	if err != nil || s.isWayland {
-		return "", errors.New("linux: XRandR display mode switching requires X11")
+	if err != nil {
+		return "", err
 	}
 	dm.mu.Lock()
 	defer dm.mu.Unlock()
-	dm.seq++
-	return dm.catalogWireLocked(s, dm.seq)
+	return dm.catalogWireLocked(s, 0)
 }
 
 func (dm *linuxDisplayModes) catalogWireLocked(s *linuxDesktopSession, seq uint32) (string, error) {
@@ -920,39 +905,52 @@ func (dm *linuxDisplayModes) catalogWireLocked(s *linuxDesktopSession, seq uint3
 		dm.seq = seq
 	}
 
-	var raw [64]C.LAX11DisplayMode
-	s.mu.Lock()
-	n := int(C.la_lnx_x11_list_modes(s.x11Handle, &raw[0], 64))
-	s.mu.Unlock()
-	if n <= 0 {
-		return "", errors.New("linux: no XRandR modes available")
-	}
-	modes := make([]protocol.ResolutionMode, 0, n)
+	var modes []protocol.ResolutionMode
 	var selected uint32
-	for i := 0; i < n; i++ {
-		m := protocol.ResolutionMode{
-			Width:          uint32(raw[i].width),
-			Height:         uint32(raw[i].height),
-			PhysicalWidth:  uint32(raw[i].width),
-			PhysicalHeight: uint32(raw[i].height),
-		}
-		if raw[i].is_current != 0 {
-			selected = uint32(len(modes) + 1)
-			if dm.origMode == nil {
-				orig := m
-				dm.origMode = &orig
+	if s.isWayland {
+		if dm.output.Name == "" {
+			region, err := s.captureRegion()
+			if err != nil {
+				return "", err
+			}
+			outputs, err := queryDesktopOutputs()
+			if err != nil {
+				return "", err
+			}
+			dm.output, err = findDesktopOutput(outputs, region)
+			if err != nil {
+				return "", err
 			}
 		}
-		modes = append(modes, m)
+		output, err := currentDesktopOutput(dm.output)
+		if err != nil {
+			return "", err
+		}
+		modes, dm.modeIDs = output.catalog()
+		selected = 1
+	} else {
+		var raw [protocol.MaxResolutionModes]C.LAX11DisplayMode
+		s.mu.Lock()
+		n := int(C.la_lnx_x11_list_modes(s.x11Handle, &raw[0], C.int(len(raw))))
+		s.mu.Unlock()
+		for i := 0; i < n; i++ {
+			m := protocol.ResolutionMode{Width: uint32(raw[i].width), Height: uint32(raw[i].height)}
+			modes = append(modes, m)
+			if raw[i].is_current != 0 {
+				selected = uint32(len(modes))
+				if dm.origMode == nil {
+					dm.origMode = &m
+				}
+			}
+		}
+	}
+	if len(modes) == 0 {
+		return "", errors.New("linux: no display modes for the shared monitor")
 	}
 	dm.catalogID++
 	dm.modes = modes
 	return protocol.EncodeResolutionMessage(protocol.ResolutionMessage{
-		Kind:      protocol.ResMsgCatalog,
-		Sequence:  seq,
-		CatalogID: dm.catalogID,
-		Selected:  selected,
-		Modes:     modes,
+		Kind: protocol.ResMsgCatalog, Sequence: seq, CatalogID: dm.catalogID, Selected: selected, Modes: modes,
 	})
 }
 
@@ -961,52 +959,126 @@ func (dm *linuxDisplayModes) ApplyWire(setPayload string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if msg.Kind == protocol.ResMsgList {
-		s, err := dm.provider.ensureSession()
-		if err != nil || s.isWayland {
-			return protocol.EncodeResolutionMessage(protocol.ResolutionMessage{Kind: protocol.ResMsgError, Sequence: msg.Sequence})
-		}
-		dm.mu.Lock()
-		defer dm.mu.Unlock()
-		return dm.catalogWireLocked(s, msg.Sequence)
-	}
-	if msg.Kind != protocol.ResMsgSet {
-		return "", errors.New("linux: expected resolution set command")
-	}
 	s, err := dm.provider.ensureSession()
-	if err != nil || s.isWayland {
-		return protocol.EncodeResolutionMessage(protocol.ResolutionMessage{Kind: protocol.ResMsgError, Sequence: msg.Sequence})
-	}
-	dm.mu.Lock()
-	if msg.CatalogID != dm.catalogID || msg.Selected == 0 || int(msg.Selected) > len(dm.modes) {
-		dm.mu.Unlock()
-		return protocol.EncodeResolutionMessage(protocol.ResolutionMessage{Kind: protocol.ResMsgError, Sequence: msg.Sequence})
-	}
-	target := dm.modes[msg.Selected-1]
-	dm.mu.Unlock()
-
-	s.mu.Lock()
-	rc := int(C.la_lnx_x11_apply_mode(s.x11Handle, C.uint32_t(target.Width), C.uint32_t(target.Height)))
-	s.mu.Unlock()
-	if rc != 0 {
-		return protocol.EncodeResolutionMessage(protocol.ResolutionMessage{Kind: protocol.ResMsgError, Sequence: msg.Sequence})
+	if err != nil {
+		return "", err
 	}
 	dm.mu.Lock()
 	defer dm.mu.Unlock()
+	if msg.Kind == protocol.ResMsgList {
+		return dm.catalogWireLocked(s, msg.Sequence)
+	}
+	if msg.Kind != protocol.ResMsgSet || msg.CatalogID != dm.catalogID || msg.Selected == 0 ||
+		int(msg.Selected) > len(dm.modes) {
+		return "", errors.New("linux: display mode selection is stale")
+	}
+
+	if s.isWayland {
+		if err := dm.applyWaylandMode(s, dm.modeIDs[msg.Selected-1]); err != nil {
+			return "", err
+		}
+	} else {
+		target := dm.modes[msg.Selected-1]
+		s.mu.Lock()
+		rc := C.la_lnx_x11_apply_mode(s.x11Handle, C.uint32_t(target.Width), C.uint32_t(target.Height))
+		s.mu.Unlock()
+		if rc != 0 {
+			return "", errors.New("linux: XRandR could not change the resolution")
+		}
+	}
 	return dm.catalogWireLocked(s, msg.Sequence)
+}
+
+func (s *linuxDesktopSession) updateGeometry(region screenRegion, mode protocol.ResolutionMode) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wlHandle == nil || C.la_lnx_wayland_update_geometry(s.wlHandle, C.int32_t(region.X), C.int32_t(region.Y),
+		C.uint32_t(region.Width), C.uint32_t(region.Height), C.uint32_t(mode.PhysicalWidth), C.uint32_t(mode.PhysicalHeight)) != 0 {
+		return errors.New("linux: cannot update portal geometry while remote input is enabled or unavailable")
+	}
+	return nil
+}
+
+func (s *linuxDesktopSession) waitForGeometry() error {
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		ready := C.int(-1)
+		if s.wlHandle != nil {
+			ready = C.la_lnx_wayland_geometry_ready(s.wlHandle)
+		}
+		s.mu.Unlock()
+		if ready > 0 {
+			return nil
+		}
+		if ready < 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return errors.New("linux: PipeWire did not deliver a frame in the selected mode")
+}
+
+func (dm *linuxDisplayModes) applyWaylandMode(s *linuxDesktopSession, id string) error {
+	output, err := currentDesktopOutput(dm.output)
+	if err != nil || output.CurrentModeID == id {
+		return err
+	}
+	target, ok := output.mode(id)
+	if !ok {
+		return errors.New("linux: requested Wayland display mode is unavailable")
+	}
+	region := output.region(target)
+	if err := s.updateGeometry(region, target); err != nil {
+		return err
+	}
+	dm.provider.indicator.unmap()
+	actual, applyErr := setDesktopMode(output, id)
+	if applyErr != nil {
+		actual, err = currentDesktopOutput(output)
+		if err != nil {
+			return errors.Join(applyErr, err)
+		}
+	}
+	if actual.CurrentModeID == id {
+		if dm.original == "" {
+			dm.original = output.CurrentModeID
+		}
+		dm.applied = id
+	}
+	actualMode, ok := actual.mode(actual.CurrentModeID)
+	if !ok {
+		return errors.Join(applyErr, errors.New("linux: compositor returned an unsupported display mode"))
+	}
+	actualRegion := actual.region(actualMode)
+	if actualRegion != region || actualMode != target {
+		if err := s.updateGeometry(actualRegion, actualMode); err != nil {
+			return errors.Join(applyErr, err)
+		}
+	}
+	if err := s.waitForGeometry(); err != nil {
+		return errors.Join(applyErr, err)
+	}
+	return errors.Join(applyErr, dm.provider.indicator.reposition(s, actualRegion))
 }
 
 func (dm *linuxDisplayModes) Restore() {
 	dm.mu.Lock()
-	orig := dm.origMode
-	dm.origMode = nil
-	dm.mu.Unlock()
-	if orig == nil {
-		return
+	defer dm.mu.Unlock()
+	if dm.original != "" {
+		if actual, err := currentDesktopOutput(dm.output); err == nil && actual.CurrentModeID == dm.applied {
+			if _, err := setDesktopMode(actual, dm.original); err != nil {
+				return
+			}
+		}
 	}
-	if s, err := dm.provider.ensureSession(); err == nil && !s.isWayland {
-		s.mu.Lock()
-		C.la_lnx_x11_apply_mode(s.x11Handle, C.uint32_t(orig.Width), C.uint32_t(orig.Height))
-		s.mu.Unlock()
+	if dm.origMode != nil {
+		if s, err := dm.provider.ensureSession(); err == nil && !s.isWayland {
+			s.mu.Lock()
+			C.la_lnx_x11_apply_mode(s.x11Handle, C.uint32_t(dm.origMode.Width), C.uint32_t(dm.origMode.Height))
+			s.mu.Unlock()
+		}
 	}
+	dm.output, dm.original, dm.applied, dm.origMode = desktopOutput{}, "", "", nil
+	dm.modes, dm.modeIDs = nil, nil
 }

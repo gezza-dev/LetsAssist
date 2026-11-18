@@ -38,7 +38,7 @@ class SessionTests(unittest.TestCase):
         with patch.object(setup.os, 'geteuid', return_value=1001), patch.object(setup, 'kwin_running', return_value=True), patch.object(setup.subprocess, 'run') as run, patch.dict(os.environ, {'XDG_CONFIG_HOME':'/home/test/private-config', 'XDG_STATE_HOME':'/home/test/private-state'}):
             setup.setup_session()
         args, kwargs = run.call_args
-        self.assertEqual(args[0], ['/usr/bin/python3','-I',str(setup.RULE_HELPER),'--apply'])
+        self.assertEqual(args[0], ['/usr/bin/python3','-I',str(setup.RULE_HELPER),'--apply-indicators'])
         self.assertEqual(kwargs['env']['XDG_CONFIG_HOME'], '/home/test/private-config')
         self.assertEqual(kwargs['env']['XDG_STATE_HOME'], '/home/test/private-state')
         self.assertEqual(kwargs['env']['XDG_CURRENT_DESKTOP'], 'KDE')
@@ -139,8 +139,13 @@ class IsolatedKWinTests(unittest.TestCase):
                     installed=rules.read_text()
                     self.assertIn('Description=Preserve me',installed)
                     self.assertIn('wmclass=other-app',installed)
-                    self.assertIn('rules=other-app,letsassist-session-indicator',installed)
-                    self.assertIn('excludefromcapture=true',installed)
+                    expected = ['other-app', 'letsassist-session-indicator']
+                    expected += ['letsassist-screen-border-'+edge for edge in ('top','bottom','left','right')]
+                    self.assertIn('rules='+','.join(expected)+'\n',installed)
+                    for group in expected[1:]:
+                        section = installed.split(f'[{group}]\n',1)[1].split('\n[',1)[0]
+                        self.assertIn('excludefromcapture=true\n',section)
+                        self.assertIn('excludefromcapturerule=2\n',section)
                     backups=list((state/'LetsAssist/private-backups/kde-banner-rule').iterdir())
                     self.assertEqual(len(backups),1)
                     self.assertEqual(backups[0].read_text(),original)

@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "../../../native/linux/letsassist_x11.h"
+#include "../../../native/linux/letsassist_dmabuf.h"
 
 int la_lnx_init(void);
 int la_lnx_has_capture_lib(void);
@@ -12,7 +13,13 @@ int la_lnx_has_video_lib(void);
 void *la_lnx_wayland_open(uint32_t fps);
 int la_lnx_wayland_state(void *h, char *err, uint32_t cap);
 int la_lnx_wayland_geometry(void *h, int32_t *left, int32_t *top, uint32_t *w, uint32_t *hOut);
+int la_lnx_wayland_update_geometry(void *h, int32_t left, int32_t top, uint32_t w, uint32_t height, uint32_t pixels_w, uint32_t pixels_h);
+int la_lnx_wayland_geometry_ready(void *h);
+int la_lnx_wayland_banner_rect(void *h, int32_t left, int32_t top, uint32_t width, uint32_t height);
 int64_t la_lnx_wayland_frame(void *h, void *pixels, uint64_t cap, uint32_t *w, uint32_t *hOut, uint64_t *ts);
+uintptr_t la_lnx_wayland_take_dmabuf(void *h, uint32_t *w, uint32_t *hOut, uint64_t *ts);
+void la_lnx_wayland_dmabuf_fallback(uintptr_t image);
+void la_lnx_wayland_release_dmabuf(uintptr_t image);
 int la_lnx_wayland_cursor(void *h, uint32_t values[11], void *pixels, uint32_t cap);
 int la_lnx_wayland_main_window_control(void *h);
 int la_lnx_wayland_control(void *h, int enabled);
@@ -37,7 +44,8 @@ int la_lnx_x11_inject(void *h, uint32_t kind, uint32_t action, uint32_t button,
 int la_lnx_x11_local_mouse_override(void *h);
 
 void *la_lnx_x11_indicator_open(void);
-int la_lnx_x11_indicator_show(void *ind, int monitorIndex, int paused, const char *caption);
+int la_lnx_x11_indicator_measure(void *ind, int max_width, const char *active, const char *paused, int *width, int *height);
+int la_lnx_x11_indicator_show_state(void *ind, int paused);
 void la_lnx_x11_indicator_hide(void *ind);
 int la_lnx_x11_indicator_poll_click(void *ind);
 void la_lnx_x11_indicator_close(void *ind);
@@ -54,6 +62,7 @@ int la_lnx_enc_open(uint32_t codec, int forceSW, uint32_t w, uint32_t h,
                     uint32_t fps, uint32_t bitrate, void **out, char *err, uint32_t cap);
 int la_lnx_enc_send_bgra(void *enc, const uint8_t *bgra, uint64_t bytes, uint32_t stride, int64_t pts, uint32_t key);
 int la_lnx_enc_send_nv12(void *enc, const uint8_t *nv12, uint64_t bytes, uint32_t stride, int64_t pts, uint32_t key);
+int la_lnx_enc_send_dmabuf(void *enc, uintptr_t image, int64_t pts, uint32_t key);
 int la_lnx_enc_receive(void *enc, const uint8_t **data, uint32_t *bytes, int64_t *pts, uint32_t *key);
 int la_lnx_enc_bitrate(void *enc, uint32_t rate);
 void la_lnx_enc_close(void *enc);
@@ -62,8 +71,15 @@ int la_lnx_dec_open(uint32_t codec, uint32_t w, uint32_t h, uint32_t preferHW, v
 int la_lnx_dec_send(void *dec, const uint8_t *data, uint32_t bytes, int64_t pts);
 int la_lnx_dec_receive_surface(void *dec, void **surface, uint8_t **pixels,
                                uint32_t *w, uint32_t *h, uint32_t *stride, int64_t *pts, uint32_t *hw);
-int la_lnx_surface_rgba(void *surface, uint32_t w, uint32_t h, uint8_t *dstRGBA, uint32_t cap, uint32_t dstStride);
+int la_lnx_surface_rgba(uintptr_t surface, uint32_t w, uint32_t h, uint8_t *dstRGBA, uint32_t cap, uint32_t dstStride);
 void la_lnx_surface_release(void *surface);
 void la_lnx_dec_close(void *dec);
+
+int la_lnx_has_gpu_presenter(void);
+void *la_lnx_present_open(uintptr_t parent, void *wayland, int w, int h, int scale);
+int la_lnx_present_frame(void *, uintptr_t frame, int x, int y, int w, int h, int scale, const int32_t *cutouts);
+void la_lnx_present_hide(void *);
+void la_lnx_present_close(void *);
+int la_lnx_present_toolbar(void *, int x, int y, int w, int h, const uint8_t *rgba, int sw, int sh);
 
 #endif

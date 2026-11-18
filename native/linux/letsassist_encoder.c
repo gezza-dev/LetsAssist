@@ -1,23 +1,30 @@
-/* Linux FFmpeg ABI adapter. Session framing, codec fallback, queue pressure,
-   frame selection and adaptation stay in the existing Pascal pipeline. */
+/* Linux FFmpeg ABI adapter for VAAPI and software H.264. */
 #include "../ffmpeg/letsassist_ffmpeg.h"
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/hwcontext_vaapi.h>
 #include <libavutil/opt.h>
 #include <libavutil/time.h>
 #include <libswscale/swscale.h>
+#include <libdrm/drm_fourcc.h>
+#include <va/va_drmcommon.h>
+#include <va/va_vpp.h>
 #include <fenv.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include "letsassist_dmabuf.h"
 
 typedef struct {
     AVCodecContext *codec;
-    AVFrame *frame,*upload;
+    AVFrame *frame,*surface,*mapped;
     AVPacket *packet;
     struct SwsContext *scale;
-    int software;
+    VADisplay display;
+    VAConfigID vpp_config;
+    VAContextID vpp;
+    int software,direct_map_unavailable;
     uint32_t requested;
     uint64_t frames,prepare_us,send_us,receive_us;
     char error[512];
@@ -29,8 +36,10 @@ static int fail(LinuxEncoder *e,int code,const char *operation) {
 }
 static void close_encoder(void *handle) {
     LinuxEncoder *e=handle;if(!e)return;
+    if(e->vpp!=VA_INVALID_ID)vaDestroyContext(e->display,e->vpp);
+    if(e->vpp_config!=VA_INVALID_ID)vaDestroyConfig(e->display,e->vpp_config);
     avcodec_free_context(&e->codec);av_frame_free(&e->frame);
-    av_frame_free(&e->upload);av_packet_free(&e->packet);
+    av_frame_free(&e->mapped);av_frame_free(&e->surface);av_packet_free(&e->packet);
     sws_freeContext(e->scale);free(e);
 }
 static int open_encoder(int software,uint32_t codec,uint32_t w,uint32_t h,
@@ -44,6 +53,7 @@ static int open_encoder(int software,uint32_t codec,uint32_t w,uint32_t h,
     LinuxEncoder *e=calloc(1,sizeof(*e));
     if(!e){snprintf(error,capacity,"Encoder allocation failed");return -1;}
     e->software=software;e->requested=rate;
+    e->vpp_config=e->vpp=VA_INVALID_ID;
     const AVCodec *c=avcodec_find_encoder_by_name(software?"libx264":(codec?"hevc_vaapi":"h264_vaapi"));
     int status=AVERROR(ENOMEM);const char *operation="Encoder allocation";
     if(!c){status=AVERROR_ENCODER_NOT_FOUND;goto failed;}
@@ -67,6 +77,8 @@ static int open_encoder(int software,uint32_t codec,uint32_t w,uint32_t h,
         operation="Open VAAPI device";
         status=av_hwdevice_ctx_create(&v->hw_device_ctx,AV_HWDEVICE_TYPE_VAAPI,NULL,NULL,0);
         if(status<0)goto failed;
+        AVHWDeviceContext *device=(AVHWDeviceContext *)v->hw_device_ctx->data;
+        e->display=((AVVAAPIDeviceContext *)device->hwctx)->display;
         v->hw_frames_ctx=av_hwframe_ctx_alloc(v->hw_device_ctx);
         if(!v->hw_frames_ctx){status=AVERROR(ENOMEM);goto failed;}
         AVHWFramesContext *frames=(AVHWFramesContext *)v->hw_frames_ctx->data;
@@ -74,55 +86,159 @@ static int open_encoder(int software,uint32_t codec,uint32_t w,uint32_t h,
         frames->width=w;frames->height=h;frames->initial_pool_size=4;
         operation="Initialize VAAPI frames";status=av_hwframe_ctx_init(v->hw_frames_ctx);
         if(status<0)goto failed;
-        e->upload=av_frame_alloc();if(!e->upload){status=AVERROR(ENOMEM);goto failed;}
+        e->surface=av_frame_alloc();
+        e->mapped=av_frame_alloc();
+        if(!e->surface || !e->mapped){status=AVERROR(ENOMEM);goto failed;}
         av_dict_set(&options,"async_depth","1",0);
     }
     operation="Open encoder";status=avcodec_open2(v,c,&options);av_dict_free(&options);
     if(status<0)goto failed;
     e->frame->format=software?AV_PIX_FMT_YUV420P:AV_PIX_FMT_NV12;
     e->frame->width=w;e->frame->height=h;
-    e->frame->colorspace=v->colorspace;e->frame->color_range=v->color_range;
-    e->frame->color_primaries=v->color_primaries;e->frame->color_trc=v->color_trc;
-    operation="Allocate input frame";status=av_frame_get_buffer(e->frame,32);
-    if(status<0)goto failed;
     *out=e;return 0;
 failed:
     fail(e,status,operation);snprintf(error,capacity,"%s",e->error);close_encoder(e);return -1;
 }
-static int submit(LinuxEncoder *e,const uint8_t *data,uint64_t bytes,uint32_t stride,
-    int64_t pts,uint32_t key,int nv12) {
-    AVFrame *f=e->frame;
-    if(!data || stride<(uint32_t)f->width*(nv12?1:4) || stride>INT_MAX ||
-       bytes<(uint64_t)stride*f->height*(nv12?3:4)/(nv12?2:4))
-        return fail(e,AVERROR(EINVAL),"Invalid frame storage");
-    int64_t started=av_gettime_relative();
-    int status=av_frame_make_writable(f);if(status<0)return fail(e,status,"Prepare input");
-    const uint8_t *source[4]={data,nv12?data+(uint64_t)stride*f->height:NULL,NULL,NULL};
-    int lines[4]={stride,nv12?(int)stride:0,0,0};
-    e->scale=sws_getCachedContext(e->scale,f->width,f->height,nv12?AV_PIX_FMT_NV12:AV_PIX_FMT_BGRA,
-        f->width,f->height,f->format,SWS_BILINEAR,NULL,NULL,NULL);
-    if(!e->scale)return fail(e,AVERROR(ENOMEM),"Input color conversion");
-    const int *matrix=sws_getCoefficients(SWS_CS_ITU601);
-    sws_setColorspaceDetails(e->scale,matrix,nv12?0:1,matrix,0,0,1<<16,1<<16);
-    status=sws_scale(e->scale,source,lines,0,f->height,f->data,f->linesize);
-    if(status!=f->height)return fail(e,AVERROR(EINVAL),"Convert input");
-    f->pts=pts;f->pict_type=key?AV_PICTURE_TYPE_I:AV_PICTURE_TYPE_NONE;
-    AVFrame *input=f;
-    if(!e->software) {
-        av_frame_unref(e->upload);
-        status=av_hwframe_get_buffer(e->codec->hw_frames_ctx,e->upload,0);
-        if(status<0)return fail(e,status,"Allocate VAAPI input");
-        status=av_hwframe_transfer_data(e->upload,f,0);
-        if(status<0)return fail(e,status,"Upload VAAPI input");
-        status=av_frame_copy_props(e->upload,f);
-        if(status<0)return fail(e,status,"Copy input metadata");
-        input=e->upload;
-    }
+
+static int send_picture(LinuxEncoder *e, AVFrame *input, int64_t started, int64_t pts, uint32_t key) {
+    input->pts=pts;input->pict_type=key?AV_PICTURE_TYPE_I:AV_PICTURE_TYPE_NONE;
+    input->colorspace=e->codec->colorspace;input->color_range=e->codec->color_range;
+    input->color_primaries=e->codec->color_primaries;input->color_trc=e->codec->color_trc;
     int64_t ready=av_gettime_relative();e->prepare_us+=ready-started;
-    status=avcodec_send_frame(e->codec,input);e->send_us+=av_gettime_relative()-ready;
+    int status=avcodec_send_frame(e->codec,input);e->send_us+=av_gettime_relative()-ready;
     if(status==AVERROR(EAGAIN))return 1;
     if(status<0)return fail(e,status,"Encode frame");
     e->frames++;return 0;
+}
+
+static uint32_t va_fourcc(uint32_t drm) {
+    switch(drm) {
+    case DRM_FORMAT_ARGB8888:return VA_FOURCC_BGRA;
+    case DRM_FORMAT_XRGB8888:return VA_FOURCC_BGRX;
+    case DRM_FORMAT_ABGR8888:return VA_FOURCC_RGBA;
+    case DRM_FORMAT_XBGR8888:return VA_FOURCC_RGBX;
+    default:return 0;
+    }
+}
+
+static int open_vpp(LinuxEncoder *e) {
+    if(e->vpp!=VA_INVALID_ID)return 1;
+    VAStatus status=vaCreateConfig(e->display,VAProfileNone,VAEntrypointVideoProc,NULL,0,&e->vpp_config);
+    if(status!=VA_STATUS_SUCCESS)return 0;
+    status=vaCreateContext(e->display,e->vpp_config,e->codec->width,e->codec->height,VA_PROGRESSIVE,NULL,0,&e->vpp);
+    if(status==VA_STATUS_SUCCESS)return 1;
+    vaDestroyConfig(e->display,e->vpp_config);
+    e->vpp_config=e->vpp=VA_INVALID_ID;
+    return 0;
+}
+
+static VAStatus import_rgb(VADisplay display, const LADmaBuf *frame, uint32_t fourcc, VASurfaceID *surface) {
+    VADRMPRIMESurfaceDescriptor desc={
+        .fourcc=fourcc,.width=frame->width,.height=frame->height,.num_objects=1,.num_layers=1,
+        .objects={{.fd=frame->fd,.size=frame->size,.drm_format_modifier=frame->modifier}},
+        .layers={{.drm_format=frame->fourcc,.num_planes=1,.offset={frame->offset},.pitch={frame->stride}}},
+    };
+    VASurfaceAttrib attributes[]={
+        {.type=VASurfaceAttribPixelFormat,.flags=VA_SURFACE_ATTRIB_SETTABLE,
+         .value={.type=VAGenericValueTypeInteger,.value.i=fourcc}},
+        {.type=VASurfaceAttribMemoryType,.flags=VA_SURFACE_ATTRIB_SETTABLE,
+         .value={.type=VAGenericValueTypeInteger,.value.i=VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2}},
+        {.type=VASurfaceAttribExternalBufferDescriptor,.flags=VA_SURFACE_ATTRIB_SETTABLE,
+         .value={.type=VAGenericValueTypePointer,.value.p=&desc}},
+    };
+    return vaCreateSurfaces(display,VA_RT_FORMAT_RGB32,frame->width,frame->height,surface,1,attributes,3);
+}
+
+static int convert_dma(LinuxEncoder *e, VASurfaceID source, VASurfaceID destination) {
+    VARectangle region={0,0,e->codec->width,e->codec->height};
+    VAProcPipelineParameterBuffer params={
+        .surface=source,.surface_region=&region,.output_region=&region,
+        .surface_color_standard=VAProcColorStandardSRGB,
+        .output_color_standard=VAProcColorStandardBT601,
+        .input_color_properties={.color_range=VA_SOURCE_RANGE_FULL},
+        .output_color_properties={.color_range=VA_SOURCE_RANGE_REDUCED},
+    };
+    VABufferID buffer;
+    VAStatus status=vaCreateBuffer(e->display,e->vpp,VAProcPipelineParameterBufferType,sizeof(params),1,&params,&buffer);
+    if(status!=VA_STATUS_SUCCESS)return 0;
+    status=vaBeginPicture(e->display,e->vpp,destination);
+    if(status==VA_STATUS_SUCCESS) {
+        status=vaRenderPicture(e->display,e->vpp,&buffer,1);
+        VAStatus end=vaEndPicture(e->display,e->vpp);
+        // Returning the PipeWire lease allows the producer to overwrite it.
+        // Synchronize the VPP read before that can happen.
+        VAStatus sync=vaSyncSurface(e->display,destination);
+        if(status==VA_STATUS_SUCCESS)status=end==VA_STATUS_SUCCESS?sync:end;
+    }
+    vaDestroyBuffer(e->display,buffer);
+    return status==VA_STATUS_SUCCESS;
+}
+
+static int submit_dmabuf(LinuxEncoder *e, const LADmaBuf *frame, int64_t pts, uint32_t key) {
+    const uint32_t fourcc=frame?va_fourcc(frame->fourcc):0;
+    if(e->software || !fourcc || frame->fd<0 || frame->modifier!=DRM_FORMAT_MOD_LINEAR ||
+       (frame->width&~1u)!=(uint32_t)e->codec->width || (frame->height&~1u)!=(uint32_t)e->codec->height ||
+       !open_vpp(e))return LA_DMABUF_UNSUPPORTED;
+    int64_t started=av_gettime_relative();
+    VASurfaceID source;
+    if(import_rgb(e->display,frame,fourcc,&source)!=VA_STATUS_SUCCESS)return LA_DMABUF_UNSUPPORTED;
+    av_frame_unref(e->surface);
+    int status=av_hwframe_get_buffer(e->codec->hw_frames_ctx,e->surface,0);
+    int converted=status>=0 && convert_dma(e,source,(VASurfaceID)(uintptr_t)e->surface->data[3]);
+    vaDestroySurfaces(e->display,&source,1);
+    if(!converted)return LA_DMABUF_UNSUPPORTED;
+    return send_picture(e,e->surface,started,pts,key);
+}
+
+static int submit(LinuxEncoder *e,const uint8_t *data,uint64_t bytes,uint32_t stride,
+    int64_t pts,uint32_t key,int nv12) {
+    int width=e->codec->width,height=e->codec->height;
+    if(!data || stride<(uint32_t)width*(nv12?1:4) || stride>INT_MAX ||
+       bytes<(uint64_t)stride*height*(nv12?3:4)/(nv12?2:4))
+        return fail(e,AVERROR(EINVAL),"Invalid frame storage");
+    int64_t started=av_gettime_relative();
+    AVFrame *pixels=e->frame;
+    int status;
+    if(!e->software) {
+        av_frame_unref(e->surface);
+        status=av_hwframe_get_buffer(e->codec->hw_frames_ctx,e->surface,0);
+        if(status<0)return fail(e,status,"Allocate VAAPI input");
+        if(!e->direct_map_unavailable) {
+            e->mapped->format=AV_PIX_FMT_NV12;
+            status=av_hwframe_map(e->mapped,e->surface,
+                AV_HWFRAME_MAP_WRITE|AV_HWFRAME_MAP_OVERWRITE|AV_HWFRAME_MAP_DIRECT);
+            if(status>=0) {
+                pixels=e->mapped;
+            } else {
+                av_frame_unref(e->mapped);
+                e->direct_map_unavailable=1;
+            }
+        }
+    }
+    if(pixels==e->frame) {
+        status=pixels->buf[0]?av_frame_make_writable(pixels):av_frame_get_buffer(pixels,32);
+        if(status<0)return fail(e,status,"Prepare input");
+    }
+    const uint8_t *source[4]={data,nv12?data+(uint64_t)stride*height:NULL,NULL,NULL};
+    int lines[4]={stride,nv12?(int)stride:0,0,0};
+    e->scale=sws_getCachedContext(e->scale,width,height,nv12?AV_PIX_FMT_NV12:AV_PIX_FMT_BGRA,
+        width,height,pixels->format,SWS_BILINEAR,NULL,NULL,NULL);
+    status=AVERROR(ENOMEM);
+    if(e->scale) {
+        const int *matrix=sws_getCoefficients(SWS_CS_ITU601);
+        sws_setColorspaceDetails(e->scale,matrix,nv12?0:1,matrix,0,0,1<<16,1<<16);
+        status=sws_scale(e->scale,source,lines,0,height,pixels->data,pixels->linesize);
+    }
+    // Unmap before handing the surface to the codec. A direct map writes the
+    // converted pixels into the encoder's own surface, with no staging upload.
+    if(pixels==e->mapped)av_frame_unref(e->mapped);
+    if(status!=height)return fail(e,status<0?status:AVERROR(EINVAL),"Convert input");
+    AVFrame *input=e->software?e->frame:e->surface;
+    if(!e->software && pixels==e->frame) {
+        status=av_hwframe_transfer_data(input,e->frame,0);
+        if(status<0)return fail(e,status,"Upload VAAPI input");
+    }
+    return send_picture(e,input,started,pts,key);
 }
 static int receive_packet(LinuxEncoder *e,const uint8_t **data,uint32_t *bytes,int64_t *pts,uint32_t *key) {
     av_packet_unref(e->packet);int64_t started=av_gettime_relative();
@@ -134,6 +250,22 @@ static int receive_packet(LinuxEncoder *e,const uint8_t **data,uint32_t *bytes,i
     *key=(e->packet->flags&AV_PKT_FLAG_KEY)!=0;return 0;
 }
 #define NATIVE_RETURN(call) do { fenv_t saved;feholdexcept(&saved);int result=(call);fesetenv(&saved);return result; } while(0)
+int la_linux_encoder_dmabuf(void *encoder,const LADmaBuf *image,int64_t pts,uint32_t key) {
+    NATIVE_RETURN(submit_dmabuf(encoder,image,pts,key));
+}
+
+static int dmabuf_available(void) {
+    AVBufferRef *device=NULL;
+    if(av_hwdevice_ctx_create(&device,AV_HWDEVICE_TYPE_VAAPI,NULL,NULL,0)<0)return 0;
+    AVHWDeviceContext *ctx=(AVHWDeviceContext *)device->data;
+    VADisplay display=((AVVAAPIDeviceContext *)ctx->hwctx)->display;
+    VAConfigID config;
+    int available=vaCreateConfig(display,VAProfileNone,VAEntrypointVideoProc,NULL,0,&config)==VA_STATUS_SUCCESS;
+    if(available)vaDestroyConfig(display,config);
+    av_buffer_unref(&device);
+    return available;
+}
+int la_linux_encoder_dmabuf_available(void) { NATIVE_RETURN(dmabuf_available()); }
 uint32_t la_ffmpeg_abi(void){return 3;}
 const char *la_ffmpeg_error(void *p){return ((LinuxEncoder *)p)->error;}
 const char *la_ffmpeg_encoder_name(void *p){return ((LinuxEncoder *)p)->codec->codec->name;}

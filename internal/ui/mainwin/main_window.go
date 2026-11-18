@@ -88,9 +88,10 @@ type MainWindow struct {
 	targetField *widgets.RemoteTargetField
 	connectBtn  *widgets.ActionButton
 
-	elevBanner     *fyne.Container
-	incomingActive bool
-	closed         bool
+	elevBanner      *fyne.Container
+	incomingActive  bool
+	minimizePending bool
+	closed          bool
 
 	rvzLED     *widgets.StatusLED
 	lanLED     *widgets.StatusLED
@@ -234,9 +235,9 @@ func (mw *MainWindow) SetIncomingSessionActive(active bool) {
 		}
 		mw.updateConnectButton()
 		if active {
-			minimizeIncomingWindow(mw.win)
+			mw.minimizeIncomingWindow()
 		} else {
-			restoreIncomingWindow(mw.win)
+			mw.restoreIncomingWindow()
 		}
 	})
 }

@@ -13,6 +13,7 @@ System runtime packages on Ubuntu/Debian:
   python3 python3-gi libsecret-1-0 libpipewire-0.3-0t64 libei1 libva2
   libva-drm2 libdrm2 libstdc++6 libx11-6 libxext6 libxfixes3 libxtst6
   libxrandr2 libxcursor1 libxinerama1 libxi6 libxxf86vm1 libgl1 libegl1
+  libpango-1.0-0 libpangocairo-1.0-0 libcairo2
   libduktape207 xdg-desktop-portal qdbus-qt6 libkf6config-bin
 Install the free VAAPI driver appropriate to your GPU through Ubuntu/Debian.
 The app automatically falls back to software H.264 (libx264) when hardware encoding is unavailable.
