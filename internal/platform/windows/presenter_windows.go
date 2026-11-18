@@ -17,7 +17,7 @@ import (
 
 type d3dPresentAPI struct {
 	open, close, layout, present *windows.LazyProc
-	picture, colors, layoutV2    *windows.LazyProc
+	picture, colors              *windows.LazyProc
 }
 
 func loadD3DPresenter(capture *winCaptureDLL, ffmpeg *winFFmpegDLL) *d3dPresentAPI {
@@ -38,9 +38,6 @@ func loadD3DPresenter(capture *winCaptureDLL, ffmpeg *winFFmpegDLL) *d3dPresentA
 	}
 	if colors := ffmpeg.dll.NewProc("la_ffmpeg_picture_gpu_colors"); colors.Find() == nil {
 		a.colors = colors
-	}
-	if layout := capture.dll.NewProc("la_win_video_layout_v2"); layout.Find() == nil {
-		a.layoutV2 = layout
 	}
 	return a
 }
@@ -84,6 +81,8 @@ type winVideoPresenter struct {
 	numPresented, replaced       uint64
 	queueMs                      uint16
 	width, height                int // Fyne thread only.
+	owner                        uintptr
+	toolbar                      toolbarOverlayWindow
 }
 
 func (p *winVideoPresenter) BindVideoTarget(target viewer.NativeVideoTarget) {
@@ -155,11 +154,12 @@ func (p *winVideoPresenter) render() {
 	if p.closed || p.latest == nil || width != p.latest.frame.Width || height != p.latest.frame.Height {
 		return
 	}
-	softwareRequired := area.UseSoftware || (p.api.layoutV2 == nil && !area.ToolbarMenu[0].Size.IsZero())
+	softwareRequired := area.UseSoftware
 	if p.hwndPresenter == 0 && !p.unavailable && !softwareRequired && p.latest.frame.Hardware {
 		if native, ok := window.(driver.NativeWindow); ok {
 			native.RunNative(func(ctx any) {
 				if wc, ok := ctx.(driver.WindowsWindowContext); ok && wc.HWND != 0 {
+					p.owner = wc.HWND
 					p.hwndPresenter, _, _ = p.api.open.Call(wc.HWND)
 				}
 			})
@@ -167,6 +167,9 @@ func (p *winVideoPresenter) render() {
 		p.unavailable = p.hwndPresenter == 0
 	}
 	software := p.hwndPresenter == 0 || p.unavailable || softwareRequired || !p.latest.frame.Hardware
+	if !software && p.target.Toolbar != nil && !p.toolbar.show(p.owner, p.target.Toolbar()) {
+		software = true
+	}
 	if p.hwndPresenter != 0 {
 		show := uintptr(1)
 		if software {
@@ -204,6 +207,9 @@ func (p *winVideoPresenter) render() {
 			}
 		}
 	}
+	if software {
+		p.toolbar.show(p.owner, nil)
+	}
 	visible := !software && p.displayed != nil
 	if visible != p.visible {
 		p.visible = visible
@@ -216,21 +222,6 @@ func (p *winVideoPresenter) render() {
 }
 
 func (p *winVideoPresenter) layout(area viewer.NativeVideoArea, viewport *[4]int32, show uintptr) uintptr {
-	if p.api.layoutV2 != nil {
-		var cutouts [5][5]int32
-		for i, cutout := range area.Cutouts {
-			box := nativeVideoRect(cutout)
-			copy(cutouts[i][:], box[:])
-		}
-		for i, menu := range area.ToolbarMenu {
-			box := nativeVideoRect(menu.NativeVideoRect)
-			cutout := &cutouts[len(area.Cutouts)+i]
-			copy(cutout[:], box[:])
-			cutout[4] = int32(math.Round(float64(menu.Radius)))
-		}
-		rc, _, _ := p.api.layoutV2.Call(p.hwndPresenter, uintptr(unsafe.Pointer(viewport)), uintptr(unsafe.Pointer(&cutouts[0][0])), show)
-		return rc
-	}
 	var cutouts [3][4]int32
 	for i, cutout := range area.Cutouts {
 		cutouts[i] = nativeVideoRect(cutout)
@@ -272,8 +263,11 @@ func (p *winVideoPresenter) Close() {
 	handle := p.hwndPresenter
 	p.hwndPresenter = 0
 	p.mu.Unlock()
-	if handle != 0 {
-		fyne.Do(func() { p.api.close.Call(handle) })
-	}
+	fyne.Do(func() {
+		p.toolbar.close()
+		if handle != 0 {
+			p.api.close.Call(handle)
+		}
+	})
 	p.fallback.Close()
 }

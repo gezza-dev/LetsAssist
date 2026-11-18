@@ -18,15 +18,12 @@ void la_go_gpu_layout(void *handle,double x,double y,double w,double h,int show,
     LAGpuViewer *viewer=(__bridge LAGpuViewer *)handle;
     CGRect bounds=CGRectMake(0,0,w,h);
     CGPathRef path=NULL;
-    /* Three toolbar/HUD rectangles and two rounded menu rectangles. Subtract
-     * each from the visible region so overlapping controls stay clipped. */
-    for(unsigned i=0;i<5;i++,cutouts+=5) {
+    /* Only the persistent toolbar and HUD affect the video mask. */
+    for(unsigned i=0;i<3;i++,cutouts+=4) {
         CGRect hole=CGRectMake(cutouts[0],cutouts[1],cutouts[2],cutouts[3]);
         if(CGRectIsEmpty(hole) || !CGRectIntersectsRect(bounds,hole))continue;
         if(!path)path=CGPathCreateWithRect(bounds,NULL);
-        double radius=cutouts[4];
-        CGPathRef excluded=radius>0 ? CGPathCreateWithRoundedRect(hole,radius,radius,NULL) :
-            CGPathCreateWithRect(hole,NULL);
+        CGPathRef excluded=CGPathCreateWithRect(hole,NULL);
         CGPathRef remaining=CGPathCreateCopyBySubtractingPath(path,excluded,false);
         CGPathRelease(excluded);
         CGPathRelease(path);
@@ -44,6 +41,60 @@ void la_go_gpu_layout(void *handle,double x,double y,double w,double h,int show,
         mask.path=path;CGPathRelease(path);
     } else viewer->layer.mask=nil;
     [CATransaction commit];
+}
+
+@interface LAToolbarOverlayView : NSView
+@end
+@implementation LAToolbarOverlayView
+-(NSView *)hitTest:(NSPoint)point { (void) point; return nil; }
+@end
+
+void *la_go_gpu_toolbar_create(void *handle) {
+    LAGpuViewer *video=(__bridge LAGpuViewer *)handle;
+    NSView *parent=video->view.superview;
+    if(!parent)return NULL;
+    NSView *overlay=[[LAToolbarOverlayView alloc] initWithFrame:NSZeroRect];
+    overlay.wantsLayer=YES;
+    overlay.hidden=YES;
+    [parent addSubview:overlay positioned:NSWindowAbove relativeTo:nil];
+    return (__bridge_retained void *)overlay;
+}
+
+int la_go_gpu_toolbar_update(void *handle, double x, double y, double w, double h,
+                             const uint8_t *rgba, int width, int height, int stride) {
+    NSView *overlay=(__bridge NSView *)handle;
+    if(!overlay)return 0;
+    if(!rgba) {
+        overlay.hidden=YES;
+        overlay.layer.contents=nil;
+        return 1;
+    }
+    if(width<=0 || height<=0 || stride<width*4)return 0;
+    CFDataRef data=CFDataCreate(NULL, rgba, (CFIndex)stride*height);
+    if(!data)return 0;
+    CGDataProviderRef provider=CGDataProviderCreateWithCFData(data);
+    CFRelease(data);
+    if(!provider)return 0;
+    CGColorSpaceRef space=CGColorSpaceCreateDeviceRGB();
+    CGImageRef image=CGImageCreate(width,height,8,32,stride,space,
+        (CGBitmapInfo)(kCGImageAlphaLast|kCGBitmapByteOrder32Big),provider,NULL,false,kCGRenderingIntentDefault);
+    CGColorSpaceRelease(space);
+    CGDataProviderRelease(provider);
+    if(!image)return 0;
+
+    if(!overlay.superview.isFlipped)y=overlay.superview.bounds.size.height-y-h;
+    [CATransaction begin];[CATransaction setDisableActions:YES];
+    overlay.frame=NSMakeRect(x,y,w,h);
+    overlay.layer.contents=(__bridge id)image;
+    overlay.hidden=NO;
+    [CATransaction commit];
+    CGImageRelease(image);
+    return 1;
+}
+
+void la_go_gpu_toolbar_destroy(void *handle) {
+    NSView *overlay=(__bridge_transfer NSView *)handle;
+    [overlay removeFromSuperview];
 }
 
 void la_go_gpu_destroy(void *handle) {

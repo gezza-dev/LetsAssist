@@ -202,42 +202,63 @@ func TestViewerToolbarPopupsKeepNativeVideo(t *testing.T) {
 	}, protocol.CodecProfileHEVCHardware)
 
 	for _, index := range []int{2, 3} {
+		_, before := r.nativeVideoArea()
 		r.toolbarButtons[index].OnTapped()
 		popup := r.toolbarPopup
 		_, area := r.nativeVideoArea()
-		root := area.ToolbarMenu[0]
+		root := r.nativeToolbarOverlay()
 		scale := r.win.Canvas().Scale()
-		if area.UseSoftware || root.Size.IsZero() || root.Size != scaledSize(popup.Size(), scale) ||
-			area.ToolbarMenu[1] != (NativeVideoMenuRect{}) {
-			t.Fatalf("toolbar button %d opened with area %+v", index, area)
+		if before != area || root == nil || root.Size != scaledSize(popup.Size(), scale) {
+			t.Fatalf("toolbar button %d changed native video geometry: before %+v, after %+v, menu %+v", index, before, area, root)
 		}
+		assertToolbarOverlayPainted(t, root)
 		popup.ActivatePrevious()
 		if !popup.ActivateLastSubmenu() {
 			t.Fatalf("toolbar button %d could not activate its last submenu", index)
 		}
 		child := popup.Items[len(popup.Items)-1].(interface{ Child() *widget.Menu }).Child()
 		_, area = r.nativeVideoArea()
-		menu := area.ToolbarMenu[1]
-		if area.UseSoftware || menu.Size.IsZero() ||
-			menu.Position != root.Position.Add(scaledPosition(child.Position(), scale)) {
-			t.Fatalf("toolbar button %d opened submenu with area %+v", index, area)
+		menu := r.nativeToolbarOverlay()
+		if before != area || menu == nil || menu.Size.Width <= root.Size.Width ||
+			!child.Visible() {
+			t.Fatalf("toolbar button %d changed native video geometry or omitted the submenu: area %+v, menu %+v", index, area, menu)
 		}
+		assertToolbarOverlayPainted(t, menu)
 		popup.DeactivateLastSubmenu()
-		_, area = r.nativeVideoArea()
-		if area.ToolbarMenu[1] != (NativeVideoMenuRect{}) {
-			t.Fatalf("toolbar button %d left a cutout for a hidden submenu", index)
+		if frame := r.nativeToolbarOverlay(); frame == nil || frame.NativeVideoRect != root.NativeVideoRect {
+			t.Fatalf("toolbar button %d left a surface for a hidden submenu: %+v", index, frame)
 		}
 		modal := widget.NewModalPopUp(widget.NewLabel("Dialog"), r.win.Canvas())
 		modal.Show()
 		_, area = r.nativeVideoArea()
-		if !area.UseSoftware {
+		if !area.UseSoftware || r.nativeToolbarOverlay() != nil {
 			t.Fatal("modal dialog must retain software compositing")
 		}
 		modal.Hide()
 		popup.Dismiss()
 		_, area = r.nativeVideoArea()
-		if area.UseSoftware || area.ToolbarMenu != ([2]NativeVideoMenuRect{}) {
+		if before != area || r.nativeToolbarOverlay() != nil {
 			t.Fatalf("toolbar button %d left an overlay after dismissal: %+v", index, area)
 		}
+	}
+}
+
+func assertToolbarOverlayPainted(t *testing.T, overlay *NativeToolbarOverlay) {
+	t.Helper()
+	var light, ink int
+	pixels := overlay.Pixels.Pix
+	for i := 0; i+3 < len(pixels); i += 4 {
+		if pixels[i+3] != 255 {
+			continue
+		}
+		if pixels[i] >= 220 && pixels[i+1] >= 220 && pixels[i+2] >= 220 {
+			light++
+		}
+		if pixels[i] < 96 && pixels[i+1] < 128 && pixels[i+2] < 144 {
+			ink++
+		}
+	}
+	if light == 0 || ink == 0 {
+		t.Fatalf("popup surface needs opaque background and legible items, got %d background and %d text pixels", light, ink)
 	}
 }

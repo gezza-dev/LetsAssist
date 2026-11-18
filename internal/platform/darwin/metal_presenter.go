@@ -9,6 +9,10 @@ void *la_go_gpu_create(uintptr_t window);
 void la_go_gpu_destroy(void *handle);
 void la_go_gpu_layout(void *handle, double x, double y, double w, double h,
                       int show, const double *cutouts, int updateMask);
+void *la_go_gpu_toolbar_create(void *handle);
+int la_go_gpu_toolbar_update(void *handle, double x, double y, double w, double h,
+                             const uint8_t *rgba, int width, int height, int stride);
+void la_go_gpu_toolbar_destroy(void *handle);
 */
 import "C"
 
@@ -44,6 +48,8 @@ type metalVideoPresenter struct {
 	finalMetalStats C.LAGpuVideoStats
 	nativeVisible   bool
 	width, height   int // Last geometry delivered on the UI thread.
+	toolbarView     unsafe.Pointer
+	toolbarFrame    *viewer.NativeToolbarOverlay
 }
 
 func newMetalVideoPresenter(fallback media.VideoPresenter) *metalVideoPresenter {
@@ -143,6 +149,9 @@ func (p *metalVideoPresenter) layout() {
 			native.RunNative(func(ctx any) {
 				if mac, ok := ctx.(driver.MacWindowContext); ok && mac.NSWindow != 0 {
 					p.handle = C.la_go_gpu_create(C.uintptr_t(mac.NSWindow))
+					if p.handle != nil && p.target.Toolbar != nil {
+						p.toolbarView = C.la_go_gpu_toolbar_create(p.handle)
+					}
 				}
 			})
 		}
@@ -162,18 +171,22 @@ func (p *metalVideoPresenter) layout() {
 			// for example after the hardware decoder changes codec.
 			p.software = true
 		}
-		var boxes [5][5]C.double
+		if !p.software && p.target.Toolbar != nil && !p.updateToolbar(p.target.Toolbar()) {
+			p.software = true
+		}
+		if p.software {
+			p.updateToolbar(nil)
+		}
+		var boxes [3][4]C.double
 		var visible, updateMask C.int
 		if !p.software {
 			visible = 1
 		}
-		if p.area.Viewport != area.Viewport || p.area.Cutouts != area.Cutouts || p.area.ToolbarMenu != area.ToolbarMenu {
+		if p.area.Viewport != area.Viewport || p.area.Cutouts != area.Cutouts {
 			updateMask = 1
 			for i, cutout := range area.Cutouts {
-				boxes[i] = metalCutout(cutout, 0)
-			}
-			for i, menu := range area.ToolbarMenu {
-				boxes[len(area.Cutouts)+i] = metalCutout(menu.NativeVideoRect, menu.Radius)
+				boxes[i] = [4]C.double{C.double(cutout.Position.X), C.double(cutout.Position.Y),
+					C.double(cutout.Size.Width), C.double(cutout.Size.Height)}
 			}
 		}
 		view := area.Viewport
@@ -191,9 +204,26 @@ func (p *metalVideoPresenter) layout() {
 	}
 }
 
-func metalCutout(rect viewer.NativeVideoRect, radius float32) [5]C.double {
-	return [5]C.double{C.double(rect.Position.X), C.double(rect.Position.Y),
-		C.double(rect.Size.Width), C.double(rect.Size.Height), C.double(radius)}
+func (p *metalVideoPresenter) updateToolbar(frame *viewer.NativeToolbarOverlay) bool {
+	if frame == p.toolbarFrame {
+		return true
+	}
+	if frame == nil {
+		C.la_go_gpu_toolbar_update(p.toolbarView, 0, 0, 0, 0, nil, 0, 0, 0)
+	} else {
+		if p.toolbarView == nil {
+			p.toolbarView = C.la_go_gpu_toolbar_create(p.handle)
+		}
+		bounds := frame.Pixels.Bounds()
+		if len(frame.Pixels.Pix) == 0 || C.la_go_gpu_toolbar_update(p.toolbarView,
+			C.double(frame.Position.X), C.double(frame.Position.Y), C.double(frame.Size.Width), C.double(frame.Size.Height),
+			(*C.uint8_t)(unsafe.Pointer(&frame.Pixels.Pix[0])), C.int(bounds.Dx()), C.int(bounds.Dy()),
+			C.int(frame.Pixels.Stride)) == 0 {
+			return false
+		}
+	}
+	p.toolbarFrame = frame
+	return true
 }
 
 func (p *metalVideoPresenter) presentFallbackLocked() {
@@ -253,6 +283,8 @@ func (p *metalVideoPresenter) Close() {
 		p.latest = nil
 	}
 	handle := p.handle
+	toolbar := p.toolbarView
+	p.toolbarView, p.toolbarFrame = nil, nil
 	if handle != nil {
 		C.la_mac_gpu_video_stats(handle, &p.finalMetalStats)
 		p.handle = nil
@@ -260,7 +292,10 @@ func (p *metalVideoPresenter) Close() {
 	p.mu.Unlock()
 
 	if handle != nil {
-		fyne.Do(func() { C.la_go_gpu_destroy(handle) })
+		fyne.Do(func() {
+			C.la_go_gpu_toolbar_destroy(toolbar)
+			C.la_go_gpu_destroy(handle)
+		})
 	}
 	p.fallback.Close()
 }

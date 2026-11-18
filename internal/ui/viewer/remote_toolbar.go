@@ -358,6 +358,7 @@ func (r *RemoteSessionWindow) showToolbarMenu(anchor *remoteToolbarButton, menu 
 	popup := widget.NewPopUpMenu(toolbarMenuWithCheckIcons(menu, false), canvas)
 	popup.OnDismiss = func() {
 		r.toolbarPopup, r.toolbarPopupOverlay = nil, nil
+		r.toolbarOverlayCache = toolbarOverlayCache{}
 		popup.Hide()
 		canvas.Focus(r.video)
 	}
