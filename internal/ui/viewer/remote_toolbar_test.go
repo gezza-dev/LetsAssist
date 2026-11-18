@@ -186,3 +186,58 @@ func TestToolbarMenuAppearance(t *testing.T) {
 		t.Error("keyboard navigation skipped the last submenu choice")
 	}
 }
+
+func TestViewerToolbarPopupsKeepNativeVideo(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+	r := NewRemoteSessionWindow(app, "Remote", false, RemoteSessionActions{
+		OnSelectCodecProfile: func(protocol.VideoCodecProfile) {},
+		OnSelectQuality:      func(media.QualityPreset) {},
+	})
+	defer r.Close()
+	r.onVideoFrame(1920, 1200)
+	r.setToolbarExpanded(true)
+	r.SetToolbarCapabilities(protocol.CapVideoQuality, []protocol.VideoCodecProfile{
+		protocol.CodecProfileHEVCHardware,
+	}, protocol.CodecProfileHEVCHardware)
+
+	for _, index := range []int{2, 3} {
+		r.toolbarButtons[index].OnTapped()
+		popup := r.toolbarPopup
+		_, area := r.nativeVideoArea()
+		root := area.ToolbarMenu[0]
+		scale := r.win.Canvas().Scale()
+		if area.UseSoftware || root.Size.IsZero() || root.Size != scaledSize(popup.Size(), scale) ||
+			area.ToolbarMenu[1] != (NativeVideoMenuRect{}) {
+			t.Fatalf("toolbar button %d opened with area %+v", index, area)
+		}
+		popup.ActivatePrevious()
+		if !popup.ActivateLastSubmenu() {
+			t.Fatalf("toolbar button %d could not activate its last submenu", index)
+		}
+		child := popup.Items[len(popup.Items)-1].(interface{ Child() *widget.Menu }).Child()
+		_, area = r.nativeVideoArea()
+		menu := area.ToolbarMenu[1]
+		if area.UseSoftware || menu.Size.IsZero() ||
+			menu.Position != root.Position.Add(scaledPosition(child.Position(), scale)) {
+			t.Fatalf("toolbar button %d opened submenu with area %+v", index, area)
+		}
+		popup.DeactivateLastSubmenu()
+		_, area = r.nativeVideoArea()
+		if area.ToolbarMenu[1] != (NativeVideoMenuRect{}) {
+			t.Fatalf("toolbar button %d left a cutout for a hidden submenu", index)
+		}
+		modal := widget.NewModalPopUp(widget.NewLabel("Dialog"), r.win.Canvas())
+		modal.Show()
+		_, area = r.nativeVideoArea()
+		if !area.UseSoftware {
+			t.Fatal("modal dialog must retain software compositing")
+		}
+		modal.Hide()
+		popup.Dismiss()
+		_, area = r.nativeVideoArea()
+		if area.UseSoftware || area.ToolbarMenu != ([2]NativeVideoMenuRect{}) {
+			t.Fatalf("toolbar button %d left an overlay after dismissal: %+v", index, area)
+		}
+	}
+}

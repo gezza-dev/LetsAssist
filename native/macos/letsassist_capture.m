@@ -387,11 +387,12 @@ static CGEventFlags input_flags(LAInput *s) {
       ((s->keys[226]||s->keys[230])?kCGEventFlagMaskAlternate:0) |
       ((s->keys[227]||s->keys[231])?kCGEventFlagMaskCommand:0);
 }
-static void input_post(LAInput *s,CGEventRef e) { if(e) {
-    CGEventSetFlags(e,s->flags);
+static void input_post_with_flags(CGEventRef e, CGEventFlags flags) { if(e) {
+    CGEventSetFlags(e,flags);
     CGEventSetIntegerValueField(e,kCGEventSourceUserData,LA_REMOTE_INPUT_MARKER);
     CGEventPost(kCGHIDEventTap,e);CFRelease(e);
 } }
+static void input_post(LAInput *s,CGEventRef e) { input_post_with_flags(e,s->flags); }
 static CGMouseButton input_button(uint32_t b) { return b==1?kCGMouseButtonLeft:b==2?kCGMouseButtonRight:(CGMouseButton)(b-1); }
 static CGEventType input_button_type(uint32_t b,int down) {
     return b==1?(down?kCGEventLeftMouseDown:kCGEventLeftMouseUp):b==2?(down?kCGEventRightMouseDown:kCGEventRightMouseUp):(down?kCGEventOtherMouseDown:kCGEventOtherMouseUp);
@@ -458,7 +459,13 @@ int la_input_inject(void *handle,uint32_t kind,uint32_t action,uint32_t button,u
     } else if(kind==5 && codepoint<=0x10ffff && !(codepoint>=0xd800 && codepoint<=0xdfff)) {
         UniChar chars[2];UniCharCount count=1;
         if(codepoint>0xffff){uint32_t n=codepoint-0x10000;chars[0]=0xd800+(n>>10);chars[1]=0xdc00+(n&1023);count=2;}else chars[0]=(UniChar)codepoint;
-        for(int down=1;down>=0;down--) {CGEventRef e=CGEventCreateKeyboardEvent(NULL,0,down);if(e)CGEventKeyboardSetUnicodeString(e,count,chars);input_post(s,e);}
+        // The sender has already composed the character, including any AltGr
+        // or Shift that may still be held by a Lazarus peer.
+        for(int down=1;down>=0;down--) {
+            CGEventRef e=CGEventCreateKeyboardEvent(NULL,0,down);
+            if(e)CGEventKeyboardSetUnicodeString(e,count,chars);
+            input_post_with_flags(e,0);
+        }
     } else return 1;
     return 0;
 }

@@ -46,16 +46,16 @@ var fyneKeyToHIDUsage = map[fyne.KeyName]uint16{
 	desktop.KeyPrintScreen:     0x46,
 	fyne.KeyName("ScrollLock"): 0x47,
 	fyne.KeyName("Pause"):      0x48,
-	fyne.KeyInsert:      0x49,
-	fyne.KeyHome:        0x4A,
-	fyne.KeyPageUp:      0x4B,
-	fyne.KeyDelete:      0x4C,
-	fyne.KeyEnd:         0x4D,
-	fyne.KeyPageDown:    0x4E,
-	fyne.KeyRight:       0x4F,
-	fyne.KeyLeft:        0x50,
-	fyne.KeyDown:        0x51,
-	fyne.KeyUp:          0x52,
+	fyne.KeyInsert:             0x49,
+	fyne.KeyHome:               0x4A,
+	fyne.KeyPageUp:             0x4B,
+	fyne.KeyDelete:             0x4C,
+	fyne.KeyEnd:                0x4D,
+	fyne.KeyPageDown:           0x4E,
+	fyne.KeyRight:              0x4F,
+	fyne.KeyLeft:               0x50,
+	fyne.KeyDown:               0x51,
+	fyne.KeyUp:                 0x52,
 
 	desktop.KeyControlLeft:  0xE0,
 	desktop.KeyShiftLeft:    0xE1,
@@ -75,4 +75,34 @@ func LookupHIDUsage(name fyne.KeyName) (uint16, bool) {
 
 func isModifierUsage(usage uint16) bool {
 	return usage >= 0xE0 && usage <= 0xE7
+}
+
+// The bits correspond to HID usages 0xE0 through 0xE7, in order.
+type keyModifiers uint8
+
+const (
+	leftControl keyModifiers = 1 << iota
+	leftShift
+	leftAlt
+	leftSuper
+	rightControl
+	rightShift
+	rightAlt
+	rightSuper
+)
+
+func (mods keyModifiers) allowsText(goos string, altGr bool) bool {
+	if mods&(leftControl|rightControl|leftSuper|rightSuper) != 0 {
+		return false
+	}
+	// Both Option keys compose text on macOS. Elsewhere Left Alt is a
+	// shortcut modifier, and Right Alt composes text when used as AltGr.
+	return goos == "darwin" || mods&leftAlt == 0 && (mods&rightAlt == 0 || altGr)
+}
+
+func canComposeText(usage uint16) bool {
+	// Unmapped keys include national punctuation and dead keys. The text
+	// callback supplies what they compose.
+	return usage == 0 || usage >= 0x04 && usage <= 0x27 ||
+		usage >= 0x2C && usage <= 0x38
 }

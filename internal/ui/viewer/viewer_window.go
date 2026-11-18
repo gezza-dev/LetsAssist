@@ -45,6 +45,8 @@ type RemoteSessionWindow struct {
 	toolbar                *fyne.Container
 	toolbarLayout          *remoteToolbarLayout
 	toolbarButtons         []*remoteToolbarButton
+	toolbarPopup           *widget.PopUpMenu
+	toolbarPopupOverlay    fyne.CanvasObject
 	capabilities           protocol.Capabilities
 	codecProfiles          []protocol.VideoCodecProfile
 	codecProfile           protocol.VideoCodecProfile

@@ -17,7 +17,7 @@ import (
 
 type d3dPresentAPI struct {
 	open, close, layout, present *windows.LazyProc
-	picture, colors              *windows.LazyProc
+	picture, colors, layoutV2    *windows.LazyProc
 }
 
 func loadD3DPresenter(capture *winCaptureDLL, ffmpeg *winFFmpegDLL) *d3dPresentAPI {
@@ -38,6 +38,9 @@ func loadD3DPresenter(capture *winCaptureDLL, ffmpeg *winFFmpegDLL) *d3dPresentA
 	}
 	if colors := ffmpeg.dll.NewProc("la_ffmpeg_picture_gpu_colors"); colors.Find() == nil {
 		a.colors = colors
+	}
+	if layout := capture.dll.NewProc("la_win_video_layout_v2"); layout.Find() == nil {
+		a.layoutV2 = layout
 	}
 	return a
 }
@@ -152,7 +155,8 @@ func (p *winVideoPresenter) render() {
 	if p.closed || p.latest == nil || width != p.latest.frame.Width || height != p.latest.frame.Height {
 		return
 	}
-	if p.hwndPresenter == 0 && !p.unavailable && !area.UseSoftware && p.latest.frame.Hardware {
+	softwareRequired := area.UseSoftware || (p.api.layoutV2 == nil && !area.ToolbarMenu[0].Size.IsZero())
+	if p.hwndPresenter == 0 && !p.unavailable && !softwareRequired && p.latest.frame.Hardware {
 		if native, ok := window.(driver.NativeWindow); ok {
 			native.RunNative(func(ctx any) {
 				if wc, ok := ctx.(driver.WindowsWindowContext); ok && wc.HWND != 0 {
@@ -162,19 +166,14 @@ func (p *winVideoPresenter) render() {
 		}
 		p.unavailable = p.hwndPresenter == 0
 	}
-	software := p.hwndPresenter == 0 || p.unavailable || area.UseSoftware || !p.latest.frame.Hardware
+	software := p.hwndPresenter == 0 || p.unavailable || softwareRequired || !p.latest.frame.Hardware
 	if p.hwndPresenter != 0 {
 		show := uintptr(1)
 		if software {
 			show = 0
 		}
 		viewport := nativeVideoRect(area.Viewport)
-		var cutouts [12]int32
-		for i, cutout := range area.Cutouts {
-			box := nativeVideoRect(cutout)
-			copy(cutouts[i*4:], box[:])
-		}
-		rc, _, _ := p.api.layout.Call(p.hwndPresenter, uintptr(unsafe.Pointer(&viewport[0])), uintptr(unsafe.Pointer(&cutouts[0])), show)
+		rc := p.layout(area, &viewport, show)
 		if int32(rc) < 0 {
 			p.api.close.Call(p.hwndPresenter)
 			p.hwndPresenter, p.unavailable, software = 0, true, true
@@ -214,6 +213,30 @@ func (p *winVideoPresenter) render() {
 		p.sentFallback = p.latest
 		p.fallback.Present(p.latest.borrow())
 	}
+}
+
+func (p *winVideoPresenter) layout(area viewer.NativeVideoArea, viewport *[4]int32, show uintptr) uintptr {
+	if p.api.layoutV2 != nil {
+		var cutouts [5][5]int32
+		for i, cutout := range area.Cutouts {
+			box := nativeVideoRect(cutout)
+			copy(cutouts[i][:], box[:])
+		}
+		for i, menu := range area.ToolbarMenu {
+			box := nativeVideoRect(menu.NativeVideoRect)
+			cutout := &cutouts[len(area.Cutouts)+i]
+			copy(cutout[:], box[:])
+			cutout[4] = int32(math.Round(float64(menu.Radius)))
+		}
+		rc, _, _ := p.api.layoutV2.Call(p.hwndPresenter, uintptr(unsafe.Pointer(viewport)), uintptr(unsafe.Pointer(&cutouts[0][0])), show)
+		return rc
+	}
+	var cutouts [3][4]int32
+	for i, cutout := range area.Cutouts {
+		cutouts[i] = nativeVideoRect(cutout)
+	}
+	rc, _, _ := p.api.layout.Call(p.hwndPresenter, uintptr(unsafe.Pointer(viewport)), uintptr(unsafe.Pointer(&cutouts[0][0])), show)
+	return rc
 }
 
 func nativeVideoRect(box viewer.NativeVideoRect) [4]int32 {

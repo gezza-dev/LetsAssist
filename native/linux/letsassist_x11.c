@@ -4,8 +4,10 @@
 #include "letsassist_hid_evdev.h"
 
 #include <X11/Xatom.h>
+#include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/keysym.h>
 #include <X11/extensions/XShm.h>
 #include <X11/extensions/XTest.h>
 #include <X11/extensions/Xfixes.h>
@@ -49,7 +51,8 @@ typedef struct {
 
     uint64_t last_hash;
     int control_enabled;
-    int scratch_keycode;
+    uint8_t remote_modifiers;
+    KeySym text_keysyms[256];
 
     int last_injected_x;
     int last_injected_y;
@@ -127,28 +130,98 @@ static void refresh_monitors_locked(LAX11Session *s) {
     }
 }
 
-static int find_unused_keycode(Display *dpy) {
-    int minKc = 8, maxKc = 255;
-    XDisplayKeycodes(dpy, &minKc, &maxKc);
-    int symsPerKc = 0;
-    KeySym *map = XGetKeyboardMapping(dpy, (KeyCode)minKc, maxKc - minKc + 1, &symsPerKc);
-    if (!map) return 247;
-    int chosen = maxKc;
-    for (int kc = maxKc; kc >= minKc; kc--) {
-        int empty = 1;
-        for (int s = 0; s < symsPerKc; s++) {
-            if (map[(kc - minKc) * symsPerKc + s] != NoSymbol) {
-                empty = 0;
-                break;
-            }
+static int mapping_matches(const KeySym *mapping, int levels, KeySym symbol) {
+    if (mapping[0] != symbol) return 0;
+    for (int i = 1; i < levels; i++) {
+        if (mapping[i] != NoSymbol && mapping[i] != symbol) return 0;
+    }
+    return 1;
+}
+
+static int keycode_produces(Display *dpy, KeyCode key, unsigned modifiers, KeySym symbol) {
+    unsigned consumed;
+    KeySym actual;
+    return XkbLookupKeySym(dpy, key, modifiers, &consumed, &actual) && actual == symbol;
+}
+
+static KeyCode text_keycode(LAX11Session *s, KeySym symbol, KeyCode chord[2]) {
+    Display *dpy = s->dpy;
+    XEvent event;
+    while (XCheckTypedEvent(dpy, MappingNotify, &event)) XRefreshKeyboardMapping(&event.xmapping);
+
+    // A keysym can exist in the layout only as a shifted or AltGr character.
+    // Reuse a keycode only when a normal press actually yields that symbol.
+    KeyCode key = XKeysymToKeycode(dpy, symbol);
+    XkbStateRec state;
+    if (key && XkbGetState(dpy, XkbUseCoreKbd, &state) == Success) {
+        unsigned mods = XkbBuildCoreState(state.mods, state.group);
+        if (keycode_produces(dpy, key, mods, symbol)) return key;
+
+        unsigned level3 = XkbKeysymToModifiers(dpy, XK_ISO_Level3_Shift);
+        KeyCode shift_key = XKeysymToKeycode(dpy, XK_Shift_L);
+        KeyCode level3_key = XKeysymToKeycode(dpy, XK_ISO_Level3_Shift);
+        // Prefer the receiver's existing Shift and AltGr levels, reserving
+        // unmapped keycodes for symbols that its layout cannot produce.
+        unsigned shift = shift_key && !(mods & ShiftMask) ? ShiftMask : 0;
+        if (!level3_key || (mods & level3)) level3 = 0;
+        if (shift && keycode_produces(dpy, key, mods | shift, symbol)) {
+            chord[0] = shift_key;
+            return key;
         }
-        if (empty) {
-            chosen = kc;
-            break;
+        if (level3 && keycode_produces(dpy, key, mods | level3, symbol)) {
+            chord[0] = level3_key;
+            return key;
+        }
+        if (shift && level3 && keycode_produces(dpy, key, mods | shift | level3, symbol)) {
+            chord[0] = shift_key;
+            chord[1] = level3_key;
+            return key;
         }
     }
+
+    int first, last, levels;
+    XDisplayKeycodes(dpy, &first, &last);
+    KeySym *map = XGetKeyboardMapping(dpy, (KeyCode)first, last - first + 1, &levels);
+    if (!map) return 0;
+    key = 0;
+    for (int kc = last; kc >= first; kc--) {
+        const KeySym *mapping = map + (kc - first) * levels;
+        if (s->text_keysyms[kc] == symbol && mapping_matches(mapping, levels, symbol)) {
+            XFree(map);
+            return (KeyCode)kc;
+        }
+        if (!key && mapping_matches(mapping, levels, NoSymbol)) key = (KeyCode)kc;
+    }
     XFree(map);
-    return chosen;
+    if (key) {
+        // Keep the mapping stable for queued key events in the receiving app.
+        KeySym syms[] = {symbol, symbol};
+        XChangeKeyboardMapping(dpy, key, 2, syms, 1);
+        s->text_keysyms[key] = symbol;
+    }
+    return key;
+}
+
+static void restore_text_keycodes(LAX11Session *s) {
+    int first, last, levels;
+    XDisplayKeycodes(s->dpy, &first, &last);
+    KeySym *map = XGetKeyboardMapping(s->dpy, (KeyCode)first, last - first + 1, &levels);
+    if (!map) return;
+    for (int kc = first; kc <= last; kc++) {
+        KeySym symbol = s->text_keysyms[kc];
+        if (!symbol || !mapping_matches(map + (kc - first) * levels, levels, symbol)) continue;
+        KeySym empty[] = {NoSymbol, NoSymbol};
+        XChangeKeyboardMapping(s->dpy, kc, 2, empty, 1);
+    }
+    XFree(map);
+}
+
+static void post_remote_modifiers(LAX11Session *s, int pressed) {
+    for (unsigned i = 0; i < 8; i++) {
+        if (s->remote_modifiers & (1u << i)) {
+            XTestFakeKeyEvent(s->dpy, hid_evdev[0xe0 + i] + 8u, pressed, CurrentTime);
+        }
+    }
 }
 
 int la_x11_available(void) {
@@ -178,7 +251,6 @@ void *la_x11_open(void) {
     s->screen = DefaultScreen(dpy);
     s->root = RootWindow(dpy, s->screen);
     s->use_shm = XShmQueryExtension(dpy) ? 1 : 0;
-    s->scratch_keycode = find_unused_keycode(dpy);
     s->last_injected_x = -1;
     s->last_injected_y = -1;
     s->last_root_x = -1;
@@ -193,6 +265,8 @@ void la_x11_close(void *handle) {
     pthread_mutex_lock(&s->lock);
     destroy_shm(s);
     if (s->dpy) {
+        post_remote_modifiers(s, False);
+        restore_text_keycodes(s);
         XCloseDisplay(s->dpy);
         s->dpy = NULL;
     }
@@ -466,6 +540,11 @@ int la_x11_control_enable(void *handle, int enabled) {
     if (!handle) return -1;
     LAX11Session *s = (LAX11Session *)handle;
     pthread_mutex_lock(&s->lock);
+    if (!enabled && s->remote_modifiers) {
+        post_remote_modifiers(s, False);
+        s->remote_modifiers = 0;
+        XFlush(s->dpy);
+    }
     s->control_enabled = enabled ? 1 : 0;
     pthread_mutex_unlock(&s->lock);
     return 0;
@@ -518,18 +597,32 @@ int la_x11_inject(void *handle, uint32_t kind, uint32_t action, uint32_t button,
     } else if (kind == 4 && page == 7 && usage < 256 && hid_evdev[usage]) {
         unsigned int xkc = (unsigned int)hid_evdev[usage] + 8u;
         XTestFakeKeyEvent(s->dpy, xkc, action == 1 ? True : False, CurrentTime);
+        if (usage >= 0xe0 && usage <= 0xe7) {
+            unsigned bit = 1u << (usage - 0xe0);
+            if (action == 1) s->remote_modifiers |= bit;
+            else s->remote_modifiers &= ~bit;
+        }
         XFlush(s->dpy);
     } else if (kind == 5 && codepoint >= 0x20 && codepoint <= 0x10FFFF) {
         KeySym sym = codepoint <= 0xFF ? (KeySym)codepoint : (KeySym)(0x01000000UL | codepoint);
-        KeyCode kc = XKeysymToKeycode(s->dpy, sym);
-        if (kc == 0) {
-            KeySym syms[2] = { sym, sym };
-            XChangeKeyboardMapping(s->dpy, s->scratch_keycode, 2, syms, 1);
-            XSync(s->dpy, False);
-            kc = (KeyCode)s->scratch_keycode;
+        // Lazarus can send text while its AltGr or Shift is still held.
+        // Suspend only modifiers injected by this session during the text pair.
+        post_remote_modifiers(s, False);
+        KeyCode chord[2] = {0};
+        KeyCode kc = text_keycode(s, sym, chord);
+        if (kc) {
+            for (int i = 0; i < 2; i++) {
+                if (chord[i]) XTestFakeKeyEvent(s->dpy, chord[i], True, CurrentTime);
+            }
+            XTestFakeKeyEvent(s->dpy, kc, True, CurrentTime);
+            XTestFakeKeyEvent(s->dpy, kc, False, CurrentTime);
+            for (int i = 1; i >= 0; i--) {
+                if (chord[i]) XTestFakeKeyEvent(s->dpy, chord[i], False, CurrentTime);
+            }
+        } else {
+            rc = -1;
         }
-        XTestFakeKeyEvent(s->dpy, kc, True, CurrentTime);
-        XTestFakeKeyEvent(s->dpy, kc, False, CurrentTime);
+        post_remote_modifiers(s, True);
         XFlush(s->dpy);
     } else {
         rc = -1;

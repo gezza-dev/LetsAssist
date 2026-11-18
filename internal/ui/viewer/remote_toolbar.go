@@ -354,15 +354,18 @@ func (r *RemoteSessionWindow) toggleFullscreen() {
 func (r *RemoteSessionWindow) showToolbarMenu(anchor *remoteToolbarButton, menu *fyne.Menu) {
 	driver := fyne.CurrentApp().Driver()
 	pos := driver.AbsolutePositionForObject(anchor).AddXY(0, anchor.Size().Height)
-	popup := widget.NewPopUpMenu(toolbarMenuWithCheckIcons(menu, false), r.win.Canvas())
+	canvas := r.win.Canvas()
+	popup := widget.NewPopUpMenu(toolbarMenuWithCheckIcons(menu, false), canvas)
 	popup.OnDismiss = func() {
+		r.toolbarPopup, r.toolbarPopupOverlay = nil, nil
 		popup.Hide()
-		r.win.Canvas().Focus(r.video)
+		canvas.Focus(r.video)
 	}
 	// Menus are canvas overlays, outside the toolbar's theme scope.
 	styleToolbarPopup(popup, menu)
 	popup.Resize(popup.MinSize())
 	popup.ShowAtPosition(pos)
+	r.toolbarPopup, r.toolbarPopupOverlay = popup, canvas.Overlays().Top()
 }
 
 func toolbarMenuHasChecks(menu *fyne.Menu) bool {

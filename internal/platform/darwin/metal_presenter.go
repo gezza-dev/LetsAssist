@@ -162,21 +162,23 @@ func (p *metalVideoPresenter) layout() {
 			// for example after the hardware decoder changes codec.
 			p.software = true
 		}
-		var boxes [12]C.double
-		for i, cutout := range area.Cutouts {
-			boxes[i*4], boxes[i*4+1] = C.double(cutout.Position.X), C.double(cutout.Position.Y)
-			boxes[i*4+2], boxes[i*4+3] = C.double(cutout.Size.Width), C.double(cutout.Size.Height)
-		}
+		var boxes [5][5]C.double
 		var visible, updateMask C.int
 		if !p.software {
 			visible = 1
 		}
-		if p.area.Viewport != area.Viewport || p.area.Cutouts != area.Cutouts {
+		if p.area.Viewport != area.Viewport || p.area.Cutouts != area.Cutouts || p.area.ToolbarMenu != area.ToolbarMenu {
 			updateMask = 1
+			for i, cutout := range area.Cutouts {
+				boxes[i] = metalCutout(cutout, 0)
+			}
+			for i, menu := range area.ToolbarMenu {
+				boxes[len(area.Cutouts)+i] = metalCutout(menu.NativeVideoRect, menu.Radius)
+			}
 		}
 		view := area.Viewport
 		C.la_go_gpu_layout(p.handle, C.double(view.Position.X), C.double(view.Position.Y),
-			C.double(view.Size.Width), C.double(view.Size.Height), visible, &boxes[0], updateMask)
+			C.double(view.Size.Width), C.double(view.Size.Height), visible, &boxes[0][0], updateMask)
 	}
 	visible := !p.software && p.handle != nil
 	if p.nativeVisible != visible {
@@ -187,6 +189,11 @@ func (p *metalVideoPresenter) layout() {
 	if p.software {
 		p.presentFallbackLocked()
 	}
+}
+
+func metalCutout(rect viewer.NativeVideoRect, radius float32) [5]C.double {
+	return [5]C.double{C.double(rect.Position.X), C.double(rect.Position.Y),
+		C.double(rect.Size.Width), C.double(rect.Size.Height), C.double(radius)}
 }
 
 func (p *metalVideoPresenter) presentFallbackLocked() {

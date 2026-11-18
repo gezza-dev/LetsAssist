@@ -16,36 +16,32 @@ void la_go_gpu_layout(void *handle,double x,double y,double w,double h,int show,
     la_mac_gpu_video_layout(handle,x,y,w,h,show!=0);
     if(!updateMask || !handle)return;
     LAGpuViewer *viewer=(__bridge LAGpuViewer *)handle;
-    CGRect tiles[64],next[64];
-    tiles[0]=CGRectMake(0,0,w,h);
-    unsigned count=1;
-    BOOL clipped=NO;
-    for(unsigned i=0;i<3;i++,cutouts+=4) {
+    CGRect bounds=CGRectMake(0,0,w,h);
+    CGPathRef path=NULL;
+    /* Three toolbar/HUD rectangles and two rounded menu rectangles. Subtract
+     * each from the visible region so overlapping controls stay clipped. */
+    for(unsigned i=0;i<5;i++,cutouts+=5) {
         CGRect hole=CGRectMake(cutouts[0],cutouts[1],cutouts[2],cutouts[3]);
-        if(CGRectIsEmpty(hole))continue;
-        unsigned n=0;
-        for(unsigned j=0;j<count;j++) {
-            CGRect rect=tiles[j], overlap=CGRectIntersection(rect,hole);
-            if(CGRectIsNull(overlap) || CGRectIsEmpty(overlap)){next[n++]=rect;continue;}
-            clipped=YES;
-            CGRect parts[]={
-                CGRectMake(rect.origin.x,rect.origin.y,rect.size.width,CGRectGetMinY(overlap)-CGRectGetMinY(rect)),
-                CGRectMake(rect.origin.x,CGRectGetMaxY(overlap),rect.size.width,CGRectGetMaxY(rect)-CGRectGetMaxY(overlap)),
-                CGRectMake(rect.origin.x,overlap.origin.y,CGRectGetMinX(overlap)-CGRectGetMinX(rect),overlap.size.height),
-                CGRectMake(CGRectGetMaxX(overlap),overlap.origin.y,CGRectGetMaxX(rect)-CGRectGetMaxX(overlap),overlap.size.height),
-            };
-            for(unsigned k=0;k<4;k++)if(!CGRectIsEmpty(parts[k]))next[n++]=parts[k];
-        }
-        memcpy(tiles,next,n*sizeof(*tiles));count=n;
+        if(CGRectIsEmpty(hole) || !CGRectIntersectsRect(bounds,hole))continue;
+        if(!path)path=CGPathCreateWithRect(bounds,NULL);
+        double radius=cutouts[4];
+        CGPathRef excluded=radius>0 ? CGPathCreateWithRoundedRect(hole,radius,radius,NULL) :
+            CGPathCreateWithRect(hole,NULL);
+        CGPathRef remaining=CGPathCreateCopyBySubtractingPath(path,excluded,false);
+        CGPathRelease(excluded);
+        CGPathRelease(path);
+        path=remaining ? remaining : CGPathCreateMutable();
+        if(CGPathIsEmpty(path))break;
     }
     [CATransaction begin];[CATransaction setDisableActions:YES];
-    if(clipped) {
-        CAShapeLayer *mask=[CAShapeLayer layer];
-        mask.frame=CGRectMake(0,0,w,h);
-        CGMutablePathRef path=CGPathCreateMutable();
-        CGPathAddRects(path,NULL,tiles,count);
+    if(path) {
+        CAShapeLayer *mask=(CAShapeLayer *)viewer->layer.mask;
+        if(!mask) {
+            mask=[CAShapeLayer layer];
+            viewer->layer.mask=mask;
+        }
+        mask.frame=bounds;
         mask.path=path;CGPathRelease(path);
-        viewer->layer.mask=mask;
     } else viewer->layer.mask=nil;
     [CATransaction commit];
 }

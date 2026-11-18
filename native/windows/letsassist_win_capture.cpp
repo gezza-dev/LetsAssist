@@ -8,6 +8,7 @@
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -338,7 +339,8 @@ struct VideoPresenter {
     bool ready = false;
     bool requestedVisible = false;
     bool visible = false;
-    int32_t geometry[16]{};
+    int32_t viewport[4]{};
+    int32_t cutouts[25]{};
 
     void show(bool value) {
         if (visible != value) {
@@ -538,27 +540,36 @@ void la_win_video_close(void *presenter) {
 }
 
 int la_win_video_layout(void *presenter, const int32_t viewport[4], const int32_t cutouts[12], int visible) {
+    if (!cutouts) return -1;
+    int32_t extended[25]{};
+    for (int i = 0; i < 3; ++i) memcpy(extended + i*5, cutouts + i*4, 4 * sizeof(int32_t));
+    return la_win_video_layout_v2(presenter, viewport, extended, visible);
+}
+
+int la_win_video_layout_v2(void *presenter, const int32_t viewport[4], const int32_t cutouts[25], int visible) {
     auto *p = static_cast<VideoPresenter *>(presenter);
     if (!p || !viewport || !cutouts || !IsWindow(p->window)) return -1;
     p->requestedVisible = visible && viewport[2] > 0 && viewport[3] > 0;
-    if (p->requestedVisible && (memcmp(viewport, p->geometry, 4 * sizeof(int32_t)) ||
-                               memcmp(cutouts, p->geometry + 4, 12 * sizeof(int32_t)))) {
+    const bool moved = memcmp(viewport, p->viewport, sizeof(p->viewport)) != 0;
+    if (p->requestedVisible && (moved || memcmp(cutouts, p->cutouts, sizeof(p->cutouts)))) {
         HRGN region = CreateRectRgn(0, 0, viewport[2], viewport[3]);
         if (!region) return -1;
-        for (int i = 0; i < 12; i += 4) {
-            if (cutouts[i+2] <= 0 || cutouts[i+3] <= 0) continue;
-            HRGN cut = CreateRectRgn(cutouts[i], cutouts[i+1],
-                                    cutouts[i]+cutouts[i+2], cutouts[i+1]+cutouts[i+3]);
+        for (int i = 0; i < 25; i += 5) {
+            const auto x = cutouts[i], y = cutouts[i+1], w = cutouts[i+2], h = cutouts[i+3];
+            if (w <= 0 || h <= 0) continue;
+            const auto diameter = 2 * std::min(cutouts[i+4], std::min(w, h) / 2);
+            HRGN cut = diameter > 0 ? CreateRoundRectRgn(x, y, x+w, y+h, diameter, diameter)
+                                    : CreateRectRgn(x, y, x+w, y+h);
             if (!cut) { DeleteObject(region); return -1; }
             int result = CombineRgn(region, region, cut, RGN_DIFF);
             DeleteObject(cut);
             if (result == ERROR) { DeleteObject(region); return -1; }
         }
         if (!SetWindowRgn(p->window, region, FALSE)) { DeleteObject(region); return -1; }
-        if (!SetWindowPos(p->window, HWND_TOP, viewport[0], viewport[1], viewport[2], viewport[3],
+        if (moved && !SetWindowPos(p->window, HWND_TOP, viewport[0], viewport[1], viewport[2], viewport[3],
                           SWP_NOACTIVATE | SWP_NOOWNERZORDER)) return -1;
-        memcpy(p->geometry, viewport, 4 * sizeof(int32_t));
-        memcpy(p->geometry+4, cutouts, 12 * sizeof(int32_t));
+        memcpy(p->viewport, viewport, sizeof(p->viewport));
+        memcpy(p->cutouts, cutouts, sizeof(p->cutouts));
     }
     p->show(p->requestedVisible && (p->ready || p->visible));
     return 0;

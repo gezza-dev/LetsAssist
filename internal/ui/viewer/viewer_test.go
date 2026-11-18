@@ -2,6 +2,7 @@ package viewer
 
 import (
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -67,20 +68,106 @@ func TestRemoteVideoWidgetKeymapAndFocusLostRelease(t *testing.T) {
 	}
 
 	w.KeyDown(&fyne.KeyEvent{Name: fyne.KeyTab})
+	w.KeyDown(&fyne.KeyEvent{Name: desktop.KeyControlLeft})
 	w.KeyDown(&fyne.KeyEvent{Name: fyne.KeyA})
-	if len(events) != 2 || events[0].HIDUsageID != 0x2B || events[1].HIDUsageID != 0x04 {
+	if len(events) != 3 || events[0].HIDUsageID != 0x2B || events[1].HIDUsageID != 0xE0 || events[2].HIDUsageID != 0x04 {
 		t.Fatalf("unexpected HID key press events: %+v", events)
 	}
 
-	// FocusLost must automatically synthesize release events for all held keys!
 	w.FocusLost()
-	if len(events) != 4 {
-		t.Fatalf("expected 2 synthesized key release events on FocusLost, got total=%d (%+v)", len(events), events)
+	if len(events) != 6 || events[5].HIDUsageID != 0xE0 {
+		t.Fatalf("expected held keys released before Control on focus loss, got %+v", events)
 	}
-	for _, ev := range events[2:] {
+	for _, ev := range events[3:] {
 		if ev.Action != protocol.InputActionRelease {
 			t.Fatalf("expected release action on FocusLost, got %+v", ev)
 		}
+	}
+	w.KeyUp(&fyne.KeyEvent{Name: desktop.KeyControlLeft})
+	w.KeyDown(&fyne.KeyEvent{Name: fyne.KeyA})
+	w.TypedRune('a')
+	if len(events) != 7 || events[6].Kind != protocol.InputKindText || events[6].CodePoint != 'a' {
+		t.Fatalf("expected plain text after focus loss, got %+v", events)
+	}
+}
+
+func TestRemoteVideoWidgetSendsComposedTextOnce(t *testing.T) {
+	var events []protocol.RemoteInputEvent
+	w := NewRemoteVideoWidget(func(ev protocol.RemoteInputEvent) { events = append(events, ev) })
+	w.SetControlActive(true)
+	key := func(name fyne.KeyName) *fyne.KeyEvent { return &fyne.KeyEvent{Name: name} }
+
+	w.KeyDown(key(desktop.KeyShiftLeft))
+	w.KeyDown(key(fyne.Key2))
+	w.TypedRune('@')
+	w.TypedRune('@') // Repeated text while the physical key is held.
+	w.KeyUp(key(fyne.Key2))
+	w.KeyUp(key(desktop.KeyShiftLeft))
+	w.KeyDown(key(fyne.KeyUnknown)) // Dead key, no completed character yet.
+	w.KeyUp(key(fyne.KeyUnknown))
+	w.KeyDown(key(fyne.KeyE))
+	w.TypedRune('é')
+	w.KeyUp(key(fyne.KeyE))
+	w.KeyDown(key(fyne.KeySpace))
+	w.TypedRune(' ')
+	w.KeyUp(key(fyne.KeySpace))
+	w.TypedRune('😀')
+	w.TypedRune('\t')
+	w.TypedRune(0xD800)
+
+	want := []rune{'@', '@', 'é', ' ', '😀'}
+	if len(events) != len(want) {
+		t.Fatalf("got %+v, want only %q", events, want)
+	}
+	for i, ev := range events {
+		if ev.Kind != protocol.InputKindText || ev.CodePoint != uint32(want[i]) {
+			t.Fatalf("event %d is %+v, want text %q", i, ev, want[i])
+		}
+	}
+}
+
+func TestRemoteVideoWidgetKeepsModifiersWithShortcuts(t *testing.T) {
+	var events []protocol.RemoteInputEvent
+	w := NewRemoteVideoWidget(func(ev protocol.RemoteInputEvent) { events = append(events, ev) })
+	w.SetControlActive(true)
+	key := func(name fyne.KeyName) *fyne.KeyEvent { return &fyne.KeyEvent{Name: name} }
+
+	w.KeyDown(key(desktop.KeyControlLeft))
+	w.KeyDown(key(fyne.KeyC))
+	w.TypedRune('c')
+	w.KeyUp(key(desktop.KeyControlLeft))
+	w.KeyUp(key(fyne.KeyC))
+	w.KeyDown(key(desktop.KeyShiftRight))
+	w.KeyDown(key(fyne.KeyLeft))
+	w.KeyUp(key(fyne.KeyLeft))
+	w.KeyDown(key(fyne.Key2))
+	w.TypedRune('"')
+	w.KeyUp(key(fyne.Key2))
+	w.KeyUp(key(desktop.KeyShiftRight))
+
+	want := []protocol.RemoteInputEvent{
+		keyInputEvent(0xE0, protocol.InputActionPress), keyInputEvent(0x06, protocol.InputActionPress),
+		keyInputEvent(0xE0, protocol.InputActionRelease), keyInputEvent(0x06, protocol.InputActionRelease),
+		keyInputEvent(0xE5, protocol.InputActionPress), keyInputEvent(0x50, protocol.InputActionPress),
+		keyInputEvent(0x50, protocol.InputActionRelease), keyInputEvent(0xE5, protocol.InputActionRelease),
+		{Kind: protocol.InputKindText, CodePoint: '"'},
+	}
+	if !slices.Equal(events, want) {
+		t.Fatalf("got %+v, want %+v", events, want)
+	}
+}
+
+func TestRemoteKeyboardModifierCompositionPolicy(t *testing.T) {
+	for _, goos := range []string{"windows", "linux"} {
+		if !rightAlt.allowsText(goos, true) || rightAlt.allowsText(goos, false) || leftAlt.allowsText(goos, true) {
+			t.Errorf("%s must distinguish AltGr from Alt shortcuts", goos)
+		}
+		if (rightAlt | leftControl).allowsText(goos, true) {
+			t.Errorf("%s must preserve a physically held Ctrl during a shortcut", goos)
+		}
+	}
+	if !leftAlt.allowsText("darwin", false) || !rightAlt.allowsText("darwin", false) || leftSuper.allowsText("darwin", false) {
+		t.Error("macOS must allow Option composition and preserve Command shortcuts")
 	}
 }
 

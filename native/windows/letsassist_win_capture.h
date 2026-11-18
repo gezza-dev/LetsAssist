@@ -46,6 +46,9 @@ LA_WIN_EXPORT void *la_win_video_open(void *parent);
 LA_WIN_EXPORT void la_win_video_close(void *presenter);
 LA_WIN_EXPORT int la_win_video_layout(void *presenter, const int32_t viewport[4],
                                       const int32_t cutouts[12], int visible);
+/* Each cutout contains x, y, width, height, and corner radius (0 for a rectangle). */
+LA_WIN_EXPORT int la_win_video_layout_v2(void *presenter, const int32_t viewport[4],
+                                         const int32_t cutouts[25], int visible);
 LA_WIN_EXPORT int la_win_video_present(void *presenter, void *device, void *texture,
                                        uint32_t slice, uint32_t width, uint32_t height,
                                        uint32_t colors);

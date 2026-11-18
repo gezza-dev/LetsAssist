@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -37,6 +38,7 @@ type RemoteVideoWidget struct {
 	mu               sync.Mutex
 	remoteW          int
 	remoteH          int
+	localModifiers   keyModifiers
 	heldKeys         map[uint16]struct{}
 	heldButtons      map[protocol.MouseButton]struct{}
 	lastNormX        uint16
@@ -129,8 +131,12 @@ func (w *RemoteVideoWidget) releaseAllHeldInputs() {
 	w.mu.Lock()
 	keys := make([]uint16, 0, len(w.heldKeys))
 	for k := range w.heldKeys {
-		keys = append(keys, k)
+		if !isModifierUsage(k) {
+			keys = append(keys, k)
+		}
 	}
+	modifiers := w.syncRemoteModifiersLocked(0)
+	w.localModifiers = 0
 	clear(w.heldKeys)
 
 	btns := make([]protocol.MouseButton, 0, len(w.heldButtons))
@@ -150,12 +156,10 @@ func (w *RemoteVideoWidget) releaseAllHeldInputs() {
 		})
 	}
 	for _, k := range keys {
-		w.emit(protocol.RemoteInputEvent{
-			Kind:         protocol.InputKindKey,
-			Action:       protocol.InputActionRelease,
-			HIDUsagePage: HIDUsagePageKeyboard,
-			HIDUsageID:   k,
-		})
+		w.emit(keyInputEvent(k, protocol.InputActionRelease))
+	}
+	for _, ev := range modifiers {
+		w.emit(ev)
 	}
 }
 
@@ -300,9 +304,13 @@ func (w *RemoteVideoWidget) MouseDown(ev *desktop.MouseEvent) {
 	}
 	w.emitMoveIfNeeded(nx, ny)
 	w.mu.Lock()
+	modifiers := w.syncRemoteModifiersLocked(w.localModifiers)
 	w.heldButtons[btn] = struct{}{}
 	w.mu.Unlock()
 
+	for _, modifier := range modifiers {
+		w.emit(modifier)
+	}
 	w.emit(protocol.RemoteInputEvent{
 		Kind:   protocol.InputKindMouseButton,
 		Action: protocol.InputActionPress,
@@ -348,6 +356,12 @@ func (w *RemoteVideoWidget) Scrolled(ev *fyne.ScrollEvent) {
 	if nx, ny, ok := w.mapToNormalized(ev.Position); ok {
 		w.emitMoveIfNeeded(nx, ny)
 	}
+	w.mu.Lock()
+	modifiers := w.syncRemoteModifiersLocked(w.localModifiers)
+	w.mu.Unlock()
+	for _, modifier := range modifiers {
+		w.emit(modifier)
+	}
 	w.emit(protocol.RemoteInputEvent{
 		Kind:       protocol.InputKindMouseWheel,
 		WheelDelta: delta,
@@ -362,20 +376,27 @@ func (w *RemoteVideoWidget) KeyDown(ev *fyne.KeyEvent) {
 	if !w.controlActive.Load() || ev == nil {
 		return
 	}
-	usage, ok := LookupHIDUsage(ev.Name)
-	if !ok {
+	usage, _ := LookupHIDUsage(ev.Name)
+	w.mu.Lock()
+	if isModifierUsage(usage) {
+		w.localModifiers |= 1 << (usage - 0xE0)
+		w.mu.Unlock()
 		return
 	}
-	w.mu.Lock()
+	// Like Lazarus, leave printable keys and dead keys to the platform's
+	// text callback. Sending their HID usage would type a second character.
+	if usage == 0 || (canComposeText(usage) && w.allowsTextLocked()) {
+		w.mu.Unlock()
+		return
+	}
+	modifiers := w.syncRemoteModifiersLocked(w.localModifiers)
 	w.heldKeys[usage] = struct{}{}
 	w.mu.Unlock()
 
-	w.emit(protocol.RemoteInputEvent{
-		Kind:         protocol.InputKindKey,
-		Action:       protocol.InputActionPress,
-		HIDUsagePage: HIDUsagePageKeyboard,
-		HIDUsageID:   usage,
-	})
+	for _, modifier := range modifiers {
+		w.emit(modifier)
+	}
+	w.emit(keyInputEvent(usage, protocol.InputActionPress))
 }
 
 func (w *RemoteVideoWidget) KeyUp(ev *fyne.KeyEvent) {
@@ -390,15 +411,16 @@ func (w *RemoteVideoWidget) KeyUp(ev *fyne.KeyEvent) {
 		return
 	}
 	w.mu.Lock()
+	if isModifierUsage(usage) {
+		w.localModifiers &^= 1 << (usage - 0xE0)
+	}
+	_, forwarded := w.heldKeys[usage]
 	delete(w.heldKeys, usage)
 	w.mu.Unlock()
 
-	w.emit(protocol.RemoteInputEvent{
-		Kind:         protocol.InputKindKey,
-		Action:       protocol.InputActionRelease,
-		HIDUsagePage: HIDUsagePageKeyboard,
-		HIDUsageID:   usage,
-	})
+	if forwarded {
+		w.emit(keyInputEvent(usage, protocol.InputActionRelease))
+	}
 }
 
 func (w *RemoteVideoWidget) TypedKey(_ *fyne.KeyEvent) {
@@ -406,30 +428,74 @@ func (w *RemoteVideoWidget) TypedKey(_ *fyne.KeyEvent) {
 }
 
 func (w *RemoteVideoWidget) TypedRune(r rune) {
-	if !w.controlActive.Load() || r < 0x20 || r == 0x7F {
-		return
-	}
-	// Only use InputKindText for non-ASCII / dead-key / IME characters so standard ASCII keys
-	// already sent via KeyDown/KeyUp are never duplicated!
-	if r <= 0x7E {
+	if !w.controlActive.Load() || r < 0x20 || r == 0x7F || !utf8.ValidRune(r) {
 		return
 	}
 	w.mu.Lock()
-	hasNonShiftMod := false
-	for k := range w.heldKeys {
-		if k == 0xE0 || k == 0xE2 || k == 0xE3 || k == 0xE4 || k == 0xE6 || k == 0xE7 {
-			hasNonShiftMod = true
-			break
-		}
-	}
-	w.mu.Unlock()
-	if hasNonShiftMod {
+	if !w.allowsTextLocked() {
+		w.mu.Unlock()
 		return
+	}
+	// Any modifiers forwarded for a preceding shortcut or pointer action
+	// must be released before writing the already composed character.
+	modifiers := w.syncRemoteModifiersLocked(0)
+	w.mu.Unlock()
+	for _, modifier := range modifiers {
+		w.emit(modifier)
 	}
 	w.emit(protocol.RemoteInputEvent{
 		Kind:      protocol.InputKindText,
 		CodePoint: uint32(r),
 	})
+}
+
+func (w *RemoteVideoWidget) allowsTextLocked() bool {
+	altGr := false
+	if w.localModifiers&rightAlt != 0 && runtime.GOOS != "darwin" {
+		if app := fyne.CurrentApp(); app != nil {
+			if driver, ok := app.Driver().(desktop.Driver); ok {
+				mods := driver.CurrentKeyModifiers()
+				// GLFW drops the synthetic Left Control event on Windows, but
+				// keeps the Control flag. XKB's AltGr uses a level switch, so
+				// GLFW does not report its Alt flag on Linux.
+				switch runtime.GOOS {
+				case "windows":
+					altGr = mods&fyne.KeyModifierControl != 0
+				case "linux":
+					altGr = mods&fyne.KeyModifierAlt == 0
+				}
+			}
+		}
+	}
+	return w.localModifiers.allowsText(runtime.GOOS, altGr)
+}
+
+func keyInputEvent(usage uint16, action protocol.InputAction) protocol.RemoteInputEvent {
+	return protocol.RemoteInputEvent{
+		Kind:         protocol.InputKindKey,
+		Action:       action,
+		HIDUsagePage: HIDUsagePageKeyboard,
+		HIDUsageID:   usage,
+	}
+}
+
+func (w *RemoteVideoWidget) syncRemoteModifiersLocked(mods keyModifiers) []protocol.RemoteInputEvent {
+	var events []protocol.RemoteInputEvent
+	for usage := uint16(0xE0); isModifierUsage(usage); usage++ {
+		want := mods&(1<<(usage-0xE0)) != 0
+		_, held := w.heldKeys[usage]
+		if want == held {
+			continue
+		}
+		if want {
+			w.heldKeys[usage] = struct{}{}
+			events = append(events, keyInputEvent(usage, protocol.InputActionPress))
+		} else {
+			delete(w.heldKeys, usage)
+			events = append(events, keyInputEvent(usage, protocol.InputActionRelease))
+		}
+	}
+	return events
 }
 
 type remotePointerImage struct {
