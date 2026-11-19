@@ -97,7 +97,10 @@ LA_EXPORT int la_ffmpeg_decoder_open_codec(uint32_t codec,uint32_t w,uint32_t h,
         d->codec->width=w;d->codec->height=h;d->codec->pkt_timebase={1,1000};
         d->codec->flags|=AV_CODEC_FLAG_LOW_DELAY;
         d->codec->thread_count=1; // No frame-thread buffering.
-        d->codec->max_pixels=uint64_t((w+31)&~31u)*((h+31)&~31u);
+        // FFmpeg can validate the width rounded up to a 64-byte stride.
+        // Keep the allocation bound tight while accepting cropped frames from
+        // the adaptive encoder. Receive still checks the exact visible size.
+        d->codec->max_pixels=uint64_t((w+63)&~63u)*((h+63)&~63u);
         d->codec->err_recognition=AV_EF_CAREFUL|AV_EF_EXPLODE;
         if(gpu){
             bool available=false;

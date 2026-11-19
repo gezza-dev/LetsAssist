@@ -149,10 +149,11 @@ static VAStatus import_rgb(VADisplay display, const LADmaBuf *frame, uint32_t fo
     return vaCreateSurfaces(display,VA_RT_FORMAT_RGB32,frame->width,frame->height,surface,1,attributes,3);
 }
 
-static int convert_dma(LinuxEncoder *e, VASurfaceID source, VASurfaceID destination) {
-    VARectangle region={0,0,e->codec->width,e->codec->height};
+static int convert_dma(LinuxEncoder *e, VASurfaceID source, VASurfaceID destination,
+    uint32_t width,uint32_t height) {
+    VARectangle input={0,0,width,height},output={0,0,e->codec->width,e->codec->height};
     VAProcPipelineParameterBuffer params={
-        .surface=source,.surface_region=&region,.output_region=&region,
+        .surface=source,.surface_region=&input,.output_region=&output,
         .surface_color_standard=VAProcColorStandardSRGB,
         .output_color_standard=VAProcColorStandardBT601,
         .input_color_properties={.color_range=VA_SOURCE_RANGE_FULL},
@@ -177,24 +178,26 @@ static int convert_dma(LinuxEncoder *e, VASurfaceID source, VASurfaceID destinat
 static int submit_dmabuf(LinuxEncoder *e, const LADmaBuf *frame, int64_t pts, uint32_t key) {
     const uint32_t fourcc=frame?va_fourcc(frame->fourcc):0;
     if(e->software || !fourcc || frame->fd<0 || frame->modifier!=DRM_FORMAT_MOD_LINEAR ||
-       (frame->width&~1u)!=(uint32_t)e->codec->width || (frame->height&~1u)!=(uint32_t)e->codec->height ||
+       frame->width<2 || frame->height<2 || frame->width>UINT16_MAX || frame->height>UINT16_MAX ||
        !open_vpp(e))return LA_DMABUF_UNSUPPORTED;
     int64_t started=av_gettime_relative();
     VASurfaceID source;
     if(import_rgb(e->display,frame,fourcc,&source)!=VA_STATUS_SUCCESS)return LA_DMABUF_UNSUPPORTED;
     av_frame_unref(e->surface);
     int status=av_hwframe_get_buffer(e->codec->hw_frames_ctx,e->surface,0);
-    int converted=status>=0 && convert_dma(e,source,(VASurfaceID)(uintptr_t)e->surface->data[3]);
+    int converted=status>=0 && convert_dma(e,source,(VASurfaceID)(uintptr_t)e->surface->data[3],
+        frame->width&~1u,frame->height&~1u);
     vaDestroySurfaces(e->display,&source,1);
     if(!converted)return LA_DMABUF_UNSUPPORTED;
     return send_picture(e,e->surface,started,pts,key);
 }
 
 static int submit(LinuxEncoder *e,const uint8_t *data,uint64_t bytes,uint32_t stride,
-    int64_t pts,uint32_t key,int nv12) {
+    uint32_t src_width,uint32_t src_height,int64_t pts,uint32_t key,int nv12) {
     int width=e->codec->width,height=e->codec->height;
-    if(!data || stride<(uint32_t)width*(nv12?1:4) || stride>INT_MAX ||
-       bytes<(uint64_t)stride*height*(nv12?3:4)/(nv12?2:4))
+    if(!data || !src_width || !src_height || src_width>8192 || src_height>8192 ||
+       stride<(nv12?((src_width+1)&~1u):src_width*4) || stride>INT_MAX ||
+       bytes<(uint64_t)stride*(src_height+(nv12?(src_height+1)/2:0)))
         return fail(e,AVERROR(EINVAL),"Invalid frame storage");
     int64_t started=av_gettime_relative();
     AVFrame *pixels=e->frame;
@@ -219,15 +222,15 @@ static int submit(LinuxEncoder *e,const uint8_t *data,uint64_t bytes,uint32_t st
         status=pixels->buf[0]?av_frame_make_writable(pixels):av_frame_get_buffer(pixels,32);
         if(status<0)return fail(e,status,"Prepare input");
     }
-    const uint8_t *source[4]={data,nv12?data+(uint64_t)stride*height:NULL,NULL,NULL};
+    const uint8_t *source[4]={data,nv12?data+(uint64_t)stride*src_height:NULL,NULL,NULL};
     int lines[4]={stride,nv12?(int)stride:0,0,0};
-    e->scale=sws_getCachedContext(e->scale,width,height,nv12?AV_PIX_FMT_NV12:AV_PIX_FMT_BGRA,
+    e->scale=sws_getCachedContext(e->scale,src_width,src_height,nv12?AV_PIX_FMT_NV12:AV_PIX_FMT_BGRA,
         width,height,pixels->format,SWS_BILINEAR,NULL,NULL,NULL);
     status=AVERROR(ENOMEM);
     if(e->scale) {
         const int *matrix=sws_getCoefficients(SWS_CS_ITU601);
         sws_setColorspaceDetails(e->scale,matrix,nv12?0:1,matrix,0,0,1<<16,1<<16);
-        status=sws_scale(e->scale,source,lines,0,height,pixels->data,pixels->linesize);
+        status=sws_scale(e->scale,source,lines,0,src_height,pixels->data,pixels->linesize);
     }
     // Unmap before handing the surface to the codec. A direct map writes the
     // converted pixels into the encoder's own surface, with no staging upload.
@@ -276,8 +279,16 @@ int la_ffmpeg_open_codec(uint32_t codec,void *device,uint32_t w,uint32_t h,uint3
     NATIVE_RETURN(open_encoder(0,codec,w,h,fn,fd,rate,out,error,capacity));
 }
 int la_ffmpeg_open(uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,void **out,char *error,uint32_t capacity){return la_ffmpeg_open_codec(0,NULL,w,h,fn,fd,rate,out,error,capacity);}
-int la_ffmpeg_send(void *p,const uint8_t *data,uint64_t bytes,uint32_t stride,int64_t pts,uint32_t key){NATIVE_RETURN(submit(p,data,bytes,stride,pts,key,0));}
-int la_ffmpeg_send_nv12(void *p,const uint8_t *data,uint64_t bytes,uint32_t stride,int64_t pts,uint32_t key){NATIVE_RETURN(submit(p,data,bytes,stride,pts,key,1));}
+int la_linux_encoder_send_resized(void *p,const uint8_t *data,uint64_t bytes,uint32_t stride,
+    uint32_t width,uint32_t height,int64_t pts,uint32_t key,int nv12) {
+    NATIVE_RETURN(submit(p,data,bytes,stride,width,height,pts,key,nv12));
+}
+int la_ffmpeg_send(void *p,const uint8_t *data,uint64_t bytes,uint32_t stride,int64_t pts,uint32_t key){
+    LinuxEncoder *e=p;NATIVE_RETURN(submit(e,data,bytes,stride,e->codec->width,e->codec->height,pts,key,0));
+}
+int la_ffmpeg_send_nv12(void *p,const uint8_t *data,uint64_t bytes,uint32_t stride,int64_t pts,uint32_t key){
+    LinuxEncoder *e=p;NATIVE_RETURN(submit(e,data,bytes,stride,e->codec->width,e->codec->height,pts,key,1));
+}
 int la_ffmpeg_receive(void *p,const uint8_t **data,uint32_t *bytes,int64_t *pts,uint32_t *key){NATIVE_RETURN(receive_packet(p,data,bytes,pts,key));}
 int la_ffmpeg_drain(void *p){NATIVE_RETURN(avcodec_send_frame(((LinuxEncoder *)p)->codec,NULL));}
 int la_ffmpeg_bitrate(void *p,uint32_t rate){

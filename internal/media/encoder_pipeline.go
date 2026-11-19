@@ -84,6 +84,11 @@ func (f *FallbackEncoder) switchLocked(cause error) error {
 func (f *FallbackEncoder) Configure(cfg EncoderConfig) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.fellBack {
+		// Resolution changes reopen the active backend. An explicit codec
+		// selection installs a new FallbackEncoder through SwitchEncoder.
+		cfg.Codec = f.lastCfg.Codec
+	}
 	f.lastCfg = cfg
 	f.hasConfigured = true
 	if f.current == nil {
@@ -328,6 +333,7 @@ func (l *LatestFrameEncoder) Reconfigure(cfg EncoderConfig) {
 	cp := cfg
 	l.mu.Lock()
 	l.pendingCfg = &cp
+	l.hasPendingBps = false
 	l.forceIDR = true
 	l.cond.Signal()
 	l.mu.Unlock()
@@ -710,16 +716,19 @@ type SenderPipelineHooks struct {
 	LiveEncoderOutput          bool
 	KeepEncoderOnBitrateChange bool
 	EmbeddedCursor             bool
+	ResizeInEncoder            bool // The encoder accepts full-size capture frames and scales its output.
+	UsePascalResolutionLimits  bool // Follow Windows Pascal's bitrate thresholds and aligned profile limits.
 }
 
 type SenderPipeline struct {
 	capturer         ScreenCapturer
 	output           OutputControlledCapture
+	captureEvents    <-chan struct{}
 	latest           *LatestFrameEncoder
 	writer           VideoStreamWriter
 	hooks            SenderPipelineHooks
 	awaitingKeyFrame bool             // owned by the encoder worker
-	admission        captureAdmission // owned by the capture worker
+	admission        captureAdmission // protected by mu, shared by capture and feedback
 
 	captureMu     sync.Mutex
 	captureClosed bool
@@ -769,7 +778,11 @@ func NewSenderPipeline(capturer ScreenCapturer, encoder VideoEncoder, codec prot
 		lastSampleAt: now,
 	}
 	p.output, _ = capturer.(OutputControlledCapture)
-	if p.output != nil {
+	if source, ok := capturer.(CaptureEventSource); ok {
+		p.captureEvents = source.CaptureEvents()
+	}
+	p.bc.usePascalResolutionLimits = hooks.UsePascalResolutionLimits
+	if p.output != nil || hooks.ResizeInEncoder {
 		p.bc.desktop, p.bc.constrained = true, hooks.ConstrainedRelay
 		p.bc.SetPreset(preset, initW, initH, now)
 	}
@@ -777,7 +790,7 @@ func NewSenderPipeline(capturer ScreenCapturer, encoder VideoEncoder, codec prot
 		p.lastSample = hooks.TransportSample()
 	}
 	p.latest = newLatestFrameEncoder(encoder, p.onEncodedPacket, hooks.LiveEncoderOutput)
-	if p.output == nil {
+	if p.output == nil && !hooks.ResizeInEncoder {
 		p.latest.Reconfigure(p.encoderConfigLocked())
 		p.configured = true
 	}
@@ -785,7 +798,23 @@ func NewSenderPipeline(capturer ScreenCapturer, encoder VideoEncoder, codec prot
 }
 
 func (p *SenderPipeline) encoderConfigLocked() EncoderConfig {
-	return EncoderConfig{Codec: p.codec, Width: int(evenDim(p.width)), Height: int(evenDim(p.height)),
+	w, h := p.width, p.height
+	if p.hooks.ResizeInEncoder && w > 0 && h > 0 {
+		scale := p.bc.ScalePercent()
+		maxW := p.bc.profile.MaxWidth * scale / 100
+		maxH := p.bc.profile.MaxHeight * scale / 100
+		if p.hooks.UsePascalResolutionLimits {
+			// Pascal aligns the caps to 16 pixels, and the fitted picture to 2.
+			maxW, maxH = maxW&^15, maxH&^15
+		}
+		if w > maxW {
+			w, h = maxW, h*maxW/w
+		}
+		if h > maxH {
+			w, h = w*maxH/h, maxH
+		}
+	}
+	return EncoderConfig{Codec: p.codec, Width: int(evenDim(w)), Height: int(evenDim(h)),
 		FPS: p.bc.TargetFPS(), BitrateBps: p.bc.BitrateBps(), KeepEncoderOnBitrateChange: p.hooks.KeepEncoderOnBitrateChange}
 }
 
@@ -815,7 +844,7 @@ func (p *SenderPipeline) SetQualityPreset(preset QualityPreset, width, height in
 	p.captureMu.Lock()
 	defer p.captureMu.Unlock()
 	p.mu.Lock()
-	if p.output == nil && width > 0 && height > 0 {
+	if p.output == nil && !p.hooks.ResizeInEncoder && width > 0 && height > 0 {
 		p.width, p.height = width, height
 	}
 	p.preset = preset
@@ -823,7 +852,7 @@ func (p *SenderPipeline) SetQualityPreset(preset QualityPreset, width, height in
 	cfg := p.encoderConfigLocked()
 	p.mu.Unlock()
 
-	if p.output == nil {
+	if p.output == nil && !p.hooks.ResizeInEncoder {
 		p.latest.Reconfigure(cfg)
 		p.RequestKeyFrame()
 	} else {
@@ -844,33 +873,40 @@ func (p *SenderPipeline) SwitchEncoder(enc VideoEncoder, codec protocol.VideoCod
 }
 
 func (p *SenderPipeline) OnReceiverFeedback(fb protocol.VideoReceiverFeedback) {
-	now := time.Now()
-	var stats SenderTransportSample
-	if p.hooks.TransportSample != nil {
-		stats = p.hooks.TransportSample()
-	} else if p.hooks.PendingVideoBytes != nil {
-		stats.PendingBytes = p.hooks.PendingVideoBytes()
-	}
 	var cpu uint16
 	if p.hooks.CPUPercentTenths != nil {
 		cpu = p.hooks.CPUPercentTenths()
 	}
 
 	p.mu.Lock()
+	var stats SenderTransportSample
+	if p.hooks.TransportSample != nil {
+		stats = p.hooks.TransportSample()
+	} else if p.hooks.PendingVideoBytes != nil {
+		stats.PendingBytes = p.hooks.PendingVideoBytes()
+	}
+	now := time.Now()
 	p.bc.Pressure().SetCPUPercentTenths(cpu)
 	initial := p.bc.BitrateBps()
+	before := p.encoderConfigLocked()
+	network := CongestionClear
 	if p.hooks.TransportSample != nil {
-		p.bc.ObserveStartup(StartupWindowSample{
-			Now: now, Window: now.Sub(p.lastSampleAt), MotionFrames: p.motionSinceSample,
-			SentBytes: stats.SubmittedBytes - p.lastSample.SubmittedBytes,
-			DoneBytes: stats.CompletedBytes - p.lastSample.CompletedBytes, PendingBytes: stats.PendingBytes,
-			Blocked: p.sendBlocked || stats.CanceledSends != p.lastSample.CanceledSends || receiverPressure(fb) != CongestionClear,
-		})
+		p.admission.observe(now, stats.PendingBytes, stats.CompletedBytes)
+		network = p.admission.congestion(stats.PendingBytes)
+		if stats.SubmittedBytes >= p.lastSample.SubmittedBytes && stats.CompletedBytes >= p.lastSample.CompletedBytes {
+			p.bc.ObserveStartup(StartupWindowSample{
+				Now: now, Window: now.Sub(p.lastSampleAt), MotionFrames: p.motionSinceSample,
+				SentBytes: stats.SubmittedBytes - p.lastSample.SubmittedBytes,
+				DoneBytes: stats.CompletedBytes - p.lastSample.CompletedBytes, PendingBytes: stats.PendingBytes,
+				Blocked: p.sendBlocked || stats.CanceledSends != p.lastSample.CanceledSends ||
+					receiverPressure(fb) != CongestionClear || network != CongestionClear,
+			})
+		}
 	}
 	p.lastSampleAt, p.lastSample = now, stats
 	p.motionSinceSample, p.sendBlocked = 0, false
 
-	_, resized := p.bc.ObserveFeedback(fb, stats.PendingBytes, p.latest.RunningEncodeDuration())
+	_, resized := p.bc.observeFeedback(fb, stats.PendingBytes, p.latest.RunningEncodeDuration(), network)
 	newBps := p.bc.BitrateBps()
 	healthy := receiverPressure(fb) == CongestionClear && stats.PendingBytes == 0 &&
 		p.bc.Pressure().Congestion(p.latest.RunningEncodeDuration()) == CongestionClear
@@ -878,7 +914,8 @@ func (p *SenderPipeline) OnReceiverFeedback(fb protocol.VideoReceiverFeedback) {
 	if refresh && p.refineRemaining == 0 {
 		p.refineRemaining, p.refineExpires = 3, now.Add(5*time.Second)
 	}
-	if newBps != initial && !resized {
+	after := p.encoderConfigLocked()
+	if newBps != initial && (!resized || (p.hooks.ResizeInEncoder && before.Width == after.Width && before.Height == after.Height)) {
 		p.latest.UpdateBitrate(newBps)
 	}
 	p.mu.Unlock()
@@ -925,6 +962,9 @@ func (p *SenderPipeline) resetCapturedFrames() {
 	p.latest.ResetCapture()
 	p.writer.invalidateConfiguration()
 	p.configured = false
+	if p.hooks.ResizeInEncoder {
+		p.applied = CaptureOutput{}
+	}
 }
 
 func (p *SenderPipeline) Close() error {
@@ -980,7 +1020,10 @@ func (p *SenderPipeline) onEncodedPacket(pkt *EncodedPacket, err error) {
 	if !p.liveEncoding {
 		p.bc.Pressure().RecordEncodeDuration(pkt.EncodeDuration)
 	}
-	fps := p.bc.TargetFPS()
+	fps := pkt.FPS
+	if fps == 0 {
+		fps = p.bc.TargetFPS()
+	}
 	bps := p.bc.BitrateBps()
 	if p.hooks.KeepEncoderOnBitrateChange {
 		p.encoderBitrateBps = pkt.BitrateBps
@@ -1025,6 +1068,13 @@ func (p *SenderPipeline) captureLoop(ctx context.Context) {
 	if p.output != nil {
 		ready = p.output.FrameReady()
 	}
+	events := p.captureEvents
+	if events != nil {
+		ready = events
+	}
+	timer := time.NewTimer(0)
+	timer.Stop()
+	defer timer.Stop()
 
 	for ctx.Err() == nil {
 		started := time.Now()
@@ -1041,7 +1091,8 @@ func (p *SenderPipeline) captureLoop(ctx context.Context) {
 		}
 		submitted, pacing, err := p.capture(ctx, &lastCursor, &haveCursor)
 		var progress <-chan struct{}
-		if p.pendingFrame != nil {
+		buffered := p.pendingFrame != nil
+		if buffered {
 			progress = p.hooks.VideoQueueProgress
 		}
 		p.captureMu.Unlock()
@@ -1056,11 +1107,25 @@ func (p *SenderPipeline) captureLoop(ctx context.Context) {
 			pacing = 25 * time.Millisecond
 		}
 		wait := max(0, pacing-time.Since(started))
-		timer := time.NewTimer(wait)
 		idleReady := ready
-		if submitted {
+		if events != nil && err == nil {
+			if submitted || buffered {
+				// Keep notifications and queue progress pending until the active
+				// frame interval has elapsed. Neither can bypass the FPS cap.
+				timer.Reset(wait)
+				select {
+				case <-ctx.Done():
+					return
+				case <-timer.C:
+				}
+			}
+			// Periodic maintenance also services retained-frame refreshes and
+			// catches a stalled native stream even if no events arrive.
+			wait = 250 * time.Millisecond
+		} else if submitted {
 			idleReady = nil // Native callbacks cannot exceed the active pacing limit.
 		}
+		timer.Reset(wait)
 		select {
 		case <-ctx.Done():
 		case <-p.wake:
@@ -1077,7 +1142,7 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 	profile := p.bc.profile
 	scale := p.bc.ScalePercent()
 	fps := profile.TargetFPS
-	if p.wasIdle && profile.IdleFPS != 0 {
+	if p.captureEvents == nil && p.wasIdle && profile.IdleFPS != 0 {
 		fps = profile.IdleFPS
 	}
 	pacing := p.bc.Pressure().pacingInterval(time.Second/time.Duration(max(1, fps)), !p.liveEncoding)
@@ -1126,14 +1191,15 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 	} else {
 		frame.Release()
 	}
-	var pending, completed uint64
+	p.mu.Lock()
+	var pending uint64
+	var sample SenderTransportSample
 	if p.hooks.TransportSample != nil {
-		sample := p.hooks.TransportSample()
-		pending, completed = sample.PendingBytes, sample.CompletedBytes
+		sample = p.hooks.TransportSample()
+		pending = sample.PendingBytes
 	} else if p.hooks.PendingVideoBytes != nil {
 		pending = p.hooks.PendingVideoBytes()
 	}
-	p.mu.Lock()
 	wasIdle := p.wasIdle
 	queueBitrate := p.bc.BitrateBps()
 	if p.encoderBitrateBps != 0 {
@@ -1141,7 +1207,7 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 	}
 	budget := videoQueueBudget(queueBitrate, p.hooks.ConstrainedRelay)
 	if p.hooks.TransportSample != nil {
-		budget = p.admission.budget(now, pending, completed, budget)
+		budget = p.admission.budget(time.Now(), pending, sample.CompletedBytes, budget)
 	}
 	admit := pending <= budget
 	var cfg *EncoderConfig
@@ -1150,12 +1216,23 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 		submit, p.pendingFrame = p.pendingFrame, nil
 		if submit != nil && (!p.configured || submit.Width != p.width || submit.Height != p.height) {
 			p.width, p.height = submit.Width, submit.Height
-			if p.output == nil {
+			if p.output == nil && !p.hooks.ResizeInEncoder {
 				p.bc.SetPreset(p.preset, p.width, p.height, now)
 			}
-			next := p.encoderConfigLocked()
-			cfg = &next
+			if !p.hooks.ResizeInEncoder {
+				next := p.encoderConfigLocked()
+				cfg = &next
+			}
 			p.configured = true
+		}
+		if p.hooks.ResizeInEncoder && p.configured {
+			next := p.encoderConfigLocked()
+			output := CaptureOutput{Width: next.Width, Height: next.Height, FPS: next.FPS}
+			if output != p.applied {
+				p.applied = output
+				p.needKeyFrame = true
+				cfg = &next
+			}
 		}
 	}
 	if changed {
@@ -1178,10 +1255,11 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 		}
 	}
 	activity := protocol.VideoSenderActivity{Idle: p.wasIdle, LastFrameTimestampMs: p.lastFrameMs}
-	p.mu.Unlock()
 	if cfg != nil {
+		// Keep the configuration ordered with bitrate updates from receiver feedback.
 		p.latest.Reconfigure(*cfg)
 	}
+	p.mu.Unlock()
 	if wasIdle != activity.Idle && p.hooks.SendActivity != nil {
 		_ = p.hooks.SendActivity(activity)
 	}

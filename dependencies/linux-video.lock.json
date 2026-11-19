@@ -16,6 +16,16 @@
     "git": "https://github.com/intel/libvpl.git",
     "commit": "674d015bcb294bc39fa276e99a652ea045423e82"
   },
+  "amf": {
+    "git": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git",
+    "tag": "v1.5.2",
+    "commit": "eadd00804d5f7e5cd8c85d540073198312870776"
+  },
+  "nvCodecHeaders": {
+    "git": "https://github.com/FFmpeg/nv-codec-headers.git",
+    "tag": "n12.0.16.1",
+    "commit": "451da99614412a7f9526ef301a5ee0c7a6f9ad76"
+  },
   "libyuv": {
     "git": "https://chromium.googlesource.com/libyuv/libyuv",
     "commit": "0faf8dd0e004520a61a603a4d2996d5ecc80dc3f"

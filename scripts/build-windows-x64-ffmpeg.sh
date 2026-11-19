@@ -49,6 +49,30 @@ cp "$vpl_prefix/bin/libvpl.dll" "$out/ffmpeg/"
 cp "$vpl/LICENSE" "$out/ffmpeg/Intel-oneVPL-LICENSE.txt"
 cp "$vpl/LICENSE" "$out/sources/Intel-oneVPL-LICENSE.txt"
 
+vendor_prefix="$out/work/vendor-headers"
+mkdir -p "$vendor_prefix/include/AMF" "$vendor_prefix/lib/pkgconfig"
+for dep in amf nvCodecHeaders; do
+    repo="$out/work/$dep"
+    revision="$(jq -er --arg dep "$dep" '.[$dep].commit' "$lock")"
+    tag="$(jq -er --arg dep "$dep" '.[$dep].tag' "$lock")"
+    git clone --depth 1 --filter=blob:none --sparse --branch "$tag" \
+        "$(jq -er --arg dep "$dep" '.[$dep].git' "$lock")" "$repo"
+    if [[ "$(git -C "$repo" rev-parse HEAD)" != "$revision" ]]; then
+        echo "Unexpected $dep revision" >&2
+        exit 1
+    fi
+done
+amf="$out/work/amf"
+nvcodec="$out/work/nvCodecHeaders"
+git -C "$amf" sparse-checkout set amf/public/include
+git -C "$nvcodec" sparse-checkout set include
+cp -R "$amf/amf/public/include/." "$vendor_prefix/include/AMF/"
+make -C "$nvcodec" install PREFIX="$vendor_prefix" LIBDIR=lib
+git -C "$amf" archive --format=tar.gz --prefix=amf/ HEAD amf/public/include LICENSE.txt > "$out/sources/amf-$(
+    git -C "$amf" rev-parse HEAD).tar.gz"
+git -C "$nvcodec" archive --format=tar.gz --prefix=nv-codec-headers/ HEAD > "$out/sources/nv-codec-headers-$(
+    git -C "$nvcodec" rev-parse HEAD).tar.gz"
+
 version="$(jq -er .ffmpeg.version "$lock")"
 archive="$out/sources/ffmpeg-$version.tar.xz"
 curl -fsSL --retry 3 "$(jq -er .ffmpeg.archive "$lock")" -o "$archive"
@@ -56,15 +80,18 @@ echo "$(jq -er .ffmpeg.archiveSha256 "$lock")  $archive" | sha256sum -c -
 tar -xf "$archive" -C "$out/work"
 ffmpeg="$out/work/ffmpeg-$version"
 patch="$root/tools/hevc/patches/bitrate-limit-v6.patch"
+vendor_patch="$root/tools/hevc/patches/windows-multivendor-rate.patch"
 (
     cd "$ffmpeg"
     patch -p1 < "$patch"
-    if ! PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig:$vpl_prefix/lib/pkgconfig" ./configure \
+    patch -p1 < "$vendor_patch"
+    if ! PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig:$vpl_prefix/lib/pkgconfig:$vendor_prefix/lib/pkgconfig" ./configure \
         --target-os=mingw32 --arch=x86_64 --enable-cross-compile \
         --cross-prefix="$target-" --cc="$target-clang" --cxx="$target-clang++" \
         --disable-autodetect --disable-everything --enable-gpl --enable-libx264 --enable-libvpl \
-        --pkg-config=pkg-config --pkg-config-flags=--static --enable-encoder=libx264,h264_qsv,hevc_qsv,h264_mf,hevc_mf \
-        --enable-mediafoundation \
+        --pkg-config=pkg-config --pkg-config-flags=--static --extra-cflags="-I$vendor_prefix/include" \
+        --enable-amf --enable-nvenc --enable-ffnvcodec --enable-mediafoundation \
+        --enable-encoder=libx264,h264_qsv,hevc_qsv,h264_mf,hevc_mf,h264_amf,hevc_amf,h264_nvenc,hevc_nvenc \
         --enable-decoder=h264,hevc --enable-parser=h264,hevc \
         --enable-d3d11va --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2 \
         --enable-shared --disable-static --disable-programs --disable-doc \
@@ -76,7 +103,7 @@ patch="$root/tools/hevc/patches/bitrate-limit-v6.patch"
     for accelerator in H264_D3D11VA H264_D3D11VA2 HEVC_D3D11VA HEVC_D3D11VA2; do
         grep -Fx "#define CONFIG_${accelerator}_HWACCEL 1" config_components.h
     done
-    for encoder in H264_QSV HEVC_QSV H264_MF HEVC_MF; do
+    for encoder in LIBX264 H264_QSV HEVC_QSV H264_MF HEVC_MF H264_AMF HEVC_AMF H264_NVENC HEVC_NVENC; do
         grep -Fx "#define CONFIG_${encoder}_ENCODER 1" config_components.h
     done
     make -j"$jobs"
@@ -98,4 +125,4 @@ cp "$ffmpeg/libavcodec/avcodec-$codec.dll" "$ffmpeg/libavutil/avutil-$util.dll" 
     "$root/native/windows/letsassist_win_mf.cpp" \
     -lmfplat -lmfuuid -lole32 -lwmcodecdspuuid -lstrmiids \
     -o "$out/ffmpeg/letsassist_mf.dll"
-cp "$patch" "$lock" "$0" "$out/sources/"
+cp "$patch" "$vendor_patch" "$lock" "$0" "$out/sources/"

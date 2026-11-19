@@ -9,7 +9,7 @@ source /etc/os-release
 packages=(git ca-certificates curl tar xz-utils unzip zip python3 python3-venv dbus-daemon
   build-essential dpkg-dev clang cmake ninja-build pkg-config autoconf automake libtool perl nasm
   gdb binutils patchelf desktop-file-utils cargo rustc golang-go libssl-dev
-  libgl1-mesa-dev libegl-dev libgles-dev libwayland-dev libxkbcommon-dev
+  libgl1-mesa-dev libegl-dev libgles-dev libwayland-dev wayland-protocols libxkbcommon-dev
   libx11-dev libxext-dev libxfixes-dev libxtst-dev libxrandr-dev libxcursor-dev libxinerama-dev libxi-dev libxxf86vm-dev
   libglib2.0-dev libpango1.0-dev libpipewire-0.3-dev libei-dev libsecret-1-dev libdrm-dev libva-dev
   python3-gi libduktape207 gsettings-desktop-schemas qdbus-qt6 libkf6config-bin)

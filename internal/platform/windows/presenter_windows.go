@@ -2,6 +2,7 @@ package windows
 
 import (
 	"math"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,8 +17,9 @@ import (
 )
 
 type d3dPresentAPI struct {
-	open, close, layout, present *windows.LazyProc
-	picture, colors              *windows.LazyProc
+	open, close, layout, window          *windows.LazyProc
+	rendererOpen, rendererClose, present *windows.LazyProc
+	picture, colors                      *windows.LazyProc
 }
 
 func loadD3DPresenter(capture *winCaptureDLL, ffmpeg *winFFmpegDLL) *d3dPresentAPI {
@@ -25,13 +27,16 @@ func loadD3DPresenter(capture *winCaptureDLL, ffmpeg *winFFmpegDLL) *d3dPresentA
 		return nil
 	}
 	a := &d3dPresentAPI{
-		open:    capture.dll.NewProc("la_win_video_open"),
-		close:   capture.dll.NewProc("la_win_video_close"),
-		layout:  capture.dll.NewProc("la_win_video_layout"),
-		present: capture.dll.NewProc("la_win_video_present"),
-		picture: ffmpeg.dll.NewProc("la_ffmpeg_picture_gpu"),
+		open:          capture.dll.NewProc("la_win_video_open"),
+		close:         capture.dll.NewProc("la_win_video_close"),
+		layout:        capture.dll.NewProc("la_win_video_layout"),
+		window:        capture.dll.NewProc("la_win_video_window"),
+		rendererOpen:  capture.dll.NewProc("la_win_video_renderer_open"),
+		rendererClose: capture.dll.NewProc("la_win_video_renderer_close"),
+		present:       capture.dll.NewProc("la_win_video_renderer_present"),
+		picture:       ffmpeg.dll.NewProc("la_ffmpeg_picture_gpu"),
 	}
-	for _, proc := range []*windows.LazyProc{a.open, a.close, a.layout, a.present, a.picture} {
+	for _, proc := range []*windows.LazyProc{a.open, a.close, a.layout, a.window, a.rendererOpen, a.rendererClose, a.present, a.picture} {
 		if proc.Find() != nil {
 			return nil
 		}
@@ -48,6 +53,7 @@ type presentPicture struct {
 	frame  *media.DecodedFrame
 	refs   atomic.Int32
 	queued time.Time
+	serial uint64
 }
 
 func (p *presentPicture) release() {
@@ -66,23 +72,46 @@ func (p *presentPicture) borrow() *media.DecodedFrame {
 	}
 }
 
+// The HWND and its layout belong to Fyne's message thread. The worker only
+// receives the child HWND and owns all the DXGI and D3D11 resources.
+type winVideoView struct {
+	hwnd          uintptr
+	width, height int
+	viewportSize  [2]int32
+	gpu           bool
+	native        bool
+}
+
 type winVideoPresenter struct {
 	api      *d3dPresentAPI
 	fallback media.VideoPresenter
 	target   viewer.NativeVideoTarget
 	done     chan struct{}
+	wake     chan struct{}
 	uiQueued atomic.Bool
 
-	mu                           sync.Mutex
-	hwndPresenter                uintptr
-	latest                       *presentPicture
-	displayed, sentFallback      *presentPicture
-	closed, unavailable, visible bool
-	numPresented, replaced       uint64
-	queueMs                      uint16
-	width, height                int // Fyne thread only.
-	owner                        uintptr
-	toolbar                      toolbarOverlayWindow
+	mu                            sync.Mutex
+	view                          winVideoView
+	retired                       []uintptr
+	latest                        *presentPicture
+	serial, inFlight              uint64
+	presented, sentFallback       uint64
+	failedWindow, displayedWindow uintptr
+	numPresented, replaced        uint64
+	queueMs                       uint16
+	closed                        bool
+
+	// Owned by the Fyne thread.
+	window, hwnd, owner   uintptr
+	width, height         int
+	windowFailed, visible bool
+	toolbar               toolbarOverlayWindow
+}
+
+func newWinVideoPresenter(api *d3dPresentAPI, fallback media.VideoPresenter) *winVideoPresenter {
+	p := &winVideoPresenter{api: api, fallback: fallback, done: make(chan struct{}), wake: make(chan struct{}, 1)}
+	go p.run()
+	return p
 }
 
 func (p *winVideoPresenter) BindVideoTarget(target viewer.NativeVideoTarget) {
@@ -95,18 +124,25 @@ func (p *winVideoPresenter) BindVideoTarget(target viewer.NativeVideoTarget) {
 			case <-p.done:
 				return
 			case <-ticker.C:
-				p.schedule()
+				p.scheduleLayout()
 			}
 		}
 	}()
 }
 
-func (p *winVideoPresenter) schedule() {
+func (p *winVideoPresenter) scheduleLayout() {
 	if p.uiQueued.CompareAndSwap(false, true) {
 		fyne.Do(func() {
 			p.uiQueued.Store(false)
-			p.render()
+			p.layout()
 		})
+	}
+}
+
+func (p *winVideoPresenter) wakeRenderer() {
+	select {
+	case p.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -120,114 +156,290 @@ func (p *winVideoPresenter) Present(frame *media.DecodedFrame) {
 		frame.Release()
 		return
 	}
-	if p.latest != nil {
-		if p.latest != p.displayed && p.latest != p.sentFallback {
-			p.replaced++
-		}
-		p.latest.release()
+	previous := p.latest
+	layoutChanged := previous == nil || frame.Width != previous.frame.Width ||
+		frame.Height != previous.frame.Height || nativePicture(frame) != nativePicture(previous.frame)
+	if previous != nil && previous.serial != p.inFlight && previous.serial != p.presented &&
+		previous.serial != p.sentFallback {
+		p.replaced++
 	}
-	p.latest = &presentPicture{frame: frame, queued: time.Now()}
+	p.serial++
+	p.latest = &presentPicture{frame: frame, serial: p.serial, queued: time.Now()}
 	p.latest.refs.Store(1)
 	p.mu.Unlock()
-	p.schedule()
+
+	if previous != nil {
+		previous.release()
+	}
+	if layoutChanged {
+		p.scheduleLayout()
+	}
+	p.wakeRenderer()
 }
 
-func (p *winVideoPresenter) render() {
+func nativePicture(frame *media.DecodedFrame) bool {
+	return frame.Hardware && frame.GPUHandle != 0
+}
+
+func (p *winVideoPresenter) layout() {
 	p.mu.Lock()
 	if p.closed || p.latest == nil {
 		p.mu.Unlock()
 		return
 	}
-	width, height := p.latest.frame.Width, p.latest.frame.Height
+	frame := p.latest.frame
+	width, height, gpu := frame.Width, frame.Height, nativePicture(frame)
+	failed, displayed := p.failedWindow, p.displayedWindow
 	p.mu.Unlock()
+
 	if width != p.width || height != p.height {
 		p.width, p.height = width, height
 		p.target.FrameReady(width, height)
 	}
 	window, area := p.target.Area()
-	if window == nil {
-		return
+	var retired []uintptr
+	var owner uintptr
+	if native, ok := window.(driver.NativeWindow); ok {
+		native.RunNative(func(ctx any) {
+			if wc, ok := ctx.(driver.WindowsWindowContext); ok {
+				owner = wc.HWND
+			}
+		})
+	}
+	if owner != p.owner {
+		if handle := p.detachWindow(); handle != 0 {
+			retired = append(retired, handle)
+		}
+		p.owner, p.windowFailed = owner, false
 	}
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || p.latest == nil || width != p.latest.frame.Width || height != p.latest.frame.Height {
-		return
-	}
-	softwareRequired := area.UseSoftware
-	if p.hwndPresenter == 0 && !p.unavailable && !softwareRequired && p.latest.frame.Hardware {
-		if native, ok := window.(driver.NativeWindow); ok {
-			native.RunNative(func(ctx any) {
-				if wc, ok := ctx.(driver.WindowsWindowContext); ok && wc.HWND != 0 {
-					p.owner = wc.HWND
-					p.hwndPresenter, _, _ = p.api.open.Call(wc.HWND)
-				}
-			})
+	viewport := nativeVideoRect(area.Viewport)
+	native := owner != 0 && gpu && !area.UseSoftware && viewport[2] > 0 && viewport[3] > 0 &&
+		!p.windowFailed && (p.hwnd == 0 || p.hwnd != failed)
+	if native && p.window == 0 {
+		p.window, _, _ = p.api.open.Call(owner)
+		if p.window != 0 {
+			p.hwnd, _, _ = p.api.window.Call(p.window)
 		}
-		p.unavailable = p.hwndPresenter == 0
+		p.windowFailed = p.hwnd == 0
+		native = !p.windowFailed
 	}
-	software := p.hwndPresenter == 0 || p.unavailable || softwareRequired || !p.latest.frame.Hardware
-	if !software && p.target.Toolbar != nil && !p.toolbar.show(p.owner, p.target.Toolbar()) {
-		software = true
+	if native && p.target.Toolbar != nil {
+		native = p.toolbar.show(owner, p.target.Toolbar())
 	}
-	if p.hwndPresenter != 0 {
-		show := uintptr(1)
-		if software {
-			show = 0
+	if p.window != 0 {
+		var show uintptr
+		if native {
+			show = 2 // Show the child before its first DXGI Present.
 		}
-		viewport := nativeVideoRect(area.Viewport)
-		rc := p.layout(area, &viewport, show)
+		var cutouts [3][4]int32
+		for i, cutout := range area.Cutouts {
+			cutouts[i] = nativeVideoRect(cutout)
+		}
+		rc, _, _ := p.api.layout.Call(p.window, uintptr(unsafe.Pointer(&viewport)), uintptr(unsafe.Pointer(&cutouts[0][0])), show)
 		if int32(rc) < 0 {
-			p.api.close.Call(p.hwndPresenter)
-			p.hwndPresenter, p.unavailable, software = 0, true, true
-		} else if !software && p.latest != p.displayed {
-			var device, context, texture uintptr
-			var slice uint32
-			rc, _, _ = p.api.picture.Call(p.latest.frame.GPUHandle, uintptr(unsafe.Pointer(&device)), uintptr(unsafe.Pointer(&context)), uintptr(unsafe.Pointer(&texture)), uintptr(unsafe.Pointer(&slice)))
-			if int32(rc) == 0 {
-				var colors uintptr
-				if p.api.colors != nil {
-					colors, _, _ = p.api.colors.Call(p.latest.frame.GPUHandle)
-				}
-				if int32(colors) >= 0 {
-					rc, _, _ = p.api.present.Call(p.hwndPresenter, device, texture, uintptr(slice), uintptr(width), uintptr(height), colors)
-				} else {
-					rc = ^uintptr(0)
-				}
-			}
-			switch int32(rc) {
-			case 1:
-				p.displayed = p.latest
-				p.numPresented++
-				p.queueMs = uint16(min(65535, time.Since(p.latest.queued).Milliseconds()))
-			case 0: // Busy swap chain. Retain the latest frame for the next layout tick.
-			default:
-				p.api.close.Call(p.hwndPresenter)
-				p.hwndPresenter, p.unavailable, software = 0, true, true
-			}
+			retired = append(retired, p.detachWindow())
+			p.windowFailed, native = true, false
 		}
 	}
-	if software {
-		p.toolbar.show(p.owner, nil)
+	if !native {
+		p.toolbar.show(owner, nil)
 	}
-	visible := !software && p.displayed != nil
+	visible := native && displayed == p.hwnd
 	if visible != p.visible {
 		p.visible = visible
 		p.target.UseNative(visible)
 	}
-	if software && p.sentFallback != p.latest {
-		p.sentFallback = p.latest
-		p.fallback.Present(p.latest.borrow())
+
+	view := winVideoView{hwnd: p.hwnd, width: width, height: height, gpu: gpu, native: native}
+	if native {
+		view.viewportSize = [2]int32{viewport[2], viewport[3]}
+	}
+	p.mu.Lock()
+	changed := p.view != view
+	p.view = view
+	p.retired = append(p.retired, retired...)
+	p.mu.Unlock()
+	if changed || len(retired) != 0 {
+		p.wakeRenderer()
 	}
 }
 
-func (p *winVideoPresenter) layout(area viewer.NativeVideoArea, viewport *[4]int32, show uintptr) uintptr {
-	var cutouts [3][4]int32
-	for i, cutout := range area.Cutouts {
-		cutouts[i] = nativeVideoRect(cutout)
+// Hide the old child immediately. Destroy it on the UI thread once the worker
+// has unbound its swap chain, without making the UI wait for DXGI.
+func (p *winVideoPresenter) detachWindow() uintptr {
+	p.toolbar.close()
+	if p.hwnd != 0 {
+		toolbarShowWindow.Call(p.hwnd, 0) // SW_HIDE
 	}
-	rc, _, _ := p.api.layout.Call(p.hwndPresenter, uintptr(unsafe.Pointer(viewport)), uintptr(unsafe.Pointer(&cutouts[0][0])), show)
-	return rc
+	window := p.window
+	p.window, p.hwnd = 0, 0
+	return window
+}
+
+func (p *winVideoPresenter) closeWindows() {
+	p.mu.Lock()
+	retired := p.retired
+	p.retired = nil
+	p.mu.Unlock()
+	for _, window := range retired {
+		p.api.close.Call(window)
+	}
+	if window := p.detachWindow(); window != 0 {
+		p.api.close.Call(window)
+	}
+}
+
+func (p *winVideoPresenter) run() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer p.fallback.Close()
+	// DXGI can wait on the message thread, so even Close never waits here from Fyne.
+	defer func() { fyne.Do(p.closeWindows) }()
+
+	var renderer, rendererWindow uintptr
+	var lastView winVideoView
+	var lastSerial uint64
+	defer func() {
+		if renderer != 0 {
+			p.api.rendererClose.Call(renderer)
+		}
+	}()
+
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
+	var retry <-chan time.Time
+	for {
+		select {
+		case <-p.done:
+			return
+		case <-p.wake:
+		case <-retry:
+		}
+		timer.Stop()
+		retry = nil
+
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return
+		}
+		view := p.view
+		retired := p.retired
+		p.retired = nil
+		if view.hwnd == p.failedWindow {
+			view.native = false
+		}
+		picture := p.latest
+		if picture == nil || picture.frame.Width != view.width || picture.frame.Height != view.height ||
+			nativePicture(picture.frame) != view.gpu ||
+			(view == lastView && picture.serial == lastSerial) {
+			picture = nil
+		} else {
+			picture.refs.Add(1)
+			p.inFlight = picture.serial
+		}
+		p.mu.Unlock()
+
+		if renderer != 0 && view.hwnd != rendererWindow {
+			p.api.rendererClose.Call(renderer)
+			renderer = 0
+		}
+		if len(retired) != 0 {
+			fyne.Do(func() {
+				for _, window := range retired {
+					p.api.close.Call(window)
+				}
+			})
+		}
+		if picture == nil {
+			continue
+		}
+		if view.native && renderer == 0 {
+			renderer, _, _ = p.api.rendererOpen.Call(view.hwnd)
+			rendererWindow = view.hwnd
+		}
+		status := p.render(renderer, view.native, picture)
+		lastView = view
+		if status > 0 || !view.native {
+			lastSerial = picture.serial
+		} else {
+			lastSerial = 0
+		}
+		firstOrFailed := p.recordPresentation(picture, view, status)
+		picture.release()
+
+		if firstOrFailed {
+			p.scheduleLayout()
+		}
+		if view.native && status < 0 {
+			if renderer != 0 {
+				p.api.rendererClose.Call(renderer)
+				renderer = 0
+			}
+			p.wakeRenderer() // Retry this picture through the pixel fallback.
+		} else if view.native && status == 0 {
+			timer.Reset(8 * time.Millisecond)
+			retry = timer.C
+		}
+	}
+}
+
+func (p *winVideoPresenter) render(renderer uintptr, native bool, picture *presentPicture) int32 {
+	if !native {
+		p.fallback.Present(picture.borrow())
+		return 0
+	}
+	if renderer == 0 || !nativePicture(picture.frame) {
+		return -1
+	}
+	f := picture.frame
+	var device, context, texture uintptr
+	var slice uint32
+	rc, _, _ := p.api.picture.Call(f.GPUHandle, uintptr(unsafe.Pointer(&device)), uintptr(unsafe.Pointer(&context)),
+		uintptr(unsafe.Pointer(&texture)), uintptr(unsafe.Pointer(&slice)))
+	if int32(rc) != 0 {
+		return -1
+	}
+	var colors uintptr
+	if p.api.colors != nil {
+		colors, _, _ = p.api.colors.Call(f.GPUHandle)
+		if int32(colors) < 0 {
+			return -1
+		}
+	}
+	rc, _, _ = p.api.present.Call(renderer, device, texture, uintptr(slice), uintptr(f.Width), uintptr(f.Height), colors,
+		uintptr(picture.serial))
+	return int32(rc)
+}
+
+func (p *winVideoPresenter) recordPresentation(picture *presentPicture, view winVideoView, status int32) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.inFlight = 0
+	if !view.native {
+		p.sentFallback = picture.serial
+		return false
+	}
+	if status > 0 {
+		if p.presented != picture.serial {
+			p.presented = picture.serial
+			p.numPresented++
+			p.queueMs = uint16(min(65535, time.Since(picture.queued).Milliseconds()))
+		}
+		if view.hwnd == p.view.hwnd && p.displayedWindow != view.hwnd {
+			p.displayedWindow = view.hwnd
+			return true
+		}
+	} else if p.latest != picture && picture.serial != p.presented && picture.serial != p.sentFallback {
+		p.replaced++
+	}
+	if status < 0 && view == p.view {
+		p.failedWindow = view.hwnd
+		return true
+	}
+	return false
 }
 
 func nativeVideoRect(box viewer.NativeVideoRect) [4]int32 {
@@ -237,12 +449,12 @@ func nativeVideoRect(box viewer.NativeVideoRect) [4]int32 {
 }
 
 func (p *winVideoPresenter) Stats() media.PresenterStats {
+	stats := p.fallback.Stats()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	stats := p.fallback.Stats()
 	stats.PresentedFrames += p.numPresented
 	stats.StaleFramesReplaced += p.replaced
-	if p.visible {
+	if p.view.native && p.view.hwnd == p.displayedWindow && p.view.hwnd != p.failedWindow {
 		stats.DisplayQueueMs = p.queueMs
 	}
 	return stats
@@ -256,18 +468,10 @@ func (p *winVideoPresenter) Close() {
 	}
 	p.closed = true
 	close(p.done)
-	if p.latest != nil {
-		p.latest.release()
-		p.latest = nil
-	}
-	handle := p.hwndPresenter
-	p.hwndPresenter = 0
+	latest := p.latest
+	p.latest = nil
 	p.mu.Unlock()
-	fyne.Do(func() {
-		p.toolbar.close()
-		if handle != 0 {
-			p.api.close.Call(handle)
-		}
-	})
-	p.fallback.Close()
+	if latest != nil {
+		latest.release()
+	}
 }

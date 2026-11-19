@@ -260,6 +260,53 @@ func TestSessionClipboardSecretLeaseAndNoEcho(t *testing.T) {
 	}
 }
 
+func TestSessionClipboardPortalGrantAndLocalPasswordLease(t *testing.T) {
+	local, portal := &mockClipboard{}, &mockClipboard{}
+	var sent []string
+	clip := NewSessionClipboard(local, func(text string) error {
+		sent = append(sent, text)
+		return nil
+	})
+	clip.SetSyncClipboard(portal)
+	now := time.Now()
+	clip.Poll(true, now) // The portal has not granted the clipboard yet.
+	portal.WriteText("private text from before the grant")
+	clip.Poll(true, now.Add(time.Second))
+	clip.CopyPassword("temporary-password", now)
+	portal.WriteText("temporary-password") // The OS has reflected the local clipboard into Wayland.
+	clip.Poll(true, now.Add(2*time.Second))
+	if len(sent) != 0 {
+		t.Fatalf("clipboard exported pre-grant text or a password: %v", sent)
+	}
+
+	portal.WriteText("nuovo testo è 😀")
+	clip.Poll(true, now.Add(3*time.Second))
+	if len(sent) != 1 || sent[0] != "nuovo testo è 😀" {
+		t.Fatalf("portal text was not sent: %v", sent)
+	}
+	if err := clip.ApplyRemote(true, "risposta à"); err != nil {
+		t.Fatal(err)
+	}
+	clip.Poll(true, now.Add(4*time.Second))
+	if text, _, _ := portal.ReadText(); text != "risposta à" || len(sent) != 1 {
+		t.Fatalf("remote paste or echo suppression failed: %q, %v", text, sent)
+	}
+	if text, _, _ := local.ReadText(); text != "temporary-password" {
+		t.Fatalf("remote paste overwrote the local lease: %q", text)
+	}
+	clip.Poll(true, now.Add(PasswordClipboardLifetime+time.Second))
+	if text, _, _ := local.ReadText(); text != "" {
+		t.Fatal("the local clipboard lease did not expire")
+	}
+	clip.SetSyncClipboard(nil)
+	clip.Poll(true, now.Add(PasswordClipboardLifetime+2*time.Second))
+	local.WriteText("local clipboard")
+	clip.Poll(true, now.Add(PasswordClipboardLifetime+3*time.Second))
+	if len(sent) != 2 || sent[1] != "local clipboard" {
+		t.Fatalf("local clipboard was not restored: %v", sent)
+	}
+}
+
 func TestSessionControllerOPAQUEControlCursorAndFileTransferE2E(t *testing.T) {
 	srvConn, cliConn := newMemPacketConnPair()
 	cert, expectedPin, err := crypto.EphemeralTLSCertificate()

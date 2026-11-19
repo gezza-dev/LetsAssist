@@ -2,10 +2,30 @@ package linux
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/LetsAssistProject/letsassist/internal/media"
 )
+
+func TestWaylandCaptureRequiresDesktopConsent(t *testing.T) {
+	t.Setenv("LETSASSIST_LINUX_BACKEND", "")
+	t.Setenv("XDG_SESSION_TYPE", "wayland")
+	provider := NewProvider()
+	defer provider.EndDesktopSession()
+	if !provider.RequiresDesktopConsent() {
+		t.Fatal("Wayland should defer startup capture until the desktop portal grants consent")
+	}
+	if capture, err := provider.NewCapturer(); capture != nil || err == nil {
+		t.Fatal("capture should fail before Wayland desktop consent, even with an XWayland display")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := provider.PrepareDesktopSession(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("preparing with a closed transport: %v", err)
+	}
+}
 
 func TestReadWaylandFramesWithSameDimensions(t *testing.T) {
 	const width, height = 4, 2

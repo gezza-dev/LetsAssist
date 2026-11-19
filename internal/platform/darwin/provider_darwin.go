@@ -96,7 +96,7 @@ func (p *Provider) NewEncoder(profile protocol.VideoCodecProfile) (media.VideoEn
 }
 
 func (p *Provider) NewDecoder(profile protocol.VideoCodecProfile) (media.VideoDecoder, error) {
-	return &darwinDecoder{profile: profile}, nil
+	return media.NewFallbackDecoder(&darwinDecoder{profile: profile}, &darwinFFmpegDecoder{}), nil
 }
 
 func (p *Provider) NewInputInjector() session.InputInjector {

@@ -166,7 +166,12 @@ func (p *Provider) NewEncoder(profile protocol.VideoCodecProfile) (media.VideoEn
 func (p *Provider) NewDecoder(profile protocol.VideoCodecProfile) (media.VideoDecoder, error) {
 	var primary media.VideoDecoder
 	if p.ffDLL != nil && p.ffDLL.err == nil {
-		primary = &winDecoder{dll: p.ffDLL, profile: profile}
+		decoder := &winDecoder{dll: p.ffDLL, profile: profile}
+		primary = decoder
+		if decoder.wantsHardware() {
+			software := &winDecoder{dll: p.ffDLL, profile: profile, forceSoftware: true}
+			primary = media.NewFallbackDecoder(decoder, software)
+		}
 	}
 	if p.mfDLL != nil {
 		return &windowsVideoDecoder{primary: primary, mf: p.mfDLL}, nil
@@ -197,7 +202,7 @@ func (p *Provider) TryWrapZeroCopyPresenter(fallback media.VideoPresenter) media
 	}
 	software := viewer.NewGLInteropVideoPresenter(&winGPUInterop{dll: p.ffDLL}, fallback)
 	if api := loadD3DPresenter(p.capDLL, p.ffDLL); api != nil {
-		return &winVideoPresenter{api: api, fallback: software, done: make(chan struct{})}
+		return newWinVideoPresenter(api, software)
 	}
 	return software
 }
@@ -233,6 +238,7 @@ type winCaptureDLL struct {
 	frame                                          *windows.LazyProc
 	cursor                                         *windows.LazyProc
 	surface, surfaceFree, surfaceBGRA, surfaceNV12 *windows.LazyProc
+	surfaceNV12Readback                            *windows.LazyProc
 	hasSurfaces                                    bool
 	err                                            error
 }
@@ -263,6 +269,11 @@ func loadCaptureDLL() *winCaptureDLL {
 	d.err = dll.Load()
 	d.hasSurfaces = d.err == nil && d.surface.Find() == nil && d.surfaceFree.Find() == nil &&
 		d.surfaceBGRA.Find() == nil && d.surfaceNV12.Find() == nil
+	if d.hasSurfaces {
+		if readback := dll.NewProc("la_win_capture_surface_nv12_readback"); readback.Find() == nil {
+			d.surfaceNV12Readback = readback
+		}
+	}
 	return d
 }
 
@@ -349,7 +360,7 @@ func (d *winFFmpegDLL) probeProfiles() {
 		}
 		for _, p := range []protocol.VideoCodecProfile{protocol.CodecProfileH264Hardware, protocol.CodecProfileH264Software} {
 			decoder := winDecoder{dll: d, profile: p}
-			if decoder.configure(protocol.VideoEncoderConfiguration{Codec: protocol.VideoCodecH264, Width: 640, Height: 360}, false) == nil {
+			if decoder.Configure(protocol.VideoEncoderConfiguration{Codec: protocol.VideoCodecH264, Width: 640, Height: 360}) == nil {
 				d.decodeProfiles = append(d.decodeProfiles, p)
 				_ = decoder.Close()
 			}
@@ -608,16 +619,15 @@ type winEncoder struct {
 	capture     *winCaptureDLL
 	gpuDevice   uintptr
 	gpuDisabled bool
-	cpuBGRA     []byte
+	input       winEncoderInput
 
-	mu       sync.Mutex
-	dll      *winFFmpegDLL
-	profile  protocol.VideoCodecProfile
-	cfg      media.EncoderConfig
-	handle   uintptr
-	hw       bool
-	nv12Pack []byte
-	packets  []*media.EncodedPacket
+	mu      sync.Mutex
+	dll     *winFFmpegDLL
+	profile protocol.VideoCodecProfile
+	cfg     media.EncoderConfig
+	handle  uintptr
+	hw      bool
+	packets []*media.EncodedPacket
 }
 
 func (e *winEncoder) Profile() protocol.VideoCodecProfile { return e.profile }
@@ -715,7 +725,7 @@ func (e *winEncoder) UpdateBitrate(bitrateBps uint32) error {
 }
 
 func (e *winEncoder) surfaceSender(frame *media.RawFrame, key uintptr) func() int32 {
-	if e.gpuDisabled || !e.isHardwareProfile() || e.dll.sendD3D11.Find() != nil {
+	if e.gpuDisabled || !e.isHardwareProfile() || e.capture == nil || !e.capture.hasSurfaces || e.dll.sendD3D11.Find() != nil {
 		return nil
 	}
 	var device, texture uintptr
@@ -769,66 +779,19 @@ func (e *winEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media.E
 		}
 		fk = 1
 	}
-	var send func() int32
-	switch frame.Format {
-	case media.FormatBGRA:
-		pixels, stride := frame.BGRA, frame.BGRAStride
-		if frame.GPUHandle != 0 {
-			stride = frame.Width * 4
-			length := stride * frame.Height
-			if length <= 0 || length > 512*1024*1024 {
-				return nil, errors.New("windows: invalid capture surface dimensions")
-			}
-			if cap(e.cpuBGRA) < length {
-				e.cpuBGRA = make([]byte, length)
-			}
-			pixels = e.cpuBGRA[:length]
-			r, _, _ := e.capture.surfaceBGRA.Call(frame.GPUHandle, uintptr(unsafe.Pointer(&pixels[0])), uintptr(stride))
-			if int32(r) != 0 {
-				return nil, errors.New("windows: D3D11 capture readback failed")
-			}
-		}
-		if len(pixels) == 0 {
-			return nil, errors.New("windows: missing BGRA pixels")
-		}
-		send = func() int32 {
-			status, _, _ := e.dll.sendBGRA.Call(
-				e.handle,
-				uintptr(unsafe.Pointer(&pixels[0])),
-				uintptr(len(pixels)),
-				uintptr(stride),
-				uintptr(frame.TimestampMs),
-				fk,
-			)
-			return int32(status)
-		}
-	case media.FormatNV12:
-		w, h := e.cfg.Width, e.cfg.Height
-		uvH := (h + 1) / 2
-		packed := w * (h + uvH)
-		if cap(e.nv12Pack) < packed {
-			e.nv12Pack = make([]byte, packed)
-		}
-		buf := e.nv12Pack[:packed]
-		for r := 0; r < h; r++ {
-			copy(buf[r*w:(r+1)*w], frame.YPlane[r*frame.YStride:r*frame.YStride+w])
-		}
-		for r := 0; r < uvH; r++ {
-			copy(buf[(h+r)*w:(h+r+1)*w], frame.UVPlane[r*frame.UVStride:r*frame.UVStride+w])
-		}
-		send = func() int32 {
-			status, _, _ := e.dll.sendNV12.Call(
-				e.handle,
-				uintptr(unsafe.Pointer(&buf[0])),
-				uintptr(len(buf)),
-				uintptr(w),
-				uintptr(frame.TimestampMs),
-				fk,
-			)
-			return int32(status)
-		}
-	default:
-		return nil, fmt.Errorf("windows: unsupported raw format %v", frame.Format)
+	pixels, stride, err := e.input.prepare(e.capture, frame, e.cfg.Width, e.cfg.Height)
+	if err != nil {
+		return nil, err
+	}
+	proc := e.dll.sendBGRA
+	if stride == 0 {
+		proc = e.dll.sendNV12
+		stride = e.cfg.Width
+	}
+	send := func() int32 {
+		status, _, _ := proc.Call(e.handle, uintptr(unsafe.Pointer(&pixels[0])),
+			uintptr(len(pixels)), uintptr(stride), uintptr(frame.TimestampMs), fk)
+		return int32(status)
 	}
 	if err := media.SubmitFFmpegFrame(send, drain); err != nil {
 		return nil, fmt.Errorf("windows: %w", err)
@@ -887,6 +850,7 @@ func (e *winEncoder) drainPackets(start time.Time) error {
 			Height:         e.cfg.Height,
 			TimestampMs:    uint64(pts),
 			DurationMs:     durMs,
+			FPS:            e.cfg.FPS,
 			BitrateBps:     e.cfg.BitrateBps,
 			EncodeDuration: time.Since(start),
 			Hardware:       e.hw,
@@ -898,18 +862,19 @@ func (e *winEncoder) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.closeEncoder()
+	e.input = winEncoderInput{}
 	e.cfg = media.EncoderConfig{}
-	e.cpuBGRA = nil
 	return nil
 }
 
 type winDecoder struct {
-	mu      sync.Mutex
-	dll     *winFFmpegDLL
-	profile protocol.VideoCodecProfile
-	codec   protocol.VideoCodec
-	handle  uintptr
-	hw      bool
+	mu            sync.Mutex
+	dll           *winFFmpegDLL
+	profile       protocol.VideoCodecProfile
+	forceSoftware bool
+	codec         protocol.VideoCodec
+	handle        uintptr
+	hw            bool
 }
 
 func (d *winDecoder) Profile() protocol.VideoCodecProfile { return d.profile }
@@ -919,28 +884,20 @@ func (d *winDecoder) IsHardware() bool {
 	return d.hw
 }
 
+func (d *winDecoder) wantsHardware() bool {
+	return !d.forceSoftware && d.profile != protocol.CodecProfileH264Software && d.profile != protocol.CodecProfileHEVCSoftware
+}
+
 func (d *winDecoder) Configure(cfg protocol.VideoEncoderConfiguration) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.configure(cfg, true)
-}
-
-func (d *winDecoder) configure(cfg protocol.VideoEncoderConfiguration, allowSoftware bool) error {
 	if d.handle != 0 {
 		d.dll.decClose.Call(d.handle)
 		d.handle = 0
 	}
+	d.hw = false
 	d.codec = cfg.Codec
-	gpu := d.profile != protocol.CodecProfileH264Software && d.profile != protocol.CodecProfileHEVCSoftware
-	if err := d.openDecoder(cfg, gpu); err != nil {
-		if !gpu || !allowSoftware {
-			return err
-		}
-		if swErr := d.openDecoder(cfg, false); swErr != nil {
-			return errors.Join(err, swErr)
-		}
-	}
-	return nil
+	return d.openDecoder(cfg, d.wantsHardware())
 }
 
 func (d *winDecoder) openDecoder(cfg protocol.VideoEncoderConfiguration, gpu bool) error {
@@ -1053,6 +1010,7 @@ func (d *winDecoder) Close() error {
 		d.dll.decClose.Call(d.handle)
 		d.handle = 0
 	}
+	d.hw = false
 	return nil
 }
 

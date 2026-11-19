@@ -42,11 +42,12 @@ import (
 )
 
 type letsAssistApp struct {
-	fyneApp  fyne.App
-	plat     platform.Provider
-	store    *config.Store
-	auditLog *audit.SecurityAuditLog
-	throttle *audit.AuthenticationThrottle
+	fyneApp       fyne.App
+	plat          platform.Provider
+	store         *config.Store
+	fontSmoothing platform.FontSmoothingController
+	auditLog      *audit.SecurityAuditLog
+	throttle      *audit.AuthenticationThrottle
 
 	tlsCert    tls.Certificate
 	tlsBinding [32]byte
@@ -170,6 +171,19 @@ func run() error {
 	}
 
 	a.diagWin = dialogs.NewDiagnosticsWindow(fyneApp)
+	if desktop, ok := plat.(interface {
+		NewFontSmoothing(*config.Store) (platform.FontSmoothingController, error)
+	}); ok {
+		a.fontSmoothing, err = desktop.NewFontSmoothing(store)
+		if err != nil {
+			a.diagWin.AppendLines("font smoothing", err.Error())
+		} else {
+			defer a.fontSmoothing.Close()
+			if err := a.fontSmoothing.Restore(); err != nil {
+				a.diagWin.AppendLines("font smoothing", err.Error())
+			}
+		}
+	}
 	a.clip = session.NewSessionClipboard(plat.NewClipboard(fyneApp), a.sendActiveClipboardText)
 
 	var relaunchFn func()
@@ -232,11 +246,14 @@ func run() error {
 
 	a.mainWin.SetElevationBannerVisible(privileges.NeedsElevationBanner())
 	a.mainWin.SetPermissionsBannerVisible(plat.Permissions().NeedsBanner())
-	if capProbe, err := plat.NewCapturer(); err == nil && capProbe != nil {
-		if mons, merr := capProbe.Monitors(); merr == nil {
-			a.mainWin.SetMonitors(mons)
+	desktopConsent, _ := plat.(interface{ RequiresDesktopConsent() bool })
+	if desktopConsent == nil || !desktopConsent.RequiresDesktopConsent() {
+		if capProbe, err := plat.NewCapturer(); err == nil && capProbe != nil {
+			if mons, merr := capProbe.Monitors(); merr == nil {
+				a.mainWin.SetMonitors(mons)
+			}
+			_ = capProbe.Close()
 		}
-		_ = capProbe.Close()
 	}
 
 	go a.startBackgroundServices()
@@ -649,6 +666,11 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 	)
 
 	sessionCtx, stopSession := context.WithCancel(a.ctx)
+	stopTransportWatch := context.AfterFunc(sess.Context(), stopSession)
+	var receiverClipboard session.ClipboardSync
+	if desktop, ok := a.plat.(interface{ ReceiverClipboard() session.ClipboardSync }); ok {
+		receiverClipboard = desktop.ReceiverClipboard()
+	}
 	indicator := a.plat.Indicator()
 	hideIndicator := func() {
 		indicator.SetOnLocalMouseOverride(nil)
@@ -657,6 +679,7 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 	cleanupOnce := sync.Once{}
 	cleanup := func() {
 		cleanupOnce.Do(func() {
+			stopTransportWatch()
 			stopSession()
 			hideIndicator()
 			if a.ctx.Err() == nil {
@@ -683,6 +706,11 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 				_ = a.plat.Wallpaper().Restore()
 			}
 			a.plat.DisplayModes().Restore()
+			if a.fontSmoothing != nil {
+				if err := a.fontSmoothing.Restore(); err != nil && a.ctx.Err() == nil {
+					a.diagWin.AppendLines("font smoothing", err.Error())
+				}
+			}
 			if desktop, ok := a.plat.(interface{ EndDesktopSession() }); ok {
 				desktop.EndDesktopSession()
 			}
@@ -694,6 +722,9 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 			// Drop the selected rendezvous attempt after the session, even
 			// if the assistant detached its signaling connection at startup.
 			a.restartRendezvousReceiver()
+			if receiverClipboard != nil {
+				a.clip.SetSyncClipboard(nil)
+			}
 			a.mu.Lock()
 			a.incomingCtrl = nil
 			a.incomingBusy = false
@@ -771,6 +802,24 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 				a.diagWin.AppendLines("receiver", fmt.Sprintf("%s: %s", st, detail))
 				switch st {
 				case session.StateReady:
+					if desktop, ok := a.plat.(interface {
+						PrepareDesktopSession(context.Context, fyne.Window) error
+					}); ok {
+						if err := desktop.PrepareDesktopSession(sessionCtx, a.mainWin.Window()); err != nil {
+							if sessionCtx.Err() == nil {
+								a.diagWin.AppendLines("capture", err.Error())
+								_ = ctrl.Disconnect("Desktop sharing was not authorized or could not start")
+							}
+							return
+						}
+					}
+					if sessionCtx.Err() != nil {
+						return
+					}
+					if receiverClipboard != nil {
+						a.clip.SetSyncClipboard(receiverClipboard)
+						a.clip.SetActive(true)
+					}
 					a.mu.Lock()
 					rvz := a.rvzRecv
 					a.mu.Unlock()
@@ -815,12 +864,15 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 				}
 			},
 			OnClipboardText: func(txt string) {
-				_ = a.clip.ApplyRemote(true, txt)
+				_ = a.clip.ApplyRemote(sessionCtx.Err() == nil && ctrl.State() == session.StateReady, txt)
 			},
 			OnLogLines: func(lines string) {
 				a.diagWin.AppendLines("peer", lines)
 			},
 			OnVideoReceiveReady: func() {
+				if sessionCtx.Err() != nil {
+					return
+				}
 				pipeMu.Lock()
 				alreadyStarted := pipe != nil
 				pipeMu.Unlock()
@@ -863,7 +915,12 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 				}
 				ctrl.ConfirmCodecProfile(prof)
 				fbEnc, wireCodec := buildSessionEncoder(prof, allowCodecChange)
-				if oerr := sess.OpenVideoSend(a.ctx); oerr != nil {
+				if a.fontSmoothing != nil && cfgSnap.GrayscaleFontSmoothing {
+					if err := a.fontSmoothing.Apply(sessionCtx); err != nil && sessionCtx.Err() == nil {
+						a.diagWin.AppendLines("font smoothing", err.Error())
+					}
+				}
+				if oerr := sess.OpenVideoSend(sessionCtx); oerr != nil {
 					_ = fbEnc.Close()
 					_ = capDev.Close()
 					_ = ctrl.Disconnect("Screen video startup failed")
@@ -884,6 +941,8 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					ConstrainedRelay:           strings.HasPrefix(route, "derp"),
 					LiveEncoderOutput:          runtime.GOOS == "darwin" && route == "LAN",
 					KeepEncoderOnBitrateChange: runtime.GOOS == "windows" && route == "LAN",
+					ResizeInEncoder:            runtime.GOOS == "linux" || runtime.GOOS == "windows",
+					UsePascalResolutionLimits:  runtime.GOOS == "windows",
 					CPUPercentTenths:           newProcessCPUSampler(),
 					TransportSample: func() media.SenderTransportSample {
 						stats := sess.VideoStats()
@@ -1025,6 +1084,7 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 		},
 	})
 	if err != nil {
+		stopTransportWatch()
 		stopSession()
 		_ = sess.Close()
 		if cl, ok := injector.(io.Closer); ok {

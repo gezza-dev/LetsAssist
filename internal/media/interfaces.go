@@ -172,6 +172,7 @@ type EncodedPacket struct {
 	Height         int
 	TimestampMs    uint64
 	DurationMs     uint32
+	FPS            uint32 // Nominal frame rate of the encoder that produced this packet, if known.
 	BitrateBps     uint32 // Configured encoder target, if reported by the backend.
 	EncodeDuration time.Duration
 	Hardware       bool
@@ -225,6 +226,12 @@ type ScreenCapturer interface {
 	SelectMonitor(index int) error
 	CaptureFrame(ctx context.Context) (frame *RawFrame, cursor protocol.RemoteCursorState, changed bool, err error)
 	Close() error
+}
+
+// CaptureEventSource signals new frames, cursor changes and capture failures.
+// A nil channel selects the timer-based capture loop.
+type CaptureEventSource interface {
+	CaptureEvents() <-chan struct{}
 }
 
 // CaptureOutput is the native capture budget, in pixels and frames per second.

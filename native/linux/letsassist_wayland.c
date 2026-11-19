@@ -67,6 +67,7 @@ struct WaylandSession {
     DmaFrame *dma_frames, *dma_latest;
     FrameReady notify;
     void *notify_context;
+    int notify_cursor;
     int clipboard_requested,clipboard_granted,clipboard_owner,clipboard_cached,clipboard_read_pending;
     uint64_t clipboard_revision;
     uint32_t clipboard_length;
@@ -103,7 +104,10 @@ static void closed(GDBusConnection *bus,const char *sender,const char *path,
     const char *interface,const char *signal,GVariant *parameters,void *data){
     (void)bus;(void)sender;(void)path;(void)interface;(void)signal;(void)parameters;
     WaylandSession *s=data;g_atomic_int_set(&s->stop,1);
-    pthread_mutex_lock(&s->lock);s->state=-2;pthread_mutex_unlock(&s->lock);
+    pthread_mutex_lock(&s->lock);
+    s->state=-2;
+    if(s->notify)s->notify(s->notify_context);
+    pthread_mutex_unlock(&s->lock);
 }
 static void free_response(void *data){PortalResponse *r=data;if(r->result)g_variant_unref(r->result);g_free(r);}
 static char *token(void){char *id=g_uuid_string_random();for(char *p=id;*p;p++)if(*p=='-')*p='_';return id;}
@@ -141,8 +145,12 @@ static GVariant *request(WaylandSession *s,const char *interface,const char *met
     if(!r->done){
         g_dbus_connection_call(s->bus,PORTAL,path,"org.freedesktop.portal.Request","Close",NULL,
             NULL,G_DBUS_CALL_FLAGS_NONE,1000,NULL,NULL,NULL);
-        fail(s,"Desktop permission request was cancelled or timed out");
-    }else if(r->code!=0)fail(s,"Desktop permission was not granted by the system portal");
+        char detail[256];
+        g_snprintf(detail,sizeof(detail),"Desktop portal %s: %s",method,error?error->message:
+            (g_atomic_int_get(&s->stop)?"request cancelled":"no response before timeout"));
+        fail(s,detail);
+    }else if(r->code!=0)fail(s,r->code==1?"Desktop permission request was cancelled":
+        "Desktop permission was not granted by the system portal");
     if(error)g_error_free(error);
     GVariant *result=NULL;
     if(r->done && !r->code){result=r->result;r->result=NULL;}
@@ -215,10 +223,11 @@ static int authorize(WaylandSession *s){
     if(!r)return 0;g_variant_unref(r);
     if(s->clipboard_requested){
         GVariant *clip=clipboard_call(s,"RequestClipboard",g_variant_new("(o@a{sv})",s->session,empty_options()));
-        if(!clip){fail(s,"The desktop clipboard portal is unavailable");return 0;}
-        g_variant_unref(clip);
-        s->clipboard_subscription=g_dbus_connection_signal_subscribe(s->bus,PORTAL,
-            CLIPBOARD,NULL,DESKTOP,NULL,G_DBUS_SIGNAL_FLAGS_NONE,clipboard_signal,s,NULL);
+        if(clip){
+            g_variant_unref(clip);
+            s->clipboard_subscription=g_dbus_connection_signal_subscribe(s->bus,PORTAL,
+                CLIPBOARD,NULL,DESKTOP,NULL,G_DBUS_SIGNAL_FLAGS_NONE,clipboard_signal,s,NULL);
+        }else s->clipboard_requested=0;
     }
     options(&b,&handle);
     r=request(s,REMOTE,"Start",g_variant_new("(os@a{sv})",s->session,s->parent,g_variant_builder_end(&b)),handle);g_free(handle);
@@ -360,7 +369,6 @@ static int consume_dmabuf(WaylandSession *s, struct pw_buffer *buffer) {
     uint32_t width=s->format.size.width,height=s->format.size.height;
     if(s->state<0 || g_atomic_int_get(&s->stop) || width<2 || height<2 ||
        (s->expected_width && (width!=s->expected_width || height!=s->expected_height)))return 0;
-    update_cursor(s,spa_buffer_find_meta(spa,SPA_META_Cursor),width,height);
     const struct spa_data *plane=&spa->datas[0];
     if(!plane->chunk || (plane->chunk->flags&(SPA_CHUNK_FLAG_CORRUPTED|SPA_CHUNK_FLAG_EMPTY)))return 0;
 
@@ -394,31 +402,29 @@ static int consume_dmabuf(WaylandSession *s, struct pw_buffer *buffer) {
     s->width=width;s->height=height;s->timestamp=frame->timestamp;
     pthread_mutex_unlock(&dma_lock);
     s->unread=0;s->state=1;s->error[0]=0;
-    if(s->notify)s->notify(s->notify_context);
     return 1;
 }
 
 /* Called with the session lock held; also exercised with synthetic SPA buffers. */
-static void consume_frame(WaylandSession *s,struct spa_buffer *buffer){
-    if(s->state<0 || g_atomic_int_get(&s->stop))return;
+static int consume_frame(WaylandSession *s,struct spa_buffer *buffer){
+    if(s->state<0 || g_atomic_int_get(&s->stop))return 0;
     uint32_t w=s->format.size.width,h=s->format.size.height;enum spa_video_format format=s->format.format;
-    if(s->expected_width && (w!=s->expected_width || h!=s->expected_height))return;
-    update_cursor(s,spa_buffer_find_meta(buffer,SPA_META_Cursor),w,h);
-    if(!w || !h || !buffer->n_datas || !buffer->datas[0].data || !buffer->datas[0].chunk)return;
+    if(s->expected_width && (w!=s->expected_width || h!=s->expected_height))return 0;
+    if(!w || !h || !buffer->n_datas || !buffer->datas[0].data || !buffer->datas[0].chunk)return 0;
     struct spa_data *plane=&buffer->datas[0];struct spa_chunk *chunk=plane->chunk;
     /* KWin sends cursor-only buffers with CORRUPTED pixel chunks: their
        storage still contains an older desktop image. Keep cursor metadata,
        but never publish those pixels as a new video frame. */
-    if(chunk->flags & (SPA_CHUNK_FLAG_CORRUPTED | SPA_CHUNK_FLAG_EMPTY))return;
+    if(chunk->flags & (SPA_CHUNK_FLAG_CORRUPTED | SPA_CHUNK_FLAG_EMPTY))return 0;
     int stride=chunk->stride;if(!stride)stride=w*4;
     if(stride<0 || (uint32_t)stride<w*4 || chunk->offset>plane->maxsize ||
        (uint64_t)stride*(h-1)+w*4>plane->maxsize-chunk->offset ||
        (uint64_t)stride*(h-1)+w*4>chunk->size ||
        (format!=SPA_VIDEO_FORMAT_BGRA && format!=SPA_VIDEO_FORMAT_BGRx &&
-        format!=SPA_VIDEO_FORMAT_RGBA && format!=SPA_VIDEO_FORMAT_RGBx))return;
+        format!=SPA_VIDEO_FORMAT_RGBA && format!=SPA_VIDEO_FORMAT_RGBx))return 0;
     size_t size=(size_t)w*h*4;
     if(size!=s->bytes){
-        uint8_t *pixels=malloc(size);if(!pixels)return;
+        uint8_t *pixels=malloc(size);if(!pixels)return 0;
         if(s->pixels){explicit_bzero(s->pixels,s->bytes);free(s->pixels);}
         s->pixels=pixels;s->bytes=size;
     }
@@ -430,7 +436,7 @@ static void consume_frame(WaylandSession *s,struct spa_buffer *buffer){
     }
     s->width=w;s->height=h;s->timestamp=g_get_monotonic_time()/1000;s->unread=1;s->state=1;
     s->error[0]=0;
-    if(s->notify)s->notify(s->notify_context);
+    return 1;
 }
 static void process_frame(void *data){
     WaylandSession *s=data;struct pw_buffer *item,*latest=NULL;
@@ -440,9 +446,16 @@ static void process_frame(void *data){
     if(!latest)return;
     struct spa_buffer *buffer=latest->buffer;
     pthread_mutex_lock(&s->lock);
+    uint32_t width=s->format.size.width,height=s->format.size.height;
+    int cursor_changed=0;
+    if(s->state>=0 && !g_atomic_int_get(&s->stop) &&
+       (!s->expected_width || (width==s->expected_width && height==s->expected_height))) {
+        cursor_changed=update_cursor(s,spa_buffer_find_meta(buffer,SPA_META_Cursor),width,height);
+    }
     int dma=buffer->n_datas && buffer->datas[0].type==SPA_DATA_DmaBuf;
     int retained=dma?consume_dmabuf(s,latest):0;
-    if(!dma)consume_frame(s,buffer);
+    int published=dma?retained:consume_frame(s,buffer);
+    if(s->notify && (published || (s->notify_cursor && cursor_changed)))s->notify(s->notify_context);
     pthread_mutex_unlock(&s->lock);
     recycle_dma_frames(s,NULL);
     if(!retained)pw_stream_queue_buffer(s->stream,latest);
@@ -560,8 +573,8 @@ static void *worker(void *data){
     if(!authorize(s))goto done;
     subscription=g_dbus_connection_signal_subscribe(s->bus,PORTAL,"org.freedesktop.portal.Session",
         "Closed",s->session,NULL,G_DBUS_SIGNAL_FLAGS_NONE,closed,s,NULL);
-    if(!start_pipewire(s)){fail(s,"Cannot connect to the granted PipeWire stream");goto done;}
     start_input(s);
+    if(!start_pipewire(s)){fail(s,"Cannot connect to the granted PipeWire stream");goto done;}
     while(!g_atomic_int_get(&s->stop)){
         while(g_main_context_iteration(s->main,FALSE)){}
         process_input(s);process_clipboard(s);
@@ -683,8 +696,16 @@ void la_wayland_release_dmabuf(const LADmaBuf *image) {
     }
     pthread_mutex_unlock(&dma_lock);
 }
+static int set_notification(WaylandSession *s,FrameReady notify,void *context,int cursor){
+    pthread_mutex_lock(&s->lock);
+    s->notify=notify;s->notify_context=context;s->notify_cursor=cursor;
+    pthread_mutex_unlock(&s->lock);return 0;
+}
 int la_wayland_notify(void *handle,FrameReady notify,void *context){
-    WaylandSession *s=handle;pthread_mutex_lock(&s->lock);s->notify=notify;s->notify_context=context;pthread_mutex_unlock(&s->lock);return 0;
+    return set_notification(handle,notify,context,0);
+}
+int la_wayland_notify_events(void *handle,FrameReady notify,void *context){
+    return set_notification(handle,notify,context,1);
 }
 void la_wayland_close(void *handle){
     WaylandSession *s=handle;if(!s)return;

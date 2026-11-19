@@ -332,7 +332,7 @@ void la_mac_cvbuf_release(void *cvPixelBuffer) {
     }
 }
 
-/* --- Optional Bundled libletsassist_video.dylib Loader (for libx264 SW fallback) --- */
+/* --- Optional bundled libletsassist_video.dylib for software codecs --- */
 
 typedef struct {
     void *dl;
@@ -345,6 +345,13 @@ typedef struct {
     int (*bitrate)(void *p, uint32_t rate);
     void (*close_enc)(void *p);
     uint32_t (*sw_codecs)(void);
+    int (*open_dec)(uint32_t codec, uint32_t width, uint32_t height, uint32_t prefer_hw,
+                    void **out, char *error, uint32_t capacity);
+    int (*send_dec)(void *p, const uint8_t *data, uint32_t bytes, int64_t pts);
+    int (*receive_dec)(void *p, uint8_t **pixels, uint32_t *width, uint32_t *height,
+                       uint32_t *stride, int64_t *pts, uint32_t *hardware);
+    const char *(*error_dec)(void *p);
+    void (*close_dec)(void *p);
 } LADylibVideo;
 
 static LADylibVideo g_video_dylib;
@@ -380,9 +387,44 @@ static void init_video_dylib(void) {
             g_video_dylib.bitrate = dlsym(dl, "la_ffmpeg_bitrate");
             g_video_dylib.close_enc = dlsym(dl, "la_ffmpeg_close");
             g_video_dylib.sw_codecs = dlsym(dl, "la_ffmpeg_software_codecs");
+            g_video_dylib.open_dec = dlsym(dl, "la_mac_video_open");
+            g_video_dylib.send_dec = dlsym(dl, "la_mac_video_send");
+            g_video_dylib.receive_dec = dlsym(dl, "la_mac_video_receive");
+            g_video_dylib.error_dec = dlsym(dl, "la_mac_video_error");
+            g_video_dylib.close_dec = dlsym(dl, "la_mac_video_close");
             break;
         }
     }
+}
+
+int la_mac_sw_decoder_open(uint32_t codec, uint32_t width, uint32_t height,
+                           void **out, char *error, uint32_t capacity) {
+    pthread_once(&g_video_dylib_once, init_video_dylib);
+    *out = NULL;
+    if (!g_video_dylib.open_dec || !g_video_dylib.send_dec || !g_video_dylib.receive_dec ||
+        !g_video_dylib.error_dec || !g_video_dylib.close_dec) {
+        snprintf(error, capacity, "Bundled FFmpeg decoder is unavailable");
+        return -1;
+    }
+    return g_video_dylib.open_dec(codec, width, height, 0, out, error, capacity);
+}
+
+int la_mac_sw_decoder_send(void *decoder, const uint8_t *data, uint32_t bytes, int64_t pts) {
+    return g_video_dylib.send_dec(decoder, data, bytes, pts);
+}
+
+int la_mac_sw_decoder_receive(void *decoder, uint8_t **pixels, uint32_t *width,
+                              uint32_t *height, uint32_t *stride, int64_t *pts) {
+    uint32_t hardware = 0;
+    return g_video_dylib.receive_dec(decoder, pixels, width, height, stride, pts, &hardware);
+}
+
+const char *la_mac_sw_decoder_error(void *decoder) {
+    return g_video_dylib.error_dec(decoder);
+}
+
+void la_mac_sw_decoder_close(void *decoder) {
+    g_video_dylib.close_dec(decoder);
 }
 
 /* --- Native Apple VideoToolbox Annex-B Encoder & Decoder --- */

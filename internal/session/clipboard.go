@@ -15,11 +15,16 @@ const (
 	ClipboardPollInterval     = 200 * time.Millisecond
 )
 
-// TextClipboard abstracts the OS text clipboard with monotonic change revision tracking.
-type TextClipboard interface {
+// ClipboardSync is a text clipboard with monotonic change revision tracking.
+type ClipboardSync interface {
 	Sequence() uint64
 	ReadText() (text string, seq uint64, ok bool)
 	WriteText(text string) uint64
+}
+
+// TextClipboard also supports conditional clearing of a locally copied password.
+type TextClipboard interface {
+	ClipboardSync
 	ClearIfUnchanged(expected string, expectedSeq uint64) bool
 }
 
@@ -32,6 +37,7 @@ type TextClipboard interface {
 type SessionClipboard struct {
 	mu             sync.Mutex
 	native         TextClipboard
+	syncOverride   ClipboardSync
 	sendFn         func(text string) error
 	active         bool
 	seenSeq        uint64
@@ -63,10 +69,26 @@ func (c *SessionClipboard) setActiveLocked(active bool) {
 	}
 	c.active = false
 	c.nextPoll = time.Time{}
-	if active && c.native != nil {
-		c.seenSeq = c.native.Sequence()
+	if clipboard := c.syncClipboardLocked(); active && clipboard != nil {
+		c.seenSeq = clipboard.Sequence()
 		c.active = true
 	}
+}
+
+func (c *SessionClipboard) syncClipboardLocked() ClipboardSync {
+	if c.syncOverride != nil {
+		return c.syncOverride
+	}
+	return c.native
+}
+
+// SetSyncClipboard switches the clipboard used by the session. A nil override
+// restores the local clipboard, which always owns the password lease.
+func (c *SessionClipboard) SetSyncClipboard(clipboard ClipboardSync) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.setActiveLocked(false)
+	c.syncOverride = clipboard
 }
 
 // SetActive arms or disarms clipboard synchronization (capturing the current baseline sequence on arm).
@@ -106,7 +128,9 @@ func (c *SessionClipboard) recordLeasedWriteLocked(text string, now time.Time) {
 	if rev == 0 {
 		return
 	}
-	c.seenSeq = rev
+	if c.syncOverride == nil {
+		c.seenSeq = rev
+	}
 	c.forgetSecretLocked()
 	c.secret = []byte(text)
 	c.secretSeq = rev
@@ -128,7 +152,9 @@ func (c *SessionClipboard) clearCopiedPasswordLocked(onlyIfExpired bool, now tim
 		return
 	}
 	if c.native.ClearIfUnchanged(string(c.secret), c.secretSeq) {
-		c.seenSeq = c.native.Sequence()
+		if c.syncOverride == nil {
+			c.seenSeq = c.native.Sequence()
+		}
 	} else if rev := c.native.Sequence(); rev == 0 || rev == c.secretSeq {
 		// A locked clipboard can still contain our copy. Try again during housekeeping.
 		c.secretDeadline = now
@@ -143,17 +169,22 @@ func (c *SessionClipboard) Poll(ready bool, now time.Time) {
 	c.mu.Lock()
 	c.clearCopiedPasswordLocked(true, now)
 	c.setActiveLocked(ready)
-	if !c.active || c.native == nil || (!c.nextPoll.IsZero() && now.Before(c.nextPoll)) {
+	clipboard := c.syncClipboardLocked()
+	if !c.active || clipboard == nil || (!c.nextPoll.IsZero() && now.Before(c.nextPoll)) {
 		c.mu.Unlock()
 		return
 	}
 	c.nextPoll = now.Add(ClipboardPollInterval)
-	rev := c.native.Sequence()
+	rev := clipboard.Sequence()
+	if c.syncOverride != nil && c.seenSeq == 0 {
+		// A Wayland grant may become ready after the peer authenticates.
+		c.seenSeq = rev
+	}
 	if rev == 0 || rev == c.seenSeq {
 		c.mu.Unlock()
 		return
 	}
-	text, readRev, ok := c.native.ReadText()
+	text, readRev, ok := clipboard.ReadText()
 	if readRev != 0 {
 		c.seenSeq = readRev
 	}
@@ -179,7 +210,7 @@ func (c *SessionClipboard) Poll(ready bool, now time.Time) {
 
 // ApplyRemote writes validated remote clipboard text to the OS clipboard without echoing it back.
 func (c *SessionClipboard) ApplyRemote(ready bool, text string) error {
-	if !ready || c.native == nil {
+	if !ready {
 		return nil
 	}
 	if err := protocol.ValidateUTF8Text(text, protocol.MaxClipboardTextSize); err != nil {
@@ -188,7 +219,11 @@ func (c *SessionClipboard) ApplyRemote(ready bool, text string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.setActiveLocked(true)
-	if revision := c.native.WriteText(text); revision != 0 {
+	clipboard := c.syncClipboardLocked()
+	if clipboard == nil {
+		return nil
+	}
+	if revision := clipboard.WriteText(text); revision != 0 {
 		c.seenSeq = revision
 	}
 	return nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -57,4 +58,108 @@ func TestBackpressuredVideoDoesNotBlockControl(t *testing.T) {
 	if got := s.snapshotVideo(); got.PendingSends != 0 || got.PendingBytes != 0 || got.CompletedSends != 1 {
 		t.Fatalf("video counters after progress signal: %+v", got)
 	}
+}
+
+func TestBulkWritePriorityAndBoundedWait(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		foreground bool
+	}{
+		{name: "video before background file"},
+		{name: "foreground file before video", foreground: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newPriorityScheduler()
+				defer s.close()
+				s.setFileForeground(tc.foreground)
+				enqueueHigh, enqueueLow := s.enqueueVideo, s.enqueueFile
+				wait := backgroundFileWait
+				if tc.foreground {
+					enqueueHigh, enqueueLow = enqueueLow, enqueueHigh
+					wait = foregroundVideoWait
+				}
+				release := make(chan struct{})
+				unblocked := false
+				defer func() {
+					if !unblocked {
+						close(release)
+					}
+				}()
+				if err := enqueueHigh(writerFunc(func(p []byte) (int, error) {
+					<-release
+					return len(p), nil
+				}), []byte{1}); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait() // The higher-priority queue is empty, but its write is still active.
+				chunks := make(chan int, 2)
+				if err := enqueueLow(writerFunc(func(p []byte) (int, error) {
+					chunks <- len(p)
+					return len(p), nil
+				}), make([]byte, 2*bulkWriteQuantum)); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if err := s.enqueueControl(t.Context(), io.Discard, []byte("control"), true); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(wait - time.Millisecond)
+				synctest.Wait()
+				if len(chunks) != 0 {
+					t.Fatal("lower-priority write passed an active higher-priority stream")
+				}
+				time.Sleep(time.Millisecond)
+				synctest.Wait()
+				if len(chunks) != 1 || <-chunks != bulkWriteQuantum {
+					t.Fatal("lower-priority stream did not get exactly one write quantum at its deadline")
+				}
+				if tc.foreground {
+					if got := s.snapshotVideo(); got.PendingBytes != bulkWriteQuantum ||
+						got.CompletedBytes != bulkWriteQuantum || got.PendingSends != 1 || got.CompletedSends != 0 {
+						t.Fatalf("partial video write counters: %+v", got)
+					}
+				}
+				close(release)
+				unblocked = true
+				synctest.Wait()
+				if len(chunks) != 1 || <-chunks != bulkWriteQuantum {
+					t.Fatal("lower-priority stream did not resume immediately once the higher-priority write ended")
+				}
+			})
+		})
+	}
+}
+
+func TestBulkWritePriorityYieldsAfterHigherPriorityBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newPriorityScheduler()
+		defer s.close()
+		allowChunk := make(chan struct{}, backgroundVideoBurst/bulkWriteQuantum)
+		defer close(allowChunk)
+		if err := s.enqueueVideo(writerFunc(func(p []byte) (int, error) {
+			<-allowChunk
+			return len(p), nil
+		}), make([]byte, backgroundVideoBurst+1)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		fileStarted := make(chan struct{})
+		if err := s.enqueueFile(writerFunc(func(p []byte) (int, error) {
+			close(fileStarted)
+			return len(p), nil
+		}), []byte{1}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		for range cap(allowChunk) {
+			allowChunk <- struct{}{}
+		}
+		synctest.Wait()
+		select {
+		case <-fileStarted:
+		default:
+			t.Fatal("background file still blocked after video wrote its burst")
+		}
+	})
 }

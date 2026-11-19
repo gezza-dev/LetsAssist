@@ -173,7 +173,7 @@ type mfEncoder struct {
 	capture *winCaptureDLL
 	codec   mfCodec
 	cfg     media.EncoderConfig
-	pixels  []byte
+	input   winEncoderInput
 }
 
 func (*mfEncoder) Profile() protocol.VideoCodecProfile { return protocol.CodecProfileH264Software }
@@ -222,11 +222,11 @@ func (e *mfEncoder) Encode(frame *media.RawFrame, key bool) (*media.EncodedPacke
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	w, h := e.cfg.Width, e.cfg.Height
-	if e.codec.work == nil || frame == nil || w != frame.Width&^1 || h != frame.Height&^1 {
+	if e.codec.work == nil || frame == nil {
 		return nil, errors.New("windows: invalid frame for Media Foundation encoder")
 	}
 	started := time.Now()
-	data, stride, err := e.frameBytes(frame)
+	data, stride, err := e.input.prepare(e.capture, frame, w, h)
 	if err != nil {
 		return nil, err
 	}
@@ -237,53 +237,15 @@ func (e *mfEncoder) Encode(frame *media.RawFrame, key bool) (*media.EncodedPacke
 	return &media.EncodedPacket{
 		Codec: protocol.VideoCodecH264, KeyFrame: out.key, Payload: out.data,
 		Width: w, Height: h, TimestampMs: out.timestamp, DurationMs: 1000 / e.cfg.FPS,
-		EncodeDuration: time.Since(started),
+		FPS: e.cfg.FPS, EncodeDuration: time.Since(started),
 	}, nil
-}
-
-func (e *mfEncoder) frameBytes(frame *media.RawFrame) ([]byte, int, error) {
-	w, h := e.cfg.Width, e.cfg.Height
-	if frame.GPUHandle != 0 {
-		if e.capture == nil || !e.capture.hasSurfaces {
-			return nil, 0, errors.New("windows: no capture surface reader")
-		}
-		stride := 4 * frame.Width
-		size := stride * frame.Height
-		e.pixels = slices.Grow(e.pixels[:0], size)[:size]
-		r, _, _ := e.capture.surfaceBGRA.Call(frame.GPUHandle, uintptr(unsafe.Pointer(&e.pixels[0])), uintptr(stride))
-		if int32(r) != 0 {
-			return nil, 0, errors.New("windows: Media Foundation capture readback failed")
-		}
-		return e.pixels, stride, nil
-	}
-	switch frame.Format {
-	case media.FormatBGRA:
-		pitch := frame.BGRAStride
-		if pitch >= w*4 && pitch <= len(frame.BGRA)/h {
-			return frame.BGRA[:pitch*h], pitch, nil
-		}
-	case media.FormatNV12:
-		if frame.YStride >= w && frame.YStride <= len(frame.YPlane)/h &&
-			frame.UVStride >= w && frame.UVStride <= len(frame.UVPlane)/(h/2) {
-			size := w * (h + h/2)
-			e.pixels = slices.Grow(e.pixels[:0], size)[:size]
-			for row := 0; row < h; row++ {
-				copy(e.pixels[row*w:(row+1)*w], frame.YPlane[row*frame.YStride:row*frame.YStride+w])
-			}
-			for row := 0; row < h/2; row++ {
-				copy(e.pixels[(h+row)*w:(h+row+1)*w], frame.UVPlane[row*frame.UVStride:row*frame.UVStride+w])
-			}
-			return e.pixels, 0, nil
-		}
-	}
-	return nil, 0, errors.New("windows: invalid Media Foundation input pixels")
 }
 
 func (e *mfEncoder) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.codec.close()
-	e.pixels = nil
+	e.input = winEncoderInput{}
 	return nil
 }
 
@@ -397,7 +359,7 @@ func (d *windowsVideoDecoder) Decode(msg protocol.VideoWireMessage) (*media.Deco
 		return nil, errors.New("windows: video decoder is unconfigured")
 	}
 	frame, err := d.current.Decode(msg)
-	if err == nil || d.current != d.primary {
+	if err == nil || d.current != d.primary || errors.Is(err, media.ErrDecoderAwaitingKeyFrame) {
 		return frame, err
 	}
 	if fallbackErr := d.useMF(err); fallbackErr != nil {

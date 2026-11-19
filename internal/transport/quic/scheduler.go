@@ -18,6 +18,12 @@ const (
 	MaxPendingVideoSends    = 64
 	MaxPendingFileBytes     = 8 * 1024 * 1024
 	DiagnosticPendingVidCap = 512 * 1024
+
+	bulkWriteQuantum     = 32 * 1024
+	foregroundVideoWait  = 40 * time.Millisecond
+	foregroundFileBurst  = 2 * bulkWriteQuantum
+	backgroundFileWait   = 150 * time.Millisecond
+	backgroundVideoBurst = 8 * bulkWriteQuantum
 )
 
 var (
@@ -49,7 +55,7 @@ type VideoSendStats struct {
 	PendingSends        int
 	SubmittedBytes      uint64
 	SubmittedSends      uint64
-	CompletedBytes      uint64
+	CompletedBytes      uint64 // Bytes accepted by the local stream writer, including partial sends.
 	CompletedSends      uint64
 	CanceledSends       uint64
 	MaximumPendingBytes uint64
@@ -73,6 +79,7 @@ type priorityScheduler struct {
 	cond           *sync.Cond
 	closed         bool
 	fileForeground bool
+	controlWriting bool
 
 	qControl []writeJob
 	qVideo   []writeJob
@@ -83,6 +90,7 @@ type priorityScheduler struct {
 	videoProgress chan struct{}
 	controlStats  ControlSendStats
 	pendingFile   uint64
+	fileWritten   uint64
 
 	wg sync.WaitGroup
 }
@@ -221,13 +229,93 @@ func (s *priorityScheduler) popLocked(lane writeLane) (writeJob, bool) {
 		}
 		return popJob(&s.qDiag)
 	case laneVideo:
-		return popJob(&s.qVideo)
+		if len(s.qVideo) != 0 && s.waitForBulkTurnLocked(lane) {
+			return popJob(&s.qVideo)
+		}
 	case laneFile:
-		if s.fileForeground || len(s.qVideo) == 0 {
+		if len(s.qFile) != 0 && s.waitForBulkTurnLocked(lane) {
 			return popJob(&s.qFile)
 		}
 	}
 	return writeJob{}, false
+}
+
+func (s *priorityScheduler) higherBulkProgress(lane writeLane) (pending bool, written uint64) {
+	if lane == laneVideo {
+		return s.fileForeground && s.pendingFile != 0, s.fileWritten
+	}
+	return !s.fileForeground && s.videoStats.PendingSends != 0, s.videoStats.CompletedBytes
+}
+
+// Keep stream writers independent and give the higher-priority stream first
+// use of the connection. Allow a lower-priority quantum after a bulk burst,
+// or after a bounded wait if the higher-priority stream is flow-controlled.
+func (s *priorityScheduler) waitForBulkTurnLocked(lane writeLane) bool {
+	pending, start := s.higherBulkProgress(lane)
+	if s.closed || (!s.controlWriting && len(s.qControl) == 0 && !pending) {
+		return !s.closed
+	}
+	wait, burst := foregroundVideoWait, uint64(foregroundFileBurst)
+	if lane == laneFile {
+		// Background transfers can wait longer to leave room for video.
+		wait, burst = backgroundFileWait, backgroundVideoBurst
+	}
+	deadline := time.Now().Add(wait)
+	timer := time.AfterFunc(wait, func() {
+		s.mu.Lock()
+		s.cond.Broadcast()
+		s.mu.Unlock()
+	})
+	defer timer.Stop()
+	for !s.closed && time.Now().Before(deadline) {
+		pending, written := s.higherBulkProgress(lane)
+		if !s.controlWriting && len(s.qControl) == 0 && (!pending || written-start >= burst) {
+			break
+		}
+		s.cond.Wait()
+	}
+	return !s.closed
+}
+
+func (s *priorityScheduler) write(job writeJob) (int, error) {
+	if job.lane == laneControl || job.lane == laneDiagnostic {
+		n, err := job.writer.Write(job.data)
+		if err == nil && n != len(job.data) {
+			err = io.ErrShortWrite
+		}
+		return n, err
+	}
+	written := 0
+	for written < len(job.data) {
+		chunk := job.data[written:min(written+bulkWriteQuantum, len(job.data))]
+		n, err := job.writer.Write(chunk)
+		written += n
+		if err == nil && n != len(chunk) {
+			err = io.ErrShortWrite
+		}
+		s.mu.Lock()
+		if job.lane == laneVideo {
+			s.videoStats.PendingBytes -= min(s.videoStats.PendingBytes, uint64(n))
+			s.videoStats.CompletedBytes += uint64(n)
+		} else {
+			s.pendingFile -= min(s.pendingFile, uint64(n))
+			s.fileWritten += uint64(n)
+		}
+		if err != nil || written == len(job.data) {
+			s.mu.Unlock()
+			return written, err
+		}
+		if job.lane == laneVideo {
+			s.notifyVideoProgress()
+		}
+		s.cond.Broadcast()
+		canWrite := s.waitForBulkTurnLocked(job.lane)
+		s.mu.Unlock()
+		if !canWrite {
+			return written, ErrTransportClosed
+		}
+	}
+	return written, nil
 }
 
 func (s *priorityScheduler) run(lane writeLane) {
@@ -236,18 +324,18 @@ func (s *priorityScheduler) run(lane writeLane) {
 		s.mu.Lock()
 		for !s.closed {
 			if job, ok := s.popLocked(lane); ok {
-				s.cond.Broadcast()
-				s.mu.Unlock()
-				written, err := job.writer.Write(job.data)
-				if err == nil && written != len(job.data) {
-					err = io.ErrShortWrite
+				if job.lane == laneControl {
+					s.controlWriting = true
 				}
+				s.mu.Unlock()
+				written, err := s.write(job)
 				n := uint64(len(job.data))
 				clear(job.data)
 
 				s.mu.Lock()
 				switch job.lane {
 				case laneControl, laneDiagnostic:
+					s.controlWriting = false
 					if s.controlStats.PendingBytes >= n {
 						s.controlStats.PendingBytes -= n
 					} else {
@@ -262,31 +350,26 @@ func (s *priorityScheduler) run(lane writeLane) {
 					if s.videoStats.PendingSends > 0 {
 						s.videoStats.PendingSends--
 					}
-					if s.videoStats.PendingBytes >= n {
-						s.videoStats.PendingBytes -= n
-					} else {
-						s.videoStats.PendingBytes = 0
-					}
+					s.videoStats.PendingBytes -= min(s.videoStats.PendingBytes, n-uint64(written))
 					if err != nil {
 						s.videoStats.CanceledSends++
 					} else {
 						s.videoStats.CompletedSends++
-						s.videoStats.CompletedBytes += n
 					}
 					s.notifyVideoProgress()
 				case laneFile:
-					if s.pendingFile >= n {
-						s.pendingFile -= n
-					} else {
-						s.pendingFile = 0
-					}
+					s.pendingFile -= min(s.pendingFile, n-uint64(written))
 				}
+				s.cond.Broadcast()
 				s.mu.Unlock()
 				if job.errCh != nil {
 					job.errCh <- err
 				}
 				s.mu.Lock()
 				continue
+			}
+			if s.closed {
+				break
 			}
 			s.cond.Wait()
 		}

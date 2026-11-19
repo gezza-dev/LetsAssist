@@ -41,6 +41,8 @@ LA_WIN_EXPORT void la_win_capture_surface_free(void *surface);
 LA_WIN_EXPORT int la_win_capture_surface_bgra(void *surface, uint8_t *out, uint32_t stride);
 LA_WIN_EXPORT int la_win_capture_surface_nv12(void *surface, uint32_t width, uint32_t height,
                                               void **device, void **texture);
+LA_WIN_EXPORT int la_win_capture_surface_nv12_readback(void *surface, uint32_t width, uint32_t height,
+                                                       uint8_t *out, uint64_t capacity);
 
 LA_WIN_EXPORT void *la_win_video_open(void *parent);
 LA_WIN_EXPORT void la_win_video_close(void *presenter);
@@ -52,6 +54,16 @@ LA_WIN_EXPORT int la_win_video_layout_v2(void *presenter, const int32_t viewport
 LA_WIN_EXPORT int la_win_video_present(void *presenter, void *device, void *texture,
                                        uint32_t slice, uint32_t width, uint32_t height,
                                        uint32_t colors);
+
+/* The UI thread owns the child window. The rendering thread owns the renderer.
+ * Layout visibility 2 shows the child before the rendering thread's first present. */
+LA_WIN_EXPORT void *la_win_video_window(void *presenter);
+LA_WIN_EXPORT void *la_win_video_renderer_open(void *window);
+LA_WIN_EXPORT void la_win_video_renderer_close(void *renderer);
+/* 2: shared texture, 1: decoder device, 0: busy, -1: use the pixel fallback. */
+LA_WIN_EXPORT int la_win_video_renderer_present(void *renderer, void *device, void *texture,
+                                                uint32_t slice, uint32_t width, uint32_t height,
+                                                uint32_t colors, uintptr_t frame);
 
 /* values[0]=visible, [1]=normX, [2]=normY, [3]=w, [4]=h, [5]=hx, [6]=hy, [7]=iw, [8]=ih, [9]=ihx, [10]=ihy */
 LA_WIN_EXPORT int la_win_capture_cursor(void *handle, uint32_t values[11],

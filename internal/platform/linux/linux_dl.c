@@ -16,6 +16,8 @@ static void *g_vid_dl = NULL;
 /* Capture symbols */
 static void *(*fn_wl_open_features)(const char *, uint32_t, uint32_t);
 static void *(*fn_wl_open_dmabuf)(const char *, uint32_t, uint32_t);
+static void *(*fn_wl_export_parent)(void *, void *, char *, uint32_t);
+static void (*fn_wl_unexport_parent)(void *);
 static const LADmaBuf *(*fn_wl_take_dmabuf)(void *, uint32_t *, uint32_t *, uint64_t *);
 static void (*fn_wl_dmabuf_fallback)(const LADmaBuf *);
 static void (*fn_wl_release_dmabuf)(const LADmaBuf *);
@@ -25,7 +27,11 @@ static int (*fn_wl_update_geometry)(void *, int32_t, int32_t, uint32_t, uint32_t
 static int (*fn_wl_geometry_ready)(void *);
 static int (*fn_wl_banner_rect)(void *, int32_t, int32_t, uint32_t, uint32_t);
 static int64_t (*fn_wl_frame)(void *, void *, uint64_t, uint32_t *, uint32_t *, uint64_t *);
+static int (*fn_wl_notify_events)(void *, void (*)(void *), void *);
 static int (*fn_wl_cursor)(void *, uint32_t *, void *, uint32_t);
+static uint64_t (*fn_wl_clipboard_sequence)(void *);
+static int (*fn_wl_clipboard_read)(void *, char *, uint32_t, uint32_t *, uint64_t *);
+static int (*fn_wl_clipboard_write)(void *, const char *, uint32_t, uint64_t *);
 static int (*fn_wl_main_ctrl)(void *);
 static int (*fn_wl_control)(void *, int);
 static int (*fn_wl_inject)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int32_t, uint32_t, uint32_t, uint32_t);
@@ -58,6 +64,7 @@ static int (*fn_enc_open_codec)(uint32_t, void *, uint32_t, uint32_t, uint32_t, 
 static int (*fn_enc_open_x264)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void **, char *, uint32_t);
 static int (*fn_enc_send)(void *, const uint8_t *, uint64_t, uint32_t, int64_t, uint32_t);
 static int (*fn_enc_send_nv12)(void *, const uint8_t *, uint64_t, uint32_t, int64_t, uint32_t);
+static int (*fn_enc_send_resized)(void *, const uint8_t *, uint64_t, uint32_t, uint32_t, uint32_t, int64_t, uint32_t, int);
 static int (*fn_enc_send_dmabuf)(void *, const LADmaBuf *, int64_t, uint32_t);
 static int (*fn_enc_dmabuf_available)(void);
 static int (*fn_enc_receive)(void *, const uint8_t **, uint32_t *, int64_t *, uint32_t *);
@@ -105,6 +112,8 @@ static void init_libs(void) {
     if (g_cap_dl) {
         fn_wl_open_features = dlsym(g_cap_dl, "la_wayland_open_features");
         fn_wl_open_dmabuf = dlsym(g_cap_dl, "la_wayland_open_dmabuf");
+        fn_wl_export_parent = dlsym(g_cap_dl, "la_wayland_export_parent");
+        fn_wl_unexport_parent = dlsym(g_cap_dl, "la_wayland_unexport_parent");
         fn_wl_take_dmabuf = dlsym(g_cap_dl, "la_wayland_take_dmabuf");
         fn_wl_dmabuf_fallback = dlsym(g_cap_dl, "la_wayland_dmabuf_fallback");
         fn_wl_release_dmabuf = dlsym(g_cap_dl, "la_wayland_release_dmabuf");
@@ -114,7 +123,11 @@ static void init_libs(void) {
         fn_wl_geometry_ready = dlsym(g_cap_dl, "la_wayland_geometry_ready");
         fn_wl_banner_rect = dlsym(g_cap_dl, "la_wayland_banner_rect");
         fn_wl_frame = dlsym(g_cap_dl, "la_wayland_frame");
+        fn_wl_notify_events = dlsym(g_cap_dl, "la_wayland_notify_events");
         fn_wl_cursor = dlsym(g_cap_dl, "la_wayland_cursor");
+        fn_wl_clipboard_sequence = dlsym(g_cap_dl, "la_wayland_clipboard_sequence");
+        fn_wl_clipboard_read = dlsym(g_cap_dl, "la_wayland_clipboard_read");
+        fn_wl_clipboard_write = dlsym(g_cap_dl, "la_wayland_clipboard_write");
         fn_wl_main_ctrl = dlsym(g_cap_dl, "la_wayland_main_window_control");
         fn_wl_control = dlsym(g_cap_dl, "la_wayland_control");
         fn_wl_inject = dlsym(g_cap_dl, "la_wayland_inject");
@@ -149,6 +162,7 @@ static void init_libs(void) {
         fn_enc_open_x264 = dlsym(g_vid_dl, "la_ffmpeg_open_x264");
         fn_enc_send = dlsym(g_vid_dl, "la_ffmpeg_send");
         fn_enc_send_nv12 = dlsym(g_vid_dl, "la_ffmpeg_send_nv12");
+        fn_enc_send_resized = dlsym(g_vid_dl, "la_linux_encoder_send_resized");
         fn_enc_send_dmabuf = dlsym(g_vid_dl, "la_linux_encoder_dmabuf");
         fn_enc_dmabuf_available = dlsym(g_vid_dl, "la_linux_encoder_dmabuf_available");
         fn_enc_receive = dlsym(g_vid_dl, "la_ffmpeg_receive");
@@ -173,15 +187,20 @@ int la_lnx_init(void) { pthread_once(&g_init_once, init_libs); return (g_cap_dl 
 int la_lnx_has_capture_lib(void) { pthread_once(&g_init_once, init_libs); return g_cap_dl != NULL ? 1 : 0; }
 int la_lnx_has_video_lib(void) { pthread_once(&g_init_once, init_libs); return g_vid_dl != NULL ? 1 : 0; }
 
-void *la_lnx_wayland_open(uint32_t fps) {
+void *la_lnx_wayland_open(const char *parent, uint32_t fps) {
     pthread_once(&g_init_once, init_libs);
+    const uint32_t flags = fn_wl_clipboard_sequence && fn_wl_clipboard_read && fn_wl_clipboard_write ? 3 : 2;
     if (fn_wl_open_dmabuf && fn_wl_take_dmabuf && fn_wl_dmabuf_fallback && fn_wl_release_dmabuf &&
         fn_enc_send_dmabuf && fn_enc_dmabuf_available && fn_enc_dmabuf_available()) {
-        void *capture = fn_wl_open_dmabuf("", fps, 3);
+        void *capture = fn_wl_open_dmabuf(parent, fps, flags);
         if (capture) return capture;
     }
-    return fn_wl_open_features ? fn_wl_open_features("", fps, 3) : NULL;
+    return fn_wl_open_features ? fn_wl_open_features(parent, fps, flags) : NULL;
 }
+void *la_lnx_wayland_export_parent(void *display, uintptr_t surface, char *out, uint32_t cap) {
+    return fn_wl_export_parent && fn_wl_unexport_parent ? fn_wl_export_parent(display, (void *)surface, out, cap) : NULL;
+}
+void la_lnx_wayland_unexport_parent(void *handle) { fn_wl_unexport_parent(handle); }
 int la_lnx_wayland_state(void *h, char *err, uint32_t cap) { return fn_wl_state ? fn_wl_state(h, err, cap) : -1; }
 int la_lnx_wayland_geometry(void *h, int32_t *l, int32_t *t, uint32_t *w, uint32_t *hOut) { return fn_wl_geometry ? fn_wl_geometry(h, l, t, w, hOut) : -1; }
 int la_lnx_wayland_update_geometry(void *h, int32_t l, int32_t t, uint32_t w, uint32_t ht, uint32_t pw, uint32_t ph) {
@@ -192,12 +211,28 @@ int la_lnx_wayland_banner_rect(void *h, int32_t l, int32_t t, uint32_t w, uint32
     return fn_wl_banner_rect ? fn_wl_banner_rect(h, l, t, w, ht) : -1;
 }
 int64_t la_lnx_wayland_frame(void *h, void *px, uint64_t cap, uint32_t *w, uint32_t *hOut, uint64_t *ts) { return fn_wl_frame ? fn_wl_frame(h, px, cap, w, hOut, ts) : -1; }
+extern void letsAssistLinuxCaptureEvent(uintptr_t handle);
+static void capture_event(void *context) {
+    letsAssistLinuxCaptureEvent((uintptr_t)context);
+}
+int la_lnx_wayland_notify_events(void *h, uintptr_t handle) {
+    return fn_wl_notify_events ? fn_wl_notify_events(h, handle ? capture_event : NULL, (void *)handle) : -1;
+}
 uintptr_t la_lnx_wayland_take_dmabuf(void *h, uint32_t *w, uint32_t *hOut, uint64_t *ts) {
     return fn_wl_take_dmabuf ? (uintptr_t)fn_wl_take_dmabuf(h, w, hOut, ts) : 0;
 }
 void la_lnx_wayland_dmabuf_fallback(uintptr_t image) { fn_wl_dmabuf_fallback((const LADmaBuf *)image); }
 void la_lnx_wayland_release_dmabuf(uintptr_t image) { fn_wl_release_dmabuf((const LADmaBuf *)image); }
 int la_lnx_wayland_cursor(void *h, uint32_t v[11], void *px, uint32_t cap) { return fn_wl_cursor ? fn_wl_cursor(h, v, px, cap) : 0; }
+uint64_t la_lnx_wayland_clipboard_sequence(void *h) {
+    return fn_wl_clipboard_sequence ? fn_wl_clipboard_sequence(h) : 0;
+}
+int la_lnx_wayland_clipboard_read(void *h, char *text, uint32_t cap, uint32_t *len, uint64_t *seq) {
+    return fn_wl_clipboard_read ? fn_wl_clipboard_read(h, text, cap, len, seq) : -1;
+}
+int la_lnx_wayland_clipboard_write(void *h, const char *text, uint32_t len, uint64_t *seq) {
+    return fn_wl_clipboard_write ? fn_wl_clipboard_write(h, text, len, seq) : -1;
+}
 int la_lnx_wayland_main_window_control(void *h) { return fn_wl_main_ctrl ? fn_wl_main_ctrl(h) : -1; }
 int la_lnx_wayland_control(void *h, int en) { return fn_wl_control ? fn_wl_control(h, en) : -1; }
 int la_lnx_wayland_inject(void *h, uint32_t k, uint32_t a, uint32_t b, uint32_t x, uint32_t y, int32_t w, uint32_t p, uint32_t u, uint32_t cp) {
@@ -253,6 +288,10 @@ int la_lnx_enc_send_bgra(void *enc, const uint8_t *bgra, uint64_t bytes, uint32_
 }
 int la_lnx_enc_send_nv12(void *enc, const uint8_t *nv12, uint64_t bytes, uint32_t stride, int64_t pts, uint32_t key) {
     return fn_enc_send_nv12 ? fn_enc_send_nv12(enc, nv12, bytes, stride, pts, key) : -1;
+}
+int la_lnx_enc_send_resized(void *enc, const uint8_t *data, uint64_t bytes, uint32_t stride,
+                           uint32_t width, uint32_t height, int64_t pts, uint32_t key, int nv12) {
+    return fn_enc_send_resized ? fn_enc_send_resized(enc, data, bytes, stride, width, height, pts, key, nv12) : -1;
 }
 int la_lnx_enc_send_dmabuf(void *enc, uintptr_t image, int64_t pts, uint32_t key) {
     return fn_enc_send_dmabuf ? fn_enc_send_dmabuf(enc, (const LADmaBuf *)image, pts, key) : LA_DMABUF_UNSUPPORTED;

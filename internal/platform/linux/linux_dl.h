@@ -10,17 +10,23 @@ int la_lnx_has_capture_lib(void);
 int la_lnx_has_video_lib(void);
 
 /* Wayland wrappers */
-void *la_lnx_wayland_open(uint32_t fps);
+void *la_lnx_wayland_open(const char *parent, uint32_t fps);
+void *la_lnx_wayland_export_parent(void *display, uintptr_t surface, char *out, uint32_t cap);
+void la_lnx_wayland_unexport_parent(void *handle);
 int la_lnx_wayland_state(void *h, char *err, uint32_t cap);
 int la_lnx_wayland_geometry(void *h, int32_t *left, int32_t *top, uint32_t *w, uint32_t *hOut);
 int la_lnx_wayland_update_geometry(void *h, int32_t left, int32_t top, uint32_t w, uint32_t height, uint32_t pixels_w, uint32_t pixels_h);
 int la_lnx_wayland_geometry_ready(void *h);
 int la_lnx_wayland_banner_rect(void *h, int32_t left, int32_t top, uint32_t width, uint32_t height);
 int64_t la_lnx_wayland_frame(void *h, void *pixels, uint64_t cap, uint32_t *w, uint32_t *hOut, uint64_t *ts);
+int la_lnx_wayland_notify_events(void *h, uintptr_t handle);
 uintptr_t la_lnx_wayland_take_dmabuf(void *h, uint32_t *w, uint32_t *hOut, uint64_t *ts);
 void la_lnx_wayland_dmabuf_fallback(uintptr_t image);
 void la_lnx_wayland_release_dmabuf(uintptr_t image);
 int la_lnx_wayland_cursor(void *h, uint32_t values[11], void *pixels, uint32_t cap);
+uint64_t la_lnx_wayland_clipboard_sequence(void *h);
+int la_lnx_wayland_clipboard_read(void *h, char *text, uint32_t cap, uint32_t *len, uint64_t *seq);
+int la_lnx_wayland_clipboard_write(void *h, const char *text, uint32_t len, uint64_t *seq);
 int la_lnx_wayland_main_window_control(void *h);
 int la_lnx_wayland_control(void *h, int enabled);
 int la_lnx_wayland_inject(void *h, uint32_t kind, uint32_t action, uint32_t button,
@@ -62,6 +68,8 @@ int la_lnx_enc_open(uint32_t codec, int forceSW, uint32_t w, uint32_t h,
                     uint32_t fps, uint32_t bitrate, void **out, char *err, uint32_t cap);
 int la_lnx_enc_send_bgra(void *enc, const uint8_t *bgra, uint64_t bytes, uint32_t stride, int64_t pts, uint32_t key);
 int la_lnx_enc_send_nv12(void *enc, const uint8_t *nv12, uint64_t bytes, uint32_t stride, int64_t pts, uint32_t key);
+int la_lnx_enc_send_resized(void *enc, const uint8_t *data, uint64_t bytes, uint32_t stride,
+                           uint32_t width, uint32_t height, int64_t pts, uint32_t key, int nv12);
 int la_lnx_enc_send_dmabuf(void *enc, uintptr_t image, int64_t pts, uint32_t key);
 int la_lnx_enc_receive(void *enc, const uint8_t **data, uint32_t *bytes, int64_t *pts, uint32_t *key);
 int la_lnx_enc_bitrate(void *enc, uint32_t rate);

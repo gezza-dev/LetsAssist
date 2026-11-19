@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"sync"
 
 	"fyne.io/fyne/v2"
@@ -33,6 +34,13 @@ type WallpaperController interface {
 	Supported() bool
 	Hide() error
 	Restore() error
+}
+
+// FontSmoothingController temporarily adjusts the shared desktop's font rendering.
+type FontSmoothingController interface {
+	Apply(context.Context) error
+	Restore() error
+	Close() error
 }
 
 // DisplayModeController enumerates and switches Receiver display resolutions during a session.

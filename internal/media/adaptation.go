@@ -312,16 +312,17 @@ func (r *StaticDesktopRecovery) ObserveIdle(now time.Time, healthy bool) bool {
 // BitrateController coordinates QualityPreset, ProgressiveStartup, SenderPressure,
 // receiver feedback, and dynamic resolution scaling (100% / 75% / 50%).
 type BitrateController struct {
-	preset       QualityPreset
-	desktop      bool
-	constrained  bool
-	profile      QualityProfile
-	startup      *ProgressiveStartup
-	pressure     SenderPressure
-	bitrateBps   uint32
-	scalePercent int // 100, 75, or 50
-	clearStreak  int
-	severeStreak int
+	preset                    QualityPreset
+	desktop                   bool
+	constrained               bool
+	usePascalResolutionLimits bool
+	profile                   QualityProfile
+	startup                   *ProgressiveStartup
+	pressure                  SenderPressure
+	bitrateBps                uint32
+	scalePercent              int // 100, 75, or 50
+	clearStreak               int
+	severeStreak              int
 }
 
 func NewBitrateController(preset QualityPreset, width, height int, now time.Time) *BitrateController {
@@ -345,7 +346,7 @@ func (bc *BitrateController) SetPreset(preset QualityPreset, width, height int, 
 	bc.preset = preset
 	bc.profile = ProfileForPreset(preset, width, height)
 	if bc.desktop {
-		bc.profile = desktopProfile(preset, bc.constrained)
+		bc.profile = desktopProfile(preset, bc.constrained && !bc.usePascalResolutionLimits)
 	}
 	bc.startup = NewProgressiveStartup(bc.profile.InitialBitrateBps, bc.profile.MaxBitrateBps, now)
 	bc.bitrateBps = bc.profile.InitialBitrateBps
@@ -416,12 +417,22 @@ func (bc *BitrateController) ObserveFeedback(
 	pendingBytes uint64,
 	runningEncode time.Duration,
 ) (bitrateChanged bool, scaleChanged bool) {
+	return bc.observeFeedback(fb, pendingBytes, runningEncode, CongestionClear)
+}
+
+func (bc *BitrateController) observeFeedback(
+	fb protocol.VideoReceiverFeedback,
+	pendingBytes uint64,
+	runningEncode time.Duration,
+	network CongestionLevel,
+) (bitrateChanged bool, scaleChanged bool) {
 	prevBps := bc.bitrateBps
 	prevScale := bc.scalePercent
 
 	cong := bc.pressure.Congestion(runningEncode)
+	receiver := receiverPressure(fb)
 	if bc.desktop {
-		cong = max(cong, receiverPressure(fb))
+		cong = max(cong, receiver)
 	} else {
 		if fb.CpuPercentTenths >= PressureSevereCPUTenths || fb.DisplayQueueMs >= 300 {
 			cong = CongestionSevere
@@ -430,9 +441,10 @@ func (bc *BitrateController) ObserveFeedback(
 			cong = CongestionElevated
 		}
 	}
-	if bc.bitrateBps > 0 && pendingBytes*8000/uint64(bc.bitrateBps) > StartupBadPendingMs {
-		cong = CongestionSevere
+	if bc.bitrateBps > 0 && pendingBytes > uint64(bc.bitrateBps)*StartupBadPendingMs/8000 {
+		network = CongestionSevere
 	}
+	cong = max(cong, network)
 
 	switch cong {
 	case CongestionSevere:
@@ -444,7 +456,7 @@ func (bc *BitrateController) ObserveFeedback(
 			cut = uint64(bc.profile.MinBitrateBps)
 		}
 		bc.bitrateBps = uint32(cut)
-		if bc.severeStreak >= 3 && bc.bitrateBps <= bc.profile.MinBitrateBps*3/2 {
+		if !bc.usePascalResolutionLimits && bc.severeStreak >= 3 && bc.bitrateBps <= bc.profile.MinBitrateBps*3/2 {
 			if bc.scalePercent == 100 {
 				bc.scalePercent = 75
 				bc.severeStreak = 0
@@ -469,7 +481,7 @@ func (bc *BitrateController) ObserveFeedback(
 		// Gentle additive recovery (+8% every 3 clear reports) after startup finishes
 		if bc.startup.Finished() && bc.clearStreak >= 3 {
 			bc.clearStreak = 0
-			if bc.scalePercent < 100 && bc.bitrateBps >= bc.profile.InitialBitrateBps {
+			if !bc.usePascalResolutionLimits && bc.scalePercent < 100 && bc.bitrateBps >= bc.profile.InitialBitrateBps {
 				if bc.scalePercent == 50 {
 					bc.scalePercent = 75
 				} else {
@@ -485,5 +497,33 @@ func (bc *BitrateController) ObserveFeedback(
 		}
 	}
 
+	allowReduction := network == CongestionSevere && receiver == CongestionSevere
+	if bc.usePascalResolutionLimits && (bc.bitrateBps != prevBps || allowReduction) {
+		bc.updatePascalResolution(allowReduction)
+	}
 	return bc.bitrateBps != prevBps, bc.scalePercent != prevScale
+}
+
+// The Windows Pascal sender changes resolution as bitrate crosses these bands.
+// Entry from full resolution requires severe pressure on both ends.
+func (bc *BitrateController) updatePascalResolution(allowReduction bool) {
+	ratio := uint64(bc.bitrateBps) * 100 / uint64(bc.profile.MaxBitrateBps)
+	switch bc.scalePercent {
+	case 100:
+		if allowReduction && ratio <= 35 {
+			bc.scalePercent = 50
+		} else if allowReduction && ratio <= 60 {
+			bc.scalePercent = 75
+		}
+	case 75:
+		if ratio <= 35 {
+			bc.scalePercent = 50
+		} else if ratio >= 85 {
+			bc.scalePercent = 100
+		}
+	case 50:
+		if ratio >= 55 {
+			bc.scalePercent = 75
+		}
+	}
 }

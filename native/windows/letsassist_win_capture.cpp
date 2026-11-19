@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "letsassist_win_capture.h"
@@ -35,6 +36,7 @@ struct CaptureSurface {
     ComPtr<ID3D11Texture2D> bgra, nv12;
     std::shared_ptr<la_windows::VideoBlitter> blitter;
     UINT width = 0, height = 0;
+    UINT nv12Width = 0, nv12Height = 0;
 };
 
 struct WinCapture {
@@ -328,39 +330,112 @@ LRESULT CALLBACK video_window_proc(HWND window, UINT message, WPARAM wp, LPARAM 
     return DefWindowProcW(window, message, wp, lp);
 }
 
-struct VideoPresenter {
-    HWND window = nullptr;
+struct SharedVideoTexture {
+    ComPtr<ID3D11Texture2D> source, opened;
+    ComPtr<IDXGIKeyedMutex> sourceLock, openedLock;
+
+    bool open(ID3D11Device *decoder, ID3D11Device *presenter, D3D11_TEXTURE2D_DESC desc) {
+        desc.MipLevels = desc.ArraySize = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = desc.CPUAccessFlags = 0;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+        ComPtr<IDXGIResource> resource;
+        HANDLE handle = nullptr; // The legacy shared handle is owned by the texture.
+        return SUCCEEDED(decoder->CreateTexture2D(&desc, nullptr, &source)) &&
+               SUCCEEDED(source.As(&resource)) && SUCCEEDED(resource->GetSharedHandle(&handle)) && handle &&
+               SUCCEEDED(source.As(&sourceLock)) &&
+               SUCCEEDED(presenter->OpenSharedResource(handle, IID_PPV_ARGS(&opened))) &&
+               SUCCEEDED(opened.As(&openedLock));
+    }
+};
+
+struct VideoRenderer {
+    explicit VideoRenderer(HWND hwnd, bool share) : window(hwnd), shareEnabled(share) {}
+
+    HWND window;
+    bool shareEnabled;
+    ComPtr<ID3D11Device> decoder;
     ComPtr<ID3D11Device> device;
     ComPtr<IDXGISwapChain1> chain;
     ComPtr<ID3D11Texture2D> inputCopy;
-    bool useInputCopy = false;
+    SharedVideoTexture shared;
+    bool useInputCopy = false, shareFailed = false;
     la_windows::VideoBlitter blitter;
     UINT width = 0, height = 0;
-    bool ready = false;
-    bool requestedVisible = false;
-    bool visible = false;
-    int32_t viewport[4]{};
-    int32_t cutouts[25]{};
+    UINT sharedWidth = 0, sharedHeight = 0;
+    uintptr_t uploadedFrame = 0, paintedFrame = 0;
+    bool uploadPending = false;
 
-    void show(bool value) {
-        if (visible != value) {
-            ShowWindow(window, value ? SW_SHOWNOACTIVATE : SW_HIDE);
-            visible = value;
+    void useDevice(ID3D11Device *owner) {
+        if (owner == device.Get()) return;
+        chain.Reset();
+        blitter = {};
+        inputCopy.Reset();
+        useInputCopy = false;
+        paintedFrame = 0;
+        if (device && device.Get() != decoder.Get()) {
+            // A flip-model swap chain must be released before another one binds this HWND.
+            ComPtr<ID3D11DeviceContext> context;
+            device->GetImmediateContext(&context);
+            context->Flush();
+        }
+        device = owner;
+    }
+
+    void prepareDevice(ID3D11Device *source, const D3D11_TEXTURE2D_DESC &desc) {
+        if (decoder.Get() != source) {
+            useDevice(nullptr);
+            decoder = source;
+            resetShared();
+            shareFailed = !shareEnabled || !la_windows::protect_context(source);
+        }
+        if (shareFailed || desc.Format != DXGI_FORMAT_NV12 || desc.SampleDesc.Count != 1) {
+            resetShared();
+            useDevice(source);
+            return;
+        }
+        if (shared.opened && sharedWidth == desc.Width && sharedHeight == desc.Height) return;
+
+        ComPtr<ID3D11Device> separate;
+        if (device && device.Get() != source) {
+            separate = device;
+        } else {
+            ComPtr<IDXGIDevice> dxgi;
+            ComPtr<IDXGIAdapter> adapter;
+            if (SUCCEEDED(source->QueryInterface(IID_PPV_ARGS(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&adapter))) {
+                D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                    nullptr, 0, D3D11_SDK_VERSION, &separate, nullptr, nullptr);
+            }
+        }
+        SharedVideoTexture next;
+        if (separate && next.open(source, separate.Get(), desc)) {
+            useDevice(separate.Get());
+            shared = std::move(next);
+            uploadPending = false;
+            sharedWidth = desc.Width;
+            sharedHeight = desc.Height;
+        } else {
+            disableSharing();
         }
     }
 
-    bool prepare(ID3D11Device *owner, UINT w, UINT h) {
-        if (chain && owner == device.Get() && w == width && h == height) return true;
-        if (owner != device.Get()) {
-            chain.Reset();
-            blitter = {};
-            inputCopy.Reset();
-            useInputCopy = false;
-            device = owner;
-        }
-        ready = false;
+    void disableSharing() {
+        shareFailed = true;
+        resetShared();
+        useDevice(decoder.Get());
+    }
+
+    void resetShared() {
+        shared = {};
+        uploadPending = false;
+    }
+
+    bool prepare(UINT w, UINT h) {
+        if (chain && w == width && h == height) return true;
+        auto *owner = device.Get();
         if (!chain) {
-            if (!la_windows::protect_context(owner)) return false;
+            if (owner == decoder.Get() && !la_windows::protect_context(owner)) return false;
             ComPtr<IDXGIDevice> dxgi;
             ComPtr<IDXGIAdapter> adapter;
             ComPtr<IDXGIFactory2> factory;
@@ -378,12 +453,129 @@ struct VideoPresenter {
             desc.Scaling = DXGI_SCALING_STRETCH;
             desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
             if (FAILED(factory->CreateSwapChainForHwnd(owner, window, &desc, nullptr, nullptr, &chain))) return false;
+            factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
         } else if (FAILED(chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0))) {
             return false;
         }
         width = w;
         height = h;
         return true;
+    }
+
+    bool blitOnDecoder(ID3D11DeviceContext *context, ID3D11Texture2D *source, UINT slice,
+                       const D3D11_TEXTURE2D_DESC &desc, ID3D11Texture2D *back,
+                       UINT w, UINT h, UINT colors) {
+        if (!useInputCopy && blitter.blit(device.Get(), context, source, slice, w, h,
+                                          back, width, height, false, colors)) return true;
+        D3D11_TEXTURE2D_DESC cached{};
+        if (inputCopy) inputCopy->GetDesc(&cached);
+        if (cached.Width != desc.Width || cached.Height != desc.Height || cached.Format != desc.Format) {
+            inputCopy.Reset();
+            auto copyDesc = desc;
+            copyDesc.ArraySize = copyDesc.MipLevels = 1;
+            copyDesc.Usage = D3D11_USAGE_DEFAULT;
+            copyDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            copyDesc.MiscFlags = copyDesc.CPUAccessFlags = 0;
+            if (FAILED(device->CreateTexture2D(&copyDesc, nullptr, &inputCopy))) return false;
+        }
+        context->CopySubresourceRegion(inputCopy.Get(), 0, 0, 0, 0, source,
+                                       D3D11CalcSubresource(0, slice, desc.MipLevels), nullptr);
+        useInputCopy = true;
+        return blitter.blit(device.Get(), context, inputCopy.Get(), 0, w, h,
+                            back, width, height, false, colors);
+    }
+
+    // S_FALSE means the shared surface is still in use. No DXGI or mutex wait
+    // holds the decoder's immediate context across the video processor blit.
+    HRESULT blitShared(ID3D11Texture2D *source, UINT subresource, ID3D11DeviceContext *context,
+                       ID3D11Texture2D *back, UINT w, UINT h, UINT colors, uintptr_t frame) {
+        if (uploadPending && uploadedFrame != frame) {
+            // Drop a stale upload before trying to copy the newest decoded picture.
+            HRESULT status = shared.openedLock->AcquireSync(1, 0);
+            if (status != S_OK) return status == WAIT_TIMEOUT ? S_FALSE : E_FAIL;
+            if (FAILED(shared.openedLock->ReleaseSync(0))) return E_FAIL;
+            uploadPending = false;
+        }
+        if (!uploadPending) {
+            HRESULT status = shared.sourceLock->AcquireSync(0, 0);
+            if (status != S_OK) return status == WAIT_TIMEOUT ? S_FALSE : E_FAIL;
+            ComPtr<ID3D11DeviceContext> decoderContext;
+            decoder->GetImmediateContext(&decoderContext);
+            decoderContext->CopySubresourceRegion(shared.source.Get(), 0, 0, 0, 0, source, subresource, nullptr);
+            decoderContext->Flush();
+            if (FAILED(shared.sourceLock->ReleaseSync(1))) return E_FAIL;
+            uploadedFrame = frame;
+            uploadPending = true;
+        }
+
+        HRESULT status = shared.openedLock->AcquireSync(1, 0);
+        if (status != S_OK) return status == WAIT_TIMEOUT ? S_FALSE : E_FAIL;
+        const bool drawn = blitter.blit(device.Get(), context, shared.opened.Get(), 0, w, h,
+                                        back, width, height, false, colors);
+        status = shared.openedLock->ReleaseSync(0);
+        uploadPending = false;
+        return drawn && SUCCEEDED(status) ? S_OK : E_FAIL;
+    }
+
+    int draw(ID3D11Device *owner, ID3D11Texture2D *source, UINT slice, UINT w, UINT h, UINT colors,
+             uintptr_t frame) {
+        if (!owner || !source || !w || !h || !IsWindow(window)) return -1;
+        if (IsIconic(GetAncestor(window, GA_ROOT))) return 0;
+        RECT viewport{};
+        if (!GetClientRect(window, &viewport)) return -1;
+        if (viewport.right <= 0 || viewport.bottom <= 0) return 0;
+        const UINT outputWidth = std::min(w, static_cast<UINT>(viewport.right));
+        const UINT outputHeight = std::min(h, static_cast<UINT>(viewport.bottom));
+        D3D11_TEXTURE2D_DESC desc{};
+        source->GetDesc(&desc);
+        if (!desc.MipLevels || slice >= desc.ArraySize || w > desc.Width || h > desc.Height) return -1;
+        prepareDevice(owner, desc);
+
+        if (!frame || paintedFrame != frame || width != outputWidth || height != outputHeight) {
+            const bool crossDevice = shared.opened != nullptr;
+            HRESULT status = drawFrame(source, slice, desc, w, h, outputWidth, outputHeight, colors, frame);
+            if (FAILED(status) && crossDevice) {
+                disableSharing();
+                status = drawFrame(source, slice, desc, w, h, outputWidth, outputHeight, colors, frame);
+            }
+            if (status == S_FALSE) return 0;
+            if (FAILED(status)) return -1;
+            paintedFrame = frame;
+        }
+        HRESULT status = chain->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+        if (status == DXGI_ERROR_WAS_STILL_DRAWING || status == DXGI_STATUS_OCCLUDED) return 0;
+        paintedFrame = 0;
+        return FAILED(status) ? -1 : shared.opened ? 2 : 1;
+    }
+
+    HRESULT drawFrame(ID3D11Texture2D *source, UINT slice, const D3D11_TEXTURE2D_DESC &desc,
+                      UINT w, UINT h, UINT outputWidth, UINT outputHeight, UINT colors, uintptr_t frame) {
+        if (!prepare(outputWidth, outputHeight)) return E_FAIL;
+        ComPtr<ID3D11Texture2D> back;
+        if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&back)))) return E_FAIL;
+        ComPtr<ID3D11DeviceContext> context;
+        device->GetImmediateContext(&context);
+        if (shared.opened) {
+            return blitShared(source, D3D11CalcSubresource(0, slice, desc.MipLevels),
+                              context.Get(), back.Get(), w, h, colors, frame);
+        }
+        return blitOnDecoder(context.Get(), source, slice, desc, back.Get(), w, h, colors) ? S_OK : E_FAIL;
+    }
+};
+
+struct VideoPresenter {
+    HWND window = nullptr;
+    std::unique_ptr<VideoRenderer> legacyRenderer;
+    bool ready = false;
+    bool requestedVisible = false;
+    bool visible = false;
+    int32_t viewport[4]{};
+    int32_t cutouts[25]{};
+
+    void show(bool value) {
+        if (visible == value) return;
+        ShowWindow(window, value ? SW_SHOWNOACTIVATE : SW_HIDE);
+        visible = value;
     }
 };
 
@@ -494,8 +686,9 @@ int la_win_capture_surface_bgra(void *surface, uint8_t *out, uint32_t stride) {
 int la_win_capture_surface_nv12(void *surface, uint32_t width, uint32_t height,
                                 void **device, void **texture) {
     auto *frame = static_cast<CaptureSurface *>(surface);
-    if (!frame || !device || !texture || !width || !height || ((width | height) & 1)) return -1;
-    if (!frame->nv12) {
+    if (!frame || !frame->blitter || !device || !texture || !width || !height || ((width | height) & 1)) return -1;
+    // A static desktop reuses its original BGRA surface across encoder reconfigurations.
+    if (frame->nv12Width != width || frame->nv12Height != height) {
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = width;
         desc.Height = height;
@@ -507,12 +700,41 @@ int la_win_capture_surface_nv12(void *surface, uint32_t width, uint32_t height,
         if (!frame->blitter->blit(frame->device.Get(), frame->context.Get(), frame->bgra.Get(), 0,
                           frame->width, frame->height, output.Get(), width, height, true)) return -1;
         frame->nv12 = output;
+        frame->nv12Width = width;
+        frame->nv12Height = height;
     }
-    D3D11_TEXTURE2D_DESC actual{};
-    frame->nv12->GetDesc(&actual);
-    if (actual.Width != width || actual.Height != height) return -1;
     *device = frame->device.Get();
     *texture = frame->nv12.Get();
+    return 0;
+}
+
+int la_win_capture_surface_nv12_readback(void *surface, uint32_t width, uint32_t height,
+                                         uint8_t *out, uint64_t capacity) {
+    if (!out || !width || !height || width > 8192 || height > 8192 ||
+        capacity < uint64_t(width) * (height + height / 2)) return -1;
+    void *device = nullptr, *texture = nullptr;
+    if (la_win_capture_surface_nv12(surface, width, height, &device, &texture) != 0) return -1;
+    auto *frame = static_cast<CaptureSurface *>(surface);
+    auto *source = static_cast<ID3D11Texture2D *>(texture);
+    D3D11_TEXTURE2D_DESC desc{};
+    source->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = desc.MiscFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(frame->device->CreateTexture2D(&desc, nullptr, &staging))) return -1;
+    frame->context->CopyResource(staging.Get(), source);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(frame->context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return -1;
+    if (mapped.RowPitch < width) {
+        frame->context->Unmap(staging.Get(), 0);
+        return -1;
+    }
+    for (UINT row = 0; row < height + height / 2; ++row) {
+        memcpy(out + size_t(row) * width,
+               static_cast<const uint8_t *>(mapped.pData) + size_t(row) * mapped.RowPitch, width);
+    }
+    frame->context->Unmap(staging.Get(), 0);
     return 0;
 }
 
@@ -535,7 +757,7 @@ void *la_win_video_open(void *parent) {
 void la_win_video_close(void *presenter) {
     auto p = std::unique_ptr<VideoPresenter>(static_cast<VideoPresenter *>(presenter));
     if (!p) return;
-    p->chain.Reset();
+    p->legacyRenderer.reset();
     if (IsWindow(p->window)) DestroyWindow(p->window);
 }
 
@@ -571,7 +793,7 @@ int la_win_video_layout_v2(void *presenter, const int32_t viewport[4], const int
         memcpy(p->viewport, viewport, sizeof(p->viewport));
         memcpy(p->cutouts, cutouts, sizeof(p->cutouts));
     }
-    p->show(p->requestedVisible && (p->ready || p->visible));
+    p->show(p->requestedVisible && (visible == 2 || p->ready || p->visible));
     return 0;
 }
 
@@ -580,41 +802,38 @@ int la_win_video_present(void *presenter, void *device, void *texture,
     auto *p = static_cast<VideoPresenter *>(presenter);
     if (!p || !device || !texture || !width || !height) return -1;
     if (!p->requestedVisible) return 0;
-    auto *owner = static_cast<ID3D11Device *>(device);
-    if (!p->prepare(owner, width, height)) return -1;
-    ComPtr<ID3D11Texture2D> back;
-    if (FAILED(p->chain->GetBuffer(0, IID_PPV_ARGS(&back)))) return -1;
-    ComPtr<ID3D11DeviceContext> context;
-    owner->GetImmediateContext(&context);
-    auto *source = static_cast<ID3D11Texture2D *>(texture);
-    if (p->useInputCopy || !p->blitter.blit(owner, context.Get(), source, slice, width, height,
-                                          back.Get(), width, height, false, colors)) {
-        D3D11_TEXTURE2D_DESC desc{}, cached{};
-        source->GetDesc(&desc);
-        if (slice >= desc.ArraySize || width > desc.Width || height > desc.Height) return -1;
-        if (p->inputCopy) p->inputCopy->GetDesc(&cached);
-        const UINT mips = desc.MipLevels;
-        if (cached.Width != desc.Width || cached.Height != desc.Height || cached.Format != desc.Format) {
-            p->inputCopy.Reset();
-            desc.ArraySize = desc.MipLevels = 1;
-            desc.Usage = D3D11_USAGE_DEFAULT;
-            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-            desc.MiscFlags = desc.CPUAccessFlags = 0;
-            if (FAILED(owner->CreateTexture2D(&desc, nullptr, &p->inputCopy))) return -1;
-        }
-        context->CopySubresourceRegion(p->inputCopy.Get(), 0, 0, 0, 0, source,
-                                       D3D11CalcSubresource(0, slice, mips), nullptr);
-        if (!p->blitter.blit(owner, context.Get(), p->inputCopy.Get(), 0, width, height,
-                             back.Get(), width, height, false, colors)) return -1;
-        p->useInputCopy = true;
+    if (!p->legacyRenderer) {
+        p->legacyRenderer.reset(new (std::nothrow) VideoRenderer(p->window, false));
+        if (!p->legacyRenderer) return -1;
     }
-    back.Reset();
     p->show(true);
-    HRESULT status = p->chain->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
-    if (status == DXGI_ERROR_WAS_STILL_DRAWING || status == DXGI_STATUS_OCCLUDED) return 0;
-    if (FAILED(status)) return -1;
-    p->ready = true;
-    return 1;
+    const int status = la_win_video_renderer_present(p->legacyRenderer.get(), device, texture,
+                                                     slice, width, height, colors, 0);
+    if (status > 0) p->ready = true;
+    return status;
+}
+
+void *la_win_video_window(void *presenter) {
+    auto *p = static_cast<VideoPresenter *>(presenter);
+    return p ? p->window : nullptr;
+}
+
+void *la_win_video_renderer_open(void *window) {
+    const auto hwnd = static_cast<HWND>(window);
+    return IsWindow(hwnd) ? new (std::nothrow) VideoRenderer(hwnd, true) : nullptr;
+}
+
+void la_win_video_renderer_close(void *renderer) {
+    delete static_cast<VideoRenderer *>(renderer);
+}
+
+int la_win_video_renderer_present(void *renderer, void *device, void *texture,
+                                  uint32_t slice, uint32_t width, uint32_t height, uint32_t colors,
+                                  uintptr_t frame) {
+    auto *p = static_cast<VideoRenderer *>(renderer);
+    if (!p) return -1;
+    return p->draw(static_cast<ID3D11Device *>(device), static_cast<ID3D11Texture2D *>(texture),
+                   slice, width, height, colors, frame);
 }
 
 int la_win_capture_cursor(void *handle, uint32_t values[11],

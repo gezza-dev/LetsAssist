@@ -449,7 +449,8 @@ func TestAsyncVideoDecoderOverflowAndKeyFrameRecovery(t *testing.T) {
 			idrRequests.Load(), dec.OverflowDrops(), dec.AwaitingKeyFrame())
 	}
 
-	// Now feed a fresh IDR KeyFrame -> clears AwaitingKeyFrame and resumes presentation!
+	// Feed a fresh IDR and wait for it to finish decoding.
+	presentedBefore := pres.Stats().PresentedFrames
 	idrChunks, err := writer.PackFrame(&EncodedPacket{
 		Codec:       protocol.VideoCodecH264,
 		KeyFrame:    true,
@@ -466,16 +467,12 @@ func TestAsyncVideoDecoderOverflowAndKeyFrameRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if dec.AwaitingKeyFrame() {
-		t.Fatal("expected IDR keyframe to clear AwaitingKeyFrame immediately")
-	}
-
 	recoverDeadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(recoverDeadline) && dec.DecodedFrames() < 2 {
+	for time.Now().Before(recoverDeadline) && (dec.AwaitingKeyFrame() || pres.Stats().PresentedFrames <= presentedBefore) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	fb := dec.SnapshotFeedback(250)
-	if fb.CpuPercentTenths != 250 || dec.DecodedFrames() < 2 {
+	if fb.CpuPercentTenths != 250 || dec.AwaitingKeyFrame() || pres.Stats().PresentedFrames <= presentedBefore {
 		t.Fatalf("expected decoded frames after IDR recovery, decoded=%d fb=%+v", dec.DecodedFrames(), fb)
 	}
 }
@@ -631,6 +628,205 @@ func TestDesktopFeedbackResizesNativeCapture(t *testing.T) {
 		sender.OnReceiverFeedback(protocol.VideoReceiverFeedback{DisplayQueueMs: 550})
 	}
 	checkOutput(1280, 720)
+}
+
+type resizingProbeEncoder struct {
+	mockEncoder
+	cfg EncoderConfig
+}
+
+func (e *resizingProbeEncoder) Configure(cfg EncoderConfig) error {
+	e.cfg = cfg
+	return nil
+}
+
+func (e *resizingProbeEncoder) Encode(frame *RawFrame, keyFrame bool) (*EncodedPacket, error) {
+	if frame.Width != 2560 || frame.Height != 1600 || frame.GPUHandle != 1 {
+		return nil, errors.New("resize discarded the original GPU frame")
+	}
+	packet, err := e.mockEncoder.Encode(frame, keyFrame)
+	if err == nil {
+		packet.Width, packet.Height = e.cfg.Width, e.cfg.Height
+	}
+	return packet, err
+}
+
+func TestDesktopResizesEncodedVideoWithStaticGPUFrame(t *testing.T) {
+	t.Run("Linux", func(t *testing.T) { testResizesEncodedVideoWithStaticGPUFrame(t, false) })
+	t.Run("Windows", func(t *testing.T) { testResizesEncodedVideoWithStaticGPUFrame(t, true) })
+}
+
+func testResizesEncodedVideoWithStaticGPUFrame(t *testing.T, windows bool) {
+	var pending uint64
+	capture := &singleFrameCapture{frame: &RawFrame{Width: 2560, Height: 1600, GPUHandle: 1, TimestampMs: 100}}
+	sent := make(chan []byte, 8)
+	sender := NewSenderPipeline(capture, &resizingProbeEncoder{}, protocol.VideoCodecH264, QualityBalanced, 1280, 800,
+		SenderPipelineHooks{
+			ResizeInEncoder: true, UsePascalResolutionLimits: windows,
+			PendingVideoBytes: func() uint64 { return pending },
+			SendVideo: func(wire []byte) error {
+				sent <- wire
+				return nil
+			},
+		})
+	defer sender.Close()
+	var cursor protocol.RemoteCursorState
+	var haveCursor bool
+	var parser protocol.VideoStreamParser
+	readWire := func() protocol.VideoWireMessage {
+		t.Helper()
+		if parser.BufferedByteCount() == 0 {
+			select {
+			case wire := <-sent:
+				parser.Append(wire)
+			case <-time.After(time.Second):
+				t.Fatal("timed out waiting for resized video")
+			}
+		}
+		msg, ok, err := parser.TryRead()
+		if err != nil || !ok {
+			t.Fatalf("invalid video message: %v", err)
+		}
+		return msg
+	}
+	checkOutput := func(width, height uint32) {
+		t.Helper()
+		sender.mu.Lock()
+		sender.lastRefresh = time.Time{} // Allow a refresh of the retained frame now.
+		sender.mu.Unlock()
+		if _, _, err := sender.capture(t.Context(), &cursor, &haveCursor); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := protocol.DecodeVideoConfiguration(readWire())
+		if err != nil || cfg.Width != width || cfg.Height != height {
+			t.Fatalf("video configuration = %+v, want %dx%d: %v", cfg, width, height, err)
+		}
+		if msg := readWire(); msg.MessageType != protocol.VideoMsgFrame || !msg.KeyFrame {
+			t.Fatal("resolution change must start with a keyframe")
+		}
+	}
+	checkOutput(1920, 1200)
+	feedback := protocol.VideoReceiverFeedback{DisplayQueueMs: 550}
+	if windows {
+		pending = 1 << 20
+		for range 2 {
+			sender.OnReceiverFeedback(feedback)
+		}
+		pending = 0
+		checkOutput(1432, 896)
+		pending = 1 << 20
+		sender.OnReceiverFeedback(feedback)
+		pending = 0
+		checkOutput(946, 592)
+	} else {
+		for range 4 {
+			sender.OnReceiverFeedback(feedback)
+		}
+		checkOutput(1440, 900)
+	}
+	sender.SetQualityPreset(QualityDataSaver, 1280, 800)
+	checkOutput(1152, 720)
+}
+
+func TestWindowsResolutionRecoveryThresholds(t *testing.T) {
+	now := time.Now()
+	controller := NewBitrateController(QualityHigh, 3840, 2160, now)
+	controller.desktop, controller.constrained, controller.usePascalResolutionLimits = true, true, true
+	controller.SetPreset(QualityHigh, 3840, 2160, now)
+	if controller.profile.MaxBitrateBps != 8_000_000 || controller.TargetFPS() != 60 {
+		t.Fatal("the Windows quality preset must use the Pascal limits")
+	}
+	controller.bitrateBps = 2_800_000
+	feedback := protocol.VideoReceiverFeedback{DisplayQueueMs: 550}
+	controller.ObserveFeedback(feedback, 0, 0)
+	if controller.ScalePercent() != 100 {
+		t.Fatal("receiver pressure alone reduced the full resolution")
+	}
+	controller.ObserveFeedback(feedback, 1<<20, 0)
+	if controller.ScalePercent() != 50 {
+		t.Fatal("combined severe pressure must reduce resolution at the bitrate floor")
+	}
+	for _, step := range []struct {
+		bitrate uint32
+		scale   int
+	}{{4_399_999, 50}, {4_400_000, 75}, {6_799_999, 75}, {6_800_000, 100}} {
+		controller.bitrateBps = step.bitrate
+		controller.updatePascalResolution(false)
+		if got := controller.ScalePercent(); got != step.scale {
+			t.Fatalf("resolution scale at %d bit/s = %d, want %d", step.bitrate, got, step.scale)
+		}
+	}
+}
+
+type fallbackResolutionProbe struct {
+	mockEncoder
+	cfg EncoderConfig
+}
+
+func (e *fallbackResolutionProbe) Configure(cfg EncoderConfig) error {
+	e.cfg = cfg
+	return nil
+}
+
+func TestResolutionChangePreservesEncoderFallbackCodec(t *testing.T) {
+	primary := &mockEncoder{profile: protocol.CodecProfileHEVCHardware, failEnc: true}
+	software := &fallbackResolutionProbe{mockEncoder: mockEncoder{profile: protocol.CodecProfileH264Software}}
+	encoder := NewFallbackEncoder(primary, func() (VideoEncoder, error) { return software, nil })
+	defer encoder.Close()
+	cfg := EncoderConfig{Codec: protocol.VideoCodecHEVC, Width: 1920, Height: 1080}
+	if err := encoder.Configure(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := encoder.Encode(&RawFrame{Width: 2560, Height: 1440}, true); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Width, cfg.Height = 1280, 720
+	if err := encoder.Configure(cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Codec = protocol.VideoCodecH264
+	if software.cfg != cfg {
+		t.Fatalf("encoder config = %+v, want %+v", software.cfg, cfg)
+	}
+}
+
+func TestVideoPresetChangeKeepsOldFrameConfigurationUntilKeyframe(t *testing.T) {
+	var parser protocol.VideoStreamParser
+	sender := NewSenderPipeline(&singleFrameCapture{}, &mockEncoder{}, protocol.VideoCodecH264, QualityHigh, 2560, 1440,
+		SenderPipelineHooks{ResizeInEncoder: true, UsePascalResolutionLimits: true, SendVideo: func(wire []byte) error {
+			parser.Append(wire)
+			return nil
+		}})
+	defer sender.Close()
+	sender.onEncodedPacket(&EncodedPacket{Width: 2560, Height: 1440, FPS: 60, KeyFrame: true,
+		Payload: []byte{1}, TimestampMs: 100, DurationMs: 16}, nil)
+	sender.SetQualityPreset(QualityDataSaver, 2560, 1440)
+	sender.onEncodedPacket(&EncodedPacket{Width: 2560, Height: 1440, FPS: 60,
+		Payload: []byte{2}, TimestampMs: 116, DurationMs: 16}, nil)
+	sender.onEncodedPacket(&EncodedPacket{Width: 1280, Height: 720, FPS: 12, KeyFrame: true,
+		Payload: []byte{3}, TimestampMs: 200, DurationMs: 83}, nil)
+
+	validator := protocol.VideoStreamStateValidator{AllowCodecChanges: true}
+	var rates []uint32
+	for parser.BufferedByteCount() > 0 {
+		msg, ok, err := parser.TryRead()
+		if err != nil || !ok {
+			t.Fatalf("failed to parse video: %v", err)
+		}
+		if err := validator.Accept(msg); err != nil {
+			t.Fatal(err)
+		}
+		if msg.MessageType == protocol.VideoMsgConfiguration {
+			cfg, err := protocol.DecodeVideoConfiguration(msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rates = append(rates, cfg.FPSNum)
+		}
+	}
+	if len(rates) != 2 || rates[0] != 60 || rates[1] != 12 {
+		t.Fatalf("configuration framerates = %v, want [60 12]", rates)
+	}
 }
 
 type restartProbeCapture struct {

@@ -39,6 +39,7 @@ func init() {
 // Provider implements platform.Provider on Linux (Wayland Portal/PipeWire + X11 XShm/XFixes/XTest/XRandR).
 type Provider struct {
 	mu           sync.Mutex
+	portalMu     sync.Mutex
 	sharedCap    *linuxDesktopSession
 	indicator    *linuxIndicator
 	wallpaper    *linuxWallpaper
@@ -68,13 +69,55 @@ func isWaylandPreferred() bool {
 	return os.Getenv("WAYLAND_DISPLAY") != "" || strings.EqualFold(os.Getenv("XDG_SESSION_TYPE"), "wayland")
 }
 
+func (*Provider) RequiresDesktopConsent() bool { return isWaylandPreferred() }
+
+// PrepareDesktopSession opens the Wayland portal while its parent is visible.
+// Subsequent capture, input and clipboard operations share that grant.
+func (p *Provider) PrepareDesktopSession(ctx context.Context, parent fyne.Window) error {
+	if !p.RequiresDesktopConsent() {
+		return nil
+	}
+	p.portalMu.Lock()
+	defer p.portalMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	prepared := p.sharedCap != nil
+	p.mu.Unlock()
+	if prepared {
+		return nil
+	}
+	var windowID string
+	var release func()
+	fyne.DoAndWait(func() {
+		if ctx.Err() == nil {
+			windowID, release = portalParentWindow(parent)
+		}
+	})
+	if release != nil {
+		defer fyne.Do(release)
+	}
+	s, err := openWaylandDesktopSession(ctx, windowID)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.sharedCap = s
+	p.mu.Unlock()
+	return nil
+}
+
 func (p *Provider) ensureSession() (*linuxDesktopSession, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.sharedCap != nil {
 		return p.sharedCap, nil
 	}
-	s, err := openLinuxDesktopSession()
+	if p.RequiresDesktopConsent() {
+		return nil, errors.New("linux: Wayland desktop sharing has not been authorized")
+	}
+	s, err := openX11DesktopSession()
 	if err != nil {
 		return nil, err
 	}
@@ -154,6 +197,8 @@ func (p *Provider) Close() error {
 }
 
 func (p *Provider) EndDesktopSession() {
+	p.portalMu.Lock()
+	defer p.portalMu.Unlock()
 	p.mu.Lock()
 	if p.sharedCap != nil {
 		p.sharedCap.close()
@@ -171,34 +216,47 @@ type linuxDesktopSession struct {
 	x11Handle unsafe.Pointer
 	buf       []byte
 	monitor   int
+	events    linuxCaptureEvents
 }
 
-func openLinuxDesktopSession() (*linuxDesktopSession, error) {
-	if isWaylandPreferred() {
-		wl := C.la_lnx_wayland_open(60)
-		if wl != nil {
-			// Wait up to 15s for Portal authorization / PipeWire stream readiness
-			deadline := time.Now().Add(15 * time.Second)
-			var errBuf [256]C.char
-			for time.Now().Before(deadline) {
-				st := int(C.la_lnx_wayland_state(wl, &errBuf[0], 256))
-				if st == 1 {
-					_ = C.la_lnx_wayland_main_window_control(wl)
-					return &linuxDesktopSession{
-						isWayland: true,
-						wlHandle:  wl,
-					}, nil
-				}
-				if st < 0 {
-					break
-				}
-				time.Sleep(50 * time.Millisecond)
-			}
+func openWaylandDesktopSession(ctx context.Context, parent string) (*linuxDesktopSession, error) {
+	ctx, cancel := context.WithTimeout(ctx, 130*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	windowID := C.CString(parent)
+	defer C.free(unsafe.Pointer(windowID))
+	wl := C.la_lnx_wayland_open(windowID, 60)
+	if wl == nil {
+		return nil, errors.New("linux: Wayland desktop portal capture is unavailable")
+	}
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	var errBuf [256]C.char
+	for {
+		select {
+		case <-ctx.Done():
 			C.la_lnx_wayland_close(wl)
+			return nil, fmt.Errorf("linux: Wayland desktop sharing: %w", ctx.Err())
+		case <-ticker.C:
+			switch st := C.la_lnx_wayland_state(wl, &errBuf[0], 256); {
+			case st == 1:
+				_ = C.la_lnx_wayland_main_window_control(wl)
+				return &linuxDesktopSession{isWayland: true, wlHandle: wl}, nil
+			case st < 0:
+				detail := C.GoString(&errBuf[0])
+				C.la_lnx_wayland_close(wl)
+				if detail == "" {
+					detail = "the portal closed the session"
+				}
+				return nil, fmt.Errorf("linux: Wayland desktop sharing: %s", detail)
+			}
 		}
 	}
+}
 
-	// Native X11 session or automatic fallback when Wayland Portal is unavailable
+func openX11DesktopSession() (*linuxDesktopSession, error) {
 	if C.la_lnx_x11_available() != 0 {
 		x11 := C.la_lnx_x11_open()
 		if x11 != nil {
@@ -208,7 +266,7 @@ func openLinuxDesktopSession() (*linuxDesktopSession, error) {
 			}, nil
 		}
 	}
-	return nil, errors.New("linux: neither Wayland Desktop Portal nor X11 display is available")
+	return nil, errors.New("linux: X11 capture is unavailable")
 }
 
 func (s *linuxDesktopSession) captureRegion() (screenRegion, error) {
@@ -237,6 +295,7 @@ func (s *linuxDesktopSession) close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.wlHandle != nil {
+		s.stopCaptureEvents()
 		C.la_lnx_wayland_close(s.wlHandle)
 		s.wlHandle = nil
 	}
@@ -519,8 +578,8 @@ func (e *linuxEncoder) UpdateBitrate(bitrateBps uint32) error {
 }
 
 func (e *linuxEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media.EncodedPacket, error) {
-	if frame == nil {
-		return nil, errors.New("linux: nil frame")
+	if frame == nil || frame.Width <= 0 || frame.Height <= 0 || frame.Width > 8192 || frame.Height > 8192 {
+		return nil, errors.New("linux: invalid encoder frame dimensions")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -553,39 +612,34 @@ func (e *linuxEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media
 			return int32(status)
 		}
 	case frame.Format == media.FormatBGRA:
+		if frame.BGRAStride < frame.Width*4 || len(frame.BGRA)/frame.BGRAStride < frame.Height {
+			return nil, errors.New("linux: invalid BGRA frame storage")
+		}
 		send = func() int32 {
-			return int32(C.la_lnx_enc_send_bgra(
-				e.handle,
-				(*C.uint8_t)(unsafe.Pointer(&frame.BGRA[0])),
-				C.uint64_t(len(frame.BGRA)),
-				C.uint32_t(frame.BGRAStride),
-				C.int64_t(frame.TimestampMs),
-				fk,
-			))
+			return e.sendPixels(frame, frame.BGRA, frame.BGRAStride, fk, false)
 		}
 	case frame.Format == media.FormatNV12:
-		w, h := e.cfg.Width, e.cfg.Height
+		w, h := frame.Width, frame.Height
 		uvH := (h + 1) / 2
-		packed := w * (h + uvH)
+		stride := (w + 1) &^ 1
+		if frame.YStride < w || frame.UVStride < stride ||
+			len(frame.YPlane) < w || (len(frame.YPlane)-w)/frame.YStride < h-1 ||
+			len(frame.UVPlane) < stride || (len(frame.UVPlane)-stride)/frame.UVStride < uvH-1 {
+			return nil, errors.New("linux: invalid NV12 frame storage")
+		}
+		packed := stride * (h + uvH)
 		if cap(e.nv12Pack) < packed {
 			e.nv12Pack = make([]byte, packed)
 		}
 		buf := e.nv12Pack[:packed]
 		for r := 0; r < h; r++ {
-			copy(buf[r*w:(r+1)*w], frame.YPlane[r*frame.YStride:r*frame.YStride+w])
+			copy(buf[r*stride:r*stride+w], frame.YPlane[r*frame.YStride:r*frame.YStride+w])
 		}
 		for r := 0; r < uvH; r++ {
-			copy(buf[(h+r)*w:(h+r+1)*w], frame.UVPlane[r*frame.UVStride:r*frame.UVStride+w])
+			copy(buf[(h+r)*stride:(h+r+1)*stride], frame.UVPlane[r*frame.UVStride:r*frame.UVStride+stride])
 		}
 		send = func() int32 {
-			return int32(C.la_lnx_enc_send_nv12(
-				e.handle,
-				(*C.uint8_t)(unsafe.Pointer(&buf[0])),
-				C.uint64_t(len(buf)),
-				C.uint32_t(w),
-				C.int64_t(frame.TimestampMs),
-				fk,
-			))
+			return e.sendPixels(frame, buf, stride, fk, true)
 		}
 	default:
 		return nil, fmt.Errorf("linux: unsupported raw format %v", frame.Format)
@@ -603,6 +657,22 @@ func (e *linuxEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media
 	e.packets[0] = nil
 	e.packets = e.packets[1:]
 	return packet, nil
+}
+
+func (e *linuxEncoder) sendPixels(frame *media.RawFrame, pixels []byte, stride int, key C.uint32_t, nv12 bool) int32 {
+	data := (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(pixels)))
+	size, pitch, pts := C.uint64_t(len(pixels)), C.uint32_t(stride), C.int64_t(frame.TimestampMs)
+	if frame.Width == e.cfg.Width && frame.Height == e.cfg.Height {
+		if nv12 {
+			return int32(C.la_lnx_enc_send_nv12(e.handle, data, size, pitch, pts, key))
+		}
+		return int32(C.la_lnx_enc_send_bgra(e.handle, data, size, pitch, pts, key))
+	}
+	var isNV12 C.int
+	if nv12 {
+		isNV12 = 1
+	}
+	return int32(C.la_lnx_enc_send_resized(e.handle, data, size, pitch, C.uint32_t(frame.Width), C.uint32_t(frame.Height), pts, key, isNV12))
 }
 
 func (e *linuxEncoder) TakeEncodedPackets() []*media.EncodedPacket {
@@ -657,11 +727,13 @@ func (e *linuxEncoder) Close() error {
 }
 
 type linuxDecoder struct {
-	mu      sync.Mutex
-	profile protocol.VideoCodecProfile
-	codec   protocol.VideoCodec
-	handle  unsafe.Pointer
-	hw      bool
+	mu               sync.Mutex
+	profile          protocol.VideoCodecProfile
+	cfg              protocol.VideoEncoderConfiguration
+	handle           unsafe.Pointer
+	hw               bool
+	softwareFallback bool
+	waitKeyFrame     bool
 }
 
 func (d *linuxDecoder) Profile() protocol.VideoCodecProfile { return d.profile }
@@ -674,23 +746,47 @@ func (d *linuxDecoder) IsHardware() bool {
 func (d *linuxDecoder) Configure(cfg protocol.VideoEncoderConfiguration) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if cfg.Codec != d.cfg.Codec {
+		d.softwareFallback = false
+	}
+	d.cfg = cfg
+	d.waitKeyFrame = false
+	if !d.softwareFallback && d.profile != protocol.CodecProfileH264Software && d.profile != protocol.CodecProfileHEVCSoftware {
+		if err := d.open(true); err == nil {
+			return nil
+		} else if swErr := d.open(false); swErr != nil {
+			return errors.Join(err, swErr)
+		}
+		d.softwareFallback = true
+		return nil
+	}
+	return d.open(false)
+}
+
+// open replaces the decoder while d.mu is held, keeping the negotiated codec.
+func (d *linuxDecoder) open(hardware bool) error {
+	d.closeHandle()
+	cfg := d.cfg
+	var preferHW C.uint32_t
+	if hardware {
+		preferHW = 1
+	}
+	var errBuf [256]C.char
+	var handle unsafe.Pointer
+	if C.la_lnx_dec_open(C.uint32_t(cfg.Codec), C.uint32_t(cfg.Width), C.uint32_t(cfg.Height), preferHW, &handle, &errBuf[0], 256) != 0 || handle == nil {
+		return fmt.Errorf("linux: decoder open failed (hardware=%t): %s", hardware, C.GoString(&errBuf[0]))
+	}
+	d.handle = handle
+	d.hw = hardware
+	return nil
+}
+
+func (d *linuxDecoder) closeHandle() {
 	if d.handle != nil {
 		C.la_lnx_dec_close(d.handle)
 		d.handle = nil
 	}
-	preferHW := C.uint32_t(1)
-	if d.profile == protocol.CodecProfileH264Software || d.profile == protocol.CodecProfileHEVCSoftware {
-		preferHW = 0
-	}
-	var h unsafe.Pointer
-	var errBuf [256]C.char
-	if C.la_lnx_dec_open(C.uint32_t(cfg.Codec), C.uint32_t(cfg.Width), C.uint32_t(cfg.Height), preferHW, &h, &errBuf[0], 256) != 0 || h == nil {
-		return fmt.Errorf("linux: decoder open failed: %s", C.GoString(&errBuf[0]))
-	}
-	d.handle = h
-	d.codec = cfg.Codec
-	d.hw = preferHW != 0
-	return nil
+	d.hw = false
 }
 
 func (d *linuxDecoder) Decode(msg protocol.VideoWireMessage) (*media.DecodedFrame, error) {
@@ -702,11 +798,54 @@ func (d *linuxDecoder) Decode(msg protocol.VideoWireMessage) (*media.DecodedFram
 	if d.handle == nil {
 		return nil, errors.New("linux: decoder not configured")
 	}
+	if d.waitKeyFrame && !msg.KeyFrame {
+		return nil, nil
+	}
+	frame, err := d.decodePacket(msg)
+	if err != nil && d.hw {
+		d.softwareFallback = true
+		d.waitKeyFrame = true
+		if swErr := d.open(false); swErr != nil {
+			return nil, errors.Join(err, swErr)
+		}
+		if !msg.KeyFrame {
+			return nil, fmt.Errorf("linux: switched to software decoder, awaiting a keyframe: %w", err)
+		}
+		frame, err = d.decodePacket(msg)
+	}
+	if err == nil {
+		d.waitKeyFrame = false
+	}
+	return frame, err
+}
 
-	if C.la_lnx_dec_send(d.handle, (*C.uint8_t)(unsafe.Pointer(&msg.Payload[0])), C.uint32_t(len(msg.Payload)), C.int64_t(msg.TimestampMs)) < 0 {
+func (d *linuxDecoder) decodePacket(msg protocol.VideoWireMessage) (*media.DecodedFrame, error) {
+	payload := (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(msg.Payload)))
+	send := func() C.int {
+		return C.la_lnx_dec_send(d.handle, payload, C.uint32_t(len(msg.Payload)), C.int64_t(msg.TimestampMs))
+	}
+	switch send() {
+	case 0:
+		return d.receiveFrame()
+	case 1: // FFmpeg has output to drain before it can accept the packet.
+		frame, err := d.receiveFrame()
+		if err != nil {
+			return nil, err
+		}
+		if send() != 0 {
+			frame.Release()
+			return nil, errors.New("linux: decoder packet retry failed")
+		}
+		if frame == nil {
+			return d.receiveFrame()
+		}
+		return frame, nil
+	default:
 		return nil, errors.New("linux: decoder send failed")
 	}
+}
 
+func (d *linuxDecoder) receiveFrame() (*media.DecodedFrame, error) {
 	var surface unsafe.Pointer
 	var pxPtr *C.uint8_t
 	var w, h, stride, isHW C.uint32_t
@@ -718,7 +857,6 @@ func (d *linuxDecoder) Decode(msg protocol.VideoWireMessage) (*media.DecodedFram
 	if rc == 0 {
 		return nil, nil
 	}
-	d.hw = isHW != 0
 	width, height := int(w), int(h)
 
 	if surface != nil {
@@ -726,7 +864,7 @@ func (d *linuxDecoder) Decode(msg protocol.VideoWireMessage) (*media.DecodedFram
 			Width:       width,
 			Height:      height,
 			TimestampMs: uint64(pts),
-			Codec:       d.codec,
+			Codec:       d.cfg.Codec,
 			Hardware:    true,
 			GPUHandle:   uintptr(surface),
 			ReleaseFn: func() {
@@ -757,18 +895,15 @@ func (d *linuxDecoder) Decode(msg protocol.VideoWireMessage) (*media.DecodedFram
 		RGBA:        rgba,
 		RGBAStride:  width * 4,
 		TimestampMs: uint64(pts),
-		Codec:       d.codec,
-		Hardware:    d.hw,
+		Codec:       d.cfg.Codec,
+		Hardware:    isHW != 0,
 	}, nil
 }
 
 func (d *linuxDecoder) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.handle != nil {
-		C.la_lnx_dec_close(d.handle)
-		d.handle = nil
-	}
+	d.closeHandle()
 	return nil
 }
 

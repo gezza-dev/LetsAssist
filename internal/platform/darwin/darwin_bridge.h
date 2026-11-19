@@ -129,6 +129,15 @@ int la_vt_dec_decode(void *dec, const uint8_t *annexB, uint32_t len, int64_t pts
                      int *outIsHW, char *errBuf, uint32_t errCap);
 void la_vt_dec_close(void *dec);
 
+/* Bundled FFmpeg decoder, with hardware acceleration disabled. */
+int la_mac_sw_decoder_open(uint32_t codec, uint32_t width, uint32_t height,
+                           void **out, char *error, uint32_t capacity);
+int la_mac_sw_decoder_send(void *decoder, const uint8_t *data, uint32_t bytes, int64_t pts);
+int la_mac_sw_decoder_receive(void *decoder, uint8_t **pixels, uint32_t *width,
+                              uint32_t *height, uint32_t *stride, int64_t *pts);
+const char *la_mac_sw_decoder_error(void *decoder);
+void la_mac_sw_decoder_close(void *decoder);
+
 #ifdef __cplusplus
 }
 #endif
