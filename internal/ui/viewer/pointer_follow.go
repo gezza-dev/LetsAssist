@@ -41,6 +41,22 @@ func (r *RemoteSessionWindow) configurePointerReplication() {
 	}
 }
 
+func (r *RemoteSessionWindow) cursorIsReplicated() bool {
+	if r.closed || r.win == nil || !r.video.ControlActive() {
+		return false
+	}
+	r.video.mu.Lock()
+	target := r.video.replicatedPointer
+	r.video.mu.Unlock()
+	if target == nil {
+		return false
+	}
+	// Fyne chooses the cursor before dispatching the hover event. Use the
+	// live pointer so a real local move restores the control's cursor at once.
+	current, ok := r.nativePointer(r.win, nil)
+	return ok && sameReplicatedPosition(current.Subtract(r.app.Driver().AbsolutePositionForObject(r.video)), *target)
+}
+
 func (w *RemoteVideoWidget) shouldFollowRemoteCursor(cursor protocol.RemoteCursorState, now time.Time) bool {
 	if !w.ControlActive() {
 		return false
@@ -69,11 +85,11 @@ func (r *RemoteSessionWindow) followRemoteCursor(cursor protocol.RemoteCursorSta
 	if !follow || r.win.Canvas().Overlays().Top() != nil {
 		return
 	}
-	r.followNativeCursor(cursor, viewerPointer)
+	r.followNativeCursor(cursor)
 }
 
-func (r *RemoteSessionWindow) followNativeCursor(cursor protocol.RemoteCursorState, pointer func(fyne.Window, *fyne.Position) (fyne.Position, bool)) {
-	current, ok := pointer(r.win, nil)
+func (r *RemoteSessionWindow) followNativeCursor(cursor protocol.RemoteCursorState) {
+	current, ok := r.nativePointer(r.win, nil)
 	if !ok {
 		return
 	}
@@ -104,7 +120,7 @@ func (r *RemoteSessionWindow) followNativeCursor(cursor protocol.RemoteCursorSta
 	}
 	relative := target.Subtract(videoOrigin)
 	r.video.setReplicatedPointer(&relative)
-	if _, ok := pointer(r.win, &target); !ok {
+	if _, ok := r.nativePointer(r.win, &target); !ok {
 		r.video.setReplicatedPointer(nil)
 	}
 }

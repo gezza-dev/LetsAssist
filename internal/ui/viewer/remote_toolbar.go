@@ -150,6 +150,7 @@ type remoteToolbarButton struct {
 	icon                    fyne.Resource
 	isTab, hovered, focused bool
 	OnTapped                func()
+	cursorIsReplicated      func() bool
 }
 
 func newRemoteToolbarButton(icon fyne.Resource, action func()) *remoteToolbarButton {
@@ -167,7 +168,7 @@ func (b *remoteToolbarButton) AccessibilityLabel() string {
 }
 func (*remoteToolbarButton) AccessibilityRole() fyne.AccessibleRole { return fyne.AccessibleRoleButton }
 func (b *remoteToolbarButton) Cursor() desktop.Cursor {
-	if b.Disabled() {
+	if b.Disabled() || (b.cursorIsReplicated != nil && b.cursorIsReplicated()) {
 		return desktop.DefaultCursor
 	}
 	return desktop.PointerCursor
@@ -287,6 +288,7 @@ func (r *RemoteSessionWindow) buildToolbar() fyne.CanvasObject {
 	files.Disable()
 	tab := newRemoteToolbarButton(nil, nil)
 	tab.isTab = true
+	tab.cursorIsReplicated = r.cursorIsReplicated
 	tab.OnTapped = func() {
 		r.setToolbarExpanded(!r.toolbarLayout.expanded)
 		if r.win != nil {

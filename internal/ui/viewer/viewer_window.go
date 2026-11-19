@@ -62,6 +62,7 @@ type RemoteSessionWindow struct {
 	fullscreen        bool
 	unsubLang         func()
 	stopPointerMotion func()
+	nativePointer     func(fyne.Window, *fyne.Position) (fyne.Position, bool)
 }
 
 func NewRemoteSessionWindow(
@@ -78,12 +79,13 @@ func NewRemoteSessionWindow(
 	pres := NewFyneSIMDVideoPresenter(vw.VideoCanvas())
 
 	r := &RemoteSessionWindow{
-		app:       app,
-		peerTitle: peerTitle,
-		video:     vw,
-		presenter: pres,
-		actions:   actions,
-		quality:   media.QualityHigh,
+		app:           app,
+		peerTitle:     peerTitle,
+		video:         vw,
+		presenter:     pres,
+		actions:       actions,
+		quality:       media.QualityHigh,
+		nativePointer: viewerPointer,
 	}
 	r.buildUI(showHUDByDefault)
 	r.video.toggleFullscreen = r.toggleFullscreen

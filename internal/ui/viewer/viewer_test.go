@@ -488,13 +488,13 @@ func TestRemotePointerCrossesTopTabAndSessionMonitor(t *testing.T) {
 	videoOrigin := driver.AbsolutePositionForObject(r.video)
 	offset, size := r.video.viewportBounds(r.video.Size())
 	origin := videoOrigin.Add(offset)
-	tab := r.toolbar.Objects[len(r.toolbar.Objects)-1]
+	tab := r.toolbar.Objects[len(r.toolbar.Objects)-1].(*remoteToolbarButton)
 	tabPos := driver.AbsolutePositionForObject(tab)
 	monitorPos := driver.AbsolutePositionForObject(r.monitor)
 	monitorCenter := monitorPos.AddXY(r.monitor.Size().Width/2, r.monitor.Size().Height/2)
 	current := origin.AddXY(30, 30)
 	warps := 0
-	pointer := func(_ fyne.Window, target *fyne.Position) (fyne.Position, bool) {
+	r.nativePointer = func(_ fyne.Window, target *fyne.Position) (fyne.Position, bool) {
 		// Model a native content rectangle with an exclusive upper edge.
 		if current.Y <= origin.Y {
 			return fyne.Position{}, false
@@ -511,7 +511,7 @@ func TestRemotePointerCrossesTopTabAndSessionMonitor(t *testing.T) {
 		if !ok {
 			t.Fatalf("target outside the video: %v", position)
 		}
-		r.followNativeCursor(protocol.RemoteCursorState{Visible: true, NormX: x, NormY: y}, pointer)
+		r.followNativeCursor(protocol.RemoteCursorState{Visible: true, NormX: x, NormY: y})
 	}
 
 	follow(fyne.NewPos(tabPos.X-12, origin.Y))
@@ -522,6 +522,15 @@ func TestRemotePointerCrossesTopTabAndSessionMonitor(t *testing.T) {
 	if warps != 2 || current.Y <= origin.Y || !positionInObject(current.Subtract(tabPos), tab.Size()) {
 		t.Fatalf("expected a warp just inside the top edge and over the tab, got %v", current)
 	}
+	if tab.Cursor() != desktop.DefaultCursor {
+		t.Fatal("the replicated pointer should remain an arrow over the tab")
+	}
+	warped := current
+	current = current.AddXY(5, 0)
+	if tab.Cursor() != desktop.PointerCursor {
+		t.Fatal("local movement over the tab should restore the hand cursor")
+	}
+	current = warped
 	r.video.MouseOut()
 	follow(fyne.NewPos(tabPos.X+tab.Size().Width+6, origin.Y))
 	if warps != 3 || positionInObject(current.Subtract(tabPos), tab.Size()) {
@@ -530,6 +539,9 @@ func TestRemotePointerCrossesTopTabAndSessionMonitor(t *testing.T) {
 	follow(monitorCenter)
 	if warps != 4 || !positionInObject(current.Subtract(monitorPos), r.monitor.Size()) {
 		t.Fatalf("cursor did not enter the monitor: %v", current)
+	}
+	if r.monitor.Cursor() != desktop.DefaultCursor {
+		t.Fatal("the replicated pointer should remain an arrow over the monitor")
 	}
 	r.video.MouseOut()
 	follow(origin.AddXY(size.Width/4, size.Height/2))
@@ -543,6 +555,9 @@ func TestRemotePointerCrossesTopTabAndSessionMonitor(t *testing.T) {
 	}
 
 	current = monitorCenter // The Viewer operator has moved over the monitor.
+	if r.monitor.Cursor() != desktop.CrosshairCursor {
+		t.Fatal("local movement over the monitor should restore the crosshair")
+	}
 	follow(origin.AddXY(size.Width/4, size.Height/3))
 	if warps != 5 || r.video.replicatedPointer != nil {
 		t.Fatal("replication took over the local pointer on the monitor")

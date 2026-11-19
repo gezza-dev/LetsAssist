@@ -196,7 +196,12 @@ func (r *RemoteSessionWindow) UpdateSessionMonitor(sample SessionMonitorSample) 
 	})
 }
 
-func (m *sessionMonitor) Cursor() desktop.Cursor { return desktop.CrosshairCursor }
+func (m *sessionMonitor) Cursor() desktop.Cursor {
+	if m.viewer.cursorIsReplicated() {
+		return desktop.DefaultCursor
+	}
+	return desktop.CrosshairCursor
+}
 func (m *sessionMonitor) MouseDown(e *desktop.MouseEvent) {
 	if e.Button == desktop.MouseButtonPrimary {
 		m.pressed = true
