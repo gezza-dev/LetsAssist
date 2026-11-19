@@ -204,6 +204,8 @@ func (m *sessionMonitor) MouseDown(e *desktop.MouseEvent) {
 		m.forwardClick = m.viewer.video.ControlActive()
 		m.dragOrigin = e.AbsolutePosition
 		m.dragPosition = m.Position()
+		videoOrigin := m.viewer.app.Driver().AbsolutePositionForObject(m.viewer.video)
+		m.viewer.video.noteLocalPointerMotion(m.dragOrigin.Subtract(videoOrigin), false)
 	}
 }
 

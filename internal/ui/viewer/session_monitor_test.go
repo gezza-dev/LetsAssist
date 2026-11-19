@@ -76,6 +76,8 @@ func TestSessionMonitorForwardsClicksWithoutForwardingDrags(t *testing.T) {
 	}
 	press := eventAt(start)
 	release := eventAt(start.AddXY(2, 1))
+	previousWarp := start.Subtract(app.Driver().AbsolutePositionForObject(r.video)).AddXY(-20, 0)
+	r.video.setReplicatedPointer(&previousWarp)
 	m.MouseDown(press)
 	if len(events) != 0 {
 		t.Fatal("remote press sent before deciding whether this is a drag")

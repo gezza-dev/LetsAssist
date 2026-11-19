@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"math"
 	"runtime"
 	"time"
 
@@ -68,7 +69,11 @@ func (r *RemoteSessionWindow) followRemoteCursor(cursor protocol.RemoteCursorSta
 	if !follow || r.win.Canvas().Overlays().Top() != nil {
 		return
 	}
-	current, ok := viewerPointer(r.win, nil)
+	r.followNativeCursor(cursor, viewerPointer)
+}
+
+func (r *RemoteSessionWindow) followNativeCursor(cursor protocol.RemoteCursorState, pointer func(fyne.Window, *fyne.Position) (fyne.Position, bool)) {
+	current, ok := pointer(r.win, nil)
 	if !ok {
 		return
 	}
@@ -79,16 +84,18 @@ func (r *RemoteSessionWindow) followRemoteCursor(cursor protocol.RemoteCursorSta
 	if size.Width <= 1 || size.Height <= 1 || !positionInObject(current.Subtract(origin), size) {
 		return
 	}
-	target := origin.AddXY(
-		float32(cursor.NormX)*(size.Width-1)/65535,
-		float32(cursor.NormY)*(size.Height-1)/65535,
-	)
+	target, ok := remotePointerTarget(cursor, origin, size, r.win.Canvas().Scale())
+	if !ok {
+		return
+	}
 	for _, object := range r.nativeVideoCutoutObjects() {
 		if !object.Visible() {
 			continue
 		}
 		pos := driver.AbsolutePositionForObject(object)
-		if positionInObject(current.Subtract(pos), object.Size()) || positionInObject(target.Subtract(pos), object.Size()) {
+		// Preserve local interaction with the controls while allowing a pointer
+		// already moved by replication to continue across them.
+		if positionInObject(current.Subtract(pos), object.Size()) && r.video.noteLocalPointerMotion(current.Subtract(videoOrigin), false) {
 			return
 		}
 	}
@@ -97,9 +104,27 @@ func (r *RemoteSessionWindow) followRemoteCursor(cursor protocol.RemoteCursorSta
 	}
 	relative := target.Subtract(videoOrigin)
 	r.video.setReplicatedPointer(&relative)
-	if _, ok := viewerPointer(r.win, &target); !ok {
+	if _, ok := pointer(r.win, &target); !ok {
 		r.video.setReplicatedPointer(nil)
 	}
+}
+
+func remotePointerTarget(cursor protocol.RemoteCursorState, origin fyne.Position, size fyne.Size, scale float32) (fyne.Position, bool) {
+	if scale <= 0 {
+		return fyne.Position{}, false
+	}
+	// Keep the target inside the viewport after native rounding. AppKit can
+	// reject the exact upper edge of the content on the next position read.
+	left := math.Floor(float64(origin.X*scale)) + 1
+	top := math.Floor(float64(origin.Y*scale)) + 1
+	right := math.Ceil(float64((origin.X+size.Width)*scale)) - 1
+	bottom := math.Ceil(float64((origin.Y+size.Height)*scale)) - 1
+	if left > right || top > bottom {
+		return fyne.Position{}, false
+	}
+	x := float64((origin.X + float32(cursor.NormX)*(size.Width-1)/65535) * scale)
+	y := float64((origin.Y + float32(cursor.NormY)*(size.Height-1)/65535) * scale)
+	return fyne.NewPos(float32(min(right, max(left, x)))/scale, float32(min(bottom, max(top, y)))/scale), true
 }
 
 func positionInObject(position fyne.Position, size fyne.Size) bool {

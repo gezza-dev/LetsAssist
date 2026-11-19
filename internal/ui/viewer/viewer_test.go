@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"math"
 	"runtime"
 	"slices"
 	"sync/atomic"
@@ -467,6 +468,98 @@ func TestRemotePointerFollowsMovementWithoutEchoingInput(t *testing.T) {
 	w.pointerMoved(fyne.NewPos(100, 45), now.Add(time.Second))
 	if len(sent) != 5 || sent[4].NormX != 40959 {
 		t.Fatalf("real local motion should resume control: %+v", sent)
+	}
+}
+
+func TestRemotePointerCrossesTopTabAndSessionMonitor(t *testing.T) {
+	app := test.NewTempApp(t)
+	var sent []protocol.RemoteInputEvent
+	r := NewRemoteSessionWindow(app, "Remote", true, RemoteSessionActions{
+		OnSendInput: func(event protocol.RemoteInputEvent) { sent = append(sent, event) },
+	})
+	defer r.Close()
+	r.ShowWithoutVideo(fyne.NewSize(1000, 700))
+	r.win.Resize(fyne.NewSize(800, 450))
+	r.video.Resize(fyne.NewSize(800, 450))
+	r.video.SetControlActive(true)
+	r.UpdateSessionMonitor(SessionMonitorSample{At: time.Now(), FramesPresented: 1})
+
+	driver := app.Driver()
+	videoOrigin := driver.AbsolutePositionForObject(r.video)
+	offset, size := r.video.viewportBounds(r.video.Size())
+	origin := videoOrigin.Add(offset)
+	tab := r.toolbar.Objects[len(r.toolbar.Objects)-1]
+	tabPos := driver.AbsolutePositionForObject(tab)
+	monitorPos := driver.AbsolutePositionForObject(r.monitor)
+	monitorCenter := monitorPos.AddXY(r.monitor.Size().Width/2, r.monitor.Size().Height/2)
+	current := origin.AddXY(30, 30)
+	warps := 0
+	pointer := func(_ fyne.Window, target *fyne.Position) (fyne.Position, bool) {
+		// Model a native content rectangle with an exclusive upper edge.
+		if current.Y <= origin.Y {
+			return fyne.Position{}, false
+		}
+		if target != nil {
+			current = *target
+			warps++
+		}
+		return current, true
+	}
+	follow := func(position fyne.Position) {
+		t.Helper()
+		x, y, ok := r.video.mapToNormalized(position.Subtract(videoOrigin))
+		if !ok {
+			t.Fatalf("target outside the video: %v", position)
+		}
+		r.followNativeCursor(protocol.RemoteCursorState{Visible: true, NormX: x, NormY: y}, pointer)
+	}
+
+	follow(fyne.NewPos(tabPos.X-12, origin.Y))
+	if warps != 1 || current.Y <= origin.Y || positionInObject(current.Subtract(tabPos), tab.Size()) {
+		t.Fatalf("expected a warp just inside the top edge beside the tab, got %v", current)
+	}
+	follow(fyne.NewPos(tabPos.X+tab.Size().Width/2, origin.Y))
+	if warps != 2 || current.Y <= origin.Y || !positionInObject(current.Subtract(tabPos), tab.Size()) {
+		t.Fatalf("expected a warp just inside the top edge and over the tab, got %v", current)
+	}
+	r.video.MouseOut()
+	follow(fyne.NewPos(tabPos.X+tab.Size().Width+6, origin.Y))
+	if warps != 3 || positionInObject(current.Subtract(tabPos), tab.Size()) {
+		t.Fatalf("cursor did not leave the tab along the top edge: %v", current)
+	}
+	follow(monitorCenter)
+	if warps != 4 || !positionInObject(current.Subtract(monitorPos), r.monitor.Size()) {
+		t.Fatalf("cursor did not enter the monitor: %v", current)
+	}
+	r.video.MouseOut()
+	follow(origin.AddXY(size.Width/4, size.Height/2))
+	if warps != 5 || positionInObject(current.Subtract(monitorPos), r.monitor.Size()) {
+		t.Fatalf("cursor did not leave the monitor: %v", current)
+	}
+	r.video.MouseIn(&desktop.MouseEvent{PointEvent: fyne.PointEvent{Position: current.Subtract(videoOrigin)}})
+	r.video.pointerMoved(current.Subtract(videoOrigin), time.Now())
+	if len(sent) != 0 {
+		t.Fatalf("replicated movement was sent back to the peer: %+v", sent)
+	}
+
+	current = monitorCenter // The Viewer operator has moved over the monitor.
+	follow(origin.AddXY(size.Width/4, size.Height/3))
+	if warps != 5 || r.video.replicatedPointer != nil {
+		t.Fatal("replication took over the local pointer on the monitor")
+	}
+}
+
+func TestRemotePointerTargetStaysInsideFractionalViewport(t *testing.T) {
+	origin := fyne.NewPos(10.6, 24.4)
+	size := fyne.NewSize(343.4, 193.2)
+	const scale = 1.25
+	for _, edge := range []uint16{0, 65535} {
+		position, ok := remotePointerTarget(protocol.RemoteCursorState{NormX: edge, NormY: edge}, origin, size, scale)
+		x := float32(math.Round(float64(position.X*scale))) / scale
+		y := float32(math.Round(float64(position.Y*scale))) / scale
+		if !ok || x <= origin.X || y <= origin.Y || !positionInObject(fyne.NewPos(x, y).Subtract(origin), size) {
+			t.Fatalf("edge %d rounded outside the viewport to (%f, %f)", edge, x, y)
+		}
 	}
 }
 

@@ -227,13 +227,15 @@ func (w *RemoteVideoWidget) mapToNormalized(p fyne.Position) (uint16, uint16, bo
 	return nx, ny, true
 }
 
-func (w *RemoteVideoWidget) MouseIn(_ *desktop.MouseEvent) {}
-func (w *RemoteVideoWidget) MouseOut() {
-	w.mu.Lock()
-	w.replicatedPointer = nil
-	clear(w.recentPointerWarps[:])
-	w.mu.Unlock()
+func (w *RemoteVideoWidget) MouseIn(ev *desktop.MouseEvent) {
+	if !w.nativePointerMotion && ev != nil {
+		w.noteLocalPointerMotion(ev.Position, true)
+	}
 }
+
+// A replicated move can leave the video widget by crossing a Viewer control.
+// Keep its position until real pointer motion or a focus change takes over.
+func (*RemoteVideoWidget) MouseOut() {}
 
 func (w *RemoteVideoWidget) setNativePointerMotion(active bool) {
 	w.nativePointerMotion = active
@@ -268,19 +270,34 @@ func (w *RemoteVideoWidget) MouseMoved(ev *desktop.MouseEvent) {
 }
 
 func (w *RemoteVideoWidget) pointerMoved(position fyne.Position, now time.Time) {
-	if !w.controlActive.Load() {
+	if !w.noteLocalPointerMotion(position, true) {
 		return
 	}
+	nx, ny, ok := w.mapToNormalized(position)
+	if !ok {
+		return
+	}
+	w.sendPointerMotion(nx, ny, now)
+}
+
+func (w *RemoteVideoWidget) noteLocalPointerMotion(position fyne.Position, queuedEvent bool) bool {
+	if !w.controlActive.Load() {
+		return false
+	}
+	wallTime := time.Now()
 	w.mu.Lock()
 	if w.replicatedPointer != nil && sameReplicatedPosition(position, *w.replicatedPointer) {
 		w.mu.Unlock()
-		return
+		return false
 	}
-	wallTime := time.Now()
-	for _, warp := range w.recentPointerWarps {
-		if wallTime.Before(warp.expires) && sameReplicatedPosition(position, warp.position) {
-			w.mu.Unlock()
-			return
+	if queuedEvent {
+		// A motion callback can arrive late. A live position read or a click
+		// reflects the current pointer, so only the latest warp applies to it.
+		for _, warp := range w.recentPointerWarps {
+			if wallTime.Before(warp.expires) && sameReplicatedPosition(position, warp.position) {
+				w.mu.Unlock()
+				return false
+			}
 		}
 	}
 	w.replicatedPointer = nil
@@ -288,11 +305,7 @@ func (w *RemoteVideoWidget) pointerMoved(position fyne.Position, now time.Time) 
 	w.lastLocalPointer = wallTime
 	w.mu.Unlock()
 	w.stopFollowingOverlay()
-	nx, ny, ok := w.mapToNormalized(position)
-	if !ok {
-		return
-	}
-	w.sendPointerMotion(nx, ny, now)
+	return true
 }
 
 func sameReplicatedPosition(a, b fyne.Position) bool {
