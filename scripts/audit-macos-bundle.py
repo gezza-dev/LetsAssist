@@ -106,6 +106,11 @@ def audit(bundle, unsigned=False):
         if binary in libraries:
             exports = output('nm', '-gU', str(binary))
             require('_la_test_' not in exports, 'Test-only exports in runtime: ' + binary.name)
+        if binary.name == 'libletsassist_video.dylib':
+            decoder_exports = {'_la_mac_video_' + name for name in ('open', 'send', 'receive', 'error', 'close')}
+            for arch in output('lipo', '-archs', str(binary)).split():
+                symbols = set(output('nm', '-arch', arch, '-gUj', str(binary)).splitlines())
+                require(decoder_exports <= symbols, 'Missing FFmpeg decoder exports for ' + arch)
     require(version(info['LSMinimumSystemVersion']) >= minimum,
             'Info.plist claims an OS older than the native runtimes support')
     require(info.get('NSHighResolutionCapable') is True, 'Retina support missing')

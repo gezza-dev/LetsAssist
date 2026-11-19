@@ -357,14 +357,19 @@ typedef struct {
 static LADylibVideo g_video_dylib;
 static pthread_once_t g_video_dylib_once = PTHREAD_ONCE_INIT;
 
+static bool has_software_decoder(const LADylibVideo *video) {
+    return video->open_dec && video->send_dec && video->receive_dec &&
+           video->error_dec && video->close_dec;
+}
+
 static void init_video_dylib(void) {
     char exePath[2048];
     uint32_t sz = sizeof(exePath);
     const char *candidates[4] = {
+        NULL,
         "@executable_path/../Frameworks/libletsassist_video.dylib",
         "@loader_path/../Frameworks/libletsassist_video.dylib",
-        "libletsassist_video.dylib",
-        NULL
+        "libletsassist_video.dylib"
     };
     char siblingBuf[2048];
     if (_NSGetExecutablePath(exePath, &sz) == 0) {
@@ -372,28 +377,36 @@ static void init_video_dylib(void) {
         if (slash) {
             *slash = '\0';
             snprintf(siblingBuf, sizeof(siblingBuf), "%s/../Frameworks/libletsassist_video.dylib", exePath);
-            candidates[3] = siblingBuf;
+            candidates[0] = siblingBuf;
         }
     }
     for (int i = 0; i < 4; i++) {
         if (!candidates[i]) continue;
         void *dl = dlopen(candidates[i], RTLD_LAZY | RTLD_LOCAL);
-        if (dl) {
-            g_video_dylib.dl = dl;
-            g_video_dylib.open_sw = dlsym(dl, "la_ffmpeg_open_software_codec");
-            g_video_dylib.send_bgra = dlsym(dl, "la_ffmpeg_send");
-            g_video_dylib.send_nv12 = dlsym(dl, "la_ffmpeg_send_nv12");
-            g_video_dylib.receive = dlsym(dl, "la_ffmpeg_receive");
-            g_video_dylib.bitrate = dlsym(dl, "la_ffmpeg_bitrate");
-            g_video_dylib.close_enc = dlsym(dl, "la_ffmpeg_close");
-            g_video_dylib.sw_codecs = dlsym(dl, "la_ffmpeg_software_codecs");
-            g_video_dylib.open_dec = dlsym(dl, "la_mac_video_open");
-            g_video_dylib.send_dec = dlsym(dl, "la_mac_video_send");
-            g_video_dylib.receive_dec = dlsym(dl, "la_mac_video_receive");
-            g_video_dylib.error_dec = dlsym(dl, "la_mac_video_error");
-            g_video_dylib.close_dec = dlsym(dl, "la_mac_video_close");
-            break;
+        if (!dl) continue;
+        LADylibVideo video = {
+            .dl = dl,
+            .open_sw = dlsym(dl, "la_ffmpeg_open_software_codec"),
+            .send_bgra = dlsym(dl, "la_ffmpeg_send"),
+            .send_nv12 = dlsym(dl, "la_ffmpeg_send_nv12"),
+            .receive = dlsym(dl, "la_ffmpeg_receive"),
+            .bitrate = dlsym(dl, "la_ffmpeg_bitrate"),
+            .close_enc = dlsym(dl, "la_ffmpeg_close"),
+            .sw_codecs = dlsym(dl, "la_ffmpeg_software_codecs"),
+            .open_dec = dlsym(dl, "la_mac_video_open"),
+            .send_dec = dlsym(dl, "la_mac_video_send"),
+            .receive_dec = dlsym(dl, "la_mac_video_receive"),
+            .error_dec = dlsym(dl, "la_mac_video_error"),
+            .close_dec = dlsym(dl, "la_mac_video_close"),
+        };
+        if (has_software_decoder(&video)) {
+            if (g_video_dylib.dl) dlclose(g_video_dylib.dl);
+            g_video_dylib = video;
+            return;
         }
+        /* Keep an encoder-only runtime if no candidate supplies the decoder. */
+        if (video.open_sw && !g_video_dylib.dl) g_video_dylib = video;
+        else dlclose(dl);
     }
 }
 
@@ -401,8 +414,7 @@ int la_mac_sw_decoder_open(uint32_t codec, uint32_t width, uint32_t height,
                            void **out, char *error, uint32_t capacity) {
     pthread_once(&g_video_dylib_once, init_video_dylib);
     *out = NULL;
-    if (!g_video_dylib.open_dec || !g_video_dylib.send_dec || !g_video_dylib.receive_dec ||
-        !g_video_dylib.error_dec || !g_video_dylib.close_dec) {
+    if (!has_software_decoder(&g_video_dylib)) {
         snprintf(error, capacity, "Bundled FFmpeg decoder is unavailable");
         return -1;
     }
