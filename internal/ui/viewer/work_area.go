@@ -19,7 +19,19 @@ func WorkArea(owner fyne.Window) fyne.Size {
 		return fyne.Size{}
 	}
 	_, _, width, height := monitor.GetWorkarea()
-	scale := owner.Canvas().Scale()
+	return workAreaInCanvasUnits(width, height, owner.Canvas(), glfw.GetPlatform() == glfw.PlatformWayland)
+}
+
+func workAreaInCanvasUnits(width, height int, canvas fyne.Canvas, wayland bool) fyne.Size {
+	scale := canvas.Scale()
+	if wayland {
+		// GLFW reports the physical video mode on Wayland. Fyne's pixel
+		// coordinates include the actual output scale, including fractions.
+		const points = 512
+		if pixels, _ := canvas.PixelCoordinateForPosition(fyne.NewPos(points, 0)); pixels > 0 {
+			scale = float32(pixels) / points
+		}
+	}
 	if scale <= 0 {
 		scale = 1
 	}

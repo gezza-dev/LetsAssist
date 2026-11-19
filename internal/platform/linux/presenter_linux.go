@@ -173,7 +173,10 @@ func (p *linuxVideoPresenter) layout() {
 		view.toolbar = p.target.Toolbar()
 	}
 	view.x, view.y = int(math.Round(float64(box.Position.X))), int(math.Round(float64(box.Position.Y)))
-	view.w, view.h = int(math.Round(float64(box.Size.Width))), int(math.Round(float64(box.Size.Height)))
+	// Round edges together so a fitted viewport cannot gain a pixel at the
+	// far edge when the near edge or the canvas scale is fractional.
+	view.w = int(math.Round(float64(box.Position.X+box.Size.Width))) - view.x
+	view.h = int(math.Round(float64(box.Position.Y+box.Size.Height))) - view.y
 	for i, r := range area.Cutouts {
 		left := max(0, int(math.Floor(float64(r.Position.X))))
 		top := max(0, int(math.Floor(float64(r.Position.Y))))

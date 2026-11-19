@@ -302,7 +302,13 @@ int la_linux_present_cursor(void *handle, int x, int y, int w, int h,
 
 static void draw_overlay(Presenter *p, const Overlay *overlay, int w, int h, int scale) {
     if(overlay->w<=0)return;
-    glViewport(overlay->x*scale,(h-overlay->y-overlay->h)*scale,overlay->w*scale,overlay->h*scale);
+    int left=p->wayland?p->x:0;
+    int clip_padding=p->wayland && (p->x>0 || p->y>0);
+    if(clip_padding) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(left*scale,0,w*scale,h*scale);
+    }
+    glViewport((left+overlay->x)*scale,(h-overlay->y-overlay->h)*scale,overlay->w*scale,overlay->h*scale);
     glUseProgram(p->overlay_program);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D,overlay->texture);
@@ -310,8 +316,9 @@ static void draw_overlay(Presenter *p, const Overlay *overlay, int w, int h, int
     glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
     glDrawArrays(GL_TRIANGLE_STRIP,0,4);
     glDisable(GL_BLEND);
+    if(clip_padding)glDisable(GL_SCISSOR_TEST);
     glUseProgram(p->program);
-    glViewport(0,0,w*scale,h*scale);
+    glViewport(left*scale,0,w*scale,h*scale);
 }
 
 static EGLImageKHR import_plane(Presenter *p, const VADRMPRIMESurfaceDescriptor *desc, int i) {
@@ -353,10 +360,12 @@ static void update_layout(Presenter *p, int x, int y, int w, int h, int scale,
     int moved=p->x!=x || p->y!=y;
     int resized=p->width!=w || p->height!=h || p->scale!=scale;
     if(p->wayland) {
-        if(moved)wl_subsurface_set_position(p->subsurface,x,y);
-        if(resized) {
+        /* A subsurface position only takes effect on a parent commit. Keep
+         * the surface at the parent's origin and draw the letterbox padding
+         * inside the same buffer as the video. */
+        if(p->x+p->width!=x+w || p->y+p->height!=y+h || p->scale!=scale) {
             wl_surface_set_buffer_scale(p->wl_surface,scale);
-            wl_egl_window_resize(p->egl_window,w*scale,h*scale,0,0);
+            wl_egl_window_resize(p->egl_window,(x+w)*scale,(y+h)*scale,0,0);
         }
     } else {
         int reshaped=resized || memcmp(p->cutouts,cutouts,sizeof(p->cutouts));
@@ -371,7 +380,7 @@ static void update_layout(Presenter *p, int x, int y, int w, int h, int scale,
     }
     p->x=x;p->y=y;p->width=w;p->height=h;p->scale=scale;
     memcpy(p->cutouts,cutouts,sizeof(p->cutouts));
-    if(resized)glViewport(0,0,w*scale,h*scale);
+    if(resized || moved)glViewport(p->wayland?x*scale:0,0,w*scale,h*scale);
 }
 
 int la_linux_present_frame(void *handle, void *frame, int x, int y, int w, int h,
@@ -401,6 +410,10 @@ int la_linux_present_frame(void *handle, void *frame, int x, int y, int w, int h
         if(glGetError()!=GL_NO_ERROR)goto cleanup;
     }
     update_layout(p,x,y,w,h,scale,cutouts);
+    if(p->wayland && (x>0 || y>0)) {
+        glClearColor(0.f,0.f,0.f,0.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
     glUniform2f(p->size,(float)width/desc.width,(float)height/desc.height);
     glUniform4f(p->limit,(width-.5f)/desc.width,(height-.5f)/desc.height,
         ((width+1)/2-.5f)/((desc.width+1)/2),((height+1)/2-.5f)/((desc.height+1)/2));
@@ -417,7 +430,7 @@ int la_linux_present_frame(void *handle, void *frame, int x, int y, int w, int h
         for(int i=0;i<3;i++) {
             const int32_t *r=cutouts+i*4;
             if(r[2]<=0 || r[3]<=0)continue;
-            glScissor(r[0]*scale,(h-r[1]-r[3])*scale,r[2]*scale,r[3]*scale);
+            glScissor((x+r[0])*scale,(h-r[1]-r[3])*scale,r[2]*scale,r[3]*scale);
             glClear(GL_COLOR_BUFFER_BIT);
         }
         glDisable(GL_SCISSOR_TEST);
