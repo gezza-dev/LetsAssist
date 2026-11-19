@@ -27,6 +27,7 @@ type linuxVideoView struct {
 	scale            int
 	cutouts          [3][4]C.int32_t
 	toolbar          *viewer.NativeToolbarOverlay
+	cursor           viewer.NativeCursorOverlay
 	requiresSoftware bool
 }
 
@@ -140,7 +141,11 @@ func (p *linuxVideoPresenter) layout() {
 		p.target.FrameReady(width, height)
 	}
 	window, area := p.target.Area()
-	view := linuxVideoView{scale: 1, requiresSoftware: area.UseSoftware}
+	view := linuxVideoView{
+		scale:            1,
+		cursor:           area.Cursor,
+		requiresSoftware: area.UseSoftware || (area.Cursor.Pixels != nil && C.la_lnx_has_native_cursor() == 0),
+	}
 	if native, ok := window.(driver.NativeWindow); ok {
 		native.RunNative(func(context any) {
 			switch context := context.(type) {
@@ -209,6 +214,7 @@ func (p *linuxVideoPresenter) run() {
 	var shown, sentFallback, directFailed bool
 	var lastView linuxVideoView
 	var toolbar *viewer.NativeToolbarOverlay
+	var cursor viewer.NativeCursorOverlay
 	var toolbarX, toolbarY int
 	var fpsStart time.Time
 	var fpsFrames int
@@ -259,6 +265,7 @@ func (p *linuxVideoPresenter) run() {
 			}
 			parent = 0
 			toolbar = nil
+			cursor = viewer.NativeCursorOverlay{}
 		}
 		canDraw := latest.GPUHandle != 0 && view.parent != 0 && view.w > 0 && view.h > 0 && !view.requiresSoftware
 		if canDraw && parent == 0 {
@@ -271,6 +278,12 @@ func (p *linuxVideoPresenter) run() {
 				visible = updateLinuxToolbar(handle, view)
 				if visible {
 					toolbar, toolbarX, toolbarY = view.toolbar, view.x, view.y
+				}
+			}
+			if visible && cursor != view.cursor {
+				visible = updateLinuxCursor(handle, view.cursor, cursor.Pixels != view.cursor.Pixels)
+				if visible {
+					cursor = view.cursor
 				}
 			}
 			if visible {
@@ -332,6 +345,24 @@ func updateLinuxToolbar(handle unsafe.Pointer, view linuxVideoView) bool {
 		C.int(math.Round(float64(overlay.Position.Y)))-C.int(view.y),
 		C.int(math.Round(float64(overlay.Size.Width))), C.int(math.Round(float64(overlay.Size.Height))),
 		(*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(overlay.Pixels.Pix))), C.int(bounds.Dx()), C.int(bounds.Dy())) != 0
+}
+
+func updateLinuxCursor(handle unsafe.Pointer, cursor viewer.NativeCursorOverlay, changedImage bool) bool {
+	if cursor.Pixels == nil || cursor.Size.Width <= 0 || cursor.Size.Height <= 0 {
+		return C.la_lnx_present_cursor(handle, 0, 0, 0, 0, nil, 0, 0) != 0
+	}
+	var pixels *C.uint8_t
+	bounds := cursor.Pixels.Bounds()
+	if bounds.Empty() || cursor.Pixels.Stride != bounds.Dx()*4 {
+		return false
+	}
+	if changedImage {
+		pixels = (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(cursor.Pixels.Pix)))
+	}
+	return C.la_lnx_present_cursor(handle,
+		C.int(math.Round(float64(cursor.Position.X))), C.int(math.Round(float64(cursor.Position.Y))),
+		C.int(max(1, math.Round(float64(cursor.Size.Width)))), C.int(max(1, math.Round(float64(cursor.Size.Height)))),
+		pixels, C.int(bounds.Dx()), C.int(bounds.Dy())) != 0
 }
 
 func materializeLinuxVideo(frame *media.DecodedFrame) *media.DecodedFrame {

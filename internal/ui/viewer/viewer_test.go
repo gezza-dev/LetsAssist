@@ -403,6 +403,112 @@ func TestRemoteVideoUsesSingleCursorDuringControl(t *testing.T) {
 	}
 }
 
+func TestRemotePointerFollowsMovementWithoutEchoingInput(t *testing.T) {
+	test.NewTempApp(t)
+	var sent []protocol.RemoteInputEvent
+	w := NewRemoteVideoWidget(func(event protocol.RemoteInputEvent) { sent = append(sent, event) })
+	w.Resize(fyne.NewSize(160, 90))
+	w.SetControlActive(true)
+	now := time.Now()
+	followed := 0
+	w.followRemoteCursor = func(cursor protocol.RemoteCursorState) {
+		if w.shouldFollowRemoteCursor(cursor, now) {
+			followed++
+		}
+	}
+
+	cursor := protocol.RemoteCursorState{Visible: true, NormX: 10000, NormY: 32768}
+	w.ApplyRemoteCursor(cursor)
+	cursor.Shape = protocol.CursorShapeHand
+	w.ApplyRemoteCursor(cursor)
+	if followed != 0 {
+		t.Fatal("initial and shape-only updates must not move the local pointer")
+	}
+
+	w.pointerMoved(fyne.NewPos(40, 45), now)
+	cursor.NormX = 40000
+	w.ApplyRemoteCursor(cursor)
+	if followed != 0 {
+		t.Fatal("the local pointer should take precedence during recent input")
+	}
+	now = now.Add(time.Second)
+	cursor.NormX = 16384 // The last position sent by the Viewer.
+	w.ApplyRemoteCursor(cursor)
+	if followed != 0 {
+		t.Fatal("the echoed local position must not move the pointer")
+	}
+	cursor.NormX = 32768
+	w.ApplyRemoteCursor(cursor)
+	if followed != 1 {
+		t.Fatal("an independent move from the assisted computer must be followed")
+	}
+
+	target := fyne.NewPos(80, 45)
+	previousTarget := fyne.NewPos(70, 45)
+	w.setReplicatedPointer(&previousTarget)
+	w.setReplicatedPointer(&target)
+	w.pointerMoved(previousTarget, now)
+	w.pointerMoved(target.AddXY(0.5, 0), now)
+	if len(sent) != 1 {
+		t.Fatalf("replicated movement was sent back to the peer: %+v", sent)
+	}
+	// A click may carry the previous Fyne position when the OS warp produced
+	// no motion event. Both press and release use the replicated point.
+	click := &desktop.MouseEvent{
+		PointEvent: fyne.PointEvent{Position: fyne.NewPos(40, 45)},
+		Button:     desktop.MouseButtonPrimary,
+	}
+	w.MouseDown(click)
+	w.MouseUp(click)
+	if len(sent) != 4 || sent[1].NormX != 32768 ||
+		sent[2].Action != protocol.InputActionPress || sent[3].Action != protocol.InputActionRelease {
+		t.Fatalf("unexpected input after clicking at the replicated position: %+v", sent)
+	}
+	w.pointerMoved(fyne.NewPos(100, 45), now.Add(time.Second))
+	if len(sent) != 5 || sent[4].NormX != 40959 {
+		t.Fatalf("real local motion should resume control: %+v", sent)
+	}
+}
+
+func TestWaylandShowsIndependentRemoteMotionDuringControl(t *testing.T) {
+	app := test.NewTempApp(t)
+	var sent []protocol.RemoteInputEvent
+	r := NewRemoteSessionWindow(app, "Remote", false, RemoteSessionActions{
+		OnSendInput: func(event protocol.RemoteInputEvent) { sent = append(sent, event) },
+	})
+	defer r.Close()
+	r.createWindow()
+	r.win.Resize(fyne.NewSize(640, 360))
+	r.waiting.Hide()
+	w := r.VideoWidget()
+	w.Resize(fyne.NewSize(640, 360))
+	w.followViaOverlay = true
+	w.SetControlActive(true)
+
+	cursor := protocol.RemoteCursorState{Visible: true, NormX: 20000, NormY: 32768}
+	w.ApplyRemoteCursor(cursor)
+	cursor.NormX = 32768
+	w.ApplyRemoteCursor(cursor)
+	_, area := r.nativeVideoArea()
+	if !w.cursorCanvas.Visible() || area.Cursor.Pixels != defaultOverlayPointer.rgba ||
+		area.Cursor.Size.IsZero() || area.UseSoftware {
+		t.Fatalf("position-only cursor should be composited over the native video: %+v", area)
+	}
+	if len(sent) != 0 {
+		t.Fatalf("displaying the remote cursor sent input: %+v", sent)
+	}
+
+	w.pointerMoved(fyne.NewPos(160, 180), time.Now())
+	if w.cursorCanvas.Visible() || len(sent) != 1 || sent[0].NormX != 16384 {
+		t.Fatalf("local motion did not take over: overlay=%t, input=%+v", w.cursorCanvas.Visible(), sent)
+	}
+	cursor.NormX = sent[0].NormX
+	w.ApplyRemoteCursor(cursor)
+	if w.cursorCanvas.Visible() || len(sent) != 1 {
+		t.Fatal("feedback of local input restored the remote overlay")
+	}
+}
+
 func TestNativeCursorBitmapFollowsRemoteViewport(t *testing.T) {
 	app := test.NewTempApp(t)
 	r := NewRemoteSessionWindow(app, "Remote", false, RemoteSessionActions{})

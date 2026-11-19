@@ -84,6 +84,7 @@ static int (*fn_present_frame)(void *, void *, int, int, int, int, int, const in
 static void (*fn_present_hide)(void *);
 static void (*fn_present_close)(void *);
 static int (*fn_present_toolbar)(void *, int, int, int, int, const uint8_t *, int, int);
+static int (*fn_present_cursor)(void *, int, int, int, int, const uint8_t *, int, int);
 
 static void *open_bundled_so(const char *soname) {
     char exe[PATH_MAX];
@@ -184,6 +185,7 @@ static void init_libs(void) {
         fn_present_hide = dlsym(g_vid_dl, "la_linux_present_hide");
         fn_present_close = dlsym(g_vid_dl, "la_linux_present_close");
         fn_present_toolbar = dlsym(g_vid_dl, "la_linux_present_toolbar");
+        fn_present_cursor = dlsym(g_vid_dl, "la_linux_present_cursor");
     }
 }
 
@@ -345,4 +347,12 @@ void la_lnx_present_hide(void *p) { fn_present_hide(p); }
 void la_lnx_present_close(void *p) { fn_present_close(p); }
 int la_lnx_present_toolbar(void *p, int x, int y, int w, int h, const uint8_t *rgba, int sw, int sh) {
     return fn_present_toolbar(p, x, y, w, h, rgba, sw, sh);
+}
+
+int la_lnx_has_native_cursor(void) {
+    pthread_once(&g_init_once, init_libs);
+    return fn_present_cursor != NULL;
+}
+int la_lnx_present_cursor(void *p, int x, int y, int w, int h, const uint8_t *rgba, int sw, int sh) {
+    return fn_present_cursor ? fn_present_cursor(p, x, y, w, h, rgba, sw, sh) : 0;
 }

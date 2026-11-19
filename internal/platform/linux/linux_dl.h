@@ -95,5 +95,7 @@ int la_lnx_present_frame(void *, uintptr_t frame, int x, int y, int w, int h, in
 void la_lnx_present_hide(void *);
 void la_lnx_present_close(void *);
 int la_lnx_present_toolbar(void *, int x, int y, int w, int h, const uint8_t *rgba, int sw, int sh);
+int la_lnx_has_native_cursor(void);
+int la_lnx_present_cursor(void *, int x, int y, int w, int h, const uint8_t *rgba, int sw, int sh);
 
 #endif

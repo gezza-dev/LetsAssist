@@ -15,6 +15,11 @@
 #include <string.h>
 
 typedef struct {
+    GLuint texture;
+    int x, y, w, h;
+} Overlay;
+
+typedef struct {
     EGLDisplay display;
     EGLConfig config;
     EGLContext context;
@@ -25,8 +30,8 @@ typedef struct {
     int modifiers, visible;
     int x, y, width, height, scale;
     int32_t cutouts[12];
-    GLuint program, vertices, toolbar_program, toolbar_texture;
-    int toolbar_x, toolbar_y, toolbar_w, toolbar_h;
+    GLuint program, vertices, overlay_program;
+    Overlay toolbar, cursor;
     GLint size, limit, offset, red, green, blue;
     Display *x11;
     Window child;
@@ -153,10 +158,10 @@ static int setup_gl(Presenter *p) {
         "texture2D(planeUV,min(pos,edge.zw)).rg)-offset;"
         "gl_FragColor=vec4(dot(red,yuv),dot(green,yuv),dot(blue,yuv),1.);}";
     p->program=make_program(fragment);
-    p->toolbar_program=make_program(
+    p->overlay_program=make_program(
         "precision mediump float;varying vec2 coord;uniform sampler2D popup;"
         "void main(){gl_FragColor=texture2D(popup,coord);}");
-    if(!p->program || !p->toolbar_program)return 0;
+    if(!p->program || !p->overlay_program)return 0;
 
     glUseProgram(p->program);
     glUniform1i(glGetUniformLocation(p->program,"planeY"),0);
@@ -257,28 +262,56 @@ void la_linux_present_hide(void *handle) {
     }
 }
 
+static int update_overlay(Overlay *overlay, int x, int y, int w, int h,
+                          const uint8_t *rgba, int sw, int sh) {
+    if(w<=0 || h<=0) {
+        overlay->w=0;
+        return 1;
+    }
+    if(rgba) {
+        if(sw<1 || sh<1)return 0;
+        if(!overlay->texture)glGenTextures(1,&overlay->texture);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D,overlay->texture);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,sw,sh,0,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+        if(glGetError()!=GL_NO_ERROR) {
+            overlay->w=0;
+            return 0;
+        }
+    }
+    if(!overlay->texture)return 0;
+    overlay->x=x;overlay->y=y;overlay->w=w;overlay->h=h;
+    return 1;
+}
+
 int la_linux_present_toolbar(void *handle, int x, int y, int w, int h,
                              const uint8_t *rgba, int sw, int sh) {
     Presenter *p=handle;
-    if(!rgba) {
-        p->toolbar_w=0;
-        return 1;
-    }
-    if(w<1 || h<1 || sw<1 || sh<1)return 0;
-    if(!p->toolbar_texture)glGenTextures(1,&p->toolbar_texture);
+    return update_overlay(&p->toolbar,x,y,rgba?w:0,h,rgba,sw,sh);
+}
+
+int la_linux_present_cursor(void *handle, int x, int y, int w, int h,
+                            const uint8_t *rgba, int sw, int sh) {
+    Presenter *p=handle;
+    return update_overlay(&p->cursor,x,y,w,h,rgba,sw,sh);
+}
+
+static void draw_overlay(Presenter *p, const Overlay *overlay, int w, int h, int scale) {
+    if(overlay->w<=0)return;
+    glViewport(overlay->x*scale,(h-overlay->y-overlay->h)*scale,overlay->w*scale,overlay->h*scale);
+    glUseProgram(p->overlay_program);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D,p->toolbar_texture);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,sw,sh,0,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
-    if(glGetError()!=GL_NO_ERROR) {
-        p->toolbar_w=0;
-        return 0;
-    }
-    p->toolbar_x=x;p->toolbar_y=y;p->toolbar_w=w;p->toolbar_h=h;
-    return 1;
+    glBindTexture(GL_TEXTURE_2D,overlay->texture);
+    glEnable(GL_BLEND);
+    glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+    glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+    glDisable(GL_BLEND);
+    glUseProgram(p->program);
+    glViewport(0,0,w*scale,h*scale);
 }
 
 static EGLImageKHR import_plane(Presenter *p, const VADRMPRIMESurfaceDescriptor *desc, int i) {
@@ -377,6 +410,7 @@ int la_linux_present_frame(void *handle, void *frame, int x, int y, int w, int h
     glUniform3f(p->green,luma,(matrix==709?-.1873f:-.3441f)*chroma,(matrix==709?-.4681f:-.7141f)*chroma);
     glUniform3f(p->blue,luma,(matrix==709?1.8556f:1.772f)*chroma,0.f);
     glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+    draw_overlay(p,&p->cursor,w,h,scale);
     if(p->wayland) {
         glEnable(GL_SCISSOR_TEST);
         glClearColor(0.f,0.f,0.f,0.f);
@@ -388,19 +422,7 @@ int la_linux_present_frame(void *handle, void *frame, int x, int y, int w, int h
         }
         glDisable(GL_SCISSOR_TEST);
     }
-    if(p->toolbar_w>0) {
-        glViewport(p->toolbar_x*scale,(h-p->toolbar_y-p->toolbar_h)*scale,
-                   p->toolbar_w*scale,p->toolbar_h*scale);
-        glUseProgram(p->toolbar_program);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D,p->toolbar_texture);
-        glEnable(GL_BLEND);
-        glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
-        glDrawArrays(GL_TRIANGLE_STRIP,0,4);
-        glDisable(GL_BLEND);
-        glUseProgram(p->program);
-        glViewport(0,0,w*scale,h*scale);
-    }
+    draw_overlay(p,&p->toolbar,w,h,scale);
     // Finish sampling before the decoder can recycle the leased VAAPI surface.
     glFinish();
     if(glGetError()!=GL_NO_ERROR || !eglSwapBuffers(p->display,p->surface))goto cleanup;

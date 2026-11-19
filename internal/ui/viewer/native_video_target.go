@@ -32,9 +32,16 @@ type NativeToolbarOverlay struct {
 	Pixels *image.NRGBA
 }
 
+// NativeCursorOverlay uses coordinates relative to the video viewport.
+type NativeCursorOverlay struct {
+	NativeVideoRect
+	Pixels *image.NRGBA
+}
+
 type NativeVideoArea struct {
 	Viewport    NativeVideoRect
 	Cutouts     [3]NativeVideoRect // toolbar, toolbar tab, session monitor
+	Cursor      NativeCursorOverlay
 	UseSoftware bool
 }
 
@@ -65,9 +72,20 @@ func (r *RemoteSessionWindow) nativeVideoArea() (fyne.Window, NativeVideoArea) {
 			area.Cutouts[i] = NativeVideoRect{scaledPosition(p.Subtract(offset), scale), scaledSize(object.Size(), scale)}
 		}
 	}
-	// Modal overlays and the replicated cursor require Fyne's normal compositing.
+	if r.video.followViaOverlay && r.video.cursorCanvas.Visible() && !r.video.cursorCanvas.Size().IsZero() {
+		if pixels, ok := r.video.cursorCanvas.Image.(*image.NRGBA); ok {
+			pos := r.video.cursorCanvas.Position().Subtract(offset)
+			area.Cursor = NativeCursorOverlay{
+				NativeVideoRect: NativeVideoRect{scaledPosition(pos, scale), scaledSize(r.video.cursorCanvas.Size(), scale)},
+				Pixels:          pixels,
+			}
+		}
+	}
+	// Wayland can composite the cursor in the native presenter. Other Fyne
+	// overlays are composed by the software presenter as before.
 	overlays := canvas.Overlays().List()
-	area.UseSoftware = (len(overlays) != 0 && !r.onlyToolbarOverlay(overlays)) || r.video.cursorCanvas.Visible()
+	area.UseSoftware = (len(overlays) != 0 && !r.onlyToolbarOverlay(overlays)) ||
+		(r.video.cursorCanvas.Visible() && area.Cursor.Pixels == nil)
 	return r.win, area
 }
 

@@ -4,11 +4,12 @@ package viewer
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework AppKit
+#cgo LDFLAGS: -framework AppKit -framework CoreGraphics
 #include <stdint.h>
 
 void *observeViewerPointerMotion(uintptr_t window, uintptr_t viewer);
 void removeViewerPointerMotionObserver(void *observer);
+int viewerPointerInContent(uintptr_t window, double *x, double *y, int move);
 */
 import "C"
 
@@ -93,6 +94,22 @@ func letsAssistViewerPointerMoved(handle C.uintptr_t, x, y, timestamp C.double, 
 	}
 }
 
-func positionInObject(position fyne.Position, size fyne.Size) bool {
-	return position.X >= 0 && position.Y >= 0 && position.X < size.Width && position.Y < size.Height
+func viewerPointer(win fyne.Window, target *fyne.Position) (fyne.Position, bool) {
+	native, ok := win.(driver.NativeWindow)
+	scale := win.Canvas().Scale()
+	if !ok || scale <= 0 {
+		return fyne.Position{}, false
+	}
+	var x, y C.double
+	var move C.int
+	if target != nil {
+		x, y, move = C.double(target.X*scale), C.double(target.Y*scale), 1
+	}
+	ok = false
+	native.RunNative(func(ctx any) {
+		if window, valid := ctx.(driver.MacWindowContext); valid && window.NSWindow != 0 {
+			ok = C.viewerPointerInContent(C.uintptr_t(window.NSWindow), &x, &y, move) != 0
+		}
+	})
+	return fyne.NewPos(float32(x)/scale, float32(y)/scale), ok
 }

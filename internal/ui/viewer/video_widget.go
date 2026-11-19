@@ -29,27 +29,33 @@ type RemoteVideoWidget struct {
 	cursorCanvas        *canvas.Image
 	windowCanvas        fyne.Canvas // Set and read on the GUI thread.
 	sendInput           func(ev protocol.RemoteInputEvent)
+	followRemoteCursor  func(protocol.RemoteCursorState) // Runs on the GUI thread.
 	toggleFullscreen    func()
 	nativePointerMotion bool // Set and read on the GUI thread.
+	followViaOverlay    bool // Set and read on the GUI thread.
+	showFollowedCursor  bool // Set and read on the GUI thread.
 
 	controlActive atomic.Bool
 	focused       atomic.Bool
 
-	mu               sync.Mutex
-	remoteW          int
-	remoteH          int
-	localModifiers   keyModifiers
-	heldKeys         map[uint16]struct{}
-	heldButtons      map[protocol.MouseButton]struct{}
-	lastNormX        uint16
-	lastNormY        uint16
-	haveSentMove     bool
-	lastPointerTick  time.Time
-	cursorState      protocol.RemoteCursorState
-	cursorImage      *remotePointerImage
-	localCursorImage *remotePointerImage
-	cursorImageID    uint64
-	haveCursor       bool
+	mu                 sync.Mutex
+	remoteW            int
+	remoteH            int
+	localModifiers     keyModifiers
+	heldKeys           map[uint16]struct{}
+	heldButtons        map[protocol.MouseButton]struct{}
+	lastNormX          uint16
+	lastNormY          uint16
+	haveSentMove       bool
+	lastPointerTick    time.Time
+	lastLocalPointer   time.Time
+	replicatedPointer  *fyne.Position
+	recentPointerWarps [4]pointerWarp
+	cursorState        protocol.RemoteCursorState
+	cursorImage        *remotePointerImage
+	localCursorImage   *remotePointerImage
+	cursorImageID      uint64
+	haveCursor         bool
 }
 
 var (
@@ -110,7 +116,10 @@ func (w *RemoteVideoWidget) SetControlActive(active bool) {
 	if !active {
 		w.releaseAllHeldInputs()
 	}
-	fyne.Do(w.refreshCursorOverlay)
+	fyne.Do(func() {
+		w.showFollowedCursor = false
+		w.refreshCursorOverlay()
+	})
 }
 
 func (w *RemoteVideoWidget) ControlActive() bool { return w.controlActive.Load() }
@@ -145,6 +154,9 @@ func (w *RemoteVideoWidget) releaseAllHeldInputs() {
 	}
 	clear(w.heldButtons)
 	w.lastPointerTick = time.Time{}
+	w.lastLocalPointer = time.Time{}
+	w.replicatedPointer = nil
+	clear(w.recentPointerWarps[:])
 	w.haveSentMove = false
 	w.mu.Unlock()
 
@@ -214,7 +226,12 @@ func (w *RemoteVideoWidget) mapToNormalized(p fyne.Position) (uint16, uint16, bo
 }
 
 func (w *RemoteVideoWidget) MouseIn(_ *desktop.MouseEvent) {}
-func (w *RemoteVideoWidget) MouseOut()                     {}
+func (w *RemoteVideoWidget) MouseOut() {
+	w.mu.Lock()
+	w.replicatedPointer = nil
+	clear(w.recentPointerWarps[:])
+	w.mu.Unlock()
+}
 
 func (w *RemoteVideoWidget) setNativePointerMotion(active bool) {
 	w.nativePointerMotion = active
@@ -252,11 +269,52 @@ func (w *RemoteVideoWidget) pointerMoved(position fyne.Position, now time.Time) 
 	if !w.controlActive.Load() {
 		return
 	}
+	w.mu.Lock()
+	if w.replicatedPointer != nil && sameReplicatedPosition(position, *w.replicatedPointer) {
+		w.mu.Unlock()
+		return
+	}
+	wallTime := time.Now()
+	for _, warp := range w.recentPointerWarps {
+		if wallTime.Before(warp.expires) && sameReplicatedPosition(position, warp.position) {
+			w.mu.Unlock()
+			return
+		}
+	}
+	w.replicatedPointer = nil
+	clear(w.recentPointerWarps[:])
+	w.lastLocalPointer = wallTime
+	w.mu.Unlock()
+	w.stopFollowingOverlay()
 	nx, ny, ok := w.mapToNormalized(position)
 	if !ok {
 		return
 	}
 	w.sendPointerMotion(nx, ny, now)
+}
+
+func sameReplicatedPosition(a, b fyne.Position) bool {
+	// Native integer coordinates can be rounded again when Fyne applies DPI scaling.
+	return math.Abs(float64(a.X-b.X)) <= 1 && math.Abs(float64(a.Y-b.Y)) <= 1
+}
+
+func (w *RemoteVideoWidget) pointerActionPosition(position fyne.Position) fyne.Position {
+	w.mu.Lock()
+	w.lastLocalPointer = time.Now()
+	if w.replicatedPointer != nil {
+		// Core Graphics can move the cursor without a corresponding Fyne event.
+		position = *w.replicatedPointer
+	}
+	w.mu.Unlock()
+	w.stopFollowingOverlay()
+	return position
+}
+
+func (w *RemoteVideoWidget) stopFollowingOverlay() {
+	if w.showFollowedCursor {
+		w.showFollowedCursor = false
+		w.refreshCursorOverlay()
+	}
 }
 
 // As in Lazarus, throttle continuous motion. Button and wheel events still
@@ -298,7 +356,7 @@ func (w *RemoteVideoWidget) MouseDown(ev *desktop.MouseEvent) {
 	if !ok {
 		return
 	}
-	nx, ny, ok := w.mapToNormalized(ev.Position)
+	nx, ny, ok := w.mapToNormalized(w.pointerActionPosition(ev.Position))
 	if !ok {
 		return
 	}
@@ -326,7 +384,7 @@ func (w *RemoteVideoWidget) MouseUp(ev *desktop.MouseEvent) {
 	if !ok {
 		return
 	}
-	if nx, ny, ok := w.mapToNormalized(ev.Position); ok {
+	if nx, ny, ok := w.mapToNormalized(w.pointerActionPosition(ev.Position)); ok {
 		w.emitMoveIfNeeded(nx, ny)
 	}
 	w.mu.Lock()
@@ -353,7 +411,7 @@ func (w *RemoteVideoWidget) Scrolled(ev *fyne.ScrollEvent) {
 	} else if delta < -protocol.MaxWheelDelta {
 		delta = -protocol.MaxWheelDelta
 	}
-	if nx, ny, ok := w.mapToNormalized(ev.Position); ok {
+	if nx, ny, ok := w.mapToNormalized(w.pointerActionPosition(ev.Position)); ok {
 		w.emitMoveIfNeeded(nx, ny)
 	}
 	w.mu.Lock()
@@ -503,10 +561,30 @@ type remotePointerImage struct {
 	x, y int
 }
 
+// A peer can send a position without supplying a bitmap (LAC2 v2).
+var defaultOverlayPointer = func() *remotePointerImage {
+	rows := []string{
+		"#", "##", "#.#", "#..#", "#...#", "#....#", "#.....#",
+		"#......#", "#.......#", "#........#", "#.........#",
+		"#......#####", "#...#..#", "#..##..#", "#.#  #..#", "##   #..#", "#     ##",
+	}
+	rgba := image.NewNRGBA(image.Rect(0, 0, 12, len(rows)))
+	for y, row := range rows {
+		for x, pixel := range row {
+			switch pixel {
+			case '#':
+				rgba.SetNRGBA(x, y, color.NRGBA{A: 255})
+			case '.':
+				rgba.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			}
+		}
+	}
+	return &remotePointerImage{rgba: rgba}
+}()
+
 func (p *remotePointerImage) Image() (image.Image, int, int) { return p.rgba, p.x, p.y }
 
-// Cursor presents the peer's pointer shape at the local mouse position while
-// controlling. The position reported by the peer is only drawn in view mode.
+// Cursor uses a native cursor during control, with an overlay in view mode.
 func (w *RemoteVideoWidget) Cursor() desktop.Cursor {
 	if !w.controlActive.Load() {
 		return desktop.DefaultCursor
@@ -585,6 +663,7 @@ func (w *RemoteVideoWidget) cursorForViewportLocked(widgetSize fyne.Size, device
 
 func (w *RemoteVideoWidget) ApplyRemoteCursor(cur protocol.RemoteCursorState) {
 	w.mu.Lock()
+	moved := cur.Visible && w.haveCursor && (cur.NormX != w.cursorState.NormX || cur.NormY != w.cursorState.NormY)
 	if cur.ImageID == 0 || cur.ImageID != w.cursorImageID {
 		w.cursorImage = nil
 		w.localCursorImage = nil
@@ -603,14 +682,26 @@ func (w *RemoteVideoWidget) ApplyRemoteCursor(cur protocol.RemoteCursorState) {
 	w.cursorState = cur
 	w.haveCursor = true
 	w.mu.Unlock()
-	fyne.Do(w.refreshCursorOverlay)
+	fyne.Do(func() {
+		if moved && w.followRemoteCursor != nil {
+			w.followRemoteCursor(cur)
+		}
+		w.refreshCursorOverlay()
+	})
+}
+
+func (w *RemoteVideoWidget) overlayPointerLocked() *remotePointerImage {
+	if w.cursorImage == nil && w.followViaOverlay {
+		return defaultOverlayPointer
+	}
+	return w.cursorImage
 }
 
 func (w *RemoteVideoWidget) refreshCursorOverlay() {
 	w.mu.Lock()
-	cur, pointer := w.cursorState, w.cursorImage
+	cur, pointer := w.cursorState, w.overlayPointerLocked()
 	w.mu.Unlock()
-	if !w.controlActive.Load() && cur.Visible && pointer != nil {
+	if (!w.controlActive.Load() || w.showFollowedCursor) && cur.Visible && pointer != nil {
 		w.cursorCanvas.Image = pointer.rgba
 		w.cursorCanvas.Hidden = false
 	} else {
@@ -644,17 +735,18 @@ func (r *remoteVideoRenderer) Layout(size fyne.Size) {
 
 	r.w.mu.Lock()
 	cur := r.w.cursorState
+	pointer := r.w.overlayPointerLocked()
 	rw := max(1, r.w.remoteW)
 	rh := max(1, r.w.remoteH)
 	r.w.mu.Unlock()
 
-	if !r.w.cursorCanvas.Hidden && cur.ImageWidth > 0 && cur.ImageHeight > 0 && vpSz.Width > 1 && vpSz.Height > 1 {
+	if !r.w.cursorCanvas.Hidden && pointer != nil && vpSz.Width > 1 && vpSz.Height > 1 {
 		scaleX := vpSz.Width / float32(rw)
 		scaleY := vpSz.Height / float32(rh)
-		cx := vpPos.X + (float32(cur.NormX)/65535.0)*vpSz.Width - float32(cur.ImageHotX)*scaleX
-		cy := vpPos.Y + (float32(cur.NormY)/65535.0)*vpSz.Height - float32(cur.ImageHotY)*scaleY
+		cx := vpPos.X + (float32(cur.NormX)/65535.0)*(vpSz.Width-1) - float32(pointer.x)*scaleX
+		cy := vpPos.Y + (float32(cur.NormY)/65535.0)*(vpSz.Height-1) - float32(pointer.y)*scaleY
 		r.w.cursorCanvas.Move(fyne.NewPos(cx, cy))
-		r.w.cursorCanvas.Resize(fyne.NewSize(float32(cur.ImageWidth)*scaleX, float32(cur.ImageHeight)*scaleY))
+		r.w.cursorCanvas.Resize(fyne.NewSize(float32(pointer.rgba.Bounds().Dx())*scaleX, float32(pointer.rgba.Bounds().Dy())*scaleY))
 	}
 }
 

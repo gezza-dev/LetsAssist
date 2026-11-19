@@ -87,6 +87,7 @@ func NewRemoteSessionWindow(
 	}
 	r.buildUI(showHUDByDefault)
 	r.video.toggleFullscreen = r.toggleFullscreen
+	r.video.followRemoteCursor = r.followRemoteCursor
 	pres.onFrame = r.onVideoFrame
 	return r
 }
@@ -190,6 +191,7 @@ func (r *RemoteSessionWindow) show(width, height int) {
 	r.win.Resize(initialViewerSize(r.workArea, width, height))
 	r.win.CenterOnScreen()
 	r.win.Show()
+	r.configurePointerReplication()
 	r.stopPointerMotion = trackNativePointerMotion(r)
 	r.win.Canvas().Focus(r.video)
 }
