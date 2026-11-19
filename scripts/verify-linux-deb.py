@@ -44,6 +44,8 @@ with tempfile.TemporaryDirectory(prefix='letsassist-deb-verify-') as temporary:
         names = set(source.getnames())
         assert 'app/scripts/package-linux-deb.py' in names
         assert 'app/scripts/build-linux-source-snapshot.sh' in names
+        assert 'third-party/nv-codec-headers/include/ffnvcodec/nvEncodeAPI.h' in names
+        assert 'third-party/nv-codec-headers/include/ffnvcodec/dynlink_cuviddec.h' in names
         assert not any(n.startswith('app/artifacts/') or '/.git/' in n for n in names)
     subprocess.run([sys.executable, str(ROOT/'scripts/audit-linux-runtime.py'), '--application',
                     '--bin-dir', str(private/'bin'), '--report', str(root/'audit.json')], check=True)

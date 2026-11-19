@@ -1,4 +1,4 @@
-/* Linux FFmpeg ABI adapter for VAAPI and software H.264. */
+/* Linux FFmpeg ABI adapter for NVENC, VAAPI and software H.264. */
 #include "../ffmpeg/letsassist_ffmpeg.h"
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
@@ -16,6 +16,12 @@
 #include <limits.h>
 #include "letsassist_dmabuf.h"
 
+typedef enum {
+    ENCODER_X264,
+    ENCODER_VAAPI,
+    ENCODER_NVENC,
+} EncoderBackend;
+
 typedef struct {
     AVCodecContext *codec;
     AVFrame *frame,*surface,*mapped;
@@ -24,7 +30,8 @@ typedef struct {
     VADisplay display;
     VAConfigID vpp_config;
     VAContextID vpp;
-    int software,direct_map_unavailable;
+    EncoderBackend backend;
+    int direct_map_unavailable;
     uint32_t requested;
     uint64_t frames,prepare_us,send_us,receive_us;
     char error[512];
@@ -42,28 +49,34 @@ static void close_encoder(void *handle) {
     av_frame_free(&e->mapped);av_frame_free(&e->surface);av_packet_free(&e->packet);
     sws_freeContext(e->scale);free(e);
 }
-static int open_encoder(int software,uint32_t codec,uint32_t w,uint32_t h,
+static int open_encoder(EncoderBackend backend,uint32_t codec,uint32_t w,uint32_t h,
     uint32_t fn,uint32_t fd,uint32_t rate,void **out,char *error,uint32_t capacity) {
     if(!out || !error || !capacity)return -1;
     *out=NULL;
+    const int software=backend==ENCODER_X264;
     if(codec>1 || (software && codec) || !w || !h || (w&1) || (h&1) ||
        w>8192 || h>8192 || (uint64_t)w*h>33554432 || !fn || !fd || !rate) {
         snprintf(error,capacity,"Invalid Linux encoder configuration");return -1;
     }
     LinuxEncoder *e=calloc(1,sizeof(*e));
     if(!e){snprintf(error,capacity,"Encoder allocation failed");return -1;}
-    e->software=software;e->requested=rate;
+    e->backend=backend;e->requested=rate;
     e->vpp_config=e->vpp=VA_INVALID_ID;
-    const AVCodec *c=avcodec_find_encoder_by_name(software?"libx264":(codec?"hevc_vaapi":"h264_vaapi"));
+    const char *name="libx264";
+    if(backend==ENCODER_VAAPI)name=codec?"hevc_vaapi":"h264_vaapi";
+    if(backend==ENCODER_NVENC)name=codec?"hevc_nvenc":"h264_nvenc";
+    const AVCodec *c=avcodec_find_encoder_by_name(name);
     int status=AVERROR(ENOMEM);const char *operation="Encoder allocation";
     if(!c){status=AVERROR_ENCODER_NOT_FOUND;goto failed;}
     e->codec=avcodec_alloc_context3(c);e->frame=av_frame_alloc();e->packet=av_packet_alloc();
     if(!e->codec || !e->frame || !e->packet)goto failed;
     AVCodecContext *v=e->codec;
-    v->width=w;v->height=h;v->pix_fmt=software?AV_PIX_FMT_YUV420P:AV_PIX_FMT_VAAPI;
+    const enum AVPixelFormat memory_format=software?AV_PIX_FMT_YUV420P:AV_PIX_FMT_NV12;
+    v->width=w;v->height=h;v->pix_fmt=backend==ENCODER_VAAPI?AV_PIX_FMT_VAAPI:memory_format;
     v->time_base=(AVRational){1,1000};v->framerate=(AVRational){fn,fd};
     v->bit_rate=rate;v->rc_max_rate=rate;v->rc_buffer_size=rate;
-    v->gop_size=INT_MAX;v->keyint_min=INT_MAX;v->max_b_frames=0;
+    v->gop_size=backend==ENCODER_NVENC?1800:INT_MAX;
+    v->keyint_min=v->gop_size;v->max_b_frames=0;
     v->flags|=AV_CODEC_FLAG_LOW_DELAY;v->thread_count=software?4:1;
     v->colorspace=AVCOL_SPC_SMPTE170M;v->color_range=AVCOL_RANGE_MPEG;
     v->color_primaries=AVCOL_PRI_BT709;v->color_trc=AVCOL_TRC_IEC61966_2_1;
@@ -73,6 +86,15 @@ static int open_encoder(int software,uint32_t codec,uint32_t w,uint32_t h,
         av_dict_set(&options,"tune","zerolatency",0);
         av_dict_set(&options,"forced-idr","1",0);
         av_dict_set(&options,"x264-params","repeat-headers=1:annexb=1:bframes=0:rc-lookahead=0:scenecut=0",0);
+    } else if(backend==ENCODER_NVENC) {
+        av_dict_set(&options,"profile",codec?"main":"high",0);
+        av_dict_set(&options,"preset","p1",0);
+        av_dict_set(&options,"tune","ull",0);
+        av_dict_set(&options,"rc","cbr",0);
+        av_dict_set(&options,"zerolatency","1",0);
+        av_dict_set(&options,"rc-lookahead","0",0);
+        av_dict_set(&options,"delay","0",0);
+        av_dict_set(&options,"forced-idr","1",0);
     } else {
         operation="Open VAAPI device";
         status=av_hwdevice_ctx_create(&v->hw_device_ctx,AV_HWDEVICE_TYPE_VAAPI,NULL,NULL,0);
@@ -93,7 +115,7 @@ static int open_encoder(int software,uint32_t codec,uint32_t w,uint32_t h,
     }
     operation="Open encoder";status=avcodec_open2(v,c,&options);av_dict_free(&options);
     if(status<0)goto failed;
-    e->frame->format=software?AV_PIX_FMT_YUV420P:AV_PIX_FMT_NV12;
+    e->frame->format=memory_format;
     e->frame->width=w;e->frame->height=h;
     *out=e;return 0;
 failed:
@@ -177,7 +199,7 @@ static int convert_dma(LinuxEncoder *e, VASurfaceID source, VASurfaceID destinat
 
 static int submit_dmabuf(LinuxEncoder *e, const LADmaBuf *frame, int64_t pts, uint32_t key) {
     const uint32_t fourcc=frame?va_fourcc(frame->fourcc):0;
-    if(e->software || !fourcc || frame->fd<0 || frame->modifier!=DRM_FORMAT_MOD_LINEAR ||
+    if(e->backend!=ENCODER_VAAPI || !fourcc || frame->fd<0 || frame->modifier!=DRM_FORMAT_MOD_LINEAR ||
        frame->width<2 || frame->height<2 || frame->width>UINT16_MAX || frame->height>UINT16_MAX ||
        !open_vpp(e))return LA_DMABUF_UNSUPPORTED;
     int64_t started=av_gettime_relative();
@@ -201,8 +223,9 @@ static int submit(LinuxEncoder *e,const uint8_t *data,uint64_t bytes,uint32_t st
         return fail(e,AVERROR(EINVAL),"Invalid frame storage");
     int64_t started=av_gettime_relative();
     AVFrame *pixels=e->frame;
+    const int vaapi=e->backend==ENCODER_VAAPI;
     int status;
-    if(!e->software) {
+    if(vaapi) {
         av_frame_unref(e->surface);
         status=av_hwframe_get_buffer(e->codec->hw_frames_ctx,e->surface,0);
         if(status<0)return fail(e,status,"Allocate VAAPI input");
@@ -236,8 +259,8 @@ static int submit(LinuxEncoder *e,const uint8_t *data,uint64_t bytes,uint32_t st
     // converted pixels into the encoder's own surface, with no staging upload.
     if(pixels==e->mapped)av_frame_unref(e->mapped);
     if(status!=height)return fail(e,status<0?status:AVERROR(EINVAL),"Convert input");
-    AVFrame *input=e->software?e->frame:e->surface;
-    if(!e->software && pixels==e->frame) {
+    AVFrame *input=vaapi?e->surface:e->frame;
+    if(vaapi && pixels==e->frame) {
         status=av_hwframe_transfer_data(input,e->frame,0);
         if(status<0)return fail(e,status,"Upload VAAPI input");
     }
@@ -273,10 +296,19 @@ uint32_t la_ffmpeg_abi(void){return 3;}
 const char *la_ffmpeg_error(void *p){return ((LinuxEncoder *)p)->error;}
 const char *la_ffmpeg_encoder_name(void *p){return ((LinuxEncoder *)p)->codec->codec->name;}
 void la_ffmpeg_close(void *p){fenv_t saved;feholdexcept(&saved);close_encoder(p);fesetenv(&saved);}
-int la_ffmpeg_open_x264(uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,void **out,char *error,uint32_t capacity){NATIVE_RETURN(open_encoder(1,0,w,h,fn,fd,rate,out,error,capacity));}
+int la_ffmpeg_open_x264(uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,void **out,char *error,uint32_t capacity){NATIVE_RETURN(open_encoder(ENCODER_X264,0,w,h,fn,fd,rate,out,error,capacity));}
+static int open_hardware_encoder(uint32_t codec,uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,
+    uint32_t rate,void **out,char *error,uint32_t capacity) {
+    if(!out || !error || !capacity)return -1;
+    char nvenc_error[256],vaapi_error[256];
+    if(!open_encoder(ENCODER_NVENC,codec,w,h,fn,fd,rate,out,nvenc_error,sizeof(nvenc_error)) ||
+       !open_encoder(ENCODER_VAAPI,codec,w,h,fn,fd,rate,out,vaapi_error,sizeof(vaapi_error)))return 0;
+    snprintf(error,capacity,"NVENC: %s; VAAPI: %s",nvenc_error,vaapi_error);
+    return -1;
+}
 int la_ffmpeg_open_codec(uint32_t codec,void *device,uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,void **out,char *error,uint32_t capacity){
     if(device){if(error && capacity)snprintf(error,capacity,"Linux encoder does not accept a foreign GPU device");if(out)*out=NULL;return -1;}
-    NATIVE_RETURN(open_encoder(0,codec,w,h,fn,fd,rate,out,error,capacity));
+    NATIVE_RETURN(open_hardware_encoder(codec,w,h,fn,fd,rate,out,error,capacity));
 }
 int la_ffmpeg_open(uint32_t w,uint32_t h,uint32_t fn,uint32_t fd,uint32_t rate,void **out,char *error,uint32_t capacity){return la_ffmpeg_open_codec(0,NULL,w,h,fn,fd,rate,out,error,capacity);}
 int la_linux_encoder_send_resized(void *p,const uint8_t *data,uint64_t bytes,uint32_t stride,
@@ -293,9 +325,9 @@ int la_ffmpeg_receive(void *p,const uint8_t **data,uint32_t *bytes,int64_t *pts,
 int la_ffmpeg_drain(void *p){NATIVE_RETURN(avcodec_send_frame(((LinuxEncoder *)p)->codec,NULL));}
 int la_ffmpeg_bitrate(void *p,uint32_t rate){
     LinuxEncoder *e=p;if(!rate)return -1;
-    /* Pinned VAAPI supports initialization-time RC only. Shared recovery
-       reopens the backend and orders its new headers/keyframe on the wire. */
-    if(!e->software)return rate==e->requested?0:-2;
+    /* Reopen hardware encoders to apply rate changes and let shared recovery
+       order their new headers and keyframe on the wire. */
+    if(e->backend!=ENCODER_X264)return rate==e->requested?0:-2;
     e->codec->bit_rate=rate;e->codec->rc_max_rate=rate;e->codec->rc_buffer_size=rate;
     e->requested=rate;return 0;
 }

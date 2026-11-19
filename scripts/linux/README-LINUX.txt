@@ -15,7 +15,8 @@ System runtime packages on Ubuntu/Debian:
   libxrandr2 libxcursor1 libxinerama1 libxi6 libxxf86vm1 libgl1 libegl1
   libpango-1.0-0 libpangocairo-1.0-0 libcairo2
   libduktape207 xdg-desktop-portal qdbus-qt6 libkf6config-bin
-Install the free VAAPI driver appropriate to your GPU through Ubuntu/Debian.
+AMD and Intel hardware video uses the system VAAPI driver. NVIDIA hardware
+video uses NVENC and NVDEC through the system NVIDIA driver libraries.
 The app automatically falls back to software H.264 (libx264) when hardware encoding is unavailable.
 
 Optional user menu entry for an extracted archive:

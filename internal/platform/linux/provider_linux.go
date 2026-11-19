@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"sync"
@@ -57,9 +58,9 @@ func NewProvider() *Provider {
 
 func (p *Provider) Name() string {
 	if isWaylandPreferred() {
-		return "linux-wayland-portal-vaapi"
+		return "linux-wayland-portal"
 	}
-	return "linux-x11-xshm-vaapi"
+	return "linux-x11-xshm"
 }
 
 func isWaylandPreferred() bool {
@@ -494,7 +495,7 @@ func (c *linuxCapturer) Close() error { return nil }
 // restartable so the sender drops old surface references at a mode change.
 func (c *linuxCapturer) RestartCapture() error { return nil }
 
-// --- VideoEncoder & VideoDecoder (VAAPI + libx264 via libletsassist_video.so) ---
+// --- VideoEncoder & VideoDecoder (FFmpeg via libletsassist_video.so) ---
 
 type linuxEncoder struct {
 	mu           sync.Mutex
@@ -542,6 +543,7 @@ func (e *linuxEncoder) Configure(cfg media.EncoderConfig) error {
 	e.cfg.Width = w
 	e.cfg.Height = h
 	e.hw = forceSW == 0
+	log.Printf("linux: video encoder %s", C.GoString(C.la_lnx_enc_name(handle)))
 	return nil
 }
 
@@ -726,12 +728,31 @@ func (e *linuxEncoder) Close() error {
 	return nil
 }
 
+type linuxDecoderBackend uint32
+
+const (
+	linuxDecodeSoftware linuxDecoderBackend = C.LA_LINUX_DECODER_SOFTWARE
+	linuxDecodeVAAPI    linuxDecoderBackend = C.LA_LINUX_DECODER_VAAPI
+	linuxDecodeNVDEC    linuxDecoderBackend = C.LA_LINUX_DECODER_NVDEC
+)
+
+func (b linuxDecoderBackend) String() string {
+	switch b {
+	case linuxDecodeNVDEC:
+		return "NVDEC"
+	case linuxDecodeVAAPI:
+		return "VAAPI"
+	default:
+		return "software"
+	}
+}
+
 type linuxDecoder struct {
 	mu               sync.Mutex
 	profile          protocol.VideoCodecProfile
 	cfg              protocol.VideoEncoderConfiguration
 	handle           unsafe.Pointer
-	hw               bool
+	backend          linuxDecoderBackend
 	softwareFallback bool
 	waitKeyFrame     bool
 }
@@ -740,7 +761,7 @@ func (d *linuxDecoder) Profile() protocol.VideoCodecProfile { return d.profile }
 func (d *linuxDecoder) IsHardware() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.hw
+	return d.backend != linuxDecodeSoftware
 }
 
 func (d *linuxDecoder) Configure(cfg protocol.VideoEncoderConfiguration) error {
@@ -752,32 +773,42 @@ func (d *linuxDecoder) Configure(cfg protocol.VideoEncoderConfiguration) error {
 	d.cfg = cfg
 	d.waitKeyFrame = false
 	if !d.softwareFallback && d.profile != protocol.CodecProfileH264Software && d.profile != protocol.CodecProfileHEVCSoftware {
-		if err := d.open(true); err == nil {
-			return nil
-		} else if swErr := d.open(false); swErr != nil {
-			return errors.Join(err, swErr)
+		if err := d.openWithFallback(linuxDecodeNVDEC); err != nil {
+			return err
 		}
-		d.softwareFallback = true
+		d.softwareFallback = d.backend == linuxDecodeSoftware
 		return nil
 	}
-	return d.open(false)
+	return d.open(linuxDecodeSoftware)
+}
+
+func (d *linuxDecoder) openWithFallback(backend linuxDecoderBackend) error {
+	var openErr error
+	for {
+		err := d.open(backend)
+		if err == nil {
+			return nil
+		}
+		openErr = errors.Join(openErr, err)
+		if backend == linuxDecodeSoftware {
+			return openErr
+		}
+		backend--
+	}
 }
 
 // open replaces the decoder while d.mu is held, keeping the negotiated codec.
-func (d *linuxDecoder) open(hardware bool) error {
+func (d *linuxDecoder) open(backend linuxDecoderBackend) error {
 	d.closeHandle()
 	cfg := d.cfg
-	var preferHW C.uint32_t
-	if hardware {
-		preferHW = 1
-	}
 	var errBuf [256]C.char
 	var handle unsafe.Pointer
-	if C.la_lnx_dec_open(C.uint32_t(cfg.Codec), C.uint32_t(cfg.Width), C.uint32_t(cfg.Height), preferHW, &handle, &errBuf[0], 256) != 0 || handle == nil {
-		return fmt.Errorf("linux: decoder open failed (hardware=%t): %s", hardware, C.GoString(&errBuf[0]))
+	if C.la_lnx_dec_open(C.uint32_t(cfg.Codec), C.uint32_t(cfg.Width), C.uint32_t(cfg.Height), C.uint32_t(backend), &handle, &errBuf[0], 256) != 0 || handle == nil {
+		return fmt.Errorf("linux: %s decoder open failed: %s", backend, C.GoString(&errBuf[0]))
 	}
 	d.handle = handle
-	d.hw = hardware
+	d.backend = backend
+	log.Printf("linux: video decoder %s", backend)
 	return nil
 }
 
@@ -786,7 +817,7 @@ func (d *linuxDecoder) closeHandle() {
 		C.la_lnx_dec_close(d.handle)
 		d.handle = nil
 	}
-	d.hw = false
+	d.backend = linuxDecodeSoftware
 }
 
 func (d *linuxDecoder) Decode(msg protocol.VideoWireMessage) (*media.DecodedFrame, error) {
@@ -802,14 +833,14 @@ func (d *linuxDecoder) Decode(msg protocol.VideoWireMessage) (*media.DecodedFram
 		return nil, nil
 	}
 	frame, err := d.decodePacket(msg)
-	if err != nil && d.hw {
-		d.softwareFallback = true
-		d.waitKeyFrame = true
-		if swErr := d.open(false); swErr != nil {
-			return nil, errors.Join(err, swErr)
+	for err != nil && d.backend != linuxDecodeSoftware {
+		if fallbackErr := d.openWithFallback(d.backend - 1); fallbackErr != nil {
+			return nil, errors.Join(err, fallbackErr)
 		}
+		d.softwareFallback = d.backend == linuxDecodeSoftware
+		d.waitKeyFrame = true
 		if !msg.KeyFrame {
-			return nil, fmt.Errorf("linux: switched to software decoder, awaiting a keyframe: %w", err)
+			return nil, fmt.Errorf("linux: switched to %s decoder, awaiting a keyframe: %w", d.backend, err)
 		}
 		frame, err = d.decodePacket(msg)
 	}

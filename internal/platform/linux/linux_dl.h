@@ -73,9 +73,15 @@ int la_lnx_enc_send_resized(void *enc, const uint8_t *data, uint64_t bytes, uint
 int la_lnx_enc_send_dmabuf(void *enc, uintptr_t image, int64_t pts, uint32_t key);
 int la_lnx_enc_receive(void *enc, const uint8_t **data, uint32_t *bytes, int64_t *pts, uint32_t *key);
 int la_lnx_enc_bitrate(void *enc, uint32_t rate);
+const char *la_lnx_enc_name(void *enc);
 void la_lnx_enc_close(void *enc);
 
-int la_lnx_dec_open(uint32_t codec, uint32_t w, uint32_t h, uint32_t preferHW, void **out, char *err, uint32_t cap);
+enum {
+    LA_LINUX_DECODER_SOFTWARE,
+    LA_LINUX_DECODER_VAAPI,
+    LA_LINUX_DECODER_NVDEC,
+};
+int la_lnx_dec_open(uint32_t codec, uint32_t w, uint32_t h, uint32_t backend, void **out, char *err, uint32_t cap);
 int la_lnx_dec_send(void *dec, const uint8_t *data, uint32_t bytes, int64_t pts);
 int la_lnx_dec_receive_surface(void *dec, void **surface, uint8_t **pixels,
                                uint32_t *w, uint32_t *h, uint32_t *stride, int64_t *pts, uint32_t *hw);

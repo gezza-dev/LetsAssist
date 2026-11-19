@@ -64,6 +64,8 @@ def main():
             for required in ('app/scripts/build-linux-source-snapshot.sh',
                              'app/scripts/audit-linux-package.py',
                              'app/cmd/letsassist/main.go',
+                             'third-party/nv-codec-headers/include/ffnvcodec/nvEncodeAPI.h',
+                             'third-party/nv-codec-headers/include/ffnvcodec/dynlink_cuviddec.h',
                              'third-party/go-vendor/modules.txt',
                              'third-party/proxy-vendor/modules.txt'):
                 if required not in names:

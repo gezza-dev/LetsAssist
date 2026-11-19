@@ -39,7 +39,7 @@ LetsAssist uses pinned FFmpeg `9.0.2` (`8c3850283eb25fa026482078a04051e0be17347b
 - **FFmpeg 9.0.2**: <https://github.com/FFmpeg/FFmpeg/tree/n9.0.2>, GPL version 2 or later (`--enable-gpl --enable-libx264`).
   - macOS: `libavcodec.63.dylib`, `libavutil.61.dylib`, `libswscale.10.dylib`, and `libletsassist_video.dylib`.
   - Windows: `avcodec-63.dll`, `avutil-61.dll`, and `letsassist_ffmpeg.dll` (MediaFoundation, D3D11VA, QSV/AMF/NVENC headers where applicable, and `libx264`).
-  - Linux: `libavcodec.so.63`, `libavutil.so.61`, `libswscale.so.10`, and `libletsassist_video.so` (VAAPI + `libx264`).
+  - Linux: `libavcodec.so.63`, `libavutil.so.61`, `libswscale.so.10`, and `libletsassist_video.so` (NVENC/NVDEC, VAAPI, and `libx264`).
 - **x264**: <https://code.videolan.org/videolan/x264/-/tree/0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee>, GPL version 2 or later (`COPYING`).
 - **Intel libvpl** (optional Windows x64 dispatcher): <https://github.com/intel/libvpl/tree/674d015bcb294bc39fa276e99a652ea045423e82>, MIT.
 - **AMD AMF v1.5.2** (MIT) and **FFmpeg nv-codec-headers n12.0.16.1** (MIT): header-only build inputs when enabled; GPU drivers are never redistributed.

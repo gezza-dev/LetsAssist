@@ -105,7 +105,8 @@ def main(deb=False):
             texts.extend(p.read_text() for p in sorted(files))
         (licenses/'CRYPTO-DEPENDENCIES.txt').write_text('\n'.join(texts))
         third_party={'ffmpeg':OUT/'ffmpeg-git-source',
-                     'x264':OUT/'x264-source','libyuv':OUT/'libyuv-source'}
+                     'x264':OUT/'x264-source','libyuv':OUT/'libyuv-source',
+                     'nv-codec-headers':OUT/'nv-codec-headers-source'}
         for key,directory in third_party.items():
             for source in directory.iterdir():
                 if source.is_file() and re.match(r'^(LICENSE|COPYING|COPYRIGHT|NOTICE|PATENTS)',source.name,re.I):

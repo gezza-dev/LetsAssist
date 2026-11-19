@@ -1,4 +1,4 @@
-/* VAAPI decoder; CPU BGRA readback is an explicit compatibility path. */
+/* Linux FFmpeg decoders. VAAPI surfaces can also be presented via DMA-BUF. */
 #define LA_HW_PIXEL_FORMAT AV_PIX_FMT_VAAPI
 #define LA_HW_DEVICE_TYPE AV_HWDEVICE_TYPE_VAAPI
 #define LA_HW_LABEL "VAAPI"
@@ -10,6 +10,13 @@
 #define LA_VIDEO_DRAIN la_linux_video_drain
 #define LA_VIDEO_RECEIVE la_linux_video_receive
 #include "../common/letsassist_ffmpeg_decoder.inc"
+
+int la_linux_video_open_nvdec(uint32_t codec,uint32_t width,uint32_t height,
+    void **out,char *error,uint32_t capacity) {
+    fenv_t saved;feholdexcept(&saved);
+    int r=video_open(codec,width,height,AV_HWDEVICE_TYPE_CUDA,AV_PIX_FMT_CUDA,out,error,capacity);
+    fesetenv(&saved);return r;
+}
 int la_linux_video_decoder_hardware(void *handle) {
     Decoder *d=handle;
     if(!d->prefer_hw) return 0;
@@ -47,8 +54,10 @@ static int receive_surface(void *handle,void **surface,uint8_t **pixels,uint32_t
     int r=avcodec_receive_frame(d->codec,d->frame);
     if(r==AVERROR(EAGAIN)||r==AVERROR_EOF)return 0;
     if(r<0)return fail(d,r,"Receive GPU frame");
-    d->hardware=d->frame->format==AV_PIX_FMT_VAAPI;
-    if(!d->hardware)return video_convert(d,pixels,w,h,stride,pts,hardware);
+    // CUDA frames must be read back. Only VAAPI frames can enter the
+    // DMA-BUF/EGL path, which interprets FFmpeg's frame as a VAAPI surface.
+    if(d->frame->format!=AV_PIX_FMT_VAAPI)return video_convert(d,pixels,w,h,stride,pts,hardware);
+    d->hardware=1;
     LinuxGpuSurface *s=calloc(1,sizeof(*s));if(!s)return fail(d,AVERROR(ENOMEM),"GPU frame lease");
     atomic_init(&s->references,1);pthread_mutex_init(&s->lock,NULL);
     s->frame=av_frame_clone(d->frame);s->cpu=av_frame_alloc();

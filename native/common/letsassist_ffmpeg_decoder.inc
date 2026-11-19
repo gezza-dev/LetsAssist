@@ -20,6 +20,7 @@ typedef struct {
     struct SwsContext *scale;
     uint8_t *pixels;
     size_t capacity;
+    enum AVPixelFormat hw_format;
     int prefer_hw, hardware;
     char error[256];
     int64_t next_stats, send_us, receive_us, readback_us, color_us, max_send_us;
@@ -33,7 +34,7 @@ static enum AVPixelFormat format(AVCodecContext *ctx, const enum AVPixelFormat *
     Decoder *d = ctx->opaque;
     if (d->prefer_hw && ctx->hw_device_ctx)
         for (const enum AVPixelFormat *p=formats; *p != AV_PIX_FMT_NONE; p++)
-            if (*p == LA_HW_PIXEL_FORMAT) return *p;
+            if (*p == d->hw_format) return *p;
     if(d->prefer_hw)return AV_PIX_FMT_NONE; /* No hidden software fallback. */
     for (const enum AVPixelFormat *p=formats; *p != AV_PIX_FMT_NONE; p++) {
         const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(*p);
@@ -48,7 +49,8 @@ static void video_close(void *handle) {
     sws_freeContext(d->scale); av_free(d->pixels); free(d);
 }
 static int video_open(uint32_t codec, uint32_t width, uint32_t height,
-                      uint32_t prefer_hw, void **out, char *error, uint32_t capacity) {
+                      enum AVHWDeviceType device_type, enum AVPixelFormat hw_format,
+                      void **out, char *error, uint32_t capacity) {
     *out=NULL;
     if (codec>1 || !width || !height || width>8192 || height>8192 ||
         (uint64_t)width*height>33554432) {
@@ -59,7 +61,9 @@ static int video_open(uint32_t codec, uint32_t width, uint32_t height,
     const AVCodec *c=avcodec_find_decoder(codec ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
     d->codec=avcodec_alloc_context3(c); d->frame=av_frame_alloc(); d->cpu=av_frame_alloc();
     if (!c || !d->codec || !d->frame || !d->cpu) goto allocation_failed;
-    d->prefer_hw=prefer_hw; d->codec->opaque=d; d->codec->get_format=format;
+    d->prefer_hw=device_type!=AV_HWDEVICE_TYPE_NONE;
+    d->hw_format=hw_format;
+    d->codec->opaque=d; d->codec->get_format=format;
     d->codec->width=width; d->codec->height=height; d->codec->max_pixels=33554432;
     /* Same low-delay policy as the Windows decoder. Frame threading keeps
      * the last desktop update buffered until another packet arrives, leaving
@@ -67,11 +71,12 @@ static int video_open(uint32_t codec, uint32_t width, uint32_t height,
     d->codec->flags |= AV_CODEC_FLAG_LOW_DELAY;
     d->codec->thread_count=1; d->codec->pkt_timebase=(AVRational){1,1000};
     d->codec->thread_type=FF_THREAD_SLICE;
-    if (prefer_hw) {
-        /* Initialization failure is reported to the Pascal backend, which reopens
-         * the same codec in software and uses shared keyframe recovery. */
-        int hw=av_hwdevice_ctx_create(&d->codec->hw_device_ctx, LA_HW_DEVICE_TYPE, NULL, NULL, 0);
-        if(hw<0){fail(d,hw,"Open " LA_HW_LABEL " device");snprintf(error,capacity,"%s",d->error);video_close(d);return -1;}
+    if (d->prefer_hw) {
+        int hw=av_hwdevice_ctx_create(&d->codec->hw_device_ctx,device_type,NULL,NULL,0);
+        if(hw<0){
+            fail(d,hw,"Open hardware decoder device");
+            snprintf(error,capacity,"%s",d->error);video_close(d);return -1;
+        }
     }
     int r=avcodec_open2(d->codec,c,NULL);
     if (r<0) { fail(d,r,"Open decoder"); snprintf(error,capacity,"%s",d->error); video_close(d); return -1; }
@@ -83,8 +88,11 @@ const char *LA_VIDEO_ERROR(void *handle) { return ((Decoder*)handle)->error; }
 static void video_stats(Decoder *d, int64_t color_start) {
     int64_t now=av_gettime_relative();d->color_us+=now-color_start;d->frames++;
     if(now<d->next_stats)return;
-    printf("Video decode: %u packets/%u frames, " LA_HW_LABEL " surface %d; send average/max %lld/%lld us, receive/readback/color average %lld/%lld/%lld us\n",
-        d->sends,d->frames,d->hardware,(long long)(d->sends?d->send_us/d->sends:0),
+    const char *backend="software";
+    if(d->hardware)
+        backend=d->frame->format==LA_HW_PIXEL_FORMAT?LA_HW_LABEL:av_get_pix_fmt_name(d->frame->format);
+    printf("Video decode: %u packets/%u frames, %s; send average/max %lld/%lld us, receive/readback/color average %lld/%lld/%lld us\n",
+        d->sends,d->frames,backend,(long long)(d->sends?d->send_us/d->sends:0),
         (long long)d->max_send_us,(long long)(d->receive_us/d->frames),(long long)(d->readback_us/d->frames),(long long)(d->color_us/d->frames));fflush(stdout);
     d->next_stats=now+5000000;d->send_us=d->receive_us=d->readback_us=d->color_us=d->max_send_us=0;d->sends=d->frames=0;
 }
@@ -120,10 +128,12 @@ static int video_receive(void *handle, uint8_t **pixels, uint32_t *width,
 }
 static int video_convert(Decoder *d, uint8_t **pixels, uint32_t *width,
                          uint32_t *height, uint32_t *stride, int64_t *pts, uint32_t *hardware) {
-    int r;AVFrame *f=d->frame; d->hardware=(f->format==LA_HW_PIXEL_FORMAT);
+    int r;AVFrame *f=d->frame;
+    const AVPixFmtDescriptor *desc=av_pix_fmt_desc_get(f->format);
+    d->hardware=desc && (desc->flags&AV_PIX_FMT_FLAG_HWACCEL);
     int64_t readback_start=av_gettime_relative();
     if (d->hardware) {
-        r=av_hwframe_transfer_data(d->cpu,f,0); if (r<0) return fail(d,r,LA_HW_LABEL " readback");
+        r=av_hwframe_transfer_data(d->cpu,f,0); if (r<0) return fail(d,r,"Read back hardware frame");
         d->cpu->colorspace=f->colorspace; d->cpu->color_range=f->color_range;
         d->cpu->color_primaries=f->color_primaries; d->cpu->color_trc=f->color_trc; f=d->cpu;
     }
@@ -168,7 +178,8 @@ static int video_convert(Decoder *d, uint8_t **pixels, uint32_t *width,
 int LA_VIDEO_OPEN(uint32_t codec, uint32_t width, uint32_t height,
                       uint32_t prefer_hw, void **out, char *error, uint32_t capacity) {
     fenv_t saved; feholdexcept(&saved);
-    int r=video_open(codec,width,height,prefer_hw,out,error,capacity);
+    int r=video_open(codec,width,height,prefer_hw?LA_HW_DEVICE_TYPE:AV_HWDEVICE_TYPE_NONE,
+        LA_HW_PIXEL_FORMAT,out,error,capacity);
     fesetenv(&saved); return r;
 }
 void LA_VIDEO_CLOSE(void *handle) {

@@ -69,9 +69,11 @@ static int (*fn_enc_send_dmabuf)(void *, const LADmaBuf *, int64_t, uint32_t);
 static int (*fn_enc_dmabuf_available)(void);
 static int (*fn_enc_receive)(void *, const uint8_t **, uint32_t *, int64_t *, uint32_t *);
 static int (*fn_enc_bitrate)(void *, uint32_t);
+static const char *(*fn_enc_name)(void *);
 static void (*fn_enc_close)(void *);
 
 static int (*fn_dec_open)(uint32_t, uint32_t, uint32_t, uint32_t, void **, char *, uint32_t);
+static int (*fn_dec_open_nvdec)(uint32_t, uint32_t, uint32_t, void **, char *, uint32_t);
 static int (*fn_dec_send)(void *, const uint8_t *, uint32_t, int64_t);
 static int (*fn_dec_recv_surf)(void *, void **, uint8_t **, uint32_t *, uint32_t *, uint32_t *, int64_t *, uint32_t *);
 static int (*fn_surf_rgba)(void *, uint32_t, uint32_t, uint8_t *, uint32_t, uint32_t);
@@ -167,9 +169,11 @@ static void init_libs(void) {
         fn_enc_dmabuf_available = dlsym(g_vid_dl, "la_linux_encoder_dmabuf_available");
         fn_enc_receive = dlsym(g_vid_dl, "la_ffmpeg_receive");
         fn_enc_bitrate = dlsym(g_vid_dl, "la_ffmpeg_bitrate");
+        fn_enc_name = dlsym(g_vid_dl, "la_ffmpeg_encoder_name");
         fn_enc_close = dlsym(g_vid_dl, "la_ffmpeg_close");
 
         fn_dec_open = dlsym(g_vid_dl, "la_linux_video_open");
+        fn_dec_open_nvdec = dlsym(g_vid_dl, "la_linux_video_open_nvdec");
         fn_dec_send = dlsym(g_vid_dl, "la_linux_video_send");
         fn_dec_recv_surf = dlsym(g_vid_dl, "la_linux_video_receive_surface");
         fn_surf_rgba = dlsym(g_vid_dl, "la_linux_video_surface_rgba");
@@ -276,8 +280,11 @@ uint32_t la_lnx_software_codecs(void) { pthread_once(&g_init_once, init_libs); r
 int la_lnx_enc_open(uint32_t codec, int forceSW, uint32_t w, uint32_t h,
                     uint32_t fps, uint32_t bitrate, void **out, char *err, uint32_t cap) {
     pthread_once(&g_init_once, init_libs);
-    if (forceSW && codec == 0 && fn_enc_open_x264) {
-        return fn_enc_open_x264(w, h, fps ? fps : 30, 1, bitrate, out, err, cap);
+    if (forceSW) {
+        if (codec == 0 && fn_enc_open_x264)
+            return fn_enc_open_x264(w, h, fps ? fps : 30, 1, bitrate, out, err, cap);
+        if (err && cap) snprintf(err, cap, "Only H.264 software encoding is available");
+        return -1;
     }
     if (!fn_enc_open_codec) return -1;
     return fn_enc_open_codec(codec, NULL, w, h, fps ? fps : 30, 1, bitrate, out, err, cap);
@@ -300,11 +307,17 @@ int la_lnx_enc_receive(void *enc, const uint8_t **data, uint32_t *bytes, int64_t
     return fn_enc_receive ? fn_enc_receive(enc, data, bytes, pts, key) : -1;
 }
 int la_lnx_enc_bitrate(void *enc, uint32_t rate) { return fn_enc_bitrate ? fn_enc_bitrate(enc, rate) : -1; }
+const char *la_lnx_enc_name(void *enc) { return fn_enc_name ? fn_enc_name(enc) : "unknown"; }
 void la_lnx_enc_close(void *enc) { if (fn_enc_close && enc) fn_enc_close(enc); }
 
-int la_lnx_dec_open(uint32_t codec, uint32_t w, uint32_t h, uint32_t preferHW, void **out, char *err, uint32_t cap) {
+int la_lnx_dec_open(uint32_t codec, uint32_t w, uint32_t h, uint32_t backend, void **out, char *err, uint32_t cap) {
     pthread_once(&g_init_once, init_libs);
-    return fn_dec_open ? fn_dec_open(codec, w, h, preferHW, out, err, cap) : -1;
+    if (backend == LA_LINUX_DECODER_NVDEC) {
+        if (fn_dec_open_nvdec) return fn_dec_open_nvdec(codec, w, h, out, err, cap);
+        if (err && cap) snprintf(err, cap, "NVDEC is unavailable in the bundled Linux video library");
+        return -1;
+    }
+    return fn_dec_open ? fn_dec_open(codec, w, h, backend == LA_LINUX_DECODER_VAAPI, out, err, cap) : -1;
 }
 int la_lnx_dec_send(void *dec, const uint8_t *data, uint32_t bytes, int64_t pts) {
     return fn_dec_send ? fn_dec_send(dec, data, bytes, pts) : -1;
