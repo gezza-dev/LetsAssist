@@ -1,26 +1,6 @@
 name: Windows x64 build
 on:
   workflow_dispatch:
-  push:
-    branches: [main, LetsAssist-Go, LetsAssist-Go-Fyne]
-    paths:
-      - '.gitattributes'
-      - '.github/workflows/windows-x64.yml'
-      - 'go.mod'
-      - 'go.sum'
-      - 'cmd/**'
-      - 'internal/**'
-      - 'pkg/**'
-      - 'assets/**'
-      - 'languages/**'
-      - 'native/**'
-      - 'scripts/build-windows-x64.ps1'
-      - 'scripts/build-windows-x64-ffmpeg.sh'
-      - 'scripts/package-portable.ps1'
-      - 'tools/portable/Launcher.cpp'
-      - 'dependencies/linux-video.lock.json'
-      - 'tools/hevc/patches/bitrate-limit-v6.patch'
-      - 'tools/hevc/patches/windows-multivendor-rate.patch'
 permissions:
   contents: read
 jobs:

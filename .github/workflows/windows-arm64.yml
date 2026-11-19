@@ -1,25 +1,6 @@
 name: Windows ARM64 build
 on:
   workflow_dispatch:
-  push:
-    branches: [main, LetsAssist-Go-Fyne]
-    paths:
-      - '.gitattributes'
-      - '.github/workflows/windows-arm64.yml'
-      - 'go.mod'
-      - 'go.sum'
-      - 'cmd/**'
-      - 'internal/**'
-      - 'pkg/**'
-      - 'assets/**'
-      - 'languages/**'
-      - 'native/**'
-      - 'scripts/build-windows-arm64.ps1'
-      - 'scripts/build-windows-arm64-ffmpeg.sh'
-      - 'scripts/package-portable.ps1'
-      - 'tools/portable/Launcher.cpp'
-      - 'dependencies/linux-video.lock.json'
-      - 'tools/hevc/patches/bitrate-limit-v6.patch'
 permissions:
   contents: read
 jobs:
