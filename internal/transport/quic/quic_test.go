@@ -346,8 +346,8 @@ func TestQUICChannelBindingControlVideoAndFileStreams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !srvSess.TrySendFile(ctx, fileWire) {
-		t.Fatal("TrySendFile returned false")
+	if !srvSess.SendFile(ctx, fileWire, false) {
+		t.Fatal("SendFile returned false")
 	}
 	select {
 	case gotFile := <-cliFileCh:

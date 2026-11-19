@@ -7,6 +7,7 @@ import (
 	"fyne.io/fyne/v2/test"
 
 	"github.com/LetsAssistProject/letsassist/internal/media"
+	"github.com/LetsAssistProject/letsassist/internal/protocol"
 )
 
 type blockingVideoFallback struct {
@@ -22,6 +23,35 @@ func (f *blockingVideoFallback) Present(frame *media.DecodedFrame) {
 }
 func (f *blockingVideoFallback) Stats() media.PresenterStats { return media.PresenterStats{} }
 func (f *blockingVideoFallback) Close()                      { close(f.closed) }
+
+func TestWindowsPresenterKeepsOneExtraUHDAvcPicture(t *testing.T) {
+	p := &winVideoPresenter{
+		done: make(chan struct{}),
+		wake: make(chan struct{}, 1),
+		view: winVideoView{hwnd: 1, width: 3840, height: 2160, gpu: true, native: true},
+	}
+	p.uiQueued.Store(true)
+	t.Cleanup(p.Close)
+
+	var released []uint64
+	for id := uint64(1); id <= 3; id++ {
+		p.Present(&media.DecodedFrame{
+			Width: 3840, Height: 2160, Codec: protocol.VideoCodecH264, Hardware: true, GPUHandle: 1,
+			ReleaseFn: func() { released = append(released, id) },
+		})
+	}
+	if p.pending == nil || p.pending.serial != 2 || p.latest.serial != 3 || p.replaced != 1 {
+		t.Fatalf("unexpected pending and latest pictures after three arrivals: pending=%v latest=%v replaced=%d",
+			p.pending, p.latest, p.replaced)
+	}
+	if len(released) != 1 || released[0] != 1 {
+		t.Fatalf("released pictures before teardown: %v", released)
+	}
+	p.Close()
+	if len(released) != 3 {
+		t.Fatalf("released pictures after teardown: %v", released)
+	}
+}
 
 func TestWindowsPresenterKeepsLatestWhileWorkerIsBusy(t *testing.T) {
 	t.Run("1080p", func(t *testing.T) { testWindowsPresenterLatest(t, 1920, 1080) })

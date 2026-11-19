@@ -193,7 +193,8 @@ int capture_dxgi(WinCapture *c, uint8_t *bgraOut, uint64_t capacity,
         auto frame = std::make_unique<CaptureSurface>();
         D3D11_TEXTURE2D_DESC owned = td;
         owned.Usage = D3D11_USAGE_DEFAULT;
-        owned.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        // This texture is a copy target and a video processor input, not a shader resource.
+        owned.BindFlags = 0;
         owned.CPUAccessFlags = 0;
         owned.MiscFlags = 0;
         if (FAILED(c->d3dDevice->CreateTexture2D(&owned, nullptr, &frame->bgra))) return -10;
@@ -474,7 +475,7 @@ struct VideoRenderer {
             auto copyDesc = desc;
             copyDesc.ArraySize = copyDesc.MipLevels = 1;
             copyDesc.Usage = D3D11_USAGE_DEFAULT;
-            copyDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            copyDesc.BindFlags = 0;
             copyDesc.MiscFlags = copyDesc.CPUAccessFlags = 0;
             if (FAILED(device->CreateTexture2D(&copyDesc, nullptr, &inputCopy))) return false;
         }

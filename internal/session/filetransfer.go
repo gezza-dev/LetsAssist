@@ -55,7 +55,7 @@ type TransferProgress struct {
 
 // FileSender abstracts outbound file stream transmission and priority toggling.
 type FileSender interface {
-	SendFileMessage(ctx context.Context, msg string) bool
+	SendFileMessage(ctx context.Context, msg string, chunk bool) bool
 	SetFileForeground(foreground bool)
 }
 
@@ -459,7 +459,7 @@ func (m *FileTransferManager) sendPacket(ctx context.Context, pkt fileWirePacket
 	if err != nil {
 		return err
 	}
-	if !m.sender.SendFileMessage(ctx, string(raw)) {
+	if !m.sender.SendFileMessage(ctx, string(raw), pkt.Op == "chunk") {
 		return errors.New("failed to send file transfer packet")
 	}
 	return nil
@@ -657,13 +657,17 @@ func (m *FileTransferManager) uploadFileWithID(ctx context.Context, id, localFil
 
 	stopCancelWatch := make(chan struct{})
 	defer close(stopCancelWatch)
+	chunkCtx, cancelChunkWait := context.WithCancel(ctx)
+	defer cancelChunkWait()
 	go func() {
+		defer cancelChunkWait()
 		select {
 		case <-ctx.Done():
 			up.abort(ctx.Err())
 			_ = m.sendPacket(context.Background(), fileWirePacket{Op: "cancel", ID: id})
 		case <-m.doneCh:
 			up.abort(errors.New("file transfer closed"))
+		case <-up.doneCh:
 		case <-stopCancelWatch:
 		}
 	}()
@@ -721,7 +725,7 @@ func (m *FileTransferManager) uploadFileWithID(ctx context.Context, id, localFil
 		_, _ = h1.Write(chunk)
 		_, _ = h256.Write(chunk)
 
-		if err := m.sendPacket(ctx, fileWirePacket{
+		if err := m.sendPacket(chunkCtx, fileWirePacket{
 			Op:     "chunk",
 			ID:     id,
 			Offset: offset,

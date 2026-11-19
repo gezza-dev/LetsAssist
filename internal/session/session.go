@@ -76,7 +76,7 @@ type Transport interface {
 	SendVideo(data []byte) error
 	FinishVideoSend() error
 	ResetVideo()
-	TrySendFile(ctx context.Context, frameData []byte) bool
+	SendFile(ctx context.Context, frameData []byte, chunk bool) bool
 	SetFileForeground(foreground bool)
 	PendingVideoBytes() uint64
 	Close() error
@@ -107,8 +107,8 @@ func (a *QUICTransportAdapter) OpenVideoSend(ctx context.Context) error {
 func (a *QUICTransportAdapter) SendVideo(data []byte) error { return a.sess.SendVideo(data) }
 func (a *QUICTransportAdapter) FinishVideoSend() error      { return a.sess.FinishVideoSend() }
 func (a *QUICTransportAdapter) ResetVideo()                 { a.sess.ResetVideo() }
-func (a *QUICTransportAdapter) TrySendFile(ctx context.Context, frameData []byte) bool {
-	return a.sess.TrySendFile(ctx, frameData)
+func (a *QUICTransportAdapter) SendFile(ctx context.Context, frameData []byte, chunk bool) bool {
+	return a.sess.SendFile(ctx, frameData, chunk)
 }
 func (a *QUICTransportAdapter) SetFileForeground(fg bool) { a.sess.SetFileForeground(fg) }
 func (a *QUICTransportAdapter) PendingVideoBytes() uint64 { return a.sess.PendingVideoBytes() }
@@ -1505,7 +1505,7 @@ func (c *Controller) SendVideoSenderActivity(act protocol.VideoSenderActivity) e
 }
 
 // SendFileMessage transmits a JSON file-transfer message (`<= 60000`B) on the dedicated unidirectional stream.
-func (c *Controller) SendFileMessage(ctx context.Context, msg string) bool {
+func (c *Controller) SendFileMessage(ctx context.Context, msg string, chunk bool) bool {
 	if len(msg) == 0 || len(msg) > quic.MaxFileFramePayload {
 		return false
 	}
@@ -1519,7 +1519,7 @@ func (c *Controller) SendFileMessage(ctx context.Context, msg string) bool {
 	if err != nil {
 		return false
 	}
-	return c.transport.TrySendFile(ctx, wire)
+	return c.transport.SendFile(ctx, wire, chunk)
 }
 
 // SetFileForeground adjusts QUIC scheduler priority between foreground and background file transfers.

@@ -18,6 +18,7 @@ const (
 	MaxPendingVideoSends    = 64
 	MaxPendingFileBytes     = 8 * 1024 * 1024
 	DiagnosticPendingVidCap = 512 * 1024
+	fileSignalingReserve    = 256 * 1024
 
 	bulkWriteQuantum     = 32 * 1024
 	foregroundVideoWait  = 40 * time.Millisecond
@@ -192,22 +193,44 @@ func (s *priorityScheduler) enqueueVideo(w io.Writer, data []byte) error {
 	return nil
 }
 
-func (s *priorityScheduler) enqueueFile(w io.Writer, data []byte) error {
+func (s *priorityScheduler) enqueueFile(ctx context.Context, w io.Writer, data []byte, chunk bool) error {
+	n := uint64(len(data))
+	limit := uint64(MaxPendingFileBytes)
+	if chunk {
+		// Leave space for acknowledgments and other file messages when
+		// both peers are uploading. The receive worker must not wait for
+		// the outgoing chunks to drain before it can acknowledge a chunk.
+		limit -= fileSignalingReserve
+	}
+	if n > limit {
+		return ErrFileBackpressure
+	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if chunk && !s.closed && ctx.Err() == nil && s.pendingFile+n > limit {
+		stop := context.AfterFunc(ctx, func() {
+			s.mu.Lock()
+			s.cond.Broadcast()
+			s.mu.Unlock()
+		})
+		defer stop()
+		for !s.closed && ctx.Err() == nil && s.pendingFile+n > limit {
+			s.cond.Wait()
+		}
+	}
 	if s.closed {
-		s.mu.Unlock()
 		return ErrTransportClosed
 	}
-	n := uint64(len(data))
-	if s.pendingFile+n > MaxPendingFileBytes {
-		s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.pendingFile+n > limit {
 		return ErrFileBackpressure
 	}
 	payload := append([]byte(nil), data...)
 	s.pendingFile += n
 	s.qFile = append(s.qFile, writeJob{writer: w, data: payload, lane: laneFile})
 	s.cond.Broadcast()
-	s.mu.Unlock()
 	return nil
 }
 

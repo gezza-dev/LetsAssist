@@ -2,11 +2,59 @@ package quic
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 	"testing/synctest"
 	"time"
 )
+
+func TestFileChunkWaitsForQueueSpace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newPriorityScheduler()
+		defer s.close()
+		release := make(chan struct{})
+		released := false
+		defer func() {
+			if !released {
+				close(release)
+			}
+		}()
+		writer := writerFunc(func(p []byte) (int, error) {
+			<-release
+			return len(p), nil
+		})
+		ctx := t.Context()
+		if err := s.enqueueFile(ctx, writer, make([]byte, MaxPendingFileBytes-fileSignalingReserve), true); err != nil {
+			t.Fatal(err)
+		}
+		waiting, cancel := context.WithCancel(ctx)
+		defer cancel()
+		result := make(chan error, 1)
+		go func() { result <- s.enqueueFile(waiting, io.Discard, []byte("chunk"), true) }()
+		synctest.Wait()
+		if len(result) != 0 {
+			t.Fatal("chunk returned while its queue was full")
+		}
+		if err := s.enqueueFile(ctx, io.Discard, []byte("ack"), false); err != nil {
+			t.Fatalf("full chunk queue blocked file signaling: %v", err)
+		}
+		if err := s.enqueueControl(ctx, io.Discard, []byte("control"), true); err != nil {
+			t.Fatalf("full chunk queue blocked control: %v", err)
+		}
+		cancel()
+		if err := <-result; !errors.Is(err, context.Canceled) {
+			t.Fatalf("waiting chunk error = %v, want context.Canceled", err)
+		}
+		go func() { result <- s.enqueueFile(ctx, io.Discard, []byte("next chunk"), true) }()
+		synctest.Wait()
+		close(release)
+		released = true
+		if err := <-result; err != nil {
+			t.Fatalf("waiting chunk failed after queue drained: %v", err)
+		}
+	})
+}
 
 type writerFunc func([]byte) (int, error)
 
@@ -73,7 +121,10 @@ func TestBulkWritePriorityAndBoundedWait(t *testing.T) {
 				s := newPriorityScheduler()
 				defer s.close()
 				s.setFileForeground(tc.foreground)
-				enqueueHigh, enqueueLow := s.enqueueVideo, s.enqueueFile
+				enqueueFile := func(w io.Writer, data []byte) error {
+					return s.enqueueFile(t.Context(), w, data, true)
+				}
+				enqueueHigh, enqueueLow := s.enqueueVideo, enqueueFile
 				wait := backgroundFileWait
 				if tc.foreground {
 					enqueueHigh, enqueueLow = enqueueLow, enqueueHigh
@@ -145,10 +196,10 @@ func TestBulkWritePriorityYieldsAfterHigherPriorityBurst(t *testing.T) {
 		}
 		synctest.Wait()
 		fileStarted := make(chan struct{})
-		if err := s.enqueueFile(writerFunc(func(p []byte) (int, error) {
+		if err := s.enqueueFile(t.Context(), writerFunc(func(p []byte) (int, error) {
 			close(fileStarted)
 			return len(p), nil
-		}), []byte{1}); err != nil {
+		}), []byte{1}, true); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()

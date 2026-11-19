@@ -13,8 +13,11 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/LetsAssistProject/letsassist/internal/media"
+	"github.com/LetsAssistProject/letsassist/internal/protocol"
 	"github.com/LetsAssistProject/letsassist/internal/ui/viewer"
 )
+
+const presenterBurstMaxAge = time.Second / 60
 
 type d3dPresentAPI struct {
 	open, close, layout, window          *windows.LazyProc
@@ -93,7 +96,7 @@ type winVideoPresenter struct {
 	mu                            sync.Mutex
 	view                          winVideoView
 	retired                       []uintptr
-	latest                        *presentPicture
+	latest, pending               *presentPicture
 	serial, inFlight              uint64
 	presented, sentFallback       uint64
 	failedWindow, displayedWindow uintptr
@@ -159,9 +162,25 @@ func (p *winVideoPresenter) Present(frame *media.DecodedFrame) {
 	previous := p.latest
 	layoutChanged := previous == nil || frame.Width != previous.frame.Width ||
 		frame.Height != previous.frame.Height || nativePicture(frame) != nativePicture(previous.frame)
+	var dropped *presentPicture
+	if layoutChanged && p.pending != nil {
+		dropped, p.pending = p.pending, nil
+		p.replaced++
+	}
 	if previous != nil && previous.serial != p.inFlight && previous.serial != p.presented &&
 		previous.serial != p.sentFallback {
-		p.replaced++
+		if !layoutChanged && p.view.native && p.view.hwnd != p.failedWindow &&
+			bufferPresenterBurst(previous.frame) && bufferPresenterBurst(frame) {
+			// Keep one extra picture for short UHD AVC decode bursts. Replace
+			// it when the worker falls further behind instead of growing a FIFO.
+			if p.pending != nil {
+				dropped = p.pending
+				p.replaced++
+			}
+			p.pending, previous = previous, nil
+		} else {
+			p.replaced++
+		}
 	}
 	p.serial++
 	p.latest = &presentPicture{frame: frame, serial: p.serial, queued: time.Now()}
@@ -171,6 +190,9 @@ func (p *winVideoPresenter) Present(frame *media.DecodedFrame) {
 	if previous != nil {
 		previous.release()
 	}
+	if dropped != nil {
+		dropped.release()
+	}
 	if layoutChanged {
 		p.scheduleLayout()
 	}
@@ -179,6 +201,10 @@ func (p *winVideoPresenter) Present(frame *media.DecodedFrame) {
 
 func nativePicture(frame *media.DecodedFrame) bool {
 	return frame.Hardware && frame.GPUHandle != 0
+}
+
+func bufferPresenterBurst(frame *media.DecodedFrame) bool {
+	return frame.Codec == protocol.VideoCodecH264 && nativePicture(frame) && frame.Width*frame.Height >= 3840*2160
 }
 
 func (p *winVideoPresenter) layout() {
@@ -332,6 +358,15 @@ func (p *winVideoPresenter) run() {
 			view.native = false
 		}
 		picture := p.latest
+		pending := p.pending
+		p.pending = nil
+		if pending != nil {
+			if view.native && time.Since(pending.queued) <= presenterBurstMaxAge {
+				picture = pending
+			} else {
+				p.replaced++
+			}
+		}
 		if picture == nil || picture.frame.Width != view.width || picture.frame.Height != view.height ||
 			nativePicture(picture.frame) != view.gpu ||
 			(view == lastView && picture.serial == lastSerial) {
@@ -341,6 +376,9 @@ func (p *winVideoPresenter) run() {
 			p.inFlight = picture.serial
 		}
 		p.mu.Unlock()
+		if pending != nil {
+			pending.release()
+		}
 
 		if renderer != 0 && view.hwnd != rendererWindow {
 			p.api.rendererClose.Call(renderer)
@@ -372,6 +410,9 @@ func (p *winVideoPresenter) run() {
 
 		if firstOrFailed {
 			p.scheduleLayout()
+		}
+		if picture == pending {
+			p.wakeRenderer()
 		}
 		if view.native && status < 0 {
 			if renderer != 0 {
@@ -469,9 +510,14 @@ func (p *winVideoPresenter) Close() {
 	p.closed = true
 	close(p.done)
 	latest := p.latest
+	pending := p.pending
 	p.latest = nil
+	p.pending = nil
 	p.mu.Unlock()
 	if latest != nil {
 		latest.release()
+	}
+	if pending != nil {
+		pending.release()
 	}
 }

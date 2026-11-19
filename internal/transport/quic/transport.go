@@ -493,8 +493,9 @@ func (s *Session) SetFileForeground(foreground bool) {
 	s.sched.setFileForeground(foreground)
 }
 
-// TrySendFile opens the dedicated unidirectional file send stream lazily and queues data.
-func (s *Session) TrySendFile(ctx context.Context, frameData []byte) bool {
+// SendFile opens the dedicated file stream lazily. File chunks can wait for
+// queue space, while signaling messages must return promptly to the reader.
+func (s *Session) SendFile(ctx context.Context, frameData []byte, chunk bool) bool {
 	if len(frameData) == 0 || len(frameData) > protocol.FrameHeaderSize+protocol.MaxPayloadSize {
 		return false
 	}
@@ -525,7 +526,7 @@ func (s *Session) TrySendFile(ctx context.Context, frameData []byte) bool {
 		fs = s.fileSend
 		s.mu.Unlock()
 	}
-	return s.sched.enqueueFile(fs, frameData) == nil
+	return s.sched.enqueueFile(ctx, fs, frameData, chunk) == nil
 }
 
 func (s *Session) PendingVideoBytes() uint64      { return s.sched.pendingVideoBytes() }

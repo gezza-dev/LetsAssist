@@ -752,7 +752,7 @@ type recordingFileSender struct {
 	onTx func(msg string)
 }
 
-func (s *recordingFileSender) SendFileMessage(_ context.Context, msg string) bool {
+func (s *recordingFileSender) SendFileMessage(_ context.Context, msg string, _ bool) bool {
 	s.mu.Lock()
 	s.sent = append(s.sent, msg)
 	cb := s.onTx
@@ -920,7 +920,7 @@ func (r *recordingSessionTransport) OpenVideoSend(context.Context) error { retur
 func (r *recordingSessionTransport) SendVideo([]byte) error              { return nil }
 func (r *recordingSessionTransport) FinishVideoSend() error              { return nil }
 func (r *recordingSessionTransport) ResetVideo()                         {}
-func (r *recordingSessionTransport) TrySendFile(context.Context, []byte) bool {
+func (r *recordingSessionTransport) SendFile(context.Context, []byte, bool) bool {
 	return true
 }
 func (r *recordingSessionTransport) SetFileForeground(bool)    {}
