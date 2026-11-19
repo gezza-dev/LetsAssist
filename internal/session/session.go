@@ -638,7 +638,7 @@ func (c *Controller) tryStartAuthenticationLocked() {
 	c.authCtx = authCtx
 
 	if c.cfg.Role == protocol.AuthRoleReceiver {
-		c.setStateLocked(StateAuthenticating, "Authenticating the temporary password")
+		c.setStateLocked(StateAwaitingPassword, "Waiting for the assistant to start password authentication")
 		return
 	}
 	if len(c.tempPassword) == 0 {
@@ -721,7 +721,7 @@ func (c *Controller) OnTransportClosed(err error) {
 	if c.state == StateReady && c.peerDisconnectReason == "" && err != nil {
 		c.peerDisconnectReason = "Connection closed by remote peer"
 	}
-	if c.state == StateNegotiating || c.state == StateAuthenticating || c.state == StateFailed {
+	if c.state == StateNegotiating || c.state == StateAwaitingPassword || c.state == StateAuthenticating || c.state == StateFailed {
 		c.recordIncompleteReceiverAuthLocked()
 	}
 	c.cleanupSecretsLocked()
@@ -779,7 +779,7 @@ func (c *Controller) handleFrameLocked(f protocol.ControlFrame) error {
 		c.notifyMsgLocked(protocol.MsgAuthNonce, "32-byte session nonce received")
 
 	case protocol.MsgOpaqueCredentialRequest:
-		if c.cfg.Role != protocol.AuthRoleReceiver || c.state != StateAuthenticating || c.server == nil || c.serverLogin != nil {
+		if c.cfg.Role != protocol.AuthRoleReceiver || c.state != StateAwaitingPassword || c.server == nil {
 			return errors.New("unexpected OPAQUE credential request")
 		}
 		ke1, err := protocol.DecodeAuthenticationPayload(f)
@@ -788,6 +788,7 @@ func (c *Controller) handleFrameLocked(f protocol.ControlFrame) error {
 		}
 		defer clear(ke1)
 		c.authDeadline = time.Now().Add(AuthenticationTimeout)
+		c.setStateLocked(StateAuthenticating, "Authenticating the temporary password")
 		sl, ke2, err := c.server.StartLogin(ke1, c.authCtx)
 		if err != nil {
 			return errors.New("temporary password was rejected")
@@ -1594,7 +1595,8 @@ func (c *Controller) Disconnect(reason string) error {
 	c.setStateLocked(StateDisconnecting, reason)
 	c.mu.Unlock()
 
-	if st == StateNegotiating || st == StateAuthenticating || st == StateAwaitingConsent || st == StateReady {
+	if st == StateNegotiating || st == StateAuthenticating || st == StateAwaitingConsent || st == StateReady ||
+		(st == StateAwaitingPassword && c.cfg.Role == protocol.AuthRoleReceiver) {
 		if wire, err := protocol.EncodeTextMessage(protocol.MsgDisconnect, reason); err == nil {
 			_ = c.transport.SendFinal(wire)
 		}

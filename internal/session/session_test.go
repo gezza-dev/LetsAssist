@@ -337,6 +337,7 @@ func TestSessionControllerOPAQUEControlCursorAndFileTransferE2E(t *testing.T) {
 
 		cursorCh          = make(chan protocol.RemoteCursorState, 4)
 		fileBrowserOpened = make(chan struct{}, 1)
+		receiverStates    = make(chan State, 10)
 	)
 
 	injector := &mockInjector{}
@@ -356,6 +357,9 @@ func TestSessionControllerOPAQUEControlCursorAndFileTransferE2E(t *testing.T) {
 			HasVideo:          true,
 			InputInjector:     injector,
 			Observer: Observer{
+				OnStateChanged: func(st State, _ string) {
+					receiverStates <- st
+				},
 				OnFilePacket: func(pkt string) {
 					rxCtrlMu.Lock()
 					fm := rxFiles
@@ -443,13 +447,25 @@ func TestSessionControllerOPAQUEControlCursorAndFileTransferE2E(t *testing.T) {
 	rxCtrlMu.Unlock()
 	defer rxFM.Close()
 
-	// 1. Assistant pauses in StateAwaitingPassword, then completes OPAQUE + consent -> StateReady!
+	// Both peers wait for the user to enter the password before OPAQUE starts.
 	waitForState(t, axController, StateAwaitingPassword, 5*time.Second)
+	waitForState(t, rxController, StateAwaitingPassword, 5*time.Second)
 	if err := axController.SupplyTemporaryPassword("k9m2 7p4q"); err != nil {
 		t.Fatalf("SupplyTemporaryPassword: %v", err)
 	}
 	waitForState(t, axController, StateReady, 5*time.Second)
 	waitForState(t, rxController, StateReady, 5*time.Second)
+	statusTimeout := time.After(5 * time.Second)
+	for _, want := range []State{StateNegotiating, StateAwaitingPassword, StateAuthenticating, StateAwaitingConsent, StateReady} {
+		select {
+		case got := <-receiverStates:
+			if got != want {
+				t.Fatalf("receiver reported %s, want %s", got, want)
+			}
+		case <-statusTimeout:
+			t.Fatalf("receiver did not report %s", want)
+		}
+	}
 
 	// Verify heartbeat PING/PONG roundtrip
 	axController.Tick(time.Now())

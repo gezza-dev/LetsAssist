@@ -63,6 +63,7 @@ type letsAssistApp struct {
 	dialing             bool
 	statusHoldUntil     time.Time
 	incomingBusy        bool
+	incomingState       session.State
 	incomingCtrl        *session.Controller
 	activeAssistantCtrl *session.Controller
 	rendezvousRestartMu sync.Mutex
@@ -403,6 +404,18 @@ func (a *letsAssistApp) setTransientStatus(msg string, hold time.Duration) {
 	a.mainWin.SetStatusMessage(msg)
 }
 
+// shellStatusText is called with a.mu held. An empty result preserves the
+// status of an outbound connection or a transient message.
+func (a *letsAssistApp) shellStatusText(now time.Time) string {
+	if a.dialing || now.Before(a.statusHoldUntil) {
+		return ""
+	}
+	if a.incomingState != session.StateIdle {
+		return i18n.T(a.incomingState.String())
+	}
+	return listeningStatusText(a.activeListenPort)
+}
+
 func (a *letsAssistApp) refreshShellNetworkStatus(now time.Time) {
 	a.mu.Lock()
 	rvz := a.rvzRecv
@@ -428,11 +441,7 @@ func (a *letsAssistApp) refreshShellNetworkStatus(now time.Time) {
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	msg := ""
-	if !a.dialing && !now.Before(a.statusHoldUntil) {
-		msg = listeningStatusText(a.activeListenPort)
-	}
-	a.mainWin.SetNetworkStatus(rvzLED, rvzHint, lanLED, lanHint, msg)
+	a.mainWin.SetNetworkStatus(rvzLED, rvzHint, lanLED, lanHint, a.shellStatusText(now))
 }
 
 func (a *letsAssistApp) sendActiveClipboardText(txt string) error {
@@ -646,6 +655,8 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 		return
 	}
 	a.incomingBusy = true
+	a.incomingState = session.StateConnecting
+	a.mainWin.SetStatusMessage(a.shellStatusText(time.Now()))
 	cfgSnap := a.cfg
 	monIdx := a.selectedMonitor
 	pw := a.tempPassword
@@ -728,6 +739,8 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 			a.mu.Lock()
 			a.incomingCtrl = nil
 			a.incomingBusy = false
+			a.incomingState = session.StateIdle
+			a.mainWin.SetStatusMessage(a.shellStatusText(time.Now()))
 			a.mu.Unlock()
 			a.mainWin.SetCredentials(a.identity.DeviceID, password)
 		})
@@ -800,6 +813,14 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 		Observer: session.Observer{
 			OnStateChanged: func(st session.State, detail string) {
 				a.diagWin.AppendLines("receiver", fmt.Sprintf("%s: %s", st, detail))
+				if st == session.StateIdle {
+					cleanup()
+					return
+				}
+				a.mu.Lock()
+				a.incomingState = st
+				a.mainWin.SetStatusMessage(a.shellStatusText(time.Now()))
+				a.mu.Unlock()
 				switch st {
 				case session.StateReady:
 					if desktop, ok := a.plat.(interface {
@@ -846,8 +867,6 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					})
 				case session.StateDisconnecting, session.StateFailed:
 					hideIndicator()
-				case session.StateIdle:
-					cleanup()
 				}
 			},
 			OnMessage: func(mt protocol.MessageType, detail string) {
@@ -1095,6 +1114,8 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 		}
 		a.mu.Lock()
 		a.incomingBusy = false
+		a.incomingState = session.StateIdle
+		a.mainWin.SetStatusMessage(a.shellStatusText(time.Now()))
 		a.mu.Unlock()
 		return
 	}
