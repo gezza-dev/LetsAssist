@@ -249,6 +249,15 @@ func (c *darwinCapturer) openStreamLocked() error {
 	return nil
 }
 
+func (c *darwinCapturer) SampleCursor() protocol.RemoteCursorState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.handle == nil {
+		return protocol.RemoteCursorState{}
+	}
+	return c.sampleCursorLocked()
+}
+
 func (c *darwinCapturer) sampleCursorLocked() protocol.RemoteCursorState {
 	var st [8]C.uint32_t
 	if C.la_cursor_read(C.uint32_t(c.displayID), &st[0]) == 0 {
@@ -288,6 +297,15 @@ func (c *darwinCapturer) sampleCursorLocked() protocol.RemoteCursorState {
 }
 
 func (c *darwinCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, protocol.RemoteCursorState, bool, error) {
+	return c.captureFrame(ctx, true)
+}
+
+func (c *darwinCapturer) CaptureVideoFrame(ctx context.Context) (*media.RawFrame, bool, error) {
+	frame, _, changed, err := c.captureFrame(ctx, false)
+	return frame, changed, err
+}
+
+func (c *darwinCapturer) captureFrame(ctx context.Context, includeCursor bool) (*media.RawFrame, protocol.RemoteCursorState, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, protocol.RemoteCursorState{}, false, err
 	}
@@ -299,7 +317,10 @@ func (c *darwinCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, pro
 		}
 	}
 
-	cur := c.sampleCursorLocked()
+	var cur protocol.RemoteCursorState
+	if includeCursor {
+		cur = c.sampleCursorLocked()
+	}
 
 	var surface unsafe.Pointer
 	var w, h, idle C.uint32_t

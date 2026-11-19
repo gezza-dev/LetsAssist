@@ -228,6 +228,12 @@ type ScreenCapturer interface {
 	Close() error
 }
 
+// IndependentCursorCapture can read the cursor without acquiring a video frame.
+type IndependentCursorCapture interface {
+	CaptureVideoFrame(ctx context.Context) (frame *RawFrame, changed bool, err error)
+	SampleCursor() protocol.RemoteCursorState
+}
+
 // CaptureEventSource signals new frames, cursor changes and capture failures.
 // A nil channel selects the timer-based capture loop.
 type CaptureEventSource interface {

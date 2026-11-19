@@ -56,6 +56,8 @@ type RemoteVideoWidget struct {
 	localCursorImage   *remotePointerImage
 	cursorImageID      uint64
 	haveCursor         bool
+	cursorUpdateQueued bool
+	cursorMoved        bool
 }
 
 var (
@@ -118,7 +120,7 @@ func (w *RemoteVideoWidget) SetControlActive(active bool) {
 	}
 	fyne.Do(func() {
 		w.showFollowedCursor = false
-		w.refreshCursorOverlay()
+		w.refreshCursorOverlay(w.Size())
 	})
 }
 
@@ -313,7 +315,7 @@ func (w *RemoteVideoWidget) pointerActionPosition(position fyne.Position) fyne.P
 func (w *RemoteVideoWidget) stopFollowingOverlay() {
 	if w.showFollowedCursor {
 		w.showFollowedCursor = false
-		w.refreshCursorOverlay()
+		w.refreshCursorOverlay(w.Size())
 	}
 }
 
@@ -664,6 +666,7 @@ func (w *RemoteVideoWidget) cursorForViewportLocked(widgetSize fyne.Size, device
 func (w *RemoteVideoWidget) ApplyRemoteCursor(cur protocol.RemoteCursorState) {
 	w.mu.Lock()
 	moved := cur.Visible && w.haveCursor && (cur.NormX != w.cursorState.NormX || cur.NormY != w.cursorState.NormY)
+	w.cursorMoved = cur.Visible && (w.cursorMoved || moved)
 	if cur.ImageID == 0 || cur.ImageID != w.cursorImageID {
 		w.cursorImage = nil
 		w.localCursorImage = nil
@@ -681,13 +684,24 @@ func (w *RemoteVideoWidget) ApplyRemoteCursor(cur protocol.RemoteCursorState) {
 	cur.ImageBGRA = nil
 	w.cursorState = cur
 	w.haveCursor = true
+	if w.cursorUpdateQueued {
+		w.mu.Unlock()
+		return
+	}
+	w.cursorUpdateQueued = true
 	w.mu.Unlock()
-	fyne.Do(func() {
-		if moved && w.followRemoteCursor != nil {
-			w.followRemoteCursor(cur)
-		}
-		w.refreshCursorOverlay()
-	})
+	fyne.Do(w.applyCursorUpdate)
+}
+
+func (w *RemoteVideoWidget) applyCursorUpdate() {
+	w.mu.Lock()
+	cur, moved := w.cursorState, w.cursorMoved
+	w.cursorUpdateQueued, w.cursorMoved = false, false
+	w.mu.Unlock()
+	if moved && w.followRemoteCursor != nil {
+		w.followRemoteCursor(cur)
+	}
+	w.refreshCursorOverlay(w.Size())
 }
 
 func (w *RemoteVideoWidget) overlayPointerLocked() *remotePointerImage {
@@ -697,17 +711,34 @@ func (w *RemoteVideoWidget) overlayPointerLocked() *remotePointerImage {
 	return w.cursorImage
 }
 
-func (w *RemoteVideoWidget) refreshCursorOverlay() {
+func (w *RemoteVideoWidget) refreshCursorOverlay(size fyne.Size) {
 	w.mu.Lock()
 	cur, pointer := w.cursorState, w.overlayPointerLocked()
+	rw, rh := w.remoteW, w.remoteH
 	w.mu.Unlock()
-	if (!w.controlActive.Load() || w.showFollowedCursor) && cur.Visible && pointer != nil {
-		w.cursorCanvas.Image = pointer.rgba
-		w.cursorCanvas.Hidden = false
-	} else {
-		w.cursorCanvas.Hidden = true
+	if (w.controlActive.Load() && !w.showFollowedCursor) || !cur.Visible || pointer == nil {
+		if w.cursorCanvas.Visible() {
+			w.cursorCanvas.Hide()
+		}
+		return
 	}
-	w.Refresh()
+	if w.cursorCanvas.Image != pointer.rgba {
+		w.cursorCanvas.Image = pointer.rgba
+		w.cursorCanvas.Refresh()
+	}
+	vpPos, vpSz := fitRemoteViewport(size, rw, rh)
+	if vpSz.Width > 1 && vpSz.Height > 1 {
+		scaleX := vpSz.Width / float32(max(1, rw))
+		scaleY := vpSz.Height / float32(max(1, rh))
+		cx := vpPos.X + (float32(cur.NormX)/65535.0)*(vpSz.Width-1) - float32(pointer.x)*scaleX
+		cy := vpPos.Y + (float32(cur.NormY)/65535.0)*(vpSz.Height-1) - float32(pointer.y)*scaleY
+		w.cursorCanvas.Move(fyne.NewPos(cx, cy))
+		w.cursorCanvas.Resize(fyne.NewSize(float32(pointer.rgba.Bounds().Dx())*scaleX, float32(pointer.rgba.Bounds().Dy())*scaleY))
+	}
+	if !w.cursorCanvas.Visible() {
+		w.cursorCanvas.Show()
+		w.cursorCanvas.Refresh()
+	}
 }
 
 func (w *RemoteVideoWidget) CreateRenderer() fyne.WidgetRenderer {
@@ -733,21 +764,7 @@ func (r *remoteVideoRenderer) Layout(size fyne.Size) {
 	r.w.videoCanvas.Move(vpPos)
 	r.w.videoCanvas.Resize(vpSz)
 
-	r.w.mu.Lock()
-	cur := r.w.cursorState
-	pointer := r.w.overlayPointerLocked()
-	rw := max(1, r.w.remoteW)
-	rh := max(1, r.w.remoteH)
-	r.w.mu.Unlock()
-
-	if !r.w.cursorCanvas.Hidden && pointer != nil && vpSz.Width > 1 && vpSz.Height > 1 {
-		scaleX := vpSz.Width / float32(rw)
-		scaleY := vpSz.Height / float32(rh)
-		cx := vpPos.X + (float32(cur.NormX)/65535.0)*(vpSz.Width-1) - float32(pointer.x)*scaleX
-		cy := vpPos.Y + (float32(cur.NormY)/65535.0)*(vpSz.Height-1) - float32(pointer.y)*scaleY
-		r.w.cursorCanvas.Move(fyne.NewPos(cx, cy))
-		r.w.cursorCanvas.Resize(fyne.NewSize(float32(pointer.rgba.Bounds().Dx())*scaleX, float32(pointer.rgba.Bounds().Dy())*scaleY))
-	}
+	r.w.refreshCursorOverlay(size)
 }
 
 func (r *remoteVideoRenderer) MinSize() fyne.Size {
@@ -758,7 +775,6 @@ func (r *remoteVideoRenderer) Refresh() {
 	r.Layout(r.w.Size())
 	r.bg.Refresh()
 	r.w.videoCanvas.Refresh()
-	r.w.cursorCanvas.Refresh()
 }
 
 func (r *remoteVideoRenderer) Objects() []fyne.CanvasObject { return r.objects }

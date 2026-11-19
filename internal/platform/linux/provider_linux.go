@@ -390,7 +390,40 @@ func decodeLinuxCursor(vals [11]C.uint32_t, px []byte) protocol.RemoteCursorStat
 	return cur
 }
 
+func (c *linuxCapturer) SampleCursor() protocol.RemoteCursorState {
+	s := c.sess
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sampleCursorLocked()
+}
+
+func (s *linuxDesktopSession) sampleCursorLocked() protocol.RemoteCursorState {
+	var curVals [11]C.uint32_t
+	var curPx [96 * 96 * 4]byte
+	var rc C.int
+	if s.isWayland {
+		if s.wlHandle != nil {
+			rc = C.la_lnx_wayland_cursor(s.wlHandle, &curVals[0], unsafe.Pointer(&curPx[0]), C.uint32_t(len(curPx)))
+		}
+	} else if s.x11Handle != nil {
+		rc = C.la_lnx_x11_cursor(s.x11Handle, &curVals[0], (*C.uint8_t)(unsafe.Pointer(&curPx[0])), C.uint32_t(len(curPx)))
+	}
+	if rc > 0 {
+		return decodeLinuxCursor(curVals, curPx[:])
+	}
+	return protocol.RemoteCursorState{}
+}
+
 func (c *linuxCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, protocol.RemoteCursorState, bool, error) {
+	return c.captureFrame(ctx, true)
+}
+
+func (c *linuxCapturer) CaptureVideoFrame(ctx context.Context) (*media.RawFrame, bool, error) {
+	frame, _, changed, err := c.captureFrame(ctx, false)
+	return frame, changed, err
+}
+
+func (c *linuxCapturer) captureFrame(ctx context.Context, includeCursor bool) (*media.RawFrame, protocol.RemoteCursorState, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, protocol.RemoteCursorState{}, false, err
 	}
@@ -398,16 +431,14 @@ func (c *linuxCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, prot
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var curVals [11]C.uint32_t
-	var curPx [96 * 96 * 4]byte
 	var cur protocol.RemoteCursorState
+	if includeCursor {
+		cur = s.sampleCursorLocked()
+	}
 
 	if s.isWayland {
 		if s.wlHandle == nil {
 			return nil, cur, false, errors.New("linux: Wayland capture is closed")
-		}
-		if C.la_lnx_wayland_cursor(s.wlHandle, &curVals[0], unsafe.Pointer(&curPx[0]), C.uint32_t(len(curPx))) > 0 {
-			cur = decodeLinuxCursor(curVals, curPx[:])
 		}
 		var w, h C.uint32_t
 		var ts C.uint64_t
@@ -431,9 +462,6 @@ func (c *linuxCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, prot
 	const maxBytes = 4096 * 2304 * 4
 	if len(s.buf) < maxBytes {
 		s.buf = make([]byte, maxBytes)
-	}
-	if C.la_lnx_x11_cursor(s.x11Handle, &curVals[0], (*C.uint8_t)(unsafe.Pointer(&curPx[0])), C.uint32_t(len(curPx))) > 0 {
-		cur = decodeLinuxCursor(curVals, curPx[:])
 	}
 	var w, h, stride C.uint32_t
 	var pts C.uint64_t

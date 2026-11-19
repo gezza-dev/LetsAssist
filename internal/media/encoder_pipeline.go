@@ -722,6 +722,7 @@ type SenderPipelineHooks struct {
 
 type SenderPipeline struct {
 	capturer         ScreenCapturer
+	cursorCapture    IndependentCursorCapture
 	output           OutputControlledCapture
 	captureEvents    <-chan struct{}
 	latest           *LatestFrameEncoder
@@ -778,6 +779,7 @@ func NewSenderPipeline(capturer ScreenCapturer, encoder VideoEncoder, codec prot
 		lastSampleAt: now,
 	}
 	p.output, _ = capturer.(OutputControlledCapture)
+	p.cursorCapture, _ = capturer.(IndependentCursorCapture)
 	if source, ok := capturer.(CaptureEventSource); ok {
 		p.captureEvents = source.CaptureEvents()
 	}
@@ -1074,7 +1076,34 @@ func (p *SenderPipeline) captureLoop(ctx context.Context) {
 	}
 	timer := time.NewTimer(0)
 	timer.Stop()
-	defer timer.Stop()
+
+	var cursorTicks <-chan time.Time
+	if p.cursorCapture != nil && p.hooks.SendCursor != nil && !p.hooks.EmbeddedCursor {
+		// Cursor motion can continue while the video sleeps or waits for a new frame.
+		ticker := time.NewTicker(time.Second / 60)
+		defer ticker.Stop()
+		cursorTicks = ticker.C
+	}
+	waitForCapture := func(wait time.Duration, wake, ready, progress <-chan struct{}) {
+		timer.Reset(wait)
+		defer timer.Stop()
+		for ctx.Err() == nil {
+			select {
+			case <-cursorTicks:
+				p.captureMu.Lock()
+				cursor := p.cursorCapture.SampleCursor()
+				p.captureMu.Unlock()
+				p.sendCursorIfChanged(cursor, &lastCursor, &haveCursor)
+				continue
+			case <-ctx.Done():
+			case <-wake:
+			case <-ready:
+			case <-progress:
+			case <-timer.C:
+			}
+			return
+		}
+	}
 
 	for ctx.Err() == nil {
 		started := time.Now()
@@ -1112,12 +1141,7 @@ func (p *SenderPipeline) captureLoop(ctx context.Context) {
 			if submitted || buffered {
 				// Keep notifications and queue progress pending until the active
 				// frame interval has elapsed. Neither can bypass the FPS cap.
-				timer.Reset(wait)
-				select {
-				case <-ctx.Done():
-					return
-				case <-timer.C:
-				}
+				waitForCapture(wait, nil, nil, nil)
 			}
 			// Periodic maintenance also services retained-frame refreshes and
 			// catches a stalled native stream even if no events arrive.
@@ -1125,15 +1149,17 @@ func (p *SenderPipeline) captureLoop(ctx context.Context) {
 		} else if submitted {
 			idleReady = nil // Native callbacks cannot exceed the active pacing limit.
 		}
-		timer.Reset(wait)
-		select {
-		case <-ctx.Done():
-		case <-p.wake:
-		case <-idleReady:
-		case <-progress:
-		case <-timer.C:
+		waitForCapture(wait, p.wake, idleReady, progress)
+	}
+}
+
+func (p *SenderPipeline) sendCursorIfChanged(cursor protocol.RemoteCursorState, lastCursor *protocol.RemoteCursorState, haveCursor *bool) {
+	if hook := p.hooks.SendCursor; hook != nil && !p.hooks.EmbeddedCursor &&
+		(!*haveCursor || cursor.Visible != lastCursor.Visible || cursor.NormX != lastCursor.NormX ||
+			cursor.NormY != lastCursor.NormY || cursor.Shape != lastCursor.Shape || cursor.ImageID != lastCursor.ImageID) {
+		if hook(cursor) == nil {
+			*lastCursor, *haveCursor = cursor, true
 		}
-		timer.Stop()
 	}
 }
 
@@ -1171,16 +1197,21 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 			}
 		}
 	}
-	frame, cursor, changed, err := p.capturer.CaptureFrame(ctx)
+	var frame *RawFrame
+	var changed bool
+	var err error
+	if p.cursorCapture != nil {
+		frame, changed, err = p.cursorCapture.CaptureVideoFrame(ctx)
+	} else {
+		var cursor protocol.RemoteCursorState
+		frame, cursor, changed, err = p.capturer.CaptureFrame(ctx)
+		if err == nil {
+			p.sendCursorIfChanged(cursor, lastCursor, haveCursor)
+		}
+	}
 	if err != nil {
 		frame.Release()
 		return false, pacing, err
-	}
-	if hook := p.hooks.SendCursor; hook != nil && !p.hooks.EmbeddedCursor &&
-		(!*haveCursor || cursor.Visible != lastCursor.Visible || cursor.NormX != lastCursor.NormX ||
-			cursor.NormY != lastCursor.NormY || cursor.Shape != lastCursor.Shape || cursor.ImageID != lastCursor.ImageID) {
-		_ = hook(cursor)
-		*lastCursor, *haveCursor = cursor, true
 	}
 
 	now := time.Now()

@@ -501,16 +501,16 @@ func (c *winCapturer) RestartCapture() (err error) {
 	return fmt.Errorf("windows: capture monitor %s is unavailable", c.device)
 }
 
-func (c *winCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, protocol.RemoteCursorState, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, protocol.RemoteCursorState{}, false, err
-	}
+func (c *winCapturer) SampleCursor() protocol.RemoteCursorState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.handle == 0 {
-		return nil, protocol.RemoteCursorState{}, false, errors.New("windows: capturer closed")
+		return protocol.RemoteCursorState{}
 	}
+	return c.sampleCursorLocked()
+}
 
+func (c *winCapturer) sampleCursorLocked() protocol.RemoteCursorState {
 	var curVals [11]uint32
 	var curPx [96 * 96 * 4]byte
 	var cur protocol.RemoteCursorState
@@ -544,6 +544,31 @@ func (c *winCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, protoc
 			cur.ImageHotY = ihy
 			cur.ImageBGRA = bgra
 		}
+	}
+	return cur
+}
+
+func (c *winCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, protocol.RemoteCursorState, bool, error) {
+	return c.captureFrame(ctx, true)
+}
+
+func (c *winCapturer) CaptureVideoFrame(ctx context.Context) (*media.RawFrame, bool, error) {
+	frame, _, changed, err := c.captureFrame(ctx, false)
+	return frame, changed, err
+}
+
+func (c *winCapturer) captureFrame(ctx context.Context, includeCursor bool) (*media.RawFrame, protocol.RemoteCursorState, bool, error) {
+	var cur protocol.RemoteCursorState
+	if err := ctx.Err(); err != nil {
+		return nil, cur, false, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.handle == 0 {
+		return nil, cur, false, errors.New("windows: capturer closed")
+	}
+	if includeCursor {
+		cur = c.sampleCursorLocked()
 	}
 
 	if c.dll.hasSurfaces {

@@ -92,7 +92,7 @@ func (r *RemoteSessionWindow) followRemoteCursor(cursor protocol.RemoteCursorSta
 			return
 		}
 	}
-	if sameReplicatedPosition(current, target) {
+	if current == target {
 		return
 	}
 	relative := target.Subtract(videoOrigin)

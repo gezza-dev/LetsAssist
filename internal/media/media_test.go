@@ -261,6 +261,56 @@ func (c *singleFrameCapture) CaptureFrame(context.Context) (*RawFrame, protocol.
 
 func (*singleFrameCapture) Close() error { return nil }
 
+type cursorProbeCapture struct {
+	singleFrameCapture
+	videoCaptures atomic.Int32
+	cursorX       atomic.Uint32
+}
+
+func (c *cursorProbeCapture) CaptureVideoFrame(context.Context) (*RawFrame, bool, error) {
+	c.videoCaptures.Add(1)
+	return nil, false, nil
+}
+
+func (c *cursorProbeCapture) SampleCursor() protocol.RemoteCursorState {
+	return protocol.RemoteCursorState{Visible: true, NormX: uint16(c.cursorX.Load())}
+}
+
+func TestSenderTracksCursorBetweenIdleVideoCaptures(t *testing.T) {
+	capture := &cursorProbeCapture{}
+	updates := make(chan protocol.RemoteCursorState, 4)
+	sender := NewSenderPipeline(capture, &strictTimestampEncoder{}, protocol.VideoCodecH264,
+		QualityBalanced, 1280, 720, SenderPipelineHooks{SendCursor: func(cur protocol.RemoteCursorState) error {
+			select {
+			case updates <- cur:
+			default:
+				return errors.New("unexpected cursor updates")
+			}
+			return nil
+		}})
+	sender.bc.profile.IdleFPS = 1
+	sender.wasIdle = true
+	sender.Start(t.Context())
+	t.Cleanup(func() { _ = sender.Close() })
+
+	deadline := time.NewTimer(500 * time.Millisecond)
+	defer deadline.Stop()
+	for _, x := range []uint16{0, 12000, 13000, 15000} {
+		capture.cursorX.Store(uint32(x))
+		select {
+		case cur := <-updates:
+			if !cur.Visible || cur.NormX != x {
+				t.Fatalf("want visible cursor at %d, got %+v", x, cur)
+			}
+		case <-deadline.C:
+			t.Fatalf("cursor update at %d waited for the next video capture", x)
+		}
+	}
+	if got := capture.videoCaptures.Load(); got != 1 {
+		t.Fatalf("cursor motion triggered extra video captures: got %d, want 1", got)
+	}
+}
+
 func TestSenderEmitsBufferedHardwareFrameOnStaticDesktop(t *testing.T) {
 	hardware := &bufferedHardwareEncoder{}
 	videoSent := make(chan struct{}, 2)
