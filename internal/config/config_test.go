@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -26,7 +27,7 @@ func TestStorePreservesUnknownSectionsAndAppSettingsRoundtrip(t *testing.T) {
 	cfg.Theme = ThemeDark
 	cfg.ListeningPort = 45900
 	cfg.QualityMonitorEnabled = true
-	cfg.DiagnosticLogSharing = true
+	cfg.SaveLocalDiagnosticLogs = true
 	cfg.RecentTargets = RecordRecentTarget(nil, "123 456 789 012")
 	cfg.CustomNostrRelays = []string{"wss://relay.example.org/"}
 	cfg.Proxy = ProxySettings{
@@ -45,7 +46,7 @@ func TestStorePreservesUnknownSectionsAndAppSettingsRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAppSettings: %v", err)
 	}
-	if loaded.Language != "it" || loaded.ListeningPort != 45900 || !loaded.QualityMonitorEnabled ||
+	if loaded.Language != "it" || loaded.ListeningPort != 45900 || !loaded.QualityMonitorEnabled || !loaded.SaveLocalDiagnosticLogs ||
 		len(loaded.CustomNostrRelays) != 1 || loaded.CustomNostrRelays[0] != "wss://relay.example.org" {
 		t.Fatalf("unexpected loaded settings: %+v", loaded)
 	}
@@ -73,6 +74,25 @@ func TestStorePreservesUnknownSectionsAndAppSettingsRoundtrip(t *testing.T) {
 	}
 	if id1.DeviceID != id2.DeviceID || id1.PublicKey != id2.PublicKey || id1.KeyIdentity != id2.KeyIdentity {
 		t.Fatalf("device identity changed across reloads: %+v vs %+v", id1, id2)
+	}
+}
+
+func TestLegacyDiagnosticSharingDoesNotEnableLocalLogging(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := filepath.Base(LogsDir(store.Dir())); got != "Logs" {
+		t.Fatalf("expected Pascal's Logs directory, got %q", got)
+	}
+	for _, old := range []string{"0", "1"} {
+		if err := store.WriteSection("diagnosticLogs", map[string]string{"sharing": old}, false); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadAppSettings(store)
+		if err != nil || cfg.SaveLocalDiagnosticLogs {
+			t.Fatalf("legacy sharing=%s enabled local logging: %v, %v", old, cfg.SaveLocalDiagnosticLogs, err)
+		}
 	}
 }
 
@@ -130,5 +150,16 @@ func TestSharedProxySettingsCompatibility(t *testing.T) {
 				t.Fatal("existing manual profile changed")
 			}
 		}
+	}
+}
+
+func TestNostrRelaySettingsAcceptWSAndRejectOverflow(t *testing.T) {
+	got, err := ValidateCustomNostrRelays([]string{"ws://relay.example:80/", "wss://RELAY.example:443/"})
+	if err != nil || !reflect.DeepEqual(got, []string{"ws://relay.example", "wss://relay.example"}) {
+		t.Fatalf("normalized %v: %v", got, err)
+	}
+	_, err = ValidateCustomNostrRelays([]string{"a", "b", "c", "d", "e", "f"})
+	if err == nil {
+		t.Fatal("six custom relays accepted")
 	}
 }

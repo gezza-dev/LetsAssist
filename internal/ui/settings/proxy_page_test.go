@@ -64,3 +64,31 @@ func TestProxyPageTranslations(t *testing.T) {
 		})
 	}
 }
+
+func TestUnsavedManualProxyIsIsolatedFromImmediateSettings(t *testing.T) {
+	test.NewTempApp(t)
+	cfg := config.DefaultAppSettings()
+	saved := cfg
+	p := &Panel{cfg: cfg, saved: cfg, cb: Callbacks{OnSave: func(updated config.AppSettings) error { saved = updated; return nil }}}
+	var walk func(fyne.CanvasObject)
+	walk = func(o fyne.CanvasObject) {
+		switch v := o.(type) {
+		case *fyne.Container:
+			for _, child := range v.Objects {
+				walk(child)
+			}
+		case *container.Scroll:
+			walk(v.Content)
+		case *widgets.SectionCard:
+			walk(v.Content)
+		case *widgets.RadioStack:
+			rows := test.WidgetRenderer(v).Objects()[0].(*fyne.Container)
+			test.Tap(rows.Objects[2].(fyne.Tappable))
+		}
+	}
+	walk(p.buildProxyPage())
+	p.cfg.SaveLocalDiagnosticLogs = true
+	if !p.saveImmediate() || !saved.SaveLocalDiagnosticLogs || saved.Proxy.Mode != cfg.Proxy.Mode {
+		t.Fatal("saving diagnostics included a proxy draft")
+	}
+}

@@ -195,7 +195,7 @@ func Listen(ctx context.Context, proxyCfg *proxy.Config) (*ServerEndpoint, error
 	if proxyCfg != nil {
 		cfg = *proxyCfg
 	}
-	proxied := cfg.Configured()
+	proxied := cfg.RequiresRelay()
 
 	scope, err := acquireProxyScope(cfg)
 	if err != nil {
@@ -335,7 +335,7 @@ func Dial(ctx context.Context, rawAddr string, proxyCfg *proxy.Config) (*ClientE
 	if proxyCfg != nil {
 		cfg = *proxyCfg
 	}
-	proxied := cfg.Configured()
+	proxied := cfg.RequiresRelay()
 
 	scope, err := acquireProxyScope(cfg)
 	if err != nil {

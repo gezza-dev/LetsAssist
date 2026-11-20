@@ -47,9 +47,9 @@ func DataDir() (string, error) {
 	}
 }
 
-// LogsDir returns <DataDir>/logs.
+// LogsDir returns the directory shared with the Pascal diagnostic logs.
 func LogsDir(baseDir string) string {
-	return filepath.Join(baseDir, "logs")
+	return filepath.Join(baseDir, "Logs")
 }
 
 // SecurityAuditPath returns <DataDir>/security-events-v1.log.

@@ -1,8 +1,12 @@
 package config
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -98,7 +102,7 @@ func (p ProxySettings) ToProxyConfig() (proxy.Config, error) {
 		}
 		u := &url.URL{
 			Scheme: scheme,
-			Host:   fmt.Sprintf("%s:%d", host, portNum),
+			Host:   net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(portNum)),
 		}
 		cfg := proxy.Config{
 			URL:           u.String(),
@@ -116,32 +120,32 @@ func (p ProxySettings) ToProxyConfig() (proxy.Config, error) {
 
 // AppSettings aggregates all user-configurable LetsAssist settings (Tailcat-only; NetBird removed).
 type AppSettings struct {
-	Language               string
-	Theme                  ThemeMode
-	ListeningPort          uint16
-	DisplaySelection       string
-	QualityMonitorEnabled  bool
-	DiagnosticLogSharing   bool
-	WallpaperRestore       bool
-	GrayscaleFontSmoothing bool
-	AlwaysElevateWindows   bool
-	RecentTargets          []string
-	CustomNostrRelays      []string
-	Proxy                  ProxySettings
+	Language                string
+	Theme                   ThemeMode
+	ListeningPort           uint16
+	DisplaySelection        string
+	QualityMonitorEnabled   bool
+	SaveLocalDiagnosticLogs bool
+	WallpaperRestore        bool
+	GrayscaleFontSmoothing  bool
+	AlwaysElevateWindows    bool
+	RecentTargets           []string
+	CustomNostrRelays       []string
+	Proxy                   ProxySettings
 }
 
 // DefaultAppSettings returns LetsAssist's out-of-the-box settings matching Pascal 1.0.0.
 func DefaultAppSettings() AppSettings {
 	return AppSettings{
-		Language:               "", // Auto-detect system locale
-		Theme:                  ThemeDark,
-		ListeningPort:          DefaultListeningPort,
-		DisplaySelection:       "primary",
-		QualityMonitorEnabled:  false,
-		DiagnosticLogSharing:   false,
-		WallpaperRestore:       true,
-		GrayscaleFontSmoothing: true,
-		AlwaysElevateWindows:   false,
+		Language:                "", // Auto-detect system locale
+		Theme:                   ThemeDark,
+		ListeningPort:           DefaultListeningPort,
+		DisplaySelection:        "primary",
+		QualityMonitorEnabled:   false,
+		SaveLocalDiagnosticLogs: false,
+		WallpaperRestore:        true,
+		GrayscaleFontSmoothing:  true,
+		AlwaysElevateWindows:    false,
 		Proxy: ProxySettings{
 			Mode:              ProxyModeNone,
 			Type:              "http",
@@ -179,7 +183,7 @@ func LoadAppSettings(store *Store) (AppSettings, error) {
 		Port string `json:"port"`
 	}
 	if ok, err := store.ReadSection("listeningPort", &portSec); err == nil && ok {
-		if p, err := strconv.ParseUint(strings.TrimSpace(portSec.Port), 10, 16); err == nil && p >= 1024 {
+		if p, err := strconv.ParseUint(strings.TrimSpace(portSec.Port), 10, 16); err == nil && p > 0 {
 			cfg.ListeningPort = uint16(p)
 		}
 	}
@@ -199,10 +203,10 @@ func LoadAppSettings(store *Store) (AppSettings, error) {
 	}
 
 	var diag struct {
-		Sharing string `json:"sharing"`
+		SaveLocal string `json:"saveLocal"`
 	}
 	if ok, err := store.ReadSection("diagnosticLogs", &diag); err == nil && ok {
-		cfg.DiagnosticLogSharing = parseBoolString(diag.Sharing, false)
+		cfg.SaveLocalDiagnosticLogs = parseBoolString(diag.SaveLocal, false)
 	}
 
 	var wp struct {
@@ -266,48 +270,55 @@ func SaveRecentTargets(store *Store, targets []string) error {
 
 // SaveAppSettings writes the user-configurable sections while preserving unrelated sections.
 func SaveAppSettings(store *Store, cfg AppSettings) error {
+	return saveSettingsSections(store, nil, cfg)
+}
+
+func SaveChangedAppSettings(store *Store, previous, updated AppSettings) error {
+	return saveSettingsSections(store, &previous, updated)
+}
+
+func saveSettingsSections(store *Store, previous *AppSettings, cfg AppSettings) error {
 	relays, err := ValidateCustomNostrRelays(cfg.CustomNostrRelays)
 	if err != nil {
 		return err
 	}
-
-	if err := store.WriteSection("language", map[string]string{"code": cfg.Language}, false); err != nil {
-		return err
+	cfg.CustomNostrRelays = relays
+	sections := func(c AppSettings) map[string]any {
+		return map[string]any{
+			"language":          map[string]string{"code": c.Language},
+			"theme":             map[string]string{"mode": string(c.Theme)},
+			"listeningPort":     map[string]string{"port": strconv.Itoa(int(c.ListeningPort))},
+			"display":           map[string]string{"selection": c.DisplaySelection},
+			"qualityMonitor":    map[string]string{"enabled": formatBoolString(c.QualityMonitorEnabled)},
+			"diagnosticLogs":    map[string]string{"saveLocal": formatBoolString(c.SaveLocalDiagnosticLogs)},
+			"wallpaperRecovery": map[string]string{"restoreEnabled": formatBoolString(c.WallpaperRestore)},
+			"screenSharing":     map[string]string{"grayscaleFontSmoothing": formatBoolString(c.GrayscaleFontSmoothing)},
+			"administrator":     map[string]string{"alwaysElevate": formatBoolString(c.AlwaysElevateWindows)},
+			"internetTransport": map[string]string{"provider": "tailcat"},
+			"recentTargets":     sanitizeRecentTargets(c.RecentTargets),
+			"nostrRelays":       c.CustomNostrRelays,
+		}
 	}
-	if err := store.WriteSection("theme", map[string]string{"mode": string(cfg.Theme)}, false); err != nil {
-		return err
+	var before map[string]any
+	if previous != nil {
+		before = sections(*previous)
 	}
-	if err := store.WriteSection("listeningPort", map[string]string{"port": strconv.FormatUint(uint64(cfg.ListeningPort), 10)}, false); err != nil {
-		return err
-	}
-	if err := store.WriteSection("display", map[string]string{"selection": cfg.DisplaySelection}, false); err != nil {
-		return err
-	}
-	if err := SaveQualityMonitorEnabled(store, cfg.QualityMonitorEnabled); err != nil {
-		return err
-	}
-	if err := store.WriteSection("diagnosticLogs", map[string]string{"sharing": formatBoolString(cfg.DiagnosticLogSharing)}, false); err != nil {
-		return err
-	}
-	if err := store.WriteSection("wallpaperRecovery", map[string]string{"restoreEnabled": formatBoolString(cfg.WallpaperRestore)}, false); err != nil {
-		return err
-	}
-	if err := store.WriteSection("screenSharing", map[string]string{"grayscaleFontSmoothing": formatBoolString(cfg.GrayscaleFontSmoothing)}, false); err != nil {
-		return err
-	}
-	if err := store.WriteSection("administrator", map[string]string{"alwaysElevate": formatBoolString(cfg.AlwaysElevateWindows)}, false); err != nil {
-		return err
-	}
-	if err := store.WriteSection("internetTransport", map[string]string{"provider": "tailcat"}, false); err != nil {
-		return err
-	}
-	if err := SaveRecentTargets(store, cfg.RecentTargets); err != nil {
-		return err
-	}
-	if err := store.WriteSection("nostrRelays", relays, false); err != nil {
-		return err
-	}
-	return saveProxySettings(store, cfg.Proxy)
+	return store.Update(func(doc map[string]json.RawMessage) error {
+		for key, value := range sections(cfg) {
+			if previous != nil && reflect.DeepEqual(before[key], value) {
+				continue
+			}
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				return err
+			}
+			doc[key] = encoded
+		}
+		if previous == nil || !reflect.DeepEqual(previous.Proxy, cfg.Proxy) {
+			return writeProxySettings(doc, cfg.Proxy)
+		}
+		return nil
+	})
 }
 
 // RecordRecentTarget prepends target to the MRU list (capped at 12 unique entries).
@@ -331,32 +342,81 @@ func RecordRecentTarget(existing []string, target string) []string {
 	return out
 }
 
-// ValidateCustomNostrRelays validates custom wss:// Nostr relay URLs (no credentials,
-// no query/fragment, max 8 entries).
+// ValidateCustomNostrRelays normalizes up to five WS or WSS relay URLs.
 func ValidateCustomNostrRelays(relays []string) ([]string, error) {
-	if len(relays) == 0 {
-		return []string{}, nil
-	}
-	seen := make(map[string]struct{}, len(relays))
-	out := make([]string, 0, len(relays))
+	out := []string{}
+	seen := make(map[string]struct{})
 	for _, raw := range relays {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			continue
-		}
-		u, err := url.Parse(trimmed)
-		if err != nil || !strings.EqualFold(u.Scheme, "wss") || u.Hostname() == "" ||
-			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return nil, fmt.Errorf("invalid Nostr relay URL %q (must be wss://host)", trimmed)
-		}
-		canonical := strings.TrimRight(u.String(), "/")
-		if _, dup := seen[strings.ToLower(canonical)]; dup {
-			continue
-		}
-		seen[strings.ToLower(canonical)] = struct{}{}
-		out = append(out, canonical)
-		if len(out) > MaxCustomNostrRelays {
-			return nil, fmt.Errorf("at most %d custom Nostr relays are allowed", MaxCustomNostrRelays)
+		for _, line := range strings.Split(raw, "\n") {
+			s := strings.TrimSpace(line)
+			if s == "" {
+				continue
+			}
+			if len(out) >= MaxCustomNostrRelays {
+				return nil, errors.New("enter no more than five relays")
+			}
+			if len(s) > 2048 || strings.IndexFunc(s, func(r rune) bool { return r <= 32 || r >= 127 || r == '#' || r == 92 }) >= 0 {
+				return nil, errors.New("invalid relay URL")
+			}
+			if !strings.Contains(s, "://") {
+				s = "wss://" + s
+			}
+			u, err := url.Parse(s)
+			if err != nil {
+				return nil, errors.New("invalid relay URL")
+			}
+			scheme := strings.ToLower(u.Scheme)
+			if scheme != "wss" && scheme != "ws" {
+				return nil, errors.New("relay URLs must use wss:// or ws://")
+			}
+			if u.User != nil || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
+				return nil, errors.New("invalid relay host")
+			}
+			host := strings.ToLower(u.Hostname())
+			if strings.HasPrefix(u.Host, "[") {
+				if net.ParseIP(host) == nil || !strings.Contains(host, ":") {
+					return nil, errors.New("invalid IPv6 relay host")
+				}
+			} else {
+				if len(host) > 253 {
+					return nil, errors.New("invalid relay host")
+				}
+				for _, label := range strings.Split(host, ".") {
+					if len(label) == 0 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") || strings.IndexFunc(label, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') }) >= 0 {
+						return nil, errors.New("invalid relay host")
+					}
+				}
+			}
+			port := u.Port()
+			if port != "" {
+				n, err := strconv.Atoi(port)
+				if err != nil || n < 1 || n > 65535 {
+					return nil, errors.New("invalid relay port")
+				}
+				if (scheme == "wss" && n == 443) || (scheme == "ws" && n == 80) {
+					port = ""
+				}
+			}
+			authority := host
+			if strings.Contains(host, ":") {
+				authority = "[" + host + "]"
+			}
+			if port != "" {
+				authority += ":" + port
+			}
+			path := u.EscapedPath()
+			if path == "/" {
+				path = ""
+			}
+			norm := scheme + "://" + authority + path
+			if u.RawQuery != "" {
+				norm += "?" + u.RawQuery
+			}
+			if _, dup := seen[norm]; dup {
+				return nil, errors.New("duplicate relay URL")
+			}
+			seen[norm] = struct{}{}
+			out = append(out, norm)
 		}
 	}
 	return out, nil

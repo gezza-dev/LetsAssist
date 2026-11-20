@@ -26,6 +26,7 @@ type PermissionsState struct {
 	ScreenRecording       bool
 	Accessibility         bool
 	FullDiskAccess        bool
+	LegacyScreenTitle     bool
 	UseDeviceControlTitle bool
 }
 
@@ -40,6 +41,7 @@ func AccessibilityPermissionTitle(st PermissionsState) string {
 
 // Callbacks connects SettingsPanel actions to live app services.
 type Callbacks struct {
+	ScreenChosenByPortal   bool
 	OnSave                 func(updated config.AppSettings) error
 	OnSaveProxy            func(updated config.AppSettings) error
 	OnSaveRelays           func(updated config.AppSettings) error
@@ -48,6 +50,8 @@ type Callbacks struct {
 	GetMonitors            func() []media.MonitorInfo
 	GetSelectedMonitor     func() int
 	OnOpenDiagnostics      func()
+	OnSaveError            func(error)
+	OnOpenLogFolder        func()
 	OnRelaunchApp          func()
 	GetOverlayStatus       func() string
 	GetPermissions         func() PermissionsState
@@ -63,14 +67,16 @@ type permRowUI struct {
 // left owner-drawn SidebarMenu + 1dp vertical rule + right page content (General, Network,
 // Proxy with sticky Save footer, Nostr Relays, Diagnostics, and Permissions on macOS).
 type Panel struct {
-	root fyne.CanvasObject
-	cfg  config.AppSettings
-	cb   Callbacks
+	saved config.AppSettings
+	root  fyne.CanvasObject
+	cfg   config.AppSettings
+	cb    Callbacks
 
-	sidebar    *widgets.SidebarMenu
-	pageHolder *fyne.Container
-	pages      []fyne.CanvasObject
-	permPageID int
+	sidebar      *widgets.SidebarMenu
+	pageHolder   *fyne.Container
+	pages        []fyne.CanvasObject
+	permPageID   int
+	refreshProxy func()
 
 	permMu    sync.Mutex
 	permStop  chan struct{}
@@ -84,6 +90,7 @@ type Panel struct {
 func NewPanel(initial config.AppSettings, cb Callbacks) *Panel {
 	p := &Panel{
 		cfg:        initial,
+		saved:      initial,
 		cb:         cb,
 		permPageID: -1,
 	}
@@ -123,10 +130,28 @@ func (p *Panel) Close() {
 	p.permMu.Unlock()
 }
 
-func (p *Panel) saveImmediate() {
+func (p *Panel) saveImmediate() bool {
 	if p.cb.OnSave != nil {
-		_ = p.cb.OnSave(p.cfg)
+		if err := p.cb.OnSave(p.cfg); err != nil {
+			p.cfg = p.saved
+			if p.cb.OnSaveError != nil {
+				p.cb.OnSaveError(err)
+			}
+			if p.pageHolder != nil {
+				idx := p.SelectedPageIndex()
+				if idx == 0 {
+					p.pages[idx] = p.buildGeneralPage()
+				} else if idx == 4 {
+					p.pages[idx] = p.buildDiagnosticsPage()
+				}
+				p.pageHolder.Objects = []fyne.CanvasObject{p.pages[idx]}
+				p.pageHolder.Refresh()
+			}
+			return false
+		}
 	}
+	p.saved = p.cfg
+	return true
 }
 
 func (p *Panel) buildUI() {
@@ -154,6 +179,12 @@ func (p *Panel) buildUI() {
 	p.pageHolder = container.NewStack(p.pages[0])
 	p.sidebar = widgets.NewSidebarMenu(menuLabels, 0, func(idx int) {
 		if idx >= 0 && idx < len(p.pages) {
+			if idx == 2 && p.refreshProxy != nil {
+				p.refreshProxy()
+			}
+			if idx == 1 {
+				p.pages[1] = p.buildNetworkPage()
+			}
 			p.pageHolder.Objects = []fyne.CanvasObject{p.pages[idx]}
 			p.pageHolder.Refresh()
 		}
@@ -243,7 +274,7 @@ func (p *Panel) buildGeneralPage() fyne.CanvasObject {
 			selMonOpt = monOpts[0]
 		}
 	} else {
-		fallback := i18n.Tf("Monitor %d - %dx%d%s", 1, 1920, 1080, i18n.T(" (primary)"))
+		fallback := "—"
 		monOpts = []string{fallback}
 		selMonOpt = fallback
 		idxByOpt[fallback] = 0
@@ -251,15 +282,30 @@ func (p *Panel) buildGeneralPage() fyne.CanvasObject {
 
 	monSel := widgets.NewPopupSelect(monOpts, selMonOpt, 220, func(sel string) {
 		if idx, ok := idxByOpt[sel]; ok && p.cb.OnSelectCaptureMonitor != nil {
+			for _, m := range mons {
+				if m.Index == idx {
+					p.cfg.DisplaySelection = m.Preference()
+					if !p.saveImmediate() {
+						return
+					}
+					break
+				}
+			}
 			p.cb.OnSelectCaptureMonitor(idx)
 		}
 	})
 
+	if len(mons) == 0 {
+		monSel.Disable()
+	}
 	displayItems := []fyne.CanvasObject{
 		sectionTitle(i18n.T("Screen sharing")),
 		fixedSpacer(1, 2),
 		fieldCaption(i18n.T("Screen to share")),
 		monSel,
+	}
+	if p.cb.ScreenChosenByPortal {
+		displayItems[len(displayItems)-1] = bodyText(i18n.T("Choose the screen in the desktop sharing prompt."))
 	}
 	if runtime.GOOS == "windows" {
 		fontChk := widgets.NewLabeledCheck(
@@ -345,7 +391,9 @@ func (p *Panel) buildGeneralPage() fyne.CanvasObject {
 		} else {
 			p.cfg.Language = code
 		}
-		p.saveImmediate()
+		if !p.saveImmediate() {
+			return
+		}
 		i18n.SetLanguage(code)
 	})
 	updatingLang = false
@@ -371,13 +419,16 @@ func (p *Panel) buildGeneralPage() fyne.CanvasObject {
 			portStatus.SetText(i18n.T("Enter a port from 1 to 65535."))
 			return
 		}
-		p.cfg.ListeningPort = uint16(v)
+		candidate := p.cfg
+		candidate.ListeningPort = uint16(v)
 		if p.cb.OnSave != nil {
-			if err := p.cb.OnSave(p.cfg); err != nil {
+			if err := p.cb.OnSave(candidate); err != nil {
 				portStatus.SetText(i18n.Tf("Could not save the port: %s", err.Error()))
 				return
 			}
 		}
+		p.cfg = candidate
+		p.saved = candidate
 		portStatus.SetText(i18n.T("Port saved. Restart LetsAssist to use it."))
 	})
 
@@ -426,7 +477,7 @@ func (p *Panel) buildNetworkPage() fyne.CanvasObject {
 			"It gives you point-to-point WireGuard®-encrypted tunnels between two machines with DERP as the NAT-hole-punching communication side channel and the ultimate relay-of-last-resort if NAT traversal fails. " +
 			"You don't need a Tailscale account, root/admin access on the machine or IP address.",
 	)
-	if proxy.CurrentConfig().Configured() {
+	if proxy.CurrentConfig().RequiresRelay() {
 		introText += "\n\n" + i18n.T("Tailcat uses a DERP relay through the configured proxy. A refused proxy connection ends the attempt.")
 	}
 	introLbl := bodyText(introText)
@@ -472,11 +523,12 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 		selModeIdx = 0
 	}
 
+	draft := p.cfg.Proxy
 	// Preserve manual draft fields when switching temporarily to Direct/System
-	manualHost := p.cfg.Proxy.Host
-	manualPort := p.cfg.Proxy.Port
-	manualUser := p.cfg.Proxy.Username
-	manualType := formatProxyTypeLabel(p.cfg.Proxy.Type)
+	manualHost := draft.Host
+	manualPort := draft.Port
+	manualUser := draft.Username
+	manualType := formatProxyTypeLabel(draft.Type)
 
 	typeSel := widgets.NewPopupSelect([]string{"Http", "Https", "Socks5"}, manualType, 96, nil)
 
@@ -491,21 +543,28 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 
 	verifyChk := widgets.NewLabeledCheck(
 		i18n.T("Verify proxy TLS certificate"),
-		p.cfg.Proxy.VerifyCertificate != "0",
+		draft.VerifyCertificate != "0" && !strings.EqualFold(draft.VerifyCertificate, "false"),
 		func(v bool) {
 			if v {
-				p.cfg.Proxy.VerifyCertificate = "1"
+				draft.VerifyCertificate = "1"
 			} else {
-				p.cfg.Proxy.VerifyCertificate = "0"
+				draft.VerifyCertificate = "0"
 			}
 		},
 	)
 
+	var detectGeneration int
+	var detectionPending bool
+	var detected string
+	proxyStatus := bodyText("")
 	updatingFields := false
 	refreshModeUI := func(modeIdx int) {
 		updatingFields = true
 		defer func() { updatingFields = false }()
 
+		detectGeneration++
+		detectionPending = false
+		verifyChk.SetDisabled(modeIdx != 2 || manualType != "Https")
 		switch modeIdx {
 		case 0: // Direct connection
 			typeSel.Selected = "Http"
@@ -528,15 +587,52 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 			portEntry.SetPlaceHolder("80")
 			portEntry.SetText("")
 			portEntry.Disable()
-			userEntry.SetText(p.cfg.Proxy.SystemUsername)
-			userEntry.Enable()
+			userEntry.SetText("")
 			passEntry.SetText("")
-			if p.cfg.Proxy.SystemPasswordProtected != "" {
-				passEntry.SetPlaceHolder("••••••••")
-			} else {
-				passEntry.SetPlaceHolder("")
-			}
-			passEntry.Enable()
+			passEntry.SetPlaceHolder("")
+			userEntry.Disable()
+			passEntry.Disable()
+			generation := detectGeneration
+			detectionPending = true
+			detected = ""
+			proxyStatus.SetText(i18n.T("Detecting system proxy for the rendezvous..."))
+			go func() {
+				address, err := proxy.ResolveSystemProxy("https://nostr.mom")
+				fyne.Do(func() {
+					if generation != detectGeneration {
+						return
+					}
+					detectionPending = false
+					if err != nil {
+						proxyStatus.SetText(i18n.T("System proxy detection failed: ") + err.Error())
+						return
+					}
+					detected = address
+					proxyStatus.SetText(address)
+					if address == "" {
+						proxyStatus.SetText(i18n.T("Direct connection"))
+						return
+					}
+					u, err := proxy.Parse(address)
+					if err != nil || u == nil {
+						return
+					}
+					updatingFields = true
+					defer func() { updatingFields = false }()
+					hostEntry.SetText(u.Hostname())
+					portEntry.SetText(u.Port())
+					typeSel.Selected = formatProxyTypeLabel(u.Scheme)
+					typeSel.Refresh()
+					userEntry.Enable()
+					passEntry.Enable()
+					if strings.EqualFold(address, draft.SystemCredentialProxy) {
+						userEntry.SetText(draft.SystemUsername)
+						if draft.SystemPasswordProtected != "" {
+							passEntry.SetPlaceHolder("••••••••")
+						}
+					}
+				})
+			}()
 		default: // Manual proxy
 			typeSel.Enable()
 			typeSel.Selected = manualType
@@ -548,7 +644,8 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 			userEntry.Enable()
 			userEntry.SetText(manualUser)
 			passEntry.Enable()
-			if p.cfg.Proxy.PasswordProtected != "" {
+			passEntry.SetText("")
+			if draft.PasswordProtected != "" {
 				passEntry.SetPlaceHolder("••••••••")
 			} else {
 				passEntry.SetPlaceHolder("")
@@ -562,7 +659,8 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 			return
 		}
 		manualType = sel
-		p.cfg.Proxy.Type = strings.ToLower(sel)
+		verifyChk.SetDisabled(sel != "Https")
+		draft.Type = strings.ToLower(sel)
 		portEntry.SetPlaceHolder(defaultPortPlaceholder(sel))
 	}
 	hostEntry.OnChanged = func(s string) {
@@ -581,35 +679,42 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 		}
 		if selModeIdx == 2 {
 			manualUser = strings.TrimSpace(s)
-		} else if selModeIdx == 1 {
-			p.cfg.Proxy.SystemUsername = strings.TrimSpace(s)
 		}
 	}
-	passEntry.OnChanged = func(s string) {
-		if updatingFields || s == "" {
+	passwordEdited := false
+	clearCredentials := widgets.NewUnderlineLink(i18n.T("Clear"), func() {
+		if passEntry.Disabled() {
 			return
 		}
-		if sealed, err := proxy.ProtectPassword(s); err == nil && sealed != "" {
-			if selModeIdx == 1 {
-				p.cfg.Proxy.SystemPasswordProtected = sealed
-			} else if selModeIdx == 2 {
-				p.cfg.Proxy.PasswordProtected = sealed
-			}
+		userEntry.SetText("")
+		passEntry.SetText("")
+		passEntry.SetPlaceHolder("")
+		passwordEdited = true
+	})
+	passEntry.OnChanged = func(string) {
+		if !updatingFields {
+			passwordEdited = true
 		}
 	}
-
 	modeRadios := widgets.NewRadioStack(modeLabels, selModeIdx, func(idx int, _ string) {
+		passwordEdited = false
 		selModeIdx = idx
 		switch idx {
 		case 1:
-			p.cfg.Proxy.Mode = config.ProxyModeSystem
+			draft.PACURL = ""
+			draft.Mode = config.ProxyModeSystem
 		case 2:
-			p.cfg.Proxy.Mode = config.ProxyModeManual
+			draft.Mode = config.ProxyModeManual
 		default:
-			p.cfg.Proxy.Mode = config.ProxyModeNone
+			draft.Mode = config.ProxyModeNone
 		}
 		refreshModeUI(idx)
 	})
+	p.refreshProxy = func() {
+		if selModeIdx == 1 && !passwordEdited && userEntry.Text == draft.SystemUsername {
+			refreshModeUI(1)
+		}
+	}
 	refreshModeUI(selModeIdx)
 
 	modeCard := widgets.NewSectionCard(container.NewVBox(
@@ -633,7 +738,7 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 		container.NewStack(fixedSpacer(1, 32), pageScroll.wrap(userEntry)),
 		fixedSpacer(1, 2),
 		fieldCaption(i18n.T("Password")),
-		container.NewStack(fixedSpacer(1, 32), pageScroll.wrap(passEntry)),
+		container.NewBorder(nil, nil, nil, clearCredentials, container.NewStack(fixedSpacer(1, 32), pageScroll.wrap(passEntry))),
 		fixedSpacer(1, 4),
 		verifyChk,
 	))
@@ -646,34 +751,84 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 	scrollArea := pageScroll.wrapPage("", modeCard, serverCard, helpWrap)
 
 	// Sticky bottom ProxyFooter with top 1dp rule, status text on left, blue Save button on right
-	proxyStatus := bodyText("")
 
 	saveProxyBtn := widgets.NewActionButton(i18n.T("Save"), 125, 34, func() {
 		if selModeIdx == 2 {
-			p.cfg.Proxy.Type = strings.ToLower(manualType)
-			p.cfg.Proxy.Host = strings.TrimSpace(manualHost)
-			p.cfg.Proxy.Port = strings.TrimSpace(manualPort)
-			p.cfg.Proxy.Username = strings.TrimSpace(manualUser)
-			if p.cfg.Proxy.Username != "" {
-				p.cfg.Proxy.Authenticate = "1"
+			draft.Type = strings.ToLower(manualType)
+			draft.Host = strings.TrimSpace(manualHost)
+			draft.Port = strings.TrimSpace(manualPort)
+			draft.Username = strings.TrimSpace(manualUser)
+			if draft.Username != "" {
+				draft.Authenticate = "1"
 			} else {
-				p.cfg.Proxy.Authenticate = "0"
+				draft.Authenticate = "0"
 			}
-			if p.cfg.Proxy.Host == "" {
+			if draft.Host == "" {
 				proxyStatus.SetText(i18n.T("Apply valid proxy settings first."))
 				return
 			}
 		}
-		var err error
-		if p.cb.OnSaveProxy != nil {
-			err = p.cb.OnSaveProxy(p.cfg)
-		} else if p.cb.OnSave != nil {
-			err = p.cb.OnSave(p.cfg)
-		}
-		if err != nil {
-			proxyStatus.SetText(i18n.Tf("Proxy settings saved, but could not be applied: %s", err.Error()))
+		if detectionPending {
+			proxyStatus.SetText(i18n.T("Detecting system proxy for the rendezvous..."))
 			return
 		}
+		candidate := p.cfg
+		candidate.Proxy = draft
+		if selModeIdx == 1 && detected != "" {
+			if !strings.EqualFold(detected, candidate.Proxy.SystemCredentialProxy) {
+				candidate.Proxy.SystemPasswordProtected = ""
+			}
+			candidate.Proxy.SystemCredentialProxy = detected
+			candidate.Proxy.SystemUsername = strings.TrimSpace(userEntry.Text)
+		}
+		if selModeIdx == 2 && draft.Username == "" && passEntry.Text != "" {
+			proxyStatus.SetText(i18n.T("Apply valid proxy settings first."))
+			return
+		}
+		if selModeIdx == 2 && draft.Username == "" || selModeIdx == 1 && candidate.Proxy.SystemUsername == "" {
+			if selModeIdx == 2 {
+				candidate.Proxy.PasswordProtected = ""
+			} else {
+				candidate.Proxy.SystemPasswordProtected = ""
+			}
+		} else if passwordEdited {
+			sealed := ""
+			if passEntry.Text != "" {
+				var err error
+				sealed, err = proxy.ProtectPassword(passEntry.Text)
+				if err != nil {
+					proxyStatus.SetText(err.Error())
+					return
+				}
+			}
+			if selModeIdx == 2 {
+				candidate.Proxy.PasswordProtected = sealed
+			} else if selModeIdx == 1 {
+				candidate.Proxy.SystemPasswordProtected = sealed
+			}
+		}
+		var err error
+		if p.cb.OnSaveProxy != nil {
+			err = p.cb.OnSaveProxy(candidate)
+		} else if p.cb.OnSave != nil {
+			err = p.cb.OnSave(candidate)
+		}
+		if err != nil {
+			proxyStatus.SetText(i18n.Tf("Unable to save settings: %s", err.Error()))
+			return
+		}
+		draft = candidate.Proxy
+		updatingFields = true
+		passEntry.SetText("")
+		if selModeIdx == 2 && draft.PasswordProtected != "" || selModeIdx == 1 && draft.SystemPasswordProtected != "" {
+			passEntry.SetPlaceHolder("••••••••")
+		} else {
+			passEntry.SetPlaceHolder("")
+		}
+		updatingFields = false
+		p.cfg.Proxy = draft
+		p.saved = p.cfg
+		passwordEdited = false
 		proxyStatus.SetText(i18n.T("Proxy settings applied."))
 	})
 
@@ -741,33 +896,26 @@ func (p *Panel) buildNostrPage() fyne.CanvasObject {
 	relayStatus := bodyText("")
 
 	saveRelaysBtn := widgets.NewActionButton(i18n.T("Save"), 105, 34, func() {
-		rawLines := strings.Split(strings.ReplaceAll(customEntry.Text, "\r\n", "\n"), "\n")
-		var list []string
-		for _, ln := range rawLines {
-			u := strings.TrimSpace(ln)
-			if u == "" {
-				continue
-			}
-			if !strings.HasPrefix(strings.ToLower(u), "wss://") && !strings.HasPrefix(strings.ToLower(u), "ws://") {
-				relayStatus.SetText(i18n.Tf("Invalid relay URL: %s", u))
-				return
-			}
-			list = append(list, u)
+		list, err := config.ValidateCustomNostrRelays(strings.Split(customEntry.Text, "\n"))
+		if err != nil {
+			relayStatus.SetText(err.Error())
+			return
 		}
-		if len(list) > config.MaxCustomNostrRelays {
-			list = list[:config.MaxCustomNostrRelays]
-		}
-		p.cfg.CustomNostrRelays = list
-		var err error
+		candidate := p.cfg
+		candidate.CustomNostrRelays = list
+
 		if p.cb.OnSaveRelays != nil {
-			err = p.cb.OnSaveRelays(p.cfg)
+			err = p.cb.OnSaveRelays(candidate)
 		} else if p.cb.OnSave != nil {
-			err = p.cb.OnSave(p.cfg)
+			err = p.cb.OnSave(candidate)
 		}
 		if err != nil {
 			relayStatus.SetText(i18n.Tf("Unable to save settings: %s", err.Error()))
 			return
 		}
+		p.cfg.CustomNostrRelays = list
+		p.saved = p.cfg
+		customEntry.SetText(strings.Join(list, "\n"))
 		relayStatus.SetText(i18n.T("Relay settings saved."))
 	})
 
@@ -797,26 +945,32 @@ func (p *Panel) buildDiagnosticsPage() fyne.CanvasObject {
 		container.NewHBox(openBtn),
 	))
 
-	shareChk := widgets.NewLabeledCheck(
-		i18n.T("Send diagnostic logs to the technician"),
-		p.cfg.DiagnosticLogSharing,
+	saveLogs := widgets.NewLabeledCheck(
+		i18n.T("Save local diagnostic logs to files"),
+		p.cfg.SaveLocalDiagnosticLogs,
 		func(v bool) {
-			p.cfg.DiagnosticLogSharing = v
+			p.cfg.SaveLocalDiagnosticLogs = v
 			p.saveImmediate()
 		},
 	)
-	shareNote := bodyText(i18n.T(
-		"Applies only when someone connects to this computer. Choose before starting a session. Saved automatically. Local logs are always kept.",
+	logNote := bodyText(i18n.T(
+		"Creates an application log and a separate log for each connection attempt. Only new entries are saved.",
 	))
+	openFolderLink := widgets.NewUnderlineLink(i18n.T("Open log folder"), func() {
+		if p.cb.OnOpenLogFolder != nil {
+			p.cb.OnOpenLogFolder()
+		}
+	})
 
-	sharingCard := widgets.NewSectionCard(container.NewVBox(
-		sectionTitle(i18n.T("Diagnostic sharing")),
+	localLogsCard := widgets.NewSectionCard(container.NewVBox(
+		sectionTitle(i18n.T("Local diagnostic logs")),
 		fixedSpacer(1, 4),
-		shareChk,
-		shareNote,
+		saveLogs,
+		logNote,
+		container.NewHBox(openFolderLink),
 	))
 
-	return wrapPageScroll(i18n.T("View session logs and troubleshooting tools."), logsCard, sharingCard)
+	return wrapPageScroll(i18n.T("View session logs and troubleshooting tools."), logsCard, localLogsCard)
 }
 
 func permVisual(granted bool) (color.NRGBA, string) {
@@ -879,8 +1033,12 @@ func (p *Panel) buildPermissionsPage() fyne.CanvasObject {
 		st.Accessibility,
 		"accessibility",
 	)
+	screenTitle := i18n.T("Screen & System Audio Recording")
+	if st.LegacyScreenTitle {
+		screenTitle = i18n.T("Screen Recording")
+	}
 	p.screenRow, screenCard = makeCard(
-		i18n.T("Screen & System Audio Recording"),
+		screenTitle,
 		i18n.T("Allow LetsAssist to share the contents of your screen."),
 		st.ScreenRecording,
 		"screen",

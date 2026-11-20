@@ -11,7 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
+
 	"strconv"
 	"strings"
 	"time"
@@ -415,66 +415,9 @@ func ParseTailcatOffer(plain string) (string, bool) {
 
 // NormalizeNostrRelays validates and normalizes up to 5 Nostr relay URLs (defaulting to DefaultNostrRelays).
 func NormalizeNostrRelays(relays []string) ([]string, error) {
-	var out []string
-	seen := make(map[string]struct{})
-	for _, raw := range relays {
-		for _, line := range strings.Split(raw, "\n") {
-			s := strings.TrimSpace(line)
-			if s == "" {
-				continue
-			}
-			if len(out) >= config.MaxCustomNostrRelays {
-				return nil, errors.New("enter no more than five relays")
-			}
-			if len(s) > 2048 || strings.ContainsAny(s, " \t#\\") {
-				return nil, errors.New("invalid relay URL")
-			}
-			if !strings.Contains(s, "://") {
-				s = "wss://" + s
-			}
-			u, err := url.Parse(s)
-			if err != nil {
-				return nil, errors.New("invalid relay URL")
-			}
-			scheme := strings.ToLower(u.Scheme)
-			if scheme != "wss" && scheme != "ws" {
-				return nil, errors.New("relay URLs must use wss:// or ws://")
-			}
-			if u.User != nil || u.Host == "" {
-				return nil, errors.New("invalid relay host")
-			}
-			host := strings.ToLower(u.Hostname())
-			port := u.Port()
-			if port != "" {
-				n, err := strconv.Atoi(port)
-				if err != nil || n < 1 || n > 65535 {
-					return nil, errors.New("invalid relay port")
-				}
-				if (scheme == "wss" && n == 443) || (scheme == "ws" && n == 80) {
-					port = ""
-				}
-			}
-			authority := host
-			if strings.Contains(host, ":") {
-				authority = "[" + host + "]"
-			}
-			if port != "" {
-				authority += ":" + port
-			}
-			path := u.EscapedPath()
-			if path == "/" {
-				path = ""
-			}
-			norm := scheme + "://" + authority + path
-			if u.RawQuery != "" {
-				norm += "?" + u.RawQuery
-			}
-			if _, dup := seen[norm]; dup {
-				return nil, errors.New("duplicate relay URL")
-			}
-			seen[norm] = struct{}{}
-			out = append(out, norm)
-		}
+	out, err := config.ValidateCustomNostrRelays(relays)
+	if err != nil {
+		return nil, err
 	}
 	if len(out) == 0 {
 		out = append(out, config.DefaultNostrRelays...)

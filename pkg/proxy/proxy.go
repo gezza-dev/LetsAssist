@@ -23,6 +23,7 @@ import (
 
 // Config represents an immutable snapshot of the active proxy configuration.
 type Config struct {
+	systemDirect      bool
 	URL               string
 	PAC               string
 	Error             string
@@ -61,13 +62,29 @@ func CurrentConfig() Config {
 
 func currentConfig() Config { return CurrentConfig() }
 
-// SetConfig validates and atomically publishes a new process-wide proxy configuration.
+// Prepare validates the configuration and determines the rendezvous route.
 // In-flight handshakes and existing loopback adapters retain their own snapshot.
-func SetConfig(c Config) error {
+func (c Config) Prepare() (Config, error) {
 	if err := c.ValidateConfiguration(); err != nil {
+		return Config{}, err
+	}
+	if c.PAC == "auto" {
+		route, err := ResolveSystemProxy("https://nostr.mom")
+		if err != nil {
+			return Config{}, err
+		}
+		c.systemDirect = route == ""
+	}
+	return c, nil
+}
+
+func ApplyPrepared(c Config) { liveConfig.Store(&c) }
+func SetConfig(c Config) error {
+	prepared, err := c.Prepare()
+	if err != nil {
 		return err
 	}
-	liveConfig.Store(&c)
+	ApplyPrepared(prepared)
 	return nil
 }
 
@@ -83,7 +100,10 @@ func Configure(raw string) error {
 var errWPADNotFound = errors.New("WPAD configuration not found")
 
 // Configured reports whether a manual proxy or PAC/WPAD discovery is active.
-func (cfg Config) Configured() bool { return cfg.URL != "" || cfg.PAC != "" }
+func (cfg Config) Configured() bool { return cfg.Error != "" || cfg.URL != "" || cfg.PAC != "" }
+
+// RequiresRelay reports whether the selected rendezvous route requires a proxy.
+func (cfg Config) RequiresRelay() bool { return cfg.Configured() && !cfg.systemDirect }
 
 // Parse validates an http://, https://, or socks5:// proxy URL without embedded credentials.
 func Parse(raw string) (*url.URL, error) {
@@ -159,6 +179,9 @@ func (cfg Config) ValidateConfiguration() error {
 	if cfg.Error != "" {
 		return fmt.Errorf("proxy settings require attention: %s", cfg.Error)
 	}
+	if cfg.PAC == "auto" {
+		return nil
+	}
 	if cfg.PAC == "wpad" {
 		_, err := Parse(cfg.URL)
 		return err
@@ -190,6 +213,13 @@ func (cfg Config) resolve(ctx context.Context, target string) (*url.URL, error) 
 	}
 	if cfg.PAC == "" {
 		return Parse(cfg.URL)
+	}
+	if cfg.PAC == "auto" {
+		raw, err := ResolveSystemProxy(normalizeTargetURLForPAC(target))
+		if err != nil {
+			return nil, err
+		}
+		return Parse(raw)
 	}
 	raw, err := resolvePAC(ctx, cfg.PAC, normalizeTargetURLForPAC(target))
 	if cfg.PAC == "wpad" && errors.Is(err, errWPADNotFound) {

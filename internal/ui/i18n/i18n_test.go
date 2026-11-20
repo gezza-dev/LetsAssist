@@ -16,6 +16,27 @@ func TestSessionIndicatorCaptionTranslations(t *testing.T) {
 	}
 }
 
+func TestLocalDiagnosticSettingsTranslations(t *testing.T) {
+	loc := mustNewEmbeddedLocalizer()
+	for _, lang := range SupportedLanguages {
+		if lang.Code == "system" || lang.Code == "en" {
+			continue
+		}
+		loc.SetLanguage(lang.Code)
+		for _, label := range []string{
+			"Local diagnostic logs",
+			"Save local diagnostic logs to files",
+			"Creates an application log and a separate log for each connection attempt. Only new entries are saved.",
+			"Open log folder",
+			"Could not open the log folder.",
+		} {
+			if got := loc.T(label); got == "" || got == label {
+				t.Errorf("missing local diagnostic settings translation for %s: %q", lang.Code, label)
+			}
+		}
+	}
+}
+
 func TestEmbeddedPOCatalogsAndLiveSwitch(t *testing.T) {
 	loc := Default()
 	loc.SetLanguage("it")

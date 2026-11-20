@@ -10,6 +10,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
@@ -36,6 +37,7 @@ const (
 
 // Actions wires MainWindow user interactions to the application controller.
 type Actions struct {
+	ScreenChosenByPortal   bool
 	OnClosed               func()
 	OnConnectTarget        func(targetID string)
 	OnRotatePassword       func() string
@@ -46,6 +48,7 @@ type Actions struct {
 	OnSaveProxy            func(updated config.AppSettings) error
 	OnSaveRelays           func(updated config.AppSettings) error
 	OnOpenDiagnostics      func()
+	OnOpenLogFolder        func()
 	OnElevateWindows       func()
 	OnRelaunchApp          func()
 	OnDisconnectIncoming   func()
@@ -171,12 +174,7 @@ func (mw *MainWindow) SetCredentials(deviceID, password string) {
 func (mw *MainWindow) SetMonitors(monitors []media.MonitorInfo) {
 	mw.mu.Lock()
 	mw.monitors = append([]media.MonitorInfo(nil), monitors...)
-	for _, m := range monitors {
-		if m.Primary {
-			mw.selectedMonitor = m.Index
-			break
-		}
-	}
+	mw.selectedMonitor = media.RememberedMonitor(monitors, mw.cfg.DisplaySelection)
 	mw.mu.Unlock()
 }
 
@@ -645,6 +643,7 @@ func (mw *MainWindow) openSettings(focusPermissions bool, pageIndex int) {
 	}
 
 	sp := settings.NewPanel(mw.cfg, settings.Callbacks{
+		ScreenChosenByPortal: mw.actions.ScreenChosenByPortal,
 		OnSave: func(updated config.AppSettings) error {
 			if mw.actions.OnSaveSettings != nil {
 				if err := mw.actions.OnSaveSettings(updated); err != nil {
@@ -680,7 +679,8 @@ func (mw *MainWindow) openSettings(focusPermissions bool, pageIndex int) {
 			applySaved(updated)
 			return nil
 		},
-		OnBack: mw.closeSettings,
+		OnSaveError: func(err error) { dialog.ShowError(err, mw.win) },
+		OnBack:      mw.closeSettings,
 		OnSelectCaptureMonitor: func(idx int) {
 			mw.mu.Lock()
 			mw.selectedMonitor = idx
@@ -700,6 +700,7 @@ func (mw *MainWindow) openSettings(focusPermissions bool, pageIndex int) {
 			return mw.selectedMonitor
 		},
 		OnOpenDiagnostics:  mw.actions.OnOpenDiagnostics,
+		OnOpenLogFolder:    mw.actions.OnOpenLogFolder,
 		OnRelaunchApp:      mw.actions.OnRelaunchApp,
 		GetOverlayStatus:   mw.actions.GetOverlayStatus,
 		GetPermissions:     mw.actions.GetPermissions,

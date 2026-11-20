@@ -73,7 +73,7 @@ func (s *activeProxyScope) Close() {
 // Proxied endpoints own Tailscale's process-wide settings for their lifetime.
 // Direct endpoints can coexist with each other.
 func acquireProxyScope(cfg proxy.Config) (*activeProxyScope, error) {
-	if !cfg.Configured() {
+	if !cfg.RequiresRelay() {
 		if !proxyHookMu.TryRLock() {
 			return nil, errors.New("Tailcat proxy settings are in use")
 		}

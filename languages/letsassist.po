@@ -385,3 +385,21 @@ msgstr ""
 #: ui.sessionindicatorend
 msgid "Press the ESC key to end the remote session"
 msgstr ""
+
+msgid "Local diagnostic logs"
+msgstr ""
+
+msgid "Save local diagnostic logs to files"
+msgstr ""
+
+msgid "Creates an application log and a separate log for each connection attempt. Only new entries are saved."
+msgstr ""
+
+msgid "Open log folder"
+msgstr ""
+
+msgid "Could not open the log folder."
+msgstr ""
+
+msgid "Choose the screen in the desktop sharing prompt."
+msgstr ""

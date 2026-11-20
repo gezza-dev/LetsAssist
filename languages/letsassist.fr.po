@@ -1634,3 +1634,21 @@ msgstr "Session à distance en cours"
 #: ui.sessionindicatorend
 msgid "Press the ESC key to end the remote session"
 msgstr "Appuyez sur la touche Échap pour mettre fin à la session à distance"
+
+msgid "Local diagnostic logs"
+msgstr "Journaux de diagnostic locaux"
+
+msgid "Save local diagnostic logs to files"
+msgstr "Enregistrer les journaux de diagnostic locaux dans des fichiers"
+
+msgid "Creates an application log and a separate log for each connection attempt. Only new entries are saved."
+msgstr "Crée un journal de l’application et un journal distinct pour chaque tentative de connexion. Seules les nouvelles entrées sont enregistrées."
+
+msgid "Open log folder"
+msgstr "Ouvrir le dossier des journaux"
+
+msgid "Could not open the log folder."
+msgstr "Impossible d’ouvrir le dossier des journaux."
+
+msgid "Choose the screen in the desktop sharing prompt."
+msgstr "Choisissez l’écran dans la fenêtre de partage du bureau."

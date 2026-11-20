@@ -1649,3 +1649,21 @@ msgstr "Remote-Sitzung aktiv"
 #: ui.sessionindicatorend
 msgid "Press the ESC key to end the remote session"
 msgstr "Drücken Sie die ESC-Taste, um die Remote-Sitzung zu beenden"
+
+msgid "Local diagnostic logs"
+msgstr "Lokale Diagnoseprotokolle"
+
+msgid "Save local diagnostic logs to files"
+msgstr "Lokale Diagnoseprotokolle in Dateien speichern"
+
+msgid "Creates an application log and a separate log for each connection attempt. Only new entries are saved."
+msgstr "Erstellt ein Anwendungsprotokoll und für jeden Verbindungsversuch ein separates Protokoll. Es werden nur neue Einträge gespeichert."
+
+msgid "Open log folder"
+msgstr "Protokollordner öffnen"
+
+msgid "Could not open the log folder."
+msgstr "Der Protokollordner konnte nicht geöffnet werden."
+
+msgid "Choose the screen in the desktop sharing prompt."
+msgstr "Wählen Sie den Bildschirm im Freigabedialog aus."

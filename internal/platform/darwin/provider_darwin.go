@@ -1161,6 +1161,7 @@ func (p *darwinPermissions) State() settings.PermissionsState {
 		Accessibility:         access,
 		FullDiskAccess:        fda,
 		UseDeviceControlTitle: devCtrl,
+		LegacyScreenTitle:     int(C.la_mac_os_major_version()) < 14,
 	}
 }
 

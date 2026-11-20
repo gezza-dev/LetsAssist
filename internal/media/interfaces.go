@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -292,4 +293,23 @@ type VideoPresenter interface {
 	Present(frame *DecodedFrame)
 	Stats() PresenterStats
 	Close()
+}
+
+func (m MonitorInfo) Preference() string {
+	return fmt.Sprintf("display %dx%d at %d,%d", m.Width, m.Height, m.X, m.Y)
+}
+func RememberedMonitor(displays []MonitorInfo, preference string) int {
+	if len(displays) == 0 {
+		return 0
+	}
+	fallback := displays[0].Index
+	for _, m := range displays {
+		if m.Preference() == preference {
+			return m.Index
+		}
+		if m.Primary {
+			fallback = m.Index
+		}
+	}
+	return fallback
 }

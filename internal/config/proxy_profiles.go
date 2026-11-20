@@ -39,37 +39,35 @@ func (p manualProxyProfiles) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]json.RawMessage(p))
 }
 
-func saveProxySettings(store *Store, cfg ProxySettings) error {
-	return store.Update(func(doc map[string]json.RawMessage) error {
-		// Go edits the active proxy fields. Keep the profiles last saved by
-		// Lazarus, even if it updated them after Go loaded its settings.
-		var fields map[string]json.RawMessage
-		if existing := doc["proxy"]; len(existing) != 0 {
-			if err := json.Unmarshal(existing, &fields); err != nil {
-				return fmt.Errorf("decode proxy settings: %w", err)
-			}
+func writeProxySettings(doc map[string]json.RawMessage, cfg ProxySettings) error {
+	// Go edits the active proxy fields. Keep the profiles last saved by
+	// Lazarus, even if it updated them after Go loaded its settings.
+	var fields map[string]json.RawMessage
+	if existing := doc["proxy"]; len(existing) != 0 {
+		if err := json.Unmarshal(existing, &fields); err != nil {
+			return fmt.Errorf("decode proxy settings: %w", err)
 		}
-		if saved, ok := fields["manualProfiles"]; ok {
-			if err := json.Unmarshal(saved, &cfg.ManualProfiles); err != nil {
-				return err
-			}
-		}
-		switch cfg.Mode {
-		case "", ProxyModeNone:
-			cfg.Mode = "direct"
-		case ProxyModePAC:
-			// Pascal treats an explicit PAC URL as system mode. Go can
-			// restore its explicit URL from the additional pacUrl field.
-			cfg.Mode = ProxyModeSystem
-			if cfg.PACURL == "" {
-				cfg.PACURL = "auto"
-			}
-		}
-		encoded, err := json.Marshal(cfg)
-		if err != nil {
+	}
+	if saved, ok := fields["manualProfiles"]; ok {
+		if err := json.Unmarshal(saved, &cfg.ManualProfiles); err != nil {
 			return err
 		}
-		doc["proxy"] = encoded
-		return nil
-	})
+	}
+	switch cfg.Mode {
+	case "", ProxyModeNone:
+		cfg.Mode = "direct"
+	case ProxyModePAC:
+		// Pascal treats an explicit PAC URL as system mode. Go can
+		// restore its explicit URL from the additional pacUrl field.
+		cfg.Mode = ProxyModeSystem
+		if cfg.PACURL == "" {
+			cfg.PACURL = "auto"
+		}
+	}
+	encoded, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	doc["proxy"] = encoded
+	return nil
 }

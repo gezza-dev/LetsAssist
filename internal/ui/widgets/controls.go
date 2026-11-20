@@ -1409,6 +1409,7 @@ func (rs *RadioStack) CreateRenderer() fyne.WidgetRenderer {
 
 // LabeledCheck renders a crisp rounded-square checkbox matching the original screenshots.
 type LabeledCheck struct {
+	disabled bool
 	widget.BaseWidget
 	Text      string
 	Checked   bool
@@ -1429,9 +1430,18 @@ func (c *LabeledCheck) SetChecked(v bool) {
 	c.Refresh()
 }
 
-func (c *LabeledCheck) Cursor() desktop.Cursor { return desktop.PointerCursor }
+func (c *LabeledCheck) SetDisabled(v bool) { c.disabled = v; c.Refresh() }
+func (c *LabeledCheck) Cursor() desktop.Cursor {
+	if c.disabled {
+		return desktop.DefaultCursor
+	}
+	return desktop.PointerCursor
+}
 
 func (c *LabeledCheck) Tapped(*fyne.PointEvent) {
+	if c.disabled {
+		return
+	}
 	c.Checked = !c.Checked
 	c.Refresh()
 	if c.OnChanged != nil {
@@ -1455,11 +1465,16 @@ func (c *LabeledCheck) CreateRenderer() fyne.WidgetRenderer {
 }
 
 func (r *labeledCheckRenderer) Layout(sz fyne.Size) {
-	d := float32(16)
-	r.box.Move(fyne.NewPos(0, 5))
-	r.box.Resize(fyne.NewSize(d, d))
-	r.lbl.Move(fyne.NewPos(d+4, 0))
-	r.lbl.Resize(fyne.NewSize(sz.Width-d-4, sz.Height))
+	const boxSize, labelX = 16, 20
+	r.box.Move(fyne.NewPos(0, max(0, (sz.Height-boxSize)/2)))
+	r.box.Resize(fyne.NewSize(boxSize, boxSize))
+
+	width := max(0, sz.Width-labelX)
+	// Set the width before measuring the height of wrapped text.
+	r.lbl.Resize(fyne.NewSize(width, sz.Height))
+	height := min(sz.Height, r.lbl.MinSize().Height)
+	r.lbl.Move(fyne.NewPos(labelX, (sz.Height-height)/2))
+	r.lbl.Resize(fyne.NewSize(width, height))
 }
 
 func (r *labeledCheckRenderer) MinSize() fyne.Size {
@@ -1472,9 +1487,14 @@ func (r *labeledCheckRenderer) MinSize() fyne.Size {
 }
 
 func (r *labeledCheckRenderer) Refresh() {
+	if r.chk.disabled {
+		r.lbl.Importance = widget.LowImportance
+	} else {
+		r.lbl.Importance = widget.MediumImportance
+	}
 	r.lbl.SetText(r.chk.Text)
+	r.Layout(r.chk.Size())
 	r.box.Refresh()
-	r.lbl.Refresh()
 }
 
 func (r *labeledCheckRenderer) Objects() []fyne.CanvasObject {

@@ -1630,3 +1630,21 @@ msgstr "Sessione remota attiva"
 #: ui.sessionindicatorend
 msgid "Press the ESC key to end the remote session"
 msgstr "Premi il tasto ESC per terminare la sessione remota"
+
+msgid "Local diagnostic logs"
+msgstr "Log diagnostici locali"
+
+msgid "Save local diagnostic logs to files"
+msgstr "Salva i log diagnostici locali su file"
+
+msgid "Creates an application log and a separate log for each connection attempt. Only new entries are saved."
+msgstr "Crea un log dell’applicazione e un log separato per ogni tentativo di connessione. Vengono salvate solo le nuove voci."
+
+msgid "Open log folder"
+msgstr "Apri cartella dei log"
+
+msgid "Could not open the log folder."
+msgstr "Impossibile aprire la cartella dei log."
+
+msgid "Choose the screen in the desktop sharing prompt."
+msgstr "Scegli lo schermo nella finestra di condivisione del desktop."

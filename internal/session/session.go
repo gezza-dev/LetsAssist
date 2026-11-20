@@ -140,25 +140,24 @@ type Observer struct {
 
 // Config configures a SessionController instance for one connected peer session.
 type Config struct {
-	Role                     protocol.AuthRole // AuthRoleReceiver or AuthRoleAssistant
-	LocalName                string
-	TemporaryPassword        string // Required on Receiver; optional upfront on Assistant
-	Proxied                  bool
-	AutoGrantConsent         bool // Defaults to true in 1.0.0 (password possession grants session)
-	AutoGrantControl         bool // Optional auto-grant of remote input on Receiver
-	HasVideo                 bool
-	HevcEncode               bool
-	HevcDecode               bool
-	PreferH264               bool
-	EncodeProfiles           []protocol.VideoCodecProfile
-	DecodeProfiles           []protocol.VideoCodecProfile
-	WallpaperSupported       bool
-	ScreenResSupported       bool
-	DiagnosticSharingEnabled bool
-	CapabilityMask           protocol.Capabilities
-	InputInjector            InputInjector
-	Throttle                 *audit.AuthenticationThrottle
-	Observer                 Observer
+	Role               protocol.AuthRole // AuthRoleReceiver or AuthRoleAssistant
+	LocalName          string
+	TemporaryPassword  string // Required on Receiver; optional upfront on Assistant
+	Proxied            bool
+	AutoGrantConsent   bool // Defaults to true in 1.0.0 (password possession grants session)
+	AutoGrantControl   bool // Optional auto-grant of remote input on Receiver
+	HasVideo           bool
+	HevcEncode         bool
+	HevcDecode         bool
+	PreferH264         bool
+	EncodeProfiles     []protocol.VideoCodecProfile
+	DecodeProfiles     []protocol.VideoCodecProfile
+	WallpaperSupported bool
+	ScreenResSupported bool
+	CapabilityMask     protocol.Capabilities
+	InputInjector      InputInjector
+	Throttle           *audit.AuthenticationThrottle
+	Observer           Observer
 }
 
 type heartbeatTracker struct {
@@ -324,9 +323,6 @@ func (c *Controller) computeLocalCapabilitiesLocked() protocol.Capabilities {
 	}
 	if c.cfg.Observer.OnFilePacket != nil {
 		caps |= protocol.CapFileTransferShared
-	}
-	if c.cfg.Role == protocol.AuthRoleAssistant || c.cfg.DiagnosticSharingEnabled {
-		caps |= protocol.CapLogArchive | protocol.CapLogCompression
 	}
 	if c.cfg.HasVideo && ((c.cfg.Role == protocol.AuthRoleReceiver && c.cfg.HevcEncode) ||
 		(c.cfg.Role == protocol.AuthRoleAssistant && c.cfg.HevcDecode)) {
