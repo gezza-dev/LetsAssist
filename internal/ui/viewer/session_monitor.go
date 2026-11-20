@@ -2,7 +2,6 @@ package viewer
 
 import (
 	"fmt"
-	"image/color"
 	"strings"
 	"time"
 
@@ -12,6 +11,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/LetsAssistProject/letsassist/internal/ui/i18n"
+	"github.com/LetsAssistProject/letsassist/internal/ui/theme"
 )
 
 const (
@@ -50,12 +50,11 @@ type sessionMonitor struct {
 func newSessionMonitor(viewer *RemoteSessionWindow, enabled bool) *sessionMonitor {
 	m := &sessionMonitor{viewer: viewer, enabled: enabled}
 	m.ExtendBaseWidget(m)
-	m.background = canvas.NewRectangle(color.NRGBA{R: 32, G: 32, B: 32, A: 195})
+	m.background = canvas.NewRectangle(theme.SessionOverlayBackground)
 	m.objects = []fyne.CanvasObject{m.background}
 	for i := range monitorRowLabels {
-		textColor := color.NRGBA{R: 230, G: 230, B: 230, A: 240}
-		left := canvas.NewText("", textColor)
-		right := canvas.NewText("", textColor)
+		left := canvas.NewText("", theme.SessionOverlayText)
+		right := canvas.NewText("", theme.SessionOverlayText)
 		left.Alignment = fyne.TextAlignTrailing
 		left.TextSize, right.TextSize = 13, 13
 		m.left[i], m.right[i] = left, right

@@ -62,6 +62,9 @@ type Palette struct {
 }
 
 var (
+	SessionOverlayBackground = color.NRGBA{R: 32, G: 32, B: 32, A: 195}
+	SessionOverlayText       = color.NRGBA{R: 230, G: 230, B: 230, A: 240}
+
 	DarkPalette = Palette{
 		Window:         color.NRGBA{R: 0x18, G: 0x1B, B: 0x1F, A: 0xFF}, // $1F1B18
 		Surface:        color.NRGBA{R: 0x22, G: 0x25, B: 0x2A, A: 0xFF}, // $2A2522

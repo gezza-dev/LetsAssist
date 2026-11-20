@@ -13,7 +13,9 @@
 #include <X11/extensions/Xfixes.h>
 #include <X11/extensions/Xrandr.h>
 #include <X11/extensions/shape.h>
-#include <cairo-xlib.h>
+#include <X11/extensions/Xrender.h>
+#include <X11/extensions/XInput2.h>
+#include <cairo-xlib-xrender.h>
 #include <pango/pangocairo.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -639,6 +641,62 @@ int la_x11_inject(void *handle, uint32_t kind, uint32_t action, uint32_t button,
 
 /* --- X11 Active Session Border & Floating Banner --- */
 
+typedef struct { Display *dpy; int opcode; } LAX11Escape;
+
+void *la_x11_escape_open(void) {
+    pthread_once(&xinit_once, init_xlib_threads);
+    Display *dpy = XOpenDisplay(NULL);
+    if (!dpy) return NULL;
+    int opcode, event, error, major = 2, minor = 1;
+    if (!XQueryExtension(dpy, "XInputExtension", &opcode, &event, &error) ||
+        XIQueryVersion(dpy, &major, &minor) != Success || (major == 2 && minor < 1)) {
+        XCloseDisplay(dpy);
+        return NULL;
+    }
+    unsigned char mask[XIMaskLen(XI_RawKeyPress)] = {0};
+    XISetMask(mask, XI_RawKeyPress);
+    XIEventMask selection = {XIAllMasterDevices, sizeof(mask), mask};
+    if (XISelectEvents(dpy, DefaultRootWindow(dpy), &selection, 1) != Success) {
+        XCloseDisplay(dpy);
+        return NULL;
+    }
+    LAX11Escape *escape = malloc(sizeof(*escape));
+    if (!escape) { XCloseDisplay(dpy); return NULL; }
+    *escape = (LAX11Escape){dpy, opcode};
+    XFlush(dpy);
+    return escape;
+}
+
+int la_x11_escape_poll(void *handle) {
+    LAX11Escape *escape = handle;
+    Display *dpy = escape->dpy;
+    int pressed = 0;
+    while (XPending(dpy)) {
+        XEvent event;
+        XNextEvent(dpy, &event);
+        XGenericEventCookie *cookie = &event.xcookie;
+        if (event.type != GenericEvent || cookie->extension != escape->opcode ||
+            cookie->evtype != XI_RawKeyPress || cookie->send_event || !XGetEventData(dpy, cookie)) continue;
+        const XIRawEvent *key = cookie->data;
+        if ((KeySym)XkbKeycodeToKeysym(dpy, key->detail, 0, 0) == XK_Escape) {
+            int n = 0;
+            XIDeviceInfo *devices = XIQueryDevice(dpy, key->sourceid, &n);
+            // LetsAssist's XTest events come from the server's XTEST device.
+            if (devices && n == 1 && devices[0].use == XISlaveKeyboard &&
+                !strstr(devices[0].name, "XTEST")) pressed = 1;
+            if (devices) XIFreeDeviceInfo(devices);
+        }
+        XFreeEventData(dpy, cookie);
+    }
+    return pressed;
+}
+
+void la_x11_escape_close(void *handle) {
+    LAX11Escape *escape = handle;
+    XCloseDisplay(escape->dpy);
+    free(escape);
+}
+
 enum {
     BANNER_FONT_PIXELS = 13,
     BANNER_PADDING_X = 12,
@@ -668,6 +726,7 @@ typedef struct {
     int banner_w;
     int banner_h;
     XRectangle banner_rect;
+    double background, opacity, ink, ink_opacity;
 } LAX11Indicator;
 
 static unsigned long alloc_rgb(Display *dpy, int screen, uint8_t r, uint8_t g, uint8_t b) {
@@ -680,9 +739,16 @@ static unsigned long alloc_rgb(Display *dpy, int screen, uint8_t r, uint8_t g, u
     return BlackPixel(dpy, screen);
 }
 
-static Window indicator_window(LAX11Indicator *ind, const char *title, unsigned long events) {
+static Window indicator_window(LAX11Indicator *ind, const char *title, unsigned long events, XVisualInfo *visual) {
     Display *dpy = ind->dpy;
-    Window win = XCreateSimpleWindow(dpy, ind->root, 0, 0, 10, 10, 0, 0, 0);
+    Window win;
+    if (visual) {
+        XSetWindowAttributes attrs = {.colormap = XCreateColormap(dpy, ind->root, visual->visual, AllocNone)};
+        win = XCreateWindow(dpy, ind->root, 0, 0, 10, 10, 0, visual->depth, InputOutput,
+            visual->visual, CWColormap | CWBackPixel | CWBorderPixel, &attrs);
+    } else {
+        win = XCreateSimpleWindow(dpy, ind->root, 0, 0, 10, 10, 0, 0, 0);
+    }
     /* Managed toplevels are required for KWin's title/app-specific exclusion rules. */
     XClassHint class = {"LetsAssist", "org.letsassist.LetsAssist"};
     XWMHints hints = {.flags = InputHint, .input = False};
@@ -690,15 +756,20 @@ static Window indicator_window(LAX11Indicator *ind, const char *title, unsigned 
     XSetWMHints(dpy, win, &hints);
     XStoreName(dpy, win, title);
     XSelectInput(dpy, win, events);
+    XShapeCombineRectangles(dpy, win, ShapeInput, 0, 0, NULL, 0, ShapeSet, Unsorted);
     return win;
 }
 
-void *la_x11_indicator_open_excluded(void) {
+void *la_x11_indicator_open_passive(uint8_t background, uint8_t opacity, uint8_t ink, uint8_t ink_opacity) {
     pthread_once(&xinit_once, init_xlib_threads);
     Display *dpy = XOpenDisplay(NULL);
     if (!dpy) return NULL;
     int event, error;
-    if (!XShapeQueryExtension(dpy, &event, &error)) {
+    XVisualInfo visual;
+    int screen = DefaultScreen(dpy);
+    XRenderPictFormat *format;
+    if (!XShapeQueryExtension(dpy, &event, &error) || !XMatchVisualInfo(dpy, screen, 32, TrueColor, &visual) ||
+        !(format = XRenderFindVisualFormat(dpy, visual.visual)) || !format->direct.alphaMask) {
         XCloseDisplay(dpy);
         return NULL;
     }
@@ -709,16 +780,17 @@ void *la_x11_indicator_open_excluded(void) {
     }
     pthread_mutex_init(&ind->lock, NULL);
     ind->dpy = dpy;
-    ind->screen = DefaultScreen(dpy);
+    ind->screen = screen;
     ind->root = RootWindow(dpy, ind->screen);
+    ind->background = background / 255.; ind->opacity = opacity / 255.;
+    ind->ink = ink / 255.; ind->ink_opacity = ink_opacity / 255.;
     static const char *titles[] = {"LetsAssist screen sharing border top", "LetsAssist screen sharing border bottom",
         "LetsAssist screen sharing border left", "LetsAssist screen sharing border right"};
     for (unsigned i=0;i<4;i++) {
-        ind->edges[i] = indicator_window(ind, titles[i], 0);
-        XShapeCombineRectangles(dpy, ind->edges[i], ShapeInput, 0, 0, NULL, 0, ShapeSet, Unsorted);
+        ind->edges[i] = indicator_window(ind, titles[i], 0, NULL);
     }
-    ind->banner_win = indicator_window(ind, "LetsAssist Session Indicator", ExposureMask | StructureNotifyMask | ButtonPressMask);
-    ind->surface = cairo_xlib_surface_create(dpy, ind->banner_win, DefaultVisual(dpy, ind->screen), 10, 10);
+    ind->banner_win = indicator_window(ind, "LetsAssist Session Indicator", ExposureMask | StructureNotifyMask, &visual);
+    ind->surface = cairo_xlib_surface_create_with_xrender_format(dpy, ind->banner_win, ScreenOfDisplay(dpy, screen), format, 10, 10);
     if (cairo_surface_status(ind->surface) != CAIRO_STATUS_SUCCESS) {
         la_x11_indicator_close(ind);
         return NULL;
@@ -727,6 +799,7 @@ void *la_x11_indicator_open_excluded(void) {
     PangoContext *context = pango_font_map_create_context(font_map);
     PangoFontDescription *font = pango_font_description_from_string("Sans");
     pango_font_description_set_absolute_size(font, BANNER_FONT_PIXELS * PANGO_SCALE);
+    pango_font_description_set_weight(font, PANGO_WEIGHT_BOLD);
     for (unsigned i = 0; i < 2; i++) {
         PangoLayout *layout = pango_layout_new(context);
         pango_layout_set_font_description(layout, font);
@@ -776,8 +849,7 @@ static void shape_banner_locked(LAX11Indicator *ind) {
     const LABannerCaption *caption = &ind->captions[ind->paused];
     int width = MAX(1, (caption->width * ind->banner_w + ind->layout_w / 2) / ind->layout_w);
     int height = MAX(1, (caption->height * ind->banner_h + ind->layout_h / 2) / ind->layout_h);
-    // KWin keeps the enclosing window fixed. Shape only the visible and
-    // clickable part so switching text never moves the protected input area.
+    // KWin keeps the enclosing window fixed. Shape only the visible part.
     ind->banner_rect = (XRectangle){(ind->banner_w - width) / 2, 0, width, height};
     XShapeCombineRectangles(ind->dpy, ind->banner_win, ShapeBounding, 0, 0,
         &ind->banner_rect, 1, ShapeSet, Unsorted);
@@ -788,13 +860,12 @@ static void paint_banner_locked(LAX11Indicator *ind) {
     const XRectangle *rect = &ind->banner_rect;
     const LABannerCaption *caption = &ind->captions[ind->paused];
     cairo_t *cr = cairo_create(ind->surface);
-    cairo_set_source_rgb(cr, 1, 244 / 255.0, 194 / 255.0);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, ind->background, ind->background, ind->background, ind->opacity);
     cairo_rectangle(cr, rect->x, rect->y, rect->width, rect->height);
     cairo_fill(cr);
-    cairo_set_source_rgb(cr, 20 / 255.0, 20 / 255.0, 20 / 255.0);
-    cairo_rectangle(cr, rect->x + 0.5, rect->y + 0.5, rect->width - 1, rect->height - 1);
-    cairo_set_line_width(cr, 1);
-    cairo_stroke(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    cairo_set_source_rgba(cr, ind->ink, ind->ink, ind->ink, ind->ink_opacity);
     cairo_translate(cr, rect->x, rect->y);
     cairo_scale(cr, (double)rect->width / caption->width, (double)rect->height / caption->height);
     cairo_move_to(cr, (caption->width - caption->text.width) / 2.0 - caption->text.x,
@@ -845,11 +916,10 @@ void la_x11_indicator_hide(void *handle) {
     pthread_mutex_unlock(&ind->lock);
 }
 
-int la_x11_indicator_poll_click(void *handle) {
-    if (!handle) return 0;
+void la_x11_indicator_pump(void *handle) {
+    if (!handle) return;
     LAX11Indicator *ind = handle;
     pthread_mutex_lock(&ind->lock);
-    int clicked = 0;
     XEvent ev;
     while (XPending(ind->dpy) > 0) {
         XNextEvent(ind->dpy, &ev);
@@ -862,13 +932,10 @@ int la_x11_indicator_poll_click(void *handle) {
             paint_banner_locked(ind);
         } else if (ev.type == Expose) {
             paint_banner_locked(ind);
-        } else if (ev.type == ButtonPress && ev.xbutton.button == Button1) {
-            clicked = 1;
         }
     }
     XFlush(ind->dpy);
     pthread_mutex_unlock(&ind->lock);
-    return clicked;
 }
 
 void la_x11_indicator_close(void *handle) {

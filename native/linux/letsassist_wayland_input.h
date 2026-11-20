@@ -19,8 +19,6 @@ typedef struct {
     char *mapping;
     int banner_valid,pointer_known,main_window_control,notify_relative;
     int pointer_prediction;double predicted_x,predicted_y;gint64 pointer_sent_at;
-    int32_t banner_left,banner_top;
-    uint32_t banner_width,banner_height,pointer_x,pointer_y;
-    uint8_t logical_buttons[5]; /* 0 up, 1 forwarded down, 2 suppressed down */
+    uint8_t logical_buttons[5]; /* 0 up, 1 forwarded down */
     pthread_cond_t condition;
 } LinuxInputState;

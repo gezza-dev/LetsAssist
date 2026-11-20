@@ -30,6 +30,7 @@ import (
 	"github.com/LetsAssistProject/letsassist/internal/protocol"
 	"github.com/LetsAssistProject/letsassist/internal/session"
 	"github.com/LetsAssistProject/letsassist/internal/ui/settings"
+	"github.com/LetsAssistProject/letsassist/internal/ui/theme"
 )
 
 func init() {
@@ -100,7 +101,7 @@ func (p *Provider) NewDecoder(profile protocol.VideoCodecProfile) (media.VideoDe
 }
 
 func (p *Provider) NewInputInjector() session.InputInjector {
-	return newDarwinInputInjector(p.indicator)
+	return newDarwinInputInjector()
 }
 
 func (p *Provider) NewClipboard(fyne.App) session.TextClipboard {
@@ -806,19 +807,15 @@ func materializeGPUSurfaceRGBA(gpuHandle uintptr, width, height int, dstRGBA []b
 // --- InputInjector (CGEvent + 500ms Physical Local Mouse Override) ---
 
 type darwinInputInjector struct {
-	mu        sync.Mutex
-	handle    unsafe.Pointer
-	enabled   bool
-	indicator *darwinIndicator
+	mu      sync.Mutex
+	handle  unsafe.Pointer
+	enabled bool
 }
 
-func newDarwinInputInjector(ind *darwinIndicator) *darwinInputInjector {
+func newDarwinInputInjector() *darwinInputInjector {
 	var w, h C.uint32_t
 	disp := C.la_capture_display(0, &w, &h)
-	return &darwinInputInjector{
-		handle:    C.la_input_open(disp),
-		indicator: ind,
-	}
+	return &darwinInputInjector{handle: C.la_input_open(disp)}
 }
 
 func (in *darwinInputInjector) SelectMonitor(index int) {
@@ -869,12 +866,10 @@ func (in *darwinInputInjector) Inject(ev protocol.RemoteInputEvent) error {
 		return nil
 	}
 	// 500ms local physical mouse movement priority guard:
-	if ev.Kind == protocol.InputKindMouseMove || ev.Kind == protocol.InputKindMouseButton || ev.Kind == protocol.InputKindMouseWheel {
+	if ev.Kind == protocol.InputKindMouseMove || ev.Kind == protocol.InputKindMouseWheel ||
+		(ev.Kind == protocol.InputKindMouseButton && ev.Action == protocol.InputActionPress) {
 		recent := C.la_indicator_local_pointer_recent()
 		if recent == 1 || (recent < 0 && float64(C.la_mac_seconds_since_local_mouse()) < 0.500) {
-			if in.indicator != nil {
-				in.indicator.fireLocalMouseOverride()
-			}
 			return nil
 		}
 	}
@@ -904,54 +899,43 @@ func (in *darwinInputInjector) Inject(ev protocol.RemoteInputEvent) error {
 // --- SessionIndicator (Capture-Excluded NSPanel Border + Floating Banner) ---
 
 type darwinIndicator struct {
-	mu          sync.Mutex
-	handle      unsafe.Pointer
-	windowID    atomic.Uint32
-	paused      bool
-	onPause     func()
-	onMouseOver func()
-	stopPoll    chan struct{}
+	mu           sync.Mutex
+	handle       unsafe.Pointer
+	windowID     atomic.Uint32
+	onDisconnect func()
+	stopPoll     chan struct{}
 }
 
 func (ind *darwinIndicator) WindowID() uint32 {
 	return ind.windowID.Load()
 }
 
-func (ind *darwinIndicator) Show(onPauseToggle func()) error {
+func (ind *darwinIndicator) Show(onDisconnect func()) error {
 	ind.mu.Lock()
+	defer ind.mu.Unlock()
 	if ind.handle == nil {
 		var wid C.uint32_t
-		ind.handle = C.la_mac_indicator_open_mt(&wid)
+		bg, text := theme.SessionOverlayBackground, theme.SessionOverlayText
+		ind.handle = C.la_mac_indicator_open_mt(&wid, C.uint8_t(bg.R), C.uint8_t(bg.A), C.uint8_t(text.R), C.uint8_t(text.A))
 		ind.windowID.Store(uint32(wid))
 	}
-	ind.paused = false
-	ind.onPause = onPauseToggle
-	ind.refreshBannerLocked()
+	if ind.handle == nil {
+		return errors.New("macOS: could not open the session indicator")
+	}
+	caption := C.CString(platform.SessionIndicatorCaption())
+	result := C.la_mac_indicator_show_mt(ind.handle, caption)
+	C.free(unsafe.Pointer(caption))
+	if result != 0 {
+		return fmt.Errorf("macOS: could not activate the session banner and local Escape shortcut (%d)", result)
+	}
+	ind.onDisconnect = onDisconnect
 
 	if ind.stopPoll == nil {
 		stopCh := make(chan struct{})
 		ind.stopPoll = stopCh
 		go ind.pollLoop(stopCh)
 	}
-	ind.mu.Unlock()
 	return nil
-}
-
-func (ind *darwinIndicator) refreshBannerLocked() {
-	if ind.handle == nil {
-		return
-	}
-	susp := C.int(0)
-	if ind.paused {
-		susp = 1
-	}
-	caption := platform.SessionIndicatorCaption(ind.paused)
-	cs := C.CString(caption)
-	wid := uint32(C.la_mac_indicator_update_mt(ind.handle, 0, susp, cs, 1))
-	C.free(unsafe.Pointer(cs))
-	if wid != 0 {
-		ind.windowID.Store(wid)
-	}
 }
 
 func (ind *darwinIndicator) pollLoop(stopCh <-chan struct{}) {
@@ -962,44 +946,22 @@ func (ind *darwinIndicator) pollLoop(stopCh <-chan struct{}) {
 		case <-stopCh:
 			return
 		case <-ticker.C:
-			if C.la_mac_indicator_poll_clicked() != 0 {
-				ind.mu.Lock()
-				toggle := ind.onPause
-				ind.mu.Unlock()
-				if toggle != nil {
-					toggle()
-				}
+			ind.mu.Lock()
+			var end func()
+			if ind.stopPoll == stopCh && C.la_mac_indicator_poll_escape() != 0 {
+				end, ind.onDisconnect = ind.onDisconnect, nil
+			}
+			ind.mu.Unlock()
+			if end != nil {
+				end()
 			}
 		}
 	}
 }
 
-func (ind *darwinIndicator) SetPaused(paused bool) {
-	ind.mu.Lock()
-	if ind.stopPoll != nil {
-		ind.paused = paused
-		ind.refreshBannerLocked()
-	}
-	ind.mu.Unlock()
-}
-
-func (ind *darwinIndicator) SetOnLocalMouseOverride(fn func()) {
-	ind.mu.Lock()
-	ind.onMouseOver = fn
-	ind.mu.Unlock()
-}
-
-func (ind *darwinIndicator) fireLocalMouseOverride() {
-	ind.mu.Lock()
-	fn := ind.onMouseOver
-	ind.mu.Unlock()
-	if fn != nil {
-		fn()
-	}
-}
-
 func (ind *darwinIndicator) Hide() {
 	ind.mu.Lock()
+	ind.onDisconnect = nil
 	if ind.stopPoll != nil {
 		close(ind.stopPoll)
 		ind.stopPoll = nil

@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out="$PWD/artifacts/linux-$(uname -m)/bin"
 mkdir -p "$out"
-read -ra cflags <<< "$(pkg-config --cflags gio-unix-2.0 libpipewire-0.3 libei-1.0 x11 xext xfixes xtst xrandr pangocairo cairo-xlib wayland-client)"
-read -ra libs <<< "$(pkg-config --libs gio-unix-2.0 libpipewire-0.3 libei-1.0 x11 xext xfixes xtst xrandr pangocairo cairo-xlib wayland-client)"
+read -ra cflags <<< "$(pkg-config --cflags gio-unix-2.0 libpipewire-0.3 libei-1.0 x11 xext xfixes xtst xrandr xrender xi pangocairo cairo-xlib wayland-client)"
+read -ra libs <<< "$(pkg-config --libs gio-unix-2.0 libpipewire-0.3 libei-1.0 x11 xext xfixes xtst xrandr xrender xi pangocairo cairo-xlib wayland-client)"
 generated=$(mktemp -d "$out/.portal-protocol.XXXXXX")
 library=$(mktemp "$out/.libletsassist_capture.XXXXXX.so")
 trap 'rm -f "$library" "$generated/xdg-foreign-unstable-v2-client-protocol.h" "$generated/xdg-foreign-unstable-v2-protocol.c"; rmdir "$generated"' EXIT

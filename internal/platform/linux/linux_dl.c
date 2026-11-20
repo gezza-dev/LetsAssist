@@ -47,11 +47,14 @@ static int (*fn_x11_cursor)(void *, uint32_t *, uint8_t *, uint32_t);
 static int (*fn_x11_control_enable)(void *, int);
 static int (*fn_x11_inject)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int32_t, uint32_t, uint32_t, uint32_t);
 static int (*fn_x11_local_mouse)(void *);
-static void *(*fn_x11_ind_open)(void);
+static void *(*fn_x11_escape_open)(void);
+static int (*fn_x11_escape_poll)(void *);
+static void (*fn_x11_escape_close)(void *);
+static void *(*fn_x11_ind_open)(uint8_t, uint8_t, uint8_t, uint8_t);
 static int (*fn_x11_ind_measure)(void *, int, const char *, const char *, int *, int *);
 static int (*fn_x11_ind_show_state)(void *, int);
 static void (*fn_x11_ind_hide)(void *);
-static int (*fn_x11_ind_poll)(void *);
+static void (*fn_x11_ind_pump)(void *);
 static void (*fn_x11_ind_close)(void *);
 static int (*fn_x11_list_modes)(void *, LAX11DisplayMode *, int);
 static int (*fn_x11_apply_mode)(void *, uint32_t, uint32_t);
@@ -146,11 +149,14 @@ static void init_libs(void) {
         fn_x11_control_enable = dlsym(g_cap_dl, "la_x11_control_enable");
         fn_x11_inject = dlsym(g_cap_dl, "la_x11_inject");
         fn_x11_local_mouse = dlsym(g_cap_dl, "la_x11_local_mouse_override_active");
-        fn_x11_ind_open = dlsym(g_cap_dl, "la_x11_indicator_open_excluded");
+        fn_x11_escape_open = dlsym(g_cap_dl, "la_x11_escape_open");
+        fn_x11_escape_poll = dlsym(g_cap_dl, "la_x11_escape_poll");
+        fn_x11_escape_close = dlsym(g_cap_dl, "la_x11_escape_close");
+        fn_x11_ind_open = dlsym(g_cap_dl, "la_x11_indicator_open_passive");
         fn_x11_ind_measure = dlsym(g_cap_dl, "la_x11_indicator_measure");
         fn_x11_ind_show_state = dlsym(g_cap_dl, "la_x11_indicator_show_state");
         fn_x11_ind_hide = dlsym(g_cap_dl, "la_x11_indicator_hide");
-        fn_x11_ind_poll = dlsym(g_cap_dl, "la_x11_indicator_poll_click");
+        fn_x11_ind_pump = dlsym(g_cap_dl, "la_x11_indicator_pump");
         fn_x11_ind_close = dlsym(g_cap_dl, "la_x11_indicator_close");
         fn_x11_list_modes = dlsym(g_cap_dl, "la_x11_list_modes");
         fn_x11_apply_mode = dlsym(g_cap_dl, "la_x11_apply_mode");
@@ -261,7 +267,16 @@ int la_lnx_x11_inject(void *h, uint32_t k, uint32_t a, uint32_t b, uint32_t x, u
 }
 int la_lnx_x11_local_mouse_override(void *h) { return fn_x11_local_mouse ? fn_x11_local_mouse(h) : 0; }
 
-void *la_lnx_x11_indicator_open(void) { pthread_once(&g_init_once, init_libs); return fn_x11_ind_open ? fn_x11_ind_open() : NULL; }
+void *la_lnx_x11_escape_open(void) {
+    pthread_once(&g_init_once, init_libs);
+    return fn_x11_escape_open && fn_x11_escape_poll && fn_x11_escape_close ? fn_x11_escape_open() : NULL;
+}
+int la_lnx_x11_escape_poll(void *h) { return fn_x11_escape_poll(h); }
+void la_lnx_x11_escape_close(void *h) { fn_x11_escape_close(h); }
+void *la_lnx_x11_indicator_open(uint8_t background, uint8_t opacity, uint8_t ink, uint8_t ink_opacity) {
+    pthread_once(&g_init_once, init_libs);
+    return fn_x11_ind_open ? fn_x11_ind_open(background, opacity, ink, ink_opacity) : NULL;
+}
 int la_lnx_x11_indicator_measure(void *ind, int max_width, const char *active, const char *paused, int *width, int *height) {
     return fn_x11_ind_measure ? fn_x11_ind_measure(ind, max_width, active, paused, width, height) : -1;
 }
@@ -269,7 +284,7 @@ int la_lnx_x11_indicator_show_state(void *ind, int paused) {
     return fn_x11_ind_show_state ? fn_x11_ind_show_state(ind, paused) : -1;
 }
 void la_lnx_x11_indicator_hide(void *ind) { if (fn_x11_ind_hide && ind) fn_x11_ind_hide(ind); }
-int la_lnx_x11_indicator_poll_click(void *ind) { return fn_x11_ind_poll ? fn_x11_ind_poll(ind) : 0; }
+void la_lnx_x11_indicator_pump(void *ind) { if (fn_x11_ind_pump) fn_x11_ind_pump(ind); }
 void la_lnx_x11_indicator_close(void *ind) { if (fn_x11_ind_close && ind) fn_x11_ind_close(ind); }
 
 int la_lnx_x11_list_modes(void *h, LAX11DisplayMode *out, int maxM) { return fn_x11_list_modes ? fn_x11_list_modes(h, out, maxM) : 0; }

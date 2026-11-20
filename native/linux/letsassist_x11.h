@@ -44,12 +44,15 @@ int la_x11_inject(void *handle, uint32_t kind, uint32_t action, uint32_t button,
                   uint32_t page, uint32_t usage, uint32_t codepoint);
 int la_x11_local_mouse_override_active(void *handle);
 
-/* XShape click-through perimeter border and Pango-rendered suspension banner. */
-void *la_x11_indicator_open_excluded(void);
+/* XShape click-through perimeter border and Pango-rendered passive banner. */
+void *la_x11_escape_open(void);
+int la_x11_escape_poll(void *handle);
+void la_x11_escape_close(void *handle);
+void *la_x11_indicator_open_passive(uint8_t background, uint8_t opacity, uint8_t ink, uint8_t ink_opacity);
 int la_x11_indicator_measure(void *ind, int max_width, const char *active, const char *paused, int *width, int *height);
 int la_x11_indicator_show_state(void *ind, int paused);
 void la_x11_indicator_hide(void *ind);
-int la_x11_indicator_poll_click(void *ind);
+void la_x11_indicator_pump(void *ind);
 void la_x11_indicator_close(void *ind);
 
 /* XRandR display mode switching */

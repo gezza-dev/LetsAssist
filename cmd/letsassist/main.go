@@ -683,10 +683,7 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 		receiverClipboard = desktop.ReceiverClipboard()
 	}
 	indicator := a.plat.Indicator()
-	hideIndicator := func() {
-		indicator.SetOnLocalMouseOverride(nil)
-		indicator.Hide()
-	}
+	hideIndicator := indicator.Hide
 	cleanupOnce := sync.Once{}
 	cleanup := func() {
 		cleanupOnce.Do(func() {
@@ -848,23 +845,15 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 						rvz.MarkSessionUnderway(true)
 					}
 					a.mainWin.SetIncomingSessionActive(true)
-					var controlStatusMu sync.Mutex
-					updateControl := func(change func() (bool, bool)) {
-						controlStatusMu.Lock()
-						defer controlStatusMu.Unlock()
-						if sessionCtx.Err() == nil {
-							if paused, changed := change(); changed {
-								indicator.SetPaused(paused)
+					if err := indicator.Show(func() {
+						go func() {
+							if sessionCtx.Err() == nil {
+								_ = ctrl.Disconnect("Disconnected by local user")
 							}
-						}
-					}
-					if err := indicator.Show(func() { updateControl(ctrl.ToggleRemoteControlSuspension) }); err != nil && runtime.GOOS == "linux" {
+						}()
+					}); err != nil {
 						a.diagWin.AppendLines("indicator", err.Error())
 					}
-					indicator.SetOnLocalMouseOverride(func() {
-						// Inject is called under the controller lock.
-						go updateControl(ctrl.SuspendRemoteControl)
-					})
 				case session.StateDisconnecting, session.StateFailed:
 					hideIndicator()
 				}

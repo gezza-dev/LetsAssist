@@ -49,11 +49,14 @@ int la_lnx_x11_inject(void *h, uint32_t kind, uint32_t action, uint32_t button,
                       uint32_t page, uint32_t usage, uint32_t codepoint);
 int la_lnx_x11_local_mouse_override(void *h);
 
-void *la_lnx_x11_indicator_open(void);
+void *la_lnx_x11_escape_open(void);
+int la_lnx_x11_escape_poll(void *h);
+void la_lnx_x11_escape_close(void *h);
+void *la_lnx_x11_indicator_open(uint8_t background, uint8_t opacity, uint8_t ink, uint8_t ink_opacity);
 int la_lnx_x11_indicator_measure(void *ind, int max_width, const char *active, const char *paused, int *width, int *height);
 int la_lnx_x11_indicator_show_state(void *ind, int paused);
 void la_lnx_x11_indicator_hide(void *ind);
-int la_lnx_x11_indicator_poll_click(void *ind);
+void la_lnx_x11_indicator_pump(void *ind);
 void la_lnx_x11_indicator_close(void *ind);
 
 int la_lnx_x11_list_modes(void *h, LAX11DisplayMode *outModes, int maxModes);

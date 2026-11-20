@@ -377,3 +377,11 @@ msgstr ""
 #: ui.tailcatproxyerror
 msgid "Tailcat could not reach DERP through the configured proxy."
 msgstr ""
+
+#: ui.sessionindicatorend
+msgid "Remote session active"
+msgstr ""
+
+#: ui.sessionindicatorend
+msgid "Press the ESC key to end the remote session"
+msgstr ""

@@ -1622,3 +1622,11 @@ msgstr "Disconnessione richiesta dall’utente locale"
 
 msgid "Not used"
 msgstr "Non utilizzato"
+
+#: ui.sessionindicatorend
+msgid "Remote session active"
+msgstr "Sessione remota attiva"
+
+#: ui.sessionindicatorend
+msgid "Press the ESC key to end the remote session"
+msgstr "Premi il tasto ESC per terminare la sessione remota"

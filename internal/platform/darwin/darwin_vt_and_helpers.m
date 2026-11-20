@@ -58,14 +58,14 @@ static void run_on_main_sync(dispatch_block_t block) {
     dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
 }
 
-static atomic_int g_indicator_clicked = 0;
+static atomic_int g_indicator_escape = 0;
 
-static void on_indicator_banner_clicked(void *ctx) {
+static void on_indicator_escape(void *ctx) {
     (void)ctx;
-    atomic_store(&g_indicator_clicked, 1);
+    atomic_store(&g_indicator_escape, 1);
 }
 
-void *la_mac_indicator_open_mt(uint32_t *outWindowID) {
+void *la_mac_indicator_open_mt(uint32_t *outWindowID, uint8_t background, uint8_t opacity, uint8_t ink, uint8_t inkOpacity) {
     __block void *handle = NULL;
     __block uint32_t wid = 0;
     run_on_main_sync(^{
@@ -75,25 +75,22 @@ void *la_mac_indicator_open_mt(uint32_t *outWindowID) {
         handle = la_indicator_open(12, 5, 8, 235);
         if (handle) {
             wid = la_indicator_window(handle);
-            la_indicator_set_click(handle, on_indicator_banner_clicked, NULL, 1);
+            la_indicator_set_escape(handle, on_indicator_escape, background, opacity, ink, inkOpacity);
         }
     });
     if (outWindowID) *outWindowID = wid;
     return handle;
 }
 
-uint32_t la_mac_indicator_update_mt(void *handle, uint32_t displayID, int suspended, const char *text, int enableClick) {
-    if (!handle) return 0;
+int la_mac_indicator_show_mt(void *handle, const char *text) {
+    if (!handle) return -1;
     NSString *caption = text ? [NSString stringWithUTF8String:text] : @"";
-    __block uint32_t wid = 0;
+    __block int status = -1;
     run_on_main_sync(^{
-        uint32_t disp = displayID ? displayID : CGMainDisplayID();
-        la_indicator_set_click(handle, on_indicator_banner_clicked, NULL, enableClick ? 1 : 0);
-        la_indicator_set_border(handle, disp, suspended);
-        la_indicator_show(handle, caption.UTF8String);
-        wid = la_indicator_window(handle);
+        atomic_store(&g_indicator_escape, 0);
+        status = la_indicator_show(handle, caption.UTF8String);
     });
-    return wid;
+    return status;
 }
 
 void la_mac_indicator_hide_mt(void *handle) {
@@ -110,8 +107,8 @@ void la_mac_indicator_close_mt(void *handle) {
     });
 }
 
-int la_mac_indicator_poll_clicked(void) {
-    return atomic_exchange(&g_indicator_clicked, 0);
+int la_mac_indicator_poll_escape(void) {
+    return atomic_exchange(&g_indicator_escape, 0);
 }
 
 int la_mac_os_major_version(void) {

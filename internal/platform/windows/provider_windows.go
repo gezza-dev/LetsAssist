@@ -48,13 +48,8 @@ var (
 	procShowWindow                  = user32.NewProc("ShowWindow")
 	procDestroyWindow               = user32.NewProc("DestroyWindow")
 	procMoveWindow                  = user32.NewProc("MoveWindow")
-	procInvalidateRect              = user32.NewProc("InvalidateRect")
-	procGetClientRect               = user32.NewProc("GetClientRect")
-	procGetDC                       = user32.NewProc("GetDC")
-	procReleaseDC                   = user32.NewProc("ReleaseDC")
 	procGetDpiForWindow             = user32.NewProc("GetDpiForWindow")
 	procLoadCursorW                 = user32.NewProc("LoadCursorW")
-	procSetCursor                   = user32.NewProc("SetCursor")
 	procBeginPaint                  = user32.NewProc("BeginPaint")
 	procEndPaint                    = user32.NewProc("EndPaint")
 	procFillRect                    = user32.NewProc("FillRect")
@@ -1201,8 +1196,8 @@ func (in *winInputInjector) Inject(ev protocol.RemoteInputEvent) error {
 
 	switch ev.Kind {
 	case protocol.InputKindMouseMove, protocol.InputKindMouseButton, protocol.InputKindMouseWheel:
-		if in.indicator != nil && in.indicator.isLocalMouseOverrideActive() {
-			in.indicator.fireLocalMouseOverride()
+		if in.indicator != nil && in.indicator.isLocalMouseOverrideActive() &&
+			!(ev.Kind == protocol.InputKindMouseButton && ev.Action == protocol.InputActionRelease) {
 			return nil
 		}
 	}
@@ -1214,6 +1209,9 @@ func (in *winInputInjector) Inject(ev protocol.RemoteInputEvent) error {
 		return in.sendMouse(mouseInput{dx: x, dy: y, dwFlags: mouseEventMove | mouseEventAbsolute | mouseEventVirtualDesk})
 	case protocol.InputKindMouseButton:
 		if int(ev.Button) >= len(in.buttons) {
+			return nil
+		}
+		if !down && !in.buttons[ev.Button] {
 			return nil
 		}
 		if err := in.sendButton(ev.Button, down); err != nil {
@@ -1345,6 +1343,32 @@ var llMouseHookCallback = syscall.NewCallback(func(nCode int, wParam uintptr, lP
 	return ret
 })
 
+type kbdllHookStruct struct {
+	vkCode, scanCode, flags, time uint32
+	extraInfo                     uintptr
+}
+
+func localEscapeKeyDown(message uintptr, key kbdllHookStruct) bool {
+	// WM_KEYDOWN / WM_SYSKEYDOWN, VK_ESCAPE, and no injected-input flags.
+	return (message == 0x0100 || message == 0x0104) && key.vkCode == 0x1B && key.flags&0x12 == 0
+}
+
+var llKeyboardHookCallback = syscall.NewCallback(func(nCode int, wParam uintptr, lParam uintptr) uintptr {
+	if nCode >= 0 && lParam != 0 && localEscapeKeyDown(wParam, *(*kbdllHookStruct)(unsafe.Pointer(lParam))) {
+		if ind := globalWinIndicator.Load(); ind != nil {
+			ind.mu.Lock()
+			end := ind.onDisconnect
+			ind.onDisconnect = nil
+			ind.mu.Unlock()
+			if end != nil {
+				end()
+			}
+		}
+	}
+	ret, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, lParam)
+	return ret
+})
+
 type winRect struct {
 	Left, Top, Right, Bottom int32
 }
@@ -1400,82 +1424,26 @@ func indicatorDPI(hwnd uintptr) int32 {
 
 func scaleIndicatorPixels(pixels, dpi int32) int32 { return (pixels*dpi + 48) / 96 }
 
-func measureIndicatorBanner(hwnd uintptr, caption string, maxWidth, dpi int32) (int32, int32) {
-	padX, padY := scaleIndicatorPixels(12, dpi), scaleIndicatorPixels(6, dpi)
-	available := max(1, maxWidth-2*padX)
-	bounds := winRect{Right: available, Bottom: scaleIndicatorPixels(18, dpi)}
-	if dc, _, _ := procGetDC.Call(hwnd); dc != 0 {
-		text, _ := syscall.UTF16PtrFromString(caption)
-		procDrawTextW.Call(dc, uintptr(unsafe.Pointer(text)), ^uintptr(0), uintptr(unsafe.Pointer(&bounds)), bannerTextFlags|drawCalculateRect)
-		procReleaseDC.Call(hwnd, dc)
-	}
-	return min(maxWidth, bounds.Right+2*padX), max(1, bounds.Bottom+2*padY)
-}
-
 var indicatorWndProc = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	ind := globalWinIndicator.Load()
 	switch msg {
-	case 0x0020: // WM_SETCURSOR
-		if ind != nil && hwnd == ind.bannerHwnd.Load() {
-			arrow, _, _ := procLoadCursorW.Call(0, arrowCursorID)
-			procSetCursor.Call(arrow)
-			return 1
-		}
-	case 0x0201: // WM_LBUTTONDOWN on banner
-		if ind != nil && hwnd == ind.bannerHwnd.Load() {
-			ind.mu.Lock()
-			toggle := ind.onPause
-			ind.mu.Unlock()
-			if toggle != nil {
-				go toggle()
-			}
-			return 0
-		}
+	case 0x0084: // WM_NCHITTEST
+		return ^uintptr(0) // HTTRANSPARENT
 	case 0x000F: // WM_PAINT
-		if ind != nil {
+		if ind != nil && hwnd == ind.borderHwnd.Load() {
 			var ps paintStruct
 			hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-			if hwnd == ind.borderHwnd.Load() {
-				w := int32(ind.screenW.Load())
-				h := int32(ind.screenH.Load())
-				keyBrush, _, _ := procCreateSolidBrush.Call(0x00FF00FF) // Magenta color-key center
-				full := winRect{0, 0, w, h}
-				procFillRect.Call(hdc, uintptr(unsafe.Pointer(&full)), keyBrush)
-				procDeleteObject.Call(keyBrush)
-
-				col := uintptr(0x003539E5) // BGR bright red
-				if ind.paused.Load() {
-					col = 0x00327D2E // BGR green
-				}
-				bBrush, _, _ := procCreateSolidBrush.Call(col)
-				edges := [4]winRect{
-					{0, 0, w, 3},
-					{0, h - 3, w, h},
-					{0, 0, 3, h},
-					{w - 3, 0, w, h},
-				}
-				for i := range edges {
-					procFillRect.Call(hdc, uintptr(unsafe.Pointer(&edges[i])), bBrush)
-				}
-				procDeleteObject.Call(bBrush)
-			} else if hwnd == ind.bannerHwnd.Load() {
-				bgBrush, _, _ := procCreateSolidBrush.Call(0x00C2F4FF) // BGR #FFF4C2
-				var rc winRect
-				procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-				procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), bgBrush)
-				procDeleteObject.Call(bgBrush)
-				dpi := indicatorDPI(hwnd)
-				padX, padY := scaleIndicatorPixels(12, dpi), scaleIndicatorPixels(6, dpi)
-				rc.Left, rc.Top = padX, padY
-				rc.Right, rc.Bottom = rc.Right-padX, rc.Bottom-padY
-				procSetBkMode.Call(hdc, 1) // TRANSPARENT
-				procSetTextColor.Call(hdc, 0x00141414)
-				ind.mu.Lock()
-				caption := ind.caption
-				ind.mu.Unlock()
-				u16, _ := syscall.UTF16PtrFromString(caption)
-				procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(u16)), ^uintptr(0), uintptr(unsafe.Pointer(&rc)), bannerTextFlags)
+			w, h := ind.screenW.Load(), ind.screenH.Load()
+			keyBrush, _, _ := procCreateSolidBrush.Call(0x00FF00FF) // Magenta color-key center
+			full := winRect{0, 0, w, h}
+			procFillRect.Call(hdc, uintptr(unsafe.Pointer(&full)), keyBrush)
+			procDeleteObject.Call(keyBrush)
+			brush, _, _ := procCreateSolidBrush.Call(0x003539E5) // BGR bright red
+			edges := [4]winRect{{0, 0, w, 3}, {0, h - 3, w, h}, {0, 0, 3, h}, {w - 3, 0, w, h}}
+			for i := range edges {
+				procFillRect.Call(hdc, uintptr(unsafe.Pointer(&edges[i])), brush)
 			}
+			procDeleteObject.Call(brush)
 			procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 			return 0
 		}
@@ -1486,13 +1454,9 @@ var indicatorWndProc = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam
 
 type winIndicator struct {
 	mu                sync.Mutex
-	caption           string
-	paused            atomic.Bool
-	onPause           func()
-	onMouseOver       func()
+	onDisconnect      func()
 	lastPhysMouseNano atomic.Int64
 	borderHwnd        atomic.Uintptr
-	bannerHwnd        atomic.Uintptr
 	screenW           atomic.Int32
 	screenH           atomic.Int32
 	display           *winDisplayModes
@@ -1506,27 +1470,21 @@ func (ind *winIndicator) isLocalMouseOverrideActive() bool {
 	return last != 0 && time.Since(time.Unix(0, last)) < 500*time.Millisecond
 }
 
-func (ind *winIndicator) Show(onPauseToggle func()) error {
+func (ind *winIndicator) Show(onDisconnect func()) error {
 	ind.mu.Lock()
-	ind.paused.Store(false)
-	ind.onPause = onPauseToggle
-	ind.caption = platform.SessionIndicatorCaption(false)
+	ind.onDisconnect = onDisconnect
 	globalWinIndicator.Store(ind)
-	if ind.stopped == nil {
-		ind.lastPhysMouseNano.Store(0)
-		ind.running.Store(true)
-		ind.stopped = make(chan struct{})
-		go ind.uiThreadLoop(ind.stopped)
-	} else {
-		if b := ind.borderHwnd.Load(); b != 0 {
-			procInvalidateRect.Call(b, 0, 1)
-		}
-		if bn := ind.bannerHwnd.Load(); bn != 0 {
-			procInvalidateRect.Call(bn, 0, 1)
-		}
+	if ind.stopped != nil {
+		ind.mu.Unlock()
+		return nil
 	}
+	ind.lastPhysMouseNano.Store(0)
+	ind.running.Store(true)
+	ind.stopped = make(chan struct{})
+	ready := make(chan error, 1)
+	go ind.uiThreadLoop(ind.stopped, ready)
 	ind.mu.Unlock()
-	return nil
+	return <-ready
 }
 
 func applyExcludeFromCapture(hwnd uintptr) {
@@ -1544,7 +1502,7 @@ func (ind *winIndicator) region() displayRegion {
 	return displayRegion{w: systemMetric(0), h: systemMetric(1)}
 }
 
-func (ind *winIndicator) uiThreadLoop(stopped chan struct{}) {
+func (ind *winIndicator) uiThreadLoop(stopped chan struct{}, ready chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(stopped)
@@ -1597,7 +1555,7 @@ func (ind *winIndicator) uiThreadLoop(stopped chan struct{}) {
 
 	bannerTitle, _ := syscall.UTF16PtrFromString("LetsAssist indicator")
 	banner, _, _ := procCreateWindowExW.Call(
-		wsExTopmost|wsExToolWindow|wsExNoActivate,
+		wsExTopmost|wsExTransparent|wsExToolWindow|wsExLayered|wsExNoActivate,
 		uintptr(unsafe.Pointer(clsName)),
 		uintptr(unsafe.Pointer(bannerTitle)),
 		wsPopup,
@@ -1605,10 +1563,18 @@ func (ind *winIndicator) uiThreadLoop(stopped chan struct{}) {
 	)
 	if banner != 0 {
 		applyExcludeFromCapture(banner)
-		ind.bannerHwnd.Store(banner)
 	}
 
 	hook, _, _ := procSetWindowsHookExW.Call(14 /* WH_MOUSE_LL */, llMouseHookCallback, instance, 0)
+	keyboardHook, _, keyErr := procSetWindowsHookExW.Call(13 /* WH_KEYBOARD_LL */, llKeyboardHookCallback, instance, 0)
+	var startupErr error
+	if keyboardHook == 0 {
+		startupErr = fmt.Errorf("windows: could not listen for local Escape: %w", keyErr)
+	}
+	if banner == 0 {
+		startupErr = errors.Join(startupErr, errors.New("windows: could not create the session banner"))
+	}
+	ready <- startupErr
 
 	var bannerCaption string
 	var bannerDPI int32
@@ -1623,18 +1589,16 @@ func (ind *winIndicator) uiThreadLoop(stopped chan struct{}) {
 				procMoveWindow.Call(border, uintptr(region.x), uintptr(region.y), uintptr(region.w), uintptr(region.h), 1)
 			}
 		}
-		if banner != 0 {
-			ind.mu.Lock()
-			caption := ind.caption
-			ind.mu.Unlock()
+		if banner != 0 && keyboardHook != 0 {
+			caption := platform.SessionIndicatorCaption()
 			dpi := indicatorDPI(banner)
 			if regionChanged || caption != bannerCaption || dpi != bannerDPI {
-				width, height := measureIndicatorBanner(banner, caption, region.w, dpi)
-				procMoveWindow.Call(banner, uintptr(region.x+(region.w-width)/2), uintptr(region.y+scaleIndicatorPixels(8, dpi)), uintptr(width), uintptr(height), 1)
-				if bannerDPI == 0 {
-					procShowWindow.Call(banner, 4) // SW_SHOWNOACTIVATE
+				if paintIndicatorBanner(banner, caption, region, dpi) {
+					if bannerDPI == 0 {
+						procShowWindow.Call(banner, 4) // SW_SHOWNOACTIVATE
+					}
+					bannerCaption, bannerDPI = caption, dpi
 				}
-				bannerCaption, bannerDPI = caption, dpi
 			}
 		}
 		for {
@@ -1659,9 +1623,11 @@ func (ind *winIndicator) uiThreadLoop(stopped chan struct{}) {
 	if hook != 0 {
 		procUnhookWindowsHookEx.Call(hook)
 	}
+	if keyboardHook != 0 {
+		procUnhookWindowsHookEx.Call(keyboardHook)
+	}
 	if banner != 0 {
 		procDestroyWindow.Call(banner)
-		ind.bannerHwnd.Store(0)
 	}
 	if border != 0 {
 		procDestroyWindow.Call(border)
@@ -1669,36 +1635,9 @@ func (ind *winIndicator) uiThreadLoop(stopped chan struct{}) {
 	}
 }
 
-func (ind *winIndicator) SetPaused(paused bool) {
-	ind.paused.Store(paused)
-	ind.mu.Lock()
-	ind.caption = platform.SessionIndicatorCaption(paused)
-	ind.mu.Unlock()
-	if b := ind.borderHwnd.Load(); b != 0 {
-		procInvalidateRect.Call(b, 0, 1)
-	}
-	if bn := ind.bannerHwnd.Load(); bn != 0 {
-		procInvalidateRect.Call(bn, 0, 1)
-	}
-}
-
-func (ind *winIndicator) SetOnLocalMouseOverride(fn func()) {
-	ind.mu.Lock()
-	ind.onMouseOver = fn
-	ind.mu.Unlock()
-}
-
-func (ind *winIndicator) fireLocalMouseOverride() {
-	ind.mu.Lock()
-	fn := ind.onMouseOver
-	ind.mu.Unlock()
-	if fn != nil {
-		fn()
-	}
-}
-
 func (ind *winIndicator) Hide() {
 	ind.mu.Lock()
+	ind.onDisconnect = nil
 	stopped := ind.stopped
 	if stopped == nil {
 		ind.mu.Unlock()

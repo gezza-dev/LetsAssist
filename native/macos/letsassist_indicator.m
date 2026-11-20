@@ -30,12 +30,17 @@ static NSColor *indicator_background(void) {
 @property LAIndicatorClick click;
 @property void *clickContext;
 @property BOOL clickEnabled;
+@property(strong) NSColor *bannerColor;
 @end
 @implementation LAIndicatorView
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
-    [indicator_background() setFill];NSRectFill(self.bounds);
-    [NSColor.blackColor setFill];NSFrameRectWithWidth(self.bounds,1);
+    if(self.bannerColor) {
+        [self.bannerColor setFill];NSRectFillUsingOperation(self.bounds,NSCompositingOperationCopy);
+    } else {
+        [indicator_background() setFill];NSRectFill(self.bounds);
+        [NSColor.blackColor setFill];NSFrameRectWithWidth(self.bounds,1);
+    }
     [self.text drawInRect:NSInsetRect(self.bounds,self.paddingX,self.paddingY)
           withAttributes:self.attributes];
 }
@@ -74,6 +79,9 @@ static NSColor *indicator_background(void) {
 @property(weak) LAIndicator *owner;
 @property CGRect bounds;
 @property BOOL enabled,ready,finished,stopping;
+@property BOOL escapeEnabled;
+@property BOOL observesClicks;
+@property BOOL observesEscape;
 @property int pressed;
 @property uint64_t generation;
 @property CFMachPortRef port;
@@ -94,6 +102,7 @@ static NSColor *indicator_background(void) {
 @property NSTimeInterval nextInputAttempt;
 @property(strong) id screenObserver;
 @property BOOL wantsVisible;
+@property LAIndicatorClick escape;
 @end
 @implementation LAIndicator
 @end
@@ -104,6 +113,10 @@ static atomic_bool monitorLocalMotion;
 
 static BOOL is_local_pointer_motion(int64_t marker,int64_t pid,int64_t dx,int64_t dy) {
     return marker!=LA_REMOTE_INPUT_MARKER && pid==0 && (dx!=0 || dy!=0);
+}
+
+static BOOL is_local_escape(int64_t marker,int64_t pid,int64_t key,int64_t repeat) {
+    return marker!=LA_REMOTE_INPUT_MARKER && pid==0 && key==53 && repeat==0;
 }
 
 /* -1 means the banner input tap is unavailable, so the caller can use its
@@ -121,6 +134,24 @@ static CGEventRef indicator_mouse_tap(CGEventTapProxy proxy,CGEventType type,
     if(type==kCGEventTapDisabledByTimeout || type==kCGEventTapDisabledByUserInput) {
         [input.condition lock];input.pressed=0;[input.condition unlock];
         CGEventTapEnable(input.port,true);return event;
+    }
+    if(type==kCGEventKeyDown) {
+        if(!event || !is_local_escape(CGEventGetIntegerValueField(event,kCGEventSourceUserData),
+            CGEventGetIntegerValueField(event,kCGEventSourceUnixProcessID),
+            CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode),
+            CGEventGetIntegerValueField(event,kCGKeyboardEventAutorepeat))) return event;
+        [input.condition lock];
+        BOOL enabled=input.escapeEnabled && !input.stopping;
+        uint64_t generation=input.generation;
+        [input.condition unlock];
+        if(enabled) {
+            __weak LAIndicator *owner=input.owner;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                LAIndicator *s=owner;
+                if(s && s.clickGeneration==generation && s.escape)s.escape(NULL);
+            });
+        }
+        return event;
     }
     if(type==kCGEventMouseMoved || type==kCGEventLeftMouseDragged ||
        type==kCGEventRightMouseDragged || type==kCGEventOtherMouseDragged) {
@@ -148,11 +179,23 @@ static CGEventRef indicator_mouse_tap(CGEventTapProxy proxy,CGEventType type,
 }
 - (void)run {
     @autoreleasepool {
-        CGEventMask mask=CGEventMaskBit(kCGEventLeftMouseDown)|CGEventMaskBit(kCGEventLeftMouseUp)|
-          CGEventMaskBit(kCGEventMouseMoved)|CGEventMaskBit(kCGEventLeftMouseDragged)|
+        CGEventMask mask=CGEventMaskBit(kCGEventMouseMoved)|CGEventMaskBit(kCGEventLeftMouseDragged)|
           CGEventMaskBit(kCGEventRightMouseDragged)|CGEventMaskBit(kCGEventOtherMouseDragged);
-        CFMachPortRef port=CGEventTapCreate(kCGSessionEventTap,kCGHeadInsertEventTap,
-          kCGEventTapOptionDefault,mask,indicator_mouse_tap,(__bridge void *)self);
+        if(self.observesClicks)mask|=CGEventMaskBit(kCGEventLeftMouseDown)|CGEventMaskBit(kCGEventLeftMouseUp);
+        BOOL keyboardAvailable=YES;
+        if(self.observesEscape) {
+            // A combined tap may be created with unauthorized event types omitted.
+            // Verify the keyboard subscription before showing the Escape prompt.
+            CGEventMask keys=CGEventMaskBit(kCGEventKeyDown);
+            CFMachPortRef probe=CGEventTapCreate(kCGSessionEventTap,kCGHeadInsertEventTap,
+              kCGEventTapOptionListenOnly,keys,indicator_mouse_tap,(__bridge void *)self);
+            keyboardAvailable=probe!=NULL;
+            if(probe) { CFMachPortInvalidate(probe);CFRelease(probe); }
+            mask|=keys;
+        }
+        CGEventTapOptions options=self.observesClicks?kCGEventTapOptionDefault:kCGEventTapOptionListenOnly;
+        CFMachPortRef port=keyboardAvailable ? CGEventTapCreate(kCGSessionEventTap,kCGHeadInsertEventTap,
+          options,mask,indicator_mouse_tap,(__bridge void *)self) : NULL;
         CFRunLoopSourceRef source=port ? CFMachPortCreateRunLoopSource(NULL,port,0) : NULL;
         [self.condition lock];
         self.port=source ? port : NULL;self.loop=source ? CFRunLoopGetCurrent() : NULL;
@@ -282,7 +325,19 @@ void la_indicator_set_click(void *handle,LAIndicatorClick callback,void *context
     s.view.click=callback;s.view.clickContext=context;
     s.view.clickEnabled=enabled && callback;
     s.panel.ignoresMouseEvents=YES;
-    if(!s.view.clickEnabled && s.input)indicator_stop_input(s);
+    if(!s.view.clickEnabled && !s.escape && s.input)indicator_stop_input(s);
+}
+void la_indicator_set_escape(void *handle,LAIndicatorClick callback,uint8_t background,uint8_t opacity,uint8_t ink,uint8_t inkOpacity) {
+    if(!handle || !NSThread.isMainThread)return;
+    LAIndicator *s=(__bridge LAIndicator *)handle;
+    s.escape=callback;
+    s.panel.opaque=NO;s.panel.backgroundColor=NSColor.clearColor;s.panel.alphaValue=1;
+    s.view.bannerColor=[NSColor colorWithSRGBRed:background/255. green:background/255. blue:background/255. alpha:opacity/255.];
+    NSMutableDictionary *attributes=[s.view.attributes mutableCopy];
+    attributes[NSFontAttributeName]=[NSFont boldSystemFontOfSize:13];
+    attributes[NSForegroundColorAttributeName]=[NSColor colorWithSRGBRed:ink/255. green:ink/255. blue:ink/255. alpha:inkOpacity/255.];
+    s.view.attributes=attributes;
+    s.view.needsDisplay=YES;
 }
 int la_indicator_show(void *handle,const char *text) {
     if(!handle || !NSThread.isMainThread)return -1;
@@ -309,13 +364,12 @@ int la_indicator_show(void *handle,const char *text) {
         if(!NSEqualRects(s.border.frame,screen.frame))[s.border setFrame:screen.frame display:YES];
         if(!s.border.visible)[s.border orderFrontRegardless];
         [s.border displayIfNeeded];
-        if(!s.panel.visible)[s.panel orderFrontRegardless];
-        if(changed)[s.panel displayIfNeeded];
-        if(s.view.clickEnabled) {
+        if(s.view.clickEnabled || s.escape) {
             if(!s.input) {
                 NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
                 if(now<s.nextInputAttempt)return -2;
                 LAIndicatorMouseTap *input=[LAIndicatorMouseTap new];input.owner=s;
+                input.observesClicks=s.view.clickEnabled;input.observesEscape=s.escape!=NULL;
                 if(![input start]) { [input stop];s.nextInputAttempt=now+5;return -2; }
                 s.input=input;s.nextInputAttempt=0;
             }
@@ -324,9 +378,11 @@ int la_indicator_show(void *handle,const char *text) {
             [s.input.condition lock];
             s.input.bounds=CGRectMake(NSMinX(frame),CGDisplayBounds(CGMainDisplayID()).size.height-
               NSMaxY(frame),frame.size.width,frame.size.height);
-            s.input.enabled=YES;s.input.generation=s.clickGeneration;
+            s.input.enabled=s.view.clickEnabled;s.input.escapeEnabled=s.escape!=NULL;s.input.generation=s.clickGeneration;
             [s.input.condition unlock];
         }
+        if(!s.panel.visible)[s.panel orderFrontRegardless];
+        if(changed)[s.panel displayIfNeeded];
         return 0;
     }
 }
@@ -436,6 +492,11 @@ int main(void) {
         assert(!is_local_pointer_motion(LA_REMOTE_INPUT_MARKER,0,2,-1));
         assert(!is_local_pointer_motion(0,0,0,0));
         assert(!is_local_pointer_motion(0,42,2,-1));
+        assert(is_local_escape(0,0,53,0));
+        assert(!is_local_escape(LA_REMOTE_INPUT_MARKER,0,53,0));
+        assert(!is_local_escape(0,42,53,0));
+        assert(!is_local_escape(0,0,53,1));
+        assert(!is_local_escape(0,0,36,0));
         NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
         [center postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
         assert(!s.panel.visible && !s.border.visible);

@@ -2,6 +2,20 @@ package i18n
 
 import "testing"
 
+func TestSessionIndicatorCaptionTranslations(t *testing.T) {
+	loc := mustNewEmbeddedLocalizer()
+	const caption = "Press the ESC key to end the remote session"
+	for _, lang := range SupportedLanguages {
+		if lang.Code == "system" {
+			continue
+		}
+		loc.SetLanguage(lang.Code)
+		if got := loc.T(caption); got == "" || (got == caption) != (lang.Code == "en") {
+			t.Errorf("unexpected session indicator caption for %s: %q", lang.Code, got)
+		}
+	}
+}
+
 func TestEmbeddedPOCatalogsAndLiveSwitch(t *testing.T) {
 	loc := Default()
 	loc.SetLanguage("it")

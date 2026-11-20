@@ -292,15 +292,8 @@ int la_wayland_banner_rect(void *handle,int32_t left,int32_t top,uint32_t width,
        (uint64_t)left+width>s->logical_width || (uint64_t)top+height>s->logical_height){
         pthread_mutex_unlock(&s->lock);return -EINVAL;
     }
-    in->banner_left=left;in->banner_top=top;in->banner_width=width;in->banner_height=height;in->banner_valid=1;
+    in->banner_valid=1;
     pthread_mutex_unlock(&s->lock);return 0;
-}
-static int pointer_over_banner(WaylandSession *s){
-    LinuxInputState *in=&s->input;
-    double x=(double)in->pointer_x*(s->logical_width-1)/65535.0;
-    double y=(double)in->pointer_y*(s->logical_height-1)/65535.0;
-    return in->banner_valid && in->pointer_known && x>=in->banner_left && y>=in->banner_top &&
-        x<in->banner_left+in->banner_width && y<in->banner_top+in->banner_height;
 }
 int la_wayland_inject(void *handle,uint32_t kind,uint32_t action,uint32_t button,uint32_t x,uint32_t y,
     int32_t wheel,uint32_t page,uint32_t usage,uint32_t codepoint){
@@ -312,22 +305,19 @@ int la_wayland_inject(void *handle,uint32_t kind,uint32_t action,uint32_t button
     WaylandSession *s=handle;pthread_mutex_lock(&s->lock);LinuxInputState *in=&s->input;
     if(kind==5 && in->mode!=2){pthread_mutex_unlock(&s->lock);return -ENOTSUP;}
     if(!in->enabled || s->state!=1){pthread_mutex_unlock(&s->lock);return -EACCES;}
-    if(kind==1){in->pointer_x=x;in->pointer_y=y;in->pointer_known=1;}
+    if(kind==1)in->pointer_known=1;
     if(kind==2){
         unsigned b=button-1;
         if(action==1){
             if(in->logical_buttons[b]){pthread_mutex_unlock(&s->lock);return 1;}
             if(!in->pointer_known){pthread_mutex_unlock(&s->lock);return -EINVAL;}
-            if(pointer_over_banner(s)){in->logical_buttons[b]=2;pthread_mutex_unlock(&s->lock);return 1;}
             in->logical_buttons[b]=1;
         }else{
             unsigned previous=in->logical_buttons[b];in->logical_buttons[b]=0;
             if(previous!=1){pthread_mutex_unlock(&s->lock);return 1;}
-            /* Always forward release of an admitted down, even over banner. */
         }
     }
     if(kind==3 && !in->pointer_known){pthread_mutex_unlock(&s->lock);return -EINVAL;}
-    if(kind==3 && pointer_over_banner(s)){pthread_mutex_unlock(&s->lock);return 1;}
     LinuxInputEvent event={kind,action,button,x,y,page,usage,codepoint,wheel};
     if(kind==1 && in->count && in->events[in->count-1].kind==1)in->events[in->count-1]=event;
     else if(in->count<128)in->events[in->count++]=event;

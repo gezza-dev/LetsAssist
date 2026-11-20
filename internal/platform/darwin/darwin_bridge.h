@@ -48,6 +48,7 @@ uint32_t la_indicator_window(void *handle);
 int la_indicator_visible(void *handle);
 void la_indicator_set_border(void *handle, uint32_t display, int suspended);
 void la_indicator_set_click(void *handle, LAIndicatorClick callback, void *context, int enabled);
+void la_indicator_set_escape(void *handle, LAIndicatorClick callback, uint8_t background, uint8_t opacity, uint8_t ink, uint8_t inkOpacity);
 int la_indicator_show(void *handle, const char *text);
 void la_indicator_hide(void *handle);
 void la_indicator_close(void *handle);
@@ -59,11 +60,11 @@ int la_wallpaper_restore(void *handle);
 void la_wallpaper_close(void *handle);
 
 /* Main-thread safe AppKit wrappers & helpers (darwin_vt_and_helpers.m) */
-void *la_mac_indicator_open_mt(uint32_t *outWindowID);
-uint32_t la_mac_indicator_update_mt(void *handle, uint32_t displayID, int suspended, const char *text, int enableClick);
+void *la_mac_indicator_open_mt(uint32_t *outWindowID, uint8_t background, uint8_t opacity, uint8_t ink, uint8_t inkOpacity);
+int la_mac_indicator_show_mt(void *handle, const char *text);
 void la_mac_indicator_hide_mt(void *handle);
 void la_mac_indicator_close_mt(void *handle);
-int la_mac_indicator_poll_clicked(void);
+int la_mac_indicator_poll_escape(void);
 
 void *la_mac_wallpaper_open_mt(void);
 int la_mac_wallpaper_hide_mt(void *handle);

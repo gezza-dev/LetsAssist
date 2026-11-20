@@ -440,6 +440,7 @@ int la_input_inject(void *handle,uint32_t kind,uint32_t action,uint32_t button,u
         else if(s->buttons&(1u<<3)){t=kCGEventOtherMouseDragged;b=kCGMouseButtonCenter;}
         input_post(s,CGEventCreateMouseEvent(NULL,t,s->point,b));
     } else if(kind==2 && button>=1 && button<=5 && (action==1 || action==2)) {
+        if(action==2 && !(s->buttons&(1u<<button)))return 1;
         if(action==1)s->buttons|=1u<<button;else s->buttons&=~(1u<<button);
         if(action==1) {
             double now=CFAbsoluteTimeGetCurrent();

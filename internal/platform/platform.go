@@ -13,20 +13,15 @@ import (
 	"github.com/LetsAssistProject/letsassist/internal/ui/settings"
 )
 
-// SessionIndicator renders the capture-excluded active-session screen border,
-// floating control suspension banner, and 500ms local physical mouse override detector.
+// SessionIndicator displays the capture-excluded border and passive banner.
+// It also listens for the assisted user's Escape key where supported.
 type SessionIndicator interface {
-	Show(onPauseToggle func()) error
-	SetPaused(paused bool)
-	SetOnLocalMouseOverride(fn func())
+	Show(onDisconnect func()) error
 	Hide()
 }
 
-func SessionIndicatorCaption(paused bool) string {
-	if paused {
-		return i18n.T("Remote support suspended. Click here to reactivate it")
-	}
-	return i18n.T("Remote support in progress. Click here to suspend it immediately")
+func SessionIndicatorCaption() string {
+	return i18n.T("Press the ESC key to end the remote session")
 }
 
 // WallpaperController hides and restores the Receiver's desktop wallpaper during a session.
@@ -169,10 +164,8 @@ func (c *fyneTextClipboard) ClearIfUnchanged(expected string, expectedSeq uint64
 
 type NoopIndicator struct{}
 
-func (NoopIndicator) Show(func()) error              { return nil }
-func (NoopIndicator) SetPaused(bool)                 {}
-func (NoopIndicator) SetOnLocalMouseOverride(func()) {}
-func (NoopIndicator) Hide()                          {}
+func (NoopIndicator) Show(func()) error { return nil }
+func (NoopIndicator) Hide()             {}
 
 type NoopWallpaper struct{}
 
