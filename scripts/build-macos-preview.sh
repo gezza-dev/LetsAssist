@@ -43,7 +43,7 @@ bundle=Path(sys.argv[1]).resolve()/'LetsAssist.app'
 if bundle.exists():
     shutil.rmtree(bundle)
 macos=bundle/'Contents/MacOS';macos.mkdir(parents=True,exist_ok=True)
-bundle_id=os.environ.get('LETSASSIST_MACOS_BUNDLE_ID') or 'org.letsassist.LetsAssist.go.macos'
+bundle_id=os.environ.get('LETSASSIST_MACOS_BUNDLE_ID') or 'org.letsassist.LetsAssist'
 shutil.copy2(out/'LetsAssist',macos/'LetsAssist')
 
 licenses=bundle/'Contents/Resources/Licenses'

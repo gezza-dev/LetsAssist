@@ -148,10 +148,8 @@ func run() error {
 	}
 
 	appID := "org.letsassist.LetsAssist.go"
-	if runtime.GOOS == "linux" {
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
 		appID = "org.letsassist.LetsAssist"
-	} else if runtime.GOOS == "darwin" {
-		appID = "org.letsassist.LetsAssist.go.macos"
 	}
 	fyneApp := app.NewWithID(appID)
 	fyneApp.SetIcon(assets.AppIconResource)

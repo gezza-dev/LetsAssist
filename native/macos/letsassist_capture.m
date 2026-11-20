@@ -150,16 +150,21 @@ static NSString *capture_error(NSError *error) {
 uint32_t la_capture_permission(int request) {
     BOOL granted=CGPreflightScreenCaptureAccess();
     if(request && !granted) {
-        /* TCC's dialog owns its Settings action. Do not open the pane here. */
+        /* ScreenCaptureKit triggers the modern Screen & System Audio Recording
+         * TCC dialog and registers the signed bundle in System Settings.
+         * TCC's dialog owns its Settings action. Do not open the pane here. */
         dispatch_async(dispatch_get_main_queue(), ^{
             @autoreleasepool {
                 NSBundle *bundle=NSBundle.mainBundle;
                 NSLog(@"Screen Recording explicit request: bundle=%@ name=%@",
                     bundle.bundleIdentifier,
                     [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: bundle.bundleURL.lastPathComponent);
-                BOOL result=CGRequestScreenCaptureAccess();
-                NSLog(@"Screen Recording explicit request returned: bundle=%@ granted=%d",
-                    bundle.bundleIdentifier,result);
+                [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                                                             onScreenWindowsOnly:NO
+                                                               completionHandler:^(SCShareableContent *content, NSError *error) {
+                    NSLog(@"Screen Recording SCShareableContent request returned: bundle=%@ granted=%d error=%@",
+                        bundle.bundleIdentifier, content!=nil, error.localizedDescription ?: @"none");
+                }];
             }
         });
     }
@@ -372,8 +377,24 @@ int la_capture_copy(void *handle,void *pixels,uint64_t bytes,uint32_t *w,uint32_
 /* Authenticated input only: the shared session owns the enabled state. */
 typedef struct { uint32_t display; int enabled; uint8_t keys[256]; uint32_t buttons; CGEventFlags flags; CGPoint point,clickPoint; double lastClick; uint32_t lastButton,clickCount; } LAInput;
 int la_input_permission(int request) {
-    NSDictionary *options=@{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@(request!=0)};
-    return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+    NSDictionary *passive=@{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@NO};
+    BOOL granted=AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)passive);
+    if(request && !granted) {
+        /* Prompting must run on the main thread; TCC's dialog owns its Settings action. */
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @autoreleasepool {
+                NSBundle *bundle=NSBundle.mainBundle;
+                NSLog(@"Accessibility explicit request: bundle=%@ name=%@",
+                    bundle.bundleIdentifier,
+                    [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: bundle.bundleURL.lastPathComponent);
+                NSDictionary *prompt=@{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES};
+                BOOL result=AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)prompt);
+                NSLog(@"Accessibility explicit request returned: bundle=%@ granted=%d",
+                    bundle.bundleIdentifier,result);
+            }
+        });
+    }
+    return granted;
 }
 /* USB keyboard usages -> Apple virtual key positions. Unicode text travels
  * separately; this table only handles physical keys and shortcuts. */
