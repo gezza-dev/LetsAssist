@@ -1170,21 +1170,22 @@ func (p *darwinPermissions) NeedsBanner() bool {
 	return !st.ScreenRecording || !st.Accessibility || !st.FullDiskAccess
 }
 
+// OpenSystemPane opens the permission page requested by the user.
+// Each initial native request owns navigation through its own system dialog.
 func (p *darwinPermissions) OpenSystemPane(kind string) {
 	switch kind {
 	case "accessibility":
-		// Request AX prompt once on explicit click so macOS registers this exact .app bundle in System Settings.
-		if C.la_input_permission(0) == 0 && p.accessRequested.CompareAndSwap(false, true) {
-			C.la_input_permission(1)
-		}
-		C.la_open_permission_settings(0)
+		openPermissionPane(C.la_input_permission(0) != 0, &p.accessRequested,
+			func() { C.la_input_permission(1) },
+			func() { C.la_open_permission_settings(0) })
 	case "screen":
-		// Screen Recording requires Apple's explicit request once to populate this .app bundle in System Settings.
-		if C.la_capture_permission(0) == 0 && p.screenRequested.CompareAndSwap(false, true) {
-			C.la_capture_permission(1)
-		}
-		C.la_open_permission_settings(1)
+		openPermissionPane(C.la_capture_permission(0) != 0, &p.screenRequested,
+			func() { C.la_capture_permission(1) },
+			func() { C.la_open_permission_settings(1) })
 	case "fulldisk":
+		// A denied protected-file open can create a disabled FDA entry on macOS
+		// versions supporting it. The probe never reads the file contents.
+		C.la_full_disk_permission()
 		C.la_open_permission_settings(2)
 	}
 }

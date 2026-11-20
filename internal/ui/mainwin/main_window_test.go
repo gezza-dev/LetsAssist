@@ -193,3 +193,39 @@ func TestMainWindowTooltipsPreserveStatus(t *testing.T) {
 	mw.headerBtn.MouseIn(nil)
 	assertTip("Main page")
 }
+
+func TestPermissionsDescriptionFitsAboveButton(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+	defer i18n.SetLanguage("en")
+	thm := uitheme.New(uitheme.ModeDark)
+	app.Settings().SetTheme(thm)
+	for _, lang := range i18n.SupportedLanguages {
+		if lang.Code == "system" {
+			continue
+		}
+		i18n.SetLanguage(lang.Code)
+		for _, deviceControl := range []bool{false, true} {
+			mw := NewMainWindow(app, thm, config.DefaultAppSettings(), "", "", Actions{
+				GetPermissions: func() settings.PermissionsState {
+					return settings.PermissionsState{UseDeviceControlTitle: deviceControl}
+				},
+			})
+			mw.SetPermissionsBannerVisible(true)
+			for _, size := range []fyne.Size{fyne.NewSize(640, 480), fyne.NewSize(692, 545)} {
+				mw.Window().Resize(size)
+				mw.Window().Canvas().Capture()
+				desc := mw.permBox.Objects[1]
+				button := mw.permBox.Objects[2]
+				expectedButtonY := max(float32(30), mw.permBox.Objects[0].MinSize().Height) + 144
+				if desc.MinSize().Height > 120 {
+					expectedButtonY += desc.MinSize().Height - 120
+				}
+				if button.Position().Y != expectedButtonY || desc.MinSize().Height > desc.Size().Height || desc.Position().Y+desc.Size().Height+12 > button.Position().Y {
+					t.Errorf("%s at %v: description needs %v, has %v at %v, button at %v", lang.Code, size, desc.MinSize(), desc.Size(), desc.Position(), button.Position())
+				}
+			}
+			mw.Window().Close()
+		}
+	}
+}

@@ -148,7 +148,22 @@ static NSString *capture_error(NSError *error) {
 }
 @end
 uint32_t la_capture_permission(int request) {
-    return CGPreflightScreenCaptureAccess() || (request && CGRequestScreenCaptureAccess());
+    BOOL granted=CGPreflightScreenCaptureAccess();
+    if(request && !granted) {
+        /* TCC's dialog owns its Settings action. Do not open the pane here. */
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @autoreleasepool {
+                NSBundle *bundle=NSBundle.mainBundle;
+                NSLog(@"Screen Recording explicit request: bundle=%@ name=%@",
+                    bundle.bundleIdentifier,
+                    [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: bundle.bundleURL.lastPathComponent);
+                BOOL result=CGRequestScreenCaptureAccess();
+                NSLog(@"Screen Recording explicit request returned: bundle=%@ granted=%d",
+                    bundle.bundleIdentifier,result);
+            }
+        });
+    }
+    return granted;
 }
 static _Thread_local char last_disk_diagnostic[160];
 /* FDA has no public preflight API. The per-user TCC path can disappear or

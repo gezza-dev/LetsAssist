@@ -472,12 +472,7 @@ func (mw *MainWindow) buildHomeView() fyne.CanvasObject {
 	cfgPermBtn := widgets.NewActionButton(i18n.T("Configure permissions"), 200, 42, func() {
 		mw.openSettings(true, 0)
 	})
-	mw.permBox = container.NewVBox(
-		permTitle,
-		permDesc,
-		layout.NewSpacer(),
-		cfgPermBtn,
-	)
+	mw.permBox = container.New(permissionsLayout{}, permTitle, permDesc, cfgPermBtn)
 	mw.permBox.Hidden = true
 
 	// Right column: Remote ID or address + Connect
@@ -532,6 +527,32 @@ func (mw *MainWindow) buildHomeView() fyne.CanvasObject {
 	)
 
 	return widgets.NewThemedBox("surface", fyne.NewSize(640, 400), cols)
+}
+
+// permissionsLayout follows ReceivePermissionsPanel in the original MainForm.lfm.
+// The message grows to fit translated text at the actual column width.
+type permissionsLayout struct{}
+
+func (permissionsLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	title, message, button := objects[0], objects[1], objects[2]
+	titleHeight := max(float32(30), title.MinSize().Height)
+	title.Move(fyne.NewPos(0, 0))
+	title.Resize(fyne.NewSize(size.Width, titleHeight))
+
+	messageY := titleHeight + 12
+	message.Move(fyne.NewPos(0, messageY))
+	message.Resize(fyne.NewSize(size.Width, 120))
+	messageHeight := max(float32(120), message.MinSize().Height)
+	message.Resize(fyne.NewSize(size.Width, messageHeight))
+
+	button.Move(fyne.NewPos(0, messageY+messageHeight+12))
+	button.Resize(fyne.NewSize(size.Width, button.MinSize().Height))
+}
+
+func (permissionsLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	return fyne.NewSize(max(objects[0].MinSize().Width, objects[2].MinSize().Width),
+		max(float32(30), objects[0].MinSize().Height)+24+
+			max(float32(120), objects[1].MinSize().Height)+objects[2].MinSize().Height)
 }
 
 // homeColumnsLayout positions both Home columns with exact horizontal row alignment

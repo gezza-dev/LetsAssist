@@ -28,6 +28,8 @@ for relative in sorted(files(arm)):
 PY
 python3 scripts/sign-macos-bundle.py "$out/LetsAssist.app"
 LETSASSIST_MACOS_ARCH=universal python3 scripts/audit-macos-bundle.py "$out/LetsAssist.app"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
-  -f "$out/LetsAssist.app"
+if [[ "${LETSASSIST_MACOS_REGISTER_APP:-1}" == 1 ]]; then
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+    -f "$out/LetsAssist.app"
+fi
 printf 'Built universal candidate: %s/LetsAssist.app\n' "$out"
