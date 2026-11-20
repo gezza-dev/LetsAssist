@@ -118,6 +118,57 @@ func TestSessionMonitorForwardsClicksWithoutForwardingDrags(t *testing.T) {
 	}
 }
 
+func TestNativePointerMotionCrossesSessionMonitor(t *testing.T) {
+	app := test.NewTempApp(t)
+	var events []protocol.RemoteInputEvent
+	r := NewRemoteSessionWindow(app, "Remote", true, RemoteSessionActions{
+		OnSendInput: func(event protocol.RemoteInputEvent) { events = append(events, event) },
+	})
+	defer r.Close()
+	r.onVideoFrame(1920, 1080)
+	r.win.Resize(fyne.NewSize(960, 540))
+	r.SetControlGranted(true)
+	r.UpdateSessionMonitor(SessionMonitorSample{At: time.Now(), FramesPresented: 1})
+
+	driver := app.Driver()
+	monitor := r.monitor
+	monitorPos := driver.AbsolutePositionForObject(monitor)
+	videoPos := driver.AbsolutePositionForObject(r.video)
+	inside := monitorPos.AddXY(10, 10)
+	outside := monitorPos.AddXY(-20, 10)
+	button := protocol.MouseButtonLeft
+	at := time.Now()
+	scale := r.win.Canvas().Scale()
+	hover := func(point fyne.Position, button protocol.MouseButton) {
+		at = at.Add(20 * time.Millisecond)
+		r.forwardNativePointerMotion(scaledPosition(point, scale), button, at)
+	}
+	click := func(point fyne.Position) *desktop.MouseEvent {
+		return &desktop.MouseEvent{PointEvent: fyne.PointEvent{AbsolutePosition: point, Position: point.Subtract(videoPos)}, Button: desktop.MouseButtonPrimary}
+	}
+	x, y, _ := r.video.mapToNormalized(inside.Subtract(videoPos))
+	hover(inside, protocol.MouseButtonNone)
+	if len(events) != 1 || events[0].NormX != x || events[0].NormY != y {
+		t.Fatalf("hover over monitor did not reach the peer: %+v", events)
+	}
+
+	events = nil
+	monitor.MouseDown(click(inside))
+	hover(inside.AddXY(8, 0), button)
+	if len(events) != 0 {
+		t.Fatalf("drag started on monitor sent peer input: %+v", events)
+	}
+	monitor.DragEnd()
+
+	r.video.MouseDown(click(outside))
+	hover(inside, button)
+	monitor.MouseUp(click(inside))
+	if len(events) != 4 || events[2].Kind != protocol.InputKindMouseMove || events[2].NormX != x || events[2].NormY != y ||
+		events[3].Action != protocol.InputActionRelease || r.video.remoteButtonHeld(button) {
+		t.Fatalf("drag did not reach the peer and release over the monitor: %+v", events)
+	}
+}
+
 func TestSessionMonitorLANLabelsInFrench(t *testing.T) {
 	app := test.NewTempApp(t)
 	t.Cleanup(func() { i18n.SetLanguage("en") })

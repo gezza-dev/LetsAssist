@@ -57,6 +57,34 @@ func (r *RemoteSessionWindow) cursorIsReplicated() bool {
 	return ok && sameReplicatedPosition(current.Subtract(r.app.Driver().AbsolutePositionForObject(r.video)), *target)
 }
 
+func (r *RemoteSessionWindow) forwardNativePointerMotion(point fyne.Position, button protocol.MouseButton, at time.Time) {
+	if r.closed || r.win == nil || !r.video.ControlActive() {
+		return
+	}
+	canvas := r.win.Canvas()
+	scale := canvas.Scale()
+	if canvas.Overlays().Top() != nil || scale <= 0 {
+		return
+	}
+	if button != protocol.MouseButtonNone && !r.video.remoteButtonHeld(button) {
+		return // The drag started on a local control, such as the monitor.
+	}
+
+	point = fyne.NewPos(point.X/scale, point.Y/scale)
+	driver := r.app.Driver()
+	// Match Fyne's input path: movement reaches the video through the monitor,
+	// while the toolbar remains a local control.
+	for _, object := range r.toolbarSurfaces() {
+		if object.Visible() && positionInObject(point.Subtract(driver.AbsolutePositionForObject(object)), object.Size()) {
+			return
+		}
+	}
+	position := point.Subtract(driver.AbsolutePositionForObject(r.video))
+	if positionInObject(position, r.video.Size()) {
+		r.video.pointerMoved(position, at)
+	}
+}
+
 func (w *RemoteVideoWidget) shouldFollowRemoteCursor(cursor protocol.RemoteCursorState, now time.Time) bool {
 	if !w.ControlActive() {
 		return false

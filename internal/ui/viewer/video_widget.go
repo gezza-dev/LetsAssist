@@ -391,6 +391,13 @@ func (w *RemoteVideoWidget) MouseDown(ev *desktop.MouseEvent) {
 	})
 }
 
+func (w *RemoteVideoWidget) remoteButtonHeld(button protocol.MouseButton) bool {
+	w.mu.Lock()
+	_, held := w.heldButtons[button]
+	w.mu.Unlock()
+	return held
+}
+
 func (w *RemoteVideoWidget) MouseUp(ev *desktop.MouseEvent) {
 	if !w.controlActive.Load() || ev == nil {
 		return

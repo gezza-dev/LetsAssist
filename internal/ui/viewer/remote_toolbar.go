@@ -151,6 +151,7 @@ type remoteToolbarButton struct {
 	isTab, hovered, focused bool
 	OnTapped                func()
 	cursorIsReplicated      func() bool
+	paintVersion            uint64
 }
 
 func newRemoteToolbarButton(icon fyne.Resource, action func()) *remoteToolbarButton {
@@ -242,6 +243,7 @@ func (r *remoteToolbarButtonRenderer) Layout(size fyne.Size) {
 	r.text.Resize(fyne.NewSize(max(0, size.Width-x-28), size.Height))
 }
 func (r *remoteToolbarButtonRenderer) Refresh() {
+	r.button.paintVersion++
 	r.text.Text = r.button.text
 	r.text.Color = toolbarInk
 	r.highlight.FillColor = color.Transparent

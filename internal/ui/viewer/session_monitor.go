@@ -215,16 +215,23 @@ func (m *sessionMonitor) MouseDown(e *desktop.MouseEvent) {
 }
 
 func (m *sessionMonitor) MouseUp(e *desktop.MouseEvent) {
+	video := m.viewer.video
+	videoOrigin := m.viewer.app.Driver().AbsolutePositionForObject(video)
 	if e.Button != desktop.MouseButtonPrimary || !m.pressed {
+		if button, ok := mapFyneMouseButton(e.Button); ok && video.remoteButtonHeld(button) {
+			// Fyne delivers the release to the control under the pointer.
+			ev := *e
+			ev.Position = e.AbsolutePosition.Subtract(videoOrigin)
+			video.MouseUp(&ev)
+		}
 		return
 	}
 	click := m.forwardClick && !m.dragging && !m.pastDragThreshold(e.AbsolutePosition)
 	m.DragEnd()
 	if click {
-		video := m.viewer.video
 		ev := *e
 		ev.AbsolutePosition = m.dragOrigin
-		ev.Position = m.dragOrigin.Subtract(fyne.CurrentApp().Driver().AbsolutePositionForObject(video))
+		ev.Position = m.dragOrigin.Subtract(videoOrigin)
 		// Replay each click on release so two clicks keep their original
 		// cadence, and dragging the panel never presses the remote button.
 		video.MouseDown(&ev)

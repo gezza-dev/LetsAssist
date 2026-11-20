@@ -243,6 +243,38 @@ func TestViewerToolbarPopupsKeepNativeVideo(t *testing.T) {
 	}
 }
 
+func TestNativeToolbarBarContainsPaintedStripAndTab(t *testing.T) {
+	app := test.NewTempApp(t)
+	r := NewRemoteSessionWindow(app, "Remote", false, RemoteSessionActions{})
+	defer r.Close()
+	r.onVideoFrame(1920, 1080)
+	r.win.Resize(fyne.NewSize(960, 540))
+
+	collapsed := r.nativeToolbarBar()
+	if collapsed == nil || collapsed.Size != fyne.NewSize(toolbarTabWidth, toolbarTabHeight) {
+		t.Fatalf("missing collapsed tab: %+v", collapsed)
+	}
+	tab := r.toolbar.Objects[len(r.toolbar.Objects)-1].(*remoteToolbarButton)
+	tab.Tapped(nil)
+	expanded := r.nativeToolbarBar()
+	if expanded == nil || expanded.Size.Width <= collapsed.Size.Width || expanded.Size.Height <= collapsed.Size.Height {
+		t.Fatalf("missing expanded toolbar and tab: %+v", expanded)
+	}
+	pixels := expanded.Pixels
+	strip := pixels.NRGBAAt(4, 4)
+	tabPixel := pixels.NRGBAAt(pixels.Bounds().Dx()/2-20, pixels.Bounds().Dy()-4)
+	if strip.R < 220 || strip.A < 200 || tabPixel.R < 220 || tabPixel.A < 200 {
+		t.Fatalf("expanded toolbar frame was not fully painted: strip %v, tab %v", strip, tabPixel)
+	}
+	if got := r.nativeToolbarBar(); got != expanded {
+		t.Fatal("an unchanged toolbar should reuse its painted frame")
+	}
+	tab.MouseIn(nil)
+	if got := r.nativeToolbarBar(); got == expanded || got == nil {
+		t.Fatal("the tab's hover state should update the painted frame")
+	}
+}
+
 func assertToolbarOverlayPainted(t *testing.T, overlay *NativeToolbarOverlay) {
 	t.Helper()
 	var light, ink int

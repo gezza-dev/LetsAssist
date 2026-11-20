@@ -18,6 +18,7 @@ type NativeVideoTarget struct {
 	UseNative  func(bool)
 	Area       func() (fyne.Window, NativeVideoArea)
 	Toolbar    func() *NativeToolbarOverlay
+	ToolbarBar func() *NativeToolbarOverlay
 }
 
 type NativeVideoRect struct {
@@ -25,8 +26,8 @@ type NativeVideoRect struct {
 	Size     fyne.Size
 }
 
-// NativeToolbarOverlay is a complete popup image, positioned in the window's
-// client coordinates. A presenter can keep the video surface intact beneath it.
+// NativeToolbarOverlay is a complete toolbar or popup image, positioned in
+// client coordinates so a presenter can keep the video surface intact beneath it.
 type NativeToolbarOverlay struct {
 	NativeVideoRect
 	Pixels *image.NRGBA
@@ -50,6 +51,13 @@ type toolbarOverlayCache struct {
 	menus    [2]NativeVideoRect
 	deadline time.Time
 	frame    *NativeToolbarOverlay
+}
+
+type toolbarBarCache struct {
+	version     uint64
+	pixelScale  float32
+	toolbarSize fyne.Size
+	frame       *NativeToolbarOverlay
 }
 
 func (r *RemoteSessionWindow) nativeVideoArea() (fyne.Window, NativeVideoArea) {
@@ -125,11 +133,6 @@ func (r *RemoteSessionWindow) nativeToolbarOverlay() *NativeToolbarOverlay {
 	}
 	scale := canvas.Scale()
 	rect := NativeVideoRect{scaledPosition(origin, scale), scaledSize(size, scale)}
-	pixelX, _ := canvas.PixelCoordinateForPosition(fyne.NewPos(128, 0))
-	pixelScale := float32(pixelX) / 128
-	if pixelScale <= 0 {
-		pixelScale = scale
-	}
 	now := time.Now()
 	frame := cache.frame
 	if cache.popup == popup && cache.menus == menus && frame != nil && frame.NativeVideoRect == rect && now.Before(cache.deadline) {
@@ -138,14 +141,7 @@ func (r *RemoteSessionWindow) nativeToolbarOverlay() *NativeToolbarOverlay {
 
 	// Paint only the popup tree into a transparent image. An offset container
 	// leaves the live widgets in place for Fyne's hit testing and keyboard focus.
-	offset := container.NewWithoutLayout(popup)
-	offset.Move(r.toolbarPopupOverlay.Position().Subtract(origin))
-	surface := software.NewTransparentCanvas()
-	surface.SetPadded(false)
-	surface.SetScale(pixelScale)
-	surface.SetContent(container.NewWithoutLayout(offset))
-	surface.Resize(size)
-	pixels := surface.Capture().(*image.NRGBA)
+	pixels := captureToolbarPixels(popup, r.toolbarPopupOverlay.Position().Subtract(origin), size, toolbarPixelScale(canvas))
 
 	cache.popup, cache.menus, cache.deadline = popup, menus, now.Add(time.Second/30)
 	if frame == nil || frame.NativeVideoRect != rect || frame.Pixels.Bounds() != pixels.Bounds() || !bytes.Equal(frame.Pixels.Pix, pixels.Pix) {
@@ -155,8 +151,79 @@ func (r *RemoteSessionWindow) nativeToolbarOverlay() *NativeToolbarOverlay {
 	return frame
 }
 
+func (r *RemoteSessionWindow) nativeToolbarBar() *NativeToolbarOverlay {
+	if r.win == nil || r.closed {
+		return nil
+	}
+	canvas := r.win.Canvas()
+	objects := r.toolbarSurfaces()
+	background, tab := objects[0], objects[1]
+	driver := r.app.Driver()
+	toolbarPos := driver.AbsolutePositionForObject(r.toolbar)
+	pos := toolbarPos.Add(tab.Position())
+	left, top := pos.X, pos.Y
+	right, bottom := pos.X+tab.Size().Width, pos.Y+tab.Size().Height
+	if background.Visible() {
+		pos = toolbarPos.Add(background.Position())
+		left, top = min(left, pos.X), min(top, pos.Y)
+		right, bottom = max(right, pos.X+background.Size().Width), max(bottom, pos.Y+background.Size().Height)
+	}
+
+	// Fyne already draws the part on the letterbox. Composite only the part
+	// overlapping the native video so that the toolbar's alpha is applied once.
+	offset, viewSize := r.video.viewportBounds(r.video.Size())
+	videoPos := driver.AbsolutePositionForObject(r.video).Add(offset)
+	origin := fyne.NewPos(max(0, left, videoPos.X), max(0, top, videoPos.Y))
+	size := fyne.NewSize(min(right, canvas.Size().Width, videoPos.X+viewSize.Width)-origin.X,
+		min(bottom, canvas.Size().Height, videoPos.Y+viewSize.Height)-origin.Y)
+	if size.Width <= 0 || size.Height <= 0 {
+		return nil
+	}
+
+	var version uint64
+	for _, object := range r.toolbar.Objects[1:] {
+		version += object.(*remoteToolbarButton).paintVersion
+	}
+	cache := &r.toolbarBarCache
+	pos = toolbarPos.Subtract(r.toolbar.Position()).Subtract(origin)
+	pixelScale := toolbarPixelScale(canvas)
+	scale := canvas.Scale()
+	rect := NativeVideoRect{scaledPosition(origin, scale), scaledSize(size, scale)}
+	if cache.frame != nil && cache.frame.NativeVideoRect == rect && cache.version == version &&
+		cache.pixelScale == pixelScale && cache.toolbarSize == r.toolbar.Size() {
+		return cache.frame
+	}
+	frame := &NativeToolbarOverlay{NativeVideoRect: rect, Pixels: captureToolbarPixels(r.toolbar, pos, size, pixelScale)}
+	*cache = toolbarBarCache{version: version, pixelScale: pixelScale, toolbarSize: r.toolbar.Size(), frame: frame}
+	return frame
+}
+
+func toolbarPixelScale(canvas fyne.Canvas) float32 {
+	x, _ := canvas.PixelCoordinateForPosition(fyne.NewPos(128, 0))
+	if x > 0 {
+		return float32(x) / 128
+	}
+	return canvas.Scale()
+}
+
+func captureToolbarPixels(content fyne.CanvasObject, offset fyne.Position, size fyne.Size, pixelScale float32) *image.NRGBA {
+	positioned := container.NewWithoutLayout(content)
+	positioned.Move(offset)
+	surface := software.NewTransparentCanvas()
+	surface.SetPadded(false)
+	surface.SetScale(pixelScale)
+	surface.SetContent(container.NewWithoutLayout(positioned))
+	surface.Resize(size)
+	return surface.Capture().(*image.NRGBA)
+}
+
 func (r *RemoteSessionWindow) nativeVideoCutoutObjects() [3]fyne.CanvasObject {
-	return [3]fyne.CanvasObject{r.toolbar.Objects[0], r.toolbar.Objects[len(r.toolbar.Objects)-1], r.monitor}
+	toolbar := r.toolbarSurfaces()
+	return [3]fyne.CanvasObject{toolbar[0], toolbar[1], r.monitor}
+}
+
+func (r *RemoteSessionWindow) toolbarSurfaces() [2]fyne.CanvasObject {
+	return [2]fyne.CanvasObject{r.toolbar.Objects[0], r.toolbar.Objects[len(r.toolbar.Objects)-1]}
 }
 
 func scaledPosition(pos fyne.Position, scale float32) fyne.Position {

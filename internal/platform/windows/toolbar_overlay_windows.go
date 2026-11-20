@@ -36,7 +36,7 @@ type toolbarBitmapHeader struct {
 }
 
 // An unactivated, click-through owned window leaves mouse and keyboard input
-// with the Fyne popup. Its pixels are ready before it becomes visible.
+// with the Fyne widgets. Its pixels are ready before it becomes visible.
 type toolbarOverlayWindow struct {
 	handle uintptr
 	frame  *viewer.NativeToolbarOverlay

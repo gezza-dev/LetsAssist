@@ -48,6 +48,7 @@ type RemoteSessionWindow struct {
 	toolbarPopup           *widget.PopUpMenu
 	toolbarPopupOverlay    fyne.CanvasObject
 	toolbarOverlayCache    toolbarOverlayCache
+	toolbarBarCache        toolbarBarCache
 	capabilities           protocol.Capabilities
 	codecProfiles          []protocol.VideoCodecProfile
 	codecProfile           protocol.VideoCodecProfile
@@ -133,8 +134,9 @@ func (r *RemoteSessionWindow) WrapPresenter(wrap func(fallback media.VideoPresen
 						r.video.videoCanvas.Show()
 					}
 				},
-				Area:    r.nativeVideoArea,
-				Toolbar: r.nativeToolbarOverlay,
+				Area:       r.nativeVideoArea,
+				Toolbar:    r.nativeToolbarOverlay,
+				ToolbarBar: r.nativeToolbarBar,
 			})
 		}
 	}

@@ -109,6 +109,7 @@ type winVideoPresenter struct {
 	width, height         int
 	windowFailed, visible bool
 	toolbar               toolbarOverlayWindow
+	toolbarBar            toolbarOverlayWindow
 }
 
 func newWinVideoPresenter(api *d3dPresentAPI, fallback media.VideoPresenter) *winVideoPresenter {
@@ -250,6 +251,11 @@ func (p *winVideoPresenter) layout() {
 		p.windowFailed = p.hwnd == 0
 		native = !p.windowFailed
 	}
+	var toolbarBarVisible bool
+	if native && p.target.ToolbarBar != nil {
+		frame := p.target.ToolbarBar()
+		toolbarBarVisible = p.toolbarBar.show(owner, frame) && frame != nil
+	}
 	if native && p.target.Toolbar != nil {
 		native = p.toolbar.show(owner, p.target.Toolbar())
 	}
@@ -260,6 +266,11 @@ func (p *winVideoPresenter) layout() {
 		}
 		var cutouts [3][4]int32
 		for i, cutout := range area.Cutouts {
+			// The bar and tab are already painted in the layered window.
+			// Keep the last decoded frame visible under both of them.
+			if toolbarBarVisible && i < 2 {
+				continue
+			}
 			cutouts[i] = nativeVideoRect(cutout)
 		}
 		rc, _, _ := p.api.layout.Call(p.window, uintptr(unsafe.Pointer(&viewport)), uintptr(unsafe.Pointer(&cutouts[0][0])), show)
@@ -270,6 +281,9 @@ func (p *winVideoPresenter) layout() {
 	}
 	if !native {
 		p.toolbar.show(owner, nil)
+	}
+	if !native || !toolbarBarVisible {
+		p.toolbarBar.show(owner, nil)
 	}
 	visible := native && displayed == p.hwnd
 	if visible != p.visible {
@@ -295,6 +309,7 @@ func (p *winVideoPresenter) layout() {
 // has unbound its swap chain, without making the UI wait for DXGI.
 func (p *winVideoPresenter) detachWindow() uintptr {
 	p.toolbar.close()
+	p.toolbarBar.close()
 	if p.hwnd != 0 {
 		toolbarShowWindow.Call(p.hwnd, 0) // SW_HIDE
 	}

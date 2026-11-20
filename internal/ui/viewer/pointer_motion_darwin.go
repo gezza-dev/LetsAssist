@@ -51,16 +51,8 @@ func trackNativePointerMotion(r *RemoteSessionWindow) func() {
 //export letsAssistViewerPointerMoved
 func letsAssistViewerPointerMoved(handle C.uintptr_t, x, y, timestamp C.double, buttonNumber C.int) {
 	r := cgo.Handle(handle).Value().(*RemoteSessionWindow)
-	if r.closed || !r.video.ControlActive() {
-		return
-	}
-	canvas := r.win.Canvas()
-	scale := canvas.Scale()
-	if canvas.Overlays().Top() != nil || scale <= 0 {
-		return
-	}
+	button := protocol.MouseButtonNone
 	if buttonNumber >= 0 {
-		var button protocol.MouseButton
 		switch buttonNumber {
 		case 0:
 			button = protocol.MouseButtonLeft
@@ -71,27 +63,10 @@ func letsAssistViewerPointerMoved(handle C.uintptr_t, x, y, timestamp C.double, 
 		default:
 			return
 		}
-		r.video.mu.Lock()
-		_, held := r.video.heldButtons[button]
-		r.video.mu.Unlock()
-		if !held {
-			return // The drag may have started on a local control.
-		}
 	}
-
-	// GLFW uses AppKit points on macOS. Fyne layout uses logical units.
-	point := fyne.NewPos(float32(x)/scale, float32(y)/scale)
-	driver := r.app.Driver()
-	for _, object := range r.nativeVideoCutoutObjects() {
-		if object.Visible() && positionInObject(point.Subtract(driver.AbsolutePositionForObject(object)), object.Size()) {
-			return
-		}
-	}
-	position := point.Subtract(driver.AbsolutePositionForObject(r.video))
-	if positionInObject(position, r.video.Size()) {
-		// AppKit timestamps preserve input spacing when GLFW drains several events in one poll.
-		r.video.pointerMoved(position, time.Unix(0, int64(float64(timestamp)*float64(time.Second))))
-	}
+	// AppKit timestamps preserve input spacing when GLFW drains several events in one poll.
+	r.forwardNativePointerMotion(fyne.NewPos(float32(x), float32(y)), button,
+		time.Unix(0, int64(float64(timestamp)*float64(time.Second))))
 }
 
 func viewerPointer(win fyne.Window, target *fyne.Position) (fyne.Position, bool) {
