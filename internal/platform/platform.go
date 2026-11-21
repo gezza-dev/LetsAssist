@@ -97,12 +97,16 @@ func (c *fyneTextClipboard) contentLocked() string {
 	if c.app == nil {
 		return ""
 	}
-	for _, w := range c.app.Driver().AllWindows() {
-		if cb := w.Clipboard(); cb != nil {
-			return cb.Content()
+	res := c.lastSeen
+	fyne.DoAndWait(func() {
+		for _, w := range c.app.Driver().AllWindows() {
+			if cb := w.Clipboard(); cb != nil {
+				res = cb.Content()
+				return
+			}
 		}
-	}
-	return c.lastSeen
+	})
+	return res
 }
 
 func (c *fyneTextClipboard) setContentLocked(s string) {
@@ -110,12 +114,14 @@ func (c *fyneTextClipboard) setContentLocked(s string) {
 	if c.app == nil {
 		return
 	}
-	for _, w := range c.app.Driver().AllWindows() {
-		if cb := w.Clipboard(); cb != nil {
-			cb.SetContent(s)
-			return
+	fyne.DoAndWait(func() {
+		for _, w := range c.app.Driver().AllWindows() {
+			if cb := w.Clipboard(); cb != nil {
+				cb.SetContent(s)
+				return
+			}
 		}
-	}
+	})
 }
 
 func (c *fyneTextClipboard) Sequence() uint64 {

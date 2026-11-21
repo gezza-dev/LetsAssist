@@ -65,8 +65,11 @@ func letsAssistViewerPointerMoved(handle C.uintptr_t, x, y, timestamp C.double, 
 		}
 	}
 	// AppKit timestamps preserve input spacing when GLFW drains several events in one poll.
-	r.forwardNativePointerMotion(fyne.NewPos(float32(x), float32(y)), button,
-		time.Unix(0, int64(float64(timestamp)*float64(time.Second))))
+	pos := fyne.NewPos(float32(x), float32(y))
+	ts := time.Unix(0, int64(float64(timestamp)*float64(time.Second)))
+	fyne.Do(func() {
+		r.forwardNativePointerMotion(pos, button, ts)
+	})
 }
 
 func viewerPointer(win fyne.Window, target *fyne.Position) (fyne.Position, bool) {

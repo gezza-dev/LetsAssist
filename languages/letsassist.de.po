@@ -1667,3 +1667,7 @@ msgstr "Der Protokollordner konnte nicht geöffnet werden."
 
 msgid "Choose the screen in the desktop sharing prompt."
 msgstr "Wählen Sie den Bildschirm im Freigabedialog aus."
+
+#: ui.restartletsassist
+msgid "Restart LetsAssist"
+msgstr "LetsAssist neu starten"

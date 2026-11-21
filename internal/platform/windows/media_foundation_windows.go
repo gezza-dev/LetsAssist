@@ -130,7 +130,7 @@ type mfOutput struct {
 	key       bool
 }
 
-func (c *mfCodec) process(data []byte, stride int, timestamp uint64, key bool, limit int) (mfOutput, error) {
+func (c *mfCodec) process(data []byte, stride int, timestamp uint64, key bool, limit int, drainLatest bool) (mfOutput, error) {
 	if c.work == nil || len(data) == 0 {
 		return mfOutput{}, errors.New("windows: Media Foundation has no configured transform or input")
 	}
@@ -147,21 +147,26 @@ func (c *mfCodec) process(data []byte, stride int, timestamp uint64, key bool, l
 		if err = mfError("submit H.264 sample", result); err != nil {
 			return
 		}
-		var addr uintptr
-		var length, keyFrame uint32
-		var pts int64
-		result, _, _ = c.dll.receive.Call(c.handle, uintptr(unsafe.Pointer(&addr)), uintptr(unsafe.Pointer(&length)),
-			uintptr(unsafe.Pointer(&pts)), uintptr(unsafe.Pointer(&keyFrame)))
-		if err = mfError("receive H.264 output", result); err != nil || result != 0 {
-			return
-		}
-		if addr == 0 || length == 0 || int(length) > limit {
-			err = errors.New("windows: invalid Media Foundation output length")
-			return
-		}
-		output = mfOutput{
-			data:      slices.Clone(unsafe.Slice((*byte)(unsafe.Pointer(addr)), int(length))),
-			timestamp: uint64(max(0, pts)), key: keyFrame != 0,
+		for {
+			var addr uintptr
+			var length, keyFrame uint32
+			var pts int64
+			result, _, _ = c.dll.receive.Call(c.handle, uintptr(unsafe.Pointer(&addr)), uintptr(unsafe.Pointer(&length)),
+				uintptr(unsafe.Pointer(&pts)), uintptr(unsafe.Pointer(&keyFrame)))
+			if err = mfError("receive H.264 output", result); err != nil || result != 0 {
+				return
+			}
+			if addr == 0 || length == 0 || int(length) > limit {
+				err = errors.New("windows: invalid Media Foundation output length")
+				return
+			}
+			output = mfOutput{
+				data:      slices.Clone(unsafe.Slice((*byte)(unsafe.Pointer(addr)), int(length))),
+				timestamp: uint64(max(0, pts)), key: keyFrame != 0,
+			}
+			if !drainLatest {
+				return
+			}
 		}
 	})
 	return output, err
@@ -230,7 +235,7 @@ func (e *mfEncoder) Encode(frame *media.RawFrame, key bool) (*media.EncodedPacke
 	if err != nil {
 		return nil, err
 	}
-	out, err := e.codec.process(data, stride, frame.TimestampMs, key, protocol.VideoWireMaxPayloadSize)
+	out, err := e.codec.process(data, stride, frame.TimestampMs, key, protocol.VideoWireMaxPayloadSize, false)
 	if err != nil || out.data == nil {
 		return nil, err
 	}
@@ -278,7 +283,7 @@ func (d *mfDecoder) Decode(msg protocol.VideoWireMessage) (*media.DecodedFrame, 
 	}
 	w, h := d.width, d.height
 	size := w * (h + h/2)
-	out, err := d.codec.process(msg.Payload, 0, msg.TimestampMs, msg.KeyFrame, size)
+	out, err := d.codec.process(msg.Payload, 0, msg.TimestampMs, msg.KeyFrame, size, true)
 	if err != nil || out.data == nil {
 		return nil, err
 	}

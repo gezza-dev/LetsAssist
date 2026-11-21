@@ -472,6 +472,10 @@ func (c *winCapturer) selectLocked(monitor media.MonitorInfo) error {
 func (c *winCapturer) RestartCapture() (err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.handle != 0 {
+		c.dll.close.Call(c.handle)
+		c.handle = 0
+	}
 	var handle uintptr
 	r, _, _ := c.dll.open.Call(uintptr(unsafe.Pointer(&handle)))
 	if int32(r) != 0 || handle == 0 {
@@ -1361,7 +1365,9 @@ var llKeyboardHookCallback = syscall.NewCallback(func(nCode int, wParam uintptr,
 			ind.onDisconnect = nil
 			ind.mu.Unlock()
 			if end != nil {
-				end()
+				// Run disconnect off the low-level keyboard hook thread so winIndicator.Hide()
+				// waiting for uiThreadLoop to exit cannot self-deadlock this thread.
+				go end()
 			}
 		}
 	}

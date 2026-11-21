@@ -227,16 +227,35 @@ func platformAtomicClaimFinalPath(tempPath, destDir, desiredName string) (string
 		if errors.Is(err, os.ErrExist) || errors.Is(err, syscall.EEXIST) {
 			continue
 		}
+		// FAT32/exFAT removable volumes (e.g., /Volumes/*) do not support hard links.
+		if errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EXDEV) {
+			if _, statErr := os.Lstat(candidatePath); statErr == nil {
+				continue
+			} else if !os.IsNotExist(statErr) {
+				return "", statErr
+			}
+			if rerr := os.Rename(tempPath, candidatePath); rerr == nil {
+				return candidateName, nil
+			} else {
+				return "", rerr
+			}
+		}
 		return "", err
 	}
 	return "", errors.New("too many colliding file names in destination directory")
 }
 
 func isProtectedRootOrHome(cleanPath string) bool {
-	if cleanPath == "/" || cleanPath == "/Volumes" || cleanPath == "/Users" || cleanPath == "/home" {
+	eq := func(a, b string) bool {
+		if runtime.GOOS == "darwin" {
+			return strings.EqualFold(a, b)
+		}
+		return a == b
+	}
+	if eq(cleanPath, "/") || eq(cleanPath, "/Volumes") || eq(cleanPath, "/Users") || eq(cleanPath, "/home") {
 		return true
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" && filepath.Clean(home) == cleanPath {
+	if home, err := os.UserHomeDir(); err == nil && home != "" && eq(filepath.Clean(home), cleanPath) {
 		return true
 	}
 	return false

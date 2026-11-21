@@ -51,6 +51,7 @@ type Actions struct {
 	OnOpenLogFolder        func()
 	OnElevateWindows       func()
 	OnRelaunchApp          func()
+	OnOpenReleasePage      func()
 	OnDisconnectIncoming   func()
 	GetOverlayStatus       func() string
 	GetPermissions         func() settings.PermissionsState
@@ -74,6 +75,7 @@ type MainWindow struct {
 	selectedMonitor int
 	permMissing     bool
 	elevNeeded      bool
+	updateVersion   string
 	statusMsg       string
 
 	headerBtn     *widgets.HeaderCircleButton
@@ -92,6 +94,8 @@ type MainWindow struct {
 	connectBtn  *widgets.ActionButton
 
 	elevBanner      *fyne.Container
+	updateBanner    *fyne.Container
+	updateBannerBtn *clickableBanner
 	incomingActive  bool
 	minimizePending bool
 	closed          bool
@@ -183,10 +187,35 @@ func (mw *MainWindow) SetElevationBannerVisible(visible bool) {
 	mw.elevNeeded = visible
 	mw.mu.Unlock()
 	fyne.Do(func() {
+		if mw.closed {
+			return
+		}
 		if mw.elevBanner != nil && mw.elevBanner.Hidden != !visible {
 			mw.elevBanner.Hidden = !visible
 			mw.elevBanner.Refresh()
 		}
+	})
+}
+
+func (mw *MainWindow) SetUpdateAvailable(ver string) {
+	ver = strings.TrimSpace(ver)
+	mw.mu.Lock()
+	mw.updateVersion = ver
+	mw.mu.Unlock()
+	fyne.Do(func() {
+		if mw.closed || mw.updateBanner == nil || mw.updateBannerBtn == nil {
+			return
+		}
+		if ver == "" {
+			if !mw.updateBanner.Hidden {
+				mw.updateBanner.Hidden = true
+				mw.updateBanner.Refresh()
+			}
+			return
+		}
+		mw.updateBannerBtn.SetText(i18n.Tf("LetsAssist %s is available. Click here to open the latest release on GitHub.", ver))
+		mw.updateBanner.Hidden = false
+		mw.updateBanner.Refresh()
 	})
 }
 
@@ -311,12 +340,17 @@ func ledColor(pal uitheme.Palette, st LEDState) color.NRGBA {
 	case LEDError:
 		return pal.LEDRed
 	default:
-		return pal.LEDRed
+		return pal.LEDGray
 	}
 }
 
 func (mw *MainWindow) buildUI() {
 	pal := mw.theme.ActivePalette()
+	mw.mu.Lock()
+	elevNeeded := mw.elevNeeded
+	updateVersion := mw.updateVersion
+	statusMsg := mw.statusMsg
+	mw.mu.Unlock()
 
 	// Windows UAC elevation banner (#FFF7CD with #1E1E1E centered clickable label)
 	mw.elevBanner = buildElevationBanner(
@@ -328,7 +362,20 @@ func (mw *MainWindow) buildUI() {
 			}
 		},
 	)
-	mw.elevBanner.Hidden = !mw.elevNeeded
+	mw.elevBanner.Hidden = !elevNeeded
+
+	// GitHub release update banner (parity with GuiReleaseUpdate.pas)
+	updateText := ""
+	if updateVersion != "" {
+		updateText = i18n.Tf("LetsAssist %s is available. Click here to open the latest release on GitHub.", updateVersion)
+	}
+	mw.updateBannerBtn = newClickableBanner(updateText, func() {
+		if mw.actions.OnOpenReleasePage != nil {
+			mw.actions.OnOpenReleasePage()
+		}
+	})
+	mw.updateBanner = container.NewStack(mw.updateBannerBtn)
+	mw.updateBanner.Hidden = updateVersion == ""
 
 	// Persistent Top Header Bar (56dp high, #121417 Chrome)
 	mw.headerBtn = widgets.NewHeaderCircleButton(widgets.IconGear, func() {
@@ -356,7 +403,7 @@ func (mw *MainWindow) buildUI() {
 		layout.NewSpacer(),
 	)
 	headerBar := widgets.NewThemedBox("chrome", fyne.NewSize(100, 56), headerInner)
-	topArea := container.NewVBox(mw.elevBanner, headerBar)
+	topArea := container.NewVBox(mw.elevBanner, mw.updateBanner, headerBar)
 
 	// Persistent Bottom Status Strip (32dp high, #121417 Chrome)
 	mw.rvzLED = widgets.NewStatusLED(pal.LEDRed, 10, func(hovered bool, hint string) {
@@ -369,7 +416,7 @@ func (mw *MainWindow) buildUI() {
 	})
 	mw.lanLED.SetState(pal.LEDRed, i18n.T("LAN: no other LetsAssist peer available"))
 
-	mw.statusText = canvas.NewText(mw.statusMsg, pal.ChromeText)
+	mw.statusText = canvas.NewText(statusMsg, pal.ChromeText)
 	mw.statusText.TextSize = 13
 
 	statusBar := widgets.NewThemedBox("chrome", fyne.NewSize(100, 32), newStatusStripContainer(mw.rvzLED, mw.lanLED, mw.statusText))
@@ -433,26 +480,38 @@ func (mw *MainWindow) hideTooltip() {
 func (mw *MainWindow) buildHomeView() fyne.CanvasObject {
 	pal := mw.theme.ActivePalette()
 
+	mw.mu.Lock()
+	deviceID := mw.deviceID
+	password := mw.password
+	recentTargets := append([]string(nil), mw.cfg.RecentTargets...)
+	mw.mu.Unlock()
+
 	receiveTitle := newThemedTitle(i18n.T("Get help"), 21)
 	supportTitle := newThemedTitle(i18n.T("Provide support"), 21)
 
 	mw.idLbl = canvas.NewText(i18n.T("ID"), pal.Text)
 	mw.idLbl.TextSize = 13.5
 
-	mw.idField = widgets.NewProminentField(mw.deviceID, func() {
+	mw.idField = widgets.NewProminentField(deviceID, func() {
+		mw.mu.Lock()
+		curID := mw.deviceID
+		mw.mu.Unlock()
 		if mw.actions.OnCopyID != nil {
-			mw.actions.OnCopyID(mw.deviceID)
+			mw.actions.OnCopyID(curID)
 		}
 	})
 
 	mw.pwLbl = canvas.NewText(i18n.T(i18n.OneTimePassword), pal.Text)
 	mw.pwLbl.TextSize = 13.5
 
-	mw.pwField = widgets.NewProminentField(mw.password, nil)
+	mw.pwField = widgets.NewProminentField(password, nil)
 
 	mw.copyLink = widgets.NewUnderlineLink(i18n.T("Copy ID and password"), func() {
+		mw.mu.Lock()
+		curID, curPW := mw.deviceID, mw.password
+		mw.mu.Unlock()
 		if mw.actions.OnCopyDetails != nil {
-			mw.actions.OnCopyDetails(mw.deviceID, mw.password)
+			mw.actions.OnCopyDetails(curID, curPW)
 		}
 	})
 
@@ -495,7 +554,7 @@ func (mw *MainWindow) buildHomeView() fyne.CanvasObject {
 	mw.targetField = widgets.NewRemoteTargetField(
 		mw.win,
 		i18n.T("Remote ID or address"),
-		mw.cfg.RecentTargets,
+		recentTargets,
 		func(_ string) {
 			if !mw.incomingActive {
 				connectFn()
@@ -663,7 +722,10 @@ func (mw *MainWindow) openSettings(focusPermissions bool, pageIndex int) {
 		}
 	}
 
-	sp := settings.NewPanel(mw.cfg, settings.Callbacks{
+	mw.mu.Lock()
+	cfgSnap := mw.cfg
+	mw.mu.Unlock()
+	sp := settings.NewPanel(cfgSnap, settings.Callbacks{
 		ScreenChosenByPortal: mw.actions.ScreenChosenByPortal,
 		OnSave: func(updated config.AppSettings) error {
 			if mw.actions.OnSaveSettings != nil {
@@ -842,11 +904,23 @@ func newClickableBanner(text string, onTap func()) *clickableBanner {
 	return b
 }
 
+func (b *clickableBanner) SetText(text string) {
+	b.text = text
+	b.Refresh()
+}
+
 func (b *clickableBanner) Cursor() desktop.Cursor { return desktop.PointerCursor }
 func (b *clickableBanner) Tapped(*fyne.PointEvent) {
 	if b.onTap != nil {
 		b.onTap()
 	}
+}
+
+type clickableBannerRenderer struct {
+	b       *clickableBanner
+	bg      *canvas.Rectangle
+	txt     *canvas.Text
+	content *fyne.Container
 }
 
 func (b *clickableBanner) CreateRenderer() fyne.WidgetRenderer {
@@ -855,8 +929,22 @@ func (b *clickableBanner) CreateRenderer() fyne.WidgetRenderer {
 	txt := canvas.NewText(b.text, pal.WarnFg)
 	txt.Alignment = fyne.TextAlignCenter
 	txt.TextSize = 13
-	return widget.NewSimpleRenderer(container.NewStack(bg, container.NewPadded(txt)))
+	content := container.NewStack(bg, container.NewPadded(txt))
+	return &clickableBannerRenderer{b: b, bg: bg, txt: txt, content: content}
 }
+
+func (r *clickableBannerRenderer) Layout(sz fyne.Size) { r.content.Resize(sz) }
+func (r *clickableBannerRenderer) MinSize() fyne.Size  { return r.content.MinSize() }
+func (r *clickableBannerRenderer) Refresh() {
+	pal := uitheme.CurrentPalette()
+	r.bg.FillColor = pal.WarnBg
+	r.bg.Refresh()
+	r.txt.Text = r.b.text
+	r.txt.Color = pal.WarnFg
+	r.txt.Refresh()
+}
+func (r *clickableBannerRenderer) Objects() []fyne.CanvasObject { return []fyne.CanvasObject{r.content} }
+func (r *clickableBannerRenderer) Destroy()                     {}
 
 func buildElevationBanner(_ uitheme.Palette, text string, onTap func()) *fyne.Container {
 	return container.NewStack(newClickableBanner(text, onTap))

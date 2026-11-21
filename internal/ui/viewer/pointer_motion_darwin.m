@@ -26,8 +26,15 @@ void *observeViewerPointerMotion(uintptr_t window, uintptr_t viewer) {
 }
 
 void removeViewerPointerMotionObserver(void *observer) {
+    if (!observer) return;
     id token = (__bridge_transfer id)observer;
-    [NSEvent removeMonitor:token];
+    if ([NSThread isMainThread]) {
+        [NSEvent removeMonitor:token];
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            [NSEvent removeMonitor:token];
+        });
+    }
 }
 
 int viewerPointerInContent(uintptr_t window, double *x, double *y, int move) {

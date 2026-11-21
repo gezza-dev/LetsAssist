@@ -195,7 +195,18 @@ func Dial(ctx context.Context, remoteAddr net.Addr, opts DialOptions) (*Session,
 	pconn := opts.PacketConn
 	var owned net.PacketConn
 	if pconn == nil {
-		uc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+		network := "udp"
+		localAddr := &net.UDPAddr{Port: 0}
+		if ra, ok := remoteAddr.(*net.UDPAddr); ok && ra != nil && ra.IP != nil {
+			if ra.IP.To4() != nil {
+				network = "udp4"
+				localAddr.IP = net.IPv4zero
+			} else {
+				network = "udp6"
+				localAddr.IP = net.IPv6zero
+			}
+		}
+		uc, err := net.ListenUDP(network, localAddr)
 		if err != nil {
 			return nil, err
 		}

@@ -30,7 +30,17 @@ func NewFallbackDecoder(primary, software VideoDecoder) *FallbackDecoder {
 	return &FallbackDecoder{primary: primary, software: software, active: primary}
 }
 
-func (d *FallbackDecoder) Profile() protocol.VideoCodecProfile { return d.primary.Profile() }
+func (d *FallbackDecoder) Profile() protocol.VideoCodecProfile {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.active.Profile()
+}
+
+func (d *FallbackDecoder) NeedsKeyFrame() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.waitKeyFrame
+}
 
 func (d *FallbackDecoder) IsHardware() bool {
 	d.mu.Lock()
@@ -113,5 +123,8 @@ func (d *FallbackDecoder) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.configured = false
-	return d.active.Close()
+	if d.usingSoftware {
+		return d.software.Close()
+	}
+	return errors.Join(d.primary.Close(), d.software.Close())
 }

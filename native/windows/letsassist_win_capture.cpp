@@ -51,6 +51,7 @@ struct WinCapture {
     uint32_t stagingW = 0;
     uint32_t stagingH = 0;
     bool dxgiReady = false;
+    ULONGLONG dxgiRetryAfterMs = 0;
     std::shared_ptr<la_windows::VideoBlitter> blitter;
 
     uint64_t lastGdiHash = 0;
@@ -152,8 +153,16 @@ bool init_dxgi_for_selected(WinCapture *c) {
 int capture_dxgi(WinCapture *c, uint8_t *bgraOut, uint64_t capacity,
                  uint32_t *outW, uint32_t *outH, uint32_t *outStride,
                  uint64_t *outPtsMs, void **outD3DDevice, void **surface = nullptr) {
-    if (!c->dxgiReady && !init_dxgi_for_selected(c)) {
-        return -10; /* Trigger GDI fallback */
+    if (!c->dxgiReady) {
+        ULONGLONG nowMs = GetTickCount64();
+        if (nowMs < c->dxgiRetryAfterMs) {
+            return -10; /* Cooldown active: stay on GDI fallback without re-creating D3D11 every frame */
+        }
+        if (!init_dxgi_for_selected(c)) {
+            c->dxgiRetryAfterMs = nowMs + 5000;
+            return -10; /* Trigger GDI fallback */
+        }
+        c->dxgiRetryAfterMs = 0;
     }
 
     if (surface && !c->blitter) return -10;

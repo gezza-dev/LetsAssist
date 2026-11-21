@@ -112,7 +112,7 @@ func validateURLAndHeaders(rawURL string, ws bool, headers map[string]string, ra
 	plain := u.Scheme == "http" && ip != nil && ip.IsLoopback()
 	if ws {
 		secure = u.Scheme == "wss"
-		plain = u.Scheme == "ws"
+		plain = u.Scheme == "ws" && ip != nil && ip.IsLoopback()
 	}
 	if !secure && !plain {
 		return nil, nil, ErrInsecureURL

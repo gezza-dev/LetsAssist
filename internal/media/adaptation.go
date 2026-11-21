@@ -507,6 +507,9 @@ func (bc *BitrateController) observeFeedback(
 // The Windows Pascal sender changes resolution as bitrate crosses these bands.
 // Entry from full resolution requires severe pressure on both ends.
 func (bc *BitrateController) updatePascalResolution(allowReduction bool) {
+	if bc.profile.MaxBitrateBps == 0 {
+		return
+	}
 	ratio := uint64(bc.bitrateBps) * 100 / uint64(bc.profile.MaxBitrateBps)
 	switch bc.scalePercent {
 	case 100:

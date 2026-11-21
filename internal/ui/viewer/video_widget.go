@@ -58,6 +58,7 @@ type RemoteVideoWidget struct {
 	haveCursor         bool
 	cursorUpdateQueued bool
 	cursorMoved        bool
+	f11Held            bool
 }
 
 var (
@@ -450,8 +451,19 @@ func (w *RemoteVideoWidget) Scrolled(ev *fyne.ScrollEvent) {
 
 func (w *RemoteVideoWidget) KeyDown(ev *fyne.KeyEvent) {
 	if ev != nil && ev.Name == fyne.KeyF11 && w.toggleFullscreen != nil {
-		w.toggleFullscreen()
-		return
+		w.mu.Lock()
+		noMods := w.localModifiers == 0
+		repeat := w.f11Held
+		if noMods {
+			w.f11Held = true
+		}
+		w.mu.Unlock()
+		if noMods {
+			if !repeat {
+				w.toggleFullscreen()
+			}
+			return
+		}
 	}
 	if !w.controlActive.Load() || ev == nil {
 		return
@@ -481,7 +493,13 @@ func (w *RemoteVideoWidget) KeyDown(ev *fyne.KeyEvent) {
 
 func (w *RemoteVideoWidget) KeyUp(ev *fyne.KeyEvent) {
 	if ev != nil && ev.Name == fyne.KeyF11 && w.toggleFullscreen != nil {
-		return
+		w.mu.Lock()
+		wasLocal := w.f11Held
+		w.f11Held = false
+		w.mu.Unlock()
+		if wasLocal {
+			return
+		}
 	}
 	if !w.controlActive.Load() || ev == nil {
 		return
@@ -747,16 +765,33 @@ func (w *RemoteVideoWidget) refreshCursorOverlay(size fyne.Size) {
 		w.cursorCanvas.Refresh()
 	}
 	vpPos, vpSz := fitRemoteViewport(size, rw, rh)
+	movedOrResized := false
 	if vpSz.Width > 1 && vpSz.Height > 1 {
 		scaleX := vpSz.Width / float32(max(1, rw))
 		scaleY := vpSz.Height / float32(max(1, rh))
+		cw := float32(pointer.rgba.Bounds().Dx()) * scaleX
+		ch := float32(pointer.rgba.Bounds().Dy()) * scaleY
 		cx := vpPos.X + (float32(cur.NormX)/65535.0)*(vpSz.Width-1) - float32(pointer.x)*scaleX
 		cy := vpPos.Y + (float32(cur.NormY)/65535.0)*(vpSz.Height-1) - float32(pointer.y)*scaleY
-		w.cursorCanvas.Move(fyne.NewPos(cx, cy))
-		w.cursorCanvas.Resize(fyne.NewSize(float32(pointer.rgba.Bounds().Dx())*scaleX, float32(pointer.rgba.Bounds().Dy())*scaleY))
+		maxX := vpPos.X + max(float32(0), vpSz.Width-cw)
+		maxY := vpPos.Y + max(float32(0), vpSz.Height-ch)
+		cx = min(maxX, max(vpPos.X, cx))
+		cy = min(maxY, max(vpPos.Y, cy))
+		newPos := fyne.NewPos(cx, cy)
+		newSz := fyne.NewSize(cw, ch)
+		if w.cursorCanvas.Position() != newPos {
+			w.cursorCanvas.Move(newPos)
+			movedOrResized = true
+		}
+		if w.cursorCanvas.Size() != newSz {
+			w.cursorCanvas.Resize(newSz)
+			movedOrResized = true
+		}
 	}
 	if !w.cursorCanvas.Visible() {
 		w.cursorCanvas.Show()
+		w.cursorCanvas.Refresh()
+	} else if movedOrResized {
 		w.cursorCanvas.Refresh()
 	}
 }

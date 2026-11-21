@@ -75,9 +75,29 @@ func (p *GLInteropVideoPresenter) Present(frame *media.DecodedFrame) {
 	if frame == nil {
 		return
 	}
-	// Software frames or permanently disabled interop go straight to Stage 1 without an extra hop.
-	if frame.GPUHandle == 0 || p.interopDead.Load() {
+	// Software frames (with CPU planes) go straight to Stage 1 unless closed.
+	if frame.GPUHandle == 0 {
+		p.inMu.Lock()
+		closed := p.closed
+		p.inMu.Unlock()
+		if closed || p.fallback == nil {
+			frame.Release()
+			return
+		}
 		p.fallback.Present(frame)
+		return
+	}
+	if p.interopDead.Load() {
+		if len(frame.RGBA) > 0 || len(frame.YPlane) > 0 {
+			p.inMu.Lock()
+			closed := p.closed
+			p.inMu.Unlock()
+			if !closed && p.fallback != nil {
+				p.fallback.Present(frame)
+				return
+			}
+		}
+		frame.Release()
 		return
 	}
 
@@ -157,13 +177,18 @@ func (p *GLInteropVideoPresenter) presentLoop() {
 				continue
 			}
 			p.scratchMu.Unlock()
-			// Both zero-copy and GPU materialization failed; disable interop for subsequent frames
-			// so future frames route directly to Stage 1 without retry overhead.
-			p.interopDead.Store(true)
+			// Both zero-copy and GPU materialization failed for a GPU-only frame.
+			// Never pass a plane-less GPU frame to Stage 1 software conversion.
+			frame.Release()
+			continue
 		}
 
-		// Delegate to Stage 1 universal presenter.
-		p.fallback.Present(frame)
+		// Delegate frames that already carry CPU planes to Stage 1 universal presenter.
+		if p.fallback != nil && (len(frame.RGBA) > 0 || len(frame.YPlane) > 0) {
+			p.fallback.Present(frame)
+		} else {
+			frame.Release()
+		}
 	}
 }
 
@@ -173,7 +198,11 @@ func (p *GLInteropVideoPresenter) recordFPS() {
 	p.fpsWinCount++
 	elapsed := now.Sub(p.fpsWinStart)
 	if elapsed >= 500*time.Millisecond {
-		p.lastFPSTenths = uint16(float64(p.fpsWinCount)*10.0/elapsed.Seconds() + 0.5)
+		tenths := float64(p.fpsWinCount)*10.0/elapsed.Seconds() + 0.5
+		if tenths > 65535 {
+			tenths = 65535
+		}
+		p.lastFPSTenths = uint16(tenths)
 		p.fpsWinStart = now
 		p.fpsWinCount = 0
 	}
@@ -181,9 +210,13 @@ func (p *GLInteropVideoPresenter) recordFPS() {
 }
 
 func (p *GLInteropVideoPresenter) Stats() media.PresenterStats {
-	fb := p.fallback.Stats()
+	var fb media.PresenterStats
+	if p.fallback != nil {
+		fb = p.fallback.Stats()
+	}
 	gpuCount := p.gpuPresented.Load()
 	if gpuCount == 0 {
+		fb.StaleFramesReplaced += p.staleCount.Load()
 		return fb
 	}
 

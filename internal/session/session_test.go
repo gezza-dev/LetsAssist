@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LetsAssistProject/letsassist/internal/audit"
 	"github.com/LetsAssistProject/letsassist/internal/crypto"
 	"github.com/LetsAssistProject/letsassist/internal/protocol"
 	"github.com/LetsAssistProject/letsassist/internal/transport/quic"
@@ -1580,5 +1581,112 @@ func TestSessionClipboardBusyLeaseAndRecopy(t *testing.T) {
 	clip.Poll(true, later.Add(time.Minute+ClipboardPollInterval))
 	if len(sent) != 1 || sent[0] != "latest user copy" {
 		t.Fatalf("busy read should not consume the pending revision, sent %v", sent)
+	}
+}
+
+type noopTransport struct {
+	mu     sync.Mutex
+	closed bool
+}
+
+func (t *noopTransport) ChannelBinding() [32]byte                      { return [32]byte{} }
+func (t *noopTransport) SendControl([]byte) error                      { return nil }
+func (t *noopTransport) SendFinal([]byte) error                        { return nil }
+func (t *noopTransport) TrySendDiagnostic([]byte) bool                 { return false }
+func (t *noopTransport) OpenVideoSend(context.Context) error           { return nil }
+func (t *noopTransport) SendVideo([]byte) error                        { return nil }
+func (t *noopTransport) FinishVideoSend() error                        { return nil }
+func (t *noopTransport) ResetVideo()                                   {}
+func (t *noopTransport) SendFile(context.Context, []byte, bool) bool   { return true }
+func (t *noopTransport) SetFileForeground(bool)                        {}
+func (t *noopTransport) PendingVideoBytes() uint64                     { return 0 }
+func (t *noopTransport) Close() error {
+	t.mu.Lock()
+	t.closed = true
+	t.mu.Unlock()
+	return nil
+}
+
+func TestPreAuthDisconnectRecordsAuthenticationFailure(t *testing.T) {
+	throttle := audit.NewAuthenticationThrottle()
+	tr := &noopTransport{}
+	pw, err := crypto.GenerateTemporaryPassword()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl, err := NewController(tr, Config{
+		Role:              protocol.AuthRoleReceiver,
+		LocalName:         "Receiver",
+		TemporaryPassword: pw,
+		Throttle:          throttle,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl.mu.Lock()
+	ctrl.state = StateAuthenticating
+	ctrl.mu.Unlock()
+
+	wire, err := protocol.EncodeTextMessage(protocol.MsgDisconnect, "abort")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl.OnControlData(wire)
+
+	if throttle.Failures() != 1 || throttle.RemainingDelay(time.Now()) <= 0 {
+		t.Fatalf("expected pre-auth MsgDisconnect to count toward AuthenticationThrottle, got failures=%d delay=%v",
+			throttle.Failures(), throttle.RemainingDelay(time.Now()))
+	}
+}
+
+func TestCachedV3CursorDimensionMismatchRejected(t *testing.T) {
+	tr := &noopTransport{}
+	ctrl, err := NewController(tr, Config{
+		Role:      protocol.AuthRoleAssistant,
+		LocalName: "Assistant",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bgra := bytes.Repeat([]byte{0x10, 0x20, 0x30, 0xFF}, 4*4)
+	imgID := protocol.CursorImageFingerprint(4, 4, 1, 1, bgra)
+	ctrl.mu.Lock()
+	ctrl.state = StateReady
+	ctrl.lastReceivedCursor = protocol.RemoteCursorState{
+		Visible:     true,
+		Shape:       protocol.CursorShapeArrow,
+		ImageID:     imgID,
+		ImageWidth:  4,
+		ImageHeight: 4,
+		ImageHotX:   1,
+		ImageHotY:   1,
+		ImageBGRA:   bgra,
+	}
+	ctrl.mu.Unlock()
+
+	// Wire frame claims 8x8 dimensions while omitting ImageBGRA for cached 4x4 ImageID.
+	bad := protocol.RemoteCursorState{
+		Visible:     true,
+		Shape:       protocol.CursorShapeArrow,
+		NormX:       100,
+		NormY:       200,
+		ImageID:     imgID,
+		ImageWidth:  8,
+		ImageHeight: 8,
+		ImageHotX:   1,
+		ImageHotY:   1,
+	}
+	payload, err := protocol.EncodeRemoteCursorState(bad, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl.mu.Lock()
+	err = ctrl.handleFrameLocked(protocol.ControlFrame{
+		MessageType: protocol.MsgRemoteCursorState,
+		Payload:     payload,
+	})
+	ctrl.mu.Unlock()
+	if err == nil {
+		t.Fatal("expected cached v3 cursor dimension mismatch to return an error")
 	}
 }

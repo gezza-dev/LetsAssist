@@ -128,7 +128,7 @@ func (r *RemoteSessionWindow) nativeToolbarOverlay() *NativeToolbarOverlay {
 	}
 	origin := fyne.NewPos(max(0, left), max(0, top))
 	size := fyne.NewSize(min(right, canvas.Size().Width)-origin.X, min(bottom, canvas.Size().Height)-origin.Y)
-	if size.IsZero() || size.Width < 0 || size.Height < 0 {
+	if size.Width <= 0 || size.Height <= 0 {
 		return nil
 	}
 	scale := canvas.Scale()

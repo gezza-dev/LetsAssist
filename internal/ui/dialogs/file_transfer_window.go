@@ -224,36 +224,41 @@ func (ft *FileTransferWindow) OnProgress(p session.TransferProgress) {
 	if ft.ctx.Err() != nil {
 		return
 	}
-	if p.ID == ft.canceledID {
-		return
-	}
-	if ft.progressID != p.ID {
-		ft.progressStart = time.Now()
-		ft.progressID = p.ID
-	}
-	if p.Total > 0 {
-		ft.progressBar.SetValue(float64(p.Transferred) / float64(p.Total))
-	}
-	switch {
-	case p.Err != nil:
-		ft.activeID = ""
-		ft.setStatusDetail("File operation failed: ", i18n.T(p.Err.Error()))
-		if ft.current == nil {
-			ft.startNextTransfer()
+	fyne.Do(func() {
+		if ft.ctx.Err() != nil {
+			return
 		}
-	case p.Done:
-		ft.activeID = ""
-		if ft.current == nil {
-			ft.complete(p.Upload, p.FinalName)
-			ft.refresh()
-			ft.startNextTransfer()
+		if p.ID != "" && p.ID == ft.canceledID {
+			return
 		}
-	default:
-		ft.activeID = p.ID
-		seconds := max(1.0, time.Since(ft.progressStart).Seconds())
-		ft.setStatus("%d / %d bytes | %.1f KB/s", p.Transferred, p.Total, float64(p.Transferred)/1024/seconds)
-	}
-	ft.updateCancel()
+		if ft.progressID != p.ID {
+			ft.progressStart = time.Now()
+			ft.progressID = p.ID
+		}
+		if p.Total > 0 {
+			ft.progressBar.SetValue(float64(p.Transferred) / float64(p.Total))
+		}
+		switch {
+		case p.Err != nil:
+			ft.activeID = ""
+			ft.setStatusDetail("File operation failed: ", i18n.T(p.Err.Error()))
+			if ft.current == nil {
+				ft.startNextTransfer()
+			}
+		case p.Done:
+			ft.activeID = ""
+			if ft.current == nil {
+				ft.complete(p.Upload, p.FinalName)
+				ft.refresh()
+				ft.startNextTransfer()
+			}
+		default:
+			ft.activeID = p.ID
+			seconds := max(1.0, time.Since(ft.progressStart).Seconds())
+			ft.setStatus("%d / %d bytes | %.1f KB/s", p.Transferred, p.Total, float64(p.Transferred)/1024/seconds)
+		}
+		ft.updateCancel()
+	})
 }
 
 func (ft *FileTransferWindow) enqueue(source, dest *fileBrowserPane) {

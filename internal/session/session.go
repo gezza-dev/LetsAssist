@@ -165,6 +165,7 @@ type heartbeatTracker struct {
 	nonce    uint64
 	sentAt   time.Time
 	deadline time.Time
+	nextPing time.Time
 }
 
 func (h *heartbeatTracker) reset() {
@@ -172,16 +173,18 @@ func (h *heartbeatTracker) reset() {
 	h.nonce = 0
 	h.sentAt = time.Time{}
 	h.deadline = time.Time{}
+	h.nextPing = time.Time{}
 }
 
 func (h *heartbeatTracker) startPing(nonce uint64, now time.Time) bool {
-	if h.pending {
+	if h.pending || (!h.nextPing.IsZero() && now.Before(h.nextPing)) {
 		return false
 	}
 	h.pending = true
 	h.nonce = nonce
 	h.sentAt = now
 	h.deadline = now.Add(HeartbeatTimeout)
+	h.nextPing = now.Add(HeartbeatInterval)
 	return true
 }
 
@@ -190,7 +193,10 @@ func (h *heartbeatTracker) acceptPong(nonce uint64) (time.Duration, bool) {
 		return 0, false
 	}
 	rtt := time.Since(h.sentAt)
-	h.reset()
+	h.pending = false
+	h.nonce = 0
+	h.sentAt = time.Time{}
+	h.deadline = time.Time{}
 	return rtt, true
 }
 
@@ -250,8 +256,13 @@ type Controller struct {
 	asyncMu     sync.Mutex
 	obsQ        []func()
 	obsRunning  bool
-	sendQ       [][]byte
+	sendQ       []sendJob
 	sendRunning bool
+}
+
+type sendJob struct {
+	wire []byte
+	done chan error
 }
 
 func normalizePasswordBytes(code string) []byte {
@@ -385,19 +396,22 @@ func (c *Controller) Start() error {
 	verWire, err2 := protocol.EncodeProtocolVersionFrame()
 	capsWire, err3 := protocol.EncodeSessionCapabilitiesFrame(c.localCaps)
 	nonceWire, err4 := protocol.EncodeAuthenticationMessage(protocol.MsgAuthNonce, c.localNonce[:])
-	c.mu.Unlock()
-
 	if err := errors.Join(err1, err2, err3, err4); err != nil {
+		c.mu.Unlock()
 		return err
 	}
-	for _, frame := range [][]byte{helloWire, verWire, capsWire, nonceWire} {
-		if err := c.transport.SendControl(frame); err != nil {
+	ch1 := c.enqueueSyncLocked(helloWire)
+	ch2 := c.enqueueSyncLocked(verWire)
+	ch3 := c.enqueueSyncLocked(capsWire)
+	ch4 := c.enqueueSyncLocked(nonceWire)
+	c.tryStartAuthenticationLocked()
+	c.mu.Unlock()
+
+	for _, ch := range []<-chan error{ch1, ch2, ch3, ch4} {
+		if err := <-ch; err != nil {
 			return err
 		}
 	}
-	c.mu.Lock()
-	c.tryStartAuthenticationLocked()
-	c.mu.Unlock()
 	return nil
 }
 
@@ -488,49 +502,54 @@ func (c *Controller) SendVideoCodecMessage(msg string) bool {
 	if !ok {
 		return false
 	}
-	c.mu.Lock()
-	avail := protocol.SessionCodecProfiles(c.localCaps, c.peerCaps)
-	ready := c.state == StateReady && len(avail) > 0 && containsCodecProfile(avail, prof)
-	role := c.cfg.Role
-	c.mu.Unlock()
-	if !ready {
-		return false
-	}
-	if role == protocol.AuthRoleAssistant {
-		if cmd != protocol.CodecCmdRequest {
-			return false
-		}
-	} else {
-		if cmd != protocol.CodecCmdApplied && cmd != protocol.CodecCmdError && cmd != protocol.CodecCmdBackend {
-			return false
-		}
-	}
 	wire, err := protocol.EncodeTextMessage(protocol.MsgVideoCodec, msg)
 	if err != nil {
 		return false
 	}
-	return c.transport.SendControl(wire) == nil
+	c.mu.Lock()
+	avail := protocol.SessionCodecProfiles(c.localCaps, c.peerCaps)
+	ready := c.state == StateReady && len(avail) > 0 && containsCodecProfile(avail, prof)
+	if ready {
+		if c.cfg.Role == protocol.AuthRoleAssistant {
+			ready = cmd == protocol.CodecCmdRequest
+		} else {
+			ready = cmd == protocol.CodecCmdApplied || cmd == protocol.CodecCmdError || cmd == protocol.CodecCmdBackend
+		}
+	}
+	if !ready {
+		c.mu.Unlock()
+		return false
+	}
+	ch := c.enqueueSyncLocked(wire)
+	c.mu.Unlock()
+	return <-ch == nil
 }
 
 // SendVideoQualityMessage validates and sends a MsgVideoQuality request or reply.
 func (c *Controller) SendVideoQualityMessage(msg string) bool {
-	c.mu.Lock()
-	ok := c.state == StateReady && ((c.localCaps & c.peerCaps & protocol.CapVideoQuality) != 0) &&
-		validVideoQualityText(msg, c.cfg.Role == protocol.AuthRoleAssistant)
-	c.mu.Unlock()
-	if !ok {
-		return false
-	}
 	wire, err := protocol.EncodeTextMessage(protocol.MsgVideoQuality, msg)
 	if err != nil {
 		return false
 	}
-	return c.transport.SendControl(wire) == nil
+	c.mu.Lock()
+	ok := c.state == StateReady && ((c.localCaps & c.peerCaps & protocol.CapVideoQuality) != 0) &&
+		validVideoQualityText(msg, c.cfg.Role == protocol.AuthRoleAssistant)
+	if !ok {
+		c.mu.Unlock()
+		return false
+	}
+	ch := c.enqueueSyncLocked(wire)
+	c.mu.Unlock()
+	return <-ch == nil
 }
 
 // SendScreenResolutionMessage validates and sends a MsgScreenResolution request or reply.
 func (c *Controller) SendScreenResolutionMessage(msg string) bool {
 	rm, err := protocol.DecodeResolutionMessage(msg)
+	if err != nil {
+		return false
+	}
+	wire, err := protocol.EncodeTextMessage(protocol.MsgScreenResolution, msg)
 	if err != nil {
 		return false
 	}
@@ -544,19 +563,21 @@ func (c *Controller) SendScreenResolutionMessage(msg string) bool {
 				(rm.Kind == protocol.ResMsgCatalog || rm.Kind == protocol.ResMsgError || rm.Kind == protocol.ResMsgLayout)
 		}
 	}
-	c.mu.Unlock()
 	if !ok {
+		c.mu.Unlock()
 		return false
 	}
-	wire, err := protocol.EncodeTextMessage(protocol.MsgScreenResolution, msg)
-	if err != nil {
-		return false
-	}
-	return c.transport.SendControl(wire) == nil
+	ch := c.enqueueSyncLocked(wire)
+	c.mu.Unlock()
+	return <-ch == nil
 }
 
 // SendWallpaperMessage validates and sends a MsgDesktopWallpaper request or status reply.
 func (c *Controller) SendWallpaperMessage(msg string) bool {
+	wire, err := protocol.EncodeTextMessage(protocol.MsgDesktopWallpaper, msg)
+	if err != nil {
+		return false
+	}
 	c.mu.Lock()
 	ok := false
 	if c.state == StateReady && ((c.localCaps & c.peerCaps & protocol.CapDesktopWallpaper) != 0) {
@@ -566,15 +587,13 @@ func (c *Controller) SendWallpaperMessage(msg string) bool {
 			ok = msg == "hidden" || msg == "visible" || msg == "error"
 		}
 	}
-	c.mu.Unlock()
 	if !ok {
+		c.mu.Unlock()
 		return false
 	}
-	wire, err := protocol.EncodeTextMessage(protocol.MsgDesktopWallpaper, msg)
-	if err != nil {
-		return false
-	}
-	return c.transport.SendControl(wire) == nil
+	ch := c.enqueueSyncLocked(wire)
+	c.mu.Unlock()
+	return <-ch == nil
 }
 
 func (c *Controller) AwaitingTemporaryPassword() bool {
@@ -926,8 +945,13 @@ func (c *Controller) handleFrameLocked(f protocol.ControlFrame) error {
 	case protocol.MsgDisconnect:
 		reason, _ := protocol.DecodeTextPayload(f)
 		c.peerDisconnectReason = strings.TrimSpace(reason)
+		if c.state == StateNegotiating || c.state == StateAwaitingPassword || c.state == StateAuthenticating || c.state == StateFailed {
+			c.recordIncompleteReceiverAuthLocked()
+		}
+		c.cleanupSecretsLocked()
 		c.notifyMsgLocked(protocol.MsgDisconnect, reason)
 		c.setStateLocked(StateDisconnecting, "Peer requested disconnect")
+		go func() { _ = c.transport.Close() }()
 
 	case protocol.MsgVideoReceiveReady:
 		if c.cfg.Role != protocol.AuthRoleReceiver || c.state != StateReady ||
@@ -1003,6 +1027,7 @@ func (c *Controller) handleFrameLocked(f protocol.ControlFrame) error {
 			return errors.New("unexpected CONTROL_REVOKED")
 		}
 		c.controlGranted = false
+		c.remoteControlSuspended = false
 		c.controlReqRecv = false
 		c.controlReqSent = false
 		c.disableInjectorLocked()
@@ -1068,8 +1093,15 @@ func (c *Controller) handleFrameLocked(f protocol.ControlFrame) error {
 		if err != nil {
 			return err
 		}
-		// Resolve cached v3 cursor BGRA image from lastReceivedCursor!
-		if cur.ImageID != 0 && len(cur.ImageBGRA) == 0 && cur.ImageID == c.lastReceivedCursor.ImageID {
+		// Resolve cached v3 cursor BGRA image from lastReceivedCursor, validating dimensions and hotspot.
+		if cur.ImageID != 0 && len(cur.ImageBGRA) == 0 && cur.ImageID == c.lastReceivedCursor.ImageID && len(c.lastReceivedCursor.ImageBGRA) > 0 {
+			if cur.ImageWidth != c.lastReceivedCursor.ImageWidth ||
+				cur.ImageHeight != c.lastReceivedCursor.ImageHeight ||
+				cur.ImageHotX != c.lastReceivedCursor.ImageHotX ||
+				cur.ImageHotY != c.lastReceivedCursor.ImageHotY ||
+				len(c.lastReceivedCursor.ImageBGRA) != int(cur.ImageWidth)*int(cur.ImageHeight)*4 {
+				return errors.New("cached cursor image dimensions mismatch")
+			}
 			cur.ImageBGRA = c.lastReceivedCursor.ImageBGRA
 		}
 		c.lastReceivedCursor = cur
@@ -1224,6 +1256,10 @@ func (c *Controller) DenyConsent(reason string) error {
 
 // RequestControl asks the Receiver to enable remote mouse/keyboard injection.
 func (c *Controller) RequestControl() error {
+	wire, err := protocol.EncodeTextMessage(protocol.MsgControlRequest, "")
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	if c.cfg.Role != protocol.AuthRoleAssistant || c.state != StateReady || c.controlGranted || c.controlReqSent ||
 		(c.localCaps&protocol.CapRemoteInputSend) == 0 || (c.peerCaps&protocol.CapRemoteInputReceive) == 0 {
@@ -1231,12 +1267,9 @@ func (c *Controller) RequestControl() error {
 		return errors.New("remote control is unavailable, already granted, or pending")
 	}
 	c.controlReqSent = true
+	ch := c.enqueueSyncLocked(wire)
 	c.mu.Unlock()
-	wire, err := protocol.EncodeTextMessage(protocol.MsgControlRequest, "")
-	if err != nil {
-		return err
-	}
-	return c.transport.SendControl(wire)
+	return <-ch
 }
 
 // GrantControl enables remote mouse/keyboard injection on the Receiver.
@@ -1322,20 +1355,28 @@ func (c *Controller) WithInputPausedForDisplay(change func() bool) {
 	c.disableInjectorLocked()
 	c.mu.Unlock()
 
-	captureReady := change()
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if captureReady {
-		c.inputGeometryChanging = false
-		if c.cfg.InputInjector != nil && c.canReceiveRemoteInputLocked() {
-			c.cfg.InputInjector.SetEnabled(true)
+	captureReady := false
+	panicked := true
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if panicked || captureReady {
+			c.inputGeometryChanging = false
+			if !panicked && c.cfg.InputInjector != nil && c.canReceiveRemoteInputLocked() {
+				c.cfg.InputInjector.SetEnabled(true)
+			}
 		}
-	}
+	}()
+	captureReady = change()
+	panicked = false
 }
 
 // RevokeControl disables active remote control and notifies the peer.
 func (c *Controller) RevokeControl(reason string) error {
+	wire, err := protocol.EncodeTextMessage(protocol.MsgControlRevoked, reason)
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	if c.state != StateReady || !c.controlGranted {
 		c.mu.Unlock()
@@ -1347,12 +1388,9 @@ func (c *Controller) RevokeControl(reason string) error {
 	c.controlReqSent = false
 	c.controlRevokedOrDenied = true
 	c.disableInjectorLocked()
+	ch := c.enqueueSyncLocked(wire)
 	c.mu.Unlock()
-	wire, err := protocol.EncodeTextMessage(protocol.MsgControlRevoked, reason)
-	if err != nil {
-		return err
-	}
-	return c.transport.SendControl(wire)
+	return <-ch
 }
 
 // SendRemoteInput assigns the next monotonic sequence number and transmits a 32-byte LAI1 input event.
@@ -1364,29 +1402,30 @@ func (c *Controller) SendRemoteInput(ev protocol.RemoteInputEvent) error {
 	}
 	ev.Sequence = c.nextInputSeq
 	wire, err := protocol.EncodeRemoteInputFrame(ev)
-	if err == nil {
-		c.nextInputSeq++
-	}
-	c.mu.Unlock()
 	if err != nil {
+		c.mu.Unlock()
 		return err
 	}
-	return c.transport.SendControl(wire)
+	c.nextInputSeq++
+	ch := c.enqueueSyncLocked(wire)
+	c.mu.Unlock()
+	return <-ch
 }
 
 // SendClipboardText transmits validated UTF-8 clipboard text (`<= 16 KiB`).
 func (c *Controller) SendClipboardText(text string) error {
-	c.mu.Lock()
-	ok := c.canExchangeClipboardLocked()
-	c.mu.Unlock()
-	if !ok {
-		return errors.New("clipboard exchange is not active")
-	}
 	wire, err := protocol.EncodeClipboardTextFrame(text)
 	if err != nil {
 		return err
 	}
-	return c.transport.SendControl(wire)
+	c.mu.Lock()
+	if !c.canExchangeClipboardLocked() {
+		c.mu.Unlock()
+		return errors.New("clipboard exchange is not active")
+	}
+	ch := c.enqueueSyncLocked(wire)
+	c.mu.Unlock()
+	return <-ch
 }
 
 // SendRemoteCursorState transmits LAC2 v2/v3 cursor state, eliding duplicate BGRA pixels when ImageID matches!
@@ -1422,83 +1461,85 @@ func (c *Controller) SendRemoteCursorState(cur protocol.RemoteCursorState) error
 		cur.ImageBGRA = nil
 	}
 	payload, err := protocol.EncodeRemoteCursorState(cur, allowImages)
-	c.mu.Unlock()
 	if err != nil {
+		c.mu.Unlock()
 		return err
 	}
 	wire, err := protocol.EncodeFrame(protocol.MsgRemoteCursorState, payload)
 	if err != nil {
+		c.mu.Unlock()
 		return err
 	}
-	if err := c.transport.SendControl(wire); err != nil {
-		return err
-	}
-	c.mu.Lock()
 	c.lastSentCursorImageID = sentImageID
+	ch := c.enqueueSyncLocked(wire)
 	c.mu.Unlock()
-	return nil
+	return <-ch
 }
 
 // AnnounceVideoReceiveReady signals MsgVideoReceiveReady from Assistant to Receiver.
 func (c *Controller) AnnounceVideoReceiveReady() error {
+	wire, err := protocol.EncodeFrame(protocol.MsgVideoReceiveReady, nil)
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	if c.state != StateReady || c.cfg.Role != protocol.AuthRoleAssistant || c.localVideoReady {
 		c.mu.Unlock()
 		return errors.New("cannot announce video receive readiness")
 	}
 	c.localVideoReady = true
+	ch := c.enqueueSyncLocked(wire)
 	c.mu.Unlock()
-	wire, err := protocol.EncodeFrame(protocol.MsgVideoReceiveReady, nil)
-	if err != nil {
-		return err
-	}
-	return c.transport.SendControl(wire)
+	return <-ch
 }
 
 // RequestVideoKeyFrame asks the Receiver for an immediate IDR keyframe.
 func (c *Controller) RequestVideoKeyFrame() error {
-	c.mu.Lock()
-	ok := c.state == StateReady && c.cfg.Role == protocol.AuthRoleAssistant && c.localVideoReady
-	c.mu.Unlock()
-	if !ok {
-		return errors.New("video receiver is not active")
-	}
 	wire, err := protocol.EncodeFrame(protocol.MsgVideoKeyFrameRequest, nil)
 	if err != nil {
 		return err
 	}
-	return c.transport.SendControl(wire)
+	c.mu.Lock()
+	if c.state != StateReady || c.cfg.Role != protocol.AuthRoleAssistant || !c.localVideoReady {
+		c.mu.Unlock()
+		return errors.New("video receiver is not active")
+	}
+	ch := c.enqueueSyncLocked(wire)
+	c.mu.Unlock()
+	return <-ch
 }
 
 // SendVideoReceiverFeedback sends receiver decode/display/CPU telemetry to the sender.
 func (c *Controller) SendVideoReceiverFeedback(fb protocol.VideoReceiverFeedback) error {
-	c.mu.Lock()
-	ok := c.state == StateReady && c.cfg.Role == protocol.AuthRoleAssistant && c.localVideoReady &&
-		((c.localCaps & protocol.CapVideoFeedbackSend) != 0) && ((c.peerCaps & protocol.CapVideoFeedbackRecv) != 0)
-	c.mu.Unlock()
-	if !ok {
-		return errors.New("video receiver feedback not negotiated")
-	}
 	wire, err := protocol.EncodeVideoReceiverFeedbackFrame(fb)
 	if err != nil {
 		return err
 	}
-	return c.transport.SendControl(wire)
+	c.mu.Lock()
+	if c.state != StateReady || c.cfg.Role != protocol.AuthRoleAssistant || !c.localVideoReady ||
+		((c.localCaps & protocol.CapVideoFeedbackSend) == 0) || ((c.peerCaps & protocol.CapVideoFeedbackRecv) == 0) {
+		c.mu.Unlock()
+		return errors.New("video receiver feedback not negotiated")
+	}
+	ch := c.enqueueSyncLocked(wire)
+	c.mu.Unlock()
+	return <-ch
 }
 
 // SendVideoSenderActivity sends sender capture idle/active status to the viewer.
 func (c *Controller) SendVideoSenderActivity(act protocol.VideoSenderActivity) error {
-	c.mu.Lock()
-	ok := c.canSendVideoLocked() && ((c.localCaps & c.peerCaps & protocol.CapVideoSenderActivity) != 0)
-	c.mu.Unlock()
-	if !ok {
-		return errors.New("video sender activity not negotiated")
-	}
 	wire, err := protocol.EncodeVideoSenderActivityFrame(act)
 	if err != nil {
 		return err
 	}
-	return c.transport.SendControl(wire)
+	c.mu.Lock()
+	if !c.canSendVideoLocked() || ((c.localCaps & c.peerCaps & protocol.CapVideoSenderActivity) == 0) {
+		c.mu.Unlock()
+		return errors.New("video sender activity not negotiated")
+	}
+	ch := c.enqueueSyncLocked(wire)
+	c.mu.Unlock()
+	return <-ch
 }
 
 // SendFileMessage transmits a JSON file-transfer message (`<= 60000`B) on the dedicated unidirectional stream.
@@ -1546,12 +1587,16 @@ func (c *Controller) Tick(now time.Time) {
 	st := c.state
 	if st == StateNegotiating || st == StateAwaitingPassword || st == StateAuthenticating {
 		if !c.authDeadline.IsZero() && now.After(c.authDeadline) {
+			c.recordIncompleteReceiverAuthLocked()
+			c.cleanupSecretsLocked()
 			c.setStateLocked(StateDisconnecting, "Authentication timeout: peer did not complete OPAQUE")
 			c.mu.Unlock()
 			_ = c.transport.Close()
 			return
 		}
 		if c.authDeadline.IsZero() && !c.pwWaitDeadline.IsZero() && now.After(c.pwWaitDeadline) {
+			c.recordIncompleteReceiverAuthLocked()
+			c.cleanupSecretsLocked()
 			c.setStateLocked(StateDisconnecting, "Authentication timeout: temporary password wait expired")
 			c.mu.Unlock()
 			_ = c.transport.Close()
@@ -1691,9 +1736,19 @@ func (c *Controller) notifyMsgLocked(mt protocol.MessageType, detail string) {
 }
 
 func (c *Controller) sendAsyncLocked(wire []byte) {
+	c.enqueueSendJobLocked(wire, nil)
+}
+
+func (c *Controller) enqueueSyncLocked(wire []byte) <-chan error {
+	ch := make(chan error, 1)
+	c.enqueueSendJobLocked(wire, ch)
+	return ch
+}
+
+func (c *Controller) enqueueSendJobLocked(wire []byte, done chan error) {
 	cp := append([]byte(nil), wire...)
 	c.asyncMu.Lock()
-	c.sendQ = append(c.sendQ, cp)
+	c.sendQ = append(c.sendQ, sendJob{wire: cp, done: done})
 	start := !c.sendRunning
 	if start {
 		c.sendRunning = true
@@ -1748,13 +1803,16 @@ func (c *Controller) drainSendQueue() {
 			c.asyncMu.Unlock()
 			return
 		}
-		wire := c.sendQ[0]
-		c.sendQ[0] = nil
+		job := c.sendQ[0]
+		c.sendQ[0] = sendJob{}
 		c.sendQ = c.sendQ[1:]
 		if len(c.sendQ) == 0 {
 			c.sendQ = nil
 		}
 		c.asyncMu.Unlock()
-		_ = tr.SendControl(wire)
+		err := tr.SendControl(job.wire)
+		if job.done != nil {
+			job.done <- err
+		}
 	}
 }

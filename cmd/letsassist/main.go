@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,6 +40,7 @@ import (
 	"github.com/LetsAssistProject/letsassist/internal/ui/mainwin"
 	uitheme "github.com/LetsAssistProject/letsassist/internal/ui/theme"
 	"github.com/LetsAssistProject/letsassist/internal/ui/viewer"
+	"github.com/LetsAssistProject/letsassist/internal/update"
 	"github.com/LetsAssistProject/letsassist/pkg/proxy"
 )
 
@@ -241,6 +243,7 @@ func run() error {
 			OnOpenLogFolder:      func() { go a.openLogFolder() },
 			OnElevateWindows:     a.restartElevated,
 			OnRelaunchApp:        relaunchFn,
+			OnOpenReleasePage:    a.openReleasePage,
 			OnDisconnectIncoming: func() {
 				a.mu.Lock()
 				ic := a.incomingCtrl
@@ -274,6 +277,14 @@ func run() error {
 
 	go a.startBackgroundServices()
 	go a.housekeepingLoop()
+	go func() {
+		_ = audit.PruneDiagnosticLogs(config.LogsDir(store.Dir()), 14*24*time.Hour, 50)
+	}()
+	go func() {
+		if ver := update.CheckLatestRelease(a.ctx); ver != "" {
+			a.mainWin.SetUpdateAvailable(ver)
+		}
+	}()
 
 	a.mainWin.ShowAndRun()
 	cancel()
@@ -382,6 +393,55 @@ func (a *letsAssistApp) rotateTemporaryPassword() string {
 
 func (a *letsAssistApp) saveSettings(updated config.AppSettings) error {
 	a.mu.Lock()
+	prevPort := a.cfg.ListeningPort
+	activeSession := a.dialing || a.incomingBusy || a.activeAssistantCtrl != nil
+	canRebind := a.quicLocal != nil && len(a.tlsCert.Certificate) > 0
+	if updated.ListeningPort != prevPort && canRebind {
+		if activeSession {
+			a.mu.Unlock()
+			return errors.New(i18n.T("LetsAssist session active"))
+		}
+		a.mu.Unlock()
+
+		newLn, err := quic.Listen(quic.ListenOptions{
+			ListenAddr:  net.JoinHostPort("", strconv.Itoa(int(updated.ListeningPort))),
+			Certificate: a.tlsCert,
+		})
+		if err != nil {
+			return fmt.Errorf("UDP port %d: %w", updated.ListeningPort, err)
+		}
+		boundPort := uint16(newLn.Addr().(*net.UDPAddr).Port)
+
+		a.mu.Lock()
+		if a.dialing || a.incomingBusy || a.activeAssistantCtrl != nil {
+			a.mu.Unlock()
+			_ = newLn.Close()
+			return errors.New(i18n.T("LetsAssist session active"))
+		}
+		updated.Proxy = a.cfg.Proxy
+		updated.CustomNostrRelays = a.cfg.CustomNostrRelays
+		if err := a.saveSettingsLocked(updated, nil); err != nil {
+			a.mu.Unlock()
+			_ = newLn.Close()
+			return err
+		}
+		oldLn := a.quicLocal
+		a.quicLocal = newLn
+		a.activeListenPort = boundPort
+		lanSvc := a.lanSvc
+		a.mu.Unlock()
+
+		if oldLn != nil {
+			_ = oldLn.Close()
+		}
+		if lanSvc != nil {
+			lanSvc.SetQUICPort(boundPort)
+		}
+		go a.acceptQUICLoop(newLn)
+		a.refreshShellNetworkStatus(time.Now())
+		go a.restartRendezvousReceiver()
+		return nil
+	}
 	defer a.mu.Unlock()
 	updated.Proxy = a.cfg.Proxy
 	updated.CustomNostrRelays = a.cfg.CustomNostrRelays
@@ -402,6 +462,17 @@ func (a *letsAssistApp) saveSettingsLocked(updated config.AppSettings, prepared 
 		_ = a.diagLog.Log(audit.DiagnosticInfo, "application", "Local diagnostic logging enabled")
 	}
 	return nil
+}
+
+func (a *letsAssistApp) openReleasePage() {
+	u, err := url.Parse(update.LatestReleasePage)
+	if err == nil {
+		err = a.fyneApp.OpenURL(u)
+	}
+	if err != nil {
+		a.appendDiagnostic(nil, audit.DiagnosticWarning, "update", err.Error())
+		a.setTransientStatus(i18n.Tf("Could not open the latest release. Open %s in your browser.", update.LatestReleasePage), 8*time.Second)
+	}
 }
 
 func (a *letsAssistApp) openLogFolder() {
@@ -443,10 +514,12 @@ func (a *letsAssistApp) appendDiagnostic(log *audit.DiagnosticSession, level aud
 
 func (a *letsAssistApp) saveNetworkSettings(updated config.AppSettings, applyProxy bool) error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.dialing || a.incomingBusy || a.activeAssistantCtrl != nil {
+		a.mu.Unlock()
 		return errors.New(i18n.T("LetsAssist session active"))
 	}
+	a.mu.Unlock()
+
 	var prepared *proxy.Config
 	if applyProxy {
 		cfg, err := updated.Proxy.ToProxyConfig()
@@ -459,6 +532,12 @@ func (a *letsAssistApp) saveNetworkSettings(updated config.AppSettings, applyPro
 		}
 		prepared = &cfg
 	}
+
+	a.mu.Lock()
+	if a.dialing || a.incomingBusy || a.activeAssistantCtrl != nil {
+		a.mu.Unlock()
+		return errors.New(i18n.T("LetsAssist session active"))
+	}
 	next := a.cfg
 	if applyProxy {
 		next.Proxy = updated.Proxy
@@ -466,7 +545,14 @@ func (a *letsAssistApp) saveNetworkSettings(updated config.AppSettings, applyPro
 		next.CustomNostrRelays = updated.CustomNostrRelays
 	}
 	if err := a.saveSettingsLocked(next, prepared); err != nil {
+		a.mu.Unlock()
 		return err
+	}
+	a.mu.Unlock()
+	if applyProxy {
+		if err := proxy.AuthorizeForURL("https://nostr.mom"); err != nil {
+			a.appendDiagnostic(nil, audit.DiagnosticWarning, "proxy", err.Error())
+		}
 	}
 	go a.restartRendezvousReceiver()
 	return nil
@@ -1062,11 +1148,16 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					},
 				})
 				pipeMu.Lock()
+				if sessionCtx.Err() != nil {
+					pipeMu.Unlock()
+					_ = newPipe.Close()
+					return
+				}
 				pipe = newPipe
 				captureW = initW
 				captureH = initH
 				pipeMu.Unlock()
-				newPipe.Start(a.ctx)
+				newPipe.Start(sessionCtx)
 			},
 			OnVideoKeyFrameRequest: func() {
 				pipeMu.Lock()
@@ -1158,6 +1249,17 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					response, _ = protocol.EncodeResolutionMessage(protocol.ResolutionMessage{
 						Kind: protocol.ResMsgError, Sequence: rm.Sequence,
 					})
+				} else if rm.Kind == protocol.ResMsgSet {
+					if applied, decErr := protocol.DecodeResolutionMessage(response); decErr == nil &&
+						applied.Kind == protocol.ResMsgCatalog && applied.Selected > 0 && int(applied.Selected) <= len(applied.Modes) {
+						mode := applied.Modes[applied.Selected-1]
+						if mode.Width > 0 && mode.Height > 0 {
+							pipeMu.Lock()
+							captureW = int(mode.Width)
+							captureH = int(mode.Height)
+							pipeMu.Unlock()
+						}
+					}
 				}
 				if response != "" {
 					ctrl.SendScreenResolutionMessage(response)
@@ -1379,19 +1481,41 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 			connectionFailed(snap.Detail)
 			return
 		}
-		if snap.State == rendezvous.DialAwaitingPassword && !prompted {
+		if snap.State == rendezvous.DialAwaitingPassword && (!prompted || snap.Detail == "Invalid password format") {
 			prompted = true
 			a.mainWin.SetStatusMessage(i18n.T("Enter the One-time password shown on the remote machine"))
 			pwRes := make(chan string, 1)
+			dismissCh := make(chan func(), 1)
 			fyne.Do(func() {
-				dialogs.ShowPasswordPrompt(
+				dismiss := dialogs.ShowPasswordPrompt(
 					a.mainWin.Window(),
 					snap.PeerName,
 					func(pw string) { pwRes <- pw },
 					func() { pwRes <- "" },
 				)
+				dismissCh <- dismiss
 			})
-			pw := <-pwRes
+			var dismiss func()
+			select {
+			case dismiss = <-dismissCh:
+			case <-ctx.Done():
+				dial.Close()
+				cancel()
+				connectionFailed(i18n.T("Connection timed out"))
+				return
+			}
+			var pw string
+			select {
+			case pw = <-pwRes:
+			case <-ctx.Done():
+				if dismiss != nil {
+					dismiss()
+				}
+				dial.Close()
+				cancel()
+				connectionFailed(i18n.T("Connection timed out"))
+				return
+			}
 			if pw == "" {
 				dial.Close()
 				cancel()
@@ -1405,7 +1529,14 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 		if snap.State == rendezvous.DialGranted {
 			break
 		}
-		time.Sleep(40 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			dial.Close()
+			cancel()
+			connectionFailed(i18n.T("Connection timed out"))
+			return
+		case <-time.After(40 * time.Millisecond):
+		}
 	}
 
 	// Request Tailcat immediately after DialGranted; keep any unproxied LAN address strictly as fallback
@@ -1458,7 +1589,9 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 				}
 			} else if strings.HasPrefix(offer, "tailcat ") {
 				tcAddr := strings.TrimSpace(strings.TrimPrefix(offer, "tailcat "))
-				tcEp, terr := tailcat.Dial(a.ctx, tcAddr, nil)
+				tcSetupCtx, tcSetupCancel := context.WithTimeout(ctx, 25*time.Second)
+				tcEp, terr := tailcat.Dial(tcSetupCtx, tcAddr, nil)
+				tcSetupCancel()
 				if terr != nil {
 					if tryFallbackAddr(fallbackAddr) {
 						return
@@ -1557,6 +1690,8 @@ func (a *letsAssistApp) launchAssistantSession(
 		defer diagnosticSession.Close()
 		d := asyncD
 		asyncD = nil
+		rawDec := decBackend
+		decBackend = nil
 		w := rWin
 		f := fm
 		stateMu.Unlock()
@@ -1569,6 +1704,8 @@ func (a *letsAssistApp) launchAssistantSession(
 
 		if d != nil {
 			_ = d.Close()
+		} else if rawDec != nil {
+			_ = rawDec.Close()
 		}
 		if f != nil {
 			f.Close()
@@ -1900,6 +2037,12 @@ func (a *letsAssistApp) launchAssistantSession(
 			stateMu.Unlock()
 			if d != nil {
 				_ = d.FeedStreamBytes(data)
+			}
+		},
+		OnVideoClosed: func() {
+			report(audit.DiagnosticWarning, "video", "remote video stream closed")
+			if ctrl.State() == session.StateReady {
+				_ = ctrl.RequestVideoKeyFrame()
 			}
 		},
 		OnFilePacket: ctrl.OnFilePacket,

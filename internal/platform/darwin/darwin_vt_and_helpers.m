@@ -532,24 +532,37 @@ static void pack_vt_sample(LAVTEncoder *e, CMSampleBufferRef sampleBuffer) {
 
     CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sampleBuffer);
     if (!block) return;
+    size_t lengthAtOffset = 0;
     size_t totalLen = 0;
     char *dataPtr = NULL;
-    if (CMBlockBufferGetDataPointer(block, 0, NULL, &totalLen, &dataPtr) != kCMBlockBufferNoErr || !dataPtr) {
+    uint8_t *contiguousCopy = NULL;
+    if (CMBlockBufferGetDataPointer(block, 0, &lengthAtOffset, &totalLen, &dataPtr) != kCMBlockBufferNoErr || totalLen == 0) {
         return;
+    }
+    const uint8_t *bytes = (const uint8_t *)dataPtr;
+    if (!dataPtr || lengthAtOffset < totalLen) {
+        contiguousCopy = (uint8_t *)malloc(totalLen);
+        if (!contiguousCopy) return;
+        if (CMBlockBufferCopyDataBytes(block, 0, totalLen, contiguousCopy) != kCMBlockBufferNoErr) {
+            free(contiguousCopy);
+            return;
+        }
+        bytes = contiguousCopy;
     }
 
     size_t offset = 0;
     while (offset + (size_t)naluHeaderLen <= totalLen) {
         uint32_t naluLen = 0;
         for (int b = 0; b < naluHeaderLen; b++) {
-            naluLen = (naluLen << 8) | (uint8_t)dataPtr[offset + b];
+            naluLen = (naluLen << 8) | bytes[offset + b];
         }
         offset += (size_t)naluHeaderLen;
         if (naluLen == 0 || offset + naluLen > totalLen) break;
         append_bytes(e, start_code, 4);
-        append_bytes(e, (const uint8_t *)(dataPtr + offset), naluLen);
+        append_bytes(e, bytes + offset, naluLen);
         offset += naluLen;
     }
+    free(contiguousCopy);
 }
 
 extern void letsAssistEncoderOutputReady(uintptr_t handle);
@@ -1174,6 +1187,20 @@ int la_vt_dec_decode(void *dec, const uint8_t *annexB, uint32_t len, int64_t pts
                 else if (nalType == 35 || nalType == 39 || nalType == 40) { isParamOrNonVCL = 1; }
             }
             if (!isParamOrNonVCL) {
+                if (nalLen > (size_t)(16 * 1024 * 1024) || avccLen > (size_t)(16 * 1024 * 1024) - 4 - nalLen) {
+                    return -1;
+                }
+                size_t needed = avccLen + 4 + nalLen;
+                if (d->avcc_cap < needed) {
+                    size_t newCap = d->avcc_cap ? d->avcc_cap : 64;
+                    while (newCap < needed) {
+                        newCap = newCap > needed / 2 ? needed + 64 : newCap * 2;
+                    }
+                    uint8_t *nb = (uint8_t *)realloc(d->avcc_buf, newCap);
+                    if (!nb) return -1;
+                    d->avcc_buf = nb;
+                    d->avcc_cap = newCap;
+                }
                 d->avcc_buf[avccLen + 0] = (uint8_t)((nalLen >> 24) & 0xFF);
                 d->avcc_buf[avccLen + 1] = (uint8_t)((nalLen >> 16) & 0xFF);
                 d->avcc_buf[avccLen + 2] = (uint8_t)((nalLen >> 8) & 0xFF);

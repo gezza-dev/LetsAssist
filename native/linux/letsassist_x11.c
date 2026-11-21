@@ -385,21 +385,25 @@ int la_x11_frame(void *handle, uint8_t *bgraOut, uint64_t capacity,
         return -3;
     }
 
-    /* Fast sparse checksum for static desktop skip */
-    uint64_t hash = 14695981039346656037ULL;
-    for (uint32_t row = 0; row < h; row += 2) {
-        const uint32_t *line = (const uint32_t *)(img->data + (size_t)row * (size_t)img->bytes_per_line);
-        for (uint32_t col = 0; col < w; col += 8) {
-            hash ^= (uint64_t)line[col];
-            hash *= 1099511628211ULL;
+    /* Fast sparse checksum for static desktop skip (32bpp only to avoid OOB on 16/24bpp visuals) */
+    if (img->bits_per_pixel == 32) {
+        uint64_t hash = 14695981039346656037ULL;
+        for (uint32_t row = 0; row < h; row += 2) {
+            const uint32_t *line = (const uint32_t *)(img->data + (size_t)row * (size_t)img->bytes_per_line);
+            for (uint32_t col = 0; col < w; col += 8) {
+                hash ^= (uint64_t)line[col];
+                hash *= 1099511628211ULL;
+            }
         }
+        if (hash == s->last_hash && s->last_hash != 0) {
+            if (ownsImg) XDestroyImage(img);
+            pthread_mutex_unlock(&s->lock);
+            return 0;
+        }
+        s->last_hash = hash;
+    } else {
+        s->last_hash = 0;
     }
-    if (hash == s->last_hash && s->last_hash != 0) {
-        if (ownsImg) XDestroyImage(img);
-        pthread_mutex_unlock(&s->lock);
-        return 0;
-    }
-    s->last_hash = hash;
 
     uint32_t dstStride = w * 4;
     for (uint32_t row = 0; row < h; row++) {
@@ -953,6 +957,24 @@ void la_x11_indicator_close(void *handle) {
 
 /* --- XRandR Display Mode Enumeration & Switching --- */
 
+static int x11_output_matches_selected(const LAX11Session *s, const XRROutputInfo *oi, const XRRCrtcInfo *ci, int connectedIdx) {
+    int wantIdx = (s->selected_monitor >= 0 && s->selected_monitor < s->monitor_count) ? s->selected_monitor : 0;
+    if (s->monitor_count <= 0) {
+        return connectedIdx == 0;
+    }
+    const LAX11Monitor *mon = &s->monitors[wantIdx];
+    if (oi->name && oi->nameLen > 0 && mon->name[0] != '\0') {
+        size_t mlen = strlen(mon->name);
+        if ((size_t)oi->nameLen == mlen && memcmp(oi->name, mon->name, mlen) == 0) {
+            return 1;
+        }
+    }
+    if (ci && ci->x == mon->x && ci->y == mon->y && ci->width == mon->width && ci->height == mon->height) {
+        return 1;
+    }
+    return connectedIdx == wantIdx;
+}
+
 int la_x11_list_modes(void *handle, LAX11DisplayMode *outModes, int maxModes) {
     if (!handle || !outModes || maxModes <= 0) return 0;
     LAX11Session *s = (LAX11Session *)handle;
@@ -961,33 +983,38 @@ int la_x11_list_modes(void *handle, LAX11DisplayMode *outModes, int maxModes) {
     int written = 0;
     XRRScreenResources *res = XRRGetScreenResourcesCurrent(s->dpy, s->root);
     if (res) {
+        int connectedIdx = 0;
         for (int i = 0; i < res->noutput && written == 0; i++) {
             XRROutputInfo *oi = XRRGetOutputInfo(s->dpy, res, res->outputs[i]);
             if (!oi) continue;
             if (oi->connection == RR_Connected && oi->crtc != 0) {
                 XRRCrtcInfo *ci = XRRGetCrtcInfo(s->dpy, res, oi->crtc);
-                RRMode curMode = ci ? ci->mode : 0;
-                for (int m = 0; m < oi->nmode && written < maxModes; m++) {
-                    for (int rm = 0; rm < res->nmode; rm++) {
-                        if (res->modes[rm].id == oi->modes[m]) {
-                            uint32_t mw = res->modes[rm].width;
-                            uint32_t mh = res->modes[rm].height;
-                            if (mw < 640 || mh < 480) break;
-                            int dup = 0;
-                            for (int d = 0; d < written; d++) {
-                                if (outModes[d].width == mw && outModes[d].height == mh) {
-                                    if (oi->modes[m] == curMode) outModes[d].is_current = 1;
-                                    dup = 1;
-                                    break;
+                int match = x11_output_matches_selected(s, oi, ci, connectedIdx);
+                connectedIdx++;
+                if (match) {
+                    RRMode curMode = ci ? ci->mode : 0;
+                    for (int m = 0; m < oi->nmode && written < maxModes; m++) {
+                        for (int rm = 0; rm < res->nmode; rm++) {
+                            if (res->modes[rm].id == oi->modes[m]) {
+                                uint32_t mw = res->modes[rm].width;
+                                uint32_t mh = res->modes[rm].height;
+                                if (mw < 640 || mh < 480) break;
+                                int dup = 0;
+                                for (int d = 0; d < written; d++) {
+                                    if (outModes[d].width == mw && outModes[d].height == mh) {
+                                        if (oi->modes[m] == curMode) outModes[d].is_current = 1;
+                                        dup = 1;
+                                        break;
+                                    }
                                 }
+                                if (!dup) {
+                                    outModes[written].width = mw;
+                                    outModes[written].height = mh;
+                                    outModes[written].is_current = (oi->modes[m] == curMode) ? 1 : 0;
+                                    written++;
+                                }
+                                break;
                             }
-                            if (!dup) {
-                                outModes[written].width = mw;
-                                outModes[written].height = mh;
-                                outModes[written].is_current = (oi->modes[m] == curMode) ? 1 : 0;
-                                written++;
-                            }
-                            break;
                         }
                     }
                 }
@@ -1009,12 +1036,15 @@ int la_x11_apply_mode(void *handle, uint32_t width, uint32_t height) {
     int rc = -1;
     XRRScreenResources *res = XRRGetScreenResourcesCurrent(s->dpy, s->root);
     if (res) {
+        int connectedIdx = 0;
         for (int i = 0; i < res->noutput && rc != 0; i++) {
             XRROutputInfo *oi = XRRGetOutputInfo(s->dpy, res, res->outputs[i]);
             if (!oi) continue;
             if (oi->connection == RR_Connected && oi->crtc != 0) {
                 XRRCrtcInfo *ci = XRRGetCrtcInfo(s->dpy, res, oi->crtc);
-                if (ci) {
+                int match = x11_output_matches_selected(s, oi, ci, connectedIdx);
+                connectedIdx++;
+                if (ci && match) {
                     RRMode best = 0;
                     for (int m = 0; m < oi->nmode; m++) {
                         for (int rm = 0; rm < res->nmode; rm++) {
@@ -1037,8 +1067,8 @@ int la_x11_apply_mode(void *handle, uint32_t width, uint32_t height) {
                             rc = 0;
                         }
                     }
-                    XRRFreeCrtcInfo(ci);
                 }
+                if (ci) XRRFreeCrtcInfo(ci);
             }
             XRRFreeOutputInfo(oi);
         }

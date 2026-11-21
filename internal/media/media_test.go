@@ -932,3 +932,60 @@ func TestDisplayChangeRestartsPollingCaptureOnRejectedMode(t *testing.T) {
 		t.Fatal("closed capture reported ready")
 	}
 }
+
+type failOnceHWDecoder struct {
+	failConfigure bool
+}
+
+func (d *failOnceHWDecoder) Configure(_ protocol.VideoEncoderConfiguration) error {
+	if d.failConfigure {
+		return errors.New("hw configure failed")
+	}
+	return nil
+}
+func (d *failOnceHWDecoder) Profile() protocol.VideoCodecProfile {
+	return protocol.CodecProfileH264Hardware
+}
+func (d *failOnceHWDecoder) IsHardware() bool { return true }
+func (d *failOnceHWDecoder) Close() error     { return nil }
+func (d *failOnceHWDecoder) Decode(_ protocol.VideoWireMessage) (*DecodedFrame, error) {
+	return nil, errors.New("hw decode failed")
+}
+
+func TestFallbackDecoderSwitchRequestsKeyFrameInAsyncDecoder(t *testing.T) {
+	var idrRequests atomic.Int32
+	pres := &countingPresenter{}
+	fb := NewFallbackDecoder(&failOnceHWDecoder{failConfigure: true}, &slowMockDecoder{})
+	dec := NewAsyncVideoDecoder(fb, pres, func() { idrRequests.Add(1) })
+	defer dec.Close()
+
+	var writer VideoStreamWriter
+	// Send a P-frame with new config -> FallbackDecoder falls back to software on Configure and sets NeedsKeyFrame().
+	chunks, err := writer.PackFrame(&EncodedPacket{
+		Codec:       protocol.VideoCodecH264,
+		KeyFrame:    false,
+		Payload:     []byte{0x00, 0x00, 0x00, 0x01, 0x41},
+		Width:       1280,
+		Height:      720,
+		TimestampMs: 16,
+	}, 60, 4_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range chunks {
+		if err := dec.FeedStreamBytes(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && idrRequests.Load() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if idrRequests.Load() == 0 {
+		t.Fatal("expected FallbackDecoder software switch to request an IDR keyframe")
+	}
+	if fb.Profile() != protocol.CodecProfileH264Software {
+		t.Fatalf("expected active profile H264Software after fallback, got %v", fb.Profile())
+	}
+}

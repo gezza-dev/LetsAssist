@@ -272,9 +272,14 @@ type FileTransferManager struct {
 
 	rxQueue chan fileWirePacket
 	doneCh  chan struct{}
+	ctx     context.Context
+	cancel  context.CancelFunc
 }
 
+const maxConcurrentFileTransfers = 16
+
 func NewFileTransferManager(sender FileSender, obs FileTransferObserver) *FileTransferManager {
+	ctx, cancel := context.WithCancel(context.Background())
 	m := &FileTransferManager{
 		sender:    sender,
 		observer:  obs,
@@ -284,6 +289,8 @@ func NewFileTransferManager(sender FileSender, obs FileTransferObserver) *FileTr
 		downloads: make(map[string]*expectedDownload),
 		rxQueue:   make(chan fileWirePacket, 512),
 		doneCh:    make(chan struct{}),
+		ctx:       ctx,
+		cancel:    cancel,
 	}
 	go m.rxWorker()
 	return m
@@ -297,6 +304,7 @@ func (m *FileTransferManager) Close() {
 		return
 	}
 	m.closed = true
+	m.cancel()
 	close(m.doneCh)
 
 	for id, rpc := range m.rpcs {
@@ -604,6 +612,8 @@ func (m *FileTransferManager) CancelTransfer(ctx context.Context, id string) {
 	delete(m.uploads, id)
 	rx := m.receives[id]
 	delete(m.receives, id)
+	dl := m.downloads[id]
+	delete(m.downloads, id)
 	m.mu.Unlock()
 
 	if up != nil {
@@ -611,6 +621,12 @@ func (m *FileTransferManager) CancelTransfer(ctx context.Context, id string) {
 	}
 	if rx != nil {
 		rx.cleanupWithError(errors.New("transfer cancelled"))
+	}
+	if dl != nil {
+		select {
+		case dl.errCh <- errors.New("transfer cancelled"):
+		default:
+		}
 	}
 	_ = m.sendPacket(ctx, fileWirePacket{Op: "cancel", ID: id})
 }
@@ -646,6 +662,14 @@ func (m *FileTransferManager) uploadFileWithID(ctx context.Context, id, localFil
 		m.mu.Unlock()
 		return "", errors.New("file transfer closed")
 	}
+	if _, exists := m.uploads[id]; exists {
+		m.mu.Unlock()
+		return "", errors.New("duplicate transfer ID")
+	}
+	if len(m.uploads) >= maxConcurrentFileTransfers {
+		m.mu.Unlock()
+		return "", errors.New("too many concurrent file transfers")
+	}
 	m.uploads[id] = up
 	m.mu.Unlock()
 
@@ -664,7 +688,7 @@ func (m *FileTransferManager) uploadFileWithID(ctx context.Context, id, localFil
 		select {
 		case <-ctx.Done():
 			up.abort(ctx.Err())
-			_ = m.sendPacket(context.Background(), fileWirePacket{Op: "cancel", ID: id})
+			_ = m.sendPacket(m.ctx, fileWirePacket{Op: "cancel", ID: id})
 		case <-m.doneCh:
 			up.abort(errors.New("file transfer closed"))
 		case <-up.doneCh:
@@ -811,7 +835,7 @@ func (m *FileTransferManager) DownloadFile(ctx context.Context, remoteFilePath, 
 	case err := <-dl.errCh:
 		return "", err
 	case <-ctx.Done():
-		_ = m.sendPacket(context.Background(), fileWirePacket{Op: "cancel", ID: id})
+		m.CancelTransfer(m.ctx, id)
 		return "", ctx.Err()
 	case <-m.doneCh:
 		return "", errors.New("file transfer closed")
@@ -951,12 +975,22 @@ func (m *FileTransferManager) HandlePacket(rawJSON string) {
 		if rx != nil {
 			delete(m.receives, pkt.ID)
 		}
+		dl := m.downloads[pkt.ID]
+		if dl != nil {
+			delete(m.downloads, pkt.ID)
+		}
 		m.mu.Unlock()
 		if up != nil {
 			up.abort(errors.New("cancelled by peer"))
 		}
 		if rx != nil {
 			m.failReceive(rx, errors.New("File transfer canceled by the other computer."))
+		}
+		if dl != nil {
+			select {
+			case dl.errCh <- errors.New("File transfer canceled by the other computer."):
+			default:
+			}
 		}
 		return
 	}
@@ -988,7 +1022,7 @@ func (m *FileTransferManager) handleDiskPacket(pkt fileWirePacket) {
 			m.sendError(pkt.ID, err.Error())
 			return
 		}
-		_ = m.sendPacket(context.Background(), fileWirePacket{
+		_ = m.sendPacket(m.ctx, fileWirePacket{
 			Op:    "listed",
 			ID:    pkt.ID,
 			Items: items,
@@ -1000,7 +1034,7 @@ func (m *FileTransferManager) handleDiskPacket(pkt fileWirePacket) {
 			m.sendError(pkt.ID, err.Error())
 			return
 		}
-		_ = m.sendPacket(context.Background(), fileWirePacket{
+		_ = m.sendPacket(m.ctx, fileWirePacket{
 			Op: "changed",
 			ID: pkt.ID,
 		})
@@ -1015,7 +1049,7 @@ func (m *FileTransferManager) handleDiskPacket(pkt fileWirePacket) {
 			m.sendError(pkt.ID, err.Error())
 			return
 		}
-		_ = m.sendPacket(context.Background(), fileWirePacket{
+		_ = m.sendPacket(m.ctx, fileWirePacket{
 			Op: "changed",
 			ID: pkt.ID,
 		})
@@ -1026,7 +1060,7 @@ func (m *FileTransferManager) handleDiskPacket(pkt fileWirePacket) {
 			return
 		}
 		go func(id, path string) {
-			if _, err := m.uploadFileWithID(context.Background(), id, path, ""); err != nil {
+			if _, err := m.uploadFileWithID(m.ctx, id, path, ""); err != nil {
 				m.sendError(id, err.Error())
 			}
 		}(pkt.ID, pkt.Path)
@@ -1043,15 +1077,22 @@ func (m *FileTransferManager) handleDiskPacket(pkt fileWirePacket) {
 }
 
 func (m *FileTransferManager) handleInboundOffer(pkt fileWirePacket) {
-	if !platformValidEntryName(pkt.Name) || pkt.Size < 0 || pkt.Size > MaxTransferFileSize {
-		m.sendError(pkt.ID, "invalid file offer metadata")
-		return
-	}
-
 	m.mu.Lock()
 	dl := m.downloads[pkt.ID]
 	delete(m.downloads, pkt.ID)
 	m.mu.Unlock()
+
+	if !platformValidEntryName(pkt.Name) || strings.HasSuffix(pkt.Name, tempPartSuffix) || pkt.Size < 0 || pkt.Size > MaxTransferFileSize {
+		err := errors.New("invalid file offer metadata")
+		if dl != nil {
+			select {
+			case dl.errCh <- err:
+			default:
+			}
+		}
+		m.sendError(pkt.ID, err.Error())
+		return
+	}
 
 	destDir := strings.TrimSpace(pkt.Destination)
 	if dl != nil {
@@ -1069,7 +1110,7 @@ func (m *FileTransferManager) handleInboundOffer(pkt fileWirePacket) {
 		return
 	}
 	if dl == nil && m.AuthorizeUpload != nil && !m.AuthorizeUpload(destDir, pkt.Name, pkt.Size) {
-		_ = m.sendPacket(context.Background(), fileWirePacket{Op: "cancel", ID: pkt.ID})
+		_ = m.sendPacket(m.ctx, fileWirePacket{Op: "cancel", ID: pkt.ID})
 		return
 	}
 
@@ -1097,14 +1138,34 @@ func (m *FileTransferManager) handleInboundOffer(pkt fileWirePacket) {
 		doneCh:     make(chan struct{}),
 	}
 
+	var replaced *inboundReceive
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		rx.cleanupWithError(errors.New("file transfer closed"))
 		return
 	}
+	if existing, exists := m.receives[pkt.ID]; exists {
+		replaced = existing
+	} else if len(m.receives) >= maxConcurrentFileTransfers {
+		m.mu.Unlock()
+		err := errors.New("too many concurrent file transfers")
+		rx.cleanupWithError(err)
+		if dl != nil {
+			select {
+			case dl.errCh <- err:
+			default:
+			}
+		}
+		m.sendError(pkt.ID, err.Error())
+		return
+	}
 	m.receives[pkt.ID] = rx
 	m.mu.Unlock()
+
+	if replaced != nil {
+		replaced.cleanupWithError(errors.New("transfer superseded"))
+	}
 
 	if dl != nil {
 		select {
@@ -1113,7 +1174,7 @@ func (m *FileTransferManager) handleInboundOffer(pkt fileWirePacket) {
 		}
 	}
 
-	_ = m.sendPacket(context.Background(), fileWirePacket{
+	_ = m.sendPacket(m.ctx, fileWirePacket{
 		Op: "accept",
 		ID: pkt.ID,
 	})
@@ -1243,7 +1304,7 @@ func (m *FileTransferManager) handleInboundEnd(pkt fileWirePacket) {
 	rx.finalName = finalName
 	close(rx.doneCh)
 
-	_ = m.sendPacket(context.Background(), fileWirePacket{
+	_ = m.sendPacket(m.ctx, fileWirePacket{
 		Op:   "done",
 		ID:   pkt.ID,
 		Name: finalName,

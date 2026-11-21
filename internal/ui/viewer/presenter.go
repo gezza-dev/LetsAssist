@@ -250,13 +250,21 @@ func convertDecodedToRGBA(src *media.DecodedFrame, dst *image.RGBA) {
 		}
 
 	case media.FormatBGRA:
+		if len(src.RGBA) == 0 {
+			return
+		}
 		srcStride := src.RGBAStride
 		if srcStride <= 0 {
 			srcStride = w * 4
 		}
 		for y := 0; y < h; y++ {
-			sRow := src.RGBA[y*srcStride:]
-			dRow := dstPix[y*dstStride:]
+			sOff := y * srcStride
+			dOff := y * dstStride
+			if sOff < 0 || sOff >= len(src.RGBA) || dOff < 0 || dOff >= len(dstPix) {
+				break
+			}
+			sRow := src.RGBA[sOff:]
+			dRow := dstPix[dOff:]
 			for x := 0; x < w; x++ {
 				si := x * 4
 				if si+3 >= len(sRow) || si+3 >= len(dRow) {
@@ -270,6 +278,9 @@ func convertDecodedToRGBA(src *media.DecodedFrame, dst *image.RGBA) {
 		}
 
 	case media.FormatNV12:
+		if len(src.YPlane) == 0 || len(src.UVPlane) == 0 {
+			return
+		}
 		yStride := src.YStride
 		if yStride <= 0 {
 			yStride = w
@@ -282,9 +293,15 @@ func convertDecodedToRGBA(src *media.DecodedFrame, dst *image.RGBA) {
 		uvPlane := src.UVPlane
 
 		for y := 0; y < h; y++ {
-			yRow := yPlane[y*yStride:]
-			uvRow := uvPlane[(y>>1)*uvStride:]
-			dRow := dstPix[y*dstStride:]
+			yOff := y * yStride
+			uvOff := (y >> 1) * uvStride
+			dOff := y * dstStride
+			if yOff < 0 || yOff >= len(yPlane) || uvOff < 0 || uvOff >= len(uvPlane) || dOff < 0 || dOff >= len(dstPix) {
+				break
+			}
+			yRow := yPlane[yOff:]
+			uvRow := uvPlane[uvOff:]
+			dRow := dstPix[dOff:]
 			for x := 0; x < w; x += 2 {
 				uvIdx := x &^ 1
 				if uvIdx+1 >= len(uvRow) || x >= len(yRow) {

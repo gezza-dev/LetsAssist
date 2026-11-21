@@ -470,6 +470,10 @@ func (d *AsyncVideoDecoder) worker() {
 					d.keyFramePending = d.hasQueuedKeyFrame()
 					d.stopRecoveryTimer()
 				}
+				if kw, ok := d.decoder.(interface{ NeedsKeyFrame() bool }); ok && kw.NeedsKeyFrame() {
+					d.awaitingKeyFrame = true
+					d.keyFramePending = d.hasQueuedKeyFrame()
+				}
 				askIDR := d.needKeyFrame()
 				d.mu.Unlock()
 				d.requestKeyFrame(askIDR)

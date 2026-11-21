@@ -43,7 +43,7 @@ func (s *captureAdmission) observe(now time.Time, pending, completed uint64) {
 		s.stalled = now.Sub(s.progress)
 		if elapsed := now.Sub(s.windowStart); elapsed >= 250*time.Millisecond {
 			s.rate = 0
-			if bytes := completed - s.windowCompleted; bytes >= StartupMinSentBytes && bytes <= math.MaxUint64/1000 {
+			if bytes := completed - s.windowCompleted; (bytes >= StartupMinSentBytes || (bytes > 0 && pending >= StartupMinSentBytes)) && bytes <= math.MaxUint64/1000 {
 				s.rate = bytes * 1000 / uint64(elapsed.Milliseconds())
 			}
 			delayMs := s.delayMs(pending)

@@ -169,6 +169,11 @@ func AcceptProbedFlow(ctx context.Context, flow net.Conn, verifyPath func() erro
 			}
 			continue
 		}
+		if verifyPath != nil {
+			if err := verifyPath(); err != nil {
+				return nil, err
+			}
+		}
 		first := make([]byte, n)
 		copy(first, packet[:n])
 		return first, nil

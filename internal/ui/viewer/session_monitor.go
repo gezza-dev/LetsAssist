@@ -180,6 +180,9 @@ func (m *sessionMonitor) updateText() {
 
 func (r *RemoteSessionWindow) UpdateSessionMonitor(sample SessionMonitorSample) {
 	fyne.Do(func() {
+		if r.closed || r.monitor == nil {
+			return
+		}
 		m := r.monitor
 		m.haveVideo = sample.FramesPresented != 0
 		if m.enabled {
@@ -202,15 +205,23 @@ func (m *sessionMonitor) Cursor() desktop.Cursor {
 	return desktop.CrosshairCursor
 }
 func (m *sessionMonitor) MouseDown(e *desktop.MouseEvent) {
+	if e == nil {
+		return
+	}
+	video := m.viewer.video
+	videoOrigin := m.viewer.app.Driver().AbsolutePositionForObject(video)
 	if e.Button == desktop.MouseButtonPrimary {
 		m.pressed = true
 		m.dragging = false
-		m.forwardClick = m.viewer.video.ControlActive()
+		m.forwardClick = video.ControlActive()
 		m.dragOrigin = e.AbsolutePosition
 		m.dragPosition = m.Position()
-		videoOrigin := m.viewer.app.Driver().AbsolutePositionForObject(m.viewer.video)
-		m.viewer.video.noteLocalPointerMotion(m.dragOrigin.Subtract(videoOrigin), false)
+		video.noteLocalPointerMotion(m.dragOrigin.Subtract(videoOrigin), false)
+		return
 	}
+	ev := *e
+	ev.Position = e.AbsolutePosition.Subtract(videoOrigin)
+	video.MouseDown(&ev)
 }
 
 func (m *sessionMonitor) MouseUp(e *desktop.MouseEvent) {

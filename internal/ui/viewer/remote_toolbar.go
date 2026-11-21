@@ -349,6 +349,9 @@ func (r *RemoteSessionWindow) refreshLabels() {
 }
 
 func (r *RemoteSessionWindow) toggleFullscreen() {
+	if r.win == nil {
+		return
+	}
 	r.fullscreen = !r.win.FullScreen()
 	r.win.SetFullScreen(r.fullscreen)
 	r.refreshLabels()
@@ -493,10 +496,20 @@ func (r *RemoteSessionWindow) displayMenu() *fyne.Menu {
 }
 
 func (r *RemoteSessionWindow) SetToolbarCapabilities(caps protocol.Capabilities, profiles []protocol.VideoCodecProfile, active protocol.VideoCodecProfile) {
-	r.capabilities, r.codecProfiles, r.codecProfile = caps, profiles, active
-	if caps&protocol.CapFileTransferShared != 0 && r.actions.OnOpenFiles != nil {
-		r.toolbarButtons[1].Enable()
-	}
+	profilesCopy := append([]protocol.VideoCodecProfile(nil), profiles...)
+	fyne.Do(func() {
+		if r.closed {
+			return
+		}
+		r.capabilities, r.codecProfiles, r.codecProfile = caps, profilesCopy, active
+		if len(r.toolbarButtons) > 1 {
+			if caps&protocol.CapFileTransferShared != 0 && r.actions.OnOpenFiles != nil {
+				r.toolbarButtons[1].Enable()
+			} else {
+				r.toolbarButtons[1].Disable()
+			}
+		}
+	})
 }
 
 func (r *RemoteSessionWindow) SetCodecProfile(profile protocol.VideoCodecProfile) {
@@ -528,8 +541,12 @@ func (r *RemoteSessionWindow) requestResolution(index uint32) {
 
 func (r *RemoteSessionWindow) HandleScreenResolution(msg protocol.ResolutionMessage) {
 	fyne.Do(func() {
+		if r.closed {
+			return
+		}
 		if msg.Kind == protocol.ResMsgLayout {
-			r.monitor.remoteTopInset = float32(msg.TopInset) / float32(max(1, msg.Height))
+			inset := float32(msg.TopInset) / float32(max(1, msg.Height))
+			r.monitor.remoteTopInset = min(float32(0.9), max(float32(0), inset))
 			r.monitor.reposition()
 			return
 		}
@@ -539,7 +556,7 @@ func (r *RemoteSessionWindow) HandleScreenResolution(msg protocol.ResolutionMess
 		switch msg.Kind {
 		case protocol.ResMsgCatalog:
 			r.resolution = msg
-			if r.defaultResolution.Width == 0 && msg.Selected != 0 {
+			if r.defaultResolution.Width == 0 && msg.Selected != 0 && int(msg.Selected) <= len(msg.Modes) {
 				r.defaultResolution = msg.Modes[msg.Selected-1]
 			}
 		case protocol.ResMsgError:
@@ -564,7 +581,7 @@ func (r *RemoteSessionWindow) resolutionItems() []*fyne.MenuItem {
 			label += " (" + i18n.T("default") + ")"
 		}
 		item := fyne.NewMenuItem(label, func() { r.requestResolution(index) })
-		item.Checked = r.resolution.Selected != 0 && size(modes[r.resolution.Selected-1]) == size(mode)
+		item.Checked = r.resolution.Selected != 0 && int(r.resolution.Selected) <= len(modes) && size(modes[r.resolution.Selected-1]) == size(mode)
 		item.Disabled = index == 0
 		return item
 	}

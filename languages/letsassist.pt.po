@@ -1644,3 +1644,7 @@ msgstr "Não foi possível abrir a pasta de registos."
 
 msgid "Choose the screen in the desktop sharing prompt."
 msgstr "Escolha o ecrã na janela de partilha do ambiente de trabalho."
+
+#: ui.restartletsassist
+msgid "Restart LetsAssist"
+msgstr "Reiniciar o LetsAssist"

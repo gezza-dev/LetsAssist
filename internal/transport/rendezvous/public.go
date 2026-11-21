@@ -203,7 +203,11 @@ func newChannelWorker(owner *PublicSocket, canonicalURL, wsURL, incoming, outgoi
 		return nil, err
 	}
 	secHex := hex.EncodeToString(sec[:])
-	ctx, cancel := context.WithCancel(context.Background())
+	parentCtx := context.Background()
+	if owner != nil && owner.ctx != nil {
+		parentCtx = owner.ctx
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
 	w := &channelWorker{
 		owner:        owner,
 		canonicalURL: canonicalURL,

@@ -3,6 +3,7 @@ package tailcat
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"sync"
@@ -274,5 +275,29 @@ func TestTailcatProbeHandshakeAndQUICOverFlowPacketConn(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("server did not receive control message over Tailcat flowPacketConn")
+	}
+}
+
+func TestAcceptProbedFlowEnforcesVerifyPathWithoutProbe(t *testing.T) {
+	srvFlow, cliFlow := newDgramPipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// Peer skips LA-TC1 probe and sends an arbitrary non-probe datagram first.
+	if _, err := cliFlow.Write([]byte("NON-PROBE-QUIC-INITIAL")); err != nil {
+		t.Fatal(err)
+	}
+
+	verifyErr := errors.New("direct P2P disallowed under proxy")
+	called := false
+	_, err := AcceptProbedFlow(ctx, srvFlow, func() error {
+		called = true
+		return verifyErr
+	})
+	if !called {
+		t.Fatal("verifyPath was not called when peer skipped LA-TC1 probe")
+	}
+	if !errors.Is(err, verifyErr) {
+		t.Fatalf("expected verifyPath error %v, got %v", verifyErr, err)
 	}
 }

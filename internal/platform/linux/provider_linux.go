@@ -997,9 +997,20 @@ func (in *linuxInputInjector) SetEnabled(enabled bool) {
 	in.enabled = enabled
 	in.mu.Unlock()
 
-	s, err := in.provider.ensureSession()
-	if err != nil {
-		return
+	var s *linuxDesktopSession
+	var err error
+	if !enabled {
+		in.provider.mu.Lock()
+		s = in.provider.sharedCap
+		in.provider.mu.Unlock()
+		if s == nil {
+			return
+		}
+	} else {
+		s, err = in.provider.ensureSession()
+		if err != nil {
+			return
+		}
 	}
 	en := C.int(0)
 	if enabled {
@@ -1039,7 +1050,8 @@ func (in *linuxInputInjector) Inject(ev protocol.RemoteInputEvent) error {
 	}
 
 	if ev.Kind == protocol.InputKindMouseMove || ev.Kind == protocol.InputKindMouseButton || ev.Kind == protocol.InputKindMouseWheel {
-		if C.la_lnx_x11_local_mouse_override(s.x11Handle) != 0 {
+		isButtonRelease := ev.Kind == protocol.InputKindMouseButton && ev.Action == protocol.InputActionRelease
+		if !isButtonRelease && C.la_lnx_x11_local_mouse_override(s.x11Handle) != 0 {
 			return nil
 		}
 	}
@@ -1054,16 +1066,17 @@ func (in *linuxInputInjector) Inject(ev protocol.RemoteInputEvent) error {
 // --- DisplayModeController (KDE/GNOME on Wayland and XRandR on X11) ---
 
 type linuxDisplayModes struct {
-	provider  *Provider
-	mu        sync.Mutex
-	catalogID uint32
-	seq       uint32
-	modes     []protocol.ResolutionMode
-	origMode  *protocol.ResolutionMode
-	output    desktopOutput
-	modeIDs   []string
-	original  string
-	applied   string
+	provider   *Provider
+	mu         sync.Mutex
+	catalogID  uint32
+	seq        uint32
+	modes      []protocol.ResolutionMode
+	origMode   *protocol.ResolutionMode
+	x11Changed bool
+	output     desktopOutput
+	modeIDs    []string
+	original   string
+	applied    string
 }
 
 func (dm *linuxDisplayModes) Supported() bool {
@@ -1179,6 +1192,7 @@ func (dm *linuxDisplayModes) ApplyWire(setPayload string) (string, error) {
 		if rc != 0 {
 			return "", errors.New("linux: XRandR could not change the resolution")
 		}
+		dm.x11Changed = true
 	}
 	return dm.catalogWireLocked(s, msg.Sequence)
 }
@@ -1266,13 +1280,13 @@ func (dm *linuxDisplayModes) Restore() {
 			}
 		}
 	}
-	if dm.origMode != nil {
+	if dm.x11Changed && dm.origMode != nil {
 		if s, err := dm.provider.ensureSession(); err == nil && !s.isWayland {
 			s.mu.Lock()
 			C.la_lnx_x11_apply_mode(s.x11Handle, C.uint32_t(dm.origMode.Width), C.uint32_t(dm.origMode.Height))
 			s.mu.Unlock()
 		}
 	}
-	dm.output, dm.original, dm.applied, dm.origMode = desktopOutput{}, "", "", nil
+	dm.output, dm.original, dm.applied, dm.origMode, dm.x11Changed = desktopOutput{}, "", "", nil, false
 	dm.modes, dm.modeIDs = nil, nil
 }

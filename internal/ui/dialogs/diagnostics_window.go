@@ -128,8 +128,10 @@ func (d *DiagnosticsWindow) Close() {
 	d.mu.Unlock()
 
 	if win != nil {
-		win.SetCloseIntercept(nil)
-		win.Close()
+		fyne.Do(func() {
+			win.SetCloseIntercept(nil)
+			win.Close()
+		})
 	}
 }
 
@@ -141,7 +143,14 @@ func (d *DiagnosticsWindow) Clear() {
 	d.mu.Unlock()
 	if !closed && entry != nil {
 		fyne.Do(func() {
-			entry.SetText("")
+			d.mu.Lock()
+			stillClosed := d.closed
+			curEntry := d.logEntry
+			joined := strings.Join(d.lines, "\n")
+			d.mu.Unlock()
+			if !stillClosed && curEntry != nil {
+				curEntry.SetText(joined)
+			}
 		})
 	}
 }
@@ -164,20 +173,33 @@ func (d *DiagnosticsWindow) AppendLines(prefix, block string) {
 	if len(d.lines) > maxDiagnosticLines {
 		d.lines = append([]string(nil), d.lines[len(d.lines)-maxDiagnosticLines:]...)
 	}
-	joined := strings.Join(d.lines, "\n")
 	closed := d.closed
 	entry := d.logEntry
-	autoChk := d.autoScroll
 	d.mu.Unlock()
 
 	if closed || entry == nil {
 		return
 	}
 	fyne.Do(func() {
-		entry.SetText(joined)
+		d.mu.Lock()
+		if d.closed || d.logEntry == nil {
+			d.mu.Unlock()
+			return
+		}
+		curEntry := d.logEntry
+		autoChk := d.autoScroll
+		lineCount := len(d.lines)
+		joined := strings.Join(d.lines, "\n")
+		d.mu.Unlock()
+
+		curEntry.SetText(joined)
 		if autoChk != nil && autoChk.Checked {
-			entry.CursorRow = len(strings.Split(joined, "\n"))
-			entry.Refresh()
+			if lineCount > 0 {
+				curEntry.CursorRow = lineCount - 1
+			} else {
+				curEntry.CursorRow = 0
+			}
+			curEntry.Refresh()
 		}
 	})
 }

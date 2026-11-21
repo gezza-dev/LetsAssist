@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"image"
 	"math"
 	"runtime"
 	"slices"
@@ -710,5 +711,70 @@ func TestNativePointerMotionBypassesFyneMotionAndKeepsClickPosition(t *testing.T
 		events[2].Kind != protocol.InputKindMouseMove || events[2].NormX != 32768 ||
 		events[3].Kind != protocol.InputKindMouseButton || events[3].Action != protocol.InputActionPress {
 		t.Fatalf("unexpected motion or click events: %+v", events)
+	}
+}
+
+func TestConvertDecodedToRGBAGuardsEmptyPlanes(t *testing.T) {
+	dst := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	// Neither FormatBGRA nor FormatNV12 with empty/undersized planes may panic.
+	convertDecodedToRGBA(&media.DecodedFrame{
+		Width:  16,
+		Height: 16,
+		Format: media.FormatBGRA,
+	}, dst)
+	convertDecodedToRGBA(&media.DecodedFrame{
+		Width:    16,
+		Height:   16,
+		Format:   media.FormatNV12,
+		YPlane:   make([]byte, 4),
+		UVPlane:  make([]byte, 2),
+		YStride:  16,
+		UVStride: 16,
+	}, dst)
+}
+
+type failingGPUInterop struct{}
+
+func (failingGPUInterop) PresentGPUSurface(uintptr, int, int) bool { return false }
+func (failingGPUInterop) MaterializeGPUSurfaceRGBA(uintptr, int, int, []byte, int) bool {
+	return false
+}
+func (failingGPUInterop) Close() {}
+
+type recordingPresenter struct {
+	calls atomic.Int32
+}
+
+func (p *recordingPresenter) Present(f *media.DecodedFrame) {
+	p.calls.Add(1)
+	if f != nil {
+		f.Release()
+	}
+}
+func (p *recordingPresenter) Stats() media.PresenterStats { return media.PresenterStats{} }
+func (p *recordingPresenter) Close()                      {}
+
+func TestGLInteropDoesNotFallbackOnPlaneLessGPUFrame(t *testing.T) {
+	fb := &recordingPresenter{}
+	p := NewGLInteropVideoPresenter(failingGPUInterop{}, fb)
+	defer p.Close()
+
+	var released atomic.Int32
+	p.Present(&media.DecodedFrame{
+		Width:     64,
+		Height:    36,
+		Format:    media.FormatNV12,
+		GPUHandle: 0x1234,
+		ReleaseFn: func() { released.Add(1) },
+	})
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && released.Load() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if fb.calls.Load() != 0 {
+		t.Fatalf("GPU-only frame without CPU planes must not be forwarded to software fallback, calls=%d", fb.calls.Load())
+	}
+	if released.Load() != 1 {
+		t.Fatalf("expected GPU-only frame to be released exactly once, got %d", released.Load())
 	}
 }

@@ -58,7 +58,7 @@ func (f *FallbackEncoder) switchLocked(cause error) error {
 	if f.hasConfigured {
 		cfg := f.lastCfg
 		// Fallback to H.264 HW or SW updates wire codec to H.264.
-		if sw.Profile() != protocol.CodecProfileHEVCHardware {
+		if sw.Profile() != protocol.CodecProfileHEVCHardware && sw.Profile() != protocol.CodecProfileHEVCSoftware {
 			cfg.Codec = protocol.VideoCodecH264
 		}
 		if cerr := sw.Configure(cfg); cerr != nil {
@@ -355,6 +355,7 @@ func (l *LatestFrameEncoder) SwitchEncoder(enc VideoEncoder, cfg EncoderConfig) 
 	prevPending = l.pendingEnc
 	l.pendingEnc = enc
 	l.pendingCfg = &cp
+	l.hasPendingBps = false
 	l.forceIDR = true
 	l.cond.Signal()
 	l.mu.Unlock()
@@ -478,6 +479,10 @@ func (l *LatestFrameEncoder) worker() {
 		if newEnc != nil || cfg != nil {
 			idleAttempts = 0
 			l.idlePending.Store(false)
+			if newEnc != nil && retained != nil {
+				retained.Release()
+				retained = nil
+			}
 		}
 		isIdleCopy := frame == nil && !l.refresh && l.drainIdle && idleAttempts > 0
 		l.drainIdle = false
@@ -904,6 +909,12 @@ func (p *SenderPipeline) OnReceiverFeedback(fb protocol.VideoReceiverFeedback) {
 					receiverPressure(fb) != CongestionClear || network != CongestionClear,
 			})
 		}
+	} else {
+		p.bc.ObserveStartup(StartupWindowSample{
+			Now: now, Window: now.Sub(p.lastSampleAt), MotionFrames: p.motionSinceSample,
+			PendingBytes: stats.PendingBytes,
+			Blocked:      p.sendBlocked || receiverPressure(fb) != CongestionClear,
+		})
 	}
 	p.lastSampleAt, p.lastSample = now, stats
 	p.motionSinceSample, p.sendBlocked = 0, false
@@ -917,7 +928,7 @@ func (p *SenderPipeline) OnReceiverFeedback(fb protocol.VideoReceiverFeedback) {
 		p.refineRemaining, p.refineExpires = 3, now.Add(5*time.Second)
 	}
 	after := p.encoderConfigLocked()
-	if newBps != initial && (!resized || (p.hooks.ResizeInEncoder && before.Width == after.Width && before.Height == after.Height)) {
+	if newBps != initial && (!resized || (before.Width == after.Width && before.Height == after.Height)) {
 		p.latest.UpdateBitrate(newBps)
 	}
 	p.mu.Unlock()

@@ -2,6 +2,7 @@ package dialogs
 
 import (
 	"strings"
+	"sync/atomic"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -47,17 +48,16 @@ func ShowPasswordPrompt(
 	hintLbl.Wrapping = fyne.TextWrapWord
 
 	var dlg *dialog.CustomDialog
-	submitted := false
+	var submitted atomic.Bool
 
 	confirmFn := func() {
-		if submitted {
-			return
-		}
 		pw := strings.TrimSpace(entry.Text)
 		if len(pw) != 8 || !isValidPasswordAlphabet(pw) {
 			return
 		}
-		submitted = true
+		if !submitted.CompareAndSwap(false, true) {
+			return
+		}
 		if dlg != nil {
 			dlg.Hide()
 		}
@@ -67,10 +67,9 @@ func ShowPasswordPrompt(
 	}
 
 	cancelFn := func() {
-		if submitted {
+		if !submitted.CompareAndSwap(false, true) {
 			return
 		}
-		submitted = true
 		if dlg != nil {
 			dlg.Hide()
 		}
@@ -128,15 +127,19 @@ func ShowPasswordPrompt(
 		container.NewPadded(body),
 		parent,
 	)
+	dlg.SetOnClosed(cancelFn)
 	dlg.Resize(fyne.NewSize(430, 235))
 	dlg.Show()
 	if parent != nil && parent.Canvas() != nil {
 		passwordField.Focus(parent.Canvas())
 	}
 	return func() {
-		if !submitted {
-			submitted = true
-			dlg.Hide()
+		if submitted.CompareAndSwap(false, true) {
+			fyne.Do(func() {
+				if dlg != nil {
+					dlg.Hide()
+				}
+			})
 		}
 	}
 }

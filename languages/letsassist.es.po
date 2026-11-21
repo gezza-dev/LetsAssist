@@ -1639,3 +1639,7 @@ msgstr "No se pudo abrir la carpeta de registros."
 
 msgid "Choose the screen in the desktop sharing prompt."
 msgstr "Elige la pantalla en el diálogo de uso compartido del escritorio."
+
+#: ui.restartletsassist
+msgid "Restart LetsAssist"
+msgstr "Reiniciar LetsAssist"

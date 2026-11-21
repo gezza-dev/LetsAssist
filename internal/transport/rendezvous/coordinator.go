@@ -213,6 +213,16 @@ func (d *DialSession) loop() {
 	for {
 		select {
 		case <-d.ctx.Done():
+			d.mu.Lock()
+			st := d.state
+			d.mu.Unlock()
+			if st != DialGranted && st != DialFailed && st != DialCancelled {
+				if errors.Is(d.ctx.Err(), context.Canceled) {
+					d.setState(DialCancelled, "Connection cancelled")
+				} else {
+					d.setState(DialFailed, "Connection timed out")
+				}
+			}
 			return
 
 		case pw := <-d.pwCh:

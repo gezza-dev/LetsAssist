@@ -1,6 +1,7 @@
 /* Native cursor sampling; wire encoding remains in LetsAssistCursorProtocol. */
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#include <pthread.h>
 #include <stdint.h>
 #include "letsassist_display.h"
 #include <math.h>
@@ -8,6 +9,7 @@
 #include <stdio.h>
 #include <assert.h>
 
+static pthread_mutex_t cursorLock = PTHREAD_MUTEX_INITIALIZER;
 static NSString *cursorDiagnostic;
 static NSMutableSet *cursorDiagnosticMasks;
 static NSCursor *sampledCursor;
@@ -17,14 +19,19 @@ static uint32_t sampledCursorMetrics[4];
    top-down straight-alpha BGRA, matching the shared cursor protocol. */
 int la_cursor_image(uint8_t *pixels,uint32_t capacity,uint32_t *metrics) {
     @autoreleasepool {
-        if(!sampledCursor || !pixels || !metrics) return 0;
-        uint32_t w=sampledCursorMetrics[0],h=sampledCursorMetrics[1];
+        pthread_mutex_lock(&cursorLock);
+        NSCursor *cursor=sampledCursor;
+        uint32_t sm[4];
+        memcpy(sm,sampledCursorMetrics,sizeof(sm));
+        pthread_mutex_unlock(&cursorLock);
+        if(!cursor || !pixels || !metrics) return 0;
+        uint32_t w=sm[0],h=sm[1];
         double scale=fmin(1.,96./fmax(w,h));
         w=MAX(1,llround(w*scale));h=MAX(1,llround(h*scale));
         if(capacity<w*h*4) return 0;
         memset(pixels,0,w*h*4);
         NSRect rect=NSMakeRect(0,0,w,h); /* Choose the matching Retina/vector representation. */
-        CGImageRef image=[sampledCursor.image CGImageForProposedRect:&rect context:nil hints:nil];
+        CGImageRef image=[cursor.image CGImageForProposedRect:&rect context:nil hints:nil];
         if(!image) return 0;
         CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         CGContextRef context=CGBitmapContextCreate(pixels,w,h,8,w*4,space,
@@ -38,8 +45,8 @@ int la_cursor_image(uint8_t *pixels,uint32_t capacity,uint32_t *metrics) {
             p[0]=b;p[1]=g;p[2]=r;
         }
         metrics[0]=w;metrics[1]=h;
-        metrics[2]=MIN(w-1,llround(sampledCursorMetrics[2]*scale));
-        metrics[3]=MIN(h-1,llround(sampledCursorMetrics[3]*scale));
+        metrics[2]=MIN(w-1,llround(sm[2]*scale));
+        metrics[3]=MIN(h-1,llround(sm[3]*scale));
         return (int)(w*h*4);
     }
 }
@@ -205,13 +212,18 @@ static void noteCursorDiagnostic(NSCursor *cursor,uint32_t shape,unsigned score,
 }
 int la_cursor_diagnostic(char *buffer,uint32_t capacity) {
     @autoreleasepool {
-        if(!buffer || capacity<2 || !cursorDiagnostic) return 0;
+        pthread_mutex_lock(&cursorLock);
+        if(!buffer || capacity<2 || !cursorDiagnostic) {
+            pthread_mutex_unlock(&cursorLock);
+            return 0;
+        }
         snprintf(buffer,capacity,"%s",cursorDiagnostic.UTF8String);
         cursorDiagnostic=nil;
+        pthread_mutex_unlock(&cursorLock);
         return 1;
     }
 }
-int la_cursor_read(uint32_t display,uint32_t *state) {
+static int la_cursor_read_impl(uint32_t display,uint32_t *state) {
     @autoreleasepool {
     if(!NSApp) [NSApplication sharedApplication];
 #pragma clang diagnostic push
@@ -233,6 +245,7 @@ int la_cursor_read(uint32_t display,uint32_t *state) {
     state[1]=(uint32_t)llround(fmax(0,fmin(1,(p.x-region.origin.x)/(region.size.width-1)))*65535);
     state[2]=(uint32_t)llround(fmax(0,fmin(1,(p.y-region.origin.y)/(region.size.height-1)))*65535);
     unsigned score=0;
+    pthread_mutex_lock(&cursorLock);
     state[3]=cursorShapeDetailed(cursor,&score);
     noteCursorDiagnostic(cursor,state[3],score,available);
     state[4]=(uint32_t)fmax(1,fmin(512,llround(size.width*sx)));
@@ -241,8 +254,28 @@ int la_cursor_read(uint32_t display,uint32_t *state) {
     state[7]=(uint32_t)fmax(0,fmin(state[5]-1,llround(hot.y*sy)));
     sampledCursor=cursor;
     memcpy(sampledCursorMetrics,state+4,sizeof(sampledCursorMetrics));
+    pthread_mutex_unlock(&cursorLock);
     return 1;
     }
+}
+int la_cursor_read(uint32_t display,uint32_t *state) {
+    if(!state) return 0;
+    if([NSThread isMainThread] || !NSApp || ![NSApp isRunning]) {
+        return la_cursor_read_impl(display,state);
+    }
+    typedef struct { uint32_t v[8]; } LACursorState;
+    __block int ok=0;
+    __block LACursorState localState={{0}};
+    dispatch_semaphore_t sem=dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(),^{
+        ok=la_cursor_read_impl(display,localState.v);
+        dispatch_semaphore_signal(sem);
+    });
+    if(dispatch_semaphore_wait(sem,dispatch_time(DISPATCH_TIME_NOW,50*NSEC_PER_MSEC))!=0) {
+        return 0;
+    }
+    if(ok) memcpy(state,localState.v,sizeof(localState.v));
+    return ok;
 }
 #ifdef LETSASSIST_CURSOR_TEST
 int main(void) {
