@@ -65,6 +65,7 @@ foreach ($name in @('letsassist_ffmpeg.dll', 'avcodec-63.dll', 'avutil-61.dll'))
 }
 Copy-Item "$root/licenses/tailcat/*.txt" $runtime -Force
 
+$runtimePrefix = ([IO.Path]::GetFullPath($runtime)).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
 $manifest = foreach ($file in Get-ChildItem $runtime -Recurse -File | Where-Object Extension -in '.exe', '.dll') {
     $reader = [IO.BinaryReader]::new($file.OpenRead())
     try {
@@ -77,7 +78,7 @@ $manifest = foreach ($file in Get-ChildItem $runtime -Recurse -File | Where-Obje
     } finally {
         $reader.Dispose()
     }
-    $relativePath = [IO.Path]::GetRelativePath($runtime, $file.FullName).Replace('\', '/')
+    $relativePath = $file.FullName.Substring($runtimePrefix.Length).Replace('\', '/')
     [ordered]@{name = $relativePath; sha256 = (Get-FileHash $file.FullName).Hash}
 }
 ConvertTo-Json -InputObject @($manifest) | Set-Content (Join-Path $runtime 'package-manifest.json')
