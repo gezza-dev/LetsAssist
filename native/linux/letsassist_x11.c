@@ -15,6 +15,7 @@
 #include <X11/extensions/shape.h>
 #include <X11/extensions/Xrender.h>
 #include <X11/extensions/XInput2.h>
+#include <cairo-xlib.h>
 #include <cairo-xlib-xrender.h>
 #include <pango/pangocairo.h>
 #include <pthread.h>
