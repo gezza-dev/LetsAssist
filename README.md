@@ -1,44 +1,49 @@
 # LetsAssist
 
-LetsAssist is an open-source remote assistance application for Windows (`x64` and `ARM64`), macOS (`Universal`: Apple Silicon + Intel, macOS 13.0+) and Linux (`Ubuntu/Debian` `amd64` and `arm64`, Wayland and X11). Written in **Golang** with **Fyne (`fyne.io/fyne/v2`)** for the cross-platform UI, it lets you view another person’s screen, control their computer when needed, synchronize plain-text clipboard content, and exchange files during a support session — while maintaining full wire-protocol compatibility with LetsAssist `1.0.0`.
+LetsAssist is an open-source remote assistance app written in Go with Fyne for Windows (x64 and ARM64), macOS (Universal for Apple Silicon and Intel, macOS 13.0+), and Linux (Ubuntu/Debian amd64 and arm64, Wayland and X11).
 
 ## Why LetsAssist exists
 
-LetsAssist focuses on making remote assistance simple, fast, and transparent:
+Remote assistance should be straightforward to start and easy to understand. LetsAssist embeds [Tailcat](https://github.com/tailscale/tailcat) directly inside the app so two computers can reach each other over the internet without opening router ports, creating accounts, or managing API keys. It tries a direct peer-to-peer connection first and automatically falls back to encrypted DERP relays when a direct route is not available.
 
-- **Zero-account peer-to-peer Internet connectivity via Tailcat.** LetsAssist embeds [Tailcat](https://github.com/tailscale/tailcat) directly in-process to negotiate WireGuard/magicsock peer-to-peer routes across NATs and automatically fall back to encrypted DERP relays when a direct route is unavailable — without requiring either user to open router ports, create accounts, or manage API tokens.
-- **Direct LAN sessions without Internet access.** On a local network, LetsAssist discovers peers directly (`LA-LAN1` / `LA-ID1`) and connects over QUIC with zero external dependencies.
-- **Free for personal and professional use.** LetsAssist has no subscription, paid tier, or usage cap.
+On a local network, LetsAssist finds peers directly and connects over QUIC without needing internet access at all.
+
+## Free to use, without a subscription
+
+LetsAssist is free for both personal and professional use, with no subscription, paid tier, or usage limit.
+
+Because LetsAssist relies on peer-to-peer connections and existing open infrastructure rather than operating its own central media servers, you can run support sessions without signing up for an account or paying per seat.
 
 ## How a connection works
 
-Finding the peer, establishing a network path, authenticating, and carrying media/control are cleanly separated:
+Finding the other computer, creating a network path, authenticating the session, and carrying screen and control data are handled as separate steps:
 
-- **Rendezvous ([Nostr](https://github.com/nostr-protocol/nostr) with [ntfy](https://ntfy.sh/) fallback):** Helps peers exchange ephemeral session descriptors over WSS/HTTPS using `pkg/httpws` and `pkg/proxy` (supporting HTTP `CONNECT`, HTTPS TLS proxies, SOCKS5 RFC 1928/1929, and PAC/WPAD). Signaling payloads are authenticated and encrypted end-to-end with **XChaCha20-Poly1305**.
-- **Overlay Network (`internal/transport/tailcat`):** Establishes an ephemeral userspace WireGuard tunnel (`magicsock` + DERP fallback, including enterprise proxy tunneling via `pkg/proxy.LocalAdapter`).
-- **Transport (`internal/transport/quic` via `quic-go`):** Carries all session streams (`LAS1` control, `LAV1` video, `LAI1` input, `LAC2` cursor, file transfer, and diagnostics) over **QUIC + TLS 1.3** (`ALPN = "letsassist-1.0.0"`).
-- **Mutual Password-Authenticated Key Exchange (`internal/crypto`):** Authenticates the one-time password using **RFC 9807 OPAQUE** (Ristretto255 + Argon2 via static Rust `opaque-ke` `libletsassist_crypto.a`) bound to TLS 1.3 channel exporters before any screen, input, clipboard, or file stream is admitted.
+- **Discovery ([Nostr](https://github.com/nostr-protocol/nostr), with [ntfy](https://ntfy.sh/) as a fallback):** Helps the two apps find each other and exchange temporary connection details over WSS or HTTPS, including through HTTP/HTTPS, SOCKS5, and PAC/WPAD proxies. Signaling messages are signed and encrypted end to end with XChaCha20-Poly1305. Screen updates and files never travel over this channel.
+- **Network path ([Tailcat](https://github.com/tailscale/tailcat)):** Sets up a temporary WireGuard tunnel between the two computers, using a direct peer-to-peer route whenever possible and falling back to encrypted DERP relays behind strict NATs or corporate proxies.
+- **Session transport (QUIC with TLS 1.3):** Carries screen video, keyboard and mouse input, cursor updates, clipboard text, and file transfers over an encrypted QUIC connection, whether over a LAN or across the internet.
+- **Password authentication (OPAQUE, RFC 9807):** Verifies the one-time password using a mutual password-authenticated key exchange bound to the TLS session before any screen, input, clipboard, or file channel is opened.
 
-## Key Features
+## What you can do with LetsAssist
 
-- **Hardware-accelerated H.264 & HEVC screen sharing** with adaptive bitrate/FPS (`VideoToolbox` + `ScreenCaptureKit` on macOS, `DXGI OutputDuplication` + MediaFoundation/QSV/AMF/NVENC/D3D11VA on Windows, Wayland `ScreenCast` Portal/PipeWire + `XShm` X11 + `VAAPI` on Linux, plus `libx264` software fallback).
-- **Local user control & safety:** Visible screen-sharing border and local pause/disconnect indicator (excluded from capture where supported by the OS), plus automatic 500 ms physical mouse priority override for the assisted user.
-- **Bidirectional file transfer & plain-text clipboard sync** with strict path traversal, symlink/reparse-point, ADS, and filesystem safety checks.
-- **Multi-language UI** (`English`, `Italiano`, `Deutsch`, `Español`, `Français`, `Português`) embedded directly in the binary.
+- **Share a screen and give remote control.** Troubleshoot an issue, change a setting, or walk someone through a task using hardware-accelerated H.264 and HEVC video with adaptive quality, plus a software fallback when hardware encoding is unavailable.
+- **Stay in control of your session.** The person receiving help sees a clear border and status indicator while their screen is shared, keeps automatic priority whenever they move their physical mouse, and can end the session locally at any time by pressing `Escape`.
+- **Send and receive files.** Transfer one or more files in either direction and track progress from the file transfer window.
+- **Copy and paste text.** Share links, commands, or short notes through plain-text clipboard sync.
+- **Adjust the remote view.** Switch to full screen, adjust display scaling and video quality, open the session monitor to inspect connection stats, and use the interface in English, Italiano, Deutsch, Español, Français, or Português.
 
 ## Start a session
 
-1. Open LetsAssist on both computers (neither participant needs an account or token).
+1. Open LetsAssist on both computers. Neither person needs an account or a token.
 2. Ask the person receiving help to share their **12-digit LetsAssist ID** and **one-time password** privately.
-3. On the computer providing help, enter the ID and password to connect.
+3. On the computer providing help, enter the ID and then the password when prompted.
 
-## Building & Testing
+## Building from source
 
 ```bash
-# Build static Rust OPAQUE/Nostr crypto library
+# Build the static Rust cryptography library (OPAQUE / Nostr)
 cargo build --manifest-path native/crypto/Cargo.toml --release --locked
 
-# Run unit & race tests across the workspace and independent proxy module
+# Run tests across the workspace and proxy module
 go test -race ./...
 go test -C pkg/proxy -race ./...
 
@@ -46,9 +51,12 @@ go test -C pkg/proxy -race ./...
 go build -trimpath ./cmd/letsassist
 ```
 
-Platform packaging recipes live in `scripts/`:
-- **macOS Universal (`.app` / `.dmg`, macOS 13.0+):** `scripts/build-macos-preview.sh` and `scripts/package-macos-universal.sh`
-- **Linux Ubuntu/Debian (`.deb`, `amd64` & `arm64`, Wayland + X11):** `scripts/build-linux-all.sh` and `scripts/package-linux-deb.py`
-- **Windows (`x64` & `arm64` runtime + single-file Portable `.exe`):** `scripts/build-windows-x64.ps1`, `scripts/build-windows-arm64.ps1`, and `scripts/package-portable.ps1`
+Packaging scripts for each platform are located in `scripts/`:
 
-LetsAssist is licensed under the [GNU Affero General Public License v3.0](LICENSE).
+- **macOS Universal (`.app` and `.dmg`, macOS 13.0+):** `scripts/build-macos-preview.sh` and `scripts/package-macos-universal.sh`
+- **Linux Ubuntu/Debian (`.deb`, `amd64` and `arm64`, Wayland and X11):** `scripts/build-linux-all.sh` and `scripts/package-linux-deb.py`
+- **Windows (`x64` and `arm64` runtime and single-file portable `.exe`):** `scripts/build-windows-x64.ps1`, `scripts/build-windows-arm64.ps1`, and `scripts/package-portable.ps1`
+
+## License
+
+LetsAssist is licensed under the [GNU Affero General Public License v3.0](LICENSE). Third-party license notices are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
