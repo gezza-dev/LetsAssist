@@ -411,3 +411,7 @@ msgstr ""
 
 msgid "Choose the screen in the desktop sharing prompt."
 msgstr ""
+
+
+msgid "Actual size (100%)"
+msgstr ""

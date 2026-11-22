@@ -87,8 +87,19 @@ func TestRemoteToolbarLayoutAndMenus(t *testing.T) {
 		t.Fatal("codec action was not routed to the session")
 	}
 	display := r.displayMenu()
-	if got := labels(display); !slices.Equal(got, []string{i18n.T("Screen resolution"), i18n.T("Video quality")}) {
+	if got := labels(display); !slices.Equal(got, []string{i18n.T("Screen resolution"), i18n.T("Video quality"), i18n.T("Actual size (100%)")}) {
 		t.Fatalf("display menu = %v", got)
+	}
+	if display.Items[2].Checked {
+		t.Fatal("actual size must default to unchecked")
+	}
+	display.Items[2].Action()
+	if !r.video.ActualSize() || !r.displayMenu().Items[2].Checked {
+		t.Fatal("actual size menu item did not toggle 100% mode")
+	}
+	r.displayMenu().Items[2].Action()
+	if r.video.ActualSize() {
+		t.Fatal("actual size menu item did not return to fit mode")
 	}
 	quality := display.Items[1].ChildMenu
 	if got := labels(quality); !slices.Equal(got, []string{i18n.T("Quality"), i18n.T("Balanced"), i18n.T("Data saver")}) {
@@ -212,11 +223,24 @@ func TestViewerToolbarPopupsKeepNativeVideo(t *testing.T) {
 			t.Fatalf("toolbar button %d changed native video geometry: before %+v, after %+v, menu %+v", index, before, area, root)
 		}
 		assertToolbarOverlayPainted(t, root)
-		popup.ActivatePrevious()
-		if !popup.ActivateLastSubmenu() {
+		var child *widget.Menu
+		for step := 0; step < len(popup.Items); step++ {
+			popup.ActivatePrevious()
+			if popup.ActivateLastSubmenu() {
+				for i := len(popup.Items) - 1; i >= 0; i-- {
+					if branch, ok := popup.Items[i].(interface{ Child() *widget.Menu }); ok {
+						if c := branch.Child(); c != nil && c.Visible() {
+							child = c
+							break
+						}
+					}
+				}
+				break
+			}
+		}
+		if child == nil {
 			t.Fatalf("toolbar button %d could not activate its last submenu", index)
 		}
-		child := popup.Items[len(popup.Items)-1].(interface{ Child() *widget.Menu }).Child()
 		_, area = r.nativeVideoArea()
 		menu := r.nativeToolbarOverlay()
 		if before != area || menu == nil || menu.Size.Width <= root.Size.Width ||

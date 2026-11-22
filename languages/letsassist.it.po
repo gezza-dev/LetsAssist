@@ -1656,3 +1656,7 @@ msgstr "Impossibile aprire la cartella dei log."
 
 msgid "Choose the screen in the desktop sharing prompt."
 msgstr "Scegli lo schermo nella finestra di condivisione del desktop."
+
+
+msgid "Actual size (100%)"
+msgstr "Dimensioni reali (100%)"

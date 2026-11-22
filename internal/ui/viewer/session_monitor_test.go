@@ -191,3 +191,37 @@ func TestSessionMonitorLANLabelsInFrench(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeMonitorOverlayContainsPaintedPanel(t *testing.T) {
+	app := test.NewTempApp(t)
+	r := NewRemoteSessionWindow(app, "Remote", true, RemoteSessionActions{})
+	defer r.Close()
+	r.onVideoFrame(1920, 1080)
+	r.win.Resize(fyne.NewSize(960, 540))
+
+	if got := r.nativeMonitorOverlay(); got != nil {
+		t.Fatalf("monitor overlay should stay hidden before the first video sample: %+v", got)
+	}
+	then := time.Now()
+	r.UpdateSessionMonitor(SessionMonitorSample{
+		At: then, VideoBytes: 15, FramesPresented: 1, Encoder: "H.265 hw", Decoder: "H.265 hw",
+		Transport: "Tailcat", Rendezvous: "Nostr",
+	})
+	first := r.nativeMonitorOverlay()
+	if first == nil || first.Pixels == nil || first.Size.IsZero() {
+		t.Fatalf("missing painted session monitor overlay: %+v", first)
+	}
+	bg := first.Pixels.NRGBAAt(2, 2)
+	if bg.R > 64 || bg.G > 64 || bg.B > 64 || bg.A < 180 {
+		t.Fatalf("session monitor background was not painted: %v", bg)
+	}
+	if got := r.nativeMonitorOverlay(); got != first {
+		t.Fatal("an unchanged session monitor should reuse its painted frame")
+	}
+	r.UpdateSessionMonitor(SessionMonitorSample{
+		At: then.Add(time.Second), VideoBytes: 125015, FramesPresented: 31, Encoder: "H.265 hw", Decoder: "H.265 hw",
+	})
+	if got := r.nativeMonitorOverlay(); got == first || got == nil {
+		t.Fatal("updated monitor metrics should repaint the overlay frame")
+	}
+}

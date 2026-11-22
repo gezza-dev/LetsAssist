@@ -3,6 +3,7 @@ package viewer
 import (
 	"bytes"
 	"image"
+	"runtime"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -19,6 +20,7 @@ type NativeVideoTarget struct {
 	Area       func() (fyne.Window, NativeVideoArea)
 	Toolbar    func() *NativeToolbarOverlay
 	ToolbarBar func() *NativeToolbarOverlay
+	Monitor    func() *NativeToolbarOverlay
 }
 
 type NativeVideoRect struct {
@@ -60,6 +62,13 @@ type toolbarBarCache struct {
 	frame       *NativeToolbarOverlay
 }
 
+type monitorOverlayCache struct {
+	version     uint64
+	pixelScale  float32
+	monitorSize fyne.Size
+	frame       *NativeToolbarOverlay
+}
+
 func (r *RemoteSessionWindow) nativeVideoArea() (fyne.Window, NativeVideoArea) {
 	var area NativeVideoArea
 	if r.win == nil || r.closed {
@@ -91,9 +100,15 @@ func (r *RemoteSessionWindow) nativeVideoArea() (fyne.Window, NativeVideoArea) {
 	}
 	// Wayland can composite the cursor in the native presenter. Other Fyne
 	// overlays are composed by the software presenter as before.
+	// On non-Windows platforms, native video subsurfaces may not clip when a
+	// 100% viewport overflows the window; use the Fyne canvas for clipped panning.
+	widgetSize := r.video.Size()
+	overflows := offset.X < -0.5 || offset.Y < -0.5 ||
+		offset.X+size.Width > widgetSize.Width+0.5 || offset.Y+size.Height > widgetSize.Height+0.5
 	overlays := canvas.Overlays().List()
 	area.UseSoftware = (len(overlays) != 0 && !r.onlyToolbarOverlay(overlays)) ||
-		(r.video.cursorCanvas.Visible() && area.Cursor.Pixels == nil)
+		(r.video.cursorCanvas.Visible() && area.Cursor.Pixels == nil) ||
+		(runtime.GOOS != "windows" && overflows)
 	return r.win, area
 }
 
@@ -195,6 +210,42 @@ func (r *RemoteSessionWindow) nativeToolbarBar() *NativeToolbarOverlay {
 	}
 	frame := &NativeToolbarOverlay{NativeVideoRect: rect, Pixels: captureToolbarPixels(r.toolbar, pos, size, pixelScale)}
 	*cache = toolbarBarCache{version: version, pixelScale: pixelScale, toolbarSize: r.toolbar.Size(), frame: frame}
+	return frame
+}
+
+func (r *RemoteSessionWindow) nativeMonitorOverlay() *NativeToolbarOverlay {
+	cache := &r.monitorOverlayCache
+	if r.win == nil || r.closed || r.monitor == nil || !r.monitor.Visible() {
+		*cache = monitorOverlayCache{}
+		return nil
+	}
+	canvas := r.win.Canvas()
+	driver := r.app.Driver()
+	monitorPos := driver.AbsolutePositionForObject(r.monitor)
+	monitorSize := r.monitor.Size()
+	offset, viewSize := r.video.viewportBounds(r.video.Size())
+	videoPos := driver.AbsolutePositionForObject(r.video).Add(offset)
+	origin := fyne.NewPos(max(0, monitorPos.X, videoPos.X), max(0, monitorPos.Y, videoPos.Y))
+	size := fyne.NewSize(
+		min(monitorPos.X+monitorSize.Width, canvas.Size().Width, videoPos.X+viewSize.Width)-origin.X,
+		min(monitorPos.Y+monitorSize.Height, canvas.Size().Height, videoPos.Y+viewSize.Height)-origin.Y,
+	)
+	if size.Width <= 0 || size.Height <= 0 {
+		*cache = monitorOverlayCache{}
+		return nil
+	}
+
+	version := r.monitor.paintVersion
+	pos := monitorPos.Subtract(r.monitor.Position()).Subtract(origin)
+	pixelScale := toolbarPixelScale(canvas)
+	scale := canvas.Scale()
+	rect := NativeVideoRect{scaledPosition(origin, scale), scaledSize(size, scale)}
+	if cache.frame != nil && cache.frame.NativeVideoRect == rect && cache.version == version &&
+		cache.pixelScale == pixelScale && cache.monitorSize == monitorSize {
+		return cache.frame
+	}
+	frame := &NativeToolbarOverlay{NativeVideoRect: rect, Pixels: captureToolbarPixels(r.monitor, pos, size, pixelScale)}
+	*cache = monitorOverlayCache{version: version, pixelScale: pixelScale, monitorSize: monitorSize, frame: frame}
 	return frame
 }
 

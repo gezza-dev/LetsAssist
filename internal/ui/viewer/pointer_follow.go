@@ -129,7 +129,7 @@ func (r *RemoteSessionWindow) followNativeCursor(cursor protocol.RemoteCursorSta
 		return
 	}
 	target, ok := remotePointerTarget(cursor, origin, size, r.win.Canvas().Scale())
-	if !ok {
+	if !ok || !positionInObject(target.Subtract(videoOrigin), r.video.Size()) {
 		return
 	}
 	for _, object := range r.nativeVideoCutoutObjects() {

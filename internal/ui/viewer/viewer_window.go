@@ -49,6 +49,7 @@ type RemoteSessionWindow struct {
 	toolbarPopupOverlay    fyne.CanvasObject
 	toolbarOverlayCache    toolbarOverlayCache
 	toolbarBarCache        toolbarBarCache
+	monitorOverlayCache    monitorOverlayCache
 	capabilities           protocol.Capabilities
 	codecProfiles          []protocol.VideoCodecProfile
 	codecProfile           protocol.VideoCodecProfile
@@ -66,6 +67,7 @@ type RemoteSessionWindow struct {
 	windowedPosY      int
 	hasWindowedPos    bool
 	fullscreenTimers  []*time.Timer
+	edgeScrollStop    chan struct{}
 	unsubLang         func()
 	stopPointerMotion func()
 	nativePointer     func(fyne.Window, *fyne.Position) (fyne.Position, bool)
@@ -96,6 +98,7 @@ func NewRemoteSessionWindow(
 	r.buildUI(showHUDByDefault)
 	r.video.toggleFullscreen = r.toggleFullscreen
 	r.video.followRemoteCursor = r.followRemoteCursor
+	r.video.onViewportChanged = r.onViewportChanged
 	pres.onFrame = r.onVideoFrame
 	return r
 }
@@ -142,6 +145,7 @@ func (r *RemoteSessionWindow) WrapPresenter(wrap func(fallback media.VideoPresen
 				Area:       r.nativeVideoArea,
 				Toolbar:    r.nativeToolbarOverlay,
 				ToolbarBar: r.nativeToolbarBar,
+				Monitor:    r.nativeMonitorOverlay,
 			})
 		}
 	}
@@ -240,6 +244,7 @@ func (r *RemoteSessionWindow) closeResources() {
 		r.videoWait.Stop()
 	}
 	r.stopFullscreenTimers()
+	r.stopEdgeScroll()
 	if r.unsubLang != nil {
 		r.unsubLang()
 	}
@@ -253,6 +258,69 @@ func (r *RemoteSessionWindow) SetControlGranted(granted bool) {
 	r.video.SetControlActive(granted)
 	if granted {
 		fyne.Do(func() { r.requestResolution(0) })
+	}
+}
+
+func (r *RemoteSessionWindow) onViewportChanged() {
+	if r.closed {
+		return
+	}
+	if r.monitor != nil {
+		r.monitor.reposition()
+	}
+	if sched, ok := r.presenter.(interface{ ScheduleLayout() }); ok {
+		sched.ScheduleLayout()
+	}
+}
+
+func (r *RemoteSessionWindow) setActualSize(enabled bool) {
+	if r.closed {
+		return
+	}
+	r.video.SetActualSize(enabled)
+	if enabled {
+		r.startEdgeScroll()
+	} else {
+		r.stopEdgeScroll()
+	}
+}
+
+func (r *RemoteSessionWindow) startEdgeScroll() {
+	if r.closed || r.edgeScrollStop != nil {
+		return
+	}
+	stop := make(chan struct{})
+	r.edgeScrollStop = stop
+	go func() {
+		ticker := time.NewTicker(edgeScrollInterval)
+		defer ticker.Stop()
+		last := time.Now()
+		for {
+			select {
+			case <-stop:
+				return
+			case now := <-ticker.C:
+				dt := float32(now.Sub(last).Seconds())
+				last = now
+				if dt > 0.1 {
+					dt = 0.1
+				}
+				fyne.Do(func() {
+					if r.closed || r.edgeScrollStop != stop {
+						return
+					}
+					allow := r.toolbarPopup == nil && (r.monitor == nil || !r.monitor.dragging)
+					r.video.stepEdgeScroll(dt, allow)
+				})
+			}
+		}
+	}()
+}
+
+func (r *RemoteSessionWindow) stopEdgeScroll() {
+	if r.edgeScrollStop != nil {
+		close(r.edgeScrollStop)
+		r.edgeScrollStop = nil
 	}
 }
 

@@ -31,9 +31,10 @@ type RemoteVideoWidget struct {
 	sendInput           func(ev protocol.RemoteInputEvent)
 	followRemoteCursor  func(protocol.RemoteCursorState) // Runs on the GUI thread.
 	toggleFullscreen    func()
-	nativePointerMotion bool // Set and read on the GUI thread.
-	followViaOverlay    bool // Set and read on the GUI thread.
-	showFollowedCursor  bool // Set and read on the GUI thread.
+	onViewportChanged   func() // Runs on the GUI thread.
+	nativePointerMotion bool   // Set and read on the GUI thread.
+	followViaOverlay    bool   // Set and read on the GUI thread.
+	showFollowedCursor  bool   // Set and read on the GUI thread.
 
 	controlActive atomic.Bool
 	focused       atomic.Bool
@@ -41,6 +42,11 @@ type RemoteVideoWidget struct {
 	mu                 sync.Mutex
 	remoteW            int
 	remoteH            int
+	actualSize         bool
+	scrollX            float32
+	scrollY            float32
+	hovering           bool
+	hoverPos           fyne.Position
 	localModifiers     keyModifiers
 	heldKeys           map[uint16]struct{}
 	heldButtons        map[protocol.MouseButton]struct{}
@@ -134,6 +140,9 @@ func (w *RemoteVideoWidget) FocusGained() { w.focused.Store(true) }
 
 func (w *RemoteVideoWidget) FocusLost() {
 	w.focused.Store(false)
+	w.mu.Lock()
+	w.hovering = false
+	w.mu.Unlock()
 	w.releaseAllHeldInputs()
 }
 
@@ -184,12 +193,157 @@ func (w *RemoteVideoWidget) emit(ev protocol.RemoteInputEvent) {
 	}
 }
 
-// viewportBounds computes the aspect-ratio-preserved letterbox rectangle inside widgetSize.
+const (
+	edgeScrollMargin   float32 = 40
+	edgeScrollMaxSpeed float32 = 960
+	edgeScrollInterval         = 16 * time.Millisecond
+)
+
+func (w *RemoteVideoWidget) ActualSize() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.actualSize
+}
+
+func (w *RemoteVideoWidget) SetActualSize(enabled bool) {
+	w.mu.Lock()
+	changed := w.actualSize != enabled
+	w.actualSize = enabled
+	if !enabled {
+		w.scrollX, w.scrollY = 0, 0
+	}
+	w.mu.Unlock()
+	if changed {
+		w.Refresh()
+		if w.onViewportChanged != nil {
+			w.onViewportChanged()
+		}
+	}
+}
+
+func (w *RemoteVideoWidget) actualPixelScale() float32 {
+	if w.windowCanvas != nil {
+		if ps := toolbarPixelScale(w.windowCanvas); ps > 0 {
+			return ps
+		}
+	}
+	return 1
+}
+
+func (w *RemoteVideoWidget) viewportBoundsLocked(widgetSize fyne.Size) (pos fyne.Position, sz fyne.Size) {
+	if !w.actualSize {
+		return fitRemoteViewport(widgetSize, w.remoteW, w.remoteH)
+	}
+	if widgetSize.Width <= 1 || widgetSize.Height <= 1 || w.remoteW <= 0 || w.remoteH <= 0 {
+		return fyne.NewPos(0, 0), widgetSize
+	}
+	scale := w.actualPixelScale()
+	vw := float32(w.remoteW) / scale
+	vh := float32(w.remoteH) / scale
+	var vx, vy float32
+	if vw <= widgetSize.Width {
+		w.scrollX = 0
+		vx = (widgetSize.Width - vw) * 0.5
+	} else {
+		maxX := vw - widgetSize.Width
+		w.scrollX = min(maxX, max(0, w.scrollX))
+		vx = -w.scrollX
+	}
+	if vh <= widgetSize.Height {
+		w.scrollY = 0
+		vy = (widgetSize.Height - vh) * 0.5
+	} else {
+		maxY := vh - widgetSize.Height
+		w.scrollY = min(maxY, max(0, w.scrollY))
+		vy = -w.scrollY
+	}
+	return fyne.NewPos(vx, vy), fyne.NewSize(vw, vh)
+}
+
+// viewportBounds computes the active remote desktop rectangle inside widgetSize.
 func (w *RemoteVideoWidget) viewportBounds(widgetSize fyne.Size) (pos fyne.Position, sz fyne.Size) {
 	w.mu.Lock()
-	rw, rh := w.remoteW, w.remoteH
+	defer w.mu.Unlock()
+	return w.viewportBoundsLocked(widgetSize)
+}
+
+// visibleViewportBounds returns the intersection of the remote desktop rectangle
+// with the visible widget bounds so overlays never scroll off-screen.
+func (w *RemoteVideoWidget) visibleViewportBounds(widgetSize fyne.Size) (fyne.Position, fyne.Size) {
+	pos, sz := w.viewportBounds(widgetSize)
+	left := max(float32(0), pos.X)
+	top := max(float32(0), pos.Y)
+	right := min(widgetSize.Width, pos.X+sz.Width)
+	bottom := min(widgetSize.Height, pos.Y+sz.Height)
+	if right <= left || bottom <= top {
+		return fyne.NewPos(0, 0), widgetSize
+	}
+	return fyne.NewPos(left, top), fyne.NewSize(right-left, bottom-top)
+}
+
+func edgeScrollAxis(pos, span, margin float32) float32 {
+	if span <= 0 || margin <= 0 {
+		return 0
+	}
+	m := min(margin, span*0.25)
+	if pos < m {
+		t := (m - max(float32(0), pos)) / m
+		return -(t * t)
+	}
+	if pos > span-m {
+		t := (min(span, pos) - (span - m)) / m
+		return t * t
+	}
+	return 0
+}
+
+func (w *RemoteVideoWidget) stepEdgeScroll(dt float32, allow bool) bool {
+	if !allow || dt <= 0 {
+		return false
+	}
+	widgetSize := w.Size()
+	if widgetSize.Width <= 1 || widgetSize.Height <= 1 {
+		return false
+	}
+	w.mu.Lock()
+	if !w.actualSize || !w.hovering {
+		w.mu.Unlock()
+		return false
+	}
+	_, vpSz := w.viewportBoundsLocked(widgetSize)
+	maxX := max(float32(0), vpSz.Width-widgetSize.Width)
+	maxY := max(float32(0), vpSz.Height-widgetSize.Height)
+	if maxX <= 0 && maxY <= 0 {
+		w.mu.Unlock()
+		return false
+	}
+	hoverPos := w.hoverPos
+	var dx, dy float32
+	if maxX > 0 {
+		dx = edgeScrollAxis(hoverPos.X, widgetSize.Width, edgeScrollMargin) * edgeScrollMaxSpeed * dt
+	}
+	if maxY > 0 {
+		dy = edgeScrollAxis(hoverPos.Y, widgetSize.Height, edgeScrollMargin) * edgeScrollMaxSpeed * dt
+	}
+	newX := min(maxX, max(float32(0), w.scrollX+dx))
+	newY := min(maxY, max(float32(0), w.scrollY+dy))
+	changed := newX != w.scrollX || newY != w.scrollY
+	w.scrollX, w.scrollY = newX, newY
 	w.mu.Unlock()
-	return fitRemoteViewport(widgetSize, rw, rh)
+
+	if !changed {
+		return false
+	}
+	w.Refresh()
+	if w.onViewportChanged != nil {
+		w.onViewportChanged()
+	}
+	if w.controlActive.Load() {
+		if nx, ny, ok := w.mapToNormalized(hoverPos); ok {
+			w.emitMoveIfNeeded(nx, ny)
+		}
+	}
+	return true
 }
 
 func fitRemoteViewport(widgetSize fyne.Size, rw, rh int) (pos fyne.Position, sz fyne.Size) {
@@ -229,6 +383,12 @@ func (w *RemoteVideoWidget) mapToNormalized(p fyne.Position) (uint16, uint16, bo
 }
 
 func (w *RemoteVideoWidget) MouseIn(ev *desktop.MouseEvent) {
+	if ev != nil {
+		w.mu.Lock()
+		w.hovering = true
+		w.hoverPos = ev.Position
+		w.mu.Unlock()
+	}
 	if !w.nativePointerMotion && ev != nil {
 		w.noteLocalPointerMotion(ev.Position, true)
 	}
@@ -236,7 +396,11 @@ func (w *RemoteVideoWidget) MouseIn(ev *desktop.MouseEvent) {
 
 // A replicated move can leave the video widget by crossing a Viewer control.
 // Keep its position until real pointer motion or a focus change takes over.
-func (*RemoteVideoWidget) MouseOut() {}
+func (w *RemoteVideoWidget) MouseOut() {
+	w.mu.Lock()
+	w.hovering = false
+	w.mu.Unlock()
+}
 
 func (w *RemoteVideoWidget) setNativePointerMotion(active bool) {
 	w.nativePointerMotion = active
@@ -271,6 +435,11 @@ func (w *RemoteVideoWidget) MouseMoved(ev *desktop.MouseEvent) {
 }
 
 func (w *RemoteVideoWidget) pointerMoved(position fyne.Position, now time.Time) {
+	size := w.Size()
+	w.mu.Lock()
+	w.hovering = position.X >= 0 && position.Y >= 0 && position.X <= size.Width && position.Y <= size.Height
+	w.hoverPos = position
+	w.mu.Unlock()
 	if !w.noteLocalPointerMotion(position, true) {
 		return
 	}
@@ -676,7 +845,7 @@ func (w *RemoteVideoWidget) cursorForViewportLocked(widgetSize fyne.Size, device
 	if widgetSize.Width <= 1 || widgetSize.Height <= 1 || w.remoteW <= 0 || w.remoteH <= 0 {
 		return pointer
 	}
-	_, viewport := fitRemoteViewport(widgetSize, w.remoteW, w.remoteH)
+	_, viewport := w.viewportBoundsLocked(widgetSize)
 	scale := float64(viewport.Width) * float64(deviceScale) / float64(w.remoteW)
 	cur := w.cursorState
 	width, height, hotX, hotY := int(cur.Width), int(cur.Height), int(cur.HotspotX), int(cur.HotspotY)
@@ -764,7 +933,7 @@ func (w *RemoteVideoWidget) refreshCursorOverlay(size fyne.Size) {
 		w.cursorCanvas.Image = pointer.rgba
 		w.cursorCanvas.Refresh()
 	}
-	vpPos, vpSz := fitRemoteViewport(size, rw, rh)
+	vpPos, vpSz := w.viewportBounds(size)
 	movedOrResized := false
 	if vpSz.Width > 1 && vpSz.Height > 1 {
 		scaleX := vpSz.Width / float32(max(1, rw))

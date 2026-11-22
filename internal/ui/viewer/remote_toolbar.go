@@ -560,7 +560,11 @@ func (r *RemoteSessionWindow) displayMenu() *fyne.Menu {
 		items = append(items, item)
 	}
 	quality.ChildMenu = fyne.NewMenu("", items...)
-	return fyne.NewMenu("", resolution, quality)
+	actualSize := fyne.NewMenuItem(i18n.T("Actual size (100%)"), func() {
+		r.setActualSize(!r.video.ActualSize())
+	})
+	actualSize.Checked = r.video.ActualSize()
+	return fyne.NewMenu("", resolution, quality, actualSize)
 }
 
 func (r *RemoteSessionWindow) SetToolbarCapabilities(caps protocol.Capabilities, profiles []protocol.VideoCodecProfile, active protocol.VideoCodecProfile) {

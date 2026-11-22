@@ -110,6 +110,7 @@ type winVideoPresenter struct {
 	windowFailed, visible bool
 	toolbar               toolbarOverlayWindow
 	toolbarBar            toolbarOverlayWindow
+	monitor               toolbarOverlayWindow
 }
 
 func newWinVideoPresenter(api *d3dPresentAPI, fallback media.VideoPresenter) *winVideoPresenter {
@@ -133,6 +134,8 @@ func (p *winVideoPresenter) BindVideoTarget(target viewer.NativeVideoTarget) {
 		}
 	}()
 }
+
+func (p *winVideoPresenter) ScheduleLayout() { p.scheduleLayout() }
 
 func (p *winVideoPresenter) scheduleLayout() {
 	if p.uiQueued.CompareAndSwap(false, true) {
@@ -251,6 +254,11 @@ func (p *winVideoPresenter) layout() {
 		p.windowFailed = p.hwnd == 0
 		native = !p.windowFailed
 	}
+	var monitorVisible bool
+	if native && p.target.Monitor != nil {
+		frame := p.target.Monitor()
+		monitorVisible = p.monitor.show(owner, frame) && frame != nil
+	}
 	var toolbarBarVisible bool
 	if native && p.target.ToolbarBar != nil {
 		frame := p.target.ToolbarBar()
@@ -266,9 +274,9 @@ func (p *winVideoPresenter) layout() {
 		}
 		var cutouts [3][4]int32
 		for i, cutout := range area.Cutouts {
-			// The bar and tab are already painted in the layered window.
-			// Keep the last decoded frame visible under both of them.
-			if toolbarBarVisible && i < 2 {
+			// Overlays already painted in layered windows keep the decoded
+			// video surface intact beneath them with no unpainted cutout flash.
+			if (toolbarBarVisible && i < 2) || (monitorVisible && i == 2) {
 				continue
 			}
 			cutouts[i] = nativeVideoRect(cutout)
@@ -284,6 +292,9 @@ func (p *winVideoPresenter) layout() {
 	}
 	if !native || !toolbarBarVisible {
 		p.toolbarBar.show(owner, nil)
+	}
+	if !native || !monitorVisible {
+		p.monitor.show(owner, nil)
 	}
 	visible := native && displayed == p.hwnd
 	if visible != p.visible {
@@ -310,6 +321,7 @@ func (p *winVideoPresenter) layout() {
 func (p *winVideoPresenter) detachWindow() uintptr {
 	p.toolbar.close()
 	p.toolbarBar.close()
+	p.monitor.close()
 	if p.hwnd != 0 {
 		toolbarShowWindow.Call(p.hwnd, 0) // SW_HIDE
 	}

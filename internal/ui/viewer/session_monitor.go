@@ -45,6 +45,7 @@ type sessionMonitor struct {
 	positionRatio            fyne.Position
 	remoteTopInset           float32
 	dragOrigin, dragPosition fyne.Position
+	paintVersion             uint64
 }
 
 func newSessionMonitor(viewer *RemoteSessionWindow, enabled bool) *sessionMonitor {
@@ -113,7 +114,7 @@ func (l sessionMonitorLayout) Layout(_ []fyne.CanvasObject, _ fyne.Size) { l.mon
 func (sessionMonitorLayout) MinSize(_ []fyne.CanvasObject) fyne.Size     { return fyne.Size{} }
 
 func (m *sessionMonitor) displayBounds() (fyne.Position, fyne.Size) {
-	pos, size := m.viewer.video.viewportBounds(m.viewer.video.Size())
+	pos, size := m.viewer.video.visibleViewportBounds(m.viewer.video.Size())
 	inset := size.Height * m.remoteTopInset
 	pos.Y += inset
 	size.Height -= inset
@@ -175,6 +176,7 @@ func (m *sessionMonitor) updateText() {
 		m.left[i].Refresh()
 		m.right[i].Refresh()
 	}
+	m.paintVersion++
 	m.Refresh()
 }
 

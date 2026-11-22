@@ -1664,3 +1664,7 @@ msgstr "Choisissez l’écran dans la fenêtre de partage du bureau."
 #: ui.restartletsassist
 msgid "Restart LetsAssist"
 msgstr "Redémarrer LetsAssist"
+
+
+msgid "Actual size (100%)"
+msgstr "Taille réelle (100 %)"

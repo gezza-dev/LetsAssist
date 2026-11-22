@@ -1679,3 +1679,7 @@ msgstr "Wählen Sie den Bildschirm im Freigabedialog aus."
 #: ui.restartletsassist
 msgid "Restart LetsAssist"
 msgstr "LetsAssist neu starten"
+
+
+msgid "Actual size (100%)"
+msgstr "Originalgröße (100%)"
