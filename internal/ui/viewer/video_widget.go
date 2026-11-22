@@ -657,7 +657,7 @@ func (w *RemoteVideoWidget) Cursor() desktop.Cursor {
 		switch runtime.GOOS {
 		case "darwin":
 			return w.cursorForViewportLocked(w.Size(), 1)
-		case "windows":
+		case "windows", "linux":
 			scale := float32(1)
 			if w.windowCanvas != nil && w.windowCanvas.Scale() > 0 {
 				scale = w.windowCanvas.Scale()
@@ -670,7 +670,7 @@ func (w *RemoteVideoWidget) Cursor() desktop.Cursor {
 }
 
 // Match the video viewport in the units expected by the native cursor: points
-// on macOS and device pixels on Windows.
+// on macOS, device pixels on Windows/X11, and logical surface units on Wayland.
 func (w *RemoteVideoWidget) cursorForViewportLocked(widgetSize fyne.Size, deviceScale float32) *remotePointerImage {
 	pointer := w.cursorImage
 	if widgetSize.Width <= 1 || widgetSize.Height <= 1 || w.remoteW <= 0 || w.remoteH <= 0 {

@@ -10,7 +10,12 @@ int la_lnx_has_capture_lib(void);
 int la_lnx_has_video_lib(void);
 
 /* Wayland wrappers */
-void *la_lnx_wayland_open(const char *parent, uint32_t fps);
+void *la_lnx_wayland_open(const char *parent, uint32_t fps, int notify_relative, const char *shortcut_desc);
+int la_lnx_wayland_shortcut_trigger(void *h, char *trigger, uint32_t cap);
+int la_lnx_wayland_shortcut_poll(void *h);
+int la_lnx_wayland_notification_show(void *h, const char *summary, const char *body, const char *action_label);
+void la_lnx_wayland_notification_hide(void *h);
+int la_lnx_wayland_notification_poll(void *h);
 void *la_lnx_wayland_export_parent(void *display, uintptr_t surface, char *out, uint32_t cap);
 void la_lnx_wayland_unexport_parent(void *handle);
 int la_lnx_wayland_state(void *h, char *err, uint32_t cap);
@@ -74,6 +79,9 @@ int la_lnx_enc_send_nv12(void *enc, const uint8_t *nv12, uint64_t bytes, uint32_
 int la_lnx_enc_send_resized(void *enc, const uint8_t *data, uint64_t bytes, uint32_t stride,
                            uint32_t width, uint32_t height, int64_t pts, uint32_t key, int nv12);
 int la_lnx_enc_send_dmabuf(void *enc, uintptr_t image, int64_t pts, uint32_t key);
+int la_lnx_enc_has_surface_resend(void);
+int la_lnx_enc_resend_surface(void *enc, int64_t pts, uint32_t key);
+int la_lnx_enc_snapshot_nv12(void *enc, uint8_t *dst, uint64_t bytes, uint32_t *w, uint32_t *h);
 int la_lnx_enc_receive(void *enc, const uint8_t **data, uint32_t *bytes, int64_t *pts, uint32_t *key);
 int la_lnx_enc_bitrate(void *enc, uint32_t rate);
 const char *la_lnx_enc_name(void *enc);

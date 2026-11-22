@@ -33,14 +33,17 @@ import (
 )
 
 type linuxIndicator struct {
-	provider     *Provider
-	mu           sync.Mutex
-	handle       unsafe.Pointer
-	x11Escape    unsafe.Pointer
-	keyboards    []escapeKeyboard
-	onDisconnect func()
-	stopPoll     chan struct{}
-	bannerActive bool
+	provider        *Provider
+	mu              sync.Mutex
+	handle          unsafe.Pointer
+	x11Escape       unsafe.Pointer
+	keyboards       []escapeKeyboard
+	wlSession       *linuxDesktopSession
+	shortcutTrigger string
+	gnomeNotified   bool
+	onDisconnect    func()
+	stopPoll        chan struct{}
+	bannerActive    bool
 }
 
 type escapeKeyboard struct {
@@ -71,6 +74,33 @@ func openEscapeKeyboards() []escapeKeyboard {
 	return keyboards
 }
 
+func hasPhysicalEscapeKeyboard() bool {
+	keyboards := openEscapeKeyboards()
+	for _, keyboard := range keyboards {
+		_ = unix.Close(keyboard.fd)
+	}
+	return len(keyboards) > 0
+}
+
+func sessionIndicatorCaption(hasPhysicalEscape bool, shortcutTrigger string) string {
+	if hasPhysicalEscape {
+		return platform.SessionIndicatorCaption()
+	}
+	if trigger := strings.TrimSpace(shortcutTrigger); trigger != "" {
+		return i18n.Tf("Press %s to end the remote session", trigger)
+	}
+	return i18n.T("Remote session active")
+}
+
+func gnomeNotificationContent(hasPhysicalEscape bool, shortcutTrigger string) (summary, body, action string) {
+	caption := sessionIndicatorCaption(hasPhysicalEscape, shortcutTrigger)
+	active := i18n.T("Remote session active")
+	if caption == active {
+		return "LetsAssist", active, i18n.T("Disconnect")
+	}
+	return active, caption, i18n.T("Disconnect")
+}
+
 func (ind *linuxIndicator) Show(onDisconnect func()) error {
 	s, err := ind.provider.ensureSession()
 	if err != nil {
@@ -85,14 +115,30 @@ func (ind *linuxIndicator) Show(onDisconnect func()) error {
 		if ind.x11Escape == nil {
 			ind.keyboards = openEscapeKeyboards()
 		}
+		if s.isWayland {
+			ind.wlSession = s
+			if ind.x11Escape == nil && len(ind.keyboards) == 0 {
+				if trigger := s.shortcutTrigger(); trigger != "" {
+					_ = s.pollShortcut()
+					ind.shortcutTrigger = trigger
+				}
+			}
+		}
 		ch := make(chan struct{})
 		ind.stopPoll = ch
 		go ind.pollLoop(ch)
 	}
 	ind.onDisconnect = onDisconnect
 	var escapeErr error
-	if ind.x11Escape == nil && len(ind.keyboards) == 0 {
-		escapeErr = errors.New("linux: local Escape is unavailable without access to a physical keyboard")
+	if ind.x11Escape == nil && len(ind.keyboards) == 0 && ind.shortcutTrigger == "" {
+		escapeErr = errors.New("linux: local disconnect shortcut is unavailable (no physical keyboard access or GlobalShortcuts portal binding)")
+	}
+	if s.isWayland && desktopNamed("GNOME") {
+		summary, body, action := gnomeNotificationContent(len(ind.keyboards) > 0, ind.shortcutTrigger)
+		if s.showNotification(summary, body, action) {
+			ind.gnomeNotified = true
+		}
+		return escapeErr
 	}
 	if !s.isWayland || !desktopNamed("KDE") || desktopHelper("configure-linux-banner-rule.py") == "" {
 		return escapeErr
@@ -119,10 +165,7 @@ func (ind *linuxIndicator) positionLocked(s *linuxDesktopSession, region screenR
 			}
 		}()
 	}
-	caption := platform.SessionIndicatorCaption()
-	if len(ind.keyboards) == 0 {
-		caption = i18n.T("Remote session active")
-	}
+	caption := sessionIndicatorCaption(len(ind.keyboards) > 0, ind.shortcutTrigger)
 	text := C.CString(caption)
 	defer C.free(unsafe.Pointer(text))
 	var width, height C.int
@@ -199,6 +242,9 @@ func (ind *linuxIndicator) pollLoop(stop <-chan struct{}) {
 				pressed = pressed || (down && !keyboard.down)
 				keyboard.down = down
 			}
+			if ind.wlSession != nil && (ind.wlSession.pollShortcut() || ind.wlSession.pollNotificationDisconnect()) {
+				pressed = true
+			}
 			var end func()
 			if pressed {
 				end, ind.onDisconnect = ind.onDisconnect, nil
@@ -218,8 +264,14 @@ func (ind *linuxIndicator) Hide() {
 		close(ind.stopPoll)
 		ind.stopPoll = nil
 	}
+	if ind.gnomeNotified && ind.wlSession != nil {
+		ind.wlSession.hideNotification()
+	}
 	ind.onDisconnect = nil
 	ind.bannerActive = false
+	ind.gnomeNotified = false
+	ind.wlSession = nil
+	ind.shortcutTrigger = ""
 	if ind.x11Escape != nil {
 		C.la_lnx_x11_escape_close(ind.x11Escape)
 		ind.x11Escape = nil

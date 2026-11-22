@@ -643,13 +643,13 @@ func TestNativeCursorBitmapFollowsRemoteViewport(t *testing.T) {
 	if reused != cursor || native != original {
 		t.Fatal("cursor should be reused at unchanged size and use the original at 1:1")
 	}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" || runtime.GOOS == "linux" {
 		w.SetControlActive(true)
 		w.Resize(fyne.NewSize(1280, 600))
 		r.win.Canvas().(interface{ SetScale(float32) }).SetScale(1.5)
 		bitmap, x, y := w.Cursor().Image()
 		if bitmap.Bounds().Dx() != 36 || bitmap.Bounds().Dy() != 36 || x != 5 || y != 6 {
-			t.Fatalf("Windows cursor did not follow the viewport at 150%% DPI: %v, (%d, %d)", bitmap.Bounds(), x, y)
+			t.Fatalf("%s cursor did not follow the viewport at 150%% DPI: %v, (%d, %d)", runtime.GOOS, bitmap.Bounds(), x, y)
 		}
 	}
 }
@@ -776,5 +776,35 @@ func TestGLInteropDoesNotFallbackOnPlaneLessGPUFrame(t *testing.T) {
 	}
 	if released.Load() != 1 {
 		t.Fatalf("expected GPU-only frame to be released exactly once, got %d", released.Load())
+	}
+}
+
+func TestExitFullscreenRestoresWindowedCanvasSizeOnLinux(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux Wayland fullscreen canvas sync regression test")
+	}
+	app := test.NewTempApp(t)
+	r := NewRemoteSessionWindow(app, "Remote", false, RemoteSessionActions{})
+	defer r.Close()
+	r.createWindow()
+
+	windowed := fyne.NewSize(1024, 640)
+	fullscreen := fyne.NewSize(1536, 960)
+	r.win.Resize(windowed)
+	r.toggleFullscreen()
+	if !r.win.FullScreen() {
+		t.Fatal("expected viewer window to enter fullscreen")
+	}
+	// Simulate the compositor expanding the canvas to fullscreen size.
+	r.win.Resize(fullscreen)
+	if got := r.win.Canvas().Size(); got != fullscreen {
+		t.Fatalf("expected fullscreen canvas %v, got %v", fullscreen, got)
+	}
+	r.toggleFullscreen()
+	if r.win.FullScreen() {
+		t.Fatal("expected viewer window to exit fullscreen")
+	}
+	if got := r.win.Canvas().Size(); got != windowed {
+		t.Fatalf("expected canvas to restore to %v on fullscreen exit, got %v", windowed, got)
 	}
 }

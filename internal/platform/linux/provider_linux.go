@@ -28,6 +28,7 @@ import (
 	"github.com/LetsAssistProject/letsassist/internal/platform"
 	"github.com/LetsAssistProject/letsassist/internal/protocol"
 	"github.com/LetsAssistProject/letsassist/internal/session"
+	"github.com/LetsAssistProject/letsassist/internal/ui/i18n"
 	"github.com/LetsAssistProject/letsassist/internal/ui/viewer"
 )
 
@@ -99,7 +100,11 @@ func (p *Provider) PrepareDesktopSession(ctx context.Context, parent fyne.Window
 	if release != nil {
 		defer fyne.Do(release)
 	}
-	s, err := openWaylandDesktopSession(ctx, windowID)
+	shortcutDesc := ""
+	if !hasPhysicalEscapeKeyboard() {
+		shortcutDesc = i18n.T("End the remote session")
+	}
+	s, err := openWaylandDesktopSession(ctx, windowID, desktopNamed("GNOME"), shortcutDesc)
 	if err != nil {
 		return err
 	}
@@ -220,15 +225,24 @@ type linuxDesktopSession struct {
 	events    linuxCaptureEvents
 }
 
-func openWaylandDesktopSession(ctx context.Context, parent string) (*linuxDesktopSession, error) {
-	ctx, cancel := context.WithTimeout(ctx, 130*time.Second)
+func openWaylandDesktopSession(ctx context.Context, parent string, notifyRelative bool, shortcutDesc string) (*linuxDesktopSession, error) {
+	ctx, cancel := context.WithTimeout(ctx, 190*time.Second)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	windowID := C.CString(parent)
 	defer C.free(unsafe.Pointer(windowID))
-	wl := C.la_lnx_wayland_open(windowID, 60)
+	var cShortcutDesc *C.char
+	if shortcutDesc != "" {
+		cShortcutDesc = C.CString(shortcutDesc)
+		defer C.free(unsafe.Pointer(cShortcutDesc))
+	}
+	var cNotifyRelative C.int
+	if notifyRelative {
+		cNotifyRelative = 1
+	}
+	wl := C.la_lnx_wayland_open(windowID, 60, cNotifyRelative, cShortcutDesc)
 	if wl == nil {
 		return nil, errors.New("linux: Wayland desktop portal capture is unavailable")
 	}
@@ -290,6 +304,61 @@ func (s *linuxDesktopSession) captureRegion() (screenRegion, error) {
 		}
 	}
 	return screenRegion{}, errors.New("linux: shared monitor geometry is unavailable")
+}
+
+func (s *linuxDesktopSession) shortcutTrigger() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.isWayland || s.wlHandle == nil {
+		return ""
+	}
+	var buf [128]C.char
+	if C.la_lnx_wayland_shortcut_trigger(s.wlHandle, &buf[0], C.uint32_t(len(buf))) == 0 {
+		return ""
+	}
+	return C.GoString(&buf[0])
+}
+
+func (s *linuxDesktopSession) pollShortcut() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.isWayland || s.wlHandle == nil {
+		return false
+	}
+	return C.la_lnx_wayland_shortcut_poll(s.wlHandle) != 0
+}
+
+func (s *linuxDesktopSession) showNotification(summary, body, actionLabel string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.isWayland || s.wlHandle == nil {
+		return false
+	}
+	cSummary := C.CString(summary)
+	defer C.free(unsafe.Pointer(cSummary))
+	cBody := C.CString(body)
+	defer C.free(unsafe.Pointer(cBody))
+	cAction := C.CString(actionLabel)
+	defer C.free(unsafe.Pointer(cAction))
+	return C.la_lnx_wayland_notification_show(s.wlHandle, cSummary, cBody, cAction) == 0
+}
+
+func (s *linuxDesktopSession) hideNotification() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.isWayland || s.wlHandle == nil {
+		return
+	}
+	C.la_lnx_wayland_notification_hide(s.wlHandle)
+}
+
+func (s *linuxDesktopSession) pollNotificationDisconnect() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.isWayland || s.wlHandle == nil {
+		return false
+	}
+	return C.la_lnx_wayland_notification_poll(s.wlHandle) != 0
 }
 
 func (s *linuxDesktopSession) close() {
@@ -526,14 +595,43 @@ func (c *linuxCapturer) RestartCapture() error { return nil }
 // --- VideoEncoder & VideoDecoder (FFmpeg via libletsassist_video.so) ---
 
 type linuxEncoder struct {
-	mu           sync.Mutex
-	forceBGRAKey bool
-	profile      protocol.VideoCodecProfile
-	cfg          media.EncoderConfig
-	handle       unsafe.Pointer
-	hw           bool
-	nv12Pack     []byte
-	packets      []*media.EncodedPacket
+	mu            sync.Mutex
+	forceBGRAKey  bool
+	profile       protocol.VideoCodecProfile
+	cfg           media.EncoderConfig
+	handle        unsafe.Pointer
+	hw            bool
+	nv12Pack      []byte
+	packets       []*media.EncodedPacket
+	retainedFrame *media.RawFrame
+	retainedNV12  []byte
+	retainedW     int
+	retainedH     int
+}
+
+func (e *linuxEncoder) clearRetainedLocked() {
+	e.retainedFrame = nil
+	e.retainedNV12 = nil
+	e.retainedW = 0
+	e.retainedH = 0
+}
+
+func (e *linuxEncoder) snapshotRetainedLocked() {
+	if e.handle == nil || e.retainedFrame == nil || len(e.retainedNV12) > 0 {
+		return
+	}
+	var w, h C.uint32_t
+	if C.la_lnx_enc_snapshot_nv12(e.handle, nil, 0, &w, &h) != -2 || w < 2 || h < 2 {
+		return
+	}
+	stride := (int(w) + 1) &^ 1
+	needed := stride * (int(h) + (int(h)+1)/2)
+	buf := make([]byte, needed)
+	if C.la_lnx_enc_snapshot_nv12(e.handle, (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(buf))), C.uint64_t(len(buf)), &w, &h) == 0 {
+		e.retainedNV12 = buf
+		e.retainedW = int(w)
+		e.retainedH = int(h)
+	}
 }
 
 func (e *linuxEncoder) Profile() protocol.VideoCodecProfile { return e.profile }
@@ -547,6 +645,7 @@ func (e *linuxEncoder) Configure(cfg media.EncoderConfig) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.handle != nil {
+		e.snapshotRetainedLocked()
 		C.la_lnx_enc_close(e.handle)
 		e.handle = nil
 		e.packets = nil
@@ -585,6 +684,7 @@ func (e *linuxEncoder) UpdateBitrate(bitrateBps uint32) error {
 	if rc == -2 {
 		cfg := e.cfg
 		cfg.BitrateBps = bitrateBps
+		e.snapshotRetainedLocked()
 		C.la_lnx_enc_close(e.handle)
 		e.handle = nil
 		e.packets = nil
@@ -623,13 +723,42 @@ func (e *linuxEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media
 		fk = 1
 	}
 
+	wasDMA := false
+	releaseDMA := false
 	var send func() int32
 	switch {
+	case frame == e.retainedFrame:
+		wasDMA = true
+		if len(e.retainedNV12) > 0 && e.retainedW >= 2 && e.retainedH >= 2 {
+			stride := (e.retainedW + 1) &^ 1
+			send = func() int32 {
+				data := (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(e.retainedNV12)))
+				size, pitch, pts := C.uint64_t(len(e.retainedNV12)), C.uint32_t(stride), C.int64_t(frame.TimestampMs)
+				if e.retainedW == e.cfg.Width && e.retainedH == e.cfg.Height {
+					return int32(C.la_lnx_enc_send_nv12(e.handle, data, size, pitch, pts, fk))
+				}
+				return int32(C.la_lnx_enc_send_resized(e.handle, data, size, pitch, C.uint32_t(e.retainedW), C.uint32_t(e.retainedH), pts, fk, 1))
+			}
+		} else {
+			send = func() int32 {
+				status := C.la_lnx_enc_resend_surface(e.handle, C.int64_t(frame.TimestampMs), fk)
+				if status == C.LA_DMABUF_UNSUPPORTED {
+					return 0
+				}
+				return int32(status)
+			}
+		}
 	case frame.GPUHandle != 0:
+		wasDMA = true
 		if e.forceBGRAKey {
 			return nil, nil
 		}
+		canResend := C.la_lnx_enc_has_surface_resend() != 0
+		converted := false
 		send = func() int32 {
+			if converted {
+				return int32(C.la_lnx_enc_resend_surface(e.handle, C.int64_t(frame.TimestampMs), fk))
+			}
 			image := C.uintptr_t(frame.GPUHandle)
 			status := C.la_lnx_enc_send_dmabuf(e.handle, image, C.int64_t(frame.TimestampMs), fk)
 			if status == C.LA_DMABUF_UNSUPPORTED {
@@ -639,9 +768,16 @@ func (e *linuxEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media
 				// Let the worker drain any packets from a previous submit.
 				return 0
 			}
+			if canResend && (status == 0 || status == 1) {
+				converted = true
+				releaseDMA = true
+			}
 			return int32(status)
 		}
 	case frame.Format == media.FormatBGRA:
+		if len(frame.BGRA) == 0 && frame.BGRAStride == 0 {
+			return nil, nil
+		}
 		if frame.BGRAStride < frame.Width*4 || len(frame.BGRA)/frame.BGRAStride < frame.Height {
 			return nil, errors.New("linux: invalid BGRA frame storage")
 		}
@@ -677,7 +813,16 @@ func (e *linuxEncoder) Encode(frame *media.RawFrame, forceKeyFrame bool) (*media
 	if err := media.SubmitFFmpegFrame(send, func() error { return e.drainPackets(start) }); err != nil {
 		return nil, fmt.Errorf("linux: %w", err)
 	}
-	if frame.GPUHandle == 0 {
+	if releaseDMA {
+		// Return the PipeWire DMA-BUF lease immediately now that the pixels live
+		// in the encoder's own VAAPI surface, so KWin's 4-buffer pool is never
+		// starved by LatestFrameEncoder's retained frame.
+		e.clearRetainedLocked()
+		e.retainedFrame = frame
+		frame.GPUHandle = 0
+		frame.Release()
+	} else if !wasDMA {
+		e.clearRetainedLocked()
 		e.forceBGRAKey = false
 	}
 	if len(e.packets) == 0 {
@@ -748,6 +893,7 @@ func (e *linuxEncoder) drainPackets(start time.Time) error {
 func (e *linuxEncoder) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.clearRetainedLocked()
 	if e.handle != nil {
 		C.la_lnx_enc_close(e.handle)
 		e.handle = nil

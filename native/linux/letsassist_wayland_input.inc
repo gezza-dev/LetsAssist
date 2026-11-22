@@ -180,6 +180,13 @@ static int inject_event(WaylandSession *s,const LinuxInputEvent *e){
         }else return portal_input(s,"NotifyPointerAxis",g_variant_new("(o@a{sv}dd)",s->session,empty_options(),0.0,-e->wheel/120.0*15.0));
     }else if(e->kind==4){
         unsigned key=hid_evdev[e->usage];
+        if(s->shortcut_active && key==KEY_ESC && e->action==1){
+            if(in->keys[KEY_LEFTCTRL] || in->keys[KEY_RIGHTCTRL])return 0;
+            if(in->keys[KEY_LEFTALT] || in->keys[KEY_RIGHTALT] ||
+               in->keys[KEY_LEFTMETA] || in->keys[KEY_RIGHTMETA]){
+                s->remote_escape_injected_at=g_get_monotonic_time();
+            }
+        }
         if(e->action==1){if(in->keys[key])return 0;if(in->mode==1)device=input_device(s,EI_DEVICE_CAP_KEYBOARD);}
         else {if(!in->keys[key])return 0;device=in->keys[key]-1;}
         if(device<0)return -ENODEV;

@@ -62,7 +62,7 @@ struct WaylandSession {
     uint32_t width,height;
     uint32_t expected_width,expected_height;
     int unread;
-    int dma_enabled, dma_fallback;
+    int dma_enabled, dma_fallback, dma_has_chunk_size, video_has_damage;
     struct spa_source *dma_event;
     DmaFrame *dma_frames, *dma_latest;
     FrameReady notify;
@@ -76,6 +76,18 @@ struct WaylandSession {
     int cursor_requested,cursor_metadata,cursor_seen;
     uint32_t cursor_values[11],cursor_bytes;
     uint8_t cursor_pixels[96*96*4];
+    int shortcut_requested,shortcut_active,shortcut_triggered;
+    char *shortcut_session;
+    char shortcut_description[128];
+    char shortcut_trigger[128];
+    guint shortcut_subscription;
+    gint64 remote_escape_injected_at;
+    int notify_pending,notify_disconnect_triggered;
+    uint32_t notify_id;
+    char notify_summary[128];
+    char notify_body[256];
+    char notify_action[64];
+    guint notify_subscription;
     LinuxInputState input;
 };
 #include "letsassist_wayland_input.inc"
@@ -117,6 +129,8 @@ static void options(GVariantBuilder *b,char **handle){
     g_variant_builder_add(b,"{sv}","handle_token",g_variant_new_string(value));
     g_free(*handle);*handle=value;
 }
+#include "letsassist_wayland_shortcuts.inc"
+#include "letsassist_wayland_notify.inc"
 static GVariant *request(WaylandSession *s,const char *interface,const char *method,
     GVariant *arguments,const char *handle){
     pthread_mutex_lock(&s->lock);
@@ -307,6 +321,8 @@ static void format_changed(void *data,uint32_t id,const struct spa_pod *param){
     }
     s->format=format;
     s->unread=0;
+    s->dma_has_chunk_size=0;
+    s->video_has_damage=0;
     discard_pending_dmabuf(s);
     pthread_mutex_unlock(&s->lock);
     const struct spa_pod_prop *modifier=spa_pod_find_prop(param,NULL,SPA_FORMAT_VIDEO_modifier);
@@ -318,13 +334,22 @@ static void format_changed(void *data,uint32_t id,const struct spa_pod *param){
         pthread_mutex_unlock(&dma_lock);
         return;
     }
-    uint8_t buffer[512];struct spa_pod_builder builder=SPA_POD_BUILDER_INIT(buffer,sizeof(buffer));
-    const struct spa_pod *params[2];uint32_t count=1;
+    uint8_t buffer[1024];struct spa_pod_builder builder=SPA_POD_BUILDER_INIT(buffer,sizeof(buffer));
+    const struct spa_pod *params[4];uint32_t count=1;
     params[0]=spa_pod_builder_add_object(&builder,SPA_TYPE_OBJECT_ParamBuffers,SPA_PARAM_Buffers,
         SPA_PARAM_BUFFERS_buffers,SPA_POD_CHOICE_RANGE_Int(dmabuf?8:4,dmabuf?4:2,dmabuf?16:8),
         SPA_PARAM_BUFFERS_blocks,SPA_POD_Int(1),
         SPA_PARAM_BUFFERS_dataType,SPA_POD_CHOICE_FLAGS_Int(dmabuf?(1<<SPA_DATA_DmaBuf):
             ((1<<SPA_DATA_MemPtr)|(1<<SPA_DATA_MemFd))));
+    params[count++]=spa_pod_builder_add_object(&builder,SPA_TYPE_OBJECT_ParamMeta,SPA_PARAM_Meta,
+        SPA_PARAM_META_type,SPA_POD_Id(SPA_META_Header),
+        SPA_PARAM_META_size,SPA_POD_Int(sizeof(struct spa_meta_header)));
+    params[count++]=spa_pod_builder_add_object(&builder,SPA_TYPE_OBJECT_ParamMeta,SPA_PARAM_Meta,
+        SPA_PARAM_META_type,SPA_POD_Id(SPA_META_VideoDamage),
+        SPA_PARAM_META_size,SPA_POD_CHOICE_RANGE_Int(
+            sizeof(struct spa_meta_region)*16,
+            sizeof(struct spa_meta_region)*1,
+            sizeof(struct spa_meta_region)*16));
     if(s->cursor_metadata){
         params[count++]=spa_pod_builder_add_object(&builder,SPA_TYPE_OBJECT_ParamMeta,SPA_PARAM_Meta,
             SPA_PARAM_META_type,SPA_POD_Id(SPA_META_Cursor),
@@ -438,27 +463,68 @@ static int consume_frame(WaylandSession *s,struct spa_buffer *buffer){
     s->error[0]=0;
     return 1;
 }
-static void process_frame(void *data){
-    WaylandSession *s=data;struct pw_buffer *item,*latest=NULL;
-    while((item=pw_stream_dequeue_buffer(s->stream))){
-        if(latest)pw_stream_queue_buffer(s->stream,latest);latest=item;
+static int buffer_has_video(WaylandSession *s,const struct pw_buffer *item){
+    if(!item || !item->buffer || !item->buffer->n_datas)return 0;
+    const struct spa_buffer *spa=item->buffer;
+    const struct spa_meta_header *header=spa_buffer_find_meta_data(spa,SPA_META_Header,sizeof(*header));
+    if(header && (header->flags & SPA_META_HEADER_FLAG_CORRUPTED))return 0;
+    const struct spa_data *plane=&spa->datas[0];
+    if(!plane->chunk)return 0;
+    if(plane->chunk->flags & (SPA_CHUNK_FLAG_CORRUPTED | SPA_CHUNK_FLAG_EMPTY))return 0;
+    if(plane->type==SPA_DATA_DmaBuf){
+        /* KWin emits cursor-only DMA-BUF updates with chunk->size == 0 carrying
+           stale pool pixels. Once any real DMA-BUF reports a non-zero size,
+           ignore zero-sized DMA-BUFs so they never overwrite a fresh desktop update. */
+        if(plane->chunk->size>0)s->dma_has_chunk_size=1;
+        else if(s->dma_has_chunk_size)return 0;
+    }else if(plane->chunk->size==0){
+        return 0;
     }
-    if(!latest)return;
-    struct spa_buffer *buffer=latest->buffer;
+    const struct spa_meta *damage=spa_buffer_find_meta(spa,SPA_META_VideoDamage);
+    if(damage && damage->data && damage->size>=sizeof(struct spa_meta_region)){
+        /* SPA_META_VideoDamage is sentinel-terminated by the first invalid region
+           (width == 0 || height == 0). Never scan past the sentinel into stale slots. */
+        const struct spa_meta_region *r=(const struct spa_meta_region *)spa_meta_first(damage);
+        int any=spa_meta_region_is_valid(r);
+        if(any)s->video_has_damage=1;
+        else if(s->video_has_damage)return 0;
+    }
+    return 1;
+}
+static void process_frame(void *data){
+    WaylandSession *s=data;
+    struct pw_buffer *item,*latest_video=NULL,*latest_cursor=NULL;
+    /* KWin frequently queues cursor-only buffers (CORRUPTED/EMPTY/zero-size chunks)
+       right behind a real desktop update (e.g. icon hover highlight). Keep the newest
+       valid video buffer separately so a trailing cursor event never discards it. */
+    while((item=pw_stream_dequeue_buffer(s->stream))){
+        if(buffer_has_video(s,item)){
+            if(latest_video && latest_video!=latest_cursor)pw_stream_queue_buffer(s->stream,latest_video);
+            latest_video=item;
+        }
+        if(latest_cursor && latest_cursor!=latest_video)pw_stream_queue_buffer(s->stream,latest_cursor);
+        latest_cursor=item;
+    }
+    if(!latest_video && !latest_cursor)return;
     pthread_mutex_lock(&s->lock);
     uint32_t width=s->format.size.width,height=s->format.size.height;
     int cursor_changed=0;
-    if(s->state>=0 && !g_atomic_int_get(&s->stop) &&
+    if(latest_cursor && s->state>=0 && !g_atomic_int_get(&s->stop) &&
        (!s->expected_width || (width==s->expected_width && height==s->expected_height))) {
-        cursor_changed=update_cursor(s,spa_buffer_find_meta(buffer,SPA_META_Cursor),width,height);
+        cursor_changed=update_cursor(s,spa_buffer_find_meta(latest_cursor->buffer,SPA_META_Cursor),width,height);
     }
-    int dma=buffer->n_datas && buffer->datas[0].type==SPA_DATA_DmaBuf;
-    int retained=dma?consume_dmabuf(s,latest):0;
-    int published=dma?retained:consume_frame(s,buffer);
+    int retained=0,published=0;
+    if(latest_video){
+        struct spa_buffer *buffer=latest_video->buffer;
+        int dma=buffer->n_datas && buffer->datas[0].type==SPA_DATA_DmaBuf;
+        retained=dma?consume_dmabuf(s,latest_video):0;
+        published=dma?retained:consume_frame(s,buffer);
+    }
     if(s->notify && (published || (s->notify_cursor && cursor_changed)))s->notify(s->notify_context);
     pthread_mutex_unlock(&s->lock);
     recycle_dma_frames(s,NULL);
-    if(!retained)pw_stream_queue_buffer(s->stream,latest);
+    if(latest_cursor && latest_cursor!=latest_video)pw_stream_queue_buffer(s->stream,latest_cursor);
+    if(latest_video && !retained)pw_stream_queue_buffer(s->stream,latest_video);
 }
 static const struct pw_stream_events events={PW_VERSION_STREAM_EVENTS,
     .state_changed=stream_state,.param_changed=format_changed,.remove_buffer=remove_buffer,.process=process_frame};
@@ -570,19 +636,23 @@ static void *worker(void *data){
     WaylandSession *s=data;s->main=g_main_context_new();g_main_context_push_thread_default(s->main);
     GError *error=NULL;s->bus=g_bus_get_sync(G_BUS_TYPE_SESSION,s->cancel,&error);guint subscription=0;
     if(!s->bus){if(error)g_error_free(error);fail(s,"Cannot connect to desktop session bus");goto done;}
+    register_portal_app_id(s);
     if(!authorize(s))goto done;
+    start_shortcuts(s);
     subscription=g_dbus_connection_signal_subscribe(s->bus,PORTAL,"org.freedesktop.portal.Session",
         "Closed",s->session,NULL,G_DBUS_SIGNAL_FLAGS_NONE,closed,s,NULL);
     start_input(s);
     if(!start_pipewire(s)){fail(s,"Cannot connect to the granted PipeWire stream");goto done;}
     while(!g_atomic_int_get(&s->stop)){
         while(g_main_context_iteration(s->main,FALSE)){}
-        process_input(s);process_clipboard(s);
+        process_input(s);process_clipboard(s);process_notification(s);
         pthread_mutex_lock(&s->lock);int failed=s->state<0;pthread_mutex_unlock(&s->lock);
         if(failed)break;g_usleep(10000);
     }
 done:
     stop_input(s);
+    stop_shortcuts(s);
+    stop_notification(s);
     pthread_mutex_lock(&s->lock);s->clipboard_granted=0;s->clipboard_owner=0;
     explicit_bzero(s->clipboard_text,sizeof(s->clipboard_text));s->clipboard_length=0;
     pthread_mutex_unlock(&s->lock);
@@ -632,22 +702,25 @@ int la_wayland_geometry_ready(void *handle){
     if(ready>0){s->expected_width=0;s->expected_height=0;s->geometry_stale=0;}
     pthread_mutex_unlock(&s->lock);return ready;
 }
-static void *open_desktop(const char *parent,uint32_t fps,uint32_t flags,int targeted,int32_t left,int32_t top,uint32_t width,uint32_t height,int dma){
-    if(flags&~7u)return NULL;
+static void *open_desktop(const char *parent,uint32_t fps,uint32_t flags,int targeted,int32_t left,int32_t top,uint32_t width,uint32_t height,int dma,const char *shortcut_description){
+    if(flags&~15u)return NULL;
     if(targeted && (!width || !height || width>32768 || height>32768))return NULL;
     if(!fps || fps>60)return NULL;
     WaylandSession *s=calloc(1,sizeof(*s));if(!s)return NULL;
     s->dma_enabled=dma;
     s->clipboard_requested=(flags&1)!=0;s->cursor_requested=(flags&2)!=0;s->input.notify_relative=(flags&4)!=0;
+    s->shortcut_requested=(flags&8)!=0;
+    if(shortcut_description && shortcut_description[0])g_strlcpy(s->shortcut_description,shortcut_description,sizeof(s->shortcut_description));
     s->targeted=targeted;s->target_left=left;s->target_top=top;s->target_width=width;s->target_height=height;
     pthread_mutex_init(&s->lock,NULL);s->parent=g_strdup(parent?parent:"");s->fps=fps;s->cancel=g_cancellable_new();
     pthread_cond_init(&s->input.condition,NULL);
     if(pthread_create(&s->worker,NULL,worker,s)){g_object_unref(s->cancel);g_free(s->parent);pthread_cond_destroy(&s->input.condition);pthread_mutex_destroy(&s->lock);free(s);return NULL;}
     return s;
 }
-void *la_wayland_open_features(const char *parent,uint32_t fps,uint32_t flags){return open_desktop(parent,fps,flags,0,0,0,0,0,0);}
-void *la_wayland_open_dmabuf(const char *parent,uint32_t fps,uint32_t flags){return open_desktop(parent,fps,flags,0,0,0,0,0,1);}
-void *la_wayland_open_monitor(const char *parent,uint32_t fps,uint32_t flags,int32_t left,int32_t top,uint32_t width,uint32_t height){return open_desktop(parent,fps,flags,1,left,top,width,height,0);}
+void *la_wayland_open_session(const char *parent,uint32_t fps,uint32_t flags,int dma,const char *shortcut_description){return open_desktop(parent,fps,flags,0,0,0,0,0,dma!=0,shortcut_description);}
+void *la_wayland_open_features(const char *parent,uint32_t fps,uint32_t flags){return open_desktop(parent,fps,flags,0,0,0,0,0,0,NULL);}
+void *la_wayland_open_dmabuf(const char *parent,uint32_t fps,uint32_t flags){return open_desktop(parent,fps,flags,0,0,0,0,0,1,NULL);}
+void *la_wayland_open_monitor(const char *parent,uint32_t fps,uint32_t flags,int32_t left,int32_t top,uint32_t width,uint32_t height){return open_desktop(parent,fps,flags,1,left,top,width,height,0,NULL);}
 void *la_wayland_open(const char *parent,uint32_t fps){return la_wayland_open_features(parent,fps,0);}
 int la_wayland_state(void *handle,char *error,uint32_t capacity){
     WaylandSession *s=handle;pthread_mutex_lock(&s->lock);int state=s->state;
@@ -713,6 +786,6 @@ void la_wayland_close(void *handle){
     if(s->bus)g_object_unref(s->bus);
     if(s->pixels){explicit_bzero(s->pixels,s->bytes);free(s->pixels);}
     explicit_bzero(s->clipboard_text,sizeof(s->clipboard_text));explicit_bzero(s->cursor_pixels,sizeof(s->cursor_pixels));
-    g_object_unref(s->cancel);g_free(s->session);g_free(s->parent);g_free(s->input.mapping);
+    g_object_unref(s->cancel);g_free(s->session);g_free(s->shortcut_session);g_free(s->parent);g_free(s->input.mapping);
     pthread_cond_destroy(&s->input.condition);pthread_mutex_destroy(&s->lock);free(s);
 }

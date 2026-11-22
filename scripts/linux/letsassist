@@ -6,4 +6,5 @@ if [[ ${1:-} == --check ]]; then
   exit
 fi
 python3 "$bundle/check-runtime.py" "$bundle/bin"
+export RESOURCE_NAME=org.letsassist.LetsAssist
 exec "$bundle/bin/LetsAssist" "$@"

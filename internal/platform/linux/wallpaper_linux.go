@@ -31,6 +31,7 @@ var plasmaWallpaperScripts = map[string]string{
 	"probe": `print(JSON.stringify({available: typeof ConfigFile === "function" && typeof desktopsForActivity === "function"}));`,
 	"snapshot": `
 const matches = desktopsForActivity(currentActivity()).filter(d => {
+	if (d.screen < 0) return false;
 	const r = screenGeometry(d.screen);
 	return r.x === p.X && r.y === p.Y && r.width === p.Width && r.height === p.Height;
 });

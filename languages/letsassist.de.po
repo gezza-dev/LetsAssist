@@ -1650,6 +1650,14 @@ msgstr "Remote-Sitzung aktiv"
 msgid "Press the ESC key to end the remote session"
 msgstr "Drücken Sie die ESC-Taste, um die Remote-Sitzung zu beenden"
 
+#: ui.sessionindicatorend
+msgid "Press %s to end the remote session"
+msgstr "Drücken Sie %s, um die Remote-Sitzung zu beenden"
+
+#: ui.sessionindicatorend
+msgid "End the remote session"
+msgstr "Remote-Sitzung beenden"
+
 msgid "Local diagnostic logs"
 msgstr "Lokale Diagnoseprotokolle"
 

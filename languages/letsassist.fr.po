@@ -1635,6 +1635,14 @@ msgstr "Session à distance en cours"
 msgid "Press the ESC key to end the remote session"
 msgstr "Appuyez sur la touche Échap pour mettre fin à la session à distance"
 
+#: ui.sessionindicatorend
+msgid "Press %s to end the remote session"
+msgstr "Appuyez sur %s pour mettre fin à la session à distance"
+
+#: ui.sessionindicatorend
+msgid "End the remote session"
+msgstr "Mettre fin à la session à distance"
+
 msgid "Local diagnostic logs"
 msgstr "Journaux de diagnostic locaux"
 

@@ -42,6 +42,7 @@ func (mw *MainWindow) minimizeIncomingWindow() {
 			}
 			if iconified && !mw.closed && !mw.incomingActive && window.GetAttrib(glfw.Iconified) == glfw.True {
 				window.Restore()
+				window.Focus()
 			}
 		})
 		window.Iconify()
@@ -53,8 +54,12 @@ func (mw *MainWindow) restoreIncomingWindow() {
 	withIncomingWindow(mw.win, func(window *glfw.Window) {
 		if glfw.GetPlatform() == glfw.PlatformWayland {
 			remap = true
-		} else if !mw.minimizePending && window.GetAttrib(glfw.Iconified) == glfw.True {
+		} else if window.GetAttrib(glfw.Iconified) == glfw.True {
+			mw.minimizePending = false
+			// On GNOME/Mutter XWayland, XMapWindow (Restore) alone leaves the
+			// window in IconicState; _NET_ACTIVE_WINDOW (Focus) unminimizes it.
 			window.Restore()
+			window.Focus()
 		}
 	})
 	if remap {

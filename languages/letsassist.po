@@ -386,6 +386,14 @@ msgstr ""
 msgid "Press the ESC key to end the remote session"
 msgstr ""
 
+#: ui.sessionindicatorend
+msgid "Press %s to end the remote session"
+msgstr ""
+
+#: ui.sessionindicatorend
+msgid "End the remote session"
+msgstr ""
+
 msgid "Local diagnostic logs"
 msgstr ""
 

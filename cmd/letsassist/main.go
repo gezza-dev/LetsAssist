@@ -153,6 +153,9 @@ func run() error {
 	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
 		appID = "org.letsassist.LetsAssist"
 	}
+	if runtime.GOOS == "linux" {
+		_ = os.Setenv("RESOURCE_NAME", appID)
+	}
 	fyneApp := app.NewWithID(appID)
 	fyneApp.SetIcon(assets.AppIconResource)
 	thm := uitheme.New(uitheme.ParseMode(string(cfg.Theme)))
@@ -286,6 +289,7 @@ func run() error {
 		}
 	}()
 
+	configurePlatformWindowClass(appID)
 	a.mainWin.ShowAndRun()
 	cancel()
 	a.diagWin.Close()

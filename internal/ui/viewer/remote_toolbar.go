@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"image/color"
+	"runtime"
 	"slices"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/driver"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -348,12 +350,78 @@ func (r *RemoteSessionWindow) refreshLabels() {
 	}
 }
 
+func isX11Window(win fyne.Window) bool {
+	native, ok := win.(driver.NativeWindow)
+	if !ok {
+		return false
+	}
+	var x11 bool
+	native.RunNative(func(ctx any) {
+		_, x11 = ctx.(driver.X11WindowContext)
+	})
+	return x11
+}
+
+func (r *RemoteSessionWindow) stopFullscreenTimers() {
+	for _, t := range r.fullscreenTimers {
+		t.Stop()
+	}
+	r.fullscreenTimers = nil
+}
+
 func (r *RemoteSessionWindow) toggleFullscreen() {
 	if r.win == nil {
 		return
 	}
-	r.fullscreen = !r.win.FullScreen()
+	r.stopFullscreenTimers()
+	entering := !r.win.FullScreen()
+	if entering {
+		if size := r.win.Canvas().Size(); !size.IsZero() {
+			r.windowedSize = size
+		}
+		if runtime.GOOS == "linux" && isX11Window(r.win) {
+			r.windowedPosX, r.windowedPosY, r.hasWindowedPos = getX11WindowPos(r.win)
+		} else {
+			r.hasWindowedPos = false
+		}
+	}
+	r.fullscreen = entering
 	r.win.SetFullScreen(r.fullscreen)
+	if !entering && runtime.GOOS == "linux" && !r.windowedSize.IsZero() {
+		target := r.windowedSize
+		posX, posY, hasPos := r.windowedPosX, r.windowedPosY, r.hasWindowedPos
+		if isX11Window(r.win) {
+			// On GNOME/Mutter XWayland, exiting fullscreen sends an initial
+			// ConfigureNotify followed ~100ms later by a second ConfigureNotify
+			// that subtracts the titlebar height from the client area and shifts
+			// the window down by the same amount. Restore both size and position
+			// once the window manager finishes re-decorating.
+			for _, delay := range []time.Duration{150 * time.Millisecond, 350 * time.Millisecond} {
+				r.fullscreenTimers = append(r.fullscreenTimers, time.AfterFunc(delay, func() {
+					fyne.Do(func() {
+						if r.closed || r.win == nil || r.win.FullScreen() {
+							return
+						}
+						cur := r.win.Canvas().Size()
+						if cur.Width == target.Width && cur.Height < target.Height {
+							r.win.Resize(target)
+						}
+						if hasPos {
+							if cx, cy, ok := getX11WindowPos(r.win); ok && (cx != posX || cy != posY) {
+								setX11WindowPos(r.win, posX, posY)
+							}
+						}
+					})
+				}))
+			}
+		} else {
+			// On Wayland, GLFW's SetMonitor(nil, ...) updates wl.width/height without
+			// firing SizeCallback, so the compositor's matching configure event becomes
+			// a no-op and Fyne's canvas stays stuck at fullscreen size. Explicitly
+			// resizing back forces Fyne's canvas and native video surface to match.
+			r.win.Resize(target)
+		}
+	}
 	r.refreshLabels()
 	r.win.Canvas().Focus(r.video)
 }

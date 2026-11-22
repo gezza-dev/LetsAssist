@@ -9,7 +9,9 @@
 #include <libdrm/drm_fourcc.h>
 #include <va/va_drmcommon.h>
 #include <va/va_vpp.h>
+#include <errno.h>
 #include <fenv.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +34,7 @@ typedef struct {
     VAContextID vpp;
     EncoderBackend backend;
     int direct_map_unavailable;
+    int has_surface;
     uint32_t requested;
     uint64_t frames,prepare_us,send_us,receive_us;
     char error[512];
@@ -197,21 +200,67 @@ static int convert_dma(LinuxEncoder *e, VASurfaceID source, VASurfaceID destinat
     return status==VA_STATUS_SUCCESS;
 }
 
+static void wait_dmabuf_ready(int fd) {
+    if(fd<0)return;
+    struct pollfd pfd={.fd=fd,.events=POLLIN};
+    int rc;
+    do {
+        rc=poll(&pfd,1,50);
+    } while(rc<0 && errno==EINTR);
+}
+
+static int resend_surface_at(LinuxEncoder *e, int64_t started, int64_t pts, uint32_t key) {
+    if(!e || e->backend!=ENCODER_VAAPI || !e->has_surface || !e->surface || !e->surface->buf[0])
+        return LA_DMABUF_UNSUPPORTED;
+    AVFrame *ref=av_frame_alloc();
+    if(!ref)return fail(e,AVERROR(ENOMEM),"Allocate retained frame");
+    int status=av_frame_ref(ref,e->surface);
+    if(status<0){av_frame_free(&ref);return fail(e,status,"Reference retained surface");}
+    int rc=send_picture(e,ref,started,pts,key);
+    av_frame_free(&ref);
+    return rc;
+}
+
+static int snapshot_nv12(LinuxEncoder *e, uint8_t *dst, uint64_t bytes, uint32_t *out_w, uint32_t *out_h) {
+    if(!e || e->backend!=ENCODER_VAAPI || !e->has_surface || !e->surface || !e->surface->buf[0])return -1;
+    uint32_t w=(uint32_t)e->codec->width,h=(uint32_t)e->codec->height;
+    uint32_t stride=(w+1)&~1u,uv_h=(h+1)/2;
+    uint64_t needed=(uint64_t)stride*(h+uv_h);
+    if(out_w)*out_w=w;
+    if(out_h)*out_h=h;
+    if(!dst || bytes<needed)return -2;
+    AVFrame *tmp=av_frame_alloc();
+    if(!tmp)return -1;
+    tmp->format=AV_PIX_FMT_NV12;
+    int status=av_hwframe_transfer_data(tmp,e->surface,0);
+    if(status<0 || tmp->format!=AV_PIX_FMT_NV12 || !tmp->data[0] || !tmp->data[1]){
+        av_frame_free(&tmp);return -1;
+    }
+    for(uint32_t y=0;y<h;y++)memcpy(dst+(size_t)y*stride,tmp->data[0]+(size_t)y*tmp->linesize[0],w);
+    for(uint32_t y=0;y<uv_h;y++)memcpy(dst+(size_t)(h+y)*stride,tmp->data[1]+(size_t)y*tmp->linesize[1],stride);
+    av_frame_free(&tmp);
+    return 0;
+}
+
 static int submit_dmabuf(LinuxEncoder *e, const LADmaBuf *frame, int64_t pts, uint32_t key) {
     const uint32_t fourcc=frame?va_fourcc(frame->fourcc):0;
     if(e->backend!=ENCODER_VAAPI || !fourcc || frame->fd<0 || frame->modifier!=DRM_FORMAT_MOD_LINEAR ||
        frame->width<2 || frame->height<2 || frame->width>UINT16_MAX || frame->height>UINT16_MAX ||
        !open_vpp(e))return LA_DMABUF_UNSUPPORTED;
     int64_t started=av_gettime_relative();
+    /* Wait for compositor GPU writes (e.g. KWin glFlush() on Intel xe) before VPP reads. */
+    wait_dmabuf_ready(frame->fd);
     VASurfaceID source;
     if(import_rgb(e->display,frame,fourcc,&source)!=VA_STATUS_SUCCESS)return LA_DMABUF_UNSUPPORTED;
+    e->has_surface=0;
     av_frame_unref(e->surface);
     int status=av_hwframe_get_buffer(e->codec->hw_frames_ctx,e->surface,0);
     int converted=status>=0 && convert_dma(e,source,(VASurfaceID)(uintptr_t)e->surface->data[3],
         frame->width&~1u,frame->height&~1u);
     vaDestroySurfaces(e->display,&source,1);
-    if(!converted)return LA_DMABUF_UNSUPPORTED;
-    return send_picture(e,e->surface,started,pts,key);
+    if(!converted){av_frame_unref(e->surface);return LA_DMABUF_UNSUPPORTED;}
+    e->has_surface=1;
+    return resend_surface_at(e,started,pts,key);
 }
 
 static int submit(LinuxEncoder *e,const uint8_t *data,uint64_t bytes,uint32_t stride,
@@ -221,6 +270,7 @@ static int submit(LinuxEncoder *e,const uint8_t *data,uint64_t bytes,uint32_t st
        stride<(nv12?((src_width+1)&~1u):src_width*4) || stride>INT_MAX ||
        bytes<(uint64_t)stride*(src_height+(nv12?(src_height+1)/2:0)))
         return fail(e,AVERROR(EINVAL),"Invalid frame storage");
+    e->has_surface=0;
     int64_t started=av_gettime_relative();
     AVFrame *pixels=e->frame;
     const int vaapi=e->backend==ENCODER_VAAPI;
@@ -278,6 +328,12 @@ static int receive_packet(LinuxEncoder *e,const uint8_t **data,uint32_t *bytes,i
 #define NATIVE_RETURN(call) do { fenv_t saved;feholdexcept(&saved);int result=(call);fesetenv(&saved);return result; } while(0)
 int la_linux_encoder_dmabuf(void *encoder,const LADmaBuf *image,int64_t pts,uint32_t key) {
     NATIVE_RETURN(submit_dmabuf(encoder,image,pts,key));
+}
+int la_linux_encoder_resend_surface(void *encoder,int64_t pts,uint32_t key) {
+    NATIVE_RETURN(resend_surface_at(encoder,av_gettime_relative(),pts,key));
+}
+int la_linux_encoder_snapshot_nv12(void *encoder,uint8_t *dst,uint64_t bytes,uint32_t *w,uint32_t *h) {
+    NATIVE_RETURN(snapshot_nv12(encoder,dst,bytes,w,h));
 }
 
 static int dmabuf_available(void) {

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/LetsAssistProject/letsassist/internal/media"
+	"github.com/LetsAssistProject/letsassist/internal/ui/i18n"
 )
 
 func TestWaylandCaptureRequiresDesktopConsent(t *testing.T) {
@@ -86,5 +88,66 @@ func TestReadWaylandFrameGrowsWhenResolutionChangesBeforeCopy(t *testing.T) {
 	}
 	if frame.Width != width || frame.Height != height || frame.TimestampMs != 116 || !bytes.Equal(frame.BGRA, pixels) {
 		t.Fatal("unexpected resized frame")
+	}
+}
+
+func TestSessionIndicatorCaptionWithGlobalShortcut(t *testing.T) {
+	prev := i18n.Default().RequestedLanguage()
+	defer i18n.SetLanguage(prev)
+
+	i18n.SetLanguage("en")
+	if got := sessionIndicatorCaption(true, "Ctrl+Esc"); got != "Press the ESC key to end the remote session" {
+		t.Fatalf("physical escape caption = %q", got)
+	}
+	if got := sessionIndicatorCaption(false, "Ctrl+Esc"); got != "Press Ctrl+Esc to end the remote session" {
+		t.Fatalf("portal shortcut caption = %q", got)
+	}
+	if got := sessionIndicatorCaption(false, "   "); got != "Remote session active" {
+		t.Fatalf("fallback caption = %q", got)
+	}
+
+	i18n.SetLanguage("it")
+	if got := sessionIndicatorCaption(false, "Ctrl+Esc"); got != "Premi Ctrl+Esc per terminare la sessione remota" {
+		t.Fatalf("Italian portal shortcut caption = %q", got)
+	}
+	if got := i18n.T("End the remote session"); got != "Termina la sessione remota" {
+		t.Fatalf("Italian shortcut description = %q", got)
+	}
+}
+
+func TestWaylandShortcutHelpersWithoutSession(t *testing.T) {
+	s := &linuxDesktopSession{isWayland: true}
+	if got := s.shortcutTrigger(); got != "" {
+		t.Fatalf("expected empty trigger without wlHandle, got %q", got)
+	}
+	if s.pollShortcut() {
+		t.Fatal("expected pollShortcut=false without wlHandle")
+	}
+	if s.showNotification("LetsAssist", "Remote session active", "Disconnect") {
+		t.Fatal("expected showNotification=false without wlHandle")
+	}
+	if s.pollNotificationDisconnect() {
+		t.Fatal("expected pollNotificationDisconnect=false without wlHandle")
+	}
+}
+
+func TestGnomeNotificationContent(t *testing.T) {
+	prev := i18n.Default().RequestedLanguage()
+	defer i18n.SetLanguage(prev)
+
+	i18n.SetLanguage("it")
+	sum, body, act := gnomeNotificationContent(false, "Ctrl+Esc")
+	if sum != "Sessione remota attiva" || body != "Premi Ctrl+Esc per terminare la sessione remota" || act != "Disconnetti" {
+		t.Fatalf("with shortcut = (%q, %q, %q)", sum, body, act)
+	}
+	sum, body, act = gnomeNotificationContent(false, "")
+	if sum != "LetsAssist" || body != "Sessione remota attiva" || act != "Disconnetti" {
+		t.Fatalf("without shortcut = (%q, %q, %q)", sum, body, act)
+	}
+}
+
+func TestPlasmaWallpaperSnapshotIgnoresUnassignedScreens(t *testing.T) {
+	if !strings.Contains(plasmaWallpaperScripts["snapshot"], "d.screen < 0") {
+		t.Fatal("Plasma wallpaper snapshot must ignore disconnected/unassigned containments (screen < 0)")
 	}
 }

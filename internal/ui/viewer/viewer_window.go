@@ -61,6 +61,11 @@ type RemoteSessionWindow struct {
 
 	monitor           *sessionMonitor
 	fullscreen        bool
+	windowedSize      fyne.Size
+	windowedPosX      int
+	windowedPosY      int
+	hasWindowedPos    bool
+	fullscreenTimers  []*time.Timer
 	unsubLang         func()
 	stopPointerMotion func()
 	nativePointer     func(fyne.Window, *fyne.Position) (fyne.Position, bool)
@@ -234,6 +239,7 @@ func (r *RemoteSessionWindow) closeResources() {
 	if r.videoWait != nil {
 		r.videoWait.Stop()
 	}
+	r.stopFullscreenTimers()
 	if r.unsubLang != nil {
 		r.unsubLang()
 	}
