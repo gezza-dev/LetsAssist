@@ -1,2 +1,6 @@
 tools/hevc/patches/*.patch text eol=lf whitespace=-blank-at-eol
 scripts/build-windows-arm64-ffmpeg.sh text eol=lf
+native/common/*.inc linguist-language=C
+native/linux/*.inc linguist-language=C
+native/macos/*.inc linguist-language=Objective-C
+
