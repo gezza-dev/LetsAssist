@@ -301,3 +301,91 @@ func TestAcceptProbedFlowEnforcesVerifyPathWithoutProbe(t *testing.T) {
 		t.Fatalf("expected verifyPath error %v, got %v", verifyErr, err)
 	}
 }
+
+type fixedPayloadConn struct {
+	payload []byte
+}
+
+func (f *fixedPayloadConn) Read(b []byte) (int, error)          { return copy(b, f.payload), nil }
+func (f *fixedPayloadConn) Write(b []byte) (int, error)         { return len(b), nil }
+func (f *fixedPayloadConn) Close() error                        { return nil }
+func (f *fixedPayloadConn) LocalAddr() net.Addr                 { return syntheticLocalAddr }
+func (f *fixedPayloadConn) RemoteAddr() net.Addr                { return syntheticRemoteAddr }
+func (f *fixedPayloadConn) SetDeadline(_ time.Time) error       { return nil }
+func (f *fixedPayloadConn) SetReadDeadline(_ time.Time) error   { return nil }
+func (f *fixedPayloadConn) SetWriteDeadline(_ time.Time) error  { return nil }
+
+func TestFlowPacketConnReadFromFastPathAndMTUEnforcement(t *testing.T) {
+	initial := []byte("initial-quic-pkt")
+	payload := bytes.Repeat([]byte{0x5A}, MaxPayload)
+	flow := &fixedPayloadConn{payload: payload}
+	conn := newFlowPacketConn(flow, initial, nil)
+
+	// Fast-path buffer size (typical quic-go pooled packet buffer).
+	buf := make([]byte, MaxPayload+64)
+
+	// 1. First read returns initialPacket once.
+	n, addr, err := conn.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom(initial): %v", err)
+	}
+	if addr != syntheticRemoteAddr || !bytes.Equal(buf[:n], initial) {
+		t.Fatalf("ReadFrom(initial) got (%q, %v); want (%q, %v)", buf[:n], addr, initial, syntheticRemoteAddr)
+	}
+
+	// 2. Subsequent fast-path read returns exact MaxPayload bytes directly into buf.
+	n, addr, err = conn.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom(fast): %v", err)
+	}
+	if addr != syntheticRemoteAddr || n != MaxPayload || !bytes.Equal(buf[:n], payload) {
+		t.Fatalf("ReadFrom(fast) got len=%d addr=%v; want len=%d", n, addr, MaxPayload)
+	}
+
+	// 3. Fast-path must perform zero heap allocations.
+	allocs := testing.AllocsPerRun(1000, func() {
+		rn, _, rerr := conn.ReadFrom(buf)
+		if rerr != nil || rn != MaxPayload {
+			t.Fatalf("ReadFrom alloc check got (%d, %v)", rn, rerr)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("ReadFrom fast-path allocated %.2f times per call; want 0", allocs)
+	}
+
+	// 4. Oversized datagram (> MaxPayload) must be rejected on fast-path.
+	flow.payload = bytes.Repeat([]byte{0xEE}, MaxPayload+1)
+	if _, _, err := conn.ReadFrom(buf); !errors.Is(err, errDatagramExceedsMTU) {
+		t.Fatalf("ReadFrom(fast oversized) err=%v; want %v", err, errDatagramExceedsMTU)
+	}
+
+	// 5. Fallback small-buffer path must still detect oversized datagram (> MaxPayload).
+	small := make([]byte, 64)
+	if _, _, err := conn.ReadFrom(small); !errors.Is(err, errDatagramExceedsMTU) {
+		t.Fatalf("ReadFrom(small oversized) err=%v; want %v", err, errDatagramExceedsMTU)
+	}
+
+	// 6. Fallback small-buffer path succeeds for valid datagrams.
+	flow.payload = []byte("small-valid-packet")
+	n, addr, err = conn.ReadFrom(small)
+	if err != nil {
+		t.Fatalf("ReadFrom(small valid): %v", err)
+	}
+	if addr != syntheticRemoteAddr || string(small[:n]) != "small-valid-packet" {
+		t.Fatalf("ReadFrom(small valid) got (%q, %v)", small[:n], addr)
+	}
+}
+
+func BenchmarkFlowPacketConnReadFrom(b *testing.B) {
+	flow := &fixedPayloadConn{payload: bytes.Repeat([]byte{0x42}, MaxPayload)}
+	conn := newFlowPacketConn(flow, nil, nil)
+	buf := make([]byte, MaxPayload+64)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		n, _, err := conn.ReadFrom(buf)
+		if err != nil || n != MaxPayload {
+			b.Fatalf("ReadFrom got (%d, %v)", n, err)
+		}
+	}
+}

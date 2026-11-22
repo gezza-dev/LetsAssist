@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LetsAssistProject/letsassist/pkg/proxy"
@@ -23,8 +24,9 @@ const (
 )
 
 var (
-	syntheticLocalAddr  = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: TunnelPort}
-	syntheticRemoteAddr = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: TunnelPort}
+	syntheticLocalAddr    = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: TunnelPort}
+	syntheticRemoteAddr   = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: TunnelPort}
+	errDatagramExceedsMTU = errors.New("QUIC datagram exceeds Tailcat 1232-byte MTU")
 )
 
 // flowPacketConn adapts a datagram-framed Tailcat net.Conn flow directly into a net.PacketConn
@@ -35,35 +37,50 @@ type flowPacketConn struct {
 	remoteAddr net.Addr
 	onClose    func()
 
+	hasFirst  atomic.Bool
 	mu        sync.Mutex
 	firstPkt  []byte
 	closeOnce sync.Once
 }
 
 func newFlowPacketConn(flow net.Conn, initialPacket []byte, onClose func()) *flowPacketConn {
-	var cp []byte
-	if len(initialPacket) > 0 {
-		cp = append([]byte(nil), initialPacket...)
-	}
-	return &flowPacketConn{
+	c := &flowPacketConn{
 		flow:       flow,
 		localAddr:  syntheticLocalAddr,
 		remoteAddr: syntheticRemoteAddr,
-		firstPkt:   cp,
 		onClose:    onClose,
 	}
+	if len(initialPacket) > 0 {
+		c.firstPkt = append([]byte(nil), initialPacket...)
+		c.hasFirst.Store(true)
+	}
+	return c
 }
 
 func (c *flowPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	c.mu.Lock()
-	if len(c.firstPkt) > 0 {
-		pkt := c.firstPkt
-		c.firstPkt = nil
+	if c.hasFirst.Load() {
+		c.mu.Lock()
+		if len(c.firstPkt) > 0 {
+			pkt := c.firstPkt
+			c.firstPkt = nil
+			c.hasFirst.Store(false)
+			c.mu.Unlock()
+			n := copy(p, pkt)
+			return n, c.remoteAddr, nil
+		}
 		c.mu.Unlock()
-		n := copy(p, pkt)
+	}
+
+	if len(p) >= MaxPayload+1 {
+		n, err := c.flow.Read(p[:MaxPayload+1])
+		if err != nil {
+			return 0, nil, err
+		}
+		if n > MaxPayload {
+			return 0, nil, errDatagramExceedsMTU
+		}
 		return n, c.remoteAddr, nil
 	}
-	c.mu.Unlock()
 
 	var scratch [MaxPayload + 1]byte
 	n, err := c.flow.Read(scratch[:])
@@ -71,7 +88,7 @@ func (c *flowPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		return 0, nil, err
 	}
 	if n > MaxPayload {
-		return 0, nil, errors.New("QUIC datagram exceeds Tailcat 1232-byte MTU")
+		return 0, nil, errDatagramExceedsMTU
 	}
 	copied := copy(p, scratch[:n])
 	return copied, c.remoteAddr, nil
@@ -79,7 +96,7 @@ func (c *flowPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 
 func (c *flowPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
 	if len(p) > MaxPayload {
-		return 0, errors.New("QUIC datagram exceeds Tailcat 1232-byte MTU")
+		return 0, errDatagramExceedsMTU
 	}
 	return c.flow.Write(p)
 }
@@ -156,7 +173,7 @@ func AcceptProbedFlow(ctx context.Context, flow net.Conn, verifyPath func() erro
 			return nil, err
 		}
 		if n > MaxPayload {
-			return nil, errors.New("QUIC datagram exceeds Tailcat 1232-byte MTU")
+			return nil, errDatagramExceedsMTU
 		}
 		if n == ProbeSize && bytes.HasPrefix(packet[:n], []byte(ProbePrefix)) {
 			if verifyPath != nil {
