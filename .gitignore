@@ -1,7 +1,5 @@
-# Build products (including leftovers from older local checkouts)
+# Build products
 *.a
-*.compiled
-*.dbg
 *.exe
 *.dll
 *.dylib
@@ -10,17 +8,7 @@
 *.log
 *.o
 *.obj
-*.or
 *.pdb
-*.ppu
-*.res
-*.rst
-*.s
-*.bak
-*.lps
-*.lpi.bak
-*.pas.bak
-lib/
 
 # Local build and dependency artifacts
 artifacts/
@@ -40,23 +28,12 @@ ed25519.seed
 .env
 .env.*
 settings.json
-Settings.json
-identity-v1.txt
-identity-v2.txt
-netbird-v1.txt
-netbird-config.json
-netbird-state.json
 
 # Editors and operating systems
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
-
-# Private local handoff and test history
-*HANDOFF*
-*handoff*
-REGISTRO_TEST_LOCALE.txt
 
 # Generated Python bytecode from local test runners
 __pycache__/
