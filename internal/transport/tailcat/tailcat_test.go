@@ -15,6 +15,7 @@ import (
 	"github.com/LetsAssistProject/letsassist/internal/transport/quic"
 	"github.com/LetsAssistProject/letsassist/pkg/proxy"
 	"tailscale.com/feature"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 )
@@ -428,30 +429,43 @@ func TestSinglePeerAllowHook(t *testing.T) {
 	wg.Wait()
 }
 
-func TestClientEndpointPathSummaryAndDERPRegionCode(t *testing.T) {
-	if got := formatDERPRegionCode(nil); got != "" {
-		t.Fatalf("nil region code = %q; want empty", got)
+func TestClientEndpointPathSummaryAndRouteClassification(t *testing.T) {
+	if got := formatDERPNodeHost(nil); got != "" {
+		t.Fatalf("nil region host = %q; want empty", got)
 	}
-	if got := formatDERPRegionCode(&tailcfg.DERPRegion{RegionID: 4, RegionCode: "fra"}); got != "fra" {
-		t.Fatalf("region code = %q; want fra", got)
+	if got := formatDERPNodeHost(&tailcfg.DERPRegion{Nodes: []*tailcfg.DERPNode{{HostName: "derp24b.tailscale.com"}}}); got != "derp24b.tailscale.com" {
+		t.Fatalf("node host = %q; want derp24b.tailscale.com", got)
 	}
-	if got := formatDERPRegionCode(&tailcfg.DERPRegion{RegionID: 9}); got != "region-9" {
-		t.Fatalf("fallback region code = %q; want region-9", got)
+
+	k := key.NewNode().Public()
+	if got := classifyTailcatStatus(nil); got != "unknown" {
+		t.Fatalf("nil status = %q; want unknown", got)
+	}
+	if got := classifyTailcatStatus(&ipnstate.Status{Peer: map[key.NodePublic]*ipnstate.PeerStatus{k: {CurAddr: "1.2.3.4:51820", Relay: "fra"}}}); got != "direct" {
+		t.Fatalf("direct status = %q; want direct", got)
+	}
+	if got := classifyTailcatStatus(&ipnstate.Status{Peer: map[key.NodePublic]*ipnstate.PeerStatus{k: {PeerRelay: "5.6.7.8:40000", Relay: "fra"}}}); got != "peer-relay" {
+		t.Fatalf("peer-relay status = %q; want peer-relay", got)
+	}
+	if got := classifyTailcatStatus(&ipnstate.Status{Peer: map[key.NodePublic]*ipnstate.PeerStatus{k: {Relay: "1"}}}); got != "derp" {
+		t.Fatalf("derp status = %q; want derp", got)
 	}
 
 	cases := []struct {
 		proxied bool
-		code    string
+		route   string
 		want    string
 	}{
-		{false, "", "Tailcat"},
-		{false, "fra", "Tailcat (fra)"},
-		{true, "", "Tailcat (DERP via proxy)"},
-		{true, "mil", "Tailcat (DERP mil via proxy)"},
+		{false, "direct", "Tailcat (Direct)"},
+		{false, "derp", "Tailcat (DERP)"},
+		{false, "peer-relay", "Tailcat (Peer Relay)"},
+		{false, "unknown", "Tailcat"},
+		{true, "derp", "Tailcat (DERP via proxy)"},
+		{true, "unknown", "Tailcat (DERP via proxy)"},
 	}
 	for _, tc := range cases {
-		if got := formatClientPathSummary(tc.proxied, tc.code); got != tc.want {
-			t.Fatalf("formatClientPathSummary(%v, %q) = %q; want %q", tc.proxied, tc.code, got, tc.want)
+		if got := formatClientPathSummary(tc.proxied, tc.route); got != tc.want {
+			t.Fatalf("formatClientPathSummary(%v, %q) = %q; want %q", tc.proxied, tc.route, got, tc.want)
 		}
 	}
 }

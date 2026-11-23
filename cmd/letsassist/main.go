@@ -1457,9 +1457,12 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 			diagnosticSession.Close()
 		}
 	}()
-	launch := func(sess *quic.Session, password, pathSummary, route string, onClose func()) {
+	launch := func(sess *quic.Session, password string, pathSummary func() string, route string, onClose func()) {
 		handedOff = true
 		a.launchAssistantSession(sess, target, password, pathSummary, route, showHUD, diagnosticSession, onClose)
+	}
+	staticPath := func(label string) func() string {
+		return func() string { return label }
 	}
 	connectionFailed := func(detail string) {
 		a.appendDiagnostic(diagnosticSession, audit.DiagnosticError, "assistant", detail)
@@ -1510,7 +1513,7 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 		if udpAddr.IP.IsPrivate() || udpAddr.IP.IsLoopback() || udpAddr.IP.IsLinkLocalUnicast() {
 			route = "LAN"
 		}
-		launch(qSess, "", "Not used", route, nil)
+		launch(qSess, "", staticPath("Not used"), route, nil)
 		return
 	}
 
@@ -1532,7 +1535,7 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 			dialCancel()
 			if qerr == nil {
 				cancel()
-				launch(qSess, "", "Not used", "LAN", nil)
+				launch(qSess, "", staticPath("Not used"), "LAN", nil)
 				return
 			}
 		}
@@ -1642,7 +1645,7 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 		}
 		dial.Close()
 		cancel()
-		launch(qSess, suppliedPW, "Not used", dial.Snapshot().Route, nil)
+		launch(qSess, suppliedPW, staticPath("Not used"), dial.Snapshot().Route, nil)
 		return true
 	}
 
@@ -1701,12 +1704,14 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 				}
 				dial.Close()
 				cancel()
-				pathLabel := tcEp.PathSummary()
-				if reg := tcEp.DERPRegion(); reg != nil {
+				if host := tcEp.DERPNodeHost(); host != "" {
 					a.appendDiagnostic(diagnosticSession, audit.DiagnosticInfo, "transport",
-						fmt.Sprintf("Tailcat connected via DERP region %s (%s)", tcEp.DERPRegionCode(), reg.RegionName))
+						fmt.Sprintf("Tailcat bootstrap DERP relay: %s (initial path: %s)", host, tcEp.PathSummary()))
+				} else {
+					a.appendDiagnostic(diagnosticSession, audit.DiagnosticInfo, "transport",
+						fmt.Sprintf("Tailcat connected (initial path: %s)", tcEp.PathSummary()))
 				}
-				launch(qSess, suppliedPW, pathLabel, dial.Snapshot().Route, func() {
+				launch(qSess, suppliedPW, tcEp.PathSummary, dial.Snapshot().Route, func() {
 					_ = tcEp.Close()
 				})
 				return
@@ -1731,7 +1736,8 @@ func (a *letsAssistApp) launchAssistantSession(
 	qSess *quic.Session,
 	peerLabel string,
 	upfrontPassword string,
-	pathSummary, rendezvousRoute string,
+	pathSummary func() string,
+	rendezvousRoute string,
 	showHUD bool,
 	diagnosticSession *audit.DiagnosticSession,
 	onCloseExtra func(),
@@ -2001,7 +2007,7 @@ func (a *letsAssistApp) launchAssistantSession(
 							_ = ctrl.AnnounceVideoReceiveReady()
 						}
 						_ = ctrl.RequestControl()
-						go a.viewerTelemetryLoop(ctrl, activeAsyncD, activeWin, pathSummary, rendezvousRoute)
+						go a.viewerTelemetryLoop(ctrl, activeAsyncD, activeWin, pathSummary, rendezvousRoute, diagnosticSession)
 						finishStartup()
 					})
 				case session.StateFailed, session.StateIdle:
@@ -2144,11 +2150,14 @@ func (a *letsAssistApp) viewerTelemetryLoop(
 	ctrl *session.Controller,
 	asyncD *media.AsyncVideoDecoder,
 	rWin *viewer.RemoteSessionWindow,
-	pathSummary, rendezvousRoute string,
+	pathSummary func() string,
+	rendezvousRoute string,
+	diagnosticSession *audit.DiagnosticSession,
 ) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var ticks int
+	var lastTransport string
 	sampleCPU := newProcessCPUSampler()
 
 	routeLabel := "--"
@@ -2185,10 +2194,20 @@ func (a *letsAssistApp) viewerTelemetryLoop(
 		}
 		_ = ctrl.SendVideoReceiverFeedback(asyncD.SnapshotFeedback(sampleCPU()))
 		bytes, frames, decoder := asyncD.MonitorStats()
+		transport := "Not used"
+		if pathSummary != nil {
+			transport = pathSummary()
+		}
+		if transport != lastTransport {
+			if lastTransport != "" {
+				a.appendDiagnostic(diagnosticSession, audit.DiagnosticInfo, "transport", "Transport path changed to "+transport)
+			}
+			lastTransport = transport
+		}
 		rWin.UpdateSessionMonitor(viewer.SessionMonitorSample{
 			At: now, VideoBytes: bytes, FramesPresented: frames,
 			Encoder: protocol.CodecMonitorName(ctrl.NegotiatedVideoCodec(), ctrl.ActiveCodecProfile()),
-			Decoder: decoder, Transport: pathSummary, Rendezvous: routeLabel,
+			Decoder: decoder, Transport: transport, Rendezvous: routeLabel,
 			ProxyAssisted: assistedProxy, ProxyTechnician: technicianProxy,
 		})
 	}

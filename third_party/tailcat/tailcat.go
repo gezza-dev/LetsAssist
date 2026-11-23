@@ -2745,6 +2745,18 @@ func (s *Server) Status() *ipnstate.Status {
 	return s.lb.Status()
 }
 
+// Status returns the current WireGuard and DERP connection status for the
+// client's peer (the Tailcat server), matching [Server.Status].
+func (c *Client) Status() *ipnstate.Status {
+	c.startMu.Lock()
+	lb := c.lb
+	c.startMu.Unlock()
+	if lb == nil {
+		return nil
+	}
+	return lb.Status()
+}
+
 // discoPrivateForNode deterministically derives a path-discovery key from a
 // node private key. Keeping the two public keys unlinkable is a security
 // boundary: disco frames expose the disco public key on the local network,

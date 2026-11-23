@@ -13,6 +13,7 @@ import (
 
 	"github.com/LetsAssistProject/letsassist/pkg/proxy"
 	tc "github.com/tailscale/tailcat"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 	"tailscale.com/types/logger"
@@ -288,8 +289,7 @@ func (s *ServerEndpoint) Route() string {
 	return s.route
 }
 
-func (s *ServerEndpoint) inspectPath() string {
-	st := s.server.Status()
+func classifyTailcatStatus(st *ipnstate.Status) string {
 	if st == nil {
 		return "unknown"
 	}
@@ -305,6 +305,10 @@ func (s *ServerEndpoint) inspectPath() string {
 		}
 	}
 	return "unknown"
+}
+
+func (s *ServerEndpoint) inspectPath() string {
+	return classifyTailcatStatus(s.server.Status())
 }
 
 // AcceptPacketConn waits for the Assistant's Tailcat flow, completes the 1200-byte UDP probe
@@ -367,11 +371,18 @@ type ClientEndpoint struct {
 	client     *tc.Client
 	proxied    bool
 	proxyScope *activeProxyScope
+
+	mu     sync.Mutex
+	route  string
+	closed atomic.Bool
 }
 
 func (c *ClientEndpoint) PacketConn() net.PacketConn { return c.conn }
 func (c *ClientEndpoint) RemoteAddr() net.Addr       { return c.conn.RemoteAddr() }
-func (c *ClientEndpoint) Close() error               { return c.conn.Close() }
+func (c *ClientEndpoint) Close() error {
+	c.closed.Store(true)
+	return c.conn.Close()
+}
 
 // DERPRegion returns the DERP region selected by the Tailcat client, if available.
 func (c *ClientEndpoint) DERPRegion() *tailcfg.DERPRegion {
@@ -381,40 +392,72 @@ func (c *ClientEndpoint) DERPRegion() *tailcfg.DERPRegion {
 	return c.client.DERPRegion()
 }
 
-// DERPRegionCode returns a concise identifier for the active DERP region (e.g. "fra"), or "".
-func (c *ClientEndpoint) DERPRegionCode() string {
-	return formatDERPRegionCode(c.DERPRegion())
+// DERPNodeHost returns the primary relay hostname embedded in the active DERP region, if available.
+func (c *ClientEndpoint) DERPNodeHost() string {
+	return formatDERPNodeHost(c.DERPRegion())
 }
 
-// PathSummary formats a human-readable transport summary for the viewer HUD and diagnostics.
+// Route returns the live Tailcat route classification ("direct", "peer-relay", "derp", "derp (via proxy)", or "unknown").
+func (c *ClientEndpoint) Route() string {
+	if c == nil {
+		return "unknown"
+	}
+	if c.proxied {
+		return "derp (via proxy)"
+	}
+	if c.client != nil && !c.closed.Load() {
+		if p := classifyTailcatStatus(c.client.Status()); p != "unknown" {
+			c.mu.Lock()
+			c.route = p
+			c.mu.Unlock()
+			return p
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.route == "" {
+		return "unknown"
+	}
+	return c.route
+}
+
+// PathSummary formats a human-readable transport summary for the viewer HUD and diagnostics
+// (e.g. "Tailcat (Direct)", "Tailcat (DERP)", "Tailcat (DERP via proxy)").
 func (c *ClientEndpoint) PathSummary() string {
-	return formatClientPathSummary(c != nil && c.proxied, c.DERPRegionCode())
+	if c == nil {
+		return "Tailcat"
+	}
+	return formatClientPathSummary(c.proxied, c.Route())
 }
 
-func formatDERPRegionCode(r *tailcfg.DERPRegion) string {
+func formatDERPNodeHost(r *tailcfg.DERPRegion) string {
 	if r == nil {
 		return ""
 	}
-	if r.RegionCode != "" {
-		return r.RegionCode
-	}
-	if r.RegionID > 0 {
-		return fmt.Sprintf("region-%d", r.RegionID)
+	for _, n := range r.Nodes {
+		if n != nil && n.HostName != "" {
+			return n.HostName
+		}
 	}
 	return ""
 }
 
-func formatClientPathSummary(proxied bool, regionCode string) string {
+func formatClientPathSummary(proxied bool, route string) string {
 	if proxied {
-		if regionCode != "" {
-			return fmt.Sprintf("Tailcat (DERP %s via proxy)", regionCode)
-		}
 		return "Tailcat (DERP via proxy)"
 	}
-	if regionCode != "" {
-		return fmt.Sprintf("Tailcat (%s)", regionCode)
+	switch route {
+	case "direct":
+		return "Tailcat (Direct)"
+	case "derp":
+		return "Tailcat (DERP)"
+	case "derp (via proxy)":
+		return "Tailcat (DERP via proxy)"
+	case "peer-relay":
+		return "Tailcat (Peer Relay)"
+	default:
+		return "Tailcat"
 	}
-	return "Tailcat"
 }
 
 // Dial connects to a Receiver's ephemeral Tailcat address on UDP port 45820, completes the 1200-byte
