@@ -6,7 +6,7 @@ Desktop support:
 - Built with Golang + Fyne (zero Qt5 dependency).
 
 Extract the complete directory and run ./letsassist, or install the native .deb package:
-  sudo apt install ./letsassist_1.0.0_<amd64|arm64>.deb
+  sudo apt install ./LetsAssist-1.0.0-linux-ubuntu-<amd64|arm64>.deb
 Run ./letsassist --check for a read-only ELF and runtime dependency preflight.
 
 System runtime packages on Ubuntu/Debian:

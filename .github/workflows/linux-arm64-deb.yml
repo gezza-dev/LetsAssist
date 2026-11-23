@@ -57,22 +57,17 @@ jobs:
           go test -C pkg/proxy -race ./...
       - name: Verify package and extraction
         run: python3 scripts/verify-linux-deb.py
-      - name: Name Debian package for distribution
+      - name: Verify distribution Debian package name
         run: |
           package_dir="artifacts/linux-aarch64/packages"
           shopt -s nullglob
-          packages=("$package_dir"/letsassist_*_arm64.deb)
+          packages=("$package_dir"/LetsAssist-*-linux-ubuntu-arm64.deb)
           test "${#packages[@]}" -eq 1
           source_package="${packages[0]}"
           version=$(dpkg-deb -f "$source_package" Version)
           test "$(dpkg-deb -f "$source_package" Architecture)" = arm64
-          package_name="LetsAssist-${version}-linux-ubuntu-arm64.deb"
-          mv -- "$source_package" "$package_dir/$package_name"
-          rm -f -- "$source_package.sha256"
-          (
-            cd "$package_dir"
-            sha256sum "$package_name" > "$package_name.sha256"
-          )
+          test "$(basename "$source_package")" = "LetsAssist-${version}-linux-ubuntu-arm64.deb"
+          test -f "$source_package.sha256"
       - name: Upload Debian package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -106,7 +106,7 @@ def build_deb(bundle, version, packages):
             hashlib.md5(p.read_bytes()).hexdigest()+'  '+str(p.relative_to(stage))+'\n'
             for p in sorted(stage.rglob('*'))
             if p.is_file() and not p.is_symlink() and control not in p.parents))
-        candidate = work/f'letsassist_{version}_{arch}.deb'
+        candidate = work/f'LetsAssist-{version}-linux-ubuntu-{arch}.deb'
         subprocess.run(['dpkg-deb', '--root-owner-group', '-Zxz', '-z3',
                         '--build', str(stage), str(candidate)], check=True)
         destination = packages/candidate.name

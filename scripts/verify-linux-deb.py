@@ -12,7 +12,7 @@ from linux_arch import architecture
 ROOT = Path(__file__).resolve().parents[1]
 arch = architecture()
 packages = ROOT/'artifacts'/('linux-'+arch['machine'])/'packages'
-package = max(packages.glob(f'letsassist_*_{arch["deb"]}.deb'), key=lambda p: p.stat().st_mtime)
+package = max(packages.glob(f'LetsAssist-*-linux-ubuntu-{arch["deb"]}.deb'), key=lambda p: p.stat().st_mtime)
 fields = subprocess.check_output(['dpkg-deb', '-f', str(package), 'Architecture'], text=True).strip()
 assert fields == arch['deb'], fields
 expected = package.with_suffix('.deb.sha256').read_text().split()[0]
