@@ -18,13 +18,13 @@ jobs:
           name: windows-arm64-ffmpeg
           path: artifacts/windows-arm64-video/ffmpeg/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-arm64-ffmpeg-sources
           path: artifacts/windows-arm64-video/sources/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
   build:
     needs: ffmpeg
     runs-on: windows-11-vs2026-arm
@@ -60,7 +60,7 @@ jobs:
           name: letsassist-windows-arm64-preview
           path: artifacts/windows-arm64/runtime/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
       - name: Build ARM64 portable and verify extracted files
         run: |
           $env:Path = "$(Resolve-Path artifacts/windows-arm64/tools/llvm-mingw-20261104-ucrt-x86_64/bin);$env:Path"
@@ -82,4 +82,4 @@ jobs:
           name: letsassist-windows-arm64-portable
           path: artifacts/LetsAssist-*-windows-arm64.exe
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1

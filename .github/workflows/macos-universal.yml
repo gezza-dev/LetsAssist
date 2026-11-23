@@ -68,7 +68,7 @@ jobs:
             ${{ runner.temp }}/macos-${{ matrix.arch }}.zip
             ${{ runner.temp }}/macos-sources.zip
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 1
 
   distribution:
     name: Sign and notarize Universal DMG
@@ -120,4 +120,4 @@ jobs:
             ${{ runner.temp }}/distribution/*.dmg.sha256
             ${{ runner.temp }}/slices/macos-sources.zip
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
