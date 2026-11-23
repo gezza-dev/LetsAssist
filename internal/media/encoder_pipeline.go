@@ -219,6 +219,7 @@ type LatestFrameEncoder struct {
 	cond          *sync.Cond
 	latest        *RawFrame
 	pendingEnc    VideoEncoder
+	pendingSwitch chan error
 	pendingCfg    *EncoderConfig
 	pendingBps    uint32
 	hasPendingBps bool
@@ -295,6 +296,15 @@ func (l *LatestFrameEncoder) RequestKeyFrame() {
 	l.mu.Unlock()
 }
 
+// RequestRefresh re-encodes the last retained frame as a normal P-frame
+// (unless a keyframe is already pending), used for static desktop quality refinement.
+func (l *LatestFrameEncoder) RequestRefresh() {
+	l.mu.Lock()
+	l.refresh = true
+	l.cond.Signal()
+	l.mu.Unlock()
+}
+
 func (l *LatestFrameEncoder) drainIdleFrame() {
 	if !l.idlePending.Load() {
 		return
@@ -340,20 +350,25 @@ func (l *LatestFrameEncoder) Reconfigure(cfg EncoderConfig) {
 }
 
 // SwitchEncoder swaps the underlying VideoEncoder on the worker goroutine and reconfigures it.
-func (l *LatestFrameEncoder) SwitchEncoder(enc VideoEncoder, cfg EncoderConfig) {
+// If configuring the replacement encoder fails, the existing encoder stays active and the error is returned.
+func (l *LatestFrameEncoder) SwitchEncoder(enc VideoEncoder, cfg EncoderConfig) error {
 	if enc == nil {
-		return
+		return errors.New("nil replacement encoder")
 	}
 	cp := cfg
+	done := make(chan error, 1)
 	var prevPending VideoEncoder
+	var prevDone chan error
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
 		_ = enc.Close()
-		return
+		return errors.New("encoder closed")
 	}
 	prevPending = l.pendingEnc
+	prevDone = l.pendingSwitch
 	l.pendingEnc = enc
+	l.pendingSwitch = done
 	l.pendingCfg = &cp
 	l.hasPendingBps = false
 	l.forceIDR = true
@@ -362,6 +377,15 @@ func (l *LatestFrameEncoder) SwitchEncoder(enc VideoEncoder, cfg EncoderConfig) 
 
 	if prevPending != nil {
 		_ = prevPending.Close()
+	}
+	if prevDone != nil {
+		prevDone <- errors.New("superseded by newer codec switch")
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-l.doneCh:
+		return errors.New("encoder closed during switch")
 	}
 }
 
@@ -468,6 +492,8 @@ func (l *LatestFrameEncoder) worker() {
 		}
 		newEnc := l.pendingEnc
 		l.pendingEnc = nil
+		switchDone := l.pendingSwitch
+		l.pendingSwitch = nil
 		cfg := l.pendingCfg
 		l.pendingCfg = nil
 		hasBps := l.hasPendingBps
@@ -496,22 +522,46 @@ func (l *LatestFrameEncoder) worker() {
 		}
 		l.mu.Unlock()
 
-		if newEnc != nil {
+		if newEnc != nil && cfg != nil {
+			if err := newEnc.Configure(*cfg); err != nil {
+				_ = newEnc.Close()
+				if switchDone != nil {
+					switchDone <- err
+				}
+				if isNewFrame {
+					frame.Release()
+				}
+				continue
+			}
 			if l.encoder != nil {
 				_ = l.encoder.Close()
 			}
 			l.encoder = newEnc
 			bindOutput()
-		}
-		if cfg != nil {
-			if err := l.encoder.Configure(*cfg); err != nil {
-				if isNewFrame {
-					frame.Release()
+			if switchDone != nil {
+				switchDone <- nil
+			}
+		} else {
+			if newEnc != nil {
+				if l.encoder != nil {
+					_ = l.encoder.Close()
 				}
-				if l.onEncoded != nil {
-					l.onEncoded(nil, err)
+				l.encoder = newEnc
+				bindOutput()
+				if switchDone != nil {
+					switchDone <- nil
 				}
-				continue
+			}
+			if cfg != nil {
+				if err := l.encoder.Configure(*cfg); err != nil {
+					if isNewFrame {
+						frame.Release()
+					}
+					if l.onEncoded != nil {
+						l.onEncoded(nil, err)
+					}
+					continue
+				}
 			}
 		}
 		if hasBps {
@@ -868,15 +918,22 @@ func (p *SenderPipeline) SetQualityPreset(preset QualityPreset, width, height in
 	}
 }
 
-func (p *SenderPipeline) SwitchEncoder(enc VideoEncoder, codec protocol.VideoCodec) {
+func (p *SenderPipeline) SwitchEncoder(enc VideoEncoder, codec protocol.VideoCodec) error {
 	p.captureMu.Lock()
 	defer p.captureMu.Unlock()
 	p.mu.Lock()
+	prevCodec := p.codec
 	p.codec = codec
 	cfg := p.encoderConfigLocked()
 	p.mu.Unlock()
-	p.latest.SwitchEncoder(enc, cfg)
+	if err := p.latest.SwitchEncoder(enc, cfg); err != nil {
+		p.mu.Lock()
+		p.codec = prevCodec
+		p.mu.Unlock()
+		return err
+	}
 	p.RequestKeyFrame()
+	return nil
 }
 
 func (p *SenderPipeline) OnReceiverFeedback(fb protocol.VideoReceiverFeedback) {
@@ -1140,7 +1197,7 @@ func (p *SenderPipeline) captureLoop(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if p.output != nil {
+			if p.output != nil || errors.Is(err, ErrCaptureStopped) {
 				p.reportError(err)
 				return
 			}
@@ -1288,13 +1345,17 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 	if changed || now.After(p.refineExpires) {
 		p.refineRemaining = 0
 	}
-	refresh := p.configured && (p.needKeyFrame || p.refineRemaining > 0) &&
+	keyRefresh := p.configured && p.needKeyFrame &&
 		now.Sub(p.lastRefresh) >= 100*time.Millisecond && admit && pending < 128*1024
-	if refresh {
-		p.needKeyFrame, p.lastRefresh = false, now
-		if p.refineRemaining > 0 {
-			p.refineRemaining--
-		}
+	qualityRefresh := p.configured && !keyRefresh && p.refineRemaining > 0 &&
+		now.Sub(p.lastRefresh) >= 250*time.Millisecond && admit && pending == 0
+	if keyRefresh {
+		p.needKeyFrame = false
+		p.refineRemaining = 0
+		p.lastRefresh = now
+	} else if qualityRefresh {
+		p.refineRemaining--
+		p.lastRefresh = now
 	}
 	activity := protocol.VideoSenderActivity{Idle: p.wasIdle, LastFrameTimestampMs: p.lastFrameMs}
 	if cfg != nil {
@@ -1306,9 +1367,11 @@ func (p *SenderPipeline) capture(ctx context.Context, lastCursor *protocol.Remot
 		_ = p.hooks.SendActivity(activity)
 	}
 	if submit != nil {
-		p.latest.submit(submit, refresh)
-	} else if refresh {
+		p.latest.submit(submit, keyRefresh)
+	} else if keyRefresh {
 		p.latest.RequestKeyFrame()
+	} else if qualityRefresh {
+		p.latest.RequestRefresh()
 	} else if admit {
 		p.latest.drainIdleFrame()
 	}

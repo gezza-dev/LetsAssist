@@ -605,6 +605,7 @@ func (r *RemoteSessionWindow) requestResolution(index uint32) {
 	request := protocol.ResolutionMessage{Kind: protocol.ResMsgList, Sequence: r.resolutionSequence}
 	if index != 0 {
 		request.Kind, request.Selected, request.CatalogID = protocol.ResMsgSet, index, r.resolution.CatalogID
+		r.video.ResetSentPointer()
 	}
 	if wire, err := protocol.EncodeResolutionMessage(request); err == nil && r.actions.OnScreenResolution(wire) {
 		r.resolutionPendingUntil = time.Now().Add(5 * time.Second)
@@ -628,10 +629,23 @@ func (r *RemoteSessionWindow) HandleScreenResolution(msg protocol.ResolutionMess
 		switch msg.Kind {
 		case protocol.ResMsgCatalog:
 			r.resolution = msg
+			r.resolutionRetries = 0
 			if r.defaultResolution.Width == 0 && msg.Selected != 0 && int(msg.Selected) <= len(msg.Modes) {
 				r.defaultResolution = msg.Modes[msg.Selected-1]
 			}
 		case protocol.ResMsgError:
+			r.resolutionPendingUntil = time.Time{}
+			if len(r.resolution.Modes) == 0 && r.resolutionRetries < 3 {
+				r.resolutionRetries++
+				time.AfterFunc(1500*time.Millisecond, func() {
+					fyne.Do(func() {
+						if !r.closed && len(r.resolution.Modes) == 0 {
+							r.requestResolution(0)
+						}
+					})
+				})
+			}
+			return
 		default:
 			return
 		}

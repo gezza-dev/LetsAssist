@@ -13,6 +13,7 @@ import (
 	"github.com/LetsAssistProject/letsassist/internal/media"
 	"github.com/LetsAssistProject/letsassist/internal/protocol"
 	"github.com/LetsAssistProject/letsassist/internal/ui/i18n"
+	uitheme "github.com/LetsAssistProject/letsassist/internal/ui/theme"
 )
 
 // RemoteSessionActions connects RemoteSessionWindow controls to the active session.
@@ -58,6 +59,7 @@ type RemoteSessionWindow struct {
 	resolution             protocol.ResolutionMessage
 	defaultResolution      protocol.ResolutionMode
 	resolutionSequence     uint32
+	resolutionRetries      int
 	resolutionPendingUntil time.Time
 
 	monitor           *sessionMonitor
@@ -70,6 +72,7 @@ type RemoteSessionWindow struct {
 	edgeScrollStop    chan struct{}
 	unsubLang         func()
 	stopPointerMotion func()
+	stopGLFWHooks     func()
 	nativePointer     func(fyne.Window, *fyne.Position) (fyne.Position, bool)
 }
 
@@ -97,6 +100,13 @@ func NewRemoteSessionWindow(
 	}
 	r.buildUI(showHUDByDefault)
 	r.video.toggleFullscreen = r.toggleFullscreen
+	r.video.exitFullscreen = func() bool {
+		if r.win != nil && r.win.FullScreen() {
+			r.toggleFullscreen()
+			return true
+		}
+		return false
+	}
 	r.video.followRemoteCursor = r.followRemoteCursor
 	r.video.onViewportChanged = r.onViewportChanged
 	pres.onFrame = r.onVideoFrame
@@ -204,8 +214,15 @@ func (r *RemoteSessionWindow) show(width, height int) {
 	r.win.Resize(initialViewerSize(r.workArea, width, height))
 	r.win.CenterOnScreen()
 	r.win.Show()
+	uitheme.ConfigureNativeWindow(r.win)
 	r.configurePointerReplication()
 	r.stopPointerMotion = trackNativePointerMotion(r)
+	refreshCursor, resetCursor, stopGLFW := installViewerGLFWHooks(r)
+	r.video.mu.Lock()
+	r.video.refreshNativeCursor = refreshCursor
+	r.video.resetNativeCursor = resetCursor
+	r.video.mu.Unlock()
+	r.stopGLFWHooks = stopGLFW
 	r.win.Canvas().Focus(r.video)
 }
 
@@ -240,6 +257,14 @@ func (r *RemoteSessionWindow) closeResources() {
 	if r.stopPointerMotion != nil {
 		r.stopPointerMotion()
 	}
+	if r.stopGLFWHooks != nil {
+		r.stopGLFWHooks()
+		r.stopGLFWHooks = nil
+	}
+	r.video.mu.Lock()
+	r.video.refreshNativeCursor = nil
+	r.video.resetNativeCursor = nil
+	r.video.mu.Unlock()
 	if r.videoWait != nil {
 		r.videoWait.Stop()
 	}

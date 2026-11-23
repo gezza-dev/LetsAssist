@@ -177,3 +177,39 @@ func TestDarwinVideoToolboxH264AndHEVCRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestDarwinSupportedEncodeProfilesExcludesHEVCSoftware(t *testing.T) {
+	p := NewProvider()
+	defer p.Close()
+
+	profiles := p.SupportedEncodeProfiles()
+	hasH264SW := false
+	for _, prof := range profiles {
+		if prof == protocol.CodecProfileHEVCSoftware {
+			t.Fatalf("SupportedEncodeProfiles() must not advertise HEVCSoftware, got %v", profiles)
+		}
+		if prof == protocol.CodecProfileH264Software {
+			hasH264SW = true
+		}
+	}
+	if !hasH264SW {
+		t.Fatalf("SupportedEncodeProfiles() missing H264Software, got %v", profiles)
+	}
+	t.Logf("probed darwin encode profiles: %v", profiles)
+}
+
+func TestScaleCursorMetricsForCaptureRetinaDownscale(t *testing.T) {
+	// 5K Retina (5120x2880, 2x) captured at 2560x1440: 56x80 cursor must map to 28x40 in video pixels.
+	cw, ch := estimateCapturedFrameSize(5120, 2880, 2560, 1440)
+	if cw != 2560 || ch != 1440 {
+		t.Fatalf("estimateCapturedFrameSize(5120,2880,2560,1440) = %dx%d, want 2560x1440", cw, ch)
+	}
+	cur := protocol.RemoteCursorState{
+		Width: 56, Height: 80, HotspotX: 10, HotspotY: 10,
+	}
+	scaleCursorMetricsForCapture(&cur, 5120, 2880, cw, ch)
+	if cur.Width != 28 || cur.Height != 40 || cur.HotspotX != 5 || cur.HotspotY != 5 {
+		t.Fatalf("scaled cursor = %dx%d hot=(%d,%d), want 28x40 hot=(5,5)",
+			cur.Width, cur.Height, cur.HotspotX, cur.HotspotY)
+	}
+}

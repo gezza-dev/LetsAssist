@@ -94,11 +94,14 @@ func TestMainWindowShellAndSettingsNavigation(t *testing.T) {
 	saveSnap("05_nostr.png")
 
 	mw.settingsPanel.SelectPageIndex(4)
-	saveSnap("06_diagnostics.png")
+	saveSnap("06_mqtt.png")
+
+	mw.settingsPanel.SelectPageIndex(5)
+	saveSnap("07_diagnostics.png")
 
 	if runtime.GOOS == "darwin" {
 		mw.settingsPanel.SelectPermissionsTab()
-		saveSnap("07_permissions.png")
+		saveSnap("08_permissions.png")
 	}
 
 	// Return to Home via top-right Home button

@@ -1,6 +1,7 @@
 package windows
 
 import (
+	"image"
 	"math"
 	"runtime"
 	"sync"
@@ -10,6 +11,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver"
+	"golang.org/x/image/draw"
 	"golang.org/x/sys/windows"
 
 	"github.com/LetsAssistProject/letsassist/internal/media"
@@ -108,6 +110,10 @@ type winVideoPresenter struct {
 	window, hwnd, owner   uintptr
 	width, height         int
 	windowFailed, visible bool
+	cursor                toolbarOverlayWindow
+	cursorSrc             *image.NRGBA
+	cursorW, cursorH      int
+	cursorOverlay         *viewer.NativeToolbarOverlay
 	toolbar               toolbarOverlayWindow
 	toolbarBar            toolbarOverlayWindow
 	monitor               toolbarOverlayWindow
@@ -254,6 +260,13 @@ func (p *winVideoPresenter) layout() {
 		p.windowFailed = p.hwnd == 0
 		native = !p.windowFailed
 	}
+	var cursorFrame *viewer.NativeToolbarOverlay
+	if native && area.Cursor.Pixels != nil {
+		cursorFrame = p.cursorOverlayFrame(area.Viewport, area.Cursor)
+		if cursorFrame != nil && !p.cursor.show(owner, cursorFrame) {
+			native = false
+		}
+	}
 	var monitorVisible bool
 	if native && p.target.Monitor != nil {
 		frame := p.target.Monitor()
@@ -287,6 +300,9 @@ func (p *winVideoPresenter) layout() {
 			p.windowFailed, native = true, false
 		}
 	}
+	if !native || cursorFrame == nil {
+		p.cursor.show(owner, nil)
+	}
 	if !native {
 		p.toolbar.show(owner, nil)
 	}
@@ -319,6 +335,8 @@ func (p *winVideoPresenter) layout() {
 // Hide the old child immediately. Destroy it on the UI thread once the worker
 // has unbound its swap chain, without making the UI wait for DXGI.
 func (p *winVideoPresenter) detachWindow() uintptr {
+	p.cursor.close()
+	p.cursorSrc, p.cursorW, p.cursorH, p.cursorOverlay = nil, 0, 0, nil
 	p.toolbar.close()
 	p.toolbarBar.close()
 	p.monitor.close()
@@ -328,6 +346,34 @@ func (p *winVideoPresenter) detachWindow() uintptr {
 	window := p.window
 	p.window, p.hwnd = 0, 0
 	return window
+}
+
+func (p *winVideoPresenter) cursorOverlayFrame(viewport viewer.NativeVideoRect, cur viewer.NativeCursorOverlay) *viewer.NativeToolbarOverlay {
+	if cur.Pixels == nil || cur.Size.Width <= 0 || cur.Size.Height <= 0 {
+		return nil
+	}
+	w := max(1, int(math.Round(float64(cur.Size.Width))))
+	h := max(1, int(math.Round(float64(cur.Size.Height))))
+	pos := viewport.Position.Add(cur.Position)
+	sz := fyne.NewSize(float32(w), float32(h))
+	if p.cursorOverlay != nil && p.cursorSrc == cur.Pixels && p.cursorW == w && p.cursorH == h {
+		p.cursorOverlay.Position = pos
+		p.cursorOverlay.Size = sz
+		return p.cursorOverlay
+	}
+	src := cur.Pixels
+	pixels := src
+	if src.Bounds().Dx() != w || src.Bounds().Dy() != h {
+		scaled := image.NewNRGBA(image.Rect(0, 0, w, h))
+		draw.BiLinear.Scale(scaled, scaled.Bounds(), src, src.Bounds(), draw.Src, nil)
+		pixels = scaled
+	}
+	p.cursorSrc, p.cursorW, p.cursorH = src, w, h
+	p.cursorOverlay = &viewer.NativeToolbarOverlay{
+		NativeVideoRect: viewer.NativeVideoRect{Position: pos, Size: sz},
+		Pixels:          pixels,
+	}
+	return p.cursorOverlay
 }
 
 func (p *winVideoPresenter) closeWindows() {

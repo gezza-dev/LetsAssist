@@ -112,6 +112,10 @@ func (p *metalVideoPresenter) submitLocked() bool {
 	return true
 }
 
+func (p *metalVideoPresenter) ScheduleLayout() {
+	p.scheduleLayout()
+}
+
 func (p *metalVideoPresenter) scheduleLayout() {
 	if p.uiQueued.CompareAndSwap(false, true) {
 		fyne.Do(func() {

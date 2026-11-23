@@ -28,6 +28,8 @@ var fyneKeyToHIDUsage = map[fyne.KeyName]uint16{
 	fyne.KeySpace:        0x2C,
 	fyne.KeyMinus:        0x2D,
 	fyne.KeyEqual:        0x2E,
+	fyne.KeyPlus:         0x2E,
+	fyne.KeyAsterisk:     0x55,
 	fyne.KeyLeftBracket:  0x2F,
 	fyne.KeyRightBracket: 0x30,
 	fyne.KeyBackslash:    0x31,
@@ -56,6 +58,7 @@ var fyneKeyToHIDUsage = map[fyne.KeyName]uint16{
 	fyne.KeyLeft:               0x50,
 	fyne.KeyDown:               0x51,
 	fyne.KeyUp:                 0x52,
+	desktop.KeyMenu:            0x65,
 
 	desktop.KeyControlLeft:  0xE0,
 	desktop.KeyShiftLeft:    0xE1,

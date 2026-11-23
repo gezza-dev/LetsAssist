@@ -65,8 +65,8 @@ LA_WIN_EXPORT int la_win_video_renderer_present(void *renderer, void *device, vo
                                                 uint32_t slice, uint32_t width, uint32_t height,
                                                 uint32_t colors, uintptr_t frame);
 
-/* values[0]=visible, [1]=normX, [2]=normY, [3]=w, [4]=h, [5]=hx, [6]=hy, [7]=iw, [8]=ih, [9]=ihx, [10]=ihy */
-LA_WIN_EXPORT int la_win_capture_cursor(void *handle, uint32_t values[11],
+/* values[0]=visible, [1]=normX, [2]=normY, [3]=w, [4]=h, [5]=hx, [6]=hy, [7]=iw, [8]=ih, [9]=ihx, [10]=ihy, [11]=shape */
+LA_WIN_EXPORT int la_win_capture_cursor(void *handle, uint32_t values[12],
                                         uint8_t *bgraPixels, uint32_t capacity);
 
 #ifdef __cplusplus

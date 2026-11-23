@@ -76,6 +76,12 @@ func (*Provider) RequiresDesktopConsent() bool { return isWaylandPreferred() }
 // PrepareDesktopSession opens the Wayland portal while its parent is visible.
 // Subsequent capture, input and clipboard operations share that grant.
 func (p *Provider) PrepareDesktopSession(ctx context.Context, parent fyne.Window) error {
+	return p.PrepareDesktopSessionWithCursor(ctx, parent, true)
+}
+
+// PrepareDesktopSessionWithCursor opens the Wayland portal requesting separate
+// PipeWire cursor metadata only when the peer supports remote cursor rendering.
+func (p *Provider) PrepareDesktopSessionWithCursor(ctx context.Context, parent fyne.Window, cursorMetadata bool) error {
 	if !p.RequiresDesktopConsent() {
 		return nil
 	}
@@ -104,7 +110,7 @@ func (p *Provider) PrepareDesktopSession(ctx context.Context, parent fyne.Window
 	if !hasPhysicalEscapeKeyboard() {
 		shortcutDesc = i18n.T("End the remote session")
 	}
-	s, err := openWaylandDesktopSession(ctx, windowID, desktopNamed("GNOME"), shortcutDesc)
+	s, err := openWaylandDesktopSession(ctx, windowID, desktopNamed("GNOME"), cursorMetadata, shortcutDesc)
 	if err != nil {
 		return err
 	}
@@ -137,7 +143,7 @@ func (p *Provider) SupportedEncodeProfiles() []protocol.VideoCodecProfile {
 	if C.la_lnx_probe_h264(&errBuf[0], 256) != 0 {
 		out = append(out, protocol.CodecProfileH264Hardware)
 	}
-	if C.la_lnx_software_codecs() != 0 || len(out) == 0 {
+	if C.la_lnx_software_codecs() != 0 {
 		out = append(out, protocol.CodecProfileH264Software)
 	}
 	if C.la_lnx_probe_hevc(&errBuf[0], 256) != 0 {
@@ -225,7 +231,7 @@ type linuxDesktopSession struct {
 	events    linuxCaptureEvents
 }
 
-func openWaylandDesktopSession(ctx context.Context, parent string, notifyRelative bool, shortcutDesc string) (*linuxDesktopSession, error) {
+func openWaylandDesktopSession(ctx context.Context, parent string, notifyRelative bool, cursorMetadata bool, shortcutDesc string) (*linuxDesktopSession, error) {
 	ctx, cancel := context.WithTimeout(ctx, 190*time.Second)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -242,7 +248,11 @@ func openWaylandDesktopSession(ctx context.Context, parent string, notifyRelativ
 	if notifyRelative {
 		cNotifyRelative = 1
 	}
-	wl := C.la_lnx_wayland_open(windowID, 60, cNotifyRelative, cShortcutDesc)
+	var cCursorMetadata C.int
+	if cursorMetadata {
+		cCursorMetadata = 1
+	}
+	wl := C.la_lnx_wayland_open(windowID, 60, cNotifyRelative, cCursorMetadata, cShortcutDesc)
 	if wl == nil {
 		return nil, errors.New("linux: Wayland desktop portal capture is unavailable")
 	}
@@ -507,7 +517,7 @@ func (c *linuxCapturer) captureFrame(ctx context.Context, includeCursor bool) (*
 
 	if s.isWayland {
 		if s.wlHandle == nil {
-			return nil, cur, false, errors.New("linux: Wayland capture is closed")
+			return nil, cur, false, fmt.Errorf("linux: Wayland capture is closed: %w", media.ErrCaptureStopped)
 		}
 		var w, h C.uint32_t
 		var ts C.uint64_t
@@ -536,7 +546,7 @@ func (c *linuxCapturer) captureFrame(ctx context.Context, includeCursor bool) (*
 	var pts C.uint64_t
 	rc := int(C.la_lnx_x11_frame(s.x11Handle, (*C.uint8_t)(unsafe.Pointer(&s.buf[0])), C.uint64_t(len(s.buf)), &w, &h, &stride, &pts))
 	if rc < 0 {
-		return nil, cur, false, errors.New("linux: X11 frame capture failed")
+		return nil, cur, false, fmt.Errorf("linux: X11 frame capture failed: %w", media.ErrCaptureStopped)
 	}
 	if rc == 0 || w < 2 || h < 2 {
 		return nil, cur, false, nil
@@ -561,7 +571,7 @@ func readWaylandFrame(read func([]byte) (int64, uint32, uint32, uint64)) (*media
 	for attempt := 0; attempt < 3; attempt++ {
 		n, width, height, timestamp := read(pixels)
 		if n < 0 {
-			return nil, errors.New("linux: Wayland capture stream error")
+			return nil, fmt.Errorf("linux: Wayland capture stream error: %w", media.ErrCaptureStopped)
 		}
 		if n == 0 {
 			return nil, nil
@@ -1024,6 +1034,26 @@ func (d *linuxDecoder) Decode(msg protocol.VideoWireMessage) (*media.DecodedFram
 	return frame, err
 }
 
+func (d *linuxDecoder) drainFrames() (*media.DecodedFrame, error) {
+	var latest *media.DecodedFrame
+	for {
+		frame, err := d.receiveFrame()
+		if err != nil {
+			if latest != nil {
+				latest.Release()
+			}
+			return nil, err
+		}
+		if frame == nil {
+			return latest, nil
+		}
+		if latest != nil {
+			latest.Release()
+		}
+		latest = frame
+	}
+}
+
 func (d *linuxDecoder) decodePacket(msg protocol.VideoWireMessage) (*media.DecodedFrame, error) {
 	payload := (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(msg.Payload)))
 	send := func() C.int {
@@ -1031,20 +1061,32 @@ func (d *linuxDecoder) decodePacket(msg protocol.VideoWireMessage) (*media.Decod
 	}
 	switch send() {
 	case 0:
-		return d.receiveFrame()
+		return d.drainFrames()
 	case 1: // FFmpeg has output to drain before it can accept the packet.
-		frame, err := d.receiveFrame()
+		drained, err := d.drainFrames()
 		if err != nil {
 			return nil, err
 		}
 		if send() != 0 {
-			frame.Release()
+			if drained != nil {
+				drained.Release()
+			}
 			return nil, errors.New("linux: decoder packet retry failed")
 		}
-		if frame == nil {
-			return d.receiveFrame()
+		latest, err := d.drainFrames()
+		if err != nil {
+			if drained != nil {
+				drained.Release()
+			}
+			return nil, err
 		}
-		return frame, nil
+		if latest != nil {
+			if drained != nil {
+				drained.Release()
+			}
+			return latest, nil
+		}
+		return drained, nil
 	default:
 		return nil, errors.New("linux: decoder send failed")
 	}
@@ -1063,12 +1105,16 @@ func (d *linuxDecoder) receiveFrame() (*media.DecodedFrame, error) {
 		return nil, nil
 	}
 	width, height := int(w), int(h)
+	var tsMs uint64
+	if pts > 0 {
+		tsMs = uint64(pts)
+	}
 
 	if surface != nil {
 		return &media.DecodedFrame{
 			Width:       width,
 			Height:      height,
-			TimestampMs: uint64(pts),
+			TimestampMs: tsMs,
 			Codec:       d.cfg.Codec,
 			Hardware:    true,
 			GPUHandle:   uintptr(surface),
@@ -1099,7 +1145,7 @@ func (d *linuxDecoder) receiveFrame() (*media.DecodedFrame, error) {
 		Format:      media.FormatRGBA,
 		RGBA:        rgba,
 		RGBAStride:  width * 4,
-		TimestampMs: uint64(pts),
+		TimestampMs: tsMs,
 		Codec:       d.cfg.Codec,
 		Hardware:    isHW != 0,
 	}, nil
@@ -1138,7 +1184,41 @@ type linuxInputInjector struct {
 	enabled  bool
 }
 
+func (in *linuxInputInjector) CanGrantRemoteControl() (bool, string) {
+	in.provider.mu.Lock()
+	s := in.provider.sharedCap
+	in.provider.mu.Unlock()
+	if s == nil {
+		var err error
+		s, err = in.provider.ensureSession()
+		if err != nil {
+			return false, "Desktop sharing session is unavailable for remote input"
+		}
+	}
+	s.mu.Lock()
+	isWL := s.isWayland
+	wlHandle := s.wlHandle
+	s.mu.Unlock()
+	if isWL {
+		if wlHandle == nil || C.la_lnx_wayland_input_capabilities(wlHandle) == 0 {
+			return false, "Remote keyboard and pointer control was not authorized in the Wayland portal"
+		}
+		if desktopNamed("KDE") && !in.provider.indicator.BannerActive() {
+			return false, "A visible safety banner is required for remote control on KDE Wayland"
+		}
+	}
+	return true, ""
+}
+
 func (in *linuxInputInjector) SetEnabled(enabled bool) {
+	if enabled {
+		if allowed, _ := in.CanGrantRemoteControl(); !allowed {
+			in.mu.Lock()
+			in.enabled = false
+			in.mu.Unlock()
+			return
+		}
+	}
 	in.mu.Lock()
 	in.enabled = enabled
 	in.mu.Unlock()
@@ -1155,6 +1235,9 @@ func (in *linuxInputInjector) SetEnabled(enabled bool) {
 	} else {
 		s, err = in.provider.ensureSession()
 		if err != nil {
+			in.mu.Lock()
+			in.enabled = false
+			in.mu.Unlock()
 			return
 		}
 	}
@@ -1162,13 +1245,19 @@ func (in *linuxInputInjector) SetEnabled(enabled bool) {
 	if enabled {
 		en = 1
 	}
+	var rc C.int
 	s.mu.Lock()
 	if s.isWayland {
-		C.la_lnx_wayland_control(s.wlHandle, en)
+		rc = C.la_lnx_wayland_control(s.wlHandle, en)
 	} else {
-		C.la_lnx_x11_control_enable(s.x11Handle, en)
+		rc = C.la_lnx_x11_control_enable(s.x11Handle, en)
 	}
 	s.mu.Unlock()
+	if enabled && rc != 0 {
+		in.mu.Lock()
+		in.enabled = false
+		in.mu.Unlock()
+	}
 }
 
 func (in *linuxInputInjector) Inject(ev protocol.RemoteInputEvent) error {
@@ -1414,6 +1503,18 @@ func (dm *linuxDisplayModes) applyWaylandMode(s *linuxDesktopSession, id string)
 		return errors.Join(applyErr, err)
 	}
 	return errors.Join(applyErr, dm.provider.indicator.reposition(s, actualRegion))
+}
+
+func (dm *linuxDisplayModes) DesktopLayout() (uint32, uint32) {
+	s, err := dm.provider.ensureSession()
+	if err != nil {
+		return 0, 0
+	}
+	region, err := s.captureRegion()
+	if err != nil || region.Height <= 0 {
+		return 0, 0
+	}
+	return uint32(region.Height), 0
 }
 
 func (dm *linuxDisplayModes) Restore() {

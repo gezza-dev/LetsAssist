@@ -29,9 +29,13 @@ func TestLocalDiagnosticSettingsTranslations(t *testing.T) {
 			"Creates an application log and a separate log for each connection attempt. Only new entries are saved.",
 			"Open log folder",
 			"Could not open the log folder.",
+			"MQTT Relays",
+			"Local ID connections use LAN discovery first. Otherwise, rendezvous uses Nostr with MQTT as a backup. Proxy connections use public rendezvous.",
+			"Enter up to five relay URLs, one per line. Leave blank to use project relays. Both computers need at least one relay in common. Custom relays replace the project list; MQTT relays remain the backup. Use wss:// for encrypted connections. Save when no session is active.",
+			"Enter up to five MQTT over WebSocket relay URLs, one per line. Leave blank to use project relays. Both computers need at least one relay in common. Custom relays replace the project list. Use wss:// for encrypted connections. Save when no session is active.",
 		} {
 			if got := loc.T(label); got == "" || got == label {
-				t.Errorf("missing local diagnostic settings translation for %s: %q", lang.Code, label)
+				t.Errorf("missing settings translation for %s: %q", lang.Code, label)
 			}
 		}
 	}

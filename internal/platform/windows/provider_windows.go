@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -48,6 +47,7 @@ var (
 	procShowWindow                  = user32.NewProc("ShowWindow")
 	procDestroyWindow               = user32.NewProc("DestroyWindow")
 	procMoveWindow                  = user32.NewProc("MoveWindow")
+	procSetWindowPos                = user32.NewProc("SetWindowPos")
 	procGetDpiForWindow             = user32.NewProc("GetDpiForWindow")
 	procLoadCursorW                 = user32.NewProc("LoadCursorW")
 	procBeginPaint                  = user32.NewProc("BeginPaint")
@@ -204,7 +204,7 @@ func (p *Provider) TryWrapZeroCopyPresenter(fallback media.VideoPresenter) media
 
 func (p *Provider) Close() error {
 	p.indicator.Hide()
-	_ = p.wallpaper.Restore()
+	p.wallpaper.Close()
 	p.displayModes.Restore()
 	return nil
 }
@@ -346,30 +346,43 @@ func (d *winFFmpegDLL) probeProfiles() {
 		if d.err != nil {
 			return
 		}
-		for _, p := range []protocol.VideoCodecProfile{protocol.CodecProfileH264Hardware, protocol.CodecProfileH264Software} {
-			enc := winEncoder{dll: d, profile: p, cfg: media.EncoderConfig{Codec: protocol.VideoCodecH264, Width: 640, Height: 360, FPS: 30, BitrateBps: 2000000}}
-			if enc.openEncoder(0) == nil {
-				d.encodeProfiles = append(d.encodeProfiles, p)
-				enc.closeEncoder()
+		// Run codec probing on a dedicated OS thread with COM MTA initialized
+		// so FFmpeg Media Foundation (h264_mf/hevc_mf) probes cleanly without RPC_E_CHANGED_MODE.
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			hr, _, _ := procCoInitializeEx.Call(0, coinitMultithreaded)
+			if int32(hr) >= 0 {
+				defer procCoUninitialize.Call()
 			}
-		}
-		for _, p := range []protocol.VideoCodecProfile{protocol.CodecProfileH264Hardware, protocol.CodecProfileH264Software} {
-			decoder := winDecoder{dll: d, profile: p}
-			if decoder.Configure(protocol.VideoEncoderConfiguration{Codec: protocol.VideoCodecH264, Width: 640, Height: 360}) == nil {
-				d.decodeProfiles = append(d.decodeProfiles, p)
-				_ = decoder.Close()
+			for _, p := range []protocol.VideoCodecProfile{protocol.CodecProfileH264Hardware, protocol.CodecProfileH264Software} {
+				enc := winEncoder{dll: d, profile: p, cfg: media.EncoderConfig{Codec: protocol.VideoCodecH264, Width: 640, Height: 360, FPS: 30, BitrateBps: 2000000}}
+				if enc.openEncoder(0) == nil {
+					d.encodeProfiles = append(d.encodeProfiles, p)
+					enc.closeEncoder()
+				}
 			}
-		}
-		hevc := d.probeHEVC()
-		if hevc&1 != 0 {
-			d.encodeProfiles = append(d.encodeProfiles, protocol.CodecProfileHEVCHardware)
-		}
-		if hevc&2 != 0 {
-			d.decodeProfiles = append(d.decodeProfiles, protocol.CodecProfileHEVCHardware)
-		}
-		if hevc&4 != 0 {
-			d.decodeProfiles = append(d.decodeProfiles, protocol.CodecProfileHEVCSoftware)
-		}
+			for _, p := range []protocol.VideoCodecProfile{protocol.CodecProfileH264Hardware, protocol.CodecProfileH264Software} {
+				decoder := winDecoder{dll: d, profile: p}
+				if decoder.Configure(protocol.VideoEncoderConfiguration{Codec: protocol.VideoCodecH264, Width: 640, Height: 360}) == nil {
+					d.decodeProfiles = append(d.decodeProfiles, p)
+					_ = decoder.Close()
+				}
+			}
+			hevc := d.probeHEVC()
+			if hevc&1 != 0 {
+				d.encodeProfiles = append(d.encodeProfiles, protocol.CodecProfileHEVCHardware)
+			}
+			if hevc&2 != 0 {
+				d.decodeProfiles = append(d.decodeProfiles, protocol.CodecProfileHEVCHardware)
+			}
+			if hevc&4 != 0 {
+				d.decodeProfiles = append(d.decodeProfiles, protocol.CodecProfileHEVCSoftware)
+			}
+		}()
+		<-done
 	})
 }
 
@@ -510,7 +523,7 @@ func (c *winCapturer) SampleCursor() protocol.RemoteCursorState {
 }
 
 func (c *winCapturer) sampleCursorLocked() protocol.RemoteCursorState {
-	var curVals [11]uint32
+	var curVals [12]uint32
 	var curPx [96 * 96 * 4]byte
 	var cur protocol.RemoteCursorState
 	rcCur, _, _ := c.dll.cursor.Call(
@@ -520,11 +533,15 @@ func (c *winCapturer) sampleCursorLocked() protocol.RemoteCursorState {
 		uintptr(len(curPx)),
 	)
 	if int32(rcCur) > 0 {
+		shape := uint8(curVals[11])
+		if shape > uint8(protocol.MaxCursorShape) {
+			shape = uint8(protocol.CursorShapeArrow)
+		}
 		cur = protocol.RemoteCursorState{
 			Visible:  curVals[0] != 0,
 			NormX:    uint16(curVals[1]),
 			NormY:    uint16(curVals[2]),
-			Shape:    protocol.CursorShapeArrow,
+			Shape:    protocol.CursorShape(shape),
 			Width:    uint16(curVals[3]),
 			Height:   uint16(curVals[4]),
 			HotspotX: uint16(curVals[5]),
@@ -608,6 +625,9 @@ func (c *winCapturer) captureFrame(ctx context.Context, includeCursor bool) (*me
 		uintptr(unsafe.Pointer(&d3dDev)),
 	)
 	rc := int32(r1)
+	if rc == -20 {
+		return nil, cur, false, fmt.Errorf("windows: captured display disconnected: %w", media.ErrCaptureStopped)
+	}
 	if rc < 0 {
 		return nil, cur, false, fmt.Errorf("windows: frame capture failed (rc=%d)", rc)
 	}
@@ -649,9 +669,11 @@ type winEncoder struct {
 	dll     *winFFmpegDLL
 	profile protocol.VideoCodecProfile
 	cfg     media.EncoderConfig
-	handle  uintptr
-	hw      bool
-	packets []*media.EncodedPacket
+	handle      uintptr
+	hw          bool
+	comThread   bool
+	comUninit   bool
+	packets     []*media.EncodedPacket
 }
 
 func (e *winEncoder) Profile() protocol.VideoCodecProfile { return e.profile }
@@ -696,9 +718,23 @@ func (e *winEncoder) closeEncoder() {
 	}
 	e.handle, e.gpuDevice = 0, 0
 	e.packets = nil
+	if e.comUninit {
+		procCoUninitialize.Call()
+		e.comUninit = false
+	}
+	if e.comThread {
+		runtime.UnlockOSThread()
+		e.comThread = false
+	}
 }
 
 func (e *winEncoder) openEncoder(device uintptr) error {
+	if !e.comThread {
+		runtime.LockOSThread()
+		e.comThread = true
+		hr, _, _ := procCoInitializeEx.Call(0, coinitMultithreaded)
+		e.comUninit = int32(hr) >= 0
+	}
 	var handle uintptr
 	var errBuf [512]byte
 	cfg := e.cfg
@@ -720,6 +756,7 @@ func (e *winEncoder) openEncoder(device uintptr) error {
 		}
 	}
 	if int32(r) != 0 || handle == 0 {
+		e.closeEncoder()
 		return fmt.Errorf("windows: encoder open failed: %s", cBytesToString(errBuf[:]))
 	}
 	e.handle, e.gpuDevice = handle, device
@@ -1237,17 +1274,27 @@ func (in *winInputInjector) Inject(ev protocol.RemoteInputEvent) error {
 		if err != nil {
 			return err
 		}
+		codeUnits := units[:len(units)-1]
 		var packets [4]keyInputPacket
 		count := 0
-		for _, unit := range units[:len(units)-1] {
+		// Emit all KEYEVENTF_UNICODE key-downs before key-ups so Windows
+		// assembles UTF-16 surrogate pairs (non-BMP emoji/symbols) cleanly.
+		for _, unit := range codeUnits {
 			packets[count] = keyInputPacket{inputType: inputKeyboard, ki: keybdInput{wScan: unit, dwFlags: keyEventUnicode}}
-			packets[count+1] = keyInputPacket{inputType: inputKeyboard, ki: keybdInput{wScan: unit, dwFlags: keyEventUnicode | keyEventKeyUp}}
-			count += 2
+			count++
+		}
+		for _, unit := range codeUnits {
+			packets[count] = keyInputPacket{inputType: inputKeyboard, ki: keybdInput{wScan: unit, dwFlags: keyEventUnicode | keyEventKeyUp}}
+			count++
 		}
 		n, _, err := procSendInput.Call(uintptr(count), uintptr(unsafe.Pointer(&packets[0])), unsafe.Sizeof(packets[0]))
 		if int(n) != count {
-			if int(n)%2 != 0 && int(n) < count {
-				procSendInput.Call(1, uintptr(unsafe.Pointer(&packets[n])), unsafe.Sizeof(packets[0]))
+			downCount := len(codeUnits)
+			if int(n) > 0 && int(n) < count {
+				releaseFrom := max(downCount, int(n))
+				if releaseFrom < count {
+					procSendInput.Call(uintptr(count-releaseFrom), uintptr(unsafe.Pointer(&packets[releaseFrom])), unsafe.Sizeof(packets[0]))
+				}
 			}
 			return fmt.Errorf("windows: SendInput text: %w", err)
 		}
@@ -1445,7 +1492,14 @@ var indicatorWndProc = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam
 			procFillRect.Call(hdc, uintptr(unsafe.Pointer(&full)), keyBrush)
 			procDeleteObject.Call(keyBrush)
 			brush, _, _ := procCreateSolidBrush.Call(0x003539E5) // BGR bright red
-			edges := [4]winRect{{0, 0, w, 3}, {0, h - 3, w, h}, {0, 0, 3, h}, {w - 3, 0, w, h}}
+			dpi := int32(96)
+			if procGetDpiForWindow.Find() == nil {
+				if r, _, _ := procGetDpiForWindow.Call(hwnd); r >= 96 {
+					dpi = int32(r)
+				}
+			}
+			bw := max(int32(3), (3*dpi+48)/96)
+			edges := [4]winRect{{0, 0, w, bw}, {0, h - bw, w, h}, {0, 0, bw, h}, {w - bw, 0, w, h}}
 			for i := range edges {
 				procFillRect.Call(hdc, uintptr(unsafe.Pointer(&edges[i])), brush)
 			}
@@ -1557,6 +1611,14 @@ func (ind *winIndicator) uiThreadLoop(stopped chan struct{}, ready chan<- error)
 		applyExcludeFromCapture(border)
 		ind.borderHwnd.Store(border)
 		procShowWindow.Call(border, 4) // SW_SHOWNOACTIVATE
+		// Raise border above Windows taskbar (Shell_TrayWnd / Shell_SecondaryTrayWnd).
+		const (
+			hwndTopmost   = ^uintptr(0)
+			swpNoSize     = 0x0001
+			swpNoMove     = 0x0002
+			swpNoActivate = 0x0010
+		)
+		procSetWindowPos.Call(border, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 	}
 
 	bannerTitle, _ := syscall.UTF16PtrFromString("LetsAssist indicator")
@@ -1663,88 +1725,8 @@ func (ind *winIndicator) Hide() {
 	globalWinIndicator.CompareAndSwap(ind, nil)
 }
 
-// --- WallpaperController (SystemParametersInfoW) ---
-
-type winWallpaper struct {
-	mu        sync.Mutex
-	savedPath string
-	hidden    bool
-}
-
-func (w *winWallpaper) Supported() bool { return true }
-
-func (w *winWallpaper) Hide() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.hidden {
-		return nil
-	}
-	var buf [windows.MAX_PATH]uint16
-	r, _, _ := procSystemParametersInfoW.Call(0x0073 /* SPI_GETDESKWALLPAPER */, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])), 0)
-	if r != 0 {
-		w.savedPath = windows.UTF16ToString(buf[:])
-	}
-	empty, _ := syscall.UTF16PtrFromString("")
-	procSystemParametersInfoW.Call(0x0014 /* SPI_SETDESKWALLPAPER */, 0, uintptr(unsafe.Pointer(empty)), 0)
-	w.hidden = true
-	return nil
-}
-
-func (w *winWallpaper) Restore() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if !w.hidden {
-		return nil
-	}
-	if w.savedPath != "" {
-		ptr, _ := syscall.UTF16PtrFromString(w.savedPath)
-		procSystemParametersInfoW.Call(0x0014 /* SPI_SETDESKWALLPAPER */, 0, uintptr(unsafe.Pointer(ptr)), 0)
-	}
-	w.hidden = false
-	return nil
-}
+// --- WallpaperController implemented in wallpaper_windows.go (COM IDesktopWallpaper) ---
 
 // --- DisplayModeController (EnumDisplaySettingsExW / ChangeDisplaySettingsExW) ---
 
-// --- PrivilegeManager (UAC Elevation Detection & ShellExecuteW "runas") ---
-
-type winPrivileges struct{}
-
-func (p *winPrivileges) NeedsElevationBanner() bool {
-	tok := windows.GetCurrentProcessToken()
-	return !tok.IsElevated()
-}
-
-func (p *winPrivileges) RestartElevated(args []string) error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	allArgs := append([]string{platform.ElevationRestartFlag, strconv.Itoa(os.Getpid())}, args...)
-	verb, _ := syscall.UTF16PtrFromString("runas")
-	file, _ := syscall.UTF16PtrFromString(exe)
-	params, err := syscall.UTF16PtrFromString(windows.ComposeCommandLine(allArgs))
-	if err != nil {
-		return err
-	}
-	dir, _ := syscall.UTF16PtrFromString(filepath.Dir(exe))
-	return windows.ShellExecute(0, verb, file, params, dir, windows.SW_SHOWNORMAL)
-}
-
-func (p *winPrivileges) WaitForElevationRestart(args []string) {
-	if len(args) < 2 || args[0] != platform.ElevationRestartFlag {
-		return
-	}
-	pid, err := strconv.ParseUint(args[1], 10, 32)
-	if err != nil || pid == 0 || pid == uint64(os.Getpid()) {
-		return
-	}
-	parent, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
-	if err != nil {
-		return // The previous instance has usually already exited.
-	}
-	defer windows.CloseHandle(parent)
-	// Let the previous instance release its listeners during normal shutdown.
-	// Bound the wait so a stuck process cannot prevent startup.
-	_, _ = windows.WaitForSingleObject(parent, 5000)
-}
+// --- PrivilegeManager implemented in elevation_windows.go (UAC same-user SID & nonce handshake) ---

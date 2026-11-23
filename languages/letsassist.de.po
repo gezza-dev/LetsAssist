@@ -538,14 +538,24 @@ msgstr "Geben Sie die ID oder Adresse des entfernten Computers ein."
 #: ui.text116
 msgid ""
 "Enter up to five relay URLs, one per line. Leave blank to use project relays. Both computers "
-"need at least one relay in common. Custom relays replace the project list; public ntfy service "
-"remains the backup. Use wss:// for encrypted connections. Save when no session is active."
+"need at least one relay in common. Custom relays replace the project list; MQTT relays remain "
+"the backup. Use wss:// for encrypted connections. Save when no session is active."
 msgstr ""
 "Geben Sie bis zu fünf Relay-URLs ein, eine pro Zeile. Lassen Sie das Feld leer, um die Projekt-"
 "Relays zu verwenden. Beide Computer benötigen mindestens ein gemeinsames Relay. "
-"Benutzerdefinierte Relays ersetzen die Projektliste. Der öffentliche ntfy-Dienst bleibt als "
-"Ausweichlösung verfügbar. Verwenden Sie wss:// für verschlüsselte Verbindungen. Speichern Sie "
-"die Einstellungen, wenn keine Sitzung aktiv ist."
+"Benutzerdefinierte Relays ersetzen die Projektliste; MQTT-Relays bleiben als Ausweichlösung "
+"verfügbar. Verwenden Sie wss:// für verschlüsselte Verbindungen. Speichern Sie die "
+"Einstellungen, wenn keine Sitzung aktiv ist."
+
+msgid ""
+"Enter up to five MQTT over WebSocket relay URLs, one per line. Leave blank to use project "
+"relays. Both computers need at least one relay in common. Custom relays replace the project "
+"list. Use wss:// for encrypted connections. Save when no session is active."
+msgstr ""
+"Geben Sie bis zu fünf MQTT-über-WebSocket-Relay-URLs ein, eine pro Zeile. Lassen Sie das Feld "
+"leer, um die Projekt-Relays zu verwenden. Beide Computer benötigen mindestens ein gemeinsames "
+"Relay. Benutzerdefinierte Relays ersetzen die Projektliste. Verwenden Sie wss:// für "
+"verschlüsselte Verbindungen. Speichern Sie die Einstellungen, wenn keine Sitzung aktiv ist."
 
 #: lclstrconsts.rsmterror
 msgid "Error"
@@ -850,11 +860,11 @@ msgstr "Empfangsport (UDP)"
 
 #: ui.text187
 msgid ""
-"Local ID connections use LAN discovery first. Otherwise, rendezvous uses Nostr with ntfy as a "
+"Local ID connections use LAN discovery first. Otherwise, rendezvous uses Nostr with MQTT as a "
 "backup. Proxy connections use public rendezvous."
 msgstr ""
 "Bei Verbindungen per ID sucht LetsAssist zuerst im lokalen Netzwerk. Wird der Computer dort "
-"nicht gefunden, nutzt der Vermittlungsdienst Nostr und bei Bedarf ntfy. Proxy-Verbindungen "
+"nicht gefunden, nutzt der Vermittlungsdienst Nostr und bei Bedarf MQTT. Proxy-Verbindungen "
 "verwenden den öffentlichen Vermittlungsdienst."
 
 #: ui.text188
@@ -928,6 +938,9 @@ msgstr "Es ist kein Support-Techniker verbunden."
 #: ui.text212
 msgid "Nostr Relays"
 msgstr "Nostr-Relays"
+
+msgid "MQTT Relays"
+msgstr "MQTT-Relays"
 
 #: letsassiststrings.strpermissiondisabled
 msgid "Not enabled"

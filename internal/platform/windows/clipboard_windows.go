@@ -4,6 +4,7 @@ package windows
 
 import (
 	"runtime"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -58,10 +59,26 @@ func readOpenClipboard() (string, bool) {
 	return "", false
 }
 
+func openClipboardWithRetry(owner uintptr) bool {
+	const (
+		openAttempts = 10
+		openRetryMs  = 20 * time.Millisecond
+	)
+	for attempt := 0; attempt < openAttempts; attempt++ {
+		if r, _, _ := openClipboard.Call(owner); r != 0 {
+			return true
+		}
+		if attempt+1 < openAttempts {
+			time.Sleep(openRetryMs)
+		}
+	}
+	return false
+}
+
 func (c winTextClipboard) ReadText() (string, uint64, bool) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if r, _, _ := openClipboard.Call(0); r == 0 {
+	if !openClipboardWithRetry(0) {
 		return "", 0, false
 	}
 	defer closeClipboard.Call()
@@ -105,7 +122,7 @@ func (c winTextClipboard) WriteText(text string) uint64 {
 	copy(unsafe.Slice((*uint16)(unsafe.Pointer(address)), len(units)), units)
 	globalUnlock.Call(handle)
 
-	if r, _, _ := openClipboard.Call(owner); r == 0 {
+	if !openClipboardWithRetry(owner) {
 		return 0
 	}
 	defer closeClipboard.Call()
@@ -125,7 +142,7 @@ func (c winTextClipboard) ClearIfUnchanged(expected string, sequence uint64) boo
 	if sequence == 0 || c.Sequence() != sequence {
 		return false
 	}
-	if r, _, _ := openClipboard.Call(0); r == 0 {
+	if !openClipboardWithRetry(0) {
 		return false
 	}
 	defer closeClipboard.Call()

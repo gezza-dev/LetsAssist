@@ -11,6 +11,7 @@ import (
 
 	"github.com/LetsAssistProject/letsassist/assets"
 	"github.com/LetsAssistProject/letsassist/internal/ui/i18n"
+	uitheme "github.com/LetsAssistProject/letsassist/internal/ui/theme"
 	"github.com/LetsAssistProject/letsassist/internal/ui/widgets"
 )
 
@@ -108,6 +109,7 @@ func (d *DiagnosticsWindow) Show() {
 		entry.SetText(joined)
 	}
 	win.Show()
+	uitheme.ConfigureNativeWindow(win)
 	win.RequestFocus()
 }
 

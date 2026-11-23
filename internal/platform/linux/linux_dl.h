@@ -10,7 +10,7 @@ int la_lnx_has_capture_lib(void);
 int la_lnx_has_video_lib(void);
 
 /* Wayland wrappers */
-void *la_lnx_wayland_open(const char *parent, uint32_t fps, int notify_relative, const char *shortcut_desc);
+void *la_lnx_wayland_open(const char *parent, uint32_t fps, int notify_relative, int cursor_metadata, const char *shortcut_desc);
 int la_lnx_wayland_shortcut_trigger(void *h, char *trigger, uint32_t cap);
 int la_lnx_wayland_shortcut_poll(void *h);
 int la_lnx_wayland_notification_show(void *h, const char *summary, const char *body, const char *action_label);
@@ -33,6 +33,7 @@ uint64_t la_lnx_wayland_clipboard_sequence(void *h);
 int la_lnx_wayland_clipboard_read(void *h, char *text, uint32_t cap, uint32_t *len, uint64_t *seq);
 int la_lnx_wayland_clipboard_write(void *h, const char *text, uint32_t len, uint64_t *seq);
 int la_lnx_wayland_main_window_control(void *h);
+uint32_t la_lnx_wayland_input_capabilities(void *h);
 int la_lnx_wayland_control(void *h, int enabled);
 int la_lnx_wayland_inject(void *h, uint32_t kind, uint32_t action, uint32_t button,
                           uint32_t x, uint32_t y, int32_t wheel,
@@ -106,6 +107,10 @@ int la_lnx_present_frame(void *, uintptr_t frame, int x, int y, int w, int h, in
 void la_lnx_present_hide(void *);
 void la_lnx_present_close(void *);
 int la_lnx_present_toolbar(void *, int x, int y, int w, int h, const uint8_t *rgba, int sw, int sh);
+int la_lnx_has_present_toolbar_bar(void);
+int la_lnx_present_toolbar_bar(void *, int x, int y, int w, int h, const uint8_t *rgba, int sw, int sh);
+int la_lnx_has_present_monitor(void);
+int la_lnx_present_monitor(void *, int x, int y, int w, int h, const uint8_t *rgba, int sw, int sh);
 int la_lnx_has_native_cursor(void);
 int la_lnx_present_cursor(void *, int x, int y, int w, int h, const uint8_t *rgba, int sw, int sh);
 

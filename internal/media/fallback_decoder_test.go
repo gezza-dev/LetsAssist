@@ -107,3 +107,31 @@ func TestFallbackDecoderRetriesTheKeyFrameAndHandlesOpenFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestFallbackDecoderRetriesHardwareOnCodecSwitch(t *testing.T) {
+	primary := &stubFallbackDecoder{hardware: true, openError: errors.New("hevc hw unavailable")}
+	decoder := NewFallbackDecoder(primary, &stubFallbackDecoder{})
+	defer decoder.Close()
+
+	hevcCfg := protocol.VideoEncoderConfiguration{
+		Codec: protocol.VideoCodecHEVC, Width: 64, Height: 48, FPSNum: 30, FPSDen: 1, BitrateBps: 500_000,
+	}
+	if err := decoder.Configure(hevcCfg); err != nil {
+		t.Fatalf("HEVC configure: %v", err)
+	}
+	if decoder.IsHardware() {
+		t.Fatal("expected HEVC fallback to software")
+	}
+
+	// Switching wire codec to H.264 must retry hardware primary instead of staying stuck in software.
+	primary.openError = nil
+	h264Cfg := protocol.VideoEncoderConfiguration{
+		Codec: protocol.VideoCodecH264, Width: 64, Height: 48, FPSNum: 30, FPSDen: 1, BitrateBps: 500_000,
+	}
+	if err := decoder.Configure(h264Cfg); err != nil {
+		t.Fatalf("H264 configure: %v", err)
+	}
+	if !decoder.IsHardware() {
+		t.Fatal("expected FallbackDecoder to re-enable hardware primary after wire codec change")
+	}
+}

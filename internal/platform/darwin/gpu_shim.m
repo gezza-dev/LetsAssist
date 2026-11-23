@@ -16,11 +16,21 @@ void la_go_gpu_layout(void *handle,double x,double y,double w,double h,int show,
     la_mac_gpu_video_layout(handle,x,y,w,h,show!=0);
     if(!updateMask || !handle)return;
     LAGpuViewer *viewer=(__bridge LAGpuViewer *)handle;
-    CGRect bounds=CGRectMake(0,0,w,h);
+    NSView *parent=viewer->view.superview;
+    double clipX=x,clipY=y,clipW=w,clipH=h;
+    if(parent) {
+        double parentW=parent.bounds.size.width,parentH=parent.bounds.size.height;
+        clipX=fmax(0.0,x);
+        clipY=fmax(0.0,y);
+        clipW=fmax(0.0,fmin(parentW,x+w)-clipX);
+        clipH=fmax(0.0,fmin(parentH,y+h)-clipY);
+    }
+    double shiftX=x-clipX,shiftY=y-clipY;
+    CGRect bounds=CGRectMake(0,0,clipW,clipH);
     CGPathRef path=NULL;
     /* Only the persistent toolbar and HUD affect the video mask. */
     for(unsigned i=0;i<3;i++,cutouts+=4) {
-        CGRect hole=CGRectMake(cutouts[0],cutouts[1],cutouts[2],cutouts[3]);
+        CGRect hole=CGRectMake(cutouts[0]+shiftX,cutouts[1]+shiftY,cutouts[2],cutouts[3]);
         if(CGRectIsEmpty(hole) || !CGRectIntersectsRect(bounds,hole))continue;
         if(!path)path=CGPathCreateWithRect(bounds,NULL);
         CGPathRef excluded=CGPathCreateWithRect(hole,NULL);

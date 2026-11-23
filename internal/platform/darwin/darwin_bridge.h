@@ -87,6 +87,7 @@ typedef struct {
 int la_mac_list_display_modes(uint32_t displayID, LAMacDisplayMode *outModes, int maxModes);
 int la_mac_apply_display_mode(uint32_t displayID, uint32_t width, uint32_t height,
                               uint32_t pixelWidth, uint32_t pixelHeight);
+int la_mac_display_layout(uint32_t displayID, uint32_t *outHeight, uint32_t *outTopInset);
 
 /* CVPixelBuffer helpers for zero-copy & NV12/RGBA extraction */
 int la_mac_cvbuf_copy_nv12(void *cvPixelBuffer,
@@ -99,6 +100,7 @@ void la_mac_cvbuf_release(void *cvPixelBuffer);
 /* Native VideoToolbox Annex-B Encoder & Decoder (works standalone without external FFmpeg dylibs,
    plus optional dlopen of libletsassist_video.dylib for libx264 software fallback) */
 int la_vt_probe_codec(uint32_t codec, int *outHWDecode, int *outSWFallback);
+int la_vt_probe_encode_hw(uint32_t codec);
 
 void *la_vt_enc_open(uint32_t codec, int forceSoftware, uint32_t width, uint32_t height,
                      uint32_t fps, uint32_t bitrateBps, int *outIsHW, char *errBuf, uint32_t errCap);

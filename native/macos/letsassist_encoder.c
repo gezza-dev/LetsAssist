@@ -123,13 +123,13 @@ static int open_encoder(uint32_t codec,uint32_t w,uint32_t h,uint32_t fn,uint32_
     }
     if(software) {
         av_dict_free(&opts);
-        av_dict_set(&opts,"preset","ultrafast",0);
+        av_dict_set(&opts,"preset","veryfast",0);
         av_dict_set(&opts,"tune","zerolatency",0);
         av_dict_set(&opts,"forced-idr","1",0);
         v->gop_size=INT32_MAX;v->keyint_min=INT32_MAX;
         v->thread_count=4;v->rc_max_rate=rate;v->rc_buffer_size=rate;
         av_dict_set(&opts,"x264-params",
-            "repeat-headers=1:annexb=1:bframes=0:rc-lookahead=0:scenecut=0",0);
+            "repeat-headers=1:annexb=1:bframes=0:rc-lookahead=0:scenecut=0:sliced-threads=1",0);
     }
     if(input) {
         int pri,trc,matrix;

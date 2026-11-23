@@ -37,7 +37,7 @@ func platformValidEntryName(name string) bool {
 	}
 	for i := 0; i < len(name); i++ {
 		ch := name[i]
-		if ch < 32 || ch == '/' || ch == 0 {
+		if ch < 32 || ch == '/' || ch == '\\' || ch == ':' || ch == 0 {
 			return false
 		}
 	}
@@ -64,36 +64,42 @@ func platformFilePathAllowed(p string) bool {
 	if hasForbiddenUnixPrefix(clean) {
 		return false
 	}
-	// Walk every existing component from "/" downward and reject symlinks.
+	// Walk every existing component from "/" downward: reject symlinks, FIFOs,
+	// sockets, devices, and non-local/network/FUSE filesystems.
 	cur := "/"
-	if fi, err := os.Lstat(cur); err == nil && (fi.Mode()&os.ModeSymlink) != 0 {
+	if fi, err := os.Lstat(cur); err != nil || !fi.IsDir() || !platformLocalFilesystemPath(cur) {
 		return false
 	}
 	if clean == "/" {
 		return true
 	}
-	for _, seg := range strings.Split(strings.TrimPrefix(clean, "/"), "/") {
+	segs := strings.Split(strings.TrimPrefix(clean, "/"), "/")
+	for i, seg := range segs {
 		if seg == "" {
 			continue
 		}
+		isLast := i == len(segs)-1
 		cur = filepath.Join(cur, seg)
 		fi, err := os.Lstat(cur)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				// Remaining tail does not exist yet; ancestors were real directories.
+			if errors.Is(err, os.ErrNotExist) && isLast {
+				// Missing final leaf is allowed for save targets when ancestors are valid local dirs.
 				return true
 			}
 			return false
 		}
-		if (fi.Mode() & os.ModeSymlink) != 0 {
+		mode := fi.Mode()
+		if !mode.IsDir() && !mode.IsRegular() {
+			return false
+		}
+		if !isLast && !mode.IsDir() {
+			return false
+		}
+		if !platformLocalFilesystemPath(cur) {
 			return false
 		}
 	}
 	return true
-}
-
-func platformIsHidden(_ string, baseName string, _ os.FileInfo) bool {
-	return strings.HasPrefix(baseName, ".")
 }
 
 func platformListRootItems() []FileListItem {
@@ -137,7 +143,7 @@ func platformOpenRegularNoFollow(path string) (*os.File, int64, error) {
 	if !platformFilePathAllowed(path) {
 		return nil, 0, errors.New("file path is not allowed")
 	}
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -149,6 +155,10 @@ func platformOpenRegularNoFollow(path string) (*os.File, int64, error) {
 	if (st.Mode & unix.S_IFMT) != unix.S_IFREG {
 		_ = unix.Close(fd)
 		return nil, 0, errors.New("path is not a regular file")
+	}
+	if !platformLocalFilesystemFD(fd) {
+		_ = unix.Close(fd)
+		return nil, 0, errors.New("file is not on a local filesystem")
 	}
 	if st.Size < 0 || st.Size > MaxTransferFileSize {
 		_ = unix.Close(fd)

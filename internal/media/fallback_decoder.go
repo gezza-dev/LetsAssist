@@ -55,6 +55,13 @@ func (d *FallbackDecoder) Configure(cfg protocol.VideoEncoderConfiguration) erro
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
+	if d.usingSoftware && d.cfg.Codec != 0 && cfg.Codec != d.cfg.Codec {
+		// Switching to a different wire codec retries hardware decoding cleanly.
+		_ = d.software.Close()
+		d.active = d.primary
+		d.usingSoftware = false
+		d.waitKeyFrame = false
+	}
 	d.cfg = cfg
 	d.configured = false
 	if err := d.active.Configure(cfg); err != nil {

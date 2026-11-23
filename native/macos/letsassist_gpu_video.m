@@ -8,6 +8,7 @@
 #import <QuartzCore/CATransaction.h>
 #include <pthread.h>
 #include <fenv.h>
+#include <math.h>
 #include "letsassist_gpu_video.h"
 
 @interface LAVideoView : NSView
@@ -32,6 +33,7 @@
     uint64_t pendingAt,pendingSerial,lastSerial,presentedSerial,generation;
     uint64_t attemptSerial,nextRetryUs;uint32_t attempts;
     NSRect lastRect;double lastScale;
+    double fullW,fullH,cropLeft,cropBottom;
     double previousPresented;
     BOOL scheduled, inflight, visible, stopped, retry;
     LAGpuVideoStats counters;
@@ -182,12 +184,46 @@ static uint64_t hostUs(void) { return (uint64_t)(CACurrentMediaTime()*1000000.0)
     if(!inputColor)inputColor=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CIImage *image=[CIImage imageWithCVPixelBuffer:buffer options:@{kCIImageColorSpace:(__bridge id)inputColor}];
     CGColorSpaceRelease(inputColor);
+
+    pthread_mutex_lock(&lock);
+    double targetFullW=fullW,targetFullH=fullH,offsetLeft=cropLeft,offsetBottom=cropBottom;
+    pthread_mutex_unlock(&lock);
+    if(targetFullW<=0.5 || targetFullH<=0.5) {
+        targetFullW=(double)texture.width;
+        targetFullH=(double)texture.height;
+        offsetLeft=0.0;
+        offsetBottom=0.0;
+    }
+
+    size_t srcW=CVPixelBufferGetWidth(buffer),srcH=CVPixelBufferGetHeight(buffer);
+    double sx=targetFullW/(double)srcW;
+    double sy=targetFullH/(double)srcH;
+    BOOL exactInt=(fabs(sx-round(sx))<0.002 && fabs(sy-round(sy))<0.002 && round(sx)>=1.0 && round(sy)>=1.0);
     /* Core Image uses a bottom-left origin. AppKit flips the backing layer of
      * this flipped view; avoid a second flip of the pixels. */
-    CGAffineTransform scale=CGAffineTransformMakeScale(
-        (double)texture.width/CVPixelBufferGetWidth(buffer),
-        (double)texture.height/CVPixelBufferGetHeight(buffer));
-    image=[image imageByApplyingTransform:scale];
+    if(exactInt) {
+        if(round(sx)>1.0 || round(sy)>1.0) {
+            image=[[image imageBySamplingNearest] imageByApplyingTransform:CGAffineTransformMakeScale(sx,sy)];
+        }
+    } else {
+        CIFilter *lanczos=[CIFilter filterWithName:@"CILanczosScaleTransform"];
+        if(lanczos) {
+            [lanczos setValue:[image imageByClampingToExtent] forKey:kCIInputImageKey];
+            [lanczos setValue:@(sy) forKey:kCIInputScaleKey];
+            [lanczos setValue:@(sx/sy) forKey:kCIInputAspectRatioKey];
+            CIImage *scaled=lanczos.outputImage;
+            if(scaled) {
+                image=[scaled imageByCroppingToRect:CGRectMake(0,0,targetFullW,targetFullH)];
+            } else {
+                image=[image imageByApplyingTransform:CGAffineTransformMakeScale(sx,sy)];
+            }
+        } else {
+            image=[image imageByApplyingTransform:CGAffineTransformMakeScale(sx,sy)];
+        }
+    }
+    if(offsetLeft!=0.0 || offsetBottom!=0.0) {
+        image=[image imageByApplyingTransform:CGAffineTransformMakeTranslation(-offsetLeft,-offsetBottom)];
+    }
     [context render:image toMTLTexture:texture commandBuffer:command
         bounds:CGRectMake(0,0,texture.width,texture.height) colorSpace:layer.colorspace];
 }
@@ -214,7 +250,7 @@ static uint64_t hostUs(void) { return (uint64_t)(CACurrentMediaTime()*1000000.0)
     next.wantsLayer=YES;next.layer=fresh;next.hidden=YES;
     [view removeFromSuperview];view=next;layer=fresh;
     [parent addSubview:view positioned:NSWindowBelow relativeTo:nil];
-    lastRect=NSZeroRect;lastScale=0;
+    lastRect=NSZeroRect;lastScale=0;fullW=0;fullH=0;cropLeft=0;cropBottom=0;
 }
 @end
 void *la_mac_gpu_video_create(void *host,char *error,uint32_t capacity) {
@@ -242,28 +278,39 @@ void la_mac_gpu_video_layout(void *handle,double x,double y,double w,double h,ui
     NSView *bottom=parent.subviews.firstObject;
     if(bottom && bottom!=v->view)
         [parent addSubview:v->view positioned:NSWindowBelow relativeTo:bottom];
-    if(!parent.isFlipped)y=parent.bounds.size.height-y-h;
-    NSRect rect=NSMakeRect(x,y,w,h);
+    double parentW=parent.bounds.size.width,parentH=parent.bounds.size.height;
+    double clipX=fmax(0.0,x),clipY=fmax(0.0,y);
+    double clipRight=fmin(parentW,x+w),clipBottomY=fmin(parentH,y+h);
+    double clipW=fmax(0.0,clipRight-clipX),clipH=fmax(0.0,clipBottomY-clipY);
+    double viewY=parent.isFlipped ? clipY : (parentH-clipY-clipH);
+    NSRect rect=NSMakeRect(clipX,viewY,clipW,clipH);
     double scale=parent.window.backingScaleFactor;if(scale<=0)scale=1;
-    BOOL showNow=show && w>0 && h>0 && parent.window.isVisible &&
+    double nextFullW=w*scale,nextFullH=h*scale;
+    double nextCropLeft=(clipX-x)*scale;
+    double nextCropBottom=((y+h)-(clipY+clipH))*scale;
+    BOOL showNow=show && clipW>0 && clipH>0 && w>0 && h>0 && parent.window.isVisible &&
         !parent.window.isMiniaturized && parent.window.isOnActiveSpace;
     pthread_mutex_lock(&v->lock);
-    BOOL geometry=!NSEqualRects(v->lastRect,rect) || v->lastScale!=scale;
+    BOOL frameChanged=!NSEqualRects(v->lastRect,rect) || v->lastScale!=scale;
+    BOOL cropChanged=fabs(v->fullW-nextFullW)>0.25 || fabs(v->fullH-nextFullH)>0.25 ||
+        fabs(v->cropLeft-nextCropLeft)>0.25 || fabs(v->cropBottom-nextCropBottom)>0.25;
+    BOOL geometry=frameChanged || cropChanged;
     showNow=showNow && !v->counters.failed;
     BOOL changed=geometry || v->visible!=showNow;
     if(changed){v->attemptSerial=0;v->attempts=0;v->nextRetryUs=0;}
     v->visible=showNow;
     BOOL visible=v->visible;
+    v->lastRect=rect;v->lastScale=scale;
+    v->fullW=nextFullW;v->fullH=nextFullH;v->cropLeft=nextCropLeft;v->cropBottom=nextCropBottom;
     if(visible && !v->pending && v->lastFrame &&
        (changed || (!v->inflight && v->retry && hostUs()>=v->nextRetryUs))) {
         v->pending=CVPixelBufferRetain(v->lastFrame);v->pendingAt=hostUs();v->pendingSerial=v->lastSerial;
     }
-    v->lastRect=rect;v->lastScale=scale;
     pthread_mutex_unlock(&v->lock);
-    if(changed) {
+    if(frameChanged || v->view.hidden==visible) {
         [CATransaction begin];[CATransaction setDisableActions:YES];
         v->view.frame=rect;v->layer.contentsScale=scale;
-        v->layer.drawableSize=CGSizeMake(round(w*scale),round(h*scale));
+        v->layer.drawableSize=CGSizeMake(round(clipW*scale),round(clipH*scale));
         v->view.hidden=!visible;[CATransaction commit];
         /* Register a new/revealed layer before its first drawable is submitted.
          * A static desktop otherwise has no later frame to retry after the

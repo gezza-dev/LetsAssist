@@ -13,10 +13,12 @@ import (
 
 // WSOptions configures a WebSocket dial and session.
 type WSOptions struct {
-	Headers    map[string]string
-	RawHeaders string
-	Timeout    time.Duration
-	MaxMessage int
+	Headers      map[string]string
+	RawHeaders   string
+	Subprotocols []string
+	Binary       bool
+	Timeout      time.Duration
+	MaxMessage   int
 }
 
 // WSHandshakeError retains the HTTP response metadata for retry decisions.
@@ -29,7 +31,7 @@ type WSHandshakeError struct {
 func (e *WSHandshakeError) Error() string { return "WebSocket handshake failed: " + e.Err.Error() }
 func (e *WSHandshakeError) Unwrap() error { return e.Err }
 
-// WSConn wraps a coder/websocket connection with LetsAssist's UTF-8 validation,
+// WSConn wraps a coder/websocket connection with LetsAssist's frame-type validation,
 // bounded message sizes, single-message backpressure reader, and clean shutdown.
 type WSConn struct {
 	mu        sync.Mutex
@@ -39,6 +41,8 @@ type WSConn struct {
 	conn      *websocket.Conn
 	transport *http.Transport
 	status    int
+	subproto  string
+	binary    bool
 	limit     int
 	messages  chan []byte
 	consumed  chan struct{}
@@ -74,6 +78,7 @@ func (c *Client) DialWebSocket(parent context.Context, rawURL string, opts WSOpt
 	conn, resp, err := websocket.Dial(dialCtx, rawURL, &websocket.DialOptions{
 		HTTPClient:      httpClient,
 		HTTPHeader:      hdr,
+		Subprotocols:    opts.Subprotocols,
 		CompressionMode: websocket.CompressionDisabled,
 	})
 	if err != nil {
@@ -97,6 +102,8 @@ func (c *Client) DialWebSocket(parent context.Context, rawURL string, opts WSOpt
 		conn:      conn,
 		transport: transport,
 		status:    status,
+		subproto:  conn.Subprotocol(),
+		binary:    opts.Binary,
 		limit:     limit,
 		messages:  make(chan []byte, 1),
 		consumed:  make(chan struct{}, 1),
@@ -108,6 +115,9 @@ func (c *Client) DialWebSocket(parent context.Context, rawURL string, opts WSOpt
 
 // StatusCode returns the HTTP upgrade status code (typically 101).
 func (w *WSConn) StatusCode() int { return w.status }
+
+// Subprotocol returns the negotiated WebSocket subprotocol, if any.
+func (w *WSConn) Subprotocol() string { return w.subproto }
 
 func (w *WSConn) fail(reason string) {
 	w.mu.Lock()
@@ -130,10 +140,18 @@ func (w *WSConn) readLoop() {
 			w.fail("WebSocket receive closed")
 			return
 		}
-		if kind != websocket.MessageText || !utf8.Valid(data) || len(data) > w.limit {
-			clear(data)
-			w.fail(ErrInvalidWSMessage.Error())
-			return
+		if w.binary {
+			if kind != websocket.MessageBinary || len(data) > w.limit {
+				clear(data)
+				w.fail(ErrInvalidWSMessage.Error())
+				return
+			}
+		} else {
+			if kind != websocket.MessageText || !utf8.Valid(data) || len(data) > w.limit {
+				clear(data)
+				w.fail(ErrInvalidWSMessage.Error())
+				return
+			}
 		}
 		select {
 		case w.messages <- data:
@@ -152,7 +170,7 @@ func (w *WSConn) readLoop() {
 
 // SendText validates UTF-8 and frame size, writes a text message, and zeroes its internal buffer.
 func (w *WSConn) SendText(ctx context.Context, text string) error {
-	if len(text) > w.limit {
+	if w.binary || len(text) > w.limit {
 		w.fail("Invalid or oversized WebSocket send")
 		return ErrInvalidWSMessage
 	}
@@ -170,9 +188,29 @@ func (w *WSConn) SendText(ctx context.Context, text string) error {
 	return nil
 }
 
+// SendBinary validates frame size, writes a binary message, and zeroes its internal buffer.
+func (w *WSConn) SendBinary(ctx context.Context, payload []byte) error {
+	if !w.binary || len(payload) > w.limit {
+		w.fail("Invalid or oversized WebSocket send")
+		return ErrInvalidWSMessage
+	}
+	data := make([]byte, len(payload))
+	copy(data, payload)
+	defer clear(data)
+
+	if err := w.conn.Write(ctx, websocket.MessageBinary, data); err != nil {
+		w.fail("WebSocket send failed")
+		return fmt.Errorf("WebSocket send failed: %w", err)
+	}
+	return nil
+}
+
 // ReceiveText blocks until the next validated UTF-8 text message arrives or ctx expires.
 // Notice that ctx expiration only cancels this wait, leaving the underlying reader alive!
 func (w *WSConn) ReceiveText(ctx context.Context) (string, error) {
+	if w.binary {
+		return "", ErrInvalidWSMessage
+	}
 	select {
 	case data := <-w.messages:
 		msg := string(data)
@@ -192,6 +230,34 @@ func (w *WSConn) ReceiveText(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("%s", reason)
 	case <-ctx.Done():
 		return "", ctx.Err()
+	}
+}
+
+// ReceiveBinary blocks until the next validated binary message arrives or ctx expires.
+func (w *WSConn) ReceiveBinary(ctx context.Context) ([]byte, error) {
+	if !w.binary {
+		return nil, ErrInvalidWSMessage
+	}
+	select {
+	case data := <-w.messages:
+		out := make([]byte, len(data))
+		copy(out, data)
+		clear(data)
+		select {
+		case w.consumed <- struct{}{}:
+		case <-w.ctx.Done():
+		}
+		return out, nil
+	case <-w.ctx.Done():
+		w.mu.Lock()
+		reason := w.failure
+		w.mu.Unlock()
+		if reason == "" {
+			reason = "WebSocket closed"
+		}
+		return nil, fmt.Errorf("%s", reason)
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 

@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -9,6 +10,10 @@ import (
 
 	"github.com/LetsAssistProject/letsassist/internal/protocol"
 )
+
+// ErrCaptureStopped marks a fatal screen capture error (e.g. Wayland portal closed
+// or captured display removed) that should terminate the sender pipeline cleanly.
+var ErrCaptureStopped = errors.New("screen capture stopped")
 
 // PixelFormat identifies the layout of raw or decoded video frames.
 type PixelFormat uint8

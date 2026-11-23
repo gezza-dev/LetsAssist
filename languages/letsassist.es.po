@@ -524,13 +524,23 @@ msgstr "Introduce el ID o la dirección del equipo remoto."
 #: ui.text116
 msgid ""
 "Enter up to five relay URLs, one per line. Leave blank to use project relays. Both computers "
-"need at least one relay in common. Custom relays replace the project list; public ntfy service "
-"remains the backup. Use wss:// for encrypted connections. Save when no session is active."
+"need at least one relay in common. Custom relays replace the project list; MQTT relays remain "
+"the backup. Use wss:// for encrypted connections. Save when no session is active."
 msgstr ""
 "Introduce hasta cinco URL de relés, una por línea. Deja el campo vacío para usar los relés del "
 "proyecto. Ambos equipos necesitan al menos un relé en común. Los relés personalizados sustituyen"
-" la lista del proyecto. El servicio público ntfy sigue disponible como alternativa. Usa wss:// "
+" la lista del proyecto; los relés de MQTT siguen disponibles como alternativa. Usa wss:// "
 "para conexiones cifradas. Guarda los cambios cuando no haya una sesión activa."
+
+msgid ""
+"Enter up to five MQTT over WebSocket relay URLs, one per line. Leave blank to use project "
+"relays. Both computers need at least one relay in common. Custom relays replace the project "
+"list. Use wss:// for encrypted connections. Save when no session is active."
+msgstr ""
+"Introduce hasta cinco URL de relés MQTT sobre WebSocket, una por línea. Deja el campo vacío "
+"para usar los relés del proyecto. Ambos equipos necesitan al menos un relé en común. Los relés "
+"personalizados sustituyen la lista del proyecto. Usa wss:// para conexiones cifradas. Guarda "
+"los cambios cuando no haya una sesión activa."
 
 #: lclstrconsts.rsmterror
 msgid "Error"
@@ -832,11 +842,11 @@ msgstr "Puerto de escucha (UDP)"
 
 #: ui.text187
 msgid ""
-"Local ID connections use LAN discovery first. Otherwise, rendezvous uses Nostr with ntfy as a "
+"Local ID connections use LAN discovery first. Otherwise, rendezvous uses Nostr with MQTT as a "
 "backup. Proxy connections use public rendezvous."
 msgstr ""
 "Las conexiones por ID buscan primero el equipo en la red local. Si no lo encuentran, el servicio"
-" de conexión usa Nostr y recurre a ntfy como alternativa. Las conexiones mediante proxy usan el "
+" de conexión usa Nostr y recurre a MQTT como alternativa. Las conexiones mediante proxy usan el "
 "servicio público."
 
 #: ui.text188
@@ -910,6 +920,9 @@ msgstr "No hay ningún técnico conectado."
 #: ui.text212
 msgid "Nostr Relays"
 msgstr "Relés de Nostr"
+
+msgid "MQTT Relays"
+msgstr "Relés de MQTT"
 
 #: letsassiststrings.strpermissiondisabled
 msgid "Not enabled"

@@ -65,7 +65,7 @@ type permRowUI struct {
 
 // Panel renders the LetsAssist Settings screen matching the original two-pane layout:
 // left owner-drawn SidebarMenu + 1dp vertical rule + right page content (General, Network,
-// Proxy with sticky Save footer, Nostr Relays, Diagnostics, and Permissions on macOS).
+// Proxy with sticky Save footer, Nostr Relays, MQTT Relays, Diagnostics, and Permissions on macOS).
 type Panel struct {
 	saved config.AppSettings
 	root  fyne.CanvasObject
@@ -141,7 +141,7 @@ func (p *Panel) saveImmediate() bool {
 				idx := p.SelectedPageIndex()
 				if idx == 0 {
 					p.pages[idx] = p.buildGeneralPage()
-				} else if idx == 4 {
+				} else if idx == 5 {
 					p.pages[idx] = p.buildDiagnosticsPage()
 				}
 				p.pageHolder.Objects = []fyne.CanvasObject{p.pages[idx]}
@@ -160,6 +160,7 @@ func (p *Panel) buildUI() {
 		i18n.T("Network"),
 		i18n.T("Proxy"),
 		i18n.T("Nostr Relays"),
+		i18n.T("MQTT Relays"),
 		i18n.T("Diagnostics"),
 	}
 	p.pages = []fyne.CanvasObject{
@@ -167,6 +168,7 @@ func (p *Panel) buildUI() {
 		p.buildNetworkPage(),
 		p.buildProxyPage(),
 		p.buildNostrPage(),
+		p.buildMQTTPage(),
 		p.buildDiagnosticsPage(),
 	}
 	if runtime.GOOS == "darwin" {
@@ -405,7 +407,7 @@ func (p *Panel) buildGeneralPage() fyne.CanvasObject {
 
 	// 4. Connection card (UDP listening port + Save port)
 	connDesc := bodyText(i18n.T(
-		"Local ID connections use LAN discovery first. Otherwise, rendezvous uses Nostr with ntfy as a backup. Proxy connections use public rendezvous.",
+		"Local ID connections use LAN discovery first. Otherwise, rendezvous uses Nostr with MQTT as a backup. Proxy connections use public rendezvous.",
 	))
 
 	portEntry := widget.NewEntry()
@@ -889,7 +891,7 @@ func (p *Panel) buildNostrPage() fyne.CanvasObject {
 	}
 
 	hintLbl := bodyText(i18n.T(
-		"Enter up to five relay URLs, one per line. Leave blank to use project relays. Both computers need at least one relay in common. Custom relays replace the project list; public ntfy service remains the backup. Use wss:// for encrypted connections. Save when no session is active.",
+		"Enter up to five relay URLs, one per line. Leave blank to use project relays. Both computers need at least one relay in common. Custom relays replace the project list; MQTT relays remain the backup. Use wss:// for encrypted connections. Save when no session is active.",
 	))
 
 	relayStatus := bodyText("")
@@ -913,7 +915,70 @@ func (p *Panel) buildNostrPage() fyne.CanvasObject {
 			return
 		}
 		p.cfg.CustomNostrRelays = list
-		p.saved = p.cfg
+		p.saved.CustomNostrRelays = list
+		customEntry.SetText(strings.Join(list, "\n"))
+		relayStatus.SetText(i18n.T("Relay settings saved."))
+	})
+
+	customCard := widgets.NewSectionCard(container.NewVBox(
+		sectionTitle(i18n.T("Custom relays")),
+		fixedSpacer(1, 2),
+		container.NewStack(fixedSpacer(1, 118), pageScroll.wrap(customEntry)),
+		fixedSpacer(1, 2),
+		hintLbl,
+		fixedSpacer(1, 4),
+		container.NewBorder(nil, nil, nil, saveRelaysBtn, relayStatus),
+	))
+
+	return pageScroll.wrapPage("", projCard, customCard)
+}
+
+func (p *Panel) buildMQTTPage() fyne.CanvasObject {
+	var pageScroll inputPageScroll
+	projEntry := widget.NewMultiLineEntry()
+	projEntry.SetText(strings.Join(config.DefaultMQTTRelayURLs(), "\n"))
+	projEntry.Wrapping = fyne.TextWrapOff
+	projEntry.Disable()
+
+	projCard := widgets.NewSectionCard(container.NewVBox(
+		sectionTitle(i18n.T("Project relays")),
+		fixedSpacer(1, 2),
+		container.NewStack(fixedSpacer(1, 118), pageScroll.wrap(projEntry)),
+	))
+
+	customEntry := widget.NewMultiLineEntry()
+	customEntry.Wrapping = fyne.TextWrapOff
+	customEntry.SetPlaceHolder("wss://mqtt.example.com/mqtt")
+	if len(p.cfg.CustomMQTTRelays) > 0 {
+		customEntry.SetText(strings.Join(p.cfg.CustomMQTTRelays, "\n"))
+	}
+
+	hintLbl := bodyText(i18n.T(
+		"Enter up to five MQTT over WebSocket relay URLs, one per line. Leave blank to use project relays. Both computers need at least one relay in common. Custom relays replace the project list. Use wss:// for encrypted connections. Save when no session is active.",
+	))
+
+	relayStatus := bodyText("")
+
+	saveRelaysBtn := widgets.NewActionButton(i18n.T("Save"), 105, 34, func() {
+		list, err := config.ValidateCustomMQTTRelays(strings.Split(customEntry.Text, "\n"))
+		if err != nil {
+			relayStatus.SetText(err.Error())
+			return
+		}
+		candidate := p.cfg
+		candidate.CustomMQTTRelays = list
+
+		if p.cb.OnSaveRelays != nil {
+			err = p.cb.OnSaveRelays(candidate)
+		} else if p.cb.OnSave != nil {
+			err = p.cb.OnSave(candidate)
+		}
+		if err != nil {
+			relayStatus.SetText(i18n.Tf("Unable to save settings: %s", err.Error()))
+			return
+		}
+		p.cfg.CustomMQTTRelays = list
+		p.saved.CustomMQTTRelays = list
 		customEntry.SetText(strings.Join(list, "\n"))
 		relayStatus.SetText(i18n.T("Relay settings saved."))
 	})

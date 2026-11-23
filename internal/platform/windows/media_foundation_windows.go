@@ -328,6 +328,15 @@ func (d *windowsVideoDecoder) IsHardware() bool {
 	return d.current != nil && d.current.IsHardware()
 }
 
+func (d *windowsVideoDecoder) NeedsKeyFrame() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if need, ok := d.current.(interface{ NeedsKeyFrame() bool }); ok {
+		return need.NeedsKeyFrame()
+	}
+	return false
+}
+
 func (d *windowsVideoDecoder) Configure(cfg protocol.VideoEncoderConfiguration) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()

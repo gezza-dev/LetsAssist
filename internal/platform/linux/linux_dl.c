@@ -39,6 +39,7 @@ static uint64_t (*fn_wl_clipboard_sequence)(void *);
 static int (*fn_wl_clipboard_read)(void *, char *, uint32_t, uint32_t *, uint64_t *);
 static int (*fn_wl_clipboard_write)(void *, const char *, uint32_t, uint64_t *);
 static int (*fn_wl_main_ctrl)(void *);
+static uint32_t (*fn_wl_input_caps)(void *);
 static int (*fn_wl_control)(void *, int);
 static int (*fn_wl_inject)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int32_t, uint32_t, uint32_t, uint32_t);
 static void (*fn_wl_close)(void *);
@@ -95,6 +96,8 @@ static int (*fn_present_frame)(void *, void *, int, int, int, int, int, const in
 static void (*fn_present_hide)(void *);
 static void (*fn_present_close)(void *);
 static int (*fn_present_toolbar)(void *, int, int, int, int, const uint8_t *, int, int);
+static int (*fn_present_toolbar_bar)(void *, int, int, int, int, const uint8_t *, int, int);
+static int (*fn_present_monitor)(void *, int, int, int, int, const uint8_t *, int, int);
 static int (*fn_present_cursor)(void *, int, int, int, int, const uint8_t *, int, int);
 
 static void *open_bundled_so(const char *soname) {
@@ -149,6 +152,7 @@ static void init_libs(void) {
         fn_wl_clipboard_read = dlsym(g_cap_dl, "la_wayland_clipboard_read");
         fn_wl_clipboard_write = dlsym(g_cap_dl, "la_wayland_clipboard_write");
         fn_wl_main_ctrl = dlsym(g_cap_dl, "la_wayland_main_window_control");
+        fn_wl_input_caps = dlsym(g_cap_dl, "la_wayland_input_capabilities");
         fn_wl_control = dlsym(g_cap_dl, "la_wayland_control");
         fn_wl_inject = dlsym(g_cap_dl, "la_wayland_inject");
         fn_wl_close = dlsym(g_cap_dl, "la_wayland_close");
@@ -207,6 +211,8 @@ static void init_libs(void) {
         fn_present_hide = dlsym(g_vid_dl, "la_linux_present_hide");
         fn_present_close = dlsym(g_vid_dl, "la_linux_present_close");
         fn_present_toolbar = dlsym(g_vid_dl, "la_linux_present_toolbar");
+        fn_present_toolbar_bar = dlsym(g_vid_dl, "la_linux_present_toolbar_bar");
+        fn_present_monitor = dlsym(g_vid_dl, "la_linux_present_monitor");
         fn_present_cursor = dlsym(g_vid_dl, "la_linux_present_cursor");
     }
 }
@@ -215,10 +221,11 @@ int la_lnx_init(void) { pthread_once(&g_init_once, init_libs); return (g_cap_dl 
 int la_lnx_has_capture_lib(void) { pthread_once(&g_init_once, init_libs); return g_cap_dl != NULL ? 1 : 0; }
 int la_lnx_has_video_lib(void) { pthread_once(&g_init_once, init_libs); return g_vid_dl != NULL ? 1 : 0; }
 
-void *la_lnx_wayland_open(const char *parent, uint32_t fps, int notify_relative, const char *shortcut_desc) {
+void *la_lnx_wayland_open(const char *parent, uint32_t fps, int notify_relative, int cursor_metadata, const char *shortcut_desc) {
     pthread_once(&g_init_once, init_libs);
-    uint32_t flags = fn_wl_clipboard_sequence && fn_wl_clipboard_read && fn_wl_clipboard_write ? 3 : 2;
-    if (notify_relative) flags |= 4;
+    uint32_t flags = fn_wl_clipboard_sequence && fn_wl_clipboard_read && fn_wl_clipboard_write ? 1u : 0u;
+    if (cursor_metadata) flags |= 2u;
+    if (notify_relative) flags |= 4u;
     const int want_shortcut = shortcut_desc && shortcut_desc[0] != '\0' &&
         fn_wl_open_session && fn_wl_shortcut_trigger && fn_wl_shortcut_poll;
     if (want_shortcut) flags |= 8;
@@ -289,6 +296,7 @@ int la_lnx_wayland_clipboard_write(void *h, const char *text, uint32_t len, uint
     return fn_wl_clipboard_write ? fn_wl_clipboard_write(h, text, len, seq) : -1;
 }
 int la_lnx_wayland_main_window_control(void *h) { return fn_wl_main_ctrl ? fn_wl_main_ctrl(h) : -1; }
+uint32_t la_lnx_wayland_input_capabilities(void *h) { return fn_wl_input_caps ? fn_wl_input_caps(h) : 0; }
 int la_lnx_wayland_control(void *h, int en) { return fn_wl_control ? fn_wl_control(h, en) : -1; }
 int la_lnx_wayland_inject(void *h, uint32_t k, uint32_t a, uint32_t b, uint32_t x, uint32_t y, int32_t w, uint32_t p, uint32_t u, uint32_t cp) {
     return fn_wl_inject ? fn_wl_inject(h, k, a, b, x, y, w, p, u, cp) : -1;
@@ -415,6 +423,20 @@ void la_lnx_present_hide(void *p) { fn_present_hide(p); }
 void la_lnx_present_close(void *p) { fn_present_close(p); }
 int la_lnx_present_toolbar(void *p, int x, int y, int w, int h, const uint8_t *rgba, int sw, int sh) {
     return fn_present_toolbar(p, x, y, w, h, rgba, sw, sh);
+}
+int la_lnx_has_present_toolbar_bar(void) {
+    pthread_once(&g_init_once, init_libs);
+    return fn_present_toolbar_bar != NULL;
+}
+int la_lnx_present_toolbar_bar(void *p, int x, int y, int w, int h, const uint8_t *rgba, int sw, int sh) {
+    return fn_present_toolbar_bar ? fn_present_toolbar_bar(p, x, y, w, h, rgba, sw, sh) : 0;
+}
+int la_lnx_has_present_monitor(void) {
+    pthread_once(&g_init_once, init_libs);
+    return fn_present_monitor != NULL;
+}
+int la_lnx_present_monitor(void *p, int x, int y, int w, int h, const uint8_t *rgba, int sw, int sh) {
+    return fn_present_monitor ? fn_present_monitor(p, x, y, w, h, rgba, sw, sh) : 0;
 }
 
 int la_lnx_has_native_cursor(void) {

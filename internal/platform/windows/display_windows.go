@@ -223,3 +223,46 @@ func (dm *winDisplayModes) Restore() {
 		_ = changeDisplayMode(device, &dm.original, 0)
 	}
 }
+
+type winMonitorInfoRect struct {
+	Left, Top, Right, Bottom int32
+}
+
+type winMonitorInfo struct {
+	Size    uint32
+	Monitor winMonitorInfoRect
+	Work    winMonitorInfoRect
+	Flags   uint32
+}
+
+var (
+	procMonitorFromPoint = user32.NewProc("MonitorFromPoint")
+	procGetMonitorInfoW  = user32.NewProc("GetMonitorInfoW")
+)
+
+func (dm *winDisplayModes) DesktopLayout() (uint32, uint32) {
+	target := dm.target.Load()
+	if target == nil || target.region.h <= 0 {
+		return 0, 0
+	}
+	pt := uint64(uint32(target.region.x+target.region.w/2)) | (uint64(uint32(target.region.y+target.region.h/2)) << 32)
+	const monitorDefaultToNearest = 2
+	hmon, _, _ := procMonitorFromPoint.Call(uintptr(pt), monitorDefaultToNearest)
+	if hmon != 0 {
+		info := winMonitorInfo{Size: uint32(unsafe.Sizeof(winMonitorInfo{}))}
+		if ok, _, _ := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&info))); ok != 0 {
+			h := info.Monitor.Bottom - info.Monitor.Top
+			if h > 0 {
+				inset := info.Work.Top - info.Monitor.Top
+				if inset < 0 {
+					inset = 0
+				}
+				if inset > h/4 {
+					inset = h / 4
+				}
+				return uint32(h), uint32(inset)
+			}
+		}
+	}
+	return uint32(target.region.h), 0
+}

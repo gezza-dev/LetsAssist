@@ -17,15 +17,41 @@ const (
 	DefaultListeningPort uint16 = 45820
 	MaxRecentTargets            = 12
 	MaxCustomNostrRelays        = 5
+	MaxCustomMQTTRelays         = 5
 )
 
-// DefaultNostrRelays lists the exact 5 built-in public WSS Nostr relays from PROJECT_NOSTR_RELAYS in Pascal 1.0.0.
+// DefaultNostrRelays lists the 5 built-in public WSS Nostr relays.
 var DefaultNostrRelays = []string{
 	"wss://nos.lol",
 	"wss://relay.primal.net",
 	"wss://nostr.mom",
 	"wss://nostr.oxtr.dev",
 	"wss://relay.ditto.pub",
+}
+
+// MQTTBroker describes one MQTT-over-WSS rendezvous endpoint and optional CONNECT credentials.
+// Credentials are kept separate from URL so they are never logged or embedded in OPAQUE bindings.
+type MQTTBroker struct {
+	URL      string
+	Username string
+	Password string
+}
+
+// DefaultMQTTBrokers lists the 4 built-in public MQTT-over-WSS fallback brokers.
+var DefaultMQTTBrokers = []MQTTBroker{
+	{URL: "wss://public.cloud.shiftr.io/mqtt", Username: "public", Password: "public"},
+	{URL: "wss://broker.hivemq.com:8884/mqtt"},
+	{URL: "wss://test.mosquitto.org:8081/mqtt"},
+	{URL: "wss://broker.emqx.io:8084/mqtt"},
+}
+
+// DefaultMQTTRelayURLs returns the display URLs of DefaultMQTTBrokers.
+func DefaultMQTTRelayURLs() []string {
+	out := make([]string, len(DefaultMQTTBrokers))
+	for i, b := range DefaultMQTTBrokers {
+		out[i] = b.URL
+	}
+	return out
 }
 
 // ThemeMode controls application appearance (Default: ThemeDark).
@@ -131,6 +157,7 @@ type AppSettings struct {
 	AlwaysElevateWindows    bool
 	RecentTargets           []string
 	CustomNostrRelays       []string
+	CustomMQTTRelays        []string
 	Proxy                   ProxySettings
 }
 
@@ -242,6 +269,13 @@ func LoadAppSettings(store *Store) (AppSettings, error) {
 		}
 	}
 
+	var mqttRelays []string
+	if ok, err := store.ReadSection("mqttRelays", &mqttRelays); err == nil && ok {
+		if valid, err := ValidateCustomMQTTRelays(mqttRelays); err == nil {
+			cfg.CustomMQTTRelays = valid
+		}
+	}
+
 	var proxySec ProxySettings
 	if ok, err := store.ReadSection("proxy", &proxySec); err != nil {
 		return cfg, err
@@ -283,6 +317,11 @@ func saveSettingsSections(store *Store, previous *AppSettings, cfg AppSettings) 
 		return err
 	}
 	cfg.CustomNostrRelays = relays
+	mqttRelays, err := ValidateCustomMQTTRelays(cfg.CustomMQTTRelays)
+	if err != nil {
+		return err
+	}
+	cfg.CustomMQTTRelays = mqttRelays
 	sections := func(c AppSettings) map[string]any {
 		return map[string]any{
 			"language":          map[string]string{"code": c.Language},
@@ -297,6 +336,7 @@ func saveSettingsSections(store *Store, previous *AppSettings, cfg AppSettings) 
 			"internetTransport": map[string]string{"provider": "tailcat"},
 			"recentTargets":     sanitizeRecentTargets(c.RecentTargets),
 			"nostrRelays":       c.CustomNostrRelays,
+			"mqttRelays":        c.CustomMQTTRelays,
 		}
 	}
 	var before map[string]any
@@ -344,6 +384,43 @@ func RecordRecentTarget(existing []string, target string) []string {
 
 // ValidateCustomNostrRelays normalizes up to five WS or WSS relay URLs.
 func ValidateCustomNostrRelays(relays []string) ([]string, error) {
+	return validateCustomWSRelays(relays, MaxCustomNostrRelays)
+}
+
+// ValidateCustomMQTTRelays normalizes up to five WS or WSS MQTT relay URLs.
+func ValidateCustomMQTTRelays(relays []string) ([]string, error) {
+	return validateCustomWSRelays(relays, MaxCustomMQTTRelays)
+}
+
+// ResolveMQTTBrokers converts validated custom MQTT relay URLs into MQTTBroker entries,
+// falling back to DefaultMQTTBrokers when custom is empty and attaching built-in public
+// credentials if a custom entry explicitly references a known default public broker.
+func ResolveMQTTBrokers(custom []string) ([]MQTTBroker, error) {
+	urls, err := ValidateCustomMQTTRelays(custom)
+	if err != nil {
+		return nil, err
+	}
+	if len(urls) == 0 {
+		out := make([]MQTTBroker, len(DefaultMQTTBrokers))
+		copy(out, DefaultMQTTBrokers)
+		return out, nil
+	}
+	defaultsByURL := make(map[string]MQTTBroker, len(DefaultMQTTBrokers))
+	for _, b := range DefaultMQTTBrokers {
+		defaultsByURL[strings.ToLower(b.URL)] = b
+	}
+	out := make([]MQTTBroker, 0, len(urls))
+	for _, u := range urls {
+		if def, ok := defaultsByURL[strings.ToLower(u)]; ok {
+			out = append(out, def)
+		} else {
+			out = append(out, MQTTBroker{URL: u})
+		}
+	}
+	return out, nil
+}
+
+func validateCustomWSRelays(relays []string, maxCount int) ([]string, error) {
 	out := []string{}
 	seen := make(map[string]struct{})
 	for _, raw := range relays {
@@ -352,7 +429,7 @@ func ValidateCustomNostrRelays(relays []string) ([]string, error) {
 			if s == "" {
 				continue
 			}
-			if len(out) >= MaxCustomNostrRelays {
+			if len(out) >= maxCount {
 				return nil, errors.New("enter no more than five relays")
 			}
 			if len(s) > 2048 || strings.IndexFunc(s, func(r rune) bool { return r <= 32 || r >= 127 || r == '#' || r == 92 }) >= 0 {

@@ -279,3 +279,61 @@ func TestWebSocketBoundedReadPollingAndProxyTunnel(t *testing.T) {
 		t.Fatalf("got=%q err=%v", got, err)
 	}
 }
+
+func TestWebSocketBinaryAndSubprotocol(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			Subprotocols: []string{"mqtt"},
+		})
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		for {
+			kind, data, err := c.Read(r.Context())
+			if err != nil {
+				return
+			}
+			if c.Write(r.Context(), kind, data) != nil {
+				return
+			}
+		}
+	}))
+	defer func() {
+		server.CloseClientConnections()
+		server.Close()
+	}()
+
+	directCfg := proxy.Config{}
+	client := NewClient(Config{ProxySnapshot: &directCfg})
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+
+	ws, err := client.DialWebSocket(context.Background(), wsURL, WSOptions{
+		Subprotocols: []string{"mqtt"},
+		Binary:       true,
+		Timeout:      2 * time.Second,
+		MaxMessage:   1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	if ws.Subprotocol() != "mqtt" {
+		t.Fatalf("subprotocol=%q want %q", ws.Subprotocol(), "mqtt")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	payload := []byte{0x10, 0x04, 0x00, 0xff, 0x80, 0x02}
+	if err := ws.SendBinary(ctx, payload); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ws.ReceiveBinary(ctx)
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("got=%x err=%v", got, err)
+	}
+	if err := ws.SendText(ctx, "disallowed"); !errors.Is(err, ErrInvalidWSMessage) {
+		t.Fatalf("expected ErrInvalidWSMessage for SendText on binary WS, got %v", err)
+	}
+}

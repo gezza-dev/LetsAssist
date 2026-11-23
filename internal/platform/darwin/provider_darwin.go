@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"runtime/cgo"
 	"sync"
 	"sync/atomic"
@@ -59,14 +60,24 @@ func NewProvider() *Provider {
 
 func (p *Provider) Name() string { return "darwin-screencapturekit-videotoolbox" }
 
+var (
+	darwinEncodeProfilesOnce sync.Once
+	darwinEncodeProfiles     []protocol.VideoCodecProfile
+)
+
 func (p *Provider) SupportedEncodeProfiles() []protocol.VideoCodecProfile {
-	profiles := []protocol.VideoCodecProfile{
-		protocol.CodecProfileH264Hardware,
-		protocol.CodecProfileH264Software,
-		protocol.CodecProfileHEVCHardware,
-		protocol.CodecProfileHEVCSoftware,
-	}
-	return profiles
+	darwinEncodeProfilesOnce.Do(func() {
+		var profiles []protocol.VideoCodecProfile
+		if C.la_vt_probe_encode_hw(0) != 0 {
+			profiles = append(profiles, protocol.CodecProfileH264Hardware)
+		}
+		profiles = append(profiles, protocol.CodecProfileH264Software)
+		if C.la_vt_probe_encode_hw(1) != 0 {
+			profiles = append(profiles, protocol.CodecProfileHEVCHardware)
+		}
+		darwinEncodeProfiles = profiles
+	})
+	return append([]protocol.VideoCodecProfile(nil), darwinEncodeProfiles...)
 }
 
 func (p *Provider) SupportedDecodeProfiles() []protocol.VideoCodecProfile {
@@ -133,6 +144,10 @@ type darwinCapturer struct {
 	handle       unsafe.Pointer
 	monitorIdx   int
 	displayID    uint32
+	displayW     uint32
+	displayH     uint32
+	capturedW    uint32
+	capturedH    uint32
 	lastCursorH  uint64
 	output       media.CaptureOutput
 	frameReady   chan struct{}
@@ -187,6 +202,10 @@ func (c *darwinCapturer) SelectMonitor(index int) error {
 	}
 	c.monitorIdx = index
 	c.displayID = dispID
+	c.displayW = uint32(w)
+	c.displayH = uint32(h)
+	c.capturedW = 0
+	c.capturedH = 0
 	return c.openStreamLocked()
 }
 
@@ -215,14 +234,21 @@ func (c *darwinCapturer) closeStreamLocked() {
 }
 
 func (c *darwinCapturer) openStreamLocked() error {
-	if c.displayID == 0 {
-		var left, top, primary C.int32_t
-		var w, h C.uint32_t
-		c.displayID = uint32(C.la_capture_display_info(0, &left, &top, &w, &h, &primary))
-		if c.displayID == 0 {
-			return errors.New("darwin: primary display unavailable")
-		}
+	var left, top, primary C.int32_t
+	var dw, dh C.uint32_t
+	dispID := uint32(C.la_capture_display_info(C.uint32_t(c.monitorIdx), &left, &top, &dw, &dh, &primary))
+	if dispID == 0 && c.monitorIdx != 0 {
+		dispID = uint32(C.la_capture_display_info(0, &left, &top, &dw, &dh, &primary))
+		c.monitorIdx = 0
 	}
+	if dispID == 0 {
+		return errors.New("darwin: primary display unavailable")
+	}
+	c.displayID = dispID
+	c.displayW = uint32(dw)
+	c.displayH = uint32(dh)
+	c.capturedW = 0
+	c.capturedH = 0
 	var excluded C.uint32_t
 	if c.indicator != nil {
 		excluded = C.uint32_t(c.indicator.WindowID())
@@ -278,6 +304,15 @@ func (c *darwinCapturer) sampleCursorLocked() protocol.RemoteCursorState {
 		HotspotX: uint16(st[6]),
 		HotspotY: uint16(st[7]),
 	}
+	cw, ch := c.capturedW, c.capturedH
+	if cw == 0 || ch == 0 {
+		maxW, maxH := uint32(2560), uint32(1440)
+		if c.output.Width > 0 && c.output.Height > 0 {
+			maxW, maxH = uint32(c.output.Width), uint32(c.output.Height)
+		}
+		cw, ch = estimateCapturedFrameSize(c.displayW, c.displayH, maxW, maxH)
+	}
+	scaleCursorMetricsForCapture(&cur, c.displayW, c.displayH, cw, ch)
 	var pixels [96 * 96 * 4]byte
 	var metrics [4]C.uint32_t
 	nBytes := int(C.la_cursor_image((*C.uint8_t)(unsafe.Pointer(&pixels[0])), C.uint32_t(len(pixels)), &metrics[0]))
@@ -295,6 +330,59 @@ func (c *darwinCapturer) sampleCursorLocked() protocol.RemoteCursorState {
 		cur.ImageBGRA = bgra
 	}
 	return cur
+}
+
+// estimateCapturedFrameSize mirrors capture_default_size + la_capture_target_size
+// so cursor dimensions stay accurate even before the first captured surface arrives.
+func estimateCapturedFrameSize(displayW, displayH, maxW, maxH uint32) (uint32, uint32) {
+	if displayW == 0 || displayH == 0 {
+		return 0, 0
+	}
+	w, h := displayW, displayH
+	longer, shorter := max(w, h), min(w, h)
+	if longer > 2560 || shorter > 1600 {
+		if uint64(longer)*1600 >= uint64(shorter)*2560 {
+			w = uint32(uint64(w) * 2560 / uint64(longer))
+			h = uint32(uint64(h) * 2560 / uint64(longer))
+		} else {
+			w = uint32(uint64(w) * 1600 / uint64(shorter))
+			h = uint32(uint64(h) * 1600 / uint64(shorter))
+		}
+		w = max(uint32(2), w&^1)
+		h = max(uint32(2), h&^1)
+	}
+	if maxW > 0 && maxH > 0 && (w > maxW || h > maxH) {
+		if uint64(w)*uint64(maxH) >= uint64(h)*uint64(maxW) {
+			h = uint32(uint64(h) * uint64(maxW) / uint64(w))
+			w = maxW
+		} else {
+			w = uint32(uint64(w) * uint64(maxH) / uint64(h))
+			h = maxH
+		}
+		w = max(uint32(2), w&^1)
+		h = max(uint32(2), h&^1)
+	}
+	return w, h
+}
+
+// scaleCursorMetricsForCapture converts cursor dimensions sampled in physical
+// display backing pixels into the transmitted video frame's pixel space.
+func scaleCursorMetricsForCapture(cur *protocol.RemoteCursorState, displayW, displayH, capturedW, capturedH uint32) {
+	if cur == nil || cur.Width == 0 || cur.Height == 0 ||
+		displayW == 0 || displayH == 0 || capturedW == 0 || capturedH == 0 ||
+		(capturedW == displayW && capturedH == displayH) {
+		return
+	}
+	sx := float64(capturedW) / float64(displayW)
+	sy := float64(capturedH) / float64(displayH)
+	w := max(1, int(math.Round(float64(cur.Width)*sx)))
+	h := max(1, int(math.Round(float64(cur.Height)*sy)))
+	hx := min(w-1, max(0, int(math.Round(float64(cur.HotspotX)*sx))))
+	hy := min(h-1, max(0, int(math.Round(float64(cur.HotspotY)*sy))))
+	cur.Width = uint16(w)
+	cur.Height = uint16(h)
+	cur.HotspotX = uint16(hx)
+	cur.HotspotY = uint16(hy)
 }
 
 func (c *darwinCapturer) CaptureFrame(ctx context.Context) (*media.RawFrame, protocol.RemoteCursorState, bool, error) {
@@ -334,6 +422,8 @@ func (c *darwinCapturer) captureFrame(ctx context.Context, includeCursor bool) (
 	if rc == 1 || surface == nil {
 		return nil, cur, false, nil
 	}
+	c.capturedW = uint32(w)
+	c.capturedH = uint32(h)
 	return &media.RawFrame{
 		Width: int(w), Height: int(h), TimestampMs: uint64(ts),
 		GPUHandle: uintptr(surface),
@@ -348,6 +438,8 @@ func (c *darwinCapturer) SetCaptureOutput(output media.CaptureOutput) (bool, err
 		return false, nil
 	}
 	changed := true
+	c.capturedW = 0
+	c.capturedH = 0
 	if c.handle != nil {
 		if c.output.FPS != output.FPS || c.output.EmbeddedCursor != output.EmbeddedCursor {
 			c.closeStreamLocked()
@@ -1142,6 +1234,17 @@ func (dm *darwinDisplayModes) Restore() {
 			C.uint32_t(orig.PhysicalWidth), C.uint32_t(orig.PhysicalHeight))
 	}
 	dm.origMode, dm.changed = nil, false
+}
+
+func (dm *darwinDisplayModes) DesktopLayout() (uint32, uint32) {
+	dm.mu.Lock()
+	disp := dm.displayID
+	dm.mu.Unlock()
+	var h, inset C.uint32_t
+	if C.la_mac_display_layout(C.uint32_t(disp), &h, &inset) != 0 {
+		return 0, 0
+	}
+	return uint32(h), uint32(inset)
 }
 
 // --- PermissionsChecker (macOS TCC Preflight + System Settings Deep Links) ---

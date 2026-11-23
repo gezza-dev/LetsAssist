@@ -32,7 +32,7 @@ CGO_ENABLED=1 GOOS=darwin GOARCH="$LETSASSIST_MACOS_GOARCH" \
   CC="clang -arch $LETSASSIST_MACOS_ARCH -mmacosx-version-min=13.0" \
   CGO_CFLAGS="-mmacosx-version-min=13.0 -DLETSASSIST_NATIVE_SOURCE_REV=0x$native_revision" \
   CGO_LDFLAGS="-arch $LETSASSIST_MACOS_ARCH -mmacosx-version-min=13.0" \
-  go build -trimpath -ldflags="-s -w -extldflags=-Wl,-rpath,@executable_path/../Frameworks" -o "$out/LetsAssist" ./cmd/letsassist
+  go build -trimpath -ldflags="-s -w -extldflags=-Wl,-rpath,@executable_path/../Frameworks ${LETSASSIST_GO_EXTRA_LDFLAGS:-}" -o "$out/LetsAssist" ./cmd/letsassist
 
 bundle_root="${LETSASSIST_MACOS_OUTPUT:-${LETSASSIST_UNIVERSAL_BUILD_ROOT:-$HOME/Developer/Builds/LetsAssist}/macos-$LETSASSIST_MACOS_ARCH}"
 python3 - "$bundle_root" <<'PY'

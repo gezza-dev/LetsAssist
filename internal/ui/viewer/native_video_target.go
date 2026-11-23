@@ -89,7 +89,7 @@ func (r *RemoteSessionWindow) nativeVideoArea() (fyne.Window, NativeVideoArea) {
 			area.Cutouts[i] = NativeVideoRect{scaledPosition(p.Subtract(offset), scale), scaledSize(object.Size(), scale)}
 		}
 	}
-	if r.video.followViaOverlay && r.video.cursorCanvas.Visible() && !r.video.cursorCanvas.Size().IsZero() {
+	if (r.video.followViaOverlay || runtime.GOOS == "linux" || runtime.GOOS == "windows") && r.video.cursorCanvas.Visible() && !r.video.cursorCanvas.Size().IsZero() {
 		if pixels, ok := r.video.cursorCanvas.Image.(*image.NRGBA); ok {
 			pos := r.video.cursorCanvas.Position().Subtract(offset)
 			area.Cursor = NativeCursorOverlay{
@@ -100,15 +100,15 @@ func (r *RemoteSessionWindow) nativeVideoArea() (fyne.Window, NativeVideoArea) {
 	}
 	// Wayland can composite the cursor in the native presenter. Other Fyne
 	// overlays are composed by the software presenter as before.
-	// On non-Windows platforms, native video subsurfaces may not clip when a
-	// 100% viewport overflows the window; use the Fyne canvas for clipped panning.
+	// Windows and macOS clip overflowing 100% viewports natively on GPU; other
+	// platforms use the Fyne canvas for clipped panning.
 	widgetSize := r.video.Size()
 	overflows := offset.X < -0.5 || offset.Y < -0.5 ||
 		offset.X+size.Width > widgetSize.Width+0.5 || offset.Y+size.Height > widgetSize.Height+0.5
 	overlays := canvas.Overlays().List()
 	area.UseSoftware = (len(overlays) != 0 && !r.onlyToolbarOverlay(overlays)) ||
 		(r.video.cursorCanvas.Visible() && area.Cursor.Pixels == nil) ||
-		(runtime.GOOS != "windows" && overflows)
+		(runtime.GOOS != "windows" && runtime.GOOS != "darwin" && overflows)
 	return r.win, area
 }
 

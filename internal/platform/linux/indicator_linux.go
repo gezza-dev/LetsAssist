@@ -140,14 +140,29 @@ func (ind *linuxIndicator) Show(onDisconnect func()) error {
 		}
 		return escapeErr
 	}
-	if !s.isWayland || !desktopNamed("KDE") || desktopHelper("configure-linux-banner-rule.py") == "" {
+	if !s.isWayland || !desktopNamed("KDE") {
 		return escapeErr
+	}
+	if desktopHelper("configure-linux-banner-rule.py") == "" {
+		ind.bannerActive = false
+		return errors.Join(escapeErr, errors.New("linux: KDE safety banner helper script is missing"))
 	}
 	region, err := s.captureRegion()
 	if err != nil {
+		ind.bannerActive = false
 		return errors.Join(escapeErr, err)
 	}
-	return errors.Join(escapeErr, ind.positionLocked(s, region))
+	if err := ind.positionLocked(s, region); err != nil {
+		ind.bannerActive = false
+		return errors.Join(escapeErr, err)
+	}
+	return escapeErr
+}
+
+func (ind *linuxIndicator) BannerActive() bool {
+	ind.mu.Lock()
+	defer ind.mu.Unlock()
+	return ind.bannerActive
 }
 
 func (ind *linuxIndicator) positionLocked(s *linuxDesktopSession, region screenRegion) error {
@@ -216,7 +231,11 @@ func (ind *linuxIndicator) reposition(s *linuxDesktopSession, region screenRegio
 	if !ind.bannerActive {
 		return nil
 	}
-	return ind.positionLocked(s, region)
+	if err := ind.positionLocked(s, region); err != nil {
+		ind.bannerActive = false
+		return err
+	}
+	return nil
 }
 
 func (ind *linuxIndicator) pollLoop(stop <-chan struct{}) {

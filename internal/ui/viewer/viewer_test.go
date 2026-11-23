@@ -808,3 +808,148 @@ func TestExitFullscreenRestoresWindowedCanvasSizeOnLinux(t *testing.T) {
 		t.Fatalf("expected canvas to restore to %v on fullscreen exit, got %v", windowed, got)
 	}
 }
+
+func TestKeyAutoRepeatViaTypedKey(t *testing.T) {
+	var events []protocol.RemoteInputEvent
+	w := NewRemoteVideoWidget(func(ev protocol.RemoteInputEvent) { events = append(events, ev) })
+	w.SetControlActive(true)
+	bs := &fyne.KeyEvent{Name: fyne.KeyBackspace}
+
+	// Initial press delivers KeyDown + TypedKey -> must emit only 1 press.
+	w.KeyDown(bs)
+	w.TypedKey(bs)
+	// Subsequent auto-repeat ticks deliver TypedKey only -> each emits a press.
+	w.TypedKey(bs)
+	w.TypedKey(bs)
+	w.KeyUp(bs)
+
+	want := []protocol.RemoteInputEvent{
+		keyInputEvent(0x2A, protocol.InputActionPress),
+		keyInputEvent(0x2A, protocol.InputActionPress),
+		keyInputEvent(0x2A, protocol.InputActionPress),
+		keyInputEvent(0x2A, protocol.InputActionRelease),
+	}
+	if !slices.Equal(events, want) {
+		t.Fatalf("auto-repeat events = %+v, want %+v", events, want)
+	}
+}
+
+func TestWheelDeltaNormalizedPerOSAndShiftScroll(t *testing.T) {
+	if got := wheelDeltaForOS("darwin", 0, 10, false); got != 120 {
+		t.Fatalf("darwin wheel delta = %d, want 120", got)
+	}
+	if got := wheelDeltaForOS("windows", 0, 25, false); got != 120 {
+		t.Fatalf("windows wheel delta = %d, want 120", got)
+	}
+	if got := wheelDeltaForOS("linux", 0, -25, false); got != -120 {
+		t.Fatalf("linux wheel delta = %d, want -120", got)
+	}
+	if got := wheelDeltaForOS("windows", 25, 0, true); got != 120 {
+		t.Fatalf("windows Shift+Scroll DX fallback = %d, want 120", got)
+	}
+	if got := wheelDeltaForOS("windows", 25, 0, false); got != 0 {
+		t.Fatalf("horizontal wheel without Shift = %d, want 0", got)
+	}
+}
+
+func TestSuperKeyStaysLocalOnMacAndLinux(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("macOS/Linux Super filter test")
+	}
+	var events []protocol.RemoteInputEvent
+	w := NewRemoteVideoWidget(func(ev protocol.RemoteInputEvent) { events = append(events, ev) })
+	w.SetControlActive(true)
+
+	w.KeyDown(&fyne.KeyEvent{Name: desktop.KeySuperLeft})
+	w.KeyDown(&fyne.KeyEvent{Name: fyne.KeyL})
+	w.KeyUp(&fyne.KeyEvent{Name: fyne.KeyL})
+	w.KeyUp(&fyne.KeyEvent{Name: desktop.KeySuperLeft})
+	if len(events) != 0 {
+		t.Fatalf("expected Super+L to stay strictly local, got %+v", events)
+	}
+}
+
+func TestCtrlClickOnDarwinRemapsBackToLeftClick(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS Ctrl+Click remap test")
+	}
+	var events []protocol.RemoteInputEvent
+	w := NewRemoteVideoWidget(func(ev protocol.RemoteInputEvent) { events = append(events, ev) })
+	w.Resize(fyne.NewSize(800, 450))
+	w.SetControlActive(true)
+
+	pos := fyne.NewPos(400, 225)
+	w.KeyDown(&fyne.KeyEvent{Name: desktop.KeyControlLeft})
+	// Simulate Fyne GLFW remapping Ctrl+LeftClick -> Secondary on press,
+	// and Primary on release after Ctrl is released first.
+	w.MouseDown(&desktop.MouseEvent{PointEvent: fyne.PointEvent{Position: pos}, Button: desktop.MouseButtonSecondary})
+	w.KeyUp(&fyne.KeyEvent{Name: desktop.KeyControlLeft})
+	w.MouseUp(&desktop.MouseEvent{PointEvent: fyne.PointEvent{Position: pos}, Button: desktop.MouseButtonPrimary})
+
+	var presses, releases []protocol.MouseButton
+	for _, ev := range events {
+		if ev.Kind == protocol.InputKindMouseButton {
+			if ev.Action == protocol.InputActionPress {
+				presses = append(presses, ev.Button)
+			} else {
+				releases = append(releases, ev.Button)
+			}
+		}
+	}
+	if !slices.Equal(presses, []protocol.MouseButton{protocol.MouseButtonLeft}) ||
+		!slices.Equal(releases, []protocol.MouseButton{protocol.MouseButtonLeft}) {
+		t.Fatalf("Ctrl+Click buttons = presses:%v releases:%v, want Left press+release", presses, releases)
+	}
+}
+
+func TestSetRemoteDimensionsForcesFreshMouseMove(t *testing.T) {
+	var events []protocol.RemoteInputEvent
+	w := NewRemoteVideoWidget(func(ev protocol.RemoteInputEvent) { events = append(events, ev) })
+	w.Resize(fyne.NewSize(800, 450))
+	w.SetControlActive(true)
+
+	pos := fyne.NewPos(400, 225)
+	w.MouseDown(&desktop.MouseEvent{PointEvent: fyne.PointEvent{Position: pos}, Button: desktop.MouseButtonPrimary})
+	w.MouseUp(&desktop.MouseEvent{PointEvent: fyne.PointEvent{Position: pos}, Button: desktop.MouseButtonPrimary})
+	events = nil
+
+	// After a resolution change, clicking the exact same position must emit MouseMove first.
+	w.SetRemoteDimensions(1280, 720)
+	w.MouseDown(&desktop.MouseEvent{PointEvent: fyne.PointEvent{Position: pos}, Button: desktop.MouseButtonPrimary})
+	if len(events) < 2 || events[0].Kind != protocol.InputKindMouseMove || events[1].Kind != protocol.InputKindMouseButton {
+		t.Fatalf("expected MouseMove before MouseButton after resolution change, got %+v", events)
+	}
+}
+
+func TestExtraMouseButtonsBackAndForward(t *testing.T) {
+	var events []protocol.RemoteInputEvent
+	w := NewRemoteVideoWidget(func(ev protocol.RemoteInputEvent) { events = append(events, ev) })
+	w.Resize(fyne.NewSize(800, 450))
+	w.SetControlActive(true)
+
+	// Ignored when not hovering over the video surface.
+	w.HandleExtraMouseButton(protocol.MouseButtonBack, true)
+	if len(events) != 0 {
+		t.Fatalf("expected no events when not hovering, got %+v", events)
+	}
+
+	w.MouseIn(&desktop.MouseEvent{PointEvent: fyne.PointEvent{Position: fyne.NewPos(400, 225)}})
+	w.HandleExtraMouseButton(protocol.MouseButtonBack, true)
+	w.HandleExtraMouseButton(protocol.MouseButtonBack, false)
+	w.HandleExtraMouseButton(protocol.MouseButtonForward, true)
+	w.HandleExtraMouseButton(protocol.MouseButtonForward, false)
+
+	var got []protocol.RemoteInputEvent
+	for _, ev := range events {
+		if ev.Kind == protocol.InputKindMouseButton {
+			got = append(got, ev)
+		}
+	}
+	if len(got) != 4 ||
+		got[0].Button != protocol.MouseButtonBack || got[0].Action != protocol.InputActionPress ||
+		got[1].Button != protocol.MouseButtonBack || got[1].Action != protocol.InputActionRelease ||
+		got[2].Button != protocol.MouseButtonForward || got[2].Action != protocol.InputActionPress ||
+		got[3].Button != protocol.MouseButtonForward || got[3].Action != protocol.InputActionRelease {
+		t.Fatalf("unexpected Back/Forward button sequence: %+v", got)
+	}
+}

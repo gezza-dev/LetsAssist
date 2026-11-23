@@ -4,12 +4,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/LetsAssistProject/letsassist/internal/audit"
+	"github.com/LetsAssistProject/letsassist/internal/config"
 	"github.com/LetsAssistProject/letsassist/internal/crypto"
 )
 
@@ -39,7 +39,7 @@ type DialConfig struct {
 	LocalName     string
 	PrivKey       ed25519.PrivateKey
 	Relays        []string
-	NtfyURL       string
+	MQTTBrokers   []config.MQTTBroker
 	ProbeTimeout  time.Duration
 	AnswerTimeout time.Duration // Default: 20s
 	AuthTimeout   time.Duration // Default: 60s
@@ -86,7 +86,7 @@ func StartDial(parent context.Context, cfg DialConfig) (*DialSession, error) {
 		ID:            digits,
 		PrivKey:       cfg.PrivKey,
 		Relays:        cfg.Relays,
-		NtfyURL:       cfg.NtfyURL,
+		MQTTBrokers:   cfg.MQTTBrokers,
 		ProbeTimeout:  cfg.ProbeTimeout,
 		NostrDisabled: cfg.NostrDisabled,
 		Client:        cfg.Client,
@@ -321,9 +321,6 @@ func (d *DialSession) loop() {
 				timeoutDetail = "Password authentication timed out"
 			}
 			if timeoutDetail != "" {
-				if wait := d.router.ntfyRetryRemaining(); wait > 0 {
-					timeoutDetail = fmt.Sprintf("ntfy is rate limited. Retry in %s", wait.Round(time.Second))
-				}
 				d.setState(DialFailed, timeoutDetail)
 				return
 			}
@@ -360,14 +357,14 @@ type ReceiverConfig struct {
 	PrivKey        ed25519.PrivateKey
 	Throttle       *audit.AuthenticationThrottle
 	Relays         []string
-	NtfyURL        string
+	MQTTBrokers    []config.MQTTBroker
 	ProbeTimeout   time.Duration
 	NostrDisabled  bool
 	Client         ChannelClient
 	OnStartTailcat TailcatStarter
 }
 
-// ReceiverSession accepts incoming Assistant discovery requests over Nostr/ntfy, enforces
+// ReceiverSession accepts incoming Assistant discovery requests over Nostr/MQTT, enforces
 // AuthenticationThrottle, verifies OPAQUE admission, and seals LAN / Tailcat endpoint offers!
 type ReceiverSession struct {
 	cfg    ReceiverConfig
@@ -402,7 +399,7 @@ func StartReceiver(parent context.Context, cfg ReceiverConfig) (*ReceiverSession
 		ID:            digits,
 		PrivKey:       cfg.PrivKey,
 		Relays:        cfg.Relays,
-		NtfyURL:       cfg.NtfyURL,
+		MQTTBrokers:   cfg.MQTTBrokers,
 		ProbeTimeout:  cfg.ProbeTimeout,
 		NostrDisabled: cfg.NostrDisabled,
 		Client:        cfg.Client,

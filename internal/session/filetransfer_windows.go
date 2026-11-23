@@ -14,6 +14,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func platformLocalFilesystemPath(string) bool { return true }
+
 func isReservedDOSName(name string) bool {
 	trimmed := strings.TrimRight(name, " .")
 	if trimmed == "" {

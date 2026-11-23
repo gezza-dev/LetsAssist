@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -109,7 +110,8 @@ func run() error {
 	// Auto-elevate on Windows if configured and not already relaunched via --elevation-restart.
 	if runtime.GOOS == "windows" && cfg.AlwaysElevateWindows &&
 		!hasArg(platform.ElevationRestartFlag) && privileges.NeedsElevationBanner() {
-		if err := privileges.RestartElevated(nil); err == nil {
+		if err := privileges.RestartElevated(nil); err == nil || errors.Is(err, syscall.Errno(1223)) {
+			// Exit cleanly both on elevation handoff and when the user cancels UAC.
 			return nil
 		}
 	}
@@ -160,6 +162,7 @@ func run() error {
 	fyneApp.SetIcon(assets.AppIconResource)
 	thm := uitheme.New(uitheme.ParseMode(string(cfg.Theme)))
 	fyneApp.Settings().SetTheme(thm)
+	uitheme.ApplyNativeAppearance(thm.Mode())
 
 	hostName, _ := os.Hostname()
 	if strings.TrimSpace(hostName) == "" {
@@ -188,6 +191,11 @@ func run() error {
 	}
 
 	a.diagWin = dialogs.NewDiagnosticsWindow(fyneApp)
+	if wp := plat.Wallpaper(); wp != nil && wp.Supported() {
+		if err := wp.Restore(); err != nil {
+			a.appendDiagnostic(nil, audit.DiagnosticWarning, "wallpaper", err.Error())
+		}
+	}
 	if desktop, ok := plat.(interface {
 		NewFontSmoothing(*config.Store) (platform.FontSmoothingController, error)
 	}); ok {
@@ -424,6 +432,7 @@ func (a *letsAssistApp) saveSettings(updated config.AppSettings) error {
 		}
 		updated.Proxy = a.cfg.Proxy
 		updated.CustomNostrRelays = a.cfg.CustomNostrRelays
+		updated.CustomMQTTRelays = a.cfg.CustomMQTTRelays
 		if err := a.saveSettingsLocked(updated, nil); err != nil {
 			a.mu.Unlock()
 			_ = newLn.Close()
@@ -449,6 +458,7 @@ func (a *letsAssistApp) saveSettings(updated config.AppSettings) error {
 	defer a.mu.Unlock()
 	updated.Proxy = a.cfg.Proxy
 	updated.CustomNostrRelays = a.cfg.CustomNostrRelays
+	updated.CustomMQTTRelays = a.cfg.CustomMQTTRelays
 	return a.saveSettingsLocked(updated, nil)
 }
 func (a *letsAssistApp) saveSettingsLocked(updated config.AppSettings, prepared *proxy.Config) error {
@@ -547,6 +557,7 @@ func (a *letsAssistApp) saveNetworkSettings(updated config.AppSettings, applyPro
 		next.Proxy = updated.Proxy
 	} else {
 		next.CustomNostrRelays = updated.CustomNostrRelays
+		next.CustomMQTTRelays = updated.CustomMQTTRelays
 	}
 	if err := a.saveSettingsLocked(next, prepared); err != nil {
 		a.mu.Unlock()
@@ -721,8 +732,22 @@ func (a *letsAssistApp) startBackgroundServices() {
 		return
 	}
 
-	// 3. Public Rendezvous Receiver (Nostr WSS + ntfy fallback over pkg/httpws)
+	// 3. Public Rendezvous Receiver (Nostr WSS + MQTT-over-WSS fallback over pkg/httpws)
 	a.restartRendezvousReceiver()
+}
+
+func resolveEffectiveMQTTBrokers(custom []string) []config.MQTTBroker {
+	if raw := strings.TrimSpace(os.Getenv("LETSASSIST_RENDEZVOUS_MQTT_BROKERS")); raw != "" {
+		raw = strings.ReplaceAll(raw, ",", "\n")
+		if brokers, err := config.ResolveMQTTBrokers([]string{raw}); err == nil && len(brokers) > 0 {
+			return brokers
+		}
+	}
+	brokers, err := config.ResolveMQTTBrokers(custom)
+	if err != nil {
+		return config.DefaultMQTTBrokers
+	}
+	return brokers
 }
 
 func (a *letsAssistApp) restartRendezvousReceiver() {
@@ -736,6 +761,7 @@ func (a *letsAssistApp) restartRendezvousReceiver() {
 	a.rvzRecv = nil
 	port := a.activeListenPort
 	relays := append([]string(nil), a.cfg.CustomNostrRelays...)
+	mqttRelays := append([]string(nil), a.cfg.CustomMQTTRelays...)
 	a.mu.Unlock()
 
 	if oldRvz != nil {
@@ -744,6 +770,7 @@ func (a *letsAssistApp) restartRendezvousReceiver() {
 	if len(relays) == 0 {
 		relays = config.DefaultNostrRelays
 	}
+	mqttBrokers := resolveEffectiveMQTTBrokers(mqttRelays)
 
 	rvz, err := rendezvous.StartReceiver(a.ctx, rendezvous.ReceiverConfig{
 		ID:             a.identity.RawDigits,
@@ -755,6 +782,7 @@ func (a *letsAssistApp) restartRendezvousReceiver() {
 		PrivKey:        a.privKey,
 		Throttle:       a.throttle,
 		Relays:         relays,
+		MQTTBrokers:    mqttBrokers,
 		OnStartTailcat: a.startEphemeralTailcatReceiver,
 	})
 	if err == nil {
@@ -983,6 +1011,7 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 		AutoGrantConsent:   true,
 		HasVideo:           len(encProfiles) > 0,
 		HevcEncode:         containsProfile(encProfiles, protocol.CodecProfileHEVCHardware),
+		PreferH264:         preferH264ForLocalPlatform(),
 		EncodeProfiles:     encProfiles,
 		WallpaperSupported: a.plat.Wallpaper().Supported(),
 		ScreenResSupported: a.plat.DisplayModes().Supported(),
@@ -1005,7 +1034,19 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 				a.mu.Unlock()
 				switch st {
 				case session.StateReady:
+					wantCursorMetadata := ctrl.PeerCapabilities()&protocol.CapRemoteCursorReceive != 0 &&
+						ctrl.PeerCapabilities()&protocol.CapCursorImages != 0
 					if desktop, ok := a.plat.(interface {
+						PrepareDesktopSessionWithCursor(context.Context, fyne.Window, bool) error
+					}); ok {
+						if err := desktop.PrepareDesktopSessionWithCursor(sessionCtx, a.mainWin.Window(), wantCursorMetadata); err != nil {
+							if sessionCtx.Err() == nil {
+								report(audit.DiagnosticError, "capture", err.Error())
+								_ = ctrl.Disconnect("Desktop sharing was not authorized or could not start")
+							}
+							return
+						}
+					} else if desktop, ok := a.plat.(interface {
 						PrepareDesktopSession(context.Context, fyne.Window) error
 					}); ok {
 						if err := desktop.PrepareDesktopSession(sessionCtx, a.mainWin.Window()); err != nil {
@@ -1019,6 +1060,7 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					if sessionCtx.Err() != nil {
 						return
 					}
+					a.clip.ClearCopiedPassword(false, time.Now())
 					if receiverClipboard != nil {
 						a.clip.SetSyncClipboard(receiverClipboard)
 						a.clip.SetActive(true)
@@ -1050,6 +1092,13 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 						report(audit.DiagnosticWarning, "input", reason)
 						_ = ctrl.DenyControl(reason)
 						return
+					}
+					if guard, ok := injector.(interface{ CanGrantRemoteControl() (bool, string) }); ok {
+						if allowed, reason := guard.CanGrantRemoteControl(); !allowed {
+							report(audit.DiagnosticWarning, "input", reason)
+							_ = ctrl.DenyControl(reason)
+							return
+						}
 					}
 					_ = ctrl.GrantControl()
 				}
@@ -1090,6 +1139,16 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					_ = ctrl.Disconnect("Screen video startup failed")
 					return
 				}
+				if layoutProv, ok := a.plat.DisplayModes().(interface{ DesktopLayout() (uint32, uint32) }); ok &&
+					ctrl.PeerCapabilities()&protocol.CapScreenResolution != 0 {
+					if lh, linset := layoutProv.DesktopLayout(); lh > 0 {
+						if lw, err := protocol.EncodeResolutionMessage(protocol.ResolutionMessage{
+							Kind: protocol.ResMsgLayout, Sequence: 1, Height: lh, TopInset: linset,
+						}); err == nil {
+							ctrl.SendScreenResolutionMessage(lw)
+						}
+					}
+				}
 				initW, initH := 1920, 1080
 				if mons, merr := capDev.Monitors(); merr == nil {
 					for _, m := range mons {
@@ -1121,11 +1180,7 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					_ = ctrl.Disconnect("Screen video startup failed")
 					return
 				}
-				preset := media.QualityBalanced
-				_, nativeCapture := capDev.(media.OutputControlledCapture)
-				if nativeCapture || (runtime.GOOS == "windows" && route == "LAN") {
-					preset = media.QualityHigh
-				}
+				preset := media.QualityHigh
 				newPipe := media.NewSenderPipeline(capDev, fbEnc, wireCodec, preset, initW, initH, media.SenderPipelineHooks{
 					SendVideo:                  sess.SendVideo,
 					PendingVideoBytes:          sess.PendingVideoBytes,
@@ -1137,7 +1192,7 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					LiveEncoderOutput:          runtime.GOOS == "darwin" && route == "LAN",
 					KeepEncoderOnBitrateChange: runtime.GOOS == "windows" && route == "LAN",
 					ResizeInEncoder:            runtime.GOOS == "linux" || runtime.GOOS == "windows",
-					UsePascalResolutionLimits:  runtime.GOOS == "windows",
+					UsePascalResolutionLimits:  true,
 					CPUPercentTenths:           newProcessCPUSampler(),
 					TransportSample: func() media.SenderTransportSample {
 						stats := sess.VideoStats()
@@ -1194,7 +1249,13 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 					return
 				}
 				enc, wireCodec := buildSessionEncoder(prof, true)
-				activePipe.SwitchEncoder(enc, wireCodec)
+				if err := activePipe.SwitchEncoder(enc, wireCodec); err != nil {
+					report(audit.DiagnosticWarning, "codec", fmt.Sprintf("codec switch to %v failed: %v", prof, err))
+					if errTxt, e := protocol.EncodeCodecCommand(protocol.CodecCmdError, rev, prof); e == nil {
+						ctrl.SendVideoCodecMessage(errTxt)
+					}
+					return
+				}
 				ctrl.ConfirmCodecProfile(prof)
 				if appTxt, err := protocol.EncodeCodecCommand(protocol.CodecCmdApplied, rev, prof); err == nil {
 					ctrl.SendVideoCodecMessage(appTxt)
@@ -1267,6 +1328,21 @@ func (a *letsAssistApp) handleIncomingQUICSession(sess *quic.Session, route stri
 				}
 				if response != "" {
 					ctrl.SendScreenResolutionMessage(response)
+				}
+				if err == nil && (rm.Kind == protocol.ResMsgList || rm.Kind == protocol.ResMsgSet) {
+					if layoutProv, ok := a.plat.DisplayModes().(interface{ DesktopLayout() (uint32, uint32) }); ok {
+						if lh, linset := layoutProv.DesktopLayout(); lh > 0 {
+							seq := rm.Sequence
+							if seq == 0 {
+								seq = 1
+							}
+							if lw, lerr := protocol.EncodeResolutionMessage(protocol.ResolutionMessage{
+								Kind: protocol.ResMsgLayout, Sequence: seq, Height: lh, TopInset: linset,
+							}); lerr == nil {
+								ctrl.SendScreenResolutionMessage(lw)
+							}
+						}
+					}
 				}
 			},
 			OnWallpaperMessage: func(msg string) {
@@ -1370,6 +1446,7 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 	a.cfg.RecentTargets = config.RecordRecentTarget(a.cfg.RecentTargets, target)
 	recents := append([]string(nil), a.cfg.RecentTargets...)
 	relays := append([]string(nil), a.cfg.CustomNostrRelays...)
+	mqttRelays := append([]string(nil), a.cfg.CustomMQTTRelays...)
 	showHUD := a.cfg.QualityMonitorEnabled
 	a.mu.Unlock()
 	diagnosticSession := a.diagLog.BeginSession()
@@ -1461,13 +1538,14 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 		}
 	}
 
-	// Case 3: Public Rendezvous (Nostr WSS + ntfy fallback) -> OPAQUE Admission -> LAN offer or Tailcat!
+	// Case 3: Public Rendezvous (Nostr WSS + MQTT-over-WSS fallback) -> OPAQUE Admission -> LAN offer or Tailcat!
 	a.mainWin.SetStatusMessage(i18n.Tf("Connecting to %s...", target))
 	dial, err := rendezvous.StartDial(ctx, rendezvous.DialConfig{
-		TargetID:  digits,
-		LocalName: a.localName,
-		PrivKey:   a.privKey,
-		Relays:    relays,
+		TargetID:    digits,
+		LocalName:   a.localName,
+		PrivKey:     a.privKey,
+		Relays:      relays,
+		MQTTBrokers: resolveEffectiveMQTTBrokers(mqttRelays),
 	})
 	if err != nil {
 		cancel()
@@ -1745,6 +1823,7 @@ func (a *letsAssistApp) launchAssistantSession(
 		Proxied:           proxy.CurrentConfig().RequiresRelay(),
 		HasVideo:          decBackend != nil,
 		HevcDecode:        containsProfile(decProfiles, protocol.CodecProfileHEVCHardware),
+		PreferH264:        preferH264ForLocalPlatform(),
 		DecodeProfiles:    decProfiles,
 		Observer: session.Observer{
 			OnStateChanged: func(st session.State, detail string) {
@@ -2077,8 +2156,8 @@ func (a *letsAssistApp) viewerTelemetryLoop(
 		routeLabel = "LAN"
 	case strings.Contains(rendezvousRoute, "Nostr"):
 		routeLabel = "Nostr"
-	case strings.Contains(rendezvousRoute, "ntfy"):
-		routeLabel = "Ntfy"
+	case strings.Contains(rendezvousRoute, "MQTT"):
+		routeLabel = "MQTT"
 	}
 	proxyLabel := func(caps protocol.Capabilities) string {
 		if caps&protocol.CapProxyStatus == 0 {

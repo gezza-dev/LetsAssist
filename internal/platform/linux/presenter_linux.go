@@ -27,6 +27,8 @@ type linuxVideoView struct {
 	scale            int
 	cutouts          [3][4]C.int32_t
 	toolbar          *viewer.NativeToolbarOverlay
+	toolbarBar       *viewer.NativeToolbarOverlay
+	monitor          *viewer.NativeToolbarOverlay
 	cursor           viewer.NativeCursorOverlay
 	requiresSoftware bool
 }
@@ -169,8 +171,16 @@ func (p *linuxVideoPresenter) layout() {
 		})
 	}
 	box := area.Viewport
-	if view.parent != 0 && !view.requiresSoftware && p.target.Toolbar != nil {
-		view.toolbar = p.target.Toolbar()
+	if view.parent != 0 && !view.requiresSoftware {
+		if p.target.Toolbar != nil {
+			view.toolbar = p.target.Toolbar()
+		}
+		if p.target.ToolbarBar != nil && C.la_lnx_has_present_toolbar_bar() != 0 {
+			view.toolbarBar = p.target.ToolbarBar()
+		}
+		if p.target.Monitor != nil && C.la_lnx_has_present_monitor() != 0 {
+			view.monitor = p.target.Monitor()
+		}
 	}
 	view.x, view.y = int(math.Round(float64(box.Position.X))), int(math.Round(float64(box.Position.Y)))
 	// Round edges together so a fitted viewport cannot gain a pixel at the
@@ -178,6 +188,11 @@ func (p *linuxVideoPresenter) layout() {
 	view.w = int(math.Round(float64(box.Position.X+box.Size.Width))) - view.x
 	view.h = int(math.Round(float64(box.Position.Y+box.Size.Height))) - view.y
 	for i, r := range area.Cutouts {
+		// Overlays composited with alpha in EGL keep the decoded video surface
+		// intact beneath them without opaque cutouts.
+		if (view.toolbarBar != nil && i < 2) || (view.monitor != nil && i == 2) {
+			continue
+		}
 		left := max(0, int(math.Floor(float64(r.Position.X))))
 		top := max(0, int(math.Floor(float64(r.Position.Y))))
 		right := min(view.w, int(math.Ceil(float64(r.Position.X+r.Size.Width))))
@@ -217,8 +232,12 @@ func (p *linuxVideoPresenter) run() {
 	var shown, sentFallback, directFailed bool
 	var lastView linuxVideoView
 	var toolbar *viewer.NativeToolbarOverlay
+	var toolbarBar *viewer.NativeToolbarOverlay
+	var monitor *viewer.NativeToolbarOverlay
 	var cursor viewer.NativeCursorOverlay
 	var toolbarX, toolbarY int
+	var toolbarBarX, toolbarBarY int
+	var monitorX, monitorY int
 	var fpsStart time.Time
 	var fpsFrames int
 	defer func() {
@@ -268,6 +287,8 @@ func (p *linuxVideoPresenter) run() {
 			}
 			parent = 0
 			toolbar = nil
+			toolbarBar = nil
+			monitor = nil
 			cursor = viewer.NativeCursorOverlay{}
 		}
 		canDraw := latest.GPUHandle != 0 && view.parent != 0 && view.w > 0 && view.h > 0 && !view.requiresSoftware
@@ -278,9 +299,31 @@ func (p *linuxVideoPresenter) run() {
 		visible := canDraw && handle != nil && !directFailed
 		if visible && (!shown || lastView != view || !p.nativeVisible.Load()) {
 			if toolbar != view.toolbar || (toolbar != nil && (toolbarX != view.x || toolbarY != view.y)) {
-				visible = updateLinuxToolbar(handle, view)
+				visible = updateLinuxOverlay(handle, view.toolbar, view.x, view.y, func(h unsafe.Pointer, x, y, w, ht C.int, px *C.uint8_t, sw, sh C.int) C.int {
+					return C.la_lnx_present_toolbar(h, x, y, w, ht, px, sw, sh)
+				})
 				if visible {
 					toolbar, toolbarX, toolbarY = view.toolbar, view.x, view.y
+				}
+			}
+			if visible && (toolbarBar != view.toolbarBar || (toolbarBar != nil && (toolbarBarX != view.x || toolbarBarY != view.y))) {
+				if C.la_lnx_has_present_toolbar_bar() != 0 {
+					visible = updateLinuxOverlay(handle, view.toolbarBar, view.x, view.y, func(h unsafe.Pointer, x, y, w, ht C.int, px *C.uint8_t, sw, sh C.int) C.int {
+						return C.la_lnx_present_toolbar_bar(h, x, y, w, ht, px, sw, sh)
+					})
+					if visible {
+						toolbarBar, toolbarBarX, toolbarBarY = view.toolbarBar, view.x, view.y
+					}
+				}
+			}
+			if visible && (monitor != view.monitor || (monitor != nil && (monitorX != view.x || monitorY != view.y))) {
+				if C.la_lnx_has_present_monitor() != 0 {
+					visible = updateLinuxOverlay(handle, view.monitor, view.x, view.y, func(h unsafe.Pointer, x, y, w, ht C.int, px *C.uint8_t, sw, sh C.int) C.int {
+						return C.la_lnx_present_monitor(h, x, y, w, ht, px, sw, sh)
+					})
+					if visible {
+						monitor, monitorX, monitorY = view.monitor, view.x, view.y
+					}
 				}
 			}
 			if visible && cursor != view.cursor {
@@ -334,18 +377,22 @@ func (p *linuxVideoPresenter) run() {
 	}
 }
 
-func updateLinuxToolbar(handle unsafe.Pointer, view linuxVideoView) bool {
-	if view.toolbar == nil {
-		return C.la_lnx_present_toolbar(handle, 0, 0, 0, 0, nil, 0, 0) != 0
+func updateLinuxOverlay(
+	handle unsafe.Pointer,
+	overlay *viewer.NativeToolbarOverlay,
+	viewX, viewY int,
+	apply func(unsafe.Pointer, C.int, C.int, C.int, C.int, *C.uint8_t, C.int, C.int) C.int,
+) bool {
+	if overlay == nil {
+		return apply(handle, 0, 0, 0, 0, nil, 0, 0) != 0
 	}
-	overlay := view.toolbar
 	bounds := overlay.Pixels.Bounds()
 	if bounds.Empty() || overlay.Pixels.Stride != bounds.Dx()*4 {
 		return false
 	}
-	return C.la_lnx_present_toolbar(handle,
-		C.int(math.Round(float64(overlay.Position.X)))-C.int(view.x),
-		C.int(math.Round(float64(overlay.Position.Y)))-C.int(view.y),
+	return apply(handle,
+		C.int(math.Round(float64(overlay.Position.X)))-C.int(viewX),
+		C.int(math.Round(float64(overlay.Position.Y)))-C.int(viewY),
 		C.int(math.Round(float64(overlay.Size.Width))), C.int(math.Round(float64(overlay.Size.Height))),
 		(*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(overlay.Pixels.Pix))), C.int(bounds.Dx()), C.int(bounds.Dy())) != 0
 }

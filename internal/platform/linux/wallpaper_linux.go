@@ -33,7 +33,7 @@ var plasmaWallpaperScripts = map[string]string{
 const matches = desktopsForActivity(currentActivity()).filter(d => {
 	if (d.screen < 0) return false;
 	const r = screenGeometry(d.screen);
-	return r.x === p.X && r.y === p.Y && r.width === p.Width && r.height === p.Height;
+	return Math.round(r.x) === p.X && Math.round(r.y) === p.Y && Math.round(r.width) === p.Width && Math.round(r.height) === p.Height;
 });
 if (matches.length !== 1) throw new Error("The shared desktop is ambiguous");
 const d = matches[0], g = group(d), keys = g.keyList;

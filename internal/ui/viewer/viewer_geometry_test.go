@@ -119,3 +119,18 @@ func TestActualSizeAndEdgeAutoScroll(t *testing.T) {
 		t.Fatal("failed to disable actual size mode")
 	}
 }
+
+func TestActualSizeUsesLogicalPointsOnHiDPI(t *testing.T) {
+	app := test.NewTempApp(t)
+	r := NewRemoteSessionWindow(app, "Remote", true, RemoteSessionActions{})
+	defer r.Close()
+	r.onVideoFrame(2560, 1440)
+	r.win.Canvas().(interface{ SetScale(float32) }).SetScale(2.0)
+	r.win.Resize(fyne.NewSize(1920, 1080))
+
+	r.setActualSize(true)
+	pos, size := r.video.viewportBounds(fyne.NewSize(1920, 1080))
+	if !pos.IsZero() || size != fyne.NewSize(2560, 1440) {
+		t.Fatalf("HiDPI 100%% logical viewport = %v %v, want (0,0) 2560x1440", pos, size)
+	}
+}

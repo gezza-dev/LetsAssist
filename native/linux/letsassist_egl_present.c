@@ -31,7 +31,7 @@ typedef struct {
     int x, y, width, height, scale;
     int32_t cutouts[12];
     GLuint program, vertices, overlay_program;
-    Overlay toolbar, cursor;
+    Overlay toolbar, toolbar_bar, monitor, cursor;
     GLint size, limit, offset, red, green, blue;
     Display *x11;
     Window child;
@@ -294,6 +294,18 @@ int la_linux_present_toolbar(void *handle, int x, int y, int w, int h,
     return update_overlay(&p->toolbar,x,y,rgba?w:0,h,rgba,sw,sh);
 }
 
+int la_linux_present_toolbar_bar(void *handle, int x, int y, int w, int h,
+                                 const uint8_t *rgba, int sw, int sh) {
+    Presenter *p=handle;
+    return update_overlay(&p->toolbar_bar,x,y,rgba?w:0,h,rgba,sw,sh);
+}
+
+int la_linux_present_monitor(void *handle, int x, int y, int w, int h,
+                             const uint8_t *rgba, int sw, int sh) {
+    Presenter *p=handle;
+    return update_overlay(&p->monitor,x,y,rgba?w:0,h,rgba,sw,sh);
+}
+
 int la_linux_present_cursor(void *handle, int x, int y, int w, int h,
                             const uint8_t *rgba, int sw, int sh) {
     Presenter *p=handle;
@@ -424,6 +436,8 @@ int la_linux_present_frame(void *handle, void *frame, int x, int y, int w, int h
     glUniform3f(p->blue,luma,(matrix==709?1.8556f:1.772f)*chroma,0.f);
     glDrawArrays(GL_TRIANGLE_STRIP,0,4);
     draw_overlay(p,&p->cursor,w,h,scale);
+    draw_overlay(p,&p->monitor,w,h,scale);
+    draw_overlay(p,&p->toolbar_bar,w,h,scale);
     if(p->wayland) {
         glEnable(GL_SCISSOR_TEST);
         glClearColor(0.f,0.f,0.f,0.f);

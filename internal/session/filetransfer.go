@@ -165,7 +165,14 @@ func ListLocalDirectory(path string, offset int, showHidden bool) (items []FileL
 			}
 			full := filepath.Join(trimmed, name)
 			info, ierr := os.Lstat(full)
-			if ierr != nil || (info.Mode()&os.ModeSymlink) != 0 {
+			if ierr != nil {
+				continue
+			}
+			mode := info.Mode()
+			if !mode.IsDir() && !mode.IsRegular() {
+				continue
+			}
+			if !platformLocalFilesystemPath(full) {
 				continue
 			}
 			hidden := platformIsHidden(full, name, info)

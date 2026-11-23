@@ -156,6 +156,7 @@ func NewMainWindow(
 func (mw *MainWindow) Window() fyne.Window { return mw.win }
 func (mw *MainWindow) ShowAndRun() {
 	mw.win.Show()
+	uitheme.ConfigureNativeWindow(mw.win)
 	centerMainWindow(mw.win)
 	mw.app.Run()
 }
@@ -716,6 +717,7 @@ func (mw *MainWindow) openSettings(focusPermissions bool, pageIndex int) {
 		mw.cfg = updated
 		mw.mu.Unlock()
 		mw.theme.SetMode(uitheme.ParseMode(string(updated.Theme)))
+		uitheme.ApplyNativeAppearance(mw.theme.Mode())
 		mw.app.Settings().SetTheme(mw.theme)
 		if mw.shellRoot != nil {
 			mw.shellRoot.Refresh()

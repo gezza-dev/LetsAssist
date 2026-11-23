@@ -274,8 +274,9 @@ int capture_gdi(WinCapture *c, uint8_t *bgraOut, uint64_t capacity,
         return -3;
     }
     HGDIOBJ old = SelectObject(memDC, bmp);
-    /* SRCCOPY without CAPTUREBLT excludes WDA_EXCLUDEFROMCAPTURE indicator windows */
-    BOOL ok = BitBlt(memDC, 0, 0, static_cast<int>(w), static_cast<int>(h), screenDC, m.x, m.y, SRCCOPY);
+    /* WDA_EXCLUDEFROMCAPTURE already excludes indicator overlays on Win10 2004+;
+       CAPTUREBLT keeps WS_EX_LAYERED windows (tooltips, menus, toasts) visible. */
+    BOOL ok = BitBlt(memDC, 0, 0, static_cast<int>(w), static_cast<int>(h), screenDC, m.x, m.y, SRCCOPY | CAPTUREBLT);
     if (ok) {
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -639,6 +640,32 @@ int la_win_capture_select_monitor(void *handle, int index) {
     return 0;
 }
 
+bool refresh_monitors_preserving_selected(WinCapture *c) {
+    wchar_t prevName[32]{};
+    bool hadSelected = !c->monitors.empty() && c->selected >= 0 && c->selected < static_cast<int>(c->monitors.size());
+    if (hadSelected) {
+        wcsncpy_s(prevName, c->monitors[c->selected].deviceName, _TRUNCATE);
+    }
+    std::vector<MonitorEntry> fresh;
+    EnumDisplayMonitors(nullptr, nullptr, enum_monitors_proc, reinterpret_cast<LPARAM>(&fresh));
+    if (fresh.empty()) {
+        return false;
+    }
+    if (!hadSelected || prevName[0] == L'\0') {
+        c->monitors = std::move(fresh);
+        if (c->selected < 0 || c->selected >= static_cast<int>(c->monitors.size())) c->selected = 0;
+        return true;
+    }
+    for (size_t i = 0; i < fresh.size(); i++) {
+        if (wcscmp(fresh[i].deviceName, prevName) == 0) {
+            c->monitors = std::move(fresh);
+            c->selected = static_cast<int>(i);
+            return true;
+        }
+    }
+    return false;
+}
+
 int la_win_capture_frame(void *handle, uint8_t *bgraOut, uint64_t capacity,
                          uint32_t *outW, uint32_t *outH, uint32_t *outStride,
                          uint64_t *outPtsMs, void **outD3DDevice) {
@@ -649,6 +676,9 @@ int la_win_capture_frame(void *handle, uint8_t *bgraOut, uint64_t capacity,
 
     int rc = capture_dxgi(c, bgraOut, capacity, outW, outH, outStride, outPtsMs, outD3DDevice);
     if (rc == -10) {
+        if (!refresh_monitors_preserving_selected(c)) {
+            return -20; /* Selected monitor was detached. */
+        }
         rc = capture_gdi(c, bgraOut, capacity, outW, outH, outStride, outPtsMs);
     }
     return rc;
@@ -846,7 +876,29 @@ int la_win_video_renderer_present(void *renderer, void *device, void *texture,
                    slice, width, height, colors, frame);
 }
 
-int la_win_capture_cursor(void *handle, uint32_t values[11],
+static uint32_t classify_win_cursor(HCURSOR cur) {
+    if (!cur) return 0;
+    struct { LPCWSTR id; uint32_t shape; } known[] = {
+        { IDC_ARROW,       0 },
+        { IDC_IBEAM,       1 },
+        { IDC_WAIT,        2 },
+        { IDC_APPSTARTING, 2 },
+        { IDC_CROSS,       3 },
+        { IDC_SIZENWSE,    5 },
+        { IDC_SIZENESW,    6 },
+        { IDC_SIZEWE,      7 },
+        { IDC_SIZENS,      8 },
+        { IDC_SIZEALL,     9 },
+        { IDC_NO,          10 },
+        { IDC_HAND,        11 },
+    };
+    for (const auto &k : known) {
+        if (cur == LoadCursorW(nullptr, k.id)) return k.shape;
+    }
+    return 0;
+}
+
+int la_win_capture_cursor(void *handle, uint32_t values[12],
                           uint8_t *bgraPixels, uint32_t capacity) {
     if (!handle || !values) return 0;
     auto *c = static_cast<WinCapture *>(handle);
@@ -873,7 +925,8 @@ int la_win_capture_cursor(void *handle, uint32_t values[11],
     if (static_cast<uint32_t>(relY) >= mon.height) relY = static_cast<int>(mon.height) - 1;
     values[1] = static_cast<uint32_t>(static_cast<uint64_t>(relX) * 65535ULL / (mon.width - 1));
     values[2] = static_cast<uint32_t>(static_cast<uint64_t>(relY) * 65535ULL / (mon.height - 1));
-    memset(values + 3, 0, 8 * sizeof(uint32_t));
+    memset(values + 3, 0, 9 * sizeof(uint32_t));
+    values[11] = classify_win_cursor(ci.hCursor);
 
     if (!inMon || !ci.hCursor || !bgraPixels) return 1;
 
@@ -885,45 +938,90 @@ int la_win_capture_cursor(void *handle, uint32_t values[11],
     if (srcBmp && GetObjectW(srcBmp, sizeof(bm), &bm) && bm.bmWidth > 0 && bm.bmHeight > 0) {
         uint32_t w = static_cast<uint32_t>(bm.bmWidth);
         uint32_t h = static_cast<uint32_t>(ii.hbmColor ? bm.bmHeight : bm.bmHeight / 2);
-        if (w > 0 && h > 0 && w <= 96 && h <= 96 && capacity >= w * h * 4) {
-            HDC dc = GetDC(nullptr);
-            HDC mem = CreateCompatibleDC(dc);
-            BITMAPINFO bmi{};
-            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bmi.bmiHeader.biWidth = static_cast<LONG>(w);
-            bmi.bmiHeader.biHeight = -static_cast<LONG>(h);
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            void *bits = nullptr;
-            HBITMAP dib = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-            if (dib && bits) {
-                HGDIOBJ old = SelectObject(mem, dib);
-                memset(bits, 0, w * h * 4);
-                DrawIconEx(mem, 0, 0, ci.hCursor, static_cast<int>(w), static_cast<int>(h), 0, nullptr, DI_NORMAL);
-                memcpy(bgraPixels, bits, w * h * 4);
-                bool anyAlpha = false;
-                for (uint32_t i = 3; i < w * h * 4; i += 4) {
-                    if (bgraPixels[i] != 0) { anyAlpha = true; break; }
-                }
-                if (!anyAlpha) {
-                    for (uint32_t i = 0; i < w * h * 4; i += 4) {
-                        if (bgraPixels[i] || bgraPixels[i + 1] || bgraPixels[i + 2]) {
-                            bgraPixels[i + 3] = 255;
+        if (w > 0 && h > 0 && w <= 256 && h <= 256) {
+            uint32_t maxDim = w > h ? w : h;
+            uint32_t outW = w, outH = h;
+            if (maxDim > 96) {
+                outW = (w * 96 + maxDim / 2) / maxDim;
+                outH = (h * 96 + maxDim / 2) / maxDim;
+                if (outW < 1) outW = 1;
+                if (outH < 1) outH = 1;
+            }
+            if (capacity >= outW * outH * 4) {
+                HDC dc = GetDC(nullptr);
+                HDC colorDC = CreateCompatibleDC(dc);
+                HDC maskDC = CreateCompatibleDC(dc);
+                BITMAPINFO bmi{};
+                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bmi.bmiHeader.biWidth = static_cast<LONG>(outW);
+                bmi.bmiHeader.biHeight = -static_cast<LONG>(outH);
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB;
+                void *colorBits = nullptr, *maskBits = nullptr;
+                HBITMAP colorDib = CreateDIBSection(colorDC, &bmi, DIB_RGB_COLORS, &colorBits, nullptr, 0);
+                HBITMAP maskDib = CreateDIBSection(maskDC, &bmi, DIB_RGB_COLORS, &maskBits, nullptr, 0);
+                if (colorDib && colorBits && maskDib && maskBits) {
+                    HGDIOBJ oldColor = SelectObject(colorDC, colorDib);
+                    HGDIOBJ oldMask = SelectObject(maskDC, maskDib);
+                    SetStretchBltMode(colorDC, HALFTONE);
+                    SetStretchBltMode(maskDC, HALFTONE);
+                    size_t byteCount = static_cast<size_t>(outW) * outH * 4;
+                    memset(colorBits, 0, byteCount);
+                    memset(maskBits, 0xFF, byteCount);
+                    DrawIconEx(colorDC, 0, 0, ci.hCursor, static_cast<int>(outW), static_cast<int>(outH), 0, nullptr, DI_NORMAL);
+                    DrawIconEx(maskDC, 0, 0, ci.hCursor, static_cast<int>(outW), static_cast<int>(outH), 0, nullptr, DI_MASK);
+                    GdiFlush();
+
+                    memcpy(bgraPixels, colorBits, byteCount);
+                    const uint8_t *mask = static_cast<const uint8_t *>(maskBits);
+                    bool anyAlpha = false;
+                    for (size_t i = 3; i < byteCount; i += 4) {
+                        if (bgraPixels[i] != 0) { anyAlpha = true; break; }
+                    }
+                    if (!anyAlpha) {
+                        for (size_t i = 0; i < byteCount; i += 4) {
+                            bool opaqueMask = (mask[i] == 0 && mask[i + 1] == 0 && mask[i + 2] == 0);
+                            if (opaqueMask || bgraPixels[i] || bgraPixels[i + 1] || bgraPixels[i + 2]) {
+                                bgraPixels[i + 3] = 255;
+                            }
+                        }
+                    } else {
+                        for (size_t i = 0; i < byteCount; i += 4) {
+                            unsigned a = bgraPixels[i + 3];
+                            if (a > 0 && a < 255) {
+                                unsigned b = (bgraPixels[i] * 255U + a / 2U) / a;
+                                unsigned g = (bgraPixels[i + 1] * 255U + a / 2U) / a;
+                                unsigned r = (bgraPixels[i + 2] * 255U + a / 2U) / a;
+                                bgraPixels[i]     = static_cast<uint8_t>(b > 255U ? 255U : b);
+                                bgraPixels[i + 1] = static_cast<uint8_t>(g > 255U ? 255U : g);
+                                bgraPixels[i + 2] = static_cast<uint8_t>(r > 255U ? 255U : r);
+                            }
                         }
                     }
+                    uint32_t hx = ii.xHotspot < w ? ii.xHotspot : w - 1;
+                    uint32_t hy = ii.yHotspot < h ? ii.yHotspot : h - 1;
+                    uint32_t outHx = (hx * outW) / w;
+                    uint32_t outHy = (hy * outH) / h;
+                    if (outHx >= outW) outHx = outW - 1;
+                    if (outHy >= outH) outHy = outH - 1;
+                    values[3] = w;
+                    values[4] = h;
+                    values[5] = hx;
+                    values[6] = hy;
+                    values[7] = outW;
+                    values[8] = outH;
+                    values[9] = outHx;
+                    values[10] = outHy;
+                    SelectObject(maskDC, oldMask);
+                    SelectObject(colorDC, oldColor);
                 }
-                uint32_t hx = ii.xHotspot < w ? ii.xHotspot : w - 1;
-                uint32_t hy = ii.yHotspot < h ? ii.yHotspot : h - 1;
-                values[3] = values[7] = w;
-                values[4] = values[8] = h;
-                values[5] = values[9] = hx;
-                values[6] = values[10] = hy;
-                SelectObject(mem, old);
+                if (maskDib) DeleteObject(maskDib);
+                if (colorDib) DeleteObject(colorDib);
+                if (maskDC) DeleteDC(maskDC);
+                if (colorDC) DeleteDC(colorDC);
+                if (dc) ReleaseDC(nullptr, dc);
             }
-            if (dib) DeleteObject(dib);
-            DeleteDC(mem);
-            ReleaseDC(nullptr, dc);
         }
     }
     if (ii.hbmColor) DeleteObject(ii.hbmColor);

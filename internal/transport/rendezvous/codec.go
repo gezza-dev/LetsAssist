@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	PublicTopicDomain     = "LetsAssist/public-rendezvous/lookup/v1"
+	PublicTopicDomain     = "LetsAssist/public-rendezvous/lookup/v2"
 	PublicPacketDomain    = "LetsAssist/public-rendezvous/packet/v1"
 	PublicAdmissionDomain = "LetsAssist/public-rendezvous/admission/v1"
 	PublicPayloadInfo     = "public-rendezvous/payload/v1"
@@ -58,14 +58,17 @@ func PublicIdentity(pubKey ed25519.PublicKey) (string, error) {
 	return crypto.DeriveDeviceIDDigits(arr), nil
 }
 
-// PublicTopic matches the deployed Pascal v1 topic. Its fpjson constructor
-// truncates the hash input at the NUL before the ID, so v1 shares one topic.
-// The assistant still checks the signed receiver identity against the target ID.
+// PublicTopic derives an isolated per-ID v2 rendezvous topic hash from the 12-digit Device ID.
 func PublicTopic(id string) (string, error) {
-	if len(DigitsOnly(id)) != 12 {
+	digits := DigitsOnly(id)
+	if len(digits) != 12 {
 		return "", errors.New("invalid 12-digit rendezvous ID")
 	}
-	sum := sha256.Sum256([]byte(PublicTopicDomain))
+	msg := make([]byte, 0, len(PublicTopicDomain)+1+len(digits))
+	msg = append(msg, PublicTopicDomain...)
+	msg = append(msg, 0x00)
+	msg = append(msg, digits...)
+	sum := sha256.Sum256(msg)
 	return hex.EncodeToString(sum[:]), nil
 }
 
@@ -421,6 +424,32 @@ func NormalizeNostrRelays(relays []string) ([]string, error) {
 	}
 	if len(out) == 0 {
 		out = append(out, config.DefaultNostrRelays...)
+	}
+	return out, nil
+}
+
+// NormalizeMQTTBrokers validates up to 5 MQTT-over-WSS broker entries (defaulting to DefaultMQTTBrokers).
+func NormalizeMQTTBrokers(brokers []config.MQTTBroker) ([]config.MQTTBroker, error) {
+	if len(brokers) == 0 {
+		out := make([]config.MQTTBroker, len(config.DefaultMQTTBrokers))
+		copy(out, config.DefaultMQTTBrokers)
+		return out, nil
+	}
+	urls := make([]string, len(brokers))
+	for i, b := range brokers {
+		urls[i] = b.URL
+	}
+	normURLs, err := config.ValidateCustomMQTTRelays(urls)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]config.MQTTBroker, len(normURLs))
+	for i, u := range normURLs {
+		out[i] = config.MQTTBroker{
+			URL:      u,
+			Username: brokers[i].Username,
+			Password: brokers[i].Password,
+		}
 	}
 	return out, nil
 }

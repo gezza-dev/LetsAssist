@@ -5,16 +5,16 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/LetsAssistProject/letsassist/internal/config"
 	"github.com/LetsAssistProject/letsassist/internal/crypto"
-	"github.com/LetsAssistProject/letsassist/pkg/httpws"
 )
 
 func TestPublicPacketCanonicalTamperAndExpiry(t *testing.T) {
@@ -104,45 +104,41 @@ func TestPublicPacketPascalSignature(t *testing.T) {
 	}
 }
 
-func TestPublicBindingPascalBytes(t *testing.T) {
+func TestPublicBindingBytes(t *testing.T) {
 	const topic = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const attempt = "AAECAwQFBgcICQoLDA0ODw=="
-	for _, backend := range []string{"Nostr|https://relay.example/path?x=1&y=2", "ntfy"} {
+	for _, backend := range []string{
+		"Nostr|https://relay.example/path?x=1&y=2",
+		"MQTT|https://broker.hivemq.com:8884/mqtt",
+	} {
 		want := `["LetsAssist/public-rendezvous/admission/v1", "` + backend + `", "` + topic + `", "` + attempt + `", "receiver", "assistant"]`
 		if got := PublicBinding(backend, topic, attempt, "receiver", "assistant"); got != want {
-			t.Errorf("PublicBinding(%q) = %q; want Pascal bytes %q", backend, got, want)
+			t.Errorf("PublicBinding(%q) = %q; want %q", backend, got, want)
 		}
 	}
 }
 
-func TestPublicTopicMatchesPascal(t *testing.T) {
-	const want = "091bfaa88c73a1ee6fac3aeaa3fc168ee63613c5520cb40675cef310e7580739"
-	for _, id := range []string{"123 456 789 012", "987654321012"} {
-		got, err := PublicTopic(id)
-		if err != nil || got != want {
-			t.Fatalf("PublicTopic(%q) = %q, %v; want %q", id, got, err, want)
-		}
+func TestPublicTopicV2IsolatedPerID(t *testing.T) {
+	t1, err := PublicTopic("123 456 789 012")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1Plain, err := PublicTopic("123456789012")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if t1 != t1Plain || len(t1) != 64 {
+		t.Fatalf("expected deterministic 64-hex topic, got %q vs %q", t1, t1Plain)
+	}
+	t2, err := PublicTopic("987654321012")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if t1 == t2 {
+		t.Fatalf("distinct device IDs produced identical topic %q", t1)
 	}
 	if _, err := PublicTopic("123"); err == nil {
 		t.Fatal("invalid device ID accepted")
-	}
-}
-
-func TestNtfyPostRateLimitMetadata(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Retry-After", "17")
-		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	defer server.Close()
-	client := NewHTTPWSChannelClient(nil)
-	code, err := client.PostText(t.Context(), server.URL, nil, "fixture")
-	limited, ok := err.(*ntfyRateLimit)
-	if code != 429 || !ok || ntfyRetryDelay(limited.retryAfter, time.Now()) != 17*time.Second {
-		t.Fatalf("rate limit metadata lost: %d, %v", code, err)
-	}
-	_, err = client.DialWS(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"))
-	if handshake, ok := err.(*httpws.WSHandshakeError); !ok || handshake.StatusCode != 429 || handshake.RetryAfter != "17" {
-		t.Fatalf("WebSocket rate limit metadata lost: %v", err)
 	}
 }
 
@@ -240,40 +236,34 @@ func TestOPAQUEAdmissionExchangeAndSealedPayload(t *testing.T) {
 	}
 }
 
-// mockHub simulates both a Nostr relay (REQ/EOSE/EVENT) and an ntfy server (/ws + HTTP POST) in memory!
+// mockHub simulates both Nostr relays (REQ/EOSE/EVENT) and MQTT-over-WSS brokers in memory.
 type mockHub struct {
 	mu              sync.Mutex
-	nostrSubs       map[*mockWSSession]string // ws -> subID
-	ntfySubs        map[*mockWSSession]string // ws -> topic
+	nostrSubs       map[*mockWSSession]string          // ws -> subID
+	mqttSubs        map[string]map[*mockMQTTConn]string // brokerURL -> (conn -> topic)
 	blockNostr      bool
 	dropNostrEvents bool
-	rejectNtfyData  bool
-	rejectedAt      time.Time
-	retriedAt       time.Time
-	rejectedBody    string
+	blockedMQTTURL  string
+	requireMQTTAuth map[string][2]string // brokerURL -> {user, pass}
 }
 
 func newMockHub(blockNostr bool) *mockHub {
 	return &mockHub{
-		nostrSubs:  make(map[*mockWSSession]string),
-		ntfySubs:   make(map[*mockWSSession]string),
-		blockNostr: blockNostr,
+		nostrSubs:       make(map[*mockWSSession]string),
+		mqttSubs:        make(map[string]map[*mockMQTTConn]string),
+		blockNostr:      blockNostr,
+		requireMQTTAuth: make(map[string][2]string),
 	}
 }
 
 type mockWSSession struct {
 	hub    *mockHub
-	isNtfy bool
-	topic  string
 	rx     chan string
 	closed chan struct{}
 	once   sync.Once
 }
 
 func (w *mockWSSession) SendText(_ context.Context, text string) error {
-	if w.isNtfy {
-		return nil
-	}
 	var arr []json.RawMessage
 	if err := json.Unmarshal([]byte(text), &arr); err != nil || len(arr) < 2 {
 		return nil
@@ -341,31 +331,166 @@ func (w *mockWSSession) Close() error {
 		close(w.closed)
 		w.hub.mu.Lock()
 		delete(w.hub.nostrSubs, w)
-		delete(w.hub.ntfySubs, w)
 		w.hub.mu.Unlock()
 	})
 	return nil
 }
 
-func (h *mockHub) DialWS(ctx context.Context, wsURL string) (WSSession, error) {
-	if strings.Contains(wsURL, "/la-v1-") && strings.HasSuffix(wsURL, "/ws") {
-		trimmed := strings.TrimSuffix(wsURL, "/ws")
-		idx := strings.LastIndex(trimmed, "/")
-		topic := trimmed[idx+1:]
-		ws := &mockWSSession{
-			hub:    h,
-			isNtfy: true,
-			topic:  topic,
-			rx:     make(chan string, 64),
-			closed: make(chan struct{}),
-		}
-		h.mu.Lock()
-		h.ntfySubs[ws] = topic
-		h.mu.Unlock()
-		openMsg, _ := json.Marshal(map[string]any{"topic": topic, "event": "open"})
-		ws.rx <- string(openMsg)
-		return ws, nil
+type mockMQTTConn struct {
+	hub       *mockHub
+	brokerURL string
+	dec       mqttStreamDecoder
+	rx        chan []byte
+	closed    chan struct{}
+	once      sync.Once
+}
+
+func (m *mockMQTTConn) enqueue(pkt []byte) {
+	select {
+	case m.rx <- pkt:
+	case <-m.closed:
+	default:
 	}
+}
+
+func parseMockMQTTConnectAuth(body []byte) (user, pass string, ok bool) {
+	// Variable header: protoName (2+4=6), level (1), flags (1), keepAlive (2) => offset 10
+	if len(body) < 12 {
+		return "", "", false
+	}
+	flags := body[7]
+	off := 10
+	readStr := func() (string, bool) {
+		if off+2 > len(body) {
+			return "", false
+		}
+		l := int(binary.BigEndian.Uint16(body[off : off+2]))
+		off += 2
+		if off+l > len(body) {
+			return "", false
+		}
+		s := string(body[off : off+l])
+		off += l
+		return s, true
+	}
+	if _, ok := readStr(); !ok { // ClientID
+		return "", "", false
+	}
+	if flags&0x80 != 0 {
+		u, ok := readStr()
+		if !ok {
+			return "", "", false
+		}
+		user = u
+	}
+	if flags&0x40 != 0 {
+		p, ok := readStr()
+		if !ok {
+			return "", "", false
+		}
+		pass = p
+	}
+	return user, pass, true
+}
+
+func (m *mockMQTTConn) SendBinary(_ context.Context, data []byte) error {
+	frames, err := m.dec.Push(data)
+	if err != nil {
+		return err
+	}
+	for _, f := range frames {
+		switch f.PacketType {
+		case mqttPktConnect:
+			user, pass, ok := parseMockMQTTConnectAuth(f.Body)
+			if !ok {
+				m.enqueue([]byte{mqttPktConnAck, 0x02, 0x00, 0x02})
+				continue
+			}
+			m.hub.mu.Lock()
+			reqAuth, needAuth := m.hub.requireMQTTAuth[m.brokerURL]
+			m.hub.mu.Unlock()
+			if needAuth && (user != reqAuth[0] || pass != reqAuth[1]) {
+				m.enqueue([]byte{mqttPktConnAck, 0x02, 0x00, 0x05})
+				continue
+			}
+			m.enqueue([]byte{mqttPktConnAck, 0x02, 0x00, 0x00})
+
+		case mqttPktSubscribe:
+			if len(f.Body) < 5 {
+				continue
+			}
+			pktID := binary.BigEndian.Uint16(f.Body[0:2])
+			tlen := int(binary.BigEndian.Uint16(f.Body[2:4]))
+			if 4+tlen > len(f.Body) {
+				continue
+			}
+			topic := string(f.Body[4 : 4+tlen])
+			m.hub.mu.Lock()
+			if m.hub.mqttSubs[m.brokerURL] == nil {
+				m.hub.mqttSubs[m.brokerURL] = make(map[*mockMQTTConn]string)
+			}
+			m.hub.mqttSubs[m.brokerURL][m] = topic
+			m.hub.mu.Unlock()
+			var subAck [5]byte
+			subAck[0] = mqttPktSubAck
+			subAck[1] = 3
+			binary.BigEndian.PutUint16(subAck[2:4], pktID)
+			subAck[4] = 0x00
+			m.enqueue(subAck[:])
+
+		case mqttPktPublish:
+			topic, payload, _, err := mqttParsePublish(f.Flags, f.Body)
+			if err != nil {
+				continue
+			}
+			fwd, err := mqttEncodePublishQoS0(topic, []byte(payload))
+			if err != nil {
+				continue
+			}
+			m.hub.mu.Lock()
+			var targets []*mockMQTTConn
+			for peer, subTopic := range m.hub.mqttSubs[m.brokerURL] {
+				if subTopic == topic {
+					targets = append(targets, peer)
+				}
+			}
+			m.hub.mu.Unlock()
+			for _, peer := range targets {
+				peer.enqueue(fwd)
+			}
+
+		case mqttPktPingReq:
+			m.enqueue([]byte{mqttPktPingResp, 0x00})
+		}
+	}
+	return nil
+}
+
+func (m *mockMQTTConn) ReceiveBinary(ctx context.Context) ([]byte, error) {
+	select {
+	case pkt := <-m.rx:
+		return pkt, nil
+	case <-m.closed:
+		return nil, context.Canceled
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (m *mockMQTTConn) Close() error {
+	m.once.Do(func() {
+		close(m.closed)
+		m.dec.Clear()
+		m.hub.mu.Lock()
+		if subs := m.hub.mqttSubs[m.brokerURL]; subs != nil {
+			delete(subs, m)
+		}
+		m.hub.mu.Unlock()
+	})
+	return nil
+}
+
+func (h *mockHub) DialWS(ctx context.Context, _ string) (WSSession, error) {
 	if h.blockNostr {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -377,51 +502,34 @@ func (h *mockHub) DialWS(ctx context.Context, wsURL string) (WSSession, error) {
 	}, nil
 }
 
-func (h *mockHub) PostText(_ context.Context, postURL string, _ map[string]string, body string) (int, error) {
-	idx := strings.LastIndex(postURL, "/")
-	topic := postURL[idx+1:]
-	msgFrame, _ := json.Marshal(map[string]any{
-		"topic":   topic,
-		"event":   "message",
-		"message": body,
-	})
+func (h *mockHub) DialWSBinary(_ context.Context, wsURL string, subprotocols []string) (WSBinarySession, error) {
+	if len(subprotocols) == 0 || subprotocols[0] != "mqtt" {
+		return nil, errors.New("missing mqtt WebSocket subprotocol")
+	}
 	h.mu.Lock()
-	if h.rejectNtfyData {
-		var packet wirePublicPacket
-		if json.Unmarshal([]byte(body), &packet) == nil && packet.Kind == "data" {
-			if h.rejectedAt.IsZero() {
-				h.rejectedAt = time.Now()
-				h.rejectedBody = body
-				h.mu.Unlock()
-				return 429, &ntfyRateLimit{retryAfter: "1"}
-			}
-			if body == h.rejectedBody && h.retriedAt.IsZero() {
-				h.retriedAt = time.Now()
-			}
-		}
-	}
-	for ws, subTopic := range h.ntfySubs {
-		if subTopic == topic {
-			select {
-			case ws.rx <- string(msgFrame):
-			default:
-			}
-		}
-	}
+	blocked := h.blockedMQTTURL != "" && wsURL == h.blockedMQTTURL
 	h.mu.Unlock()
-	return 200, nil
+	if blocked {
+		return nil, errors.New("proxy blocked non-443 MQTT port")
+	}
+	return &mockMQTTConn{
+		hub:       h,
+		brokerURL: wsURL,
+		rx:        make(chan []byte, 64),
+		closed:    make(chan struct{}),
+	}, nil
 }
 
-func TestEndToEndCoordinatorOverNostrAndNtfyFallback(t *testing.T) {
+func TestEndToEndCoordinatorOverNostrAndMQTTFallback(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		blockNostr bool
-		rateLimit  bool
-		wantRoute  string
+		name           string
+		blockNostr     bool
+		blockedMQTTURL string
+		wantRoute      string
 	}{
 		{name: "NostrPrimaryRelayPinning", blockNostr: false, wantRoute: "Nostr selected"},
-		{name: "NtfyStandbyFallback", blockNostr: true, wantRoute: "ntfy selected"},
-		{name: "NtfyRateLimitDuringAdmission", blockNostr: true, rateLimit: true, wantRoute: "ntfy selected"},
+		{name: "MQTTStandbyFallback", blockNostr: true, wantRoute: "MQTT selected"},
+		{name: "MQTTMultiBrokerFailover", blockNostr: true, blockedMQTTURL: "wss://broker.hivemq.com:8884/mqtt", wantRoute: "MQTT selected"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rxPub, rxPriv, _ := ed25519.GenerateKey(rand.Reader)
@@ -432,10 +540,12 @@ func TestEndToEndCoordinatorOverNostrAndNtfyFallback(t *testing.T) {
 				t.Fatal(err)
 			}
 			hub := newMockHub(tc.blockNostr)
-			hub.rejectNtfyData = tc.rateLimit
-			ntfyURL := ""
-			if tc.rateLimit {
-				ntfyURL = "https://rate-limit-test.invalid"
+			hub.blockedMQTTURL = tc.blockedMQTTURL
+			hub.requireMQTTAuth["wss://public.cloud.shiftr.io/mqtt"] = [2]string{"public", "public"}
+
+			brokers := []config.MQTTBroker{
+				{URL: "wss://broker.hivemq.com:8884/mqtt"},
+				{URL: "wss://public.cloud.shiftr.io/mqtt", Username: "public", Password: "public"},
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -449,8 +559,8 @@ func TestEndToEndCoordinatorOverNostrAndNtfyFallback(t *testing.T) {
 				Proxied:      false,
 				Password:     func() string { return pw },
 				PrivKey:      rxPriv,
-				NtfyURL:      ntfyURL,
 				Relays:       []string{"wss://nos.lol", "wss://relay.primal.net"},
+				MQTTBrokers:  brokers,
 				ProbeTimeout: 250 * time.Millisecond,
 				Client:       hub,
 				OnStartTailcat: func(_ context.Context) (string, error) {
@@ -475,8 +585,8 @@ func TestEndToEndCoordinatorOverNostrAndNtfyFallback(t *testing.T) {
 				TargetID:      rxID,
 				LocalName:     "Technician-Mac",
 				PrivKey:       txPriv,
-				NtfyURL:       ntfyURL,
 				Relays:        []string{"wss://nos.lol", "wss://relay.primal.net"},
+				MQTTBrokers:   brokers,
 				ProbeTimeout:  250 * time.Millisecond,
 				AnswerTimeout: 5 * time.Second,
 				Client:        hub,
@@ -550,14 +660,6 @@ func TestEndToEndCoordinatorOverNostrAndNtfyFallback(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("timed out waiting for Tailcat offer")
 			}
-			if tc.rateLimit {
-				hub.mu.Lock()
-				retried := hub.retriedAt.Sub(hub.rejectedAt)
-				hub.mu.Unlock()
-				if retried < time.Second {
-					t.Fatalf("rejected packet was not retried after Retry-After: %v", retried)
-				}
-			}
 		})
 	}
 }
@@ -622,7 +724,7 @@ func TestRouterAssistantFallbackWhenNostrRegisteredAndReceiverKeepsPrimary(t *te
 	rxID, _ := PublicIdentity(rxPub)
 	pw := "a39k9psr"
 
-	// Part 1: Assistant falls back to ntfy after ProbeTimeout even if Nostr Registered() == true.
+	// Part 1: Assistant falls back to MQTT after ProbeTimeout even if Nostr Registered() == true.
 	hub := newMockHub(false)
 	hub.dropNostrEvents = true
 
@@ -671,7 +773,7 @@ func TestRouterAssistantFallbackWhenNostrRegisteredAndReceiverKeepsPrimary(t *te
 		if snap.State == DialFailed || ctx.Err() != nil {
 			dialSess.Close()
 			rxSess.Close()
-			t.Fatalf("expected DialAwaitingPassword after ntfy fallback, got %+v (%v)", snap, ctx.Err())
+			t.Fatalf("expected DialAwaitingPassword after MQTT fallback, got %+v (%v)", snap, ctx.Err())
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -681,13 +783,13 @@ func TestRouterAssistantFallbackWhenNostrRegisteredAndReceiverKeepsPrimary(t *te
 	for {
 		snap := dialSess.Snapshot()
 		if snap.State == DialGranted {
-			if snap.Route != "ntfy selected" {
-				t.Fatalf("Route = %q; want ntfy selected", snap.Route)
+			if snap.Route != "MQTT selected" {
+				t.Fatalf("Route = %q; want MQTT selected", snap.Route)
 			}
 			break
 		}
 		if snap.State == DialFailed || ctx.Err() != nil {
-			t.Fatalf("expected DialGranted on ntfy, got %+v (%v)", snap, ctx.Err())
+			t.Fatalf("expected DialGranted on MQTT, got %+v (%v)", snap, ctx.Err())
 		}
 		time.Sleep(15 * time.Millisecond)
 	}

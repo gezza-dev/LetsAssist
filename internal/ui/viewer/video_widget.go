@@ -31,6 +31,7 @@ type RemoteVideoWidget struct {
 	sendInput           func(ev protocol.RemoteInputEvent)
 	followRemoteCursor  func(protocol.RemoteCursorState) // Runs on the GUI thread.
 	toggleFullscreen    func()
+	exitFullscreen      func() bool
 	onViewportChanged   func() // Runs on the GUI thread.
 	nativePointerMotion bool   // Set and read on the GUI thread.
 	followViaOverlay    bool   // Set and read on the GUI thread.
@@ -47,24 +48,29 @@ type RemoteVideoWidget struct {
 	scrollY            float32
 	hovering           bool
 	hoverPos           fyne.Position
-	localModifiers     keyModifiers
-	heldKeys           map[uint16]struct{}
-	heldButtons        map[protocol.MouseButton]struct{}
-	lastNormX          uint16
-	lastNormY          uint16
-	haveSentMove       bool
-	lastPointerTick    time.Time
-	lastLocalPointer   time.Time
-	replicatedPointer  *fyne.Position
-	recentPointerWarps [4]pointerWarp
-	cursorState        protocol.RemoteCursorState
-	cursorImage        *remotePointerImage
-	localCursorImage   *remotePointerImage
-	cursorImageID      uint64
-	haveCursor         bool
-	cursorUpdateQueued bool
-	cursorMoved        bool
-	f11Held            bool
+	localModifiers      keyModifiers
+	heldKeys            map[uint16]struct{}
+	keyDownFresh        map[uint16]bool
+	heldButtons         map[protocol.MouseButton]struct{}
+	ctrlPrimaryRemapped bool
+	lastNormX           uint16
+	lastNormY           uint16
+	haveSentMove        bool
+	lastPointerTick     time.Time
+	lastLocalPointer    time.Time
+	replicatedPointer   *fyne.Position
+	recentPointerWarps  [4]pointerWarp
+	cursorState         protocol.RemoteCursorState
+	cursorImage         *remotePointerImage
+	localCursorImage    *remotePointerImage
+	cursorImageID       uint64
+	haveCursor          bool
+	cursorUpdateQueued  bool
+	cursorMoved         bool
+	f11Held             bool
+	escapeLocalHeld     bool
+	refreshNativeCursor func()
+	resetNativeCursor   func()
 }
 
 var (
@@ -94,6 +100,7 @@ func NewRemoteVideoWidget(sendInput func(ev protocol.RemoteInputEvent)) *RemoteV
 		remoteW:      1920,
 		remoteH:      1080,
 		heldKeys:     make(map[uint16]struct{}),
+		keyDownFresh: make(map[uint16]bool),
 		heldButtons:  make(map[protocol.MouseButton]struct{}),
 	}
 	w.ExtendBaseWidget(w)
@@ -110,6 +117,11 @@ func (w *RemoteVideoWidget) SetRemoteDimensions(width, height int) bool {
 	changed := w.remoteW != width || w.remoteH != height
 	w.remoteW = width
 	w.remoteH = height
+	if changed {
+		// Remote geometry changed (e.g. resolution switch); force a fresh
+		// MouseMove before the next click/scroll so Wayland pointer_known is re-primed.
+		w.haveSentMove = false
+	}
 	w.mu.Unlock()
 	if changed {
 		w.Refresh()
@@ -122,13 +134,30 @@ func (w *RemoteVideoWidget) SetControlActive(active bool) {
 	if prev == active {
 		return
 	}
-	if !active {
+	if active {
+		w.ResetSentPointer()
+	} else {
 		w.releaseAllHeldInputs()
 	}
 	fyne.Do(func() {
 		w.showFollowedCursor = false
+		if !active {
+			w.mu.Lock()
+			reset := w.resetNativeCursor
+			w.mu.Unlock()
+			if reset != nil {
+				reset()
+			}
+		}
 		w.refreshCursorOverlay(w.Size())
 	})
+}
+
+// ResetSentPointer forces the next pointer action to emit a fresh MouseMove first.
+func (w *RemoteVideoWidget) ResetSentPointer() {
+	w.mu.Lock()
+	w.haveSentMove = false
+	w.mu.Unlock()
 }
 
 func (w *RemoteVideoWidget) ControlActive() bool { return w.controlActive.Load() }
@@ -159,12 +188,14 @@ func (w *RemoteVideoWidget) releaseAllHeldInputs() {
 	modifiers := w.syncRemoteModifiersLocked(0)
 	w.localModifiers = 0
 	clear(w.heldKeys)
+	clear(w.keyDownFresh)
 
 	btns := make([]protocol.MouseButton, 0, len(w.heldButtons))
 	for b := range w.heldButtons {
 		btns = append(btns, b)
 	}
 	clear(w.heldButtons)
+	w.ctrlPrimaryRemapped = false
 	w.lastPointerTick = time.Time{}
 	w.lastLocalPointer = time.Time{}
 	w.replicatedPointer = nil
@@ -221,15 +252,6 @@ func (w *RemoteVideoWidget) SetActualSize(enabled bool) {
 	}
 }
 
-func (w *RemoteVideoWidget) actualPixelScale() float32 {
-	if w.windowCanvas != nil {
-		if ps := toolbarPixelScale(w.windowCanvas); ps > 0 {
-			return ps
-		}
-	}
-	return 1
-}
-
 func (w *RemoteVideoWidget) viewportBoundsLocked(widgetSize fyne.Size) (pos fyne.Position, sz fyne.Size) {
 	if !w.actualSize {
 		return fitRemoteViewport(widgetSize, w.remoteW, w.remoteH)
@@ -237,9 +259,10 @@ func (w *RemoteVideoWidget) viewportBoundsLocked(widgetSize fyne.Size) (pos fyne
 	if widgetSize.Width <= 1 || widgetSize.Height <= 1 || w.remoteW <= 0 || w.remoteH <= 0 {
 		return fyne.NewPos(0, 0), widgetSize
 	}
-	scale := w.actualPixelScale()
-	vw := float32(w.remoteW) / scale
-	vh := float32(w.remoteH) / scale
+	// Render 100% mode at 1:1 logical points so high-DPI/Retina displays show
+	// remote desktops at readable scale (2x integer nearest on 2x Retina) with edge scroll.
+	vw := float32(w.remoteW)
+	vh := float32(w.remoteH)
 	var vx, vy float32
 	if vw <= widgetSize.Width {
 		w.scrollX = 0
@@ -399,7 +422,18 @@ func (w *RemoteVideoWidget) MouseIn(ev *desktop.MouseEvent) {
 func (w *RemoteVideoWidget) MouseOut() {
 	w.mu.Lock()
 	w.hovering = false
+	reset := w.resetNativeCursor
 	w.mu.Unlock()
+	if reset != nil {
+		reset()
+	}
+}
+
+func (w *RemoteVideoWidget) isHovering() bool {
+	w.mu.Lock()
+	h := w.hovering
+	w.mu.Unlock()
+	return h
 }
 
 func (w *RemoteVideoWidget) setNativePointerMotion(active bool) {
@@ -547,6 +581,10 @@ func (w *RemoteVideoWidget) MouseDown(ev *desktop.MouseEvent) {
 	}
 	w.emitMoveIfNeeded(nx, ny)
 	w.mu.Lock()
+	if runtime.GOOS == "darwin" && ev.Button == desktop.MouseButtonSecondary && w.localModifiers&(leftControl|rightControl) != 0 {
+		btn = protocol.MouseButtonLeft
+		w.ctrlPrimaryRemapped = true
+	}
 	modifiers := w.syncRemoteModifiersLocked(w.localModifiers)
 	w.heldButtons[btn] = struct{}{}
 	w.mu.Unlock()
@@ -557,6 +595,59 @@ func (w *RemoteVideoWidget) MouseDown(ev *desktop.MouseEvent) {
 	w.emit(protocol.RemoteInputEvent{
 		Kind:   protocol.InputKindMouseButton,
 		Action: protocol.InputActionPress,
+		Button: btn,
+	})
+}
+
+func (w *RemoteVideoWidget) HandleExtraMouseButton(btn protocol.MouseButton, pressed bool) {
+	if btn != protocol.MouseButtonBack && btn != protocol.MouseButtonForward {
+		return
+	}
+	if !w.controlActive.Load() {
+		return
+	}
+	if pressed {
+		w.mu.Lock()
+		hovering, pos := w.hovering, w.hoverPos
+		w.mu.Unlock()
+		if !hovering {
+			return
+		}
+		nx, ny, ok := w.mapToNormalized(w.pointerActionPosition(pos))
+		if !ok {
+			return
+		}
+		w.emitMoveIfNeeded(nx, ny)
+		w.mu.Lock()
+		modifiers := w.syncRemoteModifiersLocked(w.localModifiers)
+		w.heldButtons[btn] = struct{}{}
+		w.mu.Unlock()
+		for _, modifier := range modifiers {
+			w.emit(modifier)
+		}
+		w.emit(protocol.RemoteInputEvent{
+			Kind:   protocol.InputKindMouseButton,
+			Action: protocol.InputActionPress,
+			Button: btn,
+		})
+		return
+	}
+	w.mu.Lock()
+	_, held := w.heldButtons[btn]
+	if held {
+		delete(w.heldButtons, btn)
+	}
+	pos := w.hoverPos
+	w.mu.Unlock()
+	if !held {
+		return
+	}
+	if nx, ny, ok := w.mapToNormalized(w.pointerActionPosition(pos)); ok {
+		w.emitMoveIfNeeded(nx, ny)
+	}
+	w.emit(protocol.RemoteInputEvent{
+		Kind:   protocol.InputKindMouseButton,
+		Action: protocol.InputActionRelease,
 		Button: btn,
 	})
 }
@@ -580,6 +671,11 @@ func (w *RemoteVideoWidget) MouseUp(ev *desktop.MouseEvent) {
 		w.emitMoveIfNeeded(nx, ny)
 	}
 	w.mu.Lock()
+	if runtime.GOOS == "darwin" && w.ctrlPrimaryRemapped &&
+		(ev.Button == desktop.MouseButtonPrimary || ev.Button == desktop.MouseButtonSecondary) {
+		btn = protocol.MouseButtonLeft
+		w.ctrlPrimaryRemapped = false
+	}
 	delete(w.heldButtons, btn)
 	w.mu.Unlock()
 
@@ -590,18 +686,36 @@ func (w *RemoteVideoWidget) MouseUp(ev *desktop.MouseEvent) {
 	})
 }
 
+func wheelDeltaForOS(goos string, dx, dy float32, shiftHeld bool) int32 {
+	axis := dy
+	if axis == 0 && dx != 0 && shiftHeld {
+		axis = dx
+	}
+	scale := 12.0
+	if goos != "darwin" {
+		// Fyne's GLFW backend scales wheel ticks by 25 on Windows/Linux vs 10 on macOS.
+		scale = 120.0 / 25.0
+	}
+	delta := int32(math.Round(float64(axis) * scale))
+	if delta > protocol.MaxWheelDelta {
+		return protocol.MaxWheelDelta
+	}
+	if delta < -protocol.MaxWheelDelta {
+		return -protocol.MaxWheelDelta
+	}
+	return delta
+}
+
 func (w *RemoteVideoWidget) Scrolled(ev *fyne.ScrollEvent) {
 	if !w.controlActive.Load() || ev == nil {
 		return
 	}
-	delta := int32(math.Round(float64(ev.Scrolled.DY) * 12.0))
+	w.mu.Lock()
+	shiftHeld := w.localModifiers&(leftShift|rightShift) != 0
+	w.mu.Unlock()
+	delta := wheelDeltaForOS(runtime.GOOS, ev.Scrolled.DX, ev.Scrolled.DY, shiftHeld)
 	if delta == 0 {
 		return
-	}
-	if delta > protocol.MaxWheelDelta {
-		delta = protocol.MaxWheelDelta
-	} else if delta < -protocol.MaxWheelDelta {
-		delta = -protocol.MaxWheelDelta
 	}
 	if nx, ny, ok := w.mapToNormalized(w.pointerActionPosition(ev.Position)); ok {
 		w.emitMoveIfNeeded(nx, ny)
@@ -616,6 +730,27 @@ func (w *RemoteVideoWidget) Scrolled(ev *fyne.ScrollEvent) {
 		Kind:       protocol.InputKindMouseWheel,
 		WheelDelta: delta,
 	})
+}
+
+func (w *RemoteVideoWidget) releaseRemoteKeysKeepingLocalModifiers() {
+	w.mu.Lock()
+	keys := make([]uint16, 0, len(w.heldKeys))
+	for k := range w.heldKeys {
+		if !isModifierUsage(k) {
+			keys = append(keys, k)
+		}
+	}
+	modifiers := w.syncRemoteModifiersLocked(0)
+	clear(w.heldKeys)
+	clear(w.keyDownFresh)
+	w.mu.Unlock()
+
+	for _, k := range keys {
+		w.emit(keyInputEvent(k, protocol.InputActionRelease))
+	}
+	for _, ev := range modifiers {
+		w.emit(ev)
+	}
 }
 
 func (w *RemoteVideoWidget) KeyDown(ev *fyne.KeyEvent) {
@@ -634,13 +769,35 @@ func (w *RemoteVideoWidget) KeyDown(ev *fyne.KeyEvent) {
 			return
 		}
 	}
+	if ev != nil && ev.Name == fyne.KeyEscape && w.exitFullscreen != nil {
+		w.mu.Lock()
+		noMods := w.localModifiers == 0
+		w.mu.Unlock()
+		if noMods && w.exitFullscreen() {
+			w.mu.Lock()
+			w.escapeLocalHeld = true
+			w.mu.Unlock()
+			return
+		}
+	}
 	if !w.controlActive.Load() || ev == nil {
 		return
 	}
 	usage, _ := LookupHIDUsage(ev.Name)
 	w.mu.Lock()
 	if isModifierUsage(usage) {
-		w.localModifiers |= 1 << (usage - 0xE0)
+		bit := keyModifiers(1 << (usage - 0xE0))
+		w.localModifiers |= bit
+		localMeta := (runtime.GOOS == "darwin" || runtime.GOOS == "linux") && (bit == leftSuper || bit == rightSuper)
+		w.mu.Unlock()
+		if localMeta {
+			w.releaseRemoteKeysKeepingLocalModifiers()
+		}
+		return
+	}
+	// Keep Command/Super shortcuts local on macOS and Linux viewers so Cmd+L/D/R
+	// never leak Win/Super shortcuts to remote Windows/Linux peers.
+	if (runtime.GOOS == "darwin" || runtime.GOOS == "linux") && w.localModifiers&(leftSuper|rightSuper) != 0 {
 		w.mu.Unlock()
 		return
 	}
@@ -652,6 +809,7 @@ func (w *RemoteVideoWidget) KeyDown(ev *fyne.KeyEvent) {
 	}
 	modifiers := w.syncRemoteModifiersLocked(w.localModifiers)
 	w.heldKeys[usage] = struct{}{}
+	w.keyDownFresh[usage] = true
 	w.mu.Unlock()
 
 	for _, modifier := range modifiers {
@@ -670,6 +828,15 @@ func (w *RemoteVideoWidget) KeyUp(ev *fyne.KeyEvent) {
 			return
 		}
 	}
+	if ev != nil && ev.Name == fyne.KeyEscape {
+		w.mu.Lock()
+		wasLocal := w.escapeLocalHeld
+		w.escapeLocalHeld = false
+		w.mu.Unlock()
+		if wasLocal {
+			return
+		}
+	}
 	if !w.controlActive.Load() || ev == nil {
 		return
 	}
@@ -683,6 +850,7 @@ func (w *RemoteVideoWidget) KeyUp(ev *fyne.KeyEvent) {
 	}
 	_, forwarded := w.heldKeys[usage]
 	delete(w.heldKeys, usage)
+	delete(w.keyDownFresh, usage)
 	w.mu.Unlock()
 
 	if forwarded {
@@ -690,8 +858,38 @@ func (w *RemoteVideoWidget) KeyUp(ev *fyne.KeyEvent) {
 	}
 }
 
-func (w *RemoteVideoWidget) TypedKey(_ *fyne.KeyEvent) {
-	// Physical keys are handled with press/release fidelity via desktop.Keyable.
+func (w *RemoteVideoWidget) TypedKey(ev *fyne.KeyEvent) {
+	// Fyne delivers initial presses to KeyDown+TypedKey and auto-repeats solely to TypedKey.
+	// Re-emit InputActionPress on repeat ticks for held non-text keys so Backspace/arrows repeat
+	// on Windows and macOS receivers.
+	if !w.controlActive.Load() || ev == nil {
+		return
+	}
+	usage, ok := LookupHIDUsage(ev.Name)
+	if !ok || isModifierUsage(usage) {
+		return
+	}
+	w.mu.Lock()
+	if w.keyDownFresh[usage] {
+		delete(w.keyDownFresh, usage)
+		w.mu.Unlock()
+		return
+	}
+	if _, held := w.heldKeys[usage]; !held {
+		w.mu.Unlock()
+		return
+	}
+	if (runtime.GOOS == "darwin" || runtime.GOOS == "linux") && w.localModifiers&(leftSuper|rightSuper) != 0 {
+		w.mu.Unlock()
+		return
+	}
+	modifiers := w.syncRemoteModifiersLocked(w.localModifiers)
+	w.mu.Unlock()
+
+	for _, modifier := range modifiers {
+		w.emit(modifier)
+	}
+	w.emit(keyInputEvent(usage, protocol.InputActionPress))
 }
 
 func (w *RemoteVideoWidget) TypedRune(r rune) {
@@ -747,6 +945,9 @@ func keyInputEvent(usage uint16, action protocol.InputAction) protocol.RemoteInp
 }
 
 func (w *RemoteVideoWidget) syncRemoteModifiersLocked(mods keyModifiers) []protocol.RemoteInputEvent {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		mods &^= leftSuper | rightSuper
+	}
 	var events []protocol.RemoteInputEvent
 	for usage := uint16(0xE0); isModifierUsage(usage); usage++ {
 		want := mods&(1<<(usage-0xE0)) != 0
@@ -806,6 +1007,26 @@ func (w *RemoteVideoWidget) Cursor() desktop.Cursor {
 	if !w.cursorState.Visible {
 		return desktop.HiddenCursor
 	}
+	if w.cursorImage != nil {
+		switch runtime.GOOS {
+		case "darwin":
+			return w.cursorForViewportLocked(w.Size(), 1)
+		case "windows":
+			scale := float32(1)
+			if w.windowCanvas != nil && w.windowCanvas.Scale() > 0 {
+				scale = w.windowCanvas.Scale()
+			}
+			return w.cursorForViewportLocked(w.Size(), scale)
+		case "linux":
+			scale := float32(1)
+			// Wayland native cursors use logical surface units; X11 uses device pixels.
+			if !w.followViaOverlay && w.windowCanvas != nil && w.windowCanvas.Scale() > 0 {
+				scale = w.windowCanvas.Scale()
+			}
+			return w.cursorForViewportLocked(w.Size(), scale)
+		}
+		return w.cursorImage
+	}
 	switch w.cursorState.Shape {
 	case protocol.CursorShapeIBeam:
 		return desktop.TextCursor
@@ -821,19 +1042,6 @@ func (w *RemoteVideoWidget) Cursor() desktop.Cursor {
 		return desktop.HResizeCursor
 	case protocol.CursorShapeSizeNS:
 		return desktop.VResizeCursor
-	}
-	if w.cursorImage != nil {
-		switch runtime.GOOS {
-		case "darwin":
-			return w.cursorForViewportLocked(w.Size(), 1)
-		case "windows", "linux":
-			scale := float32(1)
-			if w.windowCanvas != nil && w.windowCanvas.Scale() > 0 {
-				scale = w.windowCanvas.Scale()
-			}
-			return w.cursorForViewportLocked(w.Size(), scale)
-		}
-		return w.cursorImage
 	}
 	return desktop.DefaultCursor
 }
@@ -904,11 +1112,15 @@ func (w *RemoteVideoWidget) applyCursorUpdate() {
 	w.mu.Lock()
 	cur, moved := w.cursorState, w.cursorMoved
 	w.cursorUpdateQueued, w.cursorMoved = false, false
+	refreshNative := w.refreshNativeCursor
 	w.mu.Unlock()
 	if moved && w.followRemoteCursor != nil {
 		w.followRemoteCursor(cur)
 	}
 	w.refreshCursorOverlay(w.Size())
+	if refreshNative != nil {
+		refreshNative()
+	}
 }
 
 func (w *RemoteVideoWidget) overlayPointerLocked() *remotePointerImage {
@@ -938,10 +1150,16 @@ func (w *RemoteVideoWidget) refreshCursorOverlay(size fyne.Size) {
 	if vpSz.Width > 1 && vpSz.Height > 1 {
 		scaleX := vpSz.Width / float32(max(1, rw))
 		scaleY := vpSz.Height / float32(max(1, rh))
-		cw := float32(pointer.rgba.Bounds().Dx()) * scaleX
-		ch := float32(pointer.rgba.Bounds().Dy()) * scaleY
-		cx := vpPos.X + (float32(cur.NormX)/65535.0)*(vpSz.Width-1) - float32(pointer.x)*scaleX
-		cy := vpPos.Y + (float32(cur.NormY)/65535.0)*(vpSz.Height-1) - float32(pointer.y)*scaleY
+		baseW, baseH := pointer.rgba.Bounds().Dx(), pointer.rgba.Bounds().Dy()
+		baseHotX, baseHotY := pointer.x, pointer.y
+		if cur.Width > 0 && cur.Height > 0 {
+			baseW, baseH = int(cur.Width), int(cur.Height)
+			baseHotX, baseHotY = int(cur.HotspotX), int(cur.HotspotY)
+		}
+		cw := float32(baseW) * scaleX
+		ch := float32(baseH) * scaleY
+		cx := vpPos.X + (float32(cur.NormX)/65535.0)*(vpSz.Width-1) - float32(baseHotX)*scaleX
+		cy := vpPos.Y + (float32(cur.NormY)/65535.0)*(vpSz.Height-1) - float32(baseHotY)*scaleY
 		maxX := vpPos.X + max(float32(0), vpSz.Width-cw)
 		maxY := vpPos.Y + max(float32(0), vpSz.Height-ch)
 		cx = min(maxX, max(vpPos.X, cx))

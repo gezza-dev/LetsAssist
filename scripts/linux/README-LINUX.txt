@@ -29,7 +29,7 @@ To remove only the owned KDE KWin rule:
   python3 bin/configure-linux-banner-rule.py --remove
 
 Connectivity & Proxy:
-- Internet overlay connectivity uses embedded Tailcat (WireGuard + DERP fallback) with Nostr/ntfy rendezvous — no external account or setup key is required.
+- Internet overlay connectivity uses embedded Tailcat (WireGuard + DERP fallback) with Nostr/MQTT rendezvous — no external account or setup key is required.
 - Direct LAN connectivity works without Internet access.
 - Custom HTTP/HTTPS PAC scripts are evaluated in an isolated Duktape process with bounded download size, strict timeouts, and fail-closed single-route selection.
 

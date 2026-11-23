@@ -30,6 +30,7 @@ func TestStorePreservesUnknownSectionsAndAppSettingsRoundtrip(t *testing.T) {
 	cfg.SaveLocalDiagnosticLogs = true
 	cfg.RecentTargets = RecordRecentTarget(nil, "123 456 789 012")
 	cfg.CustomNostrRelays = []string{"wss://relay.example.org/"}
+	cfg.CustomMQTTRelays = []string{"wss://mqtt.example.org:8884/mqtt"}
 	cfg.Proxy = ProxySettings{
 		Mode:              ProxyModeManual,
 		Type:              "socks5",
@@ -47,7 +48,8 @@ func TestStorePreservesUnknownSectionsAndAppSettingsRoundtrip(t *testing.T) {
 		t.Fatalf("LoadAppSettings: %v", err)
 	}
 	if loaded.Language != "it" || loaded.ListeningPort != 45900 || !loaded.QualityMonitorEnabled || !loaded.SaveLocalDiagnosticLogs ||
-		len(loaded.CustomNostrRelays) != 1 || loaded.CustomNostrRelays[0] != "wss://relay.example.org" {
+		len(loaded.CustomNostrRelays) != 1 || loaded.CustomNostrRelays[0] != "wss://relay.example.org" ||
+		len(loaded.CustomMQTTRelays) != 1 || loaded.CustomMQTTRelays[0] != "wss://mqtt.example.org:8884/mqtt" {
 		t.Fatalf("unexpected loaded settings: %+v", loaded)
 	}
 
@@ -161,5 +163,33 @@ func TestNostrRelaySettingsAcceptWSAndRejectOverflow(t *testing.T) {
 	_, err = ValidateCustomNostrRelays([]string{"a", "b", "c", "d", "e", "f"})
 	if err == nil {
 		t.Fatal("six custom relays accepted")
+	}
+}
+
+func TestMQTTRelaySettingsAndBrokerResolution(t *testing.T) {
+	defaults, err := ResolveMQTTBrokers(nil)
+	if err != nil || len(defaults) != 4 {
+		t.Fatalf("expected 4 default MQTT brokers, got %v (%v)", defaults, err)
+	}
+	if defaults[0].URL != "wss://public.cloud.shiftr.io/mqtt" || defaults[0].Username != "public" || defaults[0].Password != "public" {
+		t.Fatalf("unexpected shiftr default broker: %+v", defaults[0])
+	}
+
+	resolved, err := ResolveMQTTBrokers([]string{
+		"wss://PUBLIC.cloud.shiftr.io:443/mqtt",
+		"wss://mqtt.corp.example/mqtt",
+	})
+	if err != nil || len(resolved) != 2 {
+		t.Fatalf("ResolveMQTTBrokers failed: %v (%v)", resolved, err)
+	}
+	if resolved[0].Username != "public" || resolved[0].Password != "public" {
+		t.Fatalf("expected built-in credentials preserved for shiftr, got %+v", resolved[0])
+	}
+	if resolved[1].URL != "wss://mqtt.corp.example/mqtt" || resolved[1].Username != "" || resolved[1].Password != "" {
+		t.Fatalf("unexpected custom broker: %+v", resolved[1])
+	}
+
+	if _, err := ValidateCustomMQTTRelays([]string{"wss://user:pass@mqtt.example/mqtt"}); err == nil {
+		t.Fatal("userinfo in MQTT relay URL accepted")
 	}
 }
