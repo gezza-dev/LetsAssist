@@ -331,22 +331,28 @@ func (p *Panel) buildGeneralPage() fyne.CanvasObject {
 		i18n.T("Light"),
 		i18n.T("Dark"),
 	}
-	selThemeIdx := 2
+	themeByLabel := map[string]config.ThemeMode{
+		themeLabels[0]: config.ThemeSystem,
+		themeLabels[1]: config.ThemeLight,
+		themeLabels[2]: config.ThemeDark,
+	}
+	selectedThemeLabel := themeLabels[2]
 	switch p.cfg.Theme {
 	case config.ThemeSystem:
-		selThemeIdx = 0
+		selectedThemeLabel = themeLabels[0]
 	case config.ThemeLight:
-		selThemeIdx = 1
+		selectedThemeLabel = themeLabels[1]
 	default:
-		selThemeIdx = 2
+		selectedThemeLabel = themeLabels[2]
 	}
-	themeRadios := widgets.NewRadioStack(themeLabels, selThemeIdx, func(idx int, _ string) {
-		switch idx {
-		case 0:
-			p.cfg.Theme = config.ThemeSystem
-		case 1:
-			p.cfg.Theme = config.ThemeLight
-		default:
+	updatingTheme := true
+	themeSel := widgets.NewPopupSelect(themeLabels, selectedThemeLabel, 115, func(sel string) {
+		if updatingTheme {
+			return
+		}
+		if mode, ok := themeByLabel[sel]; ok {
+			p.cfg.Theme = mode
+		} else {
 			p.cfg.Theme = config.ThemeDark
 		}
 		p.saveImmediate()
@@ -354,9 +360,10 @@ func (p *Panel) buildGeneralPage() fyne.CanvasObject {
 			p.root.Refresh()
 		}
 	})
+	updatingTheme = false
 	themeCard := widgets.NewSectionCard(container.NewVBox(
 		sectionTitle(i18n.T("Theme")),
-		themeRadios,
+		container.NewHBox(themeSel),
 	))
 
 	// 3. Interface language card
