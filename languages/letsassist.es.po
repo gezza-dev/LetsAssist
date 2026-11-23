@@ -1554,8 +1554,8 @@ msgid "Internet transport"
 msgstr "Transporte por Internet"
 
 #: letsassiststrings.strtailcatnetworkintro
-msgid "Tailcat is an open source library from Tailscale for connecting two or more machines across different networks. It gives you point-to-point WireGuard®-encrypted tunnels between two machines with DERP as the NAT-hole-punching communication side channel and the ultimate relay-of-last-resort if NAT traversal fails. You don't need a Tailscale account, root/admin access on the machine or IP address."
-msgstr "Tailcat es una biblioteca de código abierto de Tailscale que permite conectar dos o más equipos en redes distintas. Establece túneles punto a punto entre dos equipos, cifrados con WireGuard®. DERP sirve como canal auxiliar para la perforación de NAT y como relé de último recurso si falla el cruce de NAT. No necesitas una cuenta de Tailscale, permisos de administrador o de root en el equipo ni conocer su dirección IP."
+msgid "Tailcat is an open-source library from Tailscale that connects two computers over the internet through an encrypted WireGuard® tunnel. It tries a direct peer-to-peer connection first and automatically falls back to an encrypted DERP relay when routers or firewalls prevent a direct route. You do not need a Tailscale account, administrator privileges, port forwarding, or an IP address."
+msgstr "Tailcat es una biblioteca de código abierto de Tailscale que conecta dos equipos por internet mediante un túnel cifrado WireGuard®. Intenta primero una conexión directa peer-to-peer y cambia automáticamente a un relé DERP cifrado cuando los routers o cortafuegos impiden una ruta directa. No necesitas una cuenta de Tailscale, permisos de administrador, redirección de puertos ni una dirección IP."
 
 #: letsassiststrings.strtailcatproxynote
 msgid "Tailcat uses a DERP relay through the configured proxy. A refused proxy connection ends the attempt."

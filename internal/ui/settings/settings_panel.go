@@ -470,12 +470,11 @@ func (p *Panel) buildGeneralPage() fyne.CanvasObject {
 
 func (p *Panel) buildNetworkPage() fyne.CanvasObject {
 	transportSel := widgets.NewPopupSelect([]string{"Tailcat"}, "Tailcat", 125, nil)
-	transportSel.Disable()
 
 	introText := i18n.T(
-		"Tailcat is an open source library from Tailscale for connecting two or more machines across different networks. " +
-			"It gives you point-to-point WireGuard®-encrypted tunnels between two machines with DERP as the NAT-hole-punching communication side channel and the ultimate relay-of-last-resort if NAT traversal fails. " +
-			"You don't need a Tailscale account, root/admin access on the machine or IP address.",
+		"Tailcat is an open-source library from Tailscale that connects two computers over the internet through an encrypted WireGuard® tunnel. " +
+			"It tries a direct peer-to-peer connection first and automatically falls back to an encrypted DERP relay when routers or firewalls prevent a direct route. " +
+			"You do not need a Tailscale account, administrator privileges, port forwarding, or an IP address.",
 	)
 	if proxy.CurrentConfig().RequiresRelay() {
 		introText += "\n\n" + i18n.T("Tailcat uses a DERP relay through the configured proxy. A refused proxy connection ends the attempt.")
