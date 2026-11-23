@@ -878,7 +878,7 @@ int la_win_video_renderer_present(void *renderer, void *device, void *texture,
 
 static uint32_t classify_win_cursor(HCURSOR cur) {
     if (!cur) return 0;
-    struct { LPCWSTR id; uint32_t shape; } known[] = {
+    struct { LPCTSTR id; uint32_t shape; } known[] = {
         { IDC_ARROW,       0 },
         { IDC_IBEAM,       1 },
         { IDC_WAIT,        2 },
@@ -893,7 +893,7 @@ static uint32_t classify_win_cursor(HCURSOR cur) {
         { IDC_HAND,        11 },
     };
     for (const auto &k : known) {
-        if (cur == LoadCursorW(nullptr, k.id)) return k.shape;
+        if (cur == LoadCursor(nullptr, k.id)) return k.shape;
     }
     return 0;
 }

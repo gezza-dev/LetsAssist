@@ -40,8 +40,29 @@ $cryptoOut = Join-Path $root 'native/crypto/target/release'
 New-Item -ItemType Directory -Force $cryptoOut | Out-Null
 Copy-Item -LiteralPath "$output/cargo/$rustTarget/release/libletsassist_crypto.a" -Destination (Join-Path $cryptoOut 'libletsassist_crypto.a') -Force
 # Go 1.27.4+ rejects static archives containing LLVM LTO sections in #cgo LDFLAGS.
-& llvm-objcopy --remove-section=.llvmbc --remove-section=.llvmcmd (Join-Path $cryptoOut 'libletsassist_crypto.a')
-if ($LASTEXITCODE -ne 0) { throw "llvm-objcopy failed on libletsassist_crypto.a" }
+# Strip .llvmbc/.llvmcmd from .o members only, leaving Windows .dll short-import members intact.
+$cryptoArchive = Join-Path $cryptoOut 'libletsassist_crypto.a'
+$stripDir = Join-Path $output 'crypto-strip'
+if (Test-Path -LiteralPath $stripDir) { Remove-Item -LiteralPath $stripDir -Recurse -Force }
+New-Item -ItemType Directory -Force $stripDir | Out-Null
+$objMembers = @(& llvm-ar t $cryptoArchive | Where-Object { $_ -like '*.o' })
+if ($LASTEXITCODE -ne 0) { throw "llvm-ar t failed on libletsassist_crypto.a" }
+if ($objMembers.Count -gt 0) {
+    Push-Location $stripDir
+    try {
+        & llvm-ar x $cryptoArchive @objMembers
+        if ($LASTEXITCODE -ne 0) { throw "llvm-ar x failed on libletsassist_crypto.a" }
+        foreach ($obj in $objMembers) {
+            & llvm-objcopy --remove-section=.llvmbc --remove-section=.llvmcmd $obj
+            if ($LASTEXITCODE -ne 0) { throw "llvm-objcopy failed on $obj" }
+        }
+        & llvm-ar r $cryptoArchive @objMembers
+        if ($LASTEXITCODE -ne 0) { throw "llvm-ar r failed on libletsassist_crypto.a" }
+    } finally {
+        Pop-Location
+    }
+}
+Remove-Item -LiteralPath $stripDir -Recurse -Force
 
 $env:CC = 'x86_64-w64-mingw32-clang'
 $env:CXX = 'x86_64-w64-mingw32-clang++'
