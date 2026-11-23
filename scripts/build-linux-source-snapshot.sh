@@ -21,6 +21,8 @@ cargo --config "$out/offline-cargo-config.toml" build --offline --locked \
   --manifest-path native/crypto/Cargo.toml --release --target "$rust_target"
 mkdir -p native/crypto/target/release
 cp "native/crypto/target/$rust_target/release/libletsassist_crypto.a" native/crypto/target/release/libletsassist_crypto.a
+objcopy --remove-section=.llvmbc --remove-section=.llvmcmd --remove-section='.llvm.lto*' --remove-section='.gnu.lto_*' \
+  native/crypto/target/release/libletsassist_crypto.a
 
 bash scripts/build-linux-video-dependencies.sh "$snapshot"
 bash scripts/build-linux-video.sh

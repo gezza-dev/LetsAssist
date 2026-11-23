@@ -42,6 +42,9 @@ cargo build --manifest-path "$root/native/crypto/Cargo.toml" --target $rustTarge
 $cryptoOut = Join-Path $root 'native/crypto/target/release'
 New-Item -ItemType Directory -Force $cryptoOut | Out-Null
 Copy-Item -LiteralPath "$output/cargo/$rustTarget/release/libletsassist_crypto.a" -Destination (Join-Path $cryptoOut 'libletsassist_crypto.a') -Force
+# Go 1.27.4+ rejects static archives containing LLVM LTO sections in #cgo LDFLAGS.
+& llvm-objcopy --remove-section=.llvmbc --remove-section=.llvmcmd (Join-Path $cryptoOut 'libletsassist_crypto.a')
+if ($LASTEXITCODE -ne 0) { throw "llvm-objcopy failed on libletsassist_crypto.a" }
 
 $env:CC = 'aarch64-w64-mingw32-clang'
 $env:CXX = 'aarch64-w64-mingw32-clang++'

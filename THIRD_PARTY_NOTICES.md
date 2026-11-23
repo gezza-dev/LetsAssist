@@ -9,10 +9,10 @@ The following notices describe third-party libraries and dependencies used by Le
   Cross-platform desktop GUI toolkit for Windows, macOS, and Linux (Wayland & X11).
 - **quic-go (`github.com/quic-go/quic-go` v0.59.1)** — MIT: <https://github.com/quic-go/quic-go>
   Pure-Go QUIC + TLS 1.3 transport (`ALPN = "letsassist-1.0.0"`).
-- **Tailcat (`github.com/tailscale/tailcat` v0.7.0) and Tailscale (`tailscale.com`)** — BSD-3-Clause: <https://github.com/tailscale/tailcat>
+- **Tailcat (`github.com/tailscale/tailcat` v0.8.0) and Tailscale (`tailscale.com`)** — BSD-3-Clause: <https://github.com/tailscale/tailcat>
   In-process userspace WireGuard/magicsock + DERP overlay transport (`internal/transport/tailcat`). Upstream BSD license texts are included in `licenses/tailcat/Tailcat.txt` and `licenses/tailcat/Tailscale.txt` and accompany all distribution packages.
-- **coder/websocket (`github.com/coder/websocket` v1.8.14)** — ISC: <https://github.com/coder/websocket>
-  WebSocket client used by `pkg/httpws` for Nostr NIP-01 relay rendezvous.
+- **coder/websocket (`github.com/coder/websocket` v1.8.15)** — ISC: <https://github.com/coder/websocket>
+  WebSocket client used by `pkg/httpws` for Nostr NIP-01 and MQTT-over-WSS rendezvous.
 - **godbus/dbus (`github.com/godbus/dbus/v5`)** — BSD-2-Clause: <https://github.com/godbus/dbus>
   Linux D-Bus client used by `pkg/proxy` (`org.freedesktop.portal.ProxyResolver` and `org.freedesktop.secrets`).
 - **golang.org/x/{crypto,net,sys,image,text}** — BSD-3-Clause: <https://cs.opensource.google/go/x>

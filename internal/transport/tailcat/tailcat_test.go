@@ -16,6 +16,7 @@ import (
 	"github.com/LetsAssistProject/letsassist/pkg/proxy"
 	"tailscale.com/feature"
 	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
 )
 
 func TestTailcatProxyScopeCanReopen(t *testing.T) {
@@ -386,6 +387,71 @@ func BenchmarkFlowPacketConnReadFrom(b *testing.B) {
 		n, _, err := conn.ReadFrom(buf)
 		if err != nil || n != MaxPayload {
 			b.Fatalf("ReadFrom got (%d, %v)", n, err)
+		}
+	}
+}
+
+func TestSinglePeerAllowHook(t *testing.T) {
+	allow := newSinglePeerAllowHook()
+
+	var zero key.NodePublic
+	if allow(zero) {
+		t.Fatal("zero node key must be rejected")
+	}
+
+	first := key.NewNode().Public()
+	second := key.NewNode().Public()
+	if !allow(first) {
+		t.Fatal("first valid peer key must be allowed")
+	}
+	if !allow(first) {
+		t.Fatal("same first peer key must continue to be allowed")
+	}
+	if allow(second) {
+		t.Fatal("second distinct peer key must be rejected")
+	}
+
+	// Verify concurrency safety under -race.
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !allow(first) {
+				t.Errorf("concurrent check for first key failed")
+			}
+			if allow(second) {
+				t.Errorf("concurrent check unexpectedly allowed second key")
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestClientEndpointPathSummaryAndDERPRegionCode(t *testing.T) {
+	if got := formatDERPRegionCode(nil); got != "" {
+		t.Fatalf("nil region code = %q; want empty", got)
+	}
+	if got := formatDERPRegionCode(&tailcfg.DERPRegion{RegionID: 4, RegionCode: "fra"}); got != "fra" {
+		t.Fatalf("region code = %q; want fra", got)
+	}
+	if got := formatDERPRegionCode(&tailcfg.DERPRegion{RegionID: 9}); got != "region-9" {
+		t.Fatalf("fallback region code = %q; want region-9", got)
+	}
+
+	cases := []struct {
+		proxied bool
+		code    string
+		want    string
+	}{
+		{false, "", "Tailcat"},
+		{false, "fra", "Tailcat (fra)"},
+		{true, "", "Tailcat (DERP via proxy)"},
+		{true, "mil", "Tailcat (DERP mil via proxy)"},
+	}
+	for _, tc := range cases {
+		if got := formatClientPathSummary(tc.proxied, tc.code); got != tc.want {
+			t.Fatalf("formatClientPathSummary(%v, %q) = %q; want %q", tc.proxied, tc.code, got, tc.want)
 		}
 	}
 }

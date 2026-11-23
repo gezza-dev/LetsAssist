@@ -1701,9 +1701,10 @@ func (a *letsAssistApp) connectToTarget(rawTarget string) {
 				}
 				dial.Close()
 				cancel()
-				pathLabel := "Tailcat"
-				if proxy.CurrentConfig().RequiresRelay() {
-					pathLabel = "Tailcat (DERP via proxy)"
+				pathLabel := tcEp.PathSummary()
+				if reg := tcEp.DERPRegion(); reg != nil {
+					a.appendDiagnostic(diagnosticSession, audit.DiagnosticInfo, "transport",
+						fmt.Sprintf("Tailcat connected via DERP region %s (%s)", tcEp.DERPRegionCode(), reg.RegionName))
 				}
 				launch(qSess, suppliedPW, pathLabel, dial.Snapshot().Route, func() {
 					_ = tcEp.Close()

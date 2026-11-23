@@ -13,6 +13,8 @@ import (
 
 	"github.com/LetsAssistProject/letsassist/pkg/proxy"
 	tc "github.com/tailscale/tailcat"
+	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
 	"tailscale.com/types/logger"
 )
 
@@ -210,6 +212,26 @@ type ServerEndpoint struct {
 	closeOnce sync.Once
 }
 
+// newSinglePeerAllowHook pins an ephemeral Tailcat server to the first valid
+// peer node key that connects, rejecting any second distinct client at the
+// WireGuard layer for the lifetime of the listener.
+func newSinglePeerAllowHook() func(key.NodePublic) bool {
+	var mu sync.Mutex
+	var allowed key.NodePublic
+	return func(k key.NodePublic) bool {
+		if k.IsZero() {
+			return false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if allowed.IsZero() {
+			allowed = k
+			return true
+		}
+		return allowed == k
+	}
+}
+
 // Listen starts an ephemeral Receiver Tailcat UDP listener on port 45820 (optionally routed
 // through pkg/proxy's authenticated local CONNECT adapter) and immediately exposes TailcatAddr().
 func Listen(ctx context.Context, proxyCfg *proxy.Config) (*ServerEndpoint, error) {
@@ -224,7 +246,11 @@ func Listen(ctx context.Context, proxyCfg *proxy.Config) (*ServerEndpoint, error
 		return nil, err
 	}
 
-	server := &tc.Server{Logf: logger.Discard, OnlyTCP443: proxied}
+	server := &tc.Server{
+		Logf:        logger.Discard,
+		OnlyTCP443:  proxied,
+		AllowClient: newSinglePeerAllowHook(),
+	}
 	if proxied {
 		region, rerr := proxyServerRegion(ctx)
 		if rerr != nil {
@@ -346,6 +372,50 @@ type ClientEndpoint struct {
 func (c *ClientEndpoint) PacketConn() net.PacketConn { return c.conn }
 func (c *ClientEndpoint) RemoteAddr() net.Addr       { return c.conn.RemoteAddr() }
 func (c *ClientEndpoint) Close() error               { return c.conn.Close() }
+
+// DERPRegion returns the DERP region selected by the Tailcat client, if available.
+func (c *ClientEndpoint) DERPRegion() *tailcfg.DERPRegion {
+	if c == nil || c.client == nil {
+		return nil
+	}
+	return c.client.DERPRegion()
+}
+
+// DERPRegionCode returns a concise identifier for the active DERP region (e.g. "fra"), or "".
+func (c *ClientEndpoint) DERPRegionCode() string {
+	return formatDERPRegionCode(c.DERPRegion())
+}
+
+// PathSummary formats a human-readable transport summary for the viewer HUD and diagnostics.
+func (c *ClientEndpoint) PathSummary() string {
+	return formatClientPathSummary(c != nil && c.proxied, c.DERPRegionCode())
+}
+
+func formatDERPRegionCode(r *tailcfg.DERPRegion) string {
+	if r == nil {
+		return ""
+	}
+	if r.RegionCode != "" {
+		return r.RegionCode
+	}
+	if r.RegionID > 0 {
+		return fmt.Sprintf("region-%d", r.RegionID)
+	}
+	return ""
+}
+
+func formatClientPathSummary(proxied bool, regionCode string) string {
+	if proxied {
+		if regionCode != "" {
+			return fmt.Sprintf("Tailcat (DERP %s via proxy)", regionCode)
+		}
+		return "Tailcat (DERP via proxy)"
+	}
+	if regionCode != "" {
+		return fmt.Sprintf("Tailcat (%s)", regionCode)
+	}
+	return "Tailcat"
+}
 
 // Dial connects to a Receiver's ephemeral Tailcat address on UDP port 45820, completes the 1200-byte
 // UDP probe, and returns a ClientEndpoint whose PacketConn() plugs straight into internal/transport/quic.Dial!
