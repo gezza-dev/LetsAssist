@@ -2,6 +2,12 @@
 
 LetsAssist is an open-source remote assistance app written in Go with Fyne for Windows (x64 and ARM64), macOS (Universal for Apple Silicon and Intel, macOS 13.0+), and Linux (Ubuntu/Debian amd64 and arm64, Wayland and X11).
 
+## Screenshots
+
+| Windows | macOS | Linux |
+| :---: | :---: | :---: |
+| ![LetsAssist main window on Windows](docs/screenshots/windows.png) | ![LetsAssist main window on macOS](docs/screenshots/macos.png) | ![LetsAssist main window on Linux](docs/screenshots/linux.png) |
+
 ## Why LetsAssist exists
 
 Remote assistance should be straightforward to start and easy to understand. LetsAssist embeds [Tailcat](https://github.com/tailscale/tailcat) directly inside the app so two computers can reach each other over the internet without opening router ports, creating accounts, or managing API keys. It tries a direct peer-to-peer connection first and automatically falls back to encrypted DERP relays when a direct route is not available.
