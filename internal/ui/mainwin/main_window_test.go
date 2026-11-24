@@ -232,3 +232,27 @@ func TestPermissionsDescriptionFitsAboveButton(t *testing.T) {
 		}
 	}
 }
+
+func TestTopBannerFlushWithHeaderBar(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+	thm := uitheme.New(uitheme.ModeLight)
+	app.Settings().SetTheme(thm)
+
+	mw := NewMainWindow(app, thm, config.DefaultAppSettings(), "123 456 789 012", "a39k9psr", Actions{})
+	defer mw.Window().Close()
+	mw.SetElevationBannerVisible(true)
+	mw.Window().Resize(fyne.NewSize(692, 545))
+	mw.Window().Canvas().Capture()
+
+	border := mw.shellRoot.(*fyne.Container).Objects[0].(*fyne.Container)
+	topArea := border.Objects[1].(*fyne.Container)
+	elev := topArea.Objects[0]
+	header := topArea.Objects[2]
+	if !elev.Visible() || elev.Size().Height <= 0 {
+		t.Fatalf("expected visible elevation banner, got visible=%t size=%v", elev.Visible(), elev.Size())
+	}
+	if gap := header.Position().Y - (elev.Position().Y + elev.Size().Height); gap != 0 {
+		t.Fatalf("expected zero gap between elevation banner and header bar, got %v", gap)
+	}
+}

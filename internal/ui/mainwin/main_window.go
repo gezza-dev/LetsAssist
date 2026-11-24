@@ -194,6 +194,9 @@ func (mw *MainWindow) SetElevationBannerVisible(visible bool) {
 		if mw.elevBanner != nil && mw.elevBanner.Hidden != !visible {
 			mw.elevBanner.Hidden = !visible
 			mw.elevBanner.Refresh()
+			if mw.shellRoot != nil {
+				mw.shellRoot.Refresh()
+			}
 		}
 	})
 }
@@ -211,12 +214,18 @@ func (mw *MainWindow) SetUpdateAvailable(ver string) {
 			if !mw.updateBanner.Hidden {
 				mw.updateBanner.Hidden = true
 				mw.updateBanner.Refresh()
+				if mw.shellRoot != nil {
+					mw.shellRoot.Refresh()
+				}
 			}
 			return
 		}
 		mw.updateBannerBtn.SetText(i18n.Tf("LetsAssist %s is available. Click here to open the latest release on GitHub.", ver))
 		mw.updateBanner.Hidden = false
 		mw.updateBanner.Refresh()
+		if mw.shellRoot != nil {
+			mw.shellRoot.Refresh()
+		}
 	})
 }
 
@@ -404,7 +413,7 @@ func (mw *MainWindow) buildUI() {
 		layout.NewSpacer(),
 	)
 	headerBar := widgets.NewThemedBox("chrome", fyne.NewSize(100, 56), headerInner)
-	topArea := container.NewVBox(mw.elevBanner, mw.updateBanner, headerBar)
+	topArea := container.New(flushVBoxLayout{}, mw.elevBanner, mw.updateBanner, headerBar)
 
 	// Persistent Bottom Status Strip (32dp high, #121417 Chrome)
 	mw.rvzLED = widgets.NewStatusLED(pal.LEDRed, 10, func(hovered bool, hint string) {
@@ -865,6 +874,35 @@ func (r *themedTitleRenderer) Refresh() {
 }
 func (r *themedTitleRenderer) Objects() []fyne.CanvasObject { return []fyne.CanvasObject{r.txt} }
 func (r *themedTitleRenderer) Destroy()                     {}
+
+// flushVBoxLayout stacks visible items vertically with zero gap between them.
+type flushVBoxLayout struct{}
+
+func (flushVBoxLayout) Layout(objs []fyne.CanvasObject, sz fyne.Size) {
+	var y float32
+	for _, obj := range objs {
+		if !obj.Visible() {
+			continue
+		}
+		h := obj.MinSize().Height
+		obj.Move(fyne.NewPos(0, y))
+		obj.Resize(fyne.NewSize(sz.Width, h))
+		y += h
+	}
+}
+
+func (flushVBoxLayout) MinSize(objs []fyne.CanvasObject) fyne.Size {
+	var w, h float32
+	for _, obj := range objs {
+		if !obj.Visible() {
+			continue
+		}
+		ms := obj.MinSize()
+		w = max(w, ms.Width)
+		h += ms.Height
+	}
+	return fyne.NewSize(w, h)
+}
 
 // newStatusStripContainer lays out the two 10dp LEDs + status label identically to StatusPanel in MainForm.lfm.
 type statusStripLayout struct{}
