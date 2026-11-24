@@ -1674,3 +1674,18 @@ msgstr "Reiniciar o LetsAssist"
 
 msgid "Actual size (100%)"
 msgstr "Tamanho real (100%)"
+
+msgid "Enter a proxy server address."
+msgstr "Introduza o endereço do servidor proxy."
+
+msgid "Enter a valid proxy server address (hostname or IP address)."
+msgstr "Introduza um endereço de servidor proxy válido (nome de anfitrião ou endereço IP)."
+
+msgid "Enter a proxy username to save a password."
+msgstr "Introduza um nome de utilizador do proxy para guardar uma palavra-passe."
+
+msgid "Nostr relays are the primary channel LetsAssist uses to help both computers find each other over the internet when starting a connection. They only carry encrypted startup messages: screen video, input, clipboard, and files never pass through these servers. Most users do not need to change these settings."
+msgstr "Os relays Nostr são o canal principal utilizado pelo LetsAssist para ajudar ambos os computadores a encontrarem-se na Internet ao iniciar uma ligação. Transportam apenas mensagens cifradas de arranque: o vídeo do ecrã, o controlo, a área de transferência e os ficheiros nunca passam por estes servidores. A maioria dos utilizadores não precisa de alterar estas definições."
+
+msgid "MQTT relays are a backup channel LetsAssist uses automatically if Nostr relays are unreachable or blocked by the network. They only carry encrypted startup messages: screen video, input, clipboard, and files never pass through these servers. Most users do not need to change these settings."
+msgstr "Os relays MQTT são um canal de reserva utilizado automaticamente pelo LetsAssist se os relays Nostr estiverem inacessíveis ou bloqueados pela rede. Transportam apenas mensagens cifradas de arranque: o vídeo do ecrã, o controlo, a área de transferência e os ficheiros nunca passam por estes servidores. A maioria dos utilizadores não precisa de alterar estas definições."

@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -156,5 +157,68 @@ func TestDirectUnchanged(t *testing.T) {
 	})
 	if !called {
 		t.Fatal("direct path changed")
+	}
+}
+
+func TestValidateHostAndPort(t *testing.T) {
+	validHosts := map[string]string{
+		"127.0.0.1":             "127.0.0.1",
+		" 192.168.1.10 ":        "192.168.1.10",
+		"::1":                   "::1",
+		"[::1]":                 "::1",
+		"[2001:db8::1]":         "2001:db8::1",
+		"localhost":             "localhost",
+		"proxy-01.corp.example": "proxy-01.corp.example",
+		"squid1":                "squid1",
+	}
+	for raw, want := range validHosts {
+		got, err := ValidateHost(raw)
+		if err != nil || got != want {
+			t.Errorf("ValidateHost(%q) = (%q, %v); want (%q, nil)", raw, got, err, want)
+		}
+	}
+
+	if _, err := ValidateHost("   "); !errors.Is(err, ErrEmptyProxyHost) {
+		t.Errorf("ValidateHost(blank) err = %v; want ErrEmptyProxyHost", err)
+	}
+	for _, bad := range []string{
+		"http://proxy.example",
+		"proxy.example:8080",
+		"proxy.example/path",
+		"user@proxy.example",
+		"proxy example",
+		"...",
+		".proxy.example",
+		"proxy.example.",
+		"proxy..example",
+		"-proxy.example",
+		"proxy-.example",
+		"192.168.1.999",
+		"127.0.0.01",
+		"12345",
+		"[::1",
+		"::1]",
+		"[127.0.0.1]",
+		"[fe80::1%en0]",
+		"proxy!$.example",
+	} {
+		if got, err := ValidateHost(bad); err == nil {
+			t.Errorf("ValidateHost(%q) unexpectedly succeeded with %q", bad, got)
+		}
+	}
+
+	for _, okPort := range []struct {
+		raw  string
+		want int
+	}{{"1", 1}, {" 80 ", 80}, {"3128", 3128}, {"65535", 65535}} {
+		got, err := ValidatePort(okPort.raw)
+		if err != nil || got != okPort.want {
+			t.Errorf("ValidatePort(%q) = (%d, %v); want (%d, nil)", okPort.raw, got, err, okPort.want)
+		}
+	}
+	for _, badPort := range []string{"", " ", "0", "-1", "+80", "65536", "80a", "abc"} {
+		if got, err := ValidatePort(badPort); err == nil {
+			t.Errorf("ValidatePort(%q) unexpectedly succeeded with %d", badPort, got)
+		}
 	}
 }

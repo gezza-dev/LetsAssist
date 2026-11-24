@@ -121,14 +121,17 @@ func (p ProxySettings) ToProxyConfig() (proxy.Config, error) {
 		if scheme != "http" && scheme != "https" && scheme != "socks5" {
 			return proxy.Config{}, fmt.Errorf("unsupported proxy scheme %q", scheme)
 		}
-		host := strings.TrimSpace(p.Host)
-		portNum, err := strconv.Atoi(strings.TrimSpace(p.Port))
-		if err != nil || host == "" || portNum < 1 || portNum > 65535 {
-			return proxy.Config{}, fmt.Errorf("invalid manual proxy host/port")
+		host, herr := proxy.ValidateHost(p.Host)
+		if herr != nil {
+			return proxy.Config{}, herr
+		}
+		portNum, perr := proxy.ValidatePort(p.Port)
+		if perr != nil {
+			return proxy.Config{}, perr
 		}
 		u := &url.URL{
 			Scheme: scheme,
-			Host:   net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(portNum)),
+			Host:   net.JoinHostPort(host, strconv.Itoa(portNum)),
 		}
 		cfg := proxy.Config{
 			URL:           u.String(),

@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"errors"
 	"image/color"
 	"runtime"
 	"strconv"
@@ -762,19 +763,32 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 
 	saveProxyBtn := widgets.NewActionButton(i18n.T("Save"), 125, 34, func() {
 		if selModeIdx == 2 {
+			normHost, herr := proxy.ValidateHost(manualHost)
+			if herr != nil {
+				if errors.Is(herr, proxy.ErrEmptyProxyHost) {
+					proxyStatus.SetText(i18n.T("Enter a proxy server address."))
+				} else {
+					proxyStatus.SetText(i18n.T("Enter a valid proxy server address (hostname or IP address)."))
+				}
+				return
+			}
+			portNum, perr := proxy.ValidatePort(manualPort)
+			if perr != nil {
+				proxyStatus.SetText(i18n.T("Enter a port from 1 to 65535."))
+				return
+			}
+			normPort := strconv.Itoa(portNum)
 			draft.Type = strings.ToLower(manualType)
-			draft.Host = strings.TrimSpace(manualHost)
-			draft.Port = strings.TrimSpace(manualPort)
+			draft.Host = normHost
+			draft.Port = normPort
 			draft.Username = strings.TrimSpace(manualUser)
 			if draft.Username != "" {
 				draft.Authenticate = "1"
 			} else {
 				draft.Authenticate = "0"
 			}
-			if draft.Host == "" {
-				proxyStatus.SetText(i18n.T("Apply valid proxy settings first."))
-				return
-			}
+			manualHost = normHost
+			manualPort = normPort
 		}
 		if detectionPending {
 			proxyStatus.SetText(i18n.T("Detecting system proxy for the rendezvous..."))
@@ -790,7 +804,7 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 			candidate.Proxy.SystemUsername = strings.TrimSpace(userEntry.Text)
 		}
 		if selModeIdx == 2 && draft.Username == "" && passEntry.Text != "" {
-			proxyStatus.SetText(i18n.T("Apply valid proxy settings first."))
+			proxyStatus.SetText(i18n.T("Enter a proxy username to save a password."))
 			return
 		}
 		if selModeIdx == 2 && draft.Username == "" || selModeIdx == 1 && candidate.Proxy.SystemUsername == "" {
@@ -827,6 +841,10 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 		}
 		draft = candidate.Proxy
 		updatingFields = true
+		if selModeIdx == 2 {
+			hostEntry.SetText(draft.Host)
+			portEntry.SetText(draft.Port)
+		}
 		passEntry.SetText("")
 		if selModeIdx == 2 && draft.PasswordProtected != "" || selModeIdx == 1 && draft.SystemPasswordProtected != "" {
 			passEntry.SetPlaceHolder("••••••••")
@@ -937,7 +955,10 @@ func (p *Panel) buildNostrPage() fyne.CanvasObject {
 		container.NewBorder(nil, nil, nil, saveRelaysBtn, relayStatus),
 	))
 
-	return pageScroll.wrapPage("", projCard, customCard)
+	intro := i18n.T(
+		"Nostr relays are the primary channel LetsAssist uses to help both computers find each other over the internet when starting a connection. They only carry encrypted startup messages: screen video, input, clipboard, and files never pass through these servers. Most users do not need to change these settings.",
+	)
+	return pageScroll.wrapPage(intro, projCard, customCard)
 }
 
 func (p *Panel) buildMQTTPage() fyne.CanvasObject {
@@ -1000,7 +1021,10 @@ func (p *Panel) buildMQTTPage() fyne.CanvasObject {
 		container.NewBorder(nil, nil, nil, saveRelaysBtn, relayStatus),
 	))
 
-	return pageScroll.wrapPage("", projCard, customCard)
+	intro := i18n.T(
+		"MQTT relays are a backup channel LetsAssist uses automatically if Nostr relays are unreachable or blocked by the network. They only carry encrypted startup messages: screen video, input, clipboard, and files never pass through these servers. Most users do not need to change these settings.",
+	)
+	return pageScroll.wrapPage(intro, projCard, customCard)
 }
 
 func (p *Panel) buildDiagnosticsPage() fyne.CanvasObject {

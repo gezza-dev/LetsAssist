@@ -193,3 +193,22 @@ func TestMQTTRelaySettingsAndBrokerResolution(t *testing.T) {
 		t.Fatal("userinfo in MQTT relay URL accepted")
 	}
 }
+
+func TestManualProxyToProxyConfigValidation(t *testing.T) {
+	okCfg, err := (ProxySettings{
+		Mode: ProxyModeManual, Type: "https", Host: "[2001:db8::1]", Port: "8443",
+	}).ToProxyConfig()
+	if err != nil || okCfg.URL != "https://[2001:db8::1]:8443" {
+		t.Fatalf("valid IPv6 proxy got (%+v, %v)", okCfg, err)
+	}
+	for _, bad := range []ProxySettings{
+		{Mode: ProxyModeManual, Type: "http", Host: "192.168.1.999", Port: "8080"},
+		{Mode: ProxyModeManual, Type: "http", Host: "proxy..local", Port: "8080"},
+		{Mode: ProxyModeManual, Type: "http", Host: "proxy.local", Port: ""},
+		{Mode: ProxyModeManual, Type: "http", Host: "proxy.local", Port: "70000"},
+	} {
+		if cfg, err := bad.ToProxyConfig(); err == nil {
+			t.Fatalf("expected invalid proxy %+v to fail, got %+v", bad, cfg)
+		}
+	}
+}

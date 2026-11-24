@@ -33,6 +33,12 @@ func TestLocalDiagnosticSettingsTranslations(t *testing.T) {
 			"Local ID connections use LAN discovery first. Otherwise, rendezvous uses Nostr with MQTT as a backup. Proxy connections use public rendezvous.",
 			"Enter up to five relay URLs, one per line. Leave blank to use project relays. Both computers need at least one relay in common. Custom relays replace the project list; MQTT relays remain the backup. Use wss:// for encrypted connections. Save when no session is active.",
 			"Enter up to five MQTT over WebSocket relay URLs, one per line. Leave blank to use project relays. Both computers need at least one relay in common. Custom relays replace the project list. Use wss:// for encrypted connections. Save when no session is active.",
+			"Enter a proxy server address.",
+			"Enter a valid proxy server address (hostname or IP address).",
+			"Enter a proxy username to save a password.",
+			"Enter a port from 1 to 65535.",
+			"Nostr relays are the primary channel LetsAssist uses to help both computers find each other over the internet when starting a connection. They only carry encrypted startup messages: screen video, input, clipboard, and files never pass through these servers. Most users do not need to change these settings.",
+			"MQTT relays are a backup channel LetsAssist uses automatically if Nostr relays are unreachable or blocked by the network. They only carry encrypted startup messages: screen video, input, clipboard, and files never pass through these servers. Most users do not need to change these settings.",
 		} {
 			if got := loc.T(label); got == "" || got == label {
 				t.Errorf("missing settings translation for %s: %q", lang.Code, label)

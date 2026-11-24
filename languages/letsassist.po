@@ -427,3 +427,18 @@ msgstr ""
 
 msgid "Enter up to five MQTT over WebSocket relay URLs, one per line. Leave blank to use project relays. Both computers need at least one relay in common. Custom relays replace the project list. Use wss:// for encrypted connections. Save when no session is active."
 msgstr ""
+
+msgid "Enter a proxy server address."
+msgstr ""
+
+msgid "Enter a valid proxy server address (hostname or IP address)."
+msgstr ""
+
+msgid "Enter a proxy username to save a password."
+msgstr ""
+
+msgid "Nostr relays are the primary channel LetsAssist uses to help both computers find each other over the internet when starting a connection. They only carry encrypted startup messages: screen video, input, clipboard, and files never pass through these servers. Most users do not need to change these settings."
+msgstr ""
+
+msgid "MQTT relays are a backup channel LetsAssist uses automatically if Nostr relays are unreachable or blocked by the network. They only carry encrypted startup messages: screen video, input, clipboard, and files never pass through these servers. Most users do not need to change these settings."
+msgstr ""

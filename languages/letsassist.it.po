@@ -1673,3 +1673,18 @@ msgstr "Scegli lo schermo nella finestra di condivisione del desktop."
 
 msgid "Actual size (100%)"
 msgstr "Dimensioni reali (100%)"
+
+msgid "Enter a proxy server address."
+msgstr "Inserisci l'indirizzo del server proxy."
+
+msgid "Enter a valid proxy server address (hostname or IP address)."
+msgstr "Inserisci un indirizzo del server proxy valido (hostname o indirizzo IP)."
+
+msgid "Enter a proxy username to save a password."
+msgstr "Inserisci un nome utente proxy per salvare una password."
+
+msgid "Nostr relays are the primary channel LetsAssist uses to help both computers find each other over the internet when starting a connection. They only carry encrypted startup messages: screen video, input, clipboard, and files never pass through these servers. Most users do not need to change these settings."
+msgstr "I relay Nostr sono il canale principale usato da LetsAssist per far trovare i due computer su Internet quando avvii una connessione. Servono solo a scambiare messaggi cifrati di avvio: video dello schermo, controlli, appunti e file non passano mai da questi server. La maggior parte degli utenti non ha bisogno di modificare questa configurazione."
+
+msgid "MQTT relays are a backup channel LetsAssist uses automatically if Nostr relays are unreachable or blocked by the network. They only carry encrypted startup messages: screen video, input, clipboard, and files never pass through these servers. Most users do not need to change these settings."
+msgstr "I relay MQTT sono un canale di riserva usato automaticamente da LetsAssist se i relay Nostr non sono raggiungibili o risultano bloccati dalla rete. Servono solo a scambiare messaggi cifrati di avvio: video dello schermo, controlli, appunti e file non passano mai da questi server. La maggior parte degli utenti non ha bisogno di modificare questa configurazione."

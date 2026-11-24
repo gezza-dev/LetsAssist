@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -105,6 +106,85 @@ func (cfg Config) Configured() bool { return cfg.Error != "" || cfg.URL != "" ||
 // RequiresRelay reports whether the selected rendezvous route requires a proxy.
 func (cfg Config) RequiresRelay() bool { return cfg.Configured() && !cfg.systemDirect }
 
+var (
+	ErrEmptyProxyHost   = errors.New("proxy server address is required")
+	ErrInvalidProxyHost = errors.New("invalid proxy server address")
+	ErrInvalidProxyPort = errors.New("proxy port must be between 1 and 65535")
+)
+
+// ValidateHost validates a proxy server hostname, IPv4 address, or IPv6 address
+// (with or without enclosing brackets) and returns its normalized host form.
+func ValidateHost(raw string) (string, error) {
+	host := strings.TrimSpace(raw)
+	if host == "" {
+		return "", ErrEmptyProxyHost
+	}
+	if strings.Contains(host, "://") || strings.ContainsAny(host, " \t\r\n/@?#\\") {
+		return "", ErrInvalidProxyHost
+	}
+	if strings.HasPrefix(host, "[") || strings.HasSuffix(host, "]") {
+		if !strings.HasPrefix(host, "[") || !strings.HasSuffix(host, "]") {
+			return "", ErrInvalidProxyHost
+		}
+		inner := host[1 : len(host)-1]
+		addr, err := netip.ParseAddr(inner)
+		if err != nil || !addr.Is6() || addr.Is4In6() || addr.Zone() != "" {
+			return "", ErrInvalidProxyHost
+		}
+		return addr.String(), nil
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if addr.Zone() != "" {
+			return "", ErrInvalidProxyHost
+		}
+		return addr.String(), nil
+	}
+	if strings.Contains(host, ":") || len(host) > 253 || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+		return "", ErrInvalidProxyHost
+	}
+	labels := strings.Split(host, ".")
+	for i, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return "", ErrInvalidProxyHost
+		}
+		allDigits := true
+		for j := 0; j < len(label); j++ {
+			c := label[j]
+			isDigit := c >= '0' && c <= '9'
+			isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			if !isDigit && !isAlpha && c != '-' {
+				return "", ErrInvalidProxyHost
+			}
+			if !isDigit {
+				allDigits = false
+			}
+		}
+		// Reject all-numeric final labels (e.g. malformed IPv4 like 192.168.1.999 or bare numbers).
+		if i == len(labels)-1 && allDigits {
+			return "", ErrInvalidProxyHost
+		}
+	}
+	return host, nil
+}
+
+// ValidatePort validates a TCP proxy port string in the range 1..65535.
+func ValidatePort(raw string) (int, error) {
+	port := strings.TrimSpace(raw)
+	if port == "" {
+		return 0, ErrInvalidProxyPort
+	}
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return 0, ErrInvalidProxyPort
+		}
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return 0, ErrInvalidProxyPort
+	}
+	return n, nil
+}
+
 // Parse validates an http://, https://, or socks5:// proxy URL without embedded credentials.
 func Parse(raw string) (*url.URL, error) {
 	if raw == "" {
@@ -116,8 +196,13 @@ func Parse(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("proxy must use http, https or socks5 with host:port and no embedded credentials")
 	}
 	host, port, err := net.SplitHostPort(u.Host)
-	n, e := strconv.Atoi(port)
-	if err != nil || e != nil || host == "" || n < 1 || n > 65535 || strings.ContainsAny(host, " \t\r\n") {
+	if err != nil {
+		return nil, fmt.Errorf("proxy requires a host and port in range 1..65535")
+	}
+	if _, err := ValidateHost(host); err != nil {
+		return nil, fmt.Errorf("proxy requires a valid host and port in range 1..65535")
+	}
+	if _, err := ValidatePort(port); err != nil {
 		return nil, fmt.Errorf("proxy requires a host and port in range 1..65535")
 	}
 	return u, nil
