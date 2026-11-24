@@ -194,6 +194,8 @@ func TestValidateHostAndPort(t *testing.T) {
 		"-proxy.example",
 		"proxy-.example",
 		"192.168.1.999",
+		"192,168.1.1",
+		"192.168,1.1",
 		"127.0.0.01",
 		"12345",
 		"[::1",

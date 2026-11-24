@@ -422,27 +422,37 @@ func (p *Panel) buildGeneralPage() fyne.CanvasObject {
 	portEntry.SetText(strconv.Itoa(int(p.cfg.ListeningPort)))
 
 	portStatus := bodyText(i18n.T("Changes take effect the next time you start LetsAssist."))
+	var connCard *widgets.SectionCard
+	setPortStatus := func(msg string) {
+		portStatus.SetText(msg)
+		if connCard != nil {
+			connCard.Refresh()
+		}
+		if pageScroll.page != nil {
+			pageScroll.page.Refresh()
+		}
+	}
 
 	savePortBtn := widgets.NewActionButton(i18n.T("Save port"), 140, 34, func() {
 		v, err := strconv.Atoi(strings.TrimSpace(portEntry.Text))
 		if err != nil || v < 1 || v > 65535 {
-			portStatus.SetText(i18n.T("Enter a port from 1 to 65535."))
+			setPortStatus(i18n.T("Enter a port from 1 to 65535."))
 			return
 		}
 		candidate := p.cfg
 		candidate.ListeningPort = uint16(v)
 		if p.cb.OnSave != nil {
 			if err := p.cb.OnSave(candidate); err != nil {
-				portStatus.SetText(i18n.Tf("Could not save the port: %s", err.Error()))
+				setPortStatus(i18n.Tf("Could not save the port: %s", err.Error()))
 				return
 			}
 		}
 		p.cfg = candidate
 		p.saved = candidate
-		portStatus.SetText(i18n.T("Port saved. Restart LetsAssist to use it."))
+		setPortStatus(i18n.T("Port saved. Restart LetsAssist to use it."))
 	})
 
-	connCard := widgets.NewSectionCard(container.NewVBox(
+	connCard = widgets.NewSectionCard(container.NewVBox(
 		sectionTitle(i18n.T("Connection")),
 		connDesc,
 		fixedSpacer(1, 4),
@@ -538,6 +548,7 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 	manualPort := draft.Port
 	manualUser := draft.Username
 	manualType := formatProxyTypeLabel(draft.Type)
+	manualVerify := draft.VerifyCertificate != "0" && !strings.EqualFold(draft.VerifyCertificate, "false")
 
 	typeSel := widgets.NewPopupSelect([]string{"Http", "Https", "Socks5"}, manualType, 96, nil)
 
@@ -552,8 +563,9 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 
 	verifyChk := widgets.NewLabeledCheck(
 		i18n.T("Verify proxy TLS certificate"),
-		draft.VerifyCertificate != "0" && !strings.EqualFold(draft.VerifyCertificate, "false"),
+		selModeIdx == 2 && manualType == "Https" && manualVerify,
 		func(v bool) {
+			manualVerify = v
 			if v {
 				draft.VerifyCertificate = "1"
 			} else {
@@ -561,11 +573,23 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 			}
 		},
 	)
+	syncVerifyCheck := func(modeIdx int) {
+		httpsManual := modeIdx == 2 && manualType == "Https"
+		verifyChk.SetDisabled(!httpsManual)
+		verifyChk.SetChecked(httpsManual && manualVerify)
+	}
 
 	var detectGeneration int
 	var detectionPending bool
 	var detected string
 	proxyStatus := bodyText("")
+	var statusBox *fyne.Container
+	setProxyStatus := func(msg string) {
+		proxyStatus.SetText(msg)
+		if statusBox != nil {
+			statusBox.Refresh()
+		}
+	}
 	updatingFields := false
 	refreshModeUI := func(modeIdx int) {
 		updatingFields = true
@@ -573,9 +597,10 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 
 		detectGeneration++
 		detectionPending = false
-		verifyChk.SetDisabled(modeIdx != 2 || manualType != "Https")
+		syncVerifyCheck(modeIdx)
 		switch modeIdx {
 		case 0: // Direct connection
+			setProxyStatus("")
 			typeSel.Selected = "Http"
 			typeSel.Disable()
 			hostEntry.SetText("")
@@ -604,7 +629,7 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 			generation := detectGeneration
 			detectionPending = true
 			detected = ""
-			proxyStatus.SetText(i18n.T("Detecting system proxy for the rendezvous..."))
+			setProxyStatus(i18n.T("Detecting system proxy for the rendezvous..."))
 			go func() {
 				address, err := proxy.ResolveSystemProxy("https://nostr.mom")
 				fyne.Do(func() {
@@ -613,13 +638,13 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 					}
 					detectionPending = false
 					if err != nil {
-						proxyStatus.SetText(i18n.T("System proxy detection failed: ") + err.Error())
+						setProxyStatus(i18n.T("System proxy detection failed: ") + err.Error())
 						return
 					}
 					detected = address
-					proxyStatus.SetText(address)
+					setProxyStatus(address)
 					if address == "" {
-						proxyStatus.SetText(i18n.T("Direct connection"))
+						setProxyStatus(i18n.T("Direct connection"))
 						return
 					}
 					u, err := proxy.Parse(address)
@@ -643,6 +668,7 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 				})
 			}()
 		default: // Manual proxy
+			setProxyStatus("")
 			typeSel.Enable()
 			typeSel.Selected = manualType
 			hostEntry.Enable()
@@ -668,7 +694,7 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 			return
 		}
 		manualType = sel
-		verifyChk.SetDisabled(sel != "Https")
+		syncVerifyCheck(selModeIdx)
 		draft.Type = strings.ToLower(sel)
 		portEntry.SetPlaceHolder(defaultPortPlaceholder(sel))
 	}
@@ -763,18 +789,21 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 
 	saveProxyBtn := widgets.NewActionButton(i18n.T("Save"), 125, 34, func() {
 		if selModeIdx == 2 {
+			manualHost = strings.TrimSpace(hostEntry.Text)
+			manualPort = strings.TrimSpace(portEntry.Text)
+			manualUser = strings.TrimSpace(userEntry.Text)
 			normHost, herr := proxy.ValidateHost(manualHost)
 			if herr != nil {
 				if errors.Is(herr, proxy.ErrEmptyProxyHost) {
-					proxyStatus.SetText(i18n.T("Enter a proxy server address."))
+					setProxyStatus(i18n.T("Enter a proxy server address."))
 				} else {
-					proxyStatus.SetText(i18n.T("Enter a valid proxy server address (hostname or IP address)."))
+					setProxyStatus(i18n.T("Enter a valid proxy server address (hostname or IP address)."))
 				}
 				return
 			}
 			portNum, perr := proxy.ValidatePort(manualPort)
 			if perr != nil {
-				proxyStatus.SetText(i18n.T("Enter a port from 1 to 65535."))
+				setProxyStatus(i18n.T("Enter a port from 1 to 65535."))
 				return
 			}
 			normPort := strconv.Itoa(portNum)
@@ -791,7 +820,7 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 			manualPort = normPort
 		}
 		if detectionPending {
-			proxyStatus.SetText(i18n.T("Detecting system proxy for the rendezvous..."))
+			setProxyStatus(i18n.T("Detecting system proxy for the rendezvous..."))
 			return
 		}
 		candidate := p.cfg
@@ -804,7 +833,7 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 			candidate.Proxy.SystemUsername = strings.TrimSpace(userEntry.Text)
 		}
 		if selModeIdx == 2 && draft.Username == "" && passEntry.Text != "" {
-			proxyStatus.SetText(i18n.T("Enter a proxy username to save a password."))
+			setProxyStatus(i18n.T("Enter a proxy username to save a password."))
 			return
 		}
 		if selModeIdx == 2 && draft.Username == "" || selModeIdx == 1 && candidate.Proxy.SystemUsername == "" {
@@ -819,7 +848,7 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 				var err error
 				sealed, err = proxy.ProtectPassword(passEntry.Text)
 				if err != nil {
-					proxyStatus.SetText(err.Error())
+					setProxyStatus(err.Error())
 					return
 				}
 			}
@@ -836,7 +865,7 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 			err = p.cb.OnSave(candidate)
 		}
 		if err != nil {
-			proxyStatus.SetText(i18n.Tf("Unable to save settings: %s", err.Error()))
+			setProxyStatus(i18n.Tf("Unable to save settings: %s", err.Error()))
 			return
 		}
 		draft = candidate.Proxy
@@ -855,15 +884,16 @@ func (p *Panel) buildProxyPage() fyne.CanvasObject {
 		p.cfg.Proxy = draft
 		p.saved = p.cfg
 		passwordEdited = false
-		proxyStatus.SetText(i18n.T("Proxy settings applied."))
+		setProxyStatus(i18n.T("Proxy settings applied."))
 	})
 
+	statusBox = container.NewVBox(layout.NewSpacer(), proxyStatus, layout.NewSpacer())
 	footerRule := widgets.NewThemedBox("divider", fyne.NewSize(10, 1), nil)
 	footerInner := container.NewBorder(
 		nil, nil,
 		fixedSpacer(20, 1),
-		container.NewHBox(container.NewCenter(saveProxyBtn), fixedSpacer(20, 1)),
-		container.NewVBox(layout.NewSpacer(), proxyStatus, layout.NewSpacer()),
+		container.NewHBox(fixedSpacer(12, 1), container.NewCenter(saveProxyBtn), fixedSpacer(20, 1)),
+		statusBox,
 	)
 	footer := container.NewBorder(
 		footerRule, nil, nil, nil,
@@ -920,11 +950,21 @@ func (p *Panel) buildNostrPage() fyne.CanvasObject {
 	))
 
 	relayStatus := bodyText("")
+	var customCard *widgets.SectionCard
+	setRelayStatus := func(msg string) {
+		relayStatus.SetText(msg)
+		if customCard != nil {
+			customCard.Refresh()
+		}
+		if pageScroll.page != nil {
+			pageScroll.page.Refresh()
+		}
+	}
 
 	saveRelaysBtn := widgets.NewActionButton(i18n.T("Save"), 105, 34, func() {
 		list, err := config.ValidateCustomNostrRelays(strings.Split(customEntry.Text, "\n"))
 		if err != nil {
-			relayStatus.SetText(err.Error())
+			setRelayStatus(err.Error())
 			return
 		}
 		candidate := p.cfg
@@ -936,16 +976,16 @@ func (p *Panel) buildNostrPage() fyne.CanvasObject {
 			err = p.cb.OnSave(candidate)
 		}
 		if err != nil {
-			relayStatus.SetText(i18n.Tf("Unable to save settings: %s", err.Error()))
+			setRelayStatus(i18n.Tf("Unable to save settings: %s", err.Error()))
 			return
 		}
 		p.cfg.CustomNostrRelays = list
 		p.saved.CustomNostrRelays = list
 		customEntry.SetText(strings.Join(list, "\n"))
-		relayStatus.SetText(i18n.T("Relay settings saved."))
+		setRelayStatus(i18n.T("Relay settings saved."))
 	})
 
-	customCard := widgets.NewSectionCard(container.NewVBox(
+	customCard = widgets.NewSectionCard(container.NewVBox(
 		sectionTitle(i18n.T("Custom relays")),
 		fixedSpacer(1, 2),
 		container.NewStack(fixedSpacer(1, 118), pageScroll.wrap(customEntry)),
@@ -986,11 +1026,21 @@ func (p *Panel) buildMQTTPage() fyne.CanvasObject {
 	))
 
 	relayStatus := bodyText("")
+	var customCard *widgets.SectionCard
+	setRelayStatus := func(msg string) {
+		relayStatus.SetText(msg)
+		if customCard != nil {
+			customCard.Refresh()
+		}
+		if pageScroll.page != nil {
+			pageScroll.page.Refresh()
+		}
+	}
 
 	saveRelaysBtn := widgets.NewActionButton(i18n.T("Save"), 105, 34, func() {
 		list, err := config.ValidateCustomMQTTRelays(strings.Split(customEntry.Text, "\n"))
 		if err != nil {
-			relayStatus.SetText(err.Error())
+			setRelayStatus(err.Error())
 			return
 		}
 		candidate := p.cfg
@@ -1002,16 +1052,16 @@ func (p *Panel) buildMQTTPage() fyne.CanvasObject {
 			err = p.cb.OnSave(candidate)
 		}
 		if err != nil {
-			relayStatus.SetText(i18n.Tf("Unable to save settings: %s", err.Error()))
+			setRelayStatus(i18n.Tf("Unable to save settings: %s", err.Error()))
 			return
 		}
 		p.cfg.CustomMQTTRelays = list
 		p.saved.CustomMQTTRelays = list
 		customEntry.SetText(strings.Join(list, "\n"))
-		relayStatus.SetText(i18n.T("Relay settings saved."))
+		setRelayStatus(i18n.T("Relay settings saved."))
 	})
 
-	customCard := widgets.NewSectionCard(container.NewVBox(
+	customCard = widgets.NewSectionCard(container.NewVBox(
 		sectionTitle(i18n.T("Custom relays")),
 		fixedSpacer(1, 2),
 		container.NewStack(fixedSpacer(1, 118), pageScroll.wrap(customEntry)),

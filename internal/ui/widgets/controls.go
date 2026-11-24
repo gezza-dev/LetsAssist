@@ -1730,6 +1730,7 @@ func (r *compactTextRenderer) Refresh() {
 	for _, ln := range r.lines {
 		ln.Refresh()
 	}
+	canvas.Refresh(r.ct)
 }
 
 func (r *compactTextRenderer) Objects() []fyne.CanvasObject {
