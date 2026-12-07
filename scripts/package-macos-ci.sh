@@ -49,7 +49,7 @@ case "${1:-}" in
     ln -s /Applications "$stage/Applications"
     # Reuse the approved local Finder window and icon layout.
     cp "$finder_layout" "$stage/.DS_Store"
-    dmg="$distribution/LetsAssist-$version-macos-universal.dmg"
+    dmg="$distribution/LetsAssist-$version-macOS-universal.dmg"
     hdiutil create -volname "LetsAssist $version" -fs HFS+ -format UDZO -srcfolder "$stage" "$dmg"
 
     LETSASSIST_MACOS_SIGNING_KEYCHAIN="$keychain" \
