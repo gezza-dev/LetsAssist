@@ -8,7 +8,7 @@ package crypto
 /*
 #cgo darwin LDFLAGS: ${SRCDIR}/../../native/crypto/target/release/libletsassist_crypto.a
 #cgo linux LDFLAGS: ${SRCDIR}/../../native/crypto/target/release/libletsassist_crypto.a -ldl -lm -lpthread
-#cgo windows LDFLAGS: ${SRCDIR}/../../native/crypto/target/release/libletsassist_crypto.a -lws2_32 -luserenv -lbcrypt -lntdll
+#cgo windows LDFLAGS: ${SRCDIR}/../../native/crypto/target/release/libletsassist_crypto.a -lws2_32 -luserenv -lbcrypt -lntdll -lsynchronization
 
 #include <stddef.h>
 #include <stdint.h>
