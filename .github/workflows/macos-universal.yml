@@ -14,9 +14,9 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-15
+            runner: macos-26
           - arch: x86_64
-            runner: macos-15-intel
+            runner: macos-26-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
@@ -73,7 +73,7 @@ jobs:
   distribution:
     name: Sign and notarize Universal DMG
     needs: native
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 75
     env:
       LETSASSIST_MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
