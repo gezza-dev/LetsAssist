@@ -12,9 +12,21 @@ source_dir="$LETSASSIST_MACOS_ARTIFACTS/ffmpeg-9.0.2"
 yuv_build="$LETSASSIST_MACOS_ARTIFACTS/libyuv"
 python3 - "$ref" "$LETSASSIST_MACOS_ARCH" "$source_dir" <<'PY'
 from pathlib import Path
-from urllib.request import urlopen
-import hashlib, io, sys, tarfile
+from urllib.request import Request, urlopen
+import hashlib, io, shutil, subprocess, sys, tarfile, time
 root=Path(sys.argv[1]);root.mkdir(parents=True,exist_ok=True)
+def fetch(url, attempts=6):
+    last_err = None
+    for i in range(attempts):
+        try:
+            req = Request(url, headers={'User-Agent': 'LetsAssist-CI/1.0'})
+            with urlopen(req, timeout=60) as resp:
+                return resp.read()
+        except Exception as exc:
+            last_err = exc
+            if i + 1 < attempts:
+                time.sleep(min(30, 3 * (i + 1)))
+    raise last_err
 def unpack(data,path):
     archive=tarfile.open(fileobj=io.BytesIO(data))
     for member in archive.getmembers():
@@ -23,15 +35,21 @@ def unpack(data,path):
     archive.extractall(path)
 ff=Path(sys.argv[3])
 if not ff.exists():
-    data=urlopen('https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz').read()
+    data=fetch('https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz')
     if hashlib.sha256(data).hexdigest()!='8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e':
         raise SystemExit('Unexpected FFmpeg source')
     (root/'ffmpeg-9.0.2.tar.xz').write_bytes(data)
     unpack(data,root);(root/'ffmpeg-9.0.2').rename(ff)
 yuv=root/'libyuv'
 if not yuv.exists():
-    data=urlopen('https://chromium.googlesource.com/libyuv/libyuv/+archive/0faf8dd0e004520a61a603a4d2996d5ecc80dc3f.tar.gz').read()
-    yuv.mkdir();unpack(data,yuv)
+    yuv_rev='0faf8dd0e004520a61a603a4d2996d5ecc80dc3f'
+    try:
+        data=fetch(f'https://chromium.googlesource.com/libyuv/libyuv/+archive/{yuv_rev}.tar.gz')
+        yuv.mkdir();unpack(data,yuv)
+    except Exception:
+        shutil.rmtree(yuv, ignore_errors=True)
+        subprocess.run(['git', 'clone', '--no-checkout', 'https://chromium.googlesource.com/libyuv/libyuv', str(yuv)], check=True)
+        subprocess.run(['git', '-C', str(yuv), 'checkout', '--detach', yuv_rev], check=True)
 (ff/'VERSION').write_text('9.0.2\n')
 header=ff/'libavutil/ffversion.h'
 if header.exists() and '"9.0.2"' not in header.read_text():

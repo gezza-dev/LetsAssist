@@ -78,6 +78,9 @@ func TestDarwinVideoToolboxH264AndHEVCRoundTrip(t *testing.T) {
 				FPS:        30,
 				BitrateBps: 1_500_000,
 			}); err != nil {
+				if strings.Contains(err.Error(), "-12908") || strings.Contains(err.Error(), "-12913") {
+					t.Skipf("VideoToolbox hardware encoder unavailable on this host: %v", err)
+				}
 				t.Fatalf("Encoder.Configure: %v", err)
 			}
 			if tc.async && !enc.IsHardware() {
