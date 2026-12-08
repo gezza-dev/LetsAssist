@@ -1,5 +1,14 @@
 # LetsAssist
 
+<p align="center">
+  <kbd>&nbsp;<strong>English</strong>&nbsp;</kbd>
+  <a href="docs/README.it.md"><kbd>&nbsp;Italiano&nbsp;</kbd></a>
+  <a href="docs/README.de.md"><kbd>&nbsp;Deutsch&nbsp;</kbd></a>
+  <a href="docs/README.es.md"><kbd>&nbsp;Español&nbsp;</kbd></a>
+  <a href="docs/README.fr.md"><kbd>&nbsp;Français&nbsp;</kbd></a>
+  <a href="docs/README.pt.md"><kbd>&nbsp;Português&nbsp;</kbd></a>
+</p>
+
 LetsAssist is an open-source remote assistance app written in Go with Fyne for Windows (x64 and ARM64), macOS (Universal for Apple Silicon and Intel, macOS 13.0+), and Linux (Ubuntu/Debian amd64 and arm64, Wayland and X11).
 
 ## Screenshots
