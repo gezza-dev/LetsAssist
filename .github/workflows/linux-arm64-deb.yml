@@ -1,6 +1,7 @@
 name: Linux ARM64 Debian package
 on:
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
