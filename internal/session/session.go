@@ -13,7 +13,6 @@ import (
 	"github.com/LetsAssistProject/letsassist/internal/crypto"
 	"github.com/LetsAssistProject/letsassist/internal/protocol"
 	"github.com/LetsAssistProject/letsassist/internal/transport/quic"
-	"github.com/LetsAssistProject/letsassist/internal/version"
 )
 
 const (
@@ -631,7 +630,7 @@ func (c *Controller) tryStartAuthenticationLocked() {
 		DisplayName:  c.cfg.LocalName,
 		Nonce:        c.localNonce,
 		Capabilities: c.localCaps,
-		Version:      protocol.ProtocolVersion{Major: version.Major, Minor: version.Minor, Patch: version.Patch},
+		Version:      protocol.ProtocolVersion{Major: protocol.ProtocolMajor, Minor: protocol.ProtocolMinor, Patch: protocol.ProtocolPatch},
 	}
 	remotePeer := protocol.AuthPeerTranscript{
 		DisplayName:  c.peerName,

@@ -7,9 +7,9 @@ import "fmt"
 const (
 	Major = 1
 	Minor = 0
-	Patch = 0
+	Patch = 1
 
-	Version = "1.0.0"
+	Version = "1.0.1"
 	ALPN    = "letsassist-1.0.0"
 )
 
