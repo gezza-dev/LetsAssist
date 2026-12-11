@@ -416,6 +416,9 @@ msgstr ""
 msgid "Actual size (100%)"
 msgstr ""
 
+msgid "Relays"
+msgstr ""
+
 msgid "MQTT Relays"
 msgstr ""
 

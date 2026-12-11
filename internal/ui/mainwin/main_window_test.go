@@ -91,13 +91,10 @@ func TestMainWindowShellAndSettingsNavigation(t *testing.T) {
 	saveSnap("04_proxy.png")
 
 	mw.settingsPanel.SelectPageIndex(3)
-	saveSnap("05_nostr.png")
+	saveSnap("05_relays.png")
 
 	mw.settingsPanel.SelectPageIndex(4)
-	saveSnap("06_mqtt.png")
-
-	mw.settingsPanel.SelectPageIndex(5)
-	saveSnap("07_diagnostics.png")
+	saveSnap("06_diagnostics.png")
 
 	if runtime.GOOS == "darwin" {
 		mw.settingsPanel.SelectPermissionsTab()

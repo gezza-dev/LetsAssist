@@ -928,6 +928,9 @@ msgid "No support technician is connected."
 msgstr "Aucun technicien n’est connecté."
 
 #: ui.text212
+msgid "Relays"
+msgstr "Relais"
+
 msgid "Nostr Relays"
 msgstr "Relais Nostr"
 
